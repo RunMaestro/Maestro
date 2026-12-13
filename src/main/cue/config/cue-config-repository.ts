@@ -321,39 +321,6 @@ export function pruneOrphanedPromptFiles(
 const RECONCILE_INTERVAL_MS = 30_000;
 const RECONCILE_STAGGER_WINDOW_MS = 3_000;
 
-interface ConfigFileStamp {
-	filePath: string;
-	mtimeMs: number;
-	ctimeMs: number;
-	size: number;
-	ino: number;
-}
-
-function sameConfigStat(a: ConfigFileStamp, b: ConfigFileStamp): boolean {
-	return (
-		a.filePath === b.filePath &&
-		a.mtimeMs === b.mtimeMs &&
-		a.ctimeMs === b.ctimeMs &&
-		a.size === b.size &&
-		a.ino === b.ino
-	);
-}
-
-function statConfigFileSync(filePath: string): ConfigFileStamp | null {
-	try {
-		const stat = fs.statSync(filePath);
-		return {
-			filePath,
-			mtimeMs: stat.mtimeMs,
-			ctimeMs: stat.ctimeMs,
-			size: stat.size,
-			ino: stat.ino,
-		};
-	} catch {
-		return null;
-	}
-}
-
 async function statIfExistsAsync(filePath: string): Promise<fs.Stats | null> {
 	try {
 		return await fsp.stat(filePath);
@@ -380,29 +347,29 @@ async function readFileRetryingOnEintrAsync(filePath: string): Promise<string> {
 	}
 }
 
-async function resolveCueConfigStatAsync(
+async function readCueConfigFileAsync(
 	canonicalPath: string,
 	legacyPath: string
-): Promise<ConfigFileStamp | null> {
-	const canonicalStat = await statIfExistsAsync(canonicalPath);
-	if (canonicalStat) {
+): Promise<{ filePath: string; raw: string } | null> {
+	try {
 		return {
 			filePath: canonicalPath,
-			mtimeMs: canonicalStat.mtimeMs,
-			ctimeMs: canonicalStat.ctimeMs,
-			size: canonicalStat.size,
-			ino: canonicalStat.ino,
+			raw: await readFileRetryingOnEintrAsync(canonicalPath),
 		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+			throw error;
+		}
 	}
-	const legacyStat = await statIfExistsAsync(legacyPath);
-	if (legacyStat) {
+	try {
 		return {
 			filePath: legacyPath,
-			mtimeMs: legacyStat.mtimeMs,
-			ctimeMs: legacyStat.ctimeMs,
-			size: legacyStat.size,
-			ino: legacyStat.ino,
+			raw: await readFileRetryingOnEintrAsync(legacyPath),
 		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+			throw error;
+		}
 	}
 	return null;
 }
@@ -445,14 +412,12 @@ export function watchCueConfigFile(
 		logger.warn(message, 'CueConfig');
 		opts?.onWarning?.(message);
 	};
-	// Compare bytes when stat changes: atomic replacement changes ino/ctimeMs even
-	// if mtimeMs and size are preserved. Caching the full stat stamp lets periodic
-	// reconciliation skip readFile when the file is untouched on disk.
+	// Compare bytes rather than stat stamps: atomic replacement or in-place
+	// writes can preserve mtime/size, and runtime loaded bytes can diverge from
+	// disk even when the file's stat has not changed since the watcher opened.
 	let observed: ReturnType<typeof readCueConfigFile> | undefined;
-	let lastStat: ConfigFileStamp | null | undefined;
 	try {
 		observed = readCueConfigFile(projectRoot);
-		lastStat = observed ? statConfigFileSync(observed.filePath) : null;
 	} catch (error) {
 		lastReadError = String(error);
 		warn(`[CUE] Config health check failed for ${projectRoot}: ${lastReadError}`);
@@ -492,7 +457,6 @@ export function watchCueConfigFile(
 					return;
 				onChange();
 				observed = current;
-				lastStat = current ? statConfigFileSync(current.filePath) : null;
 				reloadPending = false;
 				promptChangePending = false;
 			} catch (error) {
@@ -534,9 +498,9 @@ export function watchCueConfigFile(
 	};
 
 	/**
-	 * Asynchronously checks stat stamps (skipping file reads when unchanged) and
-	 * compares disk YAML with loaded bytes to schedule missed reloads.
-	 * Leaves unchanged content quiet and reports read failures for retry.
+	 * Staggered reconciliation that compares disk YAML bytes against the runtime
+	 * snapshot and schedules missed reloads. Leaves unchanged content quiet and
+	 * reports read failures for retry.
 	 */
 	const reconcile = async (): Promise<void> => {
 		if (torn || reconciling) return;
@@ -560,46 +524,22 @@ export function watchCueConfigFile(
 				}
 			}
 
-			const currentStat = await resolveCueConfigStatAsync(canonicalPath, legacyPath);
+			// On local Windows filesystems, fsp.readFile holds a file handle on a
+			// libuv worker thread while the JS thread may run synchronous atomic
+			// renames (writeCueYamlAtomicSync -> fs.renameSync), causing MoveFileExW
+			// to fail with EPERM. Reading the small local YAML synchronously on the
+			// JS thread closes the handle before any in-process rename can run; POSIX
+			// and Windows network roots (UNC/9P) continue reading asynchronously.
+			const current =
+				process.platform === 'win32' && !networkRoot
+					? readCueConfigFile(projectRoot)
+					: await readCueConfigFileAsync(canonicalPath, legacyPath);
 			if (torn) return;
 
 			const loaded = opts?.getLoadedConfigFile?.();
 			// An installed runtime getter returning undefined means its load failed,
 			// not that the watcher snapshot was successfully consumed.
 			const baseline = opts?.getLoadedConfigFile ? loaded : observed;
-
-			// Fast path: skip reading YAML bytes when the file stat (mtimeMs, ctimeMs,
-			// size, ino) matches our last verified read and no retry/prompt reload is pending.
-			if (
-				!promoted &&
-				!reloadPending &&
-				!promptChangePending &&
-				baseline !== undefined &&
-				lastStat !== undefined
-			) {
-				if (currentStat === null && lastStat === null && baseline === null) {
-					lastReadError = null;
-					return;
-				}
-				if (
-					currentStat !== null &&
-					lastStat !== null &&
-					baseline !== null &&
-					currentStat.filePath === baseline.filePath &&
-					sameConfigStat(currentStat, lastStat)
-				) {
-					lastReadError = null;
-					return;
-				}
-			}
-
-			const current = currentStat
-				? {
-						filePath: currentStat.filePath,
-						raw: await readFileRetryingOnEintrAsync(currentStat.filePath),
-					}
-				: null;
-			if (torn) return;
 
 			lastReadError = null;
 			if (
@@ -610,7 +550,6 @@ export function watchCueConfigFile(
 				current?.filePath === baseline?.filePath &&
 				current?.raw === baseline?.raw
 			) {
-				lastStat = currentStat;
 				return;
 			}
 			if (debounceTimer) return; // Native notification already queued the reload.

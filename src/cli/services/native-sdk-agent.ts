@@ -182,10 +182,13 @@ const NATIVE_TIMEOUT = Symbol('native-timeout');
 const NATIVE_ABORTED = Symbol('native-aborted');
 const NATIVE_TEARDOWN_GRACE_MS = 5_000;
 
-async function withNativeTimeout(
+export async function withNativeTimeout(
 	options: SpawnAgentOptions,
 	run: (options: SpawnAgentOptions) => Promise<AgentResult>
 ): Promise<AgentResult> {
+	if (options.signal?.aborted) {
+		return interruptedResult();
+	}
 	const controller = new AbortController();
 	let resolveAborted!: (value: typeof NATIVE_ABORTED) => void;
 	const abortedResult = new Promise<typeof NATIVE_ABORTED>((resolve) => {

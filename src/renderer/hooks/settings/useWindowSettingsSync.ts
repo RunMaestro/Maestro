@@ -103,6 +103,9 @@ const COMPLEX_EXTERNAL_SETTINGS_KEYS = new Set([
 	'encoreFeatures',
 	'logLevel',
 	'maxLogBuffer',
+	'maxOutputLines',
+	'pianolaAutoFixEnabled',
+	'pianolaAutoWatchNewAgents',
 	'bookmarksCollapsed',
 	'hiddenQuotaAccounts',
 	'hiddenPluginPanels',
@@ -139,15 +142,49 @@ export function useReloadSettingsOnExternalChange(): void {
 		if (!window.maestro?.settings?.onExternalChange) {
 			return;
 		}
-		const cleanup = window.maestro.settings.onExternalChange((change) => {
+		const pendingChanges: Array<{ key: string; value: unknown } | undefined> = [];
+		const applyChange = (change: { key: string; value: unknown } | undefined): boolean => {
 			if (tryApplySingleSettingChange(change)) {
 				logger.debug(`[Settings] Applied external setting update: ${change!.key}`);
+				return true;
+			}
+			return false;
+		};
+		const drainPendingChanges = (): void => {
+			if (pendingChanges.length === 0) return;
+			const queued = pendingChanges.splice(0);
+			let needsFullReload = false;
+			for (const change of queued) {
+				if (!applyChange(change)) {
+					needsFullReload = true;
+				}
+			}
+			if (needsFullReload) {
+				logger.info('[Settings] External settings change detected during hydration, reloading');
+				void loadAllSettings();
+			}
+		};
+		const unsubscribeStore = useSettingsStore.subscribe((state) => {
+			if (state.settingsLoaded) {
+				drainPendingChanges();
+			}
+		});
+		const cleanup = window.maestro.settings.onExternalChange((change) => {
+			if (!useSettingsStore.getState().settingsLoaded) {
+				pendingChanges.push(change);
+				return;
+			}
+			if (applyChange(change)) {
 				return;
 			}
 			logger.info('[Settings] External settings change detected, reloading');
-			loadAllSettings();
+			void loadAllSettings();
 		});
-		return cleanup;
+		return () => {
+			pendingChanges.length = 0;
+			unsubscribeStore();
+			cleanup();
+		};
 	}, []);
 }
 

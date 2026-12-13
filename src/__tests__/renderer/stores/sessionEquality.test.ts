@@ -345,5 +345,45 @@ describe('rightPanelSessionEquality', () => {
 		expect(rightPanelSessionEquality(base, { ...base, activeFileTabId: 'ft-1' })).toBe(false);
 		expect(rightPanelSessionEquality(base, { ...base, cwd: '/other' })).toBe(false);
 		expect(rightPanelSessionEquality(base, { ...base, sshRemoteId: 'remote-1' })).toBe(false);
+		expect(
+			rightPanelSessionEquality(base, {
+				...base,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1', syncHistory: true },
+			})
+		).toBe(false);
+		const withSsh = {
+			...base,
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'r1',
+				syncHistory: false,
+				shareHistoryToProjectDir: false,
+				workingDirOverride: '/remote/a',
+			},
+		};
+		expect(
+			rightPanelSessionEquality(withSsh, {
+				...withSsh,
+				sessionSshRemoteConfig: { ...withSsh.sessionSshRemoteConfig, syncHistory: true },
+			})
+		).toBe(false);
+		expect(
+			rightPanelSessionEquality(withSsh, {
+				...withSsh,
+				sessionSshRemoteConfig: {
+					...withSsh.sessionSshRemoteConfig,
+					shareHistoryToProjectDir: true,
+				},
+			})
+		).toBe(false);
+		expect(
+			rightPanelSessionEquality(withSsh, {
+				...withSsh,
+				sessionSshRemoteConfig: {
+					...withSsh.sessionSshRemoteConfig,
+					workingDirOverride: '/remote/b',
+				},
+			})
+		).toBe(false);
 	});
 });

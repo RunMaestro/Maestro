@@ -63,6 +63,8 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { getPrompt } from '../../../services/promptCache';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
+import { drainThinkingForTab } from './useAgentThinkingListener';
+import { cancelPendingToolUpdates } from './useAgentToolExecutionListener';
 import type {
 	AITab,
 	LogEntry,
@@ -209,7 +211,9 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			}
 
 			// Land everything the finished turn printed BEFORE anything below reads
-			// or extends its transcript. Output is batched for up to a flush
+			// or extends its transcript. Drain any 120ms-batched thinking chunks and
+			// cancel pending throttled tool progress updates first so neither can
+			// fire across the turn-end boundary. Output is batched for up to a flush
 			// interval, and a `--print` run emits its whole reply on the final
 			// result, an instant before this exit. Without the flush the reply is
 			// still in the buffer when the reducer below appends the NEXT queued
@@ -218,6 +222,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			// behind it looks stalled. It also left the toast and synopsis quoting
 			// the reply before last. (Issue #1022 added the flush further down,
 			// ahead of the spawn, which is after the card is already in place.)
+			if (isFromAi) {
+				drainThinkingForTab(actualSessionId, tabIdFromSession);
+				cancelPendingToolUpdates(actualSessionId, tabIdFromSession);
+			}
 			deps.batchedUpdater.flushNow();
 
 			if (isFromAi && tabIdFromSession) {

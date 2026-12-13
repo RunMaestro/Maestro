@@ -216,6 +216,26 @@ describe('store I/O', () => {
 			).rejects.toBeInstanceOf(StoreWriteError);
 		});
 
+		it('refuses a newer schema marker in the middle of a large conf-layout file outside head/tail 512-byte windows', async () => {
+			const padding = 'x'.repeat(800);
+			const large = {
+				leadingPadding: padding,
+				[STORE_SCHEMA_KEY]: 4,
+				trailingPadding: padding,
+				sessions: [{ id: 'a' }],
+			};
+			const text = JSON.stringify(large, null, '\t');
+			const markerOffset = text.indexOf(STORE_SCHEMA_KEY);
+			expect(markerOffset).toBeGreaterThan(512);
+			expect(Buffer.byteLength(text, 'utf-8') - markerOffset).toBeGreaterThan(512);
+			fs.writeFileSync(sessionsFile, text);
+
+			await expect(
+				writeStoreDocument(sessionsFile, { sessions: [{ id: 'a' }] })
+			).rejects.toBeInstanceOf(StoreWriteError);
+			expect(fs.readFileSync(sessionsFile, 'utf-8')).toBe(text);
+		});
+
 		it('falls back to full read for a large non-conf minified file with marker at the end', async () => {
 			const large = {
 				sessions: Array.from({ length: 40 }, (_, i) => ({

@@ -903,4 +903,35 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		clients.set('cli', { ...createMockClient('cli'), cliAuthenticated: true });
 		expect(service.hasNonBridgeClients()).toBe(true);
 	});
+
+	it('keeps hasNonBridgeClients true during a disconnected legacy client resume grace window while returning false for bridge-only clients', () => {
+		vi.useFakeTimers();
+		try {
+			// Bridge-only client connect/disconnect never activates non-bridge grace.
+			const bridge: WebClientInfo = { ...createMockClient('bridge-1'), bridgeClient: true };
+			clients.set('bridge-1', bridge);
+			service.noteClientConnected(bridge);
+			expect(service.hasNonBridgeClients()).toBe(false);
+			clients.delete('bridge-1');
+			service.noteClientDisconnected(bridge);
+			expect(service.hasNonBridgeClients()).toBe(false);
+
+			// Legacy client connects and disconnects while a bridge client stays connected.
+			clients.set('bridge-1', bridge);
+			const legacy = createMockClient('legacy-1');
+			clients.set('legacy-1', legacy);
+			service.noteClientConnected(legacy);
+			expect(service.hasNonBridgeClients()).toBe(true);
+
+			clients.delete('legacy-1');
+			service.noteClientDisconnected(legacy);
+			expect(service.hasNonBridgeClients()).toBe(true);
+
+			// Once the 10-minute resume grace window elapses, non-bridge grace expires even with bridge open.
+			vi.advanceTimersByTime(RESUME_GRACE_WINDOW_MS + 1);
+			expect(service.hasNonBridgeClients()).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

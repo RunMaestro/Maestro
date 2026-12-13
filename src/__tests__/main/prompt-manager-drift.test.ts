@@ -205,4 +205,45 @@ describe('prompt-manager drift detection', () => {
 		expect(arePromptsInitialized()).toBe(true);
 		await init;
 	});
+
+	it('keeps afterLoad migration behind the same readiness promise without deadlocking', async () => {
+		const targetId = CORE_PROMPTS[0].id;
+		await withMockedFs({
+			bundledContents: { [targetId]: '# bundled\n' },
+			bundledFallback: '# default\n',
+			storedCustomizations: {},
+		});
+
+		const { initializePrompts, waitForPromptsReady, getPrompt, arePromptsInitialized } =
+			await import('../../main/prompt-manager');
+
+		let releaseMigration!: () => void;
+		const migrationStarted = new Promise<void>((resolve) => {
+			void initializePrompts(async ({ getPrompt: readPrompt, savePrompt: writePrompt }) => {
+				const current = readPrompt(targetId);
+				resolve();
+				await new Promise<void>((done) => {
+					releaseMigration = done;
+				});
+				await writePrompt(targetId, `${current}\n## Migrated`);
+			});
+		});
+
+		await migrationStarted;
+		expect(arePromptsInitialized()).toBe(false);
+
+		let waiterResolved = false;
+		const waiter = waitForPromptsReady().then(() => {
+			waiterResolved = true;
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(waiterResolved).toBe(false);
+
+		releaseMigration();
+		await waiter;
+		expect(waiterResolved).toBe(true);
+		expect(arePromptsInitialized()).toBe(true);
+		expect(getPrompt(targetId)).toContain('## Migrated');
+	});
 });

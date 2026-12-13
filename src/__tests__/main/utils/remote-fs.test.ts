@@ -201,16 +201,27 @@ describe('remote-fs', () => {
 			expect(cmd).not.toMatch(/while IFS= read/);
 		});
 
-		it('classifies symlink targets (directory, file, broken) in a single round trip', async () => {
+		it('classifies symlink targets (directory, file, broken) in a single round trip and leaves unmatched symlinks unclassified', async () => {
 			const stdout =
-				'dir-link@\nfile-link@\nbroken-link@\nplain.txt\n__SYMDIR__\nD dir-link\nF file-link\n';
+				'dir-link@\nfile-link@\nbroken-link@\nunmatched-link@\nplain.txt\n__SYMDIR__\nD dir-link\nF file-link\nB broken-link\n';
 			const result = await readDirRemote('/some/dir', baseConfig, depsOk(stdout));
 			expect(result.success).toBe(true);
 			expect(result.data).toEqual([
 				{ name: 'dir-link', isDirectory: true, isSymlink: true, symlinkTarget: 'directory' },
 				{ name: 'file-link', isDirectory: false, isSymlink: true, symlinkTarget: 'file' },
 				{ name: 'broken-link', isDirectory: false, isSymlink: true, symlinkTarget: 'broken' },
+				{ name: 'unmatched-link', isDirectory: false, isSymlink: true },
 				{ name: 'plain.txt', isDirectory: false, isSymlink: false },
+			]);
+		});
+
+		it('preserves trailing spaces in symlink names without trimming', async () => {
+			const stdout = 'spaced dir @\nspaced file @\n__SYMDIR__\nD spaced dir \nF spaced file \n';
+			const result = await readDirRemote('/some/dir', baseConfig, depsOk(stdout));
+			expect(result.success).toBe(true);
+			expect(result.data).toEqual([
+				{ name: 'spaced dir ', isDirectory: true, isSymlink: true, symlinkTarget: 'directory' },
+				{ name: 'spaced file ', isDirectory: false, isSymlink: true, symlinkTarget: 'file' },
 			]);
 		});
 
@@ -470,6 +481,26 @@ describe('remote-fs', () => {
 			expect(remoteCommand).toContain("-path './.maestro'");
 			// File cap is enforced server-side in awk (allowing cap+1 to detect overflow).
 			expect(remoteCommand).toContain('if (fc <= 1000)');
+		});
+
+		it('applies maxFiles + 1 cap before running stat when both withSizes and maxFiles are set', async () => {
+			const deps = depsOk('__MAESTRO_FIND_V2__\n');
+
+			await listTreeRemote(
+				'/project',
+				{ maxDepth: 5, maxFiles: 200, withSizes: true },
+				baseConfig,
+				deps
+			);
+
+			const call = (deps.execSsh as any).mock.calls[0][1];
+			const remoteCommand = call[call.length - 1] as string;
+			// `find` itself must NOT invoke `-exec stat` when capped; awk caps before stat runs.
+			expect(remoteCommand).not.toContain('-exec stat -L');
+			const awkIdx = remoteCommand.indexOf('if (fc <= 200)');
+			const statIdx = remoteCommand.indexOf('stat -L "$__o" "$__f"');
+			expect(awkIdx).toBeGreaterThan(-1);
+			expect(statIdx).toBeGreaterThan(awkIdx);
 		});
 
 		it('parses single-pass V2 output with directories, files, sizes, and truncation', async () => {

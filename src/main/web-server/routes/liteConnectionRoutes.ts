@@ -14,7 +14,6 @@ import { registerAssetCompression } from '../asset-compression';
 
 /** Use private immutable caching on admission-gated mounts so shared edge proxies never cache gated assets. */
 const PRIVATE_IMMUTABLE_ASSET_CACHE_CONTROL = 'private, max-age=31536000, immutable';
-const ICONS_CACHE_CONTROL = 'public, max-age=86400';
 
 import { StaticRoutes } from './staticRoutes';
 
@@ -134,24 +133,11 @@ export function registerLiteConnectionRoutes(
 		}
 		const iconsDir = options.webAssetsPath ? path.join(options.webAssetsPath, 'icons') : null;
 		if (iconsDir && existsSync(iconsDir)) {
-			await scope.register(async (iconScope) => {
-				iconScope.addHook('onSend', async (_request, reply, payload) => {
-					if (
-						!mayCacheAssetResponse(reply.statusCode) &&
-						reply.getHeader('Cache-Control') === ICONS_CACHE_CONTROL
-					) {
-						reply.header('Cache-Control', ERROR_RESPONSE_CACHE_CONTROL);
-					}
-					return payload;
-				});
-				await iconScope.register(fastifyStatic, {
-					root: iconsDir,
-					prefix: CONNECT_PATH + '/icons/',
-					decorateReply: false,
-					setHeaders: (reply) => {
-						reply.header('Cache-Control', ICONS_CACHE_CONTROL);
-					},
-				});
+			await scope.register(fastifyStatic, {
+				root: iconsDir,
+				prefix: CONNECT_PATH + '/icons/',
+				decorateReply: false,
+				cacheControl: false,
 			});
 		}
 		new StaticRoutes(token, options.webAssetsPath, options.webDesktopPath, token).registerRoutes(

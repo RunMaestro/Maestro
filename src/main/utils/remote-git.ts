@@ -32,6 +32,12 @@ export interface RemoteGitOptions {
 	timeout?: number;
 	/** Extra environment for the remote git, merged over the remote's `remoteEnv` */
 	env?: Record<string, string>;
+	/**
+	 * Retry once if the OpenSSH ControlMaster socket is stale.
+	 * Defaults to `false` so arbitrary git mutations are never replayed.
+	 * Pass `true` only for idempotent read-only git queries.
+	 */
+	retryOnStale?: boolean;
 }
 
 /**
@@ -58,44 +64,48 @@ export async function execGitRemote(
 	args: string[],
 	options: RemoteGitOptions
 ): Promise<ExecResult> {
-	const { sshRemote, remoteCwd, timeout, env } = options;
+	const { sshRemote, remoteCwd, timeout, env, retryOnStale } = options;
 
 	if (!remoteCwd) {
 		logger.warn('No remote working directory specified for git command', LOG_CONTEXT);
 	}
 
-	return withSshControlPool(sshRemote, async (controlPath) => {
-		// Build the remote command options (skip nvm/fnm scan: git does not live in nvm)
-		const remoteOptions: RemoteCommandOptions = {
-			command: 'git',
-			args,
-			cwd: remoteCwd,
-			// Pass any remote environment variables from the SSH config
-			env: env ? { ...(sshRemote.remoteEnv ?? {}), ...env } : sshRemote.remoteEnv,
-			includeNodeVersionManagers: false,
-			...(controlPath ? { controlPath } : {}),
-		};
-
-		// Build the SSH command
-		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-
-		logger.debug(`Executing remote git command: ${args.join(' ')}`, LOG_CONTEXT, {
-			host: sshRemote.host,
-			cwd: remoteCwd,
-		});
-
-		// Execute the SSH command
-		const result = await execSshCommand(sshRemote, sshCommand, timeout ? { timeout } : undefined);
-
-		if (result.exitCode !== 0) {
-			logger.debug(`Remote git command failed: ${result.stderr}`, LOG_CONTEXT, {
-				exitCode: result.exitCode,
+	return withSshControlPool(
+		sshRemote,
+		async (controlPath) => {
+			// Build the remote command options (skip nvm/fnm scan: git does not live in nvm)
+			const remoteOptions: RemoteCommandOptions = {
+				command: 'git',
 				args,
-			});
-		}
+				cwd: remoteCwd,
+				// Pass any remote environment variables from the SSH config
+				env: env ? { ...(sshRemote.remoteEnv ?? {}), ...env } : sshRemote.remoteEnv,
+				includeNodeVersionManagers: false,
+				...(controlPath ? { controlPath } : {}),
+			};
 
-		return result;
-	});
+			// Build the SSH command
+			const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
+
+			logger.debug(`Executing remote git command: ${args.join(' ')}`, LOG_CONTEXT, {
+				host: sshRemote.host,
+				cwd: remoteCwd,
+			});
+
+			// Execute the SSH command
+			const result = await execSshCommand(sshRemote, sshCommand, timeout ? { timeout } : undefined);
+
+			if (result.exitCode !== 0) {
+				logger.debug(`Remote git command failed: ${result.stderr}`, LOG_CONTEXT, {
+					exitCode: result.exitCode,
+					args,
+				});
+			}
+
+			return result;
+		},
+		{ retryOnStale: retryOnStale === true }
+	);
 }
 
 /**
@@ -196,15 +206,16 @@ export async function execGit(
 	localCwd: string,
 	sshRemote?: SshRemoteConfig | null,
 	remoteCwd?: string,
-	options: { timeout?: number; env?: Record<string, string> } = {}
+	options: { timeout?: number; env?: Record<string, string>; retryOnStale?: boolean } = {}
 ): Promise<ExecResult> {
-	const { timeout, env } = options;
+	const { timeout, env, retryOnStale } = options;
 	if (sshRemote) {
 		return execGitRemote(args, {
 			sshRemote,
 			remoteCwd,
 			...(timeout ? { timeout } : {}),
 			...(env ? { env } : {}),
+			...(retryOnStale ? { retryOnStale } : {}),
 		});
 	}
 
@@ -293,6 +304,7 @@ export async function execGitReadOnly(
 					pending: execGit(capturedArgs, localCwd, sshRemote, remoteCwd, {
 						timeout: timeoutMs,
 						env: NO_OPTIONAL_LOCKS_ENV,
+						retryOnStale: true,
 					}),
 				};
 			})
@@ -324,6 +336,19 @@ export interface RemoteShellOptions {
 	env?: Record<string, string>;
 	/** Timeout in milliseconds for the whole SSH invocation */
 	timeoutMs?: number;
+	/**
+	 * Whether to run the dynamic Node version-manager PATH scan (`nvm`/`fnm`).
+	 * Defaults to `true` so user-authored scripts (such as worktree setup
+	 * scripts running `npm ci`) keep nvm/fnm on PATH. Pass `false` explicitly
+	 * at system-only probe callers.
+	 */
+	includeNodeVersionManagers?: boolean;
+	/**
+	 * Retry once if the OpenSSH ControlMaster socket is stale.
+	 * Defaults to `false` so arbitrary shell mutations are never replayed.
+	 * Pass `true` only for idempotent read-only shell probes.
+	 */
+	retryOnStale?: boolean;
 }
 
 /**
@@ -331,7 +356,7 @@ export interface RemoteShellOptions {
  *
  * @param shellCommand The shell command to execute on the remote
  * @param sshRemote SSH remote configuration
- * @param options Optional remote cwd, extra env, and timeout
+ * @param options Optional remote cwd, extra env, timeout, PATH scan, and stale-socket retry
  * @returns Execution result
  */
 export async function execShellRemote(
@@ -345,34 +370,43 @@ export async function execShellRemote(
 		? { ...(sshRemote.remoteEnv ?? {}), ...options.env }
 		: sshRemote.remoteEnv;
 
-	return withSshControlPool(sshRemote, async (controlPath) => {
-		const remoteOptions: RemoteCommandOptions = {
-			command: 'sh',
-			args: ['-c', shellCommand],
-			cwd: options?.cwd,
-			env: mergedEnv,
-			includeNodeVersionManagers: false,
-			...(controlPath ? { controlPath } : {}),
-		};
+	return withSshControlPool(
+		sshRemote,
+		async (controlPath) => {
+			const remoteOptions: RemoteCommandOptions = {
+				command: 'sh',
+				args: ['-c', shellCommand],
+				cwd: options?.cwd,
+				env: mergedEnv,
+				includeNodeVersionManagers: options?.includeNodeVersionManagers ?? true,
+				...(controlPath ? { controlPath } : {}),
+			};
 
-		const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
-		return execSshCommand(
-			sshRemote,
-			sshCommand,
-			options?.timeoutMs ? { timeout: options.timeoutMs } : undefined
-		);
-	});
+			const sshCommand = await buildSshCommand(sshRemote, remoteOptions);
+			return execSshCommand(
+				sshRemote,
+				sshCommand,
+				options?.timeoutMs ? { timeout: options.timeoutMs } : undefined
+			);
+		},
+		{ retryOnStale: options?.retryOnStale === true }
+	);
 }
 
 /**
- * Backwards-compatible wrapper for the many callers below that only need a
- * bare remote shell command with no cwd, env, or timeout.
+ * Internal wrapper for system-only remote shell probes in this module.
+ * Explicitly skips Node version-manager PATH scanning (`nvm`/`fnm`) and lets
+ * read-only callers opt in to `retryOnStale`.
  */
 async function execRemoteShellCommand(
 	shellCommand: string,
-	sshRemote: SshRemoteConfig
+	sshRemote: SshRemoteConfig,
+	options?: { retryOnStale?: boolean }
 ): Promise<ExecResult> {
-	return execShellRemote(shellCommand, sshRemote);
+	return execShellRemote(shellCommand, sshRemote, {
+		includeNodeVersionManagers: false,
+		retryOnStale: options?.retryOnStale === true,
+	});
 }
 
 /**
@@ -417,7 +451,7 @@ export async function worktreeInfoRemote(
 		'printf "OK\\n%s\\n%s\\n%s\\n%s\\n" "$gdir" "$gcommon" "$branch" "$root"',
 	].join('\n');
 
-	const result = await execRemoteShellCommand(probeScript, sshRemote);
+	const result = await execRemoteShellCommand(probeScript, sshRemote, { retryOnStale: true });
 
 	if (result.exitCode !== 0) {
 		return {
@@ -501,6 +535,7 @@ async function findRemoteWorktreeForBranch(
 	const result = await execGitRemote(['worktree', 'list', '--porcelain'], {
 		sshRemote,
 		remoteCwd: mainRepoCwd,
+		retryOnStale: true,
 	});
 	if (result.exitCode !== 0) return null;
 	const existingPath = parseWorktreePathForBranch(result.stdout, branchName, {
@@ -509,7 +544,8 @@ async function findRemoteWorktreeForBranch(
 	if (!existingPath) return null;
 	const existsResult = await execRemoteShellCommand(
 		`test -d '${existingPath}' && echo EXISTS || echo MISSING`,
-		sshRemote
+		sshRemote,
+		{ retryOnStale: true }
 	);
 	if (existsResult.exitCode !== 0 || !existsResult.stdout.includes('EXISTS')) {
 		return null;
@@ -539,7 +575,8 @@ export async function worktreeSetupRemote(
 	// Check if worktree path is inside the main repo (nested worktree)
 	const checkNestedResult = await execRemoteShellCommand(
 		`realpath '${mainRepoCwd}' && realpath --canonicalize-missing '${worktreePath}'`,
-		sshRemote
+		sshRemote,
+		{ retryOnStale: true }
 	);
 
 	if (checkNestedResult.exitCode === 0) {
@@ -563,7 +600,8 @@ export async function worktreeSetupRemote(
 	// Check if worktree path already exists
 	const existsResult = await execRemoteShellCommand(
 		`test -d '${worktreePath}' && echo "EXISTS" || echo "NOT_EXISTS"`,
-		sshRemote
+		sshRemote,
+		{ retryOnStale: true }
 	);
 
 	if (existsResult.exitCode !== 0) {
@@ -580,13 +618,15 @@ export async function worktreeSetupRemote(
 		const worktreeInfo = await execGitRemote(['rev-parse', '--is-inside-work-tree'], {
 			sshRemote,
 			remoteCwd: worktreePath,
+			retryOnStale: true,
 		});
 
 		if (worktreeInfo.exitCode !== 0) {
 			// Path exists but isn't a git repo - check if empty
 			const lsResult = await execRemoteShellCommand(
 				`ls -A '${worktreePath}' 2>/dev/null | head -1`,
-				sshRemote
+				sshRemote,
+				{ retryOnStale: true }
 			);
 
 			if (lsResult.exitCode === 0 && lsResult.stdout.trim() === '') {
@@ -610,18 +650,21 @@ export async function worktreeSetupRemote(
 		const gitCommonDirResult = await execGitRemote(['rev-parse', '--git-common-dir'], {
 			sshRemote,
 			remoteCwd: worktreePath,
+			retryOnStale: true,
 		});
 
 		const mainGitDirResult = await execGitRemote(['rev-parse', '--git-dir'], {
 			sshRemote,
 			remoteCwd: mainRepoCwd,
+			retryOnStale: true,
 		});
 
 		if (gitCommonDirResult.exitCode === 0 && mainGitDirResult.exitCode === 0) {
 			// Compare normalized paths on remote
 			const compareResult = await execRemoteShellCommand(
 				`test "$(cd '${worktreePath}' && cd '${gitCommonDirResult.stdout.trim()}' && pwd)" = "$(cd '${mainRepoCwd}' && cd '${mainGitDirResult.stdout.trim()}' && pwd)" && echo "SAME" || echo "DIFFERENT"`,
-				sshRemote
+				sshRemote,
+				{ retryOnStale: true }
 			);
 
 			if (compareResult.stdout.trim() === 'DIFFERENT') {
@@ -639,6 +682,7 @@ export async function worktreeSetupRemote(
 		const currentBranchResult = await execGitRemote(['rev-parse', '--abbrev-ref', 'HEAD'], {
 			sshRemote,
 			remoteCwd: worktreePath,
+			retryOnStale: true,
 		});
 
 		const currentBranch =
@@ -661,6 +705,7 @@ export async function worktreeSetupRemote(
 	const branchExistsResult = await execGitRemote(['rev-parse', '--verify', branchName], {
 		sshRemote,
 		remoteCwd: mainRepoCwd,
+		retryOnStale: true,
 	});
 
 	const branchExists = branchExistsResult.exitCode === 0;
@@ -762,6 +807,7 @@ export async function worktreeCheckoutRemote(
 	const statusResult = await execGitRemote(['status', '--porcelain'], {
 		sshRemote,
 		remoteCwd: worktreePath,
+		retryOnStale: true,
 	});
 
 	if (statusResult.exitCode !== 0) {
@@ -790,6 +836,7 @@ export async function worktreeCheckoutRemote(
 	const branchExistsResult = await execGitRemote(['rev-parse', '--verify', branchName], {
 		sshRemote,
 		remoteCwd: worktreePath,
+		retryOnStale: true,
 	});
 
 	const branchExists = branchExistsResult.exitCode === 0;
@@ -875,7 +922,8 @@ export async function resolveWorktreePathsRemote(
 	// pwd -P follows symlinks without depending on GNU realpath flags.
 	const result = await execShellRemote(
 		`(cd -P -- ${shellEscapeRemotePath(cwd)} && pwd -P) && (cd -P -- ${shellEscapeRemotePath(basePath)} && pwd -P)`,
-		sshRemote
+		sshRemote,
+		{ includeNodeVersionManagers: false, retryOnStale: true }
 	);
 	if (result.exitCode !== 0) {
 		return {
@@ -947,7 +995,10 @@ else
 	fi
 fi
 done`;
-		const resolved = await execShellRemote(probe, sshRemote);
+		const resolved = await execShellRemote(probe, sshRemote, {
+			includeNodeVersionManagers: false,
+			retryOnStale: true,
+		});
 		const resolvedAliases = resolved.stdout.split('\0').slice(0, -1);
 		if (
 			resolved.exitCode !== 0 ||
@@ -998,6 +1049,7 @@ export async function listWorktreesRemote(
 	const result = await execGitRemote(['worktree', 'list', '--porcelain'], {
 		sshRemote,
 		remoteCwd: cwd,
+		retryOnStale: true,
 	});
 
 	if (result.exitCode !== 0) {
@@ -1081,6 +1133,7 @@ export async function getRepoRootRemote(
 	const result = await execGitRemote(['rev-parse', '--show-toplevel'], {
 		sshRemote,
 		remoteCwd: cwd,
+		retryOnStale: true,
 	});
 
 	if (result.exitCode !== 0) {

@@ -8,15 +8,16 @@ import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../../helpers/mockSession';
 import type { Session, TerminalTab } from '../../../../renderer/types';
 
-function makeTerminalTab(id: string): TerminalTab {
+function makeTerminalTab(id: string, overrides: Partial<TerminalTab> = {}): TerminalTab {
 	return {
 		id,
 		name: null,
 		shellType: 'zsh',
-		pid: 123,
+		pid: 0,
 		cwd: '/repo',
 		createdAt: 1,
-		state: 'idle',
+		state: 'exited',
+		...overrides,
 	};
 }
 
@@ -93,9 +94,51 @@ describe('useTerminalMounting', () => {
 		// Tiled session s-0 and active session s-7 are protected from eviction.
 		expect(result.current.mountedTerminalSessionIds).toContain('s-0');
 		expect(result.current.mountedTerminalSessionIds).toContain(sessions[sessions.length - 1].id);
-		// Oldest non-tiled sessions s-1 and s-2 were evicted LRU.
+		// Oldest non-tiled dormant/exited sessions s-1 and s-2 were evicted LRU.
 		expect(result.current.mountedTerminalSessionIds).not.toContain('s-1');
 		expect(result.current.mountedTerminalSessionIds).not.toContain('s-2');
+	});
+
+	it('never evicts background sessions with a live or starting PTY', () => {
+		const sessions: Session[] = [];
+		for (let i = 0; i < MAX_MOUNTED_TERMINAL_SESSIONS + 3; i++) {
+			const id = `live-${i}`;
+			let tabOverrides: Partial<TerminalTab> = { pid: 0, state: 'exited' };
+			if (i === 0) {
+				// Live PTY by PID
+				tabOverrides = { pid: 4321, state: 'idle' };
+			} else if (i === 1) {
+				// Live ConPTY with pid 0 but ptyInitialized true
+				tabOverrides = { pid: 0, ptyInitialized: true, state: 'idle' };
+			} else if (i === 2) {
+				// Running/starting state
+				tabOverrides = { pid: 0, state: 'starting' as TerminalTab['state'] };
+			}
+			sessions.push(
+				makeSessionWithTerminal(id, {
+					terminalTabs: [makeTerminalTab(`${id}-t1`, tabOverrides)],
+				})
+			);
+		}
+		useSessionStore.setState({ sessions, activeSessionId: sessions[0].id } as any);
+
+		const { result, rerender } = renderHook(({ active }) => useTerminalMounting(active), {
+			initialProps: { active: sessions[0] as Session | null },
+		});
+		for (let i = 1; i < sessions.length; i++) {
+			rerender({ active: sessions[i] });
+		}
+
+		// Live/starting PTY sessions (live-0, live-1, live-2) are all preserved.
+		expect(result.current.mountedTerminalSessionIds).toContain('live-0');
+		expect(result.current.mountedTerminalSessionIds).toContain('live-1');
+		expect(result.current.mountedTerminalSessionIds).toContain('live-2');
+		// Active session is preserved.
+		expect(result.current.mountedTerminalSessionIds).toContain(sessions[sessions.length - 1].id);
+		// Dormant/exited oldest sessions (live-3, live-4, live-5) were evicted instead.
+		expect(result.current.mountedTerminalSessionIds).not.toContain('live-3');
+		expect(result.current.mountedTerminalSessionIds).not.toContain('live-4');
+		expect(result.current.mountedTerminalSessionIds).not.toContain('live-5');
 	});
 
 	it('evicts sessions deleted from sessionStore and sessions whose terminal tabs are all closed', () => {

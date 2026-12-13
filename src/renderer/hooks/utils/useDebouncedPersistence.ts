@@ -345,11 +345,16 @@ function getPreparedSession(session: Session): Session {
 	return prepared;
 }
 
+// WeakMap cache of fileTree-stripped copies keyed by immutable Session identity
+// so repeated baseline snapshots reuse the exact same stripped object reference.
+const strippedSessionCache = new WeakMap<Session, Session>();
+
 /**
  * Strip heavy non-persisted file-tree caches before storing a session in
  * `previouslyPersistedRef` or `peerBaselinesRef` so persistence baselines never
  * pin evicted 100K-node `fileTree` arrays in RAM. Returns the original reference
- * untouched when no heavy file-tree fields are populated (zero allocation).
+ * untouched when no heavy file-tree fields are populated (zero allocation), and
+ * reuses the same stripped copy for the same immutable session reference.
  */
 function stripHeavyFileTreeFields(session: Session): Session {
 	if (
@@ -359,12 +364,15 @@ function stripHeavyFileTreeFields(session: Session): Session {
 	) {
 		return session;
 	}
+	const cached = strippedSessionCache.get(session);
+	if (cached) return cached;
 	const stripped: Session = {
 		...session,
 		fileTree: [],
 		fileTreeStats: undefined,
 		fileTreeLoadingProgress: undefined,
 	};
+	strippedSessionCache.set(session, stripped);
 	// Share any cached prepared projection with the stripped baseline copy so
 	// `getPreparedSession(stripped)` remains an O(1) cache hit.
 	const desktopCached = desktopPreparedSessionCache.get(session);
@@ -549,23 +557,40 @@ export function useDebouncedPersistence(
 	// is a WeakMap, evicted fileTrees are GC-eligible the moment the store drops
 	// the old Session reference, while unchanged live sessions still match in O(1).
 	const cleanOriginalsRef = useRef(new WeakMap<Session, Session>());
-	const captureBaselineSnapshot = useCallback((sessions: Session[]): Session[] => {
-		let changed = false;
-		const stripped = sessions.map((session) => {
-			const clean = stripHeavyFileTreeFields(session);
-			if (clean !== session) {
-				changed = true;
-				cleanOriginalsRef.current.set(session, clean);
-			}
-			return clean;
-		});
-		return changed ? stripped : sessions;
+	const getOrStripBaselineSession = useCallback((session: Session): Session => {
+		const existing = cleanOriginalsRef.current.get(session);
+		if (existing) return existing;
+		const clean = stripHeavyFileTreeFields(session);
+		if (clean !== session) {
+			cleanOriginalsRef.current.set(session, clean);
+		}
+		return clean;
 	}, []);
-	// If loading finished before the subscription mounted, retain that tree only
-	// long enough to express a first-flush deletion through setMany.
-	const mountedSessionsRef = useRef<Session[] | null>(
-		useSessionStore.getState().sessionsReadOk ? captureBaselineSnapshot(sessionsRef.current) : null
+	const captureBaselineSnapshot = useCallback(
+		(sessions: Session[]): Session[] => {
+			let changed = false;
+			const stripped = sessions.map((session) => {
+				const clean = getOrStripBaselineSession(session);
+				if (clean !== session) {
+					changed = true;
+				}
+				return clean;
+			});
+			return changed ? stripped : sessions;
+		},
+		[getOrStripBaselineSession]
 	);
+	// If loading finished before the subscription mounted, retain that tree only
+	// long enough to express a first-flush deletion through setMany. Initialize
+	// lazily once so re-renders never re-run captureBaselineSnapshot.
+	const mountedSessionsInitializedRef = useRef(false);
+	const mountedSessionsRef = useRef<Session[] | null>(null);
+	if (!mountedSessionsInitializedRef.current) {
+		mountedSessionsInitializedRef.current = true;
+		if (useSessionStore.getState().sessionsReadOk) {
+			mountedSessionsRef.current = captureBaselineSnapshot(sessionsRef.current);
+		}
+	}
 	// Restoring a session repairs its in-memory shape. Those repaired objects are
 	// not durable yet, so the first incremental flush must include the whole tree.
 	const startupBaselineNeedsFullFlushRef = useRef(false);
@@ -1011,159 +1036,164 @@ export function useDebouncedPersistence(
 	const applyBaselineSwapRef = useRef<
 		((detail: SessionPersistenceBaselineSwapDetail) => void) | null
 	>(null);
-	const applyBaselineSwap = useCallback((detail: SessionPersistenceBaselineSwapDetail) => {
-		const hasCandidates = (detail.candidates?.size ?? 0) > 0;
-		const hasRemovals = (detail.removedSessions?.size ?? 0) > 0;
-		if (!hasCandidates && !hasRemovals) return;
-		// Never silently drop hydrate/peer-sync baseline swaps while a flush is in flight:
-		// queue them so they apply right after the flush settles instead of leaving
-		// previouslyPersistedRef stale with empty logs.
-		if (flushingRef.current && detail.mode !== 'dehydrate') {
-			pendingBaselineSwapsRef.current.push(detail);
-			return;
-		}
-		if (
-			flushingRef.current ||
-			attemptedSessionsRef.current !== null ||
-			uncertainBaselineRef.current !== null ||
-			!previouslyPersistedRef.current
-		) {
-			return;
-		}
-		if (
-			detail.mode === 'dehydrate' &&
-			startupBaselineNeedsFullFlushRef.current &&
-			!isWebDesktop()
-		) {
-			return;
-		}
-		const cleanSet = new Set(previouslyPersistedRef.current);
-		const prevById = isWebDesktop()
-			? new Map(previouslyPersistedRef.current.map((session) => [session.id, session]))
-			: null;
-		const acceptedByPersisted = new Map<Session, Session>();
-		if (detail.candidates) {
-			for (const [before, after] of detail.candidates) {
-				const mappedBefore = cleanOriginalsRef.current.get(before);
-				let persistedMatch: Session | undefined = cleanSet.has(before)
-					? before
-					: mappedBefore && cleanSet.has(mappedBefore)
-						? mappedBefore
-						: undefined;
-				if (!persistedMatch && prevById) {
-					const candidatePrev = prevById.get(before.id);
-					if (
-						candidatePrev &&
-						!hasRemotePersistedDiff(getPreparedSession(before), getPreparedSession(candidatePrev))
-					) {
-						persistedMatch = candidatePrev;
-					}
-				}
-				if (!persistedMatch) continue;
-				const cleanAfter = stripHeavyFileTreeFields(after);
-				if (cleanAfter !== after) cleanOriginalsRef.current.set(after, cleanAfter);
-				acceptedByPersisted.set(persistedMatch, cleanAfter);
-				detail.accepted?.set(before, after);
+	const applyBaselineSwap = useCallback(
+		(detail: SessionPersistenceBaselineSwapDetail) => {
+			const hasCandidates = (detail.candidates?.size ?? 0) > 0;
+			const hasRemovals = (detail.removedSessions?.size ?? 0) > 0;
+			if (!hasCandidates && !hasRemovals) return;
+			// Never silently drop hydrate/peer-sync baseline swaps while a flush is in flight:
+			// queue them so they apply right after the flush settles instead of leaving
+			// previouslyPersistedRef stale with empty logs.
+			if (flushingRef.current && detail.mode !== 'dehydrate') {
+				pendingBaselineSwapsRef.current.push(detail);
+				return;
 			}
-		}
-		const cleanRemoved = new Set<Session>();
-		if (detail.removedSessions) {
-			for (const removed of detail.removedSessions) {
-				const mappedRemoved = cleanOriginalsRef.current.get(removed);
-				if (cleanSet.has(removed)) {
-					cleanRemoved.add(removed);
-				} else if (mappedRemoved && cleanSet.has(mappedRemoved)) {
-					cleanRemoved.add(mappedRemoved);
-				} else if (prevById) {
-					const candidatePrev = prevById.get(removed.id);
-					if (
-						candidatePrev &&
-						!hasRemotePersistedDiff(getPreparedSession(removed), getPreparedSession(candidatePrev))
-					) {
-						cleanRemoved.add(candidatePrev);
+			if (
+				flushingRef.current ||
+				attemptedSessionsRef.current !== null ||
+				uncertainBaselineRef.current !== null ||
+				!previouslyPersistedRef.current
+			) {
+				return;
+			}
+			if (
+				detail.mode === 'dehydrate' &&
+				startupBaselineNeedsFullFlushRef.current &&
+				!isWebDesktop()
+			) {
+				return;
+			}
+			const cleanSet = new Set(previouslyPersistedRef.current);
+			const prevById = isWebDesktop()
+				? new Map(previouslyPersistedRef.current.map((session) => [session.id, session]))
+				: null;
+			const acceptedByPersisted = new Map<Session, Session>();
+			if (detail.candidates) {
+				for (const [before, after] of detail.candidates) {
+					const mappedBefore = cleanOriginalsRef.current.get(before);
+					let persistedMatch: Session | undefined = cleanSet.has(before)
+						? before
+						: mappedBefore && cleanSet.has(mappedBefore)
+							? mappedBefore
+							: undefined;
+					if (!persistedMatch && prevById) {
+						const candidatePrev = prevById.get(before.id);
+						if (
+							candidatePrev &&
+							!hasRemotePersistedDiff(getPreparedSession(before), getPreparedSession(candidatePrev))
+						) {
+							persistedMatch = candidatePrev;
+						}
 					}
+					if (!persistedMatch) continue;
+					const cleanAfter = getOrStripBaselineSession(after);
+					acceptedByPersisted.set(persistedMatch, cleanAfter);
+					detail.accepted?.set(before, after);
 				}
 			}
-		}
-		if (acceptedByPersisted.size === 0 && cleanRemoved.size === 0) return;
-		previouslyPersistedRef.current = previouslyPersistedRef.current
-			.filter((session) => !cleanRemoved.has(session))
-			.map((session) => acceptedByPersisted.get(session) ?? session);
+			const cleanRemoved = new Set<Session>();
+			if (detail.removedSessions) {
+				for (const removed of detail.removedSessions) {
+					const mappedRemoved = cleanOriginalsRef.current.get(removed);
+					if (cleanSet.has(removed)) {
+						cleanRemoved.add(removed);
+					} else if (mappedRemoved && cleanSet.has(mappedRemoved)) {
+						cleanRemoved.add(mappedRemoved);
+					} else if (prevById) {
+						const candidatePrev = prevById.get(removed.id);
+						if (
+							candidatePrev &&
+							!hasRemotePersistedDiff(
+								getPreparedSession(removed),
+								getPreparedSession(candidatePrev)
+							)
+						) {
+							cleanRemoved.add(candidatePrev);
+						}
+					}
+				}
+			}
+			if (acceptedByPersisted.size === 0 && cleanRemoved.size === 0) return;
+			previouslyPersistedRef.current = previouslyPersistedRef.current
+				.filter((session) => !cleanRemoved.has(session))
+				.map((session) => acceptedByPersisted.get(session) ?? session);
 
-		if (detail.mode === 'dehydrate') {
-			for (const after of acceptedByPersisted.values()) {
-				const existingPeer = peerBaselinesRef.current.get(after.id);
-				if (existingPeer) {
-					// Strip only the dehydrated log arrays from the existing peer baseline so any
-					// queued peer metadata edits already folded into peerBaselinesRef are preserved.
-					const deferredTabIds = new Set(after.deferredContent?.tabIds ?? []);
+			if (detail.mode === 'dehydrate') {
+				for (const after of acceptedByPersisted.values()) {
+					const existingPeer = peerBaselinesRef.current.get(after.id);
+					if (existingPeer) {
+						// Strip only the dehydrated log arrays from the existing peer baseline so any
+						// queued peer metadata edits already folded into peerBaselinesRef are preserved.
+						const deferredTabIds = new Set(after.deferredContent?.tabIds ?? []);
+						peerBaselinesRef.current.set(after.id, {
+							...existingPeer,
+							aiTabs: existingPeer.aiTabs.map((tab) =>
+								deferredTabIds.has(tab.id) && tab.logs.length > 0 ? { ...tab, logs: [] } : tab
+							),
+							aiLogs: [],
+							shellLogs: [],
+							agentCommands: undefined,
+							aiCommandHistory: undefined,
+							deferredContent: {
+								...existingPeer.deferredContent,
+								tabIds: [
+									...new Set([...(existingPeer.deferredContent?.tabIds ?? []), ...deferredTabIds]),
+								],
+								commands: true,
+							},
+						});
+					}
+				}
+			} else if (detail.mode === 'hydrate') {
+				for (const after of acceptedByPersisted.values()) {
+					const existingPeer = peerBaselinesRef.current.get(after.id);
+					if (!existingPeer) continue;
+					const preparedAfter = getPreparedSession(after);
+					const hydratedTab = detail.hydratedTabId
+						? preparedAfter.aiTabs.find((tab) => tab.id === detail.hydratedTabId)
+						: undefined;
+					const nextTabIds = (existingPeer.deferredContent?.tabIds ?? []).filter(
+						(id) => id !== detail.hydratedTabId
+					);
+					const stillDeferredCommands =
+						existingPeer.deferredContent?.commands === true && !detail.hydratedCommands;
 					peerBaselinesRef.current.set(after.id, {
 						...existingPeer,
-						aiTabs: existingPeer.aiTabs.map((tab) =>
-							deferredTabIds.has(tab.id) && tab.logs.length > 0 ? { ...tab, logs: [] } : tab
-						),
-						aiLogs: [],
-						shellLogs: [],
-						agentCommands: undefined,
-						aiCommandHistory: undefined,
-						deferredContent: {
-							...existingPeer.deferredContent,
-							tabIds: [
-								...new Set([...(existingPeer.deferredContent?.tabIds ?? []), ...deferredTabIds]),
-							],
-							commands: true,
-						},
+						...(hydratedTab
+							? {
+									aiTabs: existingPeer.aiTabs.map((tab) =>
+										tab.id === hydratedTab.id
+											? {
+													...tab,
+													logs: hydratedTab.logs,
+													agentSessionId: hydratedTab.agentSessionId,
+													usageStats: hydratedTab.usageStats,
+												}
+											: tab
+									),
+								}
+							: {}),
+						...(detail.hydratedCommands
+							? {
+									shellLogs: preparedAfter.shellLogs,
+									agentCommands: preparedAfter.agentCommands,
+									aiCommandHistory: preparedAfter.aiCommandHistory,
+								}
+							: {}),
+						deferredContent:
+							nextTabIds.length > 0 || stillDeferredCommands
+								? {
+										...existingPeer.deferredContent,
+										tabIds: nextTabIds,
+										...(stillDeferredCommands ? { commands: true as const } : {}),
+									}
+								: undefined,
 					});
 				}
 			}
-		} else if (detail.mode === 'hydrate') {
-			for (const after of acceptedByPersisted.values()) {
-				const existingPeer = peerBaselinesRef.current.get(after.id);
-				if (!existingPeer) continue;
-				const preparedAfter = getPreparedSession(after);
-				const hydratedTab = detail.hydratedTabId
-					? preparedAfter.aiTabs.find((tab) => tab.id === detail.hydratedTabId)
-					: undefined;
-				const nextTabIds = (existingPeer.deferredContent?.tabIds ?? []).filter(
-					(id) => id !== detail.hydratedTabId
-				);
-				const stillDeferredCommands =
-					existingPeer.deferredContent?.commands === true && !detail.hydratedCommands;
-				peerBaselinesRef.current.set(after.id, {
-					...existingPeer,
-					...(hydratedTab
-						? {
-								aiTabs: existingPeer.aiTabs.map((tab) =>
-									tab.id === hydratedTab.id
-										? {
-												...tab,
-												logs: hydratedTab.logs,
-												agentSessionId: hydratedTab.agentSessionId,
-												usageStats: hydratedTab.usageStats,
-											}
-										: tab
-								),
-							}
-						: {}),
-					...(detail.hydratedCommands
-						? {
-								shellLogs: preparedAfter.shellLogs,
-								agentCommands: preparedAfter.agentCommands,
-								aiCommandHistory: preparedAfter.aiCommandHistory,
-							}
-						: {}),
-					deferredContent:
-						nextTabIds.length > 0 || stillDeferredCommands
-							? {
-									...existingPeer.deferredContent,
-									tabIds: nextTabIds,
-									...(stillDeferredCommands ? { commands: true as const } : {}),
-								}
-							: undefined,
-				});
-			}
-		}
-	}, []);
+		},
+		[getOrStripBaselineSession]
+	);
 	applyBaselineSwapRef.current = applyBaselineSwap;
 	useEventListener(SESSION_PERSISTENCE_DEHYDRATE_EVENT, (event) => {
 		const detail = (event as CustomEvent<SessionPersistenceDehydrateDetail>).detail;

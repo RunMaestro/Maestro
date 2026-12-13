@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import {
 	TOOL_PROGRESS_COALESCE_MS,
+	cancelPendingToolUpdates,
 	useAgentToolExecutionListener,
 } from '../../../../../renderer/hooks/agent/internal/useAgentToolExecutionListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -378,6 +379,99 @@ describe('useAgentToolExecutionListener', () => {
 			expect(
 				useSessionStore.getState().sessions[0].aiTabs[0].logs[0].metadata?.toolState?.output
 			).toBe('buffered-before-unmount');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('cancels pending throttled updates via cancelPendingToolUpdates and never recreates or reopens stopped cards', () => {
+		vi.useFakeTimers();
+		try {
+			const tab = createMockAITab({ id: 'tab-1', showThinking: 'sticky', state: 'busy' });
+			const session = createMockSession({ id: 'sess-1', aiTabs: [tab], state: 'busy' });
+			useSessionStore.setState({ sessions: [session] } as any);
+
+			renderHook(() => useAgentToolExecutionListener());
+
+			// Case 1: cancelPendingToolUpdates drops pending timer updates on Stop/exit.
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'step-1' },
+				timestamp: 1,
+				toolCallId: 'c-stop',
+			});
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'stale-after-stop' },
+				timestamp: 2,
+				toolCallId: 'c-stop',
+			});
+			cancelPendingToolUpdates('sess-1', 'tab-1');
+			vi.advanceTimersByTime(TOOL_PROGRESS_COALESCE_MS * 2);
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs[0].logs[0].metadata?.toolState?.output
+			).toBe('step-1');
+
+			// Case 2: Even without explicit cancel, timer-driven progress never reopens a failed card.
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'step-2' },
+				timestamp: 3,
+				toolCallId: 'c-reopen',
+			});
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Bash',
+				state: { status: 'running', output: 'late-progress' },
+				timestamp: 4,
+				toolCallId: 'c-reopen',
+			});
+			// Simulate Stop marking the card failed before the 80ms timer fires.
+			useSessionStore.getState().setSessions((prev) =>
+				prev.map((s) => ({
+					...s,
+					aiTabs: s.aiTabs.map((t) => ({
+						...t,
+						logs: t.logs.map((l) =>
+							l.id === 'tool-c-reopen'
+								? { ...l, metadata: { ...l.metadata, toolState: { status: 'failed' as const } } }
+								: l
+						),
+					})),
+				}))
+			);
+			vi.advanceTimersByTime(TOOL_PROGRESS_COALESCE_MS);
+			const reopenedCard = useSessionStore
+				.getState()
+				.sessions[0].aiTabs[0].logs.find((l) => l.id === 'tool-c-reopen');
+			expect(reopenedCard?.metadata?.toolState?.status).toBe('failed');
+			expect(reopenedCard?.metadata?.toolState?.output).toBeUndefined();
+
+			// Case 3: Timer-driven progress never recreates a card removed at turn end.
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Read',
+				state: { status: 'running', output: 'start' },
+				timestamp: 5,
+				toolCallId: 'c-removed',
+			});
+			handler!('sess-1-ai-tab-1', {
+				toolName: 'Read',
+				state: { status: 'running', output: 'late' },
+				timestamp: 6,
+				toolCallId: 'c-removed',
+			});
+			useSessionStore.getState().setSessions((prev) =>
+				prev.map((s) => ({
+					...s,
+					aiTabs: s.aiTabs.map((t) => ({
+						...t,
+						logs: t.logs.filter((l) => l.id !== 'tool-c-removed'),
+					})),
+				}))
+			);
+			vi.advanceTimersByTime(TOOL_PROGRESS_COALESCE_MS);
+			expect(
+				useSessionStore.getState().sessions[0].aiTabs[0].logs.find((l) => l.id === 'tool-c-removed')
+			).toBeUndefined();
 		} finally {
 			vi.useRealTimers();
 		}

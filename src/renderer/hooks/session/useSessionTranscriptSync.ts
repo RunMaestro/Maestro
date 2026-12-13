@@ -638,6 +638,11 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 			}
 		});
 		return () => {
+			// Flush any coalesced trailing transcript updates BEFORE marking disposed so
+			// unmount or dependency re-runs never drop pending patches.
+			for (const key of [...pendingPublishes.keys()]) {
+				flushPendingPublish(key);
+			}
 			disposed = true;
 			clearPendingPublishes();
 			registerSessionTranscriptFlush(null);

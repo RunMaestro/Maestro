@@ -49,8 +49,6 @@ interface Page {
 	encodedJPEG: string | null;
 	lastJpegBytes: Buffer | null;
 	frameRevision: number;
-	cachedPixelRatio: number | null;
-	cachedPhysicalSize: BrowserRelayViewport | null;
 	inputQueue: Promise<void>;
 	waiters: Set<{
 		resolve: (image: NativeImage) => void;
@@ -184,7 +182,6 @@ export class HostBrowserPages {
 		page.image = null;
 		page.encodedJPEG = null;
 		page.lastJpegBytes = null;
-		page.cachedPixelRatio = null;
 		page.window.setContentSize(size.width, size.height);
 		if (this.painting(page)) page.guest.invalidate();
 	}
@@ -255,8 +252,6 @@ export class HostBrowserPages {
 				encodedJPEG: null,
 				lastJpegBytes: null,
 				frameRevision: 0,
-				cachedPixelRatio: null,
-				cachedPhysicalSize: null,
 				inputQueue: Promise.resolve(),
 				waiters: new Set(),
 			};
@@ -287,19 +282,10 @@ export class HostBrowserPages {
 				this.publish(page, 'dom-ready');
 			});
 			guest.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
-				if (isMainFrame) {
-					page.ready = false;
-					page.cachedPixelRatio = null;
-				}
+				if (isMainFrame) page.ready = false;
 				this.publish(page, 'did-start-navigation', { url, isMainFrame });
 			});
-			guest.on('did-navigate', (_event, url) => {
-				page.cachedPixelRatio = null;
-				this.publish(page, 'did-navigate', { url });
-			});
-			guest.on('zoom-changed', () => {
-				page.cachedPixelRatio = null;
-			});
+			guest.on('did-navigate', (_event, url) => this.publish(page, 'did-navigate', { url }));
 			guest.on('did-navigate-in-page', (_event, url, isMainFrame) =>
 				this.publish(page, 'did-navigate-in-page', { url, isMainFrame })
 			);
@@ -420,25 +406,15 @@ export class HostBrowserPages {
 		let image = await this.image(page);
 		if (!page.window) {
 			if (image.isEmpty()) throw new Error('Native browser did not paint a frame');
+			// capturePage returns physical pixels, but CDP input uses CSS pixels.
+			// An isolated world reads the real ratio (including page zoom) even if
+			// page scripts replace window.devicePixelRatio in their own world.
+			const pixelRatio: unknown = await page.guest.executeJavaScriptInIsolatedWorld(1004, [
+				{ code: 'window.devicePixelRatio' },
+			]);
+			if (typeof pixelRatio !== 'number' || !Number.isFinite(pixelRatio) || pixelRatio <= 0)
+				throw new Error('Native browser pixel ratio is unavailable');
 			const physicalSize = image.getSize();
-			const sizeChanged =
-				!page.cachedPhysicalSize ||
-				page.cachedPhysicalSize.width !== physicalSize.width ||
-				page.cachedPhysicalSize.height !== physicalSize.height;
-			let pixelRatio = !sizeChanged ? page.cachedPixelRatio : null;
-			if (pixelRatio === null) {
-				// capturePage returns physical pixels, but CDP input uses CSS pixels.
-				// An isolated world reads the real ratio (including page zoom) even if
-				// page scripts replace window.devicePixelRatio in their own world.
-				const read: unknown = await page.guest.executeJavaScriptInIsolatedWorld(1004, [
-					{ code: 'window.devicePixelRatio' },
-				]);
-				if (typeof read !== 'number' || !Number.isFinite(read) || read <= 0)
-					throw new Error('Native browser pixel ratio is unavailable');
-				pixelRatio = read;
-				page.cachedPixelRatio = pixelRatio;
-				page.cachedPhysicalSize = { width: physicalSize.width, height: physicalSize.height };
-			}
 			page.nativeSize = {
 				width: Math.max(1, Math.round(physicalSize.width / pixelRatio)),
 				height: Math.max(1, Math.round(physicalSize.height / pixelRatio)),

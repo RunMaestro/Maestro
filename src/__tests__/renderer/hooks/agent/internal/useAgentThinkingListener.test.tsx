@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook } from '@testing-library/react';
 import {
 	THINKING_CHUNK_FLUSH_INTERVAL_MS,
+	drainThinkingForTab,
 	useAgentThinkingListener,
 } from '../../../../../renderer/hooks/agent/internal/useAgentThinkingListener';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -267,6 +268,33 @@ describe('useAgentThinkingListener', () => {
 			expect(tabAfter.logs[2].source).toBe('thinking');
 			expect(tabAfter.logs[2].text).toBe('back to thinking');
 		});
+	});
+
+	it('drains buffered thinking for a tab synchronously via drainThinkingForTab without spanning boundaries', () => {
+		const tab1 = createMockAITab({ id: 'tab-1', showThinking: 'sticky' });
+		const tab2 = createMockAITab({ id: 'tab-2', showThinking: 'sticky' });
+		const session = createMockSession({ id: 'sess-1', aiTabs: [tab1, tab2] });
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentThinkingListener());
+		handler!('sess-1-ai-tab-1', 'tab1 reasoning');
+		handler!('sess-1-ai-tab-2', 'tab2 reasoning');
+
+		// Drain only tab-1 immediately (before the 120ms timer fires).
+		drainThinkingForTab('sess-1', 'tab-1');
+
+		const afterDrain = useSessionStore.getState().sessions[0];
+		expect(afterDrain.aiTabs[0].logs).toHaveLength(1);
+		expect(afterDrain.aiTabs[0].logs[0].text).toBe('tab1 reasoning');
+		// tab-2 stays buffered until its own drain or timer.
+		expect(afterDrain.aiTabs[1].logs).toHaveLength(0);
+
+		// Timer flush commits tab-2 and does NOT duplicate tab-1.
+		flushThinkingTimer();
+		const afterTimer = useSessionStore.getState().sessions[0];
+		expect(afterTimer.aiTabs[0].logs).toHaveLength(1);
+		expect(afterTimer.aiTabs[1].logs).toHaveLength(1);
+		expect(afterTimer.aiTabs[1].logs[0].text).toBe('tab2 reasoning');
 	});
 
 	it('ignores non-AI session ids', () => {

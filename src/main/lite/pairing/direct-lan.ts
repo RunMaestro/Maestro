@@ -98,15 +98,12 @@ export class DirectLanHost {
 		if (changed) bumpAuthPolicyVersion();
 		return matched;
 	}
-	/** Require the saved address, interface name and netmask to still identify the consented network. */
+	/** Require the saved address, interface name and netmask to still identify the consented network (live OS lookup for admission). */
 	private currentInterface() {
 		const consent = this.consent;
-		const cached = this.cachedInterface;
-		if (!consent || !cached) return undefined;
-		return cached.address === consent.address &&
-			cached.name === consent.name &&
-			cached.netmask === consent.netmask
-			? cached
+		const selected = consent && lanInterface(consent.address);
+		return selected && selected.name === consent.name && selected.netmask === consent.netmask
+			? selected
 			: undefined;
 	}
 	private clearResumeTimers(): void {

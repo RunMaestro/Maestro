@@ -205,15 +205,27 @@ async function saveUserCustomizations(data: StoredData): Promise<void> {
 // Public API
 // ============================================================================
 
+export interface PromptInitMigrationApi {
+	getPrompt: (id: string) => string;
+	savePrompt: (id: string, content: string) => Promise<void>;
+}
+
 /**
  * Initialize all prompts from disk. Called once at app startup.
  * Loads bundled prompts, then overlays user customizations.
+ *
+ * Optional `afterLoad` runs after the cache is populated and BEFORE prompts are
+ * marked ready so startup migrations (e.g. legacy standing instructions) share
+ * the same readiness promise as prompt loading without deadlocking on
+ * `waitForPromptsReady()`.
  *
  * Throws only when a BUNDLED prompt cannot be read (a broken install) or the customizations file
  * cannot be read at all (permissions, disk). A customizations file that is not valid JSON does
  * not throw: see `recoverUnreadableCustomizations()`.
  */
-export async function initializePrompts(): Promise<void> {
+export async function initializePrompts(
+	afterLoad?: (api: PromptInitMigrationApi) => Promise<void> | void
+): Promise<void> {
 	if (initialized) {
 		logger.warn('Prompts already initialized, skipping', LOG_CONTEXT);
 		return;
@@ -296,6 +308,13 @@ export async function initializePrompts(): Promise<void> {
 			}
 		}
 
+		if (afterLoad) {
+			await afterLoad({
+				getPrompt: getPromptFromCache,
+				savePrompt: savePromptImmediate,
+			});
+		}
+
 		initialized = true;
 		logger.info(
 			`Successfully loaded ${promptCache.size} prompts (${customizedCount} customized, ${driftedCount} drifted)`,
@@ -314,13 +333,23 @@ export async function initializePrompts(): Promise<void> {
 }
 
 /**
- * Wait for an in-flight `initializePrompts()` call to complete.
+ * Wait for an in-flight `initializePrompts()` call (including any startup
+ * migration passed via `afterLoad`) to complete.
  * Resolves immediately when prompts are already initialized or when startup
  * has not started initialization yet (preserving uninitialized checks).
  */
 export async function waitForPromptsReady(): Promise<void> {
 	if (initialized || !initPromise) return;
 	await initPromise;
+}
+
+function getPromptFromCache(id: string): string {
+	const cached = promptCache.get(id);
+	if (!cached) {
+		throw new Error(`Unknown prompt ID: ${id}`);
+	}
+
+	return resolveDirectives(id, cached.content);
 }
 
 /**
@@ -332,12 +361,7 @@ export function getPrompt(id: string): string {
 		throw new Error('Prompts not initialized. Call initializePrompts() first.');
 	}
 
-	const cached = promptCache.get(id);
-	if (!cached) {
-		throw new Error(`Unknown prompt ID: ${id}`);
-	}
-
-	return resolveDirectives(id, cached.content);
+	return getPromptFromCache(id);
 }
 
 /**
@@ -374,11 +398,7 @@ export function getAllPrompts(): CorePrompt[] {
 	});
 }
 
-/**
- * Save user's edit to a prompt. Updates both disk and in-memory cache immediately.
- */
-export async function savePrompt(id: string, content: string): Promise<void> {
-	await waitForPromptsReady();
+async function savePromptImmediate(id: string, content: string): Promise<void> {
 	const def = CORE_PROMPTS.find((p) => p.id === id);
 	if (!def) {
 		throw new Error(`Unknown prompt ID: ${id}`);
@@ -412,6 +432,14 @@ export async function savePrompt(id: string, content: string): Promise<void> {
 	});
 
 	logger.info(`Saved and applied customization for ${id}`, LOG_CONTEXT);
+}
+
+/**
+ * Save user's edit to a prompt. Updates both disk and in-memory cache immediately.
+ */
+export async function savePrompt(id: string, content: string): Promise<void> {
+	await waitForPromptsReady();
+	await savePromptImmediate(id, content);
 }
 
 /**

@@ -25,6 +25,21 @@ import type { LogEntry } from '../../../types';
 
 export const TOOL_PROGRESS_COALESCE_MS = 80;
 
+type ToolCancelHandler = (sessionId: string, tabId?: string) => void;
+const toolCancelHandlers = new Set<ToolCancelHandler>();
+
+/**
+ * Cancel any pending throttled tool progress updates for a tab (or all tabs of
+ * `sessionId` when `tabId` is omitted). Called on user Stop (`turnInterrupt.ts`)
+ * and turn exit (`useAgentExitListener.ts`) so stale progress timers never fire
+ * after a turn has ended.
+ */
+export function cancelPendingToolUpdates(sessionId: string, tabId?: string): void {
+	for (const cancel of toolCancelHandlers) {
+		cancel(sessionId, tabId);
+	}
+}
+
 type ToolExecutionCallback = Parameters<
 	NonNullable<Window['maestro']['process']['onToolExecution']>
 >[0];
@@ -69,7 +84,8 @@ function mergePendingToolEvent(
 function applyToolEventToStore(
 	actualSessionId: string,
 	tabId: string,
-	toolEvent: ToolExecutionEvent
+	toolEvent: ToolExecutionEvent,
+	options?: { onlyUpdateRunningExisting?: boolean }
 ): void {
 	const logId = toolEvent.toolCallId
 		? `tool-${toolEvent.toolCallId}`
@@ -106,6 +122,14 @@ function applyToolEventToStore(
 					break;
 				}
 			}
+		}
+
+		// Timer-driven coalesced progress updates must only refine an existing
+		// tool card that is still running - never recreate a card that was
+		// cleaned up on turn-end/Stop or reopen a stopped/completed card.
+		if (options?.onlyUpdateRunningExisting) {
+			if (existingIdx < 0) return s;
+			if (targetTab.logs[existingIdx].metadata?.toolState?.status !== 'running') return s;
 		}
 
 		const parentToolUseId = (toolEvent as { parentToolUseId?: string }).parentToolUseId;
@@ -157,14 +181,28 @@ export function useAgentToolExecutionListener(): void {
 
 	useEffect(() => {
 		const throttleMap = throttleMapRef.current;
+		const cancelForScope: ToolCancelHandler = (targetSessionId, targetTabId) => {
+			const prefix =
+				targetTabId !== undefined ? `${targetSessionId}:${targetTabId}:` : `${targetSessionId}:`;
+			for (const [key, entry] of throttleMap) {
+				if (key.startsWith(prefix)) {
+					clearTimeout(entry.timer);
+					throttleMap.delete(key);
+				}
+			}
+		};
+		toolCancelHandlers.add(cancelForScope);
+
 		return () => {
+			toolCancelHandlers.delete(cancelForScope);
 			for (const entry of throttleMap.values()) {
 				clearTimeout(entry.timer);
 				if (entry.pending) {
 					applyToolEventToStore(
 						entry.pending.actualSessionId,
 						entry.pending.tabId,
-						entry.pending.event
+						entry.pending.event,
+						{ onlyUpdateRunningExisting: true }
 					);
 				}
 			}
@@ -236,7 +274,9 @@ export function useAgentToolExecutionListener(): void {
 					if (current.pending) {
 						const pending = current.pending;
 						current.pending = null;
-						applyToolEventToStore(pending.actualSessionId, pending.tabId, pending.event);
+						applyToolEventToStore(pending.actualSessionId, pending.tabId, pending.event, {
+							onlyUpdateRunningExisting: true,
+						});
 						current.timer = scheduleCooldown();
 					} else {
 						throttleMap.delete(throttleKey);

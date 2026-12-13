@@ -6,6 +6,7 @@
 import { type BaseLogLevel } from '../../shared/logger-types';
 import { PerformanceMetrics } from '../../shared/performance-metrics';
 import { toLoggableData } from '../../shared/serializeError';
+import { isWebDesktop } from './runtimeContext';
 
 // Re-export for backwards compatibility
 export type LogLevel = BaseLogLevel;
@@ -68,6 +69,10 @@ class RendererLogger {
 	}
 
 	private shouldLog(level: LogLevel): boolean {
+		// Only filter locally on Electron desktop where main pushes `logger:levelChanged`
+		// to every BrowserWindow. Web-desktop stays pass-through so changing the log
+		// level on the host never leaves browser clients stuck on a stale cached level.
+		if (isWebDesktop()) return true;
 		this.ensureLevelSync();
 		return LOG_LEVEL_PRIORITY[level] >= this.minLevelPriority;
 	}

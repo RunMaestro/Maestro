@@ -343,11 +343,19 @@ export class WsRoute {
 								return false;
 							}
 							client.user = resolved?.user;
+							const cacheUntil = resolved
+								? Math.min(
+										resolved.expiresAt,
+										typeof resolved.nextRenewalCheckAt === 'number'
+											? resolved.nextRenewalCheckAt
+											: resolved.expiresAt
+									)
+								: Number.POSITIVE_INFINITY;
 							authCache = {
-								policyVersion,
-								storeVersion,
+								policyVersion: getAuthPolicyVersion(),
+								storeVersion: store.getVersion(),
 								webLoginRequired,
-								expiresAt: resolved?.expiresAt ?? Number.POSITIVE_INFINITY,
+								expiresAt: cacheUntil,
 							};
 							return true;
 						}

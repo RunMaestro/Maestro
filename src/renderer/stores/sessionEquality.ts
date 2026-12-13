@@ -401,6 +401,10 @@ export function rightPanelSessionEquality(a: Session | null, b: Session | null):
 		a.autoRunCursorPosition !== b.autoRunCursorPosition ||
 		a.autoRunEditScrollPos !== b.autoRunEditScrollPos ||
 		a.autoRunPreviewScrollPos !== b.autoRunPreviewScrollPos ||
+		a.sessionSshRemoteConfig?.syncHistory !== b.sessionSshRemoteConfig?.syncHistory ||
+		a.sessionSshRemoteConfig?.shareHistoryToProjectDir !==
+			b.sessionSshRemoteConfig?.shareHistoryToProjectDir ||
+		a.sessionSshRemoteConfig?.workingDirOverride !== b.sessionSshRemoteConfig?.workingDirOverride ||
 		!modeFieldsEqual(a, b)
 	) {
 		return false;

@@ -97,4 +97,41 @@ describe('useThroughputCapture lazy timer lifecycle', () => {
 
 		unmount();
 	});
+
+	it('ticks immediately and restarts the interval when widening windowMs while idle reveals retained samples', () => {
+		const { unmount } = renderHook(() => useThroughputCapture());
+
+		// Emit a thinking chunk under a 1s window, let it tick and drain to 0 so the timer stops.
+		act(() => {
+			thinkingHandler?.('agent-1-ai-tab1', 'a'.repeat(400));
+		});
+		act(() => {
+			vi.advanceTimersByTime(1_000 + THROUGHPUT_PUBLISH_MS * (THROUGHPUT_HISTORY_LENGTH + 4));
+		});
+		expect(useThroughputGaugeStore.getState().rates.combined).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+
+		// Widen windowMs to 30s while idle: the retained sample is now back inside the window!
+		act(() => {
+			useSettingsStore.setState((state) => ({
+				throughputGaugeSettings: {
+					...state.throughputGaugeSettings,
+					windowMs: 30_000,
+				},
+			}));
+		});
+
+		// Immediate tick published the nonzero rate AND restarted the interval so it ages out.
+		expect(useThroughputGaugeStore.getState().rates.out).toBeGreaterThan(0);
+		expect(vi.getTimerCount()).toBe(1);
+
+		// Advancing past the 30s window + history drain returns rates to 0 and stops the timer again.
+		act(() => {
+			vi.advanceTimersByTime(30_000 + THROUGHPUT_PUBLISH_MS * (THROUGHPUT_HISTORY_LENGTH + 4));
+		});
+		expect(useThroughputGaugeStore.getState().rates.combined).toBe(0);
+		expect(vi.getTimerCount()).toBe(0);
+
+		unmount();
+	});
 });

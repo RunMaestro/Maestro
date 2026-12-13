@@ -40,6 +40,22 @@ import type { LogEntry } from '../../../types';
 
 export const THINKING_CHUNK_FLUSH_INTERVAL_MS = 120;
 
+type ThinkingDrainHandler = (sessionId: string, tabId?: string) => void;
+const thinkingDrainHandlers = new Set<ThinkingDrainHandler>();
+
+/**
+ * Synchronously flush any buffered thinking chunks for a specific tab (or all
+ * tabs of `sessionId` when `tabId` is omitted). Called immediately before
+ * stdout commits (`useBatchedSessionUpdates`) and before turn-end cleanup
+ * (`useAgentExitListener`) so a 120ms thinking batch never spans a stdout or
+ * turn-end boundary.
+ */
+export function drainThinkingForTab(sessionId: string, tabId?: string): void {
+	for (const drain of thinkingDrainHandlers) {
+		drain(sessionId, tabId);
+	}
+}
+
 export function useAgentThinkingListener(): void {
 	// Buffered text plus the moment buffering STARTED for that tab. The timestamp
 	// is what separates a chunk that outlived its turn's answer (stale) from
@@ -54,16 +70,10 @@ export function useAgentThinkingListener(): void {
 	useEffect(() => {
 		const setSessions = useSessionStore.getState().setSessions;
 
-		const flushThinkingChunks = () => {
-			if (thinkingChunkTimerRef.current !== null) {
-				clearTimeout(thinkingChunkTimerRef.current);
-				thinkingChunkTimerRef.current = null;
-			}
-			const buffer = thinkingChunkBufferRef.current;
-			if (buffer.size === 0) return;
-
-			const chunksToProcess = new Map(buffer);
-			buffer.clear();
+		const commitThinkingChunks = (
+			chunksToProcess: Map<string, { text: string; bufferedAt: number }>
+		) => {
+			if (chunksToProcess.size === 0) return;
 
 			setSessions((prev) =>
 				prev.map((s) => {
@@ -170,6 +180,50 @@ export function useAgentThinkingListener(): void {
 			);
 		};
 
+		const flushThinkingChunks = () => {
+			if (thinkingChunkTimerRef.current !== null) {
+				clearTimeout(thinkingChunkTimerRef.current);
+				thinkingChunkTimerRef.current = null;
+			}
+			const buffer = thinkingChunkBufferRef.current;
+			if (buffer.size === 0) return;
+
+			const chunksToProcess = new Map(buffer);
+			buffer.clear();
+			commitThinkingChunks(chunksToProcess);
+		};
+
+		const drainForScope: ThinkingDrainHandler = (targetSessionId, targetTabId) => {
+			const buffer = thinkingChunkBufferRef.current;
+			if (buffer.size === 0) return;
+
+			const extracted = new Map<string, { text: string; bufferedAt: number }>();
+			if (targetTabId !== undefined) {
+				const key = `${targetSessionId}:${targetTabId}`;
+				const entry = buffer.get(key);
+				if (!entry) return;
+				extracted.set(key, entry);
+				buffer.delete(key);
+			} else {
+				const prefix = `${targetSessionId}:`;
+				for (const [key, entry] of buffer) {
+					if (key.startsWith(prefix)) {
+						extracted.set(key, entry);
+						buffer.delete(key);
+					}
+				}
+				if (extracted.size === 0) return;
+			}
+
+			if (buffer.size === 0 && thinkingChunkTimerRef.current !== null) {
+				clearTimeout(thinkingChunkTimerRef.current);
+				thinkingChunkTimerRef.current = null;
+			}
+			commitThinkingChunks(extracted);
+		};
+
+		thinkingDrainHandlers.add(drainForScope);
+
 		const unsubscribe = window.maestro.process.onThinkingChunk?.(
 			(sessionId: string, content: string) => {
 				// Window scoping: ignore agents this window doesn't own (broadcast events).
@@ -204,6 +258,7 @@ export function useAgentThinkingListener(): void {
 		);
 
 		return () => {
+			thinkingDrainHandlers.delete(drainForScope);
 			unsubscribe?.();
 			flushThinkingChunks();
 		};

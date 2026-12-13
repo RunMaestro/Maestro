@@ -1226,4 +1226,66 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 			undefinedArgIndices: [1],
 		});
 	});
+
+	it('routes logger:log through the guarded local-diagnostic fallback from both send and invoke', async () => {
+		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const socket = InertWebSocket.instances.at(-1)!;
+			// While disconnected/connecting, neither invoke nor send transmits logger:log over WS.
+			await ipcRenderer.invoke('logger:log', 'warn', 'offline invoke', 'Ctx');
+			ipcRenderer.send('logger:log', 'warn', 'offline send', 'Ctx');
+			await Promise.resolve();
+			expect(socket.sent).toEqual([]);
+			expect(warnSpy).toHaveBeenCalledWith('[bridge:local]', 'offline invoke', 'Ctx', undefined);
+			expect(warnSpy).toHaveBeenCalledWith('[bridge:local]', 'offline send', 'Ctx', undefined);
+			expect(errorSpy).not.toHaveBeenCalled();
+
+			// Once connected, both invoke and send forward logger:log to the host.
+			socket.readyState = InertWebSocket.OPEN;
+			socket.emit('open');
+			socket.emit('message', {
+				data: JSON.stringify({ type: 'connected', bridgeEpoch: 'run-log' }),
+			});
+			const before = socket.sent.length;
+			const p = ipcRenderer.invoke('logger:log', 'info', 'online invoke', 'Ctx');
+			ipcRenderer.send('logger:log', 'info', 'online send', 'Ctx');
+			const frames = socket.sent.slice(before).map((raw) => JSON.parse(raw));
+			expect(frames).toHaveLength(2);
+			expect(frames[0]).toMatchObject({
+				type: 'bridge.invoke',
+				channel: 'logger:log',
+				args: ['info', 'online invoke', 'Ctx'],
+			});
+			expect(frames[1]).toMatchObject({
+				type: 'bridge.invoke',
+				channel: 'logger:log',
+				args: ['info', 'online send', 'Ctx'],
+			});
+
+			// Rejecting a logger:log send falls back to recordLocalDiagnostic without console.error('[bridge] send(...) failed').
+			socket.emit('message', {
+				data: JSON.stringify({
+					type: 'bridge.response',
+					requestId: frames[0].requestId,
+					ok: true,
+					result: undefined,
+				}),
+			});
+			socket.emit('message', {
+				data: JSON.stringify({
+					type: 'bridge.response',
+					requestId: frames[1].requestId,
+					ok: false,
+					error: 'logger busy',
+				}),
+			});
+			await p;
+			await Promise.resolve();
+			expect(errorSpy).not.toHaveBeenCalled();
+		} finally {
+			warnSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
+	});
 });

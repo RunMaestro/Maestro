@@ -67,34 +67,49 @@ describe('stderr coalescing', () => {
 
 	const stderrCalls = () => safeSend.mock.calls.filter((call) => call[0] === 'process:stderr');
 
-	it('coalesces stderr chunks within the 16ms window and flushes early at 64 KB', () => {
+	it('flushes leading stderr chunk immediately, coalesces burst within 16ms, and flushes early at 64 KB', () => {
 		processManager.emit('stderr', 's1', 'err1\n');
 		processManager.emit('stderr', 's1', 'err2\n');
-		expect(stderrCalls()).toHaveLength(0);
+		processManager.emit('stderr', 's1', 'err3\n');
+		// Leading edge sent immediately; follow-up burst chunks stay buffered until 16ms
+		expect(stderrCalls()).toEqual([['process:stderr', 's1', 'err1\n']]);
 
 		vi.advanceTimersByTime(16);
-		expect(stderrCalls()).toEqual([['process:stderr', 's1', 'err1\nerr2\n']]);
+		expect(stderrCalls()).toEqual([
+			['process:stderr', 's1', 'err1\n'],
+			['process:stderr', 's1', 'err2\nerr3\n'],
+		]);
 
-		// Large burst >= 64 KB flushes immediately without waiting for timer
+		// Large burst >= 64 KB during an active window flushes immediately without waiting for timer
+		processManager.emit('stderr', 's1', 'head\n');
 		const big = 'x'.repeat(64 * 1024);
 		processManager.emit('stderr', 's1', big);
-		expect(stderrCalls()).toHaveLength(2);
-		expect(stderrCalls()[1][2]).toBe(big);
+		expect(stderrCalls()).toHaveLength(4);
+		expect(stderrCalls()[2]).toEqual(['process:stderr', 's1', 'head\n']);
+		expect(stderrCalls()[3][2]).toBe(big);
 	});
 
 	it('flushes buffered stderr immediately on command-exit and exit', () => {
 		processManager.emit('stderr', 'cmd-1', 'warning: ');
-		processManager.emit('stderr', 'cmd-1', 'bad flag\n');
+		processManager.emit('stderr', 'cmd-1', 'bad ');
+		processManager.emit('stderr', 'cmd-1', 'flag\n');
+		expect(stderrCalls()).toEqual([['process:stderr', 'cmd-1', 'warning: ']]);
+
 		processManager.emit('command-exit', 'cmd-1', 1);
-		expect(stderrCalls()).toEqual([['process:stderr', 'cmd-1', 'warning: bad flag\n']]);
+		expect(stderrCalls()).toEqual([
+			['process:stderr', 'cmd-1', 'warning: '],
+			['process:stderr', 'cmd-1', 'bad flag\n'],
+		]);
 
 		processManager.emit('stderr', 'proc-2', 'fatal');
+		processManager.emit('stderr', 'proc-2', ': tail');
 		processManager.emit('exit', 'proc-2', 1);
-		expect(stderrCalls()).toHaveLength(2);
-		expect(stderrCalls()[1]).toEqual(['process:stderr', 'proc-2', 'fatal']);
+		expect(stderrCalls()).toHaveLength(4);
+		expect(stderrCalls()[2]).toEqual(['process:stderr', 'proc-2', 'fatal']);
+		expect(stderrCalls()[3]).toEqual(['process:stderr', 'proc-2', ': tail']);
 
 		// Advancing timers must not re-send already-flushed stderr
 		vi.advanceTimersByTime(100);
-		expect(stderrCalls()).toHaveLength(2);
+		expect(stderrCalls()).toHaveLength(4);
 	});
 });

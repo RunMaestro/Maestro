@@ -537,15 +537,16 @@ export class StdoutHandler {
 
 	/**
 	 * Handle an already-parsed JSON event from native/SDK/RPC spawners.
-	 * Skips `JSON.stringify -> stripAllAnsiCodes -> split -> JSON.parse` and records
-	 * tail diagnostics lazily only if `managedProcess.stdoutBuffer` is read.
+	 * Skips `stripAllAnsiCodes -> split -> JSON.parse`, serializes the event once
+	 * into the strict byte-bounded stdout ring buffer, and dispatches the parsed
+	 * object directly.
 	 */
 	handleParsedJsonEvent(sessionId: string, parsed: unknown): void {
 		const managedProcess = this.processes.get(sessionId);
 		if (!managedProcess || parsed === null || parsed === undefined) return;
 
-		appendManagedStdoutJson(managedProcess, parsed);
-		this.processParsedOrRawLine(sessionId, managedProcess, parsed);
+		const serialized = appendManagedStdoutJson(managedProcess, parsed);
+		this.processParsedOrRawLine(sessionId, managedProcess, parsed, serialized);
 	}
 
 	/** Process stdout data in stream-JSON mode. Handles Copilot concatenated JSON and standard newline-delimited JSON. */

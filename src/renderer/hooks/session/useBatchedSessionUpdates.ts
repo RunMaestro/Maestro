@@ -20,6 +20,7 @@ import { canAppendToLogEntry } from '../../utils/logEntries';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
 import { generateId } from '../../utils/ids';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
+import { drainThinkingForTab } from '../agent/internal/useAgentThinkingListener';
 
 // Default flush interval in milliseconds: the one cadence every streaming reply is drawn at, a
 // hosted tab's too (see `STREAM_FLUSH_INTERVAL_MS` for why 200ms).
@@ -186,6 +187,17 @@ export function useBatchedSessionUpdates(
 		// Clear the accumulator before applying updates (to avoid race conditions)
 		accumulatorRef.current = new Map();
 		hasPendingRef.current = false;
+
+		// Drain any pending 120ms-batched thinking chunks for AI tabs about to
+		// commit stdout so thinking always lands BEFORE stdout (preserving sticky
+		// thinking entries and keeping inline thinking-clear ordered).
+		for (const [sessionId, acc] of updates) {
+			for (const logAcc of acc.logAccumulators.values()) {
+				if (logAcc.isAi && logAcc.tabId && !logAcc.isStderr) {
+					drainThinkingForTab(sessionId, logAcc.tabId);
+				}
+			}
+		}
 
 		useSessionStore.getState().setSessions((prev: Session[]) => {
 			// PERF: Track whether any session was actually modified.

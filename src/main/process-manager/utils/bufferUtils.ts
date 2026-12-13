@@ -17,23 +17,18 @@ export function appendToBuffer(
 	return combined.slice(-maxSize);
 }
 
-type RingEntry = string | { readonly json: unknown };
-
-const MAX_LAZY_JSON_ENTRIES = 128;
-
 /**
  * Bounded O(1)-amortized tail buffer for streaming process output.
  *
  * Replaces repeated `appendToBuffer(buf, line)` string concatenation and slicing
- * (which copied up to 100 KB on every line once full). Supports both plain text
- * chunks and lazy JSON event objects that are only stringified if `toString()`
- * is actually requested (e.g., at process exit for error diagnostics).
+ * (which copied up to 100 KB on every line once full) while keeping retained
+ * chunks strictly bounded by `maxSize` so materializing `toString()` at exit
+ * never exceeds the byte budget or V8 string length limits.
  */
 export class RingStringBuffer {
-	private chunks: RingEntry[] = [];
+	private chunks: string[] = [];
 	private head = 0;
-	private totalStringLength = 0;
-	private lazyJsonCount = 0;
+	private totalLength = 0;
 	private cachedString: string | null = '';
 
 	constructor(private readonly maxSize: number = MAX_BUFFER_SIZE) {}
@@ -46,41 +41,20 @@ export class RingStringBuffer {
 			const tail = data.length === this.maxSize ? data : data.slice(-this.maxSize);
 			this.chunks = [tail];
 			this.head = 0;
-			this.totalStringLength = tail.length;
-			this.lazyJsonCount = 0;
+			this.totalLength = tail.length;
 			return;
 		}
 
 		this.chunks.push(data);
-		this.totalStringLength += data.length;
-		this.trimOldEntries();
-	}
-
-	appendLazyJson(value: unknown): void {
-		if (this.maxSize <= 0) return;
-		this.cachedString = null;
-		this.chunks.push({ json: value });
-		this.lazyJsonCount++;
+		this.totalLength += data.length;
 		this.trimOldEntries();
 	}
 
 	private trimOldEntries(): void {
 		while (this.head < this.chunks.length) {
 			const oldest = this.chunks[this.head];
-			if (typeof oldest === 'string') {
-				if (
-					this.totalStringLength - oldest.length >= this.maxSize ||
-					this.lazyJsonCount > MAX_LAZY_JSON_ENTRIES
-				) {
-					this.totalStringLength -= oldest.length;
-					this.chunks[this.head] = '';
-					this.head++;
-					continue;
-				}
-				break;
-			}
-			if (this.lazyJsonCount > MAX_LAZY_JSON_ENTRIES) {
-				this.lazyJsonCount--;
+			if (this.totalLength - oldest.length >= this.maxSize) {
+				this.totalLength -= oldest.length;
 				this.chunks[this.head] = '';
 				this.head++;
 				continue;
@@ -95,11 +69,7 @@ export class RingStringBuffer {
 	}
 
 	get length(): number {
-		if (this.cachedString !== null) return this.cachedString.length;
-		if (this.lazyJsonCount === 0) {
-			return Math.min(this.totalStringLength, this.maxSize);
-		}
-		return this.toString().length;
+		return Math.min(this.totalLength, this.maxSize);
 	}
 
 	toString(): string {
@@ -109,29 +79,14 @@ export class RingStringBuffer {
 			return '';
 		}
 
-		const parts: string[] = [];
-		for (let i = this.head; i < this.chunks.length; i++) {
-			const entry = this.chunks[i];
-			if (typeof entry === 'string') {
-				parts.push(entry);
-			} else {
-				try {
-					parts.push(JSON.stringify(entry.json) + '\n');
-				} catch {
-					// Ignore non-serializable diagnostic payloads
-				}
-			}
-		}
-
-		let result = parts.join('');
+		let result = this.head === 0 ? this.chunks.join('') : this.chunks.slice(this.head).join('');
 		if (result.length > this.maxSize) {
 			result = result.slice(-this.maxSize);
 		}
 
 		this.chunks = result ? [result] : [];
 		this.head = 0;
-		this.totalStringLength = result.length;
-		this.lazyJsonCount = 0;
+		this.totalLength = result.length;
 		this.cachedString = result;
 		return result;
 	}
@@ -140,8 +95,7 @@ export class RingStringBuffer {
 		const trimmed = value.length > this.maxSize ? value.slice(-this.maxSize) : value;
 		this.chunks = trimmed ? [trimmed] : [];
 		this.head = 0;
-		this.totalStringLength = trimmed.length;
-		this.lazyJsonCount = 0;
+		this.totalLength = trimmed.length;
 		this.cachedString = trimmed;
 	}
 
@@ -190,13 +144,31 @@ export function appendManagedStdout(
 }
 
 /**
- * Append a pre-parsed JSON event to a managed process's bounded stdout ring buffer,
- * deferring `JSON.stringify` until `managedProcess.stdoutBuffer` is actually read.
+ * Serialize a pre-parsed JSON event once and append it to a managed process's
+ * strictly byte-bounded stdout ring buffer. Returns the serialized JSON string
+ * (without trailing newline) when serialization succeeds.
  */
 export function appendManagedStdoutJson(
 	managedProcess: ManagedProcess,
 	value: unknown,
 	maxSize: number = MAX_BUFFER_SIZE
-): void {
-	ensureStdoutRingBuffer(managedProcess, maxSize).appendLazyJson(value);
+): string | undefined {
+	let serialized: string | undefined;
+	try {
+		serialized = JSON.stringify(value);
+	} catch {
+		// Ignore non-serializable diagnostic payloads
+		return undefined;
+	}
+	if (serialized === undefined) return undefined;
+
+	const ring = ensureStdoutRingBuffer(managedProcess, maxSize);
+	if (maxSize > 0) {
+		if (serialized.length >= maxSize) {
+			ring.append(maxSize > 1 ? serialized.slice(-(maxSize - 1)) + '\n' : '\n');
+		} else {
+			ring.append(serialized + '\n');
+		}
+	}
+	return serialized;
 }

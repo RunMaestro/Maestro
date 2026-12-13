@@ -24,7 +24,6 @@ import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
 import { atomicWriteFile, createKeyedWriteQueue } from './utils/atomic-json-store';
 import { mapWithConcurrency } from './utils/concurrency';
-import { readFirstJsonlLine } from './utils/jsonl-stream';
 import { parseJsonWithBom, stripJsonBom } from '../shared/jsonUtils';
 import { corruptStorePath, parseStoreJson } from '../shared/maestro-lib/store/corrupt-store';
 import { HistoryEntry } from '../shared/types';
@@ -192,7 +191,7 @@ export class HistoryManager {
 	/** Stat-validated bounded LRU cache of normalized newest-first entries per session. */
 	private sessionCache = new Map<string, CachedSessionHistory>();
 	private sessionCacheBytes = 0;
-	/** Bounded LRU index from sessionId to its projectPath (derived from first JSONL line). */
+	/** Bounded LRU index from sessionId to its projectPath (derived from newest valid entry). */
 	private projectPathIndex = new Map<string, IndexedSessionProject>();
 	private initPromise: Promise<void> | null = null;
 	private initialized = false;
@@ -538,11 +537,13 @@ export class HistoryManager {
 	}
 
 	/**
-	 * Read a session's history in FILE order (oldest first). Migrates a legacy
-	 * `.json` session on first touch. Internal: callers that face the rest of
-	 * the app want newest-first, which is what `getEntries` returns.
+	 * Read a session's history in FILE order (oldest first), reporting whether
+	 * the JSONL file itself was read without error so callers never cache a
+	 * fallback empty array from a transient read failure.
 	 */
-	private async readEntriesInFileOrder(sessionId: string): Promise<HistoryEntry[]> {
+	private async readEntriesInFileOrderWithStatus(
+		sessionId: string
+	): Promise<{ entries: HistoryEntry[]; cacheable: boolean }> {
 		const filePath = this.getSessionFilePath(sessionId);
 		let raw: string;
 		try {
@@ -552,19 +553,22 @@ export class HistoryManager {
 			if (code !== 'ENOENT') {
 				logger.warn(`Failed to read history for session ${sessionId}: ${error}`, LOG_CONTEXT);
 				captureException(error, { operation: 'history:read', sessionId });
-				return [];
+				return { entries: [], cacheable: false };
 			}
 			// No JSONL file yet: this is either a brand-new session or one that
 			// still has a legacy `.json` to migrate.
 			try {
-				return (await this.migrateSessionToJsonl(sessionId)) ?? [];
+				return {
+					entries: (await this.migrateSessionToJsonl(sessionId)) ?? [],
+					cacheable: false,
+				};
 			} catch (migrateError) {
 				logger.warn(
 					`Failed to migrate history for session ${sessionId}: ${migrateError}`,
 					LOG_CONTEXT
 				);
 				captureException(migrateError, { operation: 'history:migrateJsonl', sessionId });
-				return [];
+				return { entries: [], cacheable: false };
 			}
 		}
 
@@ -585,6 +589,16 @@ export class HistoryManager {
 				);
 			}
 		}
+		return { entries, cacheable: true };
+	}
+
+	/**
+	 * Read a session's history in FILE order (oldest first). Migrates a legacy
+	 * `.json` session on first touch. Internal: callers that face the rest of
+	 * the app want newest-first, which is what `getEntries` returns.
+	 */
+	private async readEntriesInFileOrder(sessionId: string): Promise<HistoryEntry[]> {
+		const { entries } = await this.readEntriesInFileOrderWithStatus(sessionId);
 		return entries;
 	}
 
@@ -642,8 +656,9 @@ export class HistoryManager {
 	}
 
 	/**
-	 * Determine whether a session belongs to `projectPath` without reading its
-	 * entire JSONL file when a stat-validated cache entry or first-line read suffices.
+	 * Determine whether a session belongs to `projectPath` from its newest valid
+	 * entry, reusing the stat-validated full-history cache or project-path index
+	 * when unchanged and falling back to a full read on miss.
 	 */
 	private async sessionMatchesProjectPath(
 		sessionId: string,
@@ -671,29 +686,6 @@ export class HistoryManager {
 				this.projectPathIndex.delete(sessionId);
 				this.projectPathIndex.set(sessionId, indexed);
 				return indexed.projectPath === projectPath;
-			}
-
-			let hasOpen = false;
-			try {
-				hasOpen = typeof fsp.open === 'function';
-			} catch {
-				hasOpen = false;
-			}
-			if (hasOpen) {
-				try {
-					const firstLine = await readFirstJsonlLine(filePath);
-					if (firstLine === null) {
-						this.setProjectPathIndex(sessionId, stamp, null);
-						return false;
-					}
-					const parsed = JSON.parse(stripJsonBom(firstLine)) as { projectPath?: unknown };
-					if (typeof parsed?.projectPath === 'string' && parsed.projectPath) {
-						this.setProjectPathIndex(sessionId, stamp, parsed.projectPath);
-						return parsed.projectPath === projectPath;
-					}
-				} catch {
-					// Malformed first line or unexpected read failure: fall through to full read
-				}
 			}
 		}
 
@@ -732,7 +724,7 @@ export class HistoryManager {
 			}
 		}
 
-		const entries = await this.readEntriesInFileOrder(sessionId);
+		const { entries, cacheable } = await this.readEntriesInFileOrderWithStatus(sessionId);
 		// Re-map legacy cross-agent consults (written as AUTO before the AGENT
 		// type existed) so no consumer has to special-case them. Applied here
 		// rather than in the file-order reader because the trim/prune paths write
@@ -740,7 +732,7 @@ export class HistoryManager {
 		// entries the user has not touched.
 		const normalized = normalizeHistoryEntries(entries.reverse());
 
-		if (stamp && stamp !== 'ENOENT') {
+		if (cacheable && stamp && stamp !== 'ENOENT') {
 			const bytes = Math.max(0, stamp.size);
 			this.setSessionCache(sessionId, stamp, bytes, normalized);
 			this.setProjectPathIndex(sessionId, stamp, normalized[0]?.projectPath ?? null);

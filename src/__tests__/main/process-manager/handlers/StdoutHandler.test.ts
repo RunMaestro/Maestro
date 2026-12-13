@@ -3243,8 +3243,9 @@ describe('StdoutHandler.handleParsedJsonEvent and RingStringBuffer', () => {
 		parseSpy.mockRestore();
 	});
 
-	it('bounds RingStringBuffer tail length and handles reset cleanly', async () => {
-		const { RingStringBuffer } = await import('../../../../main/process-manager/utils/bufferUtils');
+	it('bounds RingStringBuffer tail length strictly by byte budget and handles reset cleanly', async () => {
+		const { RingStringBuffer, appendManagedStdoutJson } =
+			await import('../../../../main/process-manager/utils/bufferUtils');
 		const ring = new RingStringBuffer(16);
 		for (let i = 0; i < 100; i++) {
 			ring.append(`line-${String(i).padStart(3, '0')}\n`);
@@ -3253,13 +3254,26 @@ describe('StdoutHandler.handleParsedJsonEvent and RingStringBuffer', () => {
 		expect(tail.length).toBe(16);
 		expect(tail.endsWith('line-099\n')).toBe(true);
 
-		ring.appendLazyJson({ ok: true });
-		expect(ring.toString()).toContain('{"ok":true}');
-		expect(ring.toString().length).toBeLessThanOrEqual(16);
-
 		ring.reset('abc');
 		expect(ring.toString()).toBe('abc');
 		ring.clear();
 		expect(ring.toString()).toBe('');
+
+		// Serializing >128 small JSON events must retain every event that fits in maxSize
+		// (never truncating by an arbitrary event-count cap) and strictly cap oversized payloads.
+		const smallProc = { stdoutBuffer: '' } as unknown as ManagedProcess;
+		for (let i = 0; i < 200; i++) {
+			appendManagedStdoutJson(smallProc, { i }, 10_000);
+		}
+		const smallLines = smallProc.stdoutBuffer!.trim().split('\n');
+		expect(smallLines).toHaveLength(200);
+		expect(smallLines[0]).toBe('{"i":0}');
+		expect(smallLines[199]).toBe('{"i":199}');
+
+		const boundedProc = { stdoutBuffer: '' } as unknown as ManagedProcess;
+		appendManagedStdoutJson(boundedProc, { payload: 'x'.repeat(2_000) }, 64);
+		expect(boundedProc.stdoutRingBuffer!.length).toBe(64);
+		expect(boundedProc.stdoutBuffer!.length).toBe(64);
+		expect(boundedProc.stdoutBuffer!.endsWith('}\n')).toBe(true);
 	});
 });

@@ -9,6 +9,7 @@
  */
 
 import Database from 'better-sqlite3';
+import * as crypto from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import { app } from 'electron';
@@ -291,6 +292,10 @@ export class StatsDB {
 		this.cancelDeferredMaintenance();
 		if (this.db) {
 			flushQueryEventsSync();
+			// Ensure short-lived sessions that exit before the deferred maintenance
+			// timer fires still produce today's daily backup while the handle is open
+			// (weekly VACUUM remains deferred).
+			this.createDailyBackupSyncIfNeeded();
 
 			const closing = this.db;
 			closing.close();
@@ -512,11 +517,49 @@ export class StatsDB {
 	// Daily Backup System
 	// ============================================================================
 
+	private cleanupTempBackup(tmpPath: string): void {
+		try {
+			fs.unlinkSync(tmpPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+				logger.warn(`Failed to clean up temporary daily backup ${tmpPath}: ${error}`, LOG_CONTEXT);
+			}
+		}
+	}
+
+	/**
+	 * Synchronous daily backup fallback used during `close()` when the deferred
+	 * maintenance timer has not yet produced today's backup.
+	 */
+	private createDailyBackupSyncIfNeeded(): void {
+		try {
+			if (!this.initialized || !this.db || !fs.existsSync(this.dbPath)) {
+				return;
+			}
+
+			const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+			const dailyBackupPath = `${this.dbPath}.daily.${today}`;
+
+			if (fs.existsSync(dailyBackupPath)) {
+				return;
+			}
+
+			this.safeBackupCopy(dailyBackupPath);
+			logger.info(`Created daily backup: ${dailyBackupPath}`, LOG_CONTEXT);
+
+			this.rotateOldBackups(7);
+		} catch (error) {
+			void captureException(error);
+			logger.warn(`Failed to create daily backup: ${error}`, LOG_CONTEXT);
+		}
+	}
+
 	/**
 	 * Create a daily backup if one hasn't been created today.
-	 * Uses better-sqlite3's incremental async `db.backup()` when available so
-	 * large databases do not block the main process event loop, falling back to
-	 * `safeBackupCopy()` when unavailable (e.g. mocked handles).
+	 * Uses better-sqlite3's incremental async `db.backup()` staged to a unique
+	 * sibling `.tmp` file and atomically renamed on completion so an interrupted
+	 * backup never leaves a partial file at the dated path. Falls back to
+	 * `safeBackupCopy()` when `db.backup` is unavailable (e.g. mocked handles).
 	 * Automatically rotates old backups to keep only the last 7 days.
 	 */
 	private async createDailyBackupIfNeeded(): Promise<void> {
@@ -536,7 +579,19 @@ export class StatsDB {
 			}
 
 			if (typeof db.backup === 'function') {
-				await db.backup(dailyBackupPath);
+				const tmpBackupPath = `${dailyBackupPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+				try {
+					await db.backup(tmpBackupPath);
+					if (fs.existsSync(dailyBackupPath)) {
+						// Another path (such as close()) already created today's backup
+						this.cleanupTempBackup(tmpBackupPath);
+						return;
+					}
+					fs.renameSync(tmpBackupPath, dailyBackupPath);
+				} catch (backupError) {
+					this.cleanupTempBackup(tmpBackupPath);
+					throw backupError;
+				}
 			} else {
 				// Fallback when db.backup is unavailable (e.g. mocked DB handles)
 				this.safeBackupCopy(dailyBackupPath);
@@ -827,20 +882,6 @@ export class StatsDB {
 		let db: Database.Database | null = null;
 		try {
 			db = new Database(this.dbPath);
-
-			// Fast startup check: quick_check(1) validates B-tree structure in O(pages)
-			// without scanning every index cross-reference; fall back to full
-			// integrity_check only on anomaly (or when a mock stub does not model quick_check).
-			const quickResult = db.pragma('quick_check(1)') as
-				| Array<{ quick_check?: string }>
-				| undefined;
-			if (
-				Array.isArray(quickResult) &&
-				quickResult.length === 1 &&
-				quickResult[0]?.quick_check === 'ok'
-			) {
-				return db;
-			}
 
 			const result = db.pragma('integrity_check') as Array<{ integrity_check: string }>;
 			if (result.length === 1 && result[0].integrity_check === 'ok') {

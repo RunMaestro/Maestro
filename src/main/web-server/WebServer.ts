@@ -1172,7 +1172,7 @@ export class WebServer {
 		return this.webClients.size;
 	}
 
-	/** True when at least one open legacy/CLI (non-bridge) WebSocket client is connected. */
+	/** True when at least one legacy/CLI (non-bridge) WebSocket client is open or within its post-disconnect resume grace window. */
 	hasNonBridgeClients(): boolean {
 		return this.broadcastService.hasNonBridgeClients();
 	}

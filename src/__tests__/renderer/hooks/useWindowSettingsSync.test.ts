@@ -121,4 +121,73 @@ describe('useWindowSettingsSync', () => {
 		expect(document.documentElement.style.fontSize).toBe('22px');
 		expect(window.maestro.settings.getAll).not.toHaveBeenCalled();
 	});
+
+	it.each([
+		['maxOutputLines', null],
+		['pianolaAutoFixEnabled', true],
+		['pianolaAutoWatchNewAgents', true],
+	])('routes %s through loadAllSettings instead of raw setState fast path', async (key, value) => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
+			(handler: (change?: { key: string; value: unknown }) => void) => {
+				notify = handler;
+				return () => {};
+			}
+		);
+
+		renderHook(() => useWindowSettingsSync());
+		await waitFor(() => expect(useSettingsStore.getState().settingsLoaded).toBe(true));
+		vi.mocked(window.maestro.settings.getAll).mockClear();
+		vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+			fontFamily: SANS,
+			fontSize: 16,
+			[key]: value,
+		});
+
+		act(() => notify?.({ key, value }));
+
+		await waitFor(() => expect(window.maestro.settings.getAll).toHaveBeenCalledTimes(1));
+		if (key === 'maxOutputLines') {
+			expect(useSettingsStore.getState().maxOutputLines).toBe(Infinity);
+		}
+	});
+
+	it('queues deltas arriving before initial hydration and applies them in arrival order after load', async () => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
+			(handler: (change?: { key: string; value: unknown }) => void) => {
+				notify = handler;
+				return () => {};
+			}
+		);
+		let resolveGetAll!: (val: Record<string, unknown>) => void;
+		vi.mocked(window.maestro.settings.getAll).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveGetAll = resolve;
+				})
+		);
+
+		renderHook(() => useWindowSettingsSync());
+		expect(useSettingsStore.getState().settingsLoaded).toBe(false);
+
+		// Deltas arrive while initial settings:getAll is still in flight
+		act(() => {
+			notify?.({ key: 'fontSize', value: 20 });
+			notify?.({ key: 'fontSize', value: 24 });
+		});
+		// Must not apply fast path before initial hydration completes
+		expect(useSettingsStore.getState().fontSize).toBe(14);
+
+		// Complete initial hydration with older snapshot (fontSize: 16)
+		await act(async () => {
+			resolveGetAll({ fontFamily: SANS, fontSize: 16 });
+			await Promise.resolve();
+		});
+
+		await waitFor(() => expect(useSettingsStore.getState().settingsLoaded).toBe(true));
+		expect(useSettingsStore.getState().fontSize).toBe(24);
+		expect(document.documentElement.style.fontSize).toBe('24px');
+		expect(window.maestro.settings.getAll).toHaveBeenCalledTimes(1);
+	});
 });

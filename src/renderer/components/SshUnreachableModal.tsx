@@ -36,6 +36,7 @@ import {
 	outageScopeOf,
 	selectOpenSshOutages,
 	useSshOutageStore,
+	type SshOutage,
 } from '../stores/sshOutageStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import { formatRelativeTime } from '../../shared/formatters';
@@ -52,6 +53,8 @@ export { agentsOnRemote } from '../stores/sshOutageStore';
 export interface SshUnreachableModalProps {
 	theme: Theme;
 	sessions: Session[];
+	/** Eagerly-selected outage from AppAgentModals; falls back to store lookup when omitted. */
+	outage?: SshOutage;
 }
 
 /**
@@ -85,6 +88,7 @@ export function outageWording(event: Pick<SshReachabilityEvent, 'remoteName' | '
 export const SshUnreachableModal = memo(function SshUnreachableModal({
 	theme,
 	sessions,
+	outage: outageProp,
 }: SshUnreachableModalProps) {
 	// Select the stable record and derive: a selector returning a fresh array
 	// re-renders forever under useSyncExternalStore.
@@ -92,14 +96,14 @@ export const SshUnreachableModal = memo(function SshUnreachableModal({
 	// Shallow-compared: the scope is a fresh object on every store change.
 	const activeScope = useSessionStore(useShallow((s) => outageScopeOf(selectActiveSession(s))));
 	const openOutages = useMemo(
-		() => selectOpenSshOutages({ outages }, activeScope),
-		[outages, activeScope]
+		() => (outageProp ? [] : selectOpenSshOutages({ outages }, activeScope)),
+		[outageProp, outages, activeScope]
 	);
 	const dismiss = useSshOutageStore((s) => s.dismiss);
 	const surface = useSshOutageStore((s) => s.surface);
 	// The oldest open outage. A second remote down at the same time gets its
 	// own dialog once this one is dismissed or resolves.
-	const outage = openOutages[0];
+	const outage = outageProp ?? openOutages[0];
 	const remoteId = outage?.event.remoteId;
 
 	const [checking, setChecking] = useState(false);

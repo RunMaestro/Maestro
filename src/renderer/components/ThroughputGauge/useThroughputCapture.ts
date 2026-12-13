@@ -123,7 +123,7 @@ export function useThroughputCapture(): void {
 			};
 		};
 
-		const tick = () => {
+		const tick = (): boolean => {
 			const now = performance.now();
 			throughputTracker.prune(now);
 			const { scope, windowMs, activeAgentId, rule } = currentReadingRule();
@@ -150,7 +150,9 @@ export function useThroughputCapture(): void {
 				isZeroRates(throughputTracker.rates(now, windowMs))
 			) {
 				stopTimer();
+				return false;
 			}
+			return true;
 		};
 
 		const ensureTimerRunning = () => {
@@ -159,13 +161,13 @@ export function useThroughputCapture(): void {
 		};
 
 		// If the user switches scope/window/active agent while idle (timer stopped),
-		// still restart readings so stale peak values do not carry over.
+		// run tick() immediately so newly in-window samples appear and restart the
+		// publish interval if a nonzero reading still needs to age out.
 		const syncReadingRuleIfIdle = () => {
 			if (timer !== null || readingRule === null) return;
 			const { rule } = currentReadingRule();
-			if (rule !== readingRule) {
-				readingRule = rule;
-				useThroughputGaugeStore.getState().restartReadings();
+			if (rule !== readingRule && tick()) {
+				ensureTimerRunning();
 			}
 		};
 		const unsubSettings = useSettingsStore.subscribe(syncReadingRuleIfIdle);

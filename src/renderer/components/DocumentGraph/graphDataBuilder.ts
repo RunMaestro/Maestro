@@ -454,8 +454,13 @@ async function scanMarkdownFiles(
 			}
 			return markdownFiles;
 		} catch (error) {
-			throw new Error(
-				`Failed to read directory: ${rootPath}. ${error instanceof Error ? error.message : 'Check permissions and path validity.'}`
+			// Fall through to the recursive readDir walker (e.g. when one unreadable
+			// SSH subdirectory makes `find` exit non-zero) so readable directories
+			// are still indexed and only an unreadable root fails the scan.
+			logger.warn(
+				`[DocumentGraph] listTreeRemote failed for ${rootPath}, falling back to recursive readDir:`,
+				undefined,
+				error
 			);
 		}
 	}
@@ -463,9 +468,12 @@ async function scanMarkdownFiles(
 	// Fast path 2: single-IPC local tree walk
 	if (!sshRemoteId && typeof window.maestro?.fs?.readDirTree === 'function') {
 		try {
+			// Pass only `['.*']` to readDirTree because its glob matching is
+			// case-insensitive (which would skip case-sensitive `Build/` folders);
+			// `collect` applies exact-name `SCAN_IGNORED_DIRS` filtering below.
 			const result = await window.maestro.fs.readDirTree(rootPath, {
 				maxDepth: SCAN_MAX_DEPTH,
-				ignorePatterns: SCAN_IGNORE_PATTERNS,
+				ignorePatterns: ['.*'],
 				honorGitignore: false,
 			});
 			if (onProgress) {

@@ -824,16 +824,37 @@ describe('Git IPC handlers', () => {
 			expect(await invoke('git:info', '/test/repo')).toEqual(expected);
 		});
 
-		it('caches origin remote URL for 5 minutes so steady-state polls run only 1 git command', async () => {
+		it('caches local origin remote URL while .git/config mtimeMs/size is unchanged and invalidates when it changes', async () => {
+			let configMtimeMs = 1_700_000_000_000;
+			let configSize = 256;
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/config')) {
+					return {
+						isDirectory: () => false,
+						isFile: () => true,
+						mtimeMs: configMtimeMs,
+						size: configSize,
+					} as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
 			mockGitOnce(
 				ok('## main...origin/main\n'),
 				ok('git@github.com:user/repo.git\n'),
-				ok('## main...origin/main [ahead 1]\n M a.ts\n')
+				ok('## main...origin/main [ahead 1]\n M a.ts\n'),
+				ok('## main...origin/main\n'),
+				ok('git@github.com:user/renamed-repo.git\n')
 			);
 			const first = await invoke('git:info', '/cached/repo');
 			expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:user/repo.git' });
 			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 
+			// Unchanged `.git/config`: steady-state poll runs only 1 git command.
 			const second = await invoke('git:info', '/cached/repo');
 			expect(second).toMatchObject({
 				branch: 'main',
@@ -842,8 +863,70 @@ describe('Git IPC handlers', () => {
 				uncommittedChanges: 1,
 				statusStdout: ' M a.ts\n',
 			});
-			// Only 1 additional git call (`status --porcelain=v1 -b`) on steady state.
 			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+
+			// `.git/config` modified externally: cache invalidates immediately.
+			configMtimeMs += 5000;
+			configSize = 270;
+			const third = await invoke('git:info', '/cached/repo');
+			expect(third).toMatchObject({
+				branch: 'main',
+				remote: 'git@github.com:user/renamed-repo.git',
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+		});
+
+		it('does not cache failed origin lookups in git:info', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) return { isDirectory: () => true, isFile: () => false } as any;
+				if (p.endsWith('/.git/config')) {
+					return { isDirectory: () => false, isFile: () => true, mtimeMs: 1000, size: 100 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			mockGitOnce(
+				ok('## main\n'),
+				fail("fatal: No such remote 'origin'", 2),
+				ok('## main\n'),
+				ok('https://github.com/user/new-origin.git\n')
+			);
+
+			const first = await invoke('git:info', '/no-origin/repo');
+			expect(first).toMatchObject({ branch: 'main', remote: '' });
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+
+			// Second call must re-query `remote get-url origin` instead of returning cached empty string.
+			const second = await invoke('git:info', '/no-origin/repo');
+			expect(second).toMatchObject({
+				branch: 'main',
+				remote: 'https://github.com/user/new-origin.git',
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
+		});
+
+		it('skips cross-call remote URL caching for SSH remote repositories', async () => {
+			mockSettingsStore.get.mockReturnValue([
+				{
+					id: 'ssh-remote-info',
+					name: 'devbox',
+					enabled: true,
+					host: 'devbox.example.com',
+					port: 22,
+				},
+			]);
+			vi.mocked(remoteGit.execGitRemote)
+				.mockResolvedValueOnce(ok('## main...origin/main\n'))
+				.mockResolvedValueOnce(ok('git@github.com:org/v1.git\n'))
+				.mockResolvedValueOnce(ok('## main...origin/main\n'))
+				.mockResolvedValueOnce(ok('git@github.com:org/v2.git\n'));
+
+			const first = await invoke('git:info', '/remote/repo', 'ssh-remote-info');
+			expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:org/v1.git' });
+			const second = await invoke('git:info', '/remote/repo', 'ssh-remote-info');
+			expect(second).toMatchObject({ branch: 'main', remote: 'git@github.com:org/v2.git' });
+			expect(remoteGit.execGitRemote).toHaveBeenCalledTimes(4);
 		});
 	});
 
@@ -2697,7 +2780,7 @@ describe('Git IPC handlers', () => {
 	});
 
 	describe('git:getDefaultBranch', () => {
-		it('should detect the default branch on the SSH remote using zero-network symbolic-ref first', async () => {
+		it('should detect the default branch on the SSH remote by querying remote show origin first', async () => {
 			mockSettingsStore.get.mockReturnValue([
 				{
 					id: 'ssh-remote-123',
@@ -2707,81 +2790,80 @@ describe('Git IPC handlers', () => {
 					port: 22,
 				},
 			]);
-			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(ok('origin/master\n'));
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(
+				ok('* remote origin\n  HEAD branch: master\n')
+			);
 
 			const result = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
 
-			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(
-				['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
-				{
-					sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
-					remoteCwd: '/home/dev/repo',
-				}
-			);
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['remote', 'show', 'origin'], {
+				sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
+				remoteCwd: '/home/dev/repo',
+			});
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 			expect(result).toEqual({ success: true, branch: 'master' });
 		});
 
 		it.each([
 			{
-				label: 'should return branch from local zero-network symbolic-ref when available',
-				responses: [ok('origin/main\n')],
-				expectedCalls: [['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']],
+				label: 'should query remote show origin first so renamed default branches are picked up',
+				responses: [
+					ok('* remote origin\n  HEAD branch: main\n  Remote branches:\n    main tracked'),
+				],
+				expectedCalls: [['remote', 'show', 'origin']],
 				expected: { success: true, branch: 'main' },
 			},
 			{
-				label: 'should fall back to remote show origin when symbolic-ref is unset',
-				responses: [
-					fail('fatal: ref refs/remotes/origin/HEAD is not a symbolic ref'),
-					ok('* remote origin\n  HEAD branch: main\n  Remote branches:\n    main tracked'),
-				],
+				label: 'should fall back to local symbolic-ref when remote show origin fails (offline)',
+				responses: [fail('fatal: unable to access remote'), ok('origin/main\n')],
 				expectedCalls: [
-					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 					['remote', 'show', 'origin'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 				],
 				expected: { success: true, branch: 'main' },
 			},
 			{
 				label: 'should return master when remote reports master as HEAD branch',
-				responses: [
-					fail('fatal: not a symbolic ref'),
-					ok('* remote origin\n  HEAD branch: master\n'),
-				],
+				responses: [ok('* remote origin\n  HEAD branch: master\n')],
 				expectedCalls: [['remote', 'show', 'origin']],
 				expected: { success: true, branch: 'master' },
 			},
 			{
-				label: 'should fallback to main branch when remote check fails but main exists locally',
+				label:
+					'should fallback to main branch when remote and symbolic-ref fail but main exists locally',
 				responses: [
-					fail('fatal: not a symbolic ref'),
 					fail('fatal: unable to access remote'),
+					fail('fatal: not a symbolic ref'),
 					ok('abc123def456\n'),
 				],
 				expectedCalls: [
 					['remote', 'show', 'origin'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 					['rev-parse', '--verify', 'main'],
 				],
 				expected: { success: true, branch: 'main' },
 			},
 			{
-				label: 'should fallback to master branch when remote fails and main does not exist',
+				label: 'should fallback to master branch when remote, symbolic-ref, and main fail',
 				responses: [
-					fail('fatal: not a symbolic ref'),
 					fail('fatal: unable to access remote'),
+					fail('fatal: not a symbolic ref'),
 					fail('fatal: Needed a single revision'),
 					ok('abc123def456\n'),
 				],
 				expectedCalls: [
 					['remote', 'show', 'origin'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 					['rev-parse', '--verify', 'master'],
 				],
 				expected: { success: true, branch: 'master' },
 			},
 			{
-				label: 'should return error when neither main nor master exist and remote fails',
+				label:
+					'should return error when neither main nor master exist and remote/symbolic-ref fail',
 				responses: [
-					fail('fatal: not a symbolic ref'),
 					fail('fatal: no remote'),
+					fail('fatal: not a symbolic ref'),
 					fail('fatal: Needed a single revision'),
 					fail('fatal: Needed a single revision'),
 				],
@@ -2790,22 +2872,20 @@ describe('Git IPC handlers', () => {
 			},
 			{
 				label: 'should handle custom default branch names from remote',
-				responses: [
-					fail('fatal: not a symbolic ref'),
-					ok('* remote origin\n  HEAD branch: develop\n'),
-				],
+				responses: [ok('* remote origin\n  HEAD branch: develop\n')],
 				expectedCalls: [['remote', 'show', 'origin']],
 				expected: { success: true, branch: 'develop' },
 			},
 			{
 				label: 'should fallback when remote output does not contain HEAD branch line',
 				responses: [
-					fail('fatal: not a symbolic ref'),
 					ok('* remote origin\n  Remote branches:\n    main tracked'),
+					fail('fatal: not a symbolic ref'),
 					ok('abc123\n'),
 				],
 				expectedCalls: [
 					['remote', 'show', 'origin'],
+					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 					['rev-parse', '--verify', 'main'],
 				],
 				expected: { success: true, branch: 'main' },

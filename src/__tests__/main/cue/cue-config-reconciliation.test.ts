@@ -2,7 +2,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
-import fsp from 'fs/promises';
 import * as path from 'path';
 import { watch } from 'chokidar';
 
@@ -113,15 +112,16 @@ describe('YAML reconciliation when native notifications are lost', () => {
 		expect(onChange).not.toHaveBeenCalled();
 	});
 
-	it('skips async readFile during periodic reconciliation when stat stamp is unchanged', async () => {
-		const readSpy = vi.spyOn(fsp, 'readFile');
+	it('compares disk bytes against runtime loaded snapshot even when file stat is unchanged', async () => {
+		const staleLoaded = { filePath: config, raw: 'subscriptions: [old]\n' };
 		const onChange = vi.fn();
-		cleanup = watchCueConfigFile(root, onChange);
+		// Disk already holds 'subscriptions: []\n', whose stat never changes after watch starts.
+		cleanup = watchCueConfigFile(root, onChange, {
+			getLoadedConfigFile: () => staleLoaded,
+		});
 
 		await tickReconcileAndDebounce();
-		await tickReconcileAndDebounce();
 
-		expect(onChange).not.toHaveBeenCalled();
-		expect(readSpy).not.toHaveBeenCalled();
+		expect(onChange).toHaveBeenCalledTimes(1);
 	});
 });

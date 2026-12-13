@@ -543,19 +543,24 @@ async function discoverCodexDiskRemote(
 	const skillDirs = [join(cwd, '.codex', 'skills'), `${home}/skills`];
 	const promptDirs = [join(cwd, '.codex', 'prompts'), `${home}/prompts`];
 
-	const scriptParts: string[] = [];
+	// Encode both command name and Markdown body with base64 on the remote so
+	// literal marker text inside filenames or Markdown docs can never truncate
+	// or corrupt a discovered prompt.
+	const scriptParts: string[] = [
+		`__emit() { __n=$(printf '%s' "$1" | base64) || { printf '___CODEX_ERR___\\n'; return; }; __c=$(base64 < "$2") || { printf '___CODEX_ERR___\\n'; return; }; printf '___CODEX_B64_START___\\n%s\\n___CODEX_B64_BODY___\\n%s\\n___CODEX_B64_END___\\n' "$__n" "$__c"; }`,
+	];
 	if (includeSkills) {
 		for (const dir of skillDirs) {
 			const escapedDir = shellEscapeRemotePath(dir);
 			scriptParts.push(
-				`d=${escapedDir}; if [ -d "$d" ]; then if [ ! -r "$d" ]; then printf '___CODEX_ERR___\\n'; else for s in "$d"/*; do [ -d "$s" ] || continue; n=\${s##*/}; case "$n" in .*) continue ;; esac; f="$s/SKILL.md"; if [ -f "$f" ]; then if [ -r "$f" ]; then printf '___CODEX_CMD_START___ %s\\n' "$n"; cat "$f" || printf '\\n___CODEX_ERR___\\n'; printf '\\n___CODEX_CMD_END___\\n'; else printf '___CODEX_ERR___\\n'; fi; fi; done; fi; fi`
+				`d=${escapedDir}; if [ -d "$d" ]; then if [ ! -r "$d" ]; then printf '___CODEX_ERR___\\n'; else for s in "$d"/*; do [ -d "$s" ] || continue; n=\${s##*/}; case "$n" in .*) continue ;; esac; f="$s/SKILL.md"; if [ -f "$f" ]; then if [ -r "$f" ]; then __emit "$n" "$f"; else printf '___CODEX_ERR___\\n'; fi; fi; done; fi; fi`
 			);
 		}
 	}
 	for (const dir of promptDirs) {
 		const escapedDir = shellEscapeRemotePath(dir);
 		scriptParts.push(
-			`d=${escapedDir}; if [ -d "$d" ]; then if [ ! -r "$d" ]; then printf '___CODEX_ERR___\\n'; else for f in "$d"/*.md; do [ -f "$f" ] || continue; n=\${f##*/}; n=\${n%.md}; if [ -r "$f" ]; then printf '___CODEX_CMD_START___ %s\\n' "$n"; cat "$f" || printf '\\n___CODEX_ERR___\\n'; printf '\\n___CODEX_CMD_END___\\n'; else printf '___CODEX_ERR___\\n'; fi; done; fi; fi`
+			`d=${escapedDir}; if [ -d "$d" ]; then if [ ! -r "$d" ]; then printf '___CODEX_ERR___\\n'; else for f in "$d"/*.md; do [ -f "$f" ] || continue; n=\${f##*/}; n=\${n%.md}; if [ -r "$f" ]; then __emit "$n" "$f"; else printf '___CODEX_ERR___\\n'; fi; done; fi; fi`
 		);
 	}
 	scriptParts.push(`printf '___CODEX_DONE___\\n'`);
@@ -576,16 +581,17 @@ async function discoverCodexDiskRemote(
 			'SSH Codex slash command discovery timed out'
 		);
 		const output = result.stdout ?? '';
-		const done = output.includes('___CODEX_DONE___');
-		const failed = result.exitCode !== 0 || !done || output.includes('___CODEX_ERR___');
+		const done = /^___CODEX_DONE___\r?$/m.test(output);
+		const failed = result.exitCode !== 0 || !done || /^___CODEX_ERR___\r?$/m.test(output);
 		const entries: Array<{ name: string; content: string }> = [];
-		const cmdRegex = /___CODEX_CMD_START___ (.+?)\n([\s\S]*?)___CODEX_CMD_END___/g;
+		const b64Regex =
+			/^___CODEX_B64_START___\r?\n([A-Za-z0-9+/=\r\n]*?)\r?\n___CODEX_B64_BODY___\r?\n([A-Za-z0-9+/=\r\n]*?)\r?\n___CODEX_B64_END___\r?$/gm;
 		let match: RegExpExecArray | null;
-		while ((match = cmdRegex.exec(output)) !== null) {
-			const name = match[1].trim();
-			const rawContent = match[2].endsWith('\n') ? match[2].slice(0, -1) : match[2];
+		while ((match = b64Regex.exec(output)) !== null) {
+			const name = Buffer.from(match[1].replace(/[\r\n]/g, ''), 'base64').toString('utf-8');
+			const content = Buffer.from(match[2].replace(/[\r\n]/g, ''), 'base64').toString('utf-8');
 			if (name) {
-				entries.push({ name, content: rawContent });
+				entries.push({ name, content });
 			}
 		}
 		return { entries, failed };

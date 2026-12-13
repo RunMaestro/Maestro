@@ -866,4 +866,42 @@ describe('transcript publish coalescing and zero-subscriber bypass', () => {
 		expect(published[0].upserts[0].text).toBe('now shared');
 		unmount();
 	});
+
+	it('flushes pending coalesced transcript updates on unmount before marking disposed', () => {
+		vi.useFakeTimers();
+		try {
+			const session = createMockSession({
+				id: 'unmount-flush',
+				aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			published = [];
+
+			// Leading chunk ships immediately
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Trailing update is held in pendingPublishes within the 150ms coalesce window
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first+tail', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Unmount must flush the pending trailing update immediately before disposing
+			unmount();
+			expect(published).toHaveLength(2);
+			expect(published[1].upserts[0].text).toBe('first+tail');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

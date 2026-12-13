@@ -29,6 +29,7 @@ import {
 	execGitRemote,
 	execGit,
 	execGitReadOnly,
+	execShellRemote,
 	isGitTimeout,
 	listWorktreesRemote,
 	resolveWorktreePathsRemote,
@@ -183,6 +184,47 @@ describe('remote-git.ts', () => {
 			});
 
 			expect(result).toEqual(failedResult);
+		});
+	});
+
+	// =========================================================================
+	// execShellRemote
+	// =========================================================================
+	describe('execShellRemote', () => {
+		it('preserves includeNodeVersionManagers: true by default so user scripts keep nvm/fnm on PATH', async () => {
+			const sshRemote = createSshRemote();
+			mockExecFileNoThrow.mockResolvedValue(successResult('ok'));
+
+			await execShellRemote('npm ci', sshRemote, { cwd: '/remote/worktree' });
+
+			expect(mockBuildSshCommand).toHaveBeenCalledWith(
+				sshRemote,
+				expect.objectContaining({
+					command: 'sh',
+					args: ['-c', 'npm ci'],
+					cwd: '/remote/worktree',
+					includeNodeVersionManagers: true,
+				})
+			);
+		});
+
+		it('allows system-only probe callers to opt out via includeNodeVersionManagers: false', async () => {
+			const sshRemote = createSshRemote();
+			mockExecFileNoThrow.mockResolvedValue(successResult('ok'));
+
+			await execShellRemote('test -d /repo', sshRemote, {
+				includeNodeVersionManagers: false,
+				retryOnStale: true,
+			});
+
+			expect(mockBuildSshCommand).toHaveBeenCalledWith(
+				sshRemote,
+				expect.objectContaining({
+					command: 'sh',
+					args: ['-c', 'test -d /repo'],
+					includeNodeVersionManagers: false,
+				})
+			);
 		});
 	});
 

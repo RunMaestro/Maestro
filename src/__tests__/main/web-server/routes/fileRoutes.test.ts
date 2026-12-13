@@ -20,7 +20,12 @@ vi.mock('electron', () => ({
 		) => handlers.set(channel, handler),
 	},
 }));
-vi.mock('../../../../main/stores', () => ({ getSshRemoteById: () => undefined }));
+const sshStore = vi.hoisted(() => ({
+	remotes: new Map<string, { id: string; host: string; port: number; username: string }>(),
+}));
+vi.mock('../../../../main/stores', () => ({
+	getSshRemoteById: (id: string) => sshStore.remotes.get(id),
+}));
 vi.mock('../../../../main/utils/remote-fs', () => ({
 	statRemote: vi.fn(),
 	readBinaryFileBlockRemoteAsBase64: vi.fn(),
@@ -29,6 +34,7 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 import { FileRoutes } from '../../../../main/web-server/routes/fileRoutes';
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';
 import { getHostDirectoryInfo } from '../../../../main/utils/host-directory';
+import { readBinaryFileBlockRemoteAsBase64, statRemote } from '../../../../main/utils/remote-fs';
 
 let directory: string;
 let server: FastifyInstance;
@@ -141,6 +147,37 @@ describe('explicit host file transfer', () => {
 				)
 			).status
 		).toBe(404);
+	});
+
+	it('streams SSH remote downloads through the bounded block reader', async () => {
+		const payload = Buffer.from('remote-ssh-file-bytes');
+		sshStore.remotes.set('remote-1', {
+			id: 'remote-1',
+			host: 'example.internal',
+			port: 22,
+			username: 'dev',
+		});
+		vi.mocked(statRemote).mockResolvedValueOnce({
+			success: true,
+			data: { size: payload.length, isDirectory: false, isFile: true, modifiedAt: Date.now() },
+		});
+		vi.mocked(readBinaryFileBlockRemoteAsBase64).mockResolvedValueOnce({
+			success: true,
+			data: payload.toString('base64'),
+		});
+		try {
+			const response = await download('/srv/data/export.bin', '&sshRemoteId=remote-1');
+			expect(response.status).toBe(200);
+			expect(Buffer.from(await response.arrayBuffer())).toEqual(payload);
+			expect(readBinaryFileBlockRemoteAsBase64).toHaveBeenCalledWith(
+				'/srv/data/export.bin',
+				expect.objectContaining({ id: 'remote-1' }),
+				0,
+				1024 * 1024
+			);
+		} finally {
+			sshStore.remotes.delete('remote-1');
+		}
 	});
 });
 

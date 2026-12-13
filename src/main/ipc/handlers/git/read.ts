@@ -1,3 +1,5 @@
+import fs from 'fs/promises';
+import * as path from 'path';
 import { execFileNoThrow, execFileBufferNoThrow } from '../../../utils/execFile';
 import {
 	execGit,
@@ -21,12 +23,77 @@ import {
 	resolveGitContext,
 } from './shared';
 
-/** 5-minute TTL cache for `git remote get-url origin` per (sshRemoteId, repoPath). */
+interface CachedLocalRemoteUrl {
+	value: string;
+	configPath: string;
+	mtimeMs: number;
+	size: number;
+	expiresAt: number;
+}
+
+/**
+ * 5-minute TTL cache for local `git remote get-url origin`, revalidated
+ * against `.git/config` `mtimeMs` + `size` on every read.
+ *
+ * Remote SSH repos skip this cross-call cache (we cannot locally stat their
+ * `.git/config`) and rely on `execGitReadOnly`'s in-flight coalescing instead.
+ * Failed origin lookups are never cached.
+ */
 const REMOTE_URL_CACHE_TTL_MS = 5 * 60 * 1000;
-const remoteUrlCache = new Map<string, { value: string; expiresAt: number }>();
+const remoteUrlCache = new Map<string, CachedLocalRemoteUrl>();
 
 function remoteUrlCacheKey(cwd: string, sshRemoteId?: string, effectiveRemoteCwd?: string): string {
 	return `${sshRemoteId ?? ''}\0${sshRemoteId ? (effectiveRemoteCwd ?? cwd) : cwd}`;
+}
+
+async function resolveLocalGitConfigPath(cwd: string): Promise<string | null> {
+	let dir = path.resolve(cwd);
+	for (let depth = 0; depth < 32; depth++) {
+		const dotGit = path.join(dir, '.git');
+		try {
+			const st = await fs.stat(dotGit);
+			if (st.isDirectory()) {
+				return path.join(dotGit, 'config');
+			}
+			if (st.isFile()) {
+				const text = await fs.readFile(dotGit, 'utf-8');
+				const match = /^gitdir:\s*(.+)$/m.exec(text);
+				if (!match) return null;
+				const gitDir = path.resolve(dir, match[1].trim());
+				// Linked worktrees store shared remotes in `<commondir>/config`.
+				try {
+					const common = (await fs.readFile(path.join(gitDir, 'commondir'), 'utf-8')).trim();
+					if (common) {
+						return path.resolve(gitDir, common, 'config');
+					}
+				} catch {
+					// Not a linked worktree (e.g. submodule); config lives directly in gitDir.
+				}
+				return path.join(gitDir, 'config');
+			}
+		} catch {
+			// Walk up to parent directory.
+		}
+		const parent = path.dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return null;
+}
+
+async function statLocalGitConfig(
+	cwd: string,
+	knownConfigPath?: string
+): Promise<{ configPath: string; mtimeMs: number; size: number } | null> {
+	const configPath = knownConfigPath ?? (await resolveLocalGitConfigPath(cwd));
+	if (!configPath) return null;
+	try {
+		const st = await fs.stat(configPath);
+		if (!st.isFile()) return null;
+		return { configPath, mtimeMs: st.mtimeMs, size: st.size };
+	} catch {
+		return null;
+	}
 }
 
 /** Invalidate cached `origin` remote URL for a repository (called on git write ops). */
@@ -153,6 +220,7 @@ export function registerReadHandlers(): void {
 
 	registerGitHandler('remote', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
 		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+		const preCallConfigStat = sshRemote ? null : await statLocalGitConfig(cwd);
 		const result = await execGit(
 			['remote', 'get-url', 'origin'],
 			cwd,
@@ -160,11 +228,19 @@ export function registerReadHandlers(): void {
 			effectiveRemoteCwd
 		);
 		const remoteUrl = result.stdout.trim();
-		if (result.exitCode === 0) {
-			remoteUrlCache.set(remoteUrlCacheKey(cwd, sshRemote?.id, effectiveRemoteCwd), {
-				value: remoteUrl,
-				expiresAt: Date.now() + REMOTE_URL_CACHE_TTL_MS,
-			});
+		if (!sshRemote) {
+			const key = remoteUrlCacheKey(cwd);
+			if (result.exitCode === 0 && preCallConfigStat) {
+				remoteUrlCache.set(key, {
+					value: remoteUrl,
+					configPath: preCallConfigStat.configPath,
+					mtimeMs: preCallConfigStat.mtimeMs,
+					size: preCallConfigStat.size,
+					expiresAt: Date.now() + REMOTE_URL_CACHE_TTL_MS,
+				});
+			} else if (result.exitCode !== 0) {
+				remoteUrlCache.delete(key);
+			}
 		}
 		return { stdout: remoteUrl, stderr: result.stderr };
 	});
@@ -173,12 +249,36 @@ export function registerReadHandlers(): void {
 		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
 		const cacheKey = remoteUrlCacheKey(cwd, sshRemote?.id, effectiveRemoteCwd);
 		const now = Date.now();
-		const cachedRemote = remoteUrlCache.get(cacheKey);
-		const hasFreshRemote = cachedRemote !== undefined && cachedRemote.expiresAt > now;
 
-		// Steady state: 1 single `git status --porcelain=v1 -b` spawn extracts
-		// branch, ahead/behind, and porcelain status lines; `origin` remote URL is
-		// cached per repo for 5 minutes (invalidated on git write commands).
+		// Local repos: revalidate cached `origin` URL against `.git/config` mtimeMs/size.
+		// Remote SSH repos skip cross-call caching and rely on `execGitReadOnly` coalescing.
+		let hasFreshRemote = false;
+		let cachedRemoteValue = '';
+		let preCallConfigStat: { configPath: string; mtimeMs: number; size: number } | null = null;
+		if (!sshRemote) {
+			const cachedRemote = remoteUrlCache.get(cacheKey);
+			if (cachedRemote && cachedRemote.expiresAt > now) {
+				const currentStat = await statLocalGitConfig(cwd, cachedRemote.configPath);
+				if (
+					currentStat &&
+					currentStat.mtimeMs === cachedRemote.mtimeMs &&
+					currentStat.size === cachedRemote.size
+				) {
+					hasFreshRemote = true;
+					cachedRemoteValue = cachedRemote.value;
+				} else {
+					remoteUrlCache.delete(cacheKey);
+					preCallConfigStat = currentStat ?? (await statLocalGitConfig(cwd));
+				}
+			} else {
+				if (cachedRemote) remoteUrlCache.delete(cacheKey);
+				preCallConfigStat = await statLocalGitConfig(cwd);
+			}
+		}
+
+		// Steady state (local repo with unchanged `.git/config`): 1 single
+		// `git status --porcelain=v1 -b` spawn extracts branch, ahead/behind, and
+		// porcelain status lines.
 		const statusPromise = execGitReadOnly(
 			['status', '--porcelain=v1', '-b'],
 			cwd,
@@ -191,18 +291,29 @@ export function registerReadHandlers(): void {
 
 		const [statusResult, remoteResult] = await Promise.all([statusPromise, remotePromise]);
 
-		let remote = cachedRemote?.value ?? '';
+		let remote = cachedRemoteValue;
 		if (remoteResult) {
 			if (!isGitTimeout(remoteResult)) {
-				remote = remoteResult.exitCode === 0 ? remoteResult.stdout.trim() : '';
-				remoteUrlCache.set(cacheKey, {
-					value: remote,
-					expiresAt: now + REMOTE_URL_CACHE_TTL_MS,
-				});
-				if (remoteUrlCache.size > 256) {
-					for (const [k, entry] of remoteUrlCache) {
-						if (entry.expiresAt <= now) remoteUrlCache.delete(k);
+				if (remoteResult.exitCode === 0) {
+					remote = remoteResult.stdout.trim();
+					if (!sshRemote && preCallConfigStat) {
+						remoteUrlCache.set(cacheKey, {
+							value: remote,
+							configPath: preCallConfigStat.configPath,
+							mtimeMs: preCallConfigStat.mtimeMs,
+							size: preCallConfigStat.size,
+							expiresAt: Date.now() + REMOTE_URL_CACHE_TTL_MS,
+						});
+						if (remoteUrlCache.size > 256) {
+							for (const [k, entry] of remoteUrlCache) {
+								if (entry.expiresAt <= now) remoteUrlCache.delete(k);
+							}
+						}
 					}
+				} else {
+					// Never cache failed origin lookups (e.g. remote not yet configured).
+					remote = '';
+					if (!sshRemote) remoteUrlCache.delete(cacheKey);
 				}
 			}
 		}

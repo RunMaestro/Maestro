@@ -2942,22 +2942,30 @@ describe('agents IPC handlers', () => {
 				expect(vi.mocked(discoverCodexSkills).mock.calls.length).toBe(calls + 2);
 			});
 
-			it('batches remote Codex skill and prompt discovery into a single SSH invocation', async () => {
+			it('batches remote Codex skill and prompt discovery into a single SSH invocation with base64 framing', async () => {
 				clearRemoteCodexCommandCache();
 				vi.mocked(discoverCodexSkills).mockRejectedValueOnce(new Error('rpc unavailable'));
 				vi.mocked(execFileNoThrow).mockClear();
+				const encodeEntry = (name: string, body: string) =>
+					[
+						'___CODEX_B64_START___',
+						Buffer.from(name, 'utf-8').toString('base64'),
+						'___CODEX_B64_BODY___',
+						Buffer.from(body, 'utf-8').toString('base64'),
+						'___CODEX_B64_END___',
+					].join('\n');
+				const markerHeavyBody = [
+					'Review the diff carefully',
+					'Literal markers inside docs must survive:',
+					'___CODEX_B64_END___',
+					'___CODEX_ERR___',
+					'___CODEX_DONE___',
+				].join('\n');
 				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
 					exitCode: 0,
 					stdout: [
-						'___CODEX_CMD_START___ deploy',
-						'---',
-						'description: Deploy app',
-						'---',
-						'Run deploy script',
-						'___CODEX_CMD_END___',
-						'___CODEX_CMD_START___ review',
-						'Review the diff carefully',
-						'___CODEX_CMD_END___',
+						encodeEntry('deploy', '---\ndescription: Deploy app\n---\nRun deploy script'),
+						encodeEntry('review', markerHeavyBody),
 						'___CODEX_DONE___',
 						'',
 					].join('\n'),
@@ -2969,7 +2977,7 @@ describe('agents IPC handlers', () => {
 				expect(execFileNoThrow).toHaveBeenCalledTimes(1);
 				expect(result).toEqual([
 					{ name: 'deploy', prompt: 'Run deploy script', description: 'Deploy app' },
-					{ name: 'review', prompt: 'Review the diff carefully', description: undefined },
+					{ name: 'review', prompt: markerHeavyBody, description: undefined },
 				]);
 			});
 

@@ -41,6 +41,12 @@ export const WEB_USERS_FILE = 'web-users.json';
 
 /** Sessions live this long past their last use. */
 export const WEB_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Minimum interval between persisting sliding session expiry updates. */
+export const WEB_SESSION_SLIDE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+
+function isValidSessionExpiry(expiresAt: unknown, now: number): expiresAt is number {
+	return typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > now;
+}
 
 interface WebUserRecord extends WebUserPublic {
 	passwordHash: string;
@@ -168,12 +174,19 @@ export class WebUserStore {
 		if (this.data.sessions.length === 0) return;
 		let kept: WebSessionRecord[] | null = null;
 		for (let i = 0; i < this.data.sessions.length; i++) {
-			const s = this.data.sessions[i];
-			if (s.expiresAt <= now) {
-				this.sessionsById.delete(s.id);
+			const s = this.data.sessions[i] as Partial<WebSessionRecord> | null | undefined;
+			if (
+				!s ||
+				typeof s !== 'object' ||
+				typeof s.id !== 'string' ||
+				!isValidSessionExpiry(s.expiresAt, now)
+			) {
+				if (s && typeof s === 'object' && typeof s.id === 'string') {
+					this.sessionsById.delete(s.id);
+				}
 				if (!kept) kept = this.data.sessions.slice(0, i);
 			} else if (kept) {
-				kept.push(s);
+				kept.push(s as WebSessionRecord);
 			}
 		}
 		if (kept) this.data.sessions = kept;
@@ -318,27 +331,28 @@ export class WebUserStore {
 	}
 
 	/**
-	 * Resolve a session id together with its expiry timestamp for O(1) cached
-	 * authorization checks on long-lived WebSocket connections.
+	 * Resolve a session id together with its expiry and next sliding-renewal-check
+	 * timestamps for O(1) cached authorization checks on long-lived WebSocket connections.
 	 */
 	resolveSessionWithExpiry(
 		sessionId: string | undefined
-	): { user: WebActingUser; expiresAt: number } | undefined {
+	): { user: WebActingUser; expiresAt: number; nextRenewalCheckAt: number } | undefined {
 		if (!sessionId) return undefined;
 		this.load();
 		const now = Date.now();
 		const s = this.sessionsById.get(sessionId);
-		if (!s || s.expiresAt <= now) return undefined;
+		if (!s || !isValidSessionExpiry(s.expiresAt, now)) return undefined;
 		const u = this.usersById.get(s.userId);
 		if (!u || u.disabled) return undefined;
 		const slid = now + WEB_SESSION_TTL_MS;
 		// Persist the slide at most once a day per session; the file is not
 		// worth rewriting on every request.
-		if (slid - s.expiresAt > 24 * 60 * 60 * 1000) {
+		if (slid - s.expiresAt > WEB_SESSION_SLIDE_INTERVAL_MS) {
 			s.expiresAt = slid;
 			void this.persist();
 		}
-		return { user: toActing(u), expiresAt: s.expiresAt };
+		const nextRenewalCheckAt = s.expiresAt - WEB_SESSION_TTL_MS + WEB_SESSION_SLIDE_INTERVAL_MS + 1;
+		return { user: toActing(u), expiresAt: s.expiresAt, nextRenewalCheckAt };
 	}
 
 	/**

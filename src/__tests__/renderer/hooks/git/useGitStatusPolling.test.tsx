@@ -148,4 +148,125 @@ describe('useGitStatusPolling perf optimizations', () => {
 		});
 		expect(mockGit.status).toHaveBeenCalledTimes(1);
 	});
+
+	it('never overwrites the newly active session with a background-mode result from an in-flight fleet poll', async () => {
+		let resolveBgStatus!: (val: { stdout: string; stderr: string }) => void;
+		mockGit.status.mockImplementationOnce(
+			() =>
+				new Promise<{ stdout: string; stderr: string }>((resolve) => {
+					resolveBgStatus = resolve;
+				})
+		);
+		mockGit.info.mockImplementation(async (cwd: string) => ({
+			branch: cwd === '/repo-2' ? 'feat-s2' : 'main',
+			remote: 'git@github.com:org/repo.git',
+			ahead: cwd === '/repo-2' ? 3 : 1,
+			behind: 0,
+			uncommittedChanges: 1,
+			statusStdout: cwd === '/repo-2' ? ' M src/s2.ts\n' : ' M src/s1.ts\n',
+		}));
+		mockGit.numstat.mockImplementation(async (cwd: string) => ({
+			stdout: cwd === '/repo-2' ? '12\t4\tsrc/s2.ts\n' : '1\t0\tsrc/s1.ts\n',
+			stderr: '',
+		}));
+
+		const sessions = [makeSession('s1', '/repo-1'), makeSession('s2', '/repo-2')];
+		const { result, rerender } = renderHook(
+			({ activeId }) => useGitStatusPolling(sessions, { activeSessionId: activeId }),
+			{ initialProps: { activeId: 's1' } }
+		);
+
+		// Let fleet poll start: s1 finishes active poll, s2 background poll is still pending.
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+
+		// User switches to s2 while s2's background-mode fleet poll is still in flight.
+		rerender({ activeId: 's2' });
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		expect(result.current.gitStatusMap.get('s2')).toMatchObject({
+			branch: 'feat-s2',
+			ahead: 3,
+			totalAdditions: 12,
+			totalDeletions: 4,
+		});
+
+		// Now the stale background-mode fleet poll for s2 finishes -> must NOT wipe s2's active data!
+		await act(async () => {
+			resolveBgStatus({ stdout: ' M src/old.ts\n', stderr: '' });
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		expect(result.current.gitStatusMap.get('s2')).toMatchObject({
+			branch: 'feat-s2',
+			ahead: 3,
+			totalAdditions: 12,
+			totalDeletions: 4,
+		});
+	});
+
+	it('rejects single-session commits whose request sequence or repo key was superseded', async () => {
+		const resolvers: Array<() => void> = [];
+		mockGit.info.mockImplementation((cwd: string) => {
+			if (cwd === '/repo-2') {
+				return new Promise((resolve) => {
+					resolvers.push(() =>
+						resolve({
+							branch: 'stale-branch',
+							remote: '',
+							ahead: 9,
+							behind: 0,
+							uncommittedChanges: 1,
+							statusStdout: ' M stale.ts\n',
+						})
+					);
+				});
+			}
+			return Promise.resolve({
+				branch: 'fresh-branch',
+				remote: '',
+				ahead: 1,
+				behind: 0,
+				uncommittedChanges: 1,
+				statusStdout: ' M fresh.ts\n',
+			});
+		});
+
+		const s1 = makeSession('s1', '/repo-1');
+		const s2 = makeSession('s2', '/repo-2');
+		const s3 = makeSession('s3', '/repo-3');
+		const { result, rerender } = renderHook(
+			({ sessions: list, activeId }) => useGitStatusPolling(list, { activeSessionId: activeId }),
+			{ initialProps: { sessions: [s1, s2, s3], activeId: 's1' } }
+		);
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+
+		// Switch s1 -> s2 (slow) -> s3 (fast) -> s2's single-session request is superseded by sequence!
+		rerender({ sessions: [s1, s2, s3], activeId: 's2' });
+		rerender({ sessions: [s1, s2, s3], activeId: 's3' });
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+
+		// Now resolve the superseded s2 single-session response -> must NOT overwrite s2 with stale-branch.
+		await act(async () => {
+			resolvers.shift()?.();
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		expect(result.current.gitStatusMap.get('s2')?.branch).not.toBe('stale-branch');
+
+		// Now switch s3 -> s2, and while s2 is in flight, change s2's cwd (repo key superseded).
+		rerender({ sessions: [s1, s2, s3], activeId: 's2' });
+		const s2Moved = makeSession('s2', '/repo-2-moved');
+		rerender({ sessions: [s1, s2Moved, s3], activeId: 's2' });
+		await act(async () => {
+			resolvers.shift()?.();
+			await vi.advanceTimersByTimeAsync(10);
+		});
+		expect(result.current.gitStatusMap.get('s2')?.branch).not.toBe('stale-branch');
+	});
 });

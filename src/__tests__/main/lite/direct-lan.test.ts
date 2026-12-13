@@ -169,7 +169,7 @@ describe('direct LAN host consent and admission', () => {
 		expect((await host()).h.state.enabled).toBe(false);
 	});
 	it.each(['address', 'netmask', 'name', 'available'] as const)(
-		'rejects requests when the consented interface %s changes on refresh and recovers the original network',
+		'rejects requests immediately when the consented interface %s changes and recovers the original network',
 		async (field) => {
 			const { h, listen } = await host();
 			await h.enable(true, fixture.address);
@@ -179,11 +179,11 @@ describe('direct LAN host consent and admission', () => {
 			if (field === 'netmask') fixture.netmask = '255.255.0.0';
 			if (field === 'name') fixture.name = 'Another Ethernet';
 			if (field === 'available') fixture.available = false;
-			await h.refresh();
 			expect(h.host).toBeUndefined();
 			expect(
 				admittedHost.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', '192.168.20.10')
 			).toBe(false);
+			await h.refresh();
 			expect(h.state.ready).toBe(false);
 			expect(fixture.stopAdvertising).toHaveBeenCalled();
 			const stop = await listen.mock.results[0].value;
@@ -193,20 +193,21 @@ describe('direct LAN host consent and admission', () => {
 			expect(h.state.ready).toBe(true);
 		}
 	);
-	it('caches the consented LAN interface across request policy checks instead of probing networkInterfaces per frame', async () => {
+	it('performs live OS interface lookups on admission checks so network changes take effect before refresh', async () => {
 		const os = await import('node:os');
 		const netSpy = vi.spyOn(os, 'networkInterfaces');
 		const { h } = await host();
 		await h.enable(true, fixture.address);
+		const admittedHost = h.host!;
 		netSpy.mockClear();
-		for (let i = 0; i < 50; i++) {
-			expect(
-				h.host!.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', fixture.address)
-			).toBe(true);
-		}
-		expect(netSpy).not.toHaveBeenCalled();
-		h.onSystemResume();
+		expect(
+			admittedHost.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', fixture.address)
+		).toBe(true);
 		expect(netSpy).toHaveBeenCalled();
+		fixture.available = false;
+		expect(
+			admittedHost.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', fixture.address)
+		).toBe(false);
 	});
 	it('cannot activate while another mode is enabled', async () => {
 		const { h, listen } = await host(undefined, () => false);

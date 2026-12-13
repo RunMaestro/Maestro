@@ -331,8 +331,9 @@ describe('shared host browser page', () => {
 		expect(window.destroy).toHaveBeenCalledTimes(1);
 	});
 
-	it('caches devicePixelRatio per guest and returns unchanged: true when frameRevision matches', async () => {
-		const pixelRatioRead = vi.fn().mockResolvedValue(2);
+	it('reads devicePixelRatio live on every native capture while deduplicating identical frames by revision', async () => {
+		let currentDpr = 2;
+		const pixelRatioRead = vi.fn().mockImplementation(async () => currentDpr);
 		let jpegPayload = Buffer.from('same-frame');
 		const capturePage = vi.fn().mockImplementation(async () => ({
 			isEmpty: () => false,
@@ -365,7 +366,9 @@ describe('shared host browser page', () => {
 		expect(first.unchanged).toBeUndefined();
 		expect(pixelRatioRead).toHaveBeenCalledTimes(1);
 
-		// Identical bytes + matching lastFrameRevision -> unchanged: true, no re-query of DPR.
+		// Identical bytes + matching lastFrameRevision -> unchanged: true, while DPR is still read live
+		// so zoom changes take effect even without a zoom-changed event or physical size change.
+		currentDpr = 1.5;
 		const second = (await invoke(
 			'browser:relayFrame',
 			remote,
@@ -376,11 +379,26 @@ describe('shared host browser page', () => {
 		expect(second.frameRevision).toBe(1);
 		expect(second.unchanged).toBe(true);
 		expect(second.dataUrl).toBe('');
-		expect(pixelRatioRead).toHaveBeenCalledTimes(1);
+		expect(pixelRatioRead).toHaveBeenCalledTimes(2);
 
-		// Changing bytes bumps frameRevision and returns fresh dataUrl; zoom-changed invalidates DPR cache.
+		// Input mapping reflects the live updated DPR immediately.
+		await invoke('browser:relayInput', remote, lease, {
+			type: 'mouseWheel',
+			x: 600,
+			y: 400,
+			deltaX: 0,
+			deltaY: 60,
+		});
+		expect(ipc.native.debugger.sendCommand).toHaveBeenLastCalledWith(
+			'Input.dispatchMouseEvent',
+			expect.objectContaining({
+				x: Math.round(600 / 1.5),
+				y: Math.round(400 / 1.5),
+			})
+		);
+
+		// Changing bytes bumps frameRevision and returns fresh dataUrl.
 		jpegPayload = Buffer.from('updated-frame');
-		ipc.native.emit('zoom-changed');
 		const third = (await invoke(
 			'browser:relayFrame',
 			remote,
@@ -391,6 +409,6 @@ describe('shared host browser page', () => {
 		expect(third.frameRevision).toBe(2);
 		expect(third.unchanged).toBeUndefined();
 		expect(third.dataUrl).toContain('data:image/jpeg;base64,');
-		expect(pixelRatioRead).toHaveBeenCalledTimes(2);
+		expect(pixelRatioRead).toHaveBeenCalledTimes(3);
 	});
 });

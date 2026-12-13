@@ -39,7 +39,6 @@ const FILE_TREE_IGNORE = new Set([
 ]);
 
 const MAX_FILE_TREE_CONCURRENCY = 8;
-const MAX_FILE_TREE_ENTRIES = 5_000;
 
 /**
  * Handle refresh_file_tree message - refresh the file tree for a session
@@ -109,8 +108,7 @@ export function handleGetFileTree(
 	}
 
 	const limiter = new ConcurrencyLimiter(MAX_FILE_TREE_CONCURRENCY);
-	const budget = { remaining: MAX_FILE_TREE_ENTRIES };
-	buildFileTree(dirPath, maxDepth, 0, limiter, budget)
+	buildFileTree(dirPath, maxDepth, 0, limiter)
 		.then((tree) => {
 			ctx.send(client, {
 				type: 'file_tree_data',
@@ -140,16 +138,14 @@ interface FileTreeNode {
 }
 
 /**
- * Recursively build a file tree from a directory path with bounded concurrency and entry cap.
+ * Recursively build a file tree from a directory path with bounded concurrency.
  */
 async function buildFileTree(
 	dirPath: string,
 	maxDepth: number,
 	currentDepth = 0,
-	limiter: ConcurrencyLimiter = new ConcurrencyLimiter(MAX_FILE_TREE_CONCURRENCY),
-	budget: { remaining: number } = { remaining: MAX_FILE_TREE_ENTRIES }
+	limiter: ConcurrencyLimiter = new ConcurrencyLimiter(MAX_FILE_TREE_CONCURRENCY)
 ): Promise<FileTreeNode[]> {
-	if (budget.remaining <= 0) return [];
 	try {
 		const entries = await limiter.run(() => fs.readdir(dirPath, { withFileTypes: true }));
 		// Sort: folders first, then alphabetically
@@ -164,8 +160,6 @@ async function buildFileTree(
 		const nodes: FileTreeNode[] = [];
 		const pendingSubdirs: Array<{ node: FileTreeNode; fullPath: string }> = [];
 		for (const entry of sorted) {
-			if (budget.remaining <= 0) break;
-			budget.remaining -= 1;
 			const fullPath = path.join(dirPath, entry.name);
 			if (entry.isDirectory()) {
 				const node: FileTreeNode = {
@@ -187,16 +181,10 @@ async function buildFileTree(
 			}
 		}
 
-		if (pendingSubdirs.length > 0 && budget.remaining > 0) {
+		if (pendingSubdirs.length > 0) {
 			await Promise.all(
 				pendingSubdirs.map(async ({ node, fullPath }) => {
-					node.children = await buildFileTree(
-						fullPath,
-						maxDepth,
-						currentDepth + 1,
-						limiter,
-						budget
-					);
+					node.children = await buildFileTree(fullPath, maxDepth, currentDepth + 1, limiter);
 				})
 			);
 		}

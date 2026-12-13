@@ -255,7 +255,8 @@ export async function getGitReviewDiff(
 		for (const chunk of chunkFilesByShellBytes(newFiles, REMOTE_DIFF_BATCH_MAX_BYTES)) {
 			const escapedList = chunk.map(shellEscape).join(' ');
 			const script = [
-				'__err=$(mktemp 2>/dev/null || printf "/tmp/maestro-git-diff-err-%s" "$$")',
+				'__err=$(mktemp) || { printf "Failed to create temporary file for git diff\\n" >&2; exit 1; }',
+				'[ -n "$__err" ] || { printf "Failed to create temporary file for git diff\\n" >&2; exit 1; }',
 				'trap \'rm -f "$__err"\' EXIT',
 				`for f in ${escapedList}; do`,
 				'  out=$(git --literal-pathspecs diff --no-color --no-ext-diff --no-index --src-prefix=a/ --dst-prefix=b/ -- /dev/null "$f" 2>"$__err")',
@@ -271,7 +272,11 @@ export async function getGitReviewDiff(
 				'  printf "%s\\n" "$out"',
 				'done',
 			].join('\n');
-			const batchResult = await execShellRemote(script, target.sshRemote, { cwd: remoteCwd });
+			const batchResult = await execShellRemote(script, target.sshRemote, {
+				cwd: remoteCwd,
+				includeNodeVersionManagers: false,
+				retryOnStale: true,
+			});
 			if (batchResult.exitCode !== 0) {
 				return { stdout: '', error: failure(batchResult, 'diff').error };
 			}

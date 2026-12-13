@@ -773,10 +773,11 @@ export function registerPersistenceHandlers(
 
 	// Track app windows that queried `sessions:hasTranscriptSubscribers` so we can
 	// push `sessions:transcriptSubscribersChanged` only when their active state flips.
-	// When single-window desktop has 0 peer app windows + 0 web clients + Pianola off,
-	// `useSessionTranscriptSync` skips `sessions:publishTranscript` IPC completely while
-	// keeping `onTranscriptRequest` mounted for on-demand snapshots.
+	// When single-window desktop has 0 peer app windows + 0 connected/resumable web clients
+	// + Pianola off, `useSessionTranscriptSync` skips `sessions:publishTranscript` IPC
+	// completely while keeping `onTranscriptRequest` mounted for on-demand snapshots.
 	const transcriptSubscriberWindows = new Map<number, boolean>();
+	const watchedTranscriptSenders = new WeakSet<object>();
 	let webClientDisconnectPoll: ReturnType<typeof setInterval> | null = null;
 	const stopWebClientDisconnectPoll = (): void => {
 		if (webClientDisconnectPoll) {
@@ -784,10 +785,14 @@ export function registerPersistenceHandlers(
 			webClientDisconnectPoll = null;
 		}
 	};
+	const hasBridgeOrWebSubscribers = (): boolean => {
+		if (typeof hasBridgeSubscribers === 'function' && hasBridgeSubscribers()) return true;
+		const webServer = getWebServer();
+		return Boolean(webServer && webServer.getWebClientCount() > 0);
+	};
 	const hasTranscriptSubscribersFor = (windowWebContentsId: number | undefined): boolean => {
 		if (isEncoreFeatureEnabled(settingsStore, 'pianola')) return true;
-		const webServer = getWebServer();
-		if (webServer && webServer.getWebClientCount() > 0) return true;
+		if (hasBridgeOrWebSubscribers()) return true;
 		for (const win of BrowserWindow.getAllWindows()) {
 			if (
 				isWebContentsAvailable(win) &&
@@ -810,7 +815,7 @@ export function registerPersistenceHandlers(
 		}
 		let hasWebOnlyActive = false;
 		const pianolaOn = isEncoreFeatureEnabled(settingsStore, 'pianola');
-		const webCount = getWebServer()?.getWebClientCount() ?? 0;
+		const hasWebOrBridge = hasBridgeOrWebSubscribers();
 		for (const [id, lastState] of [...transcriptSubscriberWindows]) {
 			const win = liveById.get(id);
 			if (!win) {
@@ -822,7 +827,7 @@ export function registerPersistenceHandlers(
 				transcriptSubscriberWindows.set(id, active);
 				win.webContents.send('sessions:transcriptSubscribersChanged', active);
 			}
-			if (active && !pianolaOn && webCount > 0) {
+			if (active && !pianolaOn && hasWebOrBridge) {
 				hasWebOnlyActive = true;
 			}
 		}
@@ -1184,10 +1189,13 @@ export function registerPersistenceHandlers(
 			const sender = (
 				event as { sender?: { once?: (ev: string, fn: () => void) => void } } | undefined
 			)?.sender;
-			sender?.once?.('destroyed', () => {
-				transcriptSubscriberWindows.delete(senderId);
-				syncTranscriptSubscribers();
-			});
+			if (sender && !watchedTranscriptSenders.has(sender)) {
+				watchedTranscriptSenders.add(sender);
+				sender.once?.('destroyed', () => {
+					transcriptSubscriberWindows.delete(senderId);
+					syncTranscriptSubscribers();
+				});
+			}
 			// A new app window registering may turn an existing peer window from inactive to active.
 			syncTranscriptSubscribers();
 		}

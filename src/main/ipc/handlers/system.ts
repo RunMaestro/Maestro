@@ -919,6 +919,16 @@ let activeLoggerUnsubscribeListener: ((event: Electron.IpcMainEvent) => void) | 
 export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | null): void {
 	const safeSend = createSafeSend(getMainWindow);
 	const subscribers = new Set<number>();
+	const destroyListeners = new Map<
+		number,
+		{
+			sender: {
+				removeListener?: (event: 'destroyed', listener: () => void) => unknown;
+				off?: (event: 'destroyed', listener: () => void) => unknown;
+			};
+			listener: () => void;
+		}
+	>();
 	let buffer: unknown[] = [];
 	let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -931,6 +941,15 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 	};
 
 	const removeSubscriber = (id: number) => {
+		const cleanup = destroyListeners.get(id);
+		if (cleanup) {
+			destroyListeners.delete(id);
+			if (typeof cleanup.sender.removeListener === 'function') {
+				cleanup.sender.removeListener('destroyed', cleanup.listener);
+			} else if (typeof cleanup.sender.off === 'function') {
+				cleanup.sender.off('destroyed', cleanup.listener);
+			}
+		}
 		if (!subscribers.delete(id)) return;
 		if (subscribers.size === 0) {
 			clearPending();
@@ -950,9 +969,14 @@ export function setupLoggerEventForwarding(getMainWindow: () => BrowserWindow | 
 		if (typeof id !== 'number') return;
 		if (subscribers.has(id)) return;
 		subscribers.add(id);
-		sender.once?.('destroyed', () => {
+		const onDestroyed = () => {
+			destroyListeners.delete(id);
 			removeSubscriber(id);
-		});
+		};
+		if (typeof sender.once === 'function') {
+			sender.once('destroyed', onDestroyed);
+			destroyListeners.set(id, { sender, listener: onDestroyed });
+		}
 	};
 
 	activeLoggerUnsubscribeListener = (event) => {

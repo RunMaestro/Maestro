@@ -98,7 +98,7 @@ export function setupDataListener(
 			!webServer ||
 			(typeof webServer.hasNonBridgeClients === 'function'
 				? !webServer.hasNonBridgeClients()
-				: webServer.getWebClientCount() <= 0)
+				: typeof webServer.getWebClientCount === 'function' && webServer.getWebClientCount() <= 0)
 		)
 			return;
 

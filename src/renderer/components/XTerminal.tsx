@@ -37,6 +37,9 @@ import {
 	sessionJumpSlotDigit,
 } from '../utils/sessionJumpSlots';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { parseTerminalSessionId } from '../utils/terminalTabHelpers';
+import type { Session } from '../types';
 import type { Shortcut } from '../../shared/shortcut-types';
 import {
 	createCanvasMeasureAdvance,
@@ -341,76 +344,109 @@ const RESTORED_SCROLLBACK_MARKER =
 /**
  * Output held back by a terminal that unmounted (snooze or close) before its saved
  * scrollback loaded. The next mount of the same tab writes it after the snapshot it loads.
- * Bounded FIFO by both entry count (16) and total UTF-16 byte footprint (512 KB) so
- * permanently closed tabs that unmounted mid-restore never leak memory.
+ * Kept lossless for any open, snoozed, or reopenable closed terminal tab; entries are
+ * pruned automatically once their tab or owning session is permanently removed from
+ * `useSessionStore`.
  */
-export const MAX_ORPHANED_RESTORE_ENTRIES = 16;
-export const MAX_ORPHANED_RESTORE_BYTES = 512 * 1024;
+const orphanedRestoreWrites = new Map<string, string[]>();
+let orphanedRestoreUnsubscribe: (() => void) | null = null;
 
-interface OrphanedRestoreEntry {
-	writes: string[];
-	bytes: number;
+function isTerminalTabReopenable(terminalSessionId: string, sessions: Session[]): boolean {
+	if (sessions.length === 0) return true;
+	const parsed = parseTerminalSessionId(terminalSessionId);
+	if (!parsed) return true;
+	const session = sessions.find((s) => s.id === parsed.sessionId);
+	if (!session) return false;
+	if (session.terminalTabs?.some((tab) => tab.id === parsed.tabId)) return true;
+	if (
+		session.snoozedTabs?.some((entry) =>
+			entry.type === 'terminal'
+				? entry.tab.id === parsed.tabId
+				: entry.type === 'group'
+					? entry.members.some((m) => m.type === 'terminal' && m.tab.id === parsed.tabId)
+					: false
+		)
+	) {
+		return true;
+	}
+	if (
+		session.unifiedClosedTabHistory?.some(
+			(entry) => entry.type === 'terminal' && entry.tab.id === parsed.tabId
+		)
+	) {
+		return true;
+	}
+	return false;
 }
 
-const orphanedRestoreWrites = new Map<string, OrphanedRestoreEntry>();
-let orphanedRestoreTotalBytes = 0;
+function stopOrphanedRestoreSubscriptionIfEmpty(): void {
+	if (orphanedRestoreWrites.size === 0 && orphanedRestoreUnsubscribe) {
+		orphanedRestoreUnsubscribe();
+		orphanedRestoreUnsubscribe = null;
+	}
+}
+
+function ensureOrphanedRestoreSubscription(): void {
+	if (orphanedRestoreUnsubscribe || orphanedRestoreWrites.size === 0) return;
+	orphanedRestoreUnsubscribe = useSessionStore.subscribe((state, prevState) => {
+		if (state.sessions === prevState.sessions) return;
+		for (const key of Array.from(orphanedRestoreWrites.keys())) {
+			// When the last session is removed from a previously non-empty store,
+			// state.sessions becomes empty - treat every previously-tracked key as removed.
+			const reopenable =
+				state.sessions.length === 0 && prevState.sessions.length > 0
+					? false
+					: isTerminalTabReopenable(key, state.sessions);
+			if (!reopenable) {
+				orphanedRestoreWrites.delete(key);
+			}
+		}
+		stopOrphanedRestoreSubscriptionIfEmpty();
+	});
+}
 
 function deleteOrphanedRestoreWrites(sessionId: string): void {
-	const existing = orphanedRestoreWrites.get(sessionId);
-	if (!existing) return;
-	orphanedRestoreTotalBytes -= existing.bytes;
 	orphanedRestoreWrites.delete(sessionId);
+	stopOrphanedRestoreSubscriptionIfEmpty();
 }
 
 function takeOrphanedRestoreWrites(sessionId: string): string[] {
 	const existing = orphanedRestoreWrites.get(sessionId);
 	if (!existing) return [];
-	orphanedRestoreTotalBytes -= existing.bytes;
 	orphanedRestoreWrites.delete(sessionId);
-	return existing.writes;
+	stopOrphanedRestoreSubscriptionIfEmpty();
+	return existing;
 }
 
 function setOrphanedRestoreWrites(sessionId: string, writes: string[]): void {
-	deleteOrphanedRestoreWrites(sessionId);
-	if (writes.length === 0) return;
-
-	// Trim from the front if this single session's held output exceeds the global byte cap,
-	// keeping the most recent tail chunks that fit within MAX_ORPHANED_RESTORE_BYTES.
-	let totalBytes = 0;
-	let startIdx = writes.length;
-	for (let i = writes.length - 1; i >= 0; i--) {
-		const chunkBytes = writes[i].length * 2;
-		if (totalBytes + chunkBytes > MAX_ORPHANED_RESTORE_BYTES) {
-			break;
-		}
-		totalBytes += chunkBytes;
-		startIdx = i;
+	if (writes.length === 0) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
 	}
-	const boundedWrites = startIdx === 0 ? writes : writes.slice(startIdx);
-	if (boundedWrites.length === 0) return;
-
-	// Evict oldest entries FIFO until both entry count and byte caps hold.
-	while (
-		orphanedRestoreWrites.size >= MAX_ORPHANED_RESTORE_ENTRIES ||
-		orphanedRestoreTotalBytes + totalBytes > MAX_ORPHANED_RESTORE_BYTES
-	) {
-		const oldestKey = orphanedRestoreWrites.keys().next().value;
-		if (oldestKey === undefined) break;
-		deleteOrphanedRestoreWrites(oldestKey);
+	const sessions = useSessionStore.getState().sessions;
+	if (sessions.length > 0 && !isTerminalTabReopenable(sessionId, sessions)) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
 	}
-
-	orphanedRestoreWrites.set(sessionId, { writes: boundedWrites, bytes: totalBytes });
-	orphanedRestoreTotalBytes += totalBytes;
+	const existing = orphanedRestoreWrites.get(sessionId);
+	orphanedRestoreWrites.set(sessionId, existing ? [...existing, ...writes] : [...writes]);
+	ensureOrphanedRestoreSubscription();
 }
 
-/** Test-only helpers to inspect and reset the bounded orphanedRestoreWrites buffer. */
+/** Test-only helpers to inspect and reset the orphanedRestoreWrites buffer. */
 export function __getOrphanedRestoreStatsForTests(): { entries: number; bytes: number } {
-	return { entries: orphanedRestoreWrites.size, bytes: orphanedRestoreTotalBytes };
+	let bytes = 0;
+	for (const writes of orphanedRestoreWrites.values()) {
+		for (const chunk of writes) {
+			bytes += chunk.length * 2;
+		}
+	}
+	return { entries: orphanedRestoreWrites.size, bytes };
 }
 
 export function __resetOrphanedRestoreWritesForTests(): void {
 	orphanedRestoreWrites.clear();
-	orphanedRestoreTotalBytes = 0;
+	stopOrphanedRestoreSubscriptionIfEmpty();
 }
 
 // ============================================================================

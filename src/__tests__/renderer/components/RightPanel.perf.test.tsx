@@ -171,7 +171,37 @@ describe('RightPanel performance isolation', () => {
 		expect(useSessionStore.getState().sessions[1].fileExplorerScrollPos).toBe(190);
 	});
 
-	it('isolates the 1s Auto Run elapsed ticker from RightPanel renders and pauses when inactive', () => {
+	it('flushes pending fileExplorerScrollPos in beforeunload capture phase before persistence snapshots', () => {
+		const props = buildRightPanelProps();
+		const { unmount } = render(
+			<LayerStackProvider>
+				<RightPanel {...props} />
+			</LayerStackProvider>
+		);
+
+		const scrollContainer = props.fileTreeContainerRef.current!;
+		scrollContainer.scrollTop = 640;
+		fireEvent.scroll(scrollContainer);
+		expect(useSessionStore.getState().sessions[0].fileExplorerScrollPos).toBe(0);
+
+		// Simulate useDebouncedPersistence's bubble-phase beforeunload listener.
+		let snapshottedScrollPos: number | undefined;
+		const bubblePersistenceListener = () => {
+			snapshottedScrollPos = useSessionStore.getState().sessions[0].fileExplorerScrollPos;
+		};
+		window.addEventListener('beforeunload', bubblePersistenceListener);
+		try {
+			act(() => {
+				window.dispatchEvent(new Event('beforeunload'));
+			});
+			expect(snapshottedScrollPos).toBe(640);
+		} finally {
+			window.removeEventListener('beforeunload', bubblePersistenceListener);
+			unmount();
+		}
+	});
+
+	it('isolates the 1s Auto Run elapsed ticker from RightPanel renders, ticks across tabs, and pauses when collapsed', () => {
 		useUIStore.setState({
 			rightPanelOpen: true,
 			activeRightTab: 'autorun',
@@ -210,9 +240,15 @@ describe('RightPanel performance isolation', () => {
 		});
 		expect(fileExplorerRenderCount).toBe(rendersAfterMount);
 
-		// Switch away from autorun tab -> interval pauses (no active 1s timers left for badge)
+		// Switch to Files tab -> progress card is still visible below Files, so the 1s ticker stays active.
 		act(() => {
 			useUIStore.setState({ activeRightTab: 'files' } as any);
+		});
+		expect(vi.getTimerCount()).toBe(1);
+
+		// Collapse the right panel -> interval pauses (no active 1s timers left for badge).
+		act(() => {
+			useUIStore.setState({ rightPanelOpen: false } as any);
 		});
 		expect(vi.getTimerCount()).toBe(0);
 	});

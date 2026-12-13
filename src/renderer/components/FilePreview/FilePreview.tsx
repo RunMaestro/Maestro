@@ -197,8 +197,7 @@ function loadDataviewSurface(): Promise<DataviewSurfaceModule> {
 	return dataviewSurfacePromise;
 }
 
-const FILE_STAT_POLL_LOCAL_MS = 3_000;
-const FILE_STAT_POLL_SSH_MS = 10_000;
+const FILE_STAT_POLL_MS = 5_000;
 
 // Font-zoom persistence key. Shared by every file preview tab: the size a user
 // reads at is a property of their eyes, not of the file they opened.
@@ -514,7 +513,7 @@ export const FilePreview = React.memo(
 			setFileMissingOnDisk(false);
 		}, [file?.path]);
 
-		// Poll file stat to detect external changes (3s local, 10s SSH).
+		// Poll file stat every 5s to detect external changes.
 		// Pauses while the window is hidden, guards against overlapping in-flight
 		// stats, and runs an immediate check when the window becomes visible again.
 		useEffect(() => {
@@ -549,8 +548,7 @@ export const FilePreview = React.memo(
 				}
 			};
 
-			const pollMs = sshRemoteId ? FILE_STAT_POLL_SSH_MS : FILE_STAT_POLL_LOCAL_MS;
-			const interval = setInterval(() => void checkFileStat(), pollMs);
+			const interval = setInterval(() => void checkFileStat(), FILE_STAT_POLL_MS);
 			const handleVisibilityChange = () => {
 				if (!document.hidden) {
 					void checkFileStat();

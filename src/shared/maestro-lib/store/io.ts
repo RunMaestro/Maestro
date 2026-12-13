@@ -130,10 +130,11 @@ interface ExistingSchemaInspection {
 }
 
 /**
- * Inspect the on-disk file's `maestroSchemaVersion` by reading only the first
- * 512 bytes (plus a 512-byte tail check if a large conf file didn't have the
- * marker at the top). Falls back to reading the full file only for non-conf
- * (minified/hand-edited) layouts or truncated numeric markers.
+ * Inspect the on-disk file's `maestroSchemaVersion` by reading the first 512
+ * bytes (plus a 512-byte tail check for large conf-layout files). Falls back
+ * to reading the full file and running `schemaVersionOfText` whenever neither
+ * window finds a complete marker (e.g. non-conf layout, marker in the middle,
+ * or split across a 512-byte boundary).
  */
 async function inspectExistingSchemaVersion(file: string): Promise<ExistingSchemaInspection> {
 	let fd: number;
@@ -189,18 +190,16 @@ async function inspectExistingSchemaVersion(file: string): Promise<ExistingSchem
 		return { exists: true, schemaVersion: Math.floor(Number(prefixMatch[1])) };
 	}
 
-	if (stripped.startsWith('{\n\t') && !prefixMatch) {
-		if (tail) {
-			const tailMatch = TOP_LEVEL_SCHEMA_REGEX.exec(tail);
-			if (tailMatch) {
-				return { exists: true, schemaVersion: Math.floor(Number(tailMatch[1])) };
-			}
+	if (stripped.startsWith('{\n\t') && !prefixMatch && tail) {
+		const tailMatch = TOP_LEVEL_SCHEMA_REGEX.exec(tail);
+		if (tailMatch && tailMatch.index > 0 && tailMatch.index + tailMatch[0].length < tail.length) {
+			return { exists: true, schemaVersion: Math.floor(Number(tailMatch[1])) };
 		}
-		return { exists: true, schemaVersion: 1 };
 	}
 
-	// Non-conf layout (hand-edited/minified) or marker split across the 512-byte boundary:
-	// fall back to reading the full file.
+	// Neither 512-byte window contained a complete marker (e.g. non-conf layout,
+	// marker in the middle of a large file, or marker split across a window
+	// boundary): fall back to scanning the full file rather than assuming v1.
 	const fullText = await readExistingText(file);
 	if (fullText === null) {
 		return { exists: false, schemaVersion: 1 };

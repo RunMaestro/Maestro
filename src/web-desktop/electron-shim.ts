@@ -1417,17 +1417,20 @@ function recordLocalDiagnostic(args: unknown[]): void {
 	console[level]('[bridge:local]', message, context, data);
 }
 
+/** Route renderer `logger:log` traffic through host logging when healthy, falling back to local diagnostics otherwise. */
+function forwardLoggerLog(args: unknown[]): Promise<unknown> {
+	if (!bridge.canLogToHost() || args.some(isExpectedBridgeError)) {
+		recordLocalDiagnostic(args);
+		return Promise.resolve();
+	}
+	return bridge.invoke('logger:log', ...args).catch(() => {
+		recordLocalDiagnostic(args);
+	});
+}
+
 export const ipcRenderer = {
 	invoke: (channel: string, ...args: unknown[]) => {
-		if (channel === 'logger:log') {
-			if (!bridge.canLogToHost() || args.some(isExpectedBridgeError)) {
-				recordLocalDiagnostic(args);
-				return Promise.resolve();
-			}
-			return bridge.invoke(channel, ...args).catch(() => {
-				recordLocalDiagnostic(args);
-			});
-		}
+		if (channel === 'logger:log') return forwardLoggerLog(args);
 		if (channel === 'dialog:selectFolder')
 			return selectHostFolder((name, ...values) => bridge.invoke(name, ...values));
 		if (channel === 'dialog:saveFile')
@@ -1438,6 +1441,10 @@ export const ipcRenderer = {
 		return bridge.invoke(channel, ...args);
 	},
 	send: (channel: string, ...args: unknown[]) => {
+		if (channel === 'logger:log') {
+			void forwardLoggerLog(args);
+			return;
+		}
 		// ipcRenderer.send is fire-and-forget by contract, but on the WS bridge
 		// we still get a rejection if the channel is unknown or the server-side
 		// handler throws. Log it so the failure is debuggable - don't rethrow,

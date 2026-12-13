@@ -155,7 +155,9 @@ export function setupForwardingListeners(
 			webServer &&
 			(typeof webServer.hasNonBridgeClients === 'function'
 				? webServer.hasNonBridgeClients()
-				: webServer.getWebClientCount() > 0)
+				: typeof webServer.getWebClientCount === 'function'
+					? webServer.getWebClientCount() > 0
+					: true)
 		) {
 			const baseSessionId = sessionId.replace(REGEX_AI_SUFFIX, '');
 			const tabIdMatch = sessionId.match(REGEX_AI_TAB_ID);
@@ -186,9 +188,11 @@ export function setupForwardingListeners(
 		safeSend('process:steering-verdict', sessionId, verdict);
 	});
 
-	// Per-session stderr coalescing buffers (16ms / 64 KB). Flushed before
-	// `command-exit`, `exit`, `query-complete`, and `agent-error` (this module
-	// registers ahead of data/error/exit listeners in process-listeners/index.ts).
+	// Per-session stderr leading + trailing coalescing buffers (16ms / 64 KB).
+	// The first chunk when no burst timer is active ships immediately (0ms latency),
+	// while follow-up chunks within the 16ms window coalesce into a single trailing
+	// send and flush early before `command-exit`, `exit`, `query-complete`, and
+	// `agent-error` (this module registers ahead of data/error/exit listeners).
 	const stderrBuffers = new Map<
 		string,
 		{ content: string; timer: ReturnType<typeof setTimeout> | null }
@@ -211,18 +215,29 @@ export function setupForwardingListeners(
 	// Handle stderr separately from runCommand (for clean command execution)
 	processManager.on('stderr', (sessionId: string, data: string) => {
 		if (!data) return;
-		let entry = stderrBuffers.get(sessionId);
+		const entry = stderrBuffers.get(sessionId);
 		if (!entry) {
-			entry = { content: '', timer: null };
-			stderrBuffers.set(sessionId, entry);
+			// Leading edge: deliver the first stderr chunk immediately, then open a
+			// 16ms trailing coalescing window so stderr storms collapse into one IPC.
+			safeSend('process:stderr', sessionId, data);
+			const nextEntry: { content: string; timer: ReturnType<typeof setTimeout> | null } = {
+				content: '',
+				timer: null,
+			};
+			nextEntry.timer = setTimeout(() => {
+				nextEntry.timer = null;
+				const trailing = nextEntry.content;
+				stderrBuffers.delete(sessionId);
+				if (trailing) {
+					safeSend('process:stderr', sessionId, trailing);
+				}
+			}, STDERR_FLUSH_INTERVAL_MS);
+			stderrBuffers.set(sessionId, nextEntry);
+			return;
 		}
 		entry.content += data;
 		if (entry.content.length >= STDERR_FLUSH_SIZE) {
 			flushStderr(sessionId);
-			return;
-		}
-		if (!entry.timer) {
-			entry.timer = setTimeout(() => flushStderr(sessionId), STDERR_FLUSH_INTERVAL_MS);
 		}
 	});
 

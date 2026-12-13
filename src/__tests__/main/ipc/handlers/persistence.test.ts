@@ -100,7 +100,10 @@ import type { StoredSession } from '../../../../main/stores/types';
 import { WebServer } from '../../../../main/web-server';
 import { registerQueueCallbacks } from '../../../../main/web-server/callbacks/queueCallbacks';
 import type { QueueItemReceiptRequest } from '../../../../main/stores/queue-item-receipt';
-import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
+import {
+	broadcastBridgeEvent,
+	hasBridgeSubscribers,
+} from '../../../../main/web-server/handlers/bridgeHandlers';
 
 // Mock electron's ipcMain and app
 vi.mock('electron', async () =>
@@ -127,6 +130,7 @@ vi.mock('fs/promises', async () =>
 // so the tests can assert what peers were told without a live WebSocket server.
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 	broadcastBridgeEvent: vi.fn(),
+	hasBridgeSubscribers: vi.fn(() => true),
 	isBridgeInvokeEvent: (event: { type?: unknown } | null | undefined) => event?.type === 'bridge',
 	isCliBridgeInvokeEvent: (event: { type?: unknown; cli?: boolean } | undefined) =>
 		event?.type === 'bridge' && event.cli === true,
@@ -7482,52 +7486,80 @@ describe('persistence IPC handlers', () => {
 			}
 		});
 
-		it('tracks transcript subscriber activity across peer windows, web clients, and Pianola', async () => {
+		it('tracks transcript subscriber activity across peer windows, web/bridge clients, and Pianola', async () => {
 			const appWindow = makeWindow(10);
+			(appWindow.webContents as any).once = vi.fn();
 			const peerWindow = makeWindow(11);
+			(peerWindow.webContents as any).once = vi.fn();
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
 			mockWebServer.getWebClientCount.mockReturnValue(0);
 			mockSettingsStore.get.mockReturnValue(undefined);
+			vi.mocked(hasBridgeSubscribers).mockReturnValue(false);
 
-			await expect(
-				invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
-			).resolves.toBe(false);
+			try {
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
 
-			// Opening a peer app window flips window 10 to active.
-			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow, peerWindow] as any);
-			await expect(
-				invokeWith('sessions:hasTranscriptSubscribers', { sender: peerWindow.webContents })
-			).resolves.toBe(true);
-			expect(appWindow.webContents.send).toHaveBeenCalledWith(
-				'sessions:transcriptSubscribersChanged',
-				true
-			);
+				// Repeated queries from the same WebContents attach only ONE destroyed listener.
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
+				expect((appWindow.webContents as any).once).toHaveBeenCalledTimes(1);
+				expect((appWindow.webContents as any).once).toHaveBeenCalledWith(
+					'destroyed',
+					expect.any(Function)
+				);
 
-			// Turning Pianola on while single-window also flips active to true.
-			appWindow.webContents.send.mockClear();
-			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
-			mockSettingsStore.get.mockImplementation((key: string) =>
-				key === 'encoreFeatures' ? { pianola: false } : undefined
-			);
-			await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
-				pianola: false,
-			});
-			expect(appWindow.webContents.send).toHaveBeenCalledWith(
-				'sessions:transcriptSubscribersChanged',
-				false
-			);
+				// Resumable bridge client counts as an active transcript subscriber even with 0 live sockets.
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(true);
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(false);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
 
-			appWindow.webContents.send.mockClear();
-			mockSettingsStore.get.mockImplementation((key: string) =>
-				key === 'encoreFeatures' ? { pianola: true } : undefined
-			);
-			await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
-				pianola: true,
-			});
-			expect(appWindow.webContents.send).toHaveBeenCalledWith(
-				'sessions:transcriptSubscribersChanged',
-				true
-			);
+				// Opening a peer app window flips window 10 to active.
+				appWindow.webContents.send.mockClear();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow, peerWindow] as any);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: peerWindow.webContents })
+				).resolves.toBe(true);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				// Turning Pianola on while single-window also flips active to true.
+				appWindow.webContents.send.mockClear();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { pianola: false } : undefined
+				);
+				await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+					pianola: false,
+				});
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					false
+				);
+
+				appWindow.webContents.send.mockClear();
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { pianola: true } : undefined
+				);
+				await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+					pianola: true,
+				});
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+			} finally {
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+			}
 		});
 
 		it('tells peers about an agent another client just closed', async () => {

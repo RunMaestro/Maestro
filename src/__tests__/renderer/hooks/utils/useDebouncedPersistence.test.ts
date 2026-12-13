@@ -2757,4 +2757,33 @@ describe('bridge persistence recovery', () => {
 			view.unmount();
 		}
 	});
+
+	it('reuses stripped baseline copy across re-renders without breaking clean identity checks', async () => {
+		const initial = makeSession({
+			id: 'lazy-mounted-ref',
+			name: 'Stable',
+			fileTree: [{ name: 'index.ts', type: 'file', path: '/index.ts' }],
+		});
+		seedSessions([initial]);
+		const initialLoadRef = makeInitialLoadRef(true);
+		const view = renderPersistence(initialLoadRef, DEFAULT_DEBOUNCE_DELAY);
+		try {
+			await act(async () => {
+				await view.result.current.flushNow([initial]);
+			});
+			vi.mocked(window.maestro.sessions.setMany).mockClear();
+
+			// Trigger multiple hook re-renders while sessionsReadOk === true and fileTree is populated.
+			view.rerender({ initialLoad: initialLoadRef, delay: DEFAULT_DEBOUNCE_DELAY });
+			view.rerender({ initialLoad: initialLoadRef, delay: DEFAULT_DEBOUNCE_DELAY });
+
+			// Unchanged session must still diff as clean with zero spurious IPC.
+			await act(async () => {
+				await view.result.current.flushNow([initial]);
+			});
+			expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		} finally {
+			view.unmount();
+		}
+	});
 });

@@ -191,7 +191,7 @@ async function parseSessionFile(
  */
 export class CodexSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'codex';
-	/** Bounded LRU lookup cache from `${accountDir}:${sessionId}` to local rollout file path. */
+	/** Bounded LRU lookup cache from `${accountDir}:${sessionId}` to local rollout file path (filename-encoded IDs only). */
 	private readonly sessionFilePathCache = new Map<string, string>();
 
 	constructor(private readonly originsStore?: Store<ClaudeSessionOriginsData>) {
@@ -199,6 +199,11 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	}
 
 	private cacheSessionFilePath(sessionId: string, filePath: string, accountDir?: string): void {
+		// Only cache bindings whose sessionId is encoded in the filename itself;
+		// legacy header-derived IDs can change if the file is rewritten in place.
+		if (extractSessionIdFromFilename(path.basename(filePath)) !== sessionId) {
+			return;
+		}
 		const key = `${accountDir ?? ''}\0${sessionId}`;
 		this.sessionFilePathCache.delete(key);
 		this.sessionFilePathCache.set(key, filePath);
@@ -871,9 +876,6 @@ export class CodexSessionStorage extends BaseSessionStorage {
 				if (firstLine) {
 					const metadata = JSON.parse(firstLine) as CodexSessionMetadata;
 					const metadataId = metadata?.payload?.id || metadata.id;
-					if (metadataId && !sshConfig) {
-						this.cacheSessionFilePath(metadataId, filePath, accountDir);
-					}
 					if (metadataId === sessionId) {
 						return filePath;
 					}

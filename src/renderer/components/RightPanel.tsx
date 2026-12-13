@@ -182,14 +182,14 @@ interface AutoRunElapsedBadgeProps {
 	halted: boolean;
 	errorPaused: boolean;
 	rightPanelOpen: boolean;
-	activeRightTab: RightPanelTab;
 }
 
 /**
  * Isolated 1s elapsed-time ticker for the Auto Run progress card so ticking
  * does not re-render RightPanel, FileExplorerPanel, HistoryPanel, or AutoRun.
- * Pauses its interval when the window is hidden, the right panel is collapsed,
- * or the user is viewing a different right-panel tab.
+ * Pauses its interval when the window is hidden or the right panel is collapsed,
+ * while staying active across Files, History, and Auto Run tabs since the
+ * progress card renders below all tabs.
  */
 const AutoRunElapsedBadge = memo(function AutoRunElapsedBadge({
 	theme,
@@ -197,7 +197,6 @@ const AutoRunElapsedBadge = memo(function AutoRunElapsedBadge({
 	halted,
 	errorPaused,
 	rightPanelOpen,
-	activeRightTab,
 }: AutoRunElapsedBadgeProps) {
 	const runStartTime = batchState.startTime;
 	const runAccumulatedMs = batchState.accumulatedElapsedMs;
@@ -221,10 +220,10 @@ const AutoRunElapsedBadge = memo(function AutoRunElapsedBadge({
 			return;
 		}
 
-		// Always compute immediately so the stat strip stays fresh on state/tab changes.
+		// Always compute immediately so the stat strip stays fresh on state/panel changes.
 		setElapsedMs(computeElapsed());
 
-		const shouldTick = () => rightPanelOpen && activeRightTab === 'autorun' && !document.hidden;
+		const shouldTick = () => rightPanelOpen && !document.hidden;
 
 		let interval: ReturnType<typeof setInterval> | null = null;
 		const startTimer = () => {
@@ -256,7 +255,7 @@ const AutoRunElapsedBadge = memo(function AutoRunElapsedBadge({
 			stopTimer();
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 		};
-	}, [isRunning, runStartTime, computeElapsed, rightPanelOpen, activeRightTab]);
+	}, [isRunning, runStartTime, computeElapsed, rightPanelOpen]);
 
 	return (
 		<AutoRunProgressStats
@@ -427,6 +426,19 @@ export const RightPanel = memo(
 				flushPendingScrollPositions();
 			};
 		}, [session?.id, flushPendingScrollPositions]);
+
+		// Flush pending fileExplorerScrollPos synchronously in the capture phase of
+		// beforeunload so useSessionStore holds the latest scroll offset BEFORE
+		// useDebouncedPersistence's bubble-phase beforeunload listener snapshots it.
+		useEffect(() => {
+			const handleBeforeUnload = () => {
+				flushPendingScrollPositions();
+			};
+			window.addEventListener('beforeunload', handleBeforeUnload, { capture: true });
+			return () => {
+				window.removeEventListener('beforeunload', handleBeforeUnload, { capture: true });
+			};
+		}, [flushPendingScrollPositions]);
 
 		// Kill confirmation modal for force-killing during Auto Run stop
 		const [showKillConfirm, setShowKillConfirm] = useState(false);
@@ -1027,7 +1039,6 @@ export const RightPanel = memo(
 							halted={currentSessionBatchState.isStopping || errorPaused}
 							errorPaused={errorPaused}
 							rightPanelOpen={rightPanelOpen}
-							activeRightTab={activeRightTab}
 						/>
 
 						{/* Overall progress bar - same percent as the strip above it */}

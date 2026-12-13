@@ -3,6 +3,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // Unmock the default renderer logger stub so we test the real RendererLogger.
 vi.unmock('../../../renderer/utils/logger');
 
+let mockWebDesktop = false;
+vi.mock('../../../renderer/utils/runtimeContext', () => ({
+	isWebDesktop: () => mockWebDesktop,
+}));
+
 const serializeSpy = vi.fn((data: unknown) => data);
 vi.mock('../../../shared/serializeError', () => ({
 	toLoggableData: (data: unknown) => serializeSpy(data),
@@ -15,6 +20,7 @@ describe('RendererLogger minLevel caching', () => {
 	let levelChangeHandler: ((level: string) => void) | null;
 
 	beforeEach(() => {
+		mockWebDesktop = false;
 		serializeSpy.mockClear();
 		logMock = vi.fn();
 		levelChangeHandler = null;
@@ -82,5 +88,24 @@ describe('RendererLogger minLevel caching', () => {
 		expect(logMock).not.toHaveBeenCalled();
 		logger.error('visible error', 'App');
 		expect(logMock).toHaveBeenCalledWith('error', 'visible error', 'App', undefined);
+	});
+
+	it('keeps web-desktop pass-through without applying local minLevel filtering', async () => {
+		mockWebDesktop = true;
+		const getLogLevelMock = vi.fn().mockResolvedValue('error');
+		(window as any).maestro = {
+			...(window as any).maestro,
+			logger: {
+				log: logMock,
+				getLogLevel: getLogLevelMock,
+				onLogLevelChanged: vi.fn(() => () => {}),
+			},
+		};
+
+		logger.debug('web debug', 'WebApp', { ok: true });
+		await Promise.resolve();
+
+		expect(getLogLevelMock).not.toHaveBeenCalled();
+		expect(logMock).toHaveBeenCalledWith('debug', 'web debug', 'WebApp', { ok: true });
 	});
 });

@@ -1,4 +1,3 @@
-import * as path from 'path';
 import type { MainLogLevel } from '../../shared/logger-types';
 import type { CueQueueDropReason } from '../../shared/cue-log-types';
 import type { SessionInfo } from '../../shared/types';
@@ -193,31 +192,24 @@ async function configReappeared(projectRoot: string): Promise<boolean> {
 	return false;
 }
 
-/** Canonical watcher deduplication key for a project root. */
-function canonicalProjectRootKey(projectRoot: string): string {
-	const resolved = path.resolve(projectRoot);
-	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
 interface SharedRootWatcher {
-	rootKey: string;
 	projectRoot: string;
-	/** Attached sessions mapped to their configured projectRoot string. */
-	sessions: Map<string, string>;
+	/** Attached session IDs watching this exact configured projectRoot string. */
+	sessions: Set<string>;
 	cleanup: () => void;
 }
 
 /**
  * Creates the per-session lifecycle service for Cue YAML and trigger sources.
- * Preserves config watchers across refreshes, ref-counts watchers by canonical
- * projectRoot, and releases session resources on removal or shutdown.
+ * Preserves config watchers across refreshes, ref-counts watchers by exact
+ * configured projectRoot string, and releases session resources on removal or shutdown.
  */
 export function createCueSessionRuntimeService(
 	deps: CueSessionRuntimeServiceDeps
 ): CueSessionRuntimeService {
 	const { registry } = deps;
 	const rootWatchers = new Map<string, SharedRootWatcher>();
-	const sessionRootKeys = new Map<string, string>();
+	const sessionRoots = new Map<string, string>();
 	const loadedYamlFiles = new Map<string, ReturnType<typeof readCueConfigFile>>();
 	// Keep ownership through malformed saves, independently of registry teardown.
 	const lastConfigSettings = new Map<string, CueConfig['settings']>();
@@ -234,26 +226,24 @@ export function createCueSessionRuntimeService(
 	const heldQueues = new Set<string>();
 
 	/** Drops remembered ownership once no session watches this root anymore. */
-	function forgetUnusedRoot(rootKey: string, projectRoot: string): void {
-		if (!rootWatchers.has(rootKey)) {
+	function forgetUnusedRoot(projectRoot: string): void {
+		if (!rootWatchers.has(projectRoot)) {
 			lastConfigSettings.delete(projectRoot);
 		}
 	}
 
-	/** Attach a session to the ref-counted YAML watcher for its canonical project root. */
+	/** Attach a session to the ref-counted YAML watcher for its exact configured projectRoot. */
 	function attachYamlWatcher(sessionId: string, projectRoot: string): void {
-		const rootKey = canonicalProjectRootKey(projectRoot);
-		const prevRootKey = sessionRootKeys.get(sessionId);
-		if (prevRootKey && prevRootKey !== rootKey) {
+		const prevRoot = sessionRoots.get(sessionId);
+		if (prevRoot !== undefined && prevRoot !== projectRoot) {
 			detachYamlWatcher(sessionId);
 			loadedYamlFiles.delete(sessionId);
 		}
 
-		let shared = rootWatchers.get(rootKey);
+		let shared = rootWatchers.get(projectRoot);
 		if (!shared) {
-			const sessions = new Map<string, string>([[sessionId, projectRoot]]);
+			const sessions = new Set<string>([sessionId]);
 			const entry: SharedRootWatcher = {
-				rootKey,
 				projectRoot,
 				sessions,
 				cleanup: () => {},
@@ -261,15 +251,15 @@ export function createCueSessionRuntimeService(
 			entry.cleanup = watchCueYaml(
 				projectRoot,
 				() => {
-					for (const [sid, sRoot] of [...entry.sessions.entries()]) {
-						deps.onRefreshRequested(sid, sRoot);
+					for (const sid of [...entry.sessions]) {
+						deps.onRefreshRequested(sid, projectRoot);
 					}
 				},
 				{
 					getLoadedConfigFile: () => {
 						let baseline: ReturnType<typeof readCueConfigFile> | undefined;
 						let hasAny = false;
-						for (const sid of entry.sessions.keys()) {
+						for (const sid of entry.sessions) {
 							const loaded = loadedYamlFiles.get(sid);
 							if (loaded === undefined) return undefined;
 							if (!hasAny) {
@@ -282,7 +272,7 @@ export function createCueSessionRuntimeService(
 						return hasAny ? baseline : undefined;
 					},
 					onWarning: (message) => {
-						for (const sid of [...entry.sessions.keys()]) {
+						for (const sid of [...entry.sessions]) {
 							deps.onLog('warn', message, {
 								type: 'triggerHealthWarning',
 								sessionId: sid,
@@ -292,28 +282,26 @@ export function createCueSessionRuntimeService(
 					},
 				}
 			);
-			rootWatchers.set(rootKey, entry);
+			rootWatchers.set(projectRoot, entry);
 			shared = entry;
 		} else {
-			shared.sessions.set(sessionId, projectRoot);
+			shared.sessions.add(sessionId);
 		}
-		sessionRootKeys.set(sessionId, rootKey);
+		sessionRoots.set(sessionId, projectRoot);
 	}
 
 	/** Detach a session from its root watcher, closing the watcher when ref-count hits 0. */
 	function detachYamlWatcher(sessionId: string): void {
-		const rootKey = sessionRootKeys.get(sessionId);
-		if (!rootKey) return;
-		sessionRootKeys.delete(sessionId);
-		const shared = rootWatchers.get(rootKey);
+		const projectRoot = sessionRoots.get(sessionId);
+		if (projectRoot === undefined) return;
+		sessionRoots.delete(sessionId);
+		const shared = rootWatchers.get(projectRoot);
 		if (!shared) return;
-		const sessionProjectRoot = shared.sessions.get(sessionId) ?? shared.projectRoot;
 		shared.sessions.delete(sessionId);
 		if (shared.sessions.size === 0) {
-			rootWatchers.delete(rootKey);
+			rootWatchers.delete(projectRoot);
 			shared.cleanup();
-			forgetUnusedRoot(rootKey, sessionProjectRoot);
-			forgetUnusedRoot(rootKey, shared.projectRoot);
+			forgetUnusedRoot(projectRoot);
 		}
 	}
 
@@ -868,7 +856,7 @@ export function createCueSessionRuntimeService(
 
 			for (const { cleanup } of rootWatchers.values()) cleanup();
 			rootWatchers.clear();
-			sessionRootKeys.clear();
+			sessionRoots.clear();
 			loadedYamlFiles.clear();
 			lastConfigSettings.clear();
 		},
@@ -889,7 +877,7 @@ export function createCueSessionRuntimeService(
 			// drained engine reloads nothing, and its baselines go with it.
 			for (const { cleanup } of rootWatchers.values()) cleanup();
 			rootWatchers.clear();
-			sessionRootKeys.clear();
+			sessionRoots.clear();
 			loadedYamlFiles.clear();
 			return stopped;
 		},

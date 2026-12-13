@@ -187,24 +187,25 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			const git = (args: string[]) =>
 				sshRemote ? execGit(args, cwd, sshRemote, cwd) : execFileNoThrow('git', args, cwd);
 
-			// First check the local zero-network symbolic ref for origin/HEAD
-			// before falling back to network-bound `git remote show origin`.
-			const symRefResult = await git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
-			if (symRefResult.exitCode === 0) {
-				const rawRef = symRefResult.stdout.trim();
-				const branch = rawRef.replace(/^origin\//, '');
-				if (branch) {
-					return { branch };
-				}
-			}
-
-			// Fallback: query remote HEAD branch
+			// First query remote HEAD branch so default-branch renames on origin
+			// are picked up immediately (preventing Auto Run PRs from targeting a
+			// stale local origin/HEAD).
 			const remoteResult = await git(['remote', 'show', 'origin']);
 			if (remoteResult.exitCode === 0) {
 				// Parse "HEAD branch: main" from the output
 				const match = remoteResult.stdout.match(/HEAD branch:\s*(\S+)/);
 				if (match) {
 					return { branch: match[1] };
+				}
+			}
+
+			// Fallback when offline or remote query fails: check local symbolic ref
+			const symRefResult = await git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
+			if (symRefResult.exitCode === 0) {
+				const rawRef = symRefResult.stdout.trim();
+				const branch = rawRef.replace(/^origin\//, '');
+				if (branch) {
+					return { branch };
 				}
 			}
 

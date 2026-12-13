@@ -1154,6 +1154,33 @@ describe('filesystem handlers', () => {
 				},
 			]);
 		});
+
+		it('falls back to statRemote only for unclassified remote symlinks', async () => {
+			const mockSshConfig = { id: 'remote-1', host: 'server.com', username: 'user' };
+			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
+			vi.mocked(readDirRemote).mockResolvedValue({
+				success: true,
+				data: [{ name: 'mystery-link', isDirectory: false, isSymlink: true }],
+			});
+			vi.mocked(statRemote).mockResolvedValue({
+				success: true,
+				data: { size: 12, isDirectory: false, mtime: 1000 },
+			});
+
+			const handler = registeredHandlers.get('fs:readDir');
+			const result = await handler!({}, '/remote/path', 'remote-1');
+
+			expect(statRemote).toHaveBeenCalledWith('/remote/path/mystery-link', mockSshConfig);
+			expect(result).toEqual([
+				{
+					name: 'mystery-link',
+					isDirectory: false,
+					isFile: true,
+					isSymlink: true,
+					path: '/remote/path/mystery-link',
+				},
+			]);
+		});
 	});
 
 	describe('fs:readFile', () => {

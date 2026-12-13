@@ -6,17 +6,35 @@ import {
 	type TerminalViewSessionSlice,
 } from '../../components/TerminalView';
 import { useSessionStore } from '../../stores/sessionStore';
+import { isSpawnInFlight } from '../../services/terminalSpawn';
 
 /**
  * Maximum number of background terminal sessions kept mounted simultaneously.
- * Active and tiled sessions are never evicted; oldest idle background sessions
- * are evicted LRU when this cap is exceeded so xterm buffers stay bounded.
+ * Active, tiled, and live/starting-PTY sessions are never evicted; oldest
+ * dormant/exited background sessions are evicted LRU when this cap is exceeded
+ * so xterm buffers stay bounded without dropping output from running shells.
  */
 export const MAX_MOUNTED_TERMINAL_SESSIONS = 6;
 
 function isSessionTiled(session: Session | undefined): boolean {
 	if (!session?.activeGroupId || !session.tabGroups?.length) return false;
 	return session.tabGroups.some((g) => g.id === session.activeGroupId);
+}
+
+function hasLiveOrStartingPty(session: Session | undefined): boolean {
+	if (!session?.terminalTabs?.length) return false;
+	return session.terminalTabs.some((tab) => {
+		if (tab.state === 'exited') return false;
+		const state = tab.state as string;
+		return (
+			tab.pid > 0 ||
+			tab.ptyInitialized === true ||
+			state === 'busy' ||
+			state === 'running' ||
+			state === 'starting' ||
+			isSpawnInFlight(session.id, tab.id)
+		);
+	});
 }
 
 /**
@@ -63,15 +81,17 @@ export function useTerminalMounting(activeSession: Session | null) {
 			mountedMap.delete(activeSession.id);
 			mountedMap.set(activeSession.id, slice);
 
-			// Enforce LRU cap by evicting oldest idle background sessions while
-			// skipping the active session and any session with an active tiled group.
+			// Enforce LRU cap by evicting oldest dormant/exited background sessions while
+			// skipping the active session, tiled sessions, and any session with a live
+			// or starting PTY so unmounting TerminalView never drops live shell output.
 			const evictedIds = new Set<string>();
 			if (mountedMap.size > MAX_MOUNTED_TERMINAL_SESSIONS) {
 				const sessionsById = new Map(useSessionStore.getState().sessions.map((s) => [s.id, s]));
 				for (const candidateId of mountedMap.keys()) {
 					if (mountedMap.size <= MAX_MOUNTED_TERMINAL_SESSIONS) break;
 					if (candidateId === activeSession.id) continue;
-					if (isSessionTiled(sessionsById.get(candidateId))) continue;
+					const liveSession = sessionsById.get(candidateId);
+					if (isSessionTiled(liveSession) || hasLiveOrStartingPty(liveSession)) continue;
 					mountedMap.delete(candidateId);
 					terminalViewRefs.current.delete(candidateId);
 					evictedIds.add(candidateId);

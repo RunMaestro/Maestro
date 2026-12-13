@@ -99,6 +99,7 @@ vi.mock('fs/promises', async () => {
 				enc
 			)
 		),
+		stat: vi.fn(async () => undefined as unknown as fs.Stats),
 	};
 });
 
@@ -1592,6 +1593,74 @@ describe('HistoryManager', () => {
 
 			await manager.clearByProjectPath('/no/match');
 			expect(mockUnlinkSync).not.toHaveBeenCalled();
+		});
+
+		it('uses the newest valid entry (not the oldest first line) for relocated sessions', async () => {
+			vi.mocked(fsp.stat).mockResolvedValue({
+				mtimeMs: 1_700_000_000_000,
+				ctimeMs: 1_700_000_000_000,
+				size: 512,
+				ino: 42,
+			} as fs.Stats);
+			try {
+				mockExistsSync.mockReturnValue(true);
+				mockReaddirSync.mockReturnValue(['relocated.jsonl' as unknown as fs.Dirent]);
+
+				// File order in JSONL is oldest-first: line 1 has /old/project, line 2 has /new/project.
+				const oldestEntry = createMockEntry({
+					id: 'e-old',
+					projectPath: '/old/project',
+					timestamp: 100,
+				});
+				const newestEntry = createMockEntry({
+					id: 'e-new',
+					projectPath: '/new/project',
+					timestamp: 200,
+				});
+				mockReadFileSync.mockReturnValue(createJsonlFileData([oldestEntry, newestEntry]));
+
+				await manager.clearByProjectPath('/old/project');
+				expect(mockUnlinkSync).not.toHaveBeenCalled();
+
+				const newMatches = await manager.getEntriesByProjectPath('/new/project');
+				expect(newMatches.map((e) => e.id)).toEqual(['e-new', 'e-old']);
+
+				const oldMatches = await manager.getEntriesByProjectPath('/old/project');
+				expect(oldMatches).toEqual([]);
+			} finally {
+				vi.mocked(fsp.stat).mockResolvedValue(undefined as unknown as fs.Stats);
+			}
+		});
+
+		it('does not poison sessionCache or projectPathIndex when readFile fails transiently', async () => {
+			vi.mocked(fsp.stat).mockResolvedValue({
+				mtimeMs: 1_700_000_000_000,
+				ctimeMs: 1_700_000_000_000,
+				size: 256,
+				ino: 99,
+			} as fs.Stats);
+			try {
+				mockExistsSync.mockReturnValue(true);
+				mockReaddirSync.mockReturnValue(['flaky.jsonl' as unknown as fs.Dirent]);
+				const entry = createMockEntry({ id: 'e-ok', projectPath: '/proj/flaky', timestamp: 500 });
+
+				// First read fails with a transient non-ENOENT I/O error.
+				mockReadFileSync.mockImplementationOnce(() => {
+					throw Object.assign(new Error('EACCES: transient'), { code: 'EACCES' });
+				});
+				mockReadFileSync.mockReturnValue(createJsonlFileData([entry]));
+
+				expect(await manager.getEntries('flaky')).toEqual([]);
+
+				// With the same file stat, a retry must NOT be served cached [] or null projectPath.
+				const recovered = await manager.getEntries('flaky');
+				expect(recovered.map((e) => e.id)).toEqual(['e-ok']);
+
+				const byProject = await manager.getEntriesByProjectPath('/proj/flaky');
+				expect(byProject.map((e) => e.id)).toEqual(['e-ok']);
+			} finally {
+				vi.mocked(fsp.stat).mockResolvedValue(undefined as unknown as fs.Stats);
+			}
 		});
 	});
 

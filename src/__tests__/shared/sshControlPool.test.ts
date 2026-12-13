@@ -3,6 +3,8 @@ import {
 	createSshControlPool,
 	isStaleControlSocketError,
 	MAX_SSH_CONTROL_PATH_BYTES,
+	parseEffectiveSshControlConfig,
+	sshConfigProbeKey,
 	sshControlKey,
 } from '../../shared/sshControlPool';
 import {
@@ -117,6 +119,7 @@ describe('sshControlPool', () => {
 			unlinkSync: vi.fn(),
 			rmSync: vi.fn(),
 			closeMaster: vi.fn().mockResolvedValue(undefined),
+			probeSshConfig: vi.fn().mockResolvedValue(true),
 		});
 
 		let activeColdCalls = 0;
@@ -167,7 +170,7 @@ describe('sshControlPool', () => {
 		expect(maxConcurrentDuringColdStart).toBe(1);
 	});
 
-	it('evicts stale control sockets and retries once on stale mux error', async () => {
+	it('evicts stale control sockets without replaying by default, and retries once only when retryOnStale is true', async () => {
 		const unlinkSync = vi.fn();
 		const pool = createSshControlPool({
 			isWindows: () => false,
@@ -178,24 +181,227 @@ describe('sshControlPool', () => {
 			unlinkSync,
 			rmSync: vi.fn(),
 			closeMaster: vi.fn().mockResolvedValue(undefined),
+			probeSshConfig: vi.fn().mockResolvedValue(true),
 		});
 
-		let attempts = 0;
-		const result = await pool.withControlPool(makeConfig(), async () => {
-			attempts++;
-			if (attempts === 1) {
-				return {
-					exitCode: 255,
-					stdout: '',
-					stderr: 'Control socket connect(/tmp/mssh-stale1/s-abc): Connection refused',
-				};
-			}
-			return { exitCode: 0, stdout: 'recovered', stderr: '' };
+		let defaultAttempts = 0;
+		const noRetryResult = await pool.withControlPool(makeConfig(), async () => {
+			defaultAttempts++;
+			return {
+				exitCode: 255,
+				stdout: '',
+				stderr: 'Control socket connect(/tmp/mssh-stale1/s-abc): Connection refused',
+			};
 		});
-
-		expect(attempts).toBe(2);
+		expect(defaultAttempts).toBe(1);
 		expect(unlinkSync).toHaveBeenCalledTimes(1);
-		expect(result).toEqual({ exitCode: 0, stdout: 'recovered', stderr: '' });
+		expect(noRetryResult.exitCode).toBe(255);
+
+		let retryAttempts = 0;
+		const recovered = await pool.withControlPool(
+			makeConfig(),
+			async () => {
+				retryAttempts++;
+				if (retryAttempts === 1) {
+					return {
+						exitCode: 255,
+						stdout: '',
+						stderr: 'Control socket connect(/tmp/mssh-stale1/s-abc): Connection refused',
+					};
+				}
+				return { exitCode: 0, stdout: 'recovered', stderr: '' };
+			},
+			{ retryOnStale: true }
+		);
+
+		expect(retryAttempts).toBe(2);
+		expect(unlinkSync).toHaveBeenCalledTimes(2);
+		expect(recovered).toEqual({ exitCode: 0, stdout: 'recovered', stderr: '' });
+	});
+
+	it('releases waiting callers as soon as the master socket appears even while a slow first command keeps running', async () => {
+		let socketExists = false;
+		const pool = createSshControlPool({
+			isWindows: () => false,
+			tmpdir: () => '/tmp',
+			mkdtempSync: () => '/tmp/mssh-ready1',
+			chmodSync: vi.fn(),
+			existsSync: (target) => target === '/tmp/mssh-ready1' || socketExists,
+			unlinkSync: vi.fn(),
+			rmSync: vi.fn(),
+			closeMaster: vi.fn().mockResolvedValue(undefined),
+			probeSshConfig: vi.fn().mockResolvedValue(true),
+			socketPollIntervalMs: 10,
+			coldStartBudgetMs: 5_000,
+		});
+
+		let releaseSlowScript!: () => void;
+		const slowScriptDone = new Promise<void>((r) => {
+			releaseSlowScript = r;
+		});
+		let slowStarted!: () => void;
+		const slowStartedPromise = new Promise<void>((r) => {
+			slowStarted = r;
+		});
+
+		const config = makeConfig();
+		const slowWorktreeSetup = pool.withControlPool(config, async (cp) => {
+			slowStarted();
+			// Master socket binds quickly while the setup script continues running.
+			socketExists = true;
+			await slowScriptDone;
+			return { exitCode: 0, stdout: `setup:${cp}`, stderr: '' };
+		});
+
+		await slowStartedPromise;
+
+		// Unrelated git status poll must complete promptly without waiting for the 30s setup script!
+		const statusPoll = await pool.withControlPool(config, async (cp) => ({
+			exitCode: 0,
+			stdout: `status:${cp}`,
+			stderr: '',
+		}));
+		expect(statusPoll.stdout).toMatch(/^status:.*s-/);
+
+		releaseSlowScript();
+		const setupResult = await slowWorktreeSetup;
+		expect(setupResult.stdout).toMatch(/^setup:.*s-/);
+	});
+
+	it('falls back to an independent dial when cold-start master establishment exceeds budget', async () => {
+		const pool = createSshControlPool({
+			isWindows: () => false,
+			tmpdir: () => '/tmp',
+			mkdtempSync: () => '/tmp/mssh-budget1',
+			chmodSync: vi.fn(),
+			existsSync: (target) => target === '/tmp/mssh-budget1',
+			unlinkSync: vi.fn(),
+			rmSync: vi.fn(),
+			closeMaster: vi.fn().mockResolvedValue(undefined),
+			probeSshConfig: vi.fn().mockResolvedValue(true),
+			socketPollIntervalMs: 10,
+			coldStartBudgetMs: 30,
+		});
+
+		let releaseHungDial!: () => void;
+		const hungDialGate = new Promise<void>((r) => {
+			releaseHungDial = r;
+		});
+		let hungStarted!: () => void;
+		const hungStartedPromise = new Promise<void>((r) => {
+			hungStarted = r;
+		});
+
+		const config = makeConfig();
+		const hungCall = pool.withControlPool(config, async (cp) => {
+			hungStarted();
+			await hungDialGate;
+			return { exitCode: 0, stdout: String(cp), stderr: '' };
+		});
+
+		await hungStartedPromise;
+
+		const seenControlPaths: Array<string | undefined> = [];
+		const fallbackResult = await pool.withControlPool(config, async (cp) => {
+			seenControlPaths.push(cp);
+			return { exitCode: 0, stdout: 'independent', stderr: '' };
+		});
+
+		expect(fallbackResult.stdout).toBe('independent');
+		expect(seenControlPaths).toEqual([undefined]);
+
+		releaseHungDial();
+		await hungCall;
+	});
+
+	it('probes effective ssh -G config once per unique (host, port, username, sshConfigPath) and respects opt-out', async () => {
+		const probeSshConfig = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+		const pool = createSshControlPool({
+			isWindows: () => false,
+			tmpdir: () => '/tmp',
+			mkdtempSync: () => '/tmp/mssh-probe1',
+			chmodSync: vi.fn(),
+			existsSync: () => true,
+			unlinkSync: vi.fn(),
+			rmSync: vi.fn(),
+			closeMaster: vi.fn().mockResolvedValue(undefined),
+			probeSshConfig,
+		});
+
+		const optedOutHost = makeConfig({ host: 'optout.example.com' });
+		const firstPaths: Array<string | undefined> = [];
+		await pool.withControlPool(optedOutHost, async (cp) => {
+			firstPaths.push(cp);
+			return { exitCode: 0, stdout: '', stderr: '' };
+		});
+		// Second call with same (host, port, username, sshConfigPath) hits cache (even with different privateKeyPath).
+		await pool.withControlPool(
+			makeConfig({ host: 'optout.example.com', privateKeyPath: '~/.ssh/other_key' }),
+			async (cp) => {
+				firstPaths.push(cp);
+				return { exitCode: 0, stdout: '', stderr: '' };
+			}
+		);
+		expect(firstPaths).toEqual([undefined, undefined]);
+		expect(probeSshConfig).toHaveBeenCalledTimes(1);
+		expect(sshConfigProbeKey(optedOutHost)).toBe(
+			sshConfigProbeKey(
+				makeConfig({ host: 'optout.example.com', privateKeyPath: '~/.ssh/other_key' })
+			)
+		);
+
+		const allowedHost = makeConfig({ host: 'allowed.example.com' });
+		const allowedPaths: Array<string | undefined> = [];
+		await pool.withControlPool(allowedHost, async (cp) => {
+			allowedPaths.push(cp);
+			return { exitCode: 0, stdout: '', stderr: '' };
+		});
+		expect(allowedPaths[0]).toBeDefined();
+		expect(probeSshConfig).toHaveBeenCalledTimes(2);
+	});
+
+	it('parses ssh -G sentinel probe output to detect ControlMaster no, ControlPath none, and user config', () => {
+		// Unset in user config: all 3 sentinels survive -> safe to inject Maestro ControlMaster.
+		expect(
+			parseEffectiveSshControlConfig(
+				'controlmaster autoask\ncontrolpath /__maestro_probe__\ncontrolpersist 123456\n'
+			).canInjectMaestroControlMaster
+		).toBe(true);
+
+		// User explicitly disabled ControlMaster (`ControlMaster no` -> `false` or `no`).
+		expect(
+			parseEffectiveSshControlConfig(
+				'controlmaster false\ncontrolpath /__maestro_probe__\ncontrolpersist 123456\n'
+			).canInjectMaestroControlMaster
+		).toBe(false);
+		expect(
+			parseEffectiveSshControlConfig(
+				'controlmaster no\ncontrolpath /__maestro_probe__\ncontrolpersist 123456\n'
+			).canInjectMaestroControlMaster
+		).toBe(false);
+
+		// User explicitly set `ControlPath none` (omitted or literal `none`).
+		expect(
+			parseEffectiveSshControlConfig('controlmaster autoask\ncontrolpersist 123456\n')
+				.canInjectMaestroControlMaster
+		).toBe(false);
+		expect(
+			parseEffectiveSshControlConfig(
+				'controlmaster autoask\ncontrolpath none\ncontrolpersist 123456\n'
+			).canInjectMaestroControlMaster
+		).toBe(false);
+
+		// User already configured ControlMaster / ControlPath / ControlPersist.
+		expect(
+			parseEffectiveSshControlConfig(
+				'controlmaster auto\ncontrolpath /tmp/user.sock\ncontrolpersist 600\n'
+			).canInjectMaestroControlMaster
+		).toBe(false);
+		expect(
+			parseEffectiveSshControlConfig(
+				'controlmaster autoask\ncontrolpath /__maestro_probe__\ncontrolpersist 60\n'
+			).canInjectMaestroControlMaster
+		).toBe(false);
 	});
 
 	it('closes all active control masters and removes temp dir on closeAll', async () => {

@@ -258,6 +258,8 @@ export class BroadcastService {
 	private resumeGraceUntil = 0;
 	/** Wall-clock deadline until which sparse lifecycle wire frames are built. */
 	private sparseResumeGraceUntil = 0;
+	/** Wall-clock deadline until which legacy/CLI (non-bridge) clients remain resumable. */
+	private nonBridgeResumeGraceUntil = 0;
 
 	/**
 	 * Set the callback for getting web clients
@@ -267,20 +269,26 @@ export class BroadcastService {
 	}
 
 	/** Mark that a client is connected (opens the resume grace window). */
-	noteClientConnected(client?: Pick<WebClientInfo, 'sparseLifecycle'>): void {
+	noteClientConnected(client?: Pick<WebClientInfo, 'sparseLifecycle' | 'bridgeClient'>): void {
 		const until = Date.now() + RESUME_GRACE_WINDOW_MS;
 		if (until > this.resumeGraceUntil) this.resumeGraceUntil = until;
 		if (client?.sparseLifecycle === true && until > this.sparseResumeGraceUntil) {
 			this.sparseResumeGraceUntil = until;
 		}
+		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
+			this.nonBridgeResumeGraceUntil = until;
+		}
 	}
 
 	/** Mark that a client disconnected (keeps replay warm for the bounded resume grace window). */
-	noteClientDisconnected(client?: Pick<WebClientInfo, 'sparseLifecycle'>): void {
+	noteClientDisconnected(client?: Pick<WebClientInfo, 'sparseLifecycle' | 'bridgeClient'>): void {
 		const until = Date.now() + RESUME_GRACE_WINDOW_MS;
 		if (until > this.resumeGraceUntil) this.resumeGraceUntil = until;
 		if (client?.sparseLifecycle === true && until > this.sparseResumeGraceUntil) {
 			this.sparseResumeGraceUntil = until;
+		}
+		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
+			this.nonBridgeResumeGraceUntil = until;
 		}
 	}
 
@@ -292,18 +300,22 @@ export class BroadcastService {
 	private refreshClientActivity(): {
 		activeOrResumable: boolean;
 		sparseActiveOrResumable: boolean;
+		nonBridgeActiveOrResumable: boolean;
 		hasConnectedClients: boolean;
 	} {
 		const clients = this.getWebClients?.();
 		const now = Date.now();
 		let hasConnectedClients = false;
 		let hasSparse = false;
+		let hasOpenNonBridge = false;
 		if (clients && clients.size > 0) {
 			hasConnectedClients = true;
 			for (const client of clients.values()) {
 				if (client.sparseLifecycle === true) {
 					hasSparse = true;
-					break;
+				}
+				if (client.socket.readyState === WebSocket.OPEN && client.bridgeClient !== true) {
+					hasOpenNonBridge = true;
 				}
 			}
 		}
@@ -313,16 +325,29 @@ export class BroadcastService {
 		if (hasSparse) {
 			this.sparseResumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
 		}
+		if (hasOpenNonBridge) {
+			this.nonBridgeResumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
+		}
 		const activeOrResumable = hasConnectedClients || now < this.resumeGraceUntil;
 		const sparseActiveOrResumable = hasSparse || now < this.sparseResumeGraceUntil;
+		const nonBridgeActiveOrResumable = hasOpenNonBridge || now < this.nonBridgeResumeGraceUntil;
+		if (!nonBridgeActiveOrResumable && this.nonBridgeResumeGraceUntil > 0) {
+			this.nonBridgeResumeGraceUntil = 0;
+		}
 		if (!activeOrResumable && this.resumeGraceUntil > 0) {
 			this.replay.clear(this.bridgeSeq);
 			this.bridgeReplay.clear(this.bridgeSeq);
 			this.cliReplay.clear(this.bridgeSeq);
 			this.resumeGraceUntil = 0;
 			this.sparseResumeGraceUntil = 0;
+			this.nonBridgeResumeGraceUntil = 0;
 		}
-		return { activeOrResumable, sparseActiveOrResumable, hasConnectedClients };
+		return {
+			activeOrResumable,
+			sparseActiveOrResumable,
+			nonBridgeActiveOrResumable,
+			hasConnectedClients,
+		};
 	}
 
 	/** True while at least one client is connected or within the post-disconnect resume grace window. */
@@ -330,16 +355,9 @@ export class BroadcastService {
 		return this.refreshClientActivity().activeOrResumable;
 	}
 
-	/** True when at least one open legacy/CLI (non-bridge) WebSocket client is connected. */
+	/** True when at least one legacy/CLI (non-bridge) WebSocket client is open or within its post-disconnect resume grace window. */
 	hasNonBridgeClients(): boolean {
-		const clients = this.getWebClients?.();
-		if (!clients || clients.size === 0) return false;
-		for (const client of clients.values()) {
-			if (client.socket.readyState === WebSocket.OPEN && client.bridgeClient !== true) {
-				return true;
-			}
-		}
-		return false;
+		return this.refreshClientActivity().nonBridgeActiveOrResumable;
 	}
 
 	/**

@@ -1572,17 +1572,23 @@ class WsMaestroClient implements MaestroClient {
 			]);
 			if (this.state !== 'connected') return;
 			if (sessions.ok) {
-				if (typeof sessions.value.version === 'string') {
-					this.lastSessionsVersion = sessions.value.version;
-				}
-				if (sessions.value.unchanged !== true && Array.isArray(sessions.value.sessions)) {
+				if (sessions.value.unchanged === true) {
+					if (typeof sessions.value.version === 'string') {
+						this.lastSessionsVersion = sessions.value.version;
+					}
+				} else if (Array.isArray(sessions.value.sessions)) {
 					const result = this.mirror.reconcile(
 						sessions.value.sessions as ProjectedAgent[],
 						requestedAt
 					);
 					if (result.events.length > 0 || result.needsRead) changed = true;
 					this.emitAll(result.events);
-					if (result.needsRead) await this.refreshAgents();
+					if (result.needsRead) {
+						this.lastSessionsVersion = undefined;
+						await this.refreshAgents();
+					} else if (typeof sessions.value.version === 'string') {
+						this.lastSessionsVersion = sessions.value.version;
+					}
 				}
 			}
 			if (groups.ok && Array.isArray(groups.value)) {

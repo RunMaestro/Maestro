@@ -147,7 +147,7 @@ describe('findProtectedPathArg', () => {
 		).not.toBeNull();
 	});
 
-	it('avoids realpath syscalls for non-path strings and memoizes protected paths across calls', () => {
+	it('keeps realpath syscalls bounded per invocation and sees symlink swaps immediately with zero cross-call cache', () => {
 		const sessionsPayload = Array.from({ length: 100 }, (_, i) => ({
 			id: `550e8400-e29b-41d4-a716-44665544${String(i).padStart(4, '0')}`,
 			name: `Agent session ${i}`,
@@ -155,16 +155,34 @@ describe('findProtectedPathArg', () => {
 			inputMode: 'ai',
 			timestamp: '2026-12-13T18:16:01.000Z',
 		}));
-		// Warm snapshot once.
-		expect(findProtectedPathArg('sessions:setMany', [sessionsPayload], ctx)).toBeNull();
 
 		const realpathSpy = vi.spyOn(fs.realpathSync, 'native');
 		try {
 			expect(findProtectedPathArg('sessions:setMany', [sessionsPayload], ctx)).toBeNull();
-			expect(realpathSpy).not.toHaveBeenCalled();
+			// Only the live per-call protected roots/files + cwd are resolved (~6-8 syscalls),
+			// NOT O(strings) syscalls across the 100-session payload.
+			expect(realpathSpy.mock.calls.length).toBeGreaterThan(0);
+			expect(realpathSpy.mock.calls.length).toBeLessThanOrEqual(12);
 		} finally {
 			realpathSpy.mockRestore();
 		}
+
+		// Retargeting a symlink from a safe dir to the protected store must be caught immediately
+		// on the very next call (zero cross-call stale-cache window).
+		const safeDir = path.join(userData, 'safe-dir');
+		fs.mkdirSync(safeDir);
+		const swapLink = path.join(userData, 'swap-link');
+		const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+		fs.symlinkSync(safeDir, swapLink, linkType);
+		expect(
+			findProtectedPathArg('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).toBeNull();
+
+		fs.rmSync(swapLink, { recursive: true, force: true });
+		fs.symlinkSync(store(), swapLink, linkType);
+		expect(
+			findProtectedPathArg('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).not.toBeNull();
 	});
 });
 

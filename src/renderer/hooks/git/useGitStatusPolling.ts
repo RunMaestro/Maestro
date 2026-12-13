@@ -307,6 +307,12 @@ async function demoteIfNoLongerGitRepo(
  * @param options - Optional configuration for polling behavior
  * @returns Object containing gitStatusMap, refreshGitStatus function, and isLoading state
  */
+function getSessionRepoKey(session: Session): string {
+	const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
+	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	return `${sshRemoteId ?? ''}\0${cwd}`;
+}
+
 export function useGitStatusPolling(
 	sessions: Session[],
 	options: UseGitStatusPollingOptions = {}
@@ -351,8 +357,16 @@ export function useGitStatusPolling(
 	// window at now so initial boot polls only the active session first.
 	const lastBackgroundTransitionCheckRef = useRef(isWebDesktop() ? Date.now() : 0);
 	const lastBackgroundGitPollRef = useRef(isWebDesktop() ? Date.now() : 0);
+	// Monotonic sequence for single-session active-switch polls so out-of-order
+	// responses from superseded tab switches or repo changes never commit.
+	const singlePollSeqRef = useRef(0);
 
-	type PollResult = readonly [sessionId: string, data: GitStatusData, queryKey: string];
+	type PollResult = readonly [
+		sessionId: string,
+		data: GitStatusData,
+		queryKey: string,
+		wasActive: boolean,
+	];
 
 	const pollSessionRecord = useCallback(
 		async (
@@ -367,7 +381,7 @@ export function useGitStatusPolling(
 			const keepPrevious = (sessionId: string, queryKey: string): PollResult | null => {
 				const previous = lastGoodRef.current.get(sessionId);
 				return previous && previous.queryKey === queryKey
-					? [sessionId, previous.data, queryKey]
+					? [sessionId, previous.data, queryKey, isActiveSession]
 					: null;
 			};
 
@@ -400,7 +414,7 @@ export function useGitStatusPolling(
 						modifiedCount: 0,
 						lastUpdated: Date.now(),
 					};
-					return [session.id, statusData, queryKey] as const;
+					return [session.id, statusData, queryKey, false] as const;
 				}
 
 				// On phone web-desktop, Studio hides the header git-status file-list widget.
@@ -425,7 +439,7 @@ export function useGitStatusPolling(
 						modifiedCount: prevData?.modifiedCount ?? 0,
 						lastUpdated: Date.now(),
 					};
-					return [session.id, statusData, queryKey] as const;
+					return [session.id, statusData, queryKey, true] as const;
 				}
 
 				// For active session, get comprehensive data including numstat.
@@ -518,7 +532,7 @@ export function useGitStatusPolling(
 					lastUpdated: Date.now(),
 				};
 
-				return [session.id, statusData, queryKey] as const;
+				return [session.id, statusData, queryKey, true] as const;
 			} catch {
 				return null;
 			}
@@ -536,6 +550,8 @@ export function useGitStatusPolling(
 			const session = sessionsRef.current.find((s) => s.id === targetSessionId);
 			if (!session) return;
 
+			const requestSeq = ++singlePollSeqRef.current;
+
 			if (!session.isGitRepo) {
 				if (!transitionCheckInFlightRef.current) {
 					transitionCheckInFlightRef.current = true;
@@ -550,7 +566,14 @@ export function useGitStatusPolling(
 				gitService.getStatus(cwd, sshRemoteId)
 			);
 			if (!result || !isBridgeTransportReady()) return;
+			// Reject superseded requests (a newer single-session switch started).
+			if (singlePollSeqRef.current !== requestSeq) return;
 			const [sessionId, data, queryKey] = result;
+			// Reject stale results if the session was removed, demoted, or switched repo mid-flight.
+			const liveSession = sessionsRef.current.find((s) => s.id === sessionId);
+			if (!liveSession || !liveSession.isGitRepo || getSessionRepoKey(liveSession) !== queryKey) {
+				return;
+			}
 			lastGoodRef.current.set(sessionId, { queryKey, data });
 			setGitStatusMap((prev) => {
 				const next = new Map(prev);
@@ -606,6 +629,7 @@ export function useGitStatusPolling(
 
 		try {
 			const currentActiveSessionId = activeSessionIdRef.current;
+			const fleetStartSeq = singlePollSeqRef.current;
 
 			// Deduplicate identical (sshRemoteId, cwd) status queries within one poll
 			// tick, prioritize the active session first, and cap concurrency at 4 so
@@ -649,12 +673,20 @@ export function useGitStatusPolling(
 					// background repositories cannot keep the active branch/changes stale.
 					if (result && session.id === currentActiveSessionId && isBridgeTransportReady()) {
 						const [sessionId, data, queryKey] = result;
-						lastGoodRef.current.set(sessionId, { queryKey, data });
-						setGitStatusMap((prev) => {
-							const next = new Map(prev);
-							next.set(sessionId, data);
-							return gitStatusMapsEqual(prev, next) ? prev : next;
-						});
+						const liveSession = sessionsRef.current.find((s) => s.id === sessionId);
+						if (
+							liveSession &&
+							liveSession.isGitRepo &&
+							getSessionRepoKey(liveSession) === queryKey &&
+							singlePollSeqRef.current === fleetStartSeq
+						) {
+							lastGoodRef.current.set(sessionId, { queryKey, data });
+							setGitStatusMap((prev) => {
+								const next = new Map(prev);
+								next.set(sessionId, data);
+								return gitStatusMapsEqual(prev, next) ? prev : next;
+							});
+						}
 					}
 				}
 			};
@@ -665,7 +697,10 @@ export function useGitStatusPolling(
 			// A disconnect can settle IPC wrappers with placeholders. Keep the last
 			// authoritative status until the post-recovery poll has real answers.
 			if (!isBridgeTransportReady()) return;
-			const validGitIds = new Set(gitSessions.map((s) => s.id));
+			const liveGitSessions = sessionsRef.current.filter((s) => s.isGitRepo);
+			const liveGitById = new Map(liveGitSessions.map((s) => [s.id, s]));
+			const validGitIds = new Set(liveGitById.keys());
+			const liveActiveSessionId = activeSessionIdRef.current;
 			const newStatusMap = new Map<string, GitStatusData>();
 			const newLastGood = new Map<string, { queryKey: string; data: GitStatusData }>();
 			if (!pollAllBackgroundGit) {
@@ -677,10 +712,41 @@ export function useGitStatusPolling(
 				}
 			}
 			for (const result of results) {
-				if (result) {
-					const [sessionId, data, queryKey] = result;
-					newStatusMap.set(sessionId, data);
-					newLastGood.set(sessionId, { queryKey, data });
+				if (!result) continue;
+				const [sessionId, data, queryKey, wasActive] = result;
+				const liveSession = liveGitById.get(sessionId);
+				if (!liveSession || getSessionRepoKey(liveSession) !== queryKey) {
+					continue;
+				}
+				// Never overwrite the currently active session with a result fetched
+				// in background mode (which lacks numstat/fileChanges/ahead/behind),
+				// or with a fleet result superseded by a newer single-session poll.
+				if (
+					sessionId === liveActiveSessionId &&
+					(!wasActive || singlePollSeqRef.current !== fleetStartSeq)
+				) {
+					const existing = lastGoodRef.current.get(sessionId);
+					if (existing && existing.queryKey === getSessionRepoKey(liveSession)) {
+						newStatusMap.set(sessionId, existing.data);
+						newLastGood.set(sessionId, existing);
+					}
+					continue;
+				}
+				newStatusMap.set(sessionId, data);
+				newLastGood.set(sessionId, { queryKey, data });
+			}
+			// Preserve a fresh single-session active result even if the active session
+			// was not in this fleet pass's `results`.
+			if (
+				liveActiveSessionId &&
+				!newStatusMap.has(liveActiveSessionId) &&
+				singlePollSeqRef.current !== fleetStartSeq
+			) {
+				const liveActive = liveGitById.get(liveActiveSessionId);
+				const existing = lastGoodRef.current.get(liveActiveSessionId);
+				if (liveActive && existing && existing.queryKey === getSessionRepoKey(liveActive)) {
+					newStatusMap.set(liveActiveSessionId, existing.data);
+					newLastGood.set(liveActiveSessionId, existing);
 				}
 			}
 			lastGoodRef.current = newLastGood;

@@ -279,7 +279,7 @@ import { initializeStatsDB, closeStatsDB } from './stats';
 import { createSshRemoteStoreAdapter } from './utils/ssh-remote-resolver';
 import { stopSessionCleanup } from './group-chat/group-chat-moderator';
 import { addParticipantByAgentId } from './group-chat/group-chat-router';
-import { initializePrompts, getPrompt, savePrompt } from './prompt-manager';
+import { initializePrompts } from './prompt-manager';
 import {
 	captureException,
 	attachSentryScopeTags,
@@ -1624,15 +1624,16 @@ app
 			},
 		});
 
-		// Initialize core prompts concurrently so disk reads overlap with IPC setup
-		// and `restoreWindows()` instead of blocking window creation. Prompt IPC
-		// handlers await readiness lazily via `waitForPromptsReady()`.
+		// Initialize core prompts (and run the one-time legacy standing-instructions
+		// migration) under ONE readiness promise so disk reads overlap with IPC setup
+		// and `restoreWindows()` while prompt and group-chat handlers await combined
+		// readiness via `waitForPromptsReady()`.
 		// A customizations file that is not valid JSON never reaches the catch below: the prompt
 		// manager moves it aside and starts from the bundled prompts. What does reach it is a
 		// missing BUNDLED prompt (a broken install, which a reinstall fixes) or a customizations
 		// file that cannot be read at all (permissions, disk).
-		const promptsReadyPromise = initializePrompts()
-			.then(async () => {
+		const promptsReadyPromise = initializePrompts(
+			async ({ getPrompt: readPrompt, savePrompt: writePrompt }) => {
 				// One-time migration: bake standing instructions into moderator prompt customization
 				const standingInstructions =
 					(store.get('moderatorStandingInstructions', '') as string) || '';
@@ -1640,7 +1641,7 @@ app
 
 				if (standingInstructions && !store.get(migratedKey, false)) {
 					try {
-						const currentPrompt = getPrompt('group-chat-moderator-system');
+						const currentPrompt = readPrompt('group-chat-moderator-system');
 
 						// Only migrate if the exact standing instructions content isn't already in the prompt
 						if (!currentPrompt.includes(standingInstructions)) {
@@ -1656,7 +1657,7 @@ app
 							} else {
 								migratedPrompt = `${currentPrompt}\n\n${newSection}`;
 							}
-							await savePrompt('group-chat-moderator-system', migratedPrompt);
+							await writePrompt('group-chat-moderator-system', migratedPrompt);
 							logger.info(
 								'Migrated moderator standing instructions into prompt customization',
 								'Startup'
@@ -1674,8 +1675,9 @@ app
 						);
 					}
 				}
-				return true;
-			})
+			}
+		)
+			.then(() => true)
 			.catch(async (error) => {
 				logger.error(`Critical: Failed to initialize prompts: ${error}`, 'Startup');
 				await captureException(error instanceof Error ? error : new Error(String(error)), {
@@ -2282,22 +2284,10 @@ app
 			// [L3MaestroCue] cue engine lifecycle: reconcile (re)starts when the
 			// flag+grants hold; stopAll halts every watcher/poller/heartbeat without
 			// constructing a CueEngine when none exists yet.
-			maestroCue: (() => {
-				const cueHooks = createCueSupervisorHooks(
-					() => getOrCreateCueEngine(),
-					() => cueEngine
-				);
-				return {
-					reconcile: () => {
-						timeZoneWatcher.start();
-						return cueHooks.reconcile();
-					},
-					stopAll: () => {
-						timeZoneWatcher.stop();
-						return cueHooks.stopAll();
-					},
-				};
-			})(),
+			maestroCue: createCueSupervisorHooks(
+				() => getOrCreateCueEngine(),
+				() => cueEngine
+			),
 			// L5 usage-stats: `stats.sampler` - the background provider-quota
 			// sampling loop (UsageRefreshScheduler). Marketplace disable/revoke
 			// stops the timers; enable re-arms from the persisted intervals
@@ -4099,11 +4089,6 @@ app
 		installApplicationMenu();
 		store.onDidChange('encoreFeatures', (value) => {
 			setMenuEncoreFeatures(value);
-			if (isEncoreFeatureEnabled(store, 'maestroCue')) {
-				timeZoneWatcher.start();
-			} else {
-				timeZoneWatcher.stop();
-			}
 		});
 
 		logger.info('Restoring window layout', 'Startup');
@@ -4260,9 +4245,8 @@ app
 			if (!shouldStart || quitHandler?.isQuitConfirmed()) return;
 			const promptsReady = await promptsReadyPromise;
 			if (!promptsReady || quitHandler?.isQuitConfirmed()) return;
-			// Start Cue engine and timezone watcher only if Maestro Cue is enabled
+			// Start Cue engine only if Maestro Cue is enabled
 			if (isEncoreFeatureEnabled(store, 'maestroCue')) {
-				timeZoneWatcher.start();
 				const engine = getOrCreateCueEngine();
 				if (engine) {
 					logger.info('Maestro Cue Encore Feature enabled - starting Cue engine', 'Startup');
@@ -4443,9 +4427,10 @@ app
 		// Start settings file watcher for external changes (e.g., maestro-cli settings set)
 		settingsWatcher.start();
 
-		// Note: timeZoneWatcher is started lazily only while Maestro Cue is enabled
-		// (see waitForRendererLoad, maestroCue lifecycle hooks, and encoreFeatures
-		// change listener). powerMonitor.on('resume') still calls timeZoneWatcher.check().
+		// Start timezone watcher unconditionally so main-process V8 date caches
+		// (stats bucketing, timestamps, and Cue schedules) track OS timezone changes;
+		// only cueEngine.handleTimeZoneChange() is gated on Cue being enabled.
+		timeZoneWatcher.start();
 
 		app.on('activate', () => {
 			// A floating widget left on screen is not an app window: the dock click

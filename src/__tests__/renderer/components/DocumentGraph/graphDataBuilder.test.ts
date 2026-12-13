@@ -1139,12 +1139,72 @@ describe('graphDataBuilder', () => {
 			});
 
 			expect(mockReadDirTree).toHaveBeenCalledTimes(1);
+			expect(mockReadDirTree).toHaveBeenCalledWith(
+				'/test',
+				expect.objectContaining({
+					maxDepth: 10,
+					ignorePatterns: ['.*'],
+					honorGitignore: false,
+				})
+			);
 			expect(mockReadDir).not.toHaveBeenCalled();
 			expect(graph.allMarkdownFiles).toEqual([
 				'readme.md',
 				'getting-started.md',
 				'advanced/config.md',
 			]);
+		});
+
+		it('falls back to recursive readDir when listTreeRemote fails on SSH', async () => {
+			const mockListTreeRemote = vi
+				.fn()
+				.mockRejectedValue(new Error('find: Permission denied in subdir'));
+			(window.maestro.fs as any).listTreeRemote = mockListTreeRemote;
+
+			const graph = await buildGraphData({
+				rootPath: '/test',
+				focusFile: 'readme.md',
+				sshRemoteId: 'remote-fallback',
+			});
+
+			expect(mockListTreeRemote).toHaveBeenCalledTimes(1);
+			expect(mockReadDir).toHaveBeenCalled();
+			expect(graph.allMarkdownFiles).toContain('readme.md');
+			expect(graph.allMarkdownFiles).toContain('getting-started.md');
+			expect(graph.allMarkdownFiles).toContain('advanced/config.md');
+		});
+
+		it('preserves case-sensitive Build/ directories while skipping lowercase build/ in local readDirTree', async () => {
+			const mockReadDirTree = vi.fn().mockResolvedValue({
+				tree: [
+					{ name: 'readme.md', type: 'file' },
+					{
+						name: 'Build',
+						type: 'folder',
+						children: [{ name: 'guide.md', type: 'file' }],
+					},
+					{
+						name: 'build',
+						type: 'folder',
+						children: [{ name: 'artifact.md', type: 'file' }],
+					},
+				],
+				truncated: false,
+				filesFound: 3,
+				directoriesScanned: 3,
+			});
+			(window.maestro.fs as any).readDirTree = mockReadDirTree;
+
+			const graph = await buildGraphData({
+				rootPath: '/test',
+				focusFile: 'readme.md',
+			});
+
+			expect(mockReadDirTree).toHaveBeenCalledWith(
+				'/test',
+				expect.objectContaining({ ignorePatterns: ['.*'] })
+			);
+			expect(graph.allMarkdownFiles).toEqual(['readme.md', 'Build/guide.md']);
 		});
 	});
 });
