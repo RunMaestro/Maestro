@@ -857,6 +857,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli stats-indexing --wait --timeout 300',
 	],
 	'stats-tokens': ['maestro-cli stats-tokens --range week --json'],
+	'stats-lifetime': ['maestro-cli stats-lifetime --json'],
 	'stats models': ['maestro-cli stats models --range week --json'],
 	'stats-query': [
 		'maestro-cli stats-query "SELECT agent_id, COUNT(*) FROM query_events WHERE start_time > ? GROUP BY agent_id" --param 1760000000000',

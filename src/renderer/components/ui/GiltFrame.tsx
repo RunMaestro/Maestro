@@ -6,14 +6,16 @@ import './GiltFrame.css';
  *
  * The Did You Know modal stretches one fixed-shape painting
  * (`did-you-know-frame.png`), which only works for a dialog that keeps the
- * painting's proportions. This frame is the same gold cut into twelve pieces
- * (four corners, four edge cartouches, four repeating rail tiles), so it
- * follows a tall, resizable surface without distorting an ornament. Layout
- * lives in `GiltFrame.css`; the pieces are in `assets/gilt-frame/`.
+ * painting's proportions. This frame is the same gold cut into sixteen pieces
+ * (four corners, four edge cartouches, and a repeating rail tile either side
+ * of each cartouche), so it follows a tall, resizable surface without
+ * distorting an ornament. Layout lives in `GiltFrame.css`; the pieces are in
+ * `assets/gilt-frame/`, cut by `scripts/cut-gilt-frame.py` so they meet with
+ * no seam.
  *
- * `thickness` is the TOP rail in CSS pixels. The side rails come out about
- * 1.3x that and the bottom rail about the same as the top, the painting's
- * own proportions.
+ * `thickness` is the TOP rail in CSS pixels. The bottom rail matches it and
+ * the side rails come out 4/3 of it. At 24 every piece is drawn 1:1 on a 2x
+ * screen, the size the pieces are cut for.
  */
 export const GILT_FRAME_DEFAULT_THICKNESS = 22;
 
@@ -40,7 +42,7 @@ interface GiltFrameBorderProps {
 	 * `outside` hangs it around the parent's box, so the opening is exactly the
 	 * parent and nothing inside it is covered. The parent must not clip
 	 * overflow, and needs free space around it: the side rails reach about
-	 * 1.3x `thickness`.
+	 * 4/3 of `thickness`.
 	 */
 	placement?: 'inside' | 'outside';
 	className?: string;

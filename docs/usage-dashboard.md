@@ -560,6 +560,7 @@ Every figure on the dashboard is also available from `maestro-cli`, which reads 
 | ------------------------------ | ----------------------------------------------------------------------------------------------- |
 | `maestro-cli stats`            | The dashboard totals for a range, including the Prompts figures                                 |
 | `maestro-cli stats-tokens`     | Token use, cost, and token speed by provider and model. `--refresh` reads changed transcripts   |
+| `maestro-cli stats-lifetime`   | Lifetime totals (About Maestro's Global Statistics), the first-use date, and agents not counted |
 | `maestro-cli stats-delegation` | The interactive, Auto Run, and Cue split for a range and for each day                           |
 | `maestro-cli stats-cue`        | The Cue tab. `--exclude-trigger <type>` works like the trigger type chips                       |
 | `maestro-cli stats-plan-usage` | The last plan quota reading for each Claude and Codex account. `--provider claude` or `codex`   |

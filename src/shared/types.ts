@@ -1654,6 +1654,32 @@ export interface GlobalAgentStats {
 	costCoverage?: StatsCostCoverage;
 	/** Per-provider breakdown */
 	byProvider: Record<string, ProviderStats>;
+	/**
+	 * The first use of Maestro on this computer (ms). The totals leave out
+	 * conversations last active before it, so both describe the same period.
+	 */
+	firstUsedMs?: number;
+	/** Where the counted conversations come from (`LifetimeUsageSource`). */
+	bySource?: Partial<Record<LifetimeUsageSource, { sessions: number; costUsd: number }>>;
+	/** Agents on other computers the totals leave out or hold only in part. */
+	uncounted?: LifetimeUncounted;
+}
+
+/**
+ * Where a lifetime conversation was counted: from a transcript on this computer,
+ * recovered from an older per-project cache after its transcript was deleted, or
+ * on another computer (an SSH or hosted agent's).
+ */
+export type LifetimeUsageSource = 'local' | 'recovered' | 'remote';
+
+/** The agents on other computers a lifetime total cannot fully vouch for, by name. */
+export interface LifetimeUncounted {
+	/** Never counted: their computer has not answered, and no earlier count is kept. */
+	notCounted: string[];
+	/** Their computer did not answer now: their last known numbers are in the totals. */
+	lastKnown: string[];
+	/** Still being asked for the first time. */
+	pending: string[];
 }
 
 // ============================================================================

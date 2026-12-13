@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import os from 'os';
 import path from 'path';
+import zlib from 'zlib';
 
 // A task must never read a transcript as one string. `fs/promises.readFile` is
 // what the tasks used to call; fail loudly if anything reachable calls it.
@@ -24,6 +25,7 @@ import {
 	runTranscriptParseTask,
 } from '../../../main/transcript-parse/transcript-parse-tasks';
 import { claudeSubagentDir } from '../../../shared/claudeSessionUsage';
+import { supportsZstdTranscripts } from '../../../main/utils/jsonl-stream';
 
 const BASE = Date.UTC(2026, 10, 1, 10, 0, 0);
 const at = (seconds: number) => new Date(BASE + seconds * 1000).toISOString();
@@ -156,6 +158,57 @@ describe('transcript parse tasks', () => {
 		expect(result.messages).toBe(2);
 		expect(result.sizeBytes).toBe(7);
 	});
+
+	// Codex's input total includes its cached input. The usage stats count fresh
+	// input, put the cached part in cache read, and price the session per model,
+	// the same numbers the Usage Dashboard reads for it.
+	const pricedRollout = [
+		JSON.stringify({ type: 'turn_context', timestamp: at(0), payload: { model: 'gpt-5.2' } }),
+		JSON.stringify({
+			type: 'response_item',
+			timestamp: at(1),
+			payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Go' }] },
+		}),
+		JSON.stringify({
+			type: 'event_msg',
+			timestamp: at(2),
+			payload: {
+				type: 'token_count',
+				info: {
+					total_token_usage: { input_tokens: 900, cached_input_tokens: 100, output_tokens: 50 },
+					last_token_usage: { input_tokens: 900, cached_input_tokens: 100, output_tokens: 50 },
+				},
+			},
+		}),
+	].join('\n');
+
+	it('counts Codex fresh input and prices the session', async () => {
+		const rollout = path.join(dir, 'rollout-priced.jsonl');
+		await fs.writeFile(rollout, pricedRollout);
+		const result = await runTranscriptParseTask({
+			kind: 'codex-usage-stats',
+			filePath: rollout,
+			sizeBytes: 9,
+		});
+		expect(result.inputTokens).toBe(800);
+		expect(result.cacheReadTokens).toBe(100);
+		expect(result.cachedInputTokens).toBe(0);
+		expect(result.outputTokens).toBe(50);
+		expect(result.costUsd).toBeGreaterThan(0);
+	});
+
+	it.skipIf(!supportsZstdTranscripts())(
+		'reads a rollout Codex compressed to .jsonl.zst the same as the plain one',
+		async () => {
+			const plain = path.join(dir, 'rollout-plain.jsonl');
+			const packed = path.join(dir, 'rollout-packed.jsonl.zst');
+			await fs.writeFile(plain, pricedRollout);
+			await fs.writeFile(packed, zlib.zstdCompressSync(Buffer.from(pricedRollout)));
+			const read = (filePath: string) =>
+				runTranscriptParseTask({ kind: 'codex-usage-stats', filePath, sizeBytes: 9 });
+			expect(await read(packed)).toEqual(await read(plain));
+		}
+	);
 
 	it('streams Codex session info for listSessions without reading the rollout whole (#2084)', async () => {
 		const rollout = path.join(dir, 'rollout-2026-11-20T10-00-00-abc.jsonl');

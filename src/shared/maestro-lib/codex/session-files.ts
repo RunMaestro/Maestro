@@ -1,17 +1,18 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { readFirstJsonlLine } from '../storage/jsonl-stream';
+import { readFirstJsonlLine, transcriptFileStem } from '../storage/jsonl-stream';
 import type { TranslationFs } from '../translation/fs-port';
 import { assertTranslationTarget } from '../translation/resource-projections';
 
 export function extractSessionIdFromFilename(filename: string): string | null {
-	// Match pattern: rollout-YYYYMMDD_HHMMSS_MMM-UUID.jsonl or similar
-	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl$/i);
+	// Match pattern: rollout-YYYYMMDD_HHMMSS_MMM-UUID.jsonl, or .jsonl.zst once
+	// Codex compressed it (the same session, so the same ID).
+	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl(?:\.zst)?$/i);
 	if (match) {
 		return match[1];
 	}
 	// Fallback: use filename without extension
-	return filename.replace('.jsonl', '');
+	return transcriptFileStem(filename) ?? filename;
 }
 
 export async function listCodexSessionFiles(

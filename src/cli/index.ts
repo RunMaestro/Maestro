@@ -5730,6 +5730,13 @@ withJson(
 ).action(statsCmd.statsTokens);
 
 registerSubcommands(program, {
+	// Not gated on Usage & Stats: About Maestro's Global Statistics, which this reads, is not.
+	'stats-lifetime': [
+		"Show lifetime usage (About's Global Statistics): cost, tokens and sessions per provider and source, and the first-use date",
+		undefined,
+		statsCmd.statsLifetime,
+		{ json: 'Output the full lifetime usage object as JSON' },
+	],
 	'stats-project-tokens': [
 		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)",
 		{

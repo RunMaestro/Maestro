@@ -25,6 +25,7 @@ import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
 import { GiltFrameBorder } from './ui/GiltFrame';
+import { GlobalStatsMeta } from './GlobalStatsMeta';
 
 /**
  * The About card's size when nothing is saved: tall enough for every section
@@ -35,7 +36,8 @@ import { GiltFrameBorder } from './ui/GiltFrame';
 const ABOUT_DEFAULT_SIZE = { width: 640, height: 690 };
 
 /** Top rail of the gold frame, px: well under the Did You Know frame, so the
-    card keeps its room. The side rails come out about 1.3x this. */
+    card keeps its room. The side rails come out 4/3 of this, and at 24 the
+    pieces draw 1:1 on a 2x screen. */
 const ABOUT_FRAME_THICKNESS = 24;
 
 interface AboutModalProps {
@@ -204,6 +206,7 @@ export function AboutModal({
 							Global Statistics
 						</span>
 						{!isStatsComplete && <Spinner size={12} color={theme.colors.textDim} />}
+						<GlobalStatsMeta theme={theme} stats={globalStats} />
 					</div>
 					{loading ? (
 						<div className="flex items-center justify-center py-4 gap-2">

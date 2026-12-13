@@ -5,9 +5,14 @@ import type { FileHandle } from 'fs/promises';
 import type { ReadStream } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import zlib from 'zlib';
 import {
 	forEachJsonlLine,
 	readFirstJsonlLine,
+	readTranscriptText,
+	supportsZstdTranscripts,
+	transcriptFileStem,
+	uniqueTranscriptFiles,
 } from '../../../shared/maestro-lib/storage/jsonl-stream';
 
 describe('forEachJsonlLine', () => {
@@ -178,5 +183,64 @@ describe('readFirstJsonlLine', () => {
 		await expect(readFirstJsonlLine(path.join(dir, 'missing.jsonl'))).rejects.toMatchObject({
 			code: 'ENOENT',
 		});
+	});
+});
+
+// Codex compresses old rollouts in place to `.jsonl.zst`.
+describe.skipIf(!supportsZstdTranscripts())('compressed transcripts (.jsonl.zst)', () => {
+	let dir: string;
+	const content = '{"a":1}\n\n{"b":"\u00e9t\u00e9"}\r\n{"c":3}';
+
+	beforeEach(async () => {
+		dir = await fs.mkdtemp(path.join(os.tmpdir(), 'jsonl-zst-'));
+	});
+
+	afterEach(async () => {
+		await fs.rm(dir, { recursive: true, force: true });
+	});
+
+	async function packed(name = 'rollout.jsonl.zst'): Promise<string> {
+		const file = path.join(dir, name);
+		await fs.writeFile(file, zlib.zstdCompressSync(Buffer.from(content, 'utf-8')));
+		return file;
+	}
+
+	it('streams the same lines as the plain file', async () => {
+		const lines: string[] = [];
+		await forEachJsonlLine(await packed(), (line) => lines.push(line));
+		expect(lines).toEqual(['{"a":1}', '{"b":"\u00e9t\u00e9"}', '{"c":3}']);
+	});
+
+	it('reads the first line, within a byte bound of the decompressed text', async () => {
+		const file = await packed();
+		expect(await readFirstJsonlLine(file)).toBe('{"a":1}');
+		expect(await readFirstJsonlLine(file, { maxBytes: 64 })).toBe('{"a":1}');
+		expect(await readFirstJsonlLine(file, { maxBytes: 3 })).toBeNull();
+	});
+
+	it('reads the whole text', async () => {
+		expect(await readTranscriptText(await packed())).toBe(content);
+	});
+
+	it('rejects a file that is not zstd rather than yielding garbage', async () => {
+		const file = path.join(dir, 'broken.jsonl.zst');
+		await fs.writeFile(file, 'not zstd at all');
+		await expect(forEachJsonlLine(file, () => undefined)).rejects.toThrow();
+	});
+});
+
+describe('transcript file names', () => {
+	it('gives a rollout one stem before and after compression', () => {
+		expect(transcriptFileStem('rollout-x.jsonl')).toBe('rollout-x');
+		expect(transcriptFileStem('notes.txt')).toBeNull();
+		if (supportsZstdTranscripts())
+			expect(transcriptFileStem('rollout-x.jsonl.zst')).toBe('rollout-x');
+	});
+
+	it('lists one file per stem, the plain one while both exist', () => {
+		const names = ['b.jsonl.zst', 'a.jsonl', 'a.jsonl.zst', 'c.txt'];
+		expect(uniqueTranscriptFiles(names).sort()).toEqual(
+			supportsZstdTranscripts() ? ['a.jsonl', 'b.jsonl.zst'] : ['a.jsonl']
+		);
 	});
 });

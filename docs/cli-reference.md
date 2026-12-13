@@ -7800,6 +7800,18 @@ Show token usage, cost, and tokens per second (average and peak) per provider an
 maestro-cli stats-tokens --range week --json
 ```
 
+## `maestro-cli stats-lifetime`
+
+Show lifetime usage (About's Global Statistics): cost, tokens and sessions per provider and source, and the first-use date
+
+| Option   | Description                                   | Default |
+| -------- | --------------------------------------------- | ------- |
+| `--json` | Output the full lifetime usage object as JSON | -       |
+
+```bash
+maestro-cli stats-lifetime --json
+```
+
 ## `maestro-cli stats-project-tokens`
 
 Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)

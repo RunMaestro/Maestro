@@ -107,6 +107,9 @@ describe('collectRemoteBreakdowns', () => {
 			{ provider: 'claude-code', projectPath: '/srv/app' },
 		]);
 		expect(result.breakdowns.map((b) => b.sessionId)).toEqual(['s1', 's2']);
+		// Each conversation names the computer it was counted on, so lifetime
+		// totals can keep it once that computer goes offline.
+		expect(result.remoteIds).toEqual(['r1', 'r2']);
 		expect(result.notCounted).toEqual([]);
 	});
 

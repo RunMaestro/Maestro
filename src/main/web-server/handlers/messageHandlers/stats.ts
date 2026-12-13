@@ -2,8 +2,9 @@
  * Stats domain WebSocket message handlers.
  *
  * Extracted from WebSocketMessageHandler.ts. Handles:
- * get_stats_aggregation, get_model_usage, get_token_usage, get_project_token_usage,
- * get_stats_indexing, stats_query, get_achievements, generate_director_notes_synopsis.
+ * get_stats_aggregation, get_model_usage, get_token_usage, get_lifetime_usage,
+ * get_project_token_usage, get_stats_indexing, stats_query, get_achievements,
+ * generate_director_notes_synopsis.
  */
 
 import { getStatsDB } from '../../../stats/singleton';
@@ -22,6 +23,7 @@ import {
 	projectTokenUsageFailureFrame,
 	projectTokenUsageReplyFrame,
 } from '../../../../shared/projectTokenUsage';
+import { getLifetimeUsage } from '../../../stats/lifetime-usage/lifetime-usage-service';
 import { getSettingsStore } from '../../../stores';
 import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
 import { getStatsIndexingState } from '../../../stats/stats-indexing';
@@ -146,6 +148,36 @@ export function handleGetTokenUsage(
 			ctx.sendError(
 				client,
 				`Failed to get token usage: ${error instanceof Error ? error.message : String(error)}`
+			);
+		});
+}
+
+/**
+ * Handle get_lifetime_usage - the lifetime totals About Maestro's Global
+ * Statistics shows (per provider, per source, the first-use date, and the
+ * agents not counted), from the lifetime usage service the About panel reads.
+ * A script asking wants the whole number, so this waits for the agents on other
+ * computers to be counted. Not gated on Usage & Stats, as the About panel is not.
+ */
+export function handleGetLifetimeUsage(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	getLifetimeUsage({ waitForRemote: true })
+		.then((data) => {
+			ctx.send(client, {
+				type: 'lifetime_usage',
+				data,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(
+				client,
+				`Failed to get lifetime usage: ${error instanceof Error ? error.message : String(error)}`,
+				{ requestId: message.requestId }
 			);
 		});
 }
@@ -293,6 +325,7 @@ export const STATS_HANDLERS: Record<string, MessageHandlerFn> = {
 	get_stats_aggregation: handleGetStatsAggregation,
 	get_model_usage: handleGetModelUsage,
 	get_token_usage: handleGetTokenUsage,
+	get_lifetime_usage: handleGetLifetimeUsage,
 	get_project_token_usage: handleGetProjectTokenUsage,
 	get_stats_indexing: handleGetStatsIndexing,
 	stats_query: handleStatsQuery,

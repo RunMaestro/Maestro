@@ -4,6 +4,7 @@
 //   maestro-cli stats models [--range <r>] [--json]     -> the dashboard's Models tab
 //   maestro-cli stats-query "<sql>" [--json]             -> arbitrary read-only SQL
 //   maestro-cli stats-tokens [--range <r>] [--json]      -> Tokens tab: totals + speed
+//   maestro-cli stats-lifetime [--json]                  -> About's Global Statistics
 //   maestro-cli stats-indexing [--wait] [--json]         -> progress of a usage-data scan
 //   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run vs Cue
 //   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
@@ -45,6 +46,9 @@ import {
 } from '../../shared/statsIndexing';
 import type { PromptCadence } from '../../shared/promptCadence';
 import type { TokenUsageAggregate } from '../../shared/tokenUsage';
+import type { GlobalAgentStats } from '../../shared/types';
+import { toLocalYmd } from '../../shared/localDay';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
 	PROJECT_TOKEN_USAGE_REPLY,
 	REMOTE_TOKEN_USAGE_TIMEOUT_MS,
@@ -179,6 +183,116 @@ export async function statsTokens(options: StatsTokensOptions): Promise<void> {
 		checkErrorFrame: false,
 		render: printTokenUsageSummary,
 	});
+}
+
+interface LifetimeUsageResponse {
+	type: string;
+	data: GlobalAgentStats;
+	error?: string;
+}
+
+/**
+ * A lifetime read may run a scan of every transcript on this computer first (the
+ * first one after an upgrade re-reads them all), then waits on the hosts of SSH
+ * and hosted agents.
+ */
+const LIFETIME_USAGE_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * `maestro-cli stats-lifetime` - the lifetime totals About Maestro's Global
+ * Statistics shows: every conversation on this computer and on the computers of
+ * its SSH and hosted agents, per provider and per source, the date Maestro was
+ * first used here, and the agents the totals leave out.
+ */
+export async function statsLifetime(options: { json?: boolean }): Promise<void> {
+	try {
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<LifetimeUsageResponse>(
+				{ type: 'get_lifetime_usage' },
+				'lifetime_usage',
+				LIFETIME_USAGE_TIMEOUT_MS
+			)
+		);
+		if (options.json) {
+			console.log(JSON.stringify(lifetimeUsageJson(result.data), null, 2));
+			return;
+		}
+		console.log(formatLifetimeUsage(result.data));
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json, stderrJson: true });
+		handleCommandError(error, options.json);
+	}
+}
+
+/** The JSON shape: the payload, with the first-use date also as a local calendar day. */
+export function lifetimeUsageJson(data: GlobalAgentStats): Record<string, unknown> {
+	return {
+		...data,
+		...(data.firstUsedMs !== undefined ? { firstUsed: toLocalYmd(data.firstUsedMs) } : {}),
+	};
+}
+
+const LIFETIME_SOURCE_LABELS = {
+	local: 'This computer',
+	recovered: 'Recovered history',
+	remote: 'Other computers',
+} as const;
+
+/** The human summary of a lifetime read. */
+export function formatLifetimeUsage(data: GlobalAgentStats): string {
+	const lines: string[] = ['Lifetime Usage'];
+	if (data.firstUsedMs !== undefined) {
+		lines.push(`  Using Maestro since ${toLocalYmd(data.firstUsedMs)}`);
+	}
+	const coverage =
+		data.costCoverage === 'partial' ? ' (partial)' : data.hasCostData ? '' : ' (unknown)';
+	lines.push(`  API-equivalent cost: ${formatCost(data.totalCostUsd)}${coverage}`);
+	lines.push(
+		`  Tokens:          ${formatTokensCompact(data.totalInputTokens)} in / ${formatTokensCompact(data.totalOutputTokens)} out / ` +
+			`${formatTokensCompact(data.totalCacheReadTokens)} cache read / ${formatTokensCompact(data.totalCacheCreationTokens)} cache creation`
+	);
+	lines.push(`  Sessions:        ${formatCount(data.totalSessions)}`);
+	lines.push(`  Messages:        ${formatCount(data.totalMessages)}`);
+
+	const providers = Object.entries(data.byProvider);
+	if (providers.length > 0) {
+		lines.push('', 'By provider:');
+		for (const [provider, stats] of providers) {
+			const cost = stats.hasCostData
+				? `${formatCost(stats.costUsd)}${stats.costCoverage === 'partial' ? ' (partial)' : ''}`
+				: 'Unknown';
+			lines.push(
+				`  ${getAgentDisplayName(provider)}: ${cost}; ${formatCount(stats.sessions)} sessions, ` +
+					`${formatTokensCompact(stats.inputTokens)} in / ${formatTokensCompact(stats.outputTokens)} out`
+			);
+		}
+	}
+
+	const sources = Object.entries(data.bySource ?? {}) as Array<
+		[keyof typeof LIFETIME_SOURCE_LABELS, { sessions: number; costUsd: number }]
+	>;
+	if (sources.length > 0) {
+		lines.push('', 'By source:');
+		for (const [source, stats] of sources) {
+			lines.push(
+				`  ${LIFETIME_SOURCE_LABELS[source]}: ${formatCost(stats.costUsd)}; ${formatCount(stats.sessions)} sessions`
+			);
+		}
+	}
+
+	const uncounted = data.uncounted;
+	if (uncounted) {
+		const notes: Array<[string, string[]]> = [
+			['Not counted (their computer did not answer)', uncounted.notCounted],
+			['Last known numbers (their computer did not answer)', uncounted.lastKnown],
+			['Not asked yet', uncounted.pending],
+		];
+		for (const [label, names] of notes) {
+			if (names.length > 0) lines.push('', `${label}: ${names.join(', ')}`);
+		}
+	}
+	if (!data.isComplete) lines.push('', 'Still scanning: these totals are a floor.');
+	return lines.join('\n');
 }
 
 /**
