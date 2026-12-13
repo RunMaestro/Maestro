@@ -5,6 +5,7 @@ import type { AITab, Session, ToolType } from './types';
 import type { GrokCommandDiscoveryResult } from '../main/agents/grok-skills';
 import type { GrokAcpNativeCommandIntent } from '../shared/maestro-lib/grok/acp-turn';
 import { getHarnessWorkbenchCapabilities, type OmpSlashCommand } from '../shared/ompWorkbench';
+import { hostedTargetOf } from './services/hostedTurns';
 import { isSessionRemote } from './utils/sessionHelpers';
 import { logger } from './utils/logger';
 
@@ -216,8 +217,10 @@ const OMP_WORKBENCH_BUILTIN_COMMANDS: SlashCommand[] = [
 	},
 ];
 
-/** Canonical Workbench command for this harness. Only exact commands run locally. */
-export function resolveWorkbenchCommand(text: string, toolType: ToolType) {
+/** Completion asks about a harness; dispatch asks which commands this client owns. */
+export function resolveWorkbenchCommand(text: string, target: ToolType | Session) {
+	if (typeof target !== 'string' && hostedTargetOf(target)) return null;
+	const toolType = typeof target === 'string' ? target : target.toolType;
 	switch (text.toLowerCase()) {
 		case '/jobs':
 		case '/bgjobs':

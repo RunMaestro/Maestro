@@ -917,7 +917,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 				// Workbench interactive slash commands across all harnesses (gated on encoreFeatures.ompWorkbench)
 				if (!isTerminalMode && useSettingsStore.getState().encoreFeatures.ompWorkbench === true) {
-					const workbench = resolveWorkbenchCommand(commandText, activeSession.toolType);
+					const workbench = resolveWorkbenchCommand(commandText, activeSession);
 					if (workbench === '/bgjobs') {
 						clearComposerText();
 						useOmpWorkbenchStore.getState().setBgJobsOpen(true, 'jobs');

@@ -62,7 +62,6 @@ import { codifyTurnSettings } from '../../utils/providerTabSessions';
 import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
 import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
 import { resolveWorkbenchCommand } from '../../slashCommands';
-import { hostedTargetOf } from '../../services/hostedTurns';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { updateAiTab } from '../../stores/sessionStore';
 import { Sparkles, X } from 'lucide-react';
@@ -523,9 +522,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	const busyDraft = sendStop && commandMode === 'off';
 	const slash = busyDraft && inputValue.trimStart().startsWith('/') ? inputValue.trim() : '';
 	const workbench =
-		slash && encoreFeatures.ompWorkbench && !hostedTargetOf(session)
-			? resolveWorkbenchCommand(slash, session.toolType)
-			: null;
+		slash && encoreFeatures.ompWorkbench ? resolveWorkbenchCommand(slash, session) : null;
 	const warmCompact = useOmpWorkbenchStore(
 		(s) =>
 			workbench === '/compact' &&
