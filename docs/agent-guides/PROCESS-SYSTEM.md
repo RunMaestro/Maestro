@@ -437,7 +437,7 @@ The actual callback implementations live one directory down, in `web-server/call
 
 Two cross-domain details worth knowing before touching this code:
 
-- `createRemoteRequest(getMainWindow)` (`callbacks/remoteRequest.ts`) is a shared IPC round-trip helper used by both `autoRunControlCallbacks.ts` and `playbookCallbacks.ts`.
+- `callbacks/remoteRequest.ts` holds the shared main-to-renderer round trip: `requestFromRenderer()` for one request, and `createRendererBridge()` / `createBridgeCallbacks()`, which most callback modules (`autoRunControlCallbacks.ts`, `playbookCallbacks.ts`, `tabCallbacks.ts`, ...) build their requests on.
 - `cadenzaMovementCallbacks.ts` owns the only genuine cross-callback mutable state in the module: a `pendingMovementRendererOperation` promise chain that serializes movement updates against designer inspections so a renderer HTML update can't land mid-inspection. It's declared inside `registerCadenzaMovementCallbacks`'s function scope (one instance per `createWebServer()` call), not at module top level.
 
 All callback bodies still forward to the renderer via `mainWindow.webContents.send()` (or the request/reply variant, `requestFromRenderer()`) guarded by `isWebContentsAvailable()`, so forwarding stays safe even while the renderer window is closing.

@@ -759,9 +759,6 @@ Comprehensive accessibility color system based on Wong's palette (Nature Methods
 
 **Helper functions:**
 
-- `getColorBlindAgentColor(index)` - Wrapping index lookup
-- `getColorBlindHeatmapColor(intensity)` - Clamped 0-4 lookup
-- `getColorBlindPattern(index)` - Wrapping pattern lookup
 - `getColorBlindExtensionColor(extension, isLightTheme)` - Maps file extensions to category colors (TS/JS, markdown, config, CSS, HTML, Python, Rust, Go, shell, images, Java, C/C++, Ruby, SQL, PDF)
 
 Used extensively by UsageDashboard charts and SymphonyModal.

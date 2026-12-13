@@ -102,7 +102,7 @@ const { data, loading, error } = useDashboardResource(
 **Colorblind-Friendly Palettes:**
 
 ```typescript
-import { COLORBLIND_AGENT_PALETTE, getColorBlindAgentColor } from '../constants/colorblindPalettes';
+import { COLORBLIND_AGENT_PALETTE } from '../constants/colorblindPalettes';
 // Wong-based palette with high contrast for accessibility
 ```
 
@@ -134,8 +134,6 @@ The Document Graph (`src/renderer/components/DocumentGraph/`) visualizes markdow
 
 It renders to a **single HTML canvas**, not to React Flow. `MindMap.tsx` owns one `<canvas>` and its zoom, pan, and pointer handling; `mindMapCanvas.ts` paints the node cards, pills, icons, and links into it by hand so the painted glyph and the click hit test cannot drift. That is why the graph can hold hundreds of documents without the DOM node count becoming the bottleneck, and it is also the constraint behind most of the patterns below: nothing here is a React component that can be styled or queried, so hit testing, layout, and text truncation are all arithmetic the module has to do itself.
 
-**Three files in this directory are dead.** `DocumentNode.tsx`, `ExternalLinkNode.tsx`, and `layoutAlgorithms.ts` are the React Flow implementation this replaced. They still import `reactflow` and are still referenced by tests, but no production code imports them. Do not extend them, and do not read them to learn how the graph works - they describe a rendering model this feature no longer uses.
-
 ### Architecture
 
 ```
@@ -154,12 +152,7 @@ src/renderer/components/DocumentGraph/
 ├── previewPaneSizing.ts         # In-graph document preview width
 ├── GraphMiniMap.tsx             # Bottom-left overview, click/drag to jump
 ├── GraphLegend.tsx              # Help panel: node/edge types, shortcuts, scroll mode toggle
-├── NodeContextMenu.tsx          # Right-click context menu
-├── NodeBreadcrumb.tsx           # Path breadcrumb for selected node
-│
-├── DocumentNode.tsx             # UNUSED - React Flow leftover
-├── ExternalLinkNode.tsx         # UNUSED - React Flow leftover
-└── layoutAlgorithms.ts          # UNUSED - React Flow leftover
+└── NodeContextMenu.tsx          # Right-click context menu
 
 src/renderer/utils/
 ├── markdownLinkParser.ts        # Parses [[wiki-links]] and [markdown](links)
