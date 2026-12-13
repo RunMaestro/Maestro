@@ -1,26 +1,18 @@
 import { Cpu } from 'lucide-react';
 import type { OmpWorkbenchSettings } from '../../../../../../shared/ompWorkbench';
-import type { Theme } from '../../../../../types';
+import { useSettingsStore } from '../../../../../stores/settingsStore';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { SectionCard } from '../../DisplayTab/components/SectionCard';
-import { ToggleSettingRow } from '../../DisplayTab/components/ToggleSettingRow';
-
-interface OmpWorkbenchSectionProps {
-	theme: Theme;
-	ompWorkbenchSettings: OmpWorkbenchSettings;
-	setOmpWorkbenchSettings: (settings: OmpWorkbenchSettings) => Promise<boolean>;
-}
+import { SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
 /**
  * Granular capability switches for the experimental OMP Workbench plugin.
  * Each toggle defaults on when OMP Workbench is enabled so you can A/B test
  * individual runtime and UX changes independently before shipping them to core.
  */
-export function OmpWorkbenchSection({
-	theme,
-	ompWorkbenchSettings,
-	setOmpWorkbenchSettings,
-}: OmpWorkbenchSectionProps) {
+export function OmpWorkbenchSection({ theme }: SettingsSectionProps) {
+	const ompWorkbenchSettings = useSettingsStore((s) => s.ompWorkbenchSettings);
+	const setOmpWorkbenchSettings = useSettingsStore((s) => s.setOmpWorkbenchSettings);
 	const update = (patch: Partial<OmpWorkbenchSettings>) => {
 		void setOmpWorkbenchSettings({ ...ompWorkbenchSettings, ...patch });
 	};

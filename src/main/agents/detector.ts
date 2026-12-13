@@ -33,6 +33,7 @@ import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
 import { discoverModelsFromLocalConfigs } from './opencode-config';
 import { isWindows } from '../../shared/platformDetection';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
+import { parseCodexModelsCache, parseOmpModelsJson } from './model-discovery';
 import { capabilitySnapshots } from './capability-snapshot';
 import {
 	setOmpModelCatalog,
@@ -1101,21 +1102,10 @@ export class AgentDetector {
 					// Codex: read ~/.codex/models_cache.json maintained by the Codex CLI.
 					// Contains the full list of available models with metadata.
 					try {
-						const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-						const cachePath = path.join(codexHome, 'models_cache.json');
-						const cacheContent = fs.readFileSync(cachePath, 'utf8');
-						const cache = parseJsonWithBom<{
-							models?: Array<{ slug?: string; visibility?: string }>;
-						}>(cacheContent);
-						if (Array.isArray(cache.models)) {
-							const models = cache.models
-								.filter(
-									(m: {
-										slug?: string;
-										visibility?: string;
-									}): m is { slug: string; visibility?: string } =>
-										typeof m.slug === 'string' && m.visibility !== 'hide'
-								)
+						const visibleModels = parseCodexModelsCache();
+						if (visibleModels) {
+							const models = visibleModels
+								.filter((m): m is { slug: string } => typeof m.slug === 'string')
 								.map((m) => m.slug);
 							logger.info(
 								`Discovered ${models.length} models for ${agentId} from models_cache.json`,
@@ -1257,13 +1247,9 @@ export class AgentDetector {
 						);
 						return [];
 					}
-					let parsed: {
-						models?: Array<{ id?: string; selector?: string; contextWindow?: number }>;
-					};
+					let ompParsed: ReturnType<typeof parseOmpModelsJson>;
 					try {
-						parsed = parseJsonWithBom<{
-							models?: Array<{ id?: string; selector?: string; contextWindow?: number }>;
-						}>(result.stdout);
+						ompParsed = parseOmpModelsJson(result.stdout);
 					} catch (parseError) {
 						captureException(parseError, {
 							operation: 'agent:modelDiscovery',
@@ -1278,18 +1264,9 @@ export class AgentDetector {
 					// can resolve a model's real window without a second fetch. Key it to
 					// the default identity (this binary, no env overrides) so it warms
 					// only same-config sessions; custom-path/env sessions prime their own.
-					setOmpModelCatalog(parsed.models ?? [], computeOmpCatalogKey(command, undefined));
-					const seen = new Set<string>();
-					const models: string[] = [];
-					for (const entry of parsed.models ?? []) {
-						const modelId = entry.selector || entry.id;
-						if (modelId && !seen.has(modelId)) {
-							seen.add(modelId);
-							models.push(modelId);
-						}
-					}
-					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT);
-					return models;
+					setOmpModelCatalog(ompParsed.entries, computeOmpCatalogKey(command, undefined));
+					logger.info(`Discovered ${ompParsed.models.length} models for ${agentId}`, LOG_CONTEXT);
+					return ompParsed.models;
 				}
 
 				default:
@@ -1494,20 +1471,11 @@ export class AgentDetector {
 					if (optionKey === 'reasoningEffort') {
 						// Codex: read reasoning levels from ~/.codex/models_cache.json
 						try {
-							const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-							const cachePath = path.join(codexHome, 'models_cache.json');
-							const cacheContent = fs.readFileSync(cachePath, 'utf8');
-							const cache = parseJsonWithBom<{
-								models?: Array<{
-									visibility?: string;
-									supported_reasoning_levels?: Array<{ effort?: string }>;
-								}>;
-							}>(cacheContent);
-							if (Array.isArray(cache.models)) {
+							const visibleModels = parseCodexModelsCache();
+							if (visibleModels) {
 								// Collect union of all reasoning levels across visible models
 								const levelSet = new Set<string>();
-								for (const model of cache.models) {
-									if (model.visibility === 'hide') continue;
+								for (const model of visibleModels) {
 									for (const rl of model.supported_reasoning_levels || []) {
 										if (rl.effort) levelSet.add(rl.effort);
 									}

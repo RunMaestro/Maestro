@@ -29,16 +29,9 @@ vi.mock('electron', () => ({
 }));
 
 // Mock electron-store to return no custom path (use userData)
-vi.mock('electron-store', () => {
-	return {
-		default: class MockStore {
-			get() {
-				return undefined;
-			} // No custom sync path
-			set() {}
-		},
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 
 // Mock wrapSpawnWithSsh so we can verify it's called for SSH sessions
 const mockWrapSpawnWithSsh = vi.fn();

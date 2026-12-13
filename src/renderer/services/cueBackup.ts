@@ -14,76 +14,45 @@ import type {
 } from '../../shared/cue-backup-types';
 import { createIpcMethod } from './ipcWrapper';
 
+function backupRead<T>(name: string, call: () => Promise<T>, defaultValue: T): Promise<T> {
+	return createIpcMethod({ call, errorContext: `CueBackup ${name}`, defaultValue });
+}
+
+function backupWrite<T>(name: string, call: () => Promise<T>): Promise<T> {
+	return createIpcMethod({ call, errorContext: `CueBackup ${name}`, rethrow: true });
+}
+
 export const cueBackupService = {
-	create(): Promise<CueBackupSummary> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.create(),
-			errorContext: 'CueBackup create',
-			rethrow: true,
-		});
-	},
-
-	list(): Promise<CueBackupSummary[]> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.list(),
-			errorContext: 'CueBackup list',
-			defaultValue: [] as CueBackupSummary[],
-		});
-	},
-
-	inspect(filePath: string): Promise<CueBackupManifest | null> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.inspect(filePath),
-			errorContext: 'CueBackup inspect',
-			defaultValue: null as CueBackupManifest | null,
-		});
-	},
-
-	readFile(filePath: string, workspaceId: string, relativePath: string): Promise<string | null> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.readFile(filePath, workspaceId, relativePath),
-			errorContext: 'CueBackup readFile',
-			defaultValue: null,
-		});
-	},
-
-	readLive(cwd: string, relativePath: string): Promise<string | null> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.readLive(cwd, relativePath),
-			errorContext: 'CueBackup readLive',
-			defaultValue: null,
-		});
-	},
-
-	restoreFile(filePath: string, workspaceId: string, relativePath: string): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.restoreFile(filePath, workspaceId, relativePath),
-			errorContext: 'CueBackup restoreFile',
-			rethrow: true,
-		});
-	},
-
-	restoreAll(filePath: string): Promise<CueBackupRestoreResult> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.restoreAll(filePath),
-			errorContext: 'CueBackup restoreAll',
-			rethrow: true,
-		});
-	},
-
-	getDiffStatus(filePath: string): Promise<CueBackupDiffStatusMap> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.getDiffStatus(filePath),
-			errorContext: 'CueBackup getDiffStatus',
-			defaultValue: {} as CueBackupDiffStatusMap,
-		});
-	},
-
-	delete(filePath: string): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cueBackup.delete(filePath),
-			errorContext: 'CueBackup delete',
-			rethrow: true,
-		});
-	},
+	create: (): Promise<CueBackupSummary> =>
+		backupWrite('create', () => window.maestro.cueBackup.create()),
+	list: (): Promise<CueBackupSummary[]> =>
+		backupRead('list', () => window.maestro.cueBackup.list(), [] as CueBackupSummary[]),
+	inspect: (filePath: string): Promise<CueBackupManifest | null> =>
+		backupRead(
+			'inspect',
+			() => window.maestro.cueBackup.inspect(filePath),
+			null as CueBackupManifest | null
+		),
+	readFile: (filePath: string, workspaceId: string, relativePath: string): Promise<string | null> =>
+		backupRead(
+			'readFile',
+			() => window.maestro.cueBackup.readFile(filePath, workspaceId, relativePath),
+			null
+		),
+	readLive: (cwd: string, relativePath: string): Promise<string | null> =>
+		backupRead('readLive', () => window.maestro.cueBackup.readLive(cwd, relativePath), null),
+	restoreFile: (filePath: string, workspaceId: string, relativePath: string): Promise<void> =>
+		backupWrite('restoreFile', () =>
+			window.maestro.cueBackup.restoreFile(filePath, workspaceId, relativePath)
+		),
+	restoreAll: (filePath: string): Promise<CueBackupRestoreResult> =>
+		backupWrite('restoreAll', () => window.maestro.cueBackup.restoreAll(filePath)),
+	getDiffStatus: (filePath: string): Promise<CueBackupDiffStatusMap> =>
+		backupRead(
+			'getDiffStatus',
+			() => window.maestro.cueBackup.getDiffStatus(filePath),
+			{} as CueBackupDiffStatusMap
+		),
+	delete: (filePath: string): Promise<void> =>
+		backupWrite('delete', () => window.maestro.cueBackup.delete(filePath)),
 };

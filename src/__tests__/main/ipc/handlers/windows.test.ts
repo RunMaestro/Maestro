@@ -23,15 +23,6 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../main/utils/ipcHandler', () => ({
 	withIpcErrorLogging:
 		(_opts: unknown, handler: (...args: unknown[]) => unknown) =>

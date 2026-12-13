@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	AutoRunBroadcastState,
 	AutoRunOwner,
@@ -16,36 +17,11 @@ import type {
 import type { BatchRunConfig } from '../../shared/types';
 import type { LiveModeSetResult, LiveModeStateEvent, LiveModeStatus } from '../../shared/liveMode';
 import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
-import type { GoalLoopStats } from '../../shared/goalDriven/types';
 
 /**
- * Auto Run state for broadcasting
+ * Auto Run state for broadcasting (canonical shape in shared/autoRunBroadcast.ts)
  */
-export interface AutoRunState {
-	isRunning: boolean;
-	totalTasks: number;
-	completedTasks: number;
-	currentTaskIndex: number;
-	isStopping?: boolean;
-	totalDocuments?: number;
-	currentDocumentIndex?: number;
-	totalTasksAcrossAllDocs?: number;
-	completedTasksAcrossAllDocs?: number;
-	errorPaused?: boolean;
-	errorMessage?: string;
-	errorType?: string;
-	errorRecoverable?: boolean;
-	errorDocumentIndex?: number;
-	errorTaskDescription?: string;
-	// Goal-Driven mode fields
-	goalMode?: boolean;
-	goalProgress?: number;
-	goalRationale?: string;
-	goalIteration?: number;
-	// Delegated work the run is waiting on (both modes)
-	pendingDelegations?: import('../../shared/autoRunDelegation').AutoRunPendingDelegation[];
-	goalLoops?: GoalLoopStats;
-}
+export type AutoRunState = AutoRunBroadcastState;
 
 /**
  * AI Tab state for broadcasting
@@ -79,15 +55,12 @@ export function createWebApi() {
 		controlAutoRun: (sessionId: string, control: AutoRunRemoteControl) =>
 			ipcRenderer.invoke('web:controlAutoRun', sessionId, control) as Promise<AutoRunRemoteResult>,
 		/** Private host readiness probe; never exposed through the remote bridge. */
-		onLiteReady: (getReady: () => boolean) => {
-			const handler = (_event: Electron.IpcRendererEvent, responseChannel: string) => {
+		onLiteReady: (getReady: () => boolean) =>
+			subscribeIpc('remote:liteReady', (responseChannel: string) => {
 				if (responseChannel.startsWith('remote:liteReady:response:')) {
 					ipcRenderer.send(responseChannel, getReady());
 				}
-			};
-			ipcRenderer.on('remote:liteReady', handler);
-			return () => ipcRenderer.removeListener('remote:liteReady', handler);
-		},
+			}),
 
 		// Atomically reserve one agent before a renderer starts an Auto Run. Main
 		// owns the claim so simultaneous desktop/browser starts cannot both win.
@@ -98,7 +71,9 @@ export function createWebApi() {
 			ipcRenderer.invoke('web:releaseAutoRunStartClaim', sessionId) as Promise<boolean>,
 		// The runs this client's previous page left running when it reloaded.
 		takeOrphanedAutoRuns: (instanceId: string) =>
-			ipcRenderer.invoke('web:takeOrphanedAutoRuns', instanceId) as Promise<OrphanedAutoRun[]>,
+			ipcRenderer.invoke('web:takeOrphanedAutoRuns', instanceId) as Promise<
+				OrphanedAutoRun<Partial<AutoRunBroadcastState>, BatchRunConfig>[]
+			>,
 		abandonAutoRunReclaim: (sessionId: string, instanceId: string) =>
 			ipcRenderer.invoke('web:abandonAutoRunReclaim', sessionId, instanceId) as Promise<boolean>,
 
@@ -170,14 +145,8 @@ export function createWebserverApi() {
  */
 export function createLiveApi() {
 	return {
-		toggle: (sessionId: string, agentSessionId?: string) =>
-			ipcRenderer.invoke('live:toggle', sessionId, agentSessionId),
-		getStatus: (sessionId: string) => ipcRenderer.invoke('live:getStatus', sessionId),
-		getDashboardUrl: () => ipcRenderer.invoke('live:getDashboardUrl'),
-		getLiveSessions: () => ipcRenderer.invoke('live:getLiveSessions'),
 		broadcastActiveSession: (sessionId: string) =>
 			ipcRenderer.invoke('live:broadcastActiveSession', sessionId),
-		disableAll: () => ipcRenderer.invoke('live:disableAll'),
 		/** Live mode as main sees it (the LIVE pill reads this on mount). */
 		getState: () => ipcRenderer.invoke('live:getState') as Promise<LiveModeStatus>,
 		/** Turn Live mode on or off. Idempotent; the same switch `maestro-cli live` runs. */
@@ -189,20 +158,12 @@ export function createLiveApi() {
 		// Fires when the machine moves between networks and the LAN address in
 		// the URL/QR code goes stale. The server stays up; only the address to
 		// display changed.
-		onUrlChanged: (handler: (data: { url: string }) => void) => {
-			const wrappedHandler = (_event: Electron.IpcRendererEvent, data: { url: string }) =>
-				handler(data);
-			ipcRenderer.on('live:urlChanged', wrappedHandler);
-			return () => ipcRenderer.removeListener('live:urlChanged', wrappedHandler);
-		},
+		onUrlChanged: (handler: (data: { url: string }) => void) =>
+			subscribeIpc('live:urlChanged', handler),
 		// Fires after every Live switch, from any window or from the CLI, so
 		// each window's LIVE pill follows main.
-		onStateChanged: (handler: (state: LiveModeStateEvent) => void) => {
-			const wrappedHandler = (_event: Electron.IpcRendererEvent, state: LiveModeStateEvent) =>
-				handler(state);
-			ipcRenderer.on('live:stateChanged', wrappedHandler);
-			return () => ipcRenderer.removeListener('live:stateChanged', wrappedHandler);
-		},
+		onStateChanged: (handler: (state: LiveModeStateEvent) => void) =>
+			subscribeIpc('live:stateChanged', handler),
 		clearPersistentToken: () => ipcRenderer.invoke('live:clearPersistentToken'),
 	};
 }

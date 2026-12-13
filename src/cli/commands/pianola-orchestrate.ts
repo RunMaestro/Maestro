@@ -21,6 +21,7 @@ import { spawn } from 'child_process';
 import { killProcessTreeNow } from '../../main/utils/processTree';
 import { readSettingValue } from '../services/storage';
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
+import { failBare } from '../services/session-command';
 import {
 	readPianolaPlans,
 	getPianolaPlan,
@@ -807,11 +808,7 @@ export interface PianolaPlanSetOptions {
 export function pianolaPlanSet(options: PianolaPlanSetOptions): void {
 	ensurePianolaEnabled(options.json);
 
-	const fail = (message: string): never => {
-		if (options.json) console.log(JSON.stringify({ success: false, error: message }));
-		else console.error(message);
-		process.exit(1);
-	};
+	const fail = (message: string): never => failBare(message, options.json);
 
 	const raw = readPlanInput(options, fail);
 

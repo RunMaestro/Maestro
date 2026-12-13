@@ -1,13 +1,7 @@
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
-import { logger } from '../../utils/logger';
-import { isWebContentsAvailable } from '../../utils/safe-send';
-import { requestFromRenderer } from './remoteRequest';
-import {
-	normalizeWindowCommandResult,
-	type WindowCommandRequest,
-	type WindowCommandResult,
-} from '../../../shared/windowCommands';
+import { createBridgeCallbacks, createRendererBridge } from './remoteRequest';
+import { normalizeWindowCommandResult } from '../../../shared/windowCommands';
 
 /**
  * `maestro-cli window` is a ROUND TRIP to the PRIMARY window. Only the primary
@@ -19,21 +13,18 @@ export function registerWindowCommandCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'getMainWindow'>
 ): void {
-	const { getMainWindow } = deps;
+	const bridge = createRendererBridge(deps.getMainWindow);
 
-	server.setWindowCommandCallback(async (request: WindowCommandRequest) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow || !isWebContentsAvailable(mainWindow)) {
-			logger.warn('No main window is available for windowCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		return requestFromRenderer<WindowCommandResult>(mainWindow, 'remote:windowCommand', {
-			// A move creates a window and serializes one registry transfer per
-			// agent, so a large group needs more than the 3s default.
-			timeoutMs: 15_000,
-			fallback: { success: false, error: 'Maestro did not answer the window request' },
-			parse: normalizeWindowCommandResult,
-			args: [request],
-		});
-	});
+	server.registerCallbacks(
+		createBridgeCallbacks(bridge, {
+			windowCommand: {
+				// A move creates a window and serializes one registry transfer per
+				// agent, so a large group needs more than the 3s default.
+				timeoutMs: 15_000,
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
+				fallback: { success: false, error: 'Maestro did not answer the window request' },
+				parse: normalizeWindowCommandResult,
+			},
+		})
+	);
 }

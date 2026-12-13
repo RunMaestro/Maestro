@@ -17,7 +17,7 @@ import {
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { WizardExitConfirmModal } from './WizardExitConfirmModal';
+import { WizardExitConfirmModal } from './shared/WizardExitConfirmModal';
 import { ScreenReaderAnnouncement } from './ScreenReaderAnnouncement';
 import type { Theme } from '../../types';
 import { ResizeHandles } from '../ui/ResizeHandles';

@@ -7,7 +7,7 @@ import {
 	resolveModelEffortTabId,
 	resolveTabRefRenameValue,
 } from '../../utils/panelLayout';
-import { DESTINATION_SHORTCUT_IDS, getModalActions, useModalStore } from '../../stores/modalStore';
+import { DESTINATION_SHORTCUT_IDS, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { useCrewStore } from '../../stores/crewStore';
@@ -1170,7 +1170,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				canOpenComputerHistory(ctx.encoreFeatures)
 			) {
 				e.preventDefault();
-				getModalActions().setComputerHistoryOpen(true);
+				useModalStore.getState().openModal('computerHistory');
 				trackShortcut('computerHistory');
 			} else if (ctx.isShortcut(e, 'openCue') && ctx.encoreFeatures?.maestroCue) {
 				e.preventDefault();
@@ -1178,13 +1178,13 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				trackShortcut('openCue');
 			} else if (ctx.isShortcut(e, 'openCueSafety') && ctx.encoreFeatures?.maestroCue) {
 				e.preventDefault();
-				getModalActions().openCueModalWithTab('safety');
+				useModalStore.getState().openModal('cueModal', { initialTab: 'safety' });
 				trackShortcut('openCueSafety');
 			} else if (ctx.isShortcut(e, 'toggleConcerto') && ctx.encoreFeatures?.concerto) {
 				// Toggle, not open: the stage is a window the user parks and brings
 				// back, and its panels keep running either way.
 				e.preventDefault();
-				getModalActions().toggleConcertoStage();
+				useModalStore.getState().toggleModal('concertoStage');
 				trackShortcut('toggleConcerto');
 			} else if (ctx.isShortcut(e, 'toggleCadenzas') && ctx.encoreFeatures?.concerto) {
 				e.preventDefault();
@@ -1194,18 +1194,18 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// Default Ctrl+Cmd+C requires both physical modifiers; user-rebound single-modifier
 				// bindings match via isShortcut.
 				e.preventDefault();
-				getModalActions().toggleCrewHq();
+				useModalStore.getState().toggleModal('crewHq');
 				trackShortcut('openCrew');
 			} else if (matchesCrewShortcut(e, ctx, 'openCrewDossiers') && ctx.encoreFeatures?.crew) {
 				e.preventDefault();
 				useCrewStore.getState().setActiveTab('roster');
-				getModalActions().setCrewHqOpen(true);
+				useModalStore.getState().openModal('crewHq');
 				trackShortcut('openCrewDossiers');
 			} else if (matchesCrewShortcut(e, ctx, 'toggleCrewFloating') && ctx.encoreFeatures?.crew) {
 				e.preventDefault();
 				const crewState = useCrewStore.getState();
 				crewState.setFloating(!crewState.floating);
-				getModalActions().setCrewHqOpen(true);
+				useModalStore.getState().openModal('crewHq');
 				trackShortcut('toggleCrewFloating');
 			} else if (
 				ctx.isShortcut(e, 'toggleThroughputGauge') &&

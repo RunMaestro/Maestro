@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect, memo, Fragment } from 'react';
+import { useState, useMemo, useCallback, useEffect, memo } from 'react';
 import { ChevronRight, ChevronDown, Copy, Check, ChevronUp, List, Table2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { CollapsibleJsonViewer } from './CollapsibleJsonViewer';
@@ -7,6 +7,12 @@ import type { JqExpr } from '../utils/jqFilter';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { PREVIEW_SCROLLER_ATTR } from './FilePreview/filePreviewUtils';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+} from './FilePreview/shared/SimpleDataTable';
 
 /**
  * Typography note: this viewer sets no font-family and sizes everything in
@@ -43,11 +49,7 @@ interface FilteredLine {
 }
 
 type ViewMode = 'tree' | 'table';
-type SortDirection = 'asc' | 'desc';
-interface SortState {
-	column: string;
-	direction: SortDirection;
-}
+type SortState = SimpleTableSort<string>;
 
 const MAX_DISPLAY_LINES = 500;
 const FILTER_DEBOUNCE_MS = 200;
@@ -340,13 +342,25 @@ const JsonlTable = memo(({ lines, columns, theme, onRowClick, expandedLine }: Js
 	}, [lines, sort]);
 
 	const handleHeaderClick = useCallback((column: string) => {
-		setSort((prev) => {
-			if (prev?.column === column) {
-				return prev.direction === 'asc' ? { column, direction: 'desc' } : null;
-			}
-			return { column, direction: 'asc' };
-		});
+		setSort((prev) => toggleSimpleTableSort(prev, column));
 	}, []);
+
+	const tableColumns = useMemo<SimpleTableColumn[]>(
+		() =>
+			columns.map((col) => ({
+				key: col,
+				label: col,
+				align: numericColumns.has(col) ? 'right' : 'left',
+			})),
+		[columns, numericColumns]
+	);
+
+	const getRowValue = (fl: FilteredLine, colKey: string): unknown => {
+		const data = getDisplayData(fl);
+		return data !== null && typeof data === 'object' && !Array.isArray(data)
+			? (data as Record<string, unknown>)[colKey]
+			: null;
+	};
 
 	return (
 		<div style={{ padding: '16px' }}>
@@ -356,177 +370,58 @@ const JsonlTable = memo(({ lines, columns, theme, onRowClick, expandedLine }: Js
 				className="w-max min-w-full rounded"
 				style={{ border: `1px solid ${theme.colors.border}` }}
 			>
-				<table
-					className="w-full"
-					style={{
-						borderCollapse: 'collapse',
-						fontSize: '1em',
-					}}
-				>
-					<thead>
-						<tr>
-							<th
-								style={{
-									padding: '8px 12px',
-									textAlign: 'right',
-									backgroundColor: theme.colors.bgActivity,
-									borderBottom: `2px solid ${theme.colors.border}`,
-									borderRight: `1px solid ${theme.colors.border}`,
-									color: theme.colors.textDim,
-									fontWeight: 'normal',
-									fontSize: '0.85em',
-									position: 'sticky',
-									top: 0,
-									userSelect: 'none',
-									minWidth: '48px',
-									zIndex: 1,
-								}}
-							>
-								#
-							</th>
-							{columns.map((col, i) => (
-								<th
-									key={col}
-									onClick={() => handleHeaderClick(col)}
-									style={{
-										padding: '8px 12px',
-										textAlign: numericColumns.has(col) ? 'right' : 'left',
-										backgroundColor:
-											sort?.column === col ? theme.colors.accent + '20' : theme.colors.bgActivity,
-										borderBottom: `2px solid ${theme.colors.border}`,
-										borderRight:
-											i < columns.length - 1 ? `1px solid ${theme.colors.border}` : undefined,
-										color: theme.colors.textMain,
-										fontWeight: 600,
-										cursor: 'pointer',
-										position: 'sticky',
-										top: 0,
-										userSelect: 'none',
-										whiteSpace: 'nowrap',
-										zIndex: 1,
-									}}
+				<SimpleDataTable
+					theme={theme}
+					columns={tableColumns}
+					rows={sortedLines}
+					getRowKey={(fl) => fl.line.index}
+					headerZIndex={1}
+					rowCursor="pointer"
+					sort={sort ? { columnKey: sort.column, direction: sort.direction } : null}
+					onSortClick={(columnKey) => handleHeaderClick(columnKey)}
+					onRowClick={(fl) => onRowClick(fl.line.index)}
+					renderRowNumber={(fl) => {
+						const isExpanded = expandedLine === fl.line.index;
+						return (
+							<span className="inline-flex items-center gap-1">
+								<span
+									className="w-3 h-3 flex items-center justify-center"
+									style={{ color: theme.colors.textDim }}
 								>
-									<span className="inline-flex items-center gap-1">
-										{col}
-										{sort?.column === col &&
-											(sort.direction === 'asc' ? (
-												<ChevronUp
-													className="w-3 h-3 inline-block"
-													style={{ color: theme.colors.accent }}
-												/>
-											) : (
-												<ChevronDown
-													className="w-3 h-3 inline-block"
-													style={{ color: theme.colors.accent }}
-												/>
-											))}
-									</span>
-								</th>
-							))}
-						</tr>
-					</thead>
-					<tbody>
-						{sortedLines.map((fl, rowIdx) => {
-							const data = getDisplayData(fl);
-							const isObj = data !== null && typeof data === 'object' && !Array.isArray(data);
-							const record = isObj ? (data as Record<string, unknown>) : null;
-							const isExpanded = expandedLine === fl.line.index;
-
-							return (
-								// Fragment carries the key - when .map() returns a
-								// fragment, React inspects the fragment for the key, not
-								// the inner elements. The previous shorthand `<>` had
-								// no key slot, so React fell back to index keys and
-								// warned in dev.
-								<Fragment key={fl.line.index}>
-									<tr
-										onClick={() => onRowClick(fl.line.index)}
-										style={{
-											backgroundColor:
-												rowIdx % 2 === 0 ? 'transparent' : theme.colors.bgActivity + '60',
-											cursor: 'pointer',
-										}}
-										className="hover:brightness-110 transition-[filter] duration-75"
-									>
-										<td
-											style={{
-												padding: '6px 12px',
-												textAlign: 'right',
-												borderRight: `1px solid ${theme.colors.border}`,
-												color: theme.colors.textDim,
-												fontSize: '0.85em',
-												userSelect: 'none',
-											}}
-										>
-											<span className="inline-flex items-center gap-1">
-												<span
-													className="w-3 h-3 flex items-center justify-center"
-													style={{ color: theme.colors.textDim }}
-												>
-													{isExpanded ? (
-														<ChevronDown className="w-2.5 h-2.5" />
-													) : (
-														<ChevronRight className="w-2.5 h-2.5" />
-													)}
-												</span>
-												{fl.line.index}
-											</span>
-										</td>
-										{columns.map((col, colIdx) => {
-											const val = record ? record[col] : null;
-											const cellText = formatCellValue(val);
-											const isNested = val !== null && typeof val === 'object';
-											return (
-												<td
-													key={col}
-													style={{
-														padding: '6px 12px',
-														textAlign: numericColumns.has(col) ? 'right' : 'left',
-														borderRight:
-															colIdx < columns.length - 1
-																? `1px solid ${theme.colors.border}`
-																: undefined,
-														color: isNested
-															? theme.colors.textDim
-															: val === null || val === undefined
-																? theme.colors.textDim
-																: theme.colors.textMain,
-														whiteSpace: 'nowrap',
-														maxWidth: '400px',
-														overflow: 'hidden',
-														textOverflow: 'ellipsis',
-														fontStyle: isNested ? 'italic' : undefined,
-													}}
-													title={cellText}
-												>
-													{cellText || '\u00A0'}
-												</td>
-											);
-										})}
-									</tr>
-									{isExpanded && (
-										<tr>
-											<td
-												colSpan={columns.length + 1}
-												style={{
-													padding: '8px 16px 12px 56px',
-													backgroundColor: theme.colors.bgActivity + '30',
-												}}
-											>
-												<CollapsibleJsonViewer
-													data={data}
-													theme={theme}
-													initialExpandLevel={3}
-													maxStringLength={200}
-												/>
-											</td>
-										</tr>
+									{isExpanded ? (
+										<ChevronDown className="w-2.5 h-2.5" />
+									) : (
+										<ChevronRight className="w-2.5 h-2.5" />
 									)}
-								</Fragment>
-							);
-						})}
-					</tbody>
-				</table>
+								</span>
+								{fl.line.index}
+							</span>
+						);
+					}}
+					getCellTitle={(fl, col) => formatCellValue(getRowValue(fl, col.key))}
+					getCellStyle={(fl, col) => {
+						const val = getRowValue(fl, col.key);
+						const isNested = val !== null && typeof val === 'object';
+						return {
+							color:
+								isNested || val === null || val === undefined
+									? theme.colors.textDim
+									: theme.colors.textMain,
+							fontStyle: isNested ? 'italic' : undefined,
+						};
+					}}
+					renderCell={(fl, col) => formatCellValue(getRowValue(fl, col.key)) || '\u00A0'}
+					renderExpandedRow={(fl) =>
+						expandedLine === fl.line.index ? (
+							<CollapsibleJsonViewer
+								data={getDisplayData(fl)}
+								theme={theme}
+								initialExpandLevel={3}
+								maxStringLength={200}
+							/>
+						) : null
+					}
+				/>
 			</div>
 		</div>
 	);

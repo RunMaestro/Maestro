@@ -11,15 +11,15 @@ import { ScreenReaderAnnouncement } from '../../ScreenReaderAnnouncement';
 import { TypingIndicator } from '../../shared/TypingIndicator';
 import { PlannerModelBar } from '../../shared/PlannerModelBar';
 import { usePlannerModel } from '../../shared/usePlannerModel';
+import { WizardConfidenceIndicator } from '../../shared/WizardConfidenceIndicator';
+import { WizardMessageBubble } from '../../shared/WizardMessageBubble';
+import { ReadyToProceedPanel } from '../../shared/ReadyToProceedPanel';
+import { StreamingResponseBubble } from '../../shared/StreamingResponseBubble';
+import { ThinkingDisplay } from '../../shared/ThinkingDisplay';
 import {
-	ConfidenceMeter,
 	ConversationErrorPanel,
 	ConversationInputPanel,
 	InitialQuestionBubble,
-	MessageBubble,
-	ReadyToProceedPanel,
-	StreamingResponseBubble,
-	ThinkingDisplay,
 } from './components';
 import {
 	useConversationAnnouncements,
@@ -244,7 +244,7 @@ export function ConversationScreen({
 					borderColor: theme.colors.border,
 				}}
 			>
-				<ConfidenceMeter confidence={state.confidenceLevel} theme={theme} />
+				<WizardConfidenceIndicator confidence={state.confidenceLevel} theme={theme} variant="bar" />
 
 				<div className="mt-3 flex flex-wrap items-center justify-between gap-2">
 					<PlannerModelBar
@@ -298,7 +298,7 @@ export function ConversationScreen({
 				)}
 
 				{state.conversationHistory.map((message) => (
-					<MessageBubble
+					<WizardMessageBubble
 						key={message.id}
 						message={message}
 						theme={theme}

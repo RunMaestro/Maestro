@@ -10,7 +10,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { invalidateTailnetCache, tailnetDestination } from './tailnet';
 import { directTailnetOrigin } from './tailnet-origin';
 import { lanDestination, lanOrigin } from './lan';
-import { CONNECT_PATH, ADMISSION_HEADER } from './pairing/protocol';
+import { CONNECT_PATH, ADMISSION_HEADER, DEVICE_CREDENTIAL_RE } from './pairing/protocol';
 
 const RELAY_UPSTREAM_TIMEOUT_MS = 15_000;
 const RELAY_UPGRADE_TIMEOUT_MS = 10_000;
@@ -112,10 +112,7 @@ async function openPairedRelay<T extends { hostname: string; port: number; local
 	onBindingError?: (error: Error) => void,
 	isTailnet = false
 ): Promise<{ url: URL; tunnel: RelayTunnel }> {
-	if (
-		endpoint.pathname !== CONNECT_PATH ||
-		!/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(credential)
-	)
+	if (endpoint.pathname !== CONNECT_PATH || !DEVICE_CREDENTIAL_RE.test(credential))
 		throw new Error('Invalid paired private connection.');
 	const initial = await readDestination();
 	let bound = initial,

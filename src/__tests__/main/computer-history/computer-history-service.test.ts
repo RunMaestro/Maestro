@@ -3,8 +3,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 import {
 	ACCESS_RECHECK_MS,
 	ComputerHistoryService,

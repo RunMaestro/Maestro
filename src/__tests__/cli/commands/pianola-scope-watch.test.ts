@@ -329,17 +329,14 @@ describe('native host -> wire -> worker -> cycle -> native delivery', () => {
 			},
 		];
 		registerSessionCallbacks(
-			new Proxy(
-				{},
-				{
-					get: (_target, key) => (callback: unknown) => {
-						if (key === 'setListDesktopSessionsCallback')
-							callbacks.listDesktopSessions = callback as never;
-						if (key === 'setGetSessionHistoryCallback')
-							callbacks.getSessionHistory = callback as never;
-					},
-				}
-			) as never,
+			{
+				registerCallbacks: (partial: Record<string, unknown>) => {
+					if (partial.listDesktopSessions)
+						callbacks.listDesktopSessions = partial.listDesktopSessions as never;
+					if (partial.getSessionHistory)
+						callbacks.getSessionHistory = partial.getSessionHistory as never;
+				},
+			} as never,
 			{
 				sessionsStore: { get: () => sessions },
 				groupsStore: { get: () => [] },
@@ -1696,16 +1693,14 @@ describe('active native AskUserQuestion -> wire -> worker -> request response', 
 			},
 		];
 		registerSessionCallbacks(
-			new Proxy(
-				{},
-				{
-					get: (_t, key) => (cb: unknown) => {
-						if (key === 'setListDesktopSessionsCallback')
-							callbacks.listDesktopSessions = cb as never;
-						if (key === 'setGetSessionHistoryCallback') callbacks.getSessionHistory = cb as never;
-					},
-				}
-			) as never,
+			{
+				registerCallbacks: (partial: Record<string, unknown>) => {
+					if (partial.listDesktopSessions)
+						callbacks.listDesktopSessions = partial.listDesktopSessions as never;
+					if (partial.getSessionHistory)
+						callbacks.getSessionHistory = partial.getSessionHistory as never;
+				},
+			} as never,
 			{
 				sessionsStore: { get: () => sessions },
 				groupsStore: { get: () => [] },

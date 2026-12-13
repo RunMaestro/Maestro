@@ -38,11 +38,7 @@ import {
 	matchPolicyViolationNodes,
 	resolvePolicySafeFix,
 } from './utils/policyNodeMatch';
-import { CuePolicyRiskModal } from '../CueModal/policy/CuePolicyRiskModal';
-import {
-	CuePolicyCriticalModal,
-	criticalModalPrimary,
-} from '../CueModal/policy/CuePolicyCriticalModal';
+import { CuePolicyReviewModal } from '../CueModal/policy/CuePolicyReviewModal';
 import {
 	pipelineAgentScopes,
 	resolvePipelineHomes,
@@ -1477,66 +1473,33 @@ function CuePipelineEditorInner({
 				/>
 			)}
 
-			{pendingPolicyReview &&
-				(pendingPolicyReview.violations.some((v) => v.tier === 3) ? (
-					<CuePolicyCriticalModal
-						theme={theme}
-						violations={pendingPolicyReview.violations}
-						targetLabel={
-							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
-						}
-						context={pendingPolicyModalContext}
-						onApplySaferAlternative={saferAlternativeFor(
-							criticalModalPrimary(pendingPolicyReview.violations)
-						)}
-						onGranted={() => {
-							const shouldSave = pendingPolicyReview.saveAfterGrant;
-							const reviewedSnapshot = pendingPolicyReview.snapshot;
-							setPendingPolicyReview(null);
-							setPolicyCheckNonce((n) => n + 1);
-							if (shouldSave) {
-								const { snapshot: latestSnapshot } = buildPolicySnapshot(
-									policyEvalTargetsRef.current,
-									sessionsRef.current,
-									policyCheckNonceRef.current,
-									activeScopeSessionIdRef.current
-								);
-								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
-									void handleSave();
-								}
+			{pendingPolicyReview && (
+				<CuePolicyReviewModal
+					theme={theme}
+					violations={pendingPolicyReview.violations}
+					targetLabel={policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'}
+					context={pendingPolicyModalContext}
+					resolveSaferAlternative={saferAlternativeFor}
+					onGranted={() => {
+						const shouldSave = pendingPolicyReview.saveAfterGrant;
+						const reviewedSnapshot = pendingPolicyReview.snapshot;
+						setPendingPolicyReview(null);
+						setPolicyCheckNonce((n) => n + 1);
+						if (shouldSave) {
+							const { snapshot: latestSnapshot } = buildPolicySnapshot(
+								policyEvalTargetsRef.current,
+								sessionsRef.current,
+								policyCheckNonceRef.current,
+								activeScopeSessionIdRef.current
+							);
+							if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
+								void handleSave();
 							}
-						}}
-						onClose={() => setPendingPolicyReview(null)}
-					/>
-				) : (
-					<CuePolicyRiskModal
-						theme={theme}
-						violations={pendingPolicyReview.violations}
-						targetLabel={
-							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
-						context={pendingPolicyModalContext}
-						onApplySaferAlternative={saferAlternativeFor(pendingPolicyReview.violations[0])}
-						onGranted={() => {
-							const shouldSave = pendingPolicyReview.saveAfterGrant;
-							const reviewedSnapshot = pendingPolicyReview.snapshot;
-							setPendingPolicyReview(null);
-							setPolicyCheckNonce((n) => n + 1);
-							if (shouldSave) {
-								const { snapshot: latestSnapshot } = buildPolicySnapshot(
-									policyEvalTargetsRef.current,
-									sessionsRef.current,
-									policyCheckNonceRef.current,
-									activeScopeSessionIdRef.current
-								);
-								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
-									void handleSave();
-								}
-							}
-						}}
-						onClose={() => setPendingPolicyReview(null)}
-					/>
-				))}
+					}}
+					onClose={() => setPendingPolicyReview(null)}
+				/>
+			)}
 		</div>
 	);
 }

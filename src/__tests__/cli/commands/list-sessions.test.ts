@@ -11,25 +11,16 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies, type CliProcessSpies } from '../helpers/cliCommandHarness';
 import path from 'path';
 import type { SessionInfo } from '../../../shared/types';
 
 // Mock storage
-vi.mock('../../../cli/services/storage', () => {
-	const readSessions = vi.fn().mockReturnValue([]);
-	return {
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
 		resolveAgentId: vi.fn(),
-		getSessionById: vi.fn(),
-		readSessions,
-		// The real reader is a lookup over readSessions(); keep it one here so the
-		// tests below can keep seeding tabs through the sessions mock.
-		readStoredAiTabs: (agentId: string) =>
-			(readSessions() as Array<{ id: string; aiTabs?: unknown[] }>).find((s) => s.id === agentId)
-				?.aiTabs ?? [],
-		readAgentConfig: vi.fn().mockReturnValue({}),
-		readSettings: vi.fn().mockReturnValue({}),
-	};
-});
+	})
+);
 
 // Mock agent-sessions
 vi.mock('../../../cli/services/agent-sessions', () => ({
@@ -41,9 +32,10 @@ import { resolveAgentId, getSessionById, readSessions } from '../../../cli/servi
 import { listClaudeSessions } from '../../../cli/services/agent-sessions';
 
 describe('list sessions command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	const mockAgent = (overrides: Partial<SessionInfo> = {}): SessionInfo => ({
 		id: 'agent-abc-123',
@@ -95,9 +87,8 @@ describe('list sessions command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		({ consoleSpy, consoleErrorSpy, processExitSpy } = spies);
 	});
 
 	it('should list sessions for an agent with default limit', () => {
@@ -110,11 +101,7 @@ describe('list sessions command', () => {
 		expect(resolveAgentId).toHaveBeenCalledWith('agent-abc');
 		expect(listClaudeSessions).toHaveBeenCalledWith(
 			'/path/to/project',
-			expect.objectContaining({
-				limit: 25,
-				skip: 0,
-				search: undefined,
-			})
+			expect.objectContaining({ limit: 25, skip: 0, search: undefined })
 		);
 		expect(consoleSpy).toHaveBeenCalledTimes(1);
 		// Human-readable output should contain agent name
@@ -131,11 +118,7 @@ describe('list sessions command', () => {
 
 		expect(listClaudeSessions).toHaveBeenCalledWith(
 			'/path/to/project',
-			expect.objectContaining({
-				limit: 5,
-				skip: 0,
-				search: undefined,
-			})
+			expect.objectContaining({ limit: 5, skip: 0, search: undefined })
 		);
 	});
 
@@ -148,11 +131,7 @@ describe('list sessions command', () => {
 
 		expect(listClaudeSessions).toHaveBeenCalledWith(
 			'/path/to/project',
-			expect.objectContaining({
-				limit: 25,
-				skip: 10,
-				search: undefined,
-			})
+			expect.objectContaining({ limit: 25, skip: 10, search: undefined })
 		);
 	});
 
@@ -165,11 +144,7 @@ describe('list sessions command', () => {
 
 		expect(listClaudeSessions).toHaveBeenCalledWith(
 			'/path/to/project',
-			expect.objectContaining({
-				limit: 10,
-				skip: 20,
-				search: undefined,
-			})
+			expect.objectContaining({ limit: 10, skip: 20, search: undefined })
 		);
 	});
 
@@ -196,11 +171,7 @@ describe('list sessions command', () => {
 
 		expect(listClaudeSessions).toHaveBeenCalledWith(
 			'/path/to/project',
-			expect.objectContaining({
-				limit: 25,
-				skip: 0,
-				search: 'tests',
-			})
+			expect.objectContaining({ limit: 25, skip: 0, search: 'tests' })
 		);
 	});
 
@@ -211,7 +182,7 @@ describe('list sessions command', () => {
 
 		listSessions('agent-abc', { json: true });
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(true);
 		expect(output.agentId).toBe('agent-abc-123');
 		expect(output.agentName).toBe('Test Agent');
@@ -271,7 +242,7 @@ describe('list sessions command', () => {
 
 		listSessions('agent-codex', { json: true });
 
-		const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+		const output = spies.getJsonOutput();
 		expect(output.success).toBe(true);
 		expect(output.sessions).toEqual([]);
 		expect(output.totalCount).toBe(0);
@@ -320,7 +291,7 @@ describe('list sessions command', () => {
 
 			listSessions('agent-abc', { json: true });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			// session-1 has a tab, so the app's own count (5 cards over 2 minutes)
 			// wins over the JSONL-derived 12 msgs / 300s.
 			expect(output.sessions[0].sessionId).toBe('session-1');
@@ -343,7 +314,7 @@ describe('list sessions command', () => {
 
 			listSessions('agent-abc', { json: true });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.sessions[0].messageCount).toBe(12);
 			expect(output.sessions[0].durationSeconds).toBe(300);
 		});
@@ -377,7 +348,7 @@ describe('list sessions command', () => {
 
 			listSessions('agent-codex', { json: true });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.sessions[0].messageCount).toBe(4);
 			expect(output.sessions[0].durationSeconds).toBe(60);
 		});

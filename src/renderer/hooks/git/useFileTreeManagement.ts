@@ -83,6 +83,7 @@ function fileTreeActiveSessionEquality(a: Session | null, b: Session | null): bo
 		a.fileTree === b.fileTree &&
 		a.fileTreeStats === b.fileTreeStats &&
 		a.fileTreeLoading === b.fileTreeLoading &&
+		a.fileTreeLoadStopped === b.fileTreeLoadStopped &&
 		a.fileTreeError === b.fileTreeError &&
 		a.fileTreeRetryAt === b.fileTreeRetryAt &&
 		a.fileTreeTruncated === b.fileTreeTruncated &&
@@ -321,6 +322,7 @@ export function useFileTreeManagement(
 		new Map<string, FileTreeRefreshOptions & { initialOnly: boolean }>()
 	);
 	const failedInitialLoads = useRef(new Set<string>());
+	const stoppedInitialLoad = useRef<string | null>(null);
 	const inFlightRefreshes = useRef(new Map<string, number>());
 	const [initialRecoveryGeneration, setInitialRecoveryGeneration] = useState(0);
 	/** Stats and progressive rows do not complete a failed full-tree load. */
@@ -330,6 +332,7 @@ export function useFileTreeManagement(
 			!inFlightRefreshes.current.has(session.id) &&
 			session.fileTreeLoadedCap === undefined &&
 			(failedInitialLoads.current.has(session.id) ||
+				session.fileTreeLoadStopped ||
 				(!session.fileTree?.length && session.fileTreeStats === undefined))
 		);
 	}, []);
@@ -515,6 +518,9 @@ export function useFileTreeManagement(
 				pendingTransportRefreshes.current.delete(sessionId);
 			const controller = loadAbortMapRef.current.get(sessionId);
 			if (!controller) return;
+			// Before any rows or totals arrive, clearing fileTreeLoading would
+			// otherwise make the auto-loader start the same scan on the next render.
+			stoppedInitialLoad.current = sessionId;
 			controller.abort();
 			loadAbortMapRef.current.delete(sessionId);
 			// Invalidate the load even if the pending IPC call resolves normally
@@ -529,6 +535,7 @@ export function useFileTreeManagement(
 						? {
 								...s,
 								fileTreeLoading: false,
+								fileTreeLoadStopped: true,
 								fileTreeLoadingProgress: undefined,
 							}
 						: s
@@ -546,9 +553,9 @@ export function useFileTreeManagement(
 	//
 	// Electron has no such choke point: readDir runs in main over per-call IPC
 	// and competes with nothing. Cancelling there would only throw away a walk
-	// the user is going to want. A cancelled load never sets `fileTreeStats`, so
-	// the auto-loader restarts it from the top on switch-back, and on a large
-	// repo that is a second scan for no gain. Switching agents is not a request
+	// the user is going to want. A cancelled initial load is incomplete even
+	// if totals or shallow rows already arrived. A switch back starts a new
+	// walk, which on a large repo would be a second scan for no gain.
 	// to stop loading files.
 	//
 	// The manual cancel button stays available on both, in every mode (the
@@ -677,6 +684,7 @@ export function useFileTreeManagement(
 			sessionId: string,
 			options?: FileTreeRefreshOptions
 		): Promise<FileTreeChanges | undefined> => {
+			if (stoppedInitialLoad.current === sessionId) stoppedInitialLoad.current = null;
 			if (!isBridgeTransportReady()) {
 				queueTransportRefresh(sessionId, options);
 				return undefined;
@@ -788,6 +796,7 @@ export function useFileTreeManagement(
 							...s,
 							fileTree: nextTree,
 							fileTreeError: undefined,
+							fileTreeLoadStopped: undefined,
 							fileTreeTruncated: loadResult.truncated,
 							fileTreeLoadedCap: maxEntriesForRefresh,
 							fileTreeMaestroTruncatedCap: maestroTruncatedCap,
@@ -967,6 +976,7 @@ export function useFileTreeManagement(
 								// doesn't force a full markdown re-parse of the transcript (#1180).
 								fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
 								fileTreeError: undefined,
+								fileTreeLoadStopped: undefined,
 								fileTreeTruncated: loadResult.truncated,
 								fileTreeLoadedCap: maxEntriesForRefresh,
 								fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
@@ -1029,6 +1039,11 @@ export function useFileTreeManagement(
 		!isWebDesktop() ||
 		(rightPanelOpen && activeRightTab === 'files') ||
 		Boolean(activeSession?.activeFileTabId);
+	const activeTreeRoot = activeSession ? resolveFileTreeRoot(activeSession) : undefined;
+	useEffect(() => {
+		// Stop applies to this visit, not to a later switch back to the agent.
+		stoppedInitialLoad.current = null;
+	}, [activeSessionId, activeTreeRoot, webFileTreeNeeded]);
 
 	/**
 	 * Load file tree when active session changes.
@@ -1039,7 +1054,7 @@ export function useFileTreeManagement(
 	useEffect(() => {
 		const session = activeSession;
 		if (!session) return;
-		if (!webFileTreeNeeded) {
+		if (!webFileTreeNeeded || stoppedInitialLoad.current === session.id) {
 			signalInitialFileTreeReady();
 			return;
 		}
@@ -1252,6 +1267,7 @@ export function useFileTreeManagement(
 										? ALWAYS_VISIBLE_MAX_ENTRIES
 										: undefined,
 									fileTreeError: undefined,
+									fileTreeLoadStopped: undefined,
 									fileTreeRetryAt: undefined,
 									fileTreeLoading: false,
 									fileTreeLoadingProgress: undefined,
@@ -1378,7 +1394,6 @@ export function useFileTreeManagement(
 	// describes the old directory then, so clear it and let the auto-loader scan
 	// the new root. A switch that already cleared the tree is left alone.
 	const lastTreeRootRef = useRef(new Map<string, string>());
-	const activeTreeRoot = activeSession ? resolveFileTreeRoot(activeSession) : undefined;
 	useEffect(() => {
 		const session = activeSession;
 		if (!session || activeTreeRoot === undefined) return;

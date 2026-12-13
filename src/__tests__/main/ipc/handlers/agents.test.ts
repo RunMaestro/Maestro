@@ -31,7 +31,6 @@ import { captureException } from '../../../../main/utils/sentry';
 import { logger } from '../../../../main/utils/logger';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../../shared/types';
 
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 // Translation is registered but never invoked here.
 vi.mock('../../../../main/provider-translation-service', () => ({
 	ProviderTranslationService: class {},
@@ -98,16 +97,6 @@ vi.mock('../../../../main/agents', async () => {
 	};
 });
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock execFileNoThrow
 vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
@@ -119,17 +108,7 @@ vi.mock('../../../../main/stores', () => ({
 }));
 
 // Mock fs
-vi.mock('fs', () => ({
-	existsSync: vi.fn(),
-	readdirSync: vi.fn(),
-	accessSync: vi.fn(),
-	constants: { F_OK: 0, R_OK: 4 },
-	promises: {
-		access: vi.fn(),
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-	},
-}));
+vi.mock('fs', async () => (await import('../../../helpers/mockFs')).createMockFsSync());
 
 // Mock ssh-command-builder for remote model discovery tests
 vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => ({

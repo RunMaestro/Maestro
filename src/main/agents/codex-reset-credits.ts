@@ -47,25 +47,13 @@ import type {
 import { asResetCreditStatus } from '../../shared/codexResetCredits';
 import { resolveCodexHomeKey } from '../stores/codexUsageStore';
 import { codexAuthHeaders, readCodexAuth } from './codex-auth';
-import { fetchWithTimeout } from '../utils/fetchWithTimeout';
 import { logger } from '../utils/logger';
-import { captureMessage } from '../utils/sentry';
+import { requestQuotaEndpoint } from './quota-http';
 
 const LOG_CONTEXT = '[CodexResetCredits]';
 
 const CREDITS_ENDPOINT = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
 const CONSUME_ENDPOINT = `${CREDITS_ENDPOINT}/consume`;
-const DEFAULT_TIMEOUT_MS = 15_000;
-
-/**
- * Statuses that say nothing about Maestro. Mirrors `isExpectedQuotaStatus` in
- * the usage sampler: an un-logged-in account and a throttled or degraded
- * upstream are user-environment conditions we surface through the result, not
- * bugs worth a Sentry report.
- */
-function isExpectedStatus(status: number): boolean {
-	return status === 401 || status === 403 || status === 408 || status === 429 || status >= 500;
-}
 
 export interface CodexResetCreditsOptions {
 	codexHome: string;
@@ -108,46 +96,34 @@ export async function fetchCodexResetCredits(
 		return { ok: false, error: auth.error };
 	}
 
-	let response: Response;
-	try {
-		response = await fetchWithTimeout(
-			CREDITS_ENDPOINT,
-			{ headers: codexAuthHeaders(auth) },
-			opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
-		);
-	} catch {
-		// Offline, DNS/TLS failure, unreachable endpoint, or our own abort. All
-		// expected and recoverable - reported through the result, not to Sentry.
-		return { ok: false, error: 'Failed to reach the Codex reset-credit endpoint.' };
-	}
+	const res = await requestQuotaEndpoint<WhamCreditsResponse>({
+		url: CREDITS_ENDPOINT,
+		headers: codexAuthHeaders(auth),
+		timeoutMs: opts.timeoutMs,
+		sentry: {
+			httpMessage: 'codex reset-credit read failed',
+			malformedMessage: 'codex reset-credit read returned malformed JSON',
+			context: { codexHomeKey },
+		},
+	});
 
-	if (!response.ok) {
-		if (!isExpectedStatus(response.status)) {
-			void captureMessage('codex reset-credit read failed', 'warning', {
-				codexHomeKey,
-				status: response.status,
-			});
+	if (!res.ok) {
+		if (res.kind === 'network') {
+			return { ok: false, error: 'Failed to reach the Codex reset-credit endpoint.' };
+		}
+		if (res.kind === 'malformed') {
+			return { ok: false, error: 'Codex reset-credit endpoint returned malformed JSON.' };
 		}
 		return {
 			ok: false,
 			error:
-				response.status === 401 || response.status === 403
+				res.statusClass === 'auth'
 					? 'Codex auth token was rejected. Run `codex login` for this CODEX_HOME.'
-					: `Codex reset-credit endpoint returned HTTP ${response.status}.`,
+					: `Codex reset-credit endpoint returned HTTP ${res.status}.`,
 		};
 	}
 
-	let body: WhamCreditsResponse;
-	try {
-		body = (await response.json()) as WhamCreditsResponse;
-	} catch {
-		void captureMessage('codex reset-credit read returned malformed JSON', 'warning', {
-			codexHomeKey,
-		});
-		return { ok: false, error: 'Codex reset-credit endpoint returned malformed JSON.' };
-	}
-
-	return { ok: true, detail: parseCreditsDetail(body) };
+	return { ok: true, detail: parseCreditsDetail(res.data) };
 }
 
 export interface ConsumeCodexResetCreditOptions extends CodexResetCreditsOptions {
@@ -184,55 +160,44 @@ export async function consumeCodexResetCredit(
 	// second attempt redeems the same grant rather than a second one.
 	const redeemRequestId = opts.idempotencyKey?.trim() || randomUUID();
 
-	let response: Response;
-	try {
-		response = await fetchWithTimeout(
-			CONSUME_ENDPOINT,
-			{
-				method: 'POST',
-				headers: codexAuthHeaders(auth, { 'Content-Type': 'application/json' }),
-				body: JSON.stringify({ credit_id: opts.creditId, redeem_request_id: redeemRequestId }),
-			},
-			opts.timeoutMs ?? DEFAULT_TIMEOUT_MS
-		);
-	} catch {
-		// A thrown fetch leaves the spend UNDECIDED: the request may have landed.
-		// Say so rather than claiming failure, and keep the idempotency key in the
-		// message so a retry can reuse it instead of risking a second credit.
-		return {
-			ok: false,
-			windowsReset: 0,
-			message: 'Could not reach Codex to redeem the credit. It may or may not have been spent.',
-		};
-	}
+	const res = await requestQuotaEndpoint<WhamConsumeResponse>({
+		url: CONSUME_ENDPOINT,
+		method: 'POST',
+		headers: codexAuthHeaders(auth, { 'Content-Type': 'application/json' }),
+		body: JSON.stringify({ credit_id: opts.creditId, redeem_request_id: redeemRequestId }),
+		timeoutMs: opts.timeoutMs,
+		sentry: {
+			httpMessage: 'codex reset-credit consume failed',
+			context: { codexHomeKey },
+		},
+	});
 
-	if (!response.ok) {
-		if (!isExpectedStatus(response.status)) {
-			void captureMessage('codex reset-credit consume failed', 'warning', {
-				codexHomeKey,
-				status: response.status,
-			});
+	if (!res.ok) {
+		if (res.kind === 'network') {
+			return {
+				ok: false,
+				windowsReset: 0,
+				message: 'Could not reach Codex to redeem the credit. It may or may not have been spent.',
+			};
+		}
+		if (res.kind === 'malformed') {
+			return {
+				ok: false,
+				windowsReset: 0,
+				message: 'Codex returned an unreadable response to the redemption.',
+			};
 		}
 		return {
 			ok: false,
 			windowsReset: 0,
 			message:
-				response.status === 401 || response.status === 403
+				res.statusClass === 'auth'
 					? 'Codex auth token was rejected. Run `codex login` for this CODEX_HOME.'
-					: `Codex reset-credit redemption returned HTTP ${response.status}.`,
+					: `Codex reset-credit redemption returned HTTP ${res.status}.`,
 		};
 	}
 
-	let body: WhamConsumeResponse;
-	try {
-		body = (await response.json()) as WhamConsumeResponse;
-	} catch {
-		return {
-			ok: false,
-			windowsReset: 0,
-			message: 'Codex returned an unreadable response to the redemption.',
-		};
-	}
+	const body = res.data;
 
 	// The endpoint answers 200 for refusals too, so the count is the verdict.
 	const windowsReset = typeof body.windows_reset === 'number' ? body.windows_reset : 0;

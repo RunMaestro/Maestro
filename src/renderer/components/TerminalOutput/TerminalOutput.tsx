@@ -1250,12 +1250,13 @@ export const TerminalOutput = memo(
 						)}
 						{/* Log entries - keyed by conversation so switching agents/tabs detaches
 						    the whole subtree in a single removeChild instead of N sibling removals. */}
-						<div key={`${session.id}-${activeTabId ?? ''}`}>
+						<div data-transcript-rows key={`${session.id}-${activeTabId ?? ''}`}>
 							{(() => {
 								const renderLogItem = (
 									log: LogEntry,
 									visibleIndex: number,
-									thinkingDurationMs?: number
+									thinkingDurationMs?: number,
+									inlineThinking = false
 								) => {
 									// Absolute index into filteredLogs - sibling lookups (echo stripping)
 									// and jump-to-message targeting must not see the window offset.
@@ -1339,6 +1340,7 @@ export const TerminalOutput = memo(
 												visibleIndex === visibleLogs.length - 1
 											}
 											thinkingDurationMs={thinkingDurationMs}
+											inlineThinking={inlineThinking}
 										/>
 									);
 								};
@@ -1348,16 +1350,25 @@ export const TerminalOutput = memo(
 										if (block.kind === 'single') {
 											return renderLogItem(block.log, block.visibleIndex, block.thinkingDurationMs);
 										}
+										const logs = block.items.map((item) => item.log);
+										// With tools hidden the group is already a Thought disclosure.
+										// Keep individual log anchors, not a second set of disclosures.
+										const inlineThinking = logs.every((log) => log.source === 'thinking');
 										return (
 											<StudioTurnActivityFold
 												key={block.key}
 												theme={theme}
-												logs={block.items.map((item) => item.log)}
+												logs={logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
 											>
 												{block.items.map((item) =>
-													renderLogItem(item.log, item.visibleIndex, item.thinkingDurationMs)
+													renderLogItem(
+														item.log,
+														item.visibleIndex,
+														item.thinkingDurationMs,
+														inlineThinking
+													)
 												)}
 											</StudioTurnActivityFold>
 										);

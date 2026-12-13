@@ -106,7 +106,7 @@ export function fileFingerprint(sizeBytes: number, mtimeMs: number): string {
  */
 export class SessionInfoCache {
 	private readonly agentId: string;
-	private readonly dir: string;
+	private readonly dir: string | null;
 	private readonly scopes = new Map<string, Map<string, CachedSessionInfo>>();
 	/** In-flight scope loads, so concurrent callers share one disk read. */
 	private readonly loading = new Map<string, Promise<Map<string, CachedSessionInfo>>>();
@@ -121,15 +121,22 @@ export class SessionInfoCache {
 
 	constructor(agentId: string, baseDir?: string) {
 		this.agentId = agentId;
-		this.dir = path.join(
-			baseDir ?? path.join(getAppUserDataDir(), 'stats-cache'),
-			'session-info',
-			agentId
-		);
+		let root = baseDir;
+		if (!root) {
+			try {
+				root = path.join(getAppUserDataDir(), 'stats-cache');
+			} catch {
+				// Running outside Electron (headless worker or Node test without app.getPath):
+				// degrade cleanly to in-memory caching rather than breaking session listing.
+				root = undefined;
+			}
+		}
+		this.dir = root ? path.join(root, 'session-info', agentId) : null;
 	}
 
 	/** Hash the scope key so the file name stays bounded and filesystem-safe. */
-	private filePathFor(scopeKey: string): string {
+	private filePathFor(scopeKey: string): string | null {
+		if (!this.dir) return null;
 		const hash = crypto.createHash('sha256').update(scopeKey).digest('hex').slice(0, 32);
 		return path.join(this.dir, `${hash}.json`);
 	}
@@ -144,25 +151,28 @@ export class SessionInfoCache {
 
 		const load = (async (): Promise<Map<string, CachedSessionInfo>> => {
 			const entries = new Map<string, CachedSessionInfo>();
-			try {
-				const raw = await fsp.readFile(this.filePathFor(scopeKey), 'utf-8');
-				const parsed = JSON.parse(raw) as SessionInfoCacheFile;
-				if (parsed.version === SESSION_INFO_CACHE_VERSION && parsed.entries) {
-					for (const [key, entry] of Object.entries(parsed.entries)) {
-						entries.set(key, entry);
+			const filePath = this.filePathFor(scopeKey);
+			if (filePath) {
+				try {
+					const raw = await fsp.readFile(filePath, 'utf-8');
+					const parsed = JSON.parse(raw) as SessionInfoCacheFile;
+					if (parsed.version === SESSION_INFO_CACHE_VERSION && parsed.entries) {
+						for (const [key, entry] of Object.entries(parsed.entries)) {
+							entries.set(key, entry);
+						}
+					} else if (parsed.version < SESSION_INFO_CACHE_VERSION) {
+						this.upgradingScopes.add(scopeKey);
 					}
-				} else if (parsed.version < SESSION_INFO_CACHE_VERSION) {
-					this.upgradingScopes.add(scopeKey);
-				}
-			} catch (error) {
-				// A missing file is the expected cold-start case; a corrupt one just
-				// costs a reparse. Neither should break listing, so both degrade to an
-				// empty scope. The rest of the environmental set (EACCES/EPERM on a
-				// userData dir we cannot read, EISDIR, ...) is the same MAESTRO-YH
-				// boundary the transcript reads guard, so it stays local too.
-				if (!isExpectedSessionReadError(error)) {
-					logger.warn(`Failed to read cache for scope ${scopeKey}`, LOG_CONTEXT, { error });
-					void captureException(error, { operation: 'sessionInfoCache:read', scopeKey });
+				} catch (error) {
+					// A missing file is the expected cold-start case; a corrupt one just
+					// costs a reparse. Neither should break listing, so both degrade to an
+					// empty scope. The rest of the environmental set (EACCES/EPERM on a
+					// userData dir we cannot read, EISDIR, ...) is the same MAESTRO-YH
+					// boundary the transcript reads guard, so it stays local too.
+					if (!isExpectedSessionReadError(error)) {
+						logger.warn(`Failed to read cache for scope ${scopeKey}`, LOG_CONTEXT, { error });
+						void captureException(error, { operation: 'sessionInfoCache:read', scopeKey });
+					}
 				}
 			}
 			this.scopes.set(scopeKey, entries);
@@ -179,8 +189,10 @@ export class SessionInfoCache {
 
 	/** Persist one scope to disk. Failures are logged, never thrown at the caller. */
 	private async persistScope(scopeKey: string): Promise<void> {
+		if (!this.dir) return;
+		const filePath = this.filePathFor(scopeKey);
 		const entries = this.scopes.get(scopeKey);
-		if (!entries) return;
+		if (!entries || !filePath) return;
 		const payload: SessionInfoCacheFile = {
 			version: SESSION_INFO_CACHE_VERSION,
 			agentId: this.agentId,
@@ -190,7 +202,7 @@ export class SessionInfoCache {
 		};
 		try {
 			await fsp.mkdir(this.dir, { recursive: true });
-			await atomicWriteFile(this.filePathFor(scopeKey), JSON.stringify(payload));
+			await atomicWriteFile(filePath, JSON.stringify(payload));
 			this.upgradingScopes.delete(scopeKey);
 		} catch (error) {
 			logger.warn(`Failed to write cache for scope ${scopeKey}`, LOG_CONTEXT, { error });
@@ -300,8 +312,10 @@ export class SessionInfoCache {
 	/** Forget a scope's in-memory entries and delete its file. Primarily for tests/reset. */
 	async invalidate(scopeKey: string): Promise<void> {
 		this.scopes.delete(scopeKey);
+		const filePath = this.filePathFor(scopeKey);
+		if (!filePath) return;
 		try {
-			await fsp.unlink(this.filePathFor(scopeKey));
+			await fsp.unlink(filePath);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
 				logger.warn(`Failed to delete cache for scope ${scopeKey}`, LOG_CONTEXT, { error });

@@ -13,16 +13,6 @@ vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: (...args: unknown[]) => mockExecFileNoThrow(...args),
 }));
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 import { registerWakatimeHandlers } from '../../../../main/ipc/handlers/wakatime';
 
 /** Create a mock WakaTimeManager with configurable behavior */

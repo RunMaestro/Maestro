@@ -22,7 +22,7 @@ import {
 	type BrowserConfirmPolicy,
 } from '../../../shared/coworkingBrowser';
 import type { CoworkingInstallStatus } from '../../../shared/ipcContractTypes';
-import { ToggleSettingRow } from './tabs/DisplayTab/components/ToggleSettingRow';
+import { ToggleSettingRow } from './primitives';
 
 /** Labels for the per-call approval policies. */
 const CONFIRM_POLICY_OPTIONS: ReadonlyArray<{ value: BrowserConfirmPolicy; label: string }> = [

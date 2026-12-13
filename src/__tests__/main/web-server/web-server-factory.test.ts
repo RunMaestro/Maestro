@@ -10,185 +10,51 @@ import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
 import { AgentRunCaptureService } from '../../../main/agent-run/capture-service';
 
 // Mock electron
-vi.mock('electron', () => ({
-	ipcMain: {
-		once: vi.fn(),
-		removeListener: vi.fn(),
-		on: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/tmp/userData'),
-		getVersion: vi.fn().mockReturnValue('0.16.17'),
-		on: vi.fn(),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn().mockReturnValue([]),
-	},
-}));
-
-// Mock WebServer - use class syntax to make it a proper constructor
-// Note: Mock the specific file path that web-server-factory.ts imports from
-vi.mock('../../../main/web-server/WebServer', () => {
-	return {
-		WebServer: class MockWebServer {
-			port: number;
-			securityToken: string | undefined;
-			setRemoteHostStatusProvider = vi.fn();
-			setStartAutoRunCallback = vi.fn();
-			setControlAutoRunCallback = vi.fn();
-			options: { lanAccess?: boolean } | undefined;
-			// Origin policy: the factory points this at the tunnel's public URL.
-			setTrustedOriginsProvider = vi.fn();
-			setGetSessionsCallback = vi.fn();
-			setGetSessionDetailCallback = vi.fn();
-			setGetThemeCallback = vi.fn();
-			setGetBionifyReadingModeCallback = vi.fn();
-			setGetCustomCommandsCallback = vi.fn();
-			setGetHistoryCallback = vi.fn();
-			setWriteToSessionCallback = vi.fn();
-			setExecuteCommandCallback = vi.fn();
-			setInterruptSessionCallback = vi.fn();
-			setSwitchModeCallback = vi.fn();
-			setSelectSessionCallback = vi.fn();
-			setSelectTabCallback = vi.fn();
-			setNewTabCallback = vi.fn();
-			setCloseTabCallback = vi.fn();
-			setReopenTabCallback = vi.fn();
-			setRenameTabCallback = vi.fn();
-			setStarTabCallback = vi.fn();
-			setSnoozeCommandCallback = vi.fn();
-			setClosedTabCommandCallback = vi.fn();
-			setRecallCommandCallback = vi.fn();
-			setMessagePinCommandCallback = vi.fn();
-			setAccountCommandCallback = vi.fn();
-			setAutoRunSteeringCommandCallback = vi.fn();
-			setDiffReviewCommandCallback = vi.fn();
-			setWindowCommandCallback = vi.fn();
-			setThroughputGaugeCommandCallback = vi.fn();
-			setReorderTabCallback = vi.fn();
-			setToggleBookmarkCallback = vi.fn();
-			setOpenFileTabCallback = vi.fn();
-			setOpenBrowserTabCallback = vi.fn();
-			setCloseBrowserTabCallback = vi.fn();
-			setPickBrowserElementCallback = vi.fn();
-			setBrowserViewportCallback = vi.fn();
-			setDesignPickCommandCallback = vi.fn();
-			setOpenTerminalTabCallback = vi.fn();
-			setWriteTerminalTabCallback = vi.fn();
-			setListTerminalTabsCallback = vi.fn();
-			setReadTerminalTabCallback = vi.fn();
-			setNewAITabWithPromptCallback = vi.fn();
-			setConsultAgentCallback = vi.fn();
-			setNoteAgentDelegationCallback = vi.fn();
-			setReleaseQueueItemCallback = vi.fn();
-			setConfirmQueueItemCallback = vi.fn();
-			setEnqueueCommandCallback = vi.fn();
-			setListQueueCallback = vi.fn();
-			setRemoveQueueItemCallback = vi.fn();
-			setMergeQueueItemCallback = vi.fn();
-			setEditQueueItemCallback = vi.fn();
-			setMoveQueueItemCallback = vi.fn();
-			setSendQueueItemNowCallback = vi.fn();
-			setSteerQueueItemCallback = vi.fn();
-			setSetQueueItemPausedCallback = vi.fn();
-			setRefreshFileTreeCallback = vi.fn();
-			setRefreshAutoRunDocsCallback = vi.fn();
-			setConfigureAutoRunCallback = vi.fn();
-			setLaunchGoalRunCallback = vi.fn();
-			setSessionAutoRunFolderCallback = vi.fn();
-			setGetAutoRunDocsCallback = vi.fn();
-			setGetAutoRunDocContentCallback = vi.fn();
-			setSaveAutoRunDocCallback = vi.fn();
-			setStopAutoRunCallback = vi.fn();
-			// Auto Run parity additions - task reset, error recovery, playbook CRUD.
-			// The factory wires these during createWebServer; without the stubs
-			// the module-under-test throws TypeError on startup.
-			setResetAutoRunDocTasksCallback = vi.fn();
-			setResumeAutoRunErrorCallback = vi.fn();
-			setSkipAutoRunDocumentCallback = vi.fn();
-			setAbortAutoRunErrorCallback = vi.fn();
-			setListPlaybooksCallback = vi.fn();
-			setCreatePlaybookCallback = vi.fn();
-			setUpdatePlaybookCallback = vi.fn();
-			setDeletePlaybookCallback = vi.fn();
-			setGetSettingsCallback = vi.fn();
-			setSetSettingCallback = vi.fn();
-			// Added with `maestro-cli open`: the factory wires this on every build,
-			// so omitting it makes every test in this file throw.
-			setOpenModalCallback = vi.fn();
-			setNotificationInboxCallback = vi.fn();
-			// Network-roam handling: the factory subscribes so it can push the new
-			// LAN URL to every window when the machine changes networks.
-			setOnLocalAddressChanged = vi.fn();
-			setOpenDocumentGraphCallback = vi.fn();
-			setGetGroupsCallback = vi.fn();
-			broadcastSettingsChanged = vi.fn();
-			setCreateGroupCallback = vi.fn();
-			setRenameGroupCallback = vi.fn();
-			setUpdateGroupCallback = vi.fn();
-			setDeleteGroupCallback = vi.fn();
-			setMoveSessionToGroupCallback = vi.fn();
-			setCreateSessionCallback = vi.fn();
-			setCreateWorktreeSessionCallback = vi.fn();
-			setDeleteSessionCallback = vi.fn();
-			setRenameSessionCallback = vi.fn();
-			setUpdateSessionCwdCallback = vi.fn();
-			setUpdateSessionSshCallback = vi.fn();
-			setUpdateSessionConfigCallback = vi.fn();
-			setGetGitStatusCallback = vi.fn();
-			setGetGitDiffCallback = vi.fn();
-			setGetGitBranchesForSessionCallback = vi.fn();
-			setListWorktreesForSessionCallback = vi.fn();
-			setGetGroupChatsCallback = vi.fn();
-			setStartGroupChatCallback = vi.fn();
-			setGetGroupChatStateCallback = vi.fn();
-			setStopGroupChatCallback = vi.fn();
-			setArchiveGroupChatCallback = vi.fn();
-			setSetGroupChatUnreadCallback = vi.fn();
-			setSendGroupChatMessageCallback = vi.fn();
-			setSteerGroupChatCallback = vi.fn();
-			setEditGroupChatQueuedItemCallback = vi.fn();
-			setGroupChatWorkflowCallback = vi.fn();
-			setTabContextOpCallback = vi.fn();
-			setCreateGistCallback = vi.fn();
-			setGetCueStatusCallback = vi.fn();
-			setGetCueSubscriptionsCallback = vi.fn();
-			setToggleCueSubscriptionCallback = vi.fn();
-			setGetCueActivityCallback = vi.fn();
-			setTriggerCueSubscriptionCallback = vi.fn();
-			setCueParityActionCallback = vi.fn();
-			setGetUsageDashboardCallback = vi.fn();
-			setGetAchievementsCallback = vi.fn();
-			setGenerateDirectorNotesSynopsisCallback = vi.fn();
-			setWriteToTerminalCallback = vi.fn();
-			setResizeTerminalCallback = vi.fn();
-			setSpawnTerminalForWebCallback = vi.fn();
-			setKillTerminalForWebCallback = vi.fn();
-			setNotifyToastCallback = vi.fn();
-			setNotifyCenterFlashCallback = vi.fn();
-			setGetMarketplaceManifestCallback = vi.fn();
-			setGetMarketplaceDocumentCallback = vi.fn();
-			setGetMarketplaceReadmeCallback = vi.fn();
-			setImportMarketplacePlaybookCallback = vi.fn();
-			setListDesktopSessionsCallback = vi.fn();
-			setGetSessionHistoryCallback = vi.fn();
-			// Concerto: Movement (in-app panels) + Cadenza (HUD cards) bridge callbacks.
-			// The factory wires these during createWebServer; without the stubs the
-			// module-under-test throws TypeError on startup.
-			setCadenzaViewCallback = vi.fn();
-			setMovementViewCallback = vi.fn();
-			setGetMovementStateCallback = vi.fn();
-			setGetMovementDesignerInspectionCallback = vi.fn();
-			setInteractMovementDesignerCallback = vi.fn();
-
-			constructor(port: number, securityToken?: string, options?: { lanAccess?: boolean }) {
-				this.port = port;
-				this.securityToken = securityToken;
-				this.options = options;
-			}
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		app: {
+			getPath: vi.fn().mockReturnValue('/tmp/userData'),
+			getVersion: vi.fn().mockReturnValue('0.16.17'),
 		},
-	};
+	})
+);
+
+// Mock WebServer - Proxy-based stub that records callbacks registered via
+// registerCallbacks() and lazily memoizes vi.fn() stubs for non-registry methods.
+vi.mock('../../../main/web-server/WebServer', () => {
+	class MockWebServer {
+		port: number;
+		securityToken: string | undefined;
+		options: { lanAccess?: boolean } | undefined;
+		callbacks: Record<string, unknown> = {};
+		registerCallbacks = vi.fn((partial: Record<string, unknown>) => {
+			Object.assign(this.callbacks, partial);
+		});
+
+		constructor(port: number, securityToken?: string, options?: { lanAccess?: boolean }) {
+			this.port = port;
+			this.securityToken = securityToken;
+			this.options = options;
+			const methods = new Map<string | symbol, ReturnType<typeof vi.fn>>();
+			return new Proxy(this, {
+				get(target, prop, receiver) {
+					if (prop in target) return Reflect.get(target, prop, receiver);
+					let fn = methods.get(prop);
+					if (!fn) {
+						fn = vi.fn();
+						methods.set(prop, fn);
+					}
+					return fn;
+				},
+			});
+		}
+	}
+	return { WebServer: MockWebServer };
 });
+
+function getCallback<T = (...args: any[]) => any>(server: unknown, key: string): T {
+	return (server as { callbacks: Record<string, unknown> }).callbacks[key] as T;
+}
 
 // Mock themes
 // Mock the tunnel manager: the factory reads its URL for the origin policy.
@@ -211,16 +77,6 @@ vi.mock('../../../main/history-manager', () => ({
 	}),
 }));
 
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock marketplace-service so the import callback path is testable without
 // hitting GitHub / the local cache. Each test that exercises the callback
 // can override the per-fn return values.
@@ -234,9 +90,6 @@ vi.mock('../../../main/services/marketplace-service', () => ({
 
 // Mock Sentry - captureException is called from the import callback's
 // failure branch.
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 
 vi.mock('../../../shared/cli-activity', () => ({
 	isSessionBusyWithCli: vi.fn().mockReturnValue(false),
@@ -412,8 +265,8 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
 
-			expect(server.setGetBionifyReadingModeCallback).toHaveBeenCalledTimes(1);
-			const callback = server.setGetBionifyReadingModeCallback.mock.calls[0][0];
+			expect(getCallback(server, 'getBionifyReadingMode')).toBeTypeOf('function');
+			const callback = getCallback(server, 'getBionifyReadingMode');
 			expect(callback()).toBe(true);
 			expect(mockSettingsStore.get).toHaveBeenCalledWith('bionifyReadingMode', false);
 		});
@@ -589,7 +442,7 @@ describe('web-server/web-server-factory', () => {
 
 		it('rejects a bodyless transition to HTML when no document exists', async () => {
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setMovementViewCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'movementView');
 
 			await expect(callback({ op: 'update', id: 'native-panel', viewType: 'html' })).resolves.toBe(
 				false
@@ -610,8 +463,8 @@ describe('web-server/web-server-factory', () => {
 				body: '<button>Original</button>',
 			});
 			const server = createWebServerFactory(deps)() as any;
-			const inspectionCallback = server.setGetMovementDesignerInspectionCallback.mock.calls[0][0];
-			const movementCallback = server.setMovementViewCallback.mock.calls[0][0];
+			const inspectionCallback = getCallback(server, 'getMovementDesignerInspection');
+			const movementCallback = getCallback(server, 'movementView');
 
 			const inspectionPromise = inspectionCallback('mockup');
 			const inspectionRequest = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
@@ -664,8 +517,7 @@ describe('web-server/web-server-factory', () => {
 			const server = createWebServer();
 
 			// Get the callback that was registered
-			const setGetSessionsCallback = server.setGetSessionsCallback as ReturnType<typeof vi.fn>;
-			const callback = setGetSessionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getSessions');
 
 			const sessions = callback();
 
@@ -678,17 +530,15 @@ describe('web-server/web-server-factory', () => {
 	});
 
 	describe('listDesktopSessionsCallback behavior', () => {
-		const getCallback = () => {
+		const getListCallback = () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
-			const setter = server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>;
-			return setter.mock.calls[0][0];
+			return getCallback(server, 'listDesktopSessions');
 		};
 		const getListing = () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
-			const setter = server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>;
-			return setter.mock.calls[0][0]();
+			return getCallback(server, 'listDesktopSessions')();
 		};
 
 		it('reports a persisted busy tab as busy without a managed process', () => {
@@ -702,7 +552,7 @@ describe('web-server/web-server-factory', () => {
 				},
 			]);
 
-			expect(getCallback()().sessions[0].state).toBe('busy');
+			expect(getListCallback()().sessions[0].state).toBe('busy');
 		});
 
 		it('overrides stale idle when the tab has a live managed process', () => {
@@ -719,7 +569,7 @@ describe('web-server/web-server-factory', () => {
 				id === 'agent-a-ai-tab-a' ? { pid: 123 } : undefined
 			);
 
-			expect(getCallback()().sessions[0].state).toBe('busy');
+			expect(getListCallback()().sessions[0].state).toBe('busy');
 		});
 
 		it('keeps an inactive sibling idle when only the active tab is running', () => {
@@ -739,7 +589,7 @@ describe('web-server/web-server-factory', () => {
 				id === 'agent-a-ai-tab-a' ? { pid: 123 } : undefined
 			);
 
-			const entries = getCallback()().sessions;
+			const entries = getListCallback()().sessions;
 			expect(entries.map((entry: { state: string }) => entry.state)).toEqual(['busy', 'idle']);
 		});
 
@@ -755,7 +605,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			vi.mocked(getSessionIdsBusyWithCli).mockReturnValue(new Set(['agent-a']));
 
-			const entries = getCallback()().sessions;
+			const entries = getListCallback()().sessions;
 			expect(entries.map((entry: { state: string }) => entry.state)).toEqual(['busy', 'unknown']);
 		});
 
@@ -779,7 +629,7 @@ describe('web-server/web-server-factory', () => {
 				},
 			]);
 
-			const entries = getCallback()().sessions;
+			const entries = getListCallback()().sessions;
 			expect(
 				entries.map((e: { tabId: string; hidden: boolean; inTabOrder: boolean }) => [
 					e.tabId,
@@ -919,8 +769,7 @@ describe('web-server/web-server-factory', () => {
 					id === 'child-ai-background' ? { pid: 1 } : undefined
 				);
 				const server = createWebServerFactory(deps)();
-				const callback = (server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>).mock
-					.calls[0][0];
+				const callback = getCallback(server, 'listDesktopSessions');
 				const readSnapshot = async () =>
 					pianolaScopeSnapshotFromDesktop({ success: true, ...callback() });
 				const snapshot = await readSnapshot();
@@ -1062,8 +911,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			getAutoRunStateTracker().update('owner', state);
 			const server = createWebServerFactory(deps)();
-			const callback = (server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'listDesktopSessions');
 			expect(
 				pianolaScopeSnapshotFromDesktop({ success: true, ...callback() }).tabs[0]
 			).toMatchObject({ paused: true, busy: false });
@@ -1081,8 +929,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			deps.getProcessManager = vi.fn().mockReturnValue(null);
 			const server = createWebServerFactory(deps)();
-			const callback = (server.setListDesktopSessionsCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'listDesktopSessions');
 			const snapshot = callback();
 			expect(snapshot.sessions).toEqual([]);
 			expect(snapshot.owners).toHaveLength(1);
@@ -1120,13 +967,10 @@ describe('web-server/web-server-factory', () => {
 			},
 		];
 
-		const getCallback = () => {
+		const getHistoryCallback = () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
-			const setGetSessionHistoryCallback = server.setGetSessionHistoryCallback as ReturnType<
-				typeof vi.fn
-			>;
-			return setGetSessionHistoryCallback.mock.calls[0][0];
+			return getCallback(server, 'getSessionHistory');
 		};
 
 		it('returns null when the tab id does not match any open tab', () => {
@@ -1134,7 +978,7 @@ describe('web-server/web-server-factory', () => {
 				stockSession([{ id: 'log-1', source: 'user', text: 'hi', timestamp: 100 }])
 			);
 
-			const callback = getCallback();
+			const callback = getHistoryCallback();
 			expect(callback('tab-bogus')).toBeNull();
 		});
 
@@ -1147,7 +991,7 @@ describe('web-server/web-server-factory', () => {
 				])
 			);
 
-			const callback = getCallback();
+			const callback = getHistoryCallback();
 			const result = callback('tab-1');
 
 			expect(result).not.toBeNull();
@@ -1173,7 +1017,7 @@ describe('web-server/web-server-factory', () => {
 				])
 			);
 
-			const callback = getCallback();
+			const callback = getHistoryCallback();
 			const result = callback('tab-1', { sinceMs: 200 });
 
 			// `> sinceMs` (not `>=`) keeps the cursor exclusive so a Discord
@@ -1194,7 +1038,7 @@ describe('web-server/web-server-factory', () => {
 				])
 			);
 
-			const callback = getCallback();
+			const callback = getHistoryCallback();
 			const result = callback('tab-1', { tail: 0 });
 
 			expect(result.messages).toEqual([]);
@@ -1209,7 +1053,7 @@ describe('web-server/web-server-factory', () => {
 				])
 			);
 
-			const callback = getCallback();
+			const callback = getHistoryCallback();
 			const result = callback('tab-1', { tail: 2 });
 
 			expect(result.messages).toHaveLength(2);
@@ -1224,7 +1068,7 @@ describe('web-server/web-server-factory', () => {
 				])
 			);
 
-			const callback = getCallback();
+			const callback = getHistoryCallback();
 			const result = callback('tab-1', { tail: 99 });
 
 			expect(result.messages).toHaveLength(2);
@@ -1237,8 +1081,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setWriteCallback = server.setWriteToSessionCallback as ReturnType<typeof vi.fn>;
-			const callback = setWriteCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'writeToSession');
 
 			const result = callback('session-1', 'test data');
 
@@ -1251,8 +1094,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setWriteCallback = server.setWriteToSessionCallback as ReturnType<typeof vi.fn>;
-			const callback = setWriteCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'writeToSession');
 
 			const result = callback('non-existent-session', 'test data');
 
@@ -1263,8 +1105,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setWriteCallback = server.setWriteToSessionCallback as ReturnType<typeof vi.fn>;
-			const callback = setWriteCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'writeToSession');
 
 			callback('session-1', 'test data');
 
@@ -1295,8 +1136,7 @@ describe('web-server/web-server-factory', () => {
 		// M19: a hosted agent's host queued a forced message behind its running turn.
 		it('answers a receipt that says the host queued it with the queued item', async () => {
 			const server = createWebServerFactory(deps)();
-			const callback = (server.setExecuteCommandCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 			const pending = callback('session-1', 'work', 'ai', 'tab', true);
 			answerReceipt(true, undefined, { itemId: 'q-7', position: 2 });
 			await expect(pending).resolves.toEqual({ queued: true, itemId: 'q-7', queuePosition: 2 });
@@ -1310,8 +1150,7 @@ describe('web-server/web-server-factory', () => {
 			['a fractional position', { itemId: 'q-7', position: 1.5 }],
 		])('reads a receipt whose queued field is %s as plainly accepted', async (_label, queued) => {
 			const server = createWebServerFactory(deps)();
-			const callback = (server.setExecuteCommandCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 			const pending = callback('session-1', 'work', 'ai', 'tab', true);
 			answerReceipt(true, undefined, queued);
 			await expect(pending).resolves.toBe(true);
@@ -1319,8 +1158,7 @@ describe('web-server/web-server-factory', () => {
 
 		it('forwards the host dispatch marker and waits for the owning renderer receipt', async () => {
 			const server = createWebServerFactory(deps)();
-			const callback = (server.setExecuteCommandCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 			const pending = callback(
 				'session-1',
 				'work',
@@ -1355,8 +1193,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 
 			const result = await callback('session-1', 'test command');
 
@@ -1371,8 +1208,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 
 			const resultPromise = callback('session-1', 'test command', 'ai', 'no-such-tab');
 			answerReceipt(false, 'tab-not-found:no-such-tab');
@@ -1397,7 +1233,7 @@ describe('web-server/web-server-factory', () => {
 				vi.useFakeTimers();
 				try {
 					const server = createWebServerFactory(deps)();
-					const callback = vi.mocked(server.setExecuteCommandCallback).mock.calls[0][0];
+					const callback = getCallback(server, 'executeCommand');
 					const receipt = vi.fn();
 					const result = callback(
 						'session-1',
@@ -1427,8 +1263,7 @@ describe('web-server/web-server-factory', () => {
 				const createWebServer = createWebServerFactory(deps);
 				const server = createWebServer();
 
-				const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-				const callback = setExecuteCallback.mock.calls[0][0];
+				const callback = getCallback(server, 'executeCommand');
 
 				const resultPromise = callback('session-1', 'test command', 'ai');
 				// No renderer answer at all - an old build that ignores the receipt
@@ -1449,8 +1284,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 
 			const resultPromise = callback('session-1', 'test command', 'ai');
 			const send = mockWebContents.send as ReturnType<typeof vi.fn>;
@@ -1470,7 +1304,7 @@ describe('web-server/web-server-factory', () => {
 			vi.useFakeTimers();
 			try {
 				const server = createWebServerFactory(deps)();
-				const callback = vi.mocked(server.setExecuteCommandCallback).mock.calls[0][0];
+				const callback = getCallback(server, 'executeCommand');
 				const routing = 'consult-first' as const;
 				const result = callback(
 					'session-1',
@@ -1507,8 +1341,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setExecuteCallback = server.setExecuteCommandCallback as ReturnType<typeof vi.fn>;
-			const callback = setExecuteCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 
 			const resultPromise = callback('session-1', 'super-secret-token-do-not-leak', 'ai');
 			answerReceipt(true);
@@ -1542,8 +1375,7 @@ describe('web-server/web-server-factory', () => {
 		};
 
 		const invokeEnqueue = (server: ReturnType<ReturnType<typeof createWebServerFactory>>) => {
-			const setEnqueue = server.setEnqueueCommandCallback as ReturnType<typeof vi.fn>;
-			return setEnqueue.mock.calls[0][0]('session-1', 'wake up', 'ai', 'ghost-tab');
+			return getCallback(server, 'enqueueCommand')('session-1', 'wake up', 'ai', 'ghost-tab');
 		};
 
 		// Task 7b: the reason is what lets a dispatch callback tell "the caller's
@@ -1601,8 +1433,7 @@ describe('web-server/web-server-factory', () => {
 	describe('interruptSessionCallback behavior', () => {
 		const interruptCallback = () => {
 			const server = createWebServerFactory(deps)();
-			const setInterruptCallback = server.setInterruptSessionCallback as ReturnType<typeof vi.fn>;
-			return setInterruptCallback.mock.calls[0][0];
+			return getCallback(server, 'interruptSession');
 		};
 		/** Answer the renderer side of the `remote:interrupt` request. */
 		const answerInterrupt = (reply: unknown) => {
@@ -1685,8 +1516,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setSwitchModeCallback = server.setSwitchModeCallback as ReturnType<typeof vi.fn>;
-			const callback = setSwitchModeCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'switchMode');
 
 			const result = await callback('session-1', 'terminal');
 
@@ -1708,8 +1538,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setThemeCallback = server.setGetThemeCallback as ReturnType<typeof vi.fn>;
-			const callback = setThemeCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getTheme');
 
 			const theme = callback();
 
@@ -1730,8 +1559,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setHistoryCallback = server.setGetHistoryCallback as ReturnType<typeof vi.fn>;
-			const callback = setHistoryCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getHistory');
 
 			callback(undefined, 'session-1');
 
@@ -1749,8 +1577,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setHistoryCallback = server.setGetHistoryCallback as ReturnType<typeof vi.fn>;
-			const callback = setHistoryCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getHistory');
 
 			callback('/test/project');
 
@@ -1768,8 +1595,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
 
-			const setHistoryCallback = server.setGetHistoryCallback as ReturnType<typeof vi.fn>;
-			const callback = setHistoryCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getHistory');
 
 			callback();
 
@@ -1798,8 +1624,7 @@ describe('web-server/web-server-factory', () => {
 			}) as any;
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
-			const setImport = server.setImportMarketplacePlaybookCallback as ReturnType<typeof vi.fn>;
-			return setImport.mock.calls[0][0] as (
+			return getCallback(server, 'importMarketplacePlaybook') as (
 				sessionId: string,
 				playbookId: string,
 				targetFolderName: string
@@ -1913,8 +1738,8 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory({ ...deps, getCueStatus });
 			const server = createWebServer() as any;
 
-			expect(server.setGetCueStatusCallback).toHaveBeenCalledTimes(1);
-			const callback = server.setGetCueStatusCallback.mock.calls[0][0];
+			expect(getCallback(server, 'getCueStatus')).toBeTypeOf('function');
+			const callback = getCallback(server, 'getCueStatus');
 			await expect(callback()).resolves.toEqual({
 				enabled: false,
 				leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 42)',
@@ -1926,7 +1751,7 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory({ ...deps });
 			const server = createWebServer() as any;
 
-			const callback = server.setGetCueStatusCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueStatus');
 			await expect(callback()).resolves.toEqual({
 				enabled: false,
 				leaseBlockedReason: null,
@@ -1984,8 +1809,8 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory({ ...deps, getCueGraphData });
 			const server = createWebServer() as any;
 
-			expect(server.setGetCueSubscriptionsCallback).toHaveBeenCalledTimes(1);
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			expect(getCallback(server, 'getCueSubscriptions')).toBeTypeOf('function');
+			const callback = getCallback(server, 'getCueSubscriptions');
 
 			const all = await callback();
 			expect(getCueGraphData).toHaveBeenCalledTimes(1);
@@ -2042,7 +1867,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			const createWebServer = createWebServerFactory({ ...deps, getCueGraphData });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueSubscriptions');
 			const all = await callback();
 			expect(all).toHaveLength(2);
 			expect(all[0].id).toBe('agent-1::Pipeline A::Foo');
@@ -2069,7 +1894,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			const createWebServer = createWebServerFactory({ ...deps, getCueGraphData });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueSubscriptions');
 			const [entry] = await callback();
 			expect(entry.id).toBe('agent-1::LegacyPipe::LegacyPipe-chain-2');
 		});
@@ -2106,7 +1931,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			const createWebServer = createWebServerFactory({ ...deps, getCueGraphData });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueSubscriptions');
 			const all = await callback();
 			expect(all[0].schedule).toBe('07:00 (Mon, Wed, Fri)');
 			expect(all[1].schedule).toBe('days: Sat, Sun');
@@ -2146,7 +1971,7 @@ describe('web-server/web-server-factory', () => {
 
 			const createWebServer = createWebServerFactory({ ...deps, getCueGraphData });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueSubscriptions');
 
 			const filtered = await callback('agent-2');
 			expect(filtered).toHaveLength(1);
@@ -2196,7 +2021,7 @@ describe('web-server/web-server-factory', () => {
 				getCueSubscriptionTriggerStats,
 			});
 			const server = createWebServer() as any;
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueSubscriptions');
 
 			const all = await callback();
 			expect(all[0]).toMatchObject({
@@ -2253,7 +2078,7 @@ describe('web-server/web-server-factory', () => {
 				getCueFailureStreaks,
 			});
 			const server = createWebServer() as any;
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueSubscriptions');
 
 			const all = await callback();
 			expect(all[0]).toMatchObject({
@@ -2284,7 +2109,7 @@ describe('web-server/web-server-factory', () => {
 		it('returns [] and warns when the engine dependency is missing', async () => {
 			const createWebServer = createWebServerFactory({ ...deps, getCueGraphData: undefined });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueSubscriptionsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueSubscriptions');
 
 			const result = await callback();
 			expect(result).toEqual([]);
@@ -2308,8 +2133,8 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory({ ...deps, setCueSubscriptionEnabled });
 			const server = createWebServer() as any;
 
-			expect(server.setToggleCueSubscriptionCallback).toHaveBeenCalledTimes(1);
-			const callback = server.setToggleCueSubscriptionCallback.mock.calls[0][0];
+			expect(getCallback(server, 'toggleCueSubscription')).toBeTypeOf('function');
+			const callback = getCallback(server, 'toggleCueSubscription');
 
 			const ok = await callback('agent-1::Obsidian Daily Pipe::Digest Script', false);
 			expect(setCueSubscriptionEnabled).toHaveBeenCalledWith(
@@ -2323,7 +2148,7 @@ describe('web-server/web-server-factory', () => {
 			const setCueSubscriptionEnabled = vi.fn().mockResolvedValue(false);
 			const createWebServer = createWebServerFactory({ ...deps, setCueSubscriptionEnabled });
 			const server = createWebServer() as any;
-			const callback = server.setToggleCueSubscriptionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'toggleCueSubscription');
 
 			const ok = await callback('agent-1::P::Missing', true);
 			expect(ok).toBe(false);
@@ -2335,7 +2160,7 @@ describe('web-server/web-server-factory', () => {
 				setCueSubscriptionEnabled: undefined,
 			});
 			const server = createWebServer() as any;
-			const callback = server.setToggleCueSubscriptionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'toggleCueSubscription');
 
 			const ok = await callback('agent-1::P::Digest Script', false);
 			expect(ok).toBe(false);
@@ -2371,8 +2196,8 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory({ ...deps, getCueActivityLog });
 			const server = createWebServer() as any;
 
-			expect(server.setGetCueActivityCallback).toHaveBeenCalledTimes(1);
-			const callback = server.setGetCueActivityCallback.mock.calls[0][0];
+			expect(getCallback(server, 'getCueActivity')).toBeTypeOf('function');
+			const callback = getCallback(server, 'getCueActivity');
 
 			const entries = await callback();
 			expect(getCueActivityLog).toHaveBeenCalledTimes(1);
@@ -2403,7 +2228,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			const createWebServer = createWebServerFactory({ ...deps, getCueActivityLog });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueActivityCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueActivity');
 
 			const [entry] = await callback();
 			expect(entry.subscriptionId).toBe('agent-1::LegacyPipe::LegacyPipe-chain-2');
@@ -2419,7 +2244,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			const createWebServer = createWebServerFactory({ ...deps, getCueActivityLog });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueActivityCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueActivity');
 
 			const filtered = await callback('agent-1', 1);
 			expect(filtered).toHaveLength(1);
@@ -2434,7 +2259,7 @@ describe('web-server/web-server-factory', () => {
 			]);
 			const createWebServer = createWebServerFactory({ ...deps, getCueActivityLog });
 			const server = createWebServer() as any;
-			const callback = server.setGetCueActivityCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueActivity');
 
 			const entries = await callback();
 			expect(entries.map((e: any) => e.status)).toEqual(['failed', 'failed', 'failed']);
@@ -2449,7 +2274,7 @@ describe('web-server/web-server-factory', () => {
 				getCueActivityLog: undefined,
 			});
 			const server = createWebServer() as any;
-			const callback = server.setGetCueActivityCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getCueActivity');
 
 			const entries = await callback();
 			expect(entries).toEqual([]);
@@ -2471,7 +2296,7 @@ describe('web-server/web-server-factory', () => {
 		it('setEnqueueCommandCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setEnqueueCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'enqueueCommand');
 
 			void callback('session-1', 'do the thing', 'ai', 'tab-1');
 
@@ -2493,8 +2318,7 @@ describe('web-server/web-server-factory', () => {
 		it("setEnqueueCommandCallback forwards a Federation sender's turn overrides after the control slot", () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
-			const callback = (server.setEnqueueCommandCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'enqueueCommand');
 			const overrides = { model: 'opus', readOnly: true };
 
 			void callback(
@@ -2531,8 +2355,7 @@ describe('web-server/web-server-factory', () => {
 		it('setEnqueueCommandCallback forwards a dispatch --routing to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
-			const callback = (server.setEnqueueCommandCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'enqueueCommand');
 
 			void callback('session-1', 'tell @Backend', 'ai', 'tab-1', undefined, true, false, 'handoff');
 
@@ -2556,8 +2379,7 @@ describe('web-server/web-server-factory', () => {
 		it('setEnqueueCommandCallback forwards the dispatch-callback mark to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer();
-			const callback = (server.setEnqueueCommandCallback as ReturnType<typeof vi.fn>).mock
-				.calls[0][0];
+			const callback = getCallback(server, 'enqueueCommand');
 
 			void callback(
 				'session-1',
@@ -2589,7 +2411,7 @@ describe('web-server/web-server-factory', () => {
 		it('setListQueueCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setListQueueCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'listQueue');
 
 			void callback('session-1');
 
@@ -2603,7 +2425,7 @@ describe('web-server/web-server-factory', () => {
 		it('setRemoveQueueItemCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setRemoveQueueItemCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'removeQueueItem');
 
 			void callback('session-1', 'item-1');
 
@@ -2617,7 +2439,7 @@ describe('web-server/web-server-factory', () => {
 
 		it('setSetQueueItemPausedCallback forwards hold / resume to the renderer', () => {
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setSetQueueItemPausedCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'setQueueItemPaused');
 
 			void callback('session-1', 'item-1', true);
 
@@ -2632,7 +2454,7 @@ describe('web-server/web-server-factory', () => {
 
 		it('setSteerQueueItemCallback forwards to the renderer and validates its reply', async () => {
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setSteerQueueItemCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'steerQueueItem');
 
 			const resultPromise = callback('session-1', 'item-1');
 			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
@@ -2655,7 +2477,7 @@ describe('web-server/web-server-factory', () => {
 
 		it('setSteerQueueItemCallback reports a malformed reply as a failure, not an outcome', async () => {
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setSteerQueueItemCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'steerQueueItem');
 
 			const resultPromise = callback('session-1', 'item-1');
 			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
@@ -2686,9 +2508,9 @@ describe('web-server/web-server-factory', () => {
 				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 			const server = createWebServerFactory(deps)() as any;
 
-			void server.setSteerQueueItemCallback.mock.calls[0][0]('session-2', 'item-1');
-			void server.setRemoveQueueItemCallback.mock.calls[0][0]('session-2', 'item-2');
-			void server.setEnqueueCommandCallback.mock.calls[0][0]('session-2', 'hi', 'ai');
+			void getCallback(server, 'steerQueueItem')('session-2', 'item-1');
+			void getCallback(server, 'removeQueueItem')('session-2', 'item-2');
+			void getCallback(server, 'enqueueCommand')('session-2', 'hi', 'ai');
 
 			const channels = secondaryWebContents.send.mock.calls.map((call) => call[0]);
 			expect(channels).toEqual([
@@ -2704,7 +2526,7 @@ describe('web-server/web-server-factory', () => {
 		it('setCreateGistCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setCreateGistCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'createGist');
 
 			void callback('session-1', 'a description', true);
 
@@ -2722,7 +2544,7 @@ describe('web-server/web-server-factory', () => {
 	describe('contextOpsCallbacks', () => {
 		const contextOpCallback = () => {
 			const server = createWebServerFactory(deps)() as any;
-			return server.setTabContextOpCallback.mock.calls[0][0];
+			return getCallback(server, 'tabContextOp');
 		};
 		/** Answer the renderer side of one context-op request. */
 		const answer = (channel: string, reply: unknown, webContents = mockWebContents) => {
@@ -2822,13 +2644,13 @@ describe('web-server/web-server-factory', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
 
-			expect(server.setGetUsageDashboardCallback).not.toHaveBeenCalled();
+			expect(getCallback(server, 'getUsageDashboard')).toBeUndefined();
 		});
 
 		it('setGetAchievementsCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetAchievementsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getAchievements');
 
 			void callback();
 
@@ -2843,7 +2665,7 @@ describe('web-server/web-server-factory', () => {
 		it('setConfigureAutoRunCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setConfigureAutoRunCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'configureAutoRun');
 
 			void callback('session-1', { enabled: true });
 
@@ -2858,7 +2680,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGetAutoRunDocsCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetAutoRunDocsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getAutoRunDocs');
 
 			void callback('session-1');
 
@@ -2872,7 +2694,7 @@ describe('web-server/web-server-factory', () => {
 		it('setSaveAutoRunDocCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setSaveAutoRunDocCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'saveAutoRunDoc');
 
 			void callback('session-1', 'doc.md', 'content');
 
@@ -2890,7 +2712,7 @@ describe('web-server/web-server-factory', () => {
 		it('setCreateSessionCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setCreateSessionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'createSession');
 
 			// No reply is sent here, so the create ends unconfirmed a minute on.
 			callback('name', 'claude-code', '/cwd', null, {}).catch(() => {});
@@ -2911,7 +2733,7 @@ describe('web-server/web-server-factory', () => {
 		// reply that never comes can still name the agent to look for.
 		it('setCreateSessionCallback picks the new agent id, over one the client sent', () => {
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setCreateSessionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'createSession');
 
 			callback('name', 'claude-code', '/cwd', null, { newAgentId: 'client-chosen' }).catch(
 				() => {}
@@ -2928,7 +2750,7 @@ describe('web-server/web-server-factory', () => {
 
 		it('setCreateSessionCallback answers with what the renderer reports', async () => {
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setCreateSessionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'createSession');
 
 			const result = callback('name', 'claude-code', '/cwd', null, {});
 			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
@@ -2949,7 +2771,7 @@ describe('web-server/web-server-factory', () => {
 			vi.useFakeTimers();
 			try {
 				const server = createWebServerFactory(deps)() as any;
-				const callback = server.setCreateSessionCallback.mock.calls[0][0];
+				const callback = getCallback(server, 'createSession');
 				const settled = vi.fn();
 				const result = callback('name', 'claude-code', '/cwd', null, {});
 				result.then(settled, settled);
@@ -2975,7 +2797,7 @@ describe('web-server/web-server-factory', () => {
 			vi.useFakeTimers();
 			try {
 				const server = createWebServerFactory(deps)() as any;
-				const callback = server.setCreateWorktreeSessionCallback.mock.calls[0][0];
+				const callback = getCallback(server, 'createWorktreeSession');
 				const settled = vi.fn();
 				const result = callback('parent-1', { branchName: 'feature/x' });
 				result.then(settled, settled);
@@ -3001,7 +2823,7 @@ describe('web-server/web-server-factory', () => {
 		it('setCreateSessionCallback forwards the background flag', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setCreateSessionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'createSession');
 
 			callback('name', 'claude-code', '/cwd', null, {}, true).catch(() => {});
 
@@ -3020,7 +2842,7 @@ describe('web-server/web-server-factory', () => {
 		it('setUpdateSessionConfigCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setUpdateSessionConfigCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'updateSessionConfig');
 
 			void callback('session-1', { nudge: 'be careful' });
 
@@ -3037,7 +2859,7 @@ describe('web-server/web-server-factory', () => {
 				vi.useFakeTimers();
 				try {
 					const server = createWebServerFactory(deps)() as any;
-					const callback = server.setUpdateSessionConfigCallback.mock.calls[0][0];
+					const callback = getCallback(server, 'updateSessionConfig');
 					const completed = vi.fn();
 					const resultPromise = callback('session-1', patch);
 					void resultPromise.then(completed);
@@ -3066,7 +2888,7 @@ describe('web-server/web-server-factory', () => {
 			vi.useFakeTimers();
 			try {
 				const server = createWebServerFactory(deps)() as any;
-				const callback = server.setUpdateSessionConfigCallback.mock.calls[0][0];
+				const callback = getCallback(server, 'updateSessionConfig');
 				const resultPromise = callback('session-1', { toolType: 'codex' });
 				const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
 					(call) => call[0] === 'remote:updateSessionConfig'
@@ -3087,7 +2909,7 @@ describe('web-server/web-server-factory', () => {
 			vi.useFakeTimers();
 			try {
 				const server = createWebServerFactory(deps)() as any;
-				const callback = server.setUpdateSessionConfigCallback.mock.calls[0][0];
+				const callback = getCallback(server, 'updateSessionConfig');
 				const resultPromise = callback('session-1', { nudge: 'be careful' });
 				await vi.advanceTimersByTimeAsync(5000);
 				await expect(resultPromise).resolves.toMatchObject({
@@ -3105,7 +2927,7 @@ describe('web-server/web-server-factory', () => {
 		it('setCreateGroupCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setCreateGroupCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'createGroup');
 
 			void callback('My Group', '🚀', null, { emoji: '🚀', color: '#EF4444' });
 
@@ -3122,7 +2944,7 @@ describe('web-server/web-server-factory', () => {
 		it('setCreateGroupCallback sends an empty appearance when none was requested', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setCreateGroupCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'createGroup');
 
 			void callback('My Group', undefined, undefined);
 
@@ -3139,7 +2961,7 @@ describe('web-server/web-server-factory', () => {
 		it('setUpdateGroupCallback forwards the update to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setUpdateGroupCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'updateGroup');
 
 			void callback('group-1', { icon: 'rocket', clear: ['color'] });
 
@@ -3154,7 +2976,7 @@ describe('web-server/web-server-factory', () => {
 		it('setMoveSessionToGroupCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setMoveSessionToGroupCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'moveSessionToGroup');
 
 			void callback('session-1', 'group-1');
 
@@ -3171,7 +2993,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGetGitStatusCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetGitStatusCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getGitStatus');
 
 			void callback('session-1');
 
@@ -3185,7 +3007,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGetGitDiffCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetGitDiffCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getGitDiff');
 
 			void callback('session-1', 'file.ts');
 
@@ -3200,7 +3022,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGetGitBranchesForSessionCallback throws when the session is not found', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetGitBranchesForSessionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getGitBranchesForSession');
 
 			// Proves the real (not silently-dropped) implementation runs: the
 			// registered callback does a real sessionsStore lookup and throws
@@ -3214,7 +3036,7 @@ describe('web-server/web-server-factory', () => {
 		it('setStartGroupChatCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setStartGroupChatCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'startGroupChat');
 
 			const options = { moderatorAgentId: 'claude-code', message: 'kick off' };
 			void callback('topic', ['agent-1', 'agent-2'], options);
@@ -3231,7 +3053,7 @@ describe('web-server/web-server-factory', () => {
 		it('setSendGroupChatMessageCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setSendGroupChatMessageCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'sendGroupChatMessage');
 
 			void callback('chat-1', 'hello');
 
@@ -3246,7 +3068,7 @@ describe('web-server/web-server-factory', () => {
 		it('setSteerGroupChatCallback answers in main: an item id steers the queued item', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setSteerGroupChatCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'steerGroupChat');
 
 			await expect(callback('chat-1', { itemId: 'item-1' })).resolves.toMatchObject({
 				outcome: 'delivered',
@@ -3259,7 +3081,7 @@ describe('web-server/web-server-factory', () => {
 		it('setSteerGroupChatCallback steers new text, read-only when asked', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setSteerGroupChatCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'steerGroupChat');
 
 			await expect(
 				callback('chat-1', { message: 'also docs', readOnly: true })
@@ -3271,7 +3093,7 @@ describe('web-server/web-server-factory', () => {
 		it('setEditGroupChatQueuedItemCallback edits the text in main, keeping the images', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setEditGroupChatQueuedItemCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'editGroupChatQueuedItem');
 
 			await expect(callback('chat-1', 'item-1', 'new text')).resolves.toEqual({ outcome: 'saved' });
 			expect(editQueuedItem).toHaveBeenCalledWith('chat-1', 'item-1', { text: 'new text' });
@@ -3281,7 +3103,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGroupChatWorkflowCallback answers in main with the Stage Strip function', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGroupChatWorkflowCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'groupChatWorkflow');
 
 			await expect(callback('chat-1', 'cancel')).resolves.toEqual({ ok: true, run: null });
 			expect(runDesktopGroupChatWorkflowAction).toHaveBeenCalledWith('chat-1', 'cancel');
@@ -3293,7 +3115,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGenerateDirectorNotesSynopsisCallback runs the real implementation', async () => {
 			const createWebServer = createWebServerFactory({ ...deps, getProcessManager: () => null });
 			const server = createWebServer() as any;
-			const callback = server.setGenerateDirectorNotesSynopsisCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'generateDirectorNotesSynopsis');
 
 			// Proves the real implementation runs (checks processManager and
 			// returns its own specific error shape) rather than silently
@@ -3312,7 +3134,7 @@ describe('web-server/web-server-factory', () => {
 		it('setStopAutoRunCallback forwards to the renderer', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setStopAutoRunCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'stopAutoRun');
 
 			void callback('session-1');
 
@@ -3322,7 +3144,7 @@ describe('web-server/web-server-factory', () => {
 		it('setResetAutoRunDocTasksCallback forwards to the renderer via the shared remoteRequest', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setResetAutoRunDocTasksCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'resetAutoRunDocTasks');
 
 			void callback('session-1', 'doc.md');
 
@@ -3339,7 +3161,7 @@ describe('web-server/web-server-factory', () => {
 		it('forwards the request to the renderer and waits on a response channel', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setAutoRunSteeringCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'autoRunSteeringCommand');
 			const request = { action: 'send', sessionId: 'session-1', text: 'use the v3 endpoint' };
 
 			void callback(request);
@@ -3356,7 +3178,7 @@ describe('web-server/web-server-factory', () => {
 		it('answers with a failure when no window is available', async () => {
 			const createWebServer = createWebServerFactory({ ...deps, getMainWindow: () => null });
 			const server = createWebServer() as any;
-			const callback = server.setAutoRunSteeringCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'autoRunSteeringCommand');
 
 			await expect(callback({ action: 'list', sessionId: 'session-1' })).resolves.toEqual({
 				success: false,
@@ -3369,7 +3191,7 @@ describe('web-server/web-server-factory', () => {
 		it('forwards the request to the renderer and waits on a response channel', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setDiffReviewCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'diffReviewCommand');
 			const request = { action: 'list', sessionId: 'session-1' };
 
 			void callback(request);
@@ -3384,7 +3206,7 @@ describe('web-server/web-server-factory', () => {
 		it('answers with a failure when no window is available', async () => {
 			const createWebServer = createWebServerFactory({ ...deps, getMainWindow: () => null });
 			const server = createWebServer() as any;
-			const callback = server.setDiffReviewCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'diffReviewCommand');
 
 			await expect(callback({ action: 'list', sessionId: 'session-1' })).resolves.toEqual({
 				success: false,
@@ -3397,8 +3219,8 @@ describe('web-server/web-server-factory', () => {
 		it('is registered, and resolves a Coworking id before it reaches the renderer', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			expect(server.setBrowserViewportCallback).toHaveBeenCalledTimes(1);
-			const callback = server.setBrowserViewportCallback.mock.calls[0][0];
+			expect(getCallback(server, 'browserViewport')).toBeTypeOf('function');
+			const callback = getCallback(server, 'browserViewport');
 
 			// No tab of this agent carries that Coworking id, so the op never goes out.
 			const result = await callback({ sessionId: 'session-1', tab: 'browser:42', preset: 'phone' });
@@ -3413,7 +3235,7 @@ describe('web-server/web-server-factory', () => {
 		it('forwards the request to the renderer and waits on a response channel', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setDesignPickCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'designPickCommand');
 			const request = { action: 'remove', sessionId: 'session-1', pickId: 'pick-1' };
 
 			void callback(request);
@@ -3428,7 +3250,7 @@ describe('web-server/web-server-factory', () => {
 		it('answers with a failure when no window is available', async () => {
 			const createWebServer = createWebServerFactory({ ...deps, getMainWindow: () => null });
 			const server = createWebServer() as any;
-			const callback = server.setDesignPickCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'designPickCommand');
 
 			await expect(callback({ action: 'list', sessionId: 'session-1' })).resolves.toEqual({
 				success: false,
@@ -3441,7 +3263,7 @@ describe('web-server/web-server-factory', () => {
 		it('setListPlaybooksCallback forwards to the renderer via the shared remoteRequest', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setListPlaybooksCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'listPlaybooks');
 
 			void callback('session-1');
 
@@ -3455,7 +3277,7 @@ describe('web-server/web-server-factory', () => {
 		it('setDeletePlaybookCallback forwards to the renderer via the shared remoteRequest', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setDeletePlaybookCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'deletePlaybook');
 
 			void callback('session-1', 'playbook-1');
 
@@ -3472,7 +3294,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGetSettingsCallback returns exactly buildWebSettingsSnapshot(settingsStore), so the read and broadcast paths can never silently drift apart', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetSettingsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getSettings');
 
 			const settings = callback();
 
@@ -3482,7 +3304,7 @@ describe('web-server/web-server-factory', () => {
 		it('setSetSettingCallback broadcasts via the live server instance on success - the one callback in this file that closes over `server` at call time, not just registration time', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setSetSettingCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'setSetting');
 
 			const resultPromise = callback('fontSize', 16);
 
@@ -3505,7 +3327,7 @@ describe('web-server/web-server-factory', () => {
 		it('setSetSettingCallback does NOT broadcast when the renderer reports failure', async () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setSetSettingCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'setSetting');
 
 			const resultPromise = callback('fontSize', 16);
 			const request = (mockWebContents.send as ReturnType<typeof vi.fn>).mock.calls.find(
@@ -3524,7 +3346,7 @@ describe('web-server/web-server-factory', () => {
 		it('setGetGroupsCallback derives sessionIds from the sessions store', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setGetGroupsCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'getGroups');
 
 			const groups = callback();
 
@@ -3552,7 +3374,7 @@ describe('web-server/web-server-factory', () => {
 				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setSelectSessionCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'selectSession');
 
 			await expect(callback('session-in-secondary-window', undefined, true)).resolves.toBe(false);
 			expect(show).not.toHaveBeenCalled();
@@ -3574,7 +3396,7 @@ describe('web-server/web-server-factory', () => {
 				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setExecuteCommandCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'executeCommand');
 			const resultPromise = callback('session-in-secondary-window', 'hello owner', 'ai', 'tab-1');
 
 			expect(mockWebContents.send).not.toHaveBeenCalledWith(
@@ -3628,7 +3450,7 @@ describe('web-server/web-server-factory', () => {
 
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setNewTabCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'newTab');
 			const resultPromise = callback('session-in-secondary-window');
 
 			expect(mockWebContents.send).not.toHaveBeenCalledWith(
@@ -3654,7 +3476,7 @@ describe('web-server/web-server-factory', () => {
 
 			await expect(resultPromise).resolves.toEqual({ tabId: 'new-tab' });
 
-			const closeCallback = server.setCloseTabCallback.mock.calls[0][0];
+			const closeCallback = getCallback(server, 'closeTab');
 			const closePromise = closeCallback('session-in-secondary-window', 'new-tab');
 			const closeChannel = vi
 				.mocked(secondaryWebContents.send)
@@ -3680,7 +3502,7 @@ describe('web-server/web-server-factory', () => {
 		it('setNewTabCallback mints a distinct response channel per call, so overlapping requests cannot collide', () => {
 			const createWebServer = createWebServerFactory(deps);
 			const server = createWebServer() as any;
-			const callback = server.setNewTabCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'newTab');
 
 			void callback('session-1');
 			void callback('session-1');
@@ -3707,7 +3529,7 @@ describe('web-server/web-server-factory', () => {
 				.mockReturnValue(secondaryWindow as unknown as BrowserWindow);
 
 			const server = createWebServerFactory(deps)() as any;
-			const callback = server.setOpenDocumentGraphCallback.mock.calls[0][0];
+			const callback = getCallback(server, 'openDocumentGraph');
 			const params = {
 				sessionId: 'session-in-secondary-window',
 				files: ['/repo/README.md'],

@@ -20,7 +20,7 @@ import { useAuthOutageStore } from '../../../renderer/stores/authOutageStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import type { Session, AITab, AgentError } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { getInputBroadcastOriginId } from '../../../renderer/utils/ids';
 
 // ============================================================================
@@ -38,14 +38,7 @@ function createMockTab(overrides: Partial<AITab> = {}): AITab {
 // Thin wrapper: pre-populates a base AI tab so agent listeners have a
 // target tab for streaming events.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	const baseTab = createMockTab();
-	return baseCreateMockSession({
-		isGitRepo: true,
-		aiTabs: [baseTab],
-		activeTabId: baseTab.id,
-		unifiedTabOrder: [{ type: 'ai' as const, id: baseTab.id }],
-		...overrides,
-	});
+	return createMockSessionWithTab({ isGitRepo: true, ...overrides });
 }
 
 // ============================================================================
@@ -207,26 +200,10 @@ beforeEach(() => {
 	});
 	useModalStore.getState().closeAll();
 
-	// Mock window.maestro
+	// Wire custom listener-capturing process mock onto global window.maestro
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: mockProcess,
-		agentError: {
-			clearError: vi.fn().mockResolvedValue(undefined),
-		},
-		agentSessions: {
-			registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
-		},
-		stats: {
-			recordQuery: vi.fn().mockResolvedValue(undefined),
-		},
-		logger: {
-			log: vi.fn(),
-		},
-		agents: {
-			detect: vi.fn().mockResolvedValue([]),
-			get: vi.fn().mockResolvedValue(null),
-		},
 	};
 });
 

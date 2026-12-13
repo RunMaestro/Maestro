@@ -39,26 +39,12 @@ vi.mock('fs', async (importOriginal) => {
 	return { ...actual, writeFileSync: vi.fn() };
 });
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		spawn: (...args: unknown[]) => mockSpawn(...args),
-		default: {
-			...actual,
-			spawn: (...args: unknown[]) => mockSpawn(...args),
-		},
-	};
-});
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../../helpers/mockChildProcess')).createPartialChildProcessMock(
+		importOriginal,
+		{ spawn: (...args: unknown[]) => mockSpawn(...args) }
+	)
+);
 
 vi.mock('../../../../main/parsers', () => ({
 	createOutputParser: vi.fn(() => ({

@@ -30,15 +30,18 @@ import {
 	PenLine,
 	X,
 	Keyboard,
-	Brain,
 	Square,
 	Users,
 } from 'lucide-react';
 import type { Session, StagedDesignPick, Theme } from '../../types';
 import { WizardPill } from './WizardPill';
 import { DesignPickChips } from '../InputArea/components/DesignPickChips';
-import { WizardConfidenceGauge } from './WizardConfidenceGauge';
-import { WizardExitConfirmDialog } from './WizardExitConfirmDialog';
+import { WizardConfidenceIndicator } from '../Wizard/shared/WizardConfidenceIndicator';
+import { WizardExitConfirmModal } from '../Wizard/shared/WizardExitConfirmModal';
+import {
+	WizardAutoResizeTextarea,
+	WizardThinkingToggle,
+} from '../Wizard/shared/WizardComposerControls';
 import {
 	formatShortcutKeys,
 	formatEnterToSend,
@@ -48,7 +51,6 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { closeTab } from '../../utils/tabHelpers';
 import { displayImageSrc } from '../../utils/sessionImageSrc';
-import { useAutosizeTextarea } from '../../hooks/ui/useAutosizeTextarea';
 import { isImeComposing } from '../../utils/ime';
 
 /** Height cap for the wizard composer; past it the textarea scrolls. */
@@ -172,14 +174,6 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	// State for exit confirmation dialog
 	const [showExitConfirm, setShowExitConfirm] = useState(false);
-
-	// Auto-resize the textarea to fit its content, keeping the caret visible once
-	// the composer is tall enough to scroll.
-	useAutosizeTextarea({
-		textareaRef: inputRef,
-		value: inputValue,
-		maxHeight: WIZARD_TEXTAREA_MAX_HEIGHT,
-	});
 
 	// Auto-focus input on mount (this component only renders when wizard is active)
 	useEffect(() => {
@@ -339,31 +333,22 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 								isThinking={isBusy}
 								isInitializing={isInitializing}
 							/>
-							<WizardConfidenceGauge confidence={confidence} theme={theme} />
+							<WizardConfidenceIndicator confidence={confidence} theme={theme} variant="compact" />
 						</div>
 
 						<div className="flex items-start">
-							<textarea
-								ref={inputRef}
+							<WizardAutoResizeTextarea
+								textareaRef={inputRef}
 								className="flex-1 bg-transparent text-sm outline-none px-3 pt-3 pr-3 resize-none min-h-[2.5rem] scrollbar-thin"
-								style={{
-									color: theme.colors.textMain,
-									maxHeight: `${WIZARD_TEXTAREA_MAX_HEIGHT}px`,
-								}}
+								style={{ color: theme.colors.textMain }}
 								placeholder="Tell the wizard about your project..."
 								value={inputValue}
 								onFocus={onInputFocus}
 								onBlur={onInputBlur}
-								onChange={(e) => {
-									// Auto-grow is owned by useAutosizeTextarea above: it runs on the
-									// committed value, so dictation and other programmatic edits resize
-									// too, and it keeps the caret in view instead of scrolling back to
-									// the top on every keystroke.
-									setInputValue(e.target.value);
-								}}
+								onValueChange={setInputValue}
 								onKeyDown={handleEscapeKey}
 								onPaste={handlePaste}
-								rows={1}
+								maxHeight={WIZARD_TEXTAREA_MAX_HEIGHT}
 							/>
 						</div>
 
@@ -446,19 +431,13 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 								)}
 								{/* Show Thinking toggle - when on, shows raw AI thinking instead of filler phrases */}
 								{!isTerminalMode && onToggleShowThinking && (
-									<button
-										onClick={onToggleShowThinking}
-										className={`flex items-center gap-1 text-2xs px-2 py-1 rounded hover:bg-white/5 transition-opacity ${
-											showThinking ? 'opacity-100' : 'opacity-50 hover:opacity-100'
-										}`}
-										title={
-											showThinking ? 'Hide AI thinking (show filler messages)' : 'Show AI thinking'
-										}
-										style={showThinking ? { color: theme.colors.accent } : undefined}
-									>
-										<Brain className="w-3 h-3" />
-										<span>{showThinking ? 'Thinking' : 'Thinking'}</span>
-									</button>
+									<WizardThinkingToggle
+										theme={theme}
+										showThinking={showThinking}
+										onToggle={onToggleShowThinking}
+										className="text-2xs"
+										style={!showThinking ? { color: undefined } : undefined}
+									/>
 								)}
 								<button
 									onClick={() => setEnterToSend(!enterToSend)}
@@ -532,7 +511,8 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 
 			{/* Exit confirmation dialog */}
 			{showExitConfirm && (
-				<WizardExitConfirmDialog
+				<WizardExitConfirmModal
+					variant="inline"
 					theme={theme}
 					willCloseTab={exitWillCloseTab}
 					onConfirm={handleConfirmExit}

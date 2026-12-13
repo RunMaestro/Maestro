@@ -23,23 +23,7 @@ vi.mock('electron', () => ({
 }));
 
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-	},
-}));
-
-// Mock the logger
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../helpers/mockFs')).createMockFsPromises());
 
 /** Create a Node.js-style ENOENT error with .code property */
 function enoent(): NodeJS.ErrnoException {

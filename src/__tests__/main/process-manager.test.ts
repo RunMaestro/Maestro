@@ -25,16 +25,6 @@ vi.mock('child_process', async (importOriginal) => {
 	return { ...actual, execFile: mockExecFile, execFileSync: mockExecFileSync };
 });
 
-// Mock logger to avoid any side effects
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock platform detection - delegates to process.platform by default so
 // pre-existing tests that override process.platform still work. Kill-method
 // tests override via mockReturnValueOnce / mockReturnValue.

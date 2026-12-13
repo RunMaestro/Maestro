@@ -73,23 +73,23 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 					/>
 				)}
 				<span
-					className={`truncate ${summary.hasRunning ? 'studio-shimmer font-medium' : ''}`}
+					className={`truncate ${summary.hasRunning && !open ? 'studio-shimmer font-medium' : ''}`}
 					data-studio-turn-activity-label
 				>
-					{summary.label}
+					{open && summary.hasRunning
+						? summary.onlyThinking
+							? 'Thinking'
+							: `${summary.stepCount} steps`
+						: summary.label}
 				</span>
 				{summary.facts.length > 0 && (
-					<>
-						<span aria-hidden="true" style={{ color: theme.colors.textDim }}>
-							·
-						</span>
-						<span
-							className="text-2xs font-medium shrink-0 tabular-nums"
-							style={{ color: theme.colors.error }}
-						>
-							{summary.facts.join(' · ')}
-						</span>
-					</>
+					<span
+						className="text-2xs font-medium shrink-0 tabular-nums"
+						style={{ color: theme.colors.error }}
+					>
+						<span aria-hidden="true">· </span>
+						{summary.facts.join(' · ')}
+					</span>
 				)}
 				<ChevronRight
 					className="w-3.5 h-3.5 shrink-0 transition-transform"

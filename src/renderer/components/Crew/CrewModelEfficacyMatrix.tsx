@@ -40,7 +40,7 @@ import type {
 } from '../../../shared/crew/types';
 import type { CrewWorkDomainMeta } from '../../../shared/crew/constants';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
-import { getColorBlindHeatmapColor } from '../../constants/colorblindPalettes';
+import { COLORBLIND_HEATMAP_SCALE } from '../../constants/colorblindPalettes';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
@@ -283,11 +283,11 @@ export function CrewModelEfficacyMatrix({
 
 			if (colorBlindMode) {
 				if (tone === 'high') {
-					bg = transparentize(getColorBlindHeatmapColor(4), theme.colors.bgMain, 0.34);
-					borderColor = getColorBlindHeatmapColor(3);
+					bg = transparentize(COLORBLIND_HEATMAP_SCALE[4], theme.colors.bgMain, 0.34);
+					borderColor = COLORBLIND_HEATMAP_SCALE[3];
 				} else if (tone === 'mid') {
-					bg = transparentize(getColorBlindHeatmapColor(2), theme.colors.bgMain, 0.28);
-					borderColor = getColorBlindHeatmapColor(2);
+					bg = transparentize(COLORBLIND_HEATMAP_SCALE[2], theme.colors.bgMain, 0.28);
+					borderColor = COLORBLIND_HEATMAP_SCALE[2];
 				} else if (tone === 'low') {
 					bg = transparentize(errorColor, theme.colors.bgMain, 0.22);
 					borderColor = errorColor;

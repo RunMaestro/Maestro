@@ -98,16 +98,6 @@ vi.mock('../../../../main/agent-detector', () => ({
 	AgentDetector: vi.fn(),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fan-out so we can assert push events reach web
 // clients through safeSend, independently of the Electron renderer's liveness.
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({

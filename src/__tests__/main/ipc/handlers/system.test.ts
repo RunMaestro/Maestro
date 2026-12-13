@@ -27,28 +27,6 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-		getLogs: vi.fn(),
-		clearLogs: vi.fn(),
-		setLogLevel: vi.fn(),
-		getLogLevel: vi.fn(),
-		setMaxLogBuffer: vi.fn(),
-		getMaxLogBuffer: vi.fn(),
-		getLogFilePath: vi.fn(),
-		isFileLoggingEnabled: vi.fn(),
-		enableFileLogging: vi.fn(),
-		on: vi.fn(),
-	},
-}));
-
 // Mock shell detector
 vi.mock('../../../../main/utils/shellDetector', () => ({
 	detectShells: vi.fn(),
@@ -62,9 +40,6 @@ vi.mock('../../../../main/utils/cliDetection', () => ({
 // Mock execFile utility
 vi.mock('../../../../shared/maestro-lib/launch/getShellPath', () => ({
 	peekShellPath: vi.fn(() => '/opt/homebrew/bin:/usr/bin:/bin'),
-}));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
 }));
 vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),

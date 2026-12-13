@@ -44,16 +44,6 @@ vi.mock('../../../../main/stores', () => ({
 	getSettingsStore: () => ({ get: () => undefined }),
 }));
 
-// Mock the logger to keep the suite quiet.
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the synopsis-only dependencies so importing the handler module is cheap.
 // getRichOverviewStats never touches these, but registerDirectorNotesHandlers
 // registers every handler, and director-notes.ts imports them at module top.

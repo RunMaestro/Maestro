@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import type { Theme } from '../../types';
+import { CuePolicyTierBadge, CueStatusBanner } from '../CueModal/shared';
 
 export interface PolicyDiagnosticBarProps {
 	theme: Theme;
@@ -64,36 +65,33 @@ function PolicyDiagnosticBarInner({
 
 	if (error) {
 		return (
-			<div
+			<CueStatusBanner
+				theme={theme}
+				tone="error"
 				role="alert"
-				className="px-4 py-2 text-xs flex items-center justify-between gap-2 border-b shrink-0"
-				style={{
-					backgroundColor: `${theme.colors.error}15`,
-					borderColor: `${theme.colors.error}60`,
-					color: theme.colors.error,
-				}}
-				data-testid="policy-diagnostic-bar-error"
+				icon={<ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />}
+				className="px-4 py-2 text-xs rounded-none border-0 border-b shrink-0"
+				testId="policy-diagnostic-bar-error"
+				action={
+					onRetry ? (
+						<button
+							type="button"
+							onClick={onRetry}
+							className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium shrink-0 cursor-pointer"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: `${theme.colors.error}60`,
+								color: theme.colors.error,
+							}}
+						>
+							<RefreshCw className="w-3 h-3" />
+							Retry
+						</button>
+					) : undefined
+				}
 			>
-				<div className="flex items-center gap-2 min-w-0">
-					<ShieldOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-					<span className="truncate">Could not verify safety rules: {error}</span>
-				</div>
-				{onRetry && (
-					<button
-						type="button"
-						onClick={onRetry}
-						className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium shrink-0 cursor-pointer"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: `${theme.colors.error}60`,
-							color: theme.colors.error,
-						}}
-					>
-						<RefreshCw className="w-3 h-3" />
-						Retry
-					</button>
-				)}
-			</div>
+				<span className="truncate block">Could not verify safety rules: {error}</span>
+			</CueStatusBanner>
 		);
 	}
 
@@ -217,15 +215,6 @@ function PolicyDiagnosticBarInner({
 					data-testid="policy-diagnostic-bar-list"
 				>
 					{violations.map((v, idx) => {
-						const color = v.tier === 0 || v.tier === 3 ? theme.colors.error : theme.colors.warning;
-						const badge =
-							v.tier === 0
-								? 'HARD FLOOR'
-								: v.tier === 3
-									? 'CRITICAL'
-									: v.tier === 2
-										? 'HIGH RISK'
-										: 'GUARDRAIL';
 						return (
 							<div
 								key={`${v.policyId}:${v.nodeKey ?? idx}:${v.message}`}
@@ -237,12 +226,7 @@ function PolicyDiagnosticBarInner({
 							>
 								<div className="min-w-0 flex-1 space-y-0.5">
 									<div className="flex flex-wrap items-center gap-1.5">
-										<span
-											className="px-1.5 py-0.5 rounded text-2xs font-bold"
-											style={{ backgroundColor: `${color}18`, color }}
-										>
-											{badge}
-										</span>
+										<CuePolicyTierBadge tier={v.tier} theme={theme} showIcon={false} />
 										<span className="font-mono text-2xs" style={{ color: theme.colors.textDim }}>
 											{v.policyId}
 										</span>

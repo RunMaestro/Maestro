@@ -5,7 +5,6 @@
  * while its feature is on - an off Encore Feature has nothing to configure.
  */
 
-import { useSettingsValues } from '../../../../hooks/settings/useSettings';
 import type { EncoreFeatureFlags } from '../../../../types';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import { CoworkingSetup } from '../../CoworkingSetup';
@@ -23,133 +22,12 @@ import {
 	ThroughputGaugeSection,
 	UsageStatsSection,
 } from './components';
-import {
-	useCueSettingsState,
-	useDirectorNotesAgentState,
-	useSymphonyRegistryState,
-	useWakatimeSettingsState,
-} from './hooks';
-import type { StatsTimeRange } from './types';
-
-function UsageStats({ theme, isOpen }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	const wakatimeState = useWakatimeSettingsState({
-		isOpen,
-		wakatimeEnabled: settings.wakatimeEnabled,
-		wakatimeApiKey: settings.wakatimeApiKey,
-		setWakatimeApiKey: settings.setWakatimeApiKey,
-	});
-	return (
-		<UsageStatsSection
-			theme={theme}
-			defaultStatsTimeRange={settings.defaultStatsTimeRange as StatsTimeRange}
-			setDefaultStatsTimeRange={settings.setDefaultStatsTimeRange}
-			wakatimeEnabled={settings.wakatimeEnabled}
-			setWakatimeEnabled={settings.setWakatimeEnabled}
-			wakatimeApiKey={settings.wakatimeApiKey}
-			wakatimeDetailedTracking={settings.wakatimeDetailedTracking}
-			setWakatimeDetailedTracking={settings.setWakatimeDetailedTracking}
-			wakatimeState={wakatimeState}
-		/>
-	);
-}
-
-function SymphonyRegistry({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	const registryState = useSymphonyRegistryState({
-		symphonyRegistryUrls: settings.symphonyRegistryUrls,
-		setSymphonyRegistryUrls: settings.setSymphonyRegistryUrls,
-	});
-	return (
-		<SymphonyRegistrySection
-			theme={theme}
-			symphonyRegistryUrls={settings.symphonyRegistryUrls}
-			registryState={registryState}
-		/>
-	);
-}
-
-function CueSettings({ theme, isOpen }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	const cueState = useCueSettingsState({
-		isOpen,
-		maestroCueEnabled: settings.encoreFeatures.maestroCue,
-	});
-	return <CueSettingsSection theme={theme} cueState={cueState} />;
-}
-
-function DirectorNotes({ theme, isOpen }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	const directorNotesAgentState = useDirectorNotesAgentState({
-		isOpen,
-		directorNotesEnabled: settings.encoreFeatures.directorNotes,
-		directorNotesSettings: settings.directorNotesSettings,
-		setDirectorNotesSettings: settings.setDirectorNotesSettings,
-	});
-	return (
-		<DirectorNotesSection
-			theme={theme}
-			directorNotesSettings={settings.directorNotesSettings}
-			setDirectorNotesSettings={settings.setDirectorNotesSettings}
-			directorNotesAgentState={directorNotesAgentState}
-		/>
-	);
-}
 
 function Coworking({ theme }: SettingsSectionProps) {
 	return (
 		<div data-setting-id="encore-coworking">
 			<CoworkingSetup theme={theme} />
 		</div>
-	);
-}
-
-function Pianola({ theme }: SettingsSectionProps) {
-	return <PianolaSection theme={theme} />;
-}
-
-function ComputerHistory({ theme }: SettingsSectionProps) {
-	return <ComputerHistorySection theme={theme} />;
-}
-
-function MaestroRun({ theme }: SettingsSectionProps) {
-	return <MaestroRunSection theme={theme} />;
-}
-
-function QuickChat({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<QuickChatSection
-			theme={theme}
-			quickChatSettings={settings.quickChatSettings}
-			setQuickChatSettings={settings.setQuickChatSettings}
-		/>
-	);
-}
-
-function ThroughputGauge({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<ThroughputGaugeSection
-			theme={theme}
-			throughputGaugeSettings={settings.throughputGaugeSettings}
-			setThroughputGaugeSettings={settings.setThroughputGaugeSettings}
-		/>
-	);
-}
-
-function Dataview({ theme }: SettingsSectionProps) {
-	return <DataviewSection theme={theme} />;
-}
-
-function OmpWorkbench({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<OmpWorkbenchSection
-			theme={theme}
-			ompWorkbenchSettings={settings.ompWorkbenchSettings}
-			setOmpWorkbenchSettings={settings.setOmpWorkbenchSettings}
-		/>
 	);
 }
 
@@ -181,10 +59,10 @@ function CrewSettings({ theme, isOpen }: SettingsSectionProps) {
  * back to their own affordance.
  */
 export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
-	encoreSection('pianola', ['encore-pianola-auto-fix'], Pianola),
-	encoreSection('usageStats', ['encore-usage-stats'], UsageStats),
-	encoreSection('symphony', ['encore-symphony'], SymphonyRegistry),
-	encoreSection('maestroCue', ['encore-cue', 'encore-cue-command-lane'], CueSettings),
+	encoreSection('pianola', ['encore-pianola-auto-fix'], PianolaSection),
+	encoreSection('usageStats', ['encore-usage-stats'], UsageStatsSection),
+	encoreSection('symphony', ['encore-symphony'], SymphonyRegistrySection),
+	encoreSection('maestroCue', ['encore-cue', 'encore-cue-command-lane'], CueSettingsSection),
 	encoreSection(
 		'directorNotes',
 		[
@@ -193,7 +71,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-director-notes-default-mode',
 			'encore-director-notes-ideal-end-state',
 		],
-		DirectorNotes
+		DirectorNotesSection
 	),
 	encoreSection(
 		'coworking',
@@ -204,8 +82,8 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 		],
 		Coworking
 	),
-	encoreSection('computerHistory', ['encore-computer-history'], ComputerHistory),
-	encoreSection('maestroRun', ['encore-maestro-run'], MaestroRun),
+	encoreSection('computerHistory', ['encore-computer-history'], ComputerHistorySection),
+	encoreSection('maestroRun', ['encore-maestro-run'], MaestroRunSection),
 	encoreSection(
 		'quickChat',
 		[
@@ -216,17 +94,17 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-quick-chat-hotkey',
 			'encore-quick-chat-persistent',
 		],
-		QuickChat
+		QuickChatSection
 	),
 	encoreSection(
 		'throughputGauge',
 		['encore-throughput-gauge', 'encore-throughput-gauge-display'],
-		ThroughputGauge
+		ThroughputGaugeSection
 	),
 	encoreSection(
 		'dataview',
 		['encore-dataview', 'encore-dataview-js', 'encore-dataview-trusted-roots'],
-		Dataview
+		DataviewSection
 	),
 	encoreSection(
 		'crew',
@@ -257,6 +135,6 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-omp-workbench-large-transcripts',
 			'encore-omp-workbench-composer-vim',
 		],
-		OmpWorkbench
+		OmpWorkbenchSection
 	),
 ];

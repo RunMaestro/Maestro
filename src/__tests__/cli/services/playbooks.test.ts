@@ -16,11 +16,7 @@ import * as path from 'path';
 import type { Playbook } from '../../../shared/types';
 
 // Mock the fs module
-vi.mock('fs', () => ({
-	readFileSync: vi.fn(),
-	readdirSync: vi.fn(),
-	existsSync: vi.fn(),
-}));
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createMockFsSync());
 
 // Mock the storage service - must mock getConfigDirectory
 vi.mock('../../../cli/services/storage', () => ({

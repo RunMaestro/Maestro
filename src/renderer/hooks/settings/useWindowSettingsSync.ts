@@ -69,6 +69,8 @@ export function usePublishTypographyVars(): void {
 			baseSize: t.fontSize,
 			zoom: t.fontZoom,
 		});
+		// Studio supplies its own reading face only until AI Chat has an explicit choice.
+		document.documentElement.toggleAttribute('data-chat-font', Boolean(t.chatFontFamily));
 	}, [t]);
 
 	// Heading overrides ride the same root element. A separate selector and

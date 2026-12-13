@@ -81,16 +81,6 @@ vi.mock('../../../../main/stores', () => ({
 	getSettingsStore: (...args: any[]) => mockGetSettingsStore(...args),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the context-groomer module
 vi.mock('../../../../main/utils/context-groomer', () => ({
 	groomContext: vi.fn(),

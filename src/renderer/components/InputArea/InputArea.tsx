@@ -54,6 +54,7 @@ import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
 import { filterCommandHistory, getCurrentCommandHistory } from './utils/commandHistory';
 import { resolveCommandCwd } from '../../services/shellCommand';
+import { interruptTurnFromUI } from '../../services/turnInterrupt';
 import { CommandModeBar } from './components/CommandModeBar';
 import { MentionRoutingBar } from './components/MentionRoutingBar';
 import { useMentionRouting } from './hooks/useMentionRouting';
@@ -65,6 +66,9 @@ import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../sto
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
 import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
+import { resolveWorkbenchCommand } from '../../slashCommands';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { updateAiTab } from '../../stores/sessionStore';
 import { Sparkles, X } from 'lucide-react';
 import { removeStagedDesignPick, setStagedDesignPickNote } from '../../services/stagedDesignPicks';
@@ -199,6 +203,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		currentEffort,
 		availableModels = NO_OPTIONS,
 		availableEfforts = NO_OPTIONS,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -525,7 +530,11 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[voice.voiceSupported, voice.isListening, handleToggleVoiceInput]
 	);
 
-	const phoneHandleBusy = thinkingItems.length > 0 || !!autoRunState?.isRunning;
+	const phoneHandleBusy = studio
+		? !isShellInput &&
+			!isAiCommandDraft &&
+			(activeTab?.state === 'busy' || (!!autoRunState?.isRunning && !tabReadOnlyMode))
+		: thinkingItems.length > 0 || !!autoRunState?.isRunning;
 	// Chips are an AI draft, like staged images (which read empty in terminal mode).
 	const phoneHandleHasDraft =
 		inputValue.trim().length > 0 ||
@@ -535,15 +544,30 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// Studio: while the active tab works, Stop sits in the composer corner. With
 	// nothing to send it takes the Send slot; once there is a draft (or staged
 	// images), Send returns beside it, so typing ahead never stops the agent.
-	const activeTabState =
-		studio && activeTab?.state === 'busy'
-			? stagedImages.length > 0
-				? 'busy-with-images'
-				: 'busy'
-			: null;
-	const sendStop = studio && !isTerminalMode && activeTabState !== null;
-	const sendVisible =
-		!sendStop || inputValue.trim().length > 0 || activeTabState === 'busy-with-images';
+	const sendStop = studio && !isTerminalMode && activeTab?.state === 'busy';
+	const sendVisible = !sendStop || phoneHandleHasDraft;
+	// Provider commands and prompt macros queue like ordinary messages. Only
+	// commands handled before dispatch should keep the immediate Send action.
+	const busyDraft = sendStop && commandMode === 'off';
+	const slash = busyDraft && inputValue.trimStart().startsWith('/') ? inputValue.trim() : '';
+	const workbench =
+		slash && encoreFeatures.ompWorkbench ? resolveWorkbenchCommand(slash, session) : null;
+	const warmCompact = useOmpWorkbenchStore(
+		(s) =>
+			workbench === '/compact' &&
+			!!selectOmpRuntimeForTab(s.sessions, session.id, activeTab?.id)?.warm
+	);
+	const immediate =
+		(slash && parseMaestroBuiltinCommand(slash, session.toolType)) ||
+		(workbench === '/compact' ? warmCompact : workbench);
+	const queueMessage = busyDraft && !immediate;
+	const sendTitle = isShellInput
+		? 'Run command (Enter)'
+		: isAiCommandDraft
+			? 'Generate command'
+			: queueMessage
+				? 'Queue a message'
+				: 'Send message';
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
@@ -635,6 +659,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		lastReportedModel: activeTab?.lastReportedModel,
 		availableModels,
 		availableEfforts,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -722,7 +747,10 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			hasDraft={phoneHandleHasDraft}
 			warningBorder={showQueueingBorder}
 			sendStop={sendStop}
-			onInterrupt={handleInterrupt}
+			queueMessage={queueMessage}
+			onInterrupt={
+				sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
+			}
 			sendVisible={sendVisible}
 			// MainPanelContent registers the toast avoid zone around all of InputArea.
 			avoidToasts={false}
@@ -737,15 +765,15 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 							sourceSessionId={session.id}
 							sourceTabId={getActiveTab(session)?.id}
 							onSessionClick={onSessionClick}
-							// A message that LEADS with a mention is answered only by the consulted
-							// agents, so this agent never goes busy and the thinking pill (the usual
-							// home of Stop) never appears - leaving the user with nothing to press
-							// while other agents work on their behalf. Carry Stop here in exactly
-							// that case, and stay out of the way when the thinking pill is already
-							// offering it: both buttons run the same agent-level interrupt, so two
-							// of them on screen is just a second copy of one control.
+							// An unrelated running turn does not cover a mention-only consult.
 							onInterrupt={
-								thinkingItems.length > 0 || autoRunState?.isRunning ? undefined : handleInterrupt
+								studio
+									? sendStop || !activeTab
+										? undefined
+										: () => void interruptTurnFromUI(session.id, activeTab.id)
+									: thinkingItems.length > 0 || autoRunState?.isRunning
+										? undefined
+										: handleInterrupt
 							}
 						/>
 					)}
@@ -1025,7 +1053,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			toolbarExtras={crewToolbarExtra}
 			sheetExtras={crewSheetExtra}
 			onSend={processInput}
-			columnSendTitle={isTerminalMode ? 'Run command (Enter)' : 'Send message'}
+			sendTitle={sendTitle}
 			sendMenu={sendMenu}
 		/>
 	);

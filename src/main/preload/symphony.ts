@@ -8,131 +8,35 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
+import type {
+	RegisteredRepository as SymphonyRepository,
+	SymphonyRegistry,
+	DocumentReference,
+	SymphonyIssue,
+	ActiveContribution,
+	CompletedContribution,
+	ContributorStats,
+	SymphonyState,
+	CompleteContributionResponse,
+} from '../../shared/symphony-types';
 
-// Types for Symphony API
-export interface SymphonyRepository {
-	slug: string;
-	name: string;
-	description: string;
-	url: string;
-	category: string;
-	tags?: string[];
-	maintainer: { name: string; url?: string };
-	isActive: boolean;
-	featured?: boolean;
-	addedAt: string;
-}
+export type {
+	SymphonyRepository,
+	SymphonyRegistry,
+	DocumentReference,
+	SymphonyIssue,
+	ActiveContribution,
+	CompletedContribution,
+	ContributorStats,
+	SymphonyState,
+	CompleteContributionResponse,
+};
 
-export interface SymphonyRegistry {
-	schemaVersion: '1.0';
-	lastUpdated: string;
-	repositories: SymphonyRepository[];
-}
-
-export interface DocumentReference {
-	name: string;
-	path: string;
-	isExternal: boolean;
-}
-
-export interface ClaimedByPR {
-	number: number;
-	url: string;
-	author: string;
-	isDraft: boolean;
-}
-
-export interface SymphonyIssue {
-	number: number;
-	title: string;
-	body: string;
-	url: string;
-	htmlUrl: string;
-	author: string;
-	createdAt: string;
-	updatedAt: string;
-	documentPaths: DocumentReference[];
-	status: 'available' | 'in_progress' | 'completed';
-	claimedByPr?: ClaimedByPR;
-}
-
-export interface ContributionProgress {
-	totalDocuments: number;
-	completedDocuments: number;
-	currentDocument?: string;
-	totalTasks: number;
-	completedTasks: number;
-}
-
-export interface ContributionTokenUsage {
-	inputTokens: number;
-	outputTokens: number;
-	estimatedCost: number;
-}
-
-export interface ActiveContribution {
-	id: string;
-	repoSlug: string;
-	repoName: string;
-	issueNumber: number;
-	issueTitle: string;
-	localPath: string;
-	branchName: string;
-	draftPrNumber?: number;
-	draftPrUrl?: string;
-	startedAt: string;
-	status: string;
-	progress: ContributionProgress;
-	tokenUsage: ContributionTokenUsage;
-	timeSpent: number;
-	sessionId: string;
-	agentType: string;
-	error?: string;
-}
-
-export interface CompletedTokenUsage {
-	inputTokens: number;
-	outputTokens: number;
-	totalCost: number;
-}
-
-export interface CompletedContribution {
-	id: string;
-	repoSlug: string;
-	repoName: string;
-	issueNumber: number;
-	issueTitle: string;
-	startedAt: string;
-	completedAt: string;
-	prUrl: string;
-	prNumber: number;
-	tokenUsage: CompletedTokenUsage;
-	timeSpent: number;
-	documentsProcessed: number;
-	tasksCompleted: number;
-	outcome?: 'merged' | 'closed' | 'open' | 'unknown';
-}
-
-export interface ContributorStats {
-	totalContributions: number;
-	totalDocumentsProcessed: number;
-	totalTasksCompleted: number;
-	totalTokensUsed: number;
-	totalTimeSpent: number;
-	estimatedCostDonated: number;
-	repositoriesContributed: string[];
-	firstContributionAt?: string;
-	lastContributionAt?: string;
-	currentStreak: number;
-	longestStreak: number;
-	lastContributionDate?: string;
-}
-
-export interface SymphonyState {
-	active: ActiveContribution[];
-	history: CompletedContribution[];
-	stats: ContributorStats;
-}
+export type ClaimedByPR = NonNullable<SymphonyIssue['claimedByPr']>;
+export type ContributionProgress = ActiveContribution['progress'];
+export type ContributionTokenUsage = ActiveContribution['tokenUsage'];
+export type CompletedTokenUsage = CompletedContribution['tokenUsage'];
 
 export interface GetRegistryResponse {
 	success: boolean;
@@ -186,13 +90,6 @@ export interface StartContributionResponse {
 }
 
 export interface CreateDraftPRResponse {
-	success: boolean;
-	prUrl?: string;
-	prNumber?: number;
-	error?: string;
-}
-
-export interface CompleteContributionResponse {
 	success: boolean;
 	prUrl?: string;
 	prNumber?: number;
@@ -367,11 +264,7 @@ export function createSymphonyApi() {
 			ipcRenderer.invoke('symphony:manualCredit', params),
 
 		// Real-time updates
-		onUpdated: (callback: () => void) => {
-			const handler = () => callback();
-			ipcRenderer.on('symphony:updated', handler);
-			return () => ipcRenderer.removeListener('symphony:updated', handler);
-		},
+		onUpdated: (callback: () => void) => subscribeIpc('symphony:updated', () => callback()),
 
 		onContributionStarted: (
 			callback: (data: {
@@ -380,34 +273,11 @@ export function createSymphonyApi() {
 				localPath: string;
 				branchName: string;
 			}) => void
-		) => {
-			const handler = (
-				_event: Electron.IpcRendererEvent,
-				data: {
-					contributionId: string;
-					sessionId: string;
-					localPath: string;
-					branchName: string;
-				}
-			) => callback(data);
-			ipcRenderer.on('symphony:contributionStarted', handler);
-			return () => ipcRenderer.removeListener('symphony:contributionStarted', handler);
-		},
+		) => subscribeIpc('symphony:contributionStarted', callback),
 
 		onPRCreated: (
 			callback: (data: { contributionId: string; prNumber: number; prUrl: string }) => void
-		) => {
-			const handler = (
-				_event: Electron.IpcRendererEvent,
-				data: {
-					contributionId: string;
-					prNumber: number;
-					prUrl: string;
-				}
-			) => callback(data);
-			ipcRenderer.on('symphony:prCreated', handler);
-			return () => ipcRenderer.removeListener('symphony:prCreated', handler);
-		},
+		) => subscribeIpc('symphony:prCreated', callback),
 	};
 }
 

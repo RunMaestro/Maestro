@@ -31,15 +31,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 let mockIsLinux = false;
 vi.mock('../../shared/platformDetection', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../shared/platformDetection')>()),

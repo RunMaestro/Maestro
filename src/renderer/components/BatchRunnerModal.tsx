@@ -36,8 +36,6 @@ import {
 	clampMaxAutoResumes,
 } from '../../shared/autorunAutoResume';
 import type { Theme, BatchDocumentEntry, BatchRunConfig, TaskSelectionMode } from '../types';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useBracketTabCycle } from '../hooks/utils/useBracketTabCycle';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useAvailableTemplateVariables } from '../hooks/input/useAvailableTemplateVariables';
@@ -79,7 +77,7 @@ import { formatMetaKey } from '../utils/shortcutFormatter';
 import { joinPath } from '../../shared/formatters';
 import { logger } from '../utils/logger';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
-import { ResizeHandles } from './ui/ResizeHandles';
+import { Modal } from './ui/Modal';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 
 // Re-export for external consumers
@@ -561,7 +559,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 				isPromptEmpty ||
 				!hasValidPrompt);
 
-	useModalLayer(MODAL_PRIORITIES.BATCH_RUNNER, undefined, () => {
+	const handleBatchEscape = () => {
 		if (showDeleteConfirmModal) {
 			handleCancelDeletePlaybook();
 		} else if (showSavePlaybookModal) {
@@ -569,7 +567,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		} else {
 			handleCloseWithConfirmation();
 		}
-	});
+	};
 
 	// Cmd+Shift+[ / Cmd+Shift+] cycle between the Spec-Driven and Goal-Driven
 	// tabs. Suppressed while a nested overlay is up (help, prompt composer, or a
@@ -791,37 +789,21 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 		}
 	};
 
-	const resizableModal = useResizableModal({
-		resizeKey: 'batch-runner',
-		defaultSize: { width: 720, height: 720 },
-		minSize: { width: 560, height: 440 },
-	});
-
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center z-[9999] animate-in fade-in duration-200"
-			role="dialog"
-			aria-modal="true"
-			aria-label="Maestro Auto Run"
-			tabIndex={-1}
-		>
-			<div
-				ref={resizableModal.modalRef}
-				className="relative border rounded-lg shadow-2xl overflow-hidden flex flex-col select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="batch-runner"
+		<>
+			<Modal
+				theme={theme}
+				title="Maestro Auto Run"
+				priority={MODAL_PRIORITIES.BATCH_RUNNER}
+				onClose={handleCloseWithConfirmation}
+				onEscape={handleBatchEscape}
+				showHeader={false}
+				resizeKey="batch-runner"
+				defaultSize={{ width: 720, height: 720 }}
+				minSize={{ width: 560, height: 440 }}
+				cardClassName="select-none"
+				contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
 			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
 				{/* Header */}
 				<div
 					className="p-4 border-b flex items-center justify-between shrink-0"
@@ -1721,7 +1703,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 						</button>
 					</div>
 				</div>
-			</div>
+			</Modal>
 
 			{/* Save Playbook Modal */}
 			{showSavePlaybookModal && (
@@ -1759,6 +1741,6 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 			{showHelp && (
 				<AutoRunnerHelpModal theme={theme} onClose={() => setShowHelp(false)} zIndex={10000} />
 			)}
-		</div>
+		</>
 	);
 }

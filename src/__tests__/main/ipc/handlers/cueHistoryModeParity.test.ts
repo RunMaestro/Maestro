@@ -26,13 +26,6 @@ vi.mock('../../../../main/shared-history-manager', () => ({
 	readRemoteEntriesLocal: vi.fn(() => []),
 }));
 vi.mock('../../../../main/maestro-cli-manager', () => ({ resolveBundledCliPathSync: () => null }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
 
 import { registerHistoryHandlers } from '../../../../main/ipc/handlers/history';
 import { registerFederationHandlers } from '../../../../main/ipc/handlers/federation';

@@ -355,6 +355,7 @@ export interface MainPanelContentProps {
 	currentEffort?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	onRefreshModels?: () => void;
@@ -525,6 +526,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		currentEffort,
 		availableModels,
 		availableEfforts,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -1240,6 +1242,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						currentEffort={currentEffort}
 						availableModels={availableModels}
 						availableEfforts={availableEfforts}
+						loadingModelOptions={loadingModelOptions}
 						onModelChange={onModelChange}
 						onEffortChange={onEffortChange}
 						onRefreshModels={onRefreshModels}

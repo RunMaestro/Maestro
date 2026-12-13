@@ -1,11 +1,9 @@
 import { createHash } from 'crypto';
-import { readFile, mkdir } from 'fs/promises';
 import path from 'path';
 import type { LiteProfile } from '../../shared/lite-control';
-import { assertSerializedJsonIsSafe } from '../../shared/jsonUtils';
 import { validateSshOption } from '../../shared/sshOptions';
-import { atomicWriteFile } from '../utils/atomic-json-store';
 import { CONNECT_PATH } from './pairing/protocol';
+import { createPrivateJsonStore, type PrivateJsonStore } from './private-json-store';
 import { directTailnetOrigin } from './tailnet-origin';
 import { lanOrigin } from './lan';
 
@@ -91,18 +89,17 @@ export function hostPartition(profileId: string, instanceId: string): string {
 export class LiteProfiles {
 	private profiles: LiteProfile[] = [];
 	private pending: Promise<void> = Promise.resolve();
-	private readonly file: string;
+	private readonly store: PrivateJsonStore;
 	constructor(directory: string) {
-		this.file = path.join(directory, 'lite-profiles.json');
+		this.store = createPrivateJsonStore(path.join(directory, 'lite-profiles.json'), {
+			pretty: true,
+		});
 	}
 	async load(): Promise<void> {
-		try {
-			const parsed: unknown = JSON.parse(await readFile(this.file, 'utf8'));
-			if (!Array.isArray(parsed)) throw new Error('Lite profiles file must contain a list.');
-			this.profiles = parsed.map((profile) => validateProfile(profile));
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-		}
+		const parsed = await this.store.readJson();
+		if (parsed === undefined) return;
+		if (!Array.isArray(parsed)) throw new Error('Lite profiles file must contain a list.');
+		this.profiles = parsed.map((profile) => validateProfile(profile));
 	}
 	list(): LiteProfile[] {
 		return this.profiles.map((profile) => ({ ...profile }));
@@ -139,9 +136,6 @@ export class LiteProfiles {
 		return removing;
 	}
 	private async persist(): Promise<void> {
-		const text = JSON.stringify(this.profiles, null, 2);
-		assertSerializedJsonIsSafe(text, this.file);
-		await mkdir(path.dirname(this.file), { recursive: true });
-		await atomicWriteFile(this.file, text, { mode: 0o600, durable: true });
+		await this.store.writeJson(this.profiles);
 	}
 }

@@ -498,17 +498,6 @@ textarea::placeholder {
 	}
 }
 
-@keyframes dashboard-content-exit {
-	0% {
-		opacity: 1;
-		transform: translateY(0);
-	}
-	100% {
-		opacity: 0;
-		transform: translateY(-8px);
-	}
-}
-
 /* Usage Dashboard - Staggered card entrance animation.
    Final keyframe must use `transform: none` (not translateY(0) scale(1)) so
    the resting state doesn't leave a non-none transform behind - that would
@@ -2724,46 +2713,6 @@ html[data-theme-mode='light'] .row-hover {
 
 .row-hover:hover {
 	background-image: linear-gradient(var(--row-hover-wash), var(--row-hover-wash));
-}
-
-/* ============================================================================
-   FILES TOOLBAR HIERARCHY (dormant; no UI and nothing seeds this attribute)
-
-   The same defect the Left Bar had, in another panel: Find, Open, .files and
-   Refresh are rendered from an identical class string, so four buttons plus two
-   icon controls all carry the accent colour, the accent border and the accent
-   fill at equal weight. Six controls shout in unison and the eye has nowhere to
-   land. Find is the one with a keyboard shortcut and the one used constantly,
-   so it becomes the primary and the rest drop to the panel's own text colour.
-
-   NOT SHIPPED, and deliberately behind its own attribute rather than the gloss
-   setting, because it is a different decision. Flip it live to review:
-
-       document.documentElement.dataset.fxToolbar = 'on'
-
-   Two things must change before this can ship: the `!important` below exists
-   only because `FileExplorerPanel` sets these colours inline, so the inline
-   styles need to become a real variant prop; and the hover rules hard-code
-   white alphas, which are wrong on a light theme.
-   ============================================================================ */
-
-html[data-fx-toolbar='on'] .fx-btn:not(.fx-primary) {
-	color: var(--fx-quiet, #98a0bd) !important;
-	border-color: rgba(255, 255, 255, 0.09) !important;
-	background-color: transparent !important;
-	font-weight: 400 !important;
-}
-
-html[data-fx-toolbar='on'] .fx-btn:not(.fx-primary):hover {
-	border-color: rgba(255, 255, 255, 0.18) !important;
-	background-color: rgba(255, 255, 255, 0.05) !important;
-}
-
-html[data-fx-toolbar='on'] .fx-btn.fx-primary {
-	background-color: var(--accent-color) !important;
-	border-color: var(--accent-color) !important;
-	color: #16171f !important;
-	font-weight: 600 !important;
 }
 
 /* ============================================================================

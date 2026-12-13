@@ -7,8 +7,6 @@ import { performNotificationInboxAction } from '../../services/notificationInbox
 import { useEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import type { Session, ThinkingMode, QueuedItem, CustomAICommand } from '../../types';
-import type { GroupAppearance, GroupUpdateRequest } from '../../../shared/groupAppearance';
-import type { MediaOpenMode } from '../../../shared/mediaTypes';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
@@ -72,17 +70,9 @@ import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
-import type { DiffReviewCommandResult } from '../../../shared/diffReviewCommands';
-import type { SnoozeCommandResult } from '../../../shared/snoozeCommands';
-import type { ClosedTabCommandResult } from '../../../shared/closedTabCommands';
-import type { RecallCommandResult } from '../../../shared/recallCommands';
-import type { MessagePinCommandResult } from '../../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
 import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../services/tabContextOps';
-import type { ThroughputGaugeCommandResult } from '../../../shared/throughputGaugeCommands';
-import type { AccountCommandResult } from '../../../shared/agentAccountCommands';
 import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
-import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
 import { setTabStarred } from '../../services/tabStar';
@@ -389,6 +379,297 @@ function broadcastTabInventory(session: Session, activeTabChanged = false): void
 		}
 	});
 }
+
+type ProcessApi = Window['maestro']['process'];
+type Unsubscribe = (() => void) | undefined;
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Bind a request/response IPC listener whose final argument is `responseChannel`.
+ * Sync handlers reply synchronously; async handlers reply on settlement.
+ */
+function bindRemoteRpc<Args extends unknown[], Res>(
+	subscribe: ((cb: (...args: [...Args, string]) => void) => () => void) | undefined,
+	respond: ((responseChannel: string, result: Res) => void) | undefined,
+	handler: (...args: Args) => Res | Promise<Res>,
+	onError?: (error: unknown, ...args: Args) => Res
+): () => void {
+	if (typeof subscribe !== 'function') return () => {};
+	return subscribe((...allArgs: [...Args, string]) => {
+		const responseChannel = allArgs[allArgs.length - 1] as string;
+		const args = allArgs.slice(0, -1) as Args;
+		const reply = (result: Res) => respond?.(responseChannel, result);
+		const fail = (error: unknown) => {
+			reply(
+				onError ? onError(error, ...args) : ({ success: false, error: errorMessage(error) } as Res)
+			);
+		};
+		try {
+			const out = handler(...args);
+			if (out instanceof Promise) out.then(reply, fail);
+			else reply(out);
+		} catch (error) {
+			fail(error);
+		}
+	});
+}
+
+function logRpcFailure<Extra extends Record<string, unknown>>(
+	label: string,
+	extra?: Extra
+): (error: unknown) => { success: false; error: string } & Extra {
+	return (error: unknown) => {
+		logger.error(`[useRemoteIntegration] ${label}`, undefined, error);
+		return { success: false, ...extra, error: errorMessage(error) } as {
+			success: false;
+			error: string;
+		} & Extra;
+	};
+}
+
+type ProcessBridgeKey = {
+	[K in keyof ProcessApi]: NonNullable<ProcessApi[K]> extends (cb: infer Cb) => () => void
+		? Cb extends (...args: infer _Args) => void
+			? K
+			: never
+		: never;
+}[keyof ProcessApi];
+
+type ProcessBridgeArgs<K extends ProcessBridgeKey> =
+	NonNullable<ProcessApi[K]> extends (cb: infer Cb) => () => void
+		? Cb extends (...args: infer Args) => void
+			? Args
+			: never
+		: never;
+
+function ipcEventBridge<K extends ProcessBridgeKey>(
+	method: K,
+	event: string,
+	detail: (...args: ProcessBridgeArgs<K>) => Record<string, unknown>
+): (proc: ProcessApi) => () => void {
+	return (proc) => {
+		const subscribe = proc[method] as unknown as
+			| ((cb: (...args: ProcessBridgeArgs<K>) => void) => () => void)
+			| undefined;
+		if (typeof subscribe !== 'function') return () => {};
+		return subscribe.call(proc, (...args: ProcessBridgeArgs<K>) => {
+			window.dispatchEvent(new CustomEvent(event, { detail: detail(...args) }));
+		});
+	};
+}
+
+const IPC_EVENT_BRIDGES: Array<(proc: ProcessApi) => () => void> = [
+	ipcEventBridge('onRemoteOpenFileTab', 'maestro:openFileTab', (sessionId, filePath, options) => ({
+		sessionId,
+		filePath,
+		background: options.background,
+		switchToAgent: options.switchToAgent,
+		mediaMode: options.mediaMode,
+	})),
+	ipcEventBridge(
+		'onRemoteOpenBrowserTab',
+		'maestro:openBrowserTab',
+		(sessionId, url, responseChannel, options) => ({
+			sessionId,
+			url,
+			responseChannel,
+			background: options?.background === true,
+		})
+	),
+	ipcEventBridge(
+		'onRemoteCloseBrowserTab',
+		'maestro:closeBrowserTab',
+		(tabId, responseChannel) => ({
+			tabId,
+			responseChannel,
+		})
+	),
+	ipcEventBridge(
+		'onRemoteOpenTerminalTab',
+		'maestro:openTerminalTab',
+		(sessionId, config, responseChannel, options) => ({
+			sessionId,
+			config,
+			responseChannel,
+			background: options?.background === true,
+		})
+	),
+	ipcEventBridge(
+		'onRemoteWriteTerminalTab',
+		'maestro:writeTerminalTab',
+		(sessionId, payload, responseChannel) => ({ sessionId, ...payload, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteListTerminalTabs',
+		'maestro:listTerminalTabs',
+		(sessionId, responseChannel) => ({ sessionId, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteRefreshAutoRunDocs',
+		'maestro:refreshAutoRunDocs',
+		(sessionId, background) => ({ sessionId, background })
+	),
+	ipcEventBridge(
+		'onRemoteConfigureAutoRun',
+		'maestro:configureAutoRun',
+		(sessionId, config, responseChannel) => ({ sessionId, config, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteLaunchGoalRun',
+		'maestro:launchGoalRun',
+		(sessionId, config, responseChannel) => ({ sessionId, config, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteCreateWorktreeSession',
+		'maestro:createWorktreeSession',
+		(parentSessionId, config, responseChannel, background) => ({
+			parentSessionId,
+			config,
+			responseChannel,
+			background,
+		})
+	),
+	ipcEventBridge(
+		'onRemoteSetAutoRunFolder',
+		'maestro:setAutoRunFolder',
+		(sessionId, folderPath, responseChannel) => ({ sessionId, folderPath, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteGetAutoRunDocs',
+		'maestro:getAutoRunDocs',
+		(sessionId, responseChannel) => ({ sessionId, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteGetAutoRunDocContent',
+		'maestro:getAutoRunDocContent',
+		(sessionId, filename, responseChannel) => ({ sessionId, filename, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteSaveAutoRunDoc',
+		'maestro:saveAutoRunDoc',
+		(sessionId, filename, content, responseChannel) => ({
+			sessionId,
+			filename,
+			content,
+			responseChannel,
+		})
+	),
+	ipcEventBridge('onRemoteStopAutoRun', 'maestro:stopAutoRun', (sessionId) => ({ sessionId })),
+	ipcEventBridge(
+		'onRemoteResetAutoRunDocTasks',
+		'maestro:resetAutoRunDocTasks',
+		(sessionId, filename, responseChannel) => ({ sessionId, filename, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteResumeAutoRunError',
+		'maestro:resumeAutoRunError',
+		(sessionId, responseChannel) => ({ sessionId, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteSkipAutoRunDocument',
+		'maestro:skipAutoRunDocument',
+		(sessionId, responseChannel) => ({ sessionId, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteAbortAutoRunError',
+		'maestro:abortAutoRunError',
+		(sessionId, responseChannel) => ({ sessionId, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteListPlaybooks',
+		'maestro:listPlaybooks',
+		(sessionId, responseChannel) => ({
+			sessionId,
+			responseChannel,
+		})
+	),
+	ipcEventBridge(
+		'onRemoteCreatePlaybook',
+		'maestro:createPlaybook',
+		(sessionId, playbook, responseChannel) => ({ sessionId, playbook, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteUpdatePlaybook',
+		'maestro:updatePlaybook',
+		(sessionId, playbookId, updates, responseChannel) => ({
+			sessionId,
+			playbookId,
+			updates,
+			responseChannel,
+		})
+	),
+	ipcEventBridge(
+		'onRemoteDeletePlaybook',
+		'maestro:deletePlaybook',
+		(sessionId, playbookId, responseChannel) => ({ sessionId, playbookId, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteCreateSession',
+		'maestro:remoteCreateSession',
+		(name, toolType, cwd, groupId, config, responseChannel, background) => ({
+			name,
+			toolType,
+			cwd,
+			groupId,
+			config,
+			responseChannel,
+			background,
+		})
+	),
+	ipcEventBridge('onRemoteDeleteSession', 'maestro:remoteDeleteSession', (sessionId) => ({
+		sessionId,
+	})),
+	ipcEventBridge(
+		'onRemoteRenameSession',
+		'maestro:remoteRenameSession',
+		(sessionId, newName, responseChannel) => ({ sessionId, newName, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteUpdateSessionCwd',
+		'maestro:remoteUpdateSessionCwd',
+		(sessionId, newCwd, responseChannel) => ({ sessionId, newCwd, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteUpdateSessionSsh',
+		'maestro:remoteUpdateSessionSsh',
+		(sessionId, sshPatch, responseChannel) => ({ sessionId, sshPatch, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteUpdateSessionConfig',
+		'maestro:remoteUpdateSessionConfig',
+		(sessionId, configPatch, responseChannel) => ({ sessionId, configPatch, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteCreateGroup',
+		'maestro:remoteCreateGroup',
+		(name, emoji, parentGroupId, appearance, responseChannel) => ({
+			name,
+			emoji,
+			parentGroupId,
+			appearance,
+			responseChannel,
+		})
+	),
+	ipcEventBridge(
+		'onRemoteUpdateGroup',
+		'maestro:remoteUpdateGroup',
+		(groupId, update, responseChannel) => ({ groupId, update, responseChannel })
+	),
+	ipcEventBridge(
+		'onRemoteRenameGroup',
+		'maestro:remoteRenameGroup',
+		(groupId, name, responseChannel) => ({ groupId, name, responseChannel })
+	),
+	ipcEventBridge('onRemoteDeleteGroup', 'maestro:remoteDeleteGroup', (groupId) => ({ groupId })),
+	ipcEventBridge(
+		'onRemoteMoveSessionToGroup',
+		'maestro:remoteMoveSessionToGroup',
+		(sessionId, groupId, responseChannel) => ({ sessionId, groupId, responseChannel })
+	),
+];
 
 /**
  * Hook for handling web interface communication.
@@ -1434,87 +1715,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
-		// Handle a remote snooze verb (`maestro-cli snooze`). The renderer owns the
-		// authoritative snooze state - the parked tabs themselves live in
-		// `session.snoozedTabs` - so every verb is answered here, through the same
-		// service the Snooze dialog and the Snoozed Tabs list call.
-		const unsubscribeSnoozeCommand = window.maestro.process.onRemoteSnoozeCommand(
-			(request, responseChannel) => {
-				const reply = (result: SnoozeCommandResult) =>
-					window.maestro.process.sendRemoteSnoozeCommandResponse(responseChannel, result);
-				try {
-					reply(runRemoteSnoozeCommand(request));
-				} catch (error) {
-					logger.error('[useRemoteIntegration] Snooze command failed', undefined, error);
-					reply({
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// `maestro-cli tab closed` / `tab reopen`. This window owns the agent's
-		// live closed-tab stack, so it lists and reopens through the same
-		// function Cmd+Shift+T calls. Async: a reopen answers after the tab's
-		// content is read back and the change is flushed.
-		const unsubscribeClosedTabCommand = window.maestro.process.onRemoteClosedTabCommand(
-			(request, responseChannel) => {
-				const reply = (result: ClosedTabCommandResult) =>
-					window.maestro.process.sendRemoteClosedTabCommandResponse(responseChannel, result);
-				runRemoteClosedTabCommand(request, { selectAgent: setActiveSessionId })
-					.then(reply)
-					.catch((error) => {
-						logger.error('[useRemoteIntegration] Closed-tab command failed', undefined, error);
-						reply({
-							success: false,
-							error: error instanceof Error ? error.message : String(error),
-						});
-					});
-			}
-		);
-
-		// `maestro-cli recall search` / `recall open`. The corpus is this
-		// renderer's, so the CLI runs the same service the Recall modal uses (it
-		// refuses on its own while the Encore flag is off).
-		const unsubscribeRecallCommand = window.maestro.process.onRemoteRecallCommand(
-			(request, responseChannel) => {
-				const reply = (result: RecallCommandResult) =>
-					window.maestro.process.sendRemoteRecallCommandResponse(responseChannel, result);
-				runRemoteRecallCommand(request)
-					.then(reply)
-					.catch((error) => {
-						logger.error('[useRemoteIntegration] Recall command failed', undefined, error);
-						reply({
-							success: false,
-							error: error instanceof Error ? error.message : String(error),
-						});
-					});
-			}
-		);
-
-		// `maestro-cli tab pins ...`. Pins live on this window's tab, so they are
-		// read and changed through the same functions the pin button and panel use.
-		const unsubscribeMessagePinCommand = window.maestro.process.onRemoteMessagePinCommand(
-			(request, responseChannel) => {
-				let result: MessagePinCommandResult;
-				try {
-					result = runRemoteMessagePinCommand(request, { selectAgent: setActiveSessionId });
-				} catch (error) {
-					logger.error('[useRemoteIntegration] Message pin command failed', undefined, error);
-					result = {
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					};
-				}
-				window.maestro.process.sendRemoteMessagePinCommandResponse(responseChannel, result);
-			}
-		);
-
-		// `maestro-cli tab compact|merge|transfer`: the overlay menu's Context
-		// items. Their handlers live in App's hooks, so the request crosses to
-		// useAppRemoteEventListeners (mounted after them), which answers on the
-		// same response channel. The three preload replies are the same send.
+		const proc = window.maestro.process;
 		const forwardTabContextOp =
 			(respond: (responseChannel: string, result: TabContextOpResult) => void) =>
 			(request: TabContextOpRequest, responseChannel: string) => {
@@ -1527,27 +1728,39 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					})
 				);
 			};
-		const unsubscribeSummarizeContext = window.maestro.process.onRemoteSummarizeContext(
-			forwardTabContextOp(window.maestro.process.sendRemoteSummarizeContextResponse)
-		);
-		const unsubscribeMergeContext = window.maestro.process.onRemoteMergeContext(
-			forwardTabContextOp(window.maestro.process.sendRemoteMergeContextResponse)
-		);
-		const unsubscribeTransferContext = window.maestro.process.onRemoteTransferContext(
-			forwardTabContextOp(window.maestro.process.sendRemoteTransferContextResponse)
-		);
 
-		// `maestro-cli account` - list provider accounts, or switch the agent to one.
-		// The service decides; this only relays the answer back to the waiting caller.
-		const unsubscribeAccountCommand = window.maestro.process.onRemoteAccountCommand(
-			(request, responseChannel) => {
-				const reply = (result: AccountCommandResult) =>
-					window.maestro.process.sendRemoteAccountCommandResponse(responseChannel, result);
-				runRemoteAccountCommand(request).then(reply, (error: unknown) =>
-					reply({ success: false, error: error instanceof Error ? error.message : String(error) })
-				);
-			}
-		);
+		const unsubscribeRpcCommands: Unsubscribe[] = [
+			bindRemoteRpc(
+				proc.onRemoteSnoozeCommand,
+				proc.sendRemoteSnoozeCommandResponse,
+				(request) => runRemoteSnoozeCommand(request),
+				logRpcFailure('Snooze command failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteClosedTabCommand,
+				proc.sendRemoteClosedTabCommandResponse,
+				(request) => runRemoteClosedTabCommand(request, { selectAgent: setActiveSessionId }),
+				logRpcFailure('Closed-tab command failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteRecallCommand,
+				proc.sendRemoteRecallCommandResponse,
+				(request) => runRemoteRecallCommand(request),
+				logRpcFailure('Recall command failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteMessagePinCommand,
+				proc.sendRemoteMessagePinCommandResponse,
+				(request) => runRemoteMessagePinCommand(request, { selectAgent: setActiveSessionId }),
+				logRpcFailure('Message pin command failed')
+			),
+			proc.onRemoteSummarizeContext(forwardTabContextOp(proc.sendRemoteSummarizeContextResponse)),
+			proc.onRemoteMergeContext(forwardTabContextOp(proc.sendRemoteMergeContextResponse)),
+			proc.onRemoteTransferContext(forwardTabContextOp(proc.sendRemoteTransferContextResponse)),
+			bindRemoteRpc(proc.onRemoteAccountCommand, proc.sendRemoteAccountCommandResponse, (request) =>
+				runRemoteAccountCommand(request)
+			),
+		];
 
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
@@ -1913,13 +2126,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
-		// Handle remote "list queue" from the CLI (`queue list`). Read-only snapshot
-		// of the authoritative executionQueue(s) so scripts can inspect what is
-		// pending. Reads the store directly (useSessionStore.getState) so the snapshot
-		// is always current, per the store's outside-React contract.
-		const unsubscribeListQueue = window.maestro.process.onRemoteListQueue(
-			(sessionId: string | undefined, responseChannel: string) => {
-				try {
+		const unsubscribeQueueRpcs: Unsubscribe[] = [
+			bindRemoteRpc(
+				proc.onRemoteListQueue,
+				proc.sendRemoteListQueueResponse,
+				(sessionId: string | undefined) => {
 					const sessions = useSessionStore.getState().sessions;
 					const relevant = sessionId
 						? sessions.filter((s) => s.id === sessionId)
@@ -1937,10 +2148,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						state: s.state,
 						items: (s.executionQueue ?? []).map((item) => ({
 							...toQueuedItemSnapshot(item),
-							// What the item runs with here, so a Move Back keeps it (Federation): its
-							// tab as dispatch resolves it (a closed tab's orphan, else the active tab).
 							readOnly: queuedItemRunsReadOnly(item, dispatchTabOf(s, item)),
-							// Only the sender's own choice may lift a tab's read-only after a Move Back.
 							...(typeof item.turnReadOnly === 'boolean'
 								? { readOnlyChoice: 'sender' as const }
 								: {}),
@@ -1949,176 +2157,78 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								: {}),
 						})),
 					}));
-					window.maestro.process.sendRemoteListQueueResponse(responseChannel, {
-						success: true,
-						queues,
-					});
-				} catch (error) {
-					logger.error('[useRemoteIntegration] onRemoteListQueue failed:', undefined, error);
-					window.maestro.process.sendRemoteListQueueResponse(responseChannel, {
-						success: false,
-						queues: [],
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// Handle remote "remove queue item" from the CLI (`queue remove`). Drops the
-		// item by id from the authoritative queue, exactly like the UI trash action.
-		const unsubscribeRemoveQueueItem = window.maestro.process.onRemoteRemoveQueueItem(
-			async (sessionId: string, itemId: string, responseChannel: string) => {
-				try {
-					// The trash action's own removal: a hosted agent's host item is removed on its host.
-					const removed = await removeQueuedItemSettled(sessionId, itemId);
-					window.maestro.process.sendRemoteRemoveQueueItemResponse(responseChannel, {
-						success: true,
-						removed,
-					});
-				} catch (error) {
-					logger.error('[useRemoteIntegration] onRemoteRemoveQueueItem failed:', undefined, error);
-					window.maestro.process.sendRemoteRemoveQueueItemResponse(responseChannel, {
-						success: false,
-						removed: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// Handle remote "hold / resume queue item" from the CLI (`queue hold`,
-		// `queue resume`). Same flag the queued card's Hold / Resume button flips.
-		const unsubscribeSetQueueItemPaused = window.maestro.process.onRemoteSetQueueItemPaused?.(
-			async (sessionId: string, itemId: string, paused: boolean, responseChannel: string) => {
-				try {
+					return { success: true, queues };
+				},
+				logRpcFailure('onRemoteListQueue failed:', { queues: [] })
+			),
+			bindRemoteRpc(
+				proc.onRemoteRemoveQueueItem,
+				proc.sendRemoteRemoveQueueItemResponse,
+				async (sessionId: string, itemId: string) => ({
+					success: true,
+					removed: await removeQueuedItemSettled(sessionId, itemId),
+				}),
+				logRpcFailure('onRemoteRemoveQueueItem failed:', { removed: false })
+			),
+			bindRemoteRpc(
+				proc.onRemoteSetQueueItemPaused,
+				proc.sendRemoteSetQueueItemPausedResponse,
+				async (sessionId: string, itemId: string, paused: boolean) => {
 					const found = await setQueuedItemPausedSettled(sessionId, itemId, paused);
-					window.maestro.process.sendRemoteSetQueueItemPausedResponse(responseChannel, {
-						success: true,
-						found,
-						...(found ? { paused } : {}),
-					});
-				} catch (error) {
-					logger.error(
-						'[useRemoteIntegration] onRemoteSetQueueItemPaused failed:',
-						undefined,
-						error
-					);
-					window.maestro.process.sendRemoteSetQueueItemPausedResponse(responseChannel, {
-						success: false,
-						found: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// Handle remote "merge queue item" from the CLI (`queue merge`). Same merge
-		// the queued card's Merge button runs.
-		const unsubscribeMergeQueueItem = window.maestro.process.onRemoteMergeQueueItem?.(
-			async (sessionId: string, itemId: string, responseChannel: string) => {
-				try {
+					return { success: true, found, ...(found ? { paused } : {}) };
+				},
+				logRpcFailure('onRemoteSetQueueItemPaused failed:', { found: false })
+			),
+			bindRemoteRpc(
+				proc.onRemoteMergeQueueItem,
+				proc.sendRemoteMergeQueueItemResponse,
+				async (sessionId: string, itemId: string) => {
 					const mergedIntoId = await mergeQueuedItemIntoAboveSettled(sessionId, itemId);
-					window.maestro.process.sendRemoteMergeQueueItemResponse(responseChannel, {
+					return {
 						success: true,
 						merged: mergedIntoId !== null,
 						...(mergedIntoId ? { mergedIntoId } : {}),
-					});
-				} catch (error) {
-					logger.error('[useRemoteIntegration] onRemoteMergeQueueItem failed:', undefined, error);
-					window.maestro.process.sendRemoteMergeQueueItemResponse(responseChannel, {
-						success: false,
-						merged: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// Handle remote "edit queue item" from the CLI (`queue edit`) or a client's
-		// hosted queued card. Same edit the queued card's Edit runs.
-		const unsubscribeEditQueueItem = window.maestro.process.onRemoteEditQueueItem?.(
-			async (sessionId, itemId, edit, responseChannel) => {
-				try {
-					const found = await editQueuedItemSettled(sessionId, itemId, edit);
-					window.maestro.process.sendRemoteEditQueueItemResponse(responseChannel, {
-						success: true,
-						found,
-					});
-				} catch (error) {
-					logger.error('[useRemoteIntegration] onRemoteEditQueueItem failed:', undefined, error);
-					window.maestro.process.sendRemoteEditQueueItemResponse(responseChannel, {
-						success: false,
-						found: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// Handle remote "move queue item" from the CLI (`queue move`) or a client's
-		// hosted queued card's drag. Same move the drag runs.
-		const unsubscribeMoveQueueItem = window.maestro.process.onRemoteMoveQueueItem?.(
-			async (sessionId, itemId, toIndex, tabId, responseChannel) => {
-				try {
-					const moved = await moveQueuedItemSettled(sessionId, itemId, toIndex, tabId ?? undefined);
-					window.maestro.process.sendRemoteMoveQueueItemResponse(responseChannel, {
-						success: true,
-						moved,
-					});
-				} catch (error) {
-					logger.error('[useRemoteIntegration] onRemoteMoveQueueItem failed:', undefined, error);
-					window.maestro.process.sendRemoteMoveQueueItemResponse(responseChannel, {
-						success: false,
-						moved: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// Handle remote "send queue item now" from the CLI (`queue send-now`) or a
-		// client's hosted queued card's Force Send. Same send, and the same Forced
-		// Parallel Execution gate, the Force Send button has.
-		const unsubscribeSendQueueItemNow = window.maestro.process.onRemoteSendQueueItemNow?.(
-			async (sessionId, itemId, responseChannel) => {
-				try {
-					const sent = await sendQueuedItemNowSettled(sessionId, itemId);
-					window.maestro.process.sendRemoteSendQueueItemNowResponse(responseChannel, {
-						success: true,
-						sent,
-					});
-				} catch (error) {
-					logger.error('[useRemoteIntegration] onRemoteSendQueueItemNow failed:', undefined, error);
-					window.maestro.process.sendRemoteSendQueueItemNowResponse(responseChannel, {
-						success: false,
-						sent: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				}
-			}
-		);
-
-		// Handle remote "steer queue item" from the CLI (`queue steer`). Runs the SAME
-		// steerQueuedItem() the Steer button does, so the queue removal and the later
-		// re-queue on a `dropped` verdict happen exactly as they do for a click.
-		const unsubscribeSteerQueueItem = window.maestro.process.onRemoteSteerQueueItem?.(
-			(sessionId: string, itemId: string, responseChannel: string) => {
-				steerQueuedItem(sessionId, itemId)
-					.then((result) => {
-						window.maestro.process.sendRemoteSteerQueueItemResponse(responseChannel, {
-							success: true,
-							result,
-						});
-					})
-					.catch((error) => {
-						logger.error('[useRemoteIntegration] onRemoteSteerQueueItem failed:', undefined, error);
-						window.maestro.process.sendRemoteSteerQueueItemResponse(responseChannel, {
-							success: false,
-							error: error instanceof Error ? error.message : String(error),
-						});
-					});
-			}
-		);
+					};
+				},
+				logRpcFailure('onRemoteMergeQueueItem failed:', { merged: false })
+			),
+			bindRemoteRpc(
+				proc.onRemoteEditQueueItem,
+				proc.sendRemoteEditQueueItemResponse,
+				async (sessionId, itemId, edit) => ({
+					success: true,
+					found: await editQueuedItemSettled(sessionId, itemId, edit),
+				}),
+				logRpcFailure('onRemoteEditQueueItem failed:', { found: false })
+			),
+			bindRemoteRpc(
+				proc.onRemoteMoveQueueItem,
+				proc.sendRemoteMoveQueueItemResponse,
+				async (sessionId, itemId, toIndex, tabId) => ({
+					success: true,
+					moved: await moveQueuedItemSettled(sessionId, itemId, toIndex, tabId ?? undefined),
+				}),
+				logRpcFailure('onRemoteMoveQueueItem failed:', { moved: false })
+			),
+			bindRemoteRpc(
+				proc.onRemoteSendQueueItemNow,
+				proc.sendRemoteSendQueueItemNowResponse,
+				async (sessionId, itemId) => ({
+					success: true,
+					sent: await sendQueuedItemNowSettled(sessionId, itemId),
+				}),
+				logRpcFailure('onRemoteSendQueueItemNow failed:', { sent: false })
+			),
+			bindRemoteRpc(
+				proc.onRemoteSteerQueueItem,
+				proc.sendRemoteSteerQueueItemResponse,
+				async (sessionId: string, itemId: string) => ({
+					success: true,
+					result: await steerQueuedItem(sessionId, itemId),
+				}),
+				logRpcFailure('onRemoteSteerQueueItem failed:')
+			),
+		];
 
 		return () => {
 			unsubscribeSelectSession();
@@ -2131,25 +2241,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeReopenTab();
 			unsubscribeRenameTab();
 			unsubscribeStarTab();
-			unsubscribeSnoozeCommand();
-			unsubscribeClosedTabCommand();
-			unsubscribeRecallCommand();
-			unsubscribeMessagePinCommand();
-			unsubscribeSummarizeContext();
-			unsubscribeMergeContext();
-			unsubscribeTransferContext();
-			unsubscribeAccountCommand();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();
-			unsubscribeListQueue();
-			unsubscribeRemoveQueueItem();
-			unsubscribeSteerQueueItem?.();
-			unsubscribeSetQueueItemPaused?.();
-			unsubscribeMergeQueueItem?.();
-			unsubscribeEditQueueItem?.();
-			unsubscribeMoveQueueItem?.();
-			unsubscribeSendQueueItemNow?.();
+			for (const unsub of unsubscribeRpcCommands) unsub?.();
+			for (const unsub of unsubscribeQueueRpcs) unsub?.();
 		};
 	}, [
 		sessionsRef,
@@ -2159,92 +2255,268 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		defaultShowThinking,
 	]);
 
-	// Handle a remote Throughput Gauge verb (`maestro-cli throughput-gauge`). Main
-	// sends it to the primary window, which owns the live rates; the service
-	// calls the same store actions as the hotkey, palette, menu, and popover.
+	// Stateless IPC -> CustomEvent bridges + request/response RPCs + notifications
 	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteThroughputGaugeCommand(
-			(request, responseChannel) => {
-				const reply = (result: ThroughputGaugeCommandResult) =>
-					window.maestro.process.sendRemoteThroughputGaugeCommandResponse(responseChannel, result);
-				runRemoteThroughputGaugeCommand(request).then(reply, (error: unknown) => {
-					// Expected failures (feature off, bad patch, disk refused the write)
-					// come back as a result; a rejection is a defect, so Sentry sees it.
+		const proc = window.maestro?.process;
+		const unsubs: Unsubscribe[] = [
+			startNotificationHistorySync(),
+			window.maestro.notification.onActivateAction?.((action) =>
+				dispatchToastClickAction(action, {
+					onSessionClick: (sessionId, tabId) => jumpToAgent(sessionId, { tabId }),
+				})
+			),
+			...(proc ? IPC_EVENT_BRIDGES.map((bind) => bind(proc)) : []),
+			proc?.onRemoteNotificationInbox?.(performNotificationInboxAction),
+			proc?.onRemoteOpenModal?.((params) =>
+				openUiSurface(params.surface, params.tab, { persona: params.persona })
+			),
+			proc?.onRemoteRefreshFileTree?.((sessionId: string) => requestFileTreeRefresh(sessionId)),
+			proc?.onRemoteNotifyCenterFlash?.((params) =>
+				notifyCenterFlash({
+					message: params.message,
+					detail: params.detail,
+					color: params.color,
+					duration: params.duration,
+				})
+			),
+			proc?.onRemoteDesignPickCommand?.(runRemoteDesignPickCommand),
+			proc?.onRemoteCadenza?.((params) => applyCadenzaPayload(params)),
+			proc?.onRemoteCadenzaFlash?.((id) => useCadenzaStore.getState().flashItem(id)),
+			bindRemoteRpc(
+				proc?.onRemoteThroughputGaugeCommand,
+				proc?.sendRemoteThroughputGaugeCommandResponse,
+				(request) => runRemoteThroughputGaugeCommand(request),
+				(error, request) => {
 					logger.error('[useRemoteIntegration] Throughput Gauge command failed', undefined, error);
 					captureException(error, {
 						extra: { context: 'remoteThroughputGaugeCommand', action: request.action },
 					});
-					reply({
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				});
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote open file tab from web/CLI interface
-	// Dispatches a CustomEvent for App.tsx to handle (avoids hook ordering issues)
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteOpenFileTab(
-			(
-				sessionId: string,
-				filePath: string,
-				options: { background: boolean; switchToAgent: boolean; mediaMode: MediaOpenMode }
-			) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:openFileTab', {
-						detail: {
-							sessionId,
-							filePath,
-							background: options.background,
-							switchToAgent: options.switchToAgent,
-							mediaMode: options.mediaMode,
-						},
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	useEffect(() => startNotificationHistorySync(), []);
-	useEffect(
-		() =>
-			window.maestro.notification.onActivateAction?.((action) => {
-				return dispatchToastClickAction(action, {
-					onSessionClick: (sessionId, tabId) => jumpToAgent(sessionId, { tabId }),
+					return { success: false, error: errorMessage(error) };
+				}
+			),
+			bindRemoteRpc(
+				proc?.onRemoteDiffReviewCommand,
+				proc?.sendRemoteDiffReviewCommandResponse,
+				(request) =>
+					request.file
+						? runRemoteFileReviewCommand({ ...request, file: request.file })
+						: runRemoteDiffReviewCommand(request),
+				logRpcFailure('Review command failed')
+			),
+			bindRemoteRpc(
+				proc?.onRemoteAutoRunSteeringCommand,
+				proc?.sendRemoteAutoRunSteeringCommandResponse,
+				(request) => answerSteeringCommand(request),
+				logRpcFailure('Steering command failed')
+			),
+			bindRemoteRpc(
+				proc?.onRemoteSetSetting,
+				proc?.sendRemoteSetSettingResponse,
+				async (key: string, value: unknown) => {
+					await window.maestro.settings.set(key, value);
+					await loadAllSettings();
+					return true;
+				},
+				() => false
+			),
+			bindRemoteRpc(proc?.onRequestMovementState, proc?.sendMovementStateResponse, () =>
+				getMovementSnapshot()
+			),
+			bindRemoteRpc(
+				proc?.onRequestMovementDesignerInteraction,
+				proc?.sendMovementDesignerInteractionResponse,
+				(id, action, expectedRevision) => {
+					recordConcertoCreationActivity(id, 'testing', expectedRevision);
+					return interactWithConcertoDesignerFrame(
+						'movement',
+						id,
+						action,
+						undefined,
+						expectedRevision
+					);
+				},
+				(error, _id, action) => ({
+					ok: false,
+					action: action.kind,
+					selector: action.selector,
+					message: errorMessage(error),
+				})
+			),
+			bindRemoteRpc(
+				proc?.onRemoteGetGitStatus,
+				proc?.sendRemoteGetGitStatusResponse,
+				async (sessionId: string) => {
+					const session = sessionsRef.current.find((s) => s.id === sessionId);
+					if (!session) return { branch: '', files: [], ahead: 0, behind: 0 };
+					const cwd = session.cwd;
+					const [statusResult, branchResult] = await Promise.all([
+						window.maestro.git.status(cwd),
+						window.maestro.git.branch(cwd),
+					]);
+					const files = (statusResult.stdout || '')
+						.replace(/\s+$/, '')
+						.split('\n')
+						.filter((line: string) => line.length > 0)
+						.map((line: string) => {
+							const status = line.substring(0, 2);
+							const pathField = line.substring(3);
+							const renameParts = pathField.split(' -> ');
+							const filePath = renameParts[renameParts.length - 1] || pathField;
+							const staged = status[0] !== ' ' && status[0] !== '?';
+							return { path: filePath, status: status.trim(), staged };
+						});
+					const branch = (branchResult.stdout || '').trim();
+					let ahead = 0;
+					let behind = 0;
+					try {
+						const infoResult = await window.maestro.git.info(cwd);
+						ahead = infoResult.ahead || 0;
+						behind = infoResult.behind || 0;
+					} catch {
+						// ahead/behind not available
+					}
+					return { branch, files, ahead, behind };
+				},
+				() => ({ branch: '', files: [], ahead: 0, behind: 0 })
+			),
+			bindRemoteRpc(
+				proc?.onRemoteGetGitDiff,
+				proc?.sendRemoteGetGitDiffResponse,
+				async (sessionId: string, filePath: string | undefined) => {
+					const session = sessionsRef.current.find((s) => s.id === sessionId);
+					if (!session) return { diff: '', files: [] };
+					const diffResult = await window.maestro.git.diff(session.cwd, filePath);
+					const diff = diffResult.stdout || '';
+					const files = (diff.match(/^diff --git a\/.+ b\/(.+)$/gm) || [])
+						.map((line: string) => line.match(/^diff --git a\/.+ b\/(.+)$/)?.[1] ?? '')
+						.filter(Boolean);
+					return { diff, files };
+				},
+				() => ({ diff: '', files: [] })
+			),
+			proc?.onRemoteNotifyToast?.((params) => {
+				const {
+					title,
+					message,
+					color,
+					duration,
+					dismissible,
+					sessionId,
+					sourceAgent,
+					tabId: explicitTabId,
+					actionUrl,
+					actionLabel,
+					clickAction,
+				} = params;
+				let project: string | undefined = sourceAgent;
+				let tabId: string | undefined = explicitTabId;
+				let tabName: string | undefined;
+				if (sessionId) {
+					const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+					if (!project) project = session?.name;
+					if (explicitTabId) {
+						const targetTab = session?.aiTabs?.find((t) => t.id === explicitTabId);
+						if (targetTab) {
+							tabId = targetTab.id;
+							tabName = targetTab.name ?? undefined;
+						}
+					}
+				}
+				notifyToast({
+					color,
+					title,
+					message,
+					duration,
+					dismissible,
+					sessionId,
+					tabId,
+					tabName,
+					project,
+					actionUrl,
+					actionLabel,
+					clickAction,
 				});
 			}),
-		[]
-	);
+			proc?.onRemoteMovement?.((params, responseChannel) => {
+				const reply = (applied: boolean) => {
+					if (responseChannel) proc.sendMovementAppliedResponse?.(responseChannel, applied);
+				};
+				if (params.op === 'progress') {
+					if (!params.id || !params.phase || !params.title) {
+						reply(false);
+						return;
+					}
+					recordConcertoCreationActivity(
+						params.id,
+						params.phase,
+						params.revision,
+						params.title,
+						params.step,
+						params.steps,
+						params.notes
+					);
+					reply(true);
+					return;
+				}
+				try {
+					flushSync(() => applyMovementPayload(params));
+				} catch {
+					reply(false);
+					return;
+				}
+				if (params.op === 'clear') {
+					useConcertoCreationActivityStore.getState().clear();
+				} else if (params.op === 'remove' && params.id) {
+					useConcertoCreationActivityStore.getState().clearMovement(params.id);
+				} else if (params.id) {
+					let phase: ConcertoCreationPhase = 'refining';
+					if (params.op === 'begin' || params.op === 'add') phase = 'composing';
+					else if (
+						useMovementStore.getState().items.find((movement) => movement.id === params.id)
+							?.preparing
+					) {
+						phase = 'composing';
+					} else if (
+						params.op === 'move' ||
+						(params.body === undefined &&
+							params.title === undefined &&
+							params.viewType === undefined)
+					) {
+						phase = 'arranging';
+					}
+					recordConcertoCreationActivity(params.id, phase, params.revision);
+				}
+				if (params.id && params.revision !== undefined) {
+					void waitForConcertoDesignerFrameReady('movement', params.id, 3500, params.revision)
+						.then(reply)
+						.catch(() => reply(false));
+					return;
+				}
+				reply(true);
+			}),
+			proc?.onRequestMovementDesignerInspection?.((id, expectedRevision, responseChannel) => {
+				const item = useMovementStore.getState().items.find((candidate) => candidate.id === id);
+				if (!isConcertoStageOpen() || !item || item.minimized) {
+					proc.sendMovementDesignerInspectionResponse?.(responseChannel, null);
+					return;
+				}
+				flushSync(() => useMovementStore.getState().surfaceItem(id));
+				recordConcertoCreationActivity(id, 'reviewing', expectedRevision);
+				void waitForMovementInspectionPaint()
+					.then(() => getConcertoDesignerFrameSnapshot('movement', id, undefined, expectedRevision))
+					.then((snapshot) =>
+						proc.sendMovementDesignerInspectionResponse?.(responseChannel, snapshot)
+					)
+					.catch(() => proc.sendMovementDesignerInspectionResponse?.(responseChannel, null));
+			}),
+		];
 
-	useEffect(
-		() => window.maestro.process.onRemoteNotificationInbox?.(performNotificationInboxAction),
-		[]
-	);
-
-	// Handle a remote request to open a modal / dashboard (`maestro-cli open`).
-	// The main process has already validated the surface and tab, so this is a
-	// straight hand-off to the shared opener.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteOpenModal((params) => {
-			openUiSurface(params.surface, params.tab, { persona: params.persona });
-		});
 		return () => {
-			unsubscribe();
+			for (const unsub of unsubs) unsub?.();
 		};
-	}, []);
+	}, [sessionsRef]);
 
-	// Handle a remote request to graph a set of documents (`maestro-cli
-	// open-graph`). Paths arrive absolute; the graph addresses files relative to
-	// its own root, so they are relativized against the target agent here rather
-	// than in the main process, which does not know which root the view uses.
+	// Handle a remote request to graph a set of documents (`maestro-cli open-graph`).
 	useEffect(() => {
 		const unsubscribe = window.maestro.process.onRemoteOpenDocumentGraph((params) => {
 			const session = useSessionStore
@@ -2258,9 +2530,6 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				return absolutePath.startsWith(prefix) ? absolutePath.slice(prefix.length) : absolutePath;
 			};
 
-			// Focusing the agent first: the graph is a full-window view on ONE
-			// agent, so rendering it under a different agent than the one the user
-			// is looking at would put it somewhere they cannot see.
 			if (session) setActiveSessionId(params.sessionId);
 
 			useFileExplorerStore.getState().openGraphScope({
@@ -2273,954 +2542,6 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribe();
 		};
 	}, [setActiveSessionId]);
-
-	// Handle remote refresh file tree from web/CLI interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteRefreshFileTree((sessionId: string) => {
-			requestFileTreeRefresh(sessionId);
-		});
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote toast notifications from CLI/web interface.
-	// Resolves the agent (if provided) so the toast carries project/tab metadata,
-	// enabling click-to-jump behavior.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteNotifyToast((params) => {
-			const {
-				title,
-				message,
-				color,
-				duration,
-				dismissible,
-				sessionId,
-				sourceAgent,
-				tabId: explicitTabId,
-				actionUrl,
-				actionLabel,
-				clickAction,
-			} = params;
-			// Resolve agent metadata for the header strip. Only stamp a tab on
-			// the toast when the caller explicitly passed one - otherwise the
-			// agent's currently-focused tab would leak onto every agent-scoped
-			// toast (e.g. cron-fired notifications), which is misleading.
-			// An explicit `sourceAgent` label wins over the store-resolved name:
-			// it's store-independent, so cron/watchdog toasts always show who
-			// fired them even when that agent isn't loaded in the Left Bar.
-			let project: string | undefined = sourceAgent;
-			let tabId: string | undefined = explicitTabId;
-			let tabName: string | undefined;
-			if (sessionId) {
-				const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-				if (!project) project = session?.name;
-				if (explicitTabId) {
-					const targetTab = session?.aiTabs?.find((t) => t.id === explicitTabId);
-					if (targetTab) {
-						tabId = targetTab.id;
-						tabName = targetTab.name ?? undefined;
-					}
-				}
-			}
-			notifyToast({
-				color,
-				title,
-				message,
-				duration,
-				dismissible,
-				sessionId,
-				tabId,
-				tabName,
-				project,
-				actionUrl,
-				actionLabel,
-				clickAction,
-			});
-		});
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote center-flash notifications from CLI/web interface.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteNotifyCenterFlash((params) => {
-			notifyCenterFlash({
-				message: params.message,
-				detail: params.detail,
-				color: params.color,
-				duration: params.duration,
-			});
-		});
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote cadenza-view operations (open/update/close) from CLI/web interface.
-	useEffect(() => {
-		// Guard: on a dev hot-restart the renderer can mount before the rebuilt
-		// preload exposes newer bridge methods. Degrade gracefully instead of
-		// crashing the whole app into the error boundary.
-		const proc = window.maestro?.process;
-		if (typeof proc?.onRemoteCadenza !== 'function') return;
-		const unsubscribe = proc.onRemoteCadenza((params) => {
-			applyCadenzaPayload(params);
-		});
-		// Flash a cadenza when a chat chip points at it. Main routes the flash here
-		// only in the in-app fallback case (no HUD window); normally it goes to the HUD.
-		const unsubscribeFlash = proc.onRemoteCadenzaFlash?.((id) => {
-			useCadenzaStore.getState().flashItem(id);
-		});
-		return () => {
-			unsubscribe();
-			unsubscribeFlash?.();
-		};
-	}, []);
-
-	// Handle remote movement operations and Concerto progress reports from CLI/web.
-	useEffect(() => {
-		// Guard: on a dev hot-restart the renderer can mount before the rebuilt
-		// preload exposes newer bridge methods. Degrade gracefully instead of
-		// crashing the whole app into the error boundary.
-		const proc = window.maestro?.process;
-		if (typeof proc?.onRemoteMovement !== 'function') return;
-		const unsubscribe = proc.onRemoteMovement((params, responseChannel) => {
-			const reply = (applied: boolean) => {
-				if (responseChannel) proc.sendMovementAppliedResponse?.(responseChannel, applied);
-			};
-			if (params.op === 'progress') {
-				if (!params.id || !params.phase || !params.title) {
-					reply(false);
-					return;
-				}
-				recordConcertoCreationActivity(
-					params.id,
-					params.phase,
-					params.revision,
-					params.title,
-					params.step,
-					params.steps,
-					params.notes
-				);
-				reply(true);
-				return;
-			}
-			try {
-				flushSync(() => applyMovementPayload(params));
-			} catch {
-				reply(false);
-				return;
-			}
-			if (params.op === 'clear') {
-				useConcertoCreationActivityStore.getState().clear();
-			} else if (params.op === 'remove' && params.id) {
-				useConcertoCreationActivityStore.getState().clearMovement(params.id);
-			} else if (params.id) {
-				let phase: ConcertoCreationPhase = 'refining';
-				if (params.op === 'begin' || params.op === 'add') phase = 'composing';
-				else if (
-					useMovementStore.getState().items.find((movement) => movement.id === params.id)?.preparing
-				) {
-					phase = 'composing';
-				} else if (
-					params.op === 'move' ||
-					(params.body === undefined && params.title === undefined && params.viewType === undefined)
-				) {
-					phase = 'arranging';
-				}
-				recordConcertoCreationActivity(params.id, phase, params.revision);
-			}
-			if (params.id && params.revision !== undefined) {
-				void waitForConcertoDesignerFrameReady('movement', params.id, 3500, params.revision)
-					.then(reply)
-					.catch(() => reply(false));
-				return;
-			}
-			reply(true);
-		});
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Answer `movement state` reads: the main process sends a request with a
-	// response channel; reply with the current movement snapshot (items + size).
-	useEffect(() => {
-		const proc = window.maestro?.process;
-		if (typeof proc?.onRequestMovementState !== 'function') return;
-		const unsubscribe = proc.onRequestMovementState((responseChannel: string) => {
-			proc.sendMovementStateResponse?.(responseChannel, getMovementSnapshot());
-		});
-		return () => unsubscribe();
-	}, []);
-
-	// Designer feedback for HTML Movements: report the live iframe crop and
-	// diagnostics so main can capture exactly what the user sees.
-	useEffect(() => {
-		const proc = window.maestro?.process;
-		if (typeof proc?.onRequestMovementDesignerInspection !== 'function') return;
-		const unsubscribe = proc.onRequestMovementDesignerInspection(
-			(id, expectedRevision, responseChannel) => {
-				// Screenshot inspection preserves the user's stage and minimization choices.
-				const item = useMovementStore.getState().items.find((candidate) => candidate.id === id);
-				if (!isConcertoStageOpen() || !item || item.minimized) {
-					proc.sendMovementDesignerInspectionResponse?.(responseChannel, null);
-					return;
-				}
-				// Inspection is read-only for the iframe, but the requested panel must be
-				// visible above overlapping peers for Chromium's compositor crop to show it.
-				flushSync(() => useMovementStore.getState().surfaceItem(id));
-				recordConcertoCreationActivity(id, 'reviewing', expectedRevision);
-				void waitForMovementInspectionPaint()
-					.then(() => getConcertoDesignerFrameSnapshot('movement', id, undefined, expectedRevision))
-					.then((snapshot) =>
-						proc.sendMovementDesignerInspectionResponse?.(responseChannel, snapshot)
-					)
-					.catch(() => proc.sendMovementDesignerInspectionResponse?.(responseChannel, null));
-			}
-		);
-		return () => unsubscribe();
-	}, []);
-
-	// Selector-scoped click/type actions stay inside the sandboxed mockup and
-	// let an agent verify interactive states before taking another screenshot.
-	useEffect(() => {
-		const proc = window.maestro?.process;
-		if (typeof proc?.onRequestMovementDesignerInteraction !== 'function') return;
-		const unsubscribe = proc.onRequestMovementDesignerInteraction(
-			(id, action, expectedRevision, responseChannel) => {
-				recordConcertoCreationActivity(id, 'testing', expectedRevision);
-				void interactWithConcertoDesignerFrame('movement', id, action, undefined, expectedRevision)
-					.then((result) => proc.sendMovementDesignerInteractionResponse?.(responseChannel, result))
-					.catch((error) =>
-						proc.sendMovementDesignerInteractionResponse?.(responseChannel, {
-							ok: false,
-							action: action.kind,
-							selector: action.selector,
-							message: error instanceof Error ? error.message : String(error),
-						})
-					);
-			}
-		);
-		return () => unsubscribe();
-	}, []);
-
-	// Handle remote open browser tab from CLI/web interface.
-	// responseChannel is forwarded so the App-level listener can ack the
-	// CLI once the browser tab actually exists.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteOpenBrowserTab(
-			(
-				sessionId: string,
-				url: string,
-				responseChannel: string,
-				options: { background?: boolean }
-			) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:openBrowserTab', {
-						detail: { sessionId, url, responseChannel, background: options?.background === true },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote close browser tab from CLI/web interface. The owning agent
-	// is resolved by tab id in the App-level listener, so the caller only needs
-	// the id handed back by open-browser.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteCloseBrowserTab(
-			(tabId: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:closeBrowserTab', {
-						detail: { tabId, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote open terminal tab from CLI/web interface.
-	// responseChannel is forwarded so the App-level listener can ack the
-	// CLI once the terminal tab actually exists.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteOpenTerminalTab(
-			(
-				sessionId: string,
-				config: {
-					cwd?: string;
-					shell?: string;
-					name?: string | null;
-					command?: string;
-					inputRequired?: boolean;
-				},
-				responseChannel: string,
-				options: { background?: boolean }
-			) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:openTerminalTab', {
-						detail: {
-							sessionId,
-							config,
-							responseChannel,
-							background: options?.background === true,
-						},
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote writes into an existing terminal tab from CLI/web interface.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteWriteTerminalTab(
-			(sessionId: string, payload: { tabRef?: string; data: string }, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:writeTerminalTab', {
-						detail: { sessionId, ...payload, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote terminal tab listing from CLI/web interface.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteListTerminalTabs(
-			(sessionId: string | undefined, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:listTerminalTabs', {
-						detail: { sessionId, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote refresh auto-run docs from web/CLI interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteRefreshAutoRunDocs(
-			(sessionId: string, background?: boolean) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:refreshAutoRunDocs', {
-						detail: { sessionId, background },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote configure auto-run from CLI/web interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteConfigureAutoRun(
-			(sessionId: string, config: any, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:configureAutoRun', {
-						detail: { sessionId, config, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle a remote Goal-Driven Auto Run launch (`goal-run --visible`) from the CLI
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteLaunchGoalRun(
-			(
-				sessionId: string,
-				config: {
-					goal: string;
-					exitCriteria?: string;
-					maxIterations?: number | null;
-					model?: string;
-					effort?: string;
-				},
-				responseChannel: string
-			) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:launchGoalRun', {
-						detail: { sessionId, config, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote create-worktree-agent from the CLI. Creates a new agent in a
-	// git worktree branched off a parent agent, without an Auto Run playbook.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteCreateWorktreeSession(
-			(parentSessionId: string, config: any, responseChannel: string, background?: boolean) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:createWorktreeSession', {
-						detail: { parentSessionId, config, responseChannel, background },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote set Auto Run folder from web interface - repoints a session
-	// at a different `.maestro/` folder, mirroring desktop's `dialog.selectFolder`
-	// + `handleAutoRunFolderSelected` flow.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteSetAutoRunFolder(
-			(sessionId: string, folderPath: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:setAutoRunFolder', {
-						detail: { sessionId, folderPath, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote get auto-run docs from web interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteGetAutoRunDocs(
-			(sessionId: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:getAutoRunDocs', {
-						detail: { sessionId, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote get auto-run doc content from web interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteGetAutoRunDocContent(
-			(sessionId: string, filename: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:getAutoRunDocContent', {
-						detail: { sessionId, filename, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote save auto-run doc from web interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteSaveAutoRunDoc(
-			(sessionId: string, filename: string, content: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:saveAutoRunDoc', {
-						detail: { sessionId, filename, content, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote stop auto-run from web interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteStopAutoRun((sessionId: string) => {
-			window.dispatchEvent(
-				new CustomEvent('maestro:stopAutoRun', {
-					detail: { sessionId },
-				})
-			);
-		});
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle a remote review verb: `maestro-cli diff-review` (Git Diff viewer)
-	// or `maestro-cli file-review` (File Preview line comments, which name a
-	// `file`). The pending comments are this renderer's state (the views draw
-	// them), so every verb is answered here, through the same service the
-	// views' Send Review and Edit in Composer buttons call.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteDiffReviewCommand(
-			(request, responseChannel) => {
-				const reply = (result: DiffReviewCommandResult) =>
-					window.maestro.process.sendRemoteDiffReviewCommandResponse(responseChannel, result);
-				const { file } = request;
-				(file
-					? runRemoteFileReviewCommand({ ...request, file })
-					: runRemoteDiffReviewCommand(request)
-				)
-					.then(reply)
-					.catch((error) => {
-						logger.error('[useRemoteIntegration] Review command failed', undefined, error);
-						reply({
-							success: false,
-							error: error instanceof Error ? error.message : String(error),
-						});
-					});
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle a remote Design Mode chip verb (`maestro-cli browser-picks`): list
-	// the chips waiting in an agent's composer, or take one off. The chips are
-	// this renderer's state (the composer draws them), so the service answers
-	// from the live store, through the same remover the chip's X calls. The
-	// preload sends the answer back, a throw included.
-	useEffect(
-		() => window.maestro.process.onRemoteDesignPickCommand?.(runRemoteDesignPickCommand),
-		[]
-	);
-
-	// Handle a remote Auto Run steering verb (`maestro-cli steer-auto-run`). The
-	// notes are this renderer's state and its run loop is what reads them, so
-	// every verb is answered here, through the same service the Thought Stream
-	// panel's Steer bar calls.
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteAutoRunSteeringCommand(
-			(request, responseChannel) => {
-				const reply = (result: SteeringCommandResult) =>
-					window.maestro.process.sendRemoteAutoRunSteeringCommandResponse(responseChannel, result);
-				// A hosted agent's answer comes from its host, so the reply waits for it.
-				answerSteeringCommand(request).then(reply, (error: unknown) => {
-					logger.error('[useRemoteIntegration] Steering command failed', undefined, error);
-					reply({
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
-				});
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote reset-tasks from web interface
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteResetAutoRunDocTasks(
-			(sessionId: string, filename: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:resetAutoRunDocTasks', {
-						detail: { sessionId, filename, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote auto-run error-recovery actions (resume / skip / abort) from web
-	useEffect(() => {
-		const unsubResume = window.maestro.process.onRemoteResumeAutoRunError(
-			(sessionId: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:resumeAutoRunError', {
-						detail: { sessionId, responseChannel },
-					})
-				);
-			}
-		);
-		const unsubSkip = window.maestro.process.onRemoteSkipAutoRunDocument(
-			(sessionId: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:skipAutoRunDocument', {
-						detail: { sessionId, responseChannel },
-					})
-				);
-			}
-		);
-		const unsubAbort = window.maestro.process.onRemoteAbortAutoRunError(
-			(sessionId: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:abortAutoRunError', {
-						detail: { sessionId, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubResume();
-			unsubSkip();
-			unsubAbort();
-		};
-	}, []);
-
-	// Handle remote playbook CRUD from web interface (request-response)
-	useEffect(() => {
-		const unsubList = window.maestro.process.onRemoteListPlaybooks(
-			(sessionId: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:listPlaybooks', {
-						detail: { sessionId, responseChannel },
-					})
-				);
-			}
-		);
-		const unsubCreate = window.maestro.process.onRemoteCreatePlaybook(
-			(sessionId: string, playbook: unknown, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:createPlaybook', {
-						detail: { sessionId, playbook, responseChannel },
-					})
-				);
-			}
-		);
-		const unsubUpdate = window.maestro.process.onRemoteUpdatePlaybook(
-			(sessionId: string, playbookId: string, updates: unknown, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:updatePlaybook', {
-						detail: { sessionId, playbookId, updates, responseChannel },
-					})
-				);
-			}
-		);
-		const unsubDelete = window.maestro.process.onRemoteDeletePlaybook(
-			(sessionId: string, playbookId: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:deletePlaybook', {
-						detail: { sessionId, playbookId, responseChannel },
-					})
-				);
-			}
-		);
-		return () => {
-			unsubList();
-			unsubCreate();
-			unsubUpdate();
-			unsubDelete();
-		};
-	}, []);
-
-	// Handle remote set setting from the web interface and the CLI bridge
-	// (`maestro-cli set-theme`, `gloss`, `encore`, `theme import`, ...).
-	// Uses the existing settings infrastructure via window.maestro.settings.set().
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteSetSetting(
-			async (key: string, value: unknown, responseChannel: string) => {
-				try {
-					await window.maestro.settings.set(key, value);
-					// settings.set() only PERSISTS - it does not touch the Zustand
-					// store the live UI renders from, so without this the app kept
-					// showing the old value until the next launch (a CLI theme
-					// switch reported success and changed nothing on screen). The
-					// settings file watcher cannot cover this either: the write
-					// came from the renderer, so it is deliberately suppressed
-					// there as an internal write. Re-reading is cheap here and
-					// reuses the one mapping table that knows every setting key;
-					// the load already drops any key the user edited mid-flight.
-					await loadAllSettings();
-					window.maestro.process.sendRemoteSetSettingResponse(responseChannel, true);
-				} catch {
-					window.maestro.process.sendRemoteSetSettingResponse(responseChannel, false);
-				}
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote get git status from web interface
-	// Uses existing git IPC infrastructure (window.maestro.git.status + window.maestro.git.branch)
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteGetGitStatus(
-			async (sessionId: string, responseChannel: string) => {
-				try {
-					// Look up the session's cwd
-					const session = sessionsRef.current.find((s) => s.id === sessionId);
-					if (!session) {
-						window.maestro.process.sendRemoteGetGitStatusResponse(responseChannel, {
-							branch: '',
-							files: [],
-							ahead: 0,
-							behind: 0,
-						});
-						return;
-					}
-
-					const cwd = session.cwd;
-
-					// Run git status --porcelain and git branch in parallel
-					const [statusResult, branchResult] = await Promise.all([
-						window.maestro.git.status(cwd),
-						window.maestro.git.branch(cwd),
-					]);
-
-					// Parse status output
-					const statusLines = (statusResult.stdout || '')
-						.replace(/\s+$/, '')
-						.split('\n')
-						.filter((line: string) => line.length > 0);
-
-					const files = statusLines.map((line: string) => {
-						const status = line.substring(0, 2);
-						const pathField = line.substring(3);
-						const renameParts = pathField.split(' -> ');
-						const filePath = renameParts[renameParts.length - 1] || pathField;
-						// Staged if index column (first char) is not space or ?
-						const staged = status[0] !== ' ' && status[0] !== '?';
-						return { path: filePath, status: status.trim(), staged };
-					});
-
-					const branch = (branchResult.stdout || '').trim();
-
-					// Get ahead/behind info
-					let ahead = 0;
-					let behind = 0;
-					try {
-						const infoResult = await window.maestro.git.info(cwd);
-						ahead = infoResult.ahead || 0;
-						behind = infoResult.behind || 0;
-					} catch {
-						// ahead/behind not available, that's fine
-					}
-
-					window.maestro.process.sendRemoteGetGitStatusResponse(responseChannel, {
-						branch,
-						files,
-						ahead,
-						behind,
-					});
-				} catch {
-					window.maestro.process.sendRemoteGetGitStatusResponse(responseChannel, {
-						branch: '',
-						files: [],
-						ahead: 0,
-						behind: 0,
-					});
-				}
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote get git diff from web interface
-	// Uses existing git IPC infrastructure (window.maestro.git.diff)
-	useEffect(() => {
-		const unsubscribe = window.maestro.process.onRemoteGetGitDiff(
-			async (sessionId: string, filePath: string | undefined, responseChannel: string) => {
-				try {
-					// Look up the session's cwd
-					const session = sessionsRef.current.find((s) => s.id === sessionId);
-					if (!session) {
-						window.maestro.process.sendRemoteGetGitDiffResponse(responseChannel, {
-							diff: '',
-							files: [],
-						});
-						return;
-					}
-
-					const cwd = session.cwd;
-					const diffResult = await window.maestro.git.diff(cwd, filePath);
-					const diff = diffResult.stdout || '';
-
-					// Extract changed file paths from diff output
-					const fileMatches = diff.match(/^diff --git a\/.+ b\/(.+)$/gm) || [];
-					const files = fileMatches
-						.map((line: string) => {
-							const match = line.match(/^diff --git a\/.+ b\/(.+)$/);
-							return match ? match[1] : '';
-						})
-						.filter(Boolean);
-
-					window.maestro.process.sendRemoteGetGitDiffResponse(responseChannel, {
-						diff,
-						files,
-					});
-				} catch {
-					window.maestro.process.sendRemoteGetGitDiffResponse(responseChannel, {
-						diff: '',
-						files: [],
-					});
-				}
-			}
-		);
-		return () => {
-			unsubscribe();
-		};
-	}, []);
-
-	// Handle remote session/group management from web interface
-	// These dispatch CustomEvents for App.tsx to handle via existing session/group management hooks
-	useEffect(() => {
-		const unsubscribeCreateSession = window.maestro.process.onRemoteCreateSession(
-			(
-				name: string,
-				toolType: string,
-				cwd: string,
-				groupId: string | undefined,
-				config: Record<string, unknown> | undefined,
-				responseChannel: string,
-				background?: boolean
-			) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteCreateSession', {
-						detail: { name, toolType, cwd, groupId, config, responseChannel, background },
-					})
-				);
-			}
-		);
-
-		const unsubscribeDeleteSession = window.maestro.process.onRemoteDeleteSession(
-			(sessionId: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteDeleteSession', {
-						detail: { sessionId },
-					})
-				);
-			}
-		);
-
-		const unsubscribeRenameSession = window.maestro.process.onRemoteRenameSession(
-			(sessionId: string, newName: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteRenameSession', {
-						detail: { sessionId, newName, responseChannel },
-					})
-				);
-			}
-		);
-
-		const unsubscribeUpdateSessionCwd = window.maestro.process.onRemoteUpdateSessionCwd(
-			(sessionId: string, newCwd: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteUpdateSessionCwd', {
-						detail: { sessionId, newCwd, responseChannel },
-					})
-				);
-			}
-		);
-
-		const unsubscribeUpdateSessionSsh = window.maestro.process.onRemoteUpdateSessionSsh(
-			(sessionId: string, sshPatch: Record<string, unknown>, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteUpdateSessionSsh', {
-						detail: { sessionId, sshPatch, responseChannel },
-					})
-				);
-			}
-		);
-
-		const unsubscribeUpdateSessionConfig = window.maestro.process.onRemoteUpdateSessionConfig(
-			(sessionId: string, configPatch: Record<string, unknown>, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteUpdateSessionConfig', {
-						detail: { sessionId, configPatch, responseChannel },
-					})
-				);
-			}
-		);
-
-		const unsubscribeCreateGroup = window.maestro.process.onRemoteCreateGroup(
-			(
-				name: string,
-				emoji: string | undefined,
-				parentGroupId: string | undefined,
-				appearance: GroupAppearance,
-				responseChannel: string
-			) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteCreateGroup', {
-						detail: { name, emoji, parentGroupId, appearance, responseChannel },
-					})
-				);
-			}
-		);
-
-		const unsubscribeUpdateGroup = window.maestro.process.onRemoteUpdateGroup(
-			(groupId: string, update: GroupUpdateRequest, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteUpdateGroup', {
-						detail: { groupId, update, responseChannel },
-					})
-				);
-			}
-		);
-
-		const unsubscribeRenameGroup = window.maestro.process.onRemoteRenameGroup(
-			(groupId: string, name: string, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteRenameGroup', {
-						detail: { groupId, name, responseChannel },
-					})
-				);
-			}
-		);
-
-		const unsubscribeDeleteGroup = window.maestro.process.onRemoteDeleteGroup((groupId: string) => {
-			window.dispatchEvent(
-				new CustomEvent('maestro:remoteDeleteGroup', {
-					detail: { groupId },
-				})
-			);
-		});
-
-		const unsubscribeMoveSessionToGroup = window.maestro.process.onRemoteMoveSessionToGroup(
-			(sessionId: string, groupId: string | null, responseChannel: string) => {
-				window.dispatchEvent(
-					new CustomEvent('maestro:remoteMoveSessionToGroup', {
-						detail: { sessionId, groupId, responseChannel },
-					})
-				);
-			}
-		);
-
-		return () => {
-			unsubscribeCreateSession();
-			unsubscribeDeleteSession();
-			unsubscribeRenameSession();
-			unsubscribeUpdateSessionCwd();
-			unsubscribeUpdateSessionSsh();
-			unsubscribeUpdateSessionConfig();
-			unsubscribeCreateGroup();
-			unsubscribeRenameGroup();
-			unsubscribeUpdateGroup();
-			unsubscribeDeleteGroup();
-			unsubscribeMoveSessionToGroup();
-		};
-	}, []);
 
 	// Broadcast tab changes to web clients when tabs, activeTabId, or tab properties change
 	// PERFORMANCE FIX: This effect was previously missing its dependency array, causing it to

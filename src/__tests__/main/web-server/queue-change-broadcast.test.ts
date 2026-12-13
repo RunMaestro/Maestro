@@ -14,7 +14,6 @@ const { withQueueItemImages } = vi.hoisted(() => ({
 	),
 }));
 vi.mock('../../../main/web-server/handlers/messageHandlers/queue', () => ({ withQueueItemImages }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { broadcastDesktopQueueChanges } from '../../../main/web-server/queue-change-broadcast';
 import {

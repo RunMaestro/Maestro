@@ -1,5 +1,4 @@
 import React from 'react';
-import { createPortal } from 'react-dom';
 import {
 	ChevronDown,
 	Pencil,
@@ -65,8 +64,7 @@ import type {
 	Theme,
 	UnifiedTabRef,
 } from '../../types';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
-import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+import { ContextMenu, ContextMenuDivider, ContextMenuItem } from '../ui/ContextMenu';
 
 /**
  * Action handlers a tiled pane's dropdown can invoke, bundled into one prop so a
@@ -607,50 +605,6 @@ function PaneOverlaySlot({ tab }: { tab: UnifiedTabRef }) {
 	return <div className="flex-1 min-w-0 min-h-0" ref={(el) => registry?.register(key, el)} />;
 }
 
-/**
- * The floating shell of a pane's action menu: a click-away backdrop plus the
- * menu itself, hung off the pane's chevron by `useAnchoredMenuPosition`. The
- * menu carries the full tab action list, so in a short window it is capped at
- * the room on screen and scrolls rather than running off the bottom edge.
- */
-function PaneMenuShell({
-	anchorRef,
-	theme,
-	onClose,
-	children,
-}: {
-	anchorRef: React.RefObject<HTMLElement | null>;
-	theme: Theme;
-	onClose: () => void;
-	children: React.ReactNode;
-}) {
-	const menuRef = React.useRef<HTMLDivElement>(null);
-	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, 2);
-	return createPortal(
-		<>
-			{/* Click-away backdrop: any click outside the menu closes it. */}
-			<div className="fixed inset-0 z-[99]" onClick={onClose} onContextMenu={onClose} />
-			<div
-				ref={menuRef}
-				className="fixed z-[100] overflow-y-auto overflow-x-hidden overscroll-contain scrollbar-thin whitespace-nowrap"
-				style={{
-					top,
-					left,
-					maxHeight,
-					opacity: ready ? 1 : 0,
-					...elevatedSurfaceStyle(theme),
-					borderRadius: '8px',
-					minWidth: '12.5rem',
-				}}
-				onClick={(e) => e.stopPropagation()}
-			>
-				{children}
-			</div>
-		</>,
-		document.body
-	);
-}
-
 /** A single row in the pane actions menu. Mirrors the AITab overlay menu styling. */
 function PaneMenuItem({
 	icon: Icon,
@@ -664,20 +618,14 @@ function PaneMenuItem({
 	theme: Theme;
 }) {
 	return (
-		<button
+		<ContextMenuItem
+			theme={theme}
+			variant="padded"
+			icon={<Icon className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />}
+			label={label}
 			onClick={onClick}
-			className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs hover:bg-white/10 transition-colors"
-			style={{ color: theme.colors.textMain }}
-		>
-			<Icon className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-			{label}
-		</button>
+		/>
 	);
-}
-
-/** A thin divider between menu sections. */
-function PaneMenuDivider({ theme }: { theme: Theme }) {
-	return <div className="my-1 h-px" style={{ backgroundColor: theme.colors.border }} />;
 }
 
 /**
@@ -833,7 +781,16 @@ function PaneActionsMenu({
 				<ChevronDown className="w-3 h-3" style={{ color: 'currentColor' }} />
 			</button>
 			{open && (
-				<PaneMenuShell anchorRef={buttonRef} theme={theme} onClose={close}>
+				<ContextMenu
+					anchorRef={buttonRef}
+					anchorOptions={2}
+					theme={theme}
+					onDismiss={close}
+					backdrop
+					zIndex={100}
+					minWidth="12.5rem"
+					className="overflow-x-hidden overscroll-contain scrollbar-thin whitespace-nowrap rounded-lg"
+				>
 					<div className="p-1">
 						{/* --- Identity / naming --- */}
 						{kind === 'ai' && aiTab?.agentSessionId && (
@@ -886,7 +843,7 @@ function PaneActionsMenu({
 								actions?.onSummarizeAndContinue ||
 								actions?.onMergeWith ||
 								actions?.onSendToAgent ||
-								actions?.onPublishGist) && <PaneMenuDivider theme={theme} />}
+								actions?.onPublishGist) && <ContextMenuDivider theme={theme} />}
 						{kind === 'ai' && actions?.onCopyContext && (
 							<PaneMenuItem
 								icon={Clipboard}
@@ -933,7 +890,7 @@ function PaneActionsMenu({
 							(actions?.onCopyTerminalBuffer ||
 								actions?.onSendTerminalBufferToAgent ||
 								actions?.onPublishTerminalBufferGist ||
-								actions?.onConfigureTerminalStartup) && <PaneMenuDivider theme={theme} />}
+								actions?.onConfigureTerminalStartup) && <ContextMenuDivider theme={theme} />}
 						{kind === 'terminal' && actions?.onCopyTerminalBuffer && (
 							<PaneMenuItem
 								icon={Clipboard}
@@ -970,7 +927,7 @@ function PaneActionsMenu({
 						{/* Browser content actions */}
 						{kind === 'browser' &&
 							(actions?.onCopyBrowserContent || actions?.onSendBrowserContentToAgent) && (
-								<PaneMenuDivider theme={theme} />
+								<ContextMenuDivider theme={theme} />
 							)}
 						{kind === 'browser' && actions?.onCopyBrowserContent && (
 							<PaneMenuItem
@@ -990,7 +947,7 @@ function PaneActionsMenu({
 						)}
 
 						{/* --- Layout / group actions (always available) --- */}
-						<PaneMenuDivider theme={theme} />
+						<ContextMenuDivider theme={theme} />
 						<PaneMenuItem
 							icon={PanelsTopLeft}
 							label="Move to own tab"
@@ -1005,12 +962,12 @@ function PaneActionsMenu({
 						/>
 						{handleClose && (
 							<>
-								<PaneMenuDivider theme={theme} />
+								<ContextMenuDivider theme={theme} />
 								<PaneMenuItem icon={X} label="Close Tab" onClick={handleClose} theme={theme} />
 							</>
 						)}
 					</div>
-				</PaneMenuShell>
+				</ContextMenu>
 			)}
 		</>
 	);

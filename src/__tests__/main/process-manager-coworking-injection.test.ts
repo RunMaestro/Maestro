@@ -78,14 +78,6 @@ vi.mock('../../main/process-manager/spawners/OpencodeServerSpawner', () => ({
 }));
 
 // Avoid logger side effects (mirrors the existing process-manager test).
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
 
 import { ProcessManager } from '../../main/process-manager';
 import { getCoworkingServerScript } from '../../main/coworking/coworking-server-script';

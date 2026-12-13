@@ -31,7 +31,6 @@ vi.mock('../../../main/stores/getters', () => ({
 		},
 	}),
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import {
 	DATAVIEW_INDEX_IDLE_MS,

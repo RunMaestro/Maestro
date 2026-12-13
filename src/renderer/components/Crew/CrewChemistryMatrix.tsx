@@ -21,7 +21,7 @@ import type {
 	CrewChemistryReport,
 	CrewWorkspaceScope,
 } from '../../../shared/crew/types';
-import { getColorBlindHeatmapColor } from '../../constants/colorblindPalettes';
+import { COLORBLIND_HEATMAP_SCALE } from '../../constants/colorblindPalettes';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
@@ -141,7 +141,7 @@ export function CrewChemistryMatrix({
 		if (colorBlindMode) {
 			const tier = rate >= 85 ? 4 : rate >= 70 ? 3 : rate >= 55 ? 2 : 1;
 			return {
-				bg: getColorBlindHeatmapColor(tier),
+				bg: COLORBLIND_HEATMAP_SCALE[tier],
 				fg: theme.colors.textMain,
 				border: theme.colors.border,
 			};

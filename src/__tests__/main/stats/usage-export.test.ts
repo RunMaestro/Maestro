@@ -28,10 +28,6 @@ vi.mock('../../../main/stats/usage-dashboard-reads', () => ({
 	},
 	readAgentDirectory: () => ({ agents, groups }),
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import {
 	buildUsageExport,

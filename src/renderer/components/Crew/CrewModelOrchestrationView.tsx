@@ -39,7 +39,7 @@ import type {
 } from '../../../shared/crew/types';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { formatCost, formatCount } from '../../../shared/formatters';
-import { getColorBlindHeatmapColor } from '../../constants/colorblindPalettes';
+import { COLORBLIND_HEATMAP_SCALE } from '../../constants/colorblindPalettes';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
@@ -261,8 +261,8 @@ export function CrewModelOrchestrationView({
 				border = errorColor;
 			} else if (colorBlindMode) {
 				const tier = pair.catchRatePct >= 90 ? 4 : pair.catchRatePct >= 75 ? 3 : 2;
-				bg = transparentize(getColorBlindHeatmapColor(tier), theme.colors.bgMain, 0.34);
-				border = getColorBlindHeatmapColor(tier);
+				bg = transparentize(COLORBLIND_HEATMAP_SCALE[tier], theme.colors.bgMain, 0.34);
+				border = COLORBLIND_HEATMAP_SCALE[tier];
 			} else if (pair.catchRatePct >= 90) {
 				bg = transparentize(successColor, theme.colors.bgMain, 0.18);
 				border = successColor;

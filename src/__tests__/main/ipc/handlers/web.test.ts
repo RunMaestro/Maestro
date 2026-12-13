@@ -12,16 +12,6 @@ vi.mock('electron', async () =>
 	})
 );
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		warn: vi.fn(),
-		error: vi.fn(),
-		info: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock WebServer class
 vi.mock('../../../../main/web-server', () => ({
 	WebServer: vi.fn(),
@@ -150,10 +140,6 @@ describe('web handlers', () => {
 				'web:broadcastSessionState',
 				expect.any(Function)
 			);
-			expect(ipcMain.handle).toHaveBeenCalledWith('live:toggle', expect.any(Function));
-			expect(ipcMain.handle).toHaveBeenCalledWith('live:getStatus', expect.any(Function));
-			expect(ipcMain.handle).toHaveBeenCalledWith('live:getDashboardUrl', expect.any(Function));
-			expect(ipcMain.handle).toHaveBeenCalledWith('live:getLiveSessions', expect.any(Function));
 			expect(ipcMain.handle).toHaveBeenCalledWith(
 				'live:broadcastActiveSession',
 				expect.any(Function)
@@ -165,7 +151,6 @@ describe('web handlers', () => {
 				'live:clearPersistentToken',
 				expect.any(Function)
 			);
-			expect(ipcMain.handle).toHaveBeenCalledWith('live:disableAll', expect.any(Function));
 			expect(ipcMain.handle).toHaveBeenCalledWith('webserver:getUrl', expect.any(Function));
 			expect(ipcMain.handle).toHaveBeenCalledWith(
 				'webserver:getConnectedClients',
@@ -359,103 +344,6 @@ describe('web handlers', () => {
 
 			expect(mockWebServer.broadcastAutoRunState).toHaveBeenCalledWith('session-123', state);
 			expect(result).toBe(true);
-		});
-	});
-
-	describe('live:toggle', () => {
-		it('should enable live mode for offline session', async () => {
-			mockWebServer.isSessionLive.mockReturnValue(false);
-
-			const handler = registeredHandlers.get('live:toggle');
-			const result = await handler!({}, 'session-123', 'agent-session-456');
-
-			expect(mockWebServer.setSessionLive).toHaveBeenCalledWith('session-123', 'agent-session-456');
-			expect(result).toEqual({ live: true, url: 'http://localhost:8080/session/123' });
-		});
-
-		it('should disable live mode for live session', async () => {
-			mockWebServer.isSessionLive.mockReturnValue(true);
-
-			const handler = registeredHandlers.get('live:toggle');
-			const result = await handler!({}, 'session-123');
-
-			expect(mockWebServer.setSessionOffline).toHaveBeenCalledWith('session-123');
-			expect(result).toEqual({ live: false, url: null });
-		});
-
-		it('should throw when web server not initialized', async () => {
-			webServerRef.current = null;
-
-			const handler = registeredHandlers.get('live:toggle');
-			await expect(handler!({}, 'session-123')).rejects.toThrow('Web server not initialized');
-		});
-
-		it('should wait for server to become active', async () => {
-			// Server starts inactive, becomes active after 200ms
-			let callCount = 0;
-			mockWebServer.isActive.mockImplementation(() => {
-				callCount++;
-				return callCount > 2; // Returns true on 3rd call
-			});
-			mockWebServer.isSessionLive.mockReturnValue(false);
-
-			const handler = registeredHandlers.get('live:toggle');
-			const result = await handler!({}, 'session-123');
-
-			expect(mockWebServer.isActive).toHaveBeenCalled();
-			expect(result).toEqual({ live: true, url: 'http://localhost:8080/session/123' });
-		});
-
-		it('should throw if server fails to start within timeout', async () => {
-			// Server never becomes active
-			mockWebServer.isActive.mockReturnValue(false);
-
-			const handler = registeredHandlers.get('live:toggle');
-
-			// Use fake timers
-			vi.useFakeTimers();
-
-			// Start the promise and immediately attach the rejection handler
-			const promise = handler!({}, 'session-123').catch((e: Error) => e);
-
-			// Advance time past the 5000ms timeout
-			await vi.runAllTimersAsync();
-
-			// Now check the result
-			const error = await promise;
-			expect(error).toBeInstanceOf(Error);
-			expect((error as Error).message).toBe('Web server failed to start');
-
-			vi.useRealTimers();
-		});
-	});
-
-	describe('live:getStatus', () => {
-		it('should return live status for live session', async () => {
-			mockWebServer.isSessionLive.mockReturnValue(true);
-
-			const handler = registeredHandlers.get('live:getStatus');
-			const result = await handler!({}, 'session-123');
-
-			expect(result).toEqual({ live: true, url: 'http://localhost:8080/session/123' });
-		});
-
-		it('should return offline status for offline session', async () => {
-			mockWebServer.isSessionLive.mockReturnValue(false);
-
-			const handler = registeredHandlers.get('live:getStatus');
-			const result = await handler!({}, 'session-123');
-
-			expect(result).toEqual({ live: false, url: null });
-		});
-
-		it('should return offline when web server is null', async () => {
-			webServerRef.current = null;
-
-			const handler = registeredHandlers.get('live:getStatus');
-			const result = await handler!({}, 'session-123');
-
-			expect(result).toEqual({ live: false, url: null });
 		});
 	});
 
@@ -767,25 +655,6 @@ describe('web handlers', () => {
 		});
 	});
 
-	describe('live:getDashboardUrl', () => {
-		it('returns the URL of a running Live Mode (LAN) server', async () => {
-			const handler = registeredHandlers.get('live:getDashboardUrl');
-			expect(await handler!({})).toBe('http://localhost:8080');
-		});
-
-		it('returns null for the loopback-only CLI server so auto-start still opens the LAN', async () => {
-			mockWebServer.isLanAccessible.mockReturnValue(false);
-			const handler = registeredHandlers.get('live:getDashboardUrl');
-			expect(await handler!({})).toBeNull();
-		});
-
-		it('returns null when the server is not running', async () => {
-			mockWebServer.isActive.mockReturnValue(false);
-			const handler = registeredHandlers.get('live:getDashboardUrl');
-			expect(await handler!({})).toBeNull();
-		});
-	});
-
 	describe('live:stopServer', () => {
 		it('should stop web server, delete discovery, and re-establish CLI server', async () => {
 			const handler = registeredHandlers.get('live:stopServer');
@@ -809,68 +678,6 @@ describe('web handlers', () => {
 			expect(mockCreateWebServer).toHaveBeenCalled();
 			expect(writeCliServerInfo).toHaveBeenCalled();
 			expect(result).toEqual({ success: true });
-		});
-	});
-
-	describe('live:disableAll', () => {
-		it('should disable all live sessions, stop server, and re-establish CLI', async () => {
-			mockWebServer.getLiveSessions.mockReturnValue([
-				{ sessionId: 'session-1' },
-				{ sessionId: 'session-2' },
-			]);
-
-			const handler = registeredHandlers.get('live:disableAll');
-			const result = await handler!({});
-
-			expect(mockWebServer.setSessionOffline).toHaveBeenCalledWith('session-1');
-			expect(mockWebServer.setSessionOffline).toHaveBeenCalledWith('session-2');
-			expect(mockWebServer.stop).toHaveBeenCalled();
-			expect(deleteCliServerInfo).toHaveBeenCalledTimes(1);
-			// Same as stopServer: CLI must remain reachable.
-			expect(writeCliServerInfo).toHaveBeenCalled();
-			expect(result).toEqual({ success: true, count: 2 });
-		});
-
-		it('should push live: false once the loopback CLI server is back', async () => {
-			const cliServer = {
-				...mockWebServer,
-				isActive: vi.fn().mockReturnValue(false),
-				isLanAccessible: vi.fn().mockReturnValue(false),
-				getPort: vi.fn().mockReturnValue(9090),
-				getSecurityToken: vi.fn().mockReturnValue('cli-token'),
-				start: vi.fn().mockResolvedValue({
-					port: 9090,
-					token: 'cli-token',
-					url: 'http://127.0.0.1:9090/cli-token',
-				}),
-			};
-			mockCreateWebServer.mockReturnValueOnce(cliServer);
-			const win = {
-				isDestroyed: () => false,
-				webContents: { isDestroyed: () => false, send: vi.fn() },
-			};
-			mockBrowserWindows = [win];
-
-			const handler = registeredHandlers.get('live:disableAll');
-			await handler!({});
-
-			expect(win.webContents.send).toHaveBeenCalledWith('live:stateChanged', {
-				live: false,
-				url: null,
-				remoteControl: false,
-				remoteControlUrl: null,
-			});
-		});
-
-		it('should return count 0 when no live sessions', async () => {
-			mockWebServer.getLiveSessions.mockReturnValue([]);
-
-			const handler = registeredHandlers.get('live:disableAll');
-			const result = await handler!({});
-
-			expect(mockWebServer.stop).toHaveBeenCalled();
-			expect(deleteCliServerInfo).toHaveBeenCalledTimes(1);
-			expect(result).toEqual({ success: true, count: 0 });
 		});
 	});
 

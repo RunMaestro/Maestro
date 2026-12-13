@@ -7,6 +7,7 @@
 
 import type { WebPlaybookDocument } from '../../types';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+import { invokeCallbackReply, type MessageHandlerFn } from './shared';
 
 /**
  * Validate and normalize the `documents` field of a playbook payload.
@@ -58,29 +59,20 @@ export function handleListPlaybooks(
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-	if (!ctx.callbacks.listPlaybooks) {
-		ctx.sendError(client, 'Playbook listing not configured');
-		return;
-	}
-	ctx.callbacks
-		.listPlaybooks(sessionId)
-		.then((playbooks) => {
-			ctx.send(client, {
-				type: 'playbooks_list',
-				sessionId,
-				playbooks,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'list_playbooks',
-				{ sessionId, requestId: message.requestId },
-				'Failed to list playbooks'
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'listPlaybooks',
+		notConfigured: 'Playbook listing not configured',
+		replyType: 'playbooks_list',
+		invoke: (cb) => cb(sessionId),
+		formatReply: (playbooks) => ({ sessionId, playbooks }),
+		errorMode: 'report',
+		handlerName: 'list_playbooks',
+		errorExtra: { sessionId, requestId: message.requestId },
+		errorPrefix: 'Failed to list playbooks',
+	});
 }
 
 /**
@@ -138,37 +130,27 @@ export function handleCreatePlaybook(
 		return;
 	}
 
-	if (!ctx.callbacks.createPlaybook) {
-		ctx.sendError(client, 'Playbook creation not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.createPlaybook(sessionId, {
-			name: playbook.name.trim(),
-			documents,
-			loopEnabled: Boolean(playbook.loopEnabled),
-			maxLoops: (playbook.maxLoops as number | null | undefined) ?? null,
-			prompt: typeof playbook.prompt === 'string' ? playbook.prompt : '',
-		})
-		.then((created) => {
-			ctx.send(client, {
-				type: 'create_playbook_result',
-				success: created !== null,
-				sessionId,
-				playbook: created,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'create_playbook',
-				{ sessionId, requestId: message.requestId },
-				'Failed to create playbook'
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'createPlaybook',
+		notConfigured: 'Playbook creation not configured',
+		replyType: 'create_playbook_result',
+		invoke: (cb) =>
+			cb(sessionId, {
+				name: (playbook.name as string).trim(),
+				documents,
+				loopEnabled: Boolean(playbook.loopEnabled),
+				maxLoops: (playbook.maxLoops as number | null | undefined) ?? null,
+				prompt: typeof playbook.prompt === 'string' ? playbook.prompt : '',
+			}),
+		formatReply: (created) => ({ success: created !== null, sessionId, playbook: created }),
+		errorMode: 'report',
+		handlerName: 'create_playbook',
+		errorExtra: { sessionId, requestId: message.requestId },
+		errorPrefix: 'Failed to create playbook',
+	});
 }
 
 /**
@@ -250,31 +232,20 @@ export function handleUpdatePlaybook(
 		sanitized.prompt = updates.prompt;
 	}
 
-	if (!ctx.callbacks.updatePlaybook) {
-		ctx.sendError(client, 'Playbook updates not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.updatePlaybook(sessionId, playbookId, sanitized)
-		.then((updated) => {
-			ctx.send(client, {
-				type: 'update_playbook_result',
-				success: updated !== null,
-				sessionId,
-				playbook: updated,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'update_playbook',
-				{ sessionId, playbookId, requestId: message.requestId },
-				'Failed to update playbook'
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'updatePlaybook',
+		notConfigured: 'Playbook updates not configured',
+		replyType: 'update_playbook_result',
+		invoke: (cb) => cb(sessionId, playbookId, sanitized),
+		formatReply: (updated) => ({ success: updated !== null, sessionId, playbook: updated }),
+		errorMode: 'report',
+		handlerName: 'update_playbook',
+		errorExtra: { sessionId, playbookId, requestId: message.requestId },
+		errorPrefix: 'Failed to update playbook',
+	});
 }
 
 /**
@@ -291,28 +262,25 @@ export function handleDeletePlaybook(
 		ctx.sendError(client, 'Missing sessionId or playbookId');
 		return;
 	}
-	if (!ctx.callbacks.deletePlaybook) {
-		ctx.sendError(client, 'Playbook deletion not configured');
-		return;
-	}
-	ctx.callbacks
-		.deletePlaybook(sessionId, playbookId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'delete_playbook_result',
-				success,
-				sessionId,
-				playbookId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.reportHandlerError(
-				client,
-				error,
-				'delete_playbook',
-				{ sessionId, playbookId, requestId: message.requestId },
-				'Failed to delete playbook'
-			);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'deletePlaybook',
+		notConfigured: 'Playbook deletion not configured',
+		replyType: 'delete_playbook_result',
+		invoke: (cb) => cb(sessionId, playbookId),
+		formatReply: (success) => ({ success, sessionId, playbookId }),
+		errorMode: 'report',
+		handlerName: 'delete_playbook',
+		errorExtra: { sessionId, playbookId, requestId: message.requestId },
+		errorPrefix: 'Failed to delete playbook',
+	});
 }
+
+export const PLAYBOOKS_HANDLERS: Record<string, MessageHandlerFn> = {
+	list_playbooks: handleListPlaybooks,
+	create_playbook: handleCreatePlaybook,
+	update_playbook: handleUpdatePlaybook,
+	delete_playbook: handleDeletePlaybook,
+};

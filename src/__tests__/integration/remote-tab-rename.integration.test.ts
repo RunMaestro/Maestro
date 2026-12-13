@@ -110,19 +110,21 @@ describe.skipIf(!runTests)('Remote Tab Rename Integration Tests', () => {
 		persistDelayByName = new Map();
 
 		server = new WebServer(0);
-		server.setGetSessionsCallback(() => [
-			{
-				id: 'session-1',
-				name: 'Test Session',
-				toolType: 'claude-code',
-				state: 'idle',
-				inputMode: 'ai' as const,
-				cwd: '/test/project',
-				groupId: null,
-				groupName: null,
-				groupEmoji: null,
-			},
-		]);
+		server.registerCallbacks({
+			getSessions: () => [
+				{
+					id: 'session-1',
+					name: 'Test Session',
+					toolType: 'claude-code',
+					state: 'idle',
+					inputMode: 'ai' as const,
+					cwd: '/test/project',
+					groupId: null,
+					groupName: null,
+					groupEmoji: null,
+				},
+			],
+		});
 
 		// Stand-in renderer: records what it was told to rename, waits out its
 		// "persistence", then answers on the response channel the callback opened.

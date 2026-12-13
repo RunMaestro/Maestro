@@ -38,16 +38,6 @@ vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => 
 	buildSshCommand: vi.fn().mockResolvedValue({ command: 'ssh', args: ['host', 'git push'] }),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fanout so we can assert that worktree watcher
 // events reach browser clients even when no desktop window is available.
 const { mockBroadcastBridgeEvent } = vi.hoisted(() => ({
@@ -171,11 +161,6 @@ vi.mock('child_process', () => {
 	// Also expose as default for modules that import via CJS interop
 	return { ...mock, default: mock };
 });
-
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
 
 describe('Git IPC handlers', () => {
 	const ipc = createIpcMainHarness(ipcMain);

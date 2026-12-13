@@ -18,9 +18,6 @@ vi.mock('electron', async () =>
 vi.mock('fs/promises', async (importOriginal) => ({
 	...(await importOriginal<typeof import('fs/promises')>()),
 }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../../main/utils/remote-git', () => ({ execGitReadOnly: vi.fn() }));
 vi.mock('../../../../main/agents/grok-probe', () => ({ runProviderProbe: vi.fn() }));
 // The handlers resolve the agent from the sessions store (upstream MemoryTarget API).

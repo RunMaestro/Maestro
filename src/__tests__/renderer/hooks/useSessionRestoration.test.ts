@@ -19,8 +19,6 @@ vi.mock('../../../renderer/stores/settingsStore', async (importOriginal) => ({
 	loadAllSettings: mockLoadAllSettings,
 }));
 
-vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
-
 // Mock gitService before any imports that use it
 vi.mock('../../../renderer/services/git', () => ({
 	gitService: {
@@ -55,7 +53,7 @@ import * as processService from '../../../renderer/services/process';
 import { captureException } from '../../../renderer/utils/sentry';
 import type { Session } from '../../../renderer/types';
 import type { BrowserTab } from '../../../shared/browserPage';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
@@ -79,49 +77,37 @@ const mockGitService = gitService as {
 // migration logic has something to migrate. Delegates to the shared factory
 // for baseline required fields.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		id: 'session-1',
-		name: 'Test Agent',
-		cwd: '/projects/myapp',
-		fullPath: '/projects/myapp',
-		projectRoot: '/projects/myapp',
-		groupId: 'group-1',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				agentSessionId: null,
-				name: null,
-				state: 'busy',
-				logs: [],
-				starred: false,
-				inputValue: '',
-				stagedImages: [],
-				createdAt: Date.now(),
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		shellLogs: [
-			{ id: 'log-1', timestamp: Date.now(), source: 'system' as const, text: 'hello' },
-		] as any,
-		aiPid: 123,
-		terminalPid: 456,
-		port: 3000,
-		isLive: true,
-		liveUrl: 'http://localhost:3000',
-		isGitRepo: true,
-		autoRunFolderPath: '/projects/myapp/.maestro-autorun',
-		fileTreeAutoRefreshInterval: 180,
-		activeTimeMs: 5000,
-		unifiedTabOrder: [{ type: 'ai' as const, id: 'tab-1' }],
-		busySource: 'user' as any,
-		thinkingStartTime: Date.now(),
-		currentCycleTokens: 100,
-		currentCycleBytes: 2000,
-		statusMessage: 'Thinking...',
-		agentError: { message: 'stale error' } as any,
-		agentErrorPaused: true,
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			id: 'session-1',
+			name: 'Test Agent',
+			cwd: '/projects/myapp',
+			fullPath: '/projects/myapp',
+			projectRoot: '/projects/myapp',
+			groupId: 'group-1',
+			shellLogs: [
+				{ id: 'log-1', timestamp: Date.now(), source: 'system' as const, text: 'hello' },
+			] as any,
+			aiPid: 123,
+			terminalPid: 456,
+			port: 3000,
+			isLive: true,
+			liveUrl: 'http://localhost:3000',
+			isGitRepo: true,
+			autoRunFolderPath: '/projects/myapp/.maestro-autorun',
+			fileTreeAutoRefreshInterval: 180,
+			activeTimeMs: 5000,
+			busySource: 'user' as any,
+			thinkingStartTime: Date.now(),
+			currentCycleTokens: 100,
+			currentCycleBytes: 2000,
+			statusMessage: 'Thinking...',
+			agentError: { message: 'stale error' } as any,
+			agentErrorPaused: true,
+			...overrides,
+		},
+		{ state: 'busy', createdAt: Date.now() }
+	);
 }
 
 // Targeted mocks on global window.maestro

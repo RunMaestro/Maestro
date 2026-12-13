@@ -13,7 +13,6 @@ const { warnSpy, errorSpy } = vi.hoisted(() => ({ warnSpy: vi.fn(), errorSpy: vi
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { warn: warnSpy, info: vi.fn(), error: errorSpy, debug: vi.fn() },
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import {
 	DATAVIEW_GUEST_DOCUMENT_FILE,

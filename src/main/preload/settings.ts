@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { Group } from '../../shared/types';
 import type { MediaToolStatus } from '../../shared/plugins/media-tools';
 import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
@@ -33,11 +34,8 @@ export function createSettingsApi() {
 		/** Read-only host diagnostic; does not execute media tools or require a plugin grant. */
 		getMediaStatus: (): Promise<MediaToolStatus> => ipcRenderer.invoke('settings:mediaStatus'),
 		/** Listen for external settings file changes (e.g., from maestro-cli) */
-		onExternalChange: (handler: () => void) => {
-			const wrappedHandler = () => handler();
-			ipcRenderer.on('settings:externalChange', wrappedHandler);
-			return () => ipcRenderer.removeListener('settings:externalChange', wrappedHandler);
-		},
+		onExternalChange: (handler: () => void) =>
+			subscribeIpc('settings:externalChange', () => handler()),
 	};
 }
 
@@ -64,11 +62,8 @@ export function createSessionsApi() {
 		setActiveSessionId: (id: string) => ipcRenderer.invoke('sessions:setActiveSessionId', id),
 		publishTranscript: (patch: SessionTranscriptPatch, requestId?: string) =>
 			ipcRenderer.invoke('sessions:publishTranscript', patch, requestId),
-		onTranscriptSync: (handler: (patch: SessionTranscriptPatch) => void) => {
-			const listener = (_: unknown, patch: SessionTranscriptPatch) => handler(patch);
-			ipcRenderer.on('sessions:transcriptSync', listener);
-			return () => ipcRenderer.removeListener('sessions:transcriptSync', listener);
-		},
+		onTranscriptSync: (handler: (patch: SessionTranscriptPatch) => void) =>
+			subscribeIpc('sessions:transcriptSync', handler),
 		onTranscriptRequest: (
 			handler: (request: {
 				sessionId: string;
@@ -76,25 +71,14 @@ export function createSessionsApi() {
 				requestId: string;
 				metadataOnly?: boolean;
 			}) => void
-		) => {
-			const listener = (
-				_: unknown,
-				request: { sessionId: string; tabId: string; requestId: string; metadataOnly?: boolean }
-			) => handler(request);
-			ipcRenderer.on('sessions:transcriptRequest', listener);
-			return () => ipcRenderer.removeListener('sessions:transcriptRequest', listener);
-		},
+		) => subscribeIpc('sessions:transcriptRequest', handler),
 		/**
 		 * Listen for main-side focus requests (plugin `sessions.focus` verb). The
 		 * main store write alone is invisible to the live renderer store, so the
 		 * renderer must apply the jump itself through the canonical helpers.
 		 */
-		onFocusRequest: (handler: (payload: { sessionId: string; tabId?: string }) => void) => {
-			const wrappedHandler = (_: unknown, payload: { sessionId: string; tabId?: string }) =>
-				handler(payload);
-			ipcRenderer.on('sessions:focus-request', wrappedHandler);
-			return () => ipcRenderer.removeListener('sessions:focus-request', wrappedHandler);
-		},
+		onFocusRequest: (handler: (payload: { sessionId: string; tabId?: string }) => void) =>
+			subscribeIpc('sessions:focus-request', handler),
 		/**
 		 * Listen for agents another client added or closed. Desktop windows and
 		 * web-desktop clients each hold their own session tree and flush it to the
@@ -108,19 +92,7 @@ export function createSessionsApi() {
 				updated?: StoredSession[];
 				baselines?: StoredSession[];
 			}) => void
-		) => {
-			const wrappedHandler = (
-				_: unknown,
-				payload: {
-					added: StoredSession[];
-					removedIds: string[];
-					updated?: StoredSession[];
-					baselines?: StoredSession[];
-				}
-			) => handler(payload);
-			ipcRenderer.on('sessions:lifecycleSync', wrappedHandler);
-			return () => ipcRenderer.removeListener('sessions:lifecycleSync', wrappedHandler);
-		},
+		) => subscribeIpc('sessions:lifecycleSync', handler),
 	};
 }
 

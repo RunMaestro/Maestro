@@ -27,6 +27,7 @@ import type {
 } from '../../shared/cue/policy-contracts';
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
+import { ensureSqliteColumns, type SqliteColumnSpec } from '../utils/sqlite-schema';
 
 const LOG_CONTEXT = '[CueDB]';
 
@@ -140,19 +141,19 @@ const CREATE_CUE_EVENTS_SQL = `
 // that produced no output, which is what makes
 // `WHERE output_excerpt IS NOT NULL` the noise filter that lets History be
 // served from this table instead of the per-agent JSONL files.
-const CUE_EVENTS_ADDITIVE_COLUMNS = [
-	{ name: 'pipeline_id', type: 'TEXT' },
-	{ name: 'chain_root_id', type: 'TEXT' },
-	{ name: 'parent_event_id', type: 'TEXT' },
-	{ name: 'provider_session_id', type: 'TEXT' },
-	{ name: 'error_message', type: 'TEXT' },
-	{ name: 'exit_code', type: 'INTEGER' },
-	{ name: 'output_excerpt', type: 'TEXT' },
-	{ name: 'full_output', type: 'TEXT' },
-	{ name: 'stream_usage_json', type: 'TEXT' },
-	{ name: 'policy_receipt_id', type: 'TEXT' },
-	{ name: 'policy_id', type: 'TEXT' },
-] as const;
+const CUE_EVENTS_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
+	{ name: 'pipeline_id', definition: 'TEXT' },
+	{ name: 'chain_root_id', definition: 'TEXT' },
+	{ name: 'parent_event_id', definition: 'TEXT' },
+	{ name: 'provider_session_id', definition: 'TEXT' },
+	{ name: 'error_message', definition: 'TEXT' },
+	{ name: 'exit_code', definition: 'INTEGER' },
+	{ name: 'output_excerpt', definition: 'TEXT' },
+	{ name: 'full_output', definition: 'TEXT' },
+	{ name: 'stream_usage_json', definition: 'TEXT' },
+	{ name: 'policy_receipt_id', definition: 'TEXT' },
+	{ name: 'policy_id', definition: 'TEXT' },
+];
 
 const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_created ON cue_events(created_at);
@@ -191,13 +192,10 @@ const CREATE_CUE_GITHUB_SEEN_INDEX_SQL = `
  * does NOT increment this counter. Migrated via ALTER TABLE on existing DBs
  * to keep schema in sync with CREATE TABLE.
  */
-const CUE_GITHUB_SEEN_ADDITIVE_COLUMNS = [
-	{ name: 'last_revision', sql: 'ALTER TABLE cue_github_seen ADD COLUMN last_revision TEXT' },
-	{
-		name: 'fire_count',
-		sql: 'ALTER TABLE cue_github_seen ADD COLUMN fire_count INTEGER NOT NULL DEFAULT 0',
-	},
-] as const;
+const CUE_GITHUB_SEEN_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
+	{ name: 'last_revision', definition: 'TEXT' },
+	{ name: 'fire_count', definition: 'INTEGER NOT NULL DEFAULT 0' },
+];
 
 // Phase 12A - persisted queue table. Rows here survive engine shutdown / crash
 // so the queue can be reconstructed on next start. Stores the full serialized
@@ -237,13 +235,13 @@ const CREATE_CUE_EVENT_QUEUE_SQL = `
 //
 // `turn_settings_json` carries the subscription's tier / model / effort so a
 // run restored after a crash spawns on the model it was queued with.
-const CUE_EVENT_QUEUE_ADDITIVE_COLUMNS = [
-	'chain_root_id',
-	'parent_event_id',
-	'auto_run_json',
-	'notify_json',
-	'turn_settings_json',
-] as const;
+const CUE_EVENT_QUEUE_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
+	{ name: 'chain_root_id', definition: 'TEXT' },
+	{ name: 'parent_event_id', definition: 'TEXT' },
+	{ name: 'auto_run_json', definition: 'TEXT' },
+	{ name: 'notify_json', definition: 'TEXT' },
+	{ name: 'turn_settings_json', definition: 'TEXT' },
+];
 
 const CREATE_CUE_EVENT_QUEUE_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_event_queue_session ON cue_event_queue(session_id);
@@ -274,11 +272,11 @@ const CREATE_CUE_FAN_IN_STATE_SQL = `
   )
 `;
 
-const CUE_FAN_IN_STATE_ADDITIVE_COLUMNS = [
-	{ name: 'status', type: 'TEXT' },
-	{ name: 'chain_root_id', type: 'TEXT' },
-	{ name: 'parent_event_id', type: 'TEXT' },
-] as const;
+const CUE_FAN_IN_STATE_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
+	{ name: 'status', definition: 'TEXT' },
+	{ name: 'chain_root_id', definition: 'TEXT' },
+	{ name: 'parent_event_id', definition: 'TEXT' },
+];
 
 // Telemetry outbox - buffers telemetry events between flushes. Rows are
 // inserted from the dispatch / run-completion hot paths, read in batches by
@@ -331,23 +329,14 @@ const CREATE_CUE_SUSFACTOR_BLOCKS_SQL = `
   )
 `;
 
-const CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS = [
-	{
-		name: 'policy_receipt_id',
-		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN policy_receipt_id TEXT',
-	},
-	{ name: 'allowed_by', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN allowed_by TEXT' },
-	{
-		name: 'allowed_reason',
-		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN allowed_reason TEXT',
-	},
-	{
-		name: 'dismissed',
-		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0',
-	},
-	{ name: 'dismissed_at', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed_at INTEGER' },
-	{ name: 'dismissed_by', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed_by TEXT' },
-] as const;
+const CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS: readonly SqliteColumnSpec[] = [
+	{ name: 'policy_receipt_id', definition: 'TEXT' },
+	{ name: 'allowed_by', definition: 'TEXT' },
+	{ name: 'allowed_reason', definition: 'TEXT' },
+	{ name: 'dismissed', definition: 'INTEGER NOT NULL DEFAULT 0' },
+	{ name: 'dismissed_at', definition: 'INTEGER' },
+	{ name: 'dismissed_by', definition: 'TEXT' },
+];
 
 const CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_susfactor_blocked_at ON cue_susfactor_blocks(blocked_at)
@@ -514,7 +503,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 
 	// Create tables
 	database.prepare(CREATE_CUE_EVENTS_SQL).run();
-	migrateCueEventsAdditiveColumns(database);
+	ensureSqliteColumns(database, 'cue_events', CUE_EVENTS_ADDITIVE_COLUMNS);
 	for (const sql of CREATE_CUE_EVENTS_INDEXES_SQL.split(';').filter((s) => s.trim())) {
 		database.prepare(sql).run();
 	}
@@ -529,26 +518,18 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	}
 	database.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
 	database.prepare(CREATE_CUE_GITHUB_SEEN_SQL).run();
-	migrateCueGitHubSeenAdditiveColumns(database);
+	ensureSqliteColumns(database, 'cue_github_seen', CUE_GITHUB_SEEN_ADDITIVE_COLUMNS);
 	database.prepare(CREATE_CUE_GITHUB_SEEN_INDEX_SQL).run();
+	const queuePhysicalTable = cuePhysicalTable(database, 'cue_event_queue');
 	database
-		.prepare(
-			CREATE_CUE_EVENT_QUEUE_SQL.replace(
-				/cue_event_queue/g,
-				cuePhysicalTable(database, 'cue_event_queue')
-			)
-		)
+		.prepare(CREATE_CUE_EVENT_QUEUE_SQL.replace(/cue_event_queue/g, queuePhysicalTable))
 		.run();
-	migrateCueEventQueueAdditiveColumns(database);
+	ensureSqliteColumns(database, queuePhysicalTable, CUE_EVENT_QUEUE_ADDITIVE_COLUMNS);
 	for (const sql of CREATE_CUE_EVENT_QUEUE_INDEXES_SQL.split(';').filter((s) => s.trim())) {
-		database
-			.prepare(
-				sql.replace('ON cue_event_queue(', `ON ${cuePhysicalTable(database, 'cue_event_queue')}(`)
-			)
-			.run();
+		database.prepare(sql.replace('ON cue_event_queue(', `ON ${queuePhysicalTable}(`)).run();
 	}
 	database.prepare(CREATE_CUE_FAN_IN_STATE_SQL).run();
-	migrateCueFanInStateAdditiveColumns(database);
+	ensureSqliteColumns(database, 'cue_fan_in_state', CUE_FAN_IN_STATE_ADDITIVE_COLUMNS);
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
@@ -565,13 +546,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 	ensureGuardedReceiptTables(database);
 }
 
-/**
- * Ensure the physical backing tables and indexes for `cue_plugin_receipts`,
- * `cue_plugin_legacy_receipts`, and `cue_policy_waivers` exist. Every DDL
- * statement routes through `cuePhysicalTable(...)` so re-running after
- * `installCueReceiptReaderFloor(db)` never attempts DDL on a SQLite VIEW.
- */
-export function ensureGuardedReceiptTables(database: Database.Database): void {
+function ensurePluginReceiptTables(database: Database.Database): void {
 	const pluginReceiptsTable = cuePhysicalTable(database, 'cue_plugin_receipts');
 	database
 		.prepare(
@@ -600,7 +575,16 @@ export function ensureGuardedReceiptTables(database: Database.Database): void {
   )`
 		)
 		.run();
+}
 
+/**
+ * Ensure the physical backing tables and indexes for `cue_plugin_receipts`,
+ * `cue_plugin_legacy_receipts`, and `cue_policy_waivers` exist. Every DDL
+ * statement routes through `cuePhysicalTable(...)` so re-running after
+ * `installCueReceiptReaderFloor(db)` never attempts DDL on a SQLite VIEW.
+ */
+export function ensureGuardedReceiptTables(database: Database.Database): void {
+	ensurePluginReceiptTables(database);
 	ensureCuePolicyWaiversSchema(database);
 }
 
@@ -925,39 +909,6 @@ function getDb(): Database.Database {
 }
 
 /**
- * Idempotent migration: ensures the `cue_events` table carries the Phase 01
- * additive columns (`pipeline_id`, `chain_root_id`, `parent_event_id`). Safe to
- * run on fresh databases (CREATE TABLE already added the columns, so nothing
- * is missing) and on existing databases where ALTER TABLE backfills only the
- * columns that aren't already present. Mirrors the conditional-ALTER pattern
- * used by `src/main/stats/migrations.ts`.
- */
-function migrateCueEventsAdditiveColumns(database: Database.Database): void {
-	const existing = database.pragma('table_info(cue_events)') as Array<{ name: string }>;
-	const existingNames = new Set(existing.map((row) => row.name));
-	for (const column of CUE_EVENTS_ADDITIVE_COLUMNS) {
-		if (!existingNames.has(column.name)) {
-			database.prepare(`ALTER TABLE cue_events ADD COLUMN ${column.name} ${column.type}`).run();
-		}
-	}
-}
-
-function migrateCueFanInStateAdditiveColumns(database: Database.Database): void {
-	const existing = database.pragma('table_info(cue_fan_in_state)') as
-		| Array<{ name: string }>
-		| undefined;
-	if (!Array.isArray(existing) || existing.length === 0) return;
-	const existingNames = new Set(existing.map((row) => row.name));
-	for (const column of CUE_FAN_IN_STATE_ADDITIVE_COLUMNS) {
-		if (!existingNames.has(column.name)) {
-			database
-				.prepare(`ALTER TABLE cue_fan_in_state ADD COLUMN ${column.name} ${column.type}`)
-				.run();
-		}
-	}
-}
-
-/**
  * A run that has output but no excerpt: exactly the rows the excerpt backfill
  * re-derives. One string so the partial index and the backfill query cannot
  * drift apart - SQLite only reads the index when the query's WHERE matches it.
@@ -1013,48 +964,6 @@ function backfillOutputExcerpts(database: Database.Database): void {
 			for (const repair of repairs) update.run(repair.excerpt, repair.id);
 		})();
 		log('info', `Backfilled output excerpts for ${repairs.length} Cue run(s)`);
-	}
-}
-
-/**
- * Idempotent migration: ensures the `cue_event_queue` table carries the Phase
- * 01 chain-lineage columns (`chain_root_id`, `parent_event_id`) so persisted
- * queue rows survive a crash with their lineage intact, and `auto_run_json` so
- * a queued Auto Run survives one with its documents. Without this, recovery
- * would orphan resumed runs into fresh chain roots in stats. Mirrors the
- * conditional-ALTER pattern of `migrateCueEventsAdditiveColumns`.
- */
-function migrateCueEventQueueAdditiveColumns(database: Database.Database): void {
-	const existing = database.pragma(
-		`table_info(${cuePhysicalTable(database, 'cue_event_queue')})`
-	) as Array<{ name: string }>;
-	const existingNames = new Set(existing.map((row) => row.name));
-	for (const column of CUE_EVENT_QUEUE_ADDITIVE_COLUMNS) {
-		if (!existingNames.has(column)) {
-			database
-				.prepare(
-					`ALTER TABLE ${cuePhysicalTable(database, 'cue_event_queue')} ADD COLUMN ${column} TEXT`
-				)
-				.run();
-		}
-	}
-}
-
-/**
- * Idempotent migration: ensures the `cue_github_seen` table carries the
- * per-item re-trigger tracking columns (`last_revision`, `fire_count`).
- * Older databases predating the GitHub re-trigger feature only had
- * `(subscription_id, item_key, seen_at)`; this ALTER backfills the missing
- * columns. New columns default to NULL / 0 so legacy seeded items behave
- * exactly as before until they re-fire.
- */
-function migrateCueGitHubSeenAdditiveColumns(database: Database.Database): void {
-	const existing = database.pragma('table_info(cue_github_seen)') as Array<{ name: string }>;
-	const existingNames = new Set(existing.map((row) => row.name));
-	for (const column of CUE_GITHUB_SEEN_ADDITIVE_COLUMNS) {
-		if (!existingNames.has(column.name)) {
-			database.prepare(column.sql).run();
-		}
 	}
 }
 
@@ -1142,11 +1051,7 @@ function migrateCueSusFactorBlocksTable(database: Database.Database): void {
 		return;
 	}
 
-	for (const column of CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS) {
-		if (!existingNames.has(column.name)) {
-			database.prepare(column.sql).run();
-		}
-	}
+	ensureSqliteColumns(database, 'cue_susfactor_blocks', CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS);
 }
 
 // ============================================================================
@@ -1280,38 +1185,51 @@ export function updateCueEventStatus(
 		.run(...values);
 }
 
+function runSafeCueDbWrite(
+	operation: string,
+	failPrefix: string,
+	context: Record<string, unknown>,
+	fn: () => void,
+	dropMessage?: string
+): void {
+	if (dropMessage && !db) {
+		// Expected during shutdown or before init completes - log and skip Sentry.
+		log('warn', dropMessage);
+		return;
+	}
+	try {
+		fn();
+	} catch (err) {
+		log('warn', `${failPrefix}: ${errorText(err)}`);
+		captureException(err, { operation, ...context });
+	}
+}
+
 /**
  * Safe wrapper: records a Cue event; logs warn on failure instead of throwing.
  * Non-fatal - callers must not rely on successful persistence.
  */
 export function safeRecordCueEvent(event: Parameters<typeof recordCueEvent>[0]): void {
-	if (!db) {
-		// Expected during shutdown or before init completes - log and skip Sentry.
-		log('warn', `Dropping safeRecordCueEvent (id=${event.id}): Cue DB not initialized`);
-		return;
-	}
-	try {
-		recordCueEvent(event);
-	} catch (err) {
-		log('warn', `Failed to record Cue event (id=${event.id}): ${errorText(err)}`);
-		// Persist warns to Sentry too - DB write failures here are silent at
-		// runtime (callers must remain non-fatal) but accumulate observability
-		// gaps if not surfaced; keep returning without throwing.
-		// Strip event.payload before reporting: for agent.completed runs it
-		// contains the upstream agent's stdout (sourceOutput), which can carry
-		// user content / secrets. Send only identifiers + size.
-		const sanitizedEvent = {
-			id: event.id,
-			type: event.type,
-			triggerName: event.triggerName,
-			sessionId: event.sessionId,
-			subscriptionName: event.subscriptionName,
-			status: event.status,
-			payloadSize: event.payload?.length ?? 0,
-			payloadRedacted: event.payload != null,
-		};
-		captureException(err, { operation: 'safeRecordCueEvent', event: sanitizedEvent });
-	}
+	// Strip event.payload before reporting: for agent.completed runs it
+	// contains the upstream agent's stdout (sourceOutput), which can carry
+	// user content / secrets. Send only identifiers + size.
+	const sanitizedEvent = {
+		id: event.id,
+		type: event.type,
+		triggerName: event.triggerName,
+		sessionId: event.sessionId,
+		subscriptionName: event.subscriptionName,
+		status: event.status,
+		payloadSize: event.payload?.length ?? 0,
+		payloadRedacted: event.payload != null,
+	};
+	runSafeCueDbWrite(
+		'safeRecordCueEvent',
+		`Failed to record Cue event (id=${event.id})`,
+		{ event: sanitizedEvent },
+		() => recordCueEvent(event),
+		`Dropping safeRecordCueEvent (id=${event.id}): Cue DB not initialized`
+	);
 }
 
 /**
@@ -1324,23 +1242,13 @@ export function safeUpdateCueEventStatus(
 	providerSessionId?: string | null,
 	completion?: CueEventCompletionInfo
 ): void {
-	if (!db) {
-		// Expected during shutdown or before init completes - log and skip Sentry.
-		log(
-			'warn',
-			`Dropping safeUpdateCueEventStatus (id=${id}, status=${status}): Cue DB not initialized`
-		);
-		return;
-	}
-	try {
-		updateCueEventStatus(id, status, providerSessionId, completion);
-	} catch (err) {
-		log(
-			'warn',
-			`Failed to update Cue event status (id=${id}, status=${status}): ${errorText(err)}`
-		);
-		captureException(err, { operation: 'safeUpdateCueEventStatus', id, status });
-	}
+	runSafeCueDbWrite(
+		'safeUpdateCueEventStatus',
+		`Failed to update Cue event status (id=${id}, status=${status})`,
+		{ id, status },
+		() => updateCueEventStatus(id, status, providerSessionId, completion),
+		`Dropping safeUpdateCueEventStatus (id=${id}, status=${status}): Cue DB not initialized`
+	);
 }
 
 /**
@@ -1439,16 +1347,17 @@ export const CUE_EVENT_WORTH_SHOWING_SQL = `(output_excerpt IS NOT NULL OR statu
  * `getRecentCueEvents`, because History is readable long before (and after)
  * the Cue engine's lifecycle has touched the database.
  */
-export function getCueEventsForHistory(options: {
-	sessionId: string;
+function buildCueEventHistoryWhere(options: {
+	sessionId?: string;
 	since?: number;
 	until?: number;
-	limit?: number;
-}): CueEventRecord[] {
-	if (!db) return [];
-
-	const clauses = [`session_id = ?`];
-	const params: unknown[] = [options.sessionId];
+}): { where: string; params: unknown[] } {
+	const clauses: string[] = [];
+	const params: unknown[] = [];
+	if (options.sessionId !== undefined) {
+		clauses.push(`session_id = ?`);
+		params.push(options.sessionId);
+	}
 	if (options.since !== undefined) {
 		clauses.push(`created_at >= ?`);
 		params.push(options.since);
@@ -1458,8 +1367,19 @@ export function getCueEventsForHistory(options: {
 		params.push(options.until);
 	}
 	clauses.push(CUE_EVENT_WORTH_SHOWING_SQL);
+	return { where: clauses.join(' AND '), params };
+}
 
-	let sql = `SELECT * FROM cue_events WHERE ${clauses.join(' AND ')} ORDER BY created_at DESC`;
+export function getCueEventsForHistory(options: {
+	sessionId: string;
+	since?: number;
+	until?: number;
+	limit?: number;
+}): CueEventRecord[] {
+	if (!db) return [];
+
+	const { where, params } = buildCueEventHistoryWhere(options);
+	let sql = `SELECT * FROM cue_events WHERE ${where} ORDER BY created_at DESC`;
 	if (options.limit !== undefined) {
 		sql += ` LIMIT ?`;
 		params.push(options.limit);
@@ -1521,24 +1441,13 @@ export function getCueEventGroupCounts(options: {
 }): CueEventGroupCount[] {
 	if (!db) return [];
 
-	const clauses = [`session_id = ?`];
-	const params: unknown[] = [options.sessionId];
-	if (options.since !== undefined) {
-		clauses.push(`created_at >= ?`);
-		params.push(options.since);
-	}
-	if (options.until !== undefined) {
-		clauses.push(`created_at < ?`);
-		params.push(options.until);
-	}
-	clauses.push(CUE_EVENT_WORTH_SHOWING_SQL);
-
+	const { where, params } = buildCueEventHistoryWhere(options);
 	const sql = `SELECT *,
 			COUNT(*) AS run_count,
 			MAX(created_at) AS last_run_at,
 			SUM(status != 'completed') AS failure_count
 		FROM cue_events
-		WHERE ${clauses.join(' AND ')}
+		WHERE ${where}
 		GROUP BY pipeline_id, subscription_name
 		ORDER BY last_run_at DESC`;
 
@@ -1718,26 +1627,11 @@ export function getCueEventBucketCounts(options: {
 }): CueEventBucketCount[] {
 	if (!db) return [];
 
-	const clauses: string[] = [];
-	const params: unknown[] = [];
-	if (options.sessionId !== undefined) {
-		clauses.push(`session_id = ?`);
-		params.push(options.sessionId);
-	}
-	if (options.since !== undefined) {
-		clauses.push(`created_at >= ?`);
-		params.push(options.since);
-	}
-	if (options.until !== undefined) {
-		clauses.push(`created_at < ?`);
-		params.push(options.until);
-	}
-	clauses.push(CUE_EVENT_WORTH_SHOWING_SQL);
-
+	const { where, params } = buildCueEventHistoryWhere(options);
 	const sql = `SELECT CAST(created_at / ${CUE_EVENT_BUCKET_MS} AS INTEGER) * ${CUE_EVENT_BUCKET_MS} AS bucket_start,
 			COUNT(*) AS run_count
 		FROM cue_events
-		WHERE ${clauses.join(' AND ')}
+		WHERE ${where}
 		GROUP BY bucket_start
 		ORDER BY bucket_start ASC`;
 
@@ -2350,12 +2244,15 @@ export interface CueQueuedEventRecord {
 	turnSettingsJson: string | null;
 }
 
-/** Persist a queued event. Throws on DB failure - use safePersistQueuedEvent for
- *  non-fatal semantics in the run-manager hot path. */
-export function persistQueuedEvent(record: CueQueuedEventRecord): void {
-	getDb()
+function insertQueuedEventRow(
+	database: Database.Database,
+	mode: 'REPLACE' | 'IGNORE',
+	record: CueQueuedEventRecord
+): Database.RunResult {
+	const table = cuePhysicalTable(database, 'cue_event_queue');
+	return database
 		.prepare(
-			`INSERT OR REPLACE INTO ${cuePhysicalTable(getDb(), 'cue_event_queue')}
+			`INSERT OR ${mode} INTO "${table}"
 			 (id, session_id, subscription_name, event_json, prompt, output_prompt,
 			  cli_output_json, action, command_json, chain_depth, queued_at,
 			  chain_root_id, parent_event_id, auto_run_json, notify_json, turn_settings_json)
@@ -2381,6 +2278,12 @@ export function persistQueuedEvent(record: CueQueuedEventRecord): void {
 		);
 }
 
+/** Persist a queued event. Throws on DB failure - use safePersistQueuedEvent for
+ *  non-fatal semantics in the run-manager hot path. */
+export function persistQueuedEvent(record: CueQueuedEventRecord): void {
+	insertQueuedEventRow(getDb(), 'REPLACE', record);
+}
+
 /**
  * Insert a queued event into `cuePhysicalTable(database, 'cue_event_queue')`
  * if its `id` is not already present. Designed for idempotent Phase 3
@@ -2391,32 +2294,7 @@ export function insertQueuedEventIfAbsent(
 	database: Database.Database = getDb()
 ): { inserted: boolean; rowId: number } {
 	const table = cuePhysicalTable(database, 'cue_event_queue');
-	const info = database
-		.prepare(
-			`INSERT OR IGNORE INTO "${table}"
-			 (id, session_id, subscription_name, event_json, prompt, output_prompt,
-			  cli_output_json, action, command_json, chain_depth, queued_at,
-			  chain_root_id, parent_event_id, auto_run_json, notify_json, turn_settings_json)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-		)
-		.run(
-			record.id,
-			record.sessionId,
-			record.subscriptionName,
-			record.eventJson,
-			record.prompt,
-			record.outputPrompt,
-			record.cliOutputJson,
-			record.action,
-			record.commandJson,
-			record.chainDepth,
-			record.queuedAt,
-			record.chainRootId,
-			record.parentEventId,
-			record.autoRunJson,
-			record.notifyJson,
-			record.turnSettingsJson ?? null
-		);
+	const info = insertQueuedEventRow(database, 'IGNORE', record);
 	if (info.changes > 0) {
 		return { inserted: true, rowId: Number(info.lastInsertRowid) };
 	}
@@ -2522,23 +2400,23 @@ export function clearPersistedQueue(sessionId?: string): void {
  *  failure instead of throwing. The in-memory queue is unaffected by a failed
  *  persist - the only loss surface is app crash before a successful persist. */
 export function safePersistQueuedEvent(record: CueQueuedEventRecord): void {
-	try {
-		persistQueuedEvent(record);
-	} catch (err) {
-		log('warn', `Failed to persist queued event (id=${record.id}): ${errorText(err)}`);
-		// Strip prompt + payload before reporting - they may carry user content.
-		const sanitized = {
-			id: record.id,
-			sessionId: record.sessionId,
-			subscriptionName: record.subscriptionName,
-			action: record.action,
-			chainDepth: record.chainDepth,
-			promptLen: record.prompt.length,
-			outputPromptLen: record.outputPrompt?.length ?? 0,
-			eventJsonLen: record.eventJson.length,
-		};
-		captureException(err, { operation: 'safePersistQueuedEvent', record: sanitized });
-	}
+	// Strip prompt + payload before reporting - they may carry user content.
+	const sanitized = {
+		id: record.id,
+		sessionId: record.sessionId,
+		subscriptionName: record.subscriptionName,
+		action: record.action,
+		chainDepth: record.chainDepth,
+		promptLen: record.prompt.length,
+		outputPromptLen: record.outputPrompt?.length ?? 0,
+		eventJsonLen: record.eventJson.length,
+	};
+	runSafeCueDbWrite(
+		'safePersistQueuedEvent',
+		`Failed to persist queued event (id=${record.id})`,
+		{ record: sanitized },
+		() => persistQueuedEvent(record)
+	);
 }
 
 /** One completed source of a fan-in still waiting on others (`cue_fan_in_state`). */
@@ -2627,48 +2505,40 @@ export function getFanInState(): CueFanInStateRecord[] {
 
 /** Safe wrapper: persist a fan-in source; a failure degrades to in-memory only. */
 export function safePersistFanInSource(record: CueFanInStateRecord): void {
-	try {
-		persistFanInSource(record);
-	} catch (err) {
-		log(
-			'warn',
-			`Failed to persist fan-in progress (${record.subscriptionName}): ${errorText(err)}`
-		);
-		// Ids and sizes only: the output may carry user content.
-		captureException(err, {
-			operation: 'safePersistFanInSource',
+	// Ids and sizes only: the output may carry user content.
+	runSafeCueDbWrite(
+		'safePersistFanInSource',
+		`Failed to persist fan-in progress (${record.subscriptionName})`,
+		{
 			record: {
 				ownerSessionId: record.ownerSessionId,
 				subscriptionName: record.subscriptionName,
 				sourceSessionId: record.sourceSessionId,
 				outputLen: record.output.length,
 			},
-		});
-	}
+		},
+		() => persistFanInSource(record)
+	);
 }
 
 /** Safe wrapper: delete one fan-in's persisted sources; non-throwing. */
 export function safeRemoveFanInState(ownerSessionId: string, subscriptionName: string): void {
-	try {
-		removeFanInState(ownerSessionId, subscriptionName);
-	} catch (err) {
-		log('warn', `Failed to remove fan-in progress (${subscriptionName}): ${errorText(err)}`);
-		captureException(err, {
-			operation: 'safeRemoveFanInState',
-			ownerSessionId,
-			subscriptionName,
-		});
-	}
+	runSafeCueDbWrite(
+		'safeRemoveFanInState',
+		`Failed to remove fan-in progress (${subscriptionName})`,
+		{ ownerSessionId, subscriptionName },
+		() => removeFanInState(ownerSessionId, subscriptionName)
+	);
 }
 
 /** Safe wrapper: remove a persisted queued event by id; non-throwing. */
 export function safeRemoveQueuedEvent(id: string): void {
-	try {
-		removeQueuedEvent(id);
-	} catch (err) {
-		log('warn', `Failed to remove queued event (id=${id}): ${errorText(err)}`);
-		captureException(err, { operation: 'safeRemoveQueuedEvent', id });
-	}
+	runSafeCueDbWrite(
+		'safeRemoveQueuedEvent',
+		`Failed to remove queued event (id=${id})`,
+		{ id },
+		() => removeQueuedEvent(id)
+	);
 }
 
 // ============================================================================
@@ -3161,13 +3031,7 @@ export function pruneSusFactorBlocks(olderThanMs: number): void {
 /** Durable deduplication receipts for generic authenticated plugin sources. No automatic eviction. */
 function pluginReceiptTable(db: Database.Database = getDb()): Database.Database {
 	registerCueReceiptReader(db);
-	db.exec(`CREATE TABLE IF NOT EXISTS ${cuePhysicalTable(db, 'cue_plugin_receipts')} (
-  plugin_id TEXT NOT NULL, event_key TEXT NOT NULL, receipt_id TEXT NOT NULL,
-  payload_hash TEXT NOT NULL, proof TEXT NOT NULL, PRIMARY KEY(plugin_id, event_key))`);
-	db.exec(`CREATE TABLE IF NOT EXISTS ${cuePhysicalTable(db, 'cue_plugin_legacy_receipts')} (
- plugin_id TEXT NOT NULL, event_key TEXT NOT NULL, receipt_id TEXT NOT NULL,
- payload_hash TEXT NOT NULL, proof TEXT NOT NULL, identity_json TEXT NOT NULL,
- PRIMARY KEY(plugin_id,event_key))`);
+	ensurePluginReceiptTables(db);
 	return db;
 }
 

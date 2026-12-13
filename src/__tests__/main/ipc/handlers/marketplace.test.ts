@@ -35,15 +35,9 @@ vi.mock('../../../../main/stores', () => ({
 }));
 
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Mock crypto
 vi.mock('crypto', () => ({
@@ -53,14 +47,9 @@ vi.mock('crypto', () => ({
 }));
 
 // Mock electron-store
-vi.mock('electron-store', () => {
-	return {
-		default: vi.fn().mockImplementation(() => ({
-			get: vi.fn(),
-			set: vi.fn(),
-		})),
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 
 // Mock remote-fs for SSH operations using vi.hoisted for factory hoisting
 const { mockWriteFileRemote, mockMkdirRemote } = vi.hoisted(() => ({
@@ -71,16 +60,6 @@ const { mockWriteFileRemote, mockMkdirRemote } = vi.hoisted(() => ({
 vi.mock('../../../../main/utils/remote-fs', () => ({
 	writeFileRemote: mockWriteFileRemote,
 	mkdirRemote: mockMkdirRemote,
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
 }));
 
 // Mock global fetch
