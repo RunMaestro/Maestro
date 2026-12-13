@@ -57,7 +57,7 @@ import type {
 	CrewLedgerEffortRow,
 	CrewLedgerSnapshot,
 	CrewLedgerTeamRow,
-} from './ingestors/crew-ledger-reader';
+} from './crew-ledger-types';
 import type { TierCStatsSnapshot } from './ingestors/maestro-session-tap';
 import type { WorkspaceSidecarsSnapshot } from './ingestors/sidecar-reader';
 import type { CrewWaveTelemetryEvent } from './ingestors/wave-telemetry-reader';

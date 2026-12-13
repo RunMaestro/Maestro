@@ -1,5 +1,5 @@
 /**
- * Source B4 Ingestor: Supervised Targeted Workspace & Ledger WAL Watcher.
+ * Source B4 Ingestor: Supervised Targeted Workspace Watcher.
  *
  * Enforces EdgeLord Hard Floor #5 (board.md Post #11 & Post #18):
  * - 100% Electron-free (`chokidar` + Node `fs`).
@@ -9,8 +9,7 @@
  *   - `<root>/.local/wave-telemetry.sqlite` & `-wal`
  *   - Root persona sidecars (`.crew.json`, `.rainmaker.json`, `.propellerhead.json`,
  *     `.neckbeard.json`, `.hipster.json`, `.edgelord.json`, `.rainmaker-inbox.jsonl`)
- * - Plus lightweight non-recursive watch/stat on `$CREW_CONFIG_DIR/ledger.db` and
- *   `ledger.db-wal` with `500ms` debounce.
+ * - Never opens or watches Crew Desktop `ledger.db` files.
  * - `>= 250ms` (`WATCHER_DEBOUNCE_MS`) coalesced per-workspace debounce.
  * - `pause()` / `resume()` support when UI is hidden or window blurred.
  * - Synchronous `stopAll()` closing every watcher handle and timer cleanly (0 leaks).
@@ -25,7 +24,6 @@ import {
 	WATCHER_MAX_DEPTH,
 } from '../../../shared/crew/constants';
 import { ignoreUnderRoot, SHALLOW_WATCH_OPTIONS } from '../../utils/watcher-ignore';
-import { resolveCrewConfigDir } from './crew-ledger-reader';
 import { hashWorkspacePath } from './maestro-session-tap';
 import { ROOT_PERSONA_SIDECAR_FILES } from './sidecar-reader';
 
@@ -56,11 +54,11 @@ export interface CrewWatcherChangeEvent {
 export interface CrewWorkspaceWatcherOptions {
 	/** Debounce interval in ms for workspace events (enforced >= 250ms). */
 	debounceMs?: number;
-	/** Debounce interval in ms for `~/.config/crew/ledger.db-wal` (enforced >= 500ms). */
+	/** @deprecated Retained for call-site compatibility; no-op since Crew Desktop ledger watching is disabled. */
 	ledgerDebounceMs?: number;
-	/** Override `$CREW_CONFIG_DIR` for ledger WAL watching (or `null` to disable). */
+	/** @deprecated Retained for call-site compatibility; no-op since Crew Desktop ledger watching is disabled. */
 	configDirOverride?: string | null;
-	/** Watch `$CREW_CONFIG_DIR/ledger.db` & `-wal` mtime changes (default true). */
+	/** @deprecated Retained for call-site compatibility; Crew Desktop ledger watching is permanently disabled. */
 	watchLedgerWal?: boolean;
 	/** Callback fired on coalesced change notifications. */
 	onChange: (event: CrewWatcherChangeEvent) => void;
@@ -82,15 +80,9 @@ interface WorkspaceWatchSlot {
 
 export class CrewWorkspaceWatcher {
 	private readonly debounceMs: number;
-	private readonly ledgerDebounceMs: number;
-	private readonly configDir: string | null;
-	private readonly watchLedgerWal: boolean;
 	private readonly onChange: (event: CrewWatcherChangeEvent) => void;
 
 	private readonly slots = new Map<string, WorkspaceWatchSlot>();
-	private ledgerWatcher: chokidar.FSWatcher | null = null;
-	private ledgerDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-	private ledgerPendingPaths = new Set<string>();
 
 	private paused = false;
 	private stopped = false;
@@ -99,15 +91,6 @@ export class CrewWorkspaceWatcher {
 
 	constructor(options: CrewWorkspaceWatcherOptions) {
 		this.debounceMs = Math.max(WATCHER_DEBOUNCE_MS, options.debounceMs ?? WATCHER_DEBOUNCE_MS);
-		this.ledgerDebounceMs = Math.max(
-			LEDGER_WAL_DEBOUNCE_MS,
-			options.ledgerDebounceMs ?? LEDGER_WAL_DEBOUNCE_MS
-		);
-		this.watchLedgerWal = options.watchLedgerWal ?? true;
-		this.configDir =
-			this.watchLedgerWal && options.configDirOverride !== null
-				? resolveCrewConfigDir(options.configDirOverride)
-				: null;
 		this.onChange = options.onChange;
 	}
 
@@ -125,7 +108,7 @@ export class CrewWorkspaceWatcher {
 
 	/** Total currently open `chokidar` FSWatcher handles (must be 0 after `stopAll()`). */
 	getActiveHandleCount(): number {
-		return this.slots.size + (this.ledgerWatcher ? 1 : 0);
+		return this.slots.size;
 	}
 
 	/**
@@ -181,11 +164,6 @@ export class CrewWorkspaceWatcher {
 			}
 		}
 
-		// Ensure ledger WAL watcher is running if configured
-		if (this.watchLedgerWal && this.configDir && !this.ledgerWatcher) {
-			this.attachLedgerWatcher(this.configDir);
-		}
-
 		return {
 			watchedIds: this.getWatchedWorkspaceIds(),
 			omittedCount: this.omittedWorkspaceCount,
@@ -225,20 +203,6 @@ export class CrewWorkspaceWatcher {
 		const closePromises: Array<Promise<void>> = [];
 		for (const id of Array.from(this.slots.keys())) {
 			closePromises.push(this.closeSlot(id));
-		}
-		if (this.ledgerDebounceTimer !== null) {
-			clearTimeout(this.ledgerDebounceTimer);
-			this.ledgerDebounceTimer = null;
-		}
-		this.ledgerPendingPaths.clear();
-		if (this.ledgerWatcher) {
-			const watcher = this.ledgerWatcher;
-			this.ledgerWatcher = null;
-			try {
-				closePromises.push(Promise.resolve(watcher.close()));
-			} catch {
-				// Best-effort cleanup
-			}
 		}
 		this.queuedWhilePaused.clear();
 		this.omittedWorkspaceCount = 0;
@@ -329,61 +293,6 @@ export class CrewWorkspaceWatcher {
 		});
 
 		this.slots.set(target.workspaceId, slot);
-	}
-
-	private attachLedgerWatcher(configDir: string): void {
-		try {
-			const st = fs.lstatSync(configDir);
-			if (!st.isDirectory() || st.isSymbolicLink()) return;
-		} catch {
-			return;
-		}
-
-		const targets = [path.join(configDir, 'ledger.db'), path.join(configDir, 'ledger.db-wal')];
-		const watcher = chokidar.watch(targets, {
-			...SHALLOW_WATCH_OPTIONS,
-			ignoreInitial: true,
-			depth: 0,
-			followSymlinks: false,
-			persistent: false,
-			ignorePermissionErrors: true,
-			ignored: ignoreUnderRoot(configDir, {
-				skipDotfiles: false,
-				skipDirNames: ['node_modules', '.git'],
-			}),
-		});
-
-		const onLedgerEvent = (changedPath: string): void => {
-			if (this.stopped || this.ledgerWatcher !== watcher) return;
-			this.ledgerPendingPaths.add(path.basename(changedPath));
-			if (this.ledgerDebounceTimer !== null) {
-				clearTimeout(this.ledgerDebounceTimer);
-			}
-			this.ledgerDebounceTimer = setTimeout(() => {
-				this.ledgerDebounceTimer = null;
-				if (this.stopped || this.ledgerWatcher !== watcher) return;
-				const changed = Array.from(this.ledgerPendingPaths);
-				this.ledgerPendingPaths.clear();
-				if (changed.length === 0) return;
-				this.emitOrQueue({
-					kind: 'ledger',
-					changedPaths: changed,
-					timestampMs: Date.now(),
-				});
-			}, this.ledgerDebounceMs);
-			if (typeof this.ledgerDebounceTimer.unref === 'function') {
-				this.ledgerDebounceTimer.unref();
-			}
-		};
-
-		watcher.on('add', onLedgerEvent);
-		watcher.on('change', onLedgerEvent);
-		watcher.on('unlink', onLedgerEvent);
-		watcher.on('error', () => {
-			// Swallow transient errors cleanly
-		});
-
-		this.ledgerWatcher = watcher;
 	}
 
 	private emitOrQueue(event: CrewWatcherChangeEvent): void {

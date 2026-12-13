@@ -4,13 +4,13 @@
  *
  * Verifies:
  * 1. When `encoreFeatures.crew === false`:
- *    - 0 watchers, 0 timers, 0 SQLite handles open (neither ledger.db nor crew-cache.sqlite).
+ *    - 0 watchers, 0 timers, 0 SQLite handles open (`crew-cache.sqlite` never created or opened).
  *    - Every single `crew:*` IPC channel throws the exact sentinel `'CrewDisabled'`
  *      without logging unexpected IPC failures.
  *    - `maestro-cli crew` is completely hidden from `--help` output (and appears once enabled).
  * 2. Live enable -> active watching -> disable lifecycle:
  *    - Toggling `crew` ON starts workspace watchers, attaches the session tap, opens local
- *      cache + read-only ledger snapshot, and accepts IPC calls.
+ *      cache, and accepts IPC calls (without ever opening any external `ledger.db`).
  *    - Toggling `crew` OFF via `createEncoreFeatureLifecycle` + `createCrewSupervisorHooks`
  *      invokes `stopAll()` and closes 100% of watchers, timers, tap, and SQLite handles
  *      synchronously (`0` leaked handles).
@@ -33,7 +33,6 @@ import type { CrewCommandRunner } from '../../../main/crew/crew-setup-service';
 import { createEncoreFeatureLifecycle } from '../../../main/encore-feature-lifecycle';
 import { registerCrewCommands } from '../../../cli/commands/crew';
 import { listedSubcommands } from '../../../cli/utils/encore-gate';
-import { seedCrewLedgerDb } from '../../helpers/crewFixtures';
 
 vi.mock('better-sqlite3', async () =>
 	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
@@ -100,28 +99,6 @@ function makeReadOnlyStubRunner(): CrewCommandRunner {
 	};
 }
 
-function createMinimalLedgerDb(ledgerPath: string): void {
-	seedCrewLedgerDb(ledgerPath, {
-		journalMode: 'WAL',
-		userVersion: 12,
-		seed: (db) => {
-			db.prepare(
-				`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, verified_value_vv, created_at_ms, updated_at_ms)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-			).run(
-				'eff-zf-1',
-				'Zero Footprint Effort',
-				'core',
-				'active',
-				'repo-a',
-				5.0,
-				1_750_000_000_000,
-				1_750_000_000_000
-			);
-		},
-	});
-}
-
 describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
 	let tmpDir: string;
 	let cleanupHandlers: (() => void) | null = null;
@@ -149,8 +126,7 @@ describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
 
 	it('leaves 0 watchers, 0 timers, 0 SQLite handles, throws CrewDisabled on every crew:* IPC channel, and hides maestro-cli crew when disabled', async () => {
 		const configDir = path.join(tmpDir, 'crew-config');
-		const ledgerPath = path.join(configDir, 'ledger.db');
-		createMinimalLedgerDb(ledgerPath);
+		fs.mkdirSync(configDir, { recursive: true });
 
 		const wsA = path.join(tmpDir, 'workspace-a');
 		const wsB = path.join(tmpDir, 'workspace-b');
@@ -237,8 +213,7 @@ describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
 
 	it('toggles crew ON -> watches workspaces & opens handles -> toggles crew OFF -> stopAll() closes 100% of handles synchronously', async () => {
 		const configDir = path.join(tmpDir, 'crew-toggle-config');
-		const ledgerPath = path.join(configDir, 'ledger.db');
-		createMinimalLedgerDb(ledgerPath);
+		fs.mkdirSync(configDir, { recursive: true });
 
 		const ws1 = path.join(tmpDir, 'ws-one');
 		const ws2 = path.join(tmpDir, 'ws-two');
@@ -283,18 +258,18 @@ describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
 		await Promise.resolve();
 		await Promise.resolve();
 
-		// Trigger a status read so the read-only ledger.db handle is actively opened too
+		// Trigger a status read and verify IPC works while Crew Desktop ledger stays unopened
 		const statusHandler = ipcHandlers.get(CREW_IPC_CHANNELS.status)!;
 		const status = (await statusHandler({}, { workspaceScope: 'all' })) as {
 			ledgerConnected: boolean;
 		};
-		expect(status.ledgerConnected).toBe(true);
+		expect(status.ledgerConnected).toBe(false);
 
 		const openWhileEnabled = service.getOpenHandleCounts();
 		expect(service.isStarted()).toBe(true);
-		// 2 workspace watchers + 1 ledger WAL watcher = 3 active watcher handles
-		expect(openWhileEnabled.watchers).toBe(3);
-		expect(openWhileEnabled.ledgerOpen).toBe(true);
+		// 2 workspace watchers (0 ledger watchers)
+		expect(openWhileEnabled.watchers).toBe(2);
+		expect(openWhileEnabled.ledgerOpen).toBe(false);
 		expect(openWhileEnabled.cacheOpen).toBe(true);
 		expect(openWhileEnabled.tapAttached).toBe(true);
 

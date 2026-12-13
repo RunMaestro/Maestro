@@ -10,6 +10,7 @@ import { renderWithLayerStack } from '../../../helpers/renderWithLayerStack';
 import type { AITab } from '../../../../renderer/types';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../../renderer/stores/batchStore';
+import { useComposerInputStore } from '../../../../renderer/stores/composerInputStore';
 import { useThoughtStreamStore } from '../../../../renderer/stores/thoughtStreamStore';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import {
@@ -173,6 +174,13 @@ describe('CrewStageInteraction (Live Sessions, Roster, Fault Diagnostics & Guard
 		clearCrewWorkspaceHashCache();
 		useSessionStore.setState({ sessions: [], activeSessionId: '' });
 		useBatchStore.setState({ batchRunStates: {} });
+		useComposerInputStore.setState({
+			aiValue: '',
+			aiValueTabId: null,
+			terminalValue: '',
+			aiCommandMode: 'off',
+			mentionRoutingOverride: null,
+		});
 		useThoughtStreamStore.setState({ buffers: {} });
 		useCrewStore.setState({
 			roster: [],
@@ -717,6 +725,130 @@ describe('CrewStageInteraction (Live Sessions, Roster, Fault Diagnostics & Guard
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].inputValue).toContain(
 			'.crew/flashmob/auth-hardening/board.md'
 		);
+	});
+
+	it('auto-dismisses open confirmation on task switch and refuses to overwrite a mutated or switched tab draft (CodeRabbit Major #3)', () => {
+		const draftA = 'Original unreviewed draft in Tab A';
+		const draftB = 'Separate untouched draft in Tab B';
+		const tabA = makeTab({
+			id: 'tab-a',
+			name: 'Auth Tab A',
+			state: 'idle',
+			inputValue: draftA,
+		});
+		const tabB = makeTab({
+			id: 'tab-b',
+			name: 'Billing Tab B',
+			state: 'idle',
+			inputValue: draftB,
+		});
+		const sessionA = createMockSessionWithTab(
+			{ id: 'sess-a', name: 'Auth Agent', aiTabs: [tabA, tabB], activeTabId: 'tab-a' },
+			tabA
+		);
+		const taskA = makeTask({
+			taskId: 'ws-1:auth-hardening',
+			title: 'Auth Hardening Task',
+			maestroSessionId: 'sess-a',
+			maestroTabId: null,
+		});
+		const taskB = makeTask({
+			taskId: 'ws-1:billing-fix',
+			title: 'Billing Fix Task',
+			flashmobSlug: 'billing-fix',
+			maestroSessionId: 'sess-a',
+			maestroTabId: 'tab-b',
+		});
+		const graphA = makeFaultGraph({ taskId: taskA.taskId });
+
+		useSessionStore.setState({ sessions: [sessionA], activeSessionId: 'sess-a' });
+		useCrewStore.setState({
+			roster: buildSampleCrewRoster(),
+			tasks: [taskA, taskB],
+			selectedTaskId: taskA.taskId,
+			graph: graphA,
+			sampleRunActive: false,
+		});
+
+		renderWithLayerStack(
+			<CrewStageView
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				onOpenDossier={vi.fn()}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-stage-tab-workflow'));
+		fireEvent.click(screen.getByTestId('crew-gate-ledger-badge'));
+		fireEvent.click(screen.getByTestId('crew-fault-stage-fix-btn'));
+
+		// Confirmation opens bound to { taskA, sess-a, tab-a, draftA }
+		expect(screen.getByTestId('crew-stage-fix-overwrite-confirm').textContent).toContain(draftA);
+
+		// 1. Switching active Crew task auto-dismisses the confirmation without overwriting either tab
+		act(() => {
+			useCrewStore.setState({ selectedTaskId: taskB.taskId });
+		});
+		expect(screen.queryByTestId('crew-stage-fix-overwrite-confirm')).toBeNull();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].inputValue).toBe(draftA);
+		expect(useSessionStore.getState().sessions[0].aiTabs[1].inputValue).toBe(draftB);
+
+		// 2. Switch back to taskA and reopen confirmation on tab-a
+		act(() => {
+			useCrewStore.setState({ selectedTaskId: taskA.taskId });
+		});
+		fireEvent.click(screen.getByTestId('crew-fault-stage-fix-btn'));
+		expect(screen.getByTestId('crew-stage-fix-overwrite-confirm').textContent).toContain(draftA);
+
+		// Mutate the target tab's live composer draft while confirmation is open ->
+		// clicking Replace Draft MUST NOT overwrite the unreviewed edit; it refreshes the confirmation instead!
+		const editedDraft = 'Freshly typed migration steps not yet reviewed';
+		act(() => {
+			useComposerInputStore.getState().loadAiDraft('tab-a', editedDraft, 'off');
+		});
+		fireEvent.click(screen.getByTestId('crew-stage-fix-overwrite-replace-btn'));
+
+		// Draft MUST remain preserved and confirmation banner refreshed with the new draft preview
+		expect(useComposerInputStore.getState().aiValue).toBe(editedDraft);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].inputValue).toBe(draftA);
+		expect(screen.getByTestId('crew-stage-fix-overwrite-confirm').textContent).toContain(
+			editedDraft
+		);
+
+		// 3. Switch the session's active tab to tab-b while confirmation is open ->
+		// confirmation auto-dismisses and tab-b's draft is never overwritten!
+		act(() => {
+			useSessionStore.setState((prev) => ({
+				...prev,
+				sessions: prev.sessions.map((s) =>
+					s.id === 'sess-a' ? { ...s, activeTabId: 'tab-b' } : s
+				),
+			}));
+		});
+		expect(screen.queryByTestId('crew-stage-fix-overwrite-confirm')).toBeNull();
+		expect(useSessionStore.getState().sessions[0].aiTabs[1].inputValue).toBe(draftB);
+
+		// 4. Switch active tab back to tab-a, re-open confirmation (now showing editedDraft),
+		//    and click Replace Draft with no further mutations -> cleanly replaces the draft!
+		act(() => {
+			useSessionStore.setState((prev) => ({
+				...prev,
+				sessions: prev.sessions.map((s) =>
+					s.id === 'sess-a' ? { ...s, activeTabId: 'tab-a' } : s
+				),
+			}));
+		});
+		fireEvent.click(screen.getByTestId('crew-fault-stage-fix-btn'));
+		expect(screen.getByTestId('crew-stage-fix-overwrite-confirm').textContent).toContain(
+			editedDraft
+		);
+		fireEvent.click(screen.getByTestId('crew-stage-fix-overwrite-replace-btn'));
+		expect(screen.queryByTestId('crew-stage-fix-overwrite-confirm')).toBeNull();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].inputValue).toContain(
+			'.crew/flashmob/auth-hardening/board.md'
+		);
+		expect(useSessionStore.getState().sessions[0].aiTabs[1].inputValue).toBe(draftB);
 	});
 
 	it('hides pushbacks, watchdog badge, and Ask Agent to Fix in Sample Run preview (CodeRabbit O8) and hides unsanitized graph under Sanitized Share Mode', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { CrewLedgerSnapshot } from '../../../main/crew/ingestors/crew-ledger-reader';
+import type { CrewLedgerSnapshot } from '../../../main/crew/crew-ledger-types';
 import type { TierCStatsSnapshot } from '../../../main/crew/ingestors/maestro-session-tap';
 import {
 	computeMergedActiveDurationMs,

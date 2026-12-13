@@ -77,6 +77,27 @@ import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
 
 export type CrewTopStageTab = 'sessions' | 'roster' | 'workflow' | 'board';
 
+interface PendingFixOverwriteState {
+	taskId: string | null;
+	sessionId: string;
+	sessionName: string;
+	tabId: string;
+	prompt: string;
+	existingDraft: string;
+	existingDraftPreview: string;
+}
+
+function readLiveUnsentDraft(
+	liveSession: { aiTabs?: Array<{ id: string; inputValue?: string }> },
+	tabId: string
+): string {
+	const targetTab = (liveSession.aiTabs ?? []).find((t) => t.id === tabId);
+	const composerState = useComposerInputStore.getState();
+	const rawDraft =
+		composerState.aiValueTabId === tabId ? composerState.aiValue : (targetTab?.inputValue ?? '');
+	return rawDraft.trim();
+}
+
 export interface CrewStageViewProps {
 	theme: Theme;
 	colorBlindMode: boolean;
@@ -189,11 +210,9 @@ export function CrewStageView({
 	]);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 	const [exportingPlaybook, setExportingPlaybook] = useState(false);
-	const [pendingFixOverwrite, setPendingFixOverwrite] = useState<{
-		sessionName: string;
-		prompt: string;
-		existingDraftPreview: string;
-	} | null>(null);
+	const [pendingFixOverwrite, setPendingFixOverwrite] = useState<PendingFixOverwriteState | null>(
+		null
+	);
 
 	// Keep top-level default tab valid when live sessions appear/disappear or Sample Run toggles
 	useEffect(() => {
@@ -475,60 +494,170 @@ export function CrewStageView({
 		return tabs[0]?.id ?? null;
 	}, [targetFixSession, isViewingHostedPeer, sampleRunActive, activeTask?.maestroTabId]);
 
+	// Auto-dismiss any open unsent-draft overwrite confirmation when the active Crew task,
+	// target session/tab, or view mode changes so a stale banner can never overwrite a different tab.
+	useEffect(() => {
+		setPendingFixOverwrite(null);
+	}, [
+		activeTaskId,
+		activeTaskSessionId,
+		selectedLiveSessionId,
+		targetFixSession?.id,
+		targetFixTabId,
+		isViewingHostedPeer,
+		sampleRunActive,
+	]);
+
+	const resolveLiveFixTarget = useCallback(() => {
+		const crewState = useCrewStore.getState();
+		const sessionStore = useSessionStore.getState();
+		const currentSessions = sessionStore.sessions;
+		if (crewState.selectedPeerId || crewState.sampleRunActive || currentSessions.length === 0) {
+			return { taskId: activeTaskId, session: null, tabId: null };
+		}
+		const currentSelectedLiveSessionId = crewState.selectedLiveSessionId;
+		const scopedTasks = currentSelectedLiveSessionId
+			? crewState.tasks.filter((t) => {
+					if (t.maestroSessionId) {
+						return t.maestroSessionId === currentSelectedLiveSessionId;
+					}
+					return Boolean(drilledSessionWsHash && t.workspaceHash === drilledSessionWsHash);
+				})
+			: crewState.tasks;
+		const currentTask =
+			(crewState.selectedTaskId
+				? scopedTasks.find((t) => t.taskId === crewState.selectedTaskId)
+				: null) ??
+			scopedTasks[0] ??
+			null;
+		const resolvedTaskId = currentTask?.taskId ?? null;
+
+		let resolvedSession: (typeof currentSessions)[number] | null = null;
+		if (currentSelectedLiveSessionId) {
+			resolvedSession = currentSessions.find((s) => s.id === currentSelectedLiveSessionId) ?? null;
+		}
+		if (!resolvedSession && currentTask?.maestroSessionId) {
+			resolvedSession = currentSessions.find((s) => s.id === currentTask.maestroSessionId) ?? null;
+		}
+		if (!resolvedSession && currentTask?.workspaceLabel) {
+			const wsLower = currentTask.workspaceLabel.toLowerCase();
+			resolvedSession = currentSessions.find((s) => s.cwd?.toLowerCase().endsWith(wsLower)) ?? null;
+		}
+		if (!resolvedSession) {
+			resolvedSession =
+				currentSessions.find((s) => s.id === sessionStore.activeSessionId) ??
+				currentSessions[0] ??
+				null;
+		}
+		if (!resolvedSession) {
+			return { taskId: resolvedTaskId, session: null, tabId: null };
+		}
+		const liveTabs = resolvedSession.aiTabs ?? [];
+		const resolvedTabId = currentTask?.maestroTabId
+			? liveTabs.some((t) => t.id === currentTask.maestroTabId)
+				? currentTask.maestroTabId
+				: null
+			: resolvedSession.activeTabId && liveTabs.some((t) => t.id === resolvedSession.activeTabId)
+				? resolvedSession.activeTabId
+				: (liveTabs[0]?.id ?? null);
+		return { taskId: resolvedTaskId, session: resolvedSession, tabId: resolvedTabId };
+	}, [activeTaskId, drilledSessionWsHash]);
+
 	const stageFixPromptIntoTab = useCallback(
-		(prompt: string, allowOverwrite: boolean) => {
-			if (isViewingHostedPeer || sampleRunActive) return;
-			if (!targetFixSession) {
-				notifyToast({
-					color: 'orange',
-					title: 'Crew Fault Fix',
-					message: 'No Maestro agent session available to stage the fix prompt.',
-				});
+		(prompt: string, confirmedOverwrite?: PendingFixOverwriteState) => {
+			if (isViewingHostedPeer || sampleRunActive) {
+				setPendingFixOverwrite(null);
+				return;
+			}
+			const crewState = useCrewStore.getState();
+			if (crewState.selectedPeerId || crewState.sampleRunActive) {
+				setPendingFixOverwrite(null);
 				return;
 			}
 			const sessionStore = useSessionStore.getState();
-			const liveSession = sessionStore.sessions.find((s) => s.id === targetFixSession.id);
-			if (!liveSession) {
-				notifyToast({
-					color: 'orange',
-					title: 'Crew Fault Fix',
-					message: 'Target Maestro agent session is no longer open. Use Copy Fix Prompt instead.',
-				});
-				return;
-			}
-			const liveTabs = liveSession.aiTabs ?? [];
-			const candidateTabId = activeTask?.maestroTabId
-				? liveTabs.some((t) => t.id === activeTask.maestroTabId)
-					? activeTask.maestroTabId
-					: null
-				: liveSession.activeTabId && liveTabs.some((t) => t.id === liveSession.activeTabId)
-					? liveSession.activeTabId
-					: (liveTabs[0]?.id ?? null);
-			if (!candidateTabId) {
-				notifyToast({
-					color: 'orange',
-					title: 'Crew Fault Fix',
-					message: `Target AI tab is no longer open in ${liveSession.name}. Use Copy Fix Prompt instead.`,
-				});
-				return;
-			}
-			// Guard against silently overwriting unsent draft text in the target tab (I12).
-			if (!allowOverwrite) {
-				const targetTab = liveTabs.find((t) => t.id === candidateTabId);
-				const composerState = useComposerInputStore.getState();
-				const liveComposerText =
-					composerState.aiValueTabId === candidateTabId ? composerState.aiValue : '';
-				const existingDraft = (liveComposerText || targetTab?.inputValue || '').trim();
+			const liveTarget = resolveLiveFixTarget();
+			const liveSession = liveTarget.session;
+			const candidateTabId = liveTarget.tabId;
+
+			if (confirmedOverwrite) {
+				// Re-verify originating { taskId, sessionId, tabId } and unsent draft snapshot
+				// against live store state so an open confirmation can never overwrite a different
+				// tab or an edited, unreviewed draft.
+				if (
+					!liveSession ||
+					!candidateTabId ||
+					liveTarget.taskId !== confirmedOverwrite.taskId ||
+					liveSession.id !== confirmedOverwrite.sessionId ||
+					candidateTabId !== confirmedOverwrite.tabId
+				) {
+					setPendingFixOverwrite(null);
+					notifyToast({
+						color: 'orange',
+						title: 'Crew Fault Fix',
+						message:
+							'Target task, session, or AI tab changed before confirmation. Review and click Ask Agent to Fix again.',
+					});
+					return;
+				}
+				const currentDraft = readLiveUnsentDraft(liveSession, candidateTabId);
+				if (currentDraft !== confirmedOverwrite.existingDraft) {
+					if (currentDraft.length > 0 && currentDraft !== confirmedOverwrite.prompt.trim()) {
+						setPendingFixOverwrite({
+							...confirmedOverwrite,
+							sessionName: liveSession.name,
+							existingDraft: currentDraft,
+							existingDraftPreview:
+								currentDraft.length > 100 ? `${currentDraft.slice(0, 100)}...` : currentDraft,
+						});
+						notifyToast({
+							color: 'orange',
+							title: 'Draft Changed',
+							message: `Unsent draft in ${liveSession.name} changed while confirmation was open. Review the updated draft before replacing.`,
+						});
+					} else {
+						setPendingFixOverwrite(null);
+						notifyToast({
+							color: 'orange',
+							title: 'Draft Changed',
+							message: `Unsent draft in ${liveSession.name} changed while confirmation was open. Click Ask Agent to Fix again to stage the prompt.`,
+						});
+					}
+					return;
+				}
+			} else {
+				if (!liveSession) {
+					notifyToast({
+						color: 'orange',
+						title: 'Crew Fault Fix',
+						message: 'No Maestro agent session available to stage the fix prompt.',
+					});
+					return;
+				}
+				if (!candidateTabId) {
+					notifyToast({
+						color: 'orange',
+						title: 'Crew Fault Fix',
+						message: `Target AI tab is no longer open in ${liveSession.name}. Use Copy Fix Prompt instead.`,
+					});
+					return;
+				}
+				// Guard against silently overwriting unsent draft text in the target tab (I12).
+				const existingDraft = readLiveUnsentDraft(liveSession, candidateTabId);
 				if (existingDraft.length > 0 && existingDraft !== prompt.trim()) {
 					setPendingFixOverwrite({
+						taskId: liveTarget.taskId,
+						sessionId: liveSession.id,
 						sessionName: liveSession.name,
+						tabId: candidateTabId,
 						prompt,
+						existingDraft,
 						existingDraftPreview:
 							existingDraft.length > 100 ? `${existingDraft.slice(0, 100)}...` : existingDraft,
 					});
 					return;
 				}
 			}
+
 			setPendingFixOverwrite(null);
 			const previousActiveSessionId = sessionStore.activeSessionId;
 			sessionStore.setActiveSessionId(liveSession.id);
@@ -567,17 +696,11 @@ export function CrewStageView({
 			});
 			onParkForTabJump?.();
 		},
-		[
-			isViewingHostedPeer,
-			sampleRunActive,
-			targetFixSession,
-			activeTask?.maestroTabId,
-			onParkForTabJump,
-		]
+		[isViewingHostedPeer, sampleRunActive, resolveLiveFixTarget, onParkForTabJump]
 	);
 
 	const handleStageFixPrompt = useCallback(
-		(prompt: string) => stageFixPromptIntoTab(prompt, false),
+		(prompt: string) => stageFixPromptIntoTab(prompt),
 		[stageFixPromptIntoTab]
 	);
 
@@ -853,7 +976,7 @@ export function CrewStageView({
 			{activeTask && (
 				<div className="space-y-2">
 					{/* Unsent draft overwrite confirmation banner for Ask Agent to Fix (I12) */}
-					{pendingFixOverwrite && (
+					{pendingFixOverwrite && pendingFixOverwrite.taskId === activeTaskId && (
 						<div
 							className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
 							style={{
@@ -877,7 +1000,9 @@ export function CrewStageView({
 							<div className="flex items-center gap-1.5 shrink-0">
 								<button
 									type="button"
-									onClick={() => stageFixPromptIntoTab(pendingFixOverwrite.prompt, true)}
+									onClick={() =>
+										stageFixPromptIntoTab(pendingFixOverwrite.prompt, pendingFixOverwrite)
+									}
 									className="px-2.5 py-1 rounded text-2xs font-semibold"
 									style={{
 										backgroundColor: theme.colors.accent,

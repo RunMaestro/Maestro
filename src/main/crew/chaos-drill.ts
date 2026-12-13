@@ -9,7 +9,7 @@
  * 3. SVG/XSS `<svg onload=alert(1)>` label escaping + zero `<script>`/`<foreignObject>`
  * 4. Prompt-injection breakout (`</untrusted_event_data>`) + fail-closed zero-tool refusal
  * 5. DLP secret / Luhn PAN / US SSN / raw home path redaction + `--sanitized` stamp
- * 6. SQLite busy lock degradation (`ledgerStatus: 'busy'`) & symlinked `-wal` sidecar refusal
+ * 6. SQLite busy lock degradation (`status: 'busy'`) & symlinked `-wal` sidecar refusal
  */
 
 import Database from 'better-sqlite3';
@@ -21,8 +21,8 @@ import type { CrewChaosDrillCheck, CrewChaosDrillReport } from '../../shared/cre
 import { fenceUntrustedEventData, invokeFailClosedZeroToolSynthesis } from './banter-engine';
 import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload } from './dlp-redactor';
 import { parseBoardMarkdown, readFlashMobBoard } from './ingestors/board-parser';
-import { CrewLedgerReader } from './ingestors/crew-ledger-reader';
 import { readWorkspaceSidecars } from './ingestors/sidecar-reader';
+import { readWorkspaceWaveTelemetry } from './ingestors/wave-telemetry-reader';
 import { readBoundedFileSync, validateSqliteDatabasePath } from './path-safety';
 import { exportCrewGraphToSvg, projectCrewTaskGraph } from './projection-engine';
 
@@ -245,16 +245,19 @@ export async function runCrewChaosDrill(
 			};
 		});
 
-		// 6. SQLite WAL symlink refusal & SQLITE_BUSY degradation probe
+		// 6. SQLite WAL symlink refusal & SQLITE_BUSY degradation probe (via wave-telemetry.sqlite)
 		await runCheck('sqlite_wal_busy', 'SQLite read-only WAL symlink refusal & busy probe', () => {
-			const dbDir = path.join(drillRoot, 'crew-db');
-			fs.mkdirSync(dbDir, { recursive: true });
-			const dbPath = path.join(dbDir, 'ledger.db');
+			const dbWsRoot = path.join(drillRoot, 'crew-db');
+			const localDir = path.join(dbWsRoot, '.local');
+			fs.mkdirSync(localDir, { recursive: true });
+			const dbPath = path.join(localDir, 'wave-telemetry.sqlite');
 
 			// Part A: verify symlinked -wal sidecar is rejected fail-closed
 			const dbInit = new Database(dbPath);
 			dbInit.pragma('journal_mode = DELETE');
-			dbInit.exec('CREATE TABLE IF NOT EXISTS efforts (effort_id TEXT PRIMARY KEY);');
+			dbInit.exec(
+				'CREATE TABLE IF NOT EXISTS wave_telemetry (recorded_at INTEGER, flashmob_slug TEXT);'
+			);
 			dbInit.close();
 
 			const dummyTarget = path.join(drillRoot, 'outside-wal');
@@ -281,7 +284,7 @@ export async function runCrewChaosDrill(
 			if (symlinkCreated) {
 				try {
 					symlinkCheck = validateSqliteDatabasePath(dbPath, {
-						allowedRoot: dbDir,
+						allowedRoot: dbWsRoot,
 						mustExist: true,
 					});
 				} finally {
@@ -293,20 +296,15 @@ export async function runCrewChaosDrill(
 				}
 			}
 
-			// Part B: verify CrewLedgerReader degrades gracefully on SQLITE_BUSY when writer holds EXCLUSIVE lock.
+			// Part B: verify WaveTelemetryReader degrades gracefully on SQLITE_BUSY when writer holds EXCLUSIVE lock.
 			// Runs independently even if Part A's symlink fixture was skipped on Windows due to OS privilege.
 			const lockDb = new Database(dbPath);
 			lockDb.exec('BEGIN EXCLUSIVE;');
-			const reader = new CrewLedgerReader({
-				ledgerDbPathOverride: dbPath,
-				idleCloseMs: 100,
-			});
 			let snapshotStatus: string;
 			try {
-				const snap = reader.readSnapshot();
-				snapshotStatus = snap.ledgerStatus;
+				const snap = readWorkspaceWaveTelemetry(dbWsRoot);
+				snapshotStatus = snap.status;
 			} finally {
-				reader.close();
 				lockDb.exec('ROLLBACK;');
 				lockDb.close();
 			}
@@ -316,7 +314,7 @@ export async function runCrewChaosDrill(
 				return {
 					passed,
 					detail: passed
-						? `Degraded cleanly to ledgerStatus=busy under exclusive lock (WAL symlink fixture skipped due to OS privilege ${walSymlinkSkippedCode}).`
+						? `Degraded cleanly to status=busy under exclusive lock (WAL symlink fixture skipped due to OS privilege ${walSymlinkSkippedCode}).`
 						: `SQLite busy probe failed (busy=${snapshotStatus}; WAL symlink fixture skipped due to OS privilege ${walSymlinkSkippedCode}).`,
 				};
 			}
@@ -330,7 +328,7 @@ export async function runCrewChaosDrill(
 			return {
 				passed,
 				detail: passed
-					? 'Rejected symlinked -wal sidecar and degraded cleanly to ledgerStatus=busy under exclusive lock.'
+					? 'Rejected symlinked -wal sidecar and degraded cleanly to status=busy under exclusive lock.'
 					: `Unexpected SQLite probe state (symlink=${symlinkCheck?.ok ? 'ok' : (symlinkCheck?.reason ?? 'missing')}, busy=${snapshotStatus}).`,
 			};
 		});

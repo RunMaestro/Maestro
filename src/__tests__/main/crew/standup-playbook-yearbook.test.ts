@@ -33,7 +33,7 @@ import type {
 	CrewLedgerRunRow,
 	CrewLedgerSnapshot,
 	CrewLedgerTeamRow,
-} from '../../../main/crew/ingestors/crew-ledger-reader';
+} from '../../../main/crew/crew-ledger-types';
 import type { ParsedFlashMobBoard } from '../../../main/crew/ingestors/board-parser';
 import type {
 	CrewBurnAnomalyAlert,

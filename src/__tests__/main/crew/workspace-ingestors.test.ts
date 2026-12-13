@@ -294,7 +294,7 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 		}
 	});
 
-	it('emits ledger invalidation on ledger.db unlink, keeps live watches active on macOS, and honors configDirOverride: null', async () => {
+	it('never opens a ledger.db watcher even when watchLedgerWal is passed or ledger.db exists, and honors configDirOverride: null', async () => {
 		const configDir = path.join(tempRoot, 'crew-config');
 		fs.mkdirSync(configDir, { recursive: true });
 		const ledgerFile = path.join(configDir, 'ledger.db');
@@ -318,36 +318,15 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 
 		try {
 			watcher.setWorkspaces([{ workspaceId: 'live-ws', workspaceRoot: wsDir }]);
-			const ledgerWatcher = (
-				watcher as unknown as {
-					ledgerWatcher: {
-						once: (ev: string, cb: () => void) => void;
-						emit: (ev: string, p: string) => void;
-						getWatched: () => Record<string, string[]>;
-					} | null;
-				}
-			).ledgerWatcher;
-			expect(ledgerWatcher).not.toBeNull();
-			await new Promise<void>((resolve) => ledgerWatcher!.once('ready', resolve));
-			expect(Object.values(ledgerWatcher!.getWatched()).flat()).toContain('ledger.db');
-
-			// Unlink ledger.db -> watcher MUST emit a debounced ledger invalidation event (0ms wall clock)
-			vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-			try {
-				fs.unlinkSync(ledgerFile);
-				ledgerWatcher!.emit('unlink', ledgerFile);
-				expect(ledgerEvents).toHaveLength(0);
-				vi.advanceTimersByTime(550);
-				expect(ledgerEvents.length).toBeGreaterThanOrEqual(1);
-				expect(ledgerEvents.some((e) => e.changedPaths.includes('ledger.db'))).toBe(true);
-			} finally {
-				vi.useRealTimers();
-			}
+			// Only the single workspace watcher handle is opened (never a ledger.db watcher).
+			expect(watcher.getActiveHandleCount()).toBe(1);
+			fs.unlinkSync(ledgerFile);
+			expect(ledgerEvents).toHaveLength(0);
 		} finally {
 			await watcher.stopAll();
 		}
 
-		// Explicit configDirOverride: null disables the ledger watcher even when watchLedgerWal defaults to true
+		// Explicit configDirOverride: null keeps a single workspace watcher handle as well.
 		const disabledLedgerWatcher = new CrewWorkspaceWatcher({
 			configDirOverride: null,
 			onChange: () => {},
@@ -356,7 +335,7 @@ describe('Source B workspace ingestors (wave-telemetry, sidecar-reader, workspac
 			disabledLedgerWatcher.setWorkspaces([{ workspaceId: 'live-ws', workspaceRoot: wsDir }]);
 			expect(disabledLedgerWatcher.getActiveHandleCount()).toBe(1);
 		} finally {
-			disabledLedgerWatcher.stopAll();
+			await disabledLedgerWatcher.stopAll();
 		}
 	});
 

@@ -1562,4 +1562,288 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			fileCacheDb.close();
 		}
 	});
+
+	it('records the action that actually committed during timeout recovery and blocks legacy markers lacking action (CodeRabbit Major #1)', async () => {
+		const dbFile = path.join(tmpDir, 'action-reconcile-cache.sqlite');
+		const timeoutsPath = path.join(tmpDir, 'action-reconcile-timeouts.json');
+		const fileCacheDb = new CrewCacheDB(dbFile);
+		fileCacheDb.initialize();
+		try {
+			// 1. Timeout on 'guidance' -> explicit reconciliation from a fresh bridge records 'guidance' (NOT 'approve')
+			const guidanceBridge1 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: timeoutsPath,
+				execRunner: async () => ({
+					exitCode: null,
+					stdout: '',
+					stderr: '',
+					timedOut: true,
+					notFound: false,
+				}),
+			});
+			const guidanceTimeout = await guidanceBridge1.resolvePushback({
+				pushbackId: 'PB-GUIDANCE-EXPLICIT',
+				workspaceHash: 'ws-act',
+				action: 'guidance',
+				reason: 'Add negative test before merge',
+				expectedStatus: 'open',
+			});
+			expect(guidanceTimeout.ok).toBe(false);
+			expect(guidanceTimeout.errorCode).toBe('TIMEOUT');
+			expect(fs.existsSync(timeoutsPath)).toBe(true);
+
+			const guidanceBridge2 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: timeoutsPath,
+				reconcileTimeoutStatus: async () => 'committed',
+				execRunner: vi.fn<CrewCliExecRunner>(),
+			});
+			const explicitRec = await guidanceBridge2.reconcileUnresolvedTimeout(
+				'PB-GUIDANCE-EXPLICIT',
+				undefined,
+				'ws-act'
+			);
+			expect(explicitRec.status).toBe('confirmed_committed');
+			expect(guidanceBridge2.hasUnresolvedTimeout('PB-GUIDANCE-EXPLICIT', 'ws-act')).toBe(false);
+			const explicitRow = fileCacheDb.getLatestDecisionForPushback(
+				'PB-GUIDANCE-EXPLICIT',
+				'ws-act'
+			);
+			expect(explicitRow?.action).toBe('guidance');
+
+			// 2. Timeout on 'guidance' followed by automatic recovery on a retry with a DIFFERENT action ('approve')
+			//    MUST record 'guidance' (the original action from the marker, NOT the retry's 'approve')
+			let autoExecCalls = 0;
+			const autoBridge = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: timeoutsPath,
+				reconcileTimeoutStatus: async () => 'committed',
+				execRunner: async () => {
+					autoExecCalls += 1;
+					return { exitCode: null, stdout: '', stderr: '', timedOut: true, notFound: false };
+				},
+			});
+			const autoTimeout = await autoBridge.resolvePushback({
+				pushbackId: 'PB-GUIDANCE-AUTO',
+				workspaceHash: 'ws-act',
+				action: 'guidance',
+				reason: 'Retry with tighter scope',
+				expectedStatus: 'open',
+			});
+			expect(autoTimeout.errorCode).toBe('TIMEOUT');
+			expect(autoExecCalls).toBe(1);
+
+			const autoRetryDifferentAction = await autoBridge.resolvePushback({
+				pushbackId: 'PB-GUIDANCE-AUTO',
+				workspaceHash: 'ws-act',
+				action: 'approve',
+				expectedStatus: 'open',
+			});
+			expect(autoRetryDifferentAction.ok).toBe(false);
+			expect(autoRetryDifferentAction.errorCode).toBe('CONFLICT');
+			expect(autoExecCalls).toBe(1);
+			const autoRow = fileCacheDb.getLatestDecisionForPushback('PB-GUIDANCE-AUTO', 'ws-act');
+			expect(autoRow?.action).toBe('guidance');
+
+			// 3. Authoritative reconciler committed action takes precedence over marker action
+			const authTimeout = await autoBridge.resolvePushback({
+				pushbackId: 'PB-AUTH-ACTION',
+				workspaceHash: 'ws-act',
+				action: 'guidance',
+				reason: 'Initial guidance',
+				expectedStatus: 'open',
+			});
+			expect(authTimeout.errorCode).toBe('TIMEOUT');
+			const authRec = await autoBridge.reconcileUnresolvedTimeout(
+				'PB-AUTH-ACTION',
+				async () => ({ status: 'committed', action: 'override' }),
+				'ws-act'
+			);
+			expect(authRec.status).toBe('confirmed_committed');
+			expect(fileCacheDb.getLatestDecisionForPushback('PB-AUTH-ACTION', 'ws-act')?.action).toBe(
+				'override'
+			);
+
+			// 4. Legacy / invalid-action marker on disk WITHOUT an authoritative committed action
+			//    MUST stay blocked (still_unresolved / CONFLICT) WITHOUT inventing 'approve'
+			const legacyBridge = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: timeoutsPath,
+				reconcileTimeoutStatus: async () => 'committed',
+				execRunner: vi.fn<CrewCliExecRunner>(),
+			});
+			const configKey = legacyBridge.getLockKey();
+			fs.writeFileSync(
+				timeoutsPath,
+				JSON.stringify(
+					{
+						version: 1,
+						entries: [
+							{
+								configKey,
+								workspaceId: 'ws-legacy',
+								pushbackId: 'PB-LEGACY-NO-ACTION',
+								timedOutAtMs: 1_700_005_000_000,
+							},
+							{
+								configKey,
+								workspaceId: 'ws-legacy',
+								pushbackId: 'PB-LEGACY-BAD-ACTION',
+								timedOutAtMs: 1_700_005_000_001,
+								action: 'not-a-real-action',
+							},
+						],
+					},
+					null,
+					2
+				),
+				'utf8'
+			);
+
+			const legacyExec = vi.fn<CrewCliExecRunner>();
+			const reloadedLegacyBridge = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				unresolvedTimeoutsPath: timeoutsPath,
+				reconcileTimeoutStatus: async () => 'committed',
+				execRunner: legacyExec,
+			});
+
+			for (const legacyId of ['PB-LEGACY-NO-ACTION', 'PB-LEGACY-BAD-ACTION']) {
+				expect(reloadedLegacyBridge.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
+				const recResult = await reloadedLegacyBridge.reconcileUnresolvedTimeout(
+					legacyId,
+					undefined,
+					'ws-legacy'
+				);
+				expect(recResult.status).toBe('still_unresolved');
+				expect(reloadedLegacyBridge.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
+				expect(fileCacheDb.getLatestDecisionForPushback(legacyId, 'ws-legacy')).toBeNull();
+
+				const retryResult = await reloadedLegacyBridge.resolvePushback({
+					pushbackId: legacyId,
+					workspaceHash: 'ws-legacy',
+					action: 'approve',
+					expectedStatus: 'open',
+				});
+				expect(retryResult.ok).toBe(false);
+				expect(retryResult.errorCode).toBe('CONFLICT');
+				expect(reloadedLegacyBridge.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
+				expect(fileCacheDb.getLatestDecisionForPushback(legacyId, 'ws-legacy')).toBeNull();
+			}
+			expect(legacyExec).not.toHaveBeenCalled();
+		} finally {
+			fileCacheDb.close();
+		}
+	});
+
+	it('keeps the durable retry guard persisted when CLI succeeds externally but both SQLite journal and pending-audit writes fail (CodeRabbit Major #2)', async () => {
+		const dbFile = path.join(tmpDir, 'both-audit-fail-cache.sqlite');
+		const timeoutsPath = path.join(tmpDir, 'both-audit-fail-timeouts.json');
+		const unwritablePendingAuditPath = path.join(tmpDir, 'unwritable-pending-audit-dir');
+		fs.mkdirSync(unwritablePendingAuditPath, { recursive: true });
+
+		const fileCacheDb = new CrewCacheDB(dbFile);
+		fileCacheDb.initialize();
+		try {
+			let firstExecCalls = 0;
+			const firstExecRunner: CrewCliExecRunner = async () => {
+				firstExecCalls += 1;
+				return {
+					exitCode: 0,
+					stdout: '{"ok":true}',
+					stderr: '',
+					timedOut: false,
+					notFound: false,
+				};
+			};
+
+			const appendSpy = vi.spyOn(fileCacheDb, 'appendDecisionJournal');
+			appendSpy.mockImplementationOnce(() => {
+				throw new Error('SQLITE_BUSY: database is locked');
+			});
+
+			const bridge1 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				pendingAuditRecoveryPath: unwritablePendingAuditPath,
+				unresolvedTimeoutsPath: timeoutsPath,
+				execRunner: firstExecRunner,
+			});
+
+			const firstReceipt = await bridge1.resolvePushback({
+				pushbackId: 'PB-BOTH-AUDIT-FAIL',
+				workspaceHash: 'ws-both-fail',
+				action: 'guidance',
+				reason: 'Hold rollout until smoke passes',
+				expectedStatus: 'open',
+				personaId: 'edgelord',
+			});
+
+			// External CLI succeeded -> must return ok: true + crewCliSynced: true + audit warning
+			expect(firstReceipt.ok).toBe(true);
+			expect(firstReceipt.crewCliSynced).toBe(true);
+			expect(firstReceipt.persistedTo).toBe('crew_cli');
+			expect(firstReceipt.journalId).toBeNull();
+			expect(firstReceipt.error).toMatch(/local audit journal append failed/i);
+			expect(firstReceipt.error).toMatch(/durable recovery persistence failed/i);
+			expect(firstExecCalls).toBe(1);
+
+			// Neither SQLite nor pending-audit succeeded -> durable retry guard MUST remain persisted!
+			expect(
+				fileCacheDb.getLatestDecisionForPushback('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')
+			).toBeNull();
+			expect(bridge1.hasUnresolvedTimeout('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')).toBe(true);
+			expect(fs.existsSync(timeoutsPath)).toBe(true);
+			appendSpy.mockRestore();
+
+			// Replacement bridge instance after restart MUST reload the persisted retry guard and block duplicate CLI dispatch
+			const replacementExec = vi.fn<CrewCliExecRunner>();
+			const bridge2 = new CrewCliBridge({
+				cacheDb: fileCacheDb,
+				configDir,
+				crewBinaryPath: fakeCrewBin,
+				pendingAuditRecoveryPath: unwritablePendingAuditPath,
+				unresolvedTimeoutsPath: timeoutsPath,
+				execRunner: replacementExec,
+			});
+
+			expect(bridge2.hasUnresolvedTimeout('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')).toBe(true);
+			const duplicateAttempt = await bridge2.resolvePushback({
+				pushbackId: 'PB-BOTH-AUDIT-FAIL',
+				workspaceHash: 'ws-both-fail',
+				action: 'approve',
+				expectedStatus: 'open',
+				personaId: 'edgelord',
+			});
+			expect(duplicateAttempt.ok).toBe(false);
+			expect(duplicateAttempt.errorCode).toBe('CONFLICT');
+			expect(replacementExec).not.toHaveBeenCalled();
+
+			// Once reconciled as committed on the replacement bridge, the original 'guidance' action
+			// from the persisted retry guard is durably recorded in SQLite and the guard is cleared.
+			const reconciled = await bridge2.reconcileUnresolvedTimeout(
+				'PB-BOTH-AUDIT-FAIL',
+				async () => 'committed',
+				'ws-both-fail'
+			);
+			expect(reconciled.status).toBe('confirmed_committed');
+			expect(bridge2.hasUnresolvedTimeout('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')).toBe(false);
+			expect(
+				fileCacheDb.getLatestDecisionForPushback('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')?.action
+			).toBe('guidance');
+		} finally {
+			fileCacheDb.close();
+		}
+	});
 });

@@ -53,7 +53,7 @@ import type {
 	CrewLedgerRunRow,
 	CrewLedgerSnapshot,
 	CrewLedgerTeamRow,
-} from './ingestors/crew-ledger-reader';
+} from './crew-ledger-types';
 import { computeEffectiveVerifiedValue } from './unifier';
 
 // ---------------------------------------------------------------------------

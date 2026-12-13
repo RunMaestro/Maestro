@@ -48,7 +48,7 @@ import type {
 	CrewLedgerReleaseRow,
 	CrewLedgerRunRow,
 	CrewLedgerSnapshot,
-} from './ingestors/crew-ledger-reader';
+} from './crew-ledger-types';
 import type { CrewWaveTelemetryEvent } from './ingestors/wave-telemetry-reader';
 import { sanitizeUntrustedText } from './path-safety';
 

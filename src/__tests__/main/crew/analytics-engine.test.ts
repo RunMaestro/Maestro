@@ -25,7 +25,7 @@ import type {
 	CrewLedgerPersonaStatRow,
 	CrewLedgerSnapshot,
 	CrewLedgerTeamRow,
-} from '../../../main/crew/ingestors/crew-ledger-reader';
+} from '../../../main/crew/crew-ledger-types';
 import type { CrewWaveTelemetryEvent } from '../../../main/crew/ingestors/wave-telemetry-reader';
 import { makeLedgerEffort, makeLedgerSnapshot, makeLedgerStat } from '../../helpers/crewFixtures';
 

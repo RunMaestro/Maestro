@@ -84,7 +84,7 @@ import {
 import { normalizePersonaToken } from './diff-attribution';
 import { redactCrewPayload } from './dlp-redactor';
 import type { ParsedFlashMobBoard } from './ingestors/board-parser';
-import type { CrewLedgerPersonaStatRow, CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
+import type { CrewLedgerPersonaStatRow, CrewLedgerSnapshot } from './crew-ledger-types';
 import type { TierCStatsSnapshot } from './ingestors/maestro-session-tap';
 import type { CrewWaveTelemetryEvent } from './ingestors/wave-telemetry-reader';
 import { computeEffectiveVerifiedValue } from './unifier';

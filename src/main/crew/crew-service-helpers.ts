@@ -22,7 +22,7 @@ import {
 import { formatCost } from '../../shared/formatters';
 import { isCompartmentAllowed, isRegulatedCompliancePosture } from './crew-math-utils';
 import { CREW_REDACTION_VERIFIED_STAMP, redactCrewText } from './dlp-redactor';
-import type { CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
+import type { CrewLedgerSnapshot } from './crew-ledger-types';
 import {
 	extractFlashmobSlugFromRun,
 	resolveTrustedRunWorkspaceHash16,

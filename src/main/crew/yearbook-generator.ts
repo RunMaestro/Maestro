@@ -81,7 +81,7 @@ import type {
 	CrewLedgerPersonaStatRow,
 	CrewLedgerRunRow,
 	CrewLedgerSnapshot,
-} from './ingestors/crew-ledger-reader';
+} from './crew-ledger-types';
 
 export { escapeXml };
 import type { TierCStatsSnapshot } from './ingestors/maestro-session-tap';

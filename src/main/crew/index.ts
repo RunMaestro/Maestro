@@ -27,7 +27,7 @@ export * from './diff-attribution';
 export * from './dlp-redactor';
 export * from './federation-crew-mirror';
 export * from './ingestors/board-parser';
-export * from './ingestors/crew-ledger-reader';
+export * from './crew-ledger-types';
 export * from './ingestors/crew-registry-reader';
 export * from './ingestors/maestro-session-tap';
 export * from './ingestors/model-efficacy-reader';

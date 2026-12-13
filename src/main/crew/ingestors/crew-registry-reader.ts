@@ -33,7 +33,7 @@ import {
 	readBoundedJsonSync,
 	sanitizeUntrustedText,
 } from '../path-safety';
-import { resolveCrewConfigDir } from './crew-ledger-reader';
+import { resolveCrewConfigDir } from '../crew-ledger-types';
 
 // ---------------------------------------------------------------------------
 // Constants

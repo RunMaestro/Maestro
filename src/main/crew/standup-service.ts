@@ -63,7 +63,7 @@ import {
 	redactCrewPayload,
 	redactCrewText,
 } from './dlp-redactor';
-import type { CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
+import type { CrewLedgerSnapshot } from './crew-ledger-types';
 import type { TierCStatsSnapshot } from './ingestors/maestro-session-tap';
 import { sanitizeUntrustedText } from './path-safety';
 import { unifyCrewTelemetry, type UnifierWorkspaceInput } from './unifier';

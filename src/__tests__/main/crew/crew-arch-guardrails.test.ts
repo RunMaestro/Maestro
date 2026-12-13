@@ -6,7 +6,7 @@
  * 1. Backend & shared Electron-free invariant (`src/main/crew/**`, `src/shared/crew/**`)
  * 2. Shared purity (no Node/React/SQLite/main/renderer imports in `src/shared/crew/**`)
  * 3. Memory-only Federation mirror (`federation-crew-mirror.ts` never imports `better-sqlite3`)
- * 4. Ledger reader privacy (`crew-ledger-reader.ts` never reads `workspace_root_canonical`)
+ * 4. Crew Desktop ledger isolation (`crew-ledger-reader.ts` removed; no `src/main/crew/**` file opens `ledger.db`)
  * 5. Zero em/en dashes (`U+2013` / `U+2014`) across all Crew backend, shared, and renderer sources
  * 6. Renderer zero hardcoded hex colors (`#[0-9a-fA-F]{3,8}`) and zero bare `outline-none`
  *    without a focus ring across `src/renderer/components/Crew/**` and `CrewSettingsSection.tsx`.
@@ -79,10 +79,16 @@ describe('Crew static architecture guardrails', () => {
 			'markDesktopOnlyChannel(CREW_FEDERATION_IPC_CHANNELS.federationSnapshot)'
 		);
 
-		const ledgerCode = stripComments(
-			fs.readFileSync(path.join(REPO_ROOT, 'src/main/crew/ingestors/crew-ledger-reader.ts'), 'utf8')
-		);
-		expect(ledgerCode).not.toMatch(/workspace_root_canonical/);
+		expect(
+			fs.existsSync(path.join(REPO_ROOT, 'src/main/crew/ingestors/crew-ledger-reader.ts')),
+			'src/main/crew/ingestors/crew-ledger-reader.ts must not exist'
+		).toBe(false);
+
+		for (const file of mainFiles) {
+			const rel = path.relative(REPO_ROOT, file);
+			const code = stripComments(fs.readFileSync(file, 'utf8'));
+			expect(code, `${rel} must not open or reference ledger.db`).not.toMatch(/ledger\.db/);
+		}
 
 		for (const rel of [
 			'src/main/index.ts',

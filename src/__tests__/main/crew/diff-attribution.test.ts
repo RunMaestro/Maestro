@@ -22,7 +22,7 @@ import {
 	type ParsedGitCommitAttribution,
 } from '../../../main/crew/diff-attribution';
 import type { ParsedFlashMobBoard } from '../../../main/crew/ingestors/board-parser';
-import type { CrewLedgerSnapshot } from '../../../main/crew/ingestors/crew-ledger-reader';
+import type { CrewLedgerSnapshot } from '../../../main/crew/crew-ledger-types';
 
 function makeBoard(overrides: Partial<ParsedFlashMobBoard> = {}): ParsedFlashMobBoard {
 	return {

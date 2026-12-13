@@ -28,7 +28,7 @@ import * as path from 'path';
 import type { CrewRewardReinforcementReceipt } from '../../shared/crew/types';
 import { validateSafeReposDir } from './crew-setup-service';
 import { redactCrewText } from './dlp-redactor';
-import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
+import { resolveCrewConfigDir } from './crew-ledger-types';
 import {
 	assertPathContainedInRoot,
 	readBoundedFileSync,

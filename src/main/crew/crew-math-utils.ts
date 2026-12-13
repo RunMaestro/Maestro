@@ -16,7 +16,7 @@ import {
 	type CrewLedgerRunRow,
 	type CrewLedgerSnapshot,
 	type CrewLedgerTeamRow,
-} from './ingestors/crew-ledger-reader';
+} from './crew-ledger-types';
 
 // ---------------------------------------------------------------------------
 // Rounding & Statistical Helpers

@@ -52,14 +52,10 @@ import type {
 import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
 import { validateNonSymlinkBinary } from './crew-cli-bridge';
 import { redactCrewText } from './dlp-redactor';
-import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
+import { resolveCrewConfigDir } from './crew-ledger-types';
 import { readCrewRegistry } from './ingestors/crew-registry-reader';
 import { writeFileAtomicNoFollow } from './lockfile';
-import {
-	assertPathContainedInRoot,
-	readBoundedJsonSync,
-	validateSqliteDatabasePath,
-} from './path-safety';
+import { assertPathContainedInRoot, readBoundedJsonSync } from './path-safety';
 import { buildScrubbedSubprocessEnv, runBoundedSubprocess } from './subprocess-runner';
 
 // ---------------------------------------------------------------------------
@@ -1512,12 +1508,8 @@ export class CrewSetupService {
 			});
 		}
 
-		// 7. Optional Crew Desktop ledger.db (informational ONLY; never marks setup incomplete)
-		const ledgerPath = path.join(this.configDir, 'ledger.db');
-		const ledgerDbPresent = validateSqliteDatabasePath(ledgerPath, {
-			allowedRoot: this.configDir,
-			mustExist: true,
-		}).ok;
+		// 7. Crew Desktop ledger.db is intentionally never probed by CrewFlashMob; keep DTO field false.
+		const ledgerDbPresent = false;
 
 		const ready = missingComponents.every((m) => !m.required);
 

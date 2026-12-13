@@ -202,10 +202,10 @@ import {
 	writeFlashMobRuntimeConfig,
 } from './ingestors/flashmob-config-store';
 import {
-	CrewLedgerReader,
+	createEmptyCrewLedgerSnapshot,
 	resolveCrewConfigDir,
 	type CrewLedgerSnapshot,
-} from './ingestors/crew-ledger-reader';
+} from './crew-ledger-types';
 import {
 	readCrewModelRuns,
 	readCrewRawSessions,
@@ -338,8 +338,16 @@ export interface CrewServiceOptions {
 	crewBinaryPath?: string | null;
 	/** Optional host notification sink mirroring open pushbacks and watchdog alerts into Notification Center. */
 	pushNotification?: (record: NotificationHistoryRecord) => void;
-	/** Optional flag to skip watching `$CREW_CONFIG_DIR/ledger.db-wal` in tests. */
+	/** @deprecated Retained for call-site compatibility; no-op since Crew Desktop ledger watching is disabled. */
 	watchLedgerWal?: boolean;
+	/**
+	 * Optional pure in-memory `CrewLedgerSnapshot` override (or compartment resolver) for tests.
+	 * Maestro never opens or reads any Crew Desktop ledger database on disk.
+	 */
+	ledgerSnapshotOverride?:
+		| CrewLedgerSnapshot
+		| ((enclaveId: string | null, configDir: string) => CrewLedgerSnapshot)
+		| null;
 	/**
 	 * Strictly read-only mirror mode (used by headless `maestro-cli host` mirror provider).
 	 * Never opens or creates `crew-cache.sqlite` for writes while still discovering live
@@ -369,7 +377,7 @@ interface WorkspaceRuntimeData {
 export class CrewService {
 	private readonly settingsStore: CrewSettingsStore;
 	private readonly cacheDb: CrewCacheDB;
-	private ledgerReader: CrewLedgerReader;
+	private readonly ledgerSnapshotOverride?: CrewServiceOptions['ledgerSnapshotOverride'];
 	private readonly sessionTap: MaestroSessionTap;
 	private watcher: CrewWorkspaceWatcher;
 	private readonly rosterService: CrewRosterService;
@@ -438,7 +446,8 @@ export class CrewService {
 		this.encodeRasterArtwork = options.encodeRasterArtwork;
 		this.homeDir = options.homeDir ?? os.homedir();
 		this.standupAiPolishDeps = options.standupAiPolishDeps;
-		this.watchLedgerWal = options.watchLedgerWal ?? true;
+		this.watchLedgerWal = options.watchLedgerWal ?? false;
+		this.ledgerSnapshotOverride = options.ledgerSnapshotOverride;
 		this.readOnly = options.readOnly === true;
 		this.setupCommandRunner = options.setupCommandRunner;
 		this.cliBridgeExecRunner = options.cliBridgeExecRunner;
@@ -452,7 +461,6 @@ export class CrewService {
 		const reposDir = this.effectiveReposDirOverride ?? undefined;
 
 		this.cacheDb = new CrewCacheDB(options.cacheDbPath);
-		this.ledgerReader = new CrewLedgerReader({ configDirOverride: configDir });
 		this.sessionTap = new MaestroSessionTap({
 			statsDbPath: options.statsDbPath,
 			statsDbAllowedRoot:
@@ -693,7 +701,7 @@ export class CrewService {
 		workspaceId?: string
 	): Promise<CrewCliTimeoutReconcileStatus> {
 		try {
-			this.cachedLedger = this.ledgerReader.readSnapshot();
+			this.cachedLedger = this.readLedgerSnapshot(null);
 			this.collectWorkspaceRuntimeData();
 		} catch {
 			// Continue to authoritative CLI probe if local refresh fails
@@ -830,8 +838,6 @@ export class CrewService {
 		const reposDir = this.effectiveReposDirOverride ?? undefined;
 
 		if (options.configDirChanged) {
-			this.ledgerReader.close();
-			this.ledgerReader = new CrewLedgerReader({ configDirOverride: configDir });
 			this.cachedLedger = null;
 			this.cachedModelEfficacy = null;
 			this.cliBridge = this.createCliBridge(configDir);
@@ -872,6 +878,17 @@ export class CrewService {
 		}
 	}
 
+	private readLedgerSnapshot(enclaveId: string | null): CrewLedgerSnapshot {
+		if (typeof this.ledgerSnapshotOverride === 'function') {
+			const configDir = resolveCrewConfigDir(this.effectiveConfigDirOverride ?? undefined);
+			return this.ledgerSnapshotOverride(enclaveId, configDir);
+		}
+		if (this.ledgerSnapshotOverride) {
+			return this.ledgerSnapshotOverride;
+		}
+		return createEmptyCrewLedgerSnapshot(enclaveId, this.now());
+	}
+
 	/**
 	 * Load the ledger snapshot for a specific compartment without letting an enclave-scoped read
 	 * overwrite the shared commercial `this.cachedLedger` snapshot.
@@ -880,11 +897,11 @@ export class CrewService {
 		const normalized = requestedEnclaveId?.trim() || null;
 		if (normalized === null) {
 			if (!this.cachedLedger || this.cachedLedger.activeEnclaveId !== null) {
-				this.cachedLedger = this.ledgerReader.readSnapshot({ enclaveId: null });
+				this.cachedLedger = this.readLedgerSnapshot(null);
 			}
 			return this.cachedLedger;
 		}
-		return this.ledgerReader.readSnapshot({ enclaveId: normalized });
+		return this.readLedgerSnapshot(normalized);
 	}
 
 	private collectWithheldRegulatedWorkspaceHashes(
@@ -1014,7 +1031,7 @@ export class CrewService {
 	} {
 		return {
 			watchers: this.watcher.getActiveHandleCount(),
-			ledgerOpen: this.ledgerReader.isOpen(),
+			ledgerOpen: false,
 			cacheOpen: this.cacheDb.isOpen(),
 			tapAttached: this.sessionTap.isAttached(),
 			deltaTimerActive: this.deltaTimer !== null,
@@ -1078,7 +1095,6 @@ export class CrewService {
 		this.pendingDeltas.clear();
 		this.watcher.stopAll();
 		this.sessionTap.stopAll();
-		this.ledgerReader.close();
 		const cancelRes = this.setupService.cancelInstall();
 		if (cancelRes.cancelled || this.setupService.isInstallInFlight()) {
 			const cleanupPromise = this.setupService.waitForInstallCleanup().finally(() => {
@@ -1361,8 +1377,8 @@ export class CrewService {
 	}
 
 	/**
-	 * Stable 16-hex identifier derived from the canonical active `ledger.db` path so switching
-	 * `configDirOverride` namespaces Tier A cache rows cleanly without cross-ledger ID collisions.
+	 * Stable 16-hex identifier derived from the canonical active `$CREW_CONFIG_DIR` path so switching
+	 * `configDirOverride` namespaces Tier A cache rows cleanly without cross-config ID collisions.
 	 */
 	private getActiveLedgerSourceKey(): string {
 		const resolvedConfigDir = resolveCrewConfigDir(this.effectiveConfigDirOverride ?? undefined);
@@ -1372,9 +1388,7 @@ export class CrewService {
 		} catch {
 			// Directory may not exist yet
 		}
-		const canonicalLedgerPath = path.join(canonicalDir, 'ledger.db');
-		const normalizedPath =
-			isWindows() || isMacOS() ? canonicalLedgerPath.toLowerCase() : canonicalLedgerPath;
+		const normalizedPath = isWindows() || isMacOS() ? canonicalDir.toLowerCase() : canonicalDir;
 		return crypto.createHash('sha256').update(normalizedPath).digest('hex').slice(0, 16);
 	}
 
@@ -1390,9 +1404,10 @@ export class CrewService {
 	}
 
 	/**
-	 * Persist every observed run across Tier A (`ledger.db`), Tier B (FlashMob `wave-telemetry.sqlite`
-	 * & `board.md`), and Tier C (Maestro `stats.db` attributed turns) into local `crew_persona_runs_local`
-	 * in a single batched SQLite transaction, skipping redundant re-syncs when inputs are unchanged.
+	 * Persist every observed run across Tier A (injected in-memory ledger snapshots), Tier B
+	 * (FlashMob `wave-telemetry.sqlite` & `board.md`), and Tier C (Maestro `stats.db` attributed turns)
+	 * into local `crew_persona_runs_local` in a single batched SQLite transaction, skipping redundant
+	 * re-syncs when inputs are unchanged.
 	 */
 	private syncLocalRunLedger(force = false, requestedEnclaveId: string | null = null): void {
 		if (this.readOnly || !this.cacheDb.isOpen()) return;
@@ -1409,7 +1424,7 @@ export class CrewService {
 			this.isWorkspaceAllowedForCompartment(wsHash, null, wsEnclaveMeta);
 		const batch: CrewLocalPersonaRunRow[] = [];
 
-		// 1. Tier A (`ledger.db` persona_run_stats, commercial compartment only)
+		// 1. Tier A (injected in-memory ledger snapshot, commercial compartment only)
 		const ledgerSourceKey = this.getActiveLedgerSourceKey();
 		if (
 			commercialLedger.ledgerStatus === 'connected' &&
@@ -3182,7 +3197,7 @@ export class CrewService {
 		this.ensureCacheOpen();
 		this.lastLocalRunSyncFingerprint = null;
 		this.cachedModelEfficacy = null;
-		this.cachedLedger = this.ledgerReader.readSnapshot();
+		this.cachedLedger = this.readLedgerSnapshot(null);
 		this.collectWorkspaceRuntimeData();
 		const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
 		this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({

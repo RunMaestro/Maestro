@@ -833,7 +833,7 @@ export const CREW_REGULATED_COMPLIANCE_POSTURES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Unified fail-closed regulated enclave wall check shared by `crew-ledger-reader.ts`
+ * Unified fail-closed regulated enclave wall check shared by `crew-math-utils.ts`
  * and `federation-crew-mirror.ts` (SEC-08).
  *
  * Returns `true` (regulated / quarantined) if:

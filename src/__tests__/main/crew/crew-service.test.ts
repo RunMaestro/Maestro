@@ -10,9 +10,21 @@ import {
 	type ZeroToolGroomRequest,
 } from '../../../main/crew/banter-engine';
 import { computeWeeklySuperlatives } from '../../../main/crew/banter-templates';
-import { MAX_BANTER_CHARS } from '../../../shared/crew/constants';
+import {
+	CREW_REGULATED_COMPLIANCE_POSTURES,
+	isRegulatedEnclaveValues,
+	MAX_BANTER_CHARS,
+} from '../../../shared/crew/constants';
 import { runCrewChaosDrill } from '../../../main/crew/chaos-drill';
 import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
+import {
+	createEmptyCrewLedgerSnapshot,
+	type CrewLedgerEffortRow,
+	type CrewLedgerPersonaStatRow,
+	type CrewLedgerRunRow,
+	type CrewLedgerSnapshot,
+	type CrewLedgerTeamRow,
+} from '../../../main/crew/crew-ledger-types';
 import {
 	CrewService,
 	resolveCrewWorkspaceHash,
@@ -32,12 +44,7 @@ import {
 	type CrewStateDelta,
 	type PersonaMetricsSnapshot,
 } from '../../../shared/crew/types';
-import {
-	makeSettingsStore,
-	openNodeSqliteDb,
-	seedCrewLedgerDb,
-	type SqliteLikeDb,
-} from '../../helpers/crewFixtures';
+import { makeSettingsStore, openNodeSqliteDb, type SqliteLikeDb } from '../../helpers/crewFixtures';
 
 vi.mock('better-sqlite3', async () =>
 	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
@@ -87,71 +94,174 @@ interface SimpleLedgerSeed {
 	}>;
 }
 
-function seedServiceLedger(dbPath: string, data: SimpleLedgerSeed): void {
-	seedCrewLedgerDb(dbPath, {
-		userVersion: 12,
-		seed: (db) => {
-			for (const [teamId, displayName, posture, enclaveId, wsHash] of data.teams ?? []) {
-				db.prepare(
-					`INSERT INTO teams (team_id, display_name, name, compliance_posture, enclave_id, workspace_hash)
-					 VALUES (?, ?, ?, ?, ?, ?)`
-				).run(teamId, displayName, displayName, posture, enclaveId, wsHash ?? null);
+function buildServiceLedgerResolver(
+	data: SimpleLedgerSeed
+): (requestedEnclaveId: string | null) => CrewLedgerSnapshot {
+	const teamMetaById = new Map<
+		string,
+		{
+			row: CrewLedgerTeamRow;
+			wsHash: string | null;
+		}
+	>();
+	for (const [teamId, displayName, posture, enclaveId, wsHash] of data.teams ?? []) {
+		const isRegulated =
+			isRegulatedEnclaveValues(posture, enclaveId, { posturePresent: true }) ||
+			CREW_REGULATED_COMPLIANCE_POSTURES.has(posture.toLowerCase());
+		teamMetaById.set(teamId, {
+			row: {
+				teamId,
+				displayName,
+				compliancePosture: posture,
+				enclaveId,
+				isRegulated,
+				memberPersonaIds: [],
+			},
+			wsHash: wsHash ?? null,
+		});
+	}
+
+	return (requestedEnclaveId: string | null): CrewLedgerSnapshot => {
+		const normalizedEnclave = requestedEnclaveId?.trim() || null;
+		const teams: CrewLedgerTeamRow[] = [];
+		const efforts: CrewLedgerEffortRow[] = [];
+		const allowedEffortIds = new Set<string>();
+		const withheldHashes = new Set<string>();
+		let withheldCount = 0;
+
+		for (const { row, wsHash } of teamMetaById.values()) {
+			const matchesCompartment =
+				normalizedEnclave === null ? !row.isRegulated : row.enclaveId === normalizedEnclave;
+			if (matchesCompartment) {
+				teams.push(row);
+			} else if (normalizedEnclave === null && row.isRegulated && wsHash) {
+				withheldHashes.add(wsHash);
 			}
-			for (const e of data.efforts ?? []) {
-				db.prepare(
-					`INSERT INTO efforts (
-						effort_id, team_id, title, domain, status, north_star, workspace_label,
-						workspace_hash, enclave_id, compliance_posture, active_persona,
-						created_at_ms, updated_at_ms, updated_at
-					) VALUES (?, ?, ?, ?, 'active', 'ship', ?, ?, ?, ?, ?, ?, ?, ?)`
-				).run(
-					e.effortId,
-					e.teamId,
-					e.title,
-					e.domain ?? 'dev',
-					e.workspaceLabel,
-					e.workspaceHash,
-					e.enclaveId ?? null,
-					e.compliancePosture ?? null,
-					e.activePersona ?? null,
-					e.updatedAtMs - 60_000,
-					e.updatedAtMs,
-					e.updatedAtMs
-				);
+		}
+
+		for (const e of data.efforts ?? []) {
+			const team = e.teamId ? teamMetaById.get(e.teamId)?.row : undefined;
+			const effEnclave = e.enclaveId ?? team?.enclaveId ?? null;
+			const effPosture = e.compliancePosture ?? team?.compliancePosture ?? 'commercial';
+			const isRegulated =
+				(team?.isRegulated ?? false) ||
+				isRegulatedEnclaveValues(effPosture, effEnclave, { posturePresent: true });
+
+			const matchesCompartment =
+				normalizedEnclave === null ? !isRegulated : effEnclave === normalizedEnclave;
+			if (!matchesCompartment) {
+				if (normalizedEnclave === null && isRegulated) {
+					withheldCount += 1;
+					if (e.workspaceHash) withheldHashes.add(e.workspaceHash);
+				}
+				continue;
 			}
-			for (const [runId, effortId, personaId, mode, startMs, endMs] of data.runs ?? []) {
-				db.prepare(
-					`INSERT INTO runs (run_id, effort_id, persona_id, workflow_mode, started_at_ms, ended_at_ms)
-					 VALUES (?, ?, ?, ?, ?, ?)`
-				).run(runId, effortId, personaId, mode, startMs, endMs);
-			}
-			for (const s of data.stats ?? []) {
-				db.prepare(
-					`INSERT INTO persona_run_stats (
-						stat_id, run_id, effort_id, persona_id, workflow_mode, accepted_by,
-						gate_passed, is_retry_churn, verified_value_vv, tokens_input,
-						tokens_output, tokens_cache_read, tokens_cache_write, cost_usd, created_at_ms
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-				).run(
-					s.statId,
-					s.runId,
-					s.effortId,
-					s.personaId,
-					s.workflowMode ?? 'standard',
-					s.acceptedBy ?? 'rainmaker',
-					s.gatePassed ?? 1,
-					s.isRetryChurn ?? 0,
-					s.vv,
-					s.tokensInput ?? 1000,
-					s.tokensOutput ?? 500,
-					s.tokensCacheRead ?? 0,
-					s.tokensCacheWrite ?? 0,
-					s.costUsd ?? 0.25,
-					s.createdAtMs
-				);
-			}
-		},
-	});
+			allowedEffortIds.add(e.effortId);
+			efforts.push({
+				effortId: e.effortId,
+				title: e.title,
+				domain: e.domain ?? 'dev',
+				status: 'active',
+				northStar: 'ship',
+				workspaceLabel: e.workspaceLabel,
+				workspaceHash: e.workspaceHash,
+				workspaceHashResolved: Boolean(e.workspaceHash),
+				budgetCapUsd: null,
+				spentUsd: null,
+				tokensInput: 0,
+				tokensOutput: 0,
+				tokensCacheRead: 0,
+				cacheSavingsUsd: null,
+				verifiedValueVv: 0,
+				activePersona: e.activePersona ?? null,
+				activeHarness: 'claude',
+				latestReleaseVersion: null,
+				latestReleaseVerdict: null,
+				teamId: e.teamId,
+				enclaveId: effEnclave,
+				createdAtMs: e.updatedAtMs - 60_000,
+				updatedAtMs: e.updatedAtMs,
+			});
+		}
+
+		const runs: CrewLedgerRunRow[] = [];
+		for (const [runId, effortId, personaId, mode, startMs, endMs] of data.runs ?? []) {
+			if (!allowedEffortIds.has(effortId)) continue;
+			runs.push({
+				runId,
+				effortId,
+				personaId,
+				harnessType: 'claude',
+				harnessSessionRef: null,
+				sliceId: null,
+				status: 'completed',
+				startedAtMs: startMs,
+				endedAtMs: endMs,
+				exitCode: 0,
+				workflowMode: mode === 'fast' ? 'fast' : 'standard',
+			});
+		}
+
+		const personaRunStats: CrewLedgerPersonaStatRow[] = [];
+		for (const s of data.stats ?? []) {
+			if (!allowedEffortIds.has(s.effortId)) continue;
+			const gatePassed = (s.gatePassed ?? 1) === 1;
+			const isRetryChurn = (s.isRetryChurn ?? 0) === 1;
+			const workflowMode = s.workflowMode === 'fast' ? 'fast' : 'standard';
+			const acceptedBy = (s.acceptedBy ?? 'rainmaker') as CrewLedgerPersonaStatRow['acceptedBy'];
+			const effectiveVv =
+				gatePassed && !isRetryChurn && workflowMode === 'standard' && acceptedBy ? s.vv : 0;
+			personaRunStats.push({
+				statId: s.statId,
+				idempotencyKey: null,
+				effortId: s.effortId,
+				runId: s.runId,
+				personaId: s.personaId,
+				harnessType: 'claude',
+				milestoneId: null,
+				currentFocus: '',
+				sliceId: null,
+				workflowMode,
+				tokensInput: s.tokensInput ?? 1000,
+				tokensOutput: s.tokensOutput ?? 500,
+				tokensCacheRead: s.tokensCacheRead ?? 0,
+				tokensCacheWrite: s.tokensCacheWrite ?? 0,
+				costUsd: s.costUsd ?? 0.25,
+				cacheSavingsUsd: 0,
+				durationMs: 50_000,
+				latencyP95Ms: null,
+				rawVerifiedValueVv: s.vv,
+				effectiveVerifiedValueVv: effectiveVv,
+				acceptedBy,
+				gatePassed,
+				isRetryChurn,
+				bloatCutUsd: 0,
+				slicesVerified: gatePassed ? 1 : 0,
+				frictionRemoved: 0,
+				vectorsBlocked: 0,
+				openCriticalRisks: 0,
+				createdAtMs: s.createdAtMs,
+			});
+		}
+
+		return {
+			ledgerStatus: 'connected',
+			userVersion: 12,
+			activeEnclaveId: normalizedEnclave,
+			regulatedEffortsWithheldCount: withheldCount,
+			withheldRegulatedWorkspaceHashes: Array.from(withheldHashes),
+			teams,
+			efforts,
+			runs,
+			personaRunStats,
+			fastRuns: [],
+			teamContributions: [],
+			canonDecisions: [],
+			effortReleases: [],
+			harnessSessionsCache: [],
+			queriedAtMs: Date.now(),
+		};
+	};
 }
 
 describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
@@ -1362,8 +1472,8 @@ module.exports = {
 			.digest('hex')
 			.slice(0, 16);
 
-		// Seed ledger.db with one commercial team/effort and one regulated CMMC enclave team/effort
-		seedServiceLedger(path.join(configDir, 'ledger.db'), {
+		// Inject an in-memory ledger snapshot with one commercial team/effort and one regulated CMMC enclave team/effort
+		const ledgerSnapshotOverride = buildServiceLedgerResolver({
 			teams: [
 				['team-comm', 'Commercial', 'commercial', null],
 				['team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-1'],
@@ -1397,6 +1507,7 @@ module.exports = {
 			configDirOverride: configDir,
 			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
+			ledgerSnapshotOverride,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 			now: () => nowMs,
 		});
@@ -1499,7 +1610,7 @@ module.exports = {
 		const commHash = resolveCrewWorkspaceHash(commWsDir);
 		const regHash = resolveCrewWorkspaceHash(regWsDir);
 		fs.mkdirSync(configDir, { recursive: true });
-		seedServiceLedger(path.join(configDir, 'ledger.db'), {
+		const ledgerSnapshotOverride = buildServiceLedgerResolver({
 			teams: [
 				['team-comm', 'Commercial', 'commercial', null],
 				['team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-1'],
@@ -1530,6 +1641,7 @@ module.exports = {
 			cacheDbPath,
 			configDirOverride: configDir,
 			watchLedgerWal: false,
+			ledgerSnapshotOverride,
 			setupCommandRunner: fastSetupCommandRunner,
 			getActiveWorkspaces: () => [
 				{ workspaceId: 'ws-reg', workspaceRoot: regWsDir },
@@ -1572,7 +1684,7 @@ module.exports = {
 			.digest('hex')
 			.slice(0, 16);
 
-		seedServiceLedger(path.join(configDir, 'ledger.db'), {
+		const ledgerSnapshotOverride = buildServiceLedgerResolver({
 			teams: [
 				['team-comm', 'Commercial', 'commercial', null],
 				['team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-1'],
@@ -1617,6 +1729,7 @@ module.exports = {
 			cacheDbPath,
 			configDirOverride: configDir,
 			watchLedgerWal: false,
+			ledgerSnapshotOverride,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-comm', workspaceRoot: workspaceDir }],
 			now: () => nowMs,
 		});
@@ -1853,8 +1966,8 @@ module.exports = {
 			.digest('hex')
 			.slice(0, 16);
 
-		// Seed ledger.db with commercial and CMMC enclave compartments
-		seedServiceLedger(path.join(configDir, 'ledger.db'), {
+		// Inject in-memory ledger snapshot with commercial and CMMC enclave compartments
+		const ledgerSnapshotOverride = buildServiceLedgerResolver({
 			teams: [
 				['team-comm', 'Commercial', 'commercial', null],
 				['team-cmmc', 'Defense', 'cmmc', 'enclave-cmmc-fp'],
@@ -1933,6 +2046,7 @@ module.exports = {
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
+			ledgerSnapshotOverride,
 			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
@@ -2185,9 +2299,9 @@ module.exports = {
 		const mixedHash = resolveCrewWorkspaceHash(mixedWsDir);
 		const commHash = resolveCrewWorkspaceHash(pureCommWsDir);
 
-		// Seed ledger.db where mixedWsDir has BOTH a commercial effort AND a regulated CMMC effort.
+		// Inject in-memory ledger snapshot where mixedWsDir has BOTH a commercial effort AND a regulated CMMC effort.
 		// The withheld regulated effort MUST override the commercial entry fail-closed.
-		seedServiceLedger(path.join(configDir, 'ledger.db'), {
+		const ledgerSnapshotOverride = buildServiceLedgerResolver({
 			teams: [
 				['team-comm', 'Commercial', 'commercial', null],
 				['team-cmmc', 'Defense CMMC', 'cmmc', 'enclave-cmmc-mixed'],
@@ -2229,6 +2343,7 @@ module.exports = {
 			cacheDbPath,
 			configDirOverride: configDir,
 			watchLedgerWal: false,
+			ledgerSnapshotOverride,
 			setupCommandRunner: fastSetupCommandRunner,
 			getActiveWorkspaces: () => [
 				{ workspaceId: 'ws-mixed', workspaceRoot: mixedWsDir },
@@ -2393,7 +2508,7 @@ module.exports = {
 		expect(symlinkCheck?.detail).toContain('EPERM');
 		const walBusyCheck = winReport.checks.find((c) => c.id === 'sqlite_wal_busy');
 		expect(walBusyCheck?.passed).toBe(true);
-		expect(walBusyCheck?.detail).toContain('ledgerStatus=busy');
+		expect(walBusyCheck?.detail).toContain('status=busy');
 		expect(walBusyCheck?.detail).toContain('skipped');
 	});
 
@@ -2404,9 +2519,9 @@ module.exports = {
 		fs.mkdirSync(sharedWsDir, { recursive: true });
 		const sharedWsHash = resolveCrewWorkspaceHash(sharedWsDir);
 
-		// Create ledger where sharedWsHash belongs to enclave-sec-01
+		// Inject in-memory ledger snapshot where sharedWsHash belongs to enclave-sec-01
 		fs.mkdirSync(configDir, { recursive: true });
-		seedServiceLedger(path.join(configDir, 'ledger.db'), {
+		const ledgerSnapshotOverride = buildServiceLedgerResolver({
 			teams: [['team-sec', 'Sec Enclave', 'cmmc', 'enclave-sec-01', sharedWsHash]],
 			efforts: [
 				{
@@ -2428,6 +2543,7 @@ module.exports = {
 			cacheDbPath,
 			configDirOverride: configDir,
 			watchLedgerWal: false,
+			ledgerSnapshotOverride,
 			setupCommandRunner: fastSetupCommandRunner,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-enc', workspaceRoot: sharedWsDir }],
 			now: () => nowMs,
@@ -2485,7 +2601,7 @@ module.exports = {
 		const regWsHash = resolveCrewWorkspaceHash(regWsDir);
 		const commWsHash = resolveCrewWorkspaceHash(commWsDir);
 
-		seedServiceLedger(path.join(configDir, 'ledger.db'), {
+		const ledgerSnapshotOverride = buildServiceLedgerResolver({
 			teams: [['team-reg-wc', 'CMMC Team', 'cmmc', 'enclave-wc-1', regWsHash]],
 			efforts: [
 				{
@@ -2523,6 +2639,7 @@ module.exports = {
 			cacheDbPath,
 			configDirOverride: configDir,
 			watchLedgerWal: false,
+			ledgerSnapshotOverride,
 			setupCommandRunner: fastSetupCommandRunner,
 			getActiveWorkspaces: () => [
 				{ workspaceId: 'ws-reg', workspaceRoot: regWsDir },
@@ -2828,8 +2945,8 @@ module.exports = {
 		fs.mkdirSync(cfgA, { recursive: true });
 		fs.mkdirSync(cfgB, { recursive: true });
 
-		const seedLedger = (dir: string, personaId: string, wsHash: string, vv: number) =>
-			seedServiceLedger(path.join(dir, 'ledger.db'), {
+		const buildLedger = (personaId: string, wsHash: string, vv: number) =>
+			buildServiceLedgerResolver({
 				teams: [['team-comm', 'Commercial', 'commercial', null]],
 				efforts: [
 					{
@@ -2854,8 +2971,8 @@ module.exports = {
 				],
 			});
 
-		seedLedger(cfgA, 'neckbeard', 'ws-ledger-a', 10);
-		seedLedger(cfgB, 'edgelord', 'ws-ledger-b', 25);
+		const resolverA = buildLedger('neckbeard', 'ws-ledger-a', 10);
+		const resolverB = buildLedger('edgelord', 'ws-ledger-b', 25);
 
 		// Pre-seed a legacy unscoped `tierA:1` row to verify upgrade reconciliation avoids double-counting
 		const preCache = new CrewCacheDB(cacheDbPath);
@@ -2904,6 +3021,10 @@ module.exports = {
 			cacheDbPath,
 			configDirOverride: cfgA,
 			watchLedgerWal: false,
+			ledgerSnapshotOverride: (enclaveId, activeConfigDir) =>
+				path.resolve(activeConfigDir) === path.resolve(cfgB)
+					? resolverB(enclaveId)
+					: resolverA(enclaveId),
 			setupCommandRunner: fastSetupCommandRunner,
 			getActiveWorkspaces: () => [],
 			now: () => nowMs,
@@ -3061,12 +3182,14 @@ module.exports = {
 
 	it('populates gateLedgerBadge on CrewDossier from audited persona telemetry', async () => {
 		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		let activeBadgeSnapshot: CrewLedgerSnapshot = createEmptyCrewLedgerSnapshot(null);
 		const service = new CrewService({
 			settingsStore: store,
 			cacheDbPath,
 			configDirOverride: configDir,
 			homeDir: path.join(tmpDir, 'fake-home'),
 			watchLedgerWal: false,
+			ledgerSnapshotOverride: () => activeBadgeSnapshot,
 			setupCommandRunner: fastSetupCommandRunner,
 			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
 			now: () => Date.parse('2026-12-10T18:00:00.000Z'),
@@ -3081,40 +3204,40 @@ module.exports = {
 		});
 		expect(unverifiedDossier.gateLedgerBadge).toBe('UNVERIFIED');
 
-		// Seed an audited verified run in ledger.db -> BULLETPROOF badge propagates to CrewDossier
-		fs.mkdirSync(configDir, { recursive: true });
-		const ledgerDb = openNodeSqliteDb<SqliteLikeDb>(path.join(configDir, 'ledger.db'));
-		ledgerDb.exec(`
-			CREATE TABLE persona_stats (
-				stat_id TEXT PRIMARY KEY,
-				persona_id TEXT,
-				effort_id TEXT,
-				task_id TEXT,
-				slice_id TEXT,
-				summary TEXT,
-				accepted_by TEXT,
-				tokens_input INTEGER,
-				tokens_output INTEGER,
-				tokens_cache_read INTEGER,
-				tokens_cache_write INTEGER,
-				cost_usd REAL,
-				duration_ms INTEGER,
-				verified_value_vv REAL,
-				gate_passed INTEGER,
-				is_retry_churn INTEGER,
-				open_critical_risks INTEGER,
-				created_at INTEGER
-			);
-		`);
-		ledgerDb
-			.prepare(
-				`INSERT INTO persona_stats VALUES (
-					'stat-badge-1', 'neckbeard', 'eff-1', 'task-1', 'slice-1', 'Verified patch',
-					'edgelord', 1000, 500, 0, 0, 0.05, 5000, 12, 1, 0, 0, ?
-				)`
-			)
-			.run(Date.parse('2026-12-10T17:59:00.000Z'));
-		ledgerDb.close();
+		// Inject an audited verified run -> BULLETPROOF badge propagates to CrewDossier
+		const badgeNowMs = Date.parse('2026-12-10T18:00:00.000Z');
+		activeBadgeSnapshot = buildServiceLedgerResolver({
+			teams: [['team-comm', 'Commercial', 'commercial', null]],
+			efforts: [
+				{
+					effortId: 'eff-1',
+					teamId: 'team-comm',
+					title: 'Verified Effort',
+					workspaceLabel: 'ws-1',
+					workspaceHash: resolveCrewWorkspaceHash(workspaceDir),
+					updatedAtMs: badgeNowMs,
+				},
+			],
+			runs: [
+				['task-1', 'eff-1', 'neckbeard', 'standard', badgeNowMs - 65_000, badgeNowMs - 60_000],
+			],
+			stats: [
+				{
+					statId: 1,
+					runId: 'task-1',
+					effortId: 'eff-1',
+					personaId: 'neckbeard',
+					acceptedBy: 'edgelord',
+					gatePassed: 1,
+					isRetryChurn: 0,
+					vv: 12,
+					tokensInput: 1000,
+					tokensOutput: 500,
+					costUsd: 0.05,
+					createdAtMs: badgeNowMs - 60_000,
+				},
+			],
+		})(null);
 
 		await service.refresh();
 		const verifiedDossier = await service.getDossier({
