@@ -20,23 +20,7 @@ import type { TerminalViewHandle } from '../../components/TerminalView';
 import { useSessionStore } from '../../stores/sessionStore';
 import { resolveTerminalTab, getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
 import { captureException } from '../../utils/sentry';
-
-/**
- * Hard cap on lines returned in one read, regardless of what the caller asked
- * for. A `tail -f` tab can hold a lot of scrollback, and the whole point of this
- * command is to feed an agent's context - shipping megabytes across IPC to blow
- * that context is worse than useless.
- */
-export const MAX_TERMINAL_READ_LINES = 5000;
-
-/** Tail-truncate to the last `tail` lines, reporting the pre-truncation total. */
-export function tailLines(content: string, tail?: number): { content: string; totalLines: number } {
-	const lines = content.split('\n');
-	const totalLines = lines.length;
-	const limit = Math.min(tail ?? MAX_TERMINAL_READ_LINES, MAX_TERMINAL_READ_LINES);
-	if (totalLines <= limit) return { content, totalLines };
-	return { content: lines.slice(totalLines - limit).join('\n'), totalLines };
-}
+import { tailLines } from '../../../shared/stringUtils';
 
 export function useRemoteTerminalBufferResponder(
 	terminalViewRefs: MutableRefObject<Map<string, TerminalViewHandle>>

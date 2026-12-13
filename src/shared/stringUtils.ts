@@ -186,3 +186,20 @@ const TRAILING_LINE_BREAKS = /(?:\r?\n[ \t]*)+$/;
 export function stripBlankLineEdges(text: string): string {
 	return text.replace(LEADING_BLANK_LINES, '').replace(TRAILING_LINE_BREAKS, '');
 }
+
+/**
+ * Hard cap on lines returned when terminal or command output is read back,
+ * regardless of what the caller asked for. A `tail -f` can hold a lot of
+ * scrollback, and the point of a read is to feed an agent's context - shipping
+ * megabytes across IPC to blow that context is worse than useless.
+ */
+export const MAX_TERMINAL_READ_LINES = 5000;
+
+/** Tail-truncate to the last `tail` lines, reporting the pre-truncation total. */
+export function tailLines(content: string, tail?: number): { content: string; totalLines: number } {
+	const lines = content.split('\n');
+	const totalLines = lines.length;
+	const limit = Math.min(tail ?? MAX_TERMINAL_READ_LINES, MAX_TERMINAL_READ_LINES);
+	if (totalLines <= limit) return { content, totalLines };
+	return { content: lines.slice(totalLines - limit).join('\n'), totalLines };
+}

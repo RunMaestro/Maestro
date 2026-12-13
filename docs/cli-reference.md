@@ -295,6 +295,32 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--callback-tab <id>`             | Specific tab of the --notify-on-complete agent to wake (default: its active AI tab)                                                                                                                                                                                                                            | -       |
 | `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted. | -       |
 | `--callback-timeout <seconds>`    | Give up and fire a timeout callback after this long (default 3600, max 86400)                                                                                                                                                                                                                                  | -       |
+| `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                     | -       |
+
+## `maestro-cli shell`
+
+Read or stop a shell command run in an AI chat (start one with dispatch --shell)
+
+## `maestro-cli shell read <agent-id> [run-id]`
+
+Print a chat shell command's output (default: the newest in the tab, whoever ran it)
+
+| Option                | Description                                                                              | Default |
+| --------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <id>`      | AI tab to read (default: the agent's active AI tab)                                      | -       |
+| `--tail <n>`          | Return only the last N lines (default: 200)                                              | -       |
+| `--wait`              | Wait for the command to finish before printing                                           | -       |
+| `--timeout <seconds>` | With --wait: give up and exit 1 after this long (default 120); the command keeps running | -       |
+| `--json`              | Output as JSON: status, exit code, duration, and output                                  | -       |
+
+## `maestro-cli shell stop <agent-id> [run-id]`
+
+Stop a running chat shell command, as the card's Stop button does
+
+| Option           | Description                                           | Default |
+| ---------------- | ----------------------------------------------------- | ------- |
+| `-t, --tab <id>` | AI tab to act on (default: the agent's active AI tab) | -       |
+| `--json`         | Output as JSON                                        | -       |
 
 ## `maestro-cli queue`
 

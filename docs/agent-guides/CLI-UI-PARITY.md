@@ -264,7 +264,10 @@ Notification center history uses the live desktop `notificationStore` over a req
 | Enter-to-send chip                                                                                                        | `tab enter-to-send`                                                                              |
 | Read one tab's settings back                                                                                              | `tab show`, or `session list --json`                                                             |
 | Move Tab to First / Last                                                                                                  | `tab move <tab-id> first\|last\|<index>`                                                         |
-| Send a message, or run a shell command (incl. a code fence's Run button)                                                  | `send`, `dispatch`, `send-terminal`                                                              |
+| Send a message                                                                                                            | `send`, `dispatch`                                                                               |
+| Command mode (`!`) in an AI chat, and a code fence's Run button                                                           | `dispatch --shell [--tab <tab-id>] "<command>"`; read: `shell read <agent> [run-id] [--wait]`    |
+| A chat shell command card's Stop button                                                                                   | `shell stop <agent> [run-id]`; read: `shell read`                                                |
+| Run a command in a terminal tab                                                                                           | `send-terminal`; read: `read-terminal`                                                           |
 | Consult another agent (`@mention`)                                                                                        | `ask <agent> "<question>" --from <caller>`                                                       |
 | Side question about a tab (`/btw <question>`)                                                                             | `ask <agent> "<question>" --btw [--tab <tab-id>]`                                                |
 | Open a file / URL / terminal tab                                                                                          | `open-file`, `open-browser`, `open-terminal`                                                     |
@@ -443,6 +446,10 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     `codex-reset-credits.ts` / `claude-reset-grants.ts`. It must keep the
     renderer's guards: one claim at a time per account, and a confirmation (an
     explicit `--yes`) because a reset is finite and cannot be undone.
+17. **AI command mode (a second `!`), and deleting a chat shell card.** An agent
+    does not need a model to turn a request into a command line: it writes the
+    command and runs it with `dispatch --shell`. Deleting a card shares its path
+    with deleting a chat message, which has no verb either.
 
 ### Audit backlog (2026-09-27)
 

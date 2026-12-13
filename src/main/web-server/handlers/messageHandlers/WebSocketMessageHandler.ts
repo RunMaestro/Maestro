@@ -118,6 +118,7 @@ import {
 } from './autoRun';
 import { handleSnoozeCommand } from './snooze';
 import { handleAccountCommand } from './accountCommand';
+import { handleChatShellCommand } from './chatShellCommand';
 import { handleAutoRunSteeringCommand } from './autoRunSteering';
 import { handleDiffReviewCommand } from './diffReview';
 import { handlePromptLinkCommand } from './promptLinks';
@@ -349,6 +350,10 @@ export class WebSocketMessageHandler {
 
 			case 'account_command':
 				handleAccountCommand(this.ctx, client, message);
+				break;
+
+			case 'chat_shell_command':
+				handleChatShellCommand(this.ctx, client, message);
 				break;
 
 			case 'auto_run_steering_command':

@@ -28,6 +28,7 @@ import type {
 	ReopenClosedTabCallback,
 	SnoozeCommandCallback,
 	AccountCommandCallback,
+	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -176,6 +177,10 @@ import type {
 	AccountCommandRequest,
 	AccountCommandResult,
 } from '../../../shared/agentAccountCommands';
+import type {
+	ChatShellCommandRequest,
+	ChatShellCommandResult,
+} from '../../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type {
 	SteeringCommandRequest,
@@ -218,6 +223,7 @@ export interface WebServerCallbacks {
 	reopenClosedTab: ReopenClosedTabCallback | null;
 	snoozeCommand: SnoozeCommandCallback | null;
 	accountCommand: AccountCommandCallback | null;
+	chatShellCommand: ChatShellCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
@@ -336,6 +342,7 @@ export class CallbackRegistry {
 		reopenClosedTab: null,
 		snoozeCommand: null,
 		accountCommand: null,
+		chatShellCommand: null,
 		autoRunSteeringCommand: null,
 		diffReviewCommand: null,
 		windowCommand: null,
@@ -538,6 +545,13 @@ export class CallbackRegistry {
 			return { success: false, error: 'Account switching is not configured' };
 		}
 		return this.callbacks.accountCommand(request);
+	}
+
+	async chatShellCommand(request: ChatShellCommandRequest): Promise<ChatShellCommandResult> {
+		if (!this.callbacks.chatShellCommand) {
+			return { success: false, error: 'Chat shell commands are not configured' };
+		}
+		return this.callbacks.chatShellCommand(request);
 	}
 
 	async snoozeCommand(request: SnoozeCommandRequest): Promise<SnoozeCommandResult> {
@@ -1293,6 +1307,10 @@ export class CallbackRegistry {
 
 	setAccountCommandCallback(callback: AccountCommandCallback): void {
 		this.callbacks.accountCommand = callback;
+	}
+
+	setChatShellCommandCallback(callback: ChatShellCommandCallback): void {
+		this.callbacks.chatShellCommand = callback;
 	}
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {

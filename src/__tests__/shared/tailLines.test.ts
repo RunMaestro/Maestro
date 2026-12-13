@@ -1,5 +1,6 @@
 /**
- * Tests for the tail-truncation helper behind `maestro-cli read-terminal`.
+ * Tests for the tail-truncation helper behind `maestro-cli read-terminal` and
+ * `maestro-cli shell read`.
  *
  * The truncation runs in the renderer, before the buffer crosses IPC, so these
  * cover the boundary that decides how much of a `tail -f` tab reaches an agent's
@@ -7,10 +8,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import {
-	tailLines,
-	MAX_TERMINAL_READ_LINES,
-} from '../../../../renderer/hooks/terminal/useRemoteTerminalBufferResponder';
+import { tailLines, MAX_TERMINAL_READ_LINES } from '../../shared/stringUtils';
 
 const buffer = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`).join('\n');
 

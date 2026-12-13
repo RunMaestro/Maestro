@@ -7,6 +7,7 @@ import { withMaestroClient, UnsupportedCommandError } from '../services/maestro-
 import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { callerMessageFields, readCallerIdentity } from '../../shared/agentDelegation';
+import type { ChatShellCommandResult } from '../../shared/chatShellCommands';
 
 export interface DispatchOptions {
 	newTab?: boolean;
@@ -47,6 +48,11 @@ export interface DispatchOptions {
 	callbackPrompt?: string;
 	/** Give up and fire a `timeout` callback after this many seconds. */
 	callbackTimeout?: string;
+	/**
+	 * Run the message as a shell command in the chat (command mode, `!`) instead
+	 * of sending it to the agent. Read the output back with `shell read`.
+	 */
+	shell?: boolean;
 }
 
 /** Hard cap mirrored from the main-process registry (24h). */
@@ -73,6 +79,10 @@ export interface DispatchResponse {
 	callbackId?: string;
 	/** Caller agent that will be woken when this dispatch finishes. */
 	notifyOnComplete?: string;
+	/** Id of the started command (only with --shell); usable with `shell read`. */
+	runId?: string;
+	/** Directory the command runs in (only with --shell). */
+	cwd?: string;
 }
 
 /**
@@ -278,6 +288,8 @@ export async function runDispatch(
 	message: string,
 	options: DispatchOptions
 ): Promise<DispatchResponse> {
+	if (options.shell) return runShellDispatch(agentIdArg, message, options);
+
 	if (options.newTab && options.tab) {
 		return {
 			success: false,
@@ -549,6 +561,74 @@ async function runQueueDispatch(
 	}
 }
 
+/**
+ * Flags that only mean something for a turn. A shell command starts no turn, so
+ * there is no busy tab to wait for or bypass and no turn end to call back on.
+ */
+const TURN_ONLY_FLAGS: ReadonlyArray<[keyof DispatchOptions, string]> = [
+	['newTab', '--new-tab'],
+	['force', '--force'],
+	['queue', '--queue'],
+	['wait', '--wait'],
+	['notifyOnComplete', '--notify-on-complete'],
+	['callbackTab', '--callback-tab'],
+	['callbackPrompt', '--callback-prompt'],
+	['callbackTimeout', '--callback-timeout'],
+];
+
+/**
+ * `dispatch --shell` path: command mode (`!`) from the CLI. Runs now, even while
+ * the tab is mid-turn, and returns as soon as the card exists.
+ */
+async function runShellDispatch(
+	agentIdArg: string,
+	command: string,
+	options: DispatchOptions
+): Promise<DispatchResponse> {
+	const conflict = TURN_ONLY_FLAGS.find(([key]) => options[key] !== undefined);
+	if (conflict) {
+		return {
+			success: false,
+			error: `--shell cannot be combined with ${conflict[1]} (a shell command is not an agent turn; it runs now in an existing tab)`,
+			code: 'INVALID_OPTIONS',
+		};
+	}
+	if (!command.trim()) {
+		return { success: false, error: '--shell requires a command', code: 'INVALID_OPTIONS' };
+	}
+
+	let agentId: string;
+	try {
+		agentId = resolveAgentId(agentIdArg);
+	} catch (error) {
+		const msg = error instanceof Error ? error.message : 'Unknown error';
+		return { success: false, error: msg, code: 'AGENT_NOT_FOUND' };
+	}
+
+	try {
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<ChatShellCommandResult>(
+				{
+					type: 'chat_shell_command',
+					action: 'run',
+					sessionId: agentId,
+					command,
+					...(options.tab ? { tabId: options.tab } : {}),
+					...(resolveBackgroundFlag(options, 'dispatch-new-tab') ? { background: true } : {}),
+				},
+				'chat_shell_command_result'
+			)
+		);
+		if (!result.success) {
+			return { success: false, error: result.error, code: result.code ?? 'COMMAND_FAILED' };
+		}
+		const { runId, tabId, cwd } = result.run;
+		return { success: true, agentId, sessionId: tabId, tabId, runId, cwd };
+	} catch (error) {
+		return mapDispatchError(error, agentId);
+	}
+}
+
 export async function dispatch(
 	agentIdArg: string,
 	message: string,
@@ -574,6 +654,7 @@ export async function dispatch(
 				...(result.itemId ? { itemId: result.itemId } : {}),
 				...(result.callbackId ? { callbackId: result.callbackId } : {}),
 				...(result.notifyOnComplete ? { notifyOnComplete: result.notifyOnComplete } : {}),
+				...(result.runId ? { runId: result.runId, cwd: result.cwd } : {}),
 			},
 			null,
 			2

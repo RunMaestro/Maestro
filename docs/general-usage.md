@@ -375,6 +375,7 @@ You will know you are in command mode: a `$` appears at the left of the input, t
 - **A finished card can be deleted.** Its header has a trash icon with the same inline **Delete?** confirmation your own messages use. Only the card goes; the agent never saw the command, so there is nothing on its side to remove. The icon is hidden while the command is still running - press **Stop** first, otherwise the output would keep streaming into a card that no longer exists.
 - **Colour is preserved.** Output keeps the colours the command produced (`git status`, `eza`, `rg`), rendered properly rather than shown as raw escape codes. The copy button gives you clean, uncoloured text.
 - **The draft survives a tab switch**, mode and all. Leave a half-typed command, go read another tab, come back, and it is still a command.
+- **Agents and scripts can use it too.** `maestro-cli dispatch <agent-id> --shell "git status"` runs a command in the chat as the same card, and `maestro-cli shell read` reads the output back. See [Run a Shell Command in an AI Chat](./cli#run-a-shell-command-in-an-ai-chat-dispatch---shell).
 
 ### Running a Command from an Agent's Reply
 

@@ -33,6 +33,8 @@ import type { DiffReviewCommandResult } from '../../../shared/diffReviewCommands
 import type { SnoozeCommandResult } from '../../../shared/snoozeCommands';
 import type { AccountCommandResult } from '../../../shared/agentAccountCommands';
 import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
+import type { ChatShellCommandResult } from '../../../shared/chatShellCommands';
+import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
@@ -1026,6 +1028,19 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. `run`
+		// answers as soon as the card exists; the output is read back separately.
+		const unsubscribeChatShellCommand = window.maestro.process.onRemoteChatShellCommand(
+			(request, responseChannel) => {
+				const reply = (result: ChatShellCommandResult) =>
+					window.maestro.process.sendRemoteChatShellCommandResponse(responseChannel, result);
+				runRemoteChatShellCommand(request).then(reply, (error: unknown) => {
+					logger.error('[useRemoteIntegration] Chat shell command failed', undefined, error);
+					reply({ success: false, error: error instanceof Error ? error.message : String(error) });
+				});
+			}
+		);
+
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
 			(sessionId: string, fromIndex: number, toIndex: number) => {
@@ -1248,6 +1263,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeReopenClosedTab();
 			unsubscribeSnoozeCommand();
 			unsubscribeAccountCommand();
+			unsubscribeChatShellCommand();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();

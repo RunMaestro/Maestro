@@ -169,10 +169,11 @@ Playbook import and Cue backup inspect/restore only need entry names and bytes. 
 
 ### Shared (`src/shared/stringUtils.ts` - Both)
 
-| Function                        | Signature            | Purpose                                                                                                                                                                                                                                    |
-| ------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `stripAnsiCodes(text)`          | `(string) => string` | Remove ANSI escape codes, OSC sequences, iTerm2/VSCode shell integration sequences. Handles SSH edge cases.                                                                                                                                |
-| `safeDecodeURIComponent(value)` | `(string) => string` | Percent-decode, returning the raw input on malformed escapes (`%`, `%ZZ`) instead of throwing `URIError`. Use for ANY untrusted path/href - agent output and Windows/non-ASCII paths routinely carry a bare `%`. Swallows only `URIError`. |
+| Function                        | Signature                                      | Purpose                                                                                                                                                                                                                                    |
+| ------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stripAnsiCodes(text)`          | `(string) => string`                           | Remove ANSI escape codes, OSC sequences, iTerm2/VSCode shell integration sequences. Handles SSH edge cases.                                                                                                                                |
+| `safeDecodeURIComponent(value)` | `(string) => string`                           | Percent-decode, returning the raw input on malformed escapes (`%`, `%ZZ`) instead of throwing `URIError`. Use for ANY untrusted path/href - agent output and Windows/non-ASCII paths routinely carry a bare `%`. Swallows only `URIError`. |
+| `tailLines(content, tail?)`     | `(string, number?) => { content, totalLines }` | Last N lines of terminal or command output, capped at `MAX_TERMINAL_READ_LINES`, with the pre-truncation count.                                                                                                                            |
 
 ## Font Utilities (`src/shared/fontStack.ts` - Both)
 

@@ -14,6 +14,11 @@ import {
 	type AccountCommandResult,
 } from '../../../shared/agentAccountCommands';
 import {
+	normalizeChatShellCommandResult,
+	type ChatShellCommandRequest,
+	type ChatShellCommandResult,
+} from '../../../shared/chatShellCommands';
+import {
 	normalizeSnoozeCommandResult,
 	type SnoozeCommandRequest,
 	type SnoozeCommandResult,
@@ -285,6 +290,21 @@ export function registerTabCallbacks(
 			},
 			parse: normalizeAccountCommandResult,
 			timeoutMs: ACCOUNT_COMMAND_TIMEOUT_MS,
+			args: [request],
+		});
+	});
+
+	// Command mode from the CLI. The agent's own window answers: it holds both the
+	// transcript card and the live process.
+	server.setChatShellCommandCallback(async (request: ChatShellCommandRequest) => {
+		const targetWindow = resolveSessionWindow(request.sessionId);
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for chatShellCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		return requestFromRenderer<ChatShellCommandResult>(targetWindow, 'remote:chatShellCommand', {
+			fallback: { success: false, error: 'Maestro did not answer the shell request' },
+			parse: normalizeChatShellCommandResult,
 			args: [request],
 		});
 	});
