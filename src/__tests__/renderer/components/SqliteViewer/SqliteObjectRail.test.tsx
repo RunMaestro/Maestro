@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 
 import { SqliteObjectRail } from '../../../../renderer/components/SqliteViewer/SqliteObjectRail';
+import { formatSqliteRowCount } from '../../../../shared/sqlite/objects';
 import type { SqliteObjectStats, SqliteObjectSummary } from '../../../../shared/sqlite/types';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -73,7 +74,10 @@ describe('SqliteObjectRail', () => {
 			],
 			[stats('orders', 1204, 8192), stats('by_email', 0, 4096)]
 		);
-		expect(screen.getByTestId('sqlite-rail-rows-orders')).toHaveTextContent('1,204');
+		// Digit grouping follows the locale, so the expected text comes from the formatter.
+		expect(screen.getByTestId('sqlite-rail-rows-orders')).toHaveTextContent(
+			formatSqliteRowCount(stats('orders', 1204, 8192))!
+		);
 		expect(screen.getByTestId('sqlite-rail-size-orders')).toHaveTextContent('8');
 		const index = screen.getByTestId('sqlite-rail-object-by_email');
 		expect(within(index).getByText('on orders')).toBeInTheDocument();

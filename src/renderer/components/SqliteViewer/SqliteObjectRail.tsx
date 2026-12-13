@@ -41,10 +41,13 @@ import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { MiniBadge } from '../ui/MiniBadge';
 import { SkeletonBox } from '../ui/SkeletonBox';
 
-/** Fixed widths of the size bar, size, and row count columns, in pixels. */
+/**
+ * Fixed widths of the size bar, size, and row count columns. The text columns
+ * are in rem so they grow with the interface font and never overlap.
+ */
 const SIZE_BAR_WIDTH = 22;
-const SIZE_WIDTH = 56;
-const COUNT_WIDTH = 52;
+const SIZE_WIDTH = '4rem';
+const COUNT_WIDTH = '3.75rem';
 
 const KIND_ICONS: Record<SqliteObjectKind, LucideIcon> = {
 	table: Table2,
@@ -191,6 +194,7 @@ export function SqliteObjectRail({
 										: null;
 								// The section header already says what every row shares.
 								const tags = sqliteObjectTags(object).filter((tag) => !sharedTags.includes(tag));
+								const tagLabels = object.internal ? [...tags, 'internal'] : tags;
 								return (
 									<button
 										key={object.name}
@@ -217,7 +221,13 @@ export function SqliteObjectRail({
 												style={{
 													color: selected ? theme.colors.accentText : theme.colors.textMain,
 												}}
-												title={object.name}
+												// The tags ride along: a long name can leave their
+												// own tooltip no room to be hovered.
+												title={
+													tagLabels.length > 0
+														? `${object.name} (${tagLabels.join(', ')})`
+														: object.name
+												}
 											>
 												{object.name}
 											</span>
@@ -230,12 +240,12 @@ export function SqliteObjectRail({
 													{owner}
 												</span>
 											)}
-											{(tags.length > 0 || object.internal) && (
+											{tagLabels.length > 0 && (
 												// One badge-line tall with wrapping on: a badge that does
 												// not fit drops whole instead of squeezing the name.
 												<span
 													className="flex-1 min-w-0 h-4 flex flex-wrap items-center gap-1 overflow-hidden before:h-4 before:content-['']"
-													title={[...tags, ...(object.internal ? ['internal'] : [])].join(', ')}
+													title={tagLabels.join(', ')}
 												>
 													{tags.map((tag) => (
 														<MiniBadge key={tag} label={tag} theme={theme} />

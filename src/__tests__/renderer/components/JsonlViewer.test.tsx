@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import {
 	JsonlViewer,
 	jsonlGridCell,
@@ -104,6 +104,47 @@ describe('JsonlViewer table view', () => {
 		expect(clipboardMock).toHaveBeenCalledWith(
 			JSON.stringify({ name: 'beta', size: 20, meta: { tags: ['x'] } }, null, 2)
 		);
+	});
+
+	it('keeps the open record when the rows reorder, and closes it when a filter drops it', () => {
+		vi.useFakeTimers();
+		try {
+			const view = renderViewer(lines);
+			fireEvent.doubleClick(screen.getByTestId('jsonl-row-0'));
+			fireEvent.click(screen.getByTestId('jsonl-header-size'));
+			// alpha now draws first; the record view still shows beta.
+			expect(gutterOrder()[0]).toBe('2');
+			const fields = screen.getByTestId('jsonl-row-detail-fields');
+			expect(fields.textContent).toContain('beta');
+
+			view.rerender(
+				<LayerStackProvider>
+					<JsonlViewer content={lines} theme={mockTheme} searchQuery="gamma" />
+				</LayerStackProvider>
+			);
+			act(() => vi.advanceTimersByTime(500));
+			expect(gutterOrder()).toEqual(['3']);
+			expect(screen.queryByTestId('jsonl-row-detail-modal')).not.toBeInTheDocument();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('leaves a cell blank when a line only inherits the column key', () => {
+		renderViewer(
+			[
+				{ constructor: 'a', id: 1 },
+				{ constructor: 'b', id: 2 },
+				{ constructor: 'c', id: 3 },
+				{ id: 4 },
+			]
+				.map((line) => JSON.stringify(line))
+				.join('\n')
+		);
+		expect(screen.getByTestId('jsonl-header-constructor')).toBeInTheDocument();
+		// Gutter (line 4), id, then constructor: blank, not the inherited function.
+		const cells = Array.from(screen.getByTestId('jsonl-row-3').children);
+		expect(cells.map((cell) => cell.textContent)).toEqual(['4', '4', '']);
 	});
 
 	it('keeps Table disabled, and shows the tree, when lines lack shared structure', () => {
