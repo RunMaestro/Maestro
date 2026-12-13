@@ -5,7 +5,10 @@
  * moderator management, and participant management.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
 import {
 	registerGroupChatHandlers,
@@ -29,6 +32,12 @@ import { GroomingAgentError } from '../../../../main/utils/context-groomer';
 import type { GroupChatMessage } from '../../../../main/group-chat/group-chat-log';
 import type { GroupChatHistoryEntry } from '../../../../shared/group-chat-types';
 
+// The queue writes a real `queue.json`. One fixed path let two checkouts running
+// the suite at once read each other's queue, and a failed run left its items
+// behind for the next one.
+const groupChatsDir = join(tmpdir(), `maestro-test-group-chats-${process.pid}`);
+afterAll(() => rmSync(groupChatsDir, { recursive: true, force: true }));
+
 // Mock electron's ipcMain
 vi.mock('electron', () => ({
 	ipcMain: {
@@ -51,7 +60,7 @@ vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
 	clearGroupChatHistory: vi.fn(),
 	// Added when the execution queue moved into main: the queue resolves
 	// `queue.json` through this, and `stopAll` now pauses the queue.
-	getGroupChatDir: vi.fn((id: string) => `/tmp/maestro-test-group-chats/${id}`),
+	getGroupChatDir: vi.fn((id: string) => join(groupChatsDir, id)),
 	getGroupChatHistoryFilePath: vi.fn(),
 }));
 
