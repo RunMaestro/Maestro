@@ -165,17 +165,27 @@ export function stripControlSequences(
  *
  * @see src/shared/stringUtils.ts for the basic version
  */
+const HAS_CONTROL_OR_ESC_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
+
 export function stripAllAnsiCodes(text: string): string {
-	// Remove all ANSI escape sequences including color codes
+	// Fast path: plain UTF-8 / JSON text without control or ESC bytes needs no regex pass.
+	if (!HAS_CONTROL_OR_ESC_RE.test(text)) {
+		return text;
+	}
+
+	let cleaned = text;
+	// Remove all ANSI escape sequences including color codes only when ESC is present.
 	// Format: ESC [ ... final byte (CSI sequences, including DEC private modes)
 	// Format: ESC ] ... BEL/ST (OSC sequences)
-	return text
-		.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '') // All CSI sequences
-		.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '') // OSC sequences
-		.replace(/\x1b[=>]/g, '') // Keypad/application mode toggles
-		.replace(/\x1b[()][AB012]/g, '') // Character set selection
-		.replace(/\x07/g, '') // BEL character
-		.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1A\x1C-\x1F]/g, ''); // Other control chars
+	if (cleaned.indexOf('\x1b') !== -1) {
+		cleaned = cleaned
+			.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '') // All CSI sequences
+			.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '') // OSC sequences
+			.replace(/\x1b[=>]/g, '') // Keypad/application mode toggles
+			.replace(/\x1b[()][AB012]/g, ''); // Character set selection
+	}
+	// Strips BEL (\x07) and all other control chars except \t (\x09), \n (\x0A), \r (\x0D), and ESC (\x1B).
+	return cleaned.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1A\x1C-\x1F]/g, '');
 }
 
 /**

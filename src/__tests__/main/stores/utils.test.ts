@@ -264,5 +264,29 @@ describe('stores/utils', () => {
 				autoHideMenuBar: false,
 			});
 		});
+
+		it('should reuse an already-initialized settingsStore when passed', () => {
+			Object.defineProperty(process, 'platform', { value: 'darwin' });
+
+			const existingStore = {
+				store: {
+					crashReportingEnabled: false,
+					disableGpuAcceleration: true,
+					useNativeTitleBar: true,
+					autoHideMenuBar: true,
+				},
+				get: vi.fn(),
+			};
+
+			const result = getEarlySettings('/test/path', existingStore);
+
+			expect(result).toEqual({
+				crashReportingEnabled: false,
+				disableGpuAcceleration: true,
+				useNativeTitleBar: true,
+				autoHideMenuBar: true,
+			});
+			expect(existingStore.get).not.toHaveBeenCalled();
+		});
 	});
 });

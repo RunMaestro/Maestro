@@ -786,8 +786,9 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 					'Failed to read remote directory'
 				);
 				// Map remote entries to match local format.
-				// For symlinks, resolve target type via remote stat so directory/file links remain visible.
-				// Include full path for recursive directory scanning (e.g., document graph).
+				// `readDirRemote` already classifies symlink targets in its single SSH
+				// round trip (`symlinkTarget`), avoiding N per-symlink `statRemote` dials.
+				// Fall back to `statRemote` only if an older/mocked entry omitted `symlinkTarget`.
 				return Promise.all(
 					entries.map(async (entry) => {
 						const fullPath = dirPath.endsWith('/')
@@ -796,14 +797,28 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 						let isDirectory = entry.isDirectory;
 						let isFile = !entry.isDirectory && !entry.isSymlink;
 						if (entry.isSymlink) {
-							const statResult = await statRemote(fullPath, sshConfig);
-							if (statResult.success && statResult.data) {
-								isDirectory = statResult.data.isDirectory;
-								isFile = !statResult.data.isDirectory;
-							} else {
-								// Broken symlink or inaccessible target: keep entry visible as symlink
+							if (entry.symlinkTarget === 'directory') {
+								isDirectory = true;
+								isFile = false;
+							} else if (entry.symlinkTarget === 'file') {
+								isDirectory = false;
+								isFile = true;
+							} else if (entry.symlinkTarget === 'broken') {
 								isDirectory = false;
 								isFile = false;
+							} else if (entry.isDirectory) {
+								isDirectory = true;
+								isFile = false;
+							} else {
+								const statResult = await statRemote(fullPath, sshConfig);
+								if (statResult.success && statResult.data) {
+									isDirectory = statResult.data.isDirectory;
+									isFile = !statResult.data.isDirectory;
+								} else {
+									// Broken symlink or inaccessible target: keep entry visible as symlink
+									isDirectory = false;
+									isFile = false;
+								}
 							}
 						}
 						return {
@@ -859,6 +874,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 				maxEntries?: number;
 				alwaysVisibleMaxEntries?: number | null;
 				ignorePatterns?: string[];
+				exactIgnoreDirs?: string[];
 				honorGitignore?: boolean;
 				expandedPaths?: string[];
 			}

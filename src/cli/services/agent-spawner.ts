@@ -106,7 +106,6 @@ import type {
 	HarnessInteractionRequest,
 	HarnessInteractionResolution,
 } from '../../shared/harness-control/types';
-import { spawnNativeSdkAgent } from './native-sdk-agent';
 
 // Types from the SSH wrapper are imported type-only so no runtime module load
 // happens for non-SSH sessions - the SSH chain pulls in execFile/which helpers
@@ -1994,6 +1993,7 @@ async function spawnAgentOnce(
 			return spawnFailureResult('Native CLI control is local-only; use the current SSH transport');
 		}
 		const command = agentCommand ?? (await resolveLocalAgentCommand(toolType));
+		const { spawnNativeSdkAgent } = await import('./native-sdk-agent');
 		return spawnNativeSdkAgent(toolType, cwd, prompt, agentSessionId, options, command);
 	}
 	const readOnly = options?.readOnlyMode;

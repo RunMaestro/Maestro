@@ -193,6 +193,22 @@ describe('direct LAN host consent and admission', () => {
 			expect(h.state.ready).toBe(true);
 		}
 	);
+	it('performs live OS interface lookups on admission checks so network changes take effect before refresh', async () => {
+		const os = await import('node:os');
+		const netSpy = vi.spyOn(os, 'networkInterfaces');
+		const { h } = await host();
+		await h.enable(true, fixture.address);
+		const admittedHost = h.host!;
+		netSpy.mockClear();
+		expect(
+			admittedHost.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', fixture.address)
+		).toBe(true);
+		expect(netSpy).toHaveBeenCalled();
+		fixture.available = false;
+		expect(
+			admittedHost.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', fixture.address)
+		).toBe(false);
+	});
 	it('cannot activate while another mode is enabled', async () => {
 		const { h, listen } = await host(undefined, () => false);
 		await expect(h.enable(true, fixture.address)).rejects.toThrow(

@@ -166,4 +166,84 @@ describe('prompt-manager drift detection', () => {
 		expect(target.isModified).toBe(false);
 		expect(target.hasDefaultDrifted).toBe(false);
 	});
+
+	it('defers SHA-256 hashing of unmodified prompts until savePrompt needs it', async () => {
+		const targetId = CORE_PROMPTS[0].id;
+		const bundledText = '# unmodified default\n';
+		const createHashSpy = vi.spyOn(crypto, 'createHash');
+
+		await withMockedFs({
+			bundledContents: { [targetId]: bundledText },
+			bundledFallback: '# default\n',
+			storedCustomizations: {},
+		});
+
+		const { initializePrompts, getAllPrompts, savePrompt } =
+			await import('../../main/prompt-manager');
+		await initializePrompts();
+		getAllPrompts();
+		// Zero hashes computed during startup or getAllPrompts when nothing is customized.
+		expect(createHashSpy).not.toHaveBeenCalled();
+
+		await savePrompt(targetId, '# edited\n');
+		expect(createHashSpy).toHaveBeenCalledTimes(1);
+		createHashSpy.mockRestore();
+	});
+
+	it('waitForPromptsReady resolves after an in-flight initializePrompts completes', async () => {
+		const targetId = CORE_PROMPTS[0].id;
+		await withMockedFs({
+			bundledContents: { [targetId]: '# bundled\n' },
+			bundledFallback: '# default\n',
+			storedCustomizations: {},
+		});
+
+		const { initializePrompts, waitForPromptsReady, arePromptsInitialized } =
+			await import('../../main/prompt-manager');
+		const init = initializePrompts();
+		await waitForPromptsReady();
+		expect(arePromptsInitialized()).toBe(true);
+		await init;
+	});
+
+	it('keeps afterLoad migration behind the same readiness promise without deadlocking', async () => {
+		const targetId = CORE_PROMPTS[0].id;
+		await withMockedFs({
+			bundledContents: { [targetId]: '# bundled\n' },
+			bundledFallback: '# default\n',
+			storedCustomizations: {},
+		});
+
+		const { initializePrompts, waitForPromptsReady, getPrompt, arePromptsInitialized } =
+			await import('../../main/prompt-manager');
+
+		let releaseMigration!: () => void;
+		const migrationStarted = new Promise<void>((resolve) => {
+			void initializePrompts(async ({ getPrompt: readPrompt, savePrompt: writePrompt }) => {
+				const current = readPrompt(targetId);
+				resolve();
+				await new Promise<void>((done) => {
+					releaseMigration = done;
+				});
+				await writePrompt(targetId, `${current}\n## Migrated`);
+			});
+		});
+
+		await migrationStarted;
+		expect(arePromptsInitialized()).toBe(false);
+
+		let waiterResolved = false;
+		const waiter = waitForPromptsReady().then(() => {
+			waiterResolved = true;
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(waiterResolved).toBe(false);
+
+		releaseMigration();
+		await waiter;
+		expect(waiterResolved).toBe(true);
+		expect(arePromptsInitialized()).toBe(true);
+		expect(getPrompt(targetId)).toContain('## Migrated');
+	});
 });

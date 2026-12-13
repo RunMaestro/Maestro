@@ -334,6 +334,9 @@ interface PendingInvoke {
 
 const CHUNK_PROGRESS_REFRESH_INTERVAL_MS = 2_000;
 const MAX_CHUNKED_TRANSFER_LIFETIME_MS = 10 * 60_000;
+const CHUNK_ACK_COALESCE_BYTES = 256 * 1024;
+const CHUNK_ACK_COALESCE_CHUNKS = 4;
+const CHUNK_ACK_COALESCE_TIMER_MS = 50;
 /** Only authoritative state-restoration reads may renew the recovery deadline during chunked transfers. */
 const RECOVERY_READ_CHANNELS = new Set([
 	'sessions:getBootstrap',
@@ -429,10 +432,14 @@ class BridgeClient {
 				parts: string[];
 				offset: number;
 				total: number;
+				unackedBytes: number;
+				unackedChunks: number;
+				lastAckedOffset: number;
 				requestId?: string | number;
 				requestIdResolved?: boolean;
 		  }
 		| undefined;
+	private chunkAckTimer: ReturnType<typeof setTimeout> | undefined;
 	constructor(private readonly config: BridgeConfig) {
 		this.ready = new Promise((r) => (this.resolveReady = r));
 		setConnectionState('connecting');
@@ -539,6 +546,26 @@ class BridgeClient {
 		if (!reconciled) window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT));
 	}
 
+	private flushChunkAck(socket: WebSocket): void {
+		if (this.chunkAckTimer !== undefined) {
+			clearTimeout(this.chunkAckTimer);
+			this.chunkAckTimer = undefined;
+		}
+		const chunks = this.messageChunks;
+		if (
+			!chunks ||
+			chunks.offset <= chunks.lastAckedOffset ||
+			this.ws !== socket ||
+			socket.readyState !== WebSocket.OPEN
+		) {
+			return;
+		}
+		chunks.lastAckedOffset = chunks.offset;
+		chunks.unackedBytes = 0;
+		chunks.unackedChunks = 0;
+		socket.send(JSON.stringify({ type: 'bridge.chunkAck', offset: chunks.offset }));
+	}
+
 	private connect(url: string): void {
 		let socket: WebSocket;
 		try {
@@ -614,12 +641,30 @@ class BridgeClient {
 						final !== ((offset as number) + data.length === total)
 					)
 						throw new Error('Invalid bridge chunk');
-					this.messageChunks ??= { parts: [], offset: 0, total: total as number };
+					this.messageChunks ??= {
+						parts: [],
+						offset: 0,
+						total: total as number,
+						unackedBytes: 0,
+						unackedChunks: 0,
+						lastAckedOffset: 0,
+					};
 					this.messageChunks.parts.push(data);
 					this.messageChunks.offset += data.length;
-					socket.send(
-						JSON.stringify({ type: 'bridge.chunkAck', offset: this.messageChunks.offset })
-					);
+					this.messageChunks.unackedBytes += data.length;
+					this.messageChunks.unackedChunks += 1;
+					if (
+						final ||
+						this.messageChunks.unackedBytes >= CHUNK_ACK_COALESCE_BYTES ||
+						this.messageChunks.unackedChunks >= CHUNK_ACK_COALESCE_CHUNKS
+					) {
+						this.flushChunkAck(socket);
+					} else if (this.chunkAckTimer === undefined) {
+						this.chunkAckTimer = setTimeout(() => {
+							this.chunkAckTimer = undefined;
+							this.flushChunkAck(socket);
+						}, CHUNK_ACK_COALESCE_TIMER_MS);
+					}
 					this.noteChunkProgress(this.resolveChunkRequestId(this.messageChunks));
 					if (!final) return;
 					const assembled = this.messageChunks.parts.join('');
@@ -743,6 +788,10 @@ class BridgeClient {
 		// Retire locally. A dead peer can leave close() hanging for many seconds;
 		// neither that handshake nor late events may hold the next socket hostage.
 		this.ws = null;
+		if (this.chunkAckTimer !== undefined) {
+			clearTimeout(this.chunkAckTimer);
+			this.chunkAckTimer = undefined;
+		}
 		this.messageChunks = undefined;
 		this.connected = false;
 		this.resumePending = false;
@@ -1368,17 +1417,20 @@ function recordLocalDiagnostic(args: unknown[]): void {
 	console[level]('[bridge:local]', message, context, data);
 }
 
+/** Route renderer `logger:log` traffic through host logging when healthy, falling back to local diagnostics otherwise. */
+function forwardLoggerLog(args: unknown[]): Promise<unknown> {
+	if (!bridge.canLogToHost() || args.some(isExpectedBridgeError)) {
+		recordLocalDiagnostic(args);
+		return Promise.resolve();
+	}
+	return bridge.invoke('logger:log', ...args).catch(() => {
+		recordLocalDiagnostic(args);
+	});
+}
+
 export const ipcRenderer = {
 	invoke: (channel: string, ...args: unknown[]) => {
-		if (channel === 'logger:log') {
-			if (!bridge.canLogToHost() || args.some(isExpectedBridgeError)) {
-				recordLocalDiagnostic(args);
-				return Promise.resolve();
-			}
-			return bridge.invoke(channel, ...args).catch(() => {
-				recordLocalDiagnostic(args);
-			});
-		}
+		if (channel === 'logger:log') return forwardLoggerLog(args);
 		if (channel === 'dialog:selectFolder')
 			return selectHostFolder((name, ...values) => bridge.invoke(name, ...values));
 		if (channel === 'dialog:saveFile')
@@ -1389,6 +1441,10 @@ export const ipcRenderer = {
 		return bridge.invoke(channel, ...args);
 	},
 	send: (channel: string, ...args: unknown[]) => {
+		if (channel === 'logger:log') {
+			void forwardLoggerLog(args);
+			return;
+		}
 		// ipcRenderer.send is fire-and-forget by contract, but on the WS bridge
 		// we still get a rejection if the channel is unknown or the server-side
 		// handler throws. Log it so the failure is debuggable - don't rethrow,

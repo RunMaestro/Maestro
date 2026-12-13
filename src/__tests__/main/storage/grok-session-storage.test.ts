@@ -2359,7 +2359,7 @@ describe('GrokSessionStorage - SSH remote', () => {
 				const token = `${escapedRoot.slice(0, -1)}/${suffix}${escapedRoot.slice(-1)}`;
 				if (!suffix.includes(escapedId)) {
 					commands.set(
-						`ls -1AF --color=never ${token} 2>/dev/null || echo "__LS_ERROR__"; echo "__SYMDIR__"; find ${token} -mindepth 1 -maxdepth 1 -type l -exec test -d {} \\; -exec basename {} \\; 2>/dev/null`,
+						`ls -1AF --color=never ${token} 2>/dev/null || echo "__LS_ERROR__"; echo "__SYMDIR__"; find ${token} -mindepth 1 -maxdepth 1 -type l -exec sh -c 'for p; do b=\${p##*/}; if [ -d "$p" ]; then printf "D %s\\n" "$b"; elif [ -f "$p" ]; then printf "F %s\\n" "$b"; elif [ ! -e "$p" ]; then printf "B %s\\n" "$b"; fi; done; exit 0' _ {} + 2>/dev/null`,
 						stdout
 					);
 				} else {

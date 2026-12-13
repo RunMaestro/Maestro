@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { Activity, Bot, ChevronDown, ChevronRight, Square, Terminal } from 'lucide-react';
 import type { AITab, Session, Theme } from '../../types';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
@@ -16,25 +16,47 @@ interface OmpFleetRailProps {
  * OmpPowerStatusBar ONLY while delegated OMP subagents or background jobs are
  * actively running. Collapses to 0px when idle.
  */
-export function OmpFleetRail({ theme, session, activeTab }: OmpFleetRailProps) {
+export const OmpFleetRail = memo(function OmpFleetRail({
+	theme,
+	session,
+	activeTab,
+}: OmpFleetRailProps) {
 	const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures.ompWorkbench));
-	const sessionsMap = useOmpWorkbenchStore((s) => s.sessions);
+	const runtime = useOmpWorkbenchStore(
+		useCallback(
+			(s) => selectOmpRuntimeForTab(s.sessions, session.id, activeTab?.id),
+			[session.id, activeTab?.id]
+		)
+	);
 	const setBgJobsOpen = useOmpWorkbenchStore((s) => s.setBgJobsOpen);
 	const cancelJob = useOmpWorkbenchStore((s) => s.cancelJob);
 	const cancelSubagent = useOmpWorkbenchStore((s) => s.cancelSubagent);
 	const [collapsed, setCollapsed] = useState(false);
+	const [isHidden, setIsHidden] = useState(
+		() => typeof document !== 'undefined' && document.hidden
+	);
 	const [now, setNow] = useState(() => Date.now());
 
-	const runtime = selectOmpRuntimeForTab(sessionsMap, session.id, activeTab?.id);
 	const runningSubagents = runtime?.subagents.filter((s) => s.status === 'running') ?? [];
 	const runningJobs = runtime?.jobs.filter((j) => j.status === 'running') ?? [];
 	const activeCount = runningSubagents.length + runningJobs.length;
 
 	useEffect(() => {
-		if (!ompWorkbenchEnabled || activeCount === 0) return;
+		if (typeof document === 'undefined' || !ompWorkbenchEnabled || activeCount === 0) return;
+		const onVisibilityChange = () => {
+			setIsHidden(document.hidden);
+		};
+		setIsHidden(document.hidden);
+		document.addEventListener('visibilitychange', onVisibilityChange);
+		return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+	}, [ompWorkbenchEnabled, activeCount]);
+
+	useEffect(() => {
+		if (!ompWorkbenchEnabled || activeCount === 0 || collapsed || isHidden) return;
+		setNow(Date.now());
 		const timer = setInterval(() => setNow(Date.now()), 1000);
 		return () => clearInterval(timer);
-	}, [ompWorkbenchEnabled, activeCount]);
+	}, [ompWorkbenchEnabled, activeCount, collapsed, isHidden]);
 
 	if (!ompWorkbenchEnabled || activeCount === 0) return null;
 
@@ -170,4 +192,4 @@ export function OmpFleetRail({ theme, session, activeTab }: OmpFleetRailProps) {
 			)}
 		</div>
 	);
-}
+});

@@ -221,13 +221,13 @@ abstract class RpcTurnBase extends ChildNativeTurnBase {
 			}
 		}
 		if (record.type === 'agent_end' && this.protocol === 'pi-rpc' && record.willRetry !== true) {
-			this.forwardLine(JSON.stringify(record));
+			this.emitJsonLine(record);
 			void this.finishPiAgentEnd();
 			return;
 		}
 		if (record.type === 'agent_settled' || record.type === 'session_settled') {
 			this.dropPendingSteers();
-			this.forwardLine(JSON.stringify(record));
+			this.emitJsonLine(record);
 			this.finish(record.aborted === true && !this.cancelled ? 1 : 0);
 			this.afterTurnEnded();
 			return;
@@ -241,7 +241,7 @@ abstract class RpcTurnBase extends ChildNativeTurnBase {
 			this.afterTurnEnded();
 			return;
 		}
-		this.forwardLine(JSON.stringify(record));
+		this.emitJsonLine(record);
 	}
 
 	private dropPendingSteers(): void {
@@ -371,7 +371,7 @@ class RpcTurn extends RpcTurnBase {
 		if (this.finishIfCancelled()) return;
 		this.providerSessionId = state.sessionFile ?? config.agentSessionId ?? state.sessionId;
 		if (this.providerSessionId) {
-			this.forwardLine(JSON.stringify({ type: 'session', id: this.providerSessionId }));
+			this.emitJsonLine({ type: 'session', id: this.providerSessionId });
 		}
 		if (this.finishIfCancelled()) return;
 		await this.submitPrompt(connection);
@@ -483,7 +483,7 @@ class WarmOmpRpcTurn extends RpcTurnBase {
 
 		this.providerSessionId = lease.providerSessionId;
 		if (this.providerSessionId) {
-			this.forwardLine(JSON.stringify({ type: 'session', id: this.providerSessionId }));
+			this.emitJsonLine({ type: 'session', id: this.providerSessionId });
 		}
 		if (this.checkCancelled()) return;
 

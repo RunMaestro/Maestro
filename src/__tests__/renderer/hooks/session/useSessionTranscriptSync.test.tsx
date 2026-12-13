@@ -744,3 +744,164 @@ describe('new empty enrollment provenance', () => {
 		).toBe(true);
 	});
 });
+
+describe('transcript publish coalescing and zero-subscriber bypass', () => {
+	it('coalesces rapid streaming updates per (sessionId, tabId) within 150ms and flushes on idle transition', async () => {
+		vi.useFakeTimers();
+		try {
+			const session = createMockSession({
+				id: 'stream',
+				aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			published = [];
+
+			// Leading chunk ships immediately
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'A', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Subsequent rapid streaming updates within 150ms coalesce
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'AB', timestamp: 1 }],
+				}))
+			);
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABC', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Timer flushes a single coalesced patch with the final text
+			act(() => {
+				vi.advanceTimersByTime(150);
+			});
+			expect(published).toHaveLength(2);
+			expect(published[1].upserts).toEqual([
+				{ id: 'out-1', source: 'stdout', text: 'ABC', timestamp: 1 },
+			]);
+
+			// Idle transition flushes pending streaming tail immediately without waiting 150ms
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABCD', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(2);
+			act(() =>
+				updateAiTab('stream', 'tab', (tab) => ({
+					...tab,
+					state: 'idle',
+					logs: [{ id: 'out-1', source: 'stdout', text: 'ABCDE', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(3);
+			expect(published[2].upserts[0].text).toBe('ABCDE');
+			expect(published[2].runtime?.state).toBe('idle');
+			unmount();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('skips live publishTranscript when main reports 0 subscribers while still answering onTranscriptRequest snapshots', async () => {
+		let notifySubscribers: ((active: boolean) => void) | null = null;
+		window.maestro.sessions.hasTranscriptSubscribers = vi.fn().mockResolvedValue(false);
+		window.maestro.sessions.onTranscriptSubscribersChanged = vi.fn((cb) => {
+			notifySubscribers = cb;
+			return () => {
+				notifySubscribers = null;
+			};
+		});
+
+		const session = createMockSession({
+			id: 'solo',
+			aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+		});
+		useSessionStore.setState({ sessions: [session] });
+		const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+		// Let initial hasTranscriptSubscribers() resolve false
+		await act(async () => {
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		published = [];
+
+		act(() =>
+			updateAiTab('solo', 'tab', (tab) => ({
+				...tab,
+				logs: [{ id: 'out-1', source: 'stdout', text: 'local only', timestamp: 1 }],
+			}))
+		);
+		expect(published).toHaveLength(0);
+
+		// On-demand snapshot requests still succeed even with 0 live subscribers
+		await act(async () => {
+			request({ sessionId: 'solo', tabId: 'tab', requestId: 'snap-1' });
+		});
+		expect(published).toHaveLength(1);
+		expect(published[0].snapshot).toBe(true);
+		expect(published[0].upserts[0].text).toBe('local only');
+
+		// Once a subscriber connects, live publishing resumes immediately
+		published = [];
+		act(() => notifySubscribers?.(true));
+		act(() =>
+			updateAiTab('solo', 'tab', (tab) => ({
+				...tab,
+				logs: [{ id: 'out-1', source: 'stdout', text: 'now shared', timestamp: 1 }],
+			}))
+		);
+		expect(published).toHaveLength(1);
+		expect(published[0].upserts[0].text).toBe('now shared');
+		unmount();
+	});
+
+	it('flushes pending coalesced transcript updates on unmount before marking disposed', () => {
+		vi.useFakeTimers();
+		try {
+			const session = createMockSession({
+				id: 'unmount-flush',
+				aiTabs: [createMockAITab({ id: 'tab', state: 'busy', logs: [] })],
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			published = [];
+
+			// Leading chunk ships immediately
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Trailing update is held in pendingPublishes within the 150ms coalesce window
+			act(() =>
+				updateAiTab('unmount-flush', 'tab', (tab) => ({
+					...tab,
+					logs: [{ id: 'out-1', source: 'stdout', text: 'first+tail', timestamp: 1 }],
+				}))
+			);
+			expect(published).toHaveLength(1);
+
+			// Unmount must flush the pending trailing update immediately before disposing
+			unmount();
+			expect(published).toHaveLength(2);
+			expect(published[1].upserts[0].text).toBe('first+tail');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});

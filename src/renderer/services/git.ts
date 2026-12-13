@@ -33,6 +33,20 @@ export interface GitStatus {
 	timedOut?: boolean;
 }
 
+export interface GitInfo {
+	branch: string;
+	remote: string;
+	behind: number;
+	ahead: number;
+	uncommittedChanges: number;
+	/** Raw porcelain lines from `git status --porcelain=v1 -b`, avoiding a second `git status`. */
+	statusStdout?: string;
+	/** Parsed file list when `statusStdout` was supplied by `git:info`. */
+	files?: Array<{ path: string; status: string }>;
+	notARepo?: boolean;
+	timedOut?: boolean;
+}
+
 export interface GitDiff {
 	diff: string;
 }
@@ -173,6 +187,31 @@ export const gitService = {
 			},
 			errorContext: 'Git status',
 			defaultValue: { files: [], branch: undefined },
+		});
+	},
+
+	/**
+	 * Fetch comprehensive git info (branch, remote, ahead/behind, and porcelain
+	 * file list when returned by `git:info`) in a single IPC round trip.
+	 */
+	async getInfo(cwd: string, sshRemoteId?: string): Promise<GitInfo> {
+		return createIpcMethod({
+			call: async () => {
+				const raw = (await window.maestro.git.info(cwd, sshRemoteId)) as GitInfo;
+				const files =
+					typeof raw.statusStdout === 'string'
+						? parseGitStatusPorcelain(raw.statusStdout)
+						: undefined;
+				return files !== undefined ? { ...raw, files } : raw;
+			},
+			errorContext: 'Git info',
+			defaultValue: {
+				branch: '',
+				remote: '',
+				behind: 0,
+				ahead: 0,
+				uncommittedChanges: 0,
+			},
 		});
 	},
 

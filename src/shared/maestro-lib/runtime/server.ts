@@ -22,6 +22,7 @@ import * as http from 'http';
 import type { Duplex } from 'stream';
 import { WebSocketServer, WebSocket } from 'ws';
 
+import { canonicalJson } from '../../canonicalJson';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import {
 	HOST_STATUS_MESSAGE,
@@ -127,8 +128,14 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 
 	/** A push every attached client hears, numbered the way the desktop numbers its own. */
 	const broadcast = (frame: Frame): void => {
-		const numbered = { ...frame, seq: ++seq };
-		for (const ws of sockets) send(ws, numbered);
+		const nextSeq = ++seq;
+		if (sockets.size === 0) return;
+		let serialized: string | undefined;
+		for (const ws of sockets) {
+			if (ws.readyState !== WebSocket.OPEN) continue;
+			serialized ??= JSON.stringify({ ...frame, seq: nextSeq });
+			ws.send(serialized);
+		}
 	};
 
 	/** A Cue run is the host's work too: it is a process only this host can end. */
@@ -200,6 +207,22 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 			}
 			const answer = (await handle(message)) ?? (await options.answer?.(message));
 			if (answer) {
+				if (message.type === 'get_sessions' && answer.type === 'sessions_list') {
+					const version = crypto
+						.createHash('sha256')
+						.update(canonicalJson(answer.sessions ?? []))
+						.digest('base64url')
+						.slice(0, 16);
+					if (
+						typeof message.ifNoneMatchVersion === 'string' &&
+						message.ifNoneMatchVersion === version
+					) {
+						reply({ type: 'sessions_list', unchanged: true, version });
+						return;
+					}
+					reply({ ...answer, version });
+					return;
+				}
 				reply(answer);
 				return;
 			}

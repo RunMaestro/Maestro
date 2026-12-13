@@ -59,10 +59,11 @@ import {
 	isExpectedBridgeError,
 	WEB_BRIDGE_STATE_EVENT,
 } from '../../../shared/bridgeError';
-import { canonicalJson } from '../../../shared/canonicalJson';
 import {
+	buildSparseSessionDeltaPair,
 	hasRemotePersistedDiff,
 	mergeSessionPersistenceChanges,
+	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
 import { useEventListener } from './useEventListener';
 
@@ -328,6 +329,59 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	return compactSessionToolOutputs(prepared).session;
 };
 
+// WeakMap caches keyed by immutable Session object identity (separate maps for
+// desktop vs web-desktop because `prepareSessionForPersistence` projects
+// `unifiedClosedTabHistory` differently). Unchanged baselines hit in O(1)
+// without re-running log trimming or tool-output compaction.
+const desktopPreparedSessionCache = new WeakMap<Session, Session>();
+const webPreparedSessionCache = new WeakMap<Session, Session>();
+
+function getPreparedSession(session: Session): Session {
+	const cache = isWebDesktop() ? webPreparedSessionCache : desktopPreparedSessionCache;
+	const cached = cache.get(session);
+	if (cached) return cached;
+	const prepared = prepareSessionForPersistence(session);
+	cache.set(session, prepared);
+	return prepared;
+}
+
+// WeakMap cache of fileTree-stripped copies keyed by immutable Session identity
+// so repeated baseline snapshots reuse the exact same stripped object reference.
+const strippedSessionCache = new WeakMap<Session, Session>();
+
+/**
+ * Strip heavy non-persisted file-tree caches before storing a session in
+ * `previouslyPersistedRef` or `peerBaselinesRef` so persistence baselines never
+ * pin evicted 100K-node `fileTree` arrays in RAM. Returns the original reference
+ * untouched when no heavy file-tree fields are populated (zero allocation), and
+ * reuses the same stripped copy for the same immutable session reference.
+ */
+function stripHeavyFileTreeFields(session: Session): Session {
+	if (
+		(!session.fileTree || session.fileTree.length === 0) &&
+		session.fileTreeStats === undefined &&
+		session.fileTreeLoadingProgress === undefined
+	) {
+		return session;
+	}
+	const cached = strippedSessionCache.get(session);
+	if (cached) return cached;
+	const stripped: Session = {
+		...session,
+		fileTree: [],
+		fileTreeStats: undefined,
+		fileTreeLoadingProgress: undefined,
+	};
+	strippedSessionCache.set(session, stripped);
+	// Share any cached prepared projection with the stripped baseline copy so
+	// `getPreparedSession(stripped)` remains an O(1) cache hit.
+	const desktopCached = desktopPreparedSessionCache.get(session);
+	if (desktopCached) desktopPreparedSessionCache.set(stripped, desktopCached);
+	const webCached = webPreparedSessionCache.get(session);
+	if (webCached) webPreparedSessionCache.set(stripped, webCached);
+	return stripped;
+}
+
 export interface UseDebouncedPersistenceReturn {
 	/** True if there are pending changes that haven't been persisted yet */
 	isPending: boolean;
@@ -379,10 +433,7 @@ function sessionsDifferForPersistence(current: Session[], baseline: Session[]): 
 		const a = current[i];
 		const b = baseline[i];
 		if (a === b) continue;
-		if (
-			canonicalJson(prepareSessionForPersistence(a)) !==
-			canonicalJson(prepareSessionForPersistence(b))
-		) {
+		if (!samePersistedValue(getPreparedSession(a), getPreparedSession(b))) {
 			return true;
 		}
 	}
@@ -433,7 +484,8 @@ function withObservedQueueRemovals(
  */
 function diffSessions(
 	prev: Session[],
-	curr: Session[]
+	curr: Session[],
+	cleanOriginals?: WeakMap<Session, Session>
 ): { dirty: Session[]; tombstones: string[] } {
 	const prevById = new Map<string, Session>();
 	for (const session of prev) prevById.set(session.id, session);
@@ -443,7 +495,7 @@ function diffSessions(
 	for (const session of curr) {
 		currIds.add(session.id);
 		const prevSession = prevById.get(session.id);
-		if (!prevSession || prevSession !== session) {
+		if (!prevSession || (prevSession !== session && cleanOriginals?.get(session) !== prevSession)) {
 			dirty.push(session);
 		}
 	}
@@ -500,11 +552,45 @@ export function useDebouncedPersistence(
 	// The first observed startup flush makes restored repairs durable, then every
 	// later flush ships only the changed subset via setMany.
 	const previouslyPersistedRef = useRef<Session[] | null>(null);
-	// If loading finished before the subscription mounted, retain that tree only
-	// long enough to express a first-flush deletion through setMany.
-	const mountedSessionsRef = useRef<Session[] | null>(
-		useSessionStore.getState().sessionsReadOk ? sessionsRef.current : null
+	// Maps a live store Session (which may hold a large fileTree) to its
+	// fileTree-stripped baseline copy in `previouslyPersistedRef`. Because this
+	// is a WeakMap, evicted fileTrees are GC-eligible the moment the store drops
+	// the old Session reference, while unchanged live sessions still match in O(1).
+	const cleanOriginalsRef = useRef(new WeakMap<Session, Session>());
+	const getOrStripBaselineSession = useCallback((session: Session): Session => {
+		const existing = cleanOriginalsRef.current.get(session);
+		if (existing) return existing;
+		const clean = stripHeavyFileTreeFields(session);
+		if (clean !== session) {
+			cleanOriginalsRef.current.set(session, clean);
+		}
+		return clean;
+	}, []);
+	const captureBaselineSnapshot = useCallback(
+		(sessions: Session[]): Session[] => {
+			let changed = false;
+			const stripped = sessions.map((session) => {
+				const clean = getOrStripBaselineSession(session);
+				if (clean !== session) {
+					changed = true;
+				}
+				return clean;
+			});
+			return changed ? stripped : sessions;
+		},
+		[getOrStripBaselineSession]
 	);
+	// If loading finished before the subscription mounted, retain that tree only
+	// long enough to express a first-flush deletion through setMany. Initialize
+	// lazily once so re-renders never re-run captureBaselineSnapshot.
+	const mountedSessionsInitializedRef = useRef(false);
+	const mountedSessionsRef = useRef<Session[] | null>(null);
+	if (!mountedSessionsInitializedRef.current) {
+		mountedSessionsInitializedRef.current = true;
+		if (useSessionStore.getState().sessionsReadOk) {
+			mountedSessionsRef.current = captureBaselineSnapshot(sessionsRef.current);
+		}
+	}
 	// Restoring a session repairs its in-memory shape. Those repaired objects are
 	// not durable yet, so the first incremental flush must include the whole tree.
 	const startupBaselineNeedsFullFlushRef = useRef(false);
@@ -612,7 +698,7 @@ export function useDebouncedPersistence(
 			const byId = new Map(
 				(previous ?? [])
 					.filter((session) => ids.has(session.id))
-					.map((session) => [session.id, prepareSessionForPersistence(session)])
+					.map((session) => [session.id, getPreparedSession(session)])
 			);
 			for (const [id, snapshot] of peerBaselines) {
 				if (ids.has(id)) byId.set(id, snapshot);
@@ -626,9 +712,9 @@ export function useDebouncedPersistence(
 			return [...byId.values()];
 		};
 		if (previouslyPersistedRef.current === null) {
-			const sessionsForPersistence = current.map(prepareSessionForPersistence);
+			const sessionsForPersistence = current.map(getPreparedSession);
 			const tombstones = mountedSessionsRef.current
-				? diffSessions(mountedSessionsRef.current, current).tombstones
+				? diffSessions(mountedSessionsRef.current, current, cleanOriginalsRef.current).tombstones
 				: [];
 			const startupBaselines = observedBaselines(mountedSessionsRef.current, current);
 			const ok =
@@ -643,22 +729,26 @@ export function useDebouncedPersistence(
 			if (ok === false) {
 				throw new Error('Session persistence returned false (recoverable disk error)');
 			}
-			previouslyPersistedRef.current = current;
+			previouslyPersistedRef.current = captureBaselineSnapshot(current);
 			releaseSavedPeerBaselines(sessionsForPersistence, startupBaselines);
 			forgetSavedQueueRemovals();
 			startupBaselineNeedsFullFlushRef.current = false;
 			return;
 		}
-		const { dirty, tombstones } = diffSessions(previouslyPersistedRef.current, current);
+		const { dirty, tombstones } = diffSessions(
+			previouslyPersistedRef.current,
+			current,
+			cleanOriginalsRef.current
+		);
 		const sessionsToPersist = startupBaselineNeedsFullFlushRef.current ? current : dirty;
 		if (sessionsToPersist.length === 0 && tombstones.length === 0) {
 			// Nothing changed - safe to advance the baseline (it would be
 			// identical anyway).
-			previouslyPersistedRef.current = current;
+			previouslyPersistedRef.current = captureBaselineSnapshot(current);
 			startupBaselineNeedsFullFlushRef.current = false;
 			return;
 		}
-		const dirtyForPersistence = sessionsToPersist.map(prepareSessionForPersistence);
+		const dirtyForPersistence = sessionsToPersist.map(getPreparedSession);
 		const baselines = observedBaselines(previouslyPersistedRef.current, sessionsToPersist);
 		let wireUpdates = dirtyForPersistence;
 		let wireBaselines = baselines;
@@ -688,7 +778,34 @@ export function useDebouncedPersistence(
 				}
 			}
 			if (wireUpdates.length === 0 && tombstones.length === 0) {
-				previouslyPersistedRef.current = current;
+				previouslyPersistedRef.current = captureBaselineSnapshot(current);
+				releaseSavedPeerBaselines(dirtyForPersistence, baselines);
+				forgetSavedQueueRemovals();
+				startupBaselineNeedsFullFlushRef.current = false;
+				return;
+			}
+		} else if (!startupBaselineNeedsFullFlushRef.current) {
+			const baselineById = new Map(baselines.map((session) => [session.id, session]));
+			wireUpdates = [];
+			wireBaselines = [];
+			for (const session of dirtyForPersistence) {
+				const baseline = baselineById.get(session.id);
+				if (!baseline) {
+					// Brand-new session without a prior baseline: ship the full prepared object.
+					wireUpdates.push(session);
+					continue;
+				}
+				const sparse = buildSparseSessionDeltaPair(session, baseline);
+				if (!sparse) {
+					// Runtime-only or non-persisted mutation (e.g. fileTree scan, busy indicator):
+					// nothing persisted changed, so omit from desktop IPC.
+					continue;
+				}
+				wireUpdates.push(sparse.update);
+				wireBaselines.push(sparse.baseline);
+			}
+			if (wireUpdates.length === 0 && tombstones.length === 0) {
+				previouslyPersistedRef.current = captureBaselineSnapshot(current);
 				releaseSavedPeerBaselines(dirtyForPersistence, baselines);
 				forgetSavedQueueRemovals();
 				startupBaselineNeedsFullFlushRef.current = false;
@@ -700,11 +817,11 @@ export function useDebouncedPersistence(
 		if (ok === false) {
 			throw new Error('sessions:setMany returned false (recoverable disk error)');
 		}
-		previouslyPersistedRef.current = current;
+		previouslyPersistedRef.current = captureBaselineSnapshot(current);
 		releaseSavedPeerBaselines(dirtyForPersistence, baselines);
 		forgetSavedQueueRemovals();
 		startupBaselineNeedsFullFlushRef.current = false;
-	}, []);
+	}, [captureBaselineSnapshot]);
 
 	/**
 	 * Wrapper invoked by the debounce timer and flushNow. Awaits
@@ -850,9 +967,9 @@ export function useDebouncedPersistence(
 				)
 			);
 			const rebased = mergeSessionPersistenceChanges(
-				prepareSessionForPersistence(current),
+				getPreparedSession(current),
 				host,
-				prepareSessionForPersistence(withObservedQueueRemovals(observed, current, laterRemovals)),
+				getPreparedSession(withObservedQueueRemovals(observed, current, laterRemovals)),
 				true,
 				true
 			);
@@ -884,7 +1001,7 @@ export function useDebouncedPersistence(
 		});
 		for (const session of local.values()) {
 			if (!hostIds.has(session.id) && !before.has(session.id))
-				detail.sessions.push(prepareSessionForPersistence(session));
+				detail.sessions.push(getPreparedSession(session));
 		}
 	});
 	useEventListener(WEB_BRIDGE_STATE_EVENT, (event) => {
@@ -902,7 +1019,7 @@ export function useDebouncedPersistence(
 			queueRemovalsRef.current.clear();
 			submittedQueueRemovalsRef.current = null;
 			sessionsRef.current = useSessionStore.getState().sessions;
-			previouslyPersistedRef.current = sessions;
+			previouslyPersistedRef.current = captureBaselineSnapshot(sessions);
 			uncertainBaselineRef.current = null;
 			attemptedSessionsRef.current = null;
 			startupBaselineNeedsFullFlushRef.current = false;
@@ -912,162 +1029,171 @@ export function useDebouncedPersistence(
 			flushSync(() => setIsPending(isPendingRef.current));
 		}
 		for (const session of sessions) {
-			peerBaselinesRef.current.set(session.id, structuredClone(session));
+			peerBaselinesRef.current.set(session.id, structuredClone(stripHeavyFileTreeFields(session)));
 		}
 	});
 	const pendingBaselineSwapsRef = useRef<SessionPersistenceBaselineSwapDetail[]>([]);
 	const applyBaselineSwapRef = useRef<
 		((detail: SessionPersistenceBaselineSwapDetail) => void) | null
 	>(null);
-	const applyBaselineSwap = useCallback((detail: SessionPersistenceBaselineSwapDetail) => {
-		const hasCandidates = (detail.candidates?.size ?? 0) > 0;
-		const hasRemovals = (detail.removedSessions?.size ?? 0) > 0;
-		if (!hasCandidates && !hasRemovals) return;
-		// Never silently drop hydrate/peer-sync baseline swaps while a flush is in flight:
-		// queue them so they apply right after the flush settles instead of leaving
-		// previouslyPersistedRef stale with empty logs.
-		if (flushingRef.current && detail.mode !== 'dehydrate') {
-			pendingBaselineSwapsRef.current.push(detail);
-			return;
-		}
-		if (
-			flushingRef.current ||
-			attemptedSessionsRef.current !== null ||
-			uncertainBaselineRef.current !== null ||
-			!previouslyPersistedRef.current
-		) {
-			return;
-		}
-		if (
-			detail.mode === 'dehydrate' &&
-			startupBaselineNeedsFullFlushRef.current &&
-			!isWebDesktop()
-		) {
-			return;
-		}
-		const cleanSet = new Set(previouslyPersistedRef.current);
-		const prevById = isWebDesktop()
-			? new Map(previouslyPersistedRef.current.map((session) => [session.id, session]))
-			: null;
-		const acceptedByPersisted = new Map<Session, Session>();
-		if (detail.candidates) {
-			for (const [before, after] of detail.candidates) {
-				let persistedMatch: Session | undefined = cleanSet.has(before) ? before : undefined;
-				if (!persistedMatch && prevById) {
-					const candidatePrev = prevById.get(before.id);
-					if (
-						candidatePrev &&
-						!hasRemotePersistedDiff(
-							prepareSessionForPersistence(before),
-							prepareSessionForPersistence(candidatePrev)
-						)
-					) {
-						persistedMatch = candidatePrev;
-					}
-				}
-				if (!persistedMatch) continue;
-				acceptedByPersisted.set(persistedMatch, after);
-				detail.accepted?.set(before, after);
+	const applyBaselineSwap = useCallback(
+		(detail: SessionPersistenceBaselineSwapDetail) => {
+			const hasCandidates = (detail.candidates?.size ?? 0) > 0;
+			const hasRemovals = (detail.removedSessions?.size ?? 0) > 0;
+			if (!hasCandidates && !hasRemovals) return;
+			// Never silently drop hydrate/peer-sync baseline swaps while a flush is in flight:
+			// queue them so they apply right after the flush settles instead of leaving
+			// previouslyPersistedRef stale with empty logs.
+			if (flushingRef.current && detail.mode !== 'dehydrate') {
+				pendingBaselineSwapsRef.current.push(detail);
+				return;
 			}
-		}
-		const cleanRemoved = new Set<Session>();
-		if (detail.removedSessions) {
-			for (const removed of detail.removedSessions) {
-				if (cleanSet.has(removed)) {
-					cleanRemoved.add(removed);
-				} else if (prevById) {
-					const candidatePrev = prevById.get(removed.id);
-					if (
-						candidatePrev &&
-						!hasRemotePersistedDiff(
-							prepareSessionForPersistence(removed),
-							prepareSessionForPersistence(candidatePrev)
-						)
-					) {
-						cleanRemoved.add(candidatePrev);
+			if (
+				flushingRef.current ||
+				attemptedSessionsRef.current !== null ||
+				uncertainBaselineRef.current !== null ||
+				!previouslyPersistedRef.current
+			) {
+				return;
+			}
+			if (
+				detail.mode === 'dehydrate' &&
+				startupBaselineNeedsFullFlushRef.current &&
+				!isWebDesktop()
+			) {
+				return;
+			}
+			const cleanSet = new Set(previouslyPersistedRef.current);
+			const prevById = isWebDesktop()
+				? new Map(previouslyPersistedRef.current.map((session) => [session.id, session]))
+				: null;
+			const acceptedByPersisted = new Map<Session, Session>();
+			if (detail.candidates) {
+				for (const [before, after] of detail.candidates) {
+					const mappedBefore = cleanOriginalsRef.current.get(before);
+					let persistedMatch: Session | undefined = cleanSet.has(before)
+						? before
+						: mappedBefore && cleanSet.has(mappedBefore)
+							? mappedBefore
+							: undefined;
+					if (!persistedMatch && prevById) {
+						const candidatePrev = prevById.get(before.id);
+						if (
+							candidatePrev &&
+							!hasRemotePersistedDiff(getPreparedSession(before), getPreparedSession(candidatePrev))
+						) {
+							persistedMatch = candidatePrev;
+						}
 					}
+					if (!persistedMatch) continue;
+					const cleanAfter = getOrStripBaselineSession(after);
+					acceptedByPersisted.set(persistedMatch, cleanAfter);
+					detail.accepted?.set(before, after);
 				}
 			}
-		}
-		if (acceptedByPersisted.size === 0 && cleanRemoved.size === 0) return;
-		previouslyPersistedRef.current = previouslyPersistedRef.current
-			.filter((session) => !cleanRemoved.has(session))
-			.map((session) => acceptedByPersisted.get(session) ?? session);
+			const cleanRemoved = new Set<Session>();
+			if (detail.removedSessions) {
+				for (const removed of detail.removedSessions) {
+					const mappedRemoved = cleanOriginalsRef.current.get(removed);
+					if (cleanSet.has(removed)) {
+						cleanRemoved.add(removed);
+					} else if (mappedRemoved && cleanSet.has(mappedRemoved)) {
+						cleanRemoved.add(mappedRemoved);
+					} else if (prevById) {
+						const candidatePrev = prevById.get(removed.id);
+						if (
+							candidatePrev &&
+							!hasRemotePersistedDiff(
+								getPreparedSession(removed),
+								getPreparedSession(candidatePrev)
+							)
+						) {
+							cleanRemoved.add(candidatePrev);
+						}
+					}
+				}
+			}
+			if (acceptedByPersisted.size === 0 && cleanRemoved.size === 0) return;
+			previouslyPersistedRef.current = previouslyPersistedRef.current
+				.filter((session) => !cleanRemoved.has(session))
+				.map((session) => acceptedByPersisted.get(session) ?? session);
 
-		if (detail.mode === 'dehydrate') {
-			for (const after of acceptedByPersisted.values()) {
-				const existingPeer = peerBaselinesRef.current.get(after.id);
-				if (existingPeer) {
-					// Strip only the dehydrated log arrays from the existing peer baseline so any
-					// queued peer metadata edits already folded into peerBaselinesRef are preserved.
-					const deferredTabIds = new Set(after.deferredContent?.tabIds ?? []);
+			if (detail.mode === 'dehydrate') {
+				for (const after of acceptedByPersisted.values()) {
+					const existingPeer = peerBaselinesRef.current.get(after.id);
+					if (existingPeer) {
+						// Strip only the dehydrated log arrays from the existing peer baseline so any
+						// queued peer metadata edits already folded into peerBaselinesRef are preserved.
+						const deferredTabIds = new Set(after.deferredContent?.tabIds ?? []);
+						peerBaselinesRef.current.set(after.id, {
+							...existingPeer,
+							aiTabs: existingPeer.aiTabs.map((tab) =>
+								deferredTabIds.has(tab.id) && tab.logs.length > 0 ? { ...tab, logs: [] } : tab
+							),
+							aiLogs: [],
+							shellLogs: [],
+							agentCommands: undefined,
+							aiCommandHistory: undefined,
+							deferredContent: {
+								...existingPeer.deferredContent,
+								tabIds: [
+									...new Set([...(existingPeer.deferredContent?.tabIds ?? []), ...deferredTabIds]),
+								],
+								commands: true,
+							},
+						});
+					}
+				}
+			} else if (detail.mode === 'hydrate') {
+				for (const after of acceptedByPersisted.values()) {
+					const existingPeer = peerBaselinesRef.current.get(after.id);
+					if (!existingPeer) continue;
+					const preparedAfter = getPreparedSession(after);
+					const hydratedTab = detail.hydratedTabId
+						? preparedAfter.aiTabs.find((tab) => tab.id === detail.hydratedTabId)
+						: undefined;
+					const nextTabIds = (existingPeer.deferredContent?.tabIds ?? []).filter(
+						(id) => id !== detail.hydratedTabId
+					);
+					const stillDeferredCommands =
+						existingPeer.deferredContent?.commands === true && !detail.hydratedCommands;
 					peerBaselinesRef.current.set(after.id, {
 						...existingPeer,
-						aiTabs: existingPeer.aiTabs.map((tab) =>
-							deferredTabIds.has(tab.id) && tab.logs.length > 0 ? { ...tab, logs: [] } : tab
-						),
-						aiLogs: [],
-						shellLogs: [],
-						agentCommands: undefined,
-						aiCommandHistory: undefined,
-						deferredContent: {
-							...existingPeer.deferredContent,
-							tabIds: [
-								...new Set([...(existingPeer.deferredContent?.tabIds ?? []), ...deferredTabIds]),
-							],
-							commands: true,
-						},
+						...(hydratedTab
+							? {
+									aiTabs: existingPeer.aiTabs.map((tab) =>
+										tab.id === hydratedTab.id
+											? {
+													...tab,
+													logs: hydratedTab.logs,
+													agentSessionId: hydratedTab.agentSessionId,
+													usageStats: hydratedTab.usageStats,
+												}
+											: tab
+									),
+								}
+							: {}),
+						...(detail.hydratedCommands
+							? {
+									shellLogs: preparedAfter.shellLogs,
+									agentCommands: preparedAfter.agentCommands,
+									aiCommandHistory: preparedAfter.aiCommandHistory,
+								}
+							: {}),
+						deferredContent:
+							nextTabIds.length > 0 || stillDeferredCommands
+								? {
+										...existingPeer.deferredContent,
+										tabIds: nextTabIds,
+										...(stillDeferredCommands ? { commands: true as const } : {}),
+									}
+								: undefined,
 					});
 				}
 			}
-		} else if (detail.mode === 'hydrate') {
-			for (const after of acceptedByPersisted.values()) {
-				const existingPeer = peerBaselinesRef.current.get(after.id);
-				if (!existingPeer) continue;
-				const preparedAfter = prepareSessionForPersistence(after);
-				const hydratedTab = detail.hydratedTabId
-					? preparedAfter.aiTabs.find((tab) => tab.id === detail.hydratedTabId)
-					: undefined;
-				const nextTabIds = (existingPeer.deferredContent?.tabIds ?? []).filter(
-					(id) => id !== detail.hydratedTabId
-				);
-				const stillDeferredCommands =
-					existingPeer.deferredContent?.commands === true && !detail.hydratedCommands;
-				peerBaselinesRef.current.set(after.id, {
-					...existingPeer,
-					...(hydratedTab
-						? {
-								aiTabs: existingPeer.aiTabs.map((tab) =>
-									tab.id === hydratedTab.id
-										? {
-												...tab,
-												logs: hydratedTab.logs,
-												agentSessionId: hydratedTab.agentSessionId,
-												usageStats: hydratedTab.usageStats,
-											}
-										: tab
-								),
-							}
-						: {}),
-					...(detail.hydratedCommands
-						? {
-								shellLogs: preparedAfter.shellLogs,
-								agentCommands: preparedAfter.agentCommands,
-								aiCommandHistory: preparedAfter.aiCommandHistory,
-							}
-						: {}),
-					deferredContent:
-						nextTabIds.length > 0 || stillDeferredCommands
-							? {
-									...existingPeer.deferredContent,
-									tabIds: nextTabIds,
-									...(stillDeferredCommands ? { commands: true as const } : {}),
-								}
-							: undefined,
-				});
-			}
-		}
-	}, []);
+		},
+		[getOrStripBaselineSession]
+	);
 	applyBaselineSwapRef.current = applyBaselineSwap;
 	useEventListener(SESSION_PERSISTENCE_DEHYDRATE_EVENT, (event) => {
 		const detail = (event as CustomEvent<SessionPersistenceDehydrateDetail>).detail;
@@ -1092,7 +1218,10 @@ export function useDebouncedPersistence(
 					!peerBaselinesRef.current.has(session.id) &&
 					!previouslyPersistedRef.current?.some((known) => known.id === session.id)
 				) {
-					peerBaselinesRef.current.set(session.id, structuredClone(session));
+					peerBaselinesRef.current.set(
+						session.id,
+						structuredClone(stripHeavyFileTreeFields(session))
+					);
 				}
 			}
 			// A peer's save is durable, so fold it into this client's baseline as the
@@ -1105,8 +1234,7 @@ export function useDebouncedPersistence(
 				const before = peerBefore.get(update.id);
 				const persisted = previouslyPersistedRef.current?.find((s) => s.id === update.id);
 				const base =
-					peerBaselinesRef.current.get(update.id) ??
-					(persisted && prepareSessionForPersistence(persisted));
+					peerBaselinesRef.current.get(update.id) ?? (persisted && getPreparedSession(persisted));
 				if (!before || !base) continue;
 				peerBaselinesRef.current.set(
 					update.id,
@@ -1150,17 +1278,31 @@ export function useDebouncedPersistence(
 			// Restoration writes the loaded tree BEFORE it marks the read as ok, so
 			// the read succeeding is the moment that tree becomes the baseline.
 			// Missing it left the first flush on setAll, which keeps every id the
+			// client omits, so an agent removed during startup (a worktree child
+			// the startup scan found gone) came back on the next launch.
 			const readJustSucceeded = state.sessionsReadOk && !prevState.sessionsReadOk;
 			if (state.sessions === prevState.sessions && !readJustSucceeded) return;
 			if (state.sessions === sessionsRef.current && !readJustSucceeded) return;
-			// client omits, so an agent removed during startup (a worktree child
-			// the startup scan found gone) came back on the next launch.
-			if (state.sessions === prevState.sessions && !readJustSucceeded) return;
 			sessionsRef.current = state.sessions;
-			const previous = new Map(prevState.sessions.map((session) => [session.id, session]));
+			// O(S) indexed fast path: avoid allocating a Map on every store tick when
+			// session order/length did not change (the 99.9% streaming case).
+			let previousById: Map<string, Session> | null = null;
+			const getPrevSession = (session: Session, index: number): Session | undefined => {
+				const sameSlot = prevState.sessions[index];
+				if (sameSlot && sameSlot.id === session.id) return sameSlot;
+				if (!previousById) {
+					previousById = new Map();
+					for (let j = 0; j < prevState.sessions.length; j++) {
+						const prev = prevState.sessions[j];
+						previousById.set(prev.id, prev);
+					}
+				}
+				return previousById.get(session.id);
+			};
 			if (initialLoadComplete.current && isWebDesktop()) {
-				for (const session of state.sessions) {
-					const before = previous.get(session.id);
+				for (let i = 0; i < state.sessions.length; i++) {
+					const session = state.sessions[i];
+					const before = getPrevSession(session, i);
 					if (session !== before) persistClientSessionView(session, before);
 				}
 			}
@@ -1169,7 +1311,7 @@ export function useDebouncedPersistence(
 				state.sessionsReadOk &&
 				previouslyPersistedRef.current === null
 			) {
-				previouslyPersistedRef.current = state.sessions;
+				previouslyPersistedRef.current = captureBaselineSnapshot(state.sessions);
 				// Web-desktop boots from a projected host snapshot; only the host owns startup disk repairs.
 				startupBaselineNeedsFullFlushRef.current = !isWebDesktop();
 				return;
@@ -1183,16 +1325,23 @@ export function useDebouncedPersistence(
 				persisted &&
 				!startupBaselineNeedsFullFlushRef.current &&
 				persisted.length === state.sessions.length &&
-				state.sessions.every((session, index) => session === persisted[index])
+				state.sessions.every(
+					(session, index) =>
+						session === persisted[index] ||
+						cleanOriginalsRef.current.get(session) === persisted[index]
+				)
 			) {
 				return;
 			}
 			let queueChanged = false;
-			for (const session of state.sessions) {
-				const before = previous.get(session.id)?.executionQueue;
+			for (let i = 0; i < state.sessions.length; i++) {
+				const session = state.sessions[i];
+				const beforeSession = getPrevSession(session, i);
+				if (session === beforeSession) continue;
+				const before = beforeSession?.executionQueue;
 				if (
 					session.executionQueue === before ||
-					canonicalJson(session.executionQueue ?? []) === canonicalJson(before ?? [])
+					samePersistedValue(session.executionQueue ?? [], before ?? [])
 				)
 					continue;
 				queueChanged = true;
@@ -1215,7 +1364,7 @@ export function useDebouncedPersistence(
 				clearTimeout(timerRef.current);
 			}
 		};
-	}, [delay, initialLoadComplete, persistSessions]);
+	}, [captureBaselineSnapshot, delay, initialLoadComplete, persistSessions]);
 
 	// Flush on unmount to prevent data loss
 	useEffect(() => {

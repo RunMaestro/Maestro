@@ -16,7 +16,6 @@ const XTerminal = createRetryableLazy<XTerminalProps, XTerminalHandle>(() =>
 import { TerminalSearchBar } from './TerminalSearchBar';
 import { TerminalTouchBar } from './TerminalTouchBar';
 import {
-	getActiveTerminalTab,
 	getTerminalSessionId,
 	parseTerminalSessionId,
 	updateTerminalTabState,
@@ -57,8 +56,55 @@ export interface TerminalViewHandle {
 	getTerminalBuffer(tabId: string): string;
 }
 
+/**
+ * Narrow session projection required by `TerminalView` (and `spawnPtyForTab`).
+ * Keeping mounted background terminals on this slice avoids retaining full
+ * `Session` snapshots (with `fileTree` and `aiTabs[].logs`) in memory.
+ */
+export type TerminalViewSessionSlice = Pick<
+	Session,
+	| 'id'
+	| 'cwd'
+	| 'remoteCwd'
+	| 'shellCwd'
+	| 'fullPath'
+	| 'projectRoot'
+	| 'toolType'
+	| 'inputMode'
+	| 'terminalTabs'
+	| 'activeTerminalTabId'
+	| 'sshRemoteId'
+	| 'sessionSshRemoteConfig'
+	| 'customEnvVars'
+>;
+
+export function pickTerminalViewSessionSlice(session: Session): TerminalViewSessionSlice {
+	return {
+		id: session.id,
+		cwd: session.cwd,
+		remoteCwd: session.remoteCwd,
+		shellCwd: session.shellCwd,
+		fullPath: session.fullPath,
+		projectRoot: session.projectRoot,
+		toolType: session.toolType,
+		inputMode: session.inputMode,
+		terminalTabs: session.terminalTabs,
+		activeTerminalTabId: session.activeTerminalTabId,
+		sshRemoteId: session.sshRemoteId,
+		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+		customEnvVars: session.customEnvVars,
+	};
+}
+
+function findActiveTerminalTab(session: TerminalViewSessionSlice): TerminalTab | undefined {
+	if (!session.activeTerminalTabId || !session.terminalTabs) {
+		return undefined;
+	}
+	return session.terminalTabs.find((tab) => tab.id === session.activeTerminalTabId);
+}
+
 interface TerminalViewProps {
-	session: Session;
+	session: TerminalViewSessionSlice;
 	theme: Theme;
 	fontFamily: string;
 	fontSize?: number;
@@ -231,15 +277,15 @@ export const TerminalView = memo(
 			[session.id, notifySpawnFailure]
 		);
 
-		const activeTab = getActiveTerminalTab(session);
+		const activeTab = findActiveTerminalTab(session);
 
-		// Touch key bar → PTY. Writes the raw escape sequence through the SAME path
+		// Touch key bar -> PTY. Writes the raw escape sequence through the SAME path
 		// keyboard input uses (window.maestro.process.write), targeting the active
 		// terminal tab. Focus is preserved by the buttons themselves (pointer-down is
 		// prevented), so the virtual keyboard stays up.
 		const handleTouchKey = useCallback(
 			(sequence: string) => {
-				const tab = getActiveTerminalTab(session);
+				const tab = findActiveTerminalTab(session);
 				if (!tab) return;
 				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
 				window.maestro.process.write(terminalSessionId, sequence).catch(() => {
@@ -309,7 +355,10 @@ export const TerminalView = memo(
 				// the wrapping itself, which is why the bug looks like "only TUIs break".
 				const size = terminalRefs.current.get(tab.id)?.getSize();
 				void spawnPty({
-					session,
+					// TerminalViewSessionSlice contains every field spawnPtyForTab reads
+					// (id, cwd, remoteCwd, projectRoot, toolType, sshRemoteId,
+					// sessionSshRemoteConfig, customEnvVars) without retaining logs/fileTree.
+					session: session as Session,
 					tab,
 					cols: size?.cols,
 					rows: size?.rows,

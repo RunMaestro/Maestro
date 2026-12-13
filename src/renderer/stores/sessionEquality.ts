@@ -355,3 +355,67 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 
 	return true;
 }
+
+/**
+ * Equality for the active session subscribed by `RightPanel` (and its children:
+ * `FileExplorerPanel`, `HistoryPanel`, `AutoRun`, `AutoRunExpandedModal`).
+ *
+ * Explicitly excludes streaming-heavy and unrelated fields (`aiTabs`, `aiLogs`,
+ * `shellLogs`, `usageStats`, `contextUsage`, `currentCycleBytes`,
+ * `currentCycleTokens`, `executionQueue`, `fileExplorerScrollPos`, etc.) so
+ * agent output streaming and file-tree scroll commits never re-render the
+ * right panel subtree.
+ */
+export function rightPanelSessionEquality(a: Session | null, b: Session | null): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+
+	if (
+		a.id !== b.id ||
+		a.name !== b.name ||
+		a.state !== b.state ||
+		a.cwd !== b.cwd ||
+		a.projectRoot !== b.projectRoot ||
+		a.toolType !== b.toolType ||
+		a.fileTreeRoot !== b.fileTreeRoot ||
+		a.additionalDirectories !== b.additionalDirectories ||
+		a.fileTree !== b.fileTree ||
+		a.fileTreeLoading !== b.fileTreeLoading ||
+		a.fileTreeLoadingProgress !== b.fileTreeLoadingProgress ||
+		a.fileTreeLoadStopped !== b.fileTreeLoadStopped ||
+		a.fileTreeError !== b.fileTreeError ||
+		a.fileTreeRetryAt !== b.fileTreeRetryAt ||
+		a.fileTreeStats !== b.fileTreeStats ||
+		a.fileTreeTruncated !== b.fileTreeTruncated ||
+		a.fileTreeLoadedCap !== b.fileTreeLoadedCap ||
+		a.fileTreeMaestroTruncatedCap !== b.fileTreeMaestroTruncatedCap ||
+		a.fileTreeAutoRefreshInterval !== b.fileTreeAutoRefreshInterval ||
+		a.fileExplorerExpanded !== b.fileExplorerExpanded ||
+		a.changedFiles !== b.changedFiles ||
+		a.activeFileTabId !== b.activeFileTabId ||
+		a.autoRunFolderPath !== b.autoRunFolderPath ||
+		a.autoRunSelectedFile !== b.autoRunSelectedFile ||
+		a.autoRunContent !== b.autoRunContent ||
+		a.autoRunContentVersion !== b.autoRunContentVersion ||
+		a.autoRunMode !== b.autoRunMode ||
+		a.autoRunCursorPosition !== b.autoRunCursorPosition ||
+		a.autoRunEditScrollPos !== b.autoRunEditScrollPos ||
+		a.autoRunPreviewScrollPos !== b.autoRunPreviewScrollPos ||
+		a.sessionSshRemoteConfig?.syncHistory !== b.sessionSshRemoteConfig?.syncHistory ||
+		a.sessionSshRemoteConfig?.shareHistoryToProjectDir !==
+			b.sessionSshRemoteConfig?.shareHistoryToProjectDir ||
+		a.sessionSshRemoteConfig?.workingDirOverride !== b.sessionSshRemoteConfig?.workingDirOverride ||
+		!modeFieldsEqual(a, b)
+	) {
+		return false;
+	}
+
+	// FileTreeRow only reads the active file preview tab's path for selection highlight.
+	if (a.activeFileTabId) {
+		const activePathA = a.filePreviewTabs?.find((t) => t.id === a.activeFileTabId)?.path;
+		const activePathB = b.filePreviewTabs?.find((t) => t.id === b.activeFileTabId)?.path;
+		if (activePathA !== activePathB) return false;
+	}
+
+	return true;
+}

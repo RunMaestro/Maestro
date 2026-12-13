@@ -7,8 +7,38 @@
 import path from 'path';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
-import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import { ConcurrencyLimiter } from '../../../utils/concurrency';
+import { getSessionMetadata, LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+
+// Hoisted ignore set so recursive directory traversal does not allocate a new Set per folder.
+const FILE_TREE_IGNORE = new Set([
+	'node_modules',
+	'.git',
+	'.next',
+	'.nuxt',
+	'dist',
+	'build',
+	'.cache',
+	'__pycache__',
+	'.tox',
+	'.mypy_cache',
+	'.pytest_cache',
+	'venv',
+	'.venv',
+	'target',
+	'.idea',
+	'.vscode',
+	'.DS_Store',
+	'Thumbs.db',
+	'.turbo',
+	'coverage',
+	'.nyc_output',
+	'.parcel-cache',
+	'.svelte-kit',
+]);
+
+const MAX_FILE_TREE_CONCURRENCY = 8;
 
 /**
  * Handle refresh_file_tree message - refresh the file tree for a session
@@ -65,7 +95,7 @@ export function handleGetFileTree(
 	}
 
 	// Validate dirPath is within the session's working directory
-	const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
+	const sessionDetail = getSessionMetadata(ctx, sessionId);
 	if (!sessionDetail?.cwd) {
 		ctx.sendError(client, 'Cannot resolve session working directory');
 		return;
@@ -77,7 +107,8 @@ export function handleGetFileTree(
 		return;
 	}
 
-	buildFileTree(dirPath, maxDepth)
+	const limiter = new ConcurrencyLimiter(MAX_FILE_TREE_CONCURRENCY);
+	buildFileTree(dirPath, maxDepth, 0, limiter)
 		.then((tree) => {
 			ctx.send(client, {
 				type: 'file_tree_data',
@@ -99,82 +130,50 @@ export function handleGetFileTree(
 		});
 }
 
+interface FileTreeNode {
+	name: string;
+	type: 'file' | 'folder';
+	children?: FileTreeNode[];
+	path: string;
+}
+
 /**
- * Recursively build a file tree from a directory path
+ * Recursively build a file tree from a directory path with bounded concurrency.
  */
 async function buildFileTree(
 	dirPath: string,
 	maxDepth: number,
-	currentDepth = 0
-): Promise<
-	Array<{
-		name: string;
-		type: 'file' | 'folder';
-		children?: Array<{ name: string; type: 'file' | 'folder'; children?: any[]; path: string }>;
-		path: string;
-	}>
-> {
-	// Common ignore patterns
-	const IGNORE = new Set([
-		'node_modules',
-		'.git',
-		'.next',
-		'.nuxt',
-		'dist',
-		'build',
-		'.cache',
-		'__pycache__',
-		'.tox',
-		'.mypy_cache',
-		'.pytest_cache',
-		'venv',
-		'.venv',
-		'target',
-		'.idea',
-		'.vscode',
-		'.DS_Store',
-		'Thumbs.db',
-		'.turbo',
-		'coverage',
-		'.nyc_output',
-		'.parcel-cache',
-		'.svelte-kit',
-	]);
-
+	currentDepth = 0,
+	limiter: ConcurrencyLimiter = new ConcurrencyLimiter(MAX_FILE_TREE_CONCURRENCY)
+): Promise<FileTreeNode[]> {
 	try {
-		const entries = await fs.readdir(dirPath, { withFileTypes: true });
-		const result: Array<{
-			name: string;
-			type: 'file' | 'folder';
-			children?: any[];
-			path: string;
-		}> = [];
-
+		const entries = await limiter.run(() => fs.readdir(dirPath, { withFileTypes: true }));
 		// Sort: folders first, then alphabetically
 		const sorted = entries
-			.filter((e) => !IGNORE.has(e.name) && !e.name.startsWith('.'))
+			.filter((e) => !FILE_TREE_IGNORE.has(e.name) && !e.name.startsWith('.'))
 			.sort((a, b) => {
 				if (a.isDirectory() && !b.isDirectory()) return -1;
 				if (!a.isDirectory() && b.isDirectory()) return 1;
 				return a.name.localeCompare(b.name);
 			});
 
+		const nodes: FileTreeNode[] = [];
+		const pendingSubdirs: Array<{ node: FileTreeNode; fullPath: string }> = [];
 		for (const entry of sorted) {
 			const fullPath = path.join(dirPath, entry.name);
-
 			if (entry.isDirectory()) {
-				const children =
-					currentDepth < maxDepth
-						? await buildFileTree(fullPath, maxDepth, currentDepth + 1)
-						: undefined;
-				result.push({
+				const node: FileTreeNode = {
 					name: entry.name,
 					type: 'folder',
-					children,
+					children: undefined,
 					path: fullPath,
-				});
+				};
+				nodes.push(node);
+				if (currentDepth < maxDepth) {
+					pendingSubdirs.push({ node, fullPath });
+				}
 			} else {
-				result.push({
+				nodes.push({
 					name: entry.name,
 					type: 'file',
 					path: fullPath,
@@ -182,7 +181,15 @@ async function buildFileTree(
 			}
 		}
 
-		return result;
+		if (pendingSubdirs.length > 0) {
+			await Promise.all(
+				pendingSubdirs.map(async ({ node, fullPath }) => {
+					node.children = await buildFileTree(fullPath, maxDepth, currentDepth + 1, limiter);
+				})
+			);
+		}
+
+		return nodes;
 	} catch {
 		// Permission denied or other errors - return empty
 		return [];

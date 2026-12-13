@@ -28,7 +28,11 @@ import {
 	renameRemote,
 } from '../utils/remote-fs';
 import { removeClaudeMessagePair } from './claude-message-pair';
-import { mapWithConcurrency, REMOTE_SESSION_READ_CONCURRENCY } from '../utils/concurrency';
+import {
+	LOCAL_SESSION_READ_CONCURRENCY,
+	mapWithConcurrency,
+	REMOTE_SESSION_READ_CONCURRENCY,
+} from '../utils/concurrency';
 import { getSessionInfoCache, fileFingerprint, type SessionFileRef } from './session-info-cache';
 import { runTranscriptParse } from '../transcript-parse/transcript-parse-pool';
 import {
@@ -446,35 +450,36 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 			throw error;
 		}
 
-		const stats = await Promise.all(
-			filenames
-				.filter((f) => f.endsWith('.jsonl'))
-				.map(async (filename) => {
-					const filePath = path.join(projectDir, filename);
-					try {
-						const stat = await fs.stat(filePath);
-						return {
-							sessionId: filename.replace('.jsonl', ''),
-							filePath,
-							sizeBytes: stat.size,
-							mtimeMs: stat.mtimeMs,
-						};
-					} catch (error) {
-						// Listed but not stattable: its usage is missing, unless it is simply gone.
-						if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-							observer?.onSkippedFile?.({ sizeBytes: 0, reason: 'unreadable' });
-						}
-						// The `fs.stat` races the directory listing above, so the entry can
-						// already be gone or unreadable by the time we get here (MAESTRO-YH).
-						if (isExpectedSessionReadError(error)) {
-							logger.warn(`Session file not stattable: ${filename}`, LOG_CONTEXT, { error });
-							return null;
-						}
-						logger.error(`Error stating session file: ${filename}`, LOG_CONTEXT, error);
-						captureException(error, { operation: 'claudeStorage:statSessionFile', filename });
+		const jsonlFilenames = filenames.filter((f) => f.endsWith('.jsonl'));
+		const stats = await mapWithConcurrency(
+			jsonlFilenames,
+			LOCAL_SESSION_READ_CONCURRENCY,
+			async (filename) => {
+				const filePath = path.join(projectDir, filename);
+				try {
+					const stat = await fs.stat(filePath);
+					return {
+						sessionId: filename.replace('.jsonl', ''),
+						filePath,
+						sizeBytes: stat.size,
+						mtimeMs: stat.mtimeMs,
+					};
+				} catch (error) {
+					// Listed but not stattable: its usage is missing, unless it is simply gone.
+					if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+						observer?.onSkippedFile?.({ sizeBytes: 0, reason: 'unreadable' });
+					}
+					// The `fs.stat` races the directory listing above, so the entry can
+					// already be gone or unreadable by the time we get here (MAESTRO-YH).
+					if (isExpectedSessionReadError(error)) {
+						logger.warn(`Session file not stattable: ${filename}`, LOG_CONTEXT, { error });
 						return null;
 					}
-				})
+					logger.error(`Error stating session file: ${filename}`, LOG_CONTEXT, error);
+					captureException(error, { operation: 'claudeStorage:statSessionFile', filename });
+					return null;
+				}
+			}
 		);
 
 		return stats

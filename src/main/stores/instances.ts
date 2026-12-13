@@ -160,12 +160,14 @@ export function initializeStores(options: StoreInitOptions): {
 	_sessionsWriter = sessionsWriter;
 	_sessionsStore = sessionsWriter.store;
 
-	_groupsStore = new Store<GroupsData>({
-		name: 'maestro-groups',
-		cwd: _syncPath,
-		defaults: GROUPS_DEFAULTS,
-		deserialize: deserializeStoreJson('maestro-groups', _syncPath),
-	});
+	_groupsStore = cacheStoreReads(
+		new Store<GroupsData>({
+			name: 'maestro-groups',
+			cwd: _syncPath,
+			defaults: GROUPS_DEFAULTS,
+			deserialize: deserializeStoreJson('maestro-groups', _syncPath),
+		})
+	);
 
 	// Agent configs are ALWAYS stored in the production path, even in dev mode
 	// This ensures agent paths, custom args, and env vars are shared between dev and prod
@@ -184,20 +186,24 @@ export function initializeStores(options: StoreInitOptions): {
 	// Agent capability snapshots - keyed by `agentId` or `agentId:remoteUuid`.
 	// Per-device because detection state (installed paths, auth status) is
 	// inherently local to the machine, even when other agent settings sync.
-	_agentCapabilitiesStore = new Store<AgentCapabilitiesData>({
-		name: 'maestro-agent-capabilities',
-		cwd: _productionDataPath,
-		defaults: AGENT_CAPABILITIES_DEFAULTS,
-		deserialize: deserializeStoreJson('maestro-agent-capabilities', productionDataPath),
-	});
+	_agentCapabilitiesStore = cacheStoreReads(
+		new Store<AgentCapabilitiesData>({
+			name: 'maestro-agent-capabilities',
+			cwd: _productionDataPath,
+			defaults: AGENT_CAPABILITIES_DEFAULTS,
+			deserialize: deserializeStoreJson('maestro-agent-capabilities', productionDataPath),
+		})
+	);
 
 	// Window state is intentionally NOT synced - it's per-device
-	_windowStateStore = new Store<WindowState>({
-		name: 'maestro-window-state',
-		defaults: WINDOW_STATE_DEFAULTS,
-		// No `cwd` - electron-store defaults it to userData.
-		deserialize: deserializeStoreJson('maestro-window-state', userDataPath),
-	});
+	_windowStateStore = cacheStoreReads(
+		new Store<WindowState>({
+			name: 'maestro-window-state',
+			defaults: WINDOW_STATE_DEFAULTS,
+			// No `cwd` - electron-store defaults it to userData.
+			deserialize: deserializeStoreJson('maestro-window-state', userDataPath),
+		})
+	);
 
 	// Fold any legacy single-window bounds into the multi-window schema. Runs
 	// once (keyed on the persisted data), never throws - a window-state hiccup
@@ -207,20 +213,24 @@ export function initializeStores(options: StoreInitOptions): {
 	migrateWindowStateToMultiWindow(_windowStateStore, readExistingAgentIds(_sessionsStore));
 
 	// Claude session origins - tracks which sessions were created by Maestro
-	_claudeSessionOriginsStore = new Store<ClaudeSessionOriginsData>({
-		name: 'maestro-claude-session-origins',
-		cwd: _syncPath,
-		defaults: CLAUDE_SESSION_ORIGINS_DEFAULTS,
-		deserialize: deserializeStoreJson('maestro-claude-session-origins', _syncPath),
-	});
+	_claudeSessionOriginsStore = cacheStoreReads(
+		new Store<ClaudeSessionOriginsData>({
+			name: 'maestro-claude-session-origins',
+			cwd: _syncPath,
+			defaults: CLAUDE_SESSION_ORIGINS_DEFAULTS,
+			deserialize: deserializeStoreJson('maestro-claude-session-origins', _syncPath),
+		})
+	);
 
 	// Generic agent session origins - supports all agents (Codex, OpenCode, etc.)
-	_agentSessionOriginsStore = new Store<AgentSessionOriginsData>({
-		name: 'maestro-agent-session-origins',
-		cwd: _syncPath,
-		defaults: AGENT_SESSION_ORIGINS_DEFAULTS,
-		deserialize: deserializeStoreJson('maestro-agent-session-origins', _syncPath),
-	});
+	_agentSessionOriginsStore = cacheStoreReads(
+		new Store<AgentSessionOriginsData>({
+			name: 'maestro-agent-session-origins',
+			cwd: _syncPath,
+			defaults: AGENT_SESSION_ORIGINS_DEFAULTS,
+			deserialize: deserializeStoreJson('maestro-agent-session-origins', _syncPath),
+		})
+	);
 
 	return {
 		syncPath: _syncPath,
