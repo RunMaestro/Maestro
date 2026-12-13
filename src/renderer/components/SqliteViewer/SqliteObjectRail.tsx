@@ -42,9 +42,9 @@ import { MiniBadge } from '../ui/MiniBadge';
 import { SkeletonBox } from '../ui/SkeletonBox';
 
 /** Fixed widths of the size bar, size, and row count columns, in pixels. */
-const SIZE_BAR_WIDTH = 28;
-const SIZE_WIDTH = 46;
-const COUNT_WIDTH = 50;
+const SIZE_BAR_WIDTH = 22;
+const SIZE_WIDTH = 56;
+const COUNT_WIDTH = 52;
 
 const KIND_ICONS: Record<SqliteObjectKind, LucideIcon> = {
 	table: Table2,
@@ -213,7 +213,7 @@ export function SqliteObjectRail({
 									>
 										<span className="flex-1 min-w-0 flex items-center gap-1.5 overflow-hidden">
 											<span
-												className="text-xs font-mono truncate min-w-0"
+												className="text-xs font-mono truncate shrink-0 max-w-full"
 												style={{
 													color: selected ? theme.colors.accentText : theme.colors.textMain,
 												}}
@@ -230,11 +230,24 @@ export function SqliteObjectRail({
 													{owner}
 												</span>
 											)}
-											{tags.map((tag) => (
-												<MiniBadge key={tag} label={tag} theme={theme} />
-											))}
-											{object.internal && (
-												<MiniBadge label="internal" theme={theme} color={theme.colors.textDim} />
+											{(tags.length > 0 || object.internal) && (
+												// One badge-line tall with wrapping on: a badge that does
+												// not fit drops whole instead of squeezing the name.
+												<span
+													className="flex-1 min-w-0 h-4 flex flex-wrap items-center gap-1 overflow-hidden before:h-4 before:content-['']"
+													title={[...tags, ...(object.internal ? ['internal'] : [])].join(', ')}
+												>
+													{tags.map((tag) => (
+														<MiniBadge key={tag} label={tag} theme={theme} />
+													))}
+													{object.internal && (
+														<MiniBadge
+															label="internal"
+															theme={theme}
+															color={theme.colors.textDim}
+														/>
+													)}
+												</span>
 											)}
 										</span>
 										{measured?.error && (
@@ -273,7 +286,7 @@ export function SqliteObjectRail({
 													)}
 												</span>
 												<span
-													className="shrink-0 flex justify-end text-2xs tabular-nums"
+													className="shrink-0 flex justify-end text-2xs tabular-nums whitespace-nowrap"
 													style={{ width: SIZE_WIDTH, color: theme.colors.textDim }}
 												>
 													{!object.hasStorage ? null : pending ? (
@@ -288,7 +301,7 @@ export function SqliteObjectRail({
 										)}
 										{showCount && (
 											<span
-												className="shrink-0 flex justify-end text-2xs tabular-nums"
+												className="shrink-0 flex justify-end text-2xs tabular-nums whitespace-nowrap"
 												style={{ width: COUNT_WIDTH, color: theme.colors.textDim }}
 											>
 												{!object.countable ? null : pending ? (
