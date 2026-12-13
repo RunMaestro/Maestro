@@ -38,6 +38,7 @@ import { QueuedItemEditModal } from './QueuedItemEditModal';
 import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
+import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { queuedTurnPills } from '../utils/providerTabSessions';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
@@ -46,6 +47,7 @@ import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
 import { useIsHeldRetryItem } from '../stores/retryStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { useEventListener } from '../hooks/utils/useEventListener';
+import { useOptionalContentFits } from '../hooks/ui/useOptionalLabelFits';
 import { useUIStore } from '../stores/uiStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
@@ -724,6 +726,73 @@ function QueuedItemRow({
 	const showMarkdown = !isCommand && renderMarkdown;
 	const accent = isCommand ? theme.colors.success : theme.colors.accent;
 
+	// Review Translation, Force Send and Steer: the footer's left group, or a row
+	// of their own when they do not fit beside the icon cluster (see the footer).
+	const leadingControls = (
+		<>
+			{onReviewTranslation && (
+				<button
+					onClick={onReviewTranslation}
+					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+					style={{
+						backgroundColor: theme.colors.warning + '33',
+						color: theme.colors.warning,
+					}}
+					title={`${translationHold?.reason ?? ''} Opens the review; accepting it sends this message.`.trim()}
+					data-testid="queued-review-translation"
+				>
+					<Languages className="w-3.5 h-3.5" />
+					Review Translation
+				</button>
+			)}
+			{showForceSendButton && (
+				<button
+					onClick={onForceSend}
+					aria-disabled={!canForceSend}
+					className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
+					style={{
+						backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
+						color: theme.colors.warning,
+						opacity: canForceSend ? 1 : 0.5,
+					}}
+					title={forceSendTitle}
+				>
+					<Hammer className="w-3.5 h-3.5" />
+					Force Send
+				</button>
+			)}
+			{showSteerButton && (
+				<button
+					onClick={canSteer ? onSteer : undefined}
+					aria-disabled={!canSteer}
+					className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
+					style={{
+						backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
+						color: theme.colors.accent,
+						opacity: canSteer ? 1 : 0.5,
+					}}
+					title={steerTitle}
+				>
+					<Navigation className="w-3.5 h-3.5" />
+					Steer
+				</button>
+			)}
+		</>
+	);
+	const footerRef = useRef<HTMLDivElement>(null);
+	const controlsFitOneRow = useOptionalContentFits(footerRef, {
+		contentKey: [
+			onReviewTranslation,
+			showForceSendButton,
+			showSteerButton,
+			onMergeUp,
+			onEdit,
+			onTogglePause,
+		]
+			.map((shown) => (shown ? 1 : 0))
+			.join(''),
+	});
+
 	return (
 		<div
 			ref={rowRef}
@@ -916,75 +985,42 @@ function QueuedItemRow({
 					</div>
 				)}
 
-				{/* Bottom footer: Force Send anchored bottom-left, control
-				    buttons anchored bottom-right (always visible), model/effort
-				    pills centered between them. mt-auto pushes the row to the
-				    bottom of the flex column. The three-column grid is what puts
-				    the pills on the card's true center line the way the finished
-				    turn's pills sit on the message's: the outer columns are equal
-				    1fr tracks, so the middle one stays centered no matter how wide
-				    the Force Send button or the control cluster gets, and nothing
-				    overlaps the way an absolutely-positioned center would. */}
+				{/* Bottom footer: the leading controls (Review Translation, Force Send,
+				    Steer) on the left, the icon cluster on the right, the turn's pills
+				    centered between them. mt-auto pushes the row to the bottom of the
+				    flex column. The three-column grid is what puts the pills on the
+				    card's true center line the way the finished turn's pills sit on
+				    the message's. When the card is too narrow for all three groups,
+				    the controls keep their width and the pills give way: off center
+				    first, then dropped (FittingPillRow).
+
+				    When even the controls do not fit one row (Review Translation
+				    beside Force Send or Steer on a narrow card), the leading controls
+				    move to a wrapping row of their own above the footer, so the icon
+				    cluster never leaves the card. Measured, not a breakpoint: which
+				    controls show varies per card and the font size is a setting. */}
+				{!controlsFitOneRow && (
+					<div
+						className={`mt-auto pt-2 flex flex-wrap items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
+					>
+						{leadingControls}
+					</div>
+				)}
 				<div
-					className={`mt-auto pt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
+					ref={footerRef}
+					className={`${controlsFitOneRow ? 'mt-auto pt-2' : 'pt-1.5'} gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}
 				>
 					<div className="flex items-center gap-2 min-w-0">
-						{onReviewTranslation && (
-							<button
-								onClick={onReviewTranslation}
-								className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
-								style={{
-									backgroundColor: theme.colors.warning + '33',
-									color: theme.colors.warning,
-								}}
-								title={`${translationHold?.reason ?? ''} Opens the review; accepting it sends this message.`.trim()}
-								data-testid="queued-review-translation"
-							>
-								<Languages className="w-3.5 h-3.5" />
-								Review Translation
-							</button>
-						)}
-						{showForceSendButton && (
-							<button
-								onClick={onForceSend}
-								aria-disabled={!canForceSend}
-								className="flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity hover:opacity-80"
-								style={{
-									backgroundColor: theme.colors.warning + (canForceSend ? '33' : '15'),
-									color: theme.colors.warning,
-									opacity: canForceSend ? 1 : 0.5,
-								}}
-								title={forceSendTitle}
-							>
-								<Hammer className="w-3.5 h-3.5" />
-								Force Send
-							</button>
-						)}
-						{showSteerButton && (
-							<button
-								onClick={canSteer ? onSteer : undefined}
-								aria-disabled={!canSteer}
-								className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
-								style={{
-									backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
-									color: theme.colors.accent,
-									opacity: canSteer ? 1 : 0.5,
-								}}
-								title={steerTitle}
-							>
-								<Navigation className="w-3.5 h-3.5" />
-								Steer
-							</button>
-						)}
+						{controlsFitOneRow && leadingControls}
 					</div>
 
 					{/* What this item will actually run under. The queue can sit through
 					    any number of model/effort changes, so naming the frozen values
 					    here is the only way the user can tell which pending message is
 					    on the big model. Same pills the finished turn gets. */}
-					<div className="flex items-center justify-center gap-1 min-w-0">
-						<TurnSettingPills theme={theme} {...queuedTurnPills(item.turnSettings)} />
-					</div>
+					<FittingPillRow>
+						<TurnSettingPills theme={theme} providerLast {...queuedTurnPills(item.turnSettings)} />
+					</FittingPillRow>
 
 					<div className="flex items-center justify-end gap-1">
 						{/* Merge into the message above */}

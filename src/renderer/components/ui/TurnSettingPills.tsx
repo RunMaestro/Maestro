@@ -23,6 +23,12 @@
  * A queued message on Auto passes the stamp `queuedTurnPills()` builds, which
  * has no target yet.
  *
+ * The provider pill comes first in the transcript. A queued card passes
+ * `providerLast`: its pills sit in a `<FittingPillRow>`, which drops the LAST
+ * pill first when the card is narrow, and the provider is the most redundant of
+ * the set (the card already belongs to the agent), so it must go before the
+ * effort and the model.
+ *
  * Both pills carry `data-turn-setting-pill`, which the phone block in
  * `index.css` hides: they are readouts, and on a 390px screen they were sharing
  * a row with the Force Send button and the queued card's control cluster, which
@@ -48,6 +54,8 @@ export interface TurnSettingPillsProps {
 	runOn?: string;
 	/** Set for a turn sent on the Auto model. Takes the model pill's place too. */
 	auto?: AutoTurnStamp;
+	/** Draw the provider pill after the others, so a `<FittingPillRow>` drops it first. */
+	providerLast?: boolean;
 }
 
 export const TurnSettingPills = memo(function TurnSettingPills({
@@ -57,26 +65,29 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 	effort,
 	runOn,
 	auto,
+	providerLast = false,
 }: TurnSettingPillsProps) {
 	if (!provider && !model && !effort && !runOn && !auto) return null;
 
+	const providerPill = provider && (
+		<span
+			className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
+			style={{
+				backgroundColor: `${theme.colors.accent}20`,
+				color: theme.colors.accent,
+				opacity: 0.7,
+			}}
+			title={`Provider: ${getAgentDisplayName(provider)}`}
+			data-testid="turn-provider-pill"
+			data-turn-setting-pill
+		>
+			{getAgentDisplayName(provider)}
+		</span>
+	);
+
 	return (
 		<>
-			{provider && (
-				<span
-					className="text-2xs px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap"
-					style={{
-						backgroundColor: `${theme.colors.accent}20`,
-						color: theme.colors.accent,
-						opacity: 0.7,
-					}}
-					title={`Provider: ${getAgentDisplayName(provider)}`}
-					data-testid="turn-provider-pill"
-					data-turn-setting-pill
-				>
-					{getAgentDisplayName(provider)}
-				</span>
-			)}
+			{!providerLast && providerPill}
 			{auto && (
 				<span
 					className="flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded max-w-[20rem]"
@@ -141,6 +152,7 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 					<span className="truncate">{effort}</span>
 				</span>
 			)}
+			{providerLast && providerPill}
 		</>
 	);
 });

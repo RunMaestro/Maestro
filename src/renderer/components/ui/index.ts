@@ -75,6 +75,8 @@ export type { GroupPillProps } from './GroupPill';
 export { TurnSettingPills } from './TurnSettingPills';
 export type { TurnSettingPillsProps } from './TurnSettingPills';
 
+export { FITTING_PILL_GRID, FittingPillRow } from './FittingPillRow';
+
 export { HoverTooltip } from './HoverTooltip';
 export type { HoverTooltipProps } from './HoverTooltip';
 
