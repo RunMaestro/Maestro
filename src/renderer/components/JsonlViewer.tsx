@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback, useEffect, memo, Fragment } from 'react';
+import { useState, useMemo, useCallback, useEffect, memo } from 'react';
 import { ChevronRight, ChevronDown, Copy, Check, ChevronUp, List, Table2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { CollapsibleJsonViewer } from './CollapsibleJsonViewer';
@@ -6,7 +6,19 @@ import { parseJq, evaluateJq, JqError } from '../utils/jqFilter';
 import type { JqExpr } from '../utils/jqFilter';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { PREVIEW_SCROLLER_ATTR } from './FilePreview/filePreviewUtils';
+import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import {
+	DataGrid,
+	dataGridColumnWidth,
+	type DataGridCell,
+	type DataGridColumn,
+	type DataGridSort,
+} from './ui/DataGrid';
+import { GhostIconButton } from './ui/GhostIconButton';
+import { RecordDetailModal, type RecordDetailField } from './ui/RecordDetailModal';
+import { SegmentedControl, type SegmentedOption } from './ui/SegmentedControl';
 
 /**
  * Typography note: this viewer sets no font-family and sizes everything in
@@ -43,12 +55,12 @@ interface FilteredLine {
 }
 
 type ViewMode = 'tree' | 'table';
-type SortDirection = 'asc' | 'desc';
-interface SortState {
-	column: string;
-	direction: SortDirection;
-}
 
+/**
+ * Lines the tree view draws at most. Each tree row is a real element (and an
+ * expanded one a whole JSON tree), so the cap stays there. The table view is
+ * virtualized and shows every line.
+ */
 const MAX_DISPLAY_LINES = 500;
 const FILTER_DEBOUNCE_MS = 200;
 const SCHEMA_SAMPLE_SIZE = 50;
@@ -161,11 +173,65 @@ function formatPreview(value: unknown, maxLen: number): string {
 	return s.substring(0, maxLen) + '…';
 }
 
-function formatCellValue(value: unknown): string {
-	if (value === null || value === undefined) return '';
-	if (typeof value === 'string') return value;
-	if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-	return JSON.stringify(value);
+/** The object a line shows, or null when it shows something else (an array, a scalar). */
+function asRecord(data: unknown): Record<string, unknown> | null {
+	return data !== null && typeof data === 'object' && !Array.isArray(data)
+		? (data as Record<string, unknown>)
+		: null;
+}
+
+/**
+ * One table cell. A missing key is blank; null and nested values render dim
+ * and italic (the grid's placeholder style) so they never read like data text.
+ */
+export function jsonlGridCell(value: unknown): DataGridCell {
+	if (value === undefined) return { text: '' };
+	if (value === null) return { text: 'null', placeholder: true };
+	if (typeof value === 'object') return { text: JSON.stringify(value), placeholder: true };
+	return { text: String(value) };
+}
+
+/**
+ * A line as the record view lists it: every key of the object (not only the
+ * table's columns), nested values pretty-printed in full. A line that is not
+ * an object is one field, `value`.
+ */
+export function jsonlRecordFields(data: unknown): RecordDetailField[] {
+	const record = asRecord(data);
+	const entries: [string, unknown][] = record ? Object.entries(record) : [['value', data]];
+	return entries.map(([key, value]) => {
+		if (value === null || value === undefined) {
+			return { key, value: String(value), placeholder: true };
+		}
+		if (typeof value === 'object') return { key, value: JSON.stringify(value, null, 2) };
+		return { key, value: String(value) };
+	});
+}
+
+/**
+ * The table's rows in a sort's order: numbers numerically, everything else as
+ * case-insensitive text, missing and null values last in either direction.
+ * Every line is in memory, so the whole set is sorted, not a loaded page.
+ */
+export function sortJsonlLines<T extends { data: unknown }>(
+	lines: readonly T[],
+	sort: DataGridSort | null
+): readonly T[] {
+	if (!sort) return lines;
+	return [...lines].sort((a, b) => {
+		const aVal = asRecord(a.data)?.[sort.column];
+		const bVal = asRecord(b.data)?.[sort.column];
+
+		if (aVal == null && bVal == null) return 0;
+		if (aVal == null) return 1;
+		if (bVal == null) return -1;
+
+		if (typeof aVal === 'number' && typeof bVal === 'number') {
+			return sort.direction === 'asc' ? aVal - bVal : bVal - aVal;
+		}
+		const cmp = String(aVal).localeCompare(String(bVal), undefined, { sensitivity: 'base' });
+		return sort.direction === 'asc' ? cmp : -cmp;
+	});
 }
 
 function isNumericColumn(lines: FilteredLine[], column: string): boolean {
@@ -298,12 +364,16 @@ interface JsonlTableProps {
 	lines: FilteredLine[];
 	columns: string[];
 	theme: Theme;
-	onRowClick: (lineIndex: number) => void;
-	expandedLine: number | null;
 }
 
-const JsonlTable = memo(({ lines, columns, theme, onRowClick, expandedLine }: JsonlTableProps) => {
-	const [sort, setSort] = useState<SortState | null>(null);
+/**
+ * The table view, on the shared `<DataGrid>` the Parquet and SQLite viewers
+ * use: virtualized, sortable, resizable. A double-click on a row (a tap on a
+ * touch screen) opens it in the record view with its full nested JSON.
+ */
+const JsonlTable = memo(({ lines, columns, theme }: JsonlTableProps) => {
+	const [sort, setSort] = useState<DataGridSort | null>(null);
+	const [detailRow, setDetailRow] = useState<number | null>(null);
 
 	const numericColumns = useMemo(() => {
 		const result = new Set<string>();
@@ -313,222 +383,96 @@ const JsonlTable = memo(({ lines, columns, theme, onRowClick, expandedLine }: Js
 		return result;
 	}, [lines, columns]);
 
-	const sortedLines = useMemo(() => {
-		if (!sort) return lines;
-		return [...lines].sort((a, b) => {
-			const aData = getDisplayData(a);
-			const bData = getDisplayData(b);
-			const aVal =
-				aData !== null && typeof aData === 'object' && !Array.isArray(aData)
-					? (aData as Record<string, unknown>)[sort.column]
-					: null;
-			const bVal =
-				bData !== null && typeof bData === 'object' && !Array.isArray(bData)
-					? (bData as Record<string, unknown>)[sort.column]
-					: null;
+	const rows = useMemo(
+		() =>
+			sortJsonlLines(
+				lines.map((fl) => ({ index: fl.line.index, data: getDisplayData(fl) })),
+				sort
+			),
+		[lines, sort]
+	);
 
-			if (aVal == null && bVal == null) return 0;
-			if (aVal == null) return 1;
-			if (bVal == null) return -1;
+	const gridColumns = useMemo(
+		(): DataGridColumn[] =>
+			columns.map((col) => {
+				const numeric = numericColumns.has(col);
+				return {
+					key: col,
+					label: col,
+					title: `${col} - click to sort`,
+					initialWidth: dataGridColumnWidth(col, numeric ? 100 : 180),
+					align: numeric ? 'right' : 'left',
+				};
+			}),
+		[columns, numericColumns]
+	);
 
-			if (typeof aVal === 'number' && typeof bVal === 'number') {
-				return sort.direction === 'asc' ? aVal - bVal : bVal - aVal;
-			}
-			const cmp = String(aVal).localeCompare(String(bVal), undefined, { sensitivity: 'base' });
-			return sort.direction === 'asc' ? cmp : -cmp;
-		});
-	}, [lines, sort]);
+	const getCell = useCallback(
+		(rowPosition: number, columnPosition: number) =>
+			jsonlGridCell(asRecord(rows[rowPosition]?.data)?.[columns[columnPosition]]),
+		[rows, columns]
+	);
+	const getRowLabel = useCallback(
+		(rowPosition: number) => String(rows[rowPosition]?.index ?? ''),
+		[rows]
+	);
+	const ignoreReachEnd = useCallback(() => {}, []);
 
-	const handleHeaderClick = useCallback((column: string) => {
-		setSort((prev) => {
-			if (prev?.column === column) {
-				return prev.direction === 'asc' ? { column, direction: 'desc' } : null;
-			}
-			return { column, direction: 'asc' };
-		});
-	}, []);
+	// A filter or search that shrinks the set can leave the open row behind.
+	const shownRow = detailRow !== null && detailRow < rows.length ? rows[detailRow] : null;
+	const detailFields = useMemo(
+		() => (shownRow ? jsonlRecordFields(shownRow.data) : []),
+		[shownRow]
+	);
+
+	const copyRowJson = useCallback(async () => {
+		if (!shownRow) return;
+		const text = JSON.stringify(shownRow.data, null, 2);
+		if (await safeClipboardWrite(text)) flashCopiedToClipboard(text);
+	}, [shownRow]);
 
 	return (
-		<div style={{ padding: '16px' }}>
-			{/* Sized to the table, not clipped to it: the content area above is
-			    the scroller, so the border has to grow with a wide table. */}
-			<div
-				className="w-max min-w-full rounded"
-				style={{ border: `1px solid ${theme.colors.border}` }}
-			>
-				<table
-					className="w-full"
-					style={{
-						borderCollapse: 'collapse',
-						fontSize: '1em',
-					}}
-				>
-					<thead>
-						<tr>
-							<th
-								style={{
-									padding: '8px 12px',
-									textAlign: 'right',
-									backgroundColor: theme.colors.bgActivity,
-									borderBottom: `2px solid ${theme.colors.border}`,
-									borderRight: `1px solid ${theme.colors.border}`,
-									color: theme.colors.textDim,
-									fontWeight: 'normal',
-									fontSize: '0.85em',
-									position: 'sticky',
-									top: 0,
-									userSelect: 'none',
-									minWidth: '48px',
-									zIndex: 1,
-								}}
-							>
-								#
-							</th>
-							{columns.map((col, i) => (
-								<th
-									key={col}
-									onClick={() => handleHeaderClick(col)}
-									style={{
-										padding: '8px 12px',
-										textAlign: numericColumns.has(col) ? 'right' : 'left',
-										backgroundColor:
-											sort?.column === col ? theme.colors.accent + '20' : theme.colors.bgActivity,
-										borderBottom: `2px solid ${theme.colors.border}`,
-										borderRight:
-											i < columns.length - 1 ? `1px solid ${theme.colors.border}` : undefined,
-										color: theme.colors.textMain,
-										fontWeight: 600,
-										cursor: 'pointer',
-										position: 'sticky',
-										top: 0,
-										userSelect: 'none',
-										whiteSpace: 'nowrap',
-										zIndex: 1,
-									}}
-								>
-									<span className="inline-flex items-center gap-1">
-										{col}
-										{sort?.column === col &&
-											(sort.direction === 'asc' ? (
-												<ChevronUp
-													className="w-3 h-3 inline-block"
-													style={{ color: theme.colors.accent }}
-												/>
-											) : (
-												<ChevronDown
-													className="w-3 h-3 inline-block"
-													style={{ color: theme.colors.accent }}
-												/>
-											))}
-									</span>
-								</th>
-							))}
-						</tr>
-					</thead>
-					<tbody>
-						{sortedLines.map((fl, rowIdx) => {
-							const data = getDisplayData(fl);
-							const isObj = data !== null && typeof data === 'object' && !Array.isArray(data);
-							const record = isObj ? (data as Record<string, unknown>) : null;
-							const isExpanded = expandedLine === fl.line.index;
-
-							return (
-								// Fragment carries the key - when .map() returns a
-								// fragment, React inspects the fragment for the key, not
-								// the inner elements. The previous shorthand `<>` had
-								// no key slot, so React fell back to index keys and
-								// warned in dev.
-								<Fragment key={fl.line.index}>
-									<tr
-										onClick={() => onRowClick(fl.line.index)}
-										style={{
-											backgroundColor:
-												rowIdx % 2 === 0 ? 'transparent' : theme.colors.bgActivity + '60',
-											cursor: 'pointer',
-										}}
-										className="hover:brightness-110 transition-[filter] duration-75"
-									>
-										<td
-											style={{
-												padding: '6px 12px',
-												textAlign: 'right',
-												borderRight: `1px solid ${theme.colors.border}`,
-												color: theme.colors.textDim,
-												fontSize: '0.85em',
-												userSelect: 'none',
-											}}
-										>
-											<span className="inline-flex items-center gap-1">
-												<span
-													className="w-3 h-3 flex items-center justify-center"
-													style={{ color: theme.colors.textDim }}
-												>
-													{isExpanded ? (
-														<ChevronDown className="w-2.5 h-2.5" />
-													) : (
-														<ChevronRight className="w-2.5 h-2.5" />
-													)}
-												</span>
-												{fl.line.index}
-											</span>
-										</td>
-										{columns.map((col, colIdx) => {
-											const val = record ? record[col] : null;
-											const cellText = formatCellValue(val);
-											const isNested = val !== null && typeof val === 'object';
-											return (
-												<td
-													key={col}
-													style={{
-														padding: '6px 12px',
-														textAlign: numericColumns.has(col) ? 'right' : 'left',
-														borderRight:
-															colIdx < columns.length - 1
-																? `1px solid ${theme.colors.border}`
-																: undefined,
-														color: isNested
-															? theme.colors.textDim
-															: val === null || val === undefined
-																? theme.colors.textDim
-																: theme.colors.textMain,
-														whiteSpace: 'nowrap',
-														maxWidth: '400px',
-														overflow: 'hidden',
-														textOverflow: 'ellipsis',
-														fontStyle: isNested ? 'italic' : undefined,
-													}}
-													title={cellText}
-												>
-													{cellText || '\u00A0'}
-												</td>
-											);
-										})}
-									</tr>
-									{isExpanded && (
-										<tr>
-											<td
-												colSpan={columns.length + 1}
-												style={{
-													padding: '8px 16px 12px 56px',
-													backgroundColor: theme.colors.bgActivity + '30',
-												}}
-											>
-												<CollapsibleJsonViewer
-													data={data}
-													theme={theme}
-													initialExpandLevel={3}
-													maxStringLength={200}
-												/>
-											</td>
-										</tr>
-									)}
-								</Fragment>
-							);
-						})}
-					</tbody>
-				</table>
-			</div>
-		</div>
+		<>
+			<DataGrid
+				columns={gridColumns}
+				rowCount={rows.length}
+				getCell={getCell}
+				getRowLabel={getRowLabel}
+				gutterTitle="Line number in the file"
+				theme={theme}
+				sort={sort}
+				onSortChange={setSort}
+				onOpenRow={setDetailRow}
+				onReachEnd={ignoreReachEnd}
+				loadingMore={false}
+				scrollerDataAttribute={PREVIEW_SCROLLER_ATTR}
+				testIdPrefix="jsonl"
+			/>
+			{shownRow && detailRow !== null && (
+				<RecordDetailModal
+					fields={detailFields}
+					index={detailRow}
+					total={rows.length}
+					onNavigate={(next) => setDetailRow(Math.max(0, Math.min(next, rows.length - 1)))}
+					onClose={() => setDetailRow(null)}
+					theme={theme}
+					priority={MODAL_PRIORITIES.TABLE_ROW_DETAIL}
+					resizeKey="jsonl-row-detail"
+					testIdPrefix="jsonl-row-detail"
+					headerActions={
+						<GhostIconButton
+							onClick={() => void copyRowJson()}
+							title="Copy this line as JSON"
+							ariaLabel="Copy this line as JSON"
+							color={theme.colors.textDim}
+							testId="jsonl-row-detail-copy-json"
+						>
+							<Copy className="w-4 h-4" />
+						</GhostIconButton>
+					}
+				/>
+			)}
+		</>
 	);
 });
 JsonlTable.displayName = 'JsonlTable';
@@ -554,55 +498,6 @@ export const SYNTAX_EXAMPLES = [
 	{ expr: '.tags | unique', desc: 'Deduplicate array' },
 ];
 
-// ── View mode toggle ─────────────────────────────────────────────────────────
-
-function ViewModeToggle({
-	mode,
-	onToggle,
-	isTabular,
-	theme,
-}: {
-	mode: ViewMode;
-	onToggle: (m: ViewMode) => void;
-	isTabular: boolean;
-	theme: Theme;
-}) {
-	return (
-		<div
-			className="flex items-center rounded-md overflow-hidden"
-			style={{ border: `1px solid ${theme.colors.border}` }}
-		>
-			<button
-				onClick={() => onToggle('tree')}
-				className="flex items-center gap-1 px-2 py-1 text-xs transition-colors"
-				style={{
-					backgroundColor: mode === 'tree' ? theme.colors.accent + '20' : 'transparent',
-					color: mode === 'tree' ? theme.colors.accent : theme.colors.textDim,
-					borderRight: `1px solid ${theme.colors.border}`,
-				}}
-				title="Tree view"
-			>
-				<List className="w-3 h-3" />
-				Tree
-			</button>
-			<button
-				onClick={() => onToggle('table')}
-				className="flex items-center gap-1 px-2 py-1 text-xs transition-colors"
-				style={{
-					backgroundColor: mode === 'table' ? theme.colors.accent + '20' : 'transparent',
-					color: mode === 'table' ? theme.colors.accent : theme.colors.textDim,
-					opacity: isTabular ? 1 : 0.4,
-				}}
-				title={isTabular ? 'Table view' : 'Table view (rows lack shared structure)'}
-				disabled={!isTabular}
-			>
-				<Table2 className="w-3 h-3" />
-				Table
-			</button>
-		</div>
-	);
-}
-
 // ── Main component ───────────────────────────────────────────────────────────
 
 export function JsonlViewer({
@@ -615,7 +510,6 @@ export function JsonlViewer({
 	onJqError,
 }: JsonlViewerProps) {
 	const [expandedLines, setExpandedLines] = useState<Set<number>>(new Set());
-	const [expandedTableLine, setExpandedTableLine] = useState<number | null>(null);
 	const [viewModeOverride, setViewModeOverride] = useState<ViewMode | null>(null);
 
 	const debouncedFilter = useDebouncedValue(jqFilter ?? '', FILTER_DEBOUNCE_MS);
@@ -666,12 +560,29 @@ export function JsonlViewer({
 	const schema = useMemo(() => detectSchema(textSearchFiltered), [textSearchFiltered]);
 
 	// Default to table when rows have shared structure
-	const viewMode = viewModeOverride ?? (schema.isTabular ? 'table' : 'tree');
+	// A table chosen earlier gives way to the tree while the lines lack shared
+	// structure (its segment is disabled then), and comes back with it.
+	const viewMode: ViewMode = !schema.isTabular ? 'tree' : (viewModeOverride ?? 'table');
 
-	const isTruncated = textSearchFiltered.length > MAX_DISPLAY_LINES;
+	// Only the tree view is capped; the table is virtualized.
+	const isTruncated = viewMode === 'tree' && textSearchFiltered.length > MAX_DISPLAY_LINES;
 	const displayLines = isTruncated
 		? textSearchFiltered.slice(0, MAX_DISPLAY_LINES)
 		: textSearchFiltered;
+
+	const viewModeOptions = useMemo(
+		(): SegmentedOption<ViewMode>[] => [
+			{ value: 'tree', label: 'Tree', title: 'Tree view', icon: <List className="w-3 h-3" /> },
+			{
+				value: 'table',
+				label: 'Table',
+				title: schema.isTabular ? 'Table view' : 'Table view (rows lack shared structure)',
+				icon: <Table2 className="w-3 h-3" />,
+				disabled: !schema.isTabular,
+			},
+		],
+		[schema.isTabular]
+	);
 
 	// Report match count for text search
 	useEffect(() => {
@@ -690,10 +601,6 @@ export function JsonlViewer({
 		});
 	}, []);
 
-	const toggleTableRow = useCallback((lineIndex: number) => {
-		setExpandedTableLine((prev) => (prev === lineIndex ? null : lineIndex));
-	}, []);
-
 	const expandAll = useCallback(() => {
 		setExpandedLines(
 			new Set(displayLines.filter((fl) => !fl.line.error).map((fl) => fl.line.index))
@@ -702,7 +609,6 @@ export function JsonlViewer({
 
 	const collapseAll = useCallback(() => {
 		setExpandedLines(new Set());
-		setExpandedTableLine(null);
 	}, []);
 
 	return (
@@ -728,12 +634,13 @@ export function JsonlViewer({
 				</span>
 				<div className="flex-1" />
 
-				{/* View mode toggle */}
-				<ViewModeToggle
-					mode={viewMode}
-					onToggle={setViewModeOverride}
-					isTabular={schema.isTabular}
+				<SegmentedControl
+					value={viewMode}
+					onChange={setViewModeOverride}
+					options={viewModeOptions}
 					theme={theme}
+					ariaLabel="Show the lines as a tree or a table"
+					testId="jsonl-view-mode"
 				/>
 
 				{/* Expand/Collapse (tree mode only) */}
@@ -764,7 +671,7 @@ export function JsonlViewer({
 			{/* Truncation warning */}
 			{isTruncated && (
 				<div
-					className="flex-shrink-0 px-4 py-2 flex items-center gap-2 text-sm"
+					className="flex-shrink-0 px-3 py-2 flex items-center gap-2 text-sm"
 					style={{
 						backgroundColor: theme.colors.warning + '20',
 						border: `1px solid ${theme.colors.warning}40`,
@@ -777,30 +684,25 @@ export function JsonlViewer({
 				</div>
 			)}
 
-			{/* Content area. It scrolls on both axes, so the table header (sticky
-			    top) pins here instead of to a horizontal-only wrapper that never
-			    scrolls vertically. */}
-			<div
-				className="flex-1 min-h-0 overflow-auto scrollbar-thin"
-				{...{ [PREVIEW_SCROLLER_ATTR]: true }}
-			>
-				{displayLines.length === 0 ? (
-					<div
-						className="flex items-center justify-center h-32 text-sm"
-						style={{ color: theme.colors.textDim }}
-					>
-						{debouncedFilter.trim() ? 'No lines match filter' : 'Empty JSONL file'}
-					</div>
-				) : viewMode === 'table' ? (
-					<JsonlTable
-						lines={displayLines}
-						columns={schema.columns}
-						theme={theme}
-						onRowClick={toggleTableRow}
-						expandedLine={expandedTableLine}
-					/>
-				) : (
-					displayLines.map((fl) => (
+			{/* Content area. The table view is its own scroller (the grid, which
+			    pins its header); the tree view scrolls here. */}
+			{displayLines.length === 0 ? (
+				<div
+					className="flex items-center justify-center h-32 text-sm"
+					style={{ color: theme.colors.textDim }}
+				>
+					{debouncedFilter.trim() ? 'No lines match filter' : 'Empty JSONL file'}
+				</div>
+			) : viewMode === 'table' ? (
+				<div className="flex-1 min-h-0">
+					<JsonlTable lines={displayLines} columns={schema.columns} theme={theme} />
+				</div>
+			) : (
+				<div
+					className="flex-1 min-h-0 overflow-auto scrollbar-thin"
+					{...{ [PREVIEW_SCROLLER_ATTR]: true }}
+				>
+					{displayLines.map((fl) => (
 						<JsonlRow
 							key={fl.line.index}
 							filteredLine={fl}
@@ -808,9 +710,9 @@ export function JsonlViewer({
 							isExpanded={expandedLines.has(fl.line.index)}
 							onToggle={() => toggleLine(fl.line.index)}
 						/>
-					))
-				)}
-			</div>
+					))}
+				</div>
+			)}
 		</div>
 	);
 }
