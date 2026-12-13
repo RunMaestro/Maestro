@@ -79,6 +79,37 @@ let broadcastSink:
 
 let bridgeSubscribersCheck: (() => boolean) | null = null;
 let bridgeSkipRecorder: ((audience: BridgeAudience) => void) | null = null;
+const connectedClientsListeners = new Set<(hasConnectedClients: boolean) => void>();
+let uninstallConnectedClientsListener: (() => void) | null = null;
+let lastNotifiedBridgeConnectedClients = false;
+
+function notifyConnectedClientsListeners(hasConnectedClients: boolean): void {
+	if (hasConnectedClients === lastNotifiedBridgeConnectedClients) return;
+	lastNotifiedBridgeConnectedClients = hasConnectedClients;
+	for (const listener of [...connectedClientsListeners]) {
+		try {
+			listener(hasConnectedClients);
+		} catch (err) {
+			logger.warn(
+				`bridge connected-clients listener failed: ${(err as Error).message}`,
+				LOG_CONTEXT
+			);
+		}
+	}
+}
+
+/**
+ * Subscribe to live connected WebSocket client transitions (0 <-> >0),
+ * independent of the post-disconnect replay grace window.
+ */
+export function onBridgeConnectedClientsChanged(
+	listener: (hasConnectedClients: boolean) => void
+): () => void {
+	connectedClientsListeners.add(listener);
+	return () => {
+		connectedClientsListeners.delete(listener);
+	};
+}
 
 interface SessionBridge {
 	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
@@ -111,6 +142,12 @@ export function hasBridgeSubscribers(): boolean {
 export function installWebContentsBridgeHook(broadcastService: BroadcastService): void {
 	bridgeSubscribersCheck = () => broadcastService.hasActiveOrResumableClients?.() ?? true;
 	bridgeSkipRecorder = (audience) => broadcastService.recordSkippedBroadcast?.(audience, true);
+	uninstallConnectedClientsListener?.();
+	uninstallConnectedClientsListener =
+		broadcastService.onConnectedClientsChanged?.((hasConnectedClients) => {
+			notifyConnectedClientsListeners(hasConnectedClients);
+		}) ?? null;
+	notifyConnectedClientsListeners(broadcastService.hasConnectedClients?.() ?? false);
 	broadcastSink = (channel, args, sparseArgs, audience) => {
 		const frame = {
 			type: 'bridge.event',
@@ -149,6 +186,9 @@ export function uninstallWebContentsBridgeHook(): void {
 	bridgeSubscribersCheck = null;
 	bridgeSkipRecorder = null;
 	sessionBridge = null;
+	uninstallConnectedClientsListener?.();
+	uninstallConnectedClientsListener = null;
+	notifyConnectedClientsListeners(false);
 }
 
 /**

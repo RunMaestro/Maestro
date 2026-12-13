@@ -953,6 +953,10 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 	const handleSummarizeAndContinue = onSummarizeAndContinue
 		? handleSummarizeAndContinueCallback
 		: undefined;
+	const handleTerminalFileSavedCallback = React.useCallback(() => {
+		void refreshFileTree?.(activeSession.id);
+	}, [refreshFileTree, activeSession.id]);
+	const handleTerminalFileSaved = refreshFileTree ? handleTerminalFileSavedCallback : undefined;
 
 	return (
 		/* Content area: Show FilePreview when file tab is active, otherwise show terminal output */
@@ -1190,9 +1194,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								projectRoot={activeSession.fullPath}
 								onFileClick={onFileClick}
 								onShowErrorDetails={onShowAgentErrorModal}
-								onFileSaved={
-									refreshFileTree ? () => refreshFileTree?.(activeSession.id) : undefined
-								}
+								onFileSaved={handleTerminalFileSaved}
 								userMessageAlignment={userMessageAlignment}
 								onOpenInTab={onOpenSavedFileInTab}
 								ghCliAvailable={ghCliAvailable}

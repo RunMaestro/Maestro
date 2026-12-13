@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { spawnSync } from 'child_process';
+import { EventEmitter } from 'events';
+import { PassThrough, Readable } from 'stream';
+import { spawnSync, type ChildProcess } from 'child_process';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -26,6 +28,16 @@ import {
 	listDirWithStatsRemote,
 	bulkStatFileInSubdirsRemote,
 	listTreeRemote,
+	listTreeBatchRemote,
+	parseListTreeBatchOutput,
+	extractTarStreamSafely,
+	downloadDirTarRemote,
+	uploadDirTarRemote,
+	killChildQuietly,
+	TarSecurityError,
+	TarBudgetError,
+	TarManifestMismatchError,
+	TarHardLinkUnsupportedError,
 	treeTotalsRemote,
 	caseFoldedFindGlob,
 	strictListingFailure,
@@ -33,6 +45,7 @@ import {
 	__resetHostLimitersForTest,
 	__resetGitignoreCacheForTest,
 	type RemoteFsDeps,
+	type TarTransferDeps,
 } from '../../../main/utils/remote-fs';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { describeSshUnreachable, isSshConnectionFailure } from '../../../shared/sshConnection';
@@ -3582,5 +3595,780 @@ describe('strictListingFailure', () => {
 	it('cuts a long hostile name to a readable length', () => {
 		const message = strictListingFailure(`find: './${'x'.repeat(5000)}': Permission denied`, '/r');
 		expect(message!.length).toBeLessThan(400);
+	});
+});
+
+/** Build a valid 512-byte POSIX USTAR header + optional payload + padding. */
+function makeTarEntry(options: {
+	name: string;
+	typeFlag?: string;
+	content?: Buffer;
+	prefix?: string;
+}): Buffer {
+	const header = Buffer.alloc(512, 0);
+	const content = options.content ?? Buffer.alloc(0);
+	const typeFlag = options.typeFlag ?? '0';
+
+	header.write(options.name, 0, Math.min(Buffer.byteLength(options.name), 100), 'utf8');
+	header.write('0000644\0', 100, 8, 'ascii');
+	header.write('0000000\0', 108, 8, 'ascii');
+	header.write('0000000\0', 116, 8, 'ascii');
+	header.write(`${content.length.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+	header.write('00000000000\0', 136, 12, 'ascii');
+	header.fill(0x20, 148, 156);
+	header[156] = typeFlag.charCodeAt(0);
+	header.write('ustar\0', 257, 6, 'ascii');
+	header.write('00', 263, 2, 'ascii');
+	if (options.prefix) {
+		header.write(options.prefix, 345, Math.min(Buffer.byteLength(options.prefix), 155), 'utf8');
+	}
+
+	let sum = 0;
+	for (let i = 0; i < 512; i++) sum += header[i];
+	header.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+
+	const padLen = (512 - (content.length % 512)) % 512;
+	return Buffer.concat([header, content, Buffer.alloc(padLen, 0)]);
+}
+
+function makeTarArchive(entries: Buffer[]): Buffer {
+	return Buffer.concat([...entries, Buffer.alloc(1024, 0)]);
+}
+
+function makePaxHeaderEntry(records: Record<string, string>): Buffer {
+	const parts: Buffer[] = [];
+	for (const [key, value] of Object.entries(records)) {
+		const body = ` ${key}=${value}\n`;
+		let len = Buffer.byteLength(body, 'utf8') + 1;
+		while (String(len).length + Buffer.byteLength(body, 'utf8') !== len) {
+			len = String(len).length + Buffer.byteLength(body, 'utf8');
+		}
+		parts.push(Buffer.from(`${len}${body}`, 'utf8'));
+	}
+	return makeTarEntry({
+		name: 'PaxHeader/entry',
+		typeFlag: 'x',
+		content: Buffer.concat(parts),
+	});
+}
+
+describe('listTreeBatchRemote', () => {
+	const sshConfig: SshRemoteConfig = {
+		id: 'batch-remote',
+		name: 'Batch Remote',
+		host: 'dev.example.com',
+		port: 22,
+		username: 'alice',
+		privateKeyPath: '/home/alice/.ssh/id_ed25519',
+		enabled: true,
+	};
+
+	it('lists multiple directories in one SSH invocation with spaces, quotes, tabs, newlines, and missing-dir isolation', async () => {
+		let capturedCmd = '';
+		const execSsh = vi.fn(async (_cmd: string, args: string[]): Promise<ExecResult> => {
+			capturedCmd = args[args.length - 1];
+			// Extract the per-call random sentinel from the generated remote script.
+			const sentinelMatch = /(__MAESTRO_BATCH_[0-9a-f]+__)/.exec(capturedCmd);
+			expect(sentinelMatch).not.toBeNull();
+			const sentinel = sentinelMatch![1];
+
+			const b64 = (p: string) => Buffer.from(p, 'utf8').toString('base64');
+			const stdout = [
+				sentinel,
+				'H',
+				'0',
+				b64('/srv/proj/a'),
+				'OK',
+				'D\t./sub dir',
+				'F\t./file with spaces.ts',
+				'F\t./quote\'s "and"\ttab\nnewline.txt',
+				sentinel,
+				'H',
+				'1',
+				b64('/srv/proj/missing'),
+				'ERR',
+				sentinel,
+				'H',
+				'2',
+				b64('/srv/proj/.maestro/playbooks'),
+				'OK',
+				'F\t./one.md',
+				'F\t./two.md',
+				'F\t./three.md',
+				'',
+			].join('\0');
+
+			return { stdout, stderr: '', exitCode: 0 };
+		});
+
+		const deps: RemoteFsDeps = {
+			execSsh,
+			buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+		};
+
+		const result = await listTreeBatchRemote(
+			[
+				{ rootPath: '/srv/proj/a', options: { maxDepth: 1, ignorePatterns: ['node_modules'] } },
+				{ rootPath: '/srv/proj/missing', options: { maxDepth: 1 } },
+				{ rootPath: '/srv/proj/.maestro/playbooks', options: { maxDepth: 1, maxFiles: 2 } },
+			],
+			sshConfig,
+			deps
+		);
+
+		expect(execSsh).toHaveBeenCalledTimes(1);
+		expect(result.success).toBe(true);
+		expect(result.data).toHaveLength(3);
+
+		// First dir: preserves spaces, quotes, tabs, and newlines inside filenames.
+		expect(result.data![0]).toEqual({
+			success: true,
+			data: {
+				directories: ['sub dir'],
+				files: ['file with spaces.ts', 'quote\'s "and"\ttab\nnewline.txt'],
+				truncated: false,
+			},
+		});
+
+		// Second dir: failed in isolation without affecting siblings.
+		expect(result.data![1].success).toBe(false);
+		expect(result.data![1].error).toContain('/srv/proj/missing');
+
+		// Third dir: enforces maxFiles truncation cleanly.
+		expect(result.data![2]).toEqual({
+			success: true,
+			data: {
+				directories: [],
+				files: ['one.md', 'two.md'],
+				truncated: true,
+			},
+		});
+	});
+
+	it('returns empty array without spawning SSH when given no entries', async () => {
+		const execSsh = vi.fn();
+		const res = await listTreeBatchRemote([], sshConfig, {
+			execSsh,
+			buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+		});
+		expect(res).toEqual({ success: true, data: [] });
+		expect(execSsh).not.toHaveBeenCalled();
+	});
+
+	it('rejects frames whose base64 path header does not match the requested path', () => {
+		const sentinel = '__MAESTRO_BATCH_TEST__';
+		const wrongPathB64 = Buffer.from('/srv/other', 'utf8').toString('base64');
+		const stdout = [sentinel, 'H', '0', wrongPathB64, 'OK', 'F\t./a.ts', ''].join('\0');
+		const parsed = parseListTreeBatchOutput(stdout, sentinel, [{ rootPath: '/srv/expected' }]);
+		expect(parsed).toHaveLength(1);
+		expect(parsed[0].success).toBe(false);
+	});
+
+	it('rejects non-integer, negative, out-of-range, and string maxDepth without executing SSH', async () => {
+		const execSsh = vi.fn();
+		const deps: RemoteFsDeps = {
+			execSsh,
+			buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+		};
+		const invalidDepths: unknown[] = [
+			'1; id',
+			'5 && rm -rf /',
+			-1,
+			1.5,
+			Number.NaN,
+			Number.POSITIVE_INFINITY,
+			101,
+			null,
+		];
+
+		for (const badDepth of invalidDepths) {
+			await expect(
+				listTreeBatchRemote(
+					[{ rootPath: '/srv/proj', options: { maxDepth: badDepth as number } }],
+					sshConfig,
+					deps
+				)
+			).rejects.toThrow(RangeError);
+			await expect(
+				listTreeRemote('/srv/proj', { maxDepth: badDepth as number }, sshConfig, deps)
+			).rejects.toThrow(RangeError);
+			await expect(
+				treeTotalsRemote('/srv/proj', { maxDepth: badDepth as number }, sshConfig, deps)
+			).rejects.toThrow(RangeError);
+		}
+
+		expect(execSsh).not.toHaveBeenCalled();
+	});
+});
+
+describe('streaming tar folder transfers', () => {
+	const sshConfig: SshRemoteConfig = {
+		id: 'tar-remote',
+		name: 'Tar Remote',
+		host: 'dev.example.com',
+		port: 22,
+		username: 'alice',
+		privateKeyPath: '/home/alice/.ssh/id_ed25519',
+		enabled: true,
+	};
+
+	let tempDir: string;
+
+	beforeEach(() => {
+		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-tar-test-'));
+	});
+
+	afterEach(() => {
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	describe('extractTarStreamSafely', () => {
+		it('extracts regular files, nested directories, binary bytes, and PAX long paths safely', async () => {
+			const binaryPayload = Buffer.from([0x00, 0xff, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+			const longSubdir = 'nested/' + 'segment-'.repeat(16) + 'end';
+			const archive = makeTarArchive([
+				makeTarEntry({ name: './', typeFlag: '5' }),
+				makeTarEntry({ name: './sub/', typeFlag: '5' }),
+				makeTarEntry({ name: './sub/hello.txt', content: Buffer.from('hello world', 'utf8') }),
+				makeTarEntry({ name: './img.bin', content: binaryPayload }),
+				makePaxHeaderEntry({ path: `./${longSubdir}/deep.txt` }),
+				makeTarEntry({ name: 'truncated', content: Buffer.from('deep-content', 'utf8') }),
+			]);
+
+			const result = await extractTarStreamSafely(Readable.from([archive]), tempDir, {
+				maxFiles: 100,
+				maxDepth: 16,
+				maxFileBytes: 1024 * 1024,
+				maxTotalBytes: 10 * 1024 * 1024,
+			});
+
+			expect(result.fileCount).toBe(3);
+			expect(fs.readFileSync(path.join(tempDir, 'sub', 'hello.txt'), 'utf8')).toBe('hello world');
+			expect(fs.readFileSync(path.join(tempDir, 'img.bin'))).toEqual(binaryPayload);
+			expect(
+				fs.readFileSync(path.join(tempDir, ...longSubdir.split('/'), 'deep.txt'), 'utf8')
+			).toBe('deep-content');
+		});
+
+		it('rejects path traversal (..) and absolute paths before writing anything', async () => {
+			for (const hostilePath of ['../escape.txt', 'a/../../escape.txt', '/etc/passwd']) {
+				const archive = makeTarArchive([
+					makeTarEntry({ name: hostilePath, content: Buffer.from('pwned') }),
+				]);
+				await expect(
+					extractTarStreamSafely(Readable.from([archive]), tempDir, {
+						maxFiles: 100,
+						maxDepth: 16,
+						maxFileBytes: 1024,
+						maxTotalBytes: 4096,
+					})
+				).rejects.toThrow(TarSecurityError);
+			}
+			expect(fs.readdirSync(tempDir)).toEqual([]);
+		});
+
+		it('rejects symlinks as fatal TarSecurityError and hard links as fallback-eligible TarHardLinkUnsupportedError', async () => {
+			const symlinkArchive = makeTarArchive([
+				makeTarEntry({ name: 'evil-symlink', typeFlag: '2' }),
+			]);
+			await expect(
+				extractTarStreamSafely(Readable.from([symlinkArchive]), tempDir, {
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+				})
+			).rejects.toThrow(TarSecurityError);
+
+			const hardLinkArchive = makeTarArchive([
+				makeTarEntry({ name: 'hard-linked-file', typeFlag: '1' }),
+			]);
+			await expect(
+				extractTarStreamSafely(Readable.from([hardLinkArchive]), tempDir, {
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+				})
+			).rejects.toThrow(TarHardLinkUnsupportedError);
+		});
+
+		it('rejects archives missing a listed file, containing an unexpected file, or duplicating a file when expectedFiles is provided', async () => {
+			const expectedFiles = new Set(['a.txt', 'dir/b.txt']);
+
+			const missingFileArchive = makeTarArchive([
+				makeTarEntry({ name: './a.txt', content: Buffer.from('alpha', 'utf8') }),
+			]);
+			await expect(
+				extractTarStreamSafely(Readable.from([missingFileArchive]), tempDir, {
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+					expectedFiles,
+				})
+			).rejects.toThrow(TarManifestMismatchError);
+
+			const extraFileArchive = makeTarArchive([
+				makeTarEntry({ name: './a.txt', content: Buffer.from('alpha', 'utf8') }),
+				makeTarEntry({ name: './dir/b.txt', content: Buffer.from('beta', 'utf8') }),
+				makeTarEntry({ name: './unexpected.txt', content: Buffer.from('extra', 'utf8') }),
+			]);
+			await expect(
+				extractTarStreamSafely(Readable.from([extraFileArchive]), tempDir, {
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+					expectedFiles,
+				})
+			).rejects.toThrow(TarManifestMismatchError);
+			expect(fs.existsSync(path.join(tempDir, 'unexpected.txt'))).toBe(false);
+
+			const duplicateFileArchive = makeTarArchive([
+				makeTarEntry({ name: './a.txt', content: Buffer.from('alpha', 'utf8') }),
+				makeTarEntry({ name: './a.txt', content: Buffer.from('alpha-2', 'utf8') }),
+				makeTarEntry({ name: './dir/b.txt', content: Buffer.from('beta', 'utf8') }),
+			]);
+			await expect(
+				extractTarStreamSafely(Readable.from([duplicateFileArchive]), tempDir, {
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+					expectedFiles,
+				})
+			).rejects.toThrow(TarManifestMismatchError);
+		});
+
+		it('enforces per-file and total byte budgets while streaming', async () => {
+			const archive = makeTarArchive([
+				makeTarEntry({ name: 'big.bin', content: Buffer.alloc(2048, 0x41) }),
+			]);
+			await expect(
+				extractTarStreamSafely(Readable.from([archive]), tempDir, {
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+				})
+			).rejects.toThrow(TarBudgetError);
+			expect(fs.existsSync(path.join(tempDir, 'big.bin'))).toBe(false);
+		});
+	});
+
+	describe('downloadDirTarRemote', () => {
+		it('streams a remote folder over one SSH pipe and respects ControlMaster args', async () => {
+			const archive = makeTarArchive([
+				makeTarEntry({ name: './a.txt', content: Buffer.from('alpha', 'utf8') }),
+				makeTarEntry({ name: './dir/b.txt', content: Buffer.from('beta', 'utf8') }),
+			]);
+			let capturedArgs: string[] = [];
+
+			const mockSpawn = vi.fn((_cmd: string, args: string[]) => {
+				capturedArgs = args;
+				const child = new EventEmitter() as unknown as ChildProcess;
+				const stdout = new PassThrough();
+				const stderr = new PassThrough();
+				(child as any).stdout = stdout;
+				(child as any).stderr = stderr;
+				(child as any).kill = vi.fn();
+				(child as any).exitCode = null;
+				queueMicrotask(() => {
+					stdout.end(archive);
+					stderr.end();
+					(child as any).exitCode = 0;
+					child.emit('close', 0);
+				});
+				return child;
+			}) as unknown as TarTransferDeps['spawn'];
+
+			const res = await downloadDirTarRemote(
+				'/srv/folder',
+				tempDir,
+				sshConfig,
+				{
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024 * 1024,
+					maxTotalBytes: 10 * 1024 * 1024,
+				},
+				{
+					spawn: mockSpawn,
+					resolveSshPath: async () => 'ssh',
+					buildSshArgs: () => ['-T', '-p', '22', 'alice@dev.example.com'],
+					resolveControlPath: async () => '/tmp/cm-sock',
+				}
+			);
+
+			expect(res).toEqual({
+				success: true,
+				fileCount: 2,
+				extractedFiles: ['a.txt', 'dir/b.txt'],
+			});
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			expect(capturedArgs).toContain('ControlPath=/tmp/cm-sock');
+			expect(fs.readFileSync(path.join(tempDir, 'a.txt'), 'utf8')).toBe('alpha');
+			expect(fs.readFileSync(path.join(tempDir, 'dir', 'b.txt'), 'utf8')).toBe('beta');
+		});
+
+		it('returns fallback: true when remote tar is unavailable (exit 127)', async () => {
+			const mockSpawn = vi.fn(() => {
+				const child = new EventEmitter() as unknown as ChildProcess;
+				const stdout = new PassThrough();
+				const stderr = new PassThrough();
+				(child as any).stdout = stdout;
+				(child as any).stderr = stderr;
+				(child as any).kill = vi.fn();
+				(child as any).exitCode = null;
+				queueMicrotask(() => {
+					stdout.end();
+					stderr.end('tar: not found');
+					(child as any).exitCode = 127;
+					child.emit('close', 127);
+				});
+				return child;
+			}) as unknown as TarTransferDeps['spawn'];
+
+			const res = await downloadDirTarRemote(
+				'/srv/folder',
+				tempDir,
+				sshConfig,
+				{
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+				},
+				{
+					spawn: mockSpawn,
+					resolveSshPath: async () => 'ssh',
+					buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+					resolveControlPath: async () => undefined,
+				}
+			);
+
+			expect(res.success).toBe(false);
+			expect(res.fallback).toBe(true);
+		});
+
+		it('returns fallback: false when remote archive attempts path traversal', async () => {
+			const archive = makeTarArchive([
+				makeTarEntry({ name: '../../etc/evil', content: Buffer.from('x') }),
+			]);
+			const mockSpawn = vi.fn(() => {
+				const child = new EventEmitter() as unknown as ChildProcess;
+				const stdout = new PassThrough();
+				const stderr = new PassThrough();
+				(child as any).stdout = stdout;
+				(child as any).stderr = stderr;
+				(child as any).kill = vi.fn();
+				(child as any).exitCode = null;
+				queueMicrotask(() => {
+					stdout.end(archive);
+					stderr.end();
+					(child as any).exitCode = 0;
+					child.emit('close', 0);
+				});
+				return child;
+			}) as unknown as TarTransferDeps['spawn'];
+
+			const res = await downloadDirTarRemote(
+				'/srv/folder',
+				tempDir,
+				sshConfig,
+				{
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+				},
+				{
+					spawn: mockSpawn,
+					resolveSshPath: async () => 'ssh',
+					buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+					resolveControlPath: async () => undefined,
+				}
+			);
+
+			expect(res.success).toBe(false);
+			expect(res.fallback).toBe(false);
+			expect(res.error).toContain('outside the folder');
+		});
+
+		it('returns fallback: true for hard links (type 1) while keeping symlinks (type 2) fatal (fallback: false)', async () => {
+			const runWithArchive = async (archive: Buffer) => {
+				const mockSpawn = vi.fn(() => {
+					const child = new EventEmitter() as unknown as ChildProcess;
+					const stdout = new PassThrough();
+					const stderr = new PassThrough();
+					(child as any).stdout = stdout;
+					(child as any).stderr = stderr;
+					(child as any).kill = vi.fn();
+					(child as any).exitCode = null;
+					queueMicrotask(() => {
+						stdout.end(archive);
+						stderr.end();
+						(child as any).exitCode = 0;
+						child.emit('close', 0);
+					});
+					return child;
+				}) as unknown as TarTransferDeps['spawn'];
+
+				return downloadDirTarRemote(
+					'/srv/folder',
+					tempDir,
+					sshConfig,
+					{
+						maxFiles: 100,
+						maxDepth: 16,
+						maxFileBytes: 1024,
+						maxTotalBytes: 4096,
+					},
+					{
+						spawn: mockSpawn,
+						resolveSshPath: async () => 'ssh',
+						buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+						resolveControlPath: async () => undefined,
+					}
+				);
+			};
+
+			const hardLinkArchive = makeTarArchive([
+				makeTarEntry({ name: './a.txt', content: Buffer.from('alpha', 'utf8') }),
+				makeTarEntry({ name: './b.txt', typeFlag: '1' }),
+			]);
+			const hardLinkRes = await runWithArchive(hardLinkArchive);
+			expect(hardLinkRes.success).toBe(false);
+			expect(hardLinkRes.fallback).toBe(true);
+			expect(hardLinkRes.partialWrite).toBe(true);
+
+			const symlinkArchive = makeTarArchive([makeTarEntry({ name: './link.txt', typeFlag: '2' })]);
+			const symlinkRes = await runWithArchive(symlinkArchive);
+			expect(symlinkRes.success).toBe(false);
+			expect(symlinkRes.fallback).toBe(false);
+		});
+
+		it('returns fallback: false when extracted files do not match expectedFiles manifest', async () => {
+			const incompleteArchive = makeTarArchive([
+				makeTarEntry({ name: './a.txt', content: Buffer.from('alpha', 'utf8') }),
+			]);
+			const mockSpawn = vi.fn(() => {
+				const child = new EventEmitter() as unknown as ChildProcess;
+				const stdout = new PassThrough();
+				const stderr = new PassThrough();
+				(child as any).stdout = stdout;
+				(child as any).stderr = stderr;
+				(child as any).kill = vi.fn();
+				(child as any).exitCode = null;
+				queueMicrotask(() => {
+					stdout.end(incompleteArchive);
+					stderr.end();
+					(child as any).exitCode = 0;
+					child.emit('close', 0);
+				});
+				return child;
+			}) as unknown as TarTransferDeps['spawn'];
+
+			const res = await downloadDirTarRemote(
+				'/srv/folder',
+				tempDir,
+				sshConfig,
+				{
+					maxFiles: 100,
+					maxDepth: 16,
+					maxFileBytes: 1024,
+					maxTotalBytes: 4096,
+					expectedFiles: new Set(['a.txt', 'missing.txt']),
+				},
+				{
+					spawn: mockSpawn,
+					resolveSshPath: async () => 'ssh',
+					buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+					resolveControlPath: async () => undefined,
+				}
+			);
+
+			expect(res.success).toBe(false);
+			expect(res.fallback).toBe(false);
+			expect(res.error).toContain('missing.txt');
+		});
+
+		it('escalates from SIGTERM to SIGKILL when a timed-out child ignores SIGTERM (even after child.killed becomes true)', async () => {
+			vi.useFakeTimers();
+			try {
+				const signals: string[] = [];
+				const child = new EventEmitter() as unknown as ChildProcess;
+				const stdout = new PassThrough();
+				const stderr = new PassThrough();
+				(child as any).stdout = stdout;
+				(child as any).stderr = stderr;
+				(child as any).exitCode = null;
+				(child as any).signalCode = null;
+				(child as any).killed = false;
+				(child as any).kill = vi.fn((sig: string) => {
+					signals.push(sig);
+					// Node sets `child.killed = true` immediately on SIGTERM even if the child ignores it.
+					(child as any).killed = true;
+					if (sig === 'SIGKILL') {
+						(child as any).signalCode = 'SIGKILL';
+						stdout.end();
+						stderr.end();
+						child.emit('exit', null, 'SIGKILL');
+						child.emit('close', null, 'SIGKILL');
+					}
+					return true;
+				});
+
+				const mockSpawn = vi.fn(() => child) as unknown as TarTransferDeps['spawn'];
+				const promise = downloadDirTarRemote(
+					'/srv/hanging',
+					tempDir,
+					sshConfig,
+					{
+						maxFiles: 100,
+						maxDepth: 16,
+						maxFileBytes: 1024,
+						maxTotalBytes: 4096,
+						timeoutMs: 50,
+					},
+					{
+						spawn: mockSpawn,
+						resolveSshPath: async () => 'ssh',
+						buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+						resolveControlPath: async () => undefined,
+					}
+				);
+
+				// Advance past transfer timeout -> SIGTERM sent, child ignores it.
+				await vi.advanceTimersByTimeAsync(60);
+				expect(signals).toEqual(['SIGTERM']);
+				expect((child as any).killed).toBe(true);
+
+				// Advance past 1000ms SIGKILL escalation -> SIGKILL must fire!
+				await vi.advanceTimersByTimeAsync(1050);
+				const res = await promise;
+				expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
+				expect(res.success).toBe(false);
+				expect(res.fallback).toBe(true);
+				expect(res.error).toContain('timed out');
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('does not escalate to SIGKILL when the child exits cleanly after SIGTERM', async () => {
+			vi.useFakeTimers();
+			try {
+				const signals: string[] = [];
+				const child = new EventEmitter() as unknown as ChildProcess;
+				(child as any).exitCode = null;
+				(child as any).signalCode = null;
+				(child as any).killed = false;
+				(child as any).kill = vi.fn((sig: string) => {
+					signals.push(sig);
+					(child as any).killed = true;
+					if (sig === 'SIGTERM') {
+						setTimeout(() => {
+							(child as any).exitCode = 143;
+							child.emit('exit', 143, null);
+							child.emit('close', 143, null);
+						}, 100);
+					}
+					return true;
+				});
+
+				killChildQuietly(child);
+				await vi.advanceTimersByTimeAsync(1500);
+				expect(signals).toEqual(['SIGTERM']);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+	});
+
+	describe('uploadDirTarRemote', () => {
+		it('pipes local tar stdout into SSH remote tar stdin in one connection', async () => {
+			const receivedChunks: Buffer[] = [];
+			let sshArgsCaptured: string[] = [];
+
+			const mockSpawn = vi.fn((cmd: string, args: string[]) => {
+				const child = new EventEmitter() as unknown as ChildProcess;
+				(child as any).kill = vi.fn();
+				(child as any).exitCode = null;
+				if (cmd === 'tar') {
+					const stdout = new PassThrough();
+					const stderr = new PassThrough();
+					(child as any).stdout = stdout;
+					(child as any).stderr = stderr;
+					queueMicrotask(() => {
+						stdout.end(Buffer.from('fake-tar-payload'));
+						stderr.end();
+						(child as any).exitCode = 0;
+						child.emit('close', 0);
+					});
+				} else {
+					sshArgsCaptured = args;
+					const stdin = new PassThrough();
+					const stderr = new PassThrough();
+					(child as any).stdin = stdin;
+					(child as any).stderr = stderr;
+					stdin.on('data', (chunk: Buffer) => receivedChunks.push(chunk));
+					stdin.on('end', () => {
+						stderr.end();
+						(child as any).exitCode = 0;
+						child.emit('close', 0);
+					});
+				}
+				return child;
+			}) as unknown as TarTransferDeps['spawn'];
+
+			const res = await uploadDirTarRemote(tempDir, '/srv/dest', sshConfig, {
+				spawn: mockSpawn,
+				resolveSshPath: async () => 'ssh',
+				buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+				resolveControlPath: async () => '/tmp/cm-up',
+			});
+
+			expect(res).toEqual({ success: true });
+			expect(Buffer.concat(receivedChunks).toString('utf8')).toBe('fake-tar-payload');
+			expect(sshArgsCaptured).toContain('ControlPath=/tmp/cm-up');
+			expect(sshArgsCaptured[sshArgsCaptured.length - 1]).toContain('tar -xf - -C');
+		});
+
+		it('signals fallback: true when local tar binary is missing (ENOENT)', async () => {
+			const mockSpawn = vi.fn((cmd: string) => {
+				const child = new EventEmitter() as unknown as ChildProcess;
+				(child as any).kill = vi.fn();
+				(child as any).exitCode = null;
+				if (cmd === 'tar') {
+					(child as any).stdout = new PassThrough();
+					(child as any).stderr = new PassThrough();
+					queueMicrotask(() => {
+						child.emit('error', Object.assign(new Error('spawn tar ENOENT'), { code: 'ENOENT' }));
+					});
+				} else {
+					const stdin = new PassThrough();
+					(child as any).stdin = stdin;
+					(child as any).stderr = new PassThrough();
+					stdin.resume();
+					stdin.on('end', () => {
+						(child as any).exitCode = 0;
+						child.emit('close', 0);
+					});
+				}
+				return child;
+			}) as unknown as TarTransferDeps['spawn'];
+
+			const res = await uploadDirTarRemote(tempDir, '/srv/dest', sshConfig, {
+				spawn: mockSpawn,
+				resolveSshPath: async () => 'ssh',
+				buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+				resolveControlPath: async () => undefined,
+			});
+
+			expect(res.success).toBe(false);
+			expect(res.fallback).toBe(true);
+		});
 	});
 });

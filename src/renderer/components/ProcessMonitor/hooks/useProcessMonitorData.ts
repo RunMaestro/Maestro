@@ -31,7 +31,9 @@ export function useProcessMonitorData(): UseProcessMonitorDataResult {
 			setIsRefreshing(true);
 		}
 		try {
-			const processes = await window.maestro.process.getActiveProcesses();
+			const processes = showRefresh
+				? await window.maestro.process.getActiveProcesses({ bypassCache: true })
+				: await window.maestro.process.getActiveProcesses();
 			setActiveProcesses(processes);
 		} catch (error) {
 			logger.error('Failed to fetch active processes:', undefined, error);
@@ -55,7 +57,9 @@ export function useProcessMonitorData(): UseProcessMonitorDataResult {
 	useEffect(() => {
 		const startPolling = () => {
 			if (intervalRef.current) return;
-			intervalRef.current = setInterval(fetchActiveProcesses, POLL_INTERVAL_MS);
+			intervalRef.current = setInterval(() => {
+				void fetchActiveProcesses(false);
+			}, POLL_INTERVAL_MS);
 		};
 		const stopPolling = () => {
 			if (intervalRef.current) {

@@ -89,10 +89,68 @@ export interface LocalCliBundle {
 /** Where a companion file sits in the bundle, and where a source checkout keeps it instead. */
 const COMPANION_FILES = ['scripts/pianola-sandbox/sandbox_runner.py'] as const;
 
+/** Pattern matching sibling lazy CLI command chunks emitted beside `maestro-cli.js`. */
+const CLI_CHUNK_PATTERN = /^maestro-cli-.+\.cjs$/;
+
+/** Pattern matching relative `./maestro-cli-*.cjs` imports/requires inside `maestro-cli.js`. */
+const REFERENCED_CLI_CHUNK_PATTERN = /['"]\.\/(maestro-cli-[^/'"]+\.cjs)['"]/g;
+
+function isRegularFileOrSymlinkToFile(entry: fs.Dirent, fullPath: string): boolean {
+	if (entry.isFile()) return true;
+	if (!entry.isSymbolicLink()) return false;
+	try {
+		return fs.statSync(fullPath).isFile();
+	} catch {
+		return false;
+	}
+}
+
+function resolveArchiveSource(filePath: string): string {
+	try {
+		return fs.realpathSync(filePath);
+	} catch {
+		return filePath;
+	}
+}
+
+/** Sibling `maestro-cli-*.cjs` chunks explicitly referenced by `cliFile`. */
+function findReferencedCliChunks(cliFile: string): string[] {
+	try {
+		const content = fs.readFileSync(cliFile, 'utf8');
+		const referenced = new Set<string>();
+		REFERENCED_CLI_CHUNK_PATTERN.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = REFERENCED_CLI_CHUNK_PATTERN.exec(content)) !== null) {
+			referenced.add(match[1]);
+		}
+		return [...referenced].sort();
+	} catch {
+		return [];
+	}
+}
+
 /** Each companion found beside `cliFile` (the app, the CLI build) or in the checkout above it. */
 function findCompanions(cliFile: string): Array<{ file: string; name: string }> {
 	const cliDir = path.dirname(cliFile);
+	const realCliDir = path.dirname(resolveArchiveSource(cliFile));
+	const dirsToScan = realCliDir !== cliDir ? [cliDir, realCliDir] : [cliDir];
+	const seenChunks = new Set<string>();
 	const found: Array<{ file: string; name: string }> = [];
+	for (const dir of dirsToScan) {
+		try {
+			for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+				if (!CLI_CHUNK_PATTERN.test(entry.name) || seenChunks.has(entry.name)) continue;
+				const fullPath = path.join(dir, entry.name);
+				if (isRegularFileOrSymlinkToFile(entry, fullPath)) {
+					seenChunks.add(entry.name);
+					found.push({ file: fullPath, name: entry.name });
+				}
+			}
+		} catch {
+			// Directory unreadable; companion discovery continues with known paths below.
+		}
+	}
+	found.sort((a, b) => a.name.localeCompare(b.name));
 	for (const name of COMPANION_FILES) {
 		const file = [path.join(cliDir, name), path.resolve(cliDir, '..', '..', name)].find(
 			(candidate) => fs.existsSync(candidate)
@@ -107,6 +165,14 @@ function findCompanions(cliFile: string): Array<{ file: string; name: string }> 
  * the bundle. Throws when the prompts are missing: a host installed without them refuses to start.
  */
 export function resolveLocalCliBundle(cliFile: string, version: string): LocalCliBundle {
+	// When invoked from a sibling lazy CLI chunk (e.g. `maestro-cli-commands.cjs`),
+	// resolve back to the adjacent `maestro-cli.js` entry bundle.
+	if (CLI_CHUNK_PATTERN.test(path.basename(cliFile))) {
+		const siblingEntry = path.join(path.dirname(cliFile), 'maestro-cli.js');
+		if (fs.existsSync(siblingEntry)) {
+			cliFile = siblingEntry;
+		}
+	}
 	// A source launch (ts-node, vitest) would copy a `.ts` module as the bundle.
 	if (path.extname(cliFile) !== '.js') {
 		throw new RemoteInstallError(
@@ -130,6 +196,16 @@ export function resolveLocalCliBundle(cliFile: string, version: string): LocalCl
 		);
 	}
 	const companions = findCompanions(cliFile);
+	const companionNames = new Set(companions.map((c) => c.name));
+	const missingChunks = findReferencedCliChunks(cliFile).filter(
+		(name) => !companionNames.has(name)
+	);
+	if (missingChunks.length > 0) {
+		throw new RemoteInstallError(
+			'local-bundle',
+			`The maestro-cli runtime chunk(s) (${missingChunks.join(', ')}) were not found beside ${cliFile}. Reinstall or rebuild Maestro CLI (npm run build:cli).`
+		);
+	}
 	return { cliFile, promptsDir, version, ...(companions.length ? { companions } : {}) };
 }
 
@@ -162,12 +238,12 @@ export function packLocalCliBundle(bundle: LocalCliBundle): Promise<Buffer> {
 		archive.on('data', (chunk: Buffer) => chunks.push(chunk));
 		archive.on('end', () => resolve(Buffer.concat(chunks)));
 		archive.on('error', reject);
-		archive.file(bundle.cliFile, { name: 'maestro-cli.js', mode: 0o755 });
+		archive.file(resolveArchiveSource(bundle.cliFile), { name: 'maestro-cli.js', mode: 0o755 });
 		for (const rel of listFiles(bundle.promptsDir)) {
 			archive.file(path.join(bundle.promptsDir, rel), { name: `prompts/core/${rel}` });
 		}
 		for (const companion of bundle.companions ?? []) {
-			archive.file(companion.file, { name: companion.name });
+			archive.file(resolveArchiveSource(companion.file), { name: companion.name });
 		}
 		void archive.finalize();
 	});
@@ -228,6 +304,15 @@ export function buildRemoteInstallScript(options: RemoteInstallScriptOptions = {
 		"const p=require('path'),f=require('fs'),d=p.dirname(process.execPath);" +
 		"const c=[p.join(d,'node_modules','npm','bin','npm-cli.js'),p.join(d,'..','lib','node_modules','npm','bin','npm-cli.js')];" +
 		"c.find((x)=>f.existsSync(x))||''";
+	// Passed as a single-quoted `-e` script to remote Node with `"$stage"` in `process.argv[1]`.
+	// Uses `require(fp)` with a variable so the CLI's plain-Node import guard does not follow it.
+	const cliChunkProbe =
+		'const f=require("fs"),p=require("path"),d=process.argv[1];' +
+		'const src=f.readFileSync(p.join(d,"maestro-cli.js"),"utf8");' +
+		'const c=new Set();' +
+		'for(const m of src.matchAll(/["\\x27]\\.\\/(maestro-cli-[^\\/"\\x27]+\\.cjs)["\\x27]/g))c.add(m[1]);' +
+		'for(const n of f.readdirSync(d))if(/^maestro-cli-.+\\.cjs$/.test(n))c.add(n);' +
+		'for(const n of c){const fp=p.join(d,n);if(!f.existsSync(fp))throw new Error("missing chunk: "+n);const mod=require(fp);if(!mod||typeof mod!=="object")throw new Error("invalid chunk: "+n);}';
 	const lines = [
 		`FORCE=${options.force ? 1 : 0}`,
 		`RESTART=${options.restart ? 1 : 0}`,
@@ -289,6 +374,7 @@ export function buildRemoteInstallScript(options: RemoteInstallScriptOptions = {
 		`(cd "$stage" && "$node" -e "new (require(process.argv[1]))(':memory:').close()" ${SQLITE_PACKAGE}) 2> "$stage/sqlite.log" || { tail -n 5 "$stage/sqlite.log" >&2; fail sqlite-load; }`,
 		'ver=$("$node" "$stage/maestro-cli.js" --version 2>/dev/null | head -n 1)',
 		'[ -n "$ver" ] || fail cli-broken',
+		`(cd "$stage" && "$node" -e '${cliChunkProbe}' "$stage") 2> "$stage/cli.log" || { tail -n 5 "$stage/cli.log" >&2; fail cli-broken; }`,
 		// The launcher is written BEFORE anything is swapped, beside the live one, so a failed write
 		// can never leave a truncated launcher in front of a deleted install. It finds Node when it
 		// runs: the install-time Node first (the ABI better-sqlite3 was built for), then Maestro's
@@ -322,7 +408,7 @@ export function buildRemoteInstallScript(options: RemoteInstallScriptOptions = {
 		'if [ -d "$cli" ]; then mv "$cli" "$root/cli.old" || fail swap; fi',
 		'mv "$stage" "$cli" || { rollback; fail swap; }',
 		'mv -f "$bin/maestro-cli.new" "$bin/maestro-cli" || { rollback; fail launcher; }',
-		'rm -rf "$root/cli.old" "$cli/npm.log" "$cli/sqlite.log"',
+		'rm -rf "$root/cli.old" "$cli/npm.log" "$cli/sqlite.log" "$cli/cli.log"',
 		'say "cli-version=$ver"',
 		'say done',
 	];

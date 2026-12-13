@@ -4,20 +4,179 @@ import { isSelfContainedCard } from '../../../utils/logEntries';
 export const isHiddenProgressEntry = (log: LogEntry): boolean =>
 	log.source === 'system' && log.id.startsWith('hidden-progress:');
 
+const EMPTY_LOGS: LogEntry[] = [];
+
+interface ResponseGroupAccum {
+	first: LogEntry;
+	lastSource: LogEntry['source'];
+	text: string;
+	hasTextStream: boolean;
+	turnModel: string | undefined;
+	turnEffort: string | undefined;
+}
+
+interface CollapseCacheEntry {
+	input: LogEntry[];
+	inputLength: number;
+	firstEntry: LogEntry;
+	lastEntry: LogEntry;
+	output: LogEntry[];
+	/** Open response group at the end of `input`, or null if the last entry was standalone. */
+	tailGroup: ResponseGroupAccum | null;
+	/** Length of `output` before processing `input[inputLength - 1]` (excluding any open group). */
+	beforeLastOutputLength: number;
+	/** Open response group immediately before processing `input[inputLength - 1]`. */
+	beforeLastGroup: ResponseGroupAccum | null;
+}
+
 /**
- * The text of a response group. Streamed chunks join as they arrived, but a
- * `system` entry is a whole message of its own: run straight into its
- * neighbour, two errors read as one sentence ("...retained.Error: ..."). It
- * gets a paragraph break unless the text before it already ends a line.
+ * Caller-owned incremental cache passed to `collapseAiResponseLogs` by a
+ * mounted transcript view (e.g. `TerminalOutput`). Keeps strong references to
+ * only the active view's previous input/output so closed transcripts are never
+ * retained at module scope.
  */
-function joinResponseGroupText(group: LogEntry[]): string {
-	let text = '';
-	group.forEach((log, index) => {
-		const discrete = log.source === 'system' || group[index - 1]?.source === 'system';
-		if (index > 0 && discrete && text && !text.endsWith('\n')) text += '\n\n';
-		text += log.text;
-	});
-	return text;
+export interface CollapseAiLogsCache {
+	last: CollapseCacheEntry | null;
+}
+
+export function createCollapseAiLogsCache(): CollapseAiLogsCache {
+	return { last: null };
+}
+
+const exactCache = new WeakMap<LogEntry[], CollapseCacheEntry>();
+
+function isStandaloneLog(log: LogEntry): boolean {
+	return (
+		log.source === 'user' ||
+		log.source === 'tool' ||
+		log.source === 'thinking' ||
+		log.source === 'stderr' ||
+		log.source === 'error' ||
+		isSelfContainedCard(log) ||
+		Boolean(log.metadata?.crossAgent)
+	);
+}
+
+function finalizeResponseGroup(group: ResponseGroupAccum): LogEntry {
+	// The token-source pill keys off `renderStyle === 'text-stream'`
+	// (maestro-p TUI capture). A response group can lead with a non-stream
+	// entry (e.g. the "Adaptive Mode: switched ..." system banner), and
+	// basing the combined entry only on `[0]` would inherit that entry's
+	// missing renderStyle and mislabel an interactive turn as "API".
+	// Preserve text-stream if ANY grouped entry carries it.
+	// Same trap for the model/effort pills: only streamed agent output
+	// carries the turn's codified settings, so a group led by a system
+	// banner would lose them if the combined entry took `[0]` alone.
+	return {
+		...group.first,
+		text: group.text,
+		...(group.hasTextStream ? { renderStyle: 'text-stream' as const } : {}),
+		...(group.turnModel ? { turnModel: group.turnModel } : {}),
+		...(group.turnEffort ? { turnEffort: group.turnEffort } : {}),
+	};
+}
+
+/**
+ * Append a local response entry to the active response group. Streamed chunks
+ * join as they arrived, but a `system` entry is a whole message of its own:
+ * run straight into its neighbour, two errors read as one sentence
+ * ("...retained.Error: ..."). It gets a paragraph break unless the text before
+ * it already ends a line.
+ */
+function appendToResponseGroup(
+	group: ResponseGroupAccum | null,
+	log: LogEntry
+): ResponseGroupAccum {
+	if (!group) {
+		return {
+			first: log,
+			lastSource: log.source,
+			text: log.text,
+			hasTextStream: log.renderStyle === 'text-stream',
+			turnModel: log.turnModel || undefined,
+			turnEffort: log.turnEffort || undefined,
+		};
+	}
+	const discrete = log.source === 'system' || group.lastSource === 'system';
+	const sep = discrete && group.text && !group.text.endsWith('\n') ? '\n\n' : '';
+	return {
+		first: group.first,
+		lastSource: log.source,
+		text: group.text + sep + log.text,
+		hasTextStream: group.hasTextStream || log.renderStyle === 'text-stream',
+		turnModel: group.turnModel || log.turnModel || undefined,
+		turnEffort: group.turnEffort || log.turnEffort || undefined,
+	};
+}
+
+function prefixMatches(logs: LogEntry[], prevInput: LogEntry[], prefixLen: number): boolean {
+	if (prefixLen === 0) return true;
+	// Check boundaries first so prepends/resets bail in O(1).
+	if (logs[prefixLen - 1] !== prevInput[prefixLen - 1]) return false;
+	if (logs[0] !== prevInput[0]) return false;
+	for (let i = 1; i < prefixLen - 1; i++) {
+		if (logs[i] !== prevInput[i]) return false;
+	}
+	return true;
+}
+
+function recordCacheEntry(
+	logs: LogEntry[],
+	entry: CollapseCacheEntry,
+	cache: CollapseAiLogsCache | undefined
+): void {
+	exactCache.set(logs, entry);
+	if (cache) {
+		cache.last = entry;
+	}
+}
+
+function collapseFromIndex(
+	logs: LogEntry[],
+	startIndex: number,
+	result: LogEntry[],
+	initialGroup: ResponseGroupAccum | null
+): CollapseCacheEntry {
+	let currentGroup = initialGroup;
+	let beforeLastOutputLength = result.length;
+	let beforeLastGroup = currentGroup;
+	const lastIdx = logs.length - 1;
+
+	for (let i = startIndex; i <= lastIdx; i++) {
+		if (i === lastIdx) {
+			beforeLastOutputLength = result.length;
+			beforeLastGroup = currentGroup;
+		}
+		const log = logs[i];
+		if (isStandaloneLog(log)) {
+			// Flush the response group, then keep user, tool, thinking, diagnostic,
+			// self-contained card, or cross-agent entries as their own entries.
+			if (currentGroup) {
+				result.push(finalizeResponseGroup(currentGroup));
+				currentGroup = null;
+			}
+			result.push(log);
+		} else {
+			// Accumulate the local agent's own response entries.
+			currentGroup = appendToResponseGroup(currentGroup, log);
+		}
+	}
+
+	const tailGroup = currentGroup;
+	if (tailGroup) {
+		result.push(finalizeResponseGroup(tailGroup));
+	}
+
+	return {
+		input: logs,
+		inputLength: logs.length,
+		firstEntry: logs[0],
+		lastEntry: logs[lastIdx],
+		output: result,
+		tailGroup,
+		beforeLastOutputLength,
+		beforeLastGroup,
+	};
 }
 
 /**
@@ -34,84 +193,92 @@ function joinResponseGroupText(group: LogEntry[]): string {
  *   - cross-agent (`@mention`) replies. Each cross-agent reply already streams
  *     into its own single entry and carries its own attribution header, so it
  *     must never fold into the local response group OR into a sibling
- *     cross-agent reply. Without this, several agents' answers (plus the local
- *     one) merge into a single bubble that inherits the FIRST entry's provenance
- *     - e.g. two remote replies and the local one all rendering inside one
- *     agent's error bubble.
+ *     cross-agent reply.
+ *
+ * Uses a WeakMap exact-input cache at module scope plus an optional
+ * caller-owned incremental cache (`createCollapseAiLogsCache`) so tail-only
+ * streaming updates (appending to or updating the last log entry while the
+ * prefix is unchanged) perform incremental tail work and preserve object
+ * references for all prior collapsed entries (keeping React.memo intact on
+ * earlier LogItems) without strongly retaining closed transcripts at module
+ * scope. Any non-tail mutation (delete, filter, prepend, clear, mid-list edit)
+ * falls back cleanly to a full rebuild.
  *
  * Pure + exported so the grouping is unit-testable independent of the component.
  */
-export function collapseAiResponseLogs(logs: LogEntry[]): LogEntry[] {
-	const result: LogEntry[] = [];
-	let currentResponseGroup: LogEntry[] = [];
+export function collapseAiResponseLogs(logs: LogEntry[], cache?: CollapseAiLogsCache): LogEntry[] {
+	const len = logs.length;
+	if (len === 0) {
+		if (cache) cache.last = null;
+		return EMPTY_LOGS;
+	}
 
-	// Flush the accumulated LOCAL response group into one combined entry.
-	const flushResponseGroup = () => {
-		if (currentResponseGroup.length > 0) {
-			const combinedText = joinResponseGroupText(currentResponseGroup);
-			// The token-source pill keys off `renderStyle === 'text-stream'`
-			// (maestro-p TUI capture). A response group can lead with a non-stream
-			// entry (e.g. the "Adaptive Mode: switched ..." system banner), and
-			// basing the combined entry only on `[0]` would inherit that entry's
-			// missing renderStyle and mislabel an interactive turn as "API".
-			// Preserve text-stream if ANY grouped entry carries it.
-			const hasTextStream = currentResponseGroup.some((l) => l.renderStyle === 'text-stream');
-			// Same trap for the model/effort pills: only streamed agent output
-			// carries the turn's codified settings, so a group led by a system
-			// banner would lose them if the combined entry took `[0]` alone.
-			const turnModel = currentResponseGroup.find((l) => l.turnModel)?.turnModel;
-			const turnEffort = currentResponseGroup.find((l) => l.turnEffort)?.turnEffort;
-			result.push({
-				...currentResponseGroup[0],
-				text: combinedText,
-				// Keep the first entry's timestamp and id.
-				...(hasTextStream ? { renderStyle: 'text-stream' as const } : {}),
-				...(turnModel ? { turnModel } : {}),
-				...(turnEffort ? { turnEffort } : {}),
-			});
-			currentResponseGroup = [];
-		}
-	};
+	const exact = exactCache.get(logs);
+	if (
+		exact &&
+		exact.inputLength === len &&
+		exact.firstEntry === logs[0] &&
+		exact.lastEntry === logs[len - 1]
+	) {
+		if (cache) cache.last = exact;
+		return exact.output;
+	}
 
-	for (const log of logs) {
-		if (log.source === 'user') {
-			flushResponseGroup();
-			result.push(log);
-		} else if (
-			log.source === 'tool' ||
-			log.source === 'thinking' ||
-			log.source === 'stderr' ||
-			log.source === 'error' ||
-			isSelfContainedCard(log)
-		) {
-			// Flush the response group, then keep tool/thinking/diagnostic entries and any
-			// self-contained card as their own entries.
-			//
-			// A card MUST NOT be merged into a text group. Grouping concatenates
-			// `text` and renders the result with the FIRST entry's props, so a card
-			// swallowed by a group loses its marker (`shellCommand`, `retryOutageId`,
-			// ...) and its body gets pasted onto the preceding agent reply as plain
-			// markdown - which is how `!ls` output ended up inside a chat bubble with
-			// its ANSI codes showing as literal text. A diagnostic entry must not merge
-			// either, or it gets silently concatenated (no separator) into a later,
-			// unrelated AI response, or styles that response as stderr.
-			//
-			// This used to name `retryOutageId` alone; every new card kind hit the
-			// same bug until it was added here too. isSelfContainedCard is the shared
-			// rule (see utils/logEntries.ts), so new kinds are standalone by
-			// construction.
-			flushResponseGroup();
-			result.push(log);
-		} else if (log.metadata?.crossAgent) {
-			// Standalone, individually-attributed bubble (see fn doc).
-			flushResponseGroup();
-			result.push(log);
-		} else {
-			// Accumulate the local agent's own response entries.
-			currentResponseGroup.push(log);
+	const slot = cache?.last ?? null;
+	if (slot) {
+		const prevInput = slot.input;
+		if (prevInput.length !== slot.inputLength) {
+			cache!.last = null;
+		} else if (len === slot.inputLength) {
+			// Case 1: Tail-replace (same length, unchanged 0..len-2 prefix).
+			const canMatchSingle = len !== 1 || logs[0].id === slot.firstEntry.id;
+			if (canMatchSingle && prefixMatches(logs, prevInput, len - 1)) {
+				if (logs[len - 1] === slot.lastEntry) {
+					exactCache.set(logs, slot);
+					return slot.output;
+				}
+				const prefixResult = slot.output.slice(0, slot.beforeLastOutputLength);
+				const nextEntry = collapseFromIndex(logs, len - 1, prefixResult, slot.beforeLastGroup);
+				recordCacheEntry(logs, nextEntry, cache);
+				return nextEntry.output;
+			}
+		} else if (len > slot.inputLength && prefixMatches(logs, prevInput, slot.inputLength)) {
+			// Case 2: Tail-append (longer array, unchanged 0..prevLen-1 prefix).
+			// If the first appended entry is standalone (e.g. tool, thinking, user),
+			// it flushes slot.tailGroup unmodified - keep the already-finalized tail
+			// bubble in slot.output so its object reference stays === for React.memo.
+			const firstAppendedIsStandalone = isStandaloneLog(logs[slot.inputLength]);
+			if (slot.tailGroup !== null && firstAppendedIsStandalone && len === slot.inputLength + 1) {
+				const lastLog = logs[slot.inputLength];
+				const nextEntry: CollapseCacheEntry = {
+					input: logs,
+					inputLength: len,
+					firstEntry: logs[0],
+					lastEntry: lastLog,
+					output: [...slot.output, lastLog],
+					tailGroup: null,
+					beforeLastOutputLength: slot.output.length - 1,
+					beforeLastGroup: slot.tailGroup,
+				};
+				recordCacheEntry(logs, nextEntry, cache);
+				return nextEntry.output;
+			}
+			const reopenTail = slot.tailGroup !== null && !firstAppendedIsStandalone;
+			const prefixLen = reopenTail ? slot.output.length - 1 : slot.output.length;
+			const prefixResult = slot.output.slice(0, prefixLen);
+			const nextEntry = collapseFromIndex(
+				logs,
+				slot.inputLength,
+				prefixResult,
+				reopenTail ? slot.tailGroup : null
+			);
+			recordCacheEntry(logs, nextEntry, cache);
+			return nextEntry.output;
 		}
 	}
 
-	flushResponseGroup();
-	return result;
+	// Fallback: full rebuild (first call, clear/delete, prepend, or mid-list edit).
+	const entry = collapseFromIndex(logs, 0, [], null);
+	recordCacheEntry(logs, entry, cache);
+	return entry.output;
 }

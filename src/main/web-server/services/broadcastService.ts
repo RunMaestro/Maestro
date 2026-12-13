@@ -260,12 +260,47 @@ export class BroadcastService {
 	private sparseResumeGraceUntil = 0;
 	/** Wall-clock deadline until which legacy/CLI (non-bridge) clients remain resumable. */
 	private nonBridgeResumeGraceUntil = 0;
+	private connectedClientListeners = new Set<(hasConnectedClients: boolean) => void>();
+	private lastNotifiedConnectedClients = false;
 
 	/**
 	 * Set the callback for getting web clients
 	 */
 	setGetWebClientsCallback(callback: GetWebClientsCallback): void {
 		this.getWebClients = callback;
+	}
+
+	/**
+	 * Subscribe to live connected WebSocket client presence transitions (0 <-> >0).
+	 * Independent of the post-disconnect resume grace window so callers observe
+	 * reconnects that occur while replay buffers are still warm.
+	 */
+	onConnectedClientsChanged(listener: (hasConnectedClients: boolean) => void): () => void {
+		this.connectedClientListeners.add(listener);
+		return () => {
+			this.connectedClientListeners.delete(listener);
+		};
+	}
+
+	/** True when at least one WebSocket client is currently connected (excludes resume grace). */
+	hasConnectedClients(): boolean {
+		const clients = this.getWebClients?.();
+		return Boolean(clients && clients.size > 0);
+	}
+
+	private emitConnectedClientsIfChanged(connectedNow: boolean): void {
+		if (connectedNow === this.lastNotifiedConnectedClients) return;
+		this.lastNotifiedConnectedClients = connectedNow;
+		for (const listener of [...this.connectedClientListeners]) {
+			try {
+				listener(connectedNow);
+			} catch (error) {
+				logger.warn(
+					`Connected-client listener failed: ${error instanceof Error ? error.message : String(error)}`,
+					LOG_CONTEXT
+				);
+			}
+		}
 	}
 
 	/** Mark that a client is connected (opens the resume grace window). */
@@ -278,6 +313,8 @@ export class BroadcastService {
 		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
 			this.nonBridgeResumeGraceUntil = until;
 		}
+		const clients = this.getWebClients?.();
+		this.emitConnectedClientsIfChanged(clients ? clients.size > 0 : true);
 	}
 
 	/** Mark that a client disconnected (keeps replay warm for the bounded resume grace window). */
@@ -290,6 +327,8 @@ export class BroadcastService {
 		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
 			this.nonBridgeResumeGraceUntil = until;
 		}
+		const clients = this.getWebClients?.();
+		this.emitConnectedClientsIfChanged(clients ? clients.size > 0 : false);
 	}
 
 	/**

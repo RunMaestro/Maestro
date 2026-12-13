@@ -6,6 +6,7 @@ import {
 	execGitReadOnly,
 	getRepoRootRemote,
 	isGitTimeout,
+	pollGitStatusRemote,
 } from '../../../utils/remote-git';
 import { logger } from '../../../utils/logger';
 import {
@@ -245,17 +246,52 @@ export function registerReadHandlers(): void {
 		return { stdout: remoteUrl, stderr: result.stderr };
 	});
 
-	registerGitHandler('info', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
-		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
-		const cacheKey = remoteUrlCacheKey(cwd, sshRemote?.id, effectiveRemoteCwd);
-		const now = Date.now();
+	registerGitHandler(
+		'info',
+		async (
+			cwd: string,
+			sshRemoteId?: string,
+			remoteCwd?: string,
+			options?: { includeNumstat?: boolean }
+		) => {
+			const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+			const includeNumstat = options?.includeNumstat === true;
 
-		// Local repos: revalidate cached `origin` URL against `.git/config` mtimeMs/size.
-		// Remote SSH repos skip cross-call caching and rely on `execGitReadOnly` coalescing.
-		let hasFreshRemote = false;
-		let cachedRemoteValue = '';
-		let preCallConfigStat: { configPath: string; mtimeMs: number; size: number } | null = null;
-		if (!sshRemote) {
+			// Remote SSH repos: batch `git status --porcelain=v1 -b`, `git remote get-url origin`,
+			// and (for active sessions) `git diff --numstat` into ONE SSH invocation instead of 2-3.
+			if (sshRemote) {
+				const poll = await pollGitStatusRemote(effectiveRemoteCwd || cwd, sshRemote, {
+					includeNumstat,
+				});
+				const { branch, ahead, behind, statusStdout } =
+					poll.statusExitCode === 0
+						? parseGitStatusPorcelainV1Branch(poll.statusStdout)
+						: { branch: '', ahead: 0, behind: 0, statusStdout: '' };
+				const remote = poll.remoteExitCode === 0 ? poll.remoteStdout.trim() : '';
+				const uncommittedChanges = countUncommittedChanges(statusStdout);
+				const notARepo = isNotAGitRepositoryError(poll.statusStderr);
+				const info = {
+					branch,
+					remote,
+					behind,
+					ahead,
+					uncommittedChanges,
+					statusStdout,
+					...(includeNumstat
+						? { numstatStdout: poll.numstatExitCode === 0 ? (poll.numstatStdout ?? '') : '' }
+						: {}),
+					...(notARepo ? { notARepo: true } : {}),
+				};
+				return poll.timedOut ? { ...info, timedOut: true } : info;
+			}
+
+			const cacheKey = remoteUrlCacheKey(cwd);
+			const now = Date.now();
+
+			// Local repos: revalidate cached `origin` URL against `.git/config` mtimeMs/size.
+			let hasFreshRemote = false;
+			let cachedRemoteValue = '';
+			let preCallConfigStat: { configPath: string; mtimeMs: number; size: number } | null = null;
 			const cachedRemote = remoteUrlCache.get(cacheKey);
 			if (cachedRemote && cachedRemote.expiresAt > now) {
 				const currentStat = await statLocalGitConfig(cwd, cachedRemote.configPath);
@@ -274,72 +310,77 @@ export function registerReadHandlers(): void {
 				if (cachedRemote) remoteUrlCache.delete(cacheKey);
 				preCallConfigStat = await statLocalGitConfig(cwd);
 			}
-		}
 
-		// Steady state (local repo with unchanged `.git/config`): 1 single
-		// `git status --porcelain=v1 -b` spawn extracts branch, ahead/behind, and
-		// porcelain status lines.
-		const statusPromise = execGitReadOnly(
-			['status', '--porcelain=v1', '-b'],
-			cwd,
-			sshRemote,
-			effectiveRemoteCwd
-		);
-		const remotePromise = hasFreshRemote
-			? null
-			: execGitReadOnly(['remote', 'get-url', 'origin'], cwd, sshRemote, effectiveRemoteCwd);
+			// Steady state (local repo with unchanged `.git/config`): 1 single
+			// `git status --porcelain=v1 -b` spawn extracts branch, ahead/behind, and
+			// porcelain status lines.
+			const statusPromise = execGitReadOnly(['status', '--porcelain=v1', '-b'], cwd);
+			const remotePromise = hasFreshRemote
+				? null
+				: execGitReadOnly(['remote', 'get-url', 'origin'], cwd);
+			const numstatPromise = includeNumstat ? execGitReadOnly(['diff', '--numstat'], cwd) : null;
 
-		const [statusResult, remoteResult] = await Promise.all([statusPromise, remotePromise]);
+			const [statusResult, remoteResult, numstatResult] = await Promise.all([
+				statusPromise,
+				remotePromise,
+				numstatPromise,
+			]);
 
-		let remote = cachedRemoteValue;
-		if (remoteResult) {
-			if (!isGitTimeout(remoteResult)) {
-				if (remoteResult.exitCode === 0) {
-					remote = remoteResult.stdout.trim();
-					if (!sshRemote && preCallConfigStat) {
-						remoteUrlCache.set(cacheKey, {
-							value: remote,
-							configPath: preCallConfigStat.configPath,
-							mtimeMs: preCallConfigStat.mtimeMs,
-							size: preCallConfigStat.size,
-							expiresAt: Date.now() + REMOTE_URL_CACHE_TTL_MS,
-						});
-						if (remoteUrlCache.size > 256) {
-							for (const [k, entry] of remoteUrlCache) {
-								if (entry.expiresAt <= now) remoteUrlCache.delete(k);
+			let remote = cachedRemoteValue;
+			if (remoteResult) {
+				if (!isGitTimeout(remoteResult)) {
+					if (remoteResult.exitCode === 0) {
+						remote = remoteResult.stdout.trim();
+						if (preCallConfigStat) {
+							remoteUrlCache.set(cacheKey, {
+								value: remote,
+								configPath: preCallConfigStat.configPath,
+								mtimeMs: preCallConfigStat.mtimeMs,
+								size: preCallConfigStat.size,
+								expiresAt: Date.now() + REMOTE_URL_CACHE_TTL_MS,
+							});
+							if (remoteUrlCache.size > 256) {
+								for (const [k, entry] of remoteUrlCache) {
+									if (entry.expiresAt <= now) remoteUrlCache.delete(k);
+								}
 							}
 						}
+					} else {
+						// Never cache failed origin lookups (e.g. remote not yet configured).
+						remote = '';
+						remoteUrlCache.delete(cacheKey);
 					}
-				} else {
-					// Never cache failed origin lookups (e.g. remote not yet configured).
-					remote = '';
-					if (!sshRemote) remoteUrlCache.delete(cacheKey);
 				}
 			}
+
+			const { branch, ahead, behind, statusStdout } =
+				statusResult.exitCode === 0
+					? parseGitStatusPorcelainV1Branch(statusResult.stdout)
+					: { branch: '', ahead: 0, behind: 0, statusStdout: '' };
+			const uncommittedChanges = countUncommittedChanges(statusStdout);
+			const notARepo = isNotAGitRepositoryError(statusResult.stderr);
+
+			const timedOut =
+				isGitTimeout(statusResult) ||
+				(remoteResult !== null && isGitTimeout(remoteResult)) ||
+				(numstatResult !== null && isGitTimeout(numstatResult));
+			const info = {
+				branch,
+				remote,
+				behind,
+				ahead,
+				uncommittedChanges,
+				statusStdout,
+				...(includeNumstat
+					? { numstatStdout: numstatResult?.exitCode === 0 ? numstatResult.stdout : '' }
+					: {}),
+				...(notARepo ? { notARepo: true } : {}),
+			};
+			// Any query that did not answer leaves its field at an empty/zero
+			// placeholder, which must not be read as a real value.
+			return timedOut ? { ...info, timedOut: true } : info;
 		}
-
-		const { branch, ahead, behind, statusStdout } =
-			statusResult.exitCode === 0
-				? parseGitStatusPorcelainV1Branch(statusResult.stdout)
-				: { branch: '', ahead: 0, behind: 0, statusStdout: '' };
-		const uncommittedChanges = countUncommittedChanges(statusStdout);
-		const notARepo = isNotAGitRepositoryError(statusResult.stderr);
-
-		const timedOut =
-			isGitTimeout(statusResult) || (remoteResult !== null && isGitTimeout(remoteResult));
-		const info = {
-			branch,
-			remote,
-			behind,
-			ahead,
-			uncommittedChanges,
-			statusStdout,
-			...(notARepo ? { notARepo: true } : {}),
-		};
-		// Any query that did not answer leaves its field at an empty/zero
-		// placeholder, which must not be read as a real value.
-		return timedOut ? { ...info, timedOut: true } : info;
-	});
+	);
 
 	registerGitHandler(
 		'log',

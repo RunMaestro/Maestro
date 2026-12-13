@@ -722,6 +722,119 @@ describe('useFilePreviewSearch - code tier does not mutate React-owned DOM', () 
 		expect(fakeHighlightStore.has('search-current')).toBe(false);
 		expect(handle.getTotalMatches()).toBe(0);
 	});
+
+	it('rebuilds code ranges on codeContentVersion bump while preserving currentMatchIndex and skipping line-number gutters', async () => {
+		interface ReindexHandle extends CodeHandle {
+			switchToTokens: () => void;
+		}
+		const ref: { current: ReindexHandle | undefined } = { current: undefined };
+
+		function ReindexCodeHost() {
+			const [tokenized, setTokenized] = React.useState(false);
+			const [codeContentVersion, setCodeContentVersion] = React.useState(0);
+			const containerRef = useRef<HTMLDivElement>(null);
+			const codeRef = useRef<HTMLDivElement>(null);
+			const contentRef = useRef<HTMLDivElement>(null);
+			const editorRef = useRef<MarkdownEditorHandle>(null);
+
+			const hook = useFilePreviewSearch({
+				codeContainerRef: codeRef,
+				markdownContainerRef: containerRef,
+				contentRef,
+				editorRef,
+				isMarkdown: false,
+				isReadableText: false,
+				isImage: false,
+				isCsv: false,
+				isJsonl: false,
+				isJson: false,
+				isEditableText: true,
+				markdownEditMode: false,
+				editContent: '',
+				fileContent: 'const x1 = 1;\nconst y1 = x1 + 1;',
+				searchMode: 'text',
+				codeContentVersion,
+			});
+
+			ref.current = {
+				setSearchQuery: hook.setSearchQuery,
+				goToNextMatch: hook.goToNextMatch,
+				getTotalMatches: () => hook.totalMatches,
+				getCurrentMatchIndex: () => hook.currentMatchIndex,
+				switchToTokens: () => {
+					setTokenized(true);
+					setCodeContentVersion((v) => v + 1);
+				},
+			};
+
+			return (
+				<div ref={contentRef}>
+					<div ref={codeRef}>
+						<code>
+							{tokenized ? (
+								<>
+									<span data-source-line="1">
+										<span className="react-syntax-highlighter-line-number linenumber">1</span>
+										<span>const</span>
+										<span> x1 = 1;</span>
+									</span>
+									<span data-source-line="2">
+										<span className="react-syntax-highlighter-line-number linenumber">2</span>
+										<span>const</span>
+										<span> y1 = x1 + 1;</span>
+									</span>
+								</>
+							) : (
+								<>
+									<span data-source-line="1">
+										<span className="react-syntax-highlighter-line-number linenumber">1</span>
+										{'const x1 = 1;'}
+									</span>
+									<span data-source-line="2">
+										<span className="react-syntax-highlighter-line-number linenumber">2</span>
+										{'const y1 = x1 + 1;'}
+									</span>
+								</>
+							)}
+						</code>
+					</div>
+					<div ref={containerRef} />
+				</div>
+			);
+		}
+
+		render(<ReindexCodeHost />);
+
+		// Search for "1" - must skip line-number gutter "1" and match only the 5 code occurrences.
+		await act(async () => {
+			ref.current!.setSearchQuery('1');
+		});
+		expect(ref.current!.getTotalMatches()).toBe(5);
+
+		// Move to match index 2 before tokenization commits.
+		await act(async () => {
+			ref.current!.goToNextMatch();
+		});
+		await act(async () => {
+			ref.current!.goToNextMatch();
+		});
+		expect(ref.current!.getCurrentMatchIndex()).toBe(2);
+		const staleCurrentRange = fakeHighlightStore.get('search-current')?.ranges[0];
+
+		// Replace plain text nodes with tokenized spans and bump codeContentVersion.
+		await act(async () => {
+			ref.current!.switchToTokens();
+		});
+
+		expect(ref.current!.getTotalMatches()).toBe(5);
+		expect(ref.current!.getCurrentMatchIndex()).toBe(2);
+		const freshRanges = fakeHighlightStore.get('search-results')?.ranges ?? [];
+		const freshCurrent = fakeHighlightStore.get('search-current')?.ranges[0];
+		expect(freshRanges).toHaveLength(5);
+		expect(freshRanges.every((r) => r.startContainer.isConnected)).toBe(true);
+		expect(freshCurrent).not.toBe(staleCurrentRange);
+		expect(freshCurrent?.startContainer.isConnected).toBe(true);
+	});
 });
 
 /**

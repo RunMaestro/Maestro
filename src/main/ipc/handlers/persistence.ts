@@ -25,6 +25,7 @@ import {
 	hasBridgeSubscribers,
 	isBridgeInvokeEvent,
 	isCliBridgeInvokeEvent,
+	onBridgeConnectedClientsChanged,
 } from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
 import { deleteJourney } from '../../user-journey-manager';
@@ -474,6 +475,8 @@ export interface PersistenceHandlers {
 	noteSessionActivated: (sessionId: string) => void;
 }
 
+let unsubscribeBridgeConnectedClients: (() => void) | null = null;
+
 /**
  * Register all persistence-related IPC handlers.
  */
@@ -778,6 +781,8 @@ export function registerPersistenceHandlers(
 	// completely while keeping `onTranscriptRequest` mounted for on-demand snapshots.
 	const transcriptSubscriberWindows = new Map<number, boolean>();
 	const watchedTranscriptSenders = new WeakSet<object>();
+	let lastHadWebOrBridge = false;
+	let lastHadConnectedWebClients = false;
 	let webClientDisconnectPoll: ReturnType<typeof setInterval> | null = null;
 	const stopWebClientDisconnectPoll = (): void => {
 		if (webClientDisconnectPoll) {
@@ -785,10 +790,13 @@ export function registerPersistenceHandlers(
 			webClientDisconnectPoll = null;
 		}
 	};
-	const hasBridgeOrWebSubscribers = (): boolean => {
-		if (typeof hasBridgeSubscribers === 'function' && hasBridgeSubscribers()) return true;
+	const hasConnectedWebClients = (): boolean => {
 		const webServer = getWebServer();
 		return Boolean(webServer && webServer.getWebClientCount() > 0);
+	};
+	const hasBridgeOrWebSubscribers = (): boolean => {
+		if (typeof hasBridgeSubscribers === 'function' && hasBridgeSubscribers()) return true;
+		return hasConnectedWebClients();
 	};
 	const hasTranscriptSubscribersFor = (windowWebContentsId: number | undefined): boolean => {
 		if (isEncoreFeatureEnabled(settingsStore, 'pianola')) return true;
@@ -804,18 +812,24 @@ export function registerPersistenceHandlers(
 		}
 		return false;
 	};
-	const syncTranscriptSubscribers = (): void => {
+	const syncTranscriptSubscribers = (bridgeConnectedHint?: boolean): void => {
+		const hasWebOrBridge = hasBridgeOrWebSubscribers();
+		const hasConnectedWeb =
+			bridgeConnectedHint !== undefined ? bridgeConnectedHint : hasConnectedWebClients();
 		if (transcriptSubscriberWindows.size === 0) {
 			stopWebClientDisconnectPoll();
+			lastHadWebOrBridge = hasWebOrBridge;
+			lastHadConnectedWebClients = hasConnectedWeb;
 			return;
 		}
 		const liveById = new Map<number, BrowserWindow>();
 		for (const win of BrowserWindow.getAllWindows()) {
 			if (isWebContentsAvailable(win)) liveById.set(win.webContents.id, win);
 		}
-		let hasWebOnlyActive = false;
-		const pianolaOn = isEncoreFeatureEnabled(settingsStore, 'pianola');
-		const hasWebOrBridge = hasBridgeOrWebSubscribers();
+		const webOrBridgeChanged = hasWebOrBridge !== lastHadWebOrBridge;
+		const connectedWebChanged = hasConnectedWeb !== lastHadConnectedWebClients;
+		lastHadWebOrBridge = hasWebOrBridge;
+		lastHadConnectedWebClients = hasConnectedWeb;
 		for (const [id, lastState] of [...transcriptSubscriberWindows]) {
 			const win = liveById.get(id);
 			if (!win) {
@@ -823,23 +837,27 @@ export function registerPersistenceHandlers(
 				continue;
 			}
 			const active = hasTranscriptSubscribersFor(id);
-			if (active !== lastState) {
+			if (active !== lastState || webOrBridgeChanged || connectedWebChanged) {
 				transcriptSubscriberWindows.set(id, active);
 				win.webContents.send('sessions:transcriptSubscribersChanged', active);
 			}
-			if (active && !pianolaOn && hasWebOrBridge) {
-				hasWebOnlyActive = true;
-			}
 		}
-		if (hasWebOnlyActive) {
+		if ((hasWebOrBridge || hasConnectedWeb) && transcriptSubscriberWindows.size > 0) {
 			if (!webClientDisconnectPoll) {
-				webClientDisconnectPoll = setInterval(syncTranscriptSubscribers, 5_000);
+				webClientDisconnectPoll = setInterval(() => syncTranscriptSubscribers(), 5_000);
 				webClientDisconnectPoll.unref?.();
 			}
 		} else {
 			stopWebClientDisconnectPoll();
 		}
 	};
+	unsubscribeBridgeConnectedClients?.();
+	unsubscribeBridgeConnectedClients =
+		typeof onBridgeConnectedClientsChanged === 'function'
+			? onBridgeConnectedClientsChanged((connected) => {
+					syncTranscriptSubscribers(connected);
+				})
+			: null;
 	app.on('browser-window-created', (_event, win) => {
 		win.once?.('closed', () => {
 			const id = !win.isDestroyed?.() ? win.webContents?.id : undefined;
@@ -852,6 +870,8 @@ export function registerPersistenceHandlers(
 	// Guarantee the last focus is persisted on a normal quit. before-quit fires
 	// before windows close; the write is synchronous so it completes in-line.
 	app.on('before-quit', () => {
+		unsubscribeBridgeConnectedClients?.();
+		unsubscribeBridgeConnectedClients = null;
 		stopWebClientDisconnectPoll();
 		flushActiveSessionId();
 	});
@@ -1138,37 +1158,82 @@ export function registerPersistenceHandlers(
 		return sessions;
 	};
 	ipcMain.handle('sessions:getAll', loadStoredSessions);
+	const TRANSCRIPT_REQUEST_TIMEOUT_MS = 5000;
 	const transcriptRequests = new Map<
 		string,
 		{ sessionId: string; tabId: string; resolve: (patch: SessionTranscriptPatch) => void }
+	>();
+	const transcriptBatchRequests = new Map<
+		string,
+		{
+			allowedTargetIds: Set<number>;
+			onBatchReply: (senderId: number, patches: SessionTranscriptPatch[]) => void;
+		}
 	>();
 	let nextTranscriptRequestId = 0;
 	const readOwningTranscript = (
 		sessionId: string,
 		tabId: string,
-		metadataOnly = false
+		metadataOnly = false,
+		timeoutMs = TRANSCRIPT_REQUEST_TIMEOUT_MS,
+		explicitTargets?: BrowserWindow[]
 	): Promise<SessionTranscriptPatch> =>
 		new Promise((resolve, reject) => {
 			// Target the owning window directly when known, fall back to all live windows when owner is unknown,
 			// and fail fast if no live BrowserWindow exists instead of stalling 5s.
-			const windows = BrowserWindow.getAllWindows().filter((win) => isWebContentsAvailable(win));
-			if (windows.length === 0) {
+			const targets = explicitTargets
+				? explicitTargets.filter((win) => isWebContentsAvailable(win))
+				: (() => {
+						const windows = BrowserWindow.getAllWindows().filter((win) =>
+							isWebContentsAvailable(win)
+						);
+						if (windows.length === 0) return [];
+						const owner = deps.getWindowForSession?.(sessionId);
+						return owner && isWebContentsAvailable(owner) ? [owner] : windows;
+					})();
+			if (targets.length === 0) {
 				reject(new Error('Owning host renderer did not provide the current transcript'));
 				return;
 			}
-			const owner = deps.getWindowForSession?.(sessionId);
-			const targets = owner && isWebContentsAvailable(owner) ? [owner] : windows;
 			const requestId = `transcript-${++nextTranscriptRequestId}`;
-			const timeout = setTimeout(() => {
+			let settled = false;
+			const destroyCleanups: Array<() => void> = [];
+			const pendingTargetIds = new Set(targets.map((win) => win.webContents.id));
+			const cleanup = () => {
+				clearTimeout(timeout);
 				transcriptRequests.delete(requestId);
+				for (const off of destroyCleanups) off();
+				destroyCleanups.length = 0;
+			};
+			const fail = () => {
+				if (settled) return;
+				settled = true;
+				cleanup();
 				reject(new Error('Owning host renderer did not provide the current transcript'));
-			}, 5000);
+			};
+			const timeout = setTimeout(fail, timeoutMs);
+			for (const win of targets) {
+				const wc = win.webContents as unknown as {
+					id: number;
+					once?: (event: string, listener: () => void) => void;
+					removeListener?: (event: string, listener: () => void) => void;
+				};
+				if (typeof wc.once === 'function') {
+					const onDestroyed = () => {
+						pendingTargetIds.delete(wc.id);
+						if (pendingTargetIds.size === 0) fail();
+					};
+					wc.once('destroyed', onDestroyed);
+					destroyCleanups.push(() => wc.removeListener?.('destroyed', onDestroyed));
+				}
+			}
 			transcriptRequests.set(requestId, {
 				sessionId,
 				tabId,
 				resolve: (logs) => {
-					clearTimeout(timeout);
-					transcriptRequests.delete(requestId);
+					if (settled) return;
+					settled = true;
+					cleanup();
 					resolve(logs);
 				},
 			});
@@ -1181,6 +1246,107 @@ export function registerPersistenceHandlers(
 				});
 			}
 		});
+	const readOwningTranscriptBatch = (
+		sessionIds: string[],
+		targets: BrowserWindow[],
+		metadataOnly = true
+	): Promise<Map<string, SessionTranscriptPatch>> =>
+		new Promise((resolve) => {
+			const liveTargets = targets.filter((win) => isWebContentsAvailable(win));
+			if (sessionIds.length === 0 || liveTargets.length === 0) {
+				resolve(new Map());
+				return;
+			}
+			const requestId = `transcript-batch-${++nextTranscriptRequestId}`;
+			const requestedIds = new Set(sessionIds);
+			const allowedTargetIds = new Set(liveTargets.map((win) => win.webContents.id));
+			const pendingTargetIds = new Set(allowedTargetIds);
+			const results = new Map<string, SessionTranscriptPatch>();
+			let settled = false;
+			let mainTimer: ReturnType<typeof setTimeout> | null = null;
+			const destroyCleanups: Array<() => void> = [];
+			const cleanup = () => {
+				if (mainTimer) {
+					clearTimeout(mainTimer);
+					mainTimer = null;
+				}
+				transcriptBatchRequests.delete(requestId);
+				for (const off of destroyCleanups) off();
+				destroyCleanups.length = 0;
+			};
+			const finish = () => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				resolve(results);
+			};
+			mainTimer = setTimeout(finish, TRANSCRIPT_REQUEST_TIMEOUT_MS);
+			for (const win of liveTargets) {
+				const wc = win.webContents as unknown as {
+					id: number;
+					once?: (event: string, listener: () => void) => void;
+					removeListener?: (event: string, listener: () => void) => void;
+				};
+				if (typeof wc.once === 'function') {
+					const onDestroyed = () => {
+						pendingTargetIds.delete(wc.id);
+						if (pendingTargetIds.size === 0) finish();
+					};
+					wc.once('destroyed', onDestroyed);
+					destroyCleanups.push(() => wc.removeListener?.('destroyed', onDestroyed));
+				}
+			}
+			transcriptBatchRequests.set(requestId, {
+				allowedTargetIds,
+				onBatchReply: (senderId, patches) => {
+					if (settled) return;
+					for (const patch of patches) {
+						if (
+							patch &&
+							typeof patch === 'object' &&
+							patch.snapshot &&
+							requestedIds.has(patch.sessionId) &&
+							!results.has(patch.sessionId)
+						) {
+							results.set(patch.sessionId, patch);
+						}
+					}
+					pendingTargetIds.delete(senderId);
+					if (results.size >= requestedIds.size || pendingTargetIds.size === 0) {
+						finish();
+					}
+				},
+			});
+			for (const win of liveTargets) {
+				try {
+					win.webContents.send('sessions:transcriptBatchRequest', {
+						sessionIds,
+						requestId,
+						metadataOnly,
+					});
+				} catch {
+					pendingTargetIds.delete(win.webContents.id);
+				}
+			}
+			if (pendingTargetIds.size === 0) {
+				finish();
+			}
+		});
+	ipcMain.handle(
+		'sessions:transcriptBatchResponse',
+		(event, requestId: string, patches: SessionTranscriptPatch[]) => {
+			const senderId = senderWebContentsIdOf(event);
+			if (isBridgeInvokeEvent(event) || senderId === undefined) {
+				throw new Error('Only the owning host renderer can publish transcript identities');
+			}
+			const request = transcriptBatchRequests.get(requestId);
+			if (!request || !request.allowedTargetIds.has(senderId) || !Array.isArray(patches)) {
+				return false;
+			}
+			request.onBatchReply(senderId, patches);
+			return true;
+		}
+	);
 	ipcMain.handle('sessions:hasTranscriptSubscribers', async (event) => {
 		const senderId = senderWebContentsIdOf(event);
 		const active = hasTranscriptSubscribersFor(senderId);
@@ -1245,27 +1411,76 @@ export function registerPersistenceHandlers(
 			return ownerCommitted;
 		}
 	);
-	ipcMain.handle('sessions:getBootstrap', async (event) => {
-		const stored = await loadStoredSessions();
-		const sessions = (
-			isCliBridgeInvokeEvent(event) ? stored.filter((s) => !isStationPointer(s.liftedTo)) : stored
-		).map(projectWebSession);
-		if (!isBridgeInvokeEvent(event)) return sessions;
-		syncTranscriptSubscribers();
-		return Promise.all(
-			sessions.map(async (session) => {
-				const live = await readOwningTranscript(session.id, '', true).catch((error: unknown) => {
+	ipcMain.handle(
+		'sessions:getBootstrap',
+		async (event, options?: { includeLiveTranscripts?: boolean }) => {
+			const stored = await loadStoredSessions();
+			const visible = isCliBridgeInvokeEvent(event)
+				? stored.filter((s) => !isStationPointer(s.liftedTo))
+				: stored;
+			if (options && typeof options === 'object' && options.includeLiveTranscripts === false) {
+				return visible.map((session) => ({ id: session.id }));
+			}
+			const sessions = visible.map(projectWebSession);
+			if (!isBridgeInvokeEvent(event)) return sessions;
+			syncTranscriptSubscribers();
+			if (sessions.length === 0) return [];
+			const liveWindows = BrowserWindow.getAllWindows().filter((win) =>
+				isWebContentsAvailable(win)
+			);
+			const liveBySessionId = new Map<string, SessionTranscriptPatch>();
+			if (liveWindows.length > 0) {
+				const byOwner = new Map<number, { window: BrowserWindow; sessionIds: string[] }>();
+				const unownedIds: string[] = [];
+				for (const session of sessions) {
+					const owner = deps.getWindowForSession?.(session.id);
+					if (owner && isWebContentsAvailable(owner)) {
+						const key = owner.webContents.id;
+						const group = byOwner.get(key);
+						if (group) group.sessionIds.push(session.id);
+						else byOwner.set(key, { window: owner, sessionIds: [session.id] });
+					} else {
+						unownedIds.push(session.id);
+					}
+				}
+				const readGroup = async (sessionIds: string[], targets: BrowserWindow[]): Promise<void> => {
+					if (sessionIds.length === 1) {
+						const live = await readOwningTranscript(
+							sessionIds[0],
+							'',
+							true,
+							TRANSCRIPT_REQUEST_TIMEOUT_MS,
+							targets
+						).catch(() => undefined);
+						if (live) liveBySessionId.set(sessionIds[0], live);
+						return;
+					}
+					const batch = await readOwningTranscriptBatch(sessionIds, targets, true);
+					for (const [id, patch] of batch) {
+						liveBySessionId.set(id, patch);
+					}
+				};
+				const tasks: Array<Promise<void>> = [];
+				for (const group of byOwner.values()) {
+					tasks.push(readGroup(group.sessionIds, [group.window]));
+				}
+				if (unownedIds.length > 0) {
+					tasks.push(readGroup(unownedIds, liveWindows));
+				}
+				await Promise.all(tasks);
+			}
+			return sessions.map((session) => {
+				const live = liveBySessionId.get(session.id);
+				if (!live) {
 					logger.warn('Owning transcript unavailable for bootstrap', 'Sessions', {
 						sessionId: session.id,
-						error: error instanceof Error ? error.message : String(error),
+						error: 'Owning host renderer did not provide the current transcript',
 					});
-					return undefined;
-				});
-				if (!live)
 					return {
 						...session,
 						deferredContent: { ...session.deferredContent, ownerUnavailable: true },
 					};
+				}
 				const storedTabs = new Map<string, Record<string, unknown>>();
 				for (const tab of session.aiTabs ?? []) storedTabs.set(tab.id, tab);
 				const inventory: Array<
@@ -1300,9 +1515,9 @@ export function registerPersistenceHandlers(
 						},
 					],
 				};
-			})
-		);
-	});
+			});
+		}
+	);
 	ipcMain.handle(
 		'sessions:getDeferredContent',
 		async (event, sessionId: string, tabId: string | null, includeCommands: boolean) => {

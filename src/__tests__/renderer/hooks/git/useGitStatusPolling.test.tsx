@@ -269,4 +269,84 @@ describe('useGitStatusPolling perf optimizations', () => {
 		});
 		expect(result.current.gitStatusMap.get('s2')?.branch).not.toBe('stale-branch');
 	});
+
+	it('batches active remote SSH git poll into 1 git:info({ includeNumstat: true }) call with zero git:numstat calls', async () => {
+		mockGit.info.mockResolvedValueOnce({
+			branch: 'remote-feat',
+			remote: 'git@github.com:org/remote-repo.git',
+			ahead: 2,
+			behind: 1,
+			uncommittedChanges: 2,
+			statusStdout: ' M src/app.ts\n?? src/new.ts\n',
+			numstatStdout: '14\t3\tsrc/app.ts\n',
+		});
+
+		const remoteSession = {
+			...makeSession('remote-1', '/srv/project'),
+			sshRemoteId: 'ssh-devbox',
+		} as Session;
+
+		const { result } = renderHook(() =>
+			useGitStatusPolling([remoteSession], { activeSessionId: 'remote-1', pollInterval: 30_000 })
+		);
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+
+		expect(mockGit.info).toHaveBeenCalledTimes(1);
+		expect(mockGit.info).toHaveBeenCalledWith('/srv/project', 'ssh-devbox', undefined, {
+			includeNumstat: true,
+		});
+		expect(mockGit.numstat).not.toHaveBeenCalled();
+		expect(mockGit.status).not.toHaveBeenCalled();
+		expect(mockGit.branch).not.toHaveBeenCalled();
+
+		expect(result.current.gitStatusMap.get('remote-1')).toMatchObject({
+			branch: 'remote-feat',
+			remote: 'git@github.com:org/remote-repo.git',
+			ahead: 2,
+			behind: 1,
+			fileCount: 2,
+			totalAdditions: 14,
+			totalDeletions: 3,
+			modifiedCount: 1,
+		});
+	});
+
+	it('falls back to git:numstat when a remote git:info reply omits numstatStdout', async () => {
+		mockGit.info.mockResolvedValueOnce({
+			branch: 'legacy-remote',
+			remote: 'git@github.com:org/repo.git',
+			ahead: 0,
+			behind: 0,
+			uncommittedChanges: 1,
+			statusStdout: ' M src/a.ts\n',
+		});
+		mockGit.numstat.mockResolvedValueOnce({ stdout: '4\t1\tsrc/a.ts\n', stderr: '' });
+
+		const remoteSession = {
+			...makeSession('remote-legacy', '/srv/legacy'),
+			sshRemoteId: 'ssh-devbox',
+		} as Session;
+
+		const { result } = renderHook(() =>
+			useGitStatusPolling([remoteSession], {
+				activeSessionId: 'remote-legacy',
+				pollInterval: 30_000,
+			})
+		);
+
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(10);
+		});
+
+		expect(mockGit.info).toHaveBeenCalledTimes(1);
+		expect(mockGit.numstat).toHaveBeenCalledTimes(1);
+		expect(result.current.gitStatusMap.get('remote-legacy')).toMatchObject({
+			branch: 'legacy-remote',
+			totalAdditions: 4,
+			totalDeletions: 1,
+		});
+	});
 });

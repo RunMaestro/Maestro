@@ -107,11 +107,17 @@ vi.mock('../../../../shared/maestro-lib/launch/getShellPath', () => ({
 	getShellPath: vi.fn().mockResolvedValue('/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin'),
 }));
 
+// Mock worktree-stale so unlinkDir / removeWorktree unit tests do not read the live host agent-runs ledger.
+vi.mock('../../../../main/agent-run/worktree-stale', () => ({
+	markStaleForDeletedWorktreeUsingStore: vi.fn(() => []),
+}));
+
 // Mock remote-git
 vi.mock('../../../../main/utils/remote-git', () => ({
 	execGitRemote: vi.fn(),
 	execGit: vi.fn(),
 	execGitReadOnly: vi.fn(),
+	pollGitStatusRemote: vi.fn(),
 	isGitTimeout: (result: { exitCode: number | string }) => result.exitCode === 'ETIMEDOUT',
 	listWorktreesRemote: vi.fn(),
 	resolveWorktreePathsRemote: vi.fn(),
@@ -906,27 +912,61 @@ describe('Git IPC handlers', () => {
 			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
 		});
 
-		it('skips cross-call remote URL caching for SSH remote repositories', async () => {
-			mockSettingsStore.get.mockReturnValue([
-				{
-					id: 'ssh-remote-info',
-					name: 'devbox',
-					enabled: true,
-					host: 'devbox.example.com',
-					port: 22,
-				},
-			]);
-			vi.mocked(remoteGit.execGitRemote)
-				.mockResolvedValueOnce(ok('## main...origin/main\n'))
-				.mockResolvedValueOnce(ok('git@github.com:org/v1.git\n'))
-				.mockResolvedValueOnce(ok('## main...origin/main\n'))
-				.mockResolvedValueOnce(ok('git@github.com:org/v2.git\n'));
+		it('batches remote git:info into one SSH poll call and skips cross-call remote URL caching', async () => {
+			const remoteConfig = {
+				id: 'ssh-remote-info',
+				name: 'devbox',
+				enabled: true,
+				host: 'devbox.example.com',
+				port: 22,
+			};
+			mockSettingsStore.get.mockReturnValue([remoteConfig]);
+			vi.mocked(remoteGit.pollGitStatusRemote)
+				.mockResolvedValueOnce({
+					statusStdout: '## main...origin/main\n',
+					statusStderr: '',
+					statusExitCode: 0,
+					remoteStdout: 'git@github.com:org/v1.git\n',
+					remoteExitCode: 0,
+				})
+				.mockResolvedValueOnce({
+					statusStdout: '## main...origin/main [ahead 2]\n M a.ts\n',
+					statusStderr: '',
+					statusExitCode: 0,
+					remoteStdout: 'git@github.com:org/v2.git\n',
+					remoteExitCode: 0,
+					numstatStdout: '7\t2\ta.ts\n',
+					numstatExitCode: 0,
+				});
 
 			const first = await invoke('git:info', '/remote/repo', 'ssh-remote-info');
 			expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:org/v1.git' });
-			const second = await invoke('git:info', '/remote/repo', 'ssh-remote-info');
-			expect(second).toMatchObject({ branch: 'main', remote: 'git@github.com:org/v2.git' });
-			expect(remoteGit.execGitRemote).toHaveBeenCalledTimes(4);
+			expect(remoteGit.pollGitStatusRemote).toHaveBeenNthCalledWith(
+				1,
+				'/remote/repo',
+				remoteConfig,
+				{ includeNumstat: false }
+			);
+
+			const second = await invoke('git:info', '/remote/repo', 'ssh-remote-info', undefined, {
+				includeNumstat: true,
+			});
+			expect(second).toMatchObject({
+				branch: 'main',
+				remote: 'git@github.com:org/v2.git',
+				ahead: 2,
+				uncommittedChanges: 1,
+				statusStdout: ' M a.ts\n',
+				numstatStdout: '7\t2\ta.ts\n',
+			});
+			expect(remoteGit.pollGitStatusRemote).toHaveBeenNthCalledWith(
+				2,
+				'/remote/repo',
+				remoteConfig,
+				{ includeNumstat: true }
+			);
+			expect(remoteGit.pollGitStatusRemote).toHaveBeenCalledTimes(2);
+			expect(remoteGit.execGitRemote).not.toHaveBeenCalled();
 		});
 	});
 

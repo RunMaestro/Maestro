@@ -91,10 +91,17 @@ export const REMOTE_WORKFLOWS = {
 const record = (value: unknown): value is Record<string, unknown> =>
 	value !== null && typeof value === 'object' && !Array.isArray(value);
 const READ_PROBES: Partial<
-	Record<Workflow, Array<{ channel: string; accepts: (value: unknown) => boolean }>>
+	Record<
+		Workflow,
+		Array<{ channel: string; args?: unknown[]; accepts: (value: unknown) => boolean }>
+	>
 > = {
 	sessions: [
-		{ channel: 'sessions:getBootstrap', accepts: Array.isArray },
+		{
+			channel: 'sessions:getBootstrap',
+			args: [{ includeLiveTranscripts: false }],
+			accepts: Array.isArray,
+		},
 		{ channel: 'groups:getAll', accepts: Array.isArray },
 		{ channel: 'web:getAutoRunStates', accepts: record },
 		{ channel: 'settings:getAll', accepts: record },
@@ -104,7 +111,13 @@ const READ_PROBES: Partial<
 				record(value) && value.success === true && typeof value.computerHistoryDir === 'string',
 		},
 	],
-	terminal: [{ channel: 'process:getActiveProcesses', accepts: Array.isArray }],
+	terminal: [
+		{
+			channel: 'process:getActiveProcesses',
+			args: [{ includeChildProcesses: false }],
+			accepts: Array.isArray,
+		},
+	],
 	files: [
 		{ channel: 'fs:homeDir', accepts: (value) => typeof value === 'string' && value.length > 0 },
 	],
@@ -123,7 +136,8 @@ const qualificationCache = new Map<
 function probeRead(
 	client: Pick<WebClient, 'id' | 'user' | 'cli'>,
 	channel: string,
-	accepts: (value: unknown) => boolean
+	accepts: (value: unknown) => boolean,
+	args: unknown[] = []
 ): Promise<boolean> {
 	const key = `${client.user?.id ?? 'anon'}|${client.cli ? 'cli' : 'web'}|${channel}`;
 	const existing = probesInFlight.get(key);
@@ -143,7 +157,7 @@ function probeRead(
 	// desktop-only restrictions and result filtering. Never probe a mutation.
 	void handleBridgeInvoke(
 		client,
-		{ type: 'bridge.invoke', requestId: channel, channel, args: [] },
+		{ type: 'bridge.invoke', requestId: channel, channel, args },
 		(_client, payload) => finish(record(payload) && payload.ok === true && accepts(payload.result))
 	).catch(() => finish(false));
 	return promise;
@@ -193,7 +207,7 @@ export async function qualifyRemoteWorkflows(
 			}
 			const reads = READ_PROBES[workflow] ?? [];
 			const results = await Promise.all(
-				reads.map((probe) => probeRead(client, probe.channel, probe.accepts))
+				reads.map((probe) => probeRead(client, probe.channel, probe.accepts, probe.args))
 			);
 			const failed = reads.filter((_probe, index) => !results[index]).map((probe) => probe.channel);
 			if (failed.length) {

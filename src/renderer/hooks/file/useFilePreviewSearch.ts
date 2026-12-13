@@ -36,7 +36,11 @@ export type { SearchHit, FilePreviewSearchAdapter };
  * content. Highlighting "42" against a line-number "42" would be a false
  * positive both visually and (in the Rich tier fallback) numerically.
  */
-const SEARCH_EXCLUDED_CLASSES = ['text-fast-gutter', 'cm-gutters'];
+const SEARCH_EXCLUDED_CLASSES = [
+	'text-fast-gutter',
+	'cm-gutters',
+	'react-syntax-highlighter-line-number',
+];
 
 function isInsideExcludedContainer(node: Node): boolean {
 	let el = node.parentElement;
@@ -72,6 +76,69 @@ function walkContainerForRanges(container: HTMLElement, pattern: string): Range[
 			range.setEnd(textNode, match.index + match[0].length);
 			ranges.push(range);
 			// Guard against zero-length matches infinite-looping.
+			if (match.index === re.lastIndex) re.lastIndex++;
+		}
+	}
+	return ranges;
+}
+
+/**
+ * Walk a code-preview container for search ranges. When the container renders
+ * per-line `[data-source-line]` rows directly under `<code>` (e.g. Shiki
+ * `CodeSyntaxPreview`), join each line's non-gutter text nodes before matching
+ * so queries spanning adjacent syntax token `<span>`s match identically before
+ * and after highlighting commits. Falls back to `walkContainerForRanges` for
+ * other DOM shapes.
+ */
+function walkCodeContainerForRanges(container: HTMLElement, pattern: string): Range[] {
+	if (!pattern) return [];
+	const lineNodes = container.querySelectorAll<HTMLElement>('code > [data-source-line]');
+	if (lineNodes.length === 0) {
+		return walkContainerForRanges(container, pattern);
+	}
+	const ranges: Range[] = [];
+	for (const lineEl of lineNodes) {
+		const segments: Array<{ node: Text; start: number; end: number }> = [];
+		let lineText = '';
+		const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT, {
+			acceptNode(node) {
+				return isInsideExcludedContainer(node)
+					? NodeFilter.FILTER_REJECT
+					: NodeFilter.FILTER_ACCEPT;
+			},
+		});
+		let textNode: Node | null;
+		while ((textNode = walker.nextNode())) {
+			const text = (textNode as Text).textContent || '';
+			if (!text) continue;
+			const start = lineText.length;
+			lineText += text;
+			segments.push({ node: textNode as Text, start, end: lineText.length });
+		}
+		if (segments.length === 0) continue;
+
+		const re = new RegExp(pattern, 'gi');
+		let match: RegExpExecArray | null;
+		while ((match = re.exec(lineText)) !== null) {
+			const matchStart = match.index;
+			const matchEnd = matchStart + match[0].length;
+			const startSeg =
+				segments.find((s) => s.start <= matchStart && matchStart < s.end) ??
+				segments[segments.length - 1];
+			const startOffset = Math.min(matchStart - startSeg.start, startSeg.end - startSeg.start);
+			const endSeg =
+				matchEnd === matchStart
+					? startSeg
+					: (segments.find((s) => s.start < matchEnd && matchEnd <= s.end) ??
+						segments[segments.length - 1]);
+			const endOffset =
+				matchEnd === matchStart
+					? startOffset
+					: Math.min(matchEnd - endSeg.start, endSeg.end - endSeg.start);
+			const range = document.createRange();
+			range.setStart(startSeg.node, startOffset);
+			range.setEnd(endSeg.node, endOffset);
+			ranges.push(range);
 			if (match.index === re.lastIndex) re.lastIndex++;
 		}
 	}
@@ -159,6 +226,13 @@ export interface UseFilePreviewSearchParams {
 	onSearchQueryChange?: (query: string) => void;
 	/** Optional pluggable search source for tiers where DOM walking undercounts (Fast tier). */
 	searchAdapter?: FilePreviewSearchAdapter;
+	/**
+	 * Monotonic counter incremented when the code preview replaces its rendered
+	 * DOM without `fileContent` changing (e.g. Shiki tokenization committing or
+	 * theme switching). Triggers range re-indexing while preserving the active
+	 * match index.
+	 */
+	codeContentVersion?: number;
 }
 
 export interface UseFilePreviewSearchReturn {
@@ -218,6 +292,7 @@ export function useFilePreviewSearch({
 	initialSearchQuery,
 	onSearchQueryChange,
 	searchAdapter,
+	codeContentVersion = 0,
 }: UseFilePreviewSearchParams): UseFilePreviewSearchReturn {
 	// Search state - use initialSearchQuery if provided, and notify parent of changes
 	const [internalSearchQuery, setInternalSearchQuery] = useState(
@@ -300,6 +375,8 @@ export function useFilePreviewSearch({
 	// adapter tier) because the two effects own different containers and the
 	// navigation callbacks below must know which tier produced the matches.
 	const codeRangesRef = useRef<Range[]>([]);
+	const codeCurrentMatchIndexRef = useRef<number>(-1);
+	const prevCodeSearchKeyRef = useRef<string | null>(null);
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	// Set by replaceCurrent so the edit-mode effect reveals the match that slid
 	// into the current slot once the edited document comes back as editContent.
@@ -335,6 +412,8 @@ export function useFilePreviewSearch({
 			// been widened to handle code Fast tier when an adapter is present.
 			searchAdapter
 		) {
+			prevCodeSearchKeyRef.current = null;
+			codeCurrentMatchIndexRef.current = -1;
 			setTotalMatches(0);
 			setCurrentMatchIndex(-1);
 			codeRangesRef.current = [];
@@ -342,6 +421,9 @@ export function useFilePreviewSearch({
 		}
 
 		const container = codeContainerRef.current;
+		const codeSearchKey = `${searchPattern}\0${fileContent ?? ''}\0${displayedContentLength ?? ''}`;
+		const isReindex = prevCodeSearchKeyRef.current === codeSearchKey;
+		prevCodeSearchKeyRef.current = codeSearchKey;
 
 		// Ranges, not `<mark>` wrappers. This container is React-rendered (the
 		// syntax highlighter's token tree), so splicing elements into it means
@@ -352,16 +434,31 @@ export function useFilePreviewSearch({
 		// whole app down through the error boundary. The CSS Custom Highlight
 		// API paints the same result from the side: no DOM is touched, so React
 		// and the browser never disagree about the tree.
-		const ranges = walkContainerForRanges(container, searchPattern);
+		const ranges = walkCodeContainerForRanges(container, searchPattern);
 
 		codeRangesRef.current = ranges;
 		setTotalMatches(ranges.length);
-		setCurrentMatchIndex(ranges.length > 0 ? 0 : -1);
+
+		const prevIdx = codeCurrentMatchIndexRef.current;
+		const nextIndex =
+			ranges.length === 0
+				? -1
+				: isReindex && prevIdx >= 0
+					? Math.min(prevIdx, ranges.length - 1)
+					: 0;
+		codeCurrentMatchIndexRef.current = nextIndex;
+		setCurrentMatchIndex(nextIndex);
 
 		applyAllHighlight(ranges);
-		if (ranges.length > 0) {
-			applyCurrentHighlight(ranges[0]);
-			scrollRangeIntoView(ranges[0], contentRef.current);
+		if (nextIndex >= 0) {
+			applyCurrentHighlight(ranges[nextIndex]);
+			// On a background DOM re-index (e.g. Shiki finishing or theme toggle),
+			// keep the user's current scroll position instead of yanking the view.
+			if (!isReindex || prevIdx < 0) {
+				scrollRangeIntoView(ranges[nextIndex], contentRef.current);
+			}
+		} else {
+			applyCurrentHighlight(null);
 		}
 
 		return () => {
@@ -386,6 +483,9 @@ export function useFilePreviewSearch({
 		// tier's own search; include it in deps so flipping the tier chip
 		// re-runs the effect with the fresh adapter state.
 		searchAdapter,
+		// Re-run whenever CodeSyntaxPreview commits a new DOM tree (e.g. plain
+		// fallback -> Shiki token spans, lazy mount, or theme mode change).
+		codeContentVersion,
 	]);
 
 	// Search matches in markdown / readable-text / Fast-tier preview.
@@ -716,6 +816,7 @@ export function useFilePreviewSearch({
 
 		// Move to next match (wrap around)
 		const nextIndex = (currentMatchIndex + 1) % totalMatches;
+		codeCurrentMatchIndexRef.current = nextIndex;
 		setCurrentMatchIndex(nextIndex);
 
 		// Code tier: move the current-match highlight. No "reset the previous one"
@@ -737,6 +838,7 @@ export function useFilePreviewSearch({
 		// Move to previous match (wrap around); treat -1 as "before first" → go to last
 		const base = currentMatchIndex < 0 ? totalMatches : currentMatchIndex;
 		const prevIndex = (base - 1 + totalMatches) % totalMatches;
+		codeCurrentMatchIndexRef.current = prevIndex;
 		setCurrentMatchIndex(prevIndex);
 
 		// Code tier: see the note in `goToNextMatch`.
