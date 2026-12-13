@@ -1,0 +1,98 @@
+import type { CSSProperties, ReactNode } from 'react';
+import './GiltFrame.css';
+
+/**
+ * The ornate gold frame of the Did You Know art, at any size and thickness.
+ *
+ * The Did You Know modal stretches one fixed-shape painting
+ * (`did-you-know-frame.png`), which only works for a dialog that keeps the
+ * painting's proportions. This frame is the same gold cut into twelve pieces
+ * (four corners, four edge cartouches, four repeating rail tiles), so it
+ * follows a tall, resizable surface without distorting an ornament. Layout
+ * lives in `GiltFrame.css`; the pieces are in `assets/gilt-frame/`.
+ *
+ * `thickness` is the TOP rail in CSS pixels. The side rails come out about
+ * 1.3x that and the bottom rail about the same as the top, the painting's
+ * own proportions.
+ */
+export const GILT_FRAME_DEFAULT_THICKNESS = 22;
+
+type Side = 't' | 'b' | 'l' | 'r';
+
+function Edge({ side }: { side: Side }) {
+	return (
+		<div className={`gilt-edge gilt-edge--${side}`}>
+			<i className="gilt-sp" />
+			<i className="gilt-rail" />
+			<i className="gilt-orn" />
+			<i className="gilt-rail" />
+			<i className="gilt-sp" />
+		</div>
+	);
+}
+
+interface GiltFrameBorderProps {
+	/** Top rail thickness in px. */
+	thickness?: number;
+	/**
+	 * `inside` paints the frame over the edge of its positioned parent (the
+	 * parent must leave that room as padding, which `<GiltFrame>` does).
+	 * `outside` hangs it around the parent's box, so the opening is exactly the
+	 * parent and nothing inside it is covered. The parent must not clip
+	 * overflow, and needs free space around it: the side rails reach about
+	 * 1.3x `thickness`.
+	 */
+	placement?: 'inside' | 'outside';
+	className?: string;
+}
+
+/** The frame alone: decorative, click-through, absolutely positioned. */
+export function GiltFrameBorder({
+	thickness = GILT_FRAME_DEFAULT_THICKNESS,
+	placement = 'inside',
+	className = '',
+}: GiltFrameBorderProps) {
+	return (
+		<div
+			className={`gilt-frame ${placement === 'outside' ? 'gilt-frame--outside' : ''} ${className}`.trim()}
+			style={{ '--gilt-fr': `${thickness}px` } as CSSProperties}
+			aria-hidden="true"
+			data-testid="gilt-frame"
+		>
+			<Edge side="t" />
+			<Edge side="b" />
+			<Edge side="l" />
+			<Edge side="r" />
+			<i className="gilt-corner gilt-corner--tl" />
+			<i className="gilt-corner gilt-corner--tr" />
+			<i className="gilt-corner gilt-corner--bl" />
+			<i className="gilt-corner gilt-corner--br" />
+		</div>
+	);
+}
+
+interface GiltFrameProps {
+	children: ReactNode;
+	/** Top rail thickness in px. */
+	thickness?: number;
+	className?: string;
+	style?: CSSProperties;
+}
+
+/** Anything, framed: the frame takes its room inside this element's box. */
+export function GiltFrame({
+	children,
+	thickness = GILT_FRAME_DEFAULT_THICKNESS,
+	className = '',
+	style,
+}: GiltFrameProps) {
+	return (
+		<div
+			className={`gilt ${className}`.trim()}
+			style={{ ...style, '--gilt-fr': `${thickness}px` } as CSSProperties}
+		>
+			<div className="gilt-body">{children}</div>
+			<GiltFrameBorder thickness={thickness} />
+		</div>
+	);
+}

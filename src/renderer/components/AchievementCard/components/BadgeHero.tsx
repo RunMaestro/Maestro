@@ -1,52 +1,65 @@
+import type { ReactNode } from 'react';
 import type { Theme } from '../../../types';
 import type { ConductorBadge } from '../../../constants/conductorBadges';
-import { MaestroSilhouette } from '../../MaestroSilhouette';
+import { ConductorPortrait } from '../../ConductorPortrait';
 import { GOLD_COLOR } from '../utils/badgeStyles';
 import { BadgeProgressRing } from './BadgeProgressRing';
+
+/** Outer edge of the progress ring, px. */
+const RING_SIZE = 96;
+/** Gap from the ring's outer edge to the portrait circle, px. */
+const PORTRAIT_INSET = 7;
+const PORTRAIT_SIZE = RING_SIZE - PORTRAIT_INSET * 2;
+const PORTRAIT_BORDER = 2;
 
 interface BadgeHeroProps {
 	currentBadge: ConductorBadge | null;
 	currentLevel: number;
 	theme: Theme;
+	/** Rendered under the badge name, beside the portrait (the progress to the next level). */
+	children?: ReactNode;
 }
 
-export function BadgeHero({ currentBadge, currentLevel, theme }: BadgeHeroProps) {
+export function BadgeHero({ currentBadge, currentLevel, theme, children }: BadgeHeroProps) {
+	const hasBadge = currentLevel > 0;
 	return (
-		<div className="flex items-center gap-4 mb-4">
-			<div className="relative flex-shrink-0" style={{ width: 72, height: 72 }}>
-				<BadgeProgressRing currentLevel={currentLevel} size={72} theme={theme} />
+		<div className="flex items-center gap-4 mb-3">
+			<div className="relative flex-shrink-0" style={{ width: RING_SIZE, height: RING_SIZE }}>
+				<BadgeProgressRing currentLevel={currentLevel} size={RING_SIZE} theme={theme} />
 
 				<div
-					className="absolute rounded-full flex items-center justify-center overflow-hidden"
+					className="absolute rounded-full overflow-hidden"
 					style={{
-						top: 8,
-						left: 8,
-						width: 56,
-						height: 56,
-						background: currentLevel > 0 ? '#2d2d44' : theme.colors.bgMain,
-						border: `2px solid ${currentLevel > 0 ? GOLD_COLOR : theme.colors.border}`,
+						top: PORTRAIT_INSET,
+						left: PORTRAIT_INSET,
+						width: PORTRAIT_SIZE,
+						height: PORTRAIT_SIZE,
+						border: `${PORTRAIT_BORDER}px solid ${hasBadge ? GOLD_COLOR : theme.colors.border}`,
 					}}
 				>
-					<MaestroSilhouette
-						variant="light"
-						size={36}
-						style={{ opacity: currentLevel > 0 ? 1 : 0.3 }}
+					{/* The current level's painting fills the circle; level 0 keeps the faded silhouette. */}
+					<ConductorPortrait
+						badge={hasBadge ? currentBadge : null}
+						size={PORTRAIT_SIZE - PORTRAIT_BORDER * 2}
+						silhouetteOpacity={hasBadge ? 1 : 0.3}
+						style={hasBadge ? undefined : { backgroundColor: theme.colors.bgMain }}
 					/>
 				</div>
 
-				{currentLevel > 0 && (
+				{hasBadge && (
 					<div
 						className="absolute flex items-center justify-center text-xs font-bold"
 						style={{
 							top: -2,
 							right: -2,
-							width: 20,
-							height: 20,
+							width: 22,
+							height: 22,
 							borderRadius: '50%',
 							background: `linear-gradient(135deg, ${GOLD_COLOR} 0%, #FFA500 100%)`,
 							color: '#000',
 							boxShadow: '0 2px 4px rgba(0,0,0,0.3)',
 						}}
+						data-testid="badge-hero-level"
 					>
 						{currentLevel}
 					</div>
@@ -73,6 +86,7 @@ export function BadgeHero({ currentBadge, currentLevel, theme }: BadgeHeroProps)
 						</div>
 					</>
 				)}
+				{children}
 			</div>
 		</div>
 	);

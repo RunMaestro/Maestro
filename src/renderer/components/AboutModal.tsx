@@ -24,6 +24,19 @@ import { buildMaestroUrl, MAESTRO_PRIVACY_URL } from '../utils/buildMaestroUrl';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
+import { GiltFrameBorder } from './ui/GiltFrame';
+
+/**
+ * The About card's size when nothing is saved: tall enough for every section
+ * (header, logo, achievements with the timeline collapsed, Global Statistics
+ * with the cache rows, the links, the origin row) with no scrollbar at the
+ * default font, and inside the 810px a 900px-tall window allows a card.
+ */
+const ABOUT_DEFAULT_SIZE = { width: 640, height: 690 };
+
+/** Top rail of the gold frame, px: well under the Did You Know frame, so the
+    card keeps its room. The side rails come out about 1.3x this. */
+const ABOUT_FRAME_THICKNESS = 24;
 
 interface AboutModalProps {
 	theme: Theme;
@@ -79,7 +92,7 @@ export function AboutModal({
 	// Custom header with Globe and Discord buttons (includes close button)
 	const customHeader = (
 		<div
-			className="p-4 border-b flex items-center justify-between shrink-0"
+			className="px-4 py-2 border-b flex items-center justify-between shrink-0"
 			style={{ borderColor: theme.colors.border }}
 		>
 			<div className="flex items-center gap-2">
@@ -133,23 +146,26 @@ export function AboutModal({
 			title="About Maestro"
 			priority={MODAL_PRIORITIES.ABOUT}
 			onClose={handleEscape}
-			// Sized to fit the whole card without scrolling at the default font
-			// scale: 640px keeps the four stat tiles and the two-column statistics
-			// grid on one line each, and 95vh gives the content every pixel the
-			// viewport allows before the scrollbar has to appear.
-			width={640}
-			maxHeight="95vh"
+			// 640px keeps the four stat tiles and the two-column statistics grid
+			// on one line each; the default height shows every section at once.
+			width={ABOUT_DEFAULT_SIZE.width}
+			defaultSize={ABOUT_DEFAULT_SIZE}
 			customHeader={customHeader}
 			showHeader={true}
-			resizeKey="about"
+			// A new key, not "about": a size saved for the old, taller layout
+			// (or the 320px it opened at) would bring the scrollbar back, and it
+			// predates the frame. Old entries are simply never read again.
+			resizeKey="about-framed"
+			frame={<GiltFrameBorder placement="outside" thickness={ABOUT_FRAME_THICKNESS} />}
+			contentClassName="px-4 py-3 overflow-y-auto flex-1 min-h-0"
 			// Below these the achievement tiles and the two-column stats grid start
 			// wrapping into an unreadable mess, so they are the floor.
 			minSize={{ width: 460, height: 420 }}
 		>
-			<div className="space-y-4">
+			<div className="space-y-3">
 				{/* Logo and Title */}
 				<div className="flex items-center gap-4">
-					<Wand2 className="w-12 h-12" style={{ color: theme.colors.accent }} />
+					<Wand2 className="w-10 h-10" style={{ color: theme.colors.accent }} />
 					<div>
 						<div className="flex items-baseline gap-2">
 							<Wordmark as="h1" className="text-2xl" style={{ color: theme.colors.textMain }} />
@@ -179,10 +195,10 @@ export function AboutModal({
 
 				{/* Global Usage Stats - show loading or stats from all Claude projects */}
 				<div
-					className="p-4 rounded border"
+					className="p-3 rounded border"
 					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
 				>
-					<div className="flex items-center gap-2 mb-3">
+					<div className="flex items-center gap-2 mb-2">
 						<BarChart3 className="w-4 h-4" style={{ color: theme.colors.accent }} />
 						<span className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
 							Global Statistics
@@ -197,9 +213,9 @@ export function AboutModal({
 							</span>
 						</div>
 					) : globalStats ? (
-						<div className="space-y-3 text-xs">
+						<div className="text-xs">
 							{/* Totals Grid */}
-							<div className="grid grid-cols-2 gap-3">
+							<div className="grid grid-cols-2 gap-x-6 gap-y-1.5">
 								{/* Sessions & Messages */}
 								<div className="flex justify-between">
 									<span style={{ color: theme.colors.textDim }}>Sessions</span>
@@ -259,7 +275,7 @@ export function AboutModal({
 								    sessions with no reported cost read "Unknown", never $0.00. */}
 								{(handsOnTimeMs > 0 || globalStats.hasCostData || costUnknown) && (
 									<div
-										className="flex justify-between col-span-2 pt-2 border-t"
+										className="flex justify-between col-span-2 pt-1.5 border-t"
 										style={{ borderColor: theme.colors.border }}
 									>
 										{handsOnTimeMs > 0 && (
@@ -318,7 +334,7 @@ export function AboutModal({
 					{/* Project Link */}
 					<button
 						onClick={() => openUrl('https://github.com/RunMaestro/Maestro')}
-						className="flex-1 flex items-center justify-between p-3 rounded border hover:bg-white/5 transition-colors"
+						className="flex-1 flex items-center justify-between px-3 py-2 rounded border hover:bg-white/5 transition-colors"
 						style={{ borderColor: theme.colors.border }}
 					>
 						<div className="flex items-center gap-2">
@@ -334,7 +350,7 @@ export function AboutModal({
 					{onOpenLeaderboardRegistration && (
 						<button
 							onClick={onOpenLeaderboardRegistration}
-							className="flex-1 flex items-center justify-between p-3 rounded border hover:bg-white/5 transition-colors"
+							className="flex-1 flex items-center justify-between px-3 py-2 rounded border hover:bg-white/5 transition-colors"
 							style={{
 								borderColor: isLeaderboardRegistered ? theme.colors.success : theme.colors.accent,
 								backgroundColor: isLeaderboardRegistered ? `${theme.colors.success}10` : undefined,
@@ -358,11 +374,11 @@ export function AboutModal({
 					)}
 				</div>
 
-				{/* Divider */}
-				<div className="border-t" style={{ borderColor: theme.colors.border }} />
-
-				{/* Origin Section - centered */}
-				<div className="flex flex-col items-center gap-2 py-1">
+				{/* Origin: the line and the flags share one row under the divider */}
+				<div
+					className="flex items-center justify-center gap-4 pt-3 border-t"
+					style={{ borderColor: theme.colors.border }}
+				>
 					<span className="text-xs" style={{ color: theme.colors.textMain }}>
 						Born in Austin, TX
 					</span>

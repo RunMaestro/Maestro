@@ -5,6 +5,5 @@ export type {
 	BadgeEscapeHandler,
 	BadgeEscapeHandlerRegistrar,
 	BadgeHistoryRow,
-	BadgeTooltipPosition,
 	GlobalStatsSubset,
 } from './types';

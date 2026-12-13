@@ -188,6 +188,16 @@ export interface ModalProps {
 	contentClassName?: string;
 	/** Allow content to overflow the modal container (e.g., for dropdowns). Defaults to false */
 	allowOverflow?: boolean;
+	/**
+	 * Decoration hung around the OUTSIDE of the card, such as
+	 * `<GiltFrameBorder placement="outside" />`. It follows the card through a
+	 * resize, never takes the pointer (the resize handles paint above it), and
+	 * covers nothing inside the card. The card goes square-cornered and stops
+	 * clipping overflow so the frame shows; the content area still scrolls on
+	 * its own. Keep the frame within the 32px the overlay leaves around a
+	 * resizable card. Hidden on a phone, where the card fills the screen.
+	 */
+	frame?: ReactNode;
 	/** Ref to the inner modal card (used by callers that need to animate the card itself) */
 	cardRef?: React.Ref<HTMLDivElement>;
 	/**
@@ -299,6 +309,7 @@ export function Modal({
 	testId,
 	contentClassName,
 	allowOverflow = false,
+	frame,
 	cardRef,
 	portal = false,
 	resizable = true,
@@ -468,7 +479,7 @@ export function Modal({
 				className={
 					isPhoneFullscreen
 						? `relative w-full flex flex-col outline-none ${cardClassName}`
-						: `relative border rounded-lg shadow-2xl flex flex-col outline-none ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
+						: `relative border ${frame ? '' : 'rounded-lg'} shadow-2xl flex flex-col outline-none ${allowOverflow || frame ? 'overflow-visible' : 'overflow-hidden'} ${
 								isFloating ? 'pointer-events-auto absolute' : ''
 							} ${cardClassName}`
 				}
@@ -498,6 +509,12 @@ export function Modal({
 				data-modal-resize-key={resizingEnabled ? effectiveResizeKey : undefined}
 				data-testid={cardTestId}
 			>
+				{/* Before the handles in DOM order, so the handles paint above it. */}
+				{frame && !isPhoneFullscreen && (
+					<div className="absolute inset-0 pointer-events-none" data-modal-frame aria-hidden="true">
+						{frame}
+					</div>
+				)}
 				{resizingEnabled && (
 					<ResizeHandles
 						onResizeStart={resizableModal.onResizeStart}

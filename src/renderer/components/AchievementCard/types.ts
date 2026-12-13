@@ -24,8 +24,6 @@ export interface AchievementCardProps {
 	leaderboardRegistration?: LeaderboardRegistration | null;
 }
 
-export type BadgeTooltipPosition = 'left' | 'center' | 'right';
-
 export type BadgeEscapeHandler = () => boolean;
 
 export type BadgeEscapeHandlerRegistrar = (handler: BadgeEscapeHandler | null) => void;
