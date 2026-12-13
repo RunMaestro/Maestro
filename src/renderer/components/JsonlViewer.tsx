@@ -193,6 +193,16 @@ function asRecord(data: unknown): Record<string, unknown> | null {
 }
 
 /**
+ * A key's value on a line's object, or undefined. Only the object's own keys
+ * count, so a column named `constructor` stays blank on a line without one
+ * instead of showing the inherited function.
+ */
+function ownField(data: unknown, key: string): unknown {
+	const record = asRecord(data);
+	return record && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+/**
  * One table cell. A missing key is blank; null and nested values render dim
  * and italic (the grid's placeholder style) so they never read like data text.
  */
@@ -231,8 +241,8 @@ export function sortJsonlLines<T extends { data: unknown }>(
 ): readonly T[] {
 	if (!sort) return lines;
 	return [...lines].sort((a, b) => {
-		const aVal = asRecord(a.data)?.[sort.column];
-		const bVal = asRecord(b.data)?.[sort.column];
+		const aVal = ownField(a.data, sort.column);
+		const bVal = ownField(b.data, sort.column);
 
 		if (aVal == null && bVal == null) return 0;
 		if (aVal == null) return 1;
@@ -251,13 +261,10 @@ function isNumericColumn(lines: FilteredLine[], column: string): boolean {
 	let totalCount = 0;
 	const sample = lines.slice(0, 100);
 	for (const fl of sample) {
-		const data = getDisplayData(fl);
-		if (data !== null && typeof data === 'object' && !Array.isArray(data)) {
-			const val = (data as Record<string, unknown>)[column];
-			if (val !== null && val !== undefined && val !== '') {
-				totalCount++;
-				if (typeof val === 'number') numCount++;
-			}
+		const val = ownField(getDisplayData(fl), column);
+		if (val !== null && val !== undefined && val !== '') {
+			totalCount++;
+			if (typeof val === 'number') numCount++;
 		}
 	}
 	return totalCount > 0 && numCount / totalCount > 0.5;
@@ -385,7 +392,9 @@ interface JsonlTableProps {
  */
 const JsonlTable = memo(({ lines, columns, theme }: JsonlTableProps) => {
 	const [sort, setSort] = useState<DataGridSort | null>(null);
-	const [detailRow, setDetailRow] = useState<number | null>(null);
+	// The open record, by its line in the file: a filter or sort that lands
+	// while it is open moves rows around, and the record must not change under it.
+	const [detailLine, setDetailLine] = useState<number | null>(null);
 
 	const numericColumns = useMemo(() => {
 		const result = new Set<string>();
@@ -421,7 +430,7 @@ const JsonlTable = memo(({ lines, columns, theme }: JsonlTableProps) => {
 
 	const getCell = useCallback(
 		(rowPosition: number, columnPosition: number) =>
-			jsonlGridCell(asRecord(rows[rowPosition]?.data)?.[columns[columnPosition]]),
+			jsonlGridCell(ownField(rows[rowPosition]?.data, columns[columnPosition])),
 		[rows, columns]
 	);
 	const getRowLabel = useCallback(
@@ -430,8 +439,17 @@ const JsonlTable = memo(({ lines, columns, theme }: JsonlTableProps) => {
 	);
 	const ignoreReachEnd = useCallback(() => {}, []);
 
-	// A filter or search that shrinks the set can leave the open row behind.
-	const shownRow = detailRow !== null && detailRow < rows.length ? rows[detailRow] : null;
+	const detailPosition =
+		detailLine === null ? -1 : rows.findIndex((row) => row.index === detailLine);
+	const shownRow = detailPosition >= 0 ? rows[detailPosition] : null;
+	// A filter that drops the open line closes the record view.
+	useEffect(() => {
+		if (detailLine !== null && detailPosition < 0) setDetailLine(null);
+	}, [detailLine, detailPosition]);
+	const openRow = useCallback(
+		(rowPosition: number) => setDetailLine(rows[rowPosition]?.index ?? null),
+		[rows]
+	);
 	const detailFields = useMemo(
 		() => (shownRow ? jsonlRecordFields(shownRow.data) : []),
 		[shownRow]
@@ -454,19 +472,19 @@ const JsonlTable = memo(({ lines, columns, theme }: JsonlTableProps) => {
 				theme={theme}
 				sort={sort}
 				onSortChange={setSort}
-				onOpenRow={setDetailRow}
+				onOpenRow={openRow}
 				onReachEnd={ignoreReachEnd}
 				loadingMore={false}
 				scrollerDataAttribute={PREVIEW_SCROLLER_ATTR}
 				testIdPrefix="jsonl"
 			/>
-			{shownRow && detailRow !== null && (
+			{shownRow && (
 				<RecordDetailModal
 					fields={detailFields}
-					index={detailRow}
+					index={detailPosition}
 					total={rows.length}
-					onNavigate={(next) => setDetailRow(Math.max(0, Math.min(next, rows.length - 1)))}
-					onClose={() => setDetailRow(null)}
+					onNavigate={(next) => openRow(Math.max(0, Math.min(next, rows.length - 1)))}
+					onClose={() => setDetailLine(null)}
 					theme={theme}
 					priority={MODAL_PRIORITIES.TABLE_ROW_DETAIL}
 					resizeKey="jsonl-row-detail"

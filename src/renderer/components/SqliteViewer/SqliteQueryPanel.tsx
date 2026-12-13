@@ -718,14 +718,15 @@ export function SqliteQueryPanel({
 						</span>
 					) : (
 						<span
-							className="shrink-0 flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs"
+							className="min-w-0 flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs"
 							style={{ border: `1px solid ${theme.colors.border}`, color: theme.colors.textDim }}
 							title="Read-only: anything that would change the database is refused. Enable editing to change it."
 							aria-label="Read-only: anything that would change the database is refused. Enable editing to change it."
 							data-testid="sqlite-query-read-only-note"
 						>
-							<Lock className="w-3 h-3" />
-							Read-only
+							<Lock className="w-3 h-3 shrink-0" />
+							{/* The label gives way before Export and History do. */}
+							<span className="truncate">Read-only</span>
 						</span>
 					)}
 					<div className="ml-auto flex items-center gap-1 shrink-0">
