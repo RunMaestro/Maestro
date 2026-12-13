@@ -974,7 +974,8 @@ interface MaestroAPI {
 				background?: boolean,
 				hidden?: boolean,
 				mentionRouting?: import('../shared/crossAgentContext').MentionRouting,
-				control?: import('../shared/pianola/pianola-dispatch').PianolaNewTabControl
+				control?: import('../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+				quietCompletion?: boolean
 			) => void
 		) => () => void;
 		sendRemoteNewAITabWithPromptResponse: (

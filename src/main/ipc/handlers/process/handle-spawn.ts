@@ -16,6 +16,7 @@ import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober'
 import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
 import { resolveMaestroCliScriptPath } from '../../../cue/cue-cli-executor';
 import { hostCallerRuns } from '../../../agent-run/caller-identity';
+import { getAutoRunStateTracker } from '../../../autorun/autorun-state-tracker';
 import type { PluginToolRunProofFile } from '../../../plugins/plugin-tool-run-proof-file';
 import { PluginAuthorityError } from '../../../plugins/plugin-authority';
 import { generateUUID } from '../../../../shared/uuid';
@@ -850,6 +851,10 @@ async function handleProcessSpawnImpl(
 	// --notify-on-complete` woke whichever tab the user happened to be viewing.
 	if (config.toolType !== 'terminal') {
 		const callerTabId = config.tabId ?? config.sessionId.match(REGEX_AI_TAB_ID)?.[1];
+		// Kept for a dispatch from a CLI too old to send the run id beside
+		// `--notify-on-complete`: main still hands that result to the run.
+		const taskRunId = config.querySource === 'auto' ? config.autoRunId?.trim() : undefined;
+		if (taskRunId) getAutoRunStateTracker().noteTaskRunId(baseSessionId, taskRunId);
 		effectiveCustomEnvVars = {
 			...(effectiveCustomEnvVars || {}),
 			...buildCallerIdentityEnv(baseSessionId, callerTabId),

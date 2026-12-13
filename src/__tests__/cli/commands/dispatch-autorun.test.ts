@@ -114,4 +114,60 @@ describe('runDispatch inside an Auto Run task', () => {
 		expect(captured[0].notifyOnComplete).toBe('orchestrator');
 		expect(result.autoRunTracked).toBeUndefined();
 	});
+
+	describe('--notify-on-complete <own agent> with no --callback-tab', () => {
+		it('reports to the run: sends the run id beside the callback', async () => {
+			const captured = mockSend({
+				success: true,
+				tabId: 'tab-new',
+				callbackId: 'cb_4',
+				autoRunTracked: true,
+			});
+			const result = await runDispatch('worker', 'go', {
+				newTab: true,
+				notifyOnComplete: 'manager',
+			});
+			expect(captured[0]).toMatchObject({
+				type: 'new_ai_tab_with_prompt',
+				autoRunId: 'autorun-1',
+				notifyOnComplete: 'manager',
+				hidden: true,
+			});
+			expect(captured[0].callbackTab).toBeUndefined();
+			expect(result).toMatchObject({ success: true, callbackId: 'cb_4', autoRunTracked: true });
+		});
+
+		it('reports untracked when the desktop kept the plain callback instead', async () => {
+			mockSend({ success: true, tabId: 'tab-new', callbackId: 'cb_5' });
+			const result = await runDispatch('worker', 'go', {
+				newTab: true,
+				notifyOnComplete: 'manager',
+			});
+			expect(result).toMatchObject({ success: true, callbackId: 'cb_5', autoRunTracked: false });
+		});
+
+		it('refuses --callback-prompt instead of dropping it', async () => {
+			const captured = mockSend({ success: true, tabId: 'tab-new', callbackId: 'cb_6' });
+			const result = await runDispatch('worker', 'go', {
+				newTab: true,
+				notifyOnComplete: 'manager',
+				callbackPrompt: 'Result: {{DISPATCH_OUTPUT}}',
+			});
+			expect(result).toMatchObject({ success: false, code: 'INVALID_OPTIONS' });
+			expect(result.error).toContain('--callback-prompt');
+			expect(captured).toHaveLength(0);
+		});
+
+		it('keeps an explicit --callback-tab as its own destination', async () => {
+			const captured = mockSend({ success: true, tabId: 'tab-new', callbackId: 'cb_7' });
+			const result = await runDispatch('worker', 'go', {
+				newTab: true,
+				notifyOnComplete: 'manager',
+				callbackTab: 'tab-manager',
+			});
+			expect(captured[0].autoRunId).toBeUndefined();
+			expect(captured[0].callbackTab).toBe('tab-manager');
+			expect(result.autoRunTracked).toBeUndefined();
+		});
+	});
 });

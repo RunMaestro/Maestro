@@ -867,8 +867,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				background?: boolean,
 				hidden?: boolean,
 				mentionRouting?: MentionRouting,
-				control?: PianolaNewTabControl
+				control?: PianolaNewTabControl,
+				quietCompletion?: boolean
 			) => {
+				// Main's own background tab (a dispatch callback with no tab to return to):
+				// hidden, no completion toast, and always saved to History, which is
+				// then the one place its turn shows up.
+				const quiet = background === true && hidden === true && quietCompletion === true;
 				const ack = (result: {
 					success: boolean;
 					tabId?: string;
@@ -993,13 +998,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								}
 								const result = createTab(s, {
 									...(control ? { id: control.tabId } : {}),
-									saveToHistory: defaultSaveToHistory,
+									saveToHistory: quiet || defaultSaveToHistory,
 									showThinking: defaultShowThinking,
 									// Background dispatch is the default (`--focus` opts into the
 									// foreground): create the tab without making it active so the
 									// user's current view is preserved.
 									activate: !background,
 									hidden: background && hidden === true,
+									quietCompletion: quiet,
 								});
 								if (!result) return s;
 								createdTabId = result.tab.id;

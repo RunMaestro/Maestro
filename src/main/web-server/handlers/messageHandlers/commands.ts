@@ -10,7 +10,8 @@ import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
 import {
 	armDispatchCallback,
-	readAutoRunCallbackRequest,
+	dispatchCallbackAckFields,
+	hasNotifyOnComplete,
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
@@ -325,7 +326,7 @@ export function handleSendCommand(
 					dispatchId,
 					admission: receipt,
 					unknown: receipt.outcome === 'unknown',
-					callbackId,
+					...dispatchCallbackAckFields(callbackId),
 					requestId: message.requestId,
 				});
 				if (receipt.outcome === 'rejected' && callbackId)
@@ -377,7 +378,7 @@ export function handleSendCommand(
 	let sendCallbackId: string | undefined;
 	// An Auto Run task's dispatch is tracked the same way, but only with a tab
 	// to correlate on: without one it is handed over untracked, never refused.
-	if (wantsDispatchCallback(message) && (requestedTabId || !readAutoRunCallbackRequest(message))) {
+	if (wantsDispatchCallback(message) && (requestedTabId || hasNotifyOnComplete(message))) {
 		if (!requestedTabId) {
 			reject('--notify-on-complete requires an explicit target tab', 'INVALID_OPTIONS');
 			return;
@@ -433,7 +434,7 @@ export function handleSendCommand(
 							}
 						: {}),
 					...(resolvedTabId ? { tabId: resolvedTabId } : {}),
-					...(success && sendCallbackId ? { callbackId: sendCallbackId } : {}),
+					...(success ? dispatchCallbackAckFields(sendCallbackId) : {}),
 					...(success
 						? {}
 						: {

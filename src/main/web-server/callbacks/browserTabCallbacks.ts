@@ -332,12 +332,14 @@ export function registerBrowserTabCallbacks(
 			background?: boolean,
 			hidden?: boolean,
 			mentionRouting?: MentionRouting,
-			control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+			control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+			quietCompletion?: boolean
 		) =>
 			requestNewAITabWithPrompt(getMainWindow, sessionId, prompt, background, {
 				hidden,
 				mentionRouting,
 				control,
+				quietCompletion,
 			})
 	);
 }

@@ -13,6 +13,7 @@ vi.mock('../../../../main/utils/logger', () => ({
 
 import {
 	armDispatchCallback,
+	dispatchCallbackAckFields,
 	readAutoRunCallbackRequest,
 	wantsDispatchCallback,
 } from '../../../../main/web-server/handlers/messageHandlers/dispatchCallbacks';
@@ -58,6 +59,16 @@ describe('readAutoRunCallbackRequest', () => {
 
 	it('yields to an explicit --notify-on-complete', () => {
 		expect(readAutoRunCallbackRequest(message({ notifyOnComplete: 'someone' }))).toBeUndefined();
+	});
+
+	it("treats --notify-on-complete <the caller's own agent> with no --callback-tab as the run", () => {
+		expect(readAutoRunCallbackRequest(message({ notifyOnComplete: 'manager' }))).toEqual({
+			autoRunId: 'autorun-1',
+			callerAgentId: 'manager',
+		});
+		expect(
+			readAutoRunCallbackRequest(message({ notifyOnComplete: 'manager', callbackTab: 'tab-m' }))
+		).toBeUndefined();
 	});
 
 	it('needs a caller to report to', () => {
@@ -125,6 +136,59 @@ describe('armDispatchCallback for an Auto Run', () => {
 		});
 		const armed = armDispatchCallback(ctx, message(), target);
 		expect(armed).toEqual({});
+	});
+
+	describe('--notify-on-complete <own agent> with no --callback-tab', () => {
+		const running = () =>
+			getAutoRunStateTracker().update('manager', {
+				isRunning: true,
+				completedTasks: 0,
+				totalTasks: 1,
+			});
+
+		it('arms it for the run, and the ack says the run took it', () => {
+			running();
+			const armed = armDispatchCallback(ctx, message({ notifyOnComplete: 'manager' }), target);
+			const entry = getDispatchCallbackRegistry()!.get(armed.callbackId!);
+			expect(entry).toMatchObject({ autoRunId: 'autorun-1', callerAgentId: 'manager' });
+			expect(entry?.callerTabId).toBeUndefined();
+			expect(dispatchCallbackAckFields(armed.callbackId)).toEqual({
+				callbackId: armed.callbackId,
+				autoRunTracked: true,
+			});
+		});
+
+		it('finds the run from its task spawn when an older CLI sent no run id', () => {
+			running();
+			getAutoRunStateTracker().noteTaskRunId('manager', 'autorun-7');
+			const armed = armDispatchCallback(
+				ctx,
+				message({ autoRunId: undefined, notifyOnComplete: 'manager' }),
+				target
+			);
+			expect(getDispatchCallbackRegistry()!.get(armed.callbackId!)?.autoRunId).toBe('autorun-7');
+		});
+
+		it('keeps the plain callback when the run is over, so the result is not lost', () => {
+			const armed = armDispatchCallback(ctx, message({ notifyOnComplete: 'manager' }), target);
+			const entry = getDispatchCallbackRegistry()!.get(armed.callbackId!);
+			expect(entry).toMatchObject({ callerAgentId: 'manager' });
+			expect(entry?.autoRunId).toBeUndefined();
+			expect(dispatchCallbackAckFields(armed.callbackId)).toEqual({
+				callbackId: armed.callbackId,
+			});
+		});
+
+		it('refuses --callback-prompt', () => {
+			running();
+			const armed = armDispatchCallback(
+				ctx,
+				message({ notifyOnComplete: 'manager', callbackPrompt: 'Result: {{DISPATCH_OUTPUT}}' }),
+				target
+			);
+			expect(armed.error).toContain('--callback-prompt');
+			expect(getDispatchCallbackRegistry()!.list()).toHaveLength(0);
+		});
 	});
 
 	it('allows a run to delegate to a new tab of its own agent', () => {

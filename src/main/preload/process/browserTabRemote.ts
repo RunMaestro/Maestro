@@ -245,7 +245,8 @@ export function createBrowserTabRemoteApi() {
 				background?: boolean,
 				hidden?: boolean,
 				mentionRouting?: MentionRouting,
-				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+				quietCompletion?: boolean
 			) => void
 		): (() => void) => {
 			/**
@@ -260,10 +261,20 @@ export function createBrowserTabRemoteApi() {
 				background?: boolean,
 				hidden?: boolean,
 				mentionRouting?: MentionRouting,
-				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+				quietCompletion?: boolean
 			) => {
 				try {
-					callback(sessionId, prompt, responseChannel, background, hidden, mentionRouting, control);
+					callback(
+						sessionId,
+						prompt,
+						responseChannel,
+						background,
+						hidden,
+						mentionRouting,
+						control,
+						quietCompletion
+					);
 				} catch (error) {
 					ipcRenderer.send(responseChannel, false);
 					throw error;

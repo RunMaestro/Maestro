@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	applyAutoRunDelegationEvent,
 	describePendingDelegations,
+	dispatchReportsToAutoRun,
 	formatDelegationHistory,
 	formatDelegationResultsBlock,
 	parseAutoRunDelegationEvent,
@@ -29,6 +30,29 @@ const settled: AutoRunDelegationEvent = {
 	output: 'done',
 	durationMs: 5000,
 };
+
+describe('dispatchReportsToAutoRun', () => {
+	it('sends a plain dispatch to the run', () => {
+		expect(dispatchReportsToAutoRun({ callerAgentId: 'manager' })).toBe(true);
+	});
+
+	it("sends --notify-on-complete <the caller's own agent> with no --callback-tab to the run", () => {
+		expect(
+			dispatchReportsToAutoRun({ notifyOnComplete: 'manager', callerAgentId: 'manager' })
+		).toBe(true);
+	});
+
+	it.each([
+		['another agent', { notifyOnComplete: 'orchestrator', callerAgentId: 'manager' }],
+		[
+			'an explicit --callback-tab',
+			{ notifyOnComplete: 'manager', callbackTab: 'tab-m', callerAgentId: 'manager' },
+		],
+		['no known caller', { notifyOnComplete: 'manager' }],
+	])('keeps a destination of its own: %s', (_label, request) => {
+		expect(dispatchReportsToAutoRun(request)).toBe(false);
+	});
+});
 
 describe('parseAutoRunDelegationEvent', () => {
 	it('accepts a well-formed event', () => {

@@ -1584,7 +1584,13 @@ app
 			openTab: async (agentId, prompt) => {
 				const server = webServer;
 				if (!server) return { success: false, error: 'Desktop web server unavailable' };
-				const result = await server.newAITabWithPromptFromMain(agentId, prompt);
+				// Hidden and quiet: a callback with no tab to return to is background
+				// work. No chip, no unread mark, no completion toast; the turn still
+				// writes History and an error still raises the agent error.
+				const result = await server.newAITabWithPromptFromMain(agentId, prompt, {
+					hidden: true,
+					quietCompletion: true,
+				});
 				return result.success
 					? { success: true }
 					: { success: false, error: 'Could not open a new tab in the caller agent' };

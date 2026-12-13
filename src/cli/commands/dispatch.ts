@@ -26,6 +26,10 @@ import {
 	readCallerIdentity,
 	type CallerIdentity,
 } from '../../shared/agentDelegation';
+import {
+	AUTORUN_CALLBACK_PROMPT_ERROR,
+	dispatchReportsToAutoRun,
+} from '../../shared/autoRunDelegation';
 import { parseMentionRoutingField, type MentionRouting } from '../../shared/crossAgentContext';
 import { resolveMentionedTargetSessionIds } from '../../shared/maestro-lib/mentions/roster';
 import {
@@ -158,8 +162,13 @@ export interface DispatchResponse {
  * callback goes back to the tab that ran this command (from its stamped shell
  * identity). Falling back to the agent's ACTIVE tab dropped the result into
  * whatever unrelated conversation the user was viewing when the run finished,
- * so a caller with no tab (a Cue or bot run, a human's shell) gets a new tab
- * instead; main decides that at delivery time.
+ * so a caller with no tab (a Cue or bot run, a human's shell) gets a new hidden
+ * tab instead; main decides that at delivery time.
+ *
+ * Inside an Auto Run task, notifying the task's own agent with no
+ * `--callback-tab` reports to the run instead (`dispatchReportsToAutoRun`): the
+ * fields carry the run id beside the callback, main tracks it for the run, and
+ * keeps the plain callback only when the run cannot take it.
  */
 function buildCallbackFields(
 	options: DispatchOptions,
@@ -224,8 +233,26 @@ function buildCallbackFields(
 		return { ok: false, response: { success: false, error: msg, code: 'AGENT_NOT_FOUND' } };
 	}
 
-	const callbackTab =
-		options.callbackTab ?? (caller?.agentId === callerAgentId ? caller.tabId : undefined);
+	// Inside an Auto Run task, notifying the task's own agent with no `--callback-tab`
+	// means "tell the run": a task turn has no tab to wake. The rule is shared with
+	// main, which falls back to a plain callback when the run cannot track it.
+	const reportsToRun =
+		!!autoRunId &&
+		dispatchReportsToAutoRun({
+			notifyOnComplete: callerAgentId,
+			callbackTab: options.callbackTab,
+			callerAgentId: caller?.agentId,
+		});
+	if (reportsToRun && options.callbackPrompt !== undefined) {
+		return {
+			ok: false,
+			response: { success: false, error: AUTORUN_CALLBACK_PROMPT_ERROR, code: 'INVALID_OPTIONS' },
+		};
+	}
+
+	const callbackTab = reportsToRun
+		? undefined
+		: (options.callbackTab ?? (caller?.agentId === callerAgentId ? caller.tabId : undefined));
 
 	// A callback that wakes the tab it is waiting on never terminates.
 	if (
@@ -250,8 +277,10 @@ function buildCallbackFields(
 	return {
 		ok: true,
 		callerAgentId,
+		...(reportsToRun ? { autoRunTracked: true } : {}),
 		fields: {
 			notifyOnComplete: callerAgentId,
+			...(reportsToRun ? { autoRunId } : {}),
 			...(callbackTab ? { callbackTab } : {}),
 			...(options.callbackPrompt ? { callbackPrompt: options.callbackPrompt } : {}),
 			...(callbackTimeoutSeconds !== undefined ? { callbackTimeout: callbackTimeoutSeconds } : {}),
@@ -343,6 +372,8 @@ interface DispatchedPrompt {
 	unknown?: boolean;
 	tabId?: string;
 	callbackId?: string;
+	/** The desktop's word on whether an Auto Run took the callback. */
+	autoRunTracked?: boolean;
 	queued: boolean;
 	itemId?: string;
 	queuePosition?: number;
@@ -543,7 +574,7 @@ export async function runDispatch(
 	// The Auto Run this runs under, when it is a task of one. Its tracking is
 	// best-effort by design: the hand-off happens either way, and the reply says
 	// whether the run will wait for it.
-	const autoRunId = options.notifyOnComplete ? undefined : readCallerAutoRunId(process.env);
+	const autoRunId = readCallerAutoRunId(process.env);
 	const callback = buildCallbackFields(options, agentId, callerIdentity, autoRunId);
 	if (!callback.ok) return callback.response;
 
@@ -573,7 +604,16 @@ export async function runDispatch(
 		});
 	}
 	if (!autoRunId || !result.success) return result;
-	return { ...result, autoRunTracked: callback.autoRunTracked === true && !!result.callbackId };
+	// A callback with a destination of its own (another agent, a `--callback-tab`) is not the run's.
+	if (callback.callerAgentId && !callback.autoRunTracked) return result;
+	// The desktop says whether the run took it. A desktop that predates that field
+	// tracked a plain dispatch whenever it acked a callback, and never tracked one
+	// that also named `--notify-on-complete`.
+	const desktopTracked = result.autoRunTracked ?? !callback.callerAgentId;
+	return {
+		...result,
+		autoRunTracked: callback.autoRunTracked === true && !!result.callbackId && desktopTracked,
+	};
 }
 
 /** What a resolved dispatch sends beside the prompt. */
@@ -612,6 +652,7 @@ async function deliverDispatch(
 					unknown?: boolean;
 					tabId?: string;
 					callbackId?: string;
+					autoRunTracked?: boolean;
 					queued?: boolean;
 					error?: string;
 				}>(
@@ -658,6 +699,9 @@ async function deliverDispatch(
 					...(result.admission ? { admission: result.admission } : {}),
 					...(result.unknown ? { unknown: true } : {}),
 					callbackId: result.callbackId,
+					...(typeof result.autoRunTracked === 'boolean'
+						? { autoRunTracked: result.autoRunTracked }
+						: {}),
 					queued: result.queued === true,
 				};
 			}
@@ -669,6 +713,7 @@ async function deliverDispatch(
 				admission?: PianolaDispatchReceipt;
 				tabId?: string;
 				callbackId?: string;
+				autoRunTracked?: boolean;
 				queued?: boolean;
 				itemId?: string;
 				queuePosition?: number;
@@ -718,6 +763,9 @@ async function deliverDispatch(
 				...(result.dispatchId ? { dispatchId: result.dispatchId } : {}),
 				...(result.admission ? { admission: result.admission } : {}),
 				callbackId: result.callbackId,
+				...(typeof result.autoRunTracked === 'boolean'
+					? { autoRunTracked: result.autoRunTracked }
+					: {}),
 				// A headless host queues the message behind the running turn and
 				// says so; the desktop answers a busy target tab with a refusal.
 				queued: result.queued === true,
@@ -763,6 +811,9 @@ async function deliverDispatch(
 				: {}),
 			...(dispatched.queued && dispatched.itemId ? { itemId: dispatched.itemId } : {}),
 			...(dispatched.callbackId ? { callbackId: dispatched.callbackId } : {}),
+			...(dispatched.autoRunTracked !== undefined
+				? { autoRunTracked: dispatched.autoRunTracked }
+				: {}),
 			...(callback.callerAgentId ? { notifyOnComplete: callback.callerAgentId } : {}),
 		};
 	} catch (error) {
@@ -819,6 +870,7 @@ async function runQueueDispatch(
 				queueLength?: number;
 				itemId?: string;
 				callbackId?: string;
+				autoRunTracked?: boolean;
 				error?: string;
 			}>(
 				{
@@ -884,6 +936,9 @@ async function runQueueDispatch(
 			...(result.queuePosition !== undefined ? { queuePosition: result.queuePosition } : {}),
 			...(result.itemId ? { itemId: result.itemId } : {}),
 			...(result.callbackId ? { callbackId: result.callbackId } : {}),
+			...(typeof result.autoRunTracked === 'boolean'
+				? { autoRunTracked: result.autoRunTracked }
+				: {}),
 			...(typeof callbackFields.notifyOnComplete === 'string'
 				? { notifyOnComplete: callbackFields.notifyOnComplete }
 				: {}),
@@ -1036,7 +1091,9 @@ export async function dispatch(
 	);
 	if (result.autoRunTracked === false) {
 		console.error(
-			'Note: this Auto Run will not wait for this dispatch or receive its result. Dispatch with --new-tab or --tab for the run to track it.'
+			result.callbackId
+				? 'Note: this Auto Run will not wait for this dispatch. Its result goes to a new background tab of the notified agent.'
+				: 'Note: this Auto Run will not wait for this dispatch or receive its result. Dispatch with --new-tab or --tab for the run to track it.'
 		);
 	}
 }

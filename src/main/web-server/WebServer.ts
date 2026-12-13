@@ -858,11 +858,25 @@ export class WebServer {
 	 * process. Always background, for the same reason as
 	 * {@link enqueueCommandFromMain}: no user gesture is behind it.
 	 */
+	/**
+	 * Open a background tab with a prompt on behalf of main itself (a dispatch
+	 * callback with no caller tab to return to). `hidden` keeps its chip out of
+	 * the strip; `quietCompletion` keeps its turn from raising a completion toast.
+	 */
 	newAITabWithPromptFromMain(
 		sessionId: string,
-		prompt: string
+		prompt: string,
+		placement: { hidden?: boolean; quietCompletion?: boolean } = {}
 	): ReturnType<CallbackRegistry['newAITabWithPrompt']> {
-		return this.callbackRegistry.newAITabWithPrompt(sessionId, prompt, true);
+		return this.callbackRegistry.newAITabWithPrompt(
+			sessionId,
+			prompt,
+			true,
+			placement.hidden,
+			undefined,
+			undefined,
+			placement.quietCompletion
+		);
 	}
 
 	setListQueueCallback(callback: ListQueueCallback): void {

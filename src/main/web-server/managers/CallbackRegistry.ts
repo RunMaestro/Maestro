@@ -790,7 +790,8 @@ export class CallbackRegistry {
 		background?: boolean,
 		hidden?: boolean,
 		mentionRouting?: Parameters<NewAITabWithPromptCallback>[4],
-		control?: Parameters<NewAITabWithPromptCallback>[5]
+		control?: Parameters<NewAITabWithPromptCallback>[5],
+		quietCompletion?: boolean
 	): ReturnType<NewAITabWithPromptCallback> {
 		return this.invokeAsync(
 			'newAITabWithPrompt',
@@ -800,7 +801,8 @@ export class CallbackRegistry {
 			background,
 			hidden,
 			mentionRouting,
-			control
+			control,
+			quietCompletion
 		);
 	}
 
