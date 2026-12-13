@@ -35,10 +35,16 @@ describe('shared cwd Cue health', () => {
 	const refresh = vi.fn((id: string, cwd: string) => runtime.refreshSession(id, cwd));
 
 	const realSetTimeout = globalThis.setTimeout;
-	const tickReconcile = async (ms = 33_000) => {
-		await vi.advanceTimersByTimeAsync(ms);
-		await new Promise<void>((resolve) => realSetTimeout(resolve, 25));
-		await vi.advanceTimersByTimeAsync(1_000);
+	const tickReconcile = async (ms = 30_000) => {
+		// Advance past `ms` plus the 3s max per-root stagger window so any
+		// interval tick fired at the boundary completes cleanly, then let real
+		// libuv async YAML reads (used on POSIX) settle before firing the 150ms
+		// debounce timer even under loaded CI runners.
+		await vi.advanceTimersByTimeAsync(ms + 3_000);
+		for (let i = 0; i < 4; i++) {
+			await new Promise<void>((resolve) => realSetTimeout(resolve, 40));
+			await vi.advanceTimersByTimeAsync(250);
+		}
 	};
 
 	beforeEach(() => {

@@ -468,12 +468,13 @@ async function scanMarkdownFiles(
 	// Fast path 2: single-IPC local tree walk
 	if (!sshRemoteId && typeof window.maestro?.fs?.readDirTree === 'function') {
 		try {
-			// Pass only `['.*']` to readDirTree because its glob matching is
-			// case-insensitive (which would skip case-sensitive `Build/` folders);
-			// `collect` applies exact-name `SCAN_IGNORED_DIRS` filtering below.
+			// Pass `ignorePatterns: ['.*']` for dotfiles plus case-sensitive
+			// `exactIgnoreDirs` so the main-process walker prunes `node_modules`,
+			// `dist`, and `build` before descending while preserving `Build/`.
 			const result = await window.maestro.fs.readDirTree(rootPath, {
 				maxDepth: SCAN_MAX_DEPTH,
 				ignorePatterns: ['.*'],
+				exactIgnoreDirs: Array.from(SCAN_IGNORED_DIRS),
 				honorGitignore: false,
 			});
 			if (onProgress) {

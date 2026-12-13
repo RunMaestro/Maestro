@@ -22,6 +22,7 @@ import * as http from 'http';
 import type { Duplex } from 'stream';
 import { WebSocketServer, WebSocket } from 'ws';
 
+import { canonicalJson } from '../../canonicalJson';
 import { CLI_SECRET_HEADER } from '../../webLogin';
 import {
 	HOST_STATUS_MESSAGE,
@@ -209,7 +210,7 @@ export async function startRuntimeServer(options: RuntimeServerOptions): Promise
 				if (message.type === 'get_sessions' && answer.type === 'sessions_list') {
 					const version = crypto
 						.createHash('sha256')
-						.update(JSON.stringify(answer.sessions ?? []))
+						.update(canonicalJson(answer.sessions ?? []))
 						.digest('base64url')
 						.slice(0, 16);
 					if (

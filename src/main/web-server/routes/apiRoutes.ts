@@ -15,6 +15,7 @@
 
 import { createHash } from 'node:crypto';
 import { FastifyInstance } from 'fastify';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { HistoryEntry } from '../../../shared/types';
 import { logger } from '../../utils/logger';
 import { enrichSessionWithLiveInfo } from '../handlers/messageHandlers/shared';
@@ -23,7 +24,7 @@ import type { Theme, SessionData, SessionDetail, LiveSessionInfo, RateLimitConfi
 
 function computeWeakEtag(payload: unknown): string {
 	const digest = createHash('sha256')
-		.update(JSON.stringify(payload))
+		.update(canonicalJson(payload))
 		.digest('base64url')
 		.slice(0, 16);
 	return `W/"${digest}"`;
