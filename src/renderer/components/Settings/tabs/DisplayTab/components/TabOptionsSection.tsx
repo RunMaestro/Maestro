@@ -56,7 +56,7 @@ export function TabOptionsSection({
 				<ToggleSettingRow
 					theme={theme}
 					title="Show starred tabs when filtering by unread"
-					description="When the unread filter is active, starred tabs remain visible even if they have no unread messages."
+					description="When the unread filter is active, starred tabs and the Starred Sessions section in the Left Bar remain visible even if they have no unread messages."
 					checked={showStarredInUnreadFilter}
 					onChange={setShowStarredInUnreadFilter}
 					ariaLabel="Show starred tabs when filtering by unread"

@@ -576,6 +576,7 @@ describe('SessionList', () => {
 			useSettingsStore.setState({
 				showStarredSessionsSection: true,
 				starredSessionsCollapsed: false,
+				showStarredInUnreadFilter: false,
 			});
 		});
 
@@ -616,6 +617,25 @@ describe('SessionList', () => {
 			expect(screen.getByText('Old chat')).toBeInTheDocument();
 			expect(screen.queryByTestId('starred-copy-link')).not.toBeInTheDocument();
 		});
+
+		it.each([
+			{ keepStarred: true, drawn: true },
+			{ keepStarred: false, drawn: false },
+		])(
+			'under the unread filter, follows showStarredInUnreadFilter=$keepStarred',
+			({ keepStarred, drawn }) => {
+				useUIStore.setState({ leftSidebarOpen: true, showUnreadAgentsOnly: true });
+				useSettingsStore.setState({ showStarredInUnreadFilter: keepStarred });
+
+				render(<SessionList {...createDefaultProps({ starredItems: [openItem()] })} />);
+
+				expect(screen.queryByText('Starred Sessions') !== null).toBe(drawn);
+				expect(screen.queryByText('Release notes') !== null).toBe(drawn);
+				// Cmd+[ / Cmd+] walks the published rows, so they must agree with the screen.
+				const rows = useSidebarNavStore.getState().visibleRows ?? [];
+				expect(rows.some((row) => row.type === 'starred')).toBe(drawn);
+			}
+		);
 	});
 
 	describe('LIVE Mode', () => {

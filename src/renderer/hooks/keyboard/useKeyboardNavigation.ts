@@ -5,6 +5,8 @@ import type { StarredItem } from '../session/useStarredItems';
 import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { starredSectionPassesUnreadFilter } from '../../utils/sidebarMembership';
 
 /**
  * Minimal group-chat shape the sidebar navigation needs. Mirrors the fields
@@ -260,9 +262,9 @@ export function useKeyboardNavigation(
 	]);
 
 	/**
-	 * Build the full top-to-bottom Left Bar order. Starred rows and group chats
-	 * are included only when the unread-agents filter is off (it hides both
-	 * sections in the render, so arrow nav must skip them to stay aligned). All
+	 * Build the full top-to-bottom Left Bar order. The unread-agents
+	 * filter hides group chats, and hides starred rows unless the user keeps them
+	 * (showStarredInUnreadFilter), so arrow nav skips whatever is not drawn. All
 	 * agents are always included regardless of collapse state - the navigation
 	 * loop decides visibility and auto-expands sections as it crosses into them.
 	 */
@@ -270,9 +272,13 @@ export function useKeyboardNavigation(
 		const order: VirtualEntry[] = [];
 		const sessions = navSessionsRef.current;
 		const bmNavSize = bookmarkNavSizeRef.current;
-		const includeExtras = !showUnreadAgentsOnlyRef.current;
+		const unreadOnly = showUnreadAgentsOnlyRef.current;
+		const includeStarred = starredSectionPassesUnreadFilter({
+			showUnreadAgentsOnly: unreadOnly,
+			showStarredInUnreadFilter: useSettingsStore.getState().showStarredInUnreadFilter,
+		});
 
-		if (includeExtras) {
+		if (includeStarred) {
 			for (const item of starredItemsRef.current) {
 				order.push({ type: 'starred', section: 'starred', item });
 			}
@@ -286,7 +292,7 @@ export function useKeyboardNavigation(
 			order.push({ type: 'session', section, navIndex, session });
 		});
 
-		if (includeExtras) {
+		if (!unreadOnly) {
 			const sortedChats = sortNavGroupChats(
 				groupChatsRef.current,
 				groupChatSortAlphabeticalRef.current

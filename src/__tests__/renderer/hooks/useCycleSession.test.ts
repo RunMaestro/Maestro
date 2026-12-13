@@ -705,6 +705,36 @@ describe('cycleSession', () => {
 			expect(useSessionStore.getState().activeSessionId).toBe('b');
 		});
 
+		it('walks starred rows under the unread filter when the user keeps them', () => {
+			// Beta is idle: its agent row is filtered out, but its starred row stays.
+			const sessA = makeSession({ id: 'a', name: 'Alpha', aiTabs: [{ hasUnread: true }] as any });
+			const sessB = makeSession({ id: 'b', name: 'Beta' });
+
+			useSessionStore.setState({
+				sessions: [sessA, sessB],
+				activeSessionId: 'a',
+				cyclePosition: -1,
+			} as any);
+			useUIStore.setState({
+				leftSidebarOpen: true,
+				bookmarksCollapsed: true,
+				showUnreadAgentsOnly: true,
+			} as any);
+			useSettingsStore.setState({
+				groupChatsExpanded: false,
+				starredSessionsCollapsed: false,
+				showStarredInUnreadFilter: true,
+			} as any);
+
+			const activateStarredItem = vi.fn();
+			const starredItems = [makeOpenStarred('b', 't1', 'Zstar')];
+
+			// Visual order: [Zstar, Alpha]. next from Alpha wraps to the starred row.
+			cycleSession('next', makeDeps({ starredItems, activateStarredItem }));
+
+			expect(activateStarredItem).toHaveBeenCalledWith(starredItems[0]);
+		});
+
 		it('cycles forward from the last agent onto starred rows (wrap to top)', () => {
 			const sessA = makeSession({ id: 'a', name: 'Alpha' });
 

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	sessionMatchesFilter,
 	passesUnreadFilter,
+	starredSectionPassesUnreadFilter,
 } from '../../../renderer/utils/sidebarMembership';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Session } from '../../../renderer/types';
@@ -116,4 +117,20 @@ describe('passesUnreadFilter', () => {
 		const quietChild = [agent({ id: 'c', state: 'idle', aiTabs: [] })];
 		expect(passesUnreadFilter(parent, { ...on, worktreeChildren: quietChild })).toBe(false);
 	});
+});
+
+describe('starredSectionPassesUnreadFilter', () => {
+	it.each([
+		[false, false, true],
+		[false, true, true],
+		[true, false, false],
+		[true, true, true],
+	])(
+		'filter on: %s, keep starred: %s -> drawn: %s',
+		(showUnreadAgentsOnly, showStarredInUnreadFilter, drawn) => {
+			expect(
+				starredSectionPassesUnreadFilter({ showUnreadAgentsOnly, showStarredInUnreadFilter })
+			).toBe(drawn);
+		}
+	);
 });

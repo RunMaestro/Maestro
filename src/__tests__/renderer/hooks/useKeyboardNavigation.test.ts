@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useKeyboardNavigation, UseKeyboardNavigationDeps } from '../../../renderer/hooks';
 import type { Session, Group, FocusArea } from '../../../renderer/types';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 
 // Thin wrapper: pre-populates an AI tab so keyboard nav has a tab to
@@ -84,6 +85,7 @@ const createMockDeps = (
 describe('useKeyboardNavigation', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		useSettingsStore.setState({ showStarredInUnreadFilter: false });
 	});
 
 	afterEach(() => {
@@ -704,6 +706,29 @@ describe('useKeyboardNavigation', () => {
 			expect(setSidebarExtraSelection).not.toHaveBeenCalledWith(
 				expect.objectContaining({ kind: 'groupChat' })
 			);
+		});
+
+		it('keeps starred rows, not group chats, under the unread filter when the user keeps starred', () => {
+			useSettingsStore.setState({ showStarredInUnreadFilter: true });
+			const session1 = createMockSession({ id: 's1', name: 'Session 1' });
+			const setSidebarExtraSelection = vi.fn();
+			const deps = createMockDeps({
+				activeFocus: 'sidebar',
+				sortedSessions: [session1],
+				navSessions: [session1],
+				selectedSidebarIndex: 0,
+				setSidebarExtraSelection,
+				starredItems: [makeStarred('star-a', 'p1', 'Star A')],
+				groupChats: [makeGroupChat('gc1', 'Chat One')],
+				showUnreadAgentsOnly: true,
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+			// Order: [starred, agent]; ArrowDown from the agent wraps past the hidden
+			// group chat onto the starred row.
+			result.current.handleSidebarNavigation(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+
+			expect(setSidebarExtraSelection).toHaveBeenCalledWith({ kind: 'starred', key: 'star-a' });
 		});
 
 		it('Enter on a starred row activates it', () => {

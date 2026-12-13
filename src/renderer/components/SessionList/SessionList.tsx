@@ -112,6 +112,7 @@ import {
 	type SidebarRowVariant,
 	type SidebarSessionSection,
 } from '../../utils/sidebarRowOrder';
+import { starredSectionPassesUnreadFilter } from '../../utils/sidebarMembership';
 
 /**
  * Sidebar widths at which the header's two pills can afford their text labels.
@@ -306,6 +307,7 @@ function SessionListInner(props: SessionListProps) {
 	const ungroupedCollapsed = useSettingsStore((s) => s.ungroupedCollapsed);
 	const starredSectionCollapsed = useSettingsStore((s) => s.starredSessionsCollapsed);
 	const showStarredSessionsSection = useSettingsStore((s) => s.showStarredSessionsSection);
+	const showStarredInUnreadFilter = useSettingsStore((s) => s.showStarredInUnreadFilter);
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
 	const pianolaSession = useSessionStore((s) => s.sessions.find((x) => x.isPianola));
@@ -1092,7 +1094,7 @@ function SessionListInner(props: SessionListProps) {
 	const pianolaRowDrawn = !!(pianolaEnabled && pianolaSession);
 	const starredSectionDrawn =
 		showStarredSessionsSection &&
-		!showUnreadAgentsOnly &&
+		starredSectionPassesUnreadFilter({ showUnreadAgentsOnly, showStarredInUnreadFilter }) &&
 		!isSecondaryWindow &&
 		starredItems.length > 0;
 	const bookmarksSectionDrawn =
@@ -1844,7 +1846,8 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					)}
 
-					{/* STARRED SESSIONS SECTION - hidden when filtering by unread agents.
+					{/* STARRED SESSIONS SECTION - under the unread filter, drawn only when
+					    "Show starred tabs when filtering by unread" is on.
 					    Lists every starred AI tab (open) plus every starred closed session
 					    aggregated from agentSessions.getAllNamedSessions, across all agents.
 					    Click switches to the owning agent and either jumps to the open tab
