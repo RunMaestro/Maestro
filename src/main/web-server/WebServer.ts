@@ -502,13 +502,25 @@ export class WebServer {
 	/**
 	 * Open a new AI tab in an agent with `prompt` as its first turn, from the main
 	 * process. Always background, for the same reason as
-	 * {@link enqueueCommandFromMain}: no user gesture is behind it.
+	 * {@link enqueueCommandFromMain}: no user gesture is behind it. A dispatch
+	 * callback with no caller tab passes `hidden` (no chip in the strip) and
+	 * `quietCompletion` (no completion toast).
 	 */
 	newAITabWithPromptFromMain(
 		sessionId: string,
-		prompt: string
+		prompt: string,
+		placement: { hidden?: boolean; quietCompletion?: boolean } = {}
 	): ReturnType<NonNullable<WebServerCallbacks['newAITabWithPrompt']>> {
-		return this.callbackRegistry.call('newAITabWithPrompt', sessionId, prompt, true);
+		return this.callbackRegistry.call(
+			'newAITabWithPrompt',
+			sessionId,
+			prompt,
+			true,
+			placement.hidden,
+			undefined,
+			undefined,
+			placement.quietCompletion
+		);
 	}
 
 	requestStartAutoRun(

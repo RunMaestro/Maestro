@@ -34,7 +34,11 @@ import { isRemoteMediaUrl, type MediaOpenMode } from '../../../../shared/mediaTy
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import fs from 'fs/promises';
 import { logger } from '../../../utils/logger';
-import { validateCallbackRequest, armDispatchCallback } from './dispatchCallbacks';
+import {
+	validateCallbackRequest,
+	armDispatchCallback,
+	dispatchCallbackAckFields,
+} from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
 import {
 	createDomainCommandHandler,
@@ -976,7 +980,7 @@ export function handleNewAITabWithPrompt(
 					dispatchId,
 					admission: receipt,
 					...(receipt.outcome === 'unknown' ? { unknown: true } : {}),
-					...(callbackId ? { callbackId } : {}),
+					...dispatchCallbackAckFields(callbackId),
 					requestId: message.requestId,
 				});
 				if (receipt.outcome === 'accepted')
@@ -1049,7 +1053,7 @@ export function handleNewAITabWithPrompt(
 				// Carry the renderer's own reason for a refusal. Without it the CLI
 				// can only see a missing tab id and has to guess why.
 				...(result.error ? { error: result.error } : {}),
-				...(callbackId ? { callbackId } : {}),
+				...dispatchCallbackAckFields(callbackId),
 				requestId: message.requestId,
 			});
 			if (result.success && result.tabId) {

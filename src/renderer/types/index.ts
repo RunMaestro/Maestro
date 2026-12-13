@@ -1013,6 +1013,15 @@ export interface AITab {
 	 */
 	hidden?: boolean;
 	/**
+	 * Set on a hidden tab main opened for work nobody is watching: a dispatch
+	 * callback with no caller tab to return to (a Cue or bot run, a closed
+	 * `--callback-tab`). While the tab stays hidden its turns end without a
+	 * completion toast; the notification still goes to the Notification Center,
+	 * the turn still writes History, and an agent error still surfaces as one.
+	 * Revealing the tab makes it an ordinary tab again (see `isQuietCompletionTab`).
+	 */
+	quietCompletion?: boolean;
+	/**
 	 * On a hosted agent's tab: the `liftedTo.at` of the hosting during which the host reported
 	 * this tab (`projectHostedSession()`). A tab the host reported and then stopped listing was
 	 * closed on the host, so the record drops it too; a tab without it (or from an earlier

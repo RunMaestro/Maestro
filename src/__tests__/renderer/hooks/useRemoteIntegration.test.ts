@@ -2375,6 +2375,51 @@ describe('useRemoteIntegration', () => {
 			dispatchEventSpy.mockRestore();
 		});
 
+		it('creates a quiet, History-saving hidden tab for a callback main opens', () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.(
+					'session-1',
+					'[Maestro dispatch callback]',
+					'chan-quiet',
+					true,
+					true,
+					undefined,
+					undefined,
+					true
+				);
+			});
+
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			const created = updated?.aiTabs.at(-1);
+			expect(created).toMatchObject({ hidden: true, quietCompletion: true, saveToHistory: true });
+			expect(created?.hasUnread).toBeFalsy();
+			expect(buildUnifiedTabs(updated!).map((tab) => tab.id)).not.toContain(created?.id);
+			expect(deps.setActiveSessionId).not.toHaveBeenCalled();
+		});
+
+		it('keeps an ordinary hidden dispatch tab loud (its toast is how it is found)', () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
+
+			renderHook(() => useRemoteIntegration(deps));
+
+			act(() => {
+				onRemoteNewAITabWithPromptHandler?.('session-1', 'Hello', 'chan-loud', true, true);
+			});
+
+			const created = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'session-1')
+				?.aiTabs.at(-1);
+			expect(created?.hidden).toBe(true);
+			expect(created?.quietCompletion).toBeUndefined();
+		});
+
 		it('ignores hidden on a foreground dispatch (--focus)', () => {
 			const session = createMockSession({ id: 'session-1', state: 'idle' });
 			const deps = createDeps({ sessions: [session], activeSessionId: 'other-session' });
