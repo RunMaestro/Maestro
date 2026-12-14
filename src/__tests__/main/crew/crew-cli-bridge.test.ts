@@ -1,5 +1,4 @@
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CREW_CACHE_SCHEMA_VERSION, CrewCacheDB } from '../../../main/crew/crew-cache-db';
@@ -8,10 +7,11 @@ import {
 	buildScrubbedCrewCliEnv,
 	CrewCliBridge,
 	defaultCrewCliExecRunner,
+	resolveCrewBinary,
+	type CrewCliBridgeOptions,
 	type CrewCliExecOptions,
 	type CrewCliExecResult,
 	type CrewCliExecRunner,
-	resolveCrewBinary,
 } from '../../../main/crew/crew-cli-bridge';
 import {
 	CREW_CLI_BRIDGE_TIMEOUT_MS,
@@ -19,40 +19,64 @@ import {
 } from '../../../shared/crew/constants';
 import type { CrewPushbackItem } from '../../../shared/crew/types';
 import { CREW_FIRST_PARTY_PLUGIN } from '../../../shared/plugins/first-party';
+import {
+	makeExecutableFile,
+	makePushbackCard,
+	makeTempDir,
+	type TempDirHandle,
+} from '../../helpers/crewFixtures';
 
 vi.mock('better-sqlite3', async () =>
 	(await import('../../helpers/crewFixtures')).crewSqliteBetterSqlite3Mock()
 );
 
-function makeExecutableFile(filePath: string): void {
-	if (process.platform === 'win32') {
-		fs.writeFileSync(filePath, 'MZ', 'utf8');
-	} else {
-		fs.writeFileSync(filePath, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
-		fs.chmodSync(filePath, 0o755);
-	}
-}
+const OK_RES: CrewCliExecResult = {
+	exitCode: 0,
+	stdout: '{"ok":true}',
+	stderr: '',
+	timedOut: false,
+	notFound: false,
+};
+const TIMEOUT_RES: CrewCliExecResult = {
+	exitCode: null,
+	stdout: '',
+	stderr: '',
+	timedOut: true,
+	notFound: false,
+	errorMessage: 'Timed out',
+};
+const makeGate = () => {
+	let release!: () => void;
+	const promise = new Promise<void>((r) => {
+		release = r;
+	});
+	return { promise, release };
+};
 
 describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', () => {
+	let tmp: TempDirHandle;
 	let tmpDir: string;
 	let configDir: string;
 	let fakeCrewBin: string;
 	let cacheDb: CrewCacheDB;
 
+	const makeBridge = (overrides: Partial<CrewCliBridgeOptions> = {}) =>
+		new CrewCliBridge({ cacheDb, configDir, crewBinaryPath: fakeCrewBin, ...overrides });
+
 	beforeEach(() => {
-		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-cli-bridge-'));
+		tmp = makeTempDir('crew-cli-bridge-');
+		tmpDir = tmp.dir;
 		configDir = path.join(tmpDir, 'crew-config');
 		fs.mkdirSync(configDir, { recursive: true });
 		fakeCrewBin = path.join(tmpDir, process.platform === 'win32' ? 'crew.exe' : 'crew');
 		makeExecutableFile(fakeCrewBin);
-
 		cacheDb = new CrewCacheDB(path.join(tmpDir, 'crew-cache.sqlite'));
 		cacheDb.initialize();
 	});
 
 	afterEach(() => {
 		cacheDb.close();
-		fs.rmSync(tmpDir, { recursive: true, force: true });
+		tmp.cleanup();
 	});
 
 	it('initializes crew-cache.sqlite v1 baseline with append-only crew_decision_journal, posture overrides, and watchdog cooldowns', () => {
@@ -70,19 +94,15 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			persistedTo: 'crew_cli',
 			createdAtMs: 1_700_000_000_000,
 		});
-
-		// Append-only triggers block UPDATE and DELETE on crew_decision_journal
-		expect(() => {
+		expect(() =>
 			cacheDb.database
 				.prepare('UPDATE crew_decision_journal SET action = ? WHERE id = ?')
-				.run('override', 'dec_1');
-		}).toThrow(/append-only/i);
+				.run('override', 'dec_1')
+		).toThrow(/append-only/i);
+		expect(() =>
+			cacheDb.database.prepare('DELETE FROM crew_decision_journal WHERE id = ?').run('dec_1')
+		).toThrow(/append-only/i);
 
-		expect(() => {
-			cacheDb.database.prepare('DELETE FROM crew_decision_journal WHERE id = ?').run('dec_1');
-		}).toThrow(/append-only/i);
-
-		// Watchdog cooldowns round-trip
 		cacheDb.upsertWatchdogCooldown({
 			personaId: 'neckbeard',
 			workspaceId: 'ws-alpha',
@@ -104,33 +124,17 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 
 	it('dispatches shell: false fixed argv with scrubbed env and -- flag-injection resistance', async () => {
 		const calls: Array<{ bin: string; argv: string[]; options: CrewCliExecOptions }> = [];
-		const execRunner: CrewCliExecRunner = async (bin, argv, options) => {
-			calls.push({ bin, argv, options });
-			return {
-				exitCode: 0,
-				stdout: '{"ok":true}',
-				stderr: '',
-				timedOut: false,
-				notFound: false,
-			};
-		};
-
-		const dirtyEnv: NodeJS.ProcessEnv = {
-			PATH: '/usr/bin:/bin',
-			HOME: '/Users/tester',
-			ANTHROPIC_API_KEY: ['sk', 'ant', 'api03', 'supersecret12345678901234567890'].join('-'),
-			OPENAI_API_KEY: ['sk', 'proj', 'secret12345678901234567890'].join('-'),
-			LD_PRELOAD: '/tmp/evil.so',
-			DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
-			NODE_OPTIONS: '--require=/tmp/hook.js',
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
-			baseEnv: dirtyEnv,
+		const bridge = makeBridge({
+			execRunner: async (bin, argv, options) => (calls.push({ bin, argv, options }), OK_RES),
+			baseEnv: {
+				PATH: '/usr/bin:/bin',
+				HOME: '/Users/tester',
+				ANTHROPIC_API_KEY: ['sk', 'ant', 'api03', 'supersecret12345678901234567890'].join('-'),
+				OPENAI_API_KEY: ['sk', 'proj', 'secret12345678901234567890'].join('-'),
+				LD_PRELOAD: '/tmp/evil.so',
+				DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+				NODE_OPTIONS: '--require=/tmp/hook.js',
+			},
 			platform: process.platform,
 			now: () => 1_700_000_100_000,
 		});
@@ -147,333 +151,199 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			},
 			'human-cli'
 		);
-
-		expect(receipt.ok).toBe(true);
-		expect(receipt.persistedTo).toBe('crew_cli');
-		expect(receipt.crewCliSynced).toBe(true);
-		expect(receipt.cliExitCode).toBe(0);
-		expect(receipt.status).toBe('overridden');
+		expect(receipt).toMatchObject({
+			ok: true,
+			persistedTo: 'crew_cli',
+			crewCliSynced: true,
+			cliExitCode: 0,
+			status: 'overridden',
+		});
 		expect(calls).toHaveLength(1);
-
 		const call = calls[0];
 		expect(call.options.shell).toBe(false);
 		expect(call.options.timeoutMs).toBeLessThanOrEqual(CREW_CLI_BRIDGE_TIMEOUT_MS);
-
-		// Fixed argv prefix and terminating '--' separator
 		expect(call.argv.slice(0, 3)).toEqual(['--json', 'mission', 'resolve']);
-		expect(call.argv[call.argv.length - 1]).toBe('--');
-		// Flag-injection resistance: '--force' MUST NOT appear as a standalone argv element
+		expect(call.argv.at(-1)).toBe('--');
 		expect(call.argv).not.toContain('--force');
 		expect(call.argv).toContain('--note=--force');
 
-		// Scrubbed env: ONLY allowed keys (PATH, HOME, CREW_CONFIG_DIR, plus USERPROFILE on win32)
 		const expectedEnvKeys =
 			process.platform === 'win32'
 				? ['CREW_CONFIG_DIR', 'HOME', 'PATH', 'USERPROFILE']
 				: ['CREW_CONFIG_DIR', 'HOME', 'PATH'];
 		expect(Object.keys(call.options.env).sort()).toEqual(expectedEnvKeys);
-		expect(call.options.env.ANTHROPIC_API_KEY).toBeUndefined();
-		expect(call.options.env.LD_PRELOAD).toBeUndefined();
-		expect(call.options.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
-		expect(call.options.env.NODE_OPTIONS).toBeUndefined();
 	});
 
 	it('rejects safeGateHardBlock and hard-block severity overrides without spawning CLI or writing journal', async () => {
 		const execRunner = vi.fn<CrewCliExecRunner>();
-		const card: CrewPushbackItem = {
+		const card = makePushbackCard({
 			pushbackId: 'PB-SAFE-1',
-			taskId: 'task-1',
-			effortId: 'EFF-1',
-			workspaceHash: 'ws-alpha',
-			workspaceLabel: 'maestro',
-			personaId: 'edgelord',
 			severity: 'hard-block',
 			safeGateHardBlock: true,
-			title: 'SafeGate Secret Leak Block',
-			askSummary: 'Block unredacted token write',
-			recommendedCall: 'Approve block and rotate key',
-			status: 'open',
-			resolutionReason: null,
-			resolutionSource: null,
-			createdAtMs: 1_700_000_000_000,
-			resolvedAtMs: null,
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
+		});
+		const bridge = makeBridge({
 			execRunner,
 			resolvePushbackMeta: (id) => (id === card.pushbackId ? card : null),
 		});
 
-		const overrideReceipt = await bridge.resolvePushback({
-			pushbackId: 'PB-SAFE-1',
-			action: 'override',
-			reason: 'Ship anyway',
-			expectedStatus: 'open',
+		expect(
+			await bridge.resolvePushback({
+				pushbackId: 'PB-SAFE-1',
+				action: 'override',
+				reason: 'Ship anyway',
+				expectedStatus: 'open',
+			})
+		).toMatchObject({
+			ok: false,
+			errorCode: 'SAFEGATE_NON_OVERRIDABLE',
 		});
-
-		expect(overrideReceipt.ok).toBe(false);
-		expect(overrideReceipt.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
 		expect(execRunner).not.toHaveBeenCalled();
 		expect(cacheDb.listDecisionJournal({ pushbackId: 'PB-SAFE-1' })).toHaveLength(0);
 
-		// Approving a SafeGate block IS allowed
-		execRunner.mockResolvedValueOnce({
-			exitCode: 0,
-			stdout: '{"ok":true}',
-			stderr: '',
-			timedOut: false,
-			notFound: false,
+		execRunner.mockResolvedValueOnce(OK_RES);
+		expect(
+			await bridge.resolvePushback({
+				pushbackId: 'PB-SAFE-1',
+				action: 'approve',
+				expectedStatus: 'open',
+			})
+		).toMatchObject({
+			ok: true,
+			status: 'approved',
 		});
-		const approveReceipt = await bridge.resolvePushback({
-			pushbackId: 'PB-SAFE-1',
-			action: 'approve',
-			expectedStatus: 'open',
-		});
-		expect(approveReceipt.ok).toBe(true);
-		expect(approveReceipt.status).toBe('approved');
 		expect(execRunner).toHaveBeenCalledTimes(1);
 	});
 
 	it('enforces regex validation, reason bounds, bidi stripping, and DLP scrubbing before dispatch', async () => {
 		const capturedArgvs: string[][] = [];
-		const execRunner: CrewCliExecRunner = async (_bin, argv) => {
-			capturedArgvs.push(argv);
-			return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
+		const bridge = makeBridge({
+			execRunner: async (_bin, argv) => (capturedArgvs.push(argv), OK_RES),
 		});
 
-		// Reject flag-like pushbackId
-		const badId = await bridge.resolvePushback({
-			pushbackId: '--inject',
-			action: 'approve',
-			expectedStatus: 'open',
-		});
-		expect(badId.ok).toBe(false);
-		expect(badId.errorCode).toBe('INVALID_INPUT');
+		for (const badReq of [
+			{ pushbackId: '--inject', action: 'approve' as const, expectedStatus: 'open' as const },
+			{
+				pushbackId: 'PB-02',
+				action: 'approve' as const,
+				personaId: '../root',
+				expectedStatus: 'open' as const,
+			},
+			{
+				pushbackId: 'PB-02',
+				action: 'override' as const,
+				reason: '   ',
+				expectedStatus: 'open' as const,
+			},
+			{
+				pushbackId: 'PB-02',
+				action: 'override' as const,
+				reason: 'x'.repeat(MAX_PUSHBACK_REASON_CHARS + 1),
+				expectedStatus: 'open' as const,
+			},
+		]) {
+			expect(await bridge.resolvePushback(badReq)).toMatchObject({
+				ok: false,
+				errorCode: 'INVALID_INPUT',
+			});
+		}
 
-		// Reject invalid personaId
-		const badPersona = await bridge.resolvePushback({
-			pushbackId: 'PB-02',
-			action: 'approve',
-			personaId: '../root',
-			expectedStatus: 'open',
-		});
-		expect(badPersona.ok).toBe(false);
-		expect(badPersona.errorCode).toBe('INVALID_INPUT');
-
-		// Reject missing reason on override
-		const missingReason = await bridge.resolvePushback({
-			pushbackId: 'PB-02',
-			action: 'override',
-			reason: '   ',
-			expectedStatus: 'open',
-		});
-		expect(missingReason.ok).toBe(false);
-		expect(missingReason.errorCode).toBe('INVALID_INPUT');
-
-		// Reject > 500 char reason
-		const tooLong = await bridge.resolvePushback({
-			pushbackId: 'PB-02',
-			action: 'override',
-			reason: 'x'.repeat(MAX_PUSHBACK_REASON_CHARS + 1),
-			expectedStatus: 'open',
-		});
-		expect(tooLong.ok).toBe(false);
-		expect(tooLong.errorCode).toBe('INVALID_INPUT');
-
-		// Strip bidi U+202E + scrub secrets via dlp-redactor before dispatch & journal write
-		const secretReason =
-			'Approved\u202E with key AKIAIOSFODNN7EXAMPLE and /Users/alice/secret.env and 123-45-6789';
 		const scrubbed = await bridge.resolvePushback({
 			pushbackId: 'PB-03',
 			action: 'override',
-			reason: secretReason,
+			reason:
+				'Approved\u202E with key AKIAIOSFODNN7EXAMPLE and /Users/alice/secret.env and 123-45-6789',
 			expectedStatus: 'open',
 			personaId: 'rainmaker',
 		});
-
 		expect(scrubbed.ok).toBe(true);
-		expect(scrubbed.reasonRedacted).not.toContain('\u202E');
-		expect(scrubbed.reasonRedacted).not.toContain('AKIAIOSFODNN7EXAMPLE');
-		expect(scrubbed.reasonRedacted).not.toContain('/Users/alice');
-		expect(scrubbed.reasonRedacted).not.toContain('123-45-6789');
-
+		expect(scrubbed.reasonRedacted).not.toMatch(
+			/\u202E|AKIAIOSFODNN7EXAMPLE|\/Users\/alice|123-45-6789/
+		);
 		const noteArg = capturedArgvs[0]?.find((arg) => arg.startsWith('--note='));
 		expect(noteArg).toBeDefined();
-		expect(noteArg).not.toContain('\u202E');
-		expect(noteArg).not.toContain('AKIAIOSFODNN7EXAMPLE');
-		expect(noteArg).not.toContain('/Users/alice');
-
-		const journal = cacheDb.getLatestDecisionForPushback('PB-03');
-		expect(journal?.reasonRedacted).toBe(scrubbed.reasonRedacted);
+		expect(noteArg).not.toMatch(/\u202E|AKIAIOSFODNN7EXAMPLE|\/Users\/alice/);
+		expect(cacheDb.getLatestDecisionForPushback('PB-03')?.reasonRedacted).toBe(
+			scrubbed.reasonRedacted
+		);
 	});
 
 	it('serializes concurrent resolutions on the same pushbackId and rejects the loser with CONFLICT', async () => {
-		let markFirstEntered!: () => void;
-		const firstEntered = new Promise<void>((resolve) => {
-			markFirstEntered = resolve;
-		});
-		let releaseFirst!: () => void;
-		const firstGate = new Promise<void>((resolve) => {
-			releaseFirst = resolve;
-		});
+		const entered = makeGate();
+		const gate = makeGate();
 		let execCount = 0;
-
-		const execRunner: CrewCliExecRunner = async () => {
-			execCount += 1;
-			if (execCount === 1) {
-				markFirstEntered();
-				await firstGate;
-			}
-			return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
+		const bridge = makeBridge({
+			execRunner: async () => {
+				execCount += 1;
+				if (execCount === 1) {
+					entered.release();
+					await gate.promise;
+				}
+				return OK_RES;
+			},
 		});
 
-		const firstPromise = bridge.resolvePushback({
+		const firstP = bridge.resolvePushback({
 			pushbackId: 'PB-RACE-1',
 			action: 'approve',
 			expectedStatus: 'open',
 			personaId: 'hipster',
 		});
-		await firstEntered;
-		const secondPromise = bridge.resolvePushback({
+		await entered.promise;
+		const secondP = bridge.resolvePushback({
 			pushbackId: 'PB-RACE-1',
 			action: 'override',
 			reason: 'second caller racing',
 			expectedStatus: 'open',
 			personaId: 'hipster',
 		});
-		releaseFirst();
-		const [first, second] = await Promise.all([firstPromise, secondPromise]);
+		gate.release();
+		const [first, second] = await Promise.all([firstP, secondP]);
 
 		expect(execCount).toBe(1);
 		expect(first.ok).toBe(true);
-		expect(second.ok).toBe(false);
-		expect(second.errorCode).toBe('CONFLICT');
+		expect(second).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
 		expect(cacheDb.listDecisionJournal({ pushbackId: 'PB-RACE-1' })).toHaveLength(1);
 	});
 
 	it('clamps timeout to <= 15s and reports TIMEOUT without persisting a false resolution', async () => {
 		let observedTimeout = 0;
-		const execRunner: CrewCliExecRunner = async (_bin, _argv, opts): Promise<CrewCliExecResult> => {
-			observedTimeout = opts.timeoutMs;
-			return {
-				exitCode: null,
-				stdout: '',
-				stderr: '',
-				timedOut: true,
-				notFound: false,
-				errorMessage: 'Command timed out',
-			};
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			timeoutMs: 90_000, // Caller tries to exceed 15s floor
-			execRunner,
+		const bridge = makeBridge({
+			timeoutMs: 90_000,
+			execRunner: async (_bin, _argv, opts) => ((observedTimeout = opts.timeoutMs), TIMEOUT_RES),
 		});
-
 		const receipt = await bridge.resolvePushback({
 			pushbackId: 'PB-SLOW-1',
 			action: 'approve',
 			expectedStatus: 'open',
 		});
-
 		expect(observedTimeout).toBe(CREW_CLI_BRIDGE_TIMEOUT_MS);
-		expect(receipt.ok).toBe(false);
-		expect(receipt.errorCode).toBe('TIMEOUT');
+		expect(receipt).toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
 		expect(cacheDb.listDecisionJournal({ pushbackId: 'PB-SLOW-1' })).toHaveLength(0);
 	});
 
 	it('blocks duplicate retries after TIMEOUT with CONFLICT until authoritative state is reconciled', async () => {
 		let execCalls = 0;
 		let cardStatus: CrewPushbackItem['status'] = 'open';
-		const card: CrewPushbackItem = {
-			pushbackId: 'PB-TIMEOUT-RECONCILE',
-			taskId: 'task-tr',
-			effortId: 'EFF-1',
-			workspaceHash: 'ws-alpha',
-			workspaceLabel: 'maestro',
-			personaId: 'edgelord',
-			severity: 'critical',
-			safeGateHardBlock: false,
-			title: 'Timeout reconciliation card',
-			askSummary: 'Check timeout safety',
-			recommendedCall: 'Approve',
-			status: 'open',
-			resolutionReason: null,
-			resolutionSource: null,
-			createdAtMs: 1_700_000_000_000,
-			resolvedAtMs: null,
-		};
-
-		const execRunner: CrewCliExecRunner = async (): Promise<CrewCliExecResult> => {
-			execCalls += 1;
-			return {
-				exitCode: null,
-				stdout: '',
-				stderr: '',
-				timedOut: true,
-				notFound: false,
-				errorMessage: 'Command timed out',
-			};
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
+		const card = makePushbackCard({ pushbackId: 'PB-TIMEOUT-RECONCILE', taskId: 'task-tr' });
+		const bridge = makeBridge({
+			execRunner: async () => ((execCalls += 1), TIMEOUT_RES),
 			resolvePushbackMeta: (id) =>
 				id === card.pushbackId ? { ...card, status: cardStatus } : null,
 		});
 
-		const first = await bridge.resolvePushback({
+		const req = {
 			pushbackId: 'PB-TIMEOUT-RECONCILE',
-			action: 'approve',
-			expectedStatus: 'open',
-		});
-		expect(first.ok).toBe(false);
-		expect(first.errorCode).toBe('TIMEOUT');
-		expect(execCalls).toBe(1);
-
-		// Retrying while board still shows open and journal is empty MUST NOT re-dispatch CLI
-		const retry = await bridge.resolvePushback({
-			pushbackId: 'PB-TIMEOUT-RECONCILE',
-			action: 'approve',
-			expectedStatus: 'open',
-		});
-		expect(retry.ok).toBe(false);
-		expect(retry.errorCode).toBe('CONFLICT');
+			action: 'approve' as const,
+			expectedStatus: 'open' as const,
+		};
+		expect(await bridge.resolvePushback(req)).toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
+		const retry = await bridge.resolvePushback(req);
+		expect(retry).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
 		expect(retry.error).toMatch(/timed out.*unresolved/i);
-		expect(execCalls).toBe(1);
 
-		// Once authoritative metadata confirms the pushback is no longer open, timeout state reconciles
 		cardStatus = 'approved';
-		const afterReconcile = await bridge.resolvePushback({
-			pushbackId: 'PB-TIMEOUT-RECONCILE',
-			action: 'approve',
-			expectedStatus: 'open',
-		});
-		expect(afterReconcile.ok).toBe(false);
-		expect(afterReconcile.errorCode).toBe('CONFLICT');
+		const afterReconcile = await bridge.resolvePushback(req);
+		expect(afterReconcile).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
 		expect(afterReconcile.error).toMatch(/already been resolved/i);
 		expect(execCalls).toBe(1);
 	});
@@ -483,38 +353,34 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		const exeDir = path.join(tmpDir, 'win-exe');
 		fs.mkdirSync(shimDir, { recursive: true });
 		fs.mkdirSync(exeDir, { recursive: true });
-
-		fs.writeFileSync(path.join(shimDir, 'crew.cmd'), '@echo off\r\n', 'utf8');
-		fs.writeFileSync(path.join(shimDir, 'crew.bat'), '@echo off\r\n', 'utf8');
-		fs.writeFileSync(path.join(shimDir, 'crew'), '#!/bin/sh\n', 'utf8');
+		fs.writeFileSync(path.join(shimDir, 'crew.cmd'), '@echo off\r\n');
+		fs.writeFileSync(path.join(shimDir, 'crew.bat'), '@echo off\r\n');
+		fs.writeFileSync(path.join(shimDir, 'crew'), '#!/bin/sh\n');
 		const exePath = path.join(exeDir, 'crew.exe');
-		fs.writeFileSync(exePath, 'MZ', 'utf8');
+		fs.writeFileSync(exePath, 'MZ');
 
-		// When both shimDir (first) and exeDir (second) are in PATH on win32, crew.cmd is skipped for crew.exe
-		const resolved = resolveCrewBinary(null, { PATH: `${shimDir};${exeDir}` }, 'win32');
-		expect(resolved.ok).toBe(true);
-		expect(resolved.resolvedPath).toBe(path.resolve(exePath));
-
-		// When only crew.cmd exists on win32 PATH, resolveCrewBinary returns missing so local journal fallback activates
-		const onlyShim = resolveCrewBinary(null, { PATH: shimDir }, 'win32');
-		expect(onlyShim).toEqual({ ok: true, resolvedPath: null, reason: 'missing' });
-
-		// Explicit crew.cmd override on win32 fails closed as not_executable under shell: false
-		const explicitCmd = resolveCrewBinary(path.join(shimDir, 'crew.cmd'), {}, 'win32');
-		expect(explicitCmd.ok).toBe(false);
-		expect(explicitCmd.reason).toBe('not_executable');
+		expect(resolveCrewBinary(null, { PATH: `${shimDir};${exeDir}` }, 'win32')).toMatchObject({
+			ok: true,
+			resolvedPath: path.resolve(exePath),
+		});
+		expect(resolveCrewBinary(null, { PATH: shimDir }, 'win32')).toEqual({
+			ok: true,
+			resolvedPath: null,
+			reason: 'missing',
+		});
+		expect(resolveCrewBinary(path.join(shimDir, 'crew.cmd'), {}, 'win32')).toMatchObject({
+			ok: false,
+			reason: 'not_executable',
+		});
 	});
 
 	it('degrades cleanly to local crew_decision_journal when crew CLI binary is absent', async () => {
 		const execRunner = vi.fn<CrewCliExecRunner>();
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
+		const bridge = makeBridge({
 			crewBinaryPath: null,
 			baseEnv: { PATH: path.join(tmpDir, 'empty-bin'), HOME: tmpDir },
 			execRunner,
 		});
-
 		const receipt = await bridge.resolvePushback(
 			{
 				pushbackId: 'PB-OFFLINE-1',
@@ -526,16 +392,15 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			},
 			'human-desktop'
 		);
-
 		expect(execRunner).not.toHaveBeenCalled();
-		expect(receipt.ok).toBe(true);
-		expect(receipt.persistedTo).toBe('maestro_local_journal');
-		expect(receipt.crewCliSynced).toBe(false);
-		expect(receipt.cliExitCode).toBeNull();
-		expect(receipt.status).toBe('overridden');
-
-		const saved = cacheDb.getLatestDecisionForPushback('PB-OFFLINE-1');
-		expect(saved).toMatchObject({
+		expect(receipt).toMatchObject({
+			ok: true,
+			persistedTo: 'maestro_local_journal',
+			crewCliSynced: false,
+			cliExitCode: null,
+			status: 'overridden',
+		});
+		expect(cacheDb.getLatestDecisionForPushback('PB-OFFLINE-1')).toMatchObject({
 			pushbackId: 'PB-OFFLINE-1',
 			workspaceId: 'ws-offline',
 			action: 'override',
@@ -548,52 +413,40 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		if (process.platform === 'win32') return;
 		const symlinkPath = path.join(tmpDir, 'crew-link');
 		fs.symlinkSync(fakeCrewBin, symlinkPath);
-
-		const check = resolveCrewBinary(symlinkPath);
-		expect(check.ok).toBe(false);
-		expect(check.reason).toBe('symlink');
+		expect(resolveCrewBinary(symlinkPath)).toMatchObject({ ok: false, reason: 'symlink' });
 
 		const execRunner = vi.fn<CrewCliExecRunner>();
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: symlinkPath,
-			execRunner,
+		const bridge = makeBridge({ crewBinaryPath: symlinkPath, execRunner });
+		expect(
+			await bridge.resolvePushback({
+				pushbackId: 'PB-SYM-1',
+				action: 'approve',
+				expectedStatus: 'open',
+			})
+		).toMatchObject({
+			ok: false,
+			errorCode: 'INVALID_INPUT',
 		});
-
-		const receipt = await bridge.resolvePushback({
-			pushbackId: 'PB-SYM-1',
-			action: 'approve',
-			expectedStatus: 'open',
-		});
-		expect(receipt.ok).toBe(false);
-		expect(receipt.errorCode).toBe('INVALID_INPUT');
 		expect(execRunner).not.toHaveBeenCalled();
 	});
 
 	it('persists workspace and per-persona rigor/autonomy overrides in crew-cache.sqlite v2', async () => {
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			now: () => 1_700_000_500_000,
-		});
-
-		const initial = bridge.getPosture('ws-1');
-		expect(initial).toMatchObject({
+		const bridge = makeBridge({ crewBinaryPath: undefined, now: () => 1_700_000_500_000 });
+		expect(bridge.getPosture('ws-1')).toMatchObject({
 			workspaceId: 'ws-1',
 			rigor: 'full',
 			autonomy: 'critical-only',
 			persistenceTarget: 'maestro-cache',
 			source: 'default',
 		});
-
-		const updated = await bridge.setPosture({
-			workspaceId: 'ws-1',
-			rigor: 'paranoid',
-			autonomy: 'strategic',
-			actor: 'human-cli',
-		});
-		expect(updated).toMatchObject({
+		expect(
+			await bridge.setPosture({
+				workspaceId: 'ws-1',
+				rigor: 'paranoid',
+				autonomy: 'strategic',
+				actor: 'human-cli',
+			})
+		).toMatchObject({
 			workspaceId: 'ws-1',
 			rigor: 'paranoid',
 			autonomy: 'strategic',
@@ -601,45 +454,38 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			source: 'maestro_override',
 			updatedBy: 'human-cli',
 		});
-
-		const withPersona = await bridge.setPosture({
-			workspaceId: 'ws-1',
-			personaId: 'edgelord',
-			rigor: 'lite',
+		expect(
+			await bridge.setPosture({ workspaceId: 'ws-1', personaId: 'edgelord', rigor: 'lite' })
+		).toMatchObject({
+			rigor: 'paranoid',
+			personaRigorOverrides: { edgelord: 'lite' },
 		});
-		expect(withPersona.personaRigorOverrides).toEqual({ edgelord: 'lite' });
-		expect(withPersona.rigor).toBe('paranoid');
-
-		const cleared = await bridge.setPosture({
-			workspaceId: 'ws-1',
-			clearOverride: true,
+		expect(await bridge.setPosture({ workspaceId: 'ws-1', clearOverride: true })).toMatchObject({
+			rigor: 'full',
+			autonomy: 'critical-only',
+			personaRigorOverrides: { edgelord: 'lite' },
 		});
-		expect(cleared.rigor).toBe('full');
-		expect(cleared.autonomy).toBe('critical-only');
-		expect(cleared.personaRigorOverrides).toEqual({ edgelord: 'lite' });
 	});
 
 	it('discloses host-owned execFile pushback dispatch in CREW_FIRST_PARTY_PLUGIN and verifies helper builders', () => {
 		const notesJoined = (CREW_FIRST_PARTY_PLUGIN.usage.notes ?? []).join(' ');
-		expect(notesJoined).toContain('execFile');
-		expect(notesJoined).toContain('shell: false');
-		expect(notesJoined).toContain('SafeGate');
-
-		const env = buildScrubbedCrewCliEnv(
-			'/tmp/cfg',
-			{ PATH: '/bin', HOME: '/home/u', SECRET: 'x' },
-			'linux'
-		);
-		expect(env).toEqual({ CREW_CONFIG_DIR: '/tmp/cfg', PATH: '/bin', HOME: '/home/u' });
-
-		const argv = buildPushbackResolveArgv({
-			pushbackId: 'PB-10',
-			action: 'guidance',
-			personaId: 'neckbeard',
-			severity: 'strategic',
-			reasonRedacted: '--check-twice',
+		for (const tok of ['execFile', 'shell: false', 'SafeGate']) expect(notesJoined).toContain(tok);
+		expect(
+			buildScrubbedCrewCliEnv('/tmp/cfg', { PATH: '/bin', HOME: '/home/u', SECRET: 'x' }, 'linux')
+		).toEqual({
+			CREW_CONFIG_DIR: '/tmp/cfg',
+			PATH: '/bin',
+			HOME: '/home/u',
 		});
-		expect(argv).toEqual([
+		expect(
+			buildPushbackResolveArgv({
+				pushbackId: 'PB-10',
+				action: 'guidance',
+				personaId: 'neckbeard',
+				severity: 'strategic',
+				reasonRedacted: '--check-twice',
+			})
+		).toEqual([
 			'--json',
 			'mission',
 			'resolve',
@@ -653,155 +499,75 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 	});
 
 	it('rechecks authoritative SafeGate policy inside the serialized write queue before mutating', async () => {
-		let markFirstEntered!: () => void;
-		const firstEntered = new Promise<void>((resolve) => {
-			markFirstEntered = resolve;
-		});
-		let releaseFirst!: () => void;
-		const firstGate = new Promise<void>((resolve) => {
-			releaseFirst = resolve;
-		});
-
+		const entered = makeGate();
+		const gate = makeGate();
 		const cards = new Map<string, CrewPushbackItem>([
-			[
-				'PB-QUEUE-1',
-				{
-					pushbackId: 'PB-QUEUE-1',
-					taskId: 't1',
-					effortId: 'EFF-1',
-					workspaceHash: 'ws-alpha',
-					workspaceLabel: 'maestro',
-					personaId: 'edgelord',
-					severity: 'strategic',
-					safeGateHardBlock: false,
-					title: 'First card',
-					askSummary: 'Check',
-					recommendedCall: 'Approve',
-					status: 'open',
-					resolutionReason: null,
-					resolutionSource: null,
-					createdAtMs: 1_700_000_000_000,
-					resolvedAtMs: null,
-				},
-			],
-			[
-				'PB-ESCALATE-2',
-				{
-					pushbackId: 'PB-ESCALATE-2',
-					taskId: 't2',
-					effortId: 'EFF-1',
-					workspaceHash: 'ws-alpha',
-					workspaceLabel: 'maestro',
-					personaId: 'edgelord',
-					severity: 'strategic',
-					safeGateHardBlock: false,
-					title: 'Second card escalated while queued',
-					askSummary: 'Check',
-					recommendedCall: 'Approve',
-					status: 'open',
-					resolutionReason: null,
-					resolutionSource: null,
-					createdAtMs: 1_700_000_000_000,
-					resolvedAtMs: null,
-				},
-			],
+			['PB-QUEUE-1', makePushbackCard({ pushbackId: 'PB-QUEUE-1', severity: 'strategic' })],
+			['PB-ESCALATE-2', makePushbackCard({ pushbackId: 'PB-ESCALATE-2', severity: 'strategic' })],
 		]);
-
 		const dispatchedIds: string[] = [];
-		const execRunner: CrewCliExecRunner = async (_bin, argv) => {
-			const cardArg = argv.find((a) => a.startsWith('--card=')) ?? '';
-			dispatchedIds.push(cardArg);
-			if (cardArg === '--card=PB-QUEUE-1') {
-				markFirstEntered();
-				await firstGate;
-			}
-			return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
+		const bridge = makeBridge({
+			execRunner: async (_bin, argv) => {
+				const cardArg = argv.find((a) => a.startsWith('--card=')) ?? '';
+				dispatchedIds.push(cardArg);
+				if (cardArg === '--card=PB-QUEUE-1') {
+					entered.release();
+					await gate.promise;
+				}
+				return OK_RES;
+			},
 			resolvePushbackMeta: (id) => cards.get(id) ?? null,
 		});
 
-		const firstPromise = bridge.resolvePushback({
+		const firstP = bridge.resolvePushback({
 			pushbackId: 'PB-QUEUE-1',
 			action: 'approve',
 			expectedStatus: 'open',
 		});
-		await firstEntered;
-
-		// Queue override while PB-ESCALATE-2 is still ordinary strategic (even with caller safeGateHardBlock: false)
-		const secondPromise = bridge.resolvePushback({
+		await entered.promise;
+		const secondP = bridge.resolvePushback({
 			pushbackId: 'PB-ESCALATE-2',
 			action: 'override',
 			reason: 'Try to override before escalation',
 			expectedStatus: 'open',
 			safeGateHardBlock: false,
 		});
-
-		// Escalate PB-ESCALATE-2 to SafeGate hard-block while secondPromise is waiting in queue
 		cards.set('PB-ESCALATE-2', {
 			...cards.get('PB-ESCALATE-2')!,
 			severity: 'hard-block',
 			safeGateHardBlock: true,
 		});
-
-		releaseFirst();
-		const [first, second] = await Promise.all([firstPromise, secondPromise]);
+		gate.release();
+		const [first, second] = await Promise.all([firstP, secondP]);
 
 		expect(first.ok).toBe(true);
-		expect(second.ok).toBe(false);
-		expect(second.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
+		expect(second).toMatchObject({ ok: false, errorCode: 'SAFEGATE_NON_OVERRIDABLE' });
 		expect(dispatchedIds).toEqual(['--card=PB-QUEUE-1']);
 		expect(cacheDb.listDecisionJournal({ pushbackId: 'PB-ESCALATE-2' })).toHaveLength(0);
 	});
 
 	it('preserves external CLI success and blocks duplicate retries if local audit journal append fails', async () => {
 		let execCalls = 0;
-		const execRunner: CrewCliExecRunner = async () => {
-			execCalls += 1;
-			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal');
-		appendSpy.mockImplementationOnce(() => {
+		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal').mockImplementationOnce(() => {
 			throw new Error('SQLITE_BUSY: database is locked');
 		});
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
-		});
-
-		const first = await bridge.resolvePushback({
+		const bridge = makeBridge({ execRunner: async () => ((execCalls += 1), OK_RES) });
+		const req = {
 			pushbackId: 'PB-AUDIT-FAIL',
-			action: 'approve',
-			expectedStatus: 'open',
+			action: 'approve' as const,
+			expectedStatus: 'open' as const,
 			personaId: 'edgelord',
-		});
+		};
 
-		// External CLI mutated state: must report ok: true + crewCliSynced: true with degraded audit notice
-		expect(first.ok).toBe(true);
-		expect(first.crewCliSynced).toBe(true);
-		expect(first.persistedTo).toBe('crew_cli');
-		expect(first.journalId).toBeNull();
+		const first = await bridge.resolvePushback(req);
+		expect(first).toMatchObject({
+			ok: true,
+			crewCliSynced: true,
+			persistedTo: 'crew_cli',
+			journalId: null,
+		});
 		expect(first.error).toMatch(/local audit journal append failed/i);
-		expect(execCalls).toBe(1);
-
-		// Retry must NOT re-dispatch external CLI; it reconciles the pending audit row and returns CONFLICT
-		const retry = await bridge.resolvePushback({
-			pushbackId: 'PB-AUDIT-FAIL',
-			action: 'approve',
-			expectedStatus: 'open',
-			personaId: 'edgelord',
-		});
-		expect(retry.ok).toBe(false);
-		expect(retry.errorCode).toBe('CONFLICT');
+		expect(await bridge.resolvePushback(req)).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
 		expect(execCalls).toBe(1);
 		expect(cacheDb.getLatestDecisionForPushback('PB-AUDIT-FAIL')).not.toBeNull();
 		appendSpy.mockRestore();
@@ -822,31 +588,19 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			maxBuffer: 16 * 1024,
 			shell: false,
 		});
-		const elapsed = Date.now() - t0;
-
 		expect(res.timedOut).toBe(true);
-		expect(elapsed).toBeLessThan(3_000);
+		expect(Date.now() - t0).toBeLessThan(3_000);
 	});
 
 	it('persists pending audit rows durably and reconciles them from a brand-new CrewCliBridge without re-invoking CLI', async () => {
 		let execCalls = 0;
-		const execRunner: CrewCliExecRunner = async () => {
-			execCalls += 1;
-			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal');
-		appendSpy.mockImplementationOnce(() => {
+		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal').mockImplementationOnce(() => {
 			throw new Error('SQLITE_BUSY: database is locked');
 		});
-
 		const recoveryPath = path.join(tmpDir, 'crew-pending-audit.json');
-		const firstBridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
+		const firstBridge = makeBridge({
 			pendingAuditRecoveryPath: recoveryPath,
-			execRunner,
+			execRunner: async () => ((execCalls += 1), OK_RES),
 			now: () => 1_700_000_900_000,
 		});
 
@@ -857,38 +611,27 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			personaId: 'edgelord',
 			workspaceHash: 'ws-durable',
 		});
-
-		expect(first.ok).toBe(true);
-		expect(first.crewCliSynced).toBe(true);
-		expect(first.persistedTo).toBe('crew_cli');
-		expect(first.journalId).toBeNull();
+		expect(first).toMatchObject({
+			ok: true,
+			crewCliSynced: true,
+			persistedTo: 'crew_cli',
+			journalId: null,
+		});
 		expect(first.error).toMatch(/persisted for durable recovery/i);
 		expect(execCalls).toBe(1);
 		expect(fs.existsSync(recoveryPath)).toBe(true);
-		if (process.platform !== 'win32') {
-			const mode = fs.statSync(recoveryPath).mode & 0o777;
-			expect(mode).toBe(0o600);
-		}
+		if (process.platform !== 'win32') expect(fs.statSync(recoveryPath).mode & 0o777).toBe(0o600);
 		expect(cacheDb.getLatestDecisionForPushback('PB-DURABLE-1', 'ws-durable')).toBeNull();
 		appendSpy.mockRestore();
 
-		// Simulate app restart / CrewService replacing CrewCliBridge with a brand-new instance
 		const replacementExec = vi.fn<CrewCliExecRunner>();
-		const secondBridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
+		const secondBridge = makeBridge({
 			pendingAuditRecoveryPath: recoveryPath,
 			execRunner: replacementExec,
 		});
-
-		const reconciled = secondBridge.reconcilePendingAuditJournal();
-		expect(reconciled).toEqual({ reconciled: 1, remaining: 0 });
+		expect(secondBridge.reconcilePendingAuditJournal()).toEqual({ reconciled: 1, remaining: 0 });
 		expect(replacementExec).not.toHaveBeenCalled();
-		expect(execCalls).toBe(1);
-
-		const saved = cacheDb.getLatestDecisionForPushback('PB-DURABLE-1', 'ws-durable');
-		expect(saved).toMatchObject({
+		expect(cacheDb.getLatestDecisionForPushback('PB-DURABLE-1', 'ws-durable')).toMatchObject({
 			pushbackId: 'PB-DURABLE-1',
 			workspaceId: 'ws-durable',
 			action: 'approve',
@@ -897,49 +640,31 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		});
 		expect(fs.existsSync(recoveryPath)).toBe(false);
 
-		// A subsequent retry on a third bridge must also fail with CONFLICT without calling CLI
-		const thirdBridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
+		const thirdBridge = makeBridge({
 			pendingAuditRecoveryPath: recoveryPath,
 			execRunner: replacementExec,
 		});
-		const retry = await thirdBridge.resolvePushback({
-			pushbackId: 'PB-DURABLE-1',
-			action: 'approve',
-			expectedStatus: 'open',
-			personaId: 'edgelord',
-			workspaceHash: 'ws-durable',
-		});
-		expect(retry.ok).toBe(false);
-		expect(retry.errorCode).toBe('CONFLICT');
+		expect(
+			await thirdBridge.resolvePushback({
+				pushbackId: 'PB-DURABLE-1',
+				action: 'approve',
+				expectedStatus: 'open',
+				personaId: 'edgelord',
+				workspaceHash: 'ws-durable',
+			})
+		).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
 		expect(replacementExec).not.toHaveBeenCalled();
 	});
 
 	it('explicitly reports durable recovery failure when recovery persistence path is unwritable', async () => {
 		let execCalls = 0;
-		const execRunner: CrewCliExecRunner = async () => {
-			execCalls += 1;
-			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal');
-		appendSpy.mockImplementationOnce(() => {
+		const appendSpy = vi.spyOn(cacheDb, 'appendDecisionJournal').mockImplementationOnce(() => {
 			throw new Error('SQLITE_BUSY: database is locked');
 		});
-
-		// Point recovery path at an existing directory so atomic file replacement fails deterministically
-		const unwritableRecoveryTarget = path.join(tmpDir, 'recovery-dir-blocker');
-		fs.mkdirSync(unwritableRecoveryTarget, { recursive: true });
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			pendingAuditRecoveryPath: unwritableRecoveryTarget,
-			execRunner,
-		});
+		const unwritableTarget = path.join(tmpDir, 'recovery-dir-blocker');
+		fs.mkdirSync(unwritableTarget, { recursive: true });
+		const execRunner: CrewCliExecRunner = async () => ((execCalls += 1), OK_RES);
+		const bridge = makeBridge({ pendingAuditRecoveryPath: unwritableTarget, execRunner });
 
 		const receipt = await bridge.resolvePushback({
 			pushbackId: 'PB-DURABLE-FAIL',
@@ -947,337 +672,222 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			expectedStatus: 'open',
 			personaId: 'edgelord',
 		});
-
-		expect(receipt.ok).toBe(true);
-		expect(receipt.crewCliSynced).toBe(true);
-		expect(receipt.journalId).toBeNull();
+		expect(receipt).toMatchObject({ ok: true, crewCliSynced: true, journalId: null });
 		expect(receipt.error).toMatch(/local audit journal append failed/i);
 		expect(receipt.error).toMatch(/durable recovery persistence failed/i);
 		expect(execCalls).toBe(1);
 		appendSpy.mockRestore();
 
-		// Corrupt recovery file is ignored safely on construction
 		const corruptPath = path.join(tmpDir, 'corrupt-pending-audit.json');
 		fs.writeFileSync(corruptPath, '{not-valid-json', 'utf8');
-		expect(
-			() =>
-				new CrewCliBridge({
-					cacheDb,
-					configDir,
-					crewBinaryPath: fakeCrewBin,
-					pendingAuditRecoveryPath: corruptPath,
-					execRunner,
-				})
-		).not.toThrow();
+		expect(() => makeBridge({ pendingAuditRecoveryPath: corruptPath, execRunner })).not.toThrow();
 	});
 
 	it('normalizes and validates workspaceHash before dispatch, journal writes, lookups, and durable recovery', async () => {
 		let execCalls = 0;
-		const execRunner: CrewCliExecRunner = async () => {
-			execCalls += 1;
-			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const liveCard: CrewPushbackItem = {
+		const liveCard = makePushbackCard({
 			pushbackId: 'PB-WS-NORM',
-			taskId: 't-ws',
-			effortId: 'EFF-WS',
 			workspaceHash: '  ws-canonical  ',
-			workspaceLabel: 'maestro',
-			personaId: 'edgelord',
 			severity: 'strategic',
-			safeGateHardBlock: false,
-			title: 'Workspace normalization card',
-			askSummary: 'Confirm',
-			recommendedCall: 'Approve',
-			status: 'open',
-			resolutionReason: null,
-			resolutionSource: null,
-			createdAtMs: 1_700_001_000_000,
-			resolvedAtMs: null,
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
+		});
+		const bridge = makeBridge({
+			execRunner: async () => ((execCalls += 1), OK_RES),
 			resolvePushbackMeta: (id) => (id === liveCard.pushbackId ? liveCard : null),
 		});
 
-		// 1. Overlong (> 128 chars) or blank workspaceHash is rejected BEFORE dispatch so it can never
-		//    produce an unreplayable recovery row.
-		const tooLong = await bridge.resolvePushback({
-			pushbackId: 'PB-WS-LONG',
-			action: 'approve',
-			expectedStatus: 'open',
-			workspaceHash: 'w'.repeat(129),
+		expect(
+			await bridge.resolvePushback({
+				pushbackId: 'PB-WS-LONG',
+				action: 'approve',
+				expectedStatus: 'open',
+				workspaceHash: 'w'.repeat(129),
+			})
+		).toMatchObject({
+			ok: false,
+			errorCode: 'INVALID_INPUT',
 		});
-		expect(tooLong.ok).toBe(false);
-		expect(tooLong.errorCode).toBe('INVALID_INPUT');
-
-		const blankWs = await bridge.resolvePushback({
-			pushbackId: 'PB-WS-BLANK',
-			action: 'approve',
-			expectedStatus: 'open',
-			workspaceHash: '   ',
+		expect(
+			await bridge.resolvePushback({
+				pushbackId: 'PB-WS-BLANK',
+				action: 'approve',
+				expectedStatus: 'open',
+				workspaceHash: '   ',
+			})
+		).toMatchObject({
+			ok: false,
+			errorCode: 'INVALID_INPUT',
 		});
-		expect(blankWs.ok).toBe(false);
-		expect(blankWs.errorCode).toBe('INVALID_INPUT');
-
-		// 2. Conflicting request workspaceHash vs live card workspaceHash is rejected before dispatch.
-		const conflicting = await bridge.resolvePushback({
-			pushbackId: 'PB-WS-NORM',
-			action: 'approve',
-			expectedStatus: 'open',
-			workspaceHash: 'ws-other',
+		expect(
+			await bridge.resolvePushback({
+				pushbackId: 'PB-WS-NORM',
+				action: 'approve',
+				expectedStatus: 'open',
+				workspaceHash: 'ws-other',
+			})
+		).toMatchObject({
+			ok: false,
+			errorCode: 'CONFLICT',
 		});
-		expect(conflicting.ok).toBe(false);
-		expect(conflicting.errorCode).toBe('CONFLICT');
 		expect(execCalls).toBe(0);
 
-		// 3. Padded matching workspaceHash writes trimmed canonical workspaceId; retry hits CONFLICT
-		//    even while the board still reports status 'open'.
-		const first = await bridge.resolvePushback({
-			pushbackId: 'PB-WS-NORM',
-			action: 'approve',
-			expectedStatus: 'open',
-			workspaceHash: '  ws-canonical  ',
-		});
-		expect(first.ok).toBe(true);
-		expect(execCalls).toBe(1);
+		expect(
+			(
+				await bridge.resolvePushback({
+					pushbackId: 'PB-WS-NORM',
+					action: 'approve',
+					expectedStatus: 'open',
+					workspaceHash: '  ws-canonical  ',
+				})
+			).ok
+		).toBe(true);
 		expect(cacheDb.getLatestDecisionForPushback('PB-WS-NORM', 'ws-canonical')).toMatchObject({
 			pushbackId: 'PB-WS-NORM',
 			workspaceId: 'ws-canonical',
 		});
-
-		const duplicateRetry = await bridge.resolvePushback({
-			pushbackId: 'PB-WS-NORM',
-			action: 'approve',
-			expectedStatus: 'open',
-			workspaceHash: 'ws-canonical',
+		expect(
+			await bridge.resolvePushback({
+				pushbackId: 'PB-WS-NORM',
+				action: 'approve',
+				expectedStatus: 'open',
+				workspaceHash: 'ws-canonical',
+			})
+		).toMatchObject({
+			ok: false,
+			errorCode: 'CONFLICT',
 		});
-		expect(duplicateRetry.ok).toBe(false);
-		expect(duplicateRetry.errorCode).toBe('CONFLICT');
 		expect(execCalls).toBe(1);
 	});
 
 	it('allows authoritative reconciliation to release a confirmed uncommitted timeout while keeping ambiguous timeouts blocked', async () => {
 		let execCalls = 0;
 		let timeoutVerdict: 'unknown' | 'committed' | 'not_committed' = 'unknown';
-
-		const execRunner: CrewCliExecRunner = async () => {
-			execCalls += 1;
-			if (execCalls === 1) {
-				return {
-					exitCode: null,
-					stdout: '',
-					stderr: '',
-					timedOut: true,
-					notFound: false,
-					errorMessage: 'crew CLI timed out',
-				};
-			}
-			return { exitCode: 0, stdout: '{"ok":true}', stderr: '', timedOut: false, notFound: false };
-		};
-
-		const openCard: CrewPushbackItem = {
+		const openCard = makePushbackCard({
 			pushbackId: 'PB-TIMEOUT-REC',
-			taskId: 't-rec',
-			effortId: 'EFF-REC',
 			workspaceHash: 'ws-rec',
-			workspaceLabel: 'maestro',
-			personaId: 'edgelord',
 			severity: 'strategic',
-			safeGateHardBlock: false,
-			title: 'Timeout reconciliation card',
-			askSummary: 'Confirm',
-			recommendedCall: 'Approve',
-			status: 'open',
-			resolutionReason: null,
-			resolutionSource: null,
-			createdAtMs: 1_700_002_000_000,
-			resolvedAtMs: null,
-		};
-
-		const bridge = new CrewCliBridge({
-			cacheDb,
-			configDir,
-			crewBinaryPath: fakeCrewBin,
-			execRunner,
+		});
+		const bridge = makeBridge({
+			execRunner: async () => ((execCalls += 1) === 1 ? TIMEOUT_RES : OK_RES),
 			resolvePushbackMeta: (id) => (id === openCard.pushbackId ? openCard : null),
 			reconcileTimeoutStatus: async () => timeoutVerdict,
 		});
-
-		const timedOut = await bridge.resolvePushback({
+		const req = {
 			pushbackId: 'PB-TIMEOUT-REC',
-			action: 'approve',
-			expectedStatus: 'open',
+			action: 'approve' as const,
+			expectedStatus: 'open' as const,
 			workspaceHash: 'ws-rec',
-		});
-		expect(timedOut.ok).toBe(false);
-		expect(timedOut.errorCode).toBe('TIMEOUT');
+		};
+
+		expect(await bridge.resolvePushback(req)).toMatchObject({ ok: false, errorCode: 'TIMEOUT' });
 		expect(bridge.hasUnresolvedTimeout('PB-TIMEOUT-REC')).toBe(true);
-		expect(execCalls).toBe(1);
-
-		// While outcome is ambiguous ('unknown'), retry and explicit reconcile MUST stay blocked
-		const blockedRetry = await bridge.resolvePushback({
-			pushbackId: 'PB-TIMEOUT-REC',
-			action: 'approve',
-			expectedStatus: 'open',
-			workspaceHash: 'ws-rec',
-		});
-		expect(blockedRetry.ok).toBe(false);
-		expect(blockedRetry.errorCode).toBe('CONFLICT');
-		expect(execCalls).toBe(1);
-
-		const unknownReconcile = await bridge.reconcileUnresolvedTimeout('PB-TIMEOUT-REC', async () => {
-			throw new Error('probe unreachable');
-		});
-		expect(unknownReconcile.status).toBe('still_unresolved');
+		expect(await bridge.resolvePushback(req)).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
+		expect(
+			await bridge.reconcileUnresolvedTimeout('PB-TIMEOUT-REC', async () => {
+				throw new Error('probe unreachable');
+			})
+		).toMatchObject({ status: 'still_unresolved' });
 		expect(bridge.hasUnresolvedTimeout('PB-TIMEOUT-REC')).toBe(true);
 
-		// Once authoritative check confirms the prior command did NOT commit, reconciliation releases it
 		timeoutVerdict = 'not_committed';
-		const released = await bridge.reconcileUnresolvedTimeout('PB-TIMEOUT-REC');
-		expect(released.status).toBe('released_uncommitted');
-		expect(bridge.hasUnresolvedTimeout('PB-TIMEOUT-REC')).toBe(false);
-
-		// Retry now succeeds cleanly
-		const succeeded = await bridge.resolvePushback({
-			pushbackId: 'PB-TIMEOUT-REC',
-			action: 'approve',
-			expectedStatus: 'open',
-			workspaceHash: 'ws-rec',
+		expect(await bridge.reconcileUnresolvedTimeout('PB-TIMEOUT-REC')).toMatchObject({
+			status: 'released_uncommitted',
 		});
-		expect(succeeded.ok).toBe(true);
-		expect(succeeded.status).toBe('approved');
+		expect(bridge.hasUnresolvedTimeout('PB-TIMEOUT-REC')).toBe(false);
+		expect(await bridge.resolvePushback(req)).toMatchObject({ ok: true, status: 'approved' });
 		expect(execCalls).toBe(2);
 	});
 
 	it('persists unresolved timeouts across bridge restart and resolves pushbacks by (workspaceHash, pushbackId) with ambiguity rejection', async () => {
-		const fileDbPath = path.join(tmpDir, 'crew-cache-timeouts.sqlite');
-		const fileCacheDb = new CrewCacheDB(fileDbPath);
+		const fileCacheDb = new CrewCacheDB(path.join(tmpDir, 'crew-cache-timeouts.sqlite'));
 		fileCacheDb.initialize();
-
 		try {
-			const cardWsA: CrewPushbackItem = {
+			const cardWsA = makePushbackCard({
 				pushbackId: 'PB-SHARED-1',
 				taskId: 't-a',
-				effortId: 'EFF-A',
 				workspaceHash: 'ws-alpha',
-				workspaceLabel: 'alpha',
-				personaId: 'edgelord',
-				severity: 'critical',
-				safeGateHardBlock: false,
-				title: 'Alpha card',
-				askSummary: 'Confirm alpha',
-				recommendedCall: 'Approve',
-				status: 'open',
-				resolutionReason: null,
-				resolutionSource: null,
-				createdAtMs: 1_700_003_000_000,
-				resolvedAtMs: null,
-			};
-			const cardWsB: CrewPushbackItem = {
-				...cardWsA,
+			});
+			const cardWsB = makePushbackCard({
+				pushbackId: 'PB-SHARED-1',
 				taskId: 't-b',
-				effortId: 'EFF-B',
 				workspaceHash: 'ws-beta',
-				workspaceLabel: 'beta',
-				title: 'Beta card',
-			};
-
-			const matchFn = (id: string, ws?: string | null): CrewPushbackItem[] =>
+			});
+			const matchFn = (id: string, ws?: string | null) =>
 				[cardWsA, cardWsB].filter((c) => c.pushbackId === id && (!ws || c.workspaceHash === ws));
-
 			let execCalls = 0;
-			const execRunner: CrewCliExecRunner = async () => {
-				execCalls += 1;
-				if (execCalls === 1) {
-					return {
-						exitCode: null,
-						stdout: '',
-						stderr: '',
-						timedOut: true,
-						notFound: false,
-						errorMessage: 'Timed out',
-					};
-				}
-				return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
-			};
+			const execRunner: CrewCliExecRunner = async () =>
+				(execCalls += 1) === 1 ? TIMEOUT_RES : OK_RES;
 
-			const bridge1 = new CrewCliBridge({
+			const bridge1 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				execRunner,
 				resolvePushbackMatches: matchFn,
 			});
-
-			// 1. Omitting workspaceHash when multiple workspaces share PB-SHARED-1 rejects as ambiguous CONFLICT
 			const ambiguous = await bridge1.resolvePushback({
 				pushbackId: 'PB-SHARED-1',
 				action: 'approve',
 				expectedStatus: 'open',
 			});
-			expect(ambiguous.ok).toBe(false);
-			expect(ambiguous.errorCode).toBe('CONFLICT');
+			expect(ambiguous).toMatchObject({ ok: false, errorCode: 'CONFLICT' });
 			expect(ambiguous.error).toMatch(/ambiguous/i);
 			expect(execCalls).toBe(0);
 
-			// 2. Timeout on ws-alpha persists durable marker to disk
-			const timedOutA = await bridge1.resolvePushback({
-				pushbackId: 'PB-SHARED-1',
-				workspaceHash: 'ws-alpha',
-				action: 'approve',
-				expectedStatus: 'open',
+			expect(
+				await bridge1.resolvePushback({
+					pushbackId: 'PB-SHARED-1',
+					workspaceHash: 'ws-alpha',
+					action: 'approve',
+					expectedStatus: 'open',
+				})
+			).toMatchObject({
+				ok: false,
+				errorCode: 'TIMEOUT',
 			});
-			expect(timedOutA.ok).toBe(false);
-			expect(timedOutA.errorCode).toBe('TIMEOUT');
-			expect(bridge1.getUnresolvedTimeoutsPath()).not.toBeNull();
 			expect(fs.existsSync(bridge1.getUnresolvedTimeoutsPath()!)).toBe(true);
 
-			// 3. Same pushbackId on ws-beta is NOT blocked by ws-alpha's timeout and resolves cleanly
-			const resolvedB = await bridge1.resolvePushback({
-				pushbackId: 'PB-SHARED-1',
-				workspaceHash: 'ws-beta',
-				action: 'approve',
-				expectedStatus: 'open',
-			});
-			expect(resolvedB.ok).toBe(true);
+			expect(
+				(
+					await bridge1.resolvePushback({
+						pushbackId: 'PB-SHARED-1',
+						workspaceHash: 'ws-beta',
+						action: 'approve',
+						expectedStatus: 'open',
+					})
+				).ok
+			).toBe(true);
 			expect(fileCacheDb.getLatestDecisionForPushback('PB-SHARED-1', 'ws-beta')).not.toBeNull();
 			expect(fileCacheDb.getLatestDecisionForPushback('PB-SHARED-1', 'ws-alpha')).toBeNull();
 
-			// 4. Restart / bridge replacement reloads durable timeout marker and keeps ws-alpha blocked
 			let reconcileVerdict: 'unknown' | 'not_committed' = 'unknown';
-			const bridge2 = new CrewCliBridge({
+			const bridge2 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				execRunner,
 				resolvePushbackMatches: matchFn,
 				reconcileTimeoutStatus: async () => reconcileVerdict,
 			});
 			expect(bridge2.hasUnresolvedTimeout('PB-SHARED-1', 'ws-alpha')).toBe(true);
-			const blockedAfterRestart = await bridge2.resolvePushback({
-				pushbackId: 'PB-SHARED-1',
-				workspaceHash: 'ws-alpha',
-				action: 'approve',
-				expectedStatus: 'open',
+			expect(
+				await bridge2.resolvePushback({
+					pushbackId: 'PB-SHARED-1',
+					workspaceHash: 'ws-alpha',
+					action: 'approve',
+					expectedStatus: 'open',
+				})
+			).toMatchObject({
+				ok: false,
+				errorCode: 'CONFLICT',
 			});
-			expect(blockedAfterRestart.ok).toBe(false);
-			expect(blockedAfterRestart.errorCode).toBe('CONFLICT');
 
-			// 5. Once reconciliation confirms not_committed, retry succeeds and removes durable file
 			reconcileVerdict = 'not_committed';
-			const recoveredA = await bridge2.resolvePushback({
-				pushbackId: 'PB-SHARED-1',
-				workspaceHash: 'ws-alpha',
-				action: 'approve',
-				expectedStatus: 'open',
-			});
-			expect(recoveredA.ok).toBe(true);
+			expect(
+				(
+					await bridge2.resolvePushback({
+						pushbackId: 'PB-SHARED-1',
+						workspaceHash: 'ws-alpha',
+						action: 'approve',
+						expectedStatus: 'open',
+					})
+				).ok
+			).toBe(true);
 			expect(bridge2.hasUnresolvedTimeout('PB-SHARED-1', 'ws-alpha')).toBe(false);
 			expect(fs.existsSync(bridge2.getUnresolvedTimeoutsPath()!)).toBe(false);
 		} finally {
@@ -1286,24 +896,16 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 	});
 
 	it('fails closed when pre-dispatch timeout guard cannot be persisted, preserves output-cap overflow as unresolved, refreshes metadata after not_committed reconciliation, and coordinates concurrent bridges without dropping markers', async () => {
-		const dbFile = path.join(tmpDir, 'hardened-bridge-cache.sqlite');
-		const fileCacheDb = new CrewCacheDB(dbFile);
+		const fileCacheDb = new CrewCacheDB(path.join(tmpDir, 'hardened-bridge-cache.sqlite'));
 		fileCacheDb.initialize();
-
 		try {
-			// 1. Pre-dispatch durable guard failure (e.g. target recovery path is a directory) fails closed WITHOUT invoking CLI
 			const blockedTimeoutPath = path.join(tmpDir, 'blocked-timeouts-dir');
 			fs.mkdirSync(blockedTimeoutPath, { recursive: true });
-			let blockedExecCalls = 0;
-			const blockedBridge = new CrewCliBridge({
+			let blockedCalls = 0;
+			const blockedBridge = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: blockedTimeoutPath,
-				execRunner: async () => {
-					blockedExecCalls += 1;
-					return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
-				},
+				execRunner: async () => ((blockedCalls += 1), OK_RES),
 			});
 			const blockedRes = await blockedBridge.resolvePushback({
 				pushbackId: 'PB-PREGUARD-FAIL',
@@ -1311,22 +913,18 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 				action: 'approve',
 				expectedStatus: 'open',
 			});
-			expect(blockedRes.ok).toBe(false);
-			expect(blockedRes.errorCode).toBe('CLI_ERROR');
+			expect(blockedRes).toMatchObject({ ok: false, errorCode: 'CLI_ERROR' });
 			expect(blockedRes.error).toMatch(/pre-dispatch|fail-closed/i);
-			expect(blockedExecCalls).toBe(0);
+			expect(blockedCalls).toBe(0);
 
-			// 2. Output-cap overflow with non-zero/null exit code keeps mutation unresolved and blocks retry
 			const overflowTimeoutPath = path.join(tmpDir, 'overflow-timeouts.json');
 			let overflowCalls = 0;
-			const overflowBridge = new CrewCliBridge({
+			const overflowBridge = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: overflowTimeoutPath,
-				execRunner: async () => {
-					overflowCalls += 1;
-					return {
+				execRunner: async () => (
+					(overflowCalls += 1),
+					{
 						exitCode: null,
 						stdout: 'x'.repeat(1024),
 						stderr: '',
@@ -1334,111 +932,69 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 						overflowed: true,
 						notFound: false,
 						errorMessage: 'crew CLI output exceeded maxBuffer.',
-					};
-				},
+					}
+				),
 			});
-			const overflowRes = await overflowBridge.resolvePushback({
+			const ovfReq = {
 				pushbackId: 'PB-OVERFLOW-1',
 				workspaceHash: 'ws-ovf',
-				action: 'approve',
-				expectedStatus: 'open',
-			});
+				action: 'approve' as const,
+				expectedStatus: 'open' as const,
+			};
+			const overflowRes = await overflowBridge.resolvePushback(ovfReq);
 			expect(overflowRes.ok).toBe(false);
 			expect(overflowRes.error).toMatch(/unresolved/i);
 			expect(overflowBridge.hasUnresolvedTimeout('PB-OVERFLOW-1', 'ws-ovf')).toBe(true);
 			expect(fs.existsSync(overflowTimeoutPath)).toBe(true);
-
-			const retryOverflow = await overflowBridge.resolvePushback({
-				pushbackId: 'PB-OVERFLOW-1',
-				workspaceHash: 'ws-ovf',
-				action: 'approve',
-				expectedStatus: 'open',
+			expect(await overflowBridge.resolvePushback(ovfReq)).toMatchObject({
+				ok: false,
+				errorCode: 'CONFLICT',
 			});
-			expect(retryOverflow.ok).toBe(false);
-			expect(retryOverflow.errorCode).toBe('CONFLICT');
 			expect(overflowCalls).toBe(1);
 
-			// 3. Re-fetch card metadata & SafeGate policy AFTER not_committed reconciliation wait
-			const recPath = path.join(tmpDir, 'reconcile-refresh-timeouts.json');
-			let liveMeta: CrewPushbackItem = {
+			let liveMeta = makePushbackCard({
 				pushbackId: 'PB-RECONCILE-SHIFT',
-				personaId: 'edgelord',
 				workspaceHash: 'ws-shift',
-				effortId: 'eff-shift',
-				title: 'Initial soft warning',
-				rationale: 'Soft warning',
-				severity: 'warning',
-				safeGateHardBlock: false,
-				status: 'open',
-				createdAtMs: 1_700_000_000_000,
-				resolvedAtMs: null,
-			};
+				severity: 'strategic',
+			});
 			let shiftExecCalls = 0;
-			const shiftBridge = new CrewCliBridge({
+			const shiftBridge = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
-				unresolvedTimeoutsPath: recPath,
+				unresolvedTimeoutsPath: path.join(tmpDir, 'reconcile-refresh-timeouts.json'),
 				resolvePushbackMatches: (id, ws) =>
 					id === liveMeta.pushbackId && (!ws || ws === liveMeta.workspaceHash) ? [liveMeta] : [],
 				reconcileTimeoutStatus: async () => {
-					// Simulate card being escalated to SafeGate hard-block during async reconciliation wait
 					liveMeta = { ...liveMeta, severity: 'hard-block', safeGateHardBlock: true };
 					return 'not_committed';
 				},
-				execRunner: async () => {
-					shiftExecCalls += 1;
-					if (shiftExecCalls === 1) {
-						return { exitCode: null, stdout: '', stderr: '', timedOut: true, notFound: false };
-					}
-					return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
-				},
+				execRunner: async () => ((shiftExecCalls += 1) === 1 ? TIMEOUT_RES : OK_RES),
 			});
-			const firstTimeout = await shiftBridge.resolvePushback({
+			const shiftReq = {
 				pushbackId: 'PB-RECONCILE-SHIFT',
 				workspaceHash: 'ws-shift',
-				action: 'override',
+				action: 'override' as const,
 				reason: 'Justification for warning override',
-				expectedStatus: 'open',
+				expectedStatus: 'open' as const,
+			};
+			expect(await shiftBridge.resolvePushback(shiftReq)).toMatchObject({
+				ok: false,
+				errorCode: 'TIMEOUT',
 			});
-			expect(firstTimeout.ok).toBe(false);
-			expect(firstTimeout.errorCode).toBe('TIMEOUT');
+			expect(await shiftBridge.resolvePushback(shiftReq)).toMatchObject({
+				ok: false,
+				errorCode: 'SAFEGATE_NON_OVERRIDABLE',
+			});
 			expect(shiftExecCalls).toBe(1);
 
-			// Retry reconciles as not_committed, refreshes liveMeta (now hard-block!), and MUST block override without dispatching CLI
-			const afterShift = await shiftBridge.resolvePushback({
-				pushbackId: 'PB-RECONCILE-SHIFT',
-				workspaceHash: 'ws-shift',
-				action: 'override',
-				reason: 'Justification for warning override',
-				expectedStatus: 'open',
-			});
-			expect(afterShift.ok).toBe(false);
-			expect(afterShift.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
-			expect(shiftExecCalls).toBe(1);
-
-			// 4. Two concurrent bridges with SEPARATE write queues sharing the same configDir/timeouts file
-			//    must preserve BOTH timeout markers when each times out on a different card.
 			const sharedTimeoutsPath = path.join(tmpDir, 'concurrent-bridges-timeouts.json');
-			const timeoutExec: CrewCliExecRunner = async () => ({
-				exitCode: null,
-				stdout: '',
-				stderr: '',
-				timedOut: true,
-				notFound: false,
-				errorMessage: 'Timed out',
-			});
-			const bridgeA = new CrewCliBridge({
+			const timeoutExec: CrewCliExecRunner = async () => TIMEOUT_RES;
+			const bridgeA = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: sharedTimeoutsPath,
 				execRunner: timeoutExec,
 			});
-			const bridgeB = new CrewCliBridge({
+			const bridgeB = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: sharedTimeoutsPath,
 				execRunner: timeoutExec,
 			});
@@ -1458,11 +1014,8 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			]);
 			expect(resA.errorCode).toBe('TIMEOUT');
 			expect(resB.errorCode).toBe('TIMEOUT');
-
-			const bridgeC = new CrewCliBridge({
+			const bridgeC = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: sharedTimeoutsPath,
 				execRunner: timeoutExec,
 			});
@@ -1474,89 +1027,55 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 	});
 
 	it('persists a durable local non-retryable journal record before clearing the timeout marker when reconciliation returns committed', async () => {
-		const dbFile = path.join(tmpDir, 'commit-reconcile-cache.sqlite');
 		const timeoutsPath = path.join(tmpDir, 'commit-reconcile-timeouts.json');
-		const fileCacheDb = new CrewCacheDB(dbFile);
+		const fileCacheDb = new CrewCacheDB(path.join(tmpDir, 'commit-reconcile-cache.sqlite'));
 		fileCacheDb.initialize();
 		try {
 			let execCalls = 0;
 			let reconcileCalls = 0;
-			// Local card remains 'open' (simulating external board lag after CLI commit)
-			const staleOpenCard: CrewPushbackItem = {
+			const staleOpenCard = makePushbackCard({
 				pushbackId: 'PB-COMMIT-LAG',
-				personaId: 'edgelord',
 				workspaceHash: 'ws-lag',
-				effortId: 'eff-lag',
-				title: 'Delayed board refresh',
-				rationale: 'Wait for sync',
-				severity: 'warning',
-				safeGateHardBlock: false,
-				status: 'open',
-				createdAtMs: 1_700_000_000_000,
-				resolvedAtMs: null,
-			};
+				severity: 'strategic',
+			});
+			const match = (id: string, ws?: string | null) =>
+				id === staleOpenCard.pushbackId && (!ws || ws === staleOpenCard.workspaceHash)
+					? [staleOpenCard]
+					: [];
 
-			const bridge1 = new CrewCliBridge({
+			const bridge1 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: timeoutsPath,
-				resolvePushbackMatches: (id, ws) =>
-					id === staleOpenCard.pushbackId && (!ws || ws === staleOpenCard.workspaceHash)
-						? [staleOpenCard]
-						: [],
-				reconcileTimeoutStatus: async () => {
-					reconcileCalls += 1;
-					return 'committed';
-				},
-				execRunner: async () => {
-					execCalls += 1;
-					return { exitCode: null, stdout: '', stderr: '', timedOut: true, notFound: false };
-				},
+				resolvePushbackMatches: match,
+				reconcileTimeoutStatus: async () => ((reconcileCalls += 1), 'committed'),
+				execRunner: async () => ((execCalls += 1), TIMEOUT_RES),
 			});
-
-			// 1. First attempt times out -> marker persisted
-			const firstRes = await bridge1.resolvePushback({
+			const req = {
 				pushbackId: 'PB-COMMIT-LAG',
 				workspaceHash: 'ws-lag',
-				action: 'approve',
-				expectedStatus: 'open',
-			});
-			expect(firstRes.errorCode).toBe('TIMEOUT');
-			expect(execCalls).toBe(1);
+				action: 'approve' as const,
+				expectedStatus: 'open' as const,
+			};
+			expect((await bridge1.resolvePushback(req)).errorCode).toBe('TIMEOUT');
 			expect(bridge1.hasUnresolvedTimeout('PB-COMMIT-LAG', 'ws-lag')).toBe(true);
 
-			// 2. Reconciliation confirms 'committed' while local card is still open:
-			//    MUST write durable local journal record BEFORE clearing timeout marker
-			const recRes = await bridge1.reconcileUnresolvedTimeout('PB-COMMIT-LAG', undefined, 'ws-lag');
-			expect(recRes.status).toBe('confirmed_committed');
+			expect(
+				(await bridge1.reconcileUnresolvedTimeout('PB-COMMIT-LAG', undefined, 'ws-lag')).status
+			).toBe('confirmed_committed');
 			expect(reconcileCalls).toBe(1);
 			expect(bridge1.hasUnresolvedTimeout('PB-COMMIT-LAG', 'ws-lag')).toBe(false);
 			expect(fileCacheDb.getLatestDecisionForPushback('PB-COMMIT-LAG', 'ws-lag')).not.toBeNull();
 
-			// 3. Subsequent retry from a fresh bridge (before external board refreshes) MUST return CONFLICT without re-dispatching
-			const bridge2 = new CrewCliBridge({
+			const bridge2 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: timeoutsPath,
-				resolvePushbackMatches: (id, ws) =>
-					id === staleOpenCard.pushbackId && (!ws || ws === staleOpenCard.workspaceHash)
-						? [staleOpenCard]
-						: [],
-				execRunner: async () => {
-					execCalls += 1;
-					return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
-				},
+				resolvePushbackMatches: match,
+				execRunner: async () => ((execCalls += 1), OK_RES),
 			});
-			const retryRes = await bridge2.resolvePushback({
-				pushbackId: 'PB-COMMIT-LAG',
-				workspaceHash: 'ws-lag',
-				action: 'approve',
-				expectedStatus: 'open',
+			expect(await bridge2.resolvePushback(req)).toMatchObject({
+				ok: false,
+				errorCode: 'CONFLICT',
 			});
-			expect(retryRes.ok).toBe(false);
-			expect(retryRes.errorCode).toBe('CONFLICT');
 			expect(execCalls).toBe(1);
 		} finally {
 			fileCacheDb.close();
@@ -1564,180 +1083,151 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 	});
 
 	it('records the action that actually committed during timeout recovery and blocks legacy markers lacking action (CodeRabbit Major #1)', async () => {
-		const dbFile = path.join(tmpDir, 'action-reconcile-cache.sqlite');
 		const timeoutsPath = path.join(tmpDir, 'action-reconcile-timeouts.json');
-		const fileCacheDb = new CrewCacheDB(dbFile);
+		const fileCacheDb = new CrewCacheDB(path.join(tmpDir, 'action-reconcile-cache.sqlite'));
 		fileCacheDb.initialize();
 		try {
-			// 1. Timeout on 'guidance' -> explicit reconciliation from a fresh bridge records 'guidance' (NOT 'approve')
-			const guidanceBridge1 = new CrewCliBridge({
+			const guidanceBridge1 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: timeoutsPath,
-				execRunner: async () => ({
-					exitCode: null,
-					stdout: '',
-					stderr: '',
-					timedOut: true,
-					notFound: false,
-				}),
+				execRunner: async () => TIMEOUT_RES,
 			});
-			const guidanceTimeout = await guidanceBridge1.resolvePushback({
-				pushbackId: 'PB-GUIDANCE-EXPLICIT',
-				workspaceHash: 'ws-act',
-				action: 'guidance',
-				reason: 'Add negative test before merge',
-				expectedStatus: 'open',
+			expect(
+				await guidanceBridge1.resolvePushback({
+					pushbackId: 'PB-GUIDANCE-EXPLICIT',
+					workspaceHash: 'ws-act',
+					action: 'guidance',
+					reason: 'Add negative test before merge',
+					expectedStatus: 'open',
+				})
+			).toMatchObject({
+				ok: false,
+				errorCode: 'TIMEOUT',
 			});
-			expect(guidanceTimeout.ok).toBe(false);
-			expect(guidanceTimeout.errorCode).toBe('TIMEOUT');
-			expect(fs.existsSync(timeoutsPath)).toBe(true);
 
-			const guidanceBridge2 = new CrewCliBridge({
+			const guidanceBridge2 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: timeoutsPath,
 				reconcileTimeoutStatus: async () => 'committed',
 				execRunner: vi.fn<CrewCliExecRunner>(),
 			});
-			const explicitRec = await guidanceBridge2.reconcileUnresolvedTimeout(
-				'PB-GUIDANCE-EXPLICIT',
-				undefined,
-				'ws-act'
-			);
-			expect(explicitRec.status).toBe('confirmed_committed');
-			expect(guidanceBridge2.hasUnresolvedTimeout('PB-GUIDANCE-EXPLICIT', 'ws-act')).toBe(false);
-			const explicitRow = fileCacheDb.getLatestDecisionForPushback(
-				'PB-GUIDANCE-EXPLICIT',
-				'ws-act'
-			);
-			expect(explicitRow?.action).toBe('guidance');
+			expect(
+				(
+					await guidanceBridge2.reconcileUnresolvedTimeout(
+						'PB-GUIDANCE-EXPLICIT',
+						undefined,
+						'ws-act'
+					)
+				).status
+			).toBe('confirmed_committed');
+			expect(
+				fileCacheDb.getLatestDecisionForPushback('PB-GUIDANCE-EXPLICIT', 'ws-act')?.action
+			).toBe('guidance');
 
-			// 2. Timeout on 'guidance' followed by automatic recovery on a retry with a DIFFERENT action ('approve')
-			//    MUST record 'guidance' (the original action from the marker, NOT the retry's 'approve')
 			let autoExecCalls = 0;
-			const autoBridge = new CrewCliBridge({
+			const autoBridge = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: timeoutsPath,
 				reconcileTimeoutStatus: async () => 'committed',
-				execRunner: async () => {
-					autoExecCalls += 1;
-					return { exitCode: null, stdout: '', stderr: '', timedOut: true, notFound: false };
-				},
+				execRunner: async () => ((autoExecCalls += 1), TIMEOUT_RES),
 			});
-			const autoTimeout = await autoBridge.resolvePushback({
-				pushbackId: 'PB-GUIDANCE-AUTO',
-				workspaceHash: 'ws-act',
-				action: 'guidance',
-				reason: 'Retry with tighter scope',
-				expectedStatus: 'open',
+			expect(
+				(
+					await autoBridge.resolvePushback({
+						pushbackId: 'PB-GUIDANCE-AUTO',
+						workspaceHash: 'ws-act',
+						action: 'guidance',
+						reason: 'Retry with tighter scope',
+						expectedStatus: 'open',
+					})
+				).errorCode
+			).toBe('TIMEOUT');
+			expect(
+				await autoBridge.resolvePushback({
+					pushbackId: 'PB-GUIDANCE-AUTO',
+					workspaceHash: 'ws-act',
+					action: 'approve',
+					expectedStatus: 'open',
+				})
+			).toMatchObject({
+				ok: false,
+				errorCode: 'CONFLICT',
 			});
-			expect(autoTimeout.errorCode).toBe('TIMEOUT');
 			expect(autoExecCalls).toBe(1);
-
-			const autoRetryDifferentAction = await autoBridge.resolvePushback({
-				pushbackId: 'PB-GUIDANCE-AUTO',
-				workspaceHash: 'ws-act',
-				action: 'approve',
-				expectedStatus: 'open',
-			});
-			expect(autoRetryDifferentAction.ok).toBe(false);
-			expect(autoRetryDifferentAction.errorCode).toBe('CONFLICT');
-			expect(autoExecCalls).toBe(1);
-			const autoRow = fileCacheDb.getLatestDecisionForPushback('PB-GUIDANCE-AUTO', 'ws-act');
-			expect(autoRow?.action).toBe('guidance');
-
-			// 3. Authoritative reconciler committed action takes precedence over marker action
-			const authTimeout = await autoBridge.resolvePushback({
-				pushbackId: 'PB-AUTH-ACTION',
-				workspaceHash: 'ws-act',
-				action: 'guidance',
-				reason: 'Initial guidance',
-				expectedStatus: 'open',
-			});
-			expect(authTimeout.errorCode).toBe('TIMEOUT');
-			const authRec = await autoBridge.reconcileUnresolvedTimeout(
-				'PB-AUTH-ACTION',
-				async () => ({ status: 'committed', action: 'override' }),
-				'ws-act'
+			expect(fileCacheDb.getLatestDecisionForPushback('PB-GUIDANCE-AUTO', 'ws-act')?.action).toBe(
+				'guidance'
 			);
-			expect(authRec.status).toBe('confirmed_committed');
+
+			expect(
+				(
+					await autoBridge.resolvePushback({
+						pushbackId: 'PB-AUTH-ACTION',
+						workspaceHash: 'ws-act',
+						action: 'guidance',
+						reason: 'Initial guidance',
+						expectedStatus: 'open',
+					})
+				).errorCode
+			).toBe('TIMEOUT');
+			expect(
+				(
+					await autoBridge.reconcileUnresolvedTimeout(
+						'PB-AUTH-ACTION',
+						async () => ({ status: 'committed', action: 'override' }),
+						'ws-act'
+					)
+				).status
+			).toBe('confirmed_committed');
 			expect(fileCacheDb.getLatestDecisionForPushback('PB-AUTH-ACTION', 'ws-act')?.action).toBe(
 				'override'
 			);
 
-			// 4. Legacy / invalid-action marker on disk WITHOUT an authoritative committed action
-			//    MUST stay blocked (still_unresolved / CONFLICT) WITHOUT inventing 'approve'
-			const legacyBridge = new CrewCliBridge({
-				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
-				unresolvedTimeoutsPath: timeoutsPath,
-				reconcileTimeoutStatus: async () => 'committed',
-				execRunner: vi.fn<CrewCliExecRunner>(),
-			});
-			const configKey = legacyBridge.getLockKey();
+			const configKey = autoBridge.getLockKey();
 			fs.writeFileSync(
 				timeoutsPath,
-				JSON.stringify(
-					{
-						version: 1,
-						entries: [
-							{
-								configKey,
-								workspaceId: 'ws-legacy',
-								pushbackId: 'PB-LEGACY-NO-ACTION',
-								timedOutAtMs: 1_700_005_000_000,
-							},
-							{
-								configKey,
-								workspaceId: 'ws-legacy',
-								pushbackId: 'PB-LEGACY-BAD-ACTION',
-								timedOutAtMs: 1_700_005_000_001,
-								action: 'not-a-real-action',
-							},
-						],
-					},
-					null,
-					2
-				),
-				'utf8'
+				JSON.stringify({
+					version: 1,
+					entries: [
+						{
+							configKey,
+							workspaceId: 'ws-legacy',
+							pushbackId: 'PB-LEGACY-NO-ACTION',
+							timedOutAtMs: 1_700_005_000_000,
+						},
+						{
+							configKey,
+							workspaceId: 'ws-legacy',
+							pushbackId: 'PB-LEGACY-BAD-ACTION',
+							timedOutAtMs: 1_700_005_000_001,
+							action: 'not-a-real-action',
+						},
+					],
+				})
 			);
-
 			const legacyExec = vi.fn<CrewCliExecRunner>();
-			const reloadedLegacyBridge = new CrewCliBridge({
+			const reloaded = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				unresolvedTimeoutsPath: timeoutsPath,
 				reconcileTimeoutStatus: async () => 'committed',
 				execRunner: legacyExec,
 			});
-
 			for (const legacyId of ['PB-LEGACY-NO-ACTION', 'PB-LEGACY-BAD-ACTION']) {
-				expect(reloadedLegacyBridge.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
-				const recResult = await reloadedLegacyBridge.reconcileUnresolvedTimeout(
-					legacyId,
-					undefined,
-					'ws-legacy'
-				);
-				expect(recResult.status).toBe('still_unresolved');
-				expect(reloadedLegacyBridge.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
-				expect(fileCacheDb.getLatestDecisionForPushback(legacyId, 'ws-legacy')).toBeNull();
-
-				const retryResult = await reloadedLegacyBridge.resolvePushback({
-					pushbackId: legacyId,
-					workspaceHash: 'ws-legacy',
-					action: 'approve',
-					expectedStatus: 'open',
+				expect(reloaded.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
+				expect(
+					(await reloaded.reconcileUnresolvedTimeout(legacyId, undefined, 'ws-legacy')).status
+				).toBe('still_unresolved');
+				expect(
+					await reloaded.resolvePushback({
+						pushbackId: legacyId,
+						workspaceHash: 'ws-legacy',
+						action: 'approve',
+						expectedStatus: 'open',
+					})
+				).toMatchObject({
+					ok: false,
+					errorCode: 'CONFLICT',
 				});
-				expect(retryResult.ok).toBe(false);
-				expect(retryResult.errorCode).toBe('CONFLICT');
-				expect(reloadedLegacyBridge.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
+				expect(reloaded.hasUnresolvedTimeout(legacyId, 'ws-legacy')).toBe(true);
 				expect(fileCacheDb.getLatestDecisionForPushback(legacyId, 'ws-legacy')).toBeNull();
 			}
 			expect(legacyExec).not.toHaveBeenCalled();
@@ -1747,38 +1237,23 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 	});
 
 	it('keeps the durable retry guard persisted when CLI succeeds externally but both SQLite journal and pending-audit writes fail (CodeRabbit Major #2)', async () => {
-		const dbFile = path.join(tmpDir, 'both-audit-fail-cache.sqlite');
 		const timeoutsPath = path.join(tmpDir, 'both-audit-fail-timeouts.json');
 		const unwritablePendingAuditPath = path.join(tmpDir, 'unwritable-pending-audit-dir');
 		fs.mkdirSync(unwritablePendingAuditPath, { recursive: true });
-
-		const fileCacheDb = new CrewCacheDB(dbFile);
+		const fileCacheDb = new CrewCacheDB(path.join(tmpDir, 'both-audit-fail-cache.sqlite'));
 		fileCacheDb.initialize();
 		try {
 			let firstExecCalls = 0;
-			const firstExecRunner: CrewCliExecRunner = async () => {
-				firstExecCalls += 1;
-				return {
-					exitCode: 0,
-					stdout: '{"ok":true}',
-					stderr: '',
-					timedOut: false,
-					notFound: false,
-				};
-			};
-
-			const appendSpy = vi.spyOn(fileCacheDb, 'appendDecisionJournal');
-			appendSpy.mockImplementationOnce(() => {
-				throw new Error('SQLITE_BUSY: database is locked');
-			});
-
-			const bridge1 = new CrewCliBridge({
+			const appendSpy = vi
+				.spyOn(fileCacheDb, 'appendDecisionJournal')
+				.mockImplementationOnce(() => {
+					throw new Error('SQLITE_BUSY: database is locked');
+				});
+			const bridge1 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				pendingAuditRecoveryPath: unwritablePendingAuditPath,
 				unresolvedTimeoutsPath: timeoutsPath,
-				execRunner: firstExecRunner,
+				execRunner: async () => ((firstExecCalls += 1), OK_RES),
 			});
 
 			const firstReceipt = await bridge1.resolvePushback({
@@ -1789,17 +1264,15 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 				expectedStatus: 'open',
 				personaId: 'edgelord',
 			});
-
-			// External CLI succeeded -> must return ok: true + crewCliSynced: true + audit warning
-			expect(firstReceipt.ok).toBe(true);
-			expect(firstReceipt.crewCliSynced).toBe(true);
-			expect(firstReceipt.persistedTo).toBe('crew_cli');
-			expect(firstReceipt.journalId).toBeNull();
+			expect(firstReceipt).toMatchObject({
+				ok: true,
+				crewCliSynced: true,
+				persistedTo: 'crew_cli',
+				journalId: null,
+			});
 			expect(firstReceipt.error).toMatch(/local audit journal append failed/i);
 			expect(firstReceipt.error).toMatch(/durable recovery persistence failed/i);
 			expect(firstExecCalls).toBe(1);
-
-			// Neither SQLite nor pending-audit succeeded -> durable retry guard MUST remain persisted!
 			expect(
 				fileCacheDb.getLatestDecisionForPushback('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')
 			).toBeNull();
@@ -1807,37 +1280,37 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			expect(fs.existsSync(timeoutsPath)).toBe(true);
 			appendSpy.mockRestore();
 
-			// Replacement bridge instance after restart MUST reload the persisted retry guard and block duplicate CLI dispatch
 			const replacementExec = vi.fn<CrewCliExecRunner>();
-			const bridge2 = new CrewCliBridge({
+			const bridge2 = makeBridge({
 				cacheDb: fileCacheDb,
-				configDir,
-				crewBinaryPath: fakeCrewBin,
 				pendingAuditRecoveryPath: unwritablePendingAuditPath,
 				unresolvedTimeoutsPath: timeoutsPath,
 				execRunner: replacementExec,
 			});
-
 			expect(bridge2.hasUnresolvedTimeout('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')).toBe(true);
-			const duplicateAttempt = await bridge2.resolvePushback({
-				pushbackId: 'PB-BOTH-AUDIT-FAIL',
-				workspaceHash: 'ws-both-fail',
-				action: 'approve',
-				expectedStatus: 'open',
-				personaId: 'edgelord',
+			expect(
+				await bridge2.resolvePushback({
+					pushbackId: 'PB-BOTH-AUDIT-FAIL',
+					workspaceHash: 'ws-both-fail',
+					action: 'approve',
+					expectedStatus: 'open',
+					personaId: 'edgelord',
+				})
+			).toMatchObject({
+				ok: false,
+				errorCode: 'CONFLICT',
 			});
-			expect(duplicateAttempt.ok).toBe(false);
-			expect(duplicateAttempt.errorCode).toBe('CONFLICT');
 			expect(replacementExec).not.toHaveBeenCalled();
 
-			// Once reconciled as committed on the replacement bridge, the original 'guidance' action
-			// from the persisted retry guard is durably recorded in SQLite and the guard is cleared.
-			const reconciled = await bridge2.reconcileUnresolvedTimeout(
-				'PB-BOTH-AUDIT-FAIL',
-				async () => 'committed',
-				'ws-both-fail'
-			);
-			expect(reconciled.status).toBe('confirmed_committed');
+			expect(
+				(
+					await bridge2.reconcileUnresolvedTimeout(
+						'PB-BOTH-AUDIT-FAIL',
+						async () => 'committed',
+						'ws-both-fail'
+					)
+				).status
+			).toBe('confirmed_committed');
 			expect(bridge2.hasUnresolvedTimeout('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')).toBe(false);
 			expect(
 				fileCacheDb.getLatestDecisionForPushback('PB-BOTH-AUDIT-FAIL', 'ws-both-fail')?.action

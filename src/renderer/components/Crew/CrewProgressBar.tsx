@@ -26,6 +26,12 @@ import {
 import type { Theme } from '../../types';
 import type { CrewGraphModel, CrewGraphNode, CrewTaskSession } from '../../../shared/crew/types';
 import { formatCost, formatTokensCompact } from '../../../shared/formatters';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+} from '../FilePreview/shared/SimpleDataTable';
 import { formatElapsedDurationMs } from './crewLiveActivity';
 import {
 	CrewGateLedgerIcon,
@@ -60,6 +66,16 @@ export interface CrewProgressBarProps {
 	/** Whether an owning Maestro session is available to receive a staged fix prompt. */
 	canStageFixInAgent?: boolean;
 }
+
+type SliceTableSortKey = 'owner' | 'status' | 'review' | 'paths' | 'progress';
+
+const SLICE_TABLE_COLUMNS: readonly SimpleTableColumn[] = [
+	{ key: 'owner', label: 'Slice / Owner' },
+	{ key: 'status', label: 'Status' },
+	{ key: 'review', label: 'Review' },
+	{ key: 'paths', label: 'Owned Paths' },
+	{ key: 'progress', label: 'Progress', align: 'right' },
+];
 
 const MAX_OWNERSHIP_SCAN_OWNERS = 64;
 const MAX_OWNERSHIP_SCAN_PATHS_PER_OWNER = 64;
@@ -288,6 +304,7 @@ export function CrewProgressBar({
 }: CrewProgressBarProps) {
 	const [expanded, setExpanded] = useState(false);
 	const [faultDrawerOpen, setFaultDrawerOpen] = useState(false);
+	const [sliceSort, setSliceSort] = useState<SimpleTableSort<SliceTableSortKey> | null>(null);
 
 	const matchedGraph = graph && graph.taskId === task.taskId ? graph : null;
 	const segments = matchedGraph?.segments ?? [];
@@ -342,6 +359,21 @@ export function CrewProgressBar({
 				: getCrewSemanticTextColor('dim', theme, colorBlindMode);
 
 	const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
+	const sortedNodes = useMemo(() => {
+		if (!sliceSort) return nodes;
+		const isDescending = sliceSort.direction === 'desc';
+		return [...nodes].sort((a, b) => {
+			let diff = 0;
+			if (sliceSort.column === 'owner') diff = a.displayName.localeCompare(b.displayName);
+			else if (sliceSort.column === 'status') diff = a.status.localeCompare(b.status);
+			else if (sliceSort.column === 'review') diff = a.reviewRounds - b.reviewRounds;
+			else if (sliceSort.column === 'paths')
+				diff = (a.ownedPaths[0] ?? '').localeCompare(b.ownedPaths[0] ?? '');
+			else diff = a.progressPct - b.progressPct;
+			return isDescending ? -diff : diff;
+		});
+	}, [nodes, sliceSort]);
 
 	return (
 		<section
@@ -700,110 +732,103 @@ export function CrewProgressBar({
 			{/* Inline slice expansion drawer (zero dead-end truncations) */}
 			{expanded && (
 				<div
-					className="rounded border overflow-x-auto"
+					className="rounded border overflow-x-auto text-xs tabular-nums"
 					style={{
 						backgroundColor: theme.colors.bgMain,
 						borderColor: theme.colors.border,
 					}}
 					data-testid="crew-progress-slice-drawer"
+					onKeyDown={(e) => {
+						if (
+							(e.key !== 'Enter' && e.key !== ' ') ||
+							(e.target as HTMLElement).tagName === 'BUTTON'
+						) {
+							return;
+						}
+						const tr = (e.target as HTMLElement).closest('tbody tr');
+						const nid = tr?.querySelector<HTMLElement>('[data-crew-node-id]')?.dataset.crewNodeId;
+						if (nid) {
+							e.preventDefault();
+							onSelectNode?.(nid);
+						}
+					}}
 				>
-					{nodes.length === 0 ? (
+					{sortedNodes.length === 0 ? (
 						<div className="p-3 text-xs" style={{ color: theme.colors.textDim }}>
 							No slice assignments recorded on this task yet.
 						</div>
 					) : (
-						<table className="w-full text-left border-collapse text-xs">
-							<thead>
-								<tr
-									className="border-b"
-									style={{
-										borderColor: theme.colors.border,
-										backgroundColor: theme.colors.bgSidebar,
-									}}
-								>
-									<th className="py-1.5 px-2 font-medium" style={{ color: theme.colors.textDim }}>
-										Slice / Owner
-									</th>
-									<th className="py-1.5 px-2 font-medium" style={{ color: theme.colors.textDim }}>
-										Status
-									</th>
-									<th className="py-1.5 px-2 font-medium" style={{ color: theme.colors.textDim }}>
-										Review
-									</th>
-									<th className="py-1.5 px-2 font-medium" style={{ color: theme.colors.textDim }}>
-										Owned Paths
-									</th>
-									<th
-										className="py-1.5 px-2 font-medium text-right"
-										style={{ color: theme.colors.textDim }}
-									>
-										Progress
-									</th>
-								</tr>
-							</thead>
-							<tbody>
-								{nodes.map((node) => {
-									const visual = getCrewNodeStatusVisual(node.status, theme, colorBlindMode);
-									return (
-										<tr
-											key={node.id}
-											tabIndex={0}
-											role="button"
-											className="border-b last:border-b-0 cursor-pointer hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-											style={{
-												borderColor: theme.colors.border,
-												outlineColor: theme.colors.accent,
-											}}
-											onClick={() => onSelectNode?.(node.id)}
-											onKeyDown={(e) => {
-												if (e.key === 'Enter' || e.key === ' ') {
-													e.preventDefault();
+						<SimpleDataTable
+							theme={theme}
+							columns={SLICE_TABLE_COLUMNS}
+							rows={sortedNodes}
+							getRowKey={(node) => node.id}
+							sort={
+								sliceSort ? { columnKey: sliceSort.column, direction: sliceSort.direction } : null
+							}
+							onSortClick={(colKey) =>
+								setSliceSort((prev) => toggleSimpleTableSort(prev, colKey as SliceTableSortKey))
+							}
+							rowCursor="pointer"
+							onRowClick={(node) => onSelectNode?.(node.id)}
+							getCellStyle={(_node, col) =>
+								col.key === 'review' || col.key === 'paths'
+									? { color: theme.colors.textDim }
+									: undefined
+							}
+							renderCell={(node, col) => {
+								switch (col.key) {
+									case 'owner':
+										return (
+											<button
+												type="button"
+												data-crew-node-id={node.id}
+												onClick={(e) => {
+													e.stopPropagation();
 													onSelectNode?.(node.id);
-												}
-											}}
-										>
-											<td className="py-1.5 px-2">
+												}}
+												className="text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+												style={{ outlineColor: theme.colors.accent }}
+											>
 												<div className="font-medium" style={{ color: theme.colors.textMain }}>
 													{node.displayName}
 												</div>
 												<div className="text-2xs" style={{ color: theme.colors.textDim }}>
 													{node.role}
 												</div>
-											</td>
-											<td className="py-1.5 px-2">
-												<span
-													className="inline-flex items-center gap-1 text-2xs font-medium"
-													style={{ color: visual.color }}
-												>
-													<CrewStatusIcon tone={visual.tone} color={visual.color} />
-													{visual.label}
-												</span>
-											</td>
-											<td
-												className="py-1.5 px-2 tabular-nums text-2xs"
-												style={{ color: theme.colors.textDim }}
+											</button>
+										);
+									case 'status': {
+										const visual = getCrewNodeStatusVisual(node.status, theme, colorBlindMode);
+										return (
+											<span
+												className="inline-flex items-center gap-1 text-2xs font-medium"
+												style={{ color: visual.color }}
 											>
+												<CrewStatusIcon tone={visual.tone} color={visual.color} />
+												{visual.label}
+											</span>
+										);
+									}
+									case 'review':
+										return (
+											<span className="text-2xs">
 												R{node.reviewRounds}/{node.maxReviewRounds}
-											</td>
-											<td
-												className="py-1.5 px-2 font-mono text-2xs"
-												style={{ color: theme.colors.textDim }}
-											>
+											</span>
+										);
+									case 'paths':
+										return (
+											<span className="font-mono text-2xs">
 												{node.ownedPaths.length > 0
 													? `${node.ownedPaths.slice(0, 2).join(', ')}${node.ownedPaths.length > 2 ? ` (+${node.ownedPaths.length - 2} more)` : ''}`
 													: '--'}
-											</td>
-											<td
-												className="py-1.5 px-2 text-right tabular-nums font-medium"
-												style={{ color: theme.colors.textMain }}
-											>
-												{Math.round(node.progressPct)}%
-											</td>
-										</tr>
-									);
-								})}
-							</tbody>
-						</table>
+											</span>
+										);
+									default:
+										return <span className="font-medium">{Math.round(node.progressPct)}%</span>;
+								}
+							}}
+						/>
 					)}
 				</div>
 			)}

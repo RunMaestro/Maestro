@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveCrewGraphTaskStatus } from '../../../main/crew/crew-service-helpers';
 import { parseBoardMarkdown } from '../../../main/crew/ingestors/board-parser';
 import {
 	exportCrewGraphToMermaid,
@@ -6,6 +7,7 @@ import {
 	projectCrewTaskGraph,
 } from '../../../main/crew/projection-engine';
 import {
+	MAX_INGESTED_GRAPH_NODES,
 	MAX_VISIBLE_GRAPH_EDGES,
 	MAX_VISIBLE_GRAPH_NODES,
 	OVERVIEW_CLUSTER_MAX_EDGES,
@@ -739,5 +741,81 @@ CHANGES REQUESTED: regression detected after wave 1.
 		expect(mmdSequence).toContain('participant n_worker_alpha as');
 		expect(mmdSequence).toContain('participant n_worker_alpha_2 as');
 		expect(mmdSequence).toContain('n_worker_alpha->>n_worker_alpha_2:');
+	});
+
+	it('derives completion, progress, and phase from uncapped nodes so a 64-worker plan with 63 verified and 1 queued worker is never marked completed / 100%', () => {
+		const slices = Array.from({ length: 64 }, (_, i) => {
+			const idx = String(i + 1).padStart(2, '0');
+			return {
+				sliceId: `slice-${idx}`,
+				personaId: 'neckbeard',
+				handle: `worker-${idx}`,
+				ownedPaths: [`src/mod-${idx}.ts`],
+				checkerHandle: null,
+			};
+		});
+
+		// First 63 workers pass via wave telemetry; worker-64 (the 65th node after coordinator) remains queued.
+		const passEvents = slices.slice(0, 63).map((s, i) => ({
+			recordedAtMs: 1_700_000_000_000 + i * 100,
+			flashmobSlug: 'cap-64-workers',
+			waveNumber: 1,
+			sliceId: s.sliceId,
+			personaId: 'neckbeard',
+			lane: 'build',
+			checkerHandle: 'edgelord-v',
+			workerModelFamily: 'claude',
+			checkerModelFamily: 'openai',
+			latencyMs: 300,
+			retryCount: 0,
+			checkerVerdict: 'pass' as const,
+			tokensInput: 500,
+			tokensOutput: 100,
+			tokensCacheRead: 0,
+			estimatedCostUsd: 0.01,
+			filesOwnedCount: 1,
+		}));
+
+		const partialModel = projectCrewTaskGraph(
+			{
+				taskId: 'ws:cap-64-workers',
+				plan: { slug: 'cap-64-workers', title: '64 Worker Plan', wavesCount: 1, slices },
+				waveTelemetry: passEvents,
+			},
+			{ nowMs: 1_700_000_100_000 }
+		);
+
+		// Rendered graph caps still hold (coordinator + 63 workers = 64 ingested -> 63 segments, <= 32 visible)
+		expect(partialModel.nodes.length).toBeLessThanOrEqual(MAX_VISIBLE_GRAPH_NODES);
+		expect(partialModel.segments.length).toBeLessThanOrEqual(MAX_INGESTED_GRAPH_NODES);
+		expect(partialModel.segments).toHaveLength(63);
+		expect(partialModel.truncated.nodesOmitted).toBeGreaterThan(0);
+
+		// Uncapped completion/phase must reflect the 64th queued worker
+		expect(partialModel.activePhaseLabel).not.toBe('Completed');
+		expect(partialModel.activePhaseLabel).toBe('Active Execution');
+		expect(partialModel.overallProgressPct).toBeLessThan(100);
+		expect(partialModel.overallProgressPct).toBe(98);
+		expect(resolveCrewGraphTaskStatus(partialModel)).toBe('running');
+
+		// Once the 64th worker also verifies, task reaches Completed / 100%
+		const fullModel = projectCrewTaskGraph(
+			{
+				taskId: 'ws:cap-64-workers',
+				plan: { slug: 'cap-64-workers', title: '64 Worker Plan', wavesCount: 1, slices },
+				waveTelemetry: [
+					...passEvents,
+					{
+						...passEvents[0],
+						recordedAtMs: 1_700_000_050_000,
+						sliceId: 'slice-64',
+					},
+				],
+			},
+			{ nowMs: 1_700_000_100_000 }
+		);
+		expect(fullModel.activePhaseLabel).toBe('Completed');
+		expect(fullModel.overallProgressPct).toBe(100);
+		expect(resolveCrewGraphTaskStatus(fullModel)).toBe('completed');
 	});
 });

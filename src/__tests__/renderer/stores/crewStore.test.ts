@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetStore } from '../../helpers/resetStores';
 import {
 	buildSampleCrewGraph,
 	buildSampleCrewRoster,
@@ -38,6 +37,9 @@ import type {
 	CrewStatusSummary,
 	CrewTaskSession,
 } from '../../../shared/crew/types';
+import { resetStore } from '../../helpers/resetStores';
+
+const s = () => useCrewStore.getState();
 
 function createDeferred<T>() {
 	let resolve!: (value: T) => void;
@@ -49,40 +51,38 @@ function createDeferred<T>() {
 	return { promise, resolve, reject };
 }
 
-function makeProfile(
+const makeProfile = (
 	id = 'neckbeard',
 	overrides: Partial<CrewPersonaProfile> = {}
-): CrewPersonaProfile {
-	return {
-		id,
-		handle: id === 'neckbeard' ? 'NeckBeard' : id,
-		displayName: id === 'neckbeard' ? 'NeckBeard' : id,
-		version: '1.0.0',
-		kind: 'core',
-		squad: 'build',
-		roleSummary: 'Core engineering correctness',
-		wireEnvelope: '[NECKBEARD-DONE]',
-		storeFile: '.neckbeard.json',
-		skills: [id],
-		gates: ['Safe', 'Fast', 'Done'],
-		pushbackDomain: 'engineering_correctness',
-		alterEgos: [{ id: 'ashy-larry', name: 'Ashy Larry' }],
-		activeAlterEgoId: 'ashy-larry',
-		avatarDataUrl: null,
-		accentColor: '1',
-		installed: true,
-		hired: true,
-		engagementStatus: 'engaged',
-		rigorLevel: 'full',
-		banterLevel: 'playful',
-		nickname: null,
-		source: 'builtin_fallback',
-		...overrides,
-	};
-}
+): CrewPersonaProfile => ({
+	id,
+	handle: id === 'neckbeard' ? 'NeckBeard' : id,
+	displayName: id === 'neckbeard' ? 'NeckBeard' : id,
+	version: '1.0.0',
+	kind: 'core',
+	squad: 'build',
+	roleSummary: 'Core engineering correctness',
+	wireEnvelope: '[NECKBEARD-DONE]',
+	storeFile: '.neckbeard.json',
+	skills: [id],
+	gates: ['Safe', 'Fast', 'Done'],
+	pushbackDomain: 'engineering_correctness',
+	alterEgos: [{ id: 'ashy-larry', name: 'Ashy Larry' }],
+	activeAlterEgoId: 'ashy-larry',
+	avatarDataUrl: null,
+	accentColor: '1',
+	installed: true,
+	hired: true,
+	engagementStatus: 'engaged',
+	rigorLevel: 'full',
+	banterLevel: 'playful',
+	nickname: null,
+	source: 'builtin_fallback',
+	...overrides,
+});
 
-function makeSettings(overrides: Partial<CrewSettings> = {}): CrewSettings {
-	return {
+const makeSettings = (overrides: Partial<CrewSettings> = {}): CrewSettings =>
+	({
 		configDirOverride: null,
 		workspaceScope: 'current',
 		defaultBanterLevel: 'playful',
@@ -99,67 +99,73 @@ function makeSettings(overrides: Partial<CrewSettings> = {}): CrewSettings {
 			model: '',
 		},
 		...overrides,
-	} as CrewSettings;
-}
+	}) as CrewSettings;
 
-function makeTask(taskId = 'task-1', overrides: Partial<CrewTaskSession> = {}): CrewTaskSession {
-	return { ...buildSampleCrewTask(), taskId, title: 'Real FlashMob Task', ...overrides };
-}
+const makeTask = (
+	taskId = 'task-1',
+	overrides: Partial<CrewTaskSession> = {}
+): CrewTaskSession => ({
+	...buildSampleCrewTask(),
+	taskId,
+	title: 'Real FlashMob Task',
+	...overrides,
+});
 
-function makeGraph(taskId = 'task-1'): CrewGraphModel {
+const makeGraph = (taskId = 'task-1'): CrewGraphModel => {
 	const sample = buildSampleCrewGraph(null);
 	return {
 		...sample,
 		taskId,
 		nodes: sample.nodes.map((n) => (n.personaId === 'neckbeard' ? { ...n, status: 'blocked' } : n)),
 	};
-}
+};
 
-function makeDossier(personaId = 'neckbeard', overrides: Partial<CrewDossier> = {}): CrewDossier {
-	return {
-		profile: makeProfile(personaId),
-		horizon: 'week',
-		windowMode: 'rolling',
-		workspaceScope: 'current',
-		sanitized: false,
-		kpis: {
-			auditedVv: 12,
-			verifiedRunsCount: 6,
-			sampleTier: 'developing',
-			firstPassGateRatePct: 83.3,
-			firstPassWilsonCi: { lowPct: 43.6, highPct: 97.0 },
-			vvPerDollar: 24,
-			vvPerMillionBillableTokens: 180,
-			grossVvPerMillionTokens: 120,
-			totalBillableTokens: 66_000,
-			totalGrossTokens: 100_000,
-			totalCostUsd: 0.5,
-			pricedTurnCoveragePct: 100,
-			cacheHitPct: 40,
-			invLlm07ChurnCount: 0,
-			specialtyCounters: [],
-		},
-		trendPoints: [],
-		latencyStats: { sampleCount: 6, p50Ms: 1200, iqrMs: 400, p95Ms: null },
-		teammates: [],
-		highlights: {},
-		watercoolerStats: {
-			nonVvWatermark: 'Watercooler - Non-VV',
-			kudosCount: 1,
-			pokeCount: 2,
-			roastCount: 0,
-			pipCount: 0,
-			recentKudos: [],
-		},
-		gateLedgerBadge: 'BULLETPROOF',
-		...overrides,
-	};
-}
+const makeDossier = (
+	personaId = 'neckbeard',
+	overrides: Partial<CrewDossier> = {}
+): CrewDossier => ({
+	profile: makeProfile(personaId),
+	horizon: 'week',
+	windowMode: 'rolling',
+	workspaceScope: 'current',
+	sanitized: false,
+	kpis: {
+		auditedVv: 12,
+		verifiedRunsCount: 6,
+		sampleTier: 'developing',
+		firstPassGateRatePct: 83.3,
+		firstPassWilsonCi: { lowPct: 43.6, highPct: 97.0 },
+		vvPerDollar: 24,
+		vvPerMillionBillableTokens: 180,
+		grossVvPerMillionTokens: 120,
+		totalBillableTokens: 66_000,
+		totalGrossTokens: 100_000,
+		totalCostUsd: 0.5,
+		pricedTurnCoveragePct: 100,
+		cacheHitPct: 40,
+		invLlm07ChurnCount: 0,
+		specialtyCounters: [],
+	},
+	trendPoints: [],
+	latencyStats: { sampleCount: 6, p50Ms: 1200, iqrMs: 400, p95Ms: null },
+	teammates: [],
+	highlights: {},
+	watercoolerStats: {
+		nonVvWatermark: 'Watercooler - Non-VV',
+		kudosCount: 1,
+		pokeCount: 2,
+		roastCount: 0,
+		pipCount: 0,
+		recentKudos: [],
+	},
+	gateLedgerBadge: 'BULLETPROOF',
+	...overrides,
+});
 
-function makeModelEfficacyReport(
+const makeModelEfficacyReport = (
 	overrides: Partial<CrewModelEfficacyReport> = {}
-): CrewModelEfficacyReport {
-	const emptyAxis = (
+): CrewModelEfficacyReport => {
+	const axis = (
 		xAxis: 'costPerPass' | 'vvuPerDollar' | 'medianSpeed' | 'vvuPerMtok',
 		lowerXBetter: boolean
 	) => ({
@@ -191,10 +197,10 @@ function makeModelEfficacyReport(
 		leadersByBucket: {},
 		workTracks: [],
 		paretoByAxis: {
-			costPerPass: emptyAxis('costPerPass', true),
-			vvuPerDollar: emptyAxis('vvuPerDollar', false),
-			medianSpeed: emptyAxis('medianSpeed', true),
-			vvuPerMtok: emptyAxis('vvuPerMtok', false),
+			costPerPass: axis('costPerPass', true),
+			vvuPerDollar: axis('vvuPerDollar', false),
+			medianSpeed: axis('medianSpeed', true),
+			vvuPerMtok: axis('vvuPerMtok', false),
 		},
 		topologyComparisons: [],
 		sliceDegradation: [],
@@ -213,10 +219,10 @@ function makeModelEfficacyReport(
 		warnings: [],
 		...overrides,
 	};
-}
+};
 
-function makePushback(overrides: Partial<CrewPushbackItem> = {}): CrewPushbackItem {
-	return {
+const makePushback = (overrides: Partial<CrewPushbackItem> = {}): CrewPushbackItem =>
+	({
 		pushbackId: 'pb-1',
 		taskId: 'task-1',
 		personaId: 'neckbeard',
@@ -232,19 +238,17 @@ function makePushback(overrides: Partial<CrewPushbackItem> = {}): CrewPushbackIt
 		resolutionSource: null,
 		resolvedAtMs: null,
 		...overrides,
-	} as CrewPushbackItem;
-}
+	}) as CrewPushbackItem;
 
-function makeDraft(overrides: Partial<CrewSquadDraft> = {}): CrewSquadDraft {
-	return {
+const makeDraft = (overrides: Partial<CrewSquadDraft> = {}): CrewSquadDraft =>
+	({
 		presetId: 'founding-5',
 		personas: ['neckbeard', 'hipster'],
 		targetMode: 'composer',
 		preamble: '[CREW-DRAFT preset=founding-5 personas=neckbeard,hipster]',
 		verificationMode: 'full_3_gate_flashmob',
 		...overrides,
-	} as CrewSquadDraft;
-}
+	}) as CrewSquadDraft;
 
 function setupCrewMocks() {
 	let stateCb: ((delta: CrewStateDelta) => void) | null = null;
@@ -252,7 +256,7 @@ function setupCrewMocks() {
 	const unsubState = vi.fn();
 	const unsubSetup = vi.fn();
 
-	const status: CrewStatusSummary = {
+	const status = {
 		enabled: true,
 		installed: true,
 		activeTaskCount: 1,
@@ -263,8 +267,7 @@ function setupCrewMocks() {
 		activeWatchdogAlertCount: 0,
 		lastRefreshedAtMs: 1_750_000_000_000,
 	} as CrewStatusSummary;
-
-	const readiness: CrewSetupReadiness = {
+	const readiness = {
 		ready: true,
 		checkedAtMs: 1_750_000_000_000,
 		hasGit: true,
@@ -281,7 +284,6 @@ function setupCrewMocks() {
 		missingComponents: [],
 		recommendedPreset: 'all',
 	} as CrewSetupReadiness;
-
 	const validationReceipt: CrewSetupValidationReceipt = {
 		passed: true,
 		summary: 'All checks passed',
@@ -291,215 +293,172 @@ function setupCrewMocks() {
 	};
 
 	const crew = window.maestro.crew;
-	vi.mocked(crew.getStatus).mockReset().mockResolvedValue(status);
-	vi.mocked(crew.getRoster)
-		.mockReset()
-		.mockResolvedValue([makeProfile('neckbeard'), makeProfile('hipster')]);
-	vi.mocked(crew.listTasks)
-		.mockReset()
-		.mockResolvedValue([makeTask('task-1')]);
-	vi.mocked(crew.getTaskGraph).mockReset().mockResolvedValue(makeGraph('task-1'));
-	vi.mocked(crew.getDossier).mockReset().mockResolvedValue(makeDossier('neckbeard'));
-	vi.mocked(crew.refreshHighlight)
-		.mockReset()
-		.mockResolvedValue({
-			horizon: 'week',
-			status: 'verified',
-			summary: 'Polished summary',
-			aiPolished: true,
-			cisScore: 0.92,
-			cisProfile: 'standard_delivery',
-			vvAwarded: 12,
-			winner: null,
-			runnersUp: [],
-		} as unknown as CrewContributionHighlight);
-	vi.mocked(crew.applyRosterAction)
-		.mockReset()
-		.mockResolvedValue(makeProfile('neckbeard', { nickname: 'Larry' }));
-	vi.mocked(crew.triggerBanter)
-		.mockReset()
-		.mockResolvedValue({
-			id: 'banter-1',
-			kind: 'poke',
-			personaId: 'neckbeard',
-			targetPersonaId: null,
-			reply: 'Tests are green.',
-			aiGenerated: false,
-			createdAtMs: 123456,
-		} satisfies CrewBanterEvent);
-	vi.mocked(crew.getBanterHistory).mockReset().mockResolvedValue([]);
-	vi.mocked(crew.getSettings).mockReset().mockResolvedValue(makeSettings());
+	const setVal = <T>(fn: (...a: never[]) => Promise<T>, v: T) =>
+		vi.mocked(fn).mockReset().mockResolvedValue(v);
+
+	setVal(crew.getStatus, status);
+	setVal(crew.getRoster, [makeProfile('neckbeard'), makeProfile('hipster')]);
+	setVal(crew.listTasks, [makeTask('task-1')]);
+	setVal(crew.getTaskGraph, makeGraph('task-1'));
+	setVal(crew.getDossier, makeDossier('neckbeard'));
+	setVal(crew.refreshHighlight, {
+		horizon: 'week',
+		status: 'verified',
+		summary: 'Polished summary',
+		aiPolished: true,
+		cisScore: 0.92,
+		cisProfile: 'standard_delivery',
+		vvAwarded: 12,
+		winner: null,
+		runnersUp: [],
+	} as unknown as CrewContributionHighlight);
+	setVal(crew.applyRosterAction, makeProfile('neckbeard', { nickname: 'Larry' }));
+	setVal(crew.triggerBanter, {
+		id: 'banter-1',
+		kind: 'poke',
+		personaId: 'neckbeard',
+		targetPersonaId: null,
+		reply: 'Tests are green.',
+		aiGenerated: false,
+		createdAtMs: 123456,
+	} satisfies CrewBanterEvent);
+	setVal(crew.getBanterHistory, []);
+	setVal(crew.getSettings, makeSettings());
 	vi.mocked(crew.updateSettings)
 		.mockReset()
 		.mockImplementation(async (patch) => makeSettings(patch as Partial<CrewSettings>));
-	vi.mocked(crew.probeLocalInference)
-		.mockReset()
-		.mockResolvedValue({
-			reachable: true,
-			protocol: 'ollama',
-			endpoint: 'http://127.0.0.1:11434',
-			models: ['qwen3:latest'],
-			latencyMs: 18,
-			error: null,
-		} satisfies CrewLocalInferenceProbeResult);
-	vi.mocked(crew.exportDiagram)
-		.mockReset()
-		.mockResolvedValue({
-			format: 'mermaid',
-			content: 'sequenceDiagram\nA->>B: hi',
-			sanitized: false,
-		} as never);
-	vi.mocked(crew.exportDossier)
-		.mockReset()
-		.mockResolvedValue({ format: 'md', content: '# Dossier', sanitized: false } as never);
-	vi.mocked(crew.runChaosDrill)
-		.mockReset()
-		.mockResolvedValue({
-			passed: true,
-			summary: '5/5 passed',
-			durationMs: 22,
-			checks: [{ id: 'wal', label: 'WAL', passed: true, detail: 'ok' }],
-		} as CrewChaosDrillReport);
-	vi.mocked(crew.refresh).mockReset().mockResolvedValue(status);
-	vi.mocked(crew.setVisibility)
-		.mockReset()
-		.mockResolvedValue({ paused: false } as never);
-	vi.mocked(crew.getSetupStatus).mockReset().mockResolvedValue(readiness);
-	vi.mocked(crew.previewSetupInstall)
-		.mockReset()
-		.mockResolvedValue({
-			preset: 'all',
-			actions: [],
-			targetDirs: [],
-			dryRun: true,
-		} as unknown as CrewSetupInstallPlan);
-	vi.mocked(crew.installCrew).mockReset().mockResolvedValue(validationReceipt);
-	vi.mocked(crew.updateCrew).mockReset().mockResolvedValue(validationReceipt);
-	vi.mocked(crew.validateCrewSetup).mockReset().mockResolvedValue(validationReceipt);
-	vi.mocked(crew.cancelSetupInstall).mockReset().mockResolvedValue({ cancelled: true });
-	vi.mocked(crew.draftSquad).mockReset().mockResolvedValue(makeDraft());
-	vi.mocked(crew.listPushbacks).mockReset().mockResolvedValue([makePushback()]);
-	vi.mocked(crew.resolvePushback)
-		.mockReset()
-		.mockResolvedValue({
-			ok: true,
-			journalId: 'j-1',
-			pushbackId: 'pb-1',
-			action: 'approve',
-			status: 'approved',
-			persistedTo: 'local_journal',
-			crewCliSynced: false,
-			cliExitCode: null,
-			reasonRedacted: 'Approved',
-			actor: 'human-desktop',
-			resolvedAtMs: 2000,
-			item: null,
-		} as unknown as CrewPushbackReceipt);
-	vi.mocked(crew.getPosture)
-		.mockReset()
-		.mockResolvedValue({
-			rigor: 'full',
-			autonomy: 'critical-only',
-			workspaceId: 'ws-1',
-			source: 'default',
-			updatedAtMs: 1000,
-		} as CrewPostureConfig);
-	vi.mocked(crew.setPosture)
-		.mockReset()
-		.mockResolvedValue({
-			rigor: 'paranoid',
-			autonomy: 'boardroom',
-			workspaceId: 'ws-1',
-			source: 'override',
-			updatedAtMs: 2000,
-		} as CrewPostureConfig);
-	vi.mocked(crew.getMeter)
-		.mockReset()
-		.mockResolvedValue({
-			meters: [],
-			alerts: [
-				{
-					alertId: 'alert-1',
-					kind: 'token_spike',
-					severity: 'warning',
-					personaId: 'neckbeard',
-					runOrSliceKey: 'slice-1',
-					workspaceId: 'ws-1',
-					summary: 'Token spike',
-					billableTokens: 40_000,
-					baselineP50Tokens: 10_000,
-					acknowledged: false,
-					createdAtMs: 1000,
-				},
-			],
-		} as unknown as CrewMeterSnapshot);
-	vi.mocked(crew.acknowledgeWatchdogAlert)
-		.mockReset()
-		.mockResolvedValue({ acknowledged: true } as never);
-	vi.mocked(crew.listFederationPeers)
-		.mockReset()
-		.mockResolvedValue([
+	setVal(crew.probeLocalInference, {
+		reachable: true,
+		protocol: 'ollama',
+		endpoint: 'http://127.0.0.1:11434',
+		models: ['qwen3:latest'],
+		latencyMs: 18,
+		error: null,
+	} satisfies CrewLocalInferenceProbeResult);
+	setVal(crew.exportDiagram, {
+		format: 'mermaid',
+		content: 'sequenceDiagram\nA->>B: hi',
+		sanitized: false,
+	} as never);
+	setVal(crew.exportDossier, { format: 'md', content: '# Dossier', sanitized: false } as never);
+	setVal(crew.runChaosDrill, {
+		passed: true,
+		summary: '5/5 passed',
+		durationMs: 22,
+		checks: [{ id: 'wal', label: 'WAL', passed: true, detail: 'ok' }],
+	} as CrewChaosDrillReport);
+	setVal(crew.refresh, status);
+	setVal(crew.setVisibility, { paused: false } as never);
+	setVal(crew.getSetupStatus, readiness);
+	setVal(crew.previewSetupInstall, {
+		preset: 'all',
+		actions: [],
+		targetDirs: [],
+		dryRun: true,
+	} as unknown as CrewSetupInstallPlan);
+	setVal(crew.installCrew, validationReceipt);
+	setVal(crew.updateCrew, validationReceipt);
+	setVal(crew.validateCrewSetup, validationReceipt);
+	setVal(crew.cancelSetupInstall, { cancelled: true });
+	setVal(crew.draftSquad, makeDraft());
+	setVal(crew.listPushbacks, [makePushback()]);
+	setVal(crew.resolvePushback, {
+		ok: true,
+		journalId: 'j-1',
+		pushbackId: 'pb-1',
+		action: 'approve',
+		status: 'approved',
+		persistedTo: 'local_journal',
+		crewCliSynced: false,
+		cliExitCode: null,
+		reasonRedacted: 'Approved',
+		actor: 'human-desktop',
+		resolvedAtMs: 2000,
+		item: null,
+	} as unknown as CrewPushbackReceipt);
+	setVal(crew.getPosture, {
+		rigor: 'full',
+		autonomy: 'critical-only',
+		workspaceId: 'ws-1',
+		source: 'default',
+		updatedAtMs: 1000,
+	} as CrewPostureConfig);
+	setVal(crew.setPosture, {
+		rigor: 'paranoid',
+		autonomy: 'boardroom',
+		workspaceId: 'ws-1',
+		source: 'override',
+		updatedAtMs: 2000,
+	} as CrewPostureConfig);
+	setVal(crew.getMeter, {
+		meters: [],
+		alerts: [
 			{
-				peerId: 'peer-1',
-				hostLabel: 'mini-mac',
-				online: true,
-				offline: false,
-				stale: false,
-				latencyMs: 14,
-				activeTaskCount: 1,
-				lastSyncedAtMs: 1000,
-			} as unknown as CrewFederationPeerSummary,
-		]);
-	vi.mocked(crew.getFederationSnapshot)
-		.mockReset()
-		.mockResolvedValue({
+				alertId: 'alert-1',
+				kind: 'token_spike',
+				severity: 'warning',
+				personaId: 'neckbeard',
+				runOrSliceKey: 'slice-1',
+				workspaceId: 'ws-1',
+				summary: 'Token spike',
+				billableTokens: 40_000,
+				baselineP50Tokens: 10_000,
+				acknowledged: false,
+				createdAtMs: 1000,
+			},
+		],
+	} as unknown as CrewMeterSnapshot);
+	setVal(crew.acknowledgeWatchdogAlert, { acknowledged: true } as never);
+	setVal(crew.listFederationPeers, [
+		{
 			peerId: 'peer-1',
 			hostLabel: 'mini-mac',
-			roster: [makeProfile('hipster')],
-			tasks: [makeTask('peer-task-1')],
-			graphsByTaskId: {},
-			fetchedAtMs: 2000,
-		} as unknown as CrewFederationPeerSnapshot);
-	vi.mocked(crew.getModelEfficacy).mockReset().mockResolvedValue(makeModelEfficacyReport());
-	vi.mocked(crew.updateModelProfile)
-		.mockReset()
-		.mockResolvedValue({
-			ok: true,
-			action: 'update',
-			modelKey: 'claude-opus-4-6',
-			profile: { promptWeight: 'lean' },
-			previousProfile: null,
-			updatedAt: '2026-12-10T00:00:00.000Z',
-		} as CrewModelProfileMutationReceipt);
-	vi.mocked(crew.resetModelProfile)
-		.mockReset()
-		.mockResolvedValue({
-			ok: true,
-			action: 'reset',
-			modelKey: 'claude-opus-4-6',
-			profile: null,
-			previousProfile: { promptWeight: 'lean' },
-			removed: true,
-			updatedAt: '2026-12-10T00:00:00.000Z',
-		} as CrewModelProfileMutationReceipt);
+			online: true,
+			offline: false,
+			stale: false,
+			latencyMs: 14,
+			activeTaskCount: 1,
+			lastSyncedAtMs: 1000,
+		} as unknown as CrewFederationPeerSummary,
+	]);
+	setVal(crew.getFederationSnapshot, {
+		peerId: 'peer-1',
+		hostLabel: 'mini-mac',
+		roster: [makeProfile('hipster')],
+		tasks: [makeTask('peer-task-1')],
+		graphsByTaskId: {},
+		fetchedAtMs: 2000,
+	} as unknown as CrewFederationPeerSnapshot);
+	setVal(crew.getModelEfficacy, makeModelEfficacyReport());
+	setVal(crew.updateModelProfile, {
+		ok: true,
+		action: 'update',
+		modelKey: 'claude-opus-4-6',
+		profile: { promptWeight: 'lean' },
+		previousProfile: null,
+		updatedAt: '2026-12-10T00:00:00.000Z',
+	} as CrewModelProfileMutationReceipt);
+	setVal(crew.resetModelProfile, {
+		ok: true,
+		action: 'reset',
+		modelKey: 'claude-opus-4-6',
+		profile: null,
+		previousProfile: { promptWeight: 'lean' },
+		removed: true,
+		updatedAt: '2026-12-10T00:00:00.000Z',
+	} as CrewModelProfileMutationReceipt);
 	vi.mocked(crew.onStateChanged)
 		.mockReset()
-		.mockImplementation((cb) => {
-			stateCb = cb;
-			return unsubState;
-		});
+		.mockImplementation((cb) => ((stateCb = cb), unsubState));
 	vi.mocked(crew.onSetupProgress)
 		.mockReset()
-		.mockImplementation((cb) => {
-			setupCb = cb;
-			return unsubSetup;
-		});
+		.mockImplementation((cb) => ((setupCb = cb), unsubSetup));
 
 	return {
 		crew,
 		unsubState,
 		unsubSetup,
-		emitState: (delta: CrewStateDelta) => stateCb?.(delta),
+		emitState: (d: CrewStateDelta) => stateCb?.(d),
 		emitSetup: (ev: CrewSetupProgressEvent) => setupCb?.(ev),
 	};
 }
@@ -511,31 +470,28 @@ describe('crewStore', () => {
 		useCrewStore.setState({ workspaceHash: 'ws-1' });
 	});
 
-	afterEach(() => {
-		vi.restoreAllMocks();
-	});
+	afterEach(() => vi.restoreAllMocks());
 
 	it('persists layout, collapse, floating state, and rejects invalid layout keys', () => {
 		expect(readStoredTxVisualLayout()).toBe('score');
 		expect(readStoredTxVisualCollapsed()).toBe(false);
 
-		useCrewStore.getState().setTxVisualLayout('diorama');
-		expect(useCrewStore.getState().txVisualLayout).toBe('diorama');
+		s().setTxVisualLayout('diorama');
+		expect(s().txVisualLayout).toBe('diorama');
 		expect(localStorage.getItem(CREW_TX_VISUAL_LAYOUT_KEY)).toBe('diorama');
 		expect(readStoredTxVisualLayout()).toBe('diorama');
 
-		useCrewStore.getState().setTxVisualLayout('invalid' as never);
-		expect(useCrewStore.getState().txVisualLayout).toBe('score');
+		s().setTxVisualLayout('invalid' as never);
+		expect(s().txVisualLayout).toBe('score');
 
-		useCrewStore.getState().setTxVisualCollapsed(true);
-		expect(useCrewStore.getState().txVisualCollapsed).toBe(true);
+		s().setTxVisualCollapsed(true);
+		expect(s().txVisualCollapsed).toBe(true);
 		expect(localStorage.getItem(CREW_TX_VISUAL_COLLAPSED_KEY)).toBe('true');
 		expect(readStoredTxVisualCollapsed()).toBe(true);
 
-		useCrewStore.getState().setFloating(true);
-		useCrewStore.getState().setFloatingPosition({ x: 120, y: 80 });
-		expect(useCrewStore.getState().floating).toBe(true);
-		expect(useCrewStore.getState().floatingPosition).toEqual({ x: 120, y: 80 });
+		s().setFloating(true);
+		s().setFloatingPosition({ x: 120, y: 80 });
+		expect(s()).toMatchObject({ floating: true, floatingPosition: { x: 120, y: 80 } });
 	});
 
 	it('builds sandboxed sample roster, task, and step-sliced sample graph with 1-based atStep clamping', async () => {
@@ -543,22 +499,20 @@ describe('crewStore', () => {
 		expect(roster.length).toBeGreaterThanOrEqual(15);
 		expect(roster.some((p) => p.id === 'hipster' && p.engagementStatus === 'engaged')).toBe(true);
 
-		await useCrewStore.getState().startSampleRun();
-		expect(useCrewStore.getState().sampleRunActive).toBe(true);
-		expect(useCrewStore.getState().graph?.sequenceSteps.length).toBeGreaterThan(5);
+		await s().startSampleRun();
+		expect(s().sampleRunActive).toBe(true);
+		expect(s().graph?.sequenceSteps.length).toBeGreaterThan(5);
 
-		useCrewStore.getState().setAtStep(3);
-		expect(useCrewStore.getState().graph?.sequenceSteps.length).toBe(3);
+		s().setAtStep(3);
+		expect(s().graph?.sequenceSteps).toHaveLength(3);
 
-		useCrewStore.getState().setSampleRunActive(false);
-		expect(useCrewStore.getState().sampleRunActive).toBe(false);
-		expect(useCrewStore.getState().graph).toBeNull();
+		s().setSampleRunActive(false);
+		expect(s()).toMatchObject({ sampleRunActive: false, graph: null });
 
-		// 1-based atStep contract on buildSampleCrewGraph: 0 clamps to 1, 1..14 exact
 		const step0 = buildSampleCrewGraph(0);
 		const step1 = buildSampleCrewGraph(1);
 		const step14 = buildSampleCrewGraph(14);
-		expect(step0.atStep).toBe(1);
+		expect(step0).toMatchObject({ atStep: 1 });
 		expect(step0.sequenceSteps).toHaveLength(1);
 		expect(step0.sequenceSteps[0].stepIndex).toBe(1);
 		expect(step1.atStep).toBe(1);
@@ -570,152 +524,132 @@ describe('crewStore', () => {
 	it('loads snapshot, task graph, dossier, highlights, roster actions, banter, exports, and handles errors', async () => {
 		const { crew } = setupCrewMocks();
 
-		await useCrewStore.getState().loadSnapshot();
-		expect(useCrewStore.getState().tasks).toHaveLength(1);
-		expect(useCrewStore.getState().selectedTaskId).toBe('task-1');
-		expect(useCrewStore.getState().graph?.taskId).toBe('task-1');
+		await s().loadSnapshot();
+		expect(s().tasks).toHaveLength(1);
+		expect(s()).toMatchObject({ selectedTaskId: 'task-1' });
+		expect(s().graph?.taskId).toBe('task-1');
 
-		await useCrewStore.getState().loadDossier('neckbeard', 'month', 'calendar');
-		expect(useCrewStore.getState().dossier?.profile.id).toBe('neckbeard');
-		expect(useCrewStore.getState().dossierHorizon).toBe('month');
-		expect(useCrewStore.getState().dossierWindowMode).toBe('calendar');
+		await s().loadDossier('neckbeard', 'month', 'calendar');
+		expect(s()).toMatchObject({ dossierHorizon: 'month', dossierWindowMode: 'calendar' });
+		expect(s().dossier?.profile.id).toBe('neckbeard');
 
-		await useCrewStore.getState().refreshHighlight('neckbeard', 'week', true);
-		expect(useCrewStore.getState().dossier?.highlights.week?.summary).toBe('Polished summary');
+		await s().refreshHighlight('neckbeard', 'week', true);
+		expect(s().dossier?.highlights.week?.summary).toBe('Polished summary');
 
-		useCrewStore.getState().setSelectedPersonaId('neckbeard');
-		const updatedProfile = await useCrewStore.getState().applyRosterAction({
-			personaId: 'neckbeard',
-			action: 'setNickname',
-			nickname: 'Larry',
-		});
-		expect(updatedProfile?.nickname).toBe('Larry');
-		expect(useCrewStore.getState().dossier?.profile.nickname).toBe('Larry');
+		s().setSelectedPersonaId('neckbeard');
+		expect(
+			(
+				await s().applyRosterAction({
+					personaId: 'neckbeard',
+					action: 'setNickname',
+					nickname: 'Larry',
+				})
+			)?.nickname
+		).toBe('Larry');
+		expect(s().dossier?.profile.nickname).toBe('Larry');
 
-		// Kudos action triggers dossier reload for active persona
 		vi.mocked(crew.getDossier).mockClear();
-		await useCrewStore.getState().applyRosterAction({
+		await s().applyRosterAction({
 			personaId: 'neckbeard',
 			action: 'kudos',
 			kudosNote: 'Solid tests',
 		});
 		expect(crew.getDossier).toHaveBeenCalledTimes(1);
 
-		const banter = await useCrewStore.getState().triggerBanter('poke', 'neckbeard');
-		expect(banter?.reply).toBe('Tests are green.');
-		expect(useCrewStore.getState().activePokeBubble?.displayName).toBe('NeckBeard');
+		expect((await s().triggerBanter('poke', 'neckbeard'))?.reply).toBe('Tests are green.');
+		expect(s().activePokeBubble?.displayName).toBe('NeckBeard');
+		expect((await s().exportDiagram('task-1', 'mermaid'))?.format).toBe('mermaid');
+		expect((await s().exportDossier('neckbeard', 'md', false))?.format).toBe('md');
+		expect((await s().runChaosDrill())?.passed).toBe(true);
+		expect((await s().probeLocalInference())?.reachable).toBe(true);
 
-		expect((await useCrewStore.getState().exportDiagram('task-1', 'mermaid'))?.format).toBe(
-			'mermaid'
-		);
-		expect((await useCrewStore.getState().exportDossier('neckbeard', 'md', false))?.format).toBe(
-			'md'
-		);
-		expect((await useCrewStore.getState().runChaosDrill())?.passed).toBe(true);
-		expect((await useCrewStore.getState().probeLocalInference())?.reachable).toBe(true);
-
-		await useCrewStore.getState().updateSettings({ defaultBanterLevel: 'off' });
-		expect(useCrewStore.getState().settings?.defaultBanterLevel).toBe('off');
-
-		await useCrewStore.getState().forceRefresh();
+		await s().updateSettings({ defaultBanterLevel: 'off' });
+		expect(s().settings?.defaultBanterLevel).toBe('off');
+		await s().forceRefresh();
 		expect(crew.refresh).toHaveBeenCalledTimes(1);
-
-		await useCrewStore.getState().setVisibility(true);
-		expect(useCrewStore.getState().visibilityPaused).toBe(true);
+		await s().setVisibility(true);
+		expect(s().visibilityPaused).toBe(true);
 		expect(crew.setVisibility).toHaveBeenCalledWith({ paused: true });
 
-		// Error paths
 		vi.mocked(crew.getTaskGraph).mockRejectedValueOnce(new Error('graph boom'));
-		await useCrewStore.getState().loadTaskGraph('task-1', null);
-		expect(useCrewStore.getState().graphError).toBe('graph boom');
+		await s().loadTaskGraph('task-1', null);
+		expect(s().graphError).toBe('graph boom');
 
 		vi.mocked(crew.getDossier).mockRejectedValueOnce(new Error('dossier boom'));
-		await useCrewStore.getState().loadDossier('neckbeard');
-		expect(useCrewStore.getState().dossierError).toBe('dossier boom');
+		await s().loadDossier('neckbeard');
+		expect(s().dossierError).toBe('dossier boom');
 
 		vi.mocked(crew.probeLocalInference).mockRejectedValueOnce(
 			new Error("Error invoking remote method 'crew:probe': Error: loopback only")
 		);
-		expect(await useCrewStore.getState().probeLocalInference()).toBeNull();
-		expect(useCrewStore.getState().localInferenceError).toBe('loopback only');
+		expect(await s().probeLocalInference()).toBeNull();
+		expect(s().localInferenceError).toBe('loopback only');
 	});
 
 	it('handles setup lifecycle, Phase 6 control loop, watchdog ack, and Federation peers', async () => {
 		setupCrewMocks();
-
-		await useCrewStore.getState().loadSnapshot();
-		expect((await useCrewStore.getState().loadSetupStatus())?.ready).toBe(true);
-		expect(
-			(await useCrewStore.getState().previewSetupInstall({ preset: 'founding-5' }))?.dryRun
-		).toBe(true);
-		expect((await useCrewStore.getState().installCrew({ preset: 'all' }))?.passed).toBe(true);
-		expect((await useCrewStore.getState().updateCrew())?.passed).toBe(true);
-		expect((await useCrewStore.getState().validateCrewSetup())?.passed).toBe(true);
+		await s().loadSnapshot();
+		expect((await s().loadSetupStatus())?.ready).toBe(true);
+		expect((await s().previewSetupInstall({ preset: 'founding-5' }))?.dryRun).toBe(true);
+		expect((await s().installCrew({ preset: 'all' }))?.passed).toBe(true);
+		expect((await s().updateCrew())?.passed).toBe(true);
+		expect((await s().validateCrewSetup())?.passed).toBe(true);
 
 		useCrewStore.setState({ setupInstalling: true });
-		expect(await useCrewStore.getState().cancelSetupInstall()).toBe(true);
-		expect(useCrewStore.getState().setupInstalling).toBe(false);
+		expect(await s().cancelSetupInstall()).toBe(true);
+		expect(s().setupInstalling).toBe(false);
 
-		const draft = await useCrewStore.getState().requestDraftSquad({
-			presetId: 'founding-5',
-			targetMode: 'composer',
-		});
-		expect(draft?.personas).toContain('neckbeard');
-		useCrewStore.getState().setDraftPreamble('[CREW-DRAFT custom]');
-		expect(useCrewStore.getState().activeDraft?.preamble).toBe('[CREW-DRAFT custom]');
-		useCrewStore.getState().clearActiveDraft();
-		expect(useCrewStore.getState().activeDraft).toBeNull();
-
-		expect(await useCrewStore.getState().loadPushbacks()).toHaveLength(1);
-		const receipt = await useCrewStore.getState().resolvePushback({
-			pushbackId: 'pb-1',
-			action: 'approve',
-			personaId: 'neckbeard',
-		});
-		expect(receipt?.ok).toBe(true);
-		expect(useCrewStore.getState().pushbacks[0]?.status).toBe('approved');
 		expect(
-			useCrewStore.getState().graph?.nodes.find((n) => n.personaId === 'neckbeard')?.status
-		).toBe('verified');
+			(await s().requestDraftSquad({ presetId: 'founding-5', targetMode: 'composer' }))?.personas
+		).toContain('neckbeard');
+		s().setDraftPreamble('[CREW-DRAFT custom]');
+		expect(s().activeDraft?.preamble).toBe('[CREW-DRAFT custom]');
+		s().clearActiveDraft();
+		expect(s().activeDraft).toBeNull();
 
-		expect((await useCrewStore.getState().loadPosture())?.rigor).toBe('full');
-		expect((await useCrewStore.getState().setPosture({ rigor: 'paranoid' }))?.rigor).toBe(
-			'paranoid'
-		);
-
-		expect((await useCrewStore.getState().loadMeter())?.alerts).toHaveLength(1);
+		expect(await s().loadPushbacks()).toHaveLength(1);
 		expect(
-			await useCrewStore.getState().acknowledgeWatchdogAlert({
+			(await s().resolvePushback({ pushbackId: 'pb-1', action: 'approve', personaId: 'neckbeard' }))
+				?.ok
+		).toBe(true);
+		expect(s().pushbacks[0]?.status).toBe('approved');
+		expect(s().graph?.nodes.find((n) => n.personaId === 'neckbeard')?.status).toBe('verified');
+
+		expect((await s().loadPosture())?.rigor).toBe('full');
+		expect((await s().setPosture({ rigor: 'paranoid' }))?.rigor).toBe('paranoid');
+		expect((await s().loadMeter())?.alerts).toHaveLength(1);
+		expect(
+			await s().acknowledgeWatchdogAlert({
 				alertId: 'alert-1',
 				runOrSliceKey: 'slice-1',
 				personaId: 'neckbeard',
 				workspaceId: 'ws-1',
 			})
 		).toBe(true);
-		expect(useCrewStore.getState().meterSnapshot?.alerts[0]?.acknowledged).toBe(true);
+		expect(s().meterSnapshot?.alerts[0]?.acknowledged).toBe(true);
 
-		expect(await useCrewStore.getState().loadFederationPeers()).toHaveLength(1);
-		expect((await useCrewStore.getState().selectFederationPeer('peer-1'))?.hostLabel).toBe(
-			'mini-mac'
-		);
-		await useCrewStore.getState().selectFederationPeer(null);
-		expect(useCrewStore.getState().selectedPeerId).toBeNull();
+		expect(await s().loadFederationPeers()).toHaveLength(1);
+		expect((await s().selectFederationPeer('peer-1'))?.hostLabel).toBe('mini-mac');
+		await s().selectFederationPeer(null);
+		expect(s().selectedPeerId).toBeNull();
 	});
 
 	it('routes IPC state deltas & setup progress events and pauses while hidden', () => {
 		const { crew, emitState, emitSetup, unsubState, unsubSetup } = setupCrewMocks();
-
-		const unsubscribe = useCrewStore.getState().subscribeToEvents();
+		const unsubscribe = s().subscribeToEvents();
 		useCrewStore.setState({ selectedPersonaId: 'neckbeard' });
 
-		emitState({ kind: 'setup_updated' } as CrewStateDelta);
-		emitState({ kind: 'banter_added' } as CrewStateDelta);
-		emitState({ kind: 'pushback_updated' } as CrewStateDelta);
-		emitState({ kind: 'posture_updated' } as CrewStateDelta);
-		emitState({ kind: 'anomaly_alert' } as CrewStateDelta);
-		emitState({ kind: 'dossier_invalidated', personaId: 'neckbeard' } as CrewStateDelta);
-		emitState({ kind: 'graph_updated' } as CrewStateDelta);
-
+		for (const delta of [
+			{ kind: 'setup_updated' },
+			{ kind: 'banter_added' },
+			{ kind: 'pushback_updated' },
+			{ kind: 'posture_updated' },
+			{ kind: 'anomaly_alert' },
+			{ kind: 'dossier_invalidated', personaId: 'neckbeard' },
+			{ kind: 'graph_updated' },
+		] as CrewStateDelta[]) {
+			emitState(delta);
+		}
 		expect(crew.getSetupStatus).toHaveBeenCalledTimes(1);
 		expect(crew.getBanterHistory).toHaveBeenCalledTimes(2);
 		expect(crew.listPushbacks).toHaveBeenCalledTimes(1);
@@ -732,7 +666,7 @@ describe('crewStore', () => {
 			error: null,
 			timestampMs: 1_750_000_000_000,
 		});
-		expect(useCrewStore.getState().setupInstalling).toBe(true);
+		expect(s().setupInstalling).toBe(true);
 		emitSetup({
 			phase: 'ready',
 			progressPct: 100,
@@ -741,9 +675,8 @@ describe('crewStore', () => {
 			error: null,
 			timestampMs: 1_750_000_000_100,
 		});
-		expect(useCrewStore.getState().setupInstalling).toBe(false);
+		expect(s().setupInstalling).toBe(false);
 
-		// Visibility pause suppresses deltas
 		useCrewStore.setState({ visibilityPaused: true });
 		vi.mocked(crew.getSetupStatus).mockClear();
 		emitState({ kind: 'setup_updated' } as CrewStateDelta);
@@ -757,40 +690,43 @@ describe('crewStore', () => {
 	it('propagates female alter-ego avatarDataUrl and alterEgoId consistently across roster, open dossier, and sample run preview', async () => {
 		const { crew } = setupCrewMocks();
 		const femaleAvatar = 'data:image/png;base64,ZmVtYWxlLXBvcnRyYWl0';
-		const updatedHipster = makeProfile('hipster', {
-			alterEgos: [
-				{ id: 'samuel', name: 'Slick Samuel' },
-				{ id: 'samantha', name: 'Slick Samantha' },
-			],
-			activeAlterEgoId: 'samantha',
-			avatarDataUrl: femaleAvatar,
-		});
-		vi.mocked(crew.applyRosterAction).mockResolvedValueOnce(updatedHipster);
+		vi.mocked(crew.applyRosterAction).mockResolvedValueOnce(
+			makeProfile('hipster', {
+				alterEgos: [
+					{ id: 'samuel', name: 'Slick Samuel' },
+					{ id: 'samantha', name: 'Slick Samantha' },
+				],
+				activeAlterEgoId: 'samantha',
+				avatarDataUrl: femaleAvatar,
+			})
+		);
 
-		await useCrewStore.getState().loadSnapshot();
-		await useCrewStore.getState().loadDossier('hipster');
+		await s().loadSnapshot();
+		await s().loadDossier('hipster');
 		useCrewStore.setState((prev) => ({
 			dossier: prev.dossier ? { ...prev.dossier, profile: makeProfile('hipster') } : prev.dossier,
 		}));
 
-		const result = await useCrewStore.getState().applyRosterAction({
-			action: 'setAlterEgo',
-			personaId: 'hipster',
-			alterEgoId: 'samantha',
-		});
-		expect(result).toMatchObject({ activeAlterEgoId: 'samantha', avatarDataUrl: femaleAvatar });
-
-		const state = useCrewStore.getState();
-		expect(state.roster.find((p) => p.id === 'hipster')).toMatchObject({
+		expect(
+			await s().applyRosterAction({
+				action: 'setAlterEgo',
+				personaId: 'hipster',
+				alterEgoId: 'samantha',
+			})
+		).toMatchObject({
 			activeAlterEgoId: 'samantha',
 			avatarDataUrl: femaleAvatar,
 		});
-		expect(state.dossier?.profile).toMatchObject({
+		expect(s().roster.find((p) => p.id === 'hipster')).toMatchObject({
+			activeAlterEgoId: 'samantha',
+			avatarDataUrl: femaleAvatar,
+		});
+		expect(s().dossier?.profile).toMatchObject({
 			activeAlterEgoId: 'samantha',
 			avatarDataUrl: femaleAvatar,
 		});
 
-		const sampleHipster = buildSampleCrewRoster(state.roster).find((p) => p.id === 'hipster');
+		const sampleHipster = buildSampleCrewRoster(s().roster).find((p) => p.id === 'hipster');
 		expect(sampleHipster).toMatchObject({
 			activeAlterEgoId: 'samantha',
 			avatarDataUrl: femaleAvatar,
@@ -800,92 +736,81 @@ describe('crewStore', () => {
 
 	it('guards async loaders with monotonic sequence checks against stale out-of-order responses', async () => {
 		const { crew } = setupCrewMocks();
+		async function raceOutOfOrder<T>(
+			mockFn: ReturnType<typeof vi.mocked>,
+			fireOld: () => Promise<unknown>,
+			fireNew: () => Promise<unknown>,
+			staleVal: T,
+			freshVal: T
+		) {
+			const d1 = createDeferred<T>();
+			const d2 = createDeferred<T>();
+			mockFn.mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
+			const p1 = fireOld();
+			const p2 = fireNew();
+			d2.resolve(freshVal);
+			await p2;
+			d1.resolve(staleVal);
+			await p1;
+		}
 
-		// 1. loadTaskGraph
-		const g1 = createDeferred<CrewGraphModel>();
-		const g2 = createDeferred<CrewGraphModel>();
-		vi.mocked(crew.getTaskGraph).mockReturnValueOnce(g1.promise).mockReturnValueOnce(g2.promise);
-		const pGraph1 = useCrewStore.getState().loadTaskGraph('task-old', null);
-		const pGraph2 = useCrewStore.getState().loadTaskGraph('task-new', null);
-		g2.resolve(makeGraph('task-new'));
-		await pGraph2;
-		g1.resolve(makeGraph('task-old'));
-		await pGraph1;
-		expect(useCrewStore.getState().graph?.taskId).toBe('task-new');
+		await raceOutOfOrder(
+			vi.mocked(crew.getTaskGraph),
+			() => s().loadTaskGraph('task-old', null),
+			() => s().loadTaskGraph('task-new', null),
+			makeGraph('task-old'),
+			makeGraph('task-new')
+		);
+		expect(s().graph?.taskId).toBe('task-new');
 
-		// 2. loadDossier
-		const d1 = createDeferred<CrewDossier>();
-		const d2 = createDeferred<CrewDossier>();
-		vi.mocked(crew.getDossier).mockReturnValueOnce(d1.promise).mockReturnValueOnce(d2.promise);
-		const pDos1 = useCrewStore.getState().loadDossier('hipster');
-		const pDos2 = useCrewStore.getState().loadDossier('neckbeard');
-		d2.resolve(makeDossier('neckbeard'));
-		await pDos2;
-		d1.resolve(makeDossier('hipster'));
-		await pDos1;
-		expect(useCrewStore.getState().dossier?.profile.id).toBe('neckbeard');
+		await raceOutOfOrder(
+			vi.mocked(crew.getDossier),
+			() => s().loadDossier('hipster'),
+			() => s().loadDossier('neckbeard'),
+			makeDossier('hipster'),
+			makeDossier('neckbeard')
+		);
+		expect(s().dossier?.profile.id).toBe('neckbeard');
 
-		// 3. selectFederationPeer
-		const fp1 = createDeferred<CrewFederationPeerSnapshot>();
-		const fp2 = createDeferred<CrewFederationPeerSnapshot>();
-		vi.mocked(crew.getFederationSnapshot)
-			.mockReturnValueOnce(fp1.promise)
-			.mockReturnValueOnce(fp2.promise);
-		const pPeer1 = useCrewStore.getState().selectFederationPeer('peer-old');
-		const pPeer2 = useCrewStore.getState().selectFederationPeer('peer-new');
-		fp2.resolve({
-			peerId: 'peer-new',
-			hostLabel: 'new-host',
-			roster: [],
-			tasks: [],
-			graphsByTaskId: {},
-			fetchedAtMs: 2000,
-		} as unknown as CrewFederationPeerSnapshot);
-		await pPeer2;
-		fp1.resolve({
-			peerId: 'peer-old',
-			hostLabel: 'old-host',
-			roster: [],
-			tasks: [],
-			graphsByTaskId: {},
-			fetchedAtMs: 1000,
-		} as unknown as CrewFederationPeerSnapshot);
-		await pPeer1;
-		expect(useCrewStore.getState().federationSnapshot?.peerId).toBe('peer-new');
+		const mkPeer = (peerId: string, fetchedAtMs: number) =>
+			({
+				peerId,
+				hostLabel: peerId,
+				roster: [],
+				tasks: [],
+				graphsByTaskId: {},
+				fetchedAtMs,
+			}) as unknown as CrewFederationPeerSnapshot;
+		await raceOutOfOrder(
+			vi.mocked(crew.getFederationSnapshot),
+			() => s().selectFederationPeer('peer-old'),
+			() => s().selectFederationPeer('peer-new'),
+			mkPeer('peer-old', 1000),
+			mkPeer('peer-new', 2000)
+		);
+		expect(s().federationSnapshot?.peerId).toBe('peer-new');
 
-		// 4. loadSnapshot
-		const t1 = createDeferred<CrewTaskSession[]>();
-		const t2 = createDeferred<CrewTaskSession[]>();
-		vi.mocked(crew.listTasks).mockReturnValueOnce(t1.promise).mockReturnValueOnce(t2.promise);
 		useCrewStore.setState({ settings: makeSettings() });
-		const pSnap1 = useCrewStore.getState().loadSnapshot();
-		const pSnap2 = useCrewStore.getState().loadSnapshot();
-		t2.resolve([makeTask('task-latest')]);
-		await pSnap2;
-		t1.resolve([makeTask('task-stale')]);
-		await pSnap1;
-		expect(useCrewStore.getState().tasks.map((t) => t.taskId)).toEqual(['task-latest']);
+		await raceOutOfOrder(
+			vi.mocked(crew.listTasks),
+			() => s().loadSnapshot(),
+			() => s().loadSnapshot(),
+			[makeTask('task-stale')],
+			[makeTask('task-latest')]
+		);
+		expect(s().tasks.map((t) => t.taskId)).toEqual(['task-latest']);
 
-		// 5. loadPushbacks
-		const pb1 = createDeferred<CrewPushbackItem[]>();
-		const pb2 = createDeferred<CrewPushbackItem[]>();
-		vi.mocked(crew.listPushbacks).mockReturnValueOnce(pb1.promise).mockReturnValueOnce(pb2.promise);
-		const pPb1 = useCrewStore.getState().loadPushbacks();
-		const pPb2 = useCrewStore.getState().loadPushbacks();
 		const freshPb = [makePushback({ pushbackId: 'pb-fresh' })];
-		pb2.resolve(freshPb);
-		await pPb2;
-		pb1.resolve([makePushback({ pushbackId: 'pb-stale' })]);
-		await pPb1;
-		expect(useCrewStore.getState().pushbacks).toEqual(freshPb);
-		expect(useCrewStore.getState().pushbacksLoading).toBe(false);
+		await raceOutOfOrder(
+			vi.mocked(crew.listPushbacks),
+			() => s().loadPushbacks(),
+			() => s().loadPushbacks(),
+			[makePushback({ pushbackId: 'pb-stale' })],
+			freshPb
+		);
+		expect(s().pushbacks).toEqual(freshPb);
+		expect(s().pushbacksLoading).toBe(false);
 
-		// 6. loadPosture
-		const pos1 = createDeferred<CrewPostureConfig>();
-		const pos2 = createDeferred<CrewPostureConfig>();
-		vi.mocked(crew.getPosture).mockReturnValueOnce(pos1.promise).mockReturnValueOnce(pos2.promise);
-		const pPos1 = useCrewStore.getState().loadPosture('ws-old');
-		const pPos2 = useCrewStore.getState().loadPosture('ws-new');
 		const freshPosture = {
 			rigor: 'fast',
 			autonomy: 'hands-off',
@@ -893,34 +818,34 @@ describe('crewStore', () => {
 			source: 'workspace',
 			updatedAtMs: 2000,
 		} as CrewPostureConfig;
-		pos2.resolve(freshPosture);
-		await pPos2;
-		pos1.resolve({
-			rigor: 'full',
-			autonomy: 'pair',
-			workspaceId: 'ws-old',
-			source: 'workspace',
-			updatedAtMs: 1000,
-		} as CrewPostureConfig);
-		await pPos1;
-		expect(useCrewStore.getState().posture).toEqual(freshPosture);
+		await raceOutOfOrder(
+			vi.mocked(crew.getPosture),
+			() => s().loadPosture('ws-old'),
+			() => s().loadPosture('ws-new'),
+			{
+				rigor: 'full',
+				autonomy: 'pair',
+				workspaceId: 'ws-old',
+				source: 'workspace',
+				updatedAtMs: 1000,
+			} as CrewPostureConfig,
+			freshPosture
+		);
+		expect(s().posture).toEqual(freshPosture);
 
-		// 7. loadMeter
-		const m1 = createDeferred<CrewMeterSnapshot>();
-		const m2 = createDeferred<CrewMeterSnapshot>();
-		vi.mocked(crew.getMeter).mockReturnValueOnce(m1.promise).mockReturnValueOnce(m2.promise);
-		const pM1 = useCrewStore.getState().loadMeter();
-		const pM2 = useCrewStore.getState().loadMeter();
 		const freshMeter = {
 			meters: [],
 			alerts: [],
 			updatedAtMs: 2000,
 		} as unknown as CrewMeterSnapshot;
-		m2.resolve(freshMeter);
-		await pM2;
-		m1.resolve({ meters: [], alerts: [], updatedAtMs: 1000 } as unknown as CrewMeterSnapshot);
-		await pM1;
-		expect(useCrewStore.getState().meterSnapshot).toEqual(freshMeter);
+		await raceOutOfOrder(
+			vi.mocked(crew.getMeter),
+			() => s().loadMeter(),
+			() => s().loadMeter(),
+			{ meters: [], alerts: [], updatedAtMs: 1000 } as unknown as CrewMeterSnapshot,
+			freshMeter
+		);
+		expect(s().meterSnapshot).toEqual(freshMeter);
 	});
 
 	it('hydrates persisted workspaceScope & defaultWindowMode, invalidates caches on scope/visibility changes, and enriches pinHighlight', async () => {
@@ -929,15 +854,14 @@ describe('crewStore', () => {
 			makeSettings({ workspaceScope: 'all', defaultWindowMode: 'calendar' })
 		);
 
-		await useCrewStore.getState().loadSnapshot();
-		expect(useCrewStore.getState().workspaceScope).toBe('all');
-		expect(useCrewStore.getState().dossierWindowMode).toBe('calendar');
+		await s().loadSnapshot();
+		expect(s()).toMatchObject({ workspaceScope: 'all', dossierWindowMode: 'calendar' });
 		expect(crew.listTasks).toHaveBeenLastCalledWith(
 			expect.objectContaining({ workspaceScope: 'all' })
 		);
 
 		vi.mocked(crew.applyRosterAction).mockClear();
-		await useCrewStore.getState().applyRosterAction({
+		await s().applyRosterAction({
 			action: 'pinHighlight',
 			personaId: 'neckbeard',
 			horizon: 'week',
@@ -958,35 +882,31 @@ describe('crewStore', () => {
 			graph: makeGraph('task-1'),
 			pushbacks: [makePushback({ pushbackId: 'stale-pb' })],
 		});
-		vi.mocked(crew.listPushbacks).mockClear();
-		vi.mocked(crew.getMeter).mockClear();
-		vi.mocked(crew.getDossier).mockClear();
-		useCrewStore.getState().setWorkspaceScope('current');
-		expect(useCrewStore.getState().workspaceScope).toBe('current');
-		expect(useCrewStore.getState().graph).toBeNull();
-		expect(useCrewStore.getState().dossier).toBeNull();
-		expect(useCrewStore.getState().pushbacks).toEqual([]);
+		for (const fn of [crew.listPushbacks, crew.getMeter, crew.getDossier])
+			vi.mocked(fn).mockClear();
+		s().setWorkspaceScope('current');
+		expect(s()).toMatchObject({
+			workspaceScope: 'current',
+			graph: null,
+			dossier: null,
+			pushbacks: [],
+		});
 		expect(crew.listPushbacks).toHaveBeenCalledTimes(1);
 		expect(crew.getMeter).toHaveBeenCalledTimes(1);
 		expect(crew.getDossier).toHaveBeenCalledTimes(1);
 
-		await useCrewStore.getState().setVisibility(true);
-		vi.mocked(crew.getStatus).mockClear();
-		vi.mocked(crew.getDossier).mockClear();
-		vi.mocked(crew.listPushbacks).mockClear();
-		vi.mocked(crew.getMeter).mockClear();
-		await useCrewStore.getState().setVisibility(false);
-		expect(crew.getStatus).toHaveBeenCalledTimes(1);
-		expect(crew.getDossier).toHaveBeenCalledTimes(1);
-		expect(crew.listPushbacks).toHaveBeenCalledTimes(1);
-		expect(crew.getMeter).toHaveBeenCalledTimes(1);
+		await s().setVisibility(true);
+		for (const fn of [crew.getStatus, crew.getDossier, crew.listPushbacks, crew.getMeter])
+			vi.mocked(fn).mockClear();
+		await s().setVisibility(false);
+		for (const fn of [crew.getStatus, crew.getDossier, crew.listPushbacks, crew.getMeter])
+			expect(fn).toHaveBeenCalledTimes(1);
 	});
 
 	it('ME-02-02: guards loadModelEfficacy sequence, reloads on scope/hash/deltas when activeTab=models, and handles profile mutations & errors', async () => {
 		const { crew } = setupCrewMocks();
-
-		useCrewStore.getState().setActiveTab('models');
-		expect(useCrewStore.getState()).toMatchObject({
+		s().setActiveTab('models');
+		expect(s()).toMatchObject({
 			activeTab: 'models',
 			modelEfficacyLens: 'domain',
 			modelEfficacyHorizon: 'all',
@@ -999,11 +919,8 @@ describe('crewStore', () => {
 		vi.mocked(crew.getModelEfficacy)
 			.mockReturnValueOnce(oldRep.promise)
 			.mockReturnValueOnce(newRep.promise);
-
-		const pOld = useCrewStore.getState().loadModelEfficacy({ lens: 'domain', horizon: '1w' });
-		const pNew = useCrewStore
-			.getState()
-			.loadModelEfficacy({ lens: 'taskShape', horizon: '1m', groupVersions: false });
+		const pOld = s().loadModelEfficacy({ lens: 'domain', horizon: '1w' });
+		const pNew = s().loadModelEfficacy({ lens: 'taskShape', horizon: '1m', groupVersions: false });
 		newRep.resolve(
 			makeModelEfficacyReport({
 				lens: 'taskShape',
@@ -1016,11 +933,8 @@ describe('crewStore', () => {
 		oldRep.resolve(makeModelEfficacyReport({ lens: 'domain', horizon: '1w', totalRuns: 3 }));
 		await pOld;
 
-		expect(useCrewStore.getState().modelEfficacy).toMatchObject({
-			lens: 'taskShape',
-			totalRuns: 42,
-		});
-		expect(useCrewStore.getState()).toMatchObject({
+		expect(s().modelEfficacy).toMatchObject({ lens: 'taskShape', totalRuns: 42 });
+		expect(s()).toMatchObject({
 			modelEfficacyLens: 'taskShape',
 			modelEfficacyHorizon: '1m',
 			modelEfficacyGroupVersions: false,
@@ -1028,58 +942,57 @@ describe('crewStore', () => {
 		});
 
 		vi.mocked(crew.getModelEfficacy).mockClear();
-		useCrewStore.getState().setWorkspaceScope('all');
+		s().setWorkspaceScope('all');
 		expect(crew.getModelEfficacy).toHaveBeenCalledWith(
 			expect.objectContaining({ workspaceScope: 'all' })
 		);
-
 		vi.mocked(crew.getModelEfficacy).mockClear();
-		useCrewStore.getState().setWorkspaceHash('ws-2');
+		s().setWorkspaceHash('ws-2');
 		expect(crew.getModelEfficacy).toHaveBeenCalledWith(
 			expect.objectContaining({ workspaceHash: 'ws-2' })
 		);
 
-		useCrewStore.getState().setActiveTab('stage');
+		s().setActiveTab('stage');
 		vi.mocked(crew.getModelEfficacy).mockClear();
-		useCrewStore.getState().setWorkspaceScope('current');
-		expect(useCrewStore.getState().modelEfficacy).toBeNull();
+		s().setWorkspaceScope('current');
+		expect(s().modelEfficacy).toBeNull();
 		expect(crew.getModelEfficacy).not.toHaveBeenCalled();
 
-		// Profile mutations & structured errors
-		useCrewStore.getState().setActiveTab('models');
+		s().setActiveTab('models');
 		vi.mocked(crew.getModelEfficacy).mockClear();
-		const updated = await useCrewStore.getState().updateModelProfile({
-			modelKey: 'claude-opus-4-6',
-			patch: { promptWeight: 'lean' },
-		});
-		expect(updated.ok).toBe(true);
-		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
+		expect(
+			(
+				await s().updateModelProfile({
+					modelKey: 'claude-opus-4-6',
+					patch: { promptWeight: 'lean' },
+				})
+			).ok
+		).toBe(true);
+		expect(s().modelProfileSaving).toBe(false);
 		expect(crew.getModelEfficacy).toHaveBeenCalledTimes(1);
 
 		vi.mocked(crew.getModelEfficacy).mockClear();
-		const resetRes = await useCrewStore.getState().resetModelProfile('claude-opus-4-6');
-		expect(resetRes.ok).toBe(true);
-		expect(resetRes.previousProfile).toEqual({ promptWeight: 'lean' });
+		expect(await s().resetModelProfile('claude-opus-4-6')).toMatchObject({
+			ok: true,
+			previousProfile: { promptWeight: 'lean' },
+		});
 		expect(crew.getModelEfficacy).toHaveBeenCalledTimes(1);
 
 		vi.mocked(crew.updateModelProfile).mockRejectedValueOnce(
 			new Error("Error invoking remote method 'crew:model-profile-update': Error: invalid patch")
 		);
-		const failedUpdate = await useCrewStore.getState().updateModelProfile({
-			modelKey: 'claude-opus-4-6',
-			patch: { promptWeight: 'lean' },
-		});
-		expect(failedUpdate).toMatchObject({ ok: false, error: 'invalid patch' });
-		expect(useCrewStore.getState().modelEfficacyError).toBe('invalid patch');
-		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
+		expect(
+			await s().updateModelProfile({ modelKey: 'claude-opus-4-6', patch: { promptWeight: 'lean' } })
+		).toMatchObject({ ok: false, error: 'invalid patch' });
+		expect(s()).toMatchObject({ modelEfficacyError: 'invalid patch', modelProfileSaving: false });
 
 		vi.mocked(crew.resetModelProfile).mockRejectedValueOnce(new Error('disk readonly'));
-		const failedReset = await useCrewStore.getState().resetModelProfile('claude-opus-4-6');
-		expect(failedReset).toMatchObject({ ok: false, error: 'disk readonly' });
-		expect(useCrewStore.getState().modelEfficacyError).toBe('disk readonly');
-		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
+		expect(await s().resetModelProfile('claude-opus-4-6')).toMatchObject({
+			ok: false,
+			error: 'disk readonly',
+		});
+		expect(s()).toMatchObject({ modelEfficacyError: 'disk readonly', modelProfileSaving: false });
 
-		// Live deltas refresh Model Efficacy only when activeTab=models and not paused
 		useCrewStore.setState({
 			activeTab: 'models',
 			visibilityPaused: false,
@@ -1093,21 +1006,14 @@ describe('crewStore', () => {
 			{ revision: 3, timestampMs: 3000, kind: 'dossier_invalidated', personaId: 'neckbeard' },
 		] as CrewStateDelta[]) {
 			vi.mocked(crew.getModelEfficacy).mockClear();
-			useCrewStore.getState().handleStateDelta(delta);
+			s().handleStateDelta(delta);
 			expect(crew.getModelEfficacy).toHaveBeenCalledTimes(1);
 		}
-
 		vi.mocked(crew.getModelEfficacy).mockClear();
 		useCrewStore.setState({ visibilityPaused: true });
-		useCrewStore
-			.getState()
-			.handleStateDelta({ revision: 4, timestampMs: 4000, kind: 'task_updated' });
-		expect(crew.getModelEfficacy).not.toHaveBeenCalled();
-
+		s().handleStateDelta({ revision: 4, timestampMs: 4000, kind: 'task_updated' });
 		useCrewStore.setState({ visibilityPaused: false, activeTab: 'stage' });
-		useCrewStore
-			.getState()
-			.handleStateDelta({ revision: 5, timestampMs: 5000, kind: 'task_updated' });
+		s().handleStateDelta({ revision: 5, timestampMs: 5000, kind: 'task_updated' });
 		expect(crew.getModelEfficacy).not.toHaveBeenCalled();
 	});
 
@@ -1123,35 +1029,30 @@ describe('crewStore', () => {
 			selectedPersonaId: null,
 			dossierModalPersonaId: null,
 		});
-		const pDos = useCrewStore.getState().loadDossier('neckbeard');
-		const pEff = useCrewStore.getState().loadModelEfficacy();
-		expect(useCrewStore.getState().dossierLoading).toBe(true);
-		expect(useCrewStore.getState().modelEfficacyLoading).toBe(true);
+		const pDos = s().loadDossier('neckbeard');
+		const pEff = s().loadModelEfficacy();
+		expect(s()).toMatchObject({ dossierLoading: true, modelEfficacyLoading: true });
 
-		useCrewStore.getState().setWorkspaceScope('all');
-		expect(useCrewStore.getState().dossierLoading).toBe(false);
-		expect(useCrewStore.getState().modelEfficacyLoading).toBe(false);
-
+		s().setWorkspaceScope('all');
+		expect(s()).toMatchObject({ dossierLoading: false, modelEfficacyLoading: false });
 		pendingDos.resolve(makeDossier('neckbeard'));
 		pendingEff.resolve(makeModelEfficacyReport({ totalRuns: 99 }));
 		await Promise.all([pDos, pEff]);
-		expect(useCrewStore.getState().dossier).toBeNull();
-		expect(useCrewStore.getState().modelEfficacy).toBeNull();
+		expect(s()).toMatchObject({ dossier: null, modelEfficacy: null });
 
 		const pendingEff2 = createDeferred<CrewModelEfficacyReport>();
 		vi.mocked(crew.getModelEfficacy).mockReturnValueOnce(pendingEff2.promise);
-		const pEff2 = useCrewStore.getState().loadModelEfficacy();
-		expect(useCrewStore.getState().modelEfficacyLoading).toBe(true);
-		useCrewStore.getState().setWorkspaceHash('ws-next');
-		expect(useCrewStore.getState().modelEfficacyLoading).toBe(false);
+		const pEff2 = s().loadModelEfficacy();
+		expect(s().modelEfficacyLoading).toBe(true);
+		s().setWorkspaceHash('ws-next');
+		expect(s().modelEfficacyLoading).toBe(false);
 		pendingEff2.resolve(makeModelEfficacyReport({ totalRuns: 77 }));
 		await pEff2;
-		expect(useCrewStore.getState().modelEfficacy).toBeNull();
+		expect(s().modelEfficacy).toBeNull();
 	});
 
 	it('refreshes dependent slices when updateSettings changes workspaceScope or defaultWindowMode', async () => {
 		const { crew } = setupCrewMocks();
-
 		useCrewStore.setState({
 			activeTab: 'models',
 			workspaceScope: 'current',
@@ -1159,32 +1060,26 @@ describe('crewStore', () => {
 			selectedPersonaId: 'neckbeard',
 			dossier: makeDossier('neckbeard'),
 		});
-
-		for (const fn of [
+		const deps = [
 			crew.getStatus,
 			crew.getDossier,
 			crew.getModelEfficacy,
 			crew.listPushbacks,
 			crew.getMeter,
-		]) {
-			vi.mocked(fn).mockClear();
-		}
+		];
+		for (const fn of deps) vi.mocked(fn).mockClear();
 
-		await useCrewStore.getState().updateSettings({ workspaceScope: 'all' });
-		expect(useCrewStore.getState().workspaceScope).toBe('all');
-		expect(crew.getStatus).toHaveBeenCalledTimes(1);
-		expect(crew.getDossier).toHaveBeenCalledTimes(1);
-		expect(crew.getModelEfficacy).toHaveBeenCalledTimes(1);
-		expect(crew.listPushbacks).toHaveBeenCalledTimes(1);
-		expect(crew.getMeter).toHaveBeenCalledTimes(1);
+		await s().updateSettings({ workspaceScope: 'all' });
+		expect(s().workspaceScope).toBe('all');
+		for (const fn of deps) expect(fn).toHaveBeenCalledTimes(1);
 
 		vi.mocked(crew.getDossier).mockClear();
 		vi.mocked(crew.getStatus).mockClear();
 		vi.mocked(crew.updateSettings).mockResolvedValueOnce(
 			makeSettings({ workspaceScope: 'all', defaultWindowMode: 'calendar' })
 		);
-		await useCrewStore.getState().updateSettings({ defaultWindowMode: 'calendar' });
-		expect(useCrewStore.getState().dossierWindowMode).toBe('calendar');
+		await s().updateSettings({ defaultWindowMode: 'calendar' });
+		expect(s().dossierWindowMode).toBe('calendar');
 		expect(crew.getDossier).toHaveBeenCalledWith(
 			expect.objectContaining({ personaId: 'neckbeard', windowMode: 'calendar' })
 		);
@@ -1196,20 +1091,14 @@ describe('crewStore', () => {
 		const deferred = createDeferred<CrewSquadDraft>();
 		vi.mocked(crew.draftSquad).mockReturnValueOnce(deferred.promise);
 
-		const pending = useCrewStore.getState().requestDraftSquad({
-			presetId: 'founding-5',
-			targetMode: 'composer',
-		});
-		expect(useCrewStore.getState().draftLoading).toBe(true);
-
-		useCrewStore.getState().clearActiveDraft();
-		expect(useCrewStore.getState().activeDraft).toBeNull();
-		expect(useCrewStore.getState().draftLoading).toBe(false);
+		const pending = s().requestDraftSquad({ presetId: 'founding-5', targetMode: 'composer' });
+		expect(s().draftLoading).toBe(true);
+		s().clearActiveDraft();
+		expect(s()).toMatchObject({ activeDraft: null, draftLoading: false });
 
 		deferred.resolve(makeDraft({ personas: ['neckbeard', 'edgelord'] }));
 		expect(await pending).toBeNull();
-		expect(useCrewStore.getState().activeDraft).toBeNull();
-		expect(useCrewStore.getState().draftLoading).toBe(false);
+		expect(s()).toMatchObject({ activeDraft: null, draftLoading: false });
 	});
 
 	it('clears previous peer snapshot on peer switch and refreshes selected peer snapshot on task_updated delta', async () => {
@@ -1235,22 +1124,19 @@ describe('crewStore', () => {
 			peerId === 'peer-a' ? snapA : deferredB.promise
 		);
 
-		await useCrewStore.getState().selectFederationPeer('peer-a');
-		expect(useCrewStore.getState().federationSnapshot?.peerId).toBe('peer-a');
-
-		const switchPromise = useCrewStore.getState().selectFederationPeer('peer-b');
-		expect(useCrewStore.getState().selectedPeerId).toBe('peer-b');
-		expect(useCrewStore.getState().federationSnapshot).toBeNull();
+		await s().selectFederationPeer('peer-a');
+		expect(s().federationSnapshot?.peerId).toBe('peer-a');
+		const switchP = s().selectFederationPeer('peer-b');
+		expect(s()).toMatchObject({ selectedPeerId: 'peer-b', federationSnapshot: null });
 		deferredB.resolve(snapB);
-		await switchPromise;
-		expect(useCrewStore.getState().federationSnapshot?.peerId).toBe('peer-b');
+		await switchP;
+		expect(s().federationSnapshot?.peerId).toBe('peer-b');
 
 		vi.mocked(crew.listFederationPeers).mockClear();
-		vi.mocked(crew.getFederationSnapshot).mockClear();
-		vi.mocked(crew.getFederationSnapshot).mockResolvedValueOnce({ ...snapB, fetchedAtMs: 3000 });
-		useCrewStore
-			.getState()
-			.handleStateDelta({ kind: 'task_updated', taskId: 'task-1' } as CrewStateDelta);
+		vi.mocked(crew.getFederationSnapshot)
+			.mockClear()
+			.mockResolvedValueOnce({ ...snapB, fetchedAtMs: 3000 });
+		s().handleStateDelta({ kind: 'task_updated', taskId: 'task-1' } as CrewStateDelta);
 		await Promise.resolve();
 		await Promise.resolve();
 		expect(crew.listFederationPeers).toHaveBeenCalledTimes(1);
@@ -1265,10 +1151,9 @@ describe('crewStore', () => {
 		vi.mocked(crew.getPosture).mockReturnValueOnce(readB.promise);
 
 		useCrewStore.setState({ workspaceHash: 'hash-a', posture: null });
-		const pSaveA = useCrewStore.getState().setPosture({ rigor: 'paranoid' });
-
+		const pSaveA = s().setPosture({ rigor: 'paranoid' });
 		useCrewStore.setState({ workspaceHash: 'hash-b' });
-		const pReadB = useCrewStore.getState().loadPosture('hash-b');
+		const pReadB = s().loadPosture('hash-b');
 
 		saveA.resolve({
 			workspaceId: 'hash-a',
@@ -1278,7 +1163,7 @@ describe('crewStore', () => {
 			updatedAtMs: 1000,
 		} as CrewPostureConfig);
 		await pSaveA;
-		expect(useCrewStore.getState().posture).toBeNull();
+		expect(s().posture).toBeNull();
 
 		readB.resolve({
 			workspaceId: 'hash-b',
@@ -1288,28 +1173,25 @@ describe('crewStore', () => {
 			updatedAtMs: 2000,
 		} as CrewPostureConfig);
 		await pReadB;
-		expect(useCrewStore.getState().posture).toMatchObject({ workspaceId: 'hash-b', rigor: 'lite' });
+		expect(s().posture).toMatchObject({ workspaceId: 'hash-b', rigor: 'lite' });
 	});
 
 	it('limits optimistic pushback graph updates to the resolved pushback live task and reloads roster dossier on workspaceHash change', async () => {
 		const { crew } = setupCrewMocks();
-
-		await useCrewStore.getState().loadSnapshot();
-		await useCrewStore.getState().loadPushbacks();
+		await s().loadSnapshot();
+		await s().loadPushbacks();
 
 		useCrewStore.setState((prev) => ({
 			selectedTaskId: 'task-other',
 			graph: prev.graph ? { ...prev.graph, taskId: 'task-other' } : null,
 		}));
-		await useCrewStore.getState().resolvePushback({
+		await s().resolvePushback({
 			pushbackId: 'pb-1',
 			action: 'approve',
 			expectedStatus: 'open',
 			personaId: 'neckbeard',
 		});
-		expect(
-			useCrewStore.getState().graph?.nodes.find((n) => n.personaId === 'neckbeard')?.status
-		).toBe('blocked');
+		expect(s().graph?.nodes.find((n) => n.personaId === 'neckbeard')?.status).toBe('blocked');
 
 		useCrewStore.setState({
 			workspaceScope: 'current',
@@ -1319,8 +1201,8 @@ describe('crewStore', () => {
 			dossier: makeDossier('neckbeard'),
 		});
 		vi.mocked(crew.getDossier).mockClear();
-		useCrewStore.getState().setWorkspaceHash('hash-2');
-		expect(useCrewStore.getState().dossier).toBeNull();
+		s().setWorkspaceHash('hash-2');
+		expect(s().dossier).toBeNull();
 		expect(crew.getDossier).toHaveBeenCalledWith(
 			expect.objectContaining({ personaId: 'neckbeard', workspaceHash: 'hash-2' })
 		);
@@ -1336,8 +1218,7 @@ describe('crewStore', () => {
 			dossierWindowMode: 'rolling',
 			dossier: makeDossier('neckbeard'),
 		});
-
-		const pending = useCrewStore.getState().refreshHighlight('neckbeard', 'week', true);
+		const pending = s().refreshHighlight('neckbeard', 'week', true);
 		useCrewStore.setState({ dossierWindowMode: 'calendar' });
 		deferred.resolve({
 			horizon: 'week',
@@ -1346,9 +1227,7 @@ describe('crewStore', () => {
 			summary: 'Should be ignored',
 		} as unknown as CrewContributionHighlight);
 		await pending;
-		expect(useCrewStore.getState().dossier?.highlights.week?.headline).not.toBe(
-			'Stale rolling headline'
-		);
+		expect(s().dossier?.highlights.week?.headline).not.toBe('Stale rolling headline');
 
 		vi.mocked(crew.refreshHighlight).mockClear();
 		useCrewStore.setState({
@@ -1358,7 +1237,7 @@ describe('crewStore', () => {
 			sanitizedShareMode: true,
 			dossier: makeDossier('neckbeard'),
 		});
-		await useCrewStore.getState().refreshHighlight('neckbeard', 'week', false);
+		await s().refreshHighlight('neckbeard', 'week', false);
 		expect(crew.refreshHighlight).toHaveBeenCalledWith(
 			expect.objectContaining({
 				personaId: 'neckbeard',
@@ -1370,7 +1249,7 @@ describe('crewStore', () => {
 
 		vi.mocked(crew.refreshHighlight).mockClear();
 		useCrewStore.setState({ sanitizedShareMode: false });
-		await useCrewStore.getState().refreshHighlight('neckbeard', 'week', false);
+		await s().refreshHighlight('neckbeard', 'week', false);
 		expect(crew.refreshHighlight).toHaveBeenCalledWith(
 			expect.objectContaining({ personaId: 'neckbeard', horizon: 'week', sanitized: false })
 		);
@@ -1397,16 +1276,15 @@ describe('crewStore', () => {
 			} as CrewPostureConfig,
 		});
 
-		const savePromise = useCrewStore.getState().updateModelProfile({
+		const saveP = s().updateModelProfile({
 			modelKey: 'claude-sonnet-4-6',
 			patch: { promptWeight: 'lean' },
 			expectedUpdatedAt: null,
 		});
-
 		await Promise.resolve();
 		await Promise.resolve();
 		expect(crew.getModelEfficacy).toHaveBeenCalledTimes(1);
-		expect(useCrewStore.getState().modelProfileSaving).toBe(true);
+		expect(s().modelProfileSaving).toBe(true);
 
 		refreshDeferred.resolve(
 			makeModelEfficacyReport({
@@ -1418,14 +1296,14 @@ describe('crewStore', () => {
 				populatedBucketCount: 0,
 			})
 		);
-		expect((await savePromise).ok).toBe(true);
-		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
-		expect(useCrewStore.getState().modelEfficacyFilterKey).toBe(
-			'1w::domain::grouped::current::ws-a'
-		);
+		expect((await saveP).ok).toBe(true);
+		expect(s()).toMatchObject({
+			modelProfileSaving: false,
+			modelEfficacyFilterKey: '1w::domain::grouped::current::ws-a',
+		});
 
-		useCrewStore.getState().setWorkspaceHash('ws-b');
-		expect(useCrewStore.getState().posture).toBeNull();
+		s().setWorkspaceHash('ws-b');
+		expect(s().posture).toBeNull();
 	});
 
 	it('retires unsanitized dossier/graph immediately in Share Mode, never restores on failure, and never overwrites sanitized dossier profiles', async () => {
@@ -1445,8 +1323,8 @@ describe('crewStore', () => {
 			graph: makeGraph('task-share-1'),
 		});
 
-		useCrewStore.getState().setSanitizedShareMode(true);
-		expect(useCrewStore.getState()).toMatchObject({
+		s().setSanitizedShareMode(true);
+		expect(s()).toMatchObject({
 			sanitizedShareMode: true,
 			dossier: null,
 			graph: null,
@@ -1464,13 +1342,10 @@ describe('crewStore', () => {
 		graphDeferred.reject(new Error('Sanitized graph IPC failed'));
 		await Promise.resolve();
 		await Promise.resolve();
+		expect(s()).toMatchObject({ dossier: null, graph: null });
+		expect(s().dossierError).toContain('Sanitized dossier IPC failed');
+		expect(s().graphError).toContain('Sanitized graph IPC failed');
 
-		expect(useCrewStore.getState().dossier).toBeNull();
-		expect(useCrewStore.getState().graph).toBeNull();
-		expect(useCrewStore.getState().dossierError).toContain('Sanitized dossier IPC failed');
-		expect(useCrewStore.getState().graphError).toContain('Sanitized graph IPC failed');
-
-		// Sanitized dossier profile must never be overwritten by ordinary roster profiles
 		const ordinaryProfile = makeProfile('neckbeard', {
 			roleSummary: 'SECRET_INTERNAL_ROLE_DETAIL',
 			nickname: 'InternalNick',
@@ -1489,14 +1364,17 @@ describe('crewStore', () => {
 			dossier: sanitizedDossier,
 			roster: [ordinaryProfile],
 		});
+		await s().loadSnapshot({ preserveScope: true });
+		expect(s().dossier).toMatchObject({
+			sanitized: true,
+			profile: { roleSummary: '[REDACTED_ROLE]' },
+		});
 
-		await useCrewStore.getState().loadSnapshot({ preserveScope: true });
-		expect(useCrewStore.getState().dossier?.sanitized).toBe(true);
-		expect(useCrewStore.getState().dossier?.profile.roleSummary).toBe('[REDACTED_ROLE]');
-
-		await useCrewStore.getState().applyRosterAction({ action: 'hire', personaId: 'neckbeard' });
-		expect(useCrewStore.getState().dossier?.sanitized).toBe(true);
-		expect(useCrewStore.getState().dossier?.profile.roleSummary).toBe('[REDACTED_ROLE]');
+		await s().applyRosterAction({ action: 'hire', personaId: 'neckbeard' });
+		expect(s().dossier).toMatchObject({
+			sanitized: true,
+			profile: { roleSummary: '[REDACTED_ROLE]' },
+		});
 		expect(crew.getDossier).toHaveBeenCalledWith(
 			expect.objectContaining({ personaId: 'neckbeard', sanitized: true })
 		);
@@ -1529,12 +1407,11 @@ describe('crewStore', () => {
 			pushbacks: [wsAPushback],
 			meterSnapshot: wsAMeter,
 		});
+		const pLatePb = s().loadPushbacks();
+		const pLateMeter = s().loadMeter();
 
-		const pLatePb = useCrewStore.getState().loadPushbacks();
-		const pLateMeter = useCrewStore.getState().loadMeter();
-
-		useCrewStore.getState().setWorkspaceHash('ws-b');
-		expect(useCrewStore.getState()).toMatchObject({
+		s().setWorkspaceHash('ws-b');
+		expect(s()).toMatchObject({
 			workspaceHash: 'ws-b',
 			tasks: [],
 			pushbacks: [],
@@ -1546,10 +1423,8 @@ describe('crewStore', () => {
 		latePb.resolve([wsAPushback]);
 		lateMeter.resolve(wsAMeter);
 		await Promise.all([pLatePb, pLateMeter]);
-		expect(useCrewStore.getState().pushbacks).toEqual([]);
-		expect(useCrewStore.getState().meterSnapshot).toBeNull();
+		expect(s()).toMatchObject({ pushbacks: [], meterSnapshot: null });
 
-		// All Workspaces scope preserves valid cross-workspace data on workspaceHash change
 		useCrewStore.setState({
 			workspaceScope: 'all',
 			workspaceHash: 'ws-b',
@@ -1559,11 +1434,13 @@ describe('crewStore', () => {
 			pushbacks: [wsAPushback],
 			meterSnapshot: wsAMeter,
 		});
-		useCrewStore.getState().setWorkspaceHash('ws-c');
-		expect(useCrewStore.getState().tasks).toHaveLength(1);
-		expect(useCrewStore.getState().pushbacks).toHaveLength(1);
-		expect(useCrewStore.getState().meterSnapshot).toEqual(wsAMeter);
-		expect(useCrewStore.getState().graph).toEqual(wsAGraph);
+		s().setWorkspaceHash('ws-c');
+		expect(s()).toMatchObject({
+			tasks: [wsATask],
+			pushbacks: [wsAPushback],
+			meterSnapshot: wsAMeter,
+			graph: wsAGraph,
+		});
 	});
 
 	it('does not let loadSettings silently overwrite live user-changed workspaceScope or dossierWindowMode', async () => {
@@ -1579,13 +1456,10 @@ describe('crewStore', () => {
 			userModifiedWorkspaceScope: false,
 			userModifiedDossierWindowMode: false,
 		});
-
-		useCrewStore.getState().setWorkspaceScope('all');
-		useCrewStore.getState().setDossierWindowMode('calendar');
-		await useCrewStore.getState().loadSettings();
-
-		expect(useCrewStore.getState().workspaceScope).toBe('all');
-		expect(useCrewStore.getState().dossierWindowMode).toBe('calendar');
-		expect(useCrewStore.getState().settings?.workspaceScope).toBe('current');
+		s().setWorkspaceScope('all');
+		s().setDossierWindowMode('calendar');
+		await s().loadSettings();
+		expect(s()).toMatchObject({ workspaceScope: 'all', dossierWindowMode: 'calendar' });
+		expect(s().settings?.workspaceScope).toBe('current');
 	});
 });

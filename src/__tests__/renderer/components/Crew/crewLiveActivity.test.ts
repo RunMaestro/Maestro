@@ -12,23 +12,21 @@ import { createMockSession } from '../../../helpers/mockSession';
 
 const T0 = 1_750_000_000_000;
 
-function makeTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: 'agent-sess-1',
-		name: 'Main Agent',
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: T0,
-		state: 'busy',
-		...overrides,
-	};
-}
+const makeTab = (overrides: Partial<AITab> = {}): AITab => ({
+	id: 'tab-1',
+	agentSessionId: 'agent-sess-1',
+	name: 'Main Agent',
+	starred: false,
+	logs: [],
+	inputValue: '',
+	stagedImages: [],
+	createdAt: T0,
+	state: 'busy',
+	...overrides,
+});
 
-function makeSession(tabs: AITab[], overrides: Partial<Session> = {}): Session {
-	return createMockSession({
+const makeSession = (tabs: AITab[], overrides: Partial<Session> = {}): Session =>
+	createMockSession({
 		id: 'sess-1',
 		name: 'Crew Core',
 		state: 'busy',
@@ -42,57 +40,72 @@ function makeSession(tabs: AITab[], overrides: Partial<Session> = {}): Session {
 		unifiedTabOrder: tabs.map((t) => ({ type: 'ai' as const, id: t.id })),
 		...overrides,
 	});
-}
 
-function makeToolLog(
+const makeToolLog = (
 	id: string,
 	timestamp: number,
 	text: string,
 	input: Record<string, unknown>,
 	opts: { status?: string; parentToolUseId?: string } = {}
-): AITab['logs'][number] {
-	return {
-		id,
-		timestamp,
-		source: 'tool',
-		text,
-		metadata: {
-			...(opts.parentToolUseId ? { parentToolUseId: opts.parentToolUseId } : {}),
-			toolState: { status: opts.status ?? 'completed', input },
-		},
-	};
-}
+): AITab['logs'][number] => ({
+	id,
+	timestamp,
+	source: 'tool',
+	text,
+	metadata: {
+		...(opts.parentToolUseId ? { parentToolUseId: opts.parentToolUseId } : {}),
+		toolState: { status: opts.status ?? 'completed', input },
+	},
+});
 
-function makeCustomProfile(id: string, displayName: string): CrewPersonaProfile {
-	return {
-		id,
-		handle: displayName,
-		displayName,
-		version: '1.0.0',
-		kind: 'specialist',
-		squad: 'build',
-		roleSummary: `${displayName} specialist`,
-		wireEnvelope: `[${id.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}-REPORT]`,
-		storeFile: `.${id}.json`,
-		skills: [id],
-		gates: ['Verified'],
-		pushbackDomain: 'domaincraft',
-		alterEgos: [{ id: `${id}-ego`, name: `${displayName} Prime` }],
-		activeAlterEgoId: `${id}-ego`,
-		avatarDataUrl: null,
-		accentColor: '0',
-		installed: true,
-		hired: true,
-		engagementStatus: 'engaged',
-		rigorLevel: 'full',
-		banterLevel: 'playful',
-		nickname: null,
-		source: 'plugin',
-	};
-}
+const makeStreamTool = (
+	id: string,
+	timestamp: number,
+	toolCallId: string,
+	name: string,
+	verb: string,
+	target: string,
+	opts: { tabId?: string; status?: 'completed' | 'running' } = {}
+): ThoughtBuffer['entries'][number] => ({
+	id,
+	timestamp,
+	...(opts.tabId ? { tabId: opts.tabId } : {}),
+	tool: {
+		name,
+		toolCallId,
+		status: opts.status ?? 'completed',
+		label: { verb, target, targetIsCode: true },
+	},
+});
 
-function makeGraphWithOwnedPaths(): CrewGraphModel {
-	const baseNode = {
+const makeCustomProfile = (id: string, displayName: string): CrewPersonaProfile => ({
+	id,
+	handle: displayName,
+	displayName,
+	version: '1.0.0',
+	kind: 'specialist',
+	squad: 'build',
+	roleSummary: `${displayName} specialist`,
+	wireEnvelope: `[${id.toUpperCase().replace(/[^A-Z0-9_]/g, '_')}-REPORT]`,
+	storeFile: `.${id}.json`,
+	skills: [id],
+	gates: ['Verified'],
+	pushbackDomain: 'domaincraft',
+	alterEgos: [{ id: `${id}-ego`, name: `${displayName} Prime` }],
+	activeAlterEgoId: `${id}-ego`,
+	avatarDataUrl: null,
+	accentColor: '0',
+	installed: true,
+	hired: true,
+	engagementStatus: 'engaged',
+	rigorLevel: 'full',
+	banterLevel: 'playful',
+	nickname: null,
+	source: 'plugin',
+});
+
+const makeGraphWithOwnedPaths = (): CrewGraphModel => {
+	const base = {
 		kind: 'worker' as const,
 		status: 'working' as const,
 		checksHandles: [] as string[],
@@ -112,15 +125,15 @@ function makeGraphWithOwnedPaths(): CrewGraphModel {
 		activePhaseLabel: 'Parallel Build',
 		atStep: null,
 		totalSteps: 2,
-		boardAuditGates: {
-			disjointOwnership: 'pass',
-			verified1to4: 'pass',
-			idempotentBoard: 'pass',
-		},
+		boardAuditGates: { disjointOwnership: 'pass', verified1to4: 'pass', idempotentBoard: 'pass' },
 		segments: [],
+		edges: [],
+		sequenceSteps: [],
+		overflowClusters: [],
+		truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
 		nodes: [
 			{
-				...baseNode,
+				...base,
 				id: 'node-neckbeard',
 				personaId: 'neckbeard',
 				displayName: 'NeckBeard',
@@ -132,7 +145,7 @@ function makeGraphWithOwnedPaths(): CrewGraphModel {
 				costUsd: 0.04,
 			},
 			{
-				...baseNode,
+				...base,
 				id: 'node-cipherpunk',
 				personaId: 'cipherpunk',
 				displayName: 'CipherPunk',
@@ -144,12 +157,8 @@ function makeGraphWithOwnedPaths(): CrewGraphModel {
 				costUsd: 0.03,
 			},
 		],
-		edges: [],
-		sequenceSteps: [],
-		overflowClusters: [],
-		truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
 	};
-}
+};
 
 describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 	it('Tier 1 (exact): attributes parentToolUseId child tools exclusively to the spawning persona with zero sibling leakage', () => {
@@ -188,9 +197,9 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 			],
 		});
 
-		const invocations = extractTabToolInvocations(tab, undefined, 1, 20);
-		const byId = new Map(invocations.map((inv) => [inv.id, inv]));
-
+		const byId = new Map(
+			extractTabToolInvocations(tab, undefined, 1, 20).map((inv) => [inv.id, inv])
+		);
 		expect(byId.get('tool-child-edge-1')).toMatchObject({
 			personaId: 'edgelord',
 			attributionConfidence: 'exact',
@@ -201,14 +210,11 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 			attributionConfidence: 'exact',
 			parentToolUseId: 'tool-task_hipster',
 		});
-
-		// Top-level coordinator command after subagent calls must NOT leak into either child persona
 		expect(byId.get('tool-top-shared')).toMatchObject({
 			personaId: null,
 			attributionConfidence: 'shared_tab',
 		});
 
-		// Roster member builder must isolate child tools per persona with zero cross-persona cloning
 		const members = buildSessionRosterMembers({
 			session: makeSession([tab]),
 			thoughtBuffers: {},
@@ -225,9 +231,6 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 	});
 
 	it('Tier 2 (exact): resolves SKILL.md reads, wire envelopes, and ownedPaths for built-in and custom personas', () => {
-		const customProfile = makeCustomProfile('cipherpunk', 'CipherPunk');
-		const graph = makeGraphWithOwnedPaths();
-
 		const tab = makeTab({
 			logs: [
 				{
@@ -253,28 +256,19 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 		});
 
 		const invocations = extractTabToolInvocations(tab, undefined, 1, 20, {
-			roster: [customProfile],
-			graph,
+			roster: [makeCustomProfile('cipherpunk', 'CipherPunk')],
+			graph: makeGraphWithOwnedPaths(),
 		});
 		const byId = new Map(invocations.map((inv) => [inv.id, inv]));
-
-		expect(byId.get('tool-owned-neckbeard')).toMatchObject({
-			personaId: 'neckbeard',
-			attributionConfidence: 'exact',
-		});
-		expect(byId.get('tool-owned-cipherpunk')).toMatchObject({
-			personaId: 'cipherpunk',
-			attributionConfidence: 'exact',
-		});
-		// Open-string custom persona SKILL.md resolves cleanly even without being pre-registered
-		expect(byId.get('tool-skill-custom')).toMatchObject({
-			personaId: 'fintech-auditor',
-			attributionConfidence: 'exact',
-		});
-		expect(byId.get('tool-wire-edgelord')).toMatchObject({
-			personaId: 'edgelord',
-			attributionConfidence: 'exact',
-		});
+		const expected: Array<[string, string]> = [
+			['tool-owned-neckbeard', 'neckbeard'],
+			['tool-owned-cipherpunk', 'cipherpunk'],
+			['tool-skill-custom', 'fintech-auditor'],
+			['tool-wire-edgelord', 'edgelord'],
+		];
+		for (const [id, personaId] of expected) {
+			expect(byId.get(id)).toMatchObject({ personaId, attributionConfidence: 'exact' });
+		}
 	});
 
 	it('Tier 3 (inferred): walks tab.logs and ThoughtBuffer chronologically for sequential persona handoffs', () => {
@@ -295,7 +289,6 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 				makeToolLog('tool-hip-edit', T0 + 500, 'Edit', { file_path: 'src/ui/Panel.tsx' }),
 			],
 		});
-
 		const buffer: ThoughtBuffer = {
 			entries: [
 				{
@@ -304,43 +297,30 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 					tabId: 'tab-handoff',
 					text: 'You are Hipster. Auditing panel layout spacing and contrast.',
 				},
-				{
-					id: 'stream-tool-hip',
-					timestamp: T0 + 600,
-					tabId: 'tab-handoff',
-					tool: {
-						name: 'Bash',
-						toolCallId: 'call_hip_2',
-						status: 'completed',
-						label: { verb: 'Running', target: 'bun run lint', targetIsCode: true },
-					},
-				},
+				makeStreamTool(
+					'stream-tool-hip',
+					T0 + 600,
+					'call_hip_2',
+					'Bash',
+					'Running',
+					'bun run lint',
+					{ tabId: 'tab-handoff' }
+				),
 			],
 			trimmed: false,
 		};
 
 		const byId = new Map(extractTabToolInvocations(tab, buffer, 1, 20).map((inv) => [inv.id, inv]));
-
-		expect(byId.get('tool-prop-1')).toMatchObject({
-			personaId: 'propellerhead',
-			attributionConfidence: 'inferred',
-		});
-		expect(byId.get('tool-nb-skill')).toMatchObject({
-			personaId: 'neckbeard',
-			attributionConfidence: 'exact',
-		});
-		expect(byId.get('tool-nb-test')).toMatchObject({
-			personaId: 'neckbeard',
-			attributionConfidence: 'inferred',
-		});
-		expect(byId.get('tool-hip-edit')).toMatchObject({
-			personaId: 'hipster',
-			attributionConfidence: 'inferred',
-		});
-		expect(byId.get('tool-call_hip_2')).toMatchObject({
-			personaId: 'hipster',
-			attributionConfidence: 'inferred',
-		});
+		const expected: Array<[string, string, 'exact' | 'inferred']> = [
+			['tool-prop-1', 'propellerhead', 'inferred'],
+			['tool-nb-skill', 'neckbeard', 'exact'],
+			['tool-nb-test', 'neckbeard', 'inferred'],
+			['tool-hip-edit', 'hipster', 'inferred'],
+			['tool-call_hip_2', 'hipster', 'inferred'],
+		];
+		for (const [id, personaId, attributionConfidence] of expected) {
+			expect(byId.get(id)).toMatchObject({ personaId, attributionConfidence });
+		}
 	});
 
 	it('Tier 4 (shared_tab): keeps personaId null on ambiguous multi-persona tabs without cloning to roster members', () => {
@@ -372,10 +352,8 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 			activeTask: null,
 			graph: null,
 		});
-		const rainmaker = members.find((m) => m.personaId === 'rainmaker');
-		const edgelord = members.find((m) => m.personaId === 'edgelord');
-		expect(rainmaker?.toolInvocations).toEqual([]);
-		expect(edgelord?.toolInvocations).toEqual([]);
+		expect(members.find((m) => m.personaId === 'rainmaker')?.toolInvocations).toEqual([]);
+		expect(members.find((m) => m.personaId === 'edgelord')?.toolInvocations).toEqual([]);
 	});
 
 	it('extractSessionUnifiedToolInvocations merges across inspectable tabs without cross-persona duplication', () => {
@@ -412,7 +390,6 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 			session: makeSession([tabA, tabB, hiddenIdleTab]),
 			thoughtBuffers: {},
 		});
-
 		expect(unified.map((u) => u.id)).toEqual(['tool-a-1', 'tool-b-1']);
 		expect(unified[0]).toMatchObject({
 			personaId: null,
@@ -438,43 +415,39 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 				makeToolLog('tool-turn-2', T0 + 5_300, 'Edit', { file_path: 'src/turn2.ts' }),
 			],
 		});
-
 		const buffer: ThoughtBuffer = {
 			entries: [
-				{
-					id: 'stream-turn-1',
-					timestamp: T0 + 4_600, // 400ms before Turn 2
-					tabId: 'tab-adjacent',
-					tool: {
-						name: 'Bash',
-						toolCallId: 'stream_t1',
-						status: 'completed',
-						label: { verb: 'Running', target: 'npm run lint', targetIsCode: true },
-					},
-				},
-				{
-					id: 'stream-turn-2',
-					timestamp: T0 + 5_400,
-					tabId: 'tab-adjacent',
-					tool: {
-						name: 'Bash',
-						toolCallId: 'stream_t2',
-						status: 'running',
-						label: { verb: 'Running', target: 'npx vitest run', targetIsCode: true },
-					},
-				},
+				makeStreamTool(
+					'stream-turn-1',
+					T0 + 4_600,
+					'stream_t1',
+					'Bash',
+					'Running',
+					'npm run lint',
+					{ tabId: 'tab-adjacent' }
+				),
+				makeStreamTool(
+					'stream-turn-2',
+					T0 + 5_400,
+					'stream_t2',
+					'Bash',
+					'Running',
+					'npx vitest run',
+					{ tabId: 'tab-adjacent', status: 'running' }
+				),
 			],
 			trimmed: false,
 		};
 
 		const session = makeSession([tab]);
 		const runs = extractSessionPromptRuns({ session, thoughtBuffers: { [session.id]: buffer } });
-
 		expect(runs).toHaveLength(2);
-		const turn1 = runs.find((r) => r.promptText === 'First prompt turn');
-		const turn2 = runs.find((r) => r.promptText === 'Second prompt turn');
-		expect(turn1?.toolInvocations.map((i) => i.id)).toEqual(['tool-turn-1', 'tool-stream_t1']);
-		expect(turn2?.toolInvocations.map((i) => i.id)).toEqual(['tool-turn-2', 'tool-stream_t2']);
+		expect(
+			runs.find((r) => r.promptText === 'First prompt turn')?.toolInvocations.map((i) => i.id)
+		).toEqual(['tool-turn-1', 'tool-stream_t1']);
+		expect(
+			runs.find((r) => r.promptText === 'Second prompt turn')?.toolInvocations.map((i) => i.id)
+		).toEqual(['tool-turn-2', 'tool-stream_t2']);
 	});
 
 	it('preserves epoch 0 timestamps without falsy coercion or dropping stream tools', () => {
@@ -489,45 +462,28 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 				{ id: 'u-later', timestamp: 5_000, source: 'user', text: 'Later prompt' },
 			],
 		});
-
 		const buffer: ThoughtBuffer = {
 			entries: [
-				{
-					id: 'stream-epoch-0',
-					timestamp: 0,
+				makeStreamTool('stream-epoch-0', 0, 'call_epoch_0', 'Grep', 'Searching', 'epochZero', {
 					tabId: 'tab-epoch-zero',
-					tool: {
-						name: 'Grep',
-						toolCallId: 'call_epoch_0',
-						status: 'completed',
-						label: { verb: 'Searching', target: 'epochZero', targetIsCode: true },
-					},
-				},
+				}),
 			],
 			trimmed: false,
 		};
 
 		const session = makeSession([tab], { state: 'idle' });
 		const runs = extractSessionPromptRuns({ session, thoughtBuffers: { [session.id]: buffer } });
-
 		const epochRun = runs.find((r) => r.promptText === 'Epoch zero prompt');
-		expect(epochRun).toBeDefined();
-		expect(epochRun!.startedAtMs).toBe(0);
-		expect(epochRun!.endedAtMs).toBe(5_000);
+		expect(epochRun).toMatchObject({ startedAtMs: 0, endedAtMs: 5_000 });
 		expect(epochRun!.toolInvocations.map((i) => i.id)).toEqual([
 			'tool-epoch-0',
 			'tool-call_epoch_0',
 		]);
 
-		// No-user-prompt live tab with thinkingStartTime === 0 also preserves 0
-		const bareZeroTab = makeTab({
-			id: 'tab-bare-zero',
-			createdAt: 777_777,
-			thinkingStartTime: 0,
-			logs: [],
-		});
 		const bareRuns = extractSessionPromptRuns({
-			session: makeSession([bareZeroTab]),
+			session: makeSession([
+				makeTab({ id: 'tab-bare-zero', createdAt: 777_777, thinkingStartTime: 0, logs: [] }),
+			]),
 			thoughtBuffers: {},
 		});
 		expect(bareRuns).toHaveLength(1);
@@ -540,38 +496,39 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 			makeToolLog('tool-old-1', T0 + 100, 'Read', { file_path: 'src/early-a.ts' }),
 			makeToolLog('tool-old-2', T0 + 200, 'Edit', { file_path: 'src/early-b.ts' }),
 			{ id: 'u-mid', timestamp: T0 + 10_000, source: 'user', text: 'Middle heavy turn' },
-		];
-
-		for (let i = 0; i < 130; i += 1) {
-			logs.push(
+			...Array.from({ length: 130 }, (_, i) =>
 				i % 2 === 0
 					? makeToolLog(`mid-log-${i}`, T0 + 10_100 + i * 10, 'Grep', { pattern: `mid_${i}` })
-					: { id: `mid-log-${i}`, timestamp: T0 + 10_100 + i * 10, source: 'ai', text: `Note ${i}` }
-			);
-		}
-
-		logs.push({ id: 'u-latest', timestamp: T0 + 50_000, source: 'user', text: 'Latest busy turn' });
-		for (let i = 0; i < 110; i += 1) {
-			logs.push(
+					: {
+							id: `mid-log-${i}`,
+							timestamp: T0 + 10_100 + i * 10,
+							source: 'ai' as const,
+							text: `Note ${i}`,
+						}
+			),
+			{ id: 'u-latest', timestamp: T0 + 50_000, source: 'user', text: 'Latest busy turn' },
+			...Array.from({ length: 110 }, (_, i) =>
 				makeToolLog(`latest-tool-${i}`, T0 + 50_100 + i * 10, 'Bash', { command: `echo step ${i}` })
-			);
-		}
+			),
+		];
 
 		const runs = extractSessionPromptRuns({
 			session: makeSession([makeTab({ id: 'tab-deep-history', logs })]),
 			thoughtBuffers: {},
 		});
-
 		expect(runs).toHaveLength(3);
-		const oldRun = runs.find((r) => r.promptText === 'Early historical prompt turn');
-		const midRun = runs.find((r) => r.promptText === 'Middle heavy turn');
-		const latestRun = runs.find((r) => r.promptText === 'Latest busy turn');
-
-		expect(oldRun?.toolInvocations.map((i) => i.id)).toEqual(['tool-old-1', 'tool-old-2']);
-		expect(midRun?.toolInvocations).toHaveLength(65);
-		expect(latestRun?.toolInvocations).toHaveLength(80);
-		expect(latestRun?.toolInvocations[0].id).toBe('latest-tool-30');
-		expect(latestRun?.toolInvocations[79].id).toBe('latest-tool-109');
+		expect(
+			runs
+				.find((r) => r.promptText === 'Early historical prompt turn')
+				?.toolInvocations.map((i) => i.id)
+		).toEqual(['tool-old-1', 'tool-old-2']);
+		expect(runs.find((r) => r.promptText === 'Middle heavy turn')?.toolInvocations).toHaveLength(
+			65
+		);
+		const latestRun = runs.find((r) => r.promptText === 'Latest busy turn')!;
+		expect(latestRun.toolInvocations).toHaveLength(80);
+		expect(latestRun.toolInvocations[0].id).toBe('latest-tool-30');
+		expect(latestRun.toolInvocations[79].id).toBe('latest-tool-109');
 	});
 
 	it('produces stable timestamp + content-hash prompt run IDs that survive log rotation and deduplicate identical turns', () => {
@@ -587,9 +544,10 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 			}),
 			thoughtBuffers: {},
 		});
-		const selectedBefore = beforeRuns.find((r) => r.promptText === 'Keep selected across rotation');
-		expect(selectedBefore).toBeDefined();
-		expect(selectedBefore!.id).not.toBe('prompt:sess-1:tab-rot:2');
+		const selectedBefore = beforeRuns.find(
+			(r) => r.promptText === 'Keep selected across rotation'
+		)!;
+		expect(selectedBefore.id).not.toBe('prompt:sess-1:tab-rot:2');
 
 		const rotatedRuns = extractSessionPromptRuns({
 			session: makeSession([makeTab({ id: 'tab-rot', state: 'idle', logs: fullLogs.slice(1) })], {
@@ -597,9 +555,12 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 			}),
 			thoughtBuffers: {},
 		});
-		const selectedAfter = rotatedRuns.find((r) => r.promptText === 'Keep selected across rotation');
-		expect(selectedAfter?.id).toBe(selectedBefore!.id);
-		expect(selectedAfter?.turnIndex).toBe(1);
+		expect(rotatedRuns.find((r) => r.promptText === 'Keep selected across rotation')).toMatchObject(
+			{
+				id: selectedBefore.id,
+				turnIndex: 1,
+			}
+		);
 
 		const duplicateRuns = extractSessionPromptRuns({
 			session: makeSession(
@@ -629,7 +590,7 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 			logs: [
 				{
 					id: 'u-idle',
-					timestamp: T0 + 20_000, // Newer timestamp than the busy background tab
+					timestamp: T0 + 20_000,
 					source: 'user',
 					text: 'Finished prompt on active tab',
 				},
@@ -659,8 +620,6 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 			thoughtBuffers: {},
 		});
 		expect(runs).toHaveLength(3);
-
-		// Live run from busyBackgroundTab sorts first even though idleActiveTab has a newer timestamp
 		expect(runs[0]).toMatchObject({
 			tabId: 'tab-bg-busy',
 			promptText: 'Currently running background task',
@@ -683,39 +642,33 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 
 		const buffer: ThoughtBuffer = {
 			entries: [
-				{
-					id: 'stream-early-slack',
-					timestamp: T0 - 1_000,
-					tabId: 'tab-perf',
-					tool: {
-						name: 'Grep',
-						toolCallId: 'call_stream_0',
-						status: 'completed',
-						label: { verb: 'Searching', target: 'turnZeroStream', targetIsCode: true },
-					},
-				},
-				{
-					id: 'stream-mid',
-					timestamp: T0 + 800 * 10_000 + 2_000,
-					tabId: 'tab-perf',
-					tool: {
-						name: 'Grep',
-						toolCallId: 'call_stream_800',
-						status: 'completed',
-						label: { verb: 'Searching', target: 'turnMidStream', targetIsCode: true },
-					},
-				},
-				{
-					id: 'stream-last',
-					timestamp: T0 + (pairCount - 1) * 10_000 + 3_000,
-					tabId: 'tab-perf',
-					tool: {
-						name: 'Grep',
-						toolCallId: 'call_stream_last',
-						status: 'running',
-						label: { verb: 'Searching', target: 'turnLastStream', targetIsCode: true },
-					},
-				},
+				makeStreamTool(
+					'stream-early-slack',
+					T0 - 1_000,
+					'call_stream_0',
+					'Grep',
+					'Searching',
+					'turnZeroStream',
+					{ tabId: 'tab-perf' }
+				),
+				makeStreamTool(
+					'stream-mid',
+					T0 + 800 * 10_000 + 2_000,
+					'call_stream_800',
+					'Grep',
+					'Searching',
+					'turnMidStream',
+					{ tabId: 'tab-perf' }
+				),
+				makeStreamTool(
+					'stream-last',
+					T0 + (pairCount - 1) * 10_000 + 3_000,
+					'call_stream_last',
+					'Grep',
+					'Searching',
+					'turnLastStream',
+					{ tabId: 'tab-perf', status: 'running' }
+				),
 			],
 			trimmed: false,
 		};
@@ -727,10 +680,8 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 			thoughtBuffers: { [session.id]: buffer },
 			maxPrompts: pairCount + 10,
 		});
-		const elapsedMs = performance.now() - startMs;
-
 		expect(runs).toHaveLength(pairCount);
-		expect(elapsedMs).toBeLessThan(1_500);
+		expect(performance.now() - startMs).toBeLessThan(1_500);
 
 		const byTurnIndex = new Map(runs.map((run) => [run.turnIndex, run]));
 		for (let i = 0; i < pairCount; i += 1) {
@@ -753,21 +704,12 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 
 		const taggedBuffer: ThoughtBuffer = {
 			entries: [
-				{
-					id: 'evt-b-1',
-					timestamp: T0 + 1000,
+				makeStreamTool('evt-b-1', T0 + 1000, 'call_b_1', 'Read', 'Reading', 'secret-from-b.ts', {
 					tabId: 'tab-b',
-					tool: {
-						name: 'Read',
-						toolCallId: 'call_b_1',
-						status: 'completed',
-						label: { verb: 'Reading', target: 'secret-from-b.ts', targetIsCode: true },
-					},
-				},
+				}),
 			],
 			trimmed: false,
 		};
-
 		expect(
 			extractSessionUnifiedToolInvocations({
 				session,
@@ -778,16 +720,14 @@ describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
 
 		const untaggedBuffer: ThoughtBuffer = {
 			entries: [
-				{
-					id: 'evt-legacy-1',
-					timestamp: T0 + 2000,
-					tool: {
-						name: 'Read',
-						toolCallId: 'call_legacy_1',
-						status: 'completed',
-						label: { verb: 'Reading', target: 'legacy-single-tab.ts', targetIsCode: true },
-					},
-				},
+				makeStreamTool(
+					'evt-legacy-1',
+					T0 + 2000,
+					'call_legacy_1',
+					'Read',
+					'Reading',
+					'legacy-single-tab.ts'
+				),
 			],
 			trimmed: false,
 		};

@@ -194,7 +194,11 @@ function computeActivePhaseLabel(nodes: readonly CrewGraphNode[]): string {
 	}
 	if (target.some((n) => n.status === 'changes_requested')) return 'Critic Loop Revision';
 	if (target.some((n) => n.status === 'in_review')) return 'Verifying Gates';
-	if (target.some((n) => n.status === 'working' || n.status === 'dispatched')) {
+	if (
+		target.some(
+			(n) => n.status === 'working' || n.status === 'dispatched' || n.status === 'verified'
+		)
+	) {
 		return 'Active Execution';
 	}
 	return 'Queued';
@@ -977,8 +981,25 @@ export function projectCrewTaskGraph(
 		}
 	}
 
-	// 6. Enforce Ingested Caps (`64` nodes / `256` edges)
+	// 6. Derive task progress and phase from the uncapped node set before applying
+	// rendered node/edge/segment caps, so 64+ worker plans with unfinished tail slices
+	// are never marked Completed / 100%.
 	const sortedAllNodes = sortNodesForDeterministicCap(Array.from(nodeMap.values()));
+	const uncappedSegmentCandidates = sortedAllNodes.filter((n) => n.kind !== 'coordinator');
+	const uncappedSegments: CrewProgressSegment[] = (
+		uncappedSegmentCandidates.length > 0 ? uncappedSegmentCandidates : sortedAllNodes
+	).map((n) => ({
+		nodeId: n.id,
+		personaId: n.personaId,
+		label: n.displayName,
+		status: n.status,
+		weight: Math.max(1, n.ownedPaths.length || 1),
+		completionPct: n.progressPct,
+	}));
+	const overallProgressPct = computeOverallProgressPct(uncappedSegments);
+	const activePhaseLabel = computeActivePhaseLabel(sortedAllNodes);
+
+	// 7. Enforce Ingested Caps (`64` nodes / `256` edges)
 	const ingestedNodes = sortedAllNodes.slice(0, MAX_INGESTED_GRAPH_NODES);
 	const ingestedNodeIds = new Set(ingestedNodes.map((n) => n.id));
 	const ingestedNodesDropped = Math.max(0, sortedAllNodes.length - ingestedNodes.length);
@@ -1069,7 +1090,7 @@ export function projectCrewTaskGraph(
 		laneCounterByLayer.set(node.layer, idx + 1);
 	}
 
-	// 8. Build Segmented Progress Bar
+	// 8. Build Rendered Segmented Progress Bar (capped to ingestedNodes)
 	const segmentCandidates = ingestedNodes.filter((n) => n.kind !== 'coordinator');
 	const segments: CrewProgressSegment[] = (
 		segmentCandidates.length > 0 ? segmentCandidates : ingestedNodes
@@ -1081,9 +1102,6 @@ export function projectCrewTaskGraph(
 		weight: Math.max(1, n.ownedPaths.length || 1),
 		completionPct: n.progressPct,
 	}));
-
-	const overallProgressPct = computeOverallProgressPct(segments);
-	const activePhaseLabel = computeActivePhaseLabel(ingestedNodes);
 
 	const rawModel: CrewGraphModel = {
 		taskId: task.taskId,

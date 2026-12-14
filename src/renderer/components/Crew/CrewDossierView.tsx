@@ -70,7 +70,13 @@ import { Modal } from '../ui/Modal';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { SkeletonBox } from '../ui/SkeletonBox';
-import { SortableTh } from '../ui/SortableTh';
+import { ChartCard } from '../UsageDashboard/primitives';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+} from '../FilePreview/shared/SimpleDataTable';
 import {
 	ChartErrorBoundary,
 	MultiLineChart,
@@ -79,7 +85,6 @@ import {
 	type StatCardDatum,
 } from '../widgets';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { useTableSort } from '../../hooks/ui/useTableSort';
 import { CrewHighlightCard } from './CrewHighlightCard';
 import { CrewKudosAwardForm } from './CrewKudosAwardForm';
 import { CrewPostureControls } from './CrewPostureControls';
@@ -132,6 +137,21 @@ export interface CrewDossierViewProps {
 }
 
 type TeammateSortKey = 'name' | 'handoffs' | 'agreement';
+type EffortSortKey = 'title' | 'project' | 'runs' | 'tokens' | 'vv';
+
+const EFFORT_TABLE_COLUMNS: readonly SimpleTableColumn[] = [
+	{ key: 'title', label: 'Effort' },
+	{ key: 'project', label: 'Project' },
+	{ key: 'runs', label: 'Runs', align: 'right' },
+	{ key: 'tokens', label: 'Tokens / Cost', align: 'right' },
+	{ key: 'vv', label: 'VV', align: 'right' },
+];
+
+const TEAMMATE_TABLE_COLUMNS: readonly SimpleTableColumn[] = [
+	{ key: 'name', label: 'Agent' },
+	{ key: 'handoffs', label: 'Shared', align: 'right' },
+	{ key: 'agreement', label: 'Pass', align: 'right' },
+];
 
 function sampleTierLabel(tier: CrewDossier['auditedMetrics']['sampleTier'], n: number): string {
 	switch (tier) {
@@ -303,12 +323,11 @@ export function CrewDossierView({
 				? fetchedTrophyState.data
 				: null;
 
-	const { sortKey, direction, isDescending, toggleSort } = useTableSort<TeammateSortKey>(
-		'handoffs',
-		{
-			defaultDirectionFor: (key) => (key === 'name' ? 'asc' : 'desc'),
-		}
-	);
+	const [teammateSort, setTeammateSort] = useState<SimpleTableSort<TeammateSortKey> | null>({
+		column: 'handoffs',
+		direction: 'desc',
+	});
+	const [effortSort, setEffortSort] = useState<SimpleTableSort<EffortSortKey> | null>(null);
 
 	// Strictly real collaborator rows from board handoffs, verifier reviews, and shared tasks
 	// (zero fabricated handoff math).
@@ -370,18 +389,35 @@ export function CrewDossierView({
 			}
 		}
 
+		if (!teammateSort) return rows;
+		const isDescending = teammateSort.direction === 'desc';
 		return rows.sort((a, b) => {
 			let diff = 0;
-			if (sortKey === 'name') {
+			if (teammateSort.column === 'name') {
 				diff = a.name.localeCompare(b.name);
-			} else if (sortKey === 'handoffs') {
+			} else if (teammateSort.column === 'handoffs') {
 				diff = a.handoffs - b.handoffs;
 			} else {
 				diff = (a.agreement ?? -1) - (b.agreement ?? -1);
 			}
 			return isDescending ? -diff : diff;
 		});
-	}, [dossier, roster, storeTasks, workspaceScope, workspaceHash, sortKey, isDescending]);
+	}, [dossier, roster, storeTasks, workspaceScope, workspaceHash, teammateSort]);
+
+	const sortedEfforts = useMemo(() => {
+		const list = dossier?.recentEfforts ?? [];
+		if (!effortSort) return list;
+		const isDescending = effortSort.direction === 'desc';
+		return [...list].sort((a, b) => {
+			let diff = 0;
+			if (effortSort.column === 'title') diff = a.title.localeCompare(b.title);
+			else if (effortSort.column === 'project') diff = a.projectName.localeCompare(b.projectName);
+			else if (effortSort.column === 'runs') diff = a.runs - b.runs;
+			else if (effortSort.column === 'tokens') diff = a.tokensTotal - b.tokensTotal;
+			else diff = a.vvProduced - b.vvProduced;
+			return isDescending ? -diff : diff;
+		});
+	}, [dossier?.recentEfforts, effortSort]);
 
 	// Loading state (zero CLS skeleton)
 	if (loading && !dossier) {
@@ -1292,115 +1328,127 @@ export function CrewDossierView({
 			{/* Sleek 2-Column Editorial Breakdown: Work & Value Delivered + Quality & Collaborators */}
 			<div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
 				{/* Left (7 cols): Value Delivered by Project / Effort + optional Trend Chart */}
-				<div
+				<ChartCard
+					theme={theme}
+					title="Work & Value Delivered"
+					headingLevel="h3"
+					headingClassName="text-xs font-semibold uppercase tracking-wide"
+					headingStyle={{ color: theme.colors.textDim }}
+					headerRight={
+						<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
+							{recentEfforts.length} effort{recentEfforts.length === 1 ? '' : 's'}
+						</span>
+					}
 					className="lg:col-span-7 rounded-xl border p-4 space-y-3"
 					style={{
 						backgroundColor: theme.colors.bgSidebar,
 						borderColor: theme.colors.border,
 					}}
-					data-testid="crew-dossier-work-delivered"
+					testId="crew-dossier-work-delivered"
 				>
-					<div className="flex items-center justify-between gap-2">
-						<h3
-							className="text-xs font-semibold uppercase tracking-wide"
-							style={{ color: theme.colors.textDim }}
-						>
-							Work &amp; Value Delivered
-						</h3>
-						<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
-							{recentEfforts.length} effort{recentEfforts.length === 1 ? '' : 's'}
-						</span>
-					</div>
-
-					{recentEfforts.length === 0 ? (
+					{sortedEfforts.length === 0 ? (
 						<div className="text-xs py-4" style={{ color: theme.colors.textDim }}>
 							No completed or active FlashMob efforts recorded for {profile.displayName} in this
 							scope yet.
 						</div>
 					) : (
 						<>
-							<ul className="divide-y" style={{ borderColor: theme.colors.border }}>
-								{(showAllEfforts ? recentEfforts : recentEfforts.slice(0, 6)).map((effort) => {
-									const isVerified = effort.status === 'verified' || effort.status === 'completed';
-									return (
-										<li
-											key={effort.effortId}
-											className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-											style={{ borderColor: theme.colors.border }}
-										>
-											<div className="min-w-0 flex-1">
-												<div className="flex items-center gap-2 min-w-0">
-													<span
-														className="text-xs font-semibold truncate"
-														style={{ color: theme.colors.textMain }}
-														title={sanitizeBoardDisplayText(effort.title)}
-													>
-														{sanitizeBoardDisplayText(effort.title)}
+							<div
+								className="rounded-lg border overflow-x-auto text-xs tabular-nums"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+								}}
+							>
+								<SimpleDataTable
+									theme={theme}
+									columns={EFFORT_TABLE_COLUMNS}
+									rows={showAllEfforts ? sortedEfforts : sortedEfforts.slice(0, 6)}
+									getRowKey={(effort) => effort.effortId}
+									sort={
+										effortSort
+											? { columnKey: effortSort.column, direction: effortSort.direction }
+											: null
+									}
+									onSortClick={(colKey) =>
+										setEffortSort((prev) => toggleSimpleTableSort(prev, colKey as EffortSortKey))
+									}
+									getCellStyle={(_effort, col) =>
+										col.key === 'project' || col.key === 'tokens'
+											? { color: theme.colors.textDim }
+											: undefined
+									}
+									renderCell={(effort, col) => {
+										const isVerified =
+											effort.status === 'verified' || effort.status === 'completed';
+										switch (col.key) {
+											case 'title':
+												return (
+													<div className="flex items-center gap-1.5 min-w-0">
+														<span
+															className="font-semibold truncate"
+															style={{ color: theme.colors.textMain }}
+															title={sanitizeBoardDisplayText(effort.title)}
+														>
+															{sanitizeBoardDisplayText(effort.title)}
+														</span>
+														<span
+															className="text-3xs px-1.5 py-0.5 rounded border shrink-0 font-medium"
+															style={{
+																backgroundColor: theme.colors.bgSidebar,
+																borderColor: isVerified ? successColor : theme.colors.border,
+																color: isVerified ? successText : theme.colors.textDim,
+															}}
+														>
+															{isVerified ? 'Verified' : 'In Progress'}
+														</span>
+													</div>
+												);
+											case 'project':
+												return (
+													<span className="text-2xs">
+														{sanitizeBoardDisplayText(effort.projectName)}
+														{effort.lastActiveAtMs > 0
+															? ` · ${formatRelativeTime(effort.lastActiveAtMs)}`
+															: ''}
 													</span>
+												);
+											case 'runs':
+												return effort.runs;
+											case 'tokens':
+												return (
+													<span className="text-2xs">
+														{effort.tokensTotal > 0
+															? `${formatTokensCompact(effort.tokensTotal)} tok`
+															: '--'}
+														{effort.costUsd !== null ? ` · ${formatCost(effort.costUsd)}` : ''}
+													</span>
+												);
+											default:
+												return (
 													<span
-														className="text-2xs px-1.5 py-0.5 rounded border shrink-0 font-medium"
+														className="font-semibold"
 														style={{
-															backgroundColor: theme.colors.bgMain,
-															borderColor: isVerified ? successColor : theme.colors.border,
-															color: isVerified ? successText : theme.colors.textDim,
+															color:
+																effort.vvProduced > 0
+																	? successText
+																	: isVerified
+																		? theme.colors.textMain
+																		: theme.colors.textDim,
 														}}
 													>
-														{isVerified ? 'Verified' : 'In Progress'}
+														{effort.vvProduced > 0
+															? `${effort.vvProduced.toFixed(1)} VV`
+															: isVerified
+																? 'Approved'
+																: 'Active'}
 													</span>
-												</div>
-												<div
-													className="text-2xs mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums"
-													style={{ color: theme.colors.textDim }}
-												>
-													<span>{sanitizeBoardDisplayText(effort.projectName)}</span>
-													<span>·</span>
-													<span>
-														{effort.runs} run{effort.runs === 1 ? '' : 's'}
-													</span>
-													{effort.tokensTotal > 0 && (
-														<>
-															<span>·</span>
-															<span>{formatTokensCompact(effort.tokensTotal)} tok</span>
-														</>
-													)}
-													{effort.costUsd !== null && (
-														<>
-															<span>·</span>
-															<span>{formatCost(effort.costUsd)}</span>
-														</>
-													)}
-													{effort.lastActiveAtMs > 0 && (
-														<>
-															<span>·</span>
-															<span>{formatRelativeTime(effort.lastActiveAtMs)}</span>
-														</>
-													)}
-												</div>
-											</div>
-											<div className="text-right shrink-0 tabular-nums">
-												<div
-													className="text-xs font-semibold"
-													style={{
-														color:
-															effort.vvProduced > 0
-																? successText
-																: isVerified
-																	? theme.colors.textMain
-																	: theme.colors.textDim,
-													}}
-												>
-													{effort.vvProduced > 0
-														? `${effort.vvProduced.toFixed(1)} VV`
-														: isVerified
-															? 'Approved'
-															: 'Active'}
-												</div>
-											</div>
-										</li>
-									);
-								})}
-							</ul>
-							{recentEfforts.length > 6 && (
+												);
+										}
+									}}
+								/>
+							</div>
+							{sortedEfforts.length > 6 && (
 								<button
 									type="button"
 									onClick={() => setShowAllEfforts((prev) => !prev)}
@@ -1410,7 +1458,7 @@ export function CrewDossierView({
 								>
 									{showAllEfforts
 										? 'Show fewer efforts'
-										: `Show all ${recentEfforts.length} efforts (+${recentEfforts.length - 6} more)`}
+										: `Show all ${sortedEfforts.length} efforts (+${sortedEfforts.length - 6} more)`}
 								</button>
 							)}
 						</>
@@ -1453,10 +1501,23 @@ export function CrewDossierView({
 							</ChartErrorBoundary>
 						</div>
 					)}
-				</div>
+				</ChartCard>
 
 				{/* Right (5 cols): Gate Quality, Turn Speed & Real Collaborators */}
-				<div
+				<ChartCard
+					theme={theme}
+					title="Gate Quality & Speed"
+					headingLevel="h3"
+					headingClassName="text-xs font-semibold uppercase tracking-wide"
+					headingStyle={{ color: theme.colors.textDim }}
+					headerRight={
+						m.avgReviewRounds !== null ? (
+							<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
+								Avg {m.avgReviewRounds.toFixed(1)} review round
+								{m.avgReviewRounds === 1 ? '' : 's'}
+							</span>
+						) : undefined
+					}
 					className="lg:col-span-5 rounded-xl border p-4 space-y-3.5"
 					style={{
 						backgroundColor: theme.colors.bgSidebar,
@@ -1464,20 +1525,6 @@ export function CrewDossierView({
 					}}
 				>
 					<div className="space-y-2.5">
-						<div className="flex items-center justify-between gap-2">
-							<h3
-								className="text-xs font-semibold uppercase tracking-wide"
-								style={{ color: theme.colors.textDim }}
-							>
-								Gate Quality &amp; Speed
-							</h3>
-							{m.avgReviewRounds !== null && (
-								<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
-									Avg {m.avgReviewRounds.toFixed(1)} review round
-									{m.avgReviewRounds === 1 ? '' : 's'}
-								</span>
-							)}
-						</div>
 						<ChartErrorBoundary theme={theme} chartName="First-Pass Gate Split">
 							<SuccessFailureWidget
 								theme={theme}
@@ -1547,64 +1594,65 @@ export function CrewDossierView({
 							</div>
 						) : (
 							<>
-								<table className="w-full text-left border-collapse text-xs">
-									<thead>
-										<tr className="border-b" style={{ borderColor: theme.colors.border }}>
-											<SortableTh
-												columnKey="name"
-												label="Agent"
-												sortKey={sortKey}
-												direction={direction}
-												onSort={toggleSort}
-												theme={theme}
-												className="py-1 pr-2"
-											/>
-											<SortableTh
-												columnKey="handoffs"
-												label="Shared"
-												sortKey={sortKey}
-												direction={direction}
-												onSort={toggleSort}
-												theme={theme}
-												align="right"
-												className="py-1 px-2"
-											/>
-											<SortableTh
-												columnKey="agreement"
-												label="Pass"
-												sortKey={sortKey}
-												direction={direction}
-												onSort={toggleSort}
-												theme={theme}
-												align="right"
-												className="py-1 pl-2"
-											/>
-										</tr>
-									</thead>
-									<tbody>
-										{(showAllTeammates ? teammates : teammates.slice(0, 5)).map((tm) => (
-											<tr
-												key={tm.personaId}
-												tabIndex={0}
-												role="button"
-												className="border-b last:border-b-0 cursor-pointer hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-												style={{
-													borderColor: theme.colors.border,
-													outlineColor: theme.colors.accent,
-												}}
-												onClick={() => onSelectTeammate?.(tm.personaId)}
-												onKeyDown={(e) => {
-													if (e.key === 'Enter' || e.key === ' ') {
-														e.preventDefault();
-														onSelectTeammate?.(tm.personaId);
-													}
-												}}
-											>
-												<td
-													className="py-1.5 pr-2 font-medium"
-													style={{ color: theme.colors.textMain }}
-												>
-													<span className="inline-flex items-center gap-1.5">
+								<div
+									className="rounded-lg border overflow-x-auto text-xs tabular-nums"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+									}}
+									onKeyDown={(e) => {
+										if (
+											(e.key !== 'Enter' && e.key !== ' ') ||
+											(e.target as HTMLElement).tagName === 'BUTTON'
+										) {
+											return;
+										}
+										const tr = (e.target as HTMLElement).closest('tbody tr');
+										const pid =
+											tr?.querySelector<HTMLElement>('[data-crew-teammate-id]')?.dataset
+												.crewTeammateId;
+										if (pid) {
+											e.preventDefault();
+											onSelectTeammate?.(pid);
+										}
+									}}
+								>
+									<SimpleDataTable
+										theme={theme}
+										columns={TEAMMATE_TABLE_COLUMNS}
+										rows={showAllTeammates ? teammates : teammates.slice(0, 5)}
+										getRowKey={(tm) => tm.personaId}
+										sort={
+											teammateSort
+												? { columnKey: teammateSort.column, direction: teammateSort.direction }
+												: null
+										}
+										onSortClick={(colKey) =>
+											setTeammateSort((prev) =>
+												toggleSimpleTableSort(prev, colKey as TeammateSortKey)
+											)
+										}
+										rowCursor="pointer"
+										onRowClick={(tm) => onSelectTeammate?.(tm.personaId)}
+										getCellStyle={(_tm, col) =>
+											col.key !== 'name' ? { color: theme.colors.textDim } : undefined
+										}
+										renderCell={(tm, col) => {
+											if (col.key === 'name') {
+												return (
+													<button
+														type="button"
+														data-crew-teammate-id={tm.personaId}
+														onClick={(e) => {
+															e.stopPropagation();
+															onSelectTeammate?.(tm.personaId);
+														}}
+														className="inline-flex items-center gap-1.5 font-medium text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+														style={{
+															color: theme.colors.textMain,
+															outlineColor: theme.colors.accent,
+														}}
+													>
 														<CrewAvatar
 															profile={{
 																id: tm.personaId,
@@ -1617,24 +1665,14 @@ export function CrewDossierView({
 															size={18}
 														/>
 														<span className="truncate">{tm.name}</span>
-													</span>
-												</td>
-												<td
-													className="py-1.5 px-2 text-right tabular-nums"
-													style={{ color: theme.colors.textDim }}
-												>
-													{tm.handoffs}
-												</td>
-												<td
-													className="py-1.5 pl-2 text-right tabular-nums"
-													style={{ color: theme.colors.textDim }}
-												>
-													{tm.agreement !== null ? `${tm.agreement}%` : '--'}
-												</td>
-											</tr>
-										))}
-									</tbody>
-								</table>
+													</button>
+												);
+											}
+											if (col.key === 'handoffs') return tm.handoffs;
+											return tm.agreement !== null ? `${tm.agreement}%` : '--';
+										}}
+									/>
+								</div>
 								{teammates.length > 5 && (
 									<button
 										type="button"
@@ -1651,7 +1689,7 @@ export function CrewDossierView({
 							</>
 						)}
 					</div>
-				</div>
+				</ChartCard>
 			</div>
 
 			{/* Evidence-Grounded Trophy Case (strictly audited Tier A receipts; above Non-VV wall) */}

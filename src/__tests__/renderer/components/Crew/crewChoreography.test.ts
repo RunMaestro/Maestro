@@ -29,22 +29,20 @@ import { resetStore } from '../../../helpers/resetStores';
 
 const T0 = 1_750_000_000_000;
 
-function makeTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: 'Main Agent',
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: T0,
-		state: 'idle',
-		...overrides,
-	};
-}
+const makeTab = (overrides: Partial<AITab> = {}): AITab => ({
+	id: 'tab-1',
+	agentSessionId: null,
+	name: 'Main Agent',
+	starred: false,
+	logs: [],
+	inputValue: '',
+	stagedImages: [],
+	createdAt: T0,
+	state: 'idle',
+	...overrides,
+});
 
-function makeSession(overrides: Partial<Session> = {}): Session {
+const makeSession = (overrides: Partial<Session> = {}): Session => {
 	const defaultTab = makeTab();
 	return createMockSession({
 		id: 'sess-1',
@@ -57,58 +55,54 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 		activeTabId: defaultTab.id,
 		...overrides,
 	});
-}
+};
 
-function makeToolLog(
+const makeToolLog = (
 	id: string,
 	timestamp: number,
 	text: string,
 	input: Record<string, unknown>,
 	opts: { status?: string; parentToolUseId?: string } = {}
-): AITab['logs'][number] {
-	return {
-		id,
-		timestamp,
-		source: 'tool',
-		text,
-		metadata: {
-			...(opts.parentToolUseId ? { parentToolUseId: opts.parentToolUseId } : {}),
-			toolState: { status: opts.status ?? 'completed', input },
-		},
-	};
-}
+): AITab['logs'][number] => ({
+	id,
+	timestamp,
+	source: 'tool',
+	text,
+	metadata: {
+		...(opts.parentToolUseId ? { parentToolUseId: opts.parentToolUseId } : {}),
+		toolState: { status: opts.status ?? 'completed', input },
+	},
+});
 
-function makeNode(
+const makeNode = (
 	id: string,
 	personaId: string | null,
 	role: string,
 	overrides: Partial<CrewGraphNode> = {}
-): CrewGraphNode {
-	return {
-		id,
-		personaId,
-		displayName: personaId ?? id,
-		role,
-		kind: 'worker',
-		status: 'working',
-		progressPct: 50,
-		ownedPaths: [],
-		checksHandles: [],
-		waveNumber: 2,
-		layer: 1,
-		laneIndex: 0,
-		tokensTotal: 0,
-		costUsd: null,
-		vvProduced: 0,
-		reviewRounds: 0,
-		maxReviewRounds: 3,
-		lastActivityAtMs: null,
-		clusterId: null,
-		...overrides,
-	};
-}
+): CrewGraphNode => ({
+	id,
+	personaId,
+	displayName: personaId ?? id,
+	role,
+	kind: 'worker',
+	status: 'working',
+	progressPct: 50,
+	ownedPaths: [],
+	checksHandles: [],
+	waveNumber: 2,
+	layer: 1,
+	laneIndex: 0,
+	tokensTotal: 0,
+	costUsd: null,
+	vvProduced: 0,
+	reviewRounds: 0,
+	maxReviewRounds: 3,
+	lastActivityAtMs: null,
+	clusterId: null,
+	...overrides,
+});
 
-function makeStep(
+const makeStep = (
 	stepIndex: number,
 	postNumber: number,
 	fromNodeId: string,
@@ -116,51 +110,54 @@ function makeStep(
 	kind: CrewSequenceStep['kind'],
 	summary: string,
 	overrides: Partial<CrewSequenceStep> = {}
-): CrewSequenceStep {
-	return {
-		stepIndex,
-		postNumber,
-		fromNodeId,
-		toNodeId,
-		kind,
-		wireTag: null,
-		summary,
-		verdict: 'info',
-		timestampMs: null,
-		latencyMs: null,
-		...overrides,
-	};
-}
+): CrewSequenceStep => ({
+	stepIndex,
+	postNumber,
+	fromNodeId,
+	toNodeId,
+	kind,
+	wireTag: null,
+	summary,
+	verdict: 'info',
+	timestampMs: null,
+	latencyMs: null,
+	...overrides,
+});
 
-function makeGraph(
+const makeGraph = (
 	taskId: string,
 	nodes: CrewGraphNode[],
 	sequenceSteps: CrewSequenceStep[] = [],
 	overrides: Partial<CrewGraphModel> = {}
-): CrewGraphModel {
-	return {
-		taskId,
-		revision: 1,
-		generatedAtMs: T0,
-		overallProgressPct: 50,
-		activePhaseLabel: 'Wave 2',
-		atStep: null,
-		totalSteps: sequenceSteps.length,
-		boardAuditGates: {
-			disjointOwnership: 'pass',
-			verified1to4: 'pass',
-			idempotentBoard: 'pass',
-		},
-		segments: [],
-		nodes,
-		edges: [],
-		sequenceSteps,
-		overflowClusters: [],
-		truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
-		boardParseWarning: null,
+): CrewGraphModel => ({
+	taskId,
+	revision: 1,
+	generatedAtMs: T0,
+	overallProgressPct: 50,
+	activePhaseLabel: 'Wave 2',
+	atStep: null,
+	totalSteps: sequenceSteps.length,
+	boardAuditGates: { disjointOwnership: 'pass', verified1to4: 'pass', idempotentBoard: 'pass' },
+	segments: [],
+	nodes,
+	edges: [],
+	sequenceSteps,
+	overflowClusters: [],
+	truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+	boardParseWarning: null,
+	...overrides,
+});
+
+const buildModel = (overrides: Partial<Parameters<typeof buildCrewChoreographyModel>[0]> = {}) =>
+	buildCrewChoreographyModel({
+		session: null,
+		allSessions: [],
+		thoughtBuffers: {},
+		roster: buildSampleCrewRoster(),
+		activeTask: null,
+		graph: null,
 		...overrides,
-	};
-}
+	});
 
 describe('crewChoreography view-model & crewStore layout preference (TX-02-01)', () => {
 	beforeEach(() => {
@@ -179,7 +176,6 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			expect(readStoredTxVisualLayout()).toBe(layout);
 		}
 
-		// Corrupted / unknown localStorage value falls back safely to 'score'
 		window.localStorage.setItem(CREW_TX_VISUAL_LAYOUT_KEY, 'neon-slop-invalid');
 		expect(readStoredTxVisualLayout()).toBe('score');
 
@@ -190,16 +186,7 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 	});
 
 	it('(a) degrades cleanly to N=0 empty mode even when standby roster profiles exist', () => {
-		const model = buildCrewChoreographyModel({
-			session: null,
-			allSessions: [],
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
-			activeTask: null,
-			graph: null,
-		});
-
-		expect(model).toMatchObject({
+		expect(buildModel()).toMatchObject({
 			mode: 'empty',
 			participants: [],
 			slices: [],
@@ -235,16 +222,14 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			aiTabs: [tab],
 			activeTabId: tab.id,
 		});
+		const model = buildModel({ session, allSessions: undefined });
 
-		const model = buildCrewChoreographyModel({
-			session,
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
-			activeTask: null,
-			graph: null,
+		expect(model).toMatchObject({
+			mode: 'solo',
+			hasTokenOrVvMetrics: false,
+			totalTokens: 0,
+			totalVvProduced: 0,
 		});
-
-		expect(model.mode).toBe('solo');
 		expect(model.missionTitle).toContain('Fix retry jitter in webhook worker');
 		expect(model.participants).toHaveLength(1);
 		expect(model.participants[0]).toMatchObject({ id: 'tab:tab-solo', actionCount: 2 });
@@ -256,18 +241,10 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 		expect(model.beats[1].status).toBe('running');
 		expect(model.workloadShares).toHaveLength(1);
 		expect(model.workloadShares[0].actionPct).toBe(100);
-		// No fabricated tokens or VV when tab usageStats is absent
-		expect(model.hasTokenOrVvMetrics).toBe(false);
-		expect(model.totalTokens).toBe(0);
-		expect(model.totalVvProduced).toBe(0);
 	});
 
 	it('(c) builds rich multi-act FlashMob from Sample Run with pushback, revision, verification, and honest workload shares', () => {
-		const model = buildCrewChoreographyModel({
-			session: null,
-			allSessions: [],
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
+		const model = buildModel({
 			activeTask: buildSampleCrewTask(),
 			graph: buildSampleCrewGraph(null),
 		});
@@ -280,21 +257,24 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			pushbackCount: 1,
 			totalSliceCount: 3,
 			verifiedSliceCount: 3,
+			totalActionCount: 13,
+			hasTokenOrVvMetrics: true,
 		});
 		expect(model.beats).toHaveLength(14);
 		expect(model.slices.map((s) => s.id)).toEqual(['S1', 'S2', 'S3']);
 		expect(model.slices.every((s) => s.status === 'shipped')).toBe(true);
 
 		const phases = model.beats.map((b) => b.phase);
-		expect(phases[0]).toBe('intake');
-		expect(phases[1]).toBe('discuss');
-		expect(phases[2]).toBe('discuss');
-		expect(phases[3]).toBe('slice');
-		expect(phases.slice(4, 7)).toEqual(['handoff', 'handoff', 'handoff']);
-		expect(phases[10]).toBe('pushback');
-		expect(phases[11]).toBe('execute');
-		expect(phases[12]).toBe('review');
-		expect(phases[13]).toBe('verified');
+		expect(phases.slice(0, 7)).toEqual([
+			'intake',
+			'discuss',
+			'discuss',
+			'slice',
+			'handoff',
+			'handoff',
+			'handoff',
+		]);
+		expect(phases.slice(10, 14)).toEqual(['pushback', 'execute', 'review', 'verified']);
 
 		expect(model.beats[10]).toMatchObject({
 			fromPersonaId: 'edgelord',
@@ -303,18 +283,19 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			isHandoff: true,
 		});
 		expect(model.beats[10].sequenceStep?.postNumber).toBe(11);
-
-		// Workload shares exclude the human sponsor beat (#1), leaving 13 Crew actions
-		expect(model.totalActionCount).toBe(13);
-		expect(model.hasTokenOrVvMetrics).toBe(true);
 		expect(model.totalTokens).toBeGreaterThan(0);
 		expect(model.totalVvProduced).toBeGreaterThan(0);
-		const shareByPersona = new Map(model.workloadShares.map((s) => [s.personaId, s]));
-		expect(shareByPersona.get('headhoncho')?.actionCount).toBe(4);
-		expect(shareByPersona.get('edgelord')?.actionCount).toBe(3);
-		expect(shareByPersona.get('neckbeard')?.actionCount).toBe(2);
-		expect(shareByPersona.get('hipster')?.actionCount).toBe(1);
-		expect(shareByPersona.get('measureup')?.actionCount).toBe(1);
+
+		const shareByPersona = Object.fromEntries(
+			model.workloadShares.map((s) => [s.personaId, s.actionCount])
+		);
+		expect(shareByPersona).toMatchObject({
+			headhoncho: 4,
+			edgelord: 3,
+			neckbeard: 2,
+			hipster: 1,
+			measureup: 1,
+		});
 	});
 
 	it('(d) caps foreground overview participants at 9 and surfaces overflowCount for N=12 personas', () => {
@@ -331,13 +312,8 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 				tokensTotal: 1000 * (i + 1),
 			})
 		);
-
-		const model = buildCrewChoreographyModel({
-			session: null,
-			allSessions: [],
-			thoughtBuffers: {},
+		const model = buildModel({
 			roster: [],
-			activeTask: null,
 			graph: makeGraph('large-mob', nodes, [], { overallProgressPct: 45 }),
 		});
 
@@ -346,7 +322,6 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 		expect(model.participants).toHaveLength(CREW_CHOREOGRAPHY_OVERVIEW_CAP);
 		expect(model.overflowParticipants).toHaveLength(3);
 		expect(model.overflowCount).toBe(3);
-		// Active workers sort ahead of verified and queued nodes
 		expect(model.participants.slice(0, 3).every((p) => p.isActive)).toBe(true);
 		expect(model.overflowParticipants.every((p) => !p.isActive)).toBe(true);
 	});
@@ -369,8 +344,6 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			aiTabs: [tab],
 			activeTabId: tab.id,
 		});
-
-		// Deliberately pass out-of-order board steps with timestampMs: null
 		const graph = makeGraph(
 			'timeless-board',
 			[
@@ -402,13 +375,7 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			{ generatedAtMs: t0, activePhaseLabel: 'Build' }
 		);
 
-		const model = buildCrewChoreographyModel({
-			session,
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
-			activeTask: null,
-			graph,
-		});
+		const model = buildModel({ session, allSessions: undefined, graph });
 
 		expect(model.beats).toHaveLength(5);
 		expect(model.beats.slice(0, 3).map((b) => b.postNumber)).toEqual([1, 2, 3]);
@@ -420,15 +387,10 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 	});
 
 	it('(f) slices participants, slice statuses, and workload distribution accurately via sliceChoreographyAtBeat', () => {
-		const fullModel = buildCrewChoreographyModel({
-			session: null,
-			allSessions: [],
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
+		const fullModel = buildModel({
 			activeTask: buildSampleCrewTask(),
 			graph: buildSampleCrewGraph(null),
 		});
-
 		expect(sliceChoreographyAtBeat(fullModel, null)).toBe(fullModel);
 
 		const at1 = sliceChoreographyAtBeat(fullModel, 1);
@@ -472,7 +434,6 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 		expect(at14.currentAct).toBe(6);
 		expect(at14.slices.every((s) => s.status === 'shipped')).toBe(true);
 
-		// Immutability check
 		expect(fullModel.beats).toHaveLength(14);
 		expect(fullModel.replayBeatCount).toBeNull();
 	});
@@ -562,20 +523,15 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 				{ overallProgressPct: 100, activePhaseLabel: 'Verified', totalSteps: 1 }
 			);
 
-		// Case 1: PaceMaker NOT on team -> Monitor role folds onto Coordinator (RainMaker)
-		const modelNoPaceMaker = buildCrewChoreographyModel({
+		const modelNoPaceMaker = buildModel({
 			session,
 			allSessions: [session],
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
-			activeTask: null,
 			graph: makeMonitorGraph(false),
 		});
 		const ids1 = modelNoPaceMaker.allParticipants.map((p) => p.id);
-		expect(ids1).not.toContain('node:monitor');
-		expect(ids1).not.toContain('monitor');
-		expect(ids1).not.toContain('all');
-		expect(ids1).not.toContain('tab:tab-analyze');
+		for (const forbidden of ['node:monitor', 'monitor', 'all', 'tab:tab-analyze']) {
+			expect(ids1).not.toContain(forbidden);
+		}
 		expect(modelNoPaceMaker.allParticipants.some((p) => p.mono === 'MO')).toBe(false);
 		expect(
 			modelNoPaceMaker.allParticipants.some((p) => p.displayName.toLowerCase() === 'all')
@@ -589,13 +545,9 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 		expect(modelNoPaceMaker.beats[0]?.toParticipantId).toBeNull();
 		expect(modelNoPaceMaker.beats[1]?.fromParticipantId).toBe('rainmaker');
 
-		// Case 2: PaceMaker IS on team -> Monitor role folds onto PaceMaker
-		const modelWithPaceMaker = buildCrewChoreographyModel({
+		const modelWithPaceMaker = buildModel({
 			session,
 			allSessions: [session],
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
-			activeTask: null,
 			graph: makeMonitorGraph(true),
 		});
 		expect(modelWithPaceMaker.allParticipants.map((p) => p.id)).not.toContain('node:monitor');
@@ -648,15 +600,7 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			],
 			{ overallProgressPct: 80, activePhaseLabel: 'Active Execution' }
 		);
-
-		const model = buildCrewChoreographyModel({
-			session: null,
-			allSessions: [],
-			thoughtBuffers: {},
-			roster: buildSampleCrewRoster(),
-			activeTask: null,
-			graph,
-		});
+		const model = buildModel({ graph });
 
 		for (const b of model.beats) {
 			expect(b.detail).not.toMatch(/\bYou are\b/i);
@@ -719,7 +663,6 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			aiTabs: [tab],
 			activeTabId: tab.id,
 		});
-
 		const roster = buildSampleCrewRoster();
 		const promptRuns = extractSessionPromptRuns({
 			session,
@@ -728,19 +671,11 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			roster,
 			graph: null,
 		});
+
 		expect(promptRuns).toHaveLength(1);
 		expect(promptRuns[0].verifierPersonaIds).toContain('propellerhead');
 
-		const model = buildCrewChoreographyModel({
-			session,
-			allSessions: [session],
-			thoughtBuffers: {},
-			roster,
-			activeTask: null,
-			graph: null,
-			promptRun: promptRuns[0],
-		});
-
+		const model = buildModel({ session, allSessions: [session], roster, promptRun: promptRuns[0] });
 		expect(model.allParticipants.find((p) => p.id === 'headhoncho')?.isCoordinator).toBe(true);
 		expect(model.allParticipants.find((p) => p.id === 'propellerhead')).toMatchObject({
 			isCoordinator: false,
@@ -749,7 +684,6 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 		expect(
 			model.allParticipants.some((p) => /analyze/i.test(p.displayName) || p.id.startsWith('tab:'))
 		).toBe(false);
-
 		expect(model.beats.find((b) => b.detail.includes('CAPCLOUD-SPEC.md'))?.fromParticipantId).toBe(
 			'headhoncho'
 		);
@@ -781,15 +715,7 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 				],
 				{ overallProgressPct: 40 }
 			);
-
-			const model = buildCrewChoreographyModel({
-				session: null,
-				allSessions: [],
-				thoughtBuffers: {},
-				roster: [],
-				activeTask: null,
-				graph,
-			});
+			const model = buildModel({ roster: [], graph });
 
 			const sliceIds = model.slices.map((s) => s.id);
 			expect(new Set(sliceIds).size).toBe(3);
@@ -799,7 +725,6 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			expect(byOwner.get('domaincraft-beta')?.parentSliceId).toBe('S1');
 			expect(byOwner.get('domaincraft-gamma')?.parentSliceId).toBe('S1.1');
 
-			// Verify ancestor chains are strictly acyclic
 			const byId = new Map(model.slices.map((s) => [s.id, s]));
 			for (const sl of model.slices) {
 				const seen = new Set<string>();
@@ -835,15 +760,7 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 				],
 				[makeStep(0, 1, 'w-parent', 'w-imp-1', 'handoff', 'Sub-delegated extra engine work')]
 			);
-
-			const model = buildCrewChoreographyModel({
-				session: null,
-				allSessions: [],
-				thoughtBuffers: {},
-				roster: buildSampleCrewRoster(),
-				activeTask: null,
-				graph,
-			});
+			const model = buildModel({ graph });
 
 			const ids = model.slices.map((s) => s.id);
 			expect(new Set(ids).size).toBe(4);
@@ -910,45 +827,33 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			const focusedRun = promptRuns.find((r) => r.tabId === 'tab-focused');
 			expect(focusedRun).toBeDefined();
 
-			const model = buildCrewChoreographyModel({
+			const model = buildModel({
 				session,
 				allSessions: [session, otherSession],
-				thoughtBuffers: {},
-				roster: buildSampleCrewRoster(),
-				activeTask: null,
-				graph: null,
 				promptRun: focusedRun!,
 				nowMs: T0 + 5_000,
 			});
-
 			expect(model.allParticipants.map((p) => p.id)).toEqual(['tab:tab-focused']);
 			expect(model.mode).toBe('solo');
 		});
 
 		it('guards NaN and non-finite beatIndex in sliceChoreographyAtBeat and computes holderParticipantId on beat-N fast path', () => {
-			const fullModel = buildCrewChoreographyModel({
-				session: null,
-				allSessions: [],
-				thoughtBuffers: {},
-				roster: buildSampleCrewRoster(),
+			const fullModel = buildModel({
 				activeTask: buildSampleCrewTask(),
 				graph: buildSampleCrewGraph(null),
 			});
 
-			const atNaN = sliceChoreographyAtBeat(fullModel, Number.NaN);
-			expect(atNaN.beats).toHaveLength(fullModel.beats.length);
-			expect(atNaN.replayBeatCount).toBe(fullModel.beats.length);
-			expect(atNaN.activeBeat).not.toBeNull();
-			expect(atNaN.slices.every((s) => s.holderParticipantId === 'pedestal')).toBe(true);
+			for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+				const sliced = sliceChoreographyAtBeat(fullModel, bad);
+				expect(sliced.beats).toHaveLength(fullModel.beats.length);
+				expect(sliced.replayBeatCount).toBe(fullModel.beats.length);
+				expect(sliced.activeBeat).not.toBeNull();
+				expect(sliced.slices.every((s) => s.holderParticipantId === 'pedestal')).toBe(true);
+			}
 
 			const atNegInf = sliceChoreographyAtBeat(fullModel, Number.NEGATIVE_INFINITY);
 			expect(atNegInf.beats).toHaveLength(1);
 			expect(atNegInf.replayBeatCount).toBe(1);
-
-			const atPosInf = sliceChoreographyAtBeat(fullModel, Number.POSITIVE_INFINITY);
-			expect(atPosInf.beats).toHaveLength(fullModel.beats.length);
-			expect(atPosInf.replayBeatCount).toBe(fullModel.beats.length);
-			expect(atPosInf.slices.every((s) => s.holderParticipantId === 'pedestal')).toBe(true);
 
 			const inProgressGraph = makeGraph(
 				'in-progress-holder',
@@ -970,14 +875,7 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 				],
 				{ overallProgressPct: 40, totalSteps: 2 }
 			);
-			const inProgressModel = buildCrewChoreographyModel({
-				session: null,
-				allSessions: [],
-				thoughtBuffers: {},
-				roster: buildSampleCrewRoster(),
-				activeTask: null,
-				graph: inProgressGraph,
-			});
+			const inProgressModel = buildModel({ graph: inProgressGraph });
 			const atHead = sliceChoreographyAtBeat(inProgressModel, inProgressModel.beats.length);
 			expect(atHead.replayBeatCount).toBe(inProgressModel.beats.length);
 			expect(atHead.slices.find((s) => s.id === 'S1')?.holderParticipantId).toBe('neckbeard');
@@ -1043,17 +941,13 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 			});
 			expect(runs).toHaveLength(1);
 
-			const model = buildCrewChoreographyModel({
+			const model = buildModel({
 				session,
 				allSessions: [session],
-				thoughtBuffers: {},
 				roster,
-				activeTask: null,
-				graph: null,
 				promptRun: runs[0],
 				nowMs: T0 + 4_000,
 			});
-
 			expect(model.slices.find((s) => s.ownerPersonaId === 'neckbeard')?.id).toBe('S1');
 			expect(model.slices.find((s) => s.ownerPersonaId === 'hipster')).toMatchObject({
 				id: 'S1.1',
@@ -1070,97 +964,95 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 				verifierPersonaId: 'edgelord',
 			});
 
-			// Nested spawn dispatches must preserve NeckBeard as spawner (NEVER overwritten with HeadHoncho)
-			expect(
-				model.beats.find((b) => b.phase === 'handoff' && b.toParticipantId === 'hipster')
-			).toMatchObject({
-				fromParticipantId: 'neckbeard',
-				fromPersonaId: 'neckbeard',
-				sliceId: 'S1.1',
-			});
-			expect(
-				model.beats.find((b) => b.phase === 'handoff' && b.toParticipantId === 'edgelord')
-			).toMatchObject({
-				fromParticipantId: 'neckbeard',
-				fromPersonaId: 'neckbeard',
-				sliceId: 'S1.2',
-			});
+			for (const [to, sliceId] of [
+				['hipster', 'S1.1'],
+				['edgelord', 'S1.2'],
+			] as const) {
+				expect(
+					model.beats.find((b) => b.phase === 'handoff' && b.toParticipantId === to)
+				).toMatchObject({
+					fromParticipantId: 'neckbeard',
+					fromPersonaId: 'neckbeard',
+					sliceId,
+				});
+			}
 		});
 
 		it('evaluates isBoardHistorical accurately across null task, failed task, and cross-session tasks', () => {
 			const graph = buildSampleCrewGraph(null);
 			const baseTask = buildSampleCrewTask();
-			const activeSession = makeSession({
+			const session = makeSession({
 				id: 'sess-current',
 				cwd: '/Users/dev/current-repo',
 				fullPath: '/Users/dev/current-repo',
 			});
 
-			expect(isBoardHistorical({ graph: null, activeTask: null, session: activeSession })).toBe(
-				false
-			);
-			expect(
-				isBoardHistorical({
-					graph: { ...graph, sequenceSteps: [] },
-					activeTask: null,
-					session: activeSession,
-				})
-			).toBe(false);
-			expect(isBoardHistorical({ graph, activeTask: null, session: activeSession })).toBe(true);
-			expect(
-				isBoardHistorical({
-					graph,
-					activeTask: {
-						...baseTask,
-						taskId: graph.taskId,
-						status: 'failed',
-						endedAtMs: null,
-						maestroSessionId: activeSession.id,
+			const cases: Array<[Parameters<typeof isBoardHistorical>[0], boolean]> = [
+				[{ graph: null, activeTask: null, session }, false],
+				[{ graph: { ...graph, sequenceSteps: [] }, activeTask: null, session }, false],
+				[{ graph, activeTask: null, session }, true],
+				[
+					{
+						graph,
+						activeTask: {
+							...baseTask,
+							taskId: graph.taskId,
+							status: 'failed',
+							endedAtMs: null,
+							maestroSessionId: session.id,
+						},
+						session,
 					},
-					session: activeSession,
-				})
-			).toBe(true);
-			expect(
-				isBoardHistorical({
-					graph,
-					activeTask: {
-						...baseTask,
-						taskId: graph.taskId,
-						status: 'running',
-						endedAtMs: null,
-						maestroSessionId: 'sess-other',
+					true,
+				],
+				[
+					{
+						graph,
+						activeTask: {
+							...baseTask,
+							taskId: graph.taskId,
+							status: 'running',
+							endedAtMs: null,
+							maestroSessionId: 'sess-other',
+						},
+						session,
 					},
-					session: activeSession,
-				})
-			).toBe(true);
-			expect(
-				isBoardHistorical({
-					graph,
-					activeTask: {
-						...baseTask,
-						taskId: graph.taskId,
-						provenance: 'flashmob_telemetry',
-						workspaceLabel: 'different-repo',
-						status: 'running',
-						endedAtMs: null,
-						maestroSessionId: null,
+					true,
+				],
+				[
+					{
+						graph,
+						activeTask: {
+							...baseTask,
+							taskId: graph.taskId,
+							provenance: 'flashmob_telemetry',
+							workspaceLabel: 'different-repo',
+							status: 'running',
+							endedAtMs: null,
+							maestroSessionId: null,
+						},
+						session,
 					},
-					session: activeSession,
-				})
-			).toBe(true);
-			expect(
-				isBoardHistorical({
-					graph,
-					activeTask: {
-						...baseTask,
-						taskId: graph.taskId,
-						status: 'running',
-						endedAtMs: null,
-						maestroSessionId: activeSession.id,
+					true,
+				],
+				[
+					{
+						graph,
+						activeTask: {
+							...baseTask,
+							taskId: graph.taskId,
+							status: 'running',
+							endedAtMs: null,
+							maestroSessionId: session.id,
+						},
+						session,
 					},
-					session: activeSession,
-				})
-			).toBe(false);
+					false,
+				],
+			];
+			for (const [input, expected] of cases) {
+				expect(isBoardHistorical(input)).toBe(expected);
+			}
 		});
 
 		it('uses injected nowMs clock without calling Date.now() and preserves timestamp === 0 on intake beats', () => {
@@ -1189,13 +1081,10 @@ describe('crewChoreography view-model & crewStore layout preference (TX-02-01)',
 				dateNowSpy.mockClear();
 
 				const injectedNow = T0 + 123_456;
-				const model = buildCrewChoreographyModel({
+				const model = buildModel({
 					session,
 					allSessions: [session],
-					thoughtBuffers: {},
 					roster: [],
-					activeTask: null,
-					graph: null,
 					promptRun: runs[0],
 					nowMs: injectedNow,
 				});

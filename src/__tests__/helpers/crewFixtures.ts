@@ -10,12 +10,30 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { CrewLocalPersonaRunRow } from '../../main/crew/crew-cache-db';
 import type {
 	CrewLedgerEffortRow,
 	CrewLedgerPersonaStatRow,
+	CrewLedgerRunRow,
 	CrewLedgerSnapshot,
 	CrewLedgerTeamRow,
 } from '../../main/crew/crew-ledger-types';
+import type {
+	TierCAttributedTurn,
+	TierCStatsSnapshot,
+} from '../../main/crew/ingestors/maestro-session-tap';
+import type { CrewWaveTelemetryEvent } from '../../main/crew/ingestors/wave-telemetry-reader';
+import type { CrewExecFileRequest, CrewExecFileResult } from '../../main/crew/subprocess-runner';
+import {
+	CREW_REGULATED_COMPLIANCE_POSTURES,
+	isRegulatedEnclaveValues,
+} from '../../shared/crew/constants';
+import type {
+	CrewGraphModel,
+	CrewModelRunRecord,
+	CrewPushbackItem,
+	CrewTaskSession,
+} from '../../shared/crew/types';
 import { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock, openNodeSqliteDb } from './nodeSqlite';
 
 export { canLoadNodeSqlite, nodeSqliteBetterSqlite3Mock, openNodeSqliteDb };
@@ -539,5 +557,596 @@ export function makeLedgerSnapshot(
 		effortReleases: [],
 		harnessSessionsCache: [],
 		queriedAtMs: nowMs,
+	};
+}
+
+export const fastSetupCommandRunner = async (
+	req: CrewExecFileRequest
+): Promise<CrewExecFileResult> => {
+	if (req.command === 'git') return { exitCode: 0, stdout: 'git version 2.43.0\n', stderr: '' };
+	if (req.command === 'node') return { exitCode: 0, stdout: 'v22.11.0\n', stderr: '' };
+	return { exitCode: 1, stdout: '', stderr: 'not installed' };
+};
+
+export function makeExecutableFile(filePath: string): void {
+	if (process.platform === 'win32') {
+		fs.writeFileSync(filePath, 'MZ', 'utf8');
+	} else {
+		fs.writeFileSync(filePath, '#!/bin/sh\necho "{}"\n', { mode: 0o755 });
+		fs.chmodSync(filePath, 0o755);
+	}
+}
+
+export interface BoardPostSpec {
+	num?: number;
+	from: string;
+	to: string;
+	body: string;
+	ts?: number;
+}
+
+export function formatBoardMd(
+	slug: string,
+	posts: readonly BoardPostSpec[],
+	opts: { closeTag?: boolean } = {}
+): string {
+	const lines = [`<!-- crew-board:v1 flashmob=${slug} -->`];
+	posts.forEach((p, idx) => {
+		const tsAttr = p.ts !== undefined ? ` ts=${p.ts}` : '';
+		lines.push(
+			`<!-- post ${p.num ?? idx + 1} from=${p.from} to=${p.to}${tsAttr} -->`,
+			p.body,
+			'<!-- /post -->'
+		);
+	});
+	if (opts.closeTag) lines.push('<!-- /crew-board -->');
+	return lines.join('\n');
+}
+
+export function writeFlashmobBoard(
+	wsRoot: string,
+	slug: string,
+	posts: readonly BoardPostSpec[],
+	opts: { closeTag?: boolean; plan?: Record<string, unknown>; mtimeMs?: number } = {}
+): string {
+	const dir = path.join(wsRoot, '.crew', 'flashmob', slug);
+	fs.mkdirSync(dir, { recursive: true });
+	if (opts.plan) {
+		fs.writeFileSync(path.join(dir, 'plan.json'), JSON.stringify(opts.plan), 'utf8');
+	}
+	const boardPath = path.join(dir, 'board.md');
+	fs.writeFileSync(boardPath, formatBoardMd(slug, posts, opts), 'utf8');
+	if (opts.mtimeMs !== undefined) {
+		const d = new Date(opts.mtimeMs);
+		fs.utimesSync(boardPath, d, d);
+	}
+	return boardPath;
+}
+
+export interface SimpleLedgerSeed {
+	teams?: Array<[string, string, string, string | null, string?]>;
+	efforts?: Array<{
+		effortId: string;
+		teamId: string | null;
+		title: string;
+		domain?: string;
+		workspaceLabel: string;
+		workspaceHash: string;
+		enclaveId?: string | null;
+		compliancePosture?: string | null;
+		activePersona?: string | null;
+		updatedAtMs: number;
+	}>;
+	runs?: Array<[string, string, string, string, number, number]>;
+	stats?: Array<{
+		statId: number;
+		runId: string | null;
+		effortId: string;
+		personaId: string;
+		workflowMode?: string;
+		acceptedBy?: string | null;
+		gatePassed?: number;
+		isRetryChurn?: number;
+		vv: number;
+		tokensInput?: number;
+		tokensOutput?: number;
+		tokensCacheRead?: number;
+		tokensCacheWrite?: number;
+		costUsd?: number;
+		createdAtMs: number;
+	}>;
+}
+
+export function buildLedgerResolver(
+	data: SimpleLedgerSeed
+): (requestedEnclaveId: string | null) => CrewLedgerSnapshot {
+	const teamMetaById = new Map<string, { row: CrewLedgerTeamRow; wsHash: string | null }>();
+	for (const [teamId, displayName, posture, enclaveId, wsHash] of data.teams ?? []) {
+		const isRegulated =
+			isRegulatedEnclaveValues(posture, enclaveId, { posturePresent: true }) ||
+			CREW_REGULATED_COMPLIANCE_POSTURES.has(posture.toLowerCase());
+		teamMetaById.set(teamId, {
+			row: {
+				teamId,
+				displayName,
+				compliancePosture: posture,
+				enclaveId,
+				isRegulated,
+				memberPersonaIds: [],
+			},
+			wsHash: wsHash ?? null,
+		});
+	}
+	return (requestedEnclaveId: string | null): CrewLedgerSnapshot => {
+		const normalizedEnclave = requestedEnclaveId?.trim() || null;
+		const teams: CrewLedgerTeamRow[] = [];
+		const efforts: CrewLedgerEffortRow[] = [];
+		const allowedEffortIds = new Set<string>();
+		const withheldHashes = new Set<string>();
+		let withheldCount = 0;
+
+		for (const { row, wsHash } of teamMetaById.values()) {
+			const match =
+				normalizedEnclave === null ? !row.isRegulated : row.enclaveId === normalizedEnclave;
+			if (match) teams.push(row);
+			else if (normalizedEnclave === null && row.isRegulated && wsHash) withheldHashes.add(wsHash);
+		}
+		for (const e of data.efforts ?? []) {
+			const team = e.teamId ? teamMetaById.get(e.teamId)?.row : undefined;
+			const effEnclave = e.enclaveId ?? team?.enclaveId ?? null;
+			const effPosture = e.compliancePosture ?? team?.compliancePosture ?? 'commercial';
+			const isRegulated =
+				(team?.isRegulated ?? false) ||
+				isRegulatedEnclaveValues(effPosture, effEnclave, { posturePresent: true });
+			const match = normalizedEnclave === null ? !isRegulated : effEnclave === normalizedEnclave;
+			if (!match) {
+				if (normalizedEnclave === null && isRegulated) {
+					withheldCount += 1;
+					if (e.workspaceHash) withheldHashes.add(e.workspaceHash);
+				}
+				continue;
+			}
+			allowedEffortIds.add(e.effortId);
+			efforts.push(
+				makeLedgerEffort({
+					effortId: e.effortId,
+					title: e.title,
+					domain: e.domain ?? 'dev',
+					northStar: 'ship',
+					workspaceLabel: e.workspaceLabel,
+					workspaceHash: e.workspaceHash,
+					workspaceHashResolved: Boolean(e.workspaceHash),
+					budgetCapUsd: null,
+					spentUsd: null,
+					tokensInput: 0,
+					tokensOutput: 0,
+					tokensCacheRead: 0,
+					cacheSavingsUsd: null,
+					verifiedValueVv: 0,
+					activePersona: e.activePersona ?? null,
+					teamId: e.teamId,
+					enclaveId: effEnclave,
+					createdAtMs: e.updatedAtMs - 60_000,
+					updatedAtMs: e.updatedAtMs,
+				})
+			);
+		}
+		const runs: CrewLedgerRunRow[] = [];
+		for (const [runId, effortId, personaId, mode, startMs, endMs] of data.runs ?? []) {
+			if (!allowedEffortIds.has(effortId)) continue;
+			runs.push(
+				makeLedgerRun({
+					runId,
+					effortId,
+					personaId,
+					sliceId: null,
+					startedAtMs: startMs,
+					endedAtMs: endMs,
+					workflowMode: mode === 'fast' ? 'fast' : 'standard',
+				})
+			);
+		}
+		const personaRunStats: CrewLedgerPersonaStatRow[] = [];
+		for (const s of data.stats ?? []) {
+			if (!allowedEffortIds.has(s.effortId)) continue;
+			const gatePassed = (s.gatePassed ?? 1) === 1;
+			const isRetryChurn = (s.isRetryChurn ?? 0) === 1;
+			const workflowMode = s.workflowMode === 'fast' ? 'fast' : 'standard';
+			const acceptedBy = (s.acceptedBy ?? 'rainmaker') as CrewLedgerPersonaStatRow['acceptedBy'];
+			const effectiveVv =
+				gatePassed && !isRetryChurn && workflowMode === 'standard' && acceptedBy ? s.vv : 0;
+			personaRunStats.push(
+				makeLedgerStat({
+					statId: s.statId,
+					effortId: s.effortId,
+					runId: s.runId,
+					personaId: s.personaId,
+					currentFocus: '',
+					sliceId: null,
+					workflowMode,
+					tokensInput: s.tokensInput ?? 1000,
+					tokensOutput: s.tokensOutput ?? 500,
+					tokensCacheRead: s.tokensCacheRead ?? 0,
+					tokensCacheWrite: s.tokensCacheWrite ?? 0,
+					costUsd: s.costUsd ?? 0.25,
+					cacheSavingsUsd: 0,
+					durationMs: 50_000,
+					rawVerifiedValueVv: s.vv,
+					effectiveVerifiedValueVv: effectiveVv,
+					acceptedBy,
+					gatePassed,
+					isRetryChurn,
+					slicesVerified: gatePassed ? 1 : 0,
+					createdAtMs: s.createdAtMs,
+				})
+			);
+		}
+		return {
+			...makeLedgerSnapshot(personaRunStats, efforts, teams, Date.now()),
+			activeEnclaveId: normalizedEnclave,
+			regulatedEffortsWithheldCount: withheldCount,
+			withheldRegulatedWorkspaceHashes: Array.from(withheldHashes),
+			runs,
+		};
+	};
+}
+
+export function makeLedgerRun(
+	overrides: Partial<CrewLedgerRunRow> = {},
+	nowMs = 1_750_000_000_000
+): CrewLedgerRunRow {
+	return {
+		runId: 'run-1',
+		effortId: 'eff-1',
+		personaId: 'neckbeard',
+		harnessType: 'claude',
+		harnessSessionRef: null,
+		sliceId: 'slice-1',
+		status: 'completed',
+		startedAtMs: nowMs - 60_000,
+		endedAtMs: nowMs - 10_000,
+		exitCode: 0,
+		workflowMode: 'standard',
+		...overrides,
+	};
+}
+
+export function makeLedgerTeam(overrides: Partial<CrewLedgerTeamRow> = {}): CrewLedgerTeamRow {
+	return {
+		teamId: 'team-comm',
+		displayName: 'Core',
+		compliancePosture: 'commercial',
+		enclaveId: null,
+		isRegulated: false,
+		memberPersonaIds: [],
+		...overrides,
+	};
+}
+
+export function makeLocalPersonaRun(
+	overrides: Partial<CrewLocalPersonaRunRow> = {},
+	nowMs = 1_750_000_000_000
+): CrewLocalPersonaRunRow {
+	return {
+		localRunId: 'tierB:board:proj-a:slug-1:p1:neckbeard',
+		taskId: 'proj-a:slug-1',
+		idempotencyKey: overrides.localRunId ?? 'tierB:board:proj-a:slug-1:p1:neckbeard',
+		personaId: 'neckbeard',
+		enclaveId: null,
+		workspaceHash: 'proj-a',
+		workspaceLabel: 'Project Alpha',
+		effortId: 'flashmob:slug-1',
+		effortLabel: 'Auth Hardening',
+		flashmobSlug: 'slug-1',
+		sliceId: 'auth',
+		summary: 'Hardened slice',
+		sourceTier: 'B',
+		workflowMode: 'standard',
+		acceptedBy: 'rainmaker',
+		tokensInput: 4000,
+		tokensOutput: 1200,
+		tokensCacheRead: 0,
+		tokensCacheWrite: 0,
+		costUsd: 0.04,
+		durationMs: 12_000,
+		verifiedValueVv: 4.5,
+		gatePassed: true,
+		isRetryChurn: false,
+		bloatCutUsd: 0,
+		slicesVerified: 1,
+		frictionRemoved: 0,
+		vectorsBlocked: 0,
+		invariantsLocked: 0,
+		rootCausesResolved: 0,
+		liveGlassProofs: 0,
+		openCriticalRisks: 0,
+		receiptsJson: '[]',
+		createdAtMs: nowMs,
+		...overrides,
+	};
+}
+
+export function makeWaveEvent(
+	overrides: Partial<CrewWaveTelemetryEvent> = {},
+	nowMs = 1_750_000_000_000
+): CrewWaveTelemetryEvent {
+	return {
+		recordedAtMs: nowMs - 5_000,
+		flashmobSlug: 'fm-1',
+		waveNumber: 1,
+		sliceId: 'slice-1',
+		personaId: 'neckbeard',
+		lane: 'build',
+		checkerHandle: 'edgelord',
+		workerModelFamily: 'claude-3-7',
+		checkerModelFamily: 'gpt-5',
+		latencyMs: 5_000,
+		retryCount: 0,
+		checkerVerdict: 'pass',
+		tokensInput: 8_000,
+		tokensOutput: 2_000,
+		tokensCacheRead: 0,
+		estimatedCostUsd: 1.0,
+		filesOwnedCount: 2,
+		...overrides,
+	};
+}
+
+export function makeModelRun(overrides: Partial<CrewModelRunRecord> = {}): CrewModelRunRecord {
+	const recordedAt = overrides.recordedAt ?? '2026-12-10T10:00:00.000Z';
+	return {
+		runId: overrides.runId ?? `mr-${Math.random().toString(36).slice(2, 10)}`,
+		recordedAt,
+		recordedAtMs: overrides.recordedAtMs ?? Date.parse(recordedAt),
+		modelId: 'claude-sonnet-4-6',
+		modelFamily: 'claude-sonnet',
+		modelVersion: '4.6',
+		provider: 'anthropic',
+		tier: 'frontier',
+		harness: 'claude',
+		taskType: 'single-slice-bugfix',
+		topology: 'single-freehand',
+		promptWeight: 'lean',
+		sliceCount: 1,
+		success: true,
+		firstPass: true,
+		score: 98,
+		checksPassed: 8,
+		checksTotal: 8,
+		vvu: 2.0,
+		retries: 0,
+		rejections: 0,
+		wallClockMs: 60_000,
+		inputTokens: 20_000,
+		outputTokens: 4_000,
+		cachedTokens: 10_000,
+		costUsd: 0.25,
+		notes: 'clean run',
+		pricingKnown: true,
+		tokensKnown: true,
+		outcome: 'passed',
+		timedOut: false,
+		failureReason: '',
+		taskLabel: '',
+		benchmarkId: '',
+		personaId: 'neckbeard',
+		lane: 'implement',
+		modelFallback: false,
+		workDomain: 'software-dev',
+		...overrides,
+	};
+}
+
+export function makeEmptyMaestroStats(
+	overrides: Partial<TierCStatsSnapshot> = {}
+): TierCStatsSnapshot {
+	return {
+		status: 'ok',
+		attributedTurns: [],
+		unattributed: {
+			bucket: 'unattributed_direct_harness',
+			turnsCount: 0,
+			pricedTurnsCount: 0,
+			tokensInput: 0,
+			tokensOutput: 0,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			totalTokens: 0,
+			totalCostUsd: 0,
+		},
+		excludedAutoRunTasksCount: 0,
+		uncoveredAutoRunTasksCount: 0,
+		conservation: {
+			totalQueryEventsRead: 0,
+			attributedTurnsCount: 0,
+			unattributedTurnsCount: 0,
+			totalTokens: 0,
+			attributedTokens: 0,
+			unattributedTokens: 0,
+			totalCostUsd: 0,
+			attributedCostUsd: 0,
+			unattributedCostUsd: 0,
+		},
+		...overrides,
+	};
+}
+
+export function makeAttributedTurn(
+	overrides: Partial<TierCAttributedTurn> = {},
+	nowMs = 1_700_000_050_000
+): TierCAttributedTurn {
+	return {
+		maestroTurnKey: 'maestro::sess-1::q1',
+		queryEventId: 'q1',
+		sessionId: 'sess-1',
+		tabId: 'tab-1',
+		workspaceHash: 'ws-1',
+		workspaceLabel: 'Maestro',
+		agentType: 'claude',
+		source: 'user',
+		personaId: 'neckbeard',
+		attributionId: 'attr-1',
+		attributionSource: 'slash_command',
+		sourceTier: 'C',
+		vvLabel: 'Unverified / Pending Gate',
+		verifiedValueVv: 0,
+		gatePassed: false,
+		acceptedBy: null,
+		startTimeMs: nowMs,
+		durationMs: 3200,
+		tokensInput: 10_000,
+		tokensOutput: 2_000,
+		tokensCacheRead: 5_000,
+		tokensCacheWrite: 1_000,
+		costUsd: 0.42,
+		isPriced: true,
+		...overrides,
+	};
+}
+
+export function makeCrewTaskSession(
+	overrides: Partial<CrewTaskSession> = {},
+	nowMs = Date.UTC(2026, 11, 7, 15, 0, 0)
+): CrewTaskSession {
+	const day = 86_400_000;
+	return {
+		taskId: 'task-pass-01',
+		workspaceHash: 'ws-alpha',
+		workspaceLabel: 'maestro-app',
+		maestroSessionId: 'session-1',
+		maestroTabId: 'tab-1',
+		flashmobSlug: 'phase-8-build',
+		effortId: 'effort-1',
+		provenance: 'merged',
+		title: 'Ship Auth Hardening',
+		promptPreview: 'Harden auth flow',
+		status: 'completed',
+		progressPct: 100,
+		engagedPersonaIds: ['propellerhead', 'neckbeard', 'edgelord'],
+		hiredPersonaIds: ['propellerhead', 'neckbeard', 'edgelord'],
+		tokensInput: 20_000,
+		tokensOutput: 8_000,
+		tokensCacheRead: 5_000,
+		tokensCacheWrite: 2_000,
+		costUsd: 0.42,
+		vvProduced: 18,
+		startedAtMs: nowMs - 2 * day,
+		updatedAtMs: nowMs - day,
+		endedAtMs: nowMs - day,
+		boardAuditGates: {
+			disjointOwnership: 'pass',
+			verified1to4: 'pass',
+			idempotentBoard: 'pass',
+		},
+		gateLedgerBadge: 'BULLETPROOF',
+		...overrides,
+	};
+}
+
+export function makeCrewGraphModel(
+	overrides: Partial<CrewGraphModel> = {},
+	nowMs = Date.UTC(2026, 11, 7, 15, 0, 0)
+): CrewGraphModel {
+	const day = 86_400_000;
+	return {
+		taskId: 'task-pass-01',
+		revision: 3,
+		generatedAtMs: nowMs - day,
+		overallProgressPct: 100,
+		activePhaseLabel: 'Completed',
+		atStep: null,
+		totalSteps: 4,
+		boardAuditGates: {
+			disjointOwnership: 'pass',
+			verified1to4: 'pass',
+			idempotentBoard: 'pass',
+		},
+		segments: [],
+		nodes: [
+			{
+				id: 'arch-worker',
+				personaId: 'propellerhead',
+				displayName: 'PropellerHead',
+				role: 'decompose',
+				kind: 'worker',
+				status: 'verified',
+				progressPct: 100,
+				ownedPaths: ['src/auth/policy.ts'],
+				checksHandles: [],
+				waveNumber: 1,
+				layer: 1,
+				laneIndex: 0,
+				tokensTotal: 10_000,
+				costUsd: 0.12,
+				vvProduced: 6,
+				reviewRounds: 1,
+				maxReviewRounds: 3,
+				lastActivityAtMs: nowMs - day,
+				clusterId: null,
+			},
+			{
+				id: 'audit-verifier',
+				personaId: 'edgelord',
+				displayName: 'EdgeLord',
+				role: 'audit',
+				kind: 'verifier',
+				status: 'verified',
+				progressPct: 100,
+				ownedPaths: [],
+				checksHandles: ['arch-worker'],
+				waveNumber: 2,
+				layer: 2,
+				laneIndex: 0,
+				tokensTotal: 8_000,
+				costUsd: 0.1,
+				vvProduced: 6,
+				reviewRounds: 1,
+				maxReviewRounds: 3,
+				lastActivityAtMs: nowMs - day,
+				clusterId: null,
+			},
+		],
+		edges: [
+			{
+				id: 'e-1',
+				fromNodeId: 'arch-worker',
+				toNodeId: 'audit-verifier',
+				kind: 'depends_on',
+				label: 'verify',
+				active: false,
+				postNumber: 2,
+				timestampMs: nowMs - day,
+			},
+		],
+		sequenceSteps: [],
+		overflowClusters: [],
+		truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+		boardParseWarning: null,
+		...overrides,
+	};
+}
+
+export function makePushbackCard(
+	overrides: Partial<CrewPushbackItem> = {},
+	nowMs = 1_700_000_000_000
+): CrewPushbackItem {
+	return {
+		pushbackId: 'PB-1',
+		taskId: 'task-1',
+		effortId: 'EFF-1',
+		workspaceHash: 'ws-alpha',
+		workspaceLabel: 'maestro',
+		personaId: 'edgelord',
+		severity: 'critical',
+		safeGateHardBlock: false,
+		title: 'Pushback Title',
+		askSummary: 'Needs decision',
+		recommendedCall: 'Approve',
+		status: 'open',
+		resolutionReason: null,
+		resolutionSource: null,
+		createdAtMs: nowMs,
+		resolvedAtMs: null,
+		...overrides,
 	};
 }

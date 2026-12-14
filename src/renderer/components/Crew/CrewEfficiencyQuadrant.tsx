@@ -22,9 +22,14 @@ import type {
 	CrewWorkspaceScope,
 } from '../../../shared/crew/types';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { SortableTh } from '../ui/SortableTh';
+import { ChartCard } from '../UsageDashboard/primitives';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+} from '../FilePreview/shared/SimpleDataTable';
 import { ChartErrorBoundary } from '../widgets';
-import { useTableSort } from '../../hooks/ui/useTableSort';
 import {
 	getCrewPersonaColor,
 	getCrewSemanticColor,
@@ -155,25 +160,44 @@ export function CrewEfficiencyQuadrant({
 	const [viewMode, setViewMode] = useState<QuadrantViewMode>('scatter');
 	const [hoveredPoint, setHoveredPoint] = useState<CrewQuadrantPoint | null>(null);
 
-	const { sortKey, direction, isDescending, toggleSort } = useTableSort<QuadrantSortKey>('vv', {
-		defaultDirectionFor: (k) => (k === 'name' || k === 'archetype' ? 'asc' : 'desc'),
+	const [sort, setSort] = useState<SimpleTableSort<QuadrantSortKey> | null>({
+		column: 'vv',
+		direction: 'desc',
 	});
 
 	const points = useMemo(() => (report?.points ?? []).slice(0, 200), [report]);
 	const bench = useMemo(() => report?.lowSampleBench ?? [], [report]);
 
 	const sortedPoints = useMemo(() => {
+		if (!sort) return points;
+		const isDescending = sort.direction === 'desc';
 		return [...points].sort((a, b) => {
 			let diff = 0;
-			if (sortKey === 'name') diff = a.displayName.localeCompare(b.displayName);
-			else if (sortKey === 'archetype') diff = a.archetype.localeCompare(b.archetype);
-			else if (sortKey === 'runs') diff = a.nEvaluated - b.nEvaluated;
-			else if (sortKey === 'xValue') diff = a.xValue - b.xValue;
-			else if (sortKey === 'firstPass') diff = a.firstPassGateRatePct - b.firstPassGateRatePct;
+			if (sort.column === 'name') diff = a.displayName.localeCompare(b.displayName);
+			else if (sort.column === 'archetype') diff = a.archetype.localeCompare(b.archetype);
+			else if (sort.column === 'runs') diff = a.nEvaluated - b.nEvaluated;
+			else if (sort.column === 'xValue') diff = a.xValue - b.xValue;
+			else if (sort.column === 'firstPass') diff = a.firstPassGateRatePct - b.firstPassGateRatePct;
 			else diff = a.totalAuditedVv - b.totalAuditedVv;
 			return isDescending ? -diff : diff;
 		});
-	}, [points, sortKey, isDescending]);
+	}, [points, sort]);
+
+	const tableColumns = useMemo<SimpleTableColumn[]>(
+		() => [
+			{ key: 'name', label: 'Persona' },
+			{ key: 'archetype', label: 'Archetype' },
+			{ key: 'runs', label: 'Runs (n)', align: 'right' },
+			{
+				key: 'xValue',
+				label: report?.xAxisMode === 'vv_per_1m_billable_tokens' ? 'VV / 1M Tok' : 'VV / $',
+				align: 'right',
+			},
+			{ key: 'firstPass', label: '1st-Pass %', align: 'right' },
+			{ key: 'vv', label: 'Audited VV', align: 'right' },
+		],
+		[report?.xAxisMode]
+	);
 
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
@@ -304,369 +328,298 @@ export function CrewEfficiencyQuadrant({
 					chartName="Cost-to-VV Efficiency Quadrant"
 					onRetry={onRetry}
 				>
-					<div
+					<ChartCard
+						theme={theme}
 						className="rounded-lg border p-3 space-y-2"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
 						}}
-					>
-						{points.length === 0 ? (
-							<div
-								className="text-xs py-10 text-center"
-								style={{ color: theme.colors.textDim }}
-								data-testid="crew-quadrant-empty"
-							>
-								No personas have reached the n &gt;= 5 verified run threshold in this horizon yet.
-								Inspect developing personas on the Low-Sample Bench below.
-							</div>
-						) : (
-							<div className="relative overflow-x-auto">
-								<svg
-									viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
-									className="w-full h-auto max-h-[360px]"
-									role="img"
-									aria-label="Cost-to-VV Efficiency Quadrant scatter plot"
-									data-testid="crew-quadrant-svg"
+						empty={points.length === 0}
+						emptyMessage="No personas have reached the n >= 5 verified run threshold in this horizon yet. Inspect developing personas on the Low-Sample Bench below."
+						emptyHeight={104}
+						emptyTestId="crew-quadrant-empty"
+						footer={
+							report?.overflowBucket ? (
+								<div
+									className="text-2xs px-2.5 py-1 rounded border"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+									data-testid="crew-quadrant-overflow-bucket"
 								>
-									{/* Plot frame */}
-									<rect
-										x={PAD_LEFT}
-										y={PAD_TOP}
-										width={PLOT_W}
-										height={PLOT_H}
-										fill={theme.colors.bgMain}
-										stroke={theme.colors.border}
-										strokeWidth={1}
-									/>
+									+{report.overflowBucket.omittedPersonaCount} additional personas omitted beyond{' '}
+									{report.maxPointsCap}-point display cap (
+									{report.overflowBucket.totalAuditedVv.toFixed(1)} Audited VV across{' '}
+									{report.overflowBucket.totalEvaluatedSlices} slices).
+								</div>
+							) : undefined
+						}
+					>
+						<div className="relative overflow-x-auto">
+							<svg
+								viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
+								className="w-full h-auto max-h-[360px]"
+								role="img"
+								aria-label="Cost-to-VV Efficiency Quadrant scatter plot"
+								data-testid="crew-quadrant-svg"
+							>
+								{/* Plot frame */}
+								<rect
+									x={PAD_LEFT}
+									y={PAD_TOP}
+									width={PLOT_W}
+									height={PLOT_H}
+									fill={theme.colors.bgMain}
+									stroke={theme.colors.border}
+									strokeWidth={1}
+								/>
 
-									{/* Dashed threshold crosshairs */}
-									{report?.xThreshold !== null && report?.xThreshold !== undefined && (
-										<line
-											x1={mapX(report.xThreshold)}
-											y1={PAD_TOP}
-											x2={mapX(report.xThreshold)}
-											y2={PAD_TOP + PLOT_H}
-											stroke={theme.colors.border}
-											strokeDasharray="4 4"
-											strokeWidth={1.2}
-										/>
-									)}
+								{/* Dashed threshold crosshairs */}
+								{report?.xThreshold !== null && report?.xThreshold !== undefined && (
 									<line
-										x1={PAD_LEFT}
-										y1={mapY(report?.yThresholdPct ?? 75)}
-										x2={PAD_LEFT + PLOT_W}
-										y2={mapY(report?.yThresholdPct ?? 75)}
+										x1={mapX(report.xThreshold)}
+										y1={PAD_TOP}
+										x2={mapX(report.xThreshold)}
+										y2={PAD_TOP + PLOT_H}
 										stroke={theme.colors.border}
 										strokeDasharray="4 4"
 										strokeWidth={1.2}
 									/>
-
-									{/* 4 Archetype corner labels */}
-									<text
-										x={PAD_LEFT + PLOT_W - 8}
-										y={PAD_TOP + 16}
-										textAnchor="end"
-										fontSize={10}
-										fontWeight={600}
-										fill={successColor}
-									>
-										Surgical Aces
-									</text>
-									<text
-										x={PAD_LEFT + 8}
-										y={PAD_TOP + 16}
-										textAnchor="start"
-										fontSize={10}
-										fontWeight={600}
-										fill={accentColor}
-									>
-										Heavy Lifters
-									</text>
-									<text
-										x={PAD_LEFT + PLOT_W - 8}
-										y={PAD_TOP + PLOT_H - 8}
-										textAnchor="end"
-										fontSize={10}
-										fontWeight={600}
-										fill={warningColor}
-									>
-										Volatile Bargains
-									</text>
-									<text
-										x={PAD_LEFT + 8}
-										y={PAD_TOP + PLOT_H - 8}
-										textAnchor="start"
-										fontSize={10}
-										fontWeight={600}
-										fill={errorColor}
-									>
-										Retry Burners
-									</text>
-
-									{/* Axis labels */}
-									<text
-										x={PAD_LEFT + PLOT_W / 2}
-										y={SVG_HEIGHT - 8}
-										textAnchor="middle"
-										fontSize={11}
-										fill={theme.colors.textDim}
-									>
-										{xAxisLabel}
-									</text>
-									<text
-										x={14}
-										y={PAD_TOP + PLOT_H / 2}
-										textAnchor="middle"
-										fontSize={11}
-										fill={theme.colors.textDim}
-										transform={`rotate(-90 14 ${PAD_TOP + PLOT_H / 2})`}
-									>
-										1st-Pass Gate %
-									</text>
-
-									{/* Plotted persona bubbles (<= 200 cap) */}
-									{points.map((pt, idx) => {
-										const cx = mapX(pt.xValue);
-										const cy = mapY(pt.firstPassGateRatePct);
-										const r = Math.max(6, Math.min(20, pt.bubbleRadiusPx * 0.72));
-										const color = getCrewPersonaColor(idx, theme, colorBlindMode);
-										const isDashed = pt.zeroVvIndicator || pt.sampleTier === 'developing';
-										const isHovered = hoveredPoint?.personaId === pt.personaId;
-
-										return (
-											<g
-												key={pt.personaId}
-												tabIndex={0}
-												role="button"
-												aria-label={`${pt.displayName}: ${ARCHETYPE_LABELS[pt.archetype]}, X ${pt.xValue.toFixed(2)}, 1st-pass ${pt.firstPassGateRatePct.toFixed(1)}%, Audited VV ${pt.totalAuditedVv.toFixed(1)}, n=${pt.nEvaluated}`}
-												className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
-												style={{ outlineColor: theme.colors.accent }}
-												onClick={() => onSelectPersona?.(pt.personaId)}
-												onKeyDown={(e) => {
-													if (e.key === 'Enter' || e.key === ' ') {
-														e.preventDefault();
-														onSelectPersona?.(pt.personaId);
-													}
-												}}
-												onMouseEnter={() => setHoveredPoint(pt)}
-												onMouseLeave={() => setHoveredPoint(null)}
-												onFocus={() => setHoveredPoint(pt)}
-												onBlur={() => setHoveredPoint(null)}
-												data-testid={`crew-quadrant-node-${pt.personaId}`}
-											>
-												{renderSquadShape(
-													pt.squad,
-													cx,
-													cy,
-													r,
-													color,
-													isHovered ? theme.colors.textMain : color,
-													isDashed
-												)}
-												{(isHovered || idx < 5) && (
-													<text
-														x={cx}
-														y={cy - r - 4}
-														textAnchor="middle"
-														fontSize={10}
-														fontWeight={isHovered ? 700 : 500}
-														fill={theme.colors.textMain}
-													>
-														{sanitizeBoardDisplayText(pt.displayName)}
-													</text>
-												)}
-											</g>
-										);
-									})}
-								</svg>
-
-								{hoveredPoint && (
-									<div
-										className="mt-2 rounded border px-3 py-2 text-2xs flex flex-wrap items-center justify-between gap-2 tabular-nums"
-										style={{
-											backgroundColor: theme.colors.bgMain,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-										data-testid="crew-quadrant-inspector"
-									>
-										<span className="font-semibold">
-											{sanitizeBoardDisplayText(hoveredPoint.displayName)} (
-											{ARCHETYPE_LABELS[hoveredPoint.archetype]})
-										</span>
-										<span>
-											X: <strong>{hoveredPoint.xValue.toFixed(2)}</strong> · 1st-Pass:{' '}
-											<strong>{hoveredPoint.firstPassGateRatePct.toFixed(1)}%</strong> [
-											{hoveredPoint.firstPassWilson95CiPct[0]}%..
-											{hoveredPoint.firstPassWilson95CiPct[1]}%] · Audited VV:{' '}
-											<strong>{hoveredPoint.totalAuditedVv.toFixed(1)}</strong> · n=
-											{hoveredPoint.nEvaluated}
-											{hoveredPoint.sampleTier === 'developing' ? ' (developing)' : ''}
-										</span>
-									</div>
 								)}
-							</div>
-						)}
+								<line
+									x1={PAD_LEFT}
+									y1={mapY(report?.yThresholdPct ?? 75)}
+									x2={PAD_LEFT + PLOT_W}
+									y2={mapY(report?.yThresholdPct ?? 75)}
+									stroke={theme.colors.border}
+									strokeDasharray="4 4"
+									strokeWidth={1.2}
+								/>
 
-						{report?.overflowBucket && (
-							<div
-								className="text-2xs px-2.5 py-1 rounded border"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-									color: theme.colors.textDim,
-								}}
-								data-testid="crew-quadrant-overflow-bucket"
-							>
-								+{report.overflowBucket.omittedPersonaCount} additional personas omitted beyond{' '}
-								{report.maxPointsCap}-point display cap (
-								{report.overflowBucket.totalAuditedVv.toFixed(1)} Audited VV across{' '}
-								{report.overflowBucket.totalEvaluatedSlices} slices).
-							</div>
-						)}
-					</div>
+								{/* 4 Archetype corner labels */}
+								<text
+									x={PAD_LEFT + PLOT_W - 8}
+									y={PAD_TOP + 16}
+									textAnchor="end"
+									fontSize={10}
+									fontWeight={600}
+									fill={successColor}
+								>
+									Surgical Aces
+								</text>
+								<text
+									x={PAD_LEFT + 8}
+									y={PAD_TOP + 16}
+									textAnchor="start"
+									fontSize={10}
+									fontWeight={600}
+									fill={accentColor}
+								>
+									Heavy Lifters
+								</text>
+								<text
+									x={PAD_LEFT + PLOT_W - 8}
+									y={PAD_TOP + PLOT_H - 8}
+									textAnchor="end"
+									fontSize={10}
+									fontWeight={600}
+									fill={warningColor}
+								>
+									Volatile Bargains
+								</text>
+								<text
+									x={PAD_LEFT + 8}
+									y={PAD_TOP + PLOT_H - 8}
+									textAnchor="start"
+									fontSize={10}
+									fontWeight={600}
+									fill={errorColor}
+								>
+									Retry Burners
+								</text>
+
+								{/* Axis labels */}
+								<text
+									x={PAD_LEFT + PLOT_W / 2}
+									y={SVG_HEIGHT - 8}
+									textAnchor="middle"
+									fontSize={11}
+									fill={theme.colors.textDim}
+								>
+									{xAxisLabel}
+								</text>
+								<text
+									x={14}
+									y={PAD_TOP + PLOT_H / 2}
+									textAnchor="middle"
+									fontSize={11}
+									fill={theme.colors.textDim}
+									transform={`rotate(-90 14 ${PAD_TOP + PLOT_H / 2})`}
+								>
+									1st-Pass Gate %
+								</text>
+
+								{/* Plotted persona bubbles (<= 200 cap) */}
+								{points.map((pt, idx) => {
+									const cx = mapX(pt.xValue);
+									const cy = mapY(pt.firstPassGateRatePct);
+									const r = Math.max(6, Math.min(20, pt.bubbleRadiusPx * 0.72));
+									const color = getCrewPersonaColor(idx, theme, colorBlindMode);
+									const isDashed = pt.zeroVvIndicator || pt.sampleTier === 'developing';
+									const isHovered = hoveredPoint?.personaId === pt.personaId;
+
+									return (
+										<g
+											key={pt.personaId}
+											tabIndex={0}
+											role="button"
+											aria-label={`${pt.displayName}: ${ARCHETYPE_LABELS[pt.archetype]}, X ${pt.xValue.toFixed(2)}, 1st-pass ${pt.firstPassGateRatePct.toFixed(1)}%, Audited VV ${pt.totalAuditedVv.toFixed(1)}, n=${pt.nEvaluated}`}
+											className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
+											style={{ outlineColor: theme.colors.accent }}
+											onClick={() => onSelectPersona?.(pt.personaId)}
+											onKeyDown={(e) => {
+												if (e.key === 'Enter' || e.key === ' ') {
+													e.preventDefault();
+													onSelectPersona?.(pt.personaId);
+												}
+											}}
+											onMouseEnter={() => setHoveredPoint(pt)}
+											onMouseLeave={() => setHoveredPoint(null)}
+											onFocus={() => setHoveredPoint(pt)}
+											onBlur={() => setHoveredPoint(null)}
+											data-testid={`crew-quadrant-node-${pt.personaId}`}
+										>
+											{renderSquadShape(
+												pt.squad,
+												cx,
+												cy,
+												r,
+												color,
+												isHovered ? theme.colors.textMain : color,
+												isDashed
+											)}
+											{(isHovered || idx < 5) && (
+												<text
+													x={cx}
+													y={cy - r - 4}
+													textAnchor="middle"
+													fontSize={10}
+													fontWeight={isHovered ? 700 : 500}
+													fill={theme.colors.textMain}
+												>
+													{sanitizeBoardDisplayText(pt.displayName)}
+												</text>
+											)}
+										</g>
+									);
+								})}
+							</svg>
+
+							{hoveredPoint && (
+								<div
+									className="mt-2 rounded border px-3 py-2 text-2xs flex flex-wrap items-center justify-between gap-2 tabular-nums"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-quadrant-inspector"
+								>
+									<span className="font-semibold">
+										{sanitizeBoardDisplayText(hoveredPoint.displayName)} (
+										{ARCHETYPE_LABELS[hoveredPoint.archetype]})
+									</span>
+									<span>
+										X: <strong>{hoveredPoint.xValue.toFixed(2)}</strong> · 1st-Pass:{' '}
+										<strong>{hoveredPoint.firstPassGateRatePct.toFixed(1)}%</strong> [
+										{hoveredPoint.firstPassWilson95CiPct[0]}%..
+										{hoveredPoint.firstPassWilson95CiPct[1]}%] · Audited VV:{' '}
+										<strong>{hoveredPoint.totalAuditedVv.toFixed(1)}</strong> · n=
+										{hoveredPoint.nEvaluated}
+										{hoveredPoint.sampleTier === 'developing' ? ' (developing)' : ''}
+									</span>
+								</div>
+							)}
+						</div>
+					</ChartCard>
 				</ChartErrorBoundary>
 			) : (
 				/* Accessible Data Table Mode */
 				<div
-					className="rounded-lg border overflow-x-auto"
+					className="rounded-lg border overflow-x-auto text-xs tabular-nums"
 					style={{
 						backgroundColor: theme.colors.bgSidebar,
 						borderColor: theme.colors.border,
 					}}
 					data-testid="crew-quadrant-table"
+					onKeyDown={(e) => {
+						if (
+							(e.key !== 'Enter' && e.key !== ' ') ||
+							(e.target as HTMLElement).tagName === 'BUTTON'
+						) {
+							return;
+						}
+						const tr = (e.target as HTMLElement).closest('tbody tr');
+						const pid = tr?.querySelector<HTMLElement>('[data-crew-row-id]')?.dataset.crewRowId;
+						if (pid) {
+							e.preventDefault();
+							onSelectPersona?.(pid);
+						}
+					}}
 				>
-					<table className="w-full text-left border-collapse text-xs">
-						<thead>
-							<tr className="border-b" style={{ borderColor: theme.colors.border }}>
-								<SortableTh
-									columnKey="name"
-									label="Persona"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="archetype"
-									label="Archetype"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="runs"
-									label="Runs (n)"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="xValue"
-									label={
-										report?.xAxisMode === 'vv_per_1m_billable_tokens' ? 'VV / 1M Tok' : 'VV / $'
-									}
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="firstPass"
-									label="1st-Pass %"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="vv"
-									label="Audited VV"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-							</tr>
-						</thead>
-						<tbody>
-							{sortedPoints.map((pt) => (
-								<tr
-									key={pt.personaId}
-									tabIndex={0}
-									role="button"
-									className="border-b last:border-b-0 cursor-pointer hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-									style={{
-										borderColor: theme.colors.border,
-										outlineColor: theme.colors.accent,
-									}}
-									onClick={() => onSelectPersona?.(pt.personaId)}
-									onKeyDown={(e) => {
-										if (e.key === 'Enter' || e.key === ' ') {
-											e.preventDefault();
-											onSelectPersona?.(pt.personaId);
-										}
-									}}
-								>
-									<td className="py-2 px-3 font-medium" style={{ color: theme.colors.textMain }}>
-										{sanitizeBoardDisplayText(pt.displayName)}
-									</td>
-									<td className="py-2 px-3" style={{ color: theme.colors.textDim }}>
-										{ARCHETYPE_LABELS[pt.archetype]}
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums"
-										style={{ color: theme.colors.textMain }}
-									>
-										{pt.nEvaluated}
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums"
-										style={{ color: theme.colors.textMain }}
-									>
-										{pt.xValue.toFixed(2)}
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums"
-										style={{ color: theme.colors.textMain }}
-									>
-										{pt.firstPassGateRatePct.toFixed(1)}%
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums font-medium"
-										style={{ color: theme.colors.textMain }}
-									>
-										{pt.totalAuditedVv.toFixed(1)}
-									</td>
-								</tr>
-							))}
-							{sortedPoints.length === 0 && (
-								<tr>
-									<td
-										colSpan={6}
-										className="py-6 text-center text-xs"
-										style={{ color: theme.colors.textDim }}
-									>
-										No personas qualify for the active Quadrant yet (requires n &gt;= 5 verified
-										runs).
-									</td>
-								</tr>
-							)}
-						</tbody>
-					</table>
+					{sortedPoints.length === 0 ? (
+						<div className="py-6 text-center text-xs" style={{ color: theme.colors.textDim }}>
+							No personas qualify for the active Quadrant yet (requires n &gt;= 5 verified runs).
+						</div>
+					) : (
+						<SimpleDataTable
+							theme={theme}
+							columns={tableColumns}
+							rows={sortedPoints}
+							getRowKey={(pt) => pt.personaId}
+							sort={sort ? { columnKey: sort.column, direction: sort.direction } : null}
+							onSortClick={(colKey) =>
+								setSort((prev) => toggleSimpleTableSort(prev, colKey as QuadrantSortKey))
+							}
+							rowCursor="pointer"
+							onRowClick={(pt) => onSelectPersona?.(pt.personaId)}
+							getCellStyle={(_pt, col) =>
+								col.key === 'archetype' ? { color: theme.colors.textDim } : undefined
+							}
+							renderCell={(pt, col) => {
+								switch (col.key) {
+									case 'name':
+										return (
+											<button
+												type="button"
+												data-crew-row-id={pt.personaId}
+												onClick={(e) => {
+													e.stopPropagation();
+													onSelectPersona?.(pt.personaId);
+												}}
+												className="font-medium text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+												style={{ color: theme.colors.textMain, outlineColor: theme.colors.accent }}
+											>
+												{sanitizeBoardDisplayText(pt.displayName)}
+											</button>
+										);
+									case 'archetype':
+										return ARCHETYPE_LABELS[pt.archetype];
+									case 'runs':
+										return pt.nEvaluated;
+									case 'xValue':
+										return pt.xValue.toFixed(2);
+									case 'firstPass':
+										return `${pt.firstPassGateRatePct.toFixed(1)}%`;
+									default:
+										return <span className="font-medium">{pt.totalAuditedVv.toFixed(1)}</span>;
+								}
+							}}
+						/>
+					)}
 				</div>
 			)}
 

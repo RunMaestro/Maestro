@@ -41,8 +41,13 @@ import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/col
 import { formatCost, formatCount } from '../../../shared/formatters';
 import { COLORBLIND_HEATMAP_SCALE } from '../../constants/colorblindPalettes';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { SortableTh } from '../ui/SortableTh';
-import { useTableSort } from '../../hooks/ui/useTableSort';
+import { ChartCard, HorizontalBarList, type HorizontalBarItem } from '../UsageDashboard/primitives';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+} from '../FilePreview/shared/SimpleDataTable';
 import { ChartErrorBoundary } from '../widgets';
 import {
 	CrewPersonaGlyph,
@@ -71,6 +76,17 @@ type PersonaLaneSortKey =
 	| 'retries'
 	| 'latency'
 	| 'cost';
+
+const PERSONA_LANE_COLUMNS: readonly SimpleTableColumn[] = [
+	{ key: 'persona', label: 'Crew Persona' },
+	{ key: 'lane', label: 'Lane' },
+	{ key: 'modelFamily', label: 'Model Family' },
+	{ key: 'slices', label: 'Slices', align: 'right' },
+	{ key: 'firstPass', label: '1st-Pass %', align: 'right' },
+	{ key: 'retries', label: 'Avg Retries', align: 'right' },
+	{ key: 'latency', label: 'Median Latency', align: 'right' },
+	{ key: 'cost', label: 'Avg Cost', align: 'right' },
+];
 
 export interface CrewModelOrchestrationViewProps {
 	report: CrewModelEfficacyReport;
@@ -147,20 +163,10 @@ export function CrewModelOrchestrationView({
 	const [opsTab, setOpsTab] = useState<CrewModelOpsSubTab>('orchestration');
 	const [shootoutMode, setShootoutMode] = useState<CrewModelShootoutMode>('topology');
 
-	const { sortKey, direction, isDescending, toggleSort } = useTableSort<PersonaLaneSortKey>(
-		'slices',
-		{
-			defaultDirectionFor: (key) =>
-				key === 'persona' ||
-				key === 'lane' ||
-				key === 'modelFamily' ||
-				key === 'retries' ||
-				key === 'latency' ||
-				key === 'cost'
-					? 'asc'
-					: 'desc',
-		}
-	);
+	const [sort, setSort] = useState<SimpleTableSort<PersonaLaneSortKey> | null>({
+		column: 'slices',
+		direction: 'desc',
+	});
 
 	// Semantic & WCAG AA contrast tokens (zero hardcoded hexes).
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
@@ -206,9 +212,11 @@ export function CrewModelOrchestrationView({
 	// Sorted Persona x Lane x Model Family rows
 	const sortedPersonaLanes = useMemo(() => {
 		const rows = [...report.personaLanes];
+		if (!sort) return rows;
+		const isDescending = sort.direction === 'desc';
 		rows.sort((a, b) => {
 			let diff = 0;
-			switch (sortKey) {
+			switch (sort.column) {
 				case 'persona':
 					diff = a.personaId.localeCompare(b.personaId);
 					break;
@@ -244,7 +252,7 @@ export function CrewModelOrchestrationView({
 			return isDescending ? -diff : diff;
 		});
 		return rows;
-	}, [report.personaLanes, sortKey, isDescending]);
+	}, [report.personaLanes, sort]);
 
 	const activeSessions = useMemo(
 		() => report.sessionFootprint.filter((s) => s.turns > 0 || s.sessions > 0),
@@ -288,243 +296,249 @@ export function CrewModelOrchestrationView({
 		DUMBBELL_PAD_T + report.topologyComparisons.length * DUMBBELL_ROW_H + DUMBBELL_PAD_B
 	);
 
-	const renderSliceBar = (cell: CrewModelWorkCell | null) => {
-		if (!cell) {
-			return (
-				<span className="text-2xs" style={{ color: theme.colors.textDim, opacity: 0.5 }}>
-					--
-				</span>
-			);
-		}
-		if (cell.n === 0) {
-			const activeCount = cell.inProgressCount ?? 0;
-			if (activeCount > 0) {
-				return (
-					<div
-						className="flex flex-col gap-0.5 items-center justify-center tabular-nums"
-						data-testid="crew-models-slice-inprogress"
-					>
-						<span
-							className="inline-flex items-center rounded-full border border-dashed px-1.5 py-0.5 text-3xs font-semibold"
-							style={{
-								backgroundColor: accentTint,
-								borderColor: accentColor,
-								color: accentText,
-							}}
-						>
-							In progress
+	const buildSliceBarItems = useCallback(
+		(row: CrewModelEfficacyReport['sliceDegradation'][number]): HorizontalBarItem[] =>
+			(
+				[
+					{ key: '1-2', label: '1-2', cell: row.bucket1to2 },
+					{ key: '3-4', label: '3-4', cell: row.bucket3to4 },
+					{ key: '5+', label: '5+', cell: row.bucket5Plus },
+				] as const
+			).map(({ key, label, cell }) => {
+				if (!cell || (cell.n === 0 && (cell.inProgressCount ?? 0) === 0)) {
+					return {
+						key,
+						label,
+						value: undefined,
+						color: theme.colors.border,
+						valueLabel: (
+							<span className="text-2xs" style={{ color: theme.colors.textDim, opacity: 0.5 }}>
+								--
+							</span>
+						),
+					};
+				}
+				if (cell.n === 0) {
+					const activeCount = cell.inProgressCount ?? 0;
+					return {
+						key,
+						label,
+						value: undefined,
+						color: accentColor,
+						testId: 'crew-models-slice-inprogress',
+						valueLabel: (
+							<span
+								className="inline-flex items-center gap-1 rounded-full border border-dashed px-1.5 py-0.5 text-3xs font-semibold"
+								style={{
+									backgroundColor: accentTint,
+									borderColor: accentColor,
+									color: accentText,
+								}}
+							>
+								In progress · {activeCount} active
+							</span>
+						),
+					};
+				}
+				const barColor =
+					cell.passRate >= 80 ? successColor : cell.passRate >= 50 ? warningColor : errorColor;
+				const pctText =
+					cell.passRate >= 80 ? successText : cell.passRate >= 50 ? warningText : errorText;
+				return {
+					key,
+					label,
+					value: Math.round(cell.passRate),
+					color: barColor,
+					valueLabel: (
+						<span className="inline-flex items-center gap-1.5 text-2xs tabular-nums">
+							<span className="font-bold" style={{ color: pctText }}>
+								{Math.round(cell.passRate)}%
+							</span>
+							<span className="text-3xs" style={{ color: theme.colors.textDim }}>
+								n={cell.n}
+							</span>
 						</span>
-						<span className="text-3xs" style={{ color: theme.colors.textDim }}>
-							{activeCount} active
-						</span>
-					</div>
-				);
-			}
-			return (
-				<span className="text-2xs" style={{ color: theme.colors.textDim, opacity: 0.5 }}>
-					--
-				</span>
-			);
-		}
-		const barColor =
-			cell.passRate >= 80 ? successColor : cell.passRate >= 50 ? warningColor : errorColor;
-		const pctText =
-			cell.passRate >= 80 ? successText : cell.passRate >= 50 ? warningText : errorText;
-		return (
-			<div className="flex flex-col gap-1 min-w-0 tabular-nums">
-				<div className="flex items-center justify-between gap-1 text-2xs">
-					<span className="font-bold" style={{ color: pctText }}>
-						{Math.round(cell.passRate)}%
-					</span>
-					<span className="text-3xs" style={{ color: theme.colors.textDim }}>
-						n={cell.n}
-					</span>
-				</div>
-				<div
-					className="w-full h-2 rounded-full overflow-hidden"
-					style={{ backgroundColor: theme.colors.bgSidebar }}
-				>
-					<div
-						className="h-full rounded-full motion-safe:transition-all"
-						style={{
-							width: `${Math.max(4, Math.round(cell.passRate))}%`,
-							backgroundColor: barColor,
-						}}
-					/>
-				</div>
-			</div>
-		);
-	};
+					),
+				};
+			}),
+		[
+			theme.colors.border,
+			theme.colors.textDim,
+			accentColor,
+			accentTint,
+			accentText,
+			successColor,
+			warningColor,
+			errorColor,
+			successText,
+			warningText,
+			errorText,
+		]
+	);
 
 	const { crossFamilyLift } = report;
 
 	return (
 		<section
 			aria-label="Orchestration and Cross-Family Pairings"
-			className="rounded-lg border p-3 flex flex-col gap-3"
-			style={{
-				backgroundColor: theme.colors.bgSidebar,
-				borderColor: theme.colors.border,
-			}}
 			data-testid="crew-models-subview-panel-ops"
 			data-ops-tab={opsTab}
 		>
-			{/* Header + Inner 3-Way SegmentedControl */}
-			<div className="flex flex-wrap items-start justify-between gap-2">
-				<div className="min-w-0">
-					<h3 className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-						Orchestration, Verifier Pairings &amp; Live Volume
-					</h3>
-					<p className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Compare orchestration topology, slice-size thresholds, cross-family verifier rigor,
-						persona lane affinity, and multi-harness cache savings.
-					</p>
-				</div>
-
-				<SegmentedControl<CrewModelOpsSubTab>
-					value={opsTab}
-					onChange={setOpsTab}
-					theme={theme}
-					ariaLabel="Orchestration and pairings sections"
-					testId="crew-models-ops-tabs"
-					options={[
-						{
-							value: 'orchestration',
-							label: 'Topology & Slice Size',
-							icon: <Cpu className="w-3.5 h-3.5" aria-hidden="true" />,
-						},
-						{
-							value: 'verifiers',
-							label: 'Cross-Family Verifiers',
-							icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
-						},
-						{
-							value: 'personas',
-							label: 'Persona Lanes & Volume',
-							icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
-						},
-					]}
-				/>
-			</div>
-
-			{/* INNER TAB 1: Topology & Slice Size */}
-			{opsTab === 'orchestration' && (
-				<div
-					className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start"
-					data-testid="crew-models-ops-orchestration"
-				>
-					{/* Left: Topology / Prompt-Weight Shootout Dumbbell Chart */}
+			<ChartCard
+				theme={theme}
+				title="Orchestration, Verifier Pairings & Live Volume"
+				subtitle="Compare orchestration topology, slice-size thresholds, cross-family verifier rigor, persona lane affinity, and multi-harness cache savings."
+				headingLevel="h3"
+				headingClassName="text-xs font-bold"
+				headerClassName="flex flex-wrap items-start justify-between gap-2"
+				headerRight={
+					<SegmentedControl<CrewModelOpsSubTab>
+						value={opsTab}
+						onChange={setOpsTab}
+						theme={theme}
+						ariaLabel="Orchestration and pairings sections"
+						testId="crew-models-ops-tabs"
+						options={[
+							{
+								value: 'orchestration',
+								label: 'Topology & Slice Size',
+								icon: <Cpu className="w-3.5 h-3.5" aria-hidden="true" />,
+							},
+							{
+								value: 'verifiers',
+								label: 'Cross-Family Verifiers',
+								icon: <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />,
+							},
+							{
+								value: 'personas',
+								label: 'Persona Lanes & Volume',
+								icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+							},
+						]}
+					/>
+				}
+				className="rounded-lg border p-3 flex flex-col gap-3"
+				style={{
+					backgroundColor: theme.colors.bgSidebar,
+					borderColor: theme.colors.border,
+				}}
+			>
+				{/* INNER TAB 1: Topology & Slice Size */}
+				{opsTab === 'orchestration' && (
 					<div
-						className="xl:col-span-7 rounded-lg border p-3 flex flex-col gap-2.5 overflow-x-auto"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-						}}
-						data-testid="crew-models-topology-shootout"
+						className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start"
+						data-testid="crew-models-ops-orchestration"
 					>
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<div className="min-w-0">
-								<h4 className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-									{shootoutMode === 'topology'
-										? 'Topology Shootout (Single vs. FlashMob-Lean vs. Guided)'
-										: 'Prompt-Weight Shootout (Lean vs. Guided)'}
-								</h4>
-								<p className="text-3xs" style={{ color: theme.colors.textDim }}>
-									Verified Pass % per model. Select any marker to open its run receipts.
-								</p>
-							</div>
-							<SegmentedControl<CrewModelShootoutMode>
-								value={shootoutMode}
-								onChange={setShootoutMode}
-								theme={theme}
-								ariaLabel="Shootout comparison mode"
-								testId="crew-models-shootout-mode"
-								options={[
-									{ value: 'topology', label: 'Topology' },
-									{ value: 'promptWeight', label: 'Prompt Weight' },
-								]}
-							/>
-						</div>
-
-						{/* Legend (distinct shapes + colors) */}
-						<div
-							className="flex flex-wrap items-center gap-3 text-3xs"
-							style={{ color: theme.colors.textDim }}
+						{/* Left: Topology / Prompt-Weight Shootout Dumbbell Chart */}
+						<ChartCard
+							theme={theme}
+							title={
+								shootoutMode === 'topology'
+									? 'Topology Shootout (Single vs. FlashMob-Lean vs. Guided)'
+									: 'Prompt-Weight Shootout (Lean vs. Guided)'
+							}
+							subtitle="Verified Pass % per model. Select any marker to open its run receipts."
+							headingLevel="h4"
+							headingClassName="text-xs font-bold"
+							headingStyle={{ color: theme.colors.textMain }}
+							headerClassName="flex flex-wrap items-center justify-between gap-2"
+							headerRight={
+								<SegmentedControl<CrewModelShootoutMode>
+									value={shootoutMode}
+									onChange={setShootoutMode}
+									theme={theme}
+									ariaLabel="Shootout comparison mode"
+									testId="crew-models-shootout-mode"
+									options={[
+										{ value: 'topology', label: 'Topology' },
+										{ value: 'promptWeight', label: 'Prompt Weight' },
+									]}
+								/>
+							}
+							empty={report.topologyComparisons.length === 0}
+							emptyMessage="No topology comparisons recorded yet."
+							emptyHeight={88}
+							className="xl:col-span-7 rounded-lg border p-3 flex flex-col gap-2.5 overflow-x-auto"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+							testId="crew-models-topology-shootout"
 						>
-							{shootoutMode === 'topology' ? (
-								<>
-									<span className="inline-flex items-center gap-1">
-										<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
-											<CrewModelProviderShapeMark
-												shape="circle"
-												cx={5}
-												cy={5}
-												r={4}
-												fill={accentColor}
-											/>
-										</svg>
-										Single
-									</span>
-									<span className="inline-flex items-center gap-1">
-										<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
-											<CrewModelProviderShapeMark
-												shape="diamond"
-												cx={5}
-												cy={5}
-												r={4.2}
-												fill={successColor}
-											/>
-										</svg>
-										FlashMob-Lean
-									</span>
-									<span className="inline-flex items-center gap-1">
-										<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
-											<CrewModelProviderShapeMark
-												shape="square"
-												cx={5}
-												cy={5}
-												r={3.8}
-												fill={warningColor}
-											/>
-										</svg>
-										FlashMob-Guided
-									</span>
-								</>
-							) : (
-								<>
-									<span className="inline-flex items-center gap-1">
-										<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
-											<CrewModelProviderShapeMark
-												shape="diamond"
-												cx={5}
-												cy={5}
-												r={4.2}
-												fill={successColor}
-											/>
-										</svg>
-										Lean Prompt
-									</span>
-									<span className="inline-flex items-center gap-1">
-										<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
-											<CrewModelProviderShapeMark
-												shape="square"
-												cx={5}
-												cy={5}
-												r={3.8}
-												fill={warningColor}
-											/>
-										</svg>
-										Guided Prompt
-									</span>
-								</>
-							)}
-						</div>
-
-						{report.topologyComparisons.length === 0 ? (
-							<div className="py-6 text-center text-xs" style={{ color: theme.colors.textDim }}>
-								No topology comparisons recorded yet.
+							{/* Legend (distinct shapes + colors) */}
+							<div
+								className="flex flex-wrap items-center gap-3 text-3xs"
+								style={{ color: theme.colors.textDim }}
+							>
+								{shootoutMode === 'topology' ? (
+									<>
+										<span className="inline-flex items-center gap-1">
+											<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
+												<CrewModelProviderShapeMark
+													shape="circle"
+													cx={5}
+													cy={5}
+													r={4}
+													fill={accentColor}
+												/>
+											</svg>
+											Single
+										</span>
+										<span className="inline-flex items-center gap-1">
+											<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
+												<CrewModelProviderShapeMark
+													shape="diamond"
+													cx={5}
+													cy={5}
+													r={4.2}
+													fill={successColor}
+												/>
+											</svg>
+											FlashMob-Lean
+										</span>
+										<span className="inline-flex items-center gap-1">
+											<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
+												<CrewModelProviderShapeMark
+													shape="square"
+													cx={5}
+													cy={5}
+													r={3.8}
+													fill={warningColor}
+												/>
+											</svg>
+											FlashMob-Guided
+										</span>
+									</>
+								) : (
+									<>
+										<span className="inline-flex items-center gap-1">
+											<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
+												<CrewModelProviderShapeMark
+													shape="diamond"
+													cx={5}
+													cy={5}
+													r={4.2}
+													fill={successColor}
+												/>
+											</svg>
+											Lean Prompt
+										</span>
+										<span className="inline-flex items-center gap-1">
+											<svg width={10} height={10} viewBox="0 0 10 10" aria-hidden="true">
+												<CrewModelProviderShapeMark
+													shape="square"
+													cx={5}
+													cy={5}
+													r={3.8}
+													fill={warningColor}
+												/>
+											</svg>
+											Guided Prompt
+										</span>
+									</>
+								)}
 							</div>
-						) : (
+
 							<ChartErrorBoundary theme={theme} chartName="Topology Shootout Dumbbell">
 								<svg
 									viewBox={`0 0 ${DUMBBELL_W} ${dumbbellHeight}`}
@@ -768,53 +782,41 @@ export function CrewModelOrchestrationView({
 									})}
 								</svg>
 							</ChartErrorBoundary>
-						)}
-					</div>
+						</ChartCard>
 
-					{/* Right: Slice-Size Degradation Grid */}
-					<div
-						className="xl:col-span-5 rounded-lg border p-3 flex flex-col gap-2.5"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-						}}
-						data-testid="crew-models-slice-degradation"
-					>
-						<div>
-							<h4 className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-								Slice-Size Degradation (1-2 vs. 3-4 vs. 5+ Slices)
-							</h4>
-							<p className="text-3xs" style={{ color: theme.colors.textDim }}>
-								Pass-rate drop-off alongside each model's active{' '}
-								<code>preferSingleBelowSlices</code> threshold from <code>model-profiles.json</code>
-								.
-							</p>
-						</div>
-
-						{report.sliceDegradation.length === 0 ? (
-							<div className="py-6 text-center text-xs" style={{ color: theme.colors.textDim }}>
-								No multi-slice runs recorded yet.
-							</div>
-						) : (
+						{/* Right: Slice-Size Degradation Grid (HorizontalBarList per model) */}
+						<ChartCard
+							theme={theme}
+							title="Slice-Size Degradation (1-2 vs. 3-4 vs. 5+ Slices)"
+							subtitle={
+								<>
+									Pass-rate drop-off alongside each model&apos;s active{' '}
+									<code>preferSingleBelowSlices</code> threshold from{' '}
+									<code>model-profiles.json</code>.
+								</>
+							}
+							headingLevel="h4"
+							headingClassName="text-xs font-bold"
+							headingStyle={{ color: theme.colors.textMain }}
+							empty={report.sliceDegradation.length === 0}
+							emptyMessage="No multi-slice runs recorded yet."
+							emptyHeight={88}
+							className="xl:col-span-5 rounded-lg border p-3 flex flex-col gap-2.5"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+							testId="crew-models-slice-degradation"
+						>
 							<div className="flex flex-col divide-y" style={{ borderColor: theme.colors.border }}>
-								<div
-									className="grid grid-cols-12 gap-2 pb-1.5 text-3xs font-bold uppercase tracking-wide"
-									style={{ color: theme.colors.textDim }}
-								>
-									<span className="col-span-5">Model / Threshold</span>
-									<span className="col-span-2 text-center">1-2</span>
-									<span className="col-span-2 text-center">3-4</span>
-									<span className="col-span-3 text-center">5+</span>
-								</div>
-
 								{report.sliceDegradation.map((row) => (
 									<div
 										key={row.modelKey}
-										className="grid grid-cols-12 gap-2 py-2 items-center"
+										className="py-2 first:pt-0 last:pb-0 flex flex-col gap-1.5"
 										style={{ borderColor: theme.colors.border }}
 										data-testid={`crew-models-slice-row-${row.modelKey}`}
 									>
-										<div className="col-span-5 min-w-0 flex flex-col gap-0.5">
+										<div className="flex flex-wrap items-center justify-between gap-2">
 											<span className="inline-flex items-center gap-1.5 text-xs font-semibold truncate">
 												<CrewModelProviderGlyph
 													provider={row.provider}
@@ -827,7 +829,7 @@ export function CrewModelOrchestrationView({
 											<button
 												type="button"
 												onClick={() => onOpenTuning(row.modelId)}
-												className="inline-flex items-center gap-1 self-start rounded border px-1.5 py-0.5 text-3xs font-mono cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+												className="inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-3xs font-mono cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 												style={{
 													backgroundColor: accentTint,
 													borderColor: accentColor,
@@ -841,37 +843,37 @@ export function CrewModelOrchestrationView({
 											</button>
 										</div>
 
-										<div className="col-span-2">{renderSliceBar(row.bucket1to2)}</div>
-										<div className="col-span-2">{renderSliceBar(row.bucket3to4)}</div>
-										<div className="col-span-3">{renderSliceBar(row.bucket5Plus)}</div>
+										<HorizontalBarList
+											items={buildSliceBarItems(row)}
+											theme={theme}
+											maxValue={100}
+											minBarWidthPct={4}
+											barHeight={8}
+											fixedLabelWidth={32}
+											trackColor={theme.colors.bgSidebar}
+										/>
 									</div>
 								))}
 							</div>
-						)}
+						</ChartCard>
 					</div>
-				</div>
-			)}
+				)}
 
-			{/* INNER TAB 2: Cross-Family Verifiers */}
-			{opsTab === 'verifiers' && (
-				<div className="flex flex-col gap-3" data-testid="crew-models-ops-verifiers">
-					<div
-						className="rounded-lg border p-3 overflow-x-auto"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-						}}
-					>
-						{report.verifierFamilies.length === 0 ? (
-							<div
-								className="py-8 text-center text-xs"
-								style={{ color: theme.colors.textDim }}
-								data-testid="crew-models-verifiers-empty"
-							>
-								No cross-family verification wave events recorded yet. Run a multi-agent Crew wave
-								with cross-family verifiers to populate this heatmap.
-							</div>
-						) : (
+				{/* INNER TAB 2: Cross-Family Verifiers */}
+				{opsTab === 'verifiers' && (
+					<div className="flex flex-col gap-3" data-testid="crew-models-ops-verifiers">
+						<ChartCard
+							theme={theme}
+							className="rounded-lg border p-3 overflow-x-auto"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+							empty={report.verifierFamilies.length === 0}
+							emptyMessage="No cross-family verification wave events recorded yet. Run a multi-agent Crew wave with cross-family verifiers to populate this heatmap."
+							emptyHeight={96}
+							emptyTestId="crew-models-verifiers-empty"
+						>
 							<table
 								role="grid"
 								aria-label="Worker Model Family by Verifier Model Family Rigor Heatmap"
@@ -1019,272 +1021,190 @@ export function CrewModelOrchestrationView({
 									))}
 								</tbody>
 							</table>
-						)}
-					</div>
+						</ChartCard>
 
-					{/* Cross-Family Lift Callout */}
-					<div
-						className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
-						style={{
-							backgroundColor: accentTint,
-							borderColor: accentColor,
-							color: theme.colors.textMain,
-						}}
-						data-testid="crew-models-cross-family-lift"
-					>
-						<div className="flex items-start gap-2 min-w-0">
-							<ShieldCheck
-								className="w-4 h-4 shrink-0 mt-0.5"
-								style={{ color: accentText }}
-								aria-hidden="true"
-							/>
-							<div>
-								<strong style={{ color: accentText }}>Cross-Family Lift:</strong>{' '}
-								{crossFamilyLift.crossFamilyCatchRatePct !== null ? (
-									<>
-										Cross-family verifier pairs achieve{' '}
-										<strong>{Math.round(crossFamilyLift.crossFamilyCatchRatePct)}%</strong> rigor
-										across {formatCount(crossFamilyLift.crossFamilySlices)} slices
-										{crossFamilyLift.sameFamilyCatchRatePct !== null ? (
-											<>
-												{' '}
-												vs. <strong>
-													{Math.round(crossFamilyLift.sameFamilyCatchRatePct)}%
-												</strong>{' '}
-												on same-family pairs ({formatCount(crossFamilyLift.sameFamilySlices)}{' '}
-												slices; <code>RS!</code> flags rubber-stamp / correlated blind-spot risk).
-											</>
-										) : (
-											<> (zero same-family self-reviews recorded; cross-family policy enforced).</>
-										)}
-									</>
-								) : (
-									'Record cross-family wave verifications to measure defect catch lift over same-family reviews.'
-								)}
+						{/* Cross-Family Lift Callout */}
+						<div
+							className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+							style={{
+								backgroundColor: accentTint,
+								borderColor: accentColor,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-models-cross-family-lift"
+						>
+							<div className="flex items-start gap-2 min-w-0">
+								<ShieldCheck
+									className="w-4 h-4 shrink-0 mt-0.5"
+									style={{ color: accentText }}
+									aria-hidden="true"
+								/>
+								<div>
+									<strong style={{ color: accentText }}>Cross-Family Lift:</strong>{' '}
+									{crossFamilyLift.crossFamilyCatchRatePct !== null ? (
+										<>
+											Cross-family verifier pairs achieve{' '}
+											<strong>{Math.round(crossFamilyLift.crossFamilyCatchRatePct)}%</strong> rigor
+											across {formatCount(crossFamilyLift.crossFamilySlices)} slices
+											{crossFamilyLift.sameFamilyCatchRatePct !== null ? (
+												<>
+													{' '}
+													vs. <strong>
+														{Math.round(crossFamilyLift.sameFamilyCatchRatePct)}%
+													</strong>{' '}
+													on same-family pairs ({formatCount(crossFamilyLift.sameFamilySlices)}{' '}
+													slices; <code>RS!</code> flags rubber-stamp / correlated blind-spot risk).
+												</>
+											) : (
+												<>
+													{' '}
+													(zero same-family self-reviews recorded; cross-family policy enforced).
+												</>
+											)}
+										</>
+									) : (
+										'Record cross-family wave verifications to measure defect catch lift over same-family reviews.'
+									)}
+								</div>
 							</div>
 						</div>
 					</div>
-				</div>
-			)}
+				)}
 
-			{/* INNER TAB 3: Persona Lanes & Volume */}
-			{opsTab === 'personas' && (
-				<div className="flex flex-col gap-3" data-testid="crew-models-ops-personas">
-					{/* Sortable Crew Persona x Lane x Model Family Table */}
-					<div
-						className="rounded-lg border overflow-x-auto"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-						}}
-					>
-						{sortedPersonaLanes.length === 0 ? (
-							<div
-								className="py-8 text-center text-xs"
-								style={{ color: theme.colors.textDim }}
-								data-testid="crew-models-persona-lanes-empty"
-							>
-								No persona lane telemetry recorded yet.
-							</div>
-						) : (
-							<table
-								className="w-full text-left border-collapse text-xs tabular-nums"
-								data-testid="crew-models-persona-lanes-table"
-							>
-								<thead>
-									<tr
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderBottom: `1px solid ${theme.colors.border}`,
+				{/* INNER TAB 3: Persona Lanes & Volume */}
+				{opsTab === 'personas' && (
+					<div className="flex flex-col gap-3" data-testid="crew-models-ops-personas">
+						{/* Sortable Crew Persona x Lane x Model Family Table */}
+						<div
+							className="rounded-lg border overflow-x-auto text-xs tabular-nums"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+						>
+							{sortedPersonaLanes.length === 0 ? (
+								<div
+									className="py-8 text-center text-xs"
+									style={{ color: theme.colors.textDim }}
+									data-testid="crew-models-persona-lanes-empty"
+								>
+									No persona lane telemetry recorded yet.
+								</div>
+							) : (
+								<div data-testid="crew-models-persona-lanes-table">
+									<SimpleDataTable
+										theme={theme}
+										columns={PERSONA_LANE_COLUMNS}
+										rows={sortedPersonaLanes}
+										getRowKey={(row) => `${row.personaId}::${row.lane}::${row.modelFamily}`}
+										sort={sort ? { columnKey: sort.column, direction: sort.direction } : null}
+										onSortClick={(colKey) =>
+											setSort((prev) => toggleSimpleTableSort(prev, colKey as PersonaLaneSortKey))
+										}
+										renderCell={(row, col) => {
+											switch (col.key) {
+												case 'persona': {
+													const tokens = getCrewPersonaTokens(row.personaId, theme, colorBlindMode);
+													return (
+														<span
+															className="inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-2xs font-semibold"
+															style={{
+																backgroundColor: tokens.tint,
+																borderColor: tokens.border,
+																color: tokens.text,
+															}}
+															data-testid={`crew-models-persona-lane-row-${row.personaId}-${row.lane}-${row.modelFamily}`}
+														>
+															<CrewPersonaGlyph
+																kind={tokens.glyphKind}
+																color={tokens.solid}
+																size={10}
+															/>
+															<span>{sanitizeBoardDisplayText(row.personaId)}</span>
+														</span>
+													);
+												}
+												case 'lane':
+													return (
+														<span
+															className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-medium"
+															style={{
+																backgroundColor: theme.colors.bgSidebar,
+																borderColor: theme.colors.border,
+																color: theme.colors.textMain,
+															}}
+														>
+															{sanitizeBoardDisplayText(row.lane)}
+														</span>
+													);
+												case 'modelFamily':
+													return (
+														<span className="font-mono text-2xs">
+															{sanitizeBoardDisplayText(row.modelFamily)}
+														</span>
+													);
+												case 'slices':
+													return row.slices;
+												case 'firstPass': {
+													const rateTone =
+														row.firstPassRatePct >= 85
+															? { bg: successTint, border: successColor, text: successText }
+															: row.firstPassRatePct >= 65
+																? { bg: warningTint, border: warningColor, text: warningText }
+																: { bg: errorTint, border: errorColor, text: errorText };
+													return (
+														<span
+															className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-bold"
+															style={{
+																backgroundColor: rateTone.bg,
+																borderColor: rateTone.border,
+																color: rateTone.text,
+															}}
+														>
+															{row.firstPassRatePct.toFixed(1)}%
+														</span>
+													);
+												}
+												case 'retries':
+													return row.avgRetries.toFixed(2);
+												case 'latency':
+													return formatModelSpeed(row.medianLatencyMs);
+												default:
+													return row.avgCostUsd !== null ? formatModelCost(row.avgCostUsd) : '--';
+											}
 										}}
-									>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="persona"
-											label="Crew Persona"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="p-2 text-left text-2xs"
-											testId="crew-models-personas-sort-persona"
-										/>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="lane"
-											label="Lane"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="p-2 text-left text-2xs"
-											testId="crew-models-personas-sort-lane"
-										/>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="modelFamily"
-											label="Model Family"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="p-2 text-left text-2xs"
-											testId="crew-models-personas-sort-modelFamily"
-										/>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="slices"
-											label="Slices"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											align="right"
-											className="p-2 text-right text-2xs"
-											testId="crew-models-personas-sort-slices"
-										/>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="firstPass"
-											label="1st-Pass %"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											align="right"
-											className="p-2 text-right text-2xs"
-											testId="crew-models-personas-sort-firstPass"
-										/>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="retries"
-											label="Avg Retries"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											align="right"
-											className="p-2 text-right text-2xs"
-											testId="crew-models-personas-sort-retries"
-										/>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="latency"
-											label="Median Latency"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											align="right"
-											className="p-2 text-right text-2xs"
-											testId="crew-models-personas-sort-latency"
-										/>
-										<SortableTh<PersonaLaneSortKey>
-											columnKey="cost"
-											label="Avg Cost"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											align="right"
-											className="p-2 text-right text-2xs"
-											testId="crew-models-personas-sort-cost"
-										/>
-									</tr>
-								</thead>
-								<tbody>
-									{sortedPersonaLanes.map((row) => {
-										const tokens = getCrewPersonaTokens(row.personaId, theme, colorBlindMode);
-										const rateTone =
-											row.firstPassRatePct >= 85
-												? { bg: successTint, border: successColor, text: successText }
-												: row.firstPassRatePct >= 65
-													? { bg: warningTint, border: warningColor, text: warningText }
-													: { bg: errorTint, border: errorColor, text: errorText };
-
-										return (
-											<tr
-												key={`${row.personaId}::${row.lane}::${row.modelFamily}`}
-												style={{
-													borderBottom: `1px solid ${theme.colors.border}`,
-													color: theme.colors.textMain,
-												}}
-												data-testid={`crew-models-persona-lane-row-${row.personaId}-${row.lane}-${row.modelFamily}`}
-											>
-												<td className="p-2">
-													<span
-														className="inline-flex items-center gap-1.5 rounded border px-1.5 py-0.5 text-2xs font-semibold"
-														style={{
-															backgroundColor: tokens.tint,
-															borderColor: tokens.border,
-															color: tokens.text,
-														}}
-													>
-														<CrewPersonaGlyph
-															kind={tokens.glyphKind}
-															color={tokens.solid}
-															size={10}
-														/>
-														<span>{sanitizeBoardDisplayText(row.personaId)}</span>
-													</span>
-												</td>
-												<td className="p-2">
-													<span
-														className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-medium"
-														style={{
-															backgroundColor: theme.colors.bgSidebar,
-															borderColor: theme.colors.border,
-															color: theme.colors.textMain,
-														}}
-													>
-														{sanitizeBoardDisplayText(row.lane)}
-													</span>
-												</td>
-												<td className="p-2 font-mono text-2xs">
-													{sanitizeBoardDisplayText(row.modelFamily)}
-												</td>
-												<td className="p-2 text-right">{row.slices}</td>
-												<td className="p-2 text-right">
-													<span
-														className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-bold"
-														style={{
-															backgroundColor: rateTone.bg,
-															borderColor: rateTone.border,
-															color: rateTone.text,
-														}}
-													>
-														{row.firstPassRatePct.toFixed(1)}%
-													</span>
-												</td>
-												<td className="p-2 text-right">{row.avgRetries.toFixed(2)}</td>
-												<td className="p-2 text-right">{formatModelSpeed(row.medianLatencyMs)}</td>
-												<td className="p-2 text-right">
-													{row.avgCostUsd !== null ? formatModelCost(row.avgCostUsd) : '--'}
-												</td>
-											</tr>
-										);
-									})}
-								</tbody>
-							</table>
-						)}
-					</div>
-
-					{/* Bottom Live Multi-Harness Volume & Cache Savings Strip (sessions_cache) */}
-					<div
-						className="rounded-lg border p-3 flex flex-col gap-2"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-						}}
-						data-testid="crew-models-sessions-cache-strip"
-					>
-						<div className="flex flex-wrap items-center justify-between gap-2">
-							<span className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-								Live Multi-Harness Volume &amp; Cache Savings (<code>sessions_cache</code>)
-							</span>
-							<span className="text-3xs" style={{ color: theme.colors.textDim }}>
-								Aggregated per (harness, model); zero raw file paths or prompts exposed.
-							</span>
+									/>
+								</div>
+							)}
 						</div>
 
-						{activeSessions.length === 0 ? (
-							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-								No live harness sessions cached yet.
-							</span>
-						) : (
+						{/* Bottom Live Multi-Harness Volume & Cache Savings Strip (sessions_cache) */}
+						<ChartCard
+							theme={theme}
+							title={
+								<>
+									Live Multi-Harness Volume &amp; Cache Savings (<code>sessions_cache</code>)
+								</>
+							}
+							headingLevel="h4"
+							headingClassName="text-xs font-bold"
+							headingStyle={{ color: theme.colors.textMain }}
+							headerClassName="flex flex-wrap items-center justify-between gap-2 mb-2"
+							headerRight={
+								<span className="text-3xs" style={{ color: theme.colors.textDim }}>
+									Aggregated per (harness, model); zero raw file paths or prompts exposed.
+								</span>
+							}
+							empty={activeSessions.length === 0}
+							emptyMessage="No live harness sessions cached yet."
+							emptyHeight={48}
+							className="rounded-lg border p-3 flex flex-col gap-2"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+							testId="crew-models-sessions-cache-strip"
+						>
 							<div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
 								{activeSessions.map((sess) => {
 									const safeHarness = sanitizeFootprintIdentifier(sess.harness);
@@ -1325,10 +1245,10 @@ export function CrewModelOrchestrationView({
 									);
 								})}
 							</div>
-						)}
+						</ChartCard>
 					</div>
-				</div>
-			)}
+				)}
+			</ChartCard>
 		</section>
 	);
 }

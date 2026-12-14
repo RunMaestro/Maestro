@@ -104,7 +104,12 @@ export function getCachedCrewWorkspaceHash(
  */
 export async function resolveCrewWorkspaceHash(
 	workspacePath: string | null | undefined,
-	options?: { isRemote?: boolean; hostWorkspaceHash?: string | null; resolveOnHost?: boolean }
+	options?: {
+		isRemote?: boolean;
+		hostWorkspaceHash?: string | null;
+		resolveOnHost?: boolean;
+		revalidate?: boolean;
+	}
 ): Promise<string | undefined> {
 	const preferred = normalizeHostWorkspaceHash(options?.hostWorkspaceHash);
 	if (preferred) return preferred;
@@ -113,14 +118,21 @@ export async function resolveCrewWorkspaceHash(
 	if (!normalized) return undefined;
 
 	const isRemote = isRemoteOption(options);
+	const shouldRevalidate = options?.revalidate === true && !isRemote;
 	const cache = isRemote ? remoteCache : localCache;
 	const inFlight = isRemote ? remoteInFlight : localInFlight;
 
-	const cached = cache.get(normalized);
-	if (cached) return cached;
+	if (!shouldRevalidate) {
+		const cached = cache.get(normalized);
+		if (cached) return cached;
+	}
 
 	const pending = inFlight.get(normalized);
 	if (pending) return pending;
+
+	if (shouldRevalidate) {
+		cache.delete(normalized);
+	}
 
 	const resolver = (async (): Promise<string | undefined> => {
 		const ipcFn =
@@ -238,6 +250,7 @@ export function useCrewWorkspaceHash(
 		syncToStore = false,
 	} = options;
 
+	const activeSessionId = useSessionStore((s) => (path !== undefined ? null : s.activeSessionId));
 	const activeSessionPath = useSessionStore((s) => {
 		if (path !== undefined) return null;
 		const active = s.sessions.find((sess) => sess.id === s.activeSessionId);
@@ -257,23 +270,30 @@ export function useCrewWorkspaceHash(
 	const normalizedPath = normalizeWorkspacePathForHash(targetPath);
 	const preferredHostHash = normalizeHostWorkspaceHash(hostWorkspaceHash);
 
+	const [activationEpoch, setActivationEpoch] = useState(0);
+	const [prevEnabled, setPrevEnabled] = useState(enabled);
+	if (enabled !== prevEnabled) {
+		setPrevEnabled(enabled);
+		if (enabled) {
+			setActivationEpoch((e) => e + 1);
+		}
+	}
+
 	const [retryNonce, setRetryNonce] = useState(0);
 	const retry = useCallback(() => {
 		setRetryNonce((n) => n + 1);
 	}, []);
 
+	const activationKey = `${effectiveIsRemote ? 'remote' : 'local'}::${normalizedPath}::${activeSessionId ?? ''}::${activationEpoch}::${retryNonce}`;
+
 	const [resolved, setResolved] = useState<{
-		path: string;
-		isRemote: boolean;
-		nonce: number;
+		activationKey: string;
 		hash: string | undefined;
 		error: string | null;
 	} | null>(() => {
 		if (!enabled || !normalizedPath) return null;
 		const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote: effectiveIsRemote });
-		return cached
-			? { path: normalizedPath, isRemote: effectiveIsRemote, nonce: 0, hash: cached, error: null }
-			: null;
+		return cached ? { activationKey, hash: cached, error: null } : null;
 	});
 
 	useEffect(() => {
@@ -301,58 +321,60 @@ export function useCrewWorkspaceHash(
 
 		if (syncToStore) hadSyncedPathRef.current = true;
 
-		const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote: effectiveIsRemote });
-		if (cached) {
-			setResolved((prev) =>
-				prev?.path === normalizedPath &&
-				prev.isRemote === effectiveIsRemote &&
-				prev.nonce === retryNonce &&
-				prev.hash === cached &&
-				prev.error === null
-					? prev
-					: {
-							path: normalizedPath,
-							isRemote: effectiveIsRemote,
-							nonce: retryNonce,
-							hash: cached,
-							error: null,
-						}
-			);
-			if (syncToStore && useCrewStore.getState().workspaceHash !== cached) {
-				useCrewStore.getState().setWorkspaceHash(cached);
+		if (effectiveIsRemote) {
+			const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote: true });
+			if (cached) {
+				setResolved((prev) =>
+					prev?.activationKey === activationKey && prev.hash === cached && prev.error === null
+						? prev
+						: { activationKey, hash: cached, error: null }
+				);
+				if (syncToStore && useCrewStore.getState().workspaceHash !== cached) {
+					useCrewStore.getState().setWorkspaceHash(cached);
+				}
+				return;
 			}
-			return;
 		}
 
 		let cancelled = false;
-		void resolveCrewWorkspaceHash(normalizedPath, { isRemote: effectiveIsRemote })
+		void resolveCrewWorkspaceHash(normalizedPath, {
+			isRemote: effectiveIsRemote,
+			revalidate: !effectiveIsRemote,
+		})
 			.then((computed) => {
 				if (cancelled) return;
 				const err = computed ? null : 'Unable to resolve workspace hash';
 				setResolved({
-					path: normalizedPath,
-					isRemote: effectiveIsRemote,
-					nonce: retryNonce,
+					activationKey,
 					hash: computed,
 					error: err,
 				});
-				if (syncToStore && computed && useCrewStore.getState().workspaceHash !== computed) {
-					useCrewStore.getState().setWorkspaceHash(computed);
+				if (syncToStore) {
+					const nextStoreHash = computed ?? undefined;
+					if (useCrewStore.getState().workspaceHash !== nextStoreHash) {
+						useCrewStore.getState().setWorkspaceHash(nextStoreHash);
+					}
 				}
 			})
 			.catch((err: unknown) => {
 				if (cancelled) return;
 				setResolved({
-					path: normalizedPath,
-					isRemote: effectiveIsRemote,
-					nonce: retryNonce,
+					activationKey,
 					hash: undefined,
 					error: err instanceof Error ? err.message : String(err),
 				});
+				if (syncToStore && useCrewStore.getState().workspaceHash !== undefined) {
+					useCrewStore.getState().setWorkspaceHash(undefined);
+				}
 			});
 
 		return () => {
 			cancelled = true;
+			// Evict local alias cache on deactivation (workspace switch, close, or unmount)
+			// so re-activating a retargeted local symlink never hydrates a stale prior hash.
+			if (!effectiveIsRemote) {
+				localCache.delete(normalizedPath);
+			}
 		};
 	}, [
 		enabled,
@@ -361,7 +383,7 @@ export function useCrewWorkspaceHash(
 		effectiveIsRemote,
 		syncToStore,
 		hasAnySession,
-		retryNonce,
+		activationKey,
 	]);
 
 	if (!enabled) {
@@ -382,11 +404,8 @@ export function useCrewWorkspaceHash(
 	}
 
 	const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote: effectiveIsRemote });
-	const stateMatches =
-		resolved?.path === normalizedPath &&
-		resolved.isRemote === effectiveIsRemote &&
-		resolved.nonce === retryNonce;
-	const hash = cached ?? (stateMatches ? resolved.hash : undefined);
+	const stateMatches = resolved?.activationKey === activationKey;
+	const hash = stateMatches ? resolved.hash : cached;
 	const error = !hash && stateMatches ? resolved.error : null;
 
 	return {
@@ -414,12 +433,13 @@ export function useSyncCrewWorkspaceHash(
 ): string | undefined {
 	const syncToStore = options.syncToStore ?? true;
 	const storeWorkspaceHash = useCrewStore((s) => (syncToStore ? s.workspaceHash : undefined));
-	const { hash } = useCrewWorkspaceHash({
+	const { hash, normalizedPath } = useCrewWorkspaceHash({
 		path: options.explicitPath,
 		hostWorkspaceHash: options.hostWorkspaceHash,
 		isRemote: options.isRemote,
 		enabled: options.enabled,
 		syncToStore,
 	});
+	if (normalizedPath) return hash;
 	return syncToStore ? storeWorkspaceHash : hash;
 }

@@ -32,11 +32,15 @@ import type {
 import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
 import { FilterInput } from '../ui/FilterInput';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { SortableTh } from '../ui/SortableTh';
 import { Pager } from '../ui/Pager';
 import { SkeletonBox } from '../ui/SkeletonBox';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+} from '../FilePreview/shared/SimpleDataTable';
 import { Sparkline } from '../widgets';
-import { useTableSort } from '../../hooks/ui/useTableSort';
 import { usePagination } from '../../hooks/ui/usePagination';
 import { useCrewStore } from '../../stores/crewStore';
 import { notifyToast } from '../../stores/notificationStore';
@@ -72,6 +76,15 @@ export interface CrewRosterViewProps {
 
 type RosterSubTab = 'roster' | 'quadrant' | 'chemistry';
 type RosterSortKey = 'name' | 'squad' | 'status' | 'vvu' | 'rigor';
+
+const ROSTER_TABLE_COLUMNS: readonly SimpleTableColumn[] = [
+	{ key: 'name', label: 'Persona' },
+	{ key: 'squad', label: 'Squad' },
+	{ key: 'status', label: 'Status' },
+	{ key: 'vvu', label: 'Value Units Generated' },
+	{ key: 'rigor', label: 'Rigor' },
+	{ key: 'actions', label: 'Actions', align: 'right' },
+];
 
 function formatVvuNumber(vvu: number): string {
 	if (!Number.isFinite(vvu) || vvu <= 0) return '0';
@@ -390,8 +403,9 @@ export function CrewRosterView({
 		[effectiveReadOnly, triggerBanter, setActiveTab]
 	);
 
-	const { sortKey, direction, isDescending, toggleSort } = useTableSort<RosterSortKey>('status', {
-		defaultDirectionFor: (key) => (key === 'name' || key === 'squad' ? 'asc' : 'desc'),
+	const [sort, setSort] = useState<SimpleTableSort<RosterSortKey> | null>({
+		column: 'status',
+		direction: 'desc',
 	});
 
 	const peerRoster = useMemo(() => {
@@ -437,15 +451,18 @@ export function CrewRosterView({
 			return 0;
 		};
 
+		if (!sort) return filtered;
+		const isDescending = sort.direction === 'desc';
+
 		return [...filtered].sort((a, b) => {
 			let diff = 0;
-			if (sortKey === 'name') {
+			if (sort.column === 'name') {
 				diff = a.displayName.localeCompare(b.displayName);
-			} else if (sortKey === 'squad') {
+			} else if (sort.column === 'squad') {
 				diff = a.squad.localeCompare(b.squad);
-			} else if (sortKey === 'vvu') {
+			} else if (sort.column === 'vvu') {
 				diff = (a.vvuStats?.totalVvu ?? 0) - (b.vvuStats?.totalVvu ?? 0);
-			} else if (sortKey === 'rigor') {
+			} else if (sort.column === 'rigor') {
 				diff = a.rigorLevel.localeCompare(b.rigorLevel);
 			} else {
 				diff = statusRank(a) - statusRank(b);
@@ -453,12 +470,12 @@ export function CrewRosterView({
 			}
 			return isDescending ? -diff : diff;
 		});
-	}, [effectiveRoster, rosterFilterQuery, rosterSquadFilter, sortKey, isDescending]);
+	}, [effectiveRoster, rosterFilterQuery, rosterSquadFilter, sort]);
 
 	const pager = usePagination(
 		filteredSorted,
 		ROSTER_PAGE_SIZE,
-		`${rosterFilterQuery}:${rosterSquadFilter}:${sortKey}:${direction}`
+		`${rosterFilterQuery}:${rosterSquadFilter}:${sort?.column ?? 'none'}:${sort?.direction ?? 'none'}`
 	);
 
 	const exportSeqRef = useRef(0);
@@ -1109,203 +1126,146 @@ export function CrewRosterView({
 						</div>
 					) : (
 						<div
-							className="rounded-lg border overflow-x-auto"
+							className="rounded-lg border overflow-x-auto text-xs"
 							style={{
 								backgroundColor: theme.colors.bgSidebar,
 								borderColor: theme.colors.border,
 							}}
 							data-testid="crew-roster-table"
 						>
-							<table className="w-full text-left border-collapse text-xs">
-								<thead>
-									<tr
-										className="border-b"
-										style={{
-											borderColor: theme.colors.border,
-											backgroundColor: theme.colors.bgMain,
-										}}
-									>
-										<SortableTh
-											columnKey="name"
-											label="Persona"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="py-2 px-3"
-										/>
-										<SortableTh
-											columnKey="squad"
-											label="Squad"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="py-2 px-3"
-										/>
-										<SortableTh
-											columnKey="status"
-											label="Status"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="py-2 px-3"
-										/>
-										<SortableTh
-											columnKey="vvu"
-											label="Value Units Generated"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="py-2 px-3"
-										/>
-										<SortableTh
-											columnKey="rigor"
-											label="Rigor"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="py-2 px-3"
-										/>
-										<th
-											className="py-2 px-3 font-medium text-right"
-											style={{ color: theme.colors.textDim }}
-										>
-											Actions
-										</th>
-									</tr>
-								</thead>
-								<tbody>
-									{pager.pageItems.map((profile) => {
-										const visual = getCrewEngagementVisual(
-											profile.engagementStatus,
-											theme,
-											colorBlindMode
-										);
+							<SimpleDataTable
+								theme={theme}
+								columns={ROSTER_TABLE_COLUMNS}
+								rows={pager.pageItems}
+								getRowKey={(profile) => profile.id}
+								sort={sort ? { columnKey: sort.column, direction: sort.direction } : null}
+								onSortClick={(colKey) => {
+									if (colKey === 'actions') return;
+									setSort((prev) => toggleSimpleTableSort(prev, colKey as RosterSortKey));
+								}}
+								getCellStyle={(profile, col) => {
+									if (col.key === 'name') {
 										const personaTokens = getCrewPersonaTokens(profile.id, theme, colorBlindMode);
-										return (
-											<tr
-												key={profile.id}
-												className="border-b last:border-b-0"
-												style={{ borderColor: theme.colors.border }}
-											>
-												<td
-													className="py-2 px-3"
-													style={{
-														borderLeftWidth: 3,
-														borderLeftStyle: 'solid',
-														borderLeftColor: personaTokens.solid,
+										return {
+											borderLeft: `3px solid ${personaTokens.solid}`,
+										};
+									}
+									if (col.key === 'squad' || col.key === 'rigor') {
+										return { color: theme.colors.textDim };
+									}
+									return undefined;
+								}}
+								renderCell={(profile, col) => {
+									switch (col.key) {
+										case 'name':
+											return (
+												<button
+													type="button"
+													disabled={isViewingHostedPeer}
+													title={isViewingHostedPeer ? effectiveReadOnlyReason : undefined}
+													onClick={() => {
+														if (!isViewingHostedPeer) setSelectedPersonaId(profile.id);
 													}}
+													className="flex items-center gap-2 text-left disabled:cursor-default"
 												>
-													<button
-														type="button"
-														disabled={isViewingHostedPeer}
-														title={isViewingHostedPeer ? effectiveReadOnlyReason : undefined}
-														onClick={() => {
-															if (!isViewingHostedPeer) setSelectedPersonaId(profile.id);
-														}}
-														className="flex items-center gap-2 text-left disabled:cursor-default"
-													>
-														<CrewAvatar
-															profile={profile}
-															theme={theme}
-															colorBlindMode={colorBlindMode}
-															size={26}
-														/>
-														<div>
-															<div
-																className="font-semibold"
-																style={{ color: theme.colors.textMain }}
-															>
-																{profile.displayName}
-															</div>
-															<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-																{getPersonaSubtitle(profile)}
-															</div>
+													<CrewAvatar
+														profile={profile}
+														theme={theme}
+														colorBlindMode={colorBlindMode}
+														size={26}
+													/>
+													<div>
+														<div className="font-semibold" style={{ color: theme.colors.textMain }}>
+															{profile.displayName}
 														</div>
-													</button>
-												</td>
-												<td className="py-2 px-3" style={{ color: theme.colors.textDim }}>
-													{profile.squad}
-												</td>
-												<td className="py-2 px-3">
-													<span
-														className="inline-flex items-center gap-1 text-2xs font-medium"
-														style={{ color: visual.color }}
-														title={visual.tooltip}
-													>
-														<CrewStatusIcon tone={visual.tone} color={visual.color} />
-														{visual.label}
-													</span>
-												</td>
-												<td className="py-2 px-3 tabular-nums">
-													<div className="inline-flex items-center gap-2">
-														<span
-															className="font-medium"
-															style={{
-																color:
-																	(profile.vvuStats?.totalVvu ?? 0) > 0
-																		? theme.colors.textMain
-																		: theme.colors.textDim,
-															}}
-														>
-															{formatVvuNumber(profile.vvuStats?.totalVvu ?? 0)} VVU
-														</span>
-														{(profile.vvuStats?.runsCount ?? 0) > 0 && (
-															<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-																({profile.vvuStats!.runsCount}r / {profile.vvuStats!.projectsCount}
-																p)
-															</span>
-														)}
+														<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+															{getPersonaSubtitle(profile)}
+														</div>
 													</div>
-												</td>
-												<td className="py-2 px-3 text-2xs" style={{ color: theme.colors.textDim }}>
-													{profile.rigorLevel}
-												</td>
-												<td className="py-2 px-3 text-right">
-													<div className="inline-flex items-center gap-2">
-														{!isViewingHostedPeer && (
-															<button
-																type="button"
-																onClick={() => setSelectedPersonaId(profile.id)}
-																className="text-2xs font-medium hover:underline"
-																style={{
-																	color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
-																}}
-															>
-																Dossier
-															</button>
-														)}
+												</button>
+											);
+										case 'squad':
+											return profile.squad;
+										case 'status': {
+											const visual = getCrewEngagementVisual(
+												profile.engagementStatus,
+												theme,
+												colorBlindMode
+											);
+											return (
+												<span
+													className="inline-flex items-center gap-1 text-2xs font-medium"
+													style={{ color: visual.color }}
+													title={visual.tooltip}
+												>
+													<CrewStatusIcon tone={visual.tone} color={visual.color} />
+													{visual.label}
+												</span>
+											);
+										}
+										case 'vvu':
+											return (
+												<div className="inline-flex items-center gap-2 tabular-nums">
+													<span
+														className="font-medium"
+														style={{
+															color:
+																(profile.vvuStats?.totalVvu ?? 0) > 0
+																	? theme.colors.textMain
+																	: theme.colors.textDim,
+														}}
+													>
+														{formatVvuNumber(profile.vvuStats?.totalVvu ?? 0)} VVU
+													</span>
+													{(profile.vvuStats?.runsCount ?? 0) > 0 && (
+														<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+															({profile.vvuStats!.runsCount}r / {profile.vvuStats!.projectsCount}p)
+														</span>
+													)}
+												</div>
+											);
+										case 'rigor':
+											return <span className="text-2xs">{profile.rigorLevel}</span>;
+										default:
+											return (
+												<div className="inline-flex items-center gap-2">
+													{!isViewingHostedPeer && (
 														<button
 															type="button"
-															disabled={effectiveReadOnly}
-															title={effectiveReadOnly ? effectiveReadOnlyReason : undefined}
-															onClick={() => {
-																if (effectiveReadOnly) return;
-																void applyRosterAction({
-																	action: profile.hired ? 'bench' : 'hire',
-																	personaId: profile.id,
-																});
-															}}
-															className="px-2 py-0.5 rounded border text-2xs disabled:opacity-45 disabled:cursor-not-allowed"
+															onClick={() => setSelectedPersonaId(profile.id)}
+															className="text-2xs font-medium hover:underline"
 															style={{
-																backgroundColor: theme.colors.bgActivity,
-																borderColor: theme.colors.border,
-																color: theme.colors.textMain,
+																color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
 															}}
 														>
-															{profile.hired ? 'Bench' : 'Hire'}
+															Dossier
 														</button>
-													</div>
-												</td>
-											</tr>
-										);
-									})}
-								</tbody>
-							</table>
+													)}
+													<button
+														type="button"
+														disabled={effectiveReadOnly}
+														title={effectiveReadOnly ? effectiveReadOnlyReason : undefined}
+														onClick={() => {
+															if (effectiveReadOnly) return;
+															void applyRosterAction({
+																action: profile.hired ? 'bench' : 'hire',
+																personaId: profile.id,
+															});
+														}}
+														className="px-2 py-0.5 rounded border text-2xs disabled:opacity-45 disabled:cursor-not-allowed"
+														style={{
+															backgroundColor: theme.colors.bgActivity,
+															borderColor: theme.colors.border,
+															color: theme.colors.textMain,
+														}}
+													>
+														{profile.hired ? 'Bench' : 'Hire'}
+													</button>
+												</div>
+											);
+									}
+								}}
+							/>
 						</div>
 					)}
 				</>

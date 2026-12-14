@@ -314,17 +314,18 @@ describe('CrewModelEfficacyView (Interactions, Escape, Optimistic Concurrency & 
 		fireEvent.keyDown(window, { key: 'Escape' });
 		expect(screen.queryByTestId('crew-models-evidence-drawer')).toBeNull();
 
-		// Matrix Table sort + Enter keyboard activation opens Evidence Drawer
+		// Matrix Table sort (SimpleDataTable + toggleSimpleTableSort) + Enter keyboard activation opens Evidence Drawer
 		act(() => {
 			useCrewStore.setState({ modelEfficacySubView: 'matrix', modelEfficacyBucketFilter: 'all' });
 		});
 		fireEvent.click(screen.getByTestId('crew-models-matrix-mode-table'));
-		const runsHeader = screen.getByTestId('crew-models-matrix-sort-n');
-		const runsBtn = within(runsHeader).getByRole('button');
-		fireEvent.click(runsBtn);
-		expect(runsHeader.getAttribute('aria-sort')).toBe('descending');
-		fireEvent.click(runsBtn);
-		expect(runsHeader.getAttribute('aria-sort')).toBe('ascending');
+		const matrixTableWrap = screen.getByTestId('crew-models-matrix-table-wrap');
+		const runsHeader = within(matrixTableWrap).getByRole('columnheader', { name: 'Runs' });
+		fireEvent.click(runsHeader);
+		const ascFirstRow = matrixTableWrap.querySelector('tbody tr td:nth-child(4)')?.textContent;
+		fireEvent.click(runsHeader);
+		const descFirstRow = matrixTableWrap.querySelector('tbody tr td:nth-child(4)')?.textContent;
+		expect(Number(ascFirstRow)).toBeLessThan(Number(descFirstRow));
 
 		fireEvent.keyDown(screen.getByTestId('crew-models-matrix-tablerow-gpt-5-codex-marketing'), {
 			key: 'Enter',

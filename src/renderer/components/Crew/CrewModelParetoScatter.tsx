@@ -32,8 +32,13 @@ import type {
 } from '../../../shared/crew/types';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { SortableTh } from '../ui/SortableTh';
-import { useTableSort } from '../../hooks/ui/useTableSort';
+import { ChartCard } from '../UsageDashboard/primitives';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+} from '../FilePreview/shared/SimpleDataTable';
 import { ChartErrorBoundary } from '../widgets';
 import {
 	getCrewSemanticColor,
@@ -248,13 +253,10 @@ export function CrewModelParetoScatter({
 	const [yAxis, setYAxis] = useState<CrewModelParetoYAxis>('passRate');
 	const [viewMode, setViewMode] = useState<CrewModelParetoViewMode>('visual');
 
-	const { sortKey, direction, isDescending, toggleSort } = useTableSort<ParetoTableSortKey>(
-		'yValue',
-		{
-			defaultDirectionFor: (key) =>
-				key === 'model' || key === 'status' || key === 'xValue' ? 'asc' : 'desc',
-		}
-	);
+	const [sort, setSort] = useState<SimpleTableSort<ParetoTableSortKey> | null>({
+		column: 'yValue',
+		direction: 'desc',
+	});
 
 	const series = useMemo(
 		() => buildScopedParetoSeries(report, xAxis, selectedBucketId),
@@ -319,16 +321,6 @@ export function CrewModelParetoScatter({
 		[onSelectCell, targetBucketId]
 	);
 
-	const handleTableRowKeyDown = useCallback(
-		(event: KeyboardEvent<HTMLTableRowElement>, modelKey: string) => {
-			if (event.key === 'Enter' || event.key === ' ') {
-				event.preventDefault();
-				onSelectCell(modelKey, targetBucketId);
-			}
-		},
-		[onSelectCell, targetBucketId]
-	);
-
 	const getScopedInProgressCount = useCallback(
 		(modelKey: string): number => {
 			const cell =
@@ -385,122 +377,211 @@ export function CrewModelParetoScatter({
 			})),
 		];
 
-		rows.sort((a, b) => {
-			let diff = 0;
-			switch (sortKey) {
-				case 'model':
-					diff = a.modelKey.localeCompare(b.modelKey);
-					break;
-				case 'status':
-					diff = a.statusLabel.localeCompare(b.statusLabel);
-					break;
-				case 'xValue': {
-					const ax = a.xValue ?? Number.POSITIVE_INFINITY;
-					const bx = b.xValue ?? Number.POSITIVE_INFINITY;
-					diff = ax - bx;
-					break;
+		if (sort) {
+			const isDescending = sort.direction === 'desc';
+			rows.sort((a, b) => {
+				let diff = 0;
+				switch (sort.column) {
+					case 'model':
+						diff = a.modelKey.localeCompare(b.modelKey);
+						break;
+					case 'status':
+						diff = a.statusLabel.localeCompare(b.statusLabel);
+						break;
+					case 'xValue': {
+						const ax = a.xValue ?? Number.POSITIVE_INFINITY;
+						const bx = b.xValue ?? Number.POSITIVE_INFINITY;
+						diff = ax - bx;
+						break;
+					}
+					case 'n':
+						diff = a.n - b.n;
+						break;
+					case 'yValue':
+					default:
+						diff = a.yValue - b.yValue;
+						break;
 				}
-				case 'n':
-					diff = a.n - b.n;
-					break;
-				case 'yValue':
-				default:
-					diff = a.yValue - b.yValue;
-					break;
-			}
-			if (diff === 0) diff = a.modelKey.localeCompare(b.modelKey);
-			return isDescending ? -diff : diff;
-		});
+				if (diff === 0) diff = a.modelKey.localeCompare(b.modelKey);
+				return isDescending ? -diff : diff;
+			});
+		}
 
 		return rows;
-	}, [series, frontierSet, yAxis, sortKey, isDescending, getScopedInProgressCount]);
+	}, [series, frontierSet, yAxis, sort, getScopedInProgressCount]);
 
 	const yAxisLabel = yAxis === 'firstPassRate' ? '1st-Pass %' : 'Verified Pass %';
+
+	const tableColumns = useMemo<SimpleTableColumn[]>(
+		() => [
+			{ key: 'model', label: 'Model' },
+			{ key: 'yValue', label: yAxisLabel, align: 'right' },
+			{
+				key: 'xValue',
+				label: X_AXIS_OPTIONS.find((o) => o.value === xAxis)?.label ?? xAxis,
+				align: 'right',
+			},
+			{ key: 'n', label: 'Runs', align: 'right' },
+			{ key: 'status', label: 'Frontier / Bench Status' },
+		],
+		[yAxisLabel, xAxis]
+	);
 
 	return (
 		<section
 			aria-label="Pareto Efficiency Frontier"
-			className="rounded-lg border p-3 flex flex-col gap-3"
-			style={{
-				backgroundColor: theme.colors.bgSidebar,
-				borderColor: theme.colors.border,
-			}}
 			data-testid="crew-models-subview-panel-efficiency"
 			data-pareto-xaxis={xAxis}
 			data-pareto-yaxis={yAxis}
 			data-pareto-view={viewMode}
 		>
-			{/* Header + View Mode Toggle */}
-			<div className="flex flex-wrap items-start justify-between gap-2">
-				<div className="min-w-0">
-					<h3 className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-						Quality vs. Cost / Speed Pareto Frontier
-					</h3>
-					<p className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Non-dominated models connect along the dashed Pareto frontier toward the sweet spot.
-						Marker area scales with sqrt(n); dashed outlines indicate early samples (n &lt;= 2).
-					</p>
+			<ChartCard
+				theme={theme}
+				title="Quality vs. Cost / Speed Pareto Frontier"
+				subtitle="Non-dominated models connect along the dashed Pareto frontier toward the sweet spot. Marker area scales with sqrt(n); dashed outlines indicate early samples (n <= 2)."
+				headingLevel="h3"
+				headingClassName="text-xs font-bold"
+				headerClassName="flex flex-wrap items-start justify-between gap-2"
+				headerRight={
+					<SegmentedControl<CrewModelParetoViewMode>
+						value={viewMode}
+						onChange={setViewMode}
+						theme={theme}
+						ariaLabel="Efficiency view mode"
+						testId="crew-models-pareto-mode"
+						options={[
+							{
+								value: 'visual',
+								label: 'Visual',
+								icon: <ScatterChart className="w-3.5 h-3.5" aria-hidden="true" />,
+							},
+							{
+								value: 'table',
+								label: 'Table',
+								icon: <Table2 className="w-3.5 h-3.5" aria-hidden="true" />,
+							},
+						]}
+					/>
+				}
+				className="rounded-lg border p-3 flex flex-col gap-3"
+				style={{
+					backgroundColor: theme.colors.bgSidebar,
+					borderColor: theme.colors.border,
+				}}
+				footer={
+					<div
+						className="rounded-lg border border-dashed p-2.5 flex flex-col gap-2"
+						style={{
+							backgroundColor: theme.colors.bgMain,
+							borderColor: theme.colors.border,
+						}}
+						data-testid="crew-models-pareto-bench"
+					>
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<span className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
+								Unpriced &amp; Zero-Pass Bench ({series.bench.length})
+							</span>
+							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+								Quarantined so $0 local/OAuth harnesses and 0%-pass timed-out models never distort
+								cost axes.
+							</span>
+						</div>
+
+						{series.bench.length === 0 ? (
+							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+								All tracked models have verified telemetry for this axis.
+							</span>
+						) : (
+							<div className="flex flex-wrap gap-2">
+								{series.bench.map((entry) => {
+									const isSelected =
+										selectedCell?.modelKey === entry.modelKey &&
+										selectedCell?.bucketId === targetBucketId;
+									const activeCount = getScopedInProgressCount(entry.modelKey);
+									const isInProgressOnly = entry.n === 0 && activeCount > 0;
+									return (
+										<button
+											key={entry.modelKey}
+											type="button"
+											onClick={() => onSelectCell(entry.modelKey, targetBucketId)}
+											className="inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 min-h-[44px] text-xs cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+											style={{
+												backgroundColor: isSelected ? accentTint : theme.colors.bgSidebar,
+												borderColor: isSelected ? accentColor : theme.colors.border,
+												borderStyle: isInProgressOnly
+													? 'dashed'
+													: getConfidenceBorderStyle(entry.confidenceTier),
+												color: theme.colors.textMain,
+											}}
+											aria-label={`${entry.modelKey}: ${entry.reason}, ${isInProgressOnly ? `${activeCount} active` : formatConfidenceLabel(entry.n)}. Open evidence drawer.`}
+											data-testid={`crew-models-pareto-bench-item-${entry.modelKey}`}
+										>
+											<CrewModelProviderGlyph
+												provider={entry.provider}
+												theme={theme}
+												colorBlindMode={colorBlindMode}
+												size={12}
+											/>
+											<span className="font-semibold">
+												{sanitizeBoardDisplayText(entry.modelKey)}
+											</span>
+											<span
+												className="text-3xs tabular-nums"
+												style={{ color: theme.colors.textDim }}
+											>
+												{isInProgressOnly ? `${activeCount} active` : `n=${entry.n}`}
+											</span>
+											<span
+												className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
+												style={{
+													backgroundColor: isInProgressOnly ? accentTint : warningTint,
+													borderColor: isInProgressOnly ? accentColor : warningColor,
+													color: isInProgressOnly ? accentText : warningText,
+												}}
+											>
+												{sanitizeBoardDisplayText(entry.reason)}
+											</span>
+										</button>
+									);
+								})}
+							</div>
+						)}
+					</div>
+				}
+			>
+				{/* Axis Controls */}
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<SegmentedControl<CrewModelParetoXAxis>
+						value={xAxis}
+						onChange={setXAxis}
+						theme={theme}
+						ariaLabel="Efficiency X-axis metric"
+						testId="crew-models-pareto-xaxis"
+						options={X_AXIS_OPTIONS}
+					/>
+					<SegmentedControl<CrewModelParetoYAxis>
+						value={yAxis}
+						onChange={setYAxis}
+						theme={theme}
+						ariaLabel="Efficiency Y-axis metric"
+						testId="crew-models-pareto-yaxis"
+						options={Y_AXIS_OPTIONS}
+					/>
 				</div>
 
-				<SegmentedControl<CrewModelParetoViewMode>
-					value={viewMode}
-					onChange={setViewMode}
-					theme={theme}
-					ariaLabel="Efficiency view mode"
-					testId="crew-models-pareto-mode"
-					options={[
-						{
-							value: 'visual',
-							label: 'Visual',
-							icon: <ScatterChart className="w-3.5 h-3.5" aria-hidden="true" />,
-						},
-						{
-							value: 'table',
-							label: 'Table',
-							icon: <Table2 className="w-3.5 h-3.5" aria-hidden="true" />,
-						},
-					]}
-				/>
-			</div>
-
-			{/* Axis Controls */}
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<SegmentedControl<CrewModelParetoXAxis>
-					value={xAxis}
-					onChange={setXAxis}
-					theme={theme}
-					ariaLabel="Efficiency X-axis metric"
-					testId="crew-models-pareto-xaxis"
-					options={X_AXIS_OPTIONS}
-				/>
-				<SegmentedControl<CrewModelParetoYAxis>
-					value={yAxis}
-					onChange={setYAxis}
-					theme={theme}
-					ariaLabel="Efficiency Y-axis metric"
-					testId="crew-models-pareto-yaxis"
-					options={Y_AXIS_OPTIONS}
-				/>
-			</div>
-
-			{viewMode === 'visual' ? (
-				<div
-					className="rounded-lg border p-2.5 overflow-x-auto"
-					style={{
-						backgroundColor: theme.colors.bgMain,
-						borderColor: theme.colors.border,
-					}}
-				>
-					{series.points.length === 0 ? (
-						<div
-							className="py-8 text-center text-xs"
-							style={{ color: theme.colors.textDim }}
-							data-testid="crew-models-pareto-empty-plot"
-						>
-							No priced or passing models qualify for this axis yet. Inspect quarantined models in
-							the bench below.
-						</div>
-					) : (
+				{viewMode === 'visual' ? (
+					<ChartCard
+						theme={theme}
+						className="rounded-lg border p-2.5 overflow-x-auto"
+						style={{
+							backgroundColor: theme.colors.bgMain,
+							borderColor: theme.colors.border,
+						}}
+						empty={series.points.length === 0}
+						emptyMessage="No priced or passing models qualify for this axis yet. Inspect quarantined models in the bench below."
+						emptyHeight={96}
+						emptyTestId="crew-models-pareto-empty-plot"
+					>
 						<ChartErrorBoundary theme={theme} chartName="Pareto Efficiency Frontier">
 							<svg
 								viewBox={`0 0 ${SVG_W} ${SVG_H}`}
@@ -694,249 +775,127 @@ export function CrewModelParetoScatter({
 								})}
 							</svg>
 						</ChartErrorBoundary>
-					)}
-				</div>
-			) : (
-				/* Accessible Sortable Table Mode */
-				<div
-					className="rounded-lg border overflow-x-auto"
-					style={{
-						backgroundColor: theme.colors.bgMain,
-						borderColor: theme.colors.border,
-					}}
-					data-testid="crew-models-pareto-table-wrap"
-				>
-					<table
-						className="w-full text-left border-collapse text-xs tabular-nums"
-						data-testid="crew-models-pareto-table"
-					>
-						<thead>
-							<tr
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderBottom: `1px solid ${theme.colors.border}`,
-								}}
-							>
-								<SortableTh<ParetoTableSortKey>
-									columnKey="model"
-									label="Model"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									className="p-2 text-left text-2xs"
-									testId="crew-models-pareto-sort-model"
-								/>
-								<SortableTh<ParetoTableSortKey>
-									columnKey="yValue"
-									label={yAxisLabel}
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="p-2 text-right text-2xs"
-									testId="crew-models-pareto-sort-yValue"
-								/>
-								<SortableTh<ParetoTableSortKey>
-									columnKey="xValue"
-									label={X_AXIS_OPTIONS.find((o) => o.value === xAxis)?.label ?? xAxis}
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="p-2 text-right text-2xs"
-									testId="crew-models-pareto-sort-xValue"
-								/>
-								<SortableTh<ParetoTableSortKey>
-									columnKey="n"
-									label="Runs"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="p-2 text-right text-2xs"
-									testId="crew-models-pareto-sort-n"
-								/>
-								<SortableTh<ParetoTableSortKey>
-									columnKey="status"
-									label="Frontier / Bench Status"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									className="p-2 text-left text-2xs"
-									testId="crew-models-pareto-sort-status"
-								/>
-							</tr>
-						</thead>
-						<tbody>
-							{tableRows.map((row) => {
-								const isSelected =
-									selectedCell?.modelKey === row.modelKey &&
-									selectedCell?.bucketId === targetBucketId;
-								const isInProgressOnly = row.n === 0 && row.inProgressCount > 0;
-								return (
-									<tr
-										key={row.modelKey}
-										tabIndex={0}
-										role="button"
-										onClick={() => onSelectCell(row.modelKey, targetBucketId)}
-										onKeyDown={(ev) => handleTableRowKeyDown(ev, row.modelKey)}
-										className="cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
-										style={{
-											backgroundColor: isSelected ? accentTint : theme.colors.bgMain,
-											borderBottom: `1px solid ${theme.colors.border}`,
-											color: theme.colors.textMain,
-										}}
-										aria-label={
-											isInProgressOnly
-												? `${row.modelKey}: LIVE (${row.inProgressCount} active), ${row.statusLabel}. Open evidence drawer.`
-												: `${row.modelKey}: ${Math.round(row.yValue)}% ${yAxisLabel}, ${row.statusLabel}. Open evidence drawer.`
-										}
-										data-testid={`crew-models-pareto-tablerow-${row.modelKey}`}
-									>
-										<td className="p-2 font-semibold">
-											<span className="inline-flex items-center gap-1.5">
-												<CrewModelProviderGlyph
-													provider={row.provider}
-													theme={theme}
-													colorBlindMode={colorBlindMode}
-													size={11}
-												/>
-												<span>{sanitizeBoardDisplayText(row.modelKey)}</span>
-											</span>
-										</td>
-										<td className="p-2 text-right font-semibold">
-											{isInProgressOnly ? (
-												<span style={{ color: accentText }}>LIVE</span>
-											) : (
-												`${Math.round(row.yValue)}%`
-											)}
-										</td>
-										<td className="p-2 text-right">
-											{row.xValue !== null ? formatXAxisValue(xAxis, row.xValue) : '--'}
-										</td>
-										<td className="p-2 text-right">
-											{isInProgressOnly ? `${row.inProgressCount} active` : row.n}
-										</td>
-										<td className="p-2">
-											<span
-												className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
-												style={{
-													backgroundColor: row.onFrontier
-														? successTint
-														: isInProgressOnly
-															? accentTint
-															: !row.plotted
-																? warningTint
-																: theme.colors.bgSidebar,
-													borderColor: row.onFrontier
-														? successColor
-														: isInProgressOnly
-															? accentColor
-															: !row.plotted
-																? warningColor
-																: theme.colors.border,
-													borderStyle: isInProgressOnly
-														? 'dashed'
-														: getConfidenceBorderStyle(row.confidenceTier),
-													color: row.onFrontier
-														? successText
-														: isInProgressOnly
-															? accentText
-															: !row.plotted
-																? warningText
-																: theme.colors.textDim,
-												}}
-											>
-												{row.statusLabel}
-											</span>
-										</td>
-									</tr>
-								);
-							})}
-						</tbody>
-					</table>
-				</div>
-			)}
-
-			{/* Unpriced & Zero-Pass Bench Tray */}
-			<div
-				className="rounded-lg border border-dashed p-2.5 flex flex-col gap-2"
-				style={{
-					backgroundColor: theme.colors.bgMain,
-					borderColor: theme.colors.border,
-				}}
-				data-testid="crew-models-pareto-bench"
-			>
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<span className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-						Unpriced &amp; Zero-Pass Bench ({series.bench.length})
-					</span>
-					<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-						Quarantined so $0 local/OAuth harnesses and 0%-pass timed-out models never distort cost
-						axes.
-					</span>
-				</div>
-
-				{series.bench.length === 0 ? (
-					<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-						All tracked models have verified telemetry for this axis.
-					</span>
+					</ChartCard>
 				) : (
-					<div className="flex flex-wrap gap-2">
-						{series.bench.map((entry) => {
-							const isSelected =
-								selectedCell?.modelKey === entry.modelKey &&
-								selectedCell?.bucketId === targetBucketId;
-							const activeCount = getScopedInProgressCount(entry.modelKey);
-							const isInProgressOnly = entry.n === 0 && activeCount > 0;
-							return (
-								<button
-									key={entry.modelKey}
-									type="button"
-									onClick={() => onSelectCell(entry.modelKey, targetBucketId)}
-									className="inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 min-h-[44px] text-xs cursor-pointer motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
-									style={{
-										backgroundColor: isSelected ? accentTint : theme.colors.bgSidebar,
-										borderColor: isSelected ? accentColor : theme.colors.border,
-										borderStyle: isInProgressOnly
-											? 'dashed'
-											: getConfidenceBorderStyle(entry.confidenceTier),
-										color: theme.colors.textMain,
-									}}
-									aria-label={`${entry.modelKey}: ${entry.reason}, ${isInProgressOnly ? `${activeCount} active` : formatConfidenceLabel(entry.n)}. Open evidence drawer.`}
-									data-testid={`crew-models-pareto-bench-item-${entry.modelKey}`}
-								>
-									<CrewModelProviderGlyph
-										provider={entry.provider}
-										theme={theme}
-										colorBlindMode={colorBlindMode}
-										size={12}
-									/>
-									<span className="font-semibold">{sanitizeBoardDisplayText(entry.modelKey)}</span>
-									<span className="text-3xs tabular-nums" style={{ color: theme.colors.textDim }}>
-										{isInProgressOnly ? `${activeCount} active` : `n=${entry.n}`}
-									</span>
-									<span
-										className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
-										style={{
-											backgroundColor: isInProgressOnly ? accentTint : warningTint,
-											borderColor: isInProgressOnly ? accentColor : warningColor,
-											color: isInProgressOnly ? accentText : warningText,
-										}}
-									>
-										{sanitizeBoardDisplayText(entry.reason)}
-									</span>
-								</button>
-							);
-						})}
+					/* Accessible Sortable Table Mode */
+					<div
+						className="rounded-lg border overflow-x-auto text-xs tabular-nums"
+						style={{
+							backgroundColor: theme.colors.bgMain,
+							borderColor: theme.colors.border,
+						}}
+						data-testid="crew-models-pareto-table-wrap"
+					>
+						<div data-testid="crew-models-pareto-table">
+							<SimpleDataTable
+								theme={theme}
+								columns={tableColumns}
+								rows={tableRows}
+								getRowKey={(row) => row.modelKey}
+								sort={sort ? { columnKey: sort.column, direction: sort.direction } : null}
+								onSortClick={(colKey) =>
+									setSort((prev) => toggleSimpleTableSort(prev, colKey as ParetoTableSortKey))
+								}
+								rowCursor="pointer"
+								onRowClick={(row) => onSelectCell(row.modelKey, targetBucketId)}
+								getCellStyle={(row) =>
+									selectedCell?.modelKey === row.modelKey &&
+									selectedCell?.bucketId === targetBucketId
+										? { backgroundColor: accentTint }
+										: undefined
+								}
+								renderCell={(row, col) => {
+									const isInProgressOnly = row.n === 0 && row.inProgressCount > 0;
+									switch (col.key) {
+										case 'model':
+											return (
+												<button
+													type="button"
+													onClick={(ev) => {
+														ev.stopPropagation();
+														onSelectCell(row.modelKey, targetBucketId);
+													}}
+													onKeyDown={(ev) => {
+														if (ev.key === 'Enter' || ev.key === ' ') {
+															ev.preventDefault();
+															ev.stopPropagation();
+															onSelectCell(row.modelKey, targetBucketId);
+														}
+													}}
+													aria-label={
+														isInProgressOnly
+															? `${row.modelKey}: LIVE (${row.inProgressCount} active), ${row.statusLabel}. Open evidence drawer.`
+															: `${row.modelKey}: ${Math.round(row.yValue)}% ${yAxisLabel}, ${row.statusLabel}. Open evidence drawer.`
+													}
+													data-testid={`crew-models-pareto-tablerow-${row.modelKey}`}
+													className="inline-flex items-center gap-1.5 font-semibold text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2"
+													style={{
+														color: theme.colors.textMain,
+														outlineColor: theme.colors.accent,
+													}}
+												>
+													<CrewModelProviderGlyph
+														provider={row.provider}
+														theme={theme}
+														colorBlindMode={colorBlindMode}
+														size={11}
+													/>
+													<span>{sanitizeBoardDisplayText(row.modelKey)}</span>
+												</button>
+											);
+										case 'yValue':
+											return isInProgressOnly ? (
+												<span className="font-semibold" style={{ color: accentText }}>
+													LIVE
+												</span>
+											) : (
+												<span className="font-semibold">{Math.round(row.yValue)}%</span>
+											);
+										case 'xValue':
+											return row.xValue !== null ? formatXAxisValue(xAxis, row.xValue) : '--';
+										case 'n':
+											return isInProgressOnly ? `${row.inProgressCount} active` : row.n;
+										default:
+											return (
+												<span
+													className="inline-flex items-center rounded-full border px-2 py-0.5 text-3xs font-semibold"
+													style={{
+														backgroundColor: row.onFrontier
+															? successTint
+															: isInProgressOnly
+																? accentTint
+																: !row.plotted
+																	? warningTint
+																	: theme.colors.bgSidebar,
+														borderColor: row.onFrontier
+															? successColor
+															: isInProgressOnly
+																? accentColor
+																: !row.plotted
+																	? warningColor
+																	: theme.colors.border,
+														borderStyle: isInProgressOnly
+															? 'dashed'
+															: getConfidenceBorderStyle(row.confidenceTier),
+														color: row.onFrontier
+															? successText
+															: isInProgressOnly
+																? accentText
+																: !row.plotted
+																	? warningText
+																	: theme.colors.textDim,
+													}}
+												>
+													{row.statusLabel}
+												</span>
+											);
+									}
+								}}
+							/>
+						</div>
 					</div>
 				)}
-			</div>
+			</ChartCard>
 		</section>
 	);
 }
