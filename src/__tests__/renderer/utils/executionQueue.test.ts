@@ -11,6 +11,7 @@ import {
 	getForceSendEligibility,
 	shouldOfferForceSend,
 	applyQueuedItemEdit,
+	toQueuedCommandItem,
 	applyQueuedItemDispatchFailure,
 	isSameQueuedPrompt,
 	findQueuedDuplicate,
@@ -321,6 +322,35 @@ describe('shouldOfferForceSend', () => {
  * had already drifted once: one of them dropped `turnSettings`, silently
  * discarding the model and effort the user had just picked in the modal.
  */
+describe('toQueuedCommandItem', () => {
+	it('turns a message into the named command and drops its mention flags', () => {
+		const message: QueuedItem = {
+			...item('a'),
+			crossAgentMention: true,
+			crossAgentOnly: false,
+			images: ['data:image/png;base64,A'],
+		};
+
+		const command = toQueuedCommandItem(message, {
+			command: '/commit',
+			commandArgs: 'the auth fix',
+			description: 'Commit changes',
+		});
+
+		expect(command).toMatchObject({
+			id: 'a',
+			type: 'command',
+			command: '/commit',
+			commandArgs: 'the auth fix',
+			commandDescription: 'Commit changes',
+			images: ['data:image/png;base64,A'],
+		});
+		expect(command.text).toBeUndefined();
+		expect(command.crossAgentMention).toBeUndefined();
+		expect(command.crossAgentOnly).toBeUndefined();
+	});
+});
+
 describe('applyQueuedItemEdit', () => {
 	const patch = (over: Partial<QueuedItem['turnSettings']> | undefined = undefined) => ({
 		text: 'edited',

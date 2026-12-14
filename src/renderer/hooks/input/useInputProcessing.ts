@@ -30,6 +30,7 @@ import {
 import { getAiCommandEntry } from '../../stores/aiCommandStore';
 import { askSideQuestion } from '../../services/sideQuestion';
 import { parseSideQuestion } from '../../../shared/sideQuestion';
+import { matchComposerBuiltInCommand } from '../../utils/composerBuiltInCommand';
 import { gitService } from '../../services/git';
 import {
 	withMentionTurnNotes,
@@ -472,6 +473,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (effectiveInputValue.trim().startsWith('/')) {
 				const commandText = effectiveInputValue.trim();
 				const isTerminalMode = activeSession.inputMode === 'terminal';
+				const builtIn = isTerminalMode
+					? null
+					: matchComposerBuiltInCommand(commandText, activeSession.toolType);
 
 				// Built-in /btw side question (AI mode, Claude Code only). Handled here,
 				// ahead of the queue further down, because it must run NOW even while
@@ -480,8 +484,8 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// the transcript.
 				// Not while the wizard is active: its panel replaces the composer, so
 				// the card would never render and the answer would be lost.
-				const sideQuestion = isTerminalMode ? null : parseSideQuestion(commandText);
-				if (sideQuestion !== null && activeSession.toolType === 'claude-code' && !isWizardActive) {
+				const sideQuestion = builtIn === 'btw' ? parseSideQuestion(commandText) : null;
+				if (sideQuestion !== null && !isWizardActive) {
 					const targetTab = resolveTargetTab(activeSession);
 					if (targetTab) {
 						clearComposerText();
@@ -497,7 +501,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// Handle built-in /history command (only in AI mode)
 				// This is intercepted here because it requires Maestro to handle the synopsis generation
 				// rather than passing through to the agent (which may not support it or require special permissions)
-				if (!isTerminalMode && commandText === '/history' && onHistoryCommand) {
+				if (builtIn === 'history' && onHistoryCommand) {
 					clearComposerText();
 
 					// Execute the history command handler asynchronously
@@ -510,9 +514,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// Handle built-in /wizard command (only in AI mode)
 				// This starts the inline planning wizard for Auto Run documents
 				// The command can have optional arguments: /wizard <natural language input>
-				// Match exactly "/wizard" or "/wizard " followed by arguments (not "/wizardry" etc.)
-				const isWizardCommand = commandText === '/wizard' || commandText.startsWith('/wizard ');
-				if (!isTerminalMode && isWizardCommand && onWizardCommand) {
+				if (builtIn === 'wizard' && onWizardCommand) {
 					// Extract arguments after '/wizard ' (everything after the command)
 					const args = commandText.slice('/wizard'.length).trim();
 
@@ -525,12 +527,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 
 				// Handle built-in /skills command (only in AI mode, only for Claude Code sessions)
 				// This lists available Claude Code skills for the current project
-				if (
-					!isTerminalMode &&
-					commandText === '/skills' &&
-					onSkillsCommand &&
-					activeSession.toolType === 'claude-code'
-				) {
+				if (builtIn === 'skills' && onSkillsCommand) {
 					clearComposerText();
 
 					// Execute the skills command handler asynchronously

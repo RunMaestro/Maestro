@@ -27,6 +27,7 @@ import type {
 	StarTabCallback,
 	ReopenClosedTabCallback,
 	SnoozeCommandCallback,
+	DraftCommandCallback,
 	AccountCommandCallback,
 	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
@@ -173,6 +174,7 @@ import type {
 	SessionHistoryResult,
 } from '../types';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type { DraftCommandRequest, DraftCommandResult } from '../../../shared/draftCommands';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
@@ -222,6 +224,7 @@ export interface WebServerCallbacks {
 	starTab: StarTabCallback | null;
 	reopenClosedTab: ReopenClosedTabCallback | null;
 	snoozeCommand: SnoozeCommandCallback | null;
+	draftCommand: DraftCommandCallback | null;
 	accountCommand: AccountCommandCallback | null;
 	chatShellCommand: ChatShellCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
@@ -341,6 +344,7 @@ export class CallbackRegistry {
 		starTab: null,
 		reopenClosedTab: null,
 		snoozeCommand: null,
+		draftCommand: null,
 		accountCommand: null,
 		chatShellCommand: null,
 		autoRunSteeringCommand: null,
@@ -559,6 +563,13 @@ export class CallbackRegistry {
 			return { success: false, error: 'Snooze is not configured' };
 		}
 		return this.callbacks.snoozeCommand(request);
+	}
+
+	async draftCommand(request: DraftCommandRequest): Promise<DraftCommandResult> {
+		if (!this.callbacks.draftCommand) {
+			return { success: false, error: 'Drafts are not configured' };
+		}
+		return this.callbacks.draftCommand(request);
 	}
 
 	async autoRunSteeringCommand(request: SteeringCommandRequest): Promise<SteeringCommandResult> {
@@ -1315,6 +1326,10 @@ export class CallbackRegistry {
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
 		this.callbacks.snoozeCommand = callback;
+	}
+
+	setDraftCommandCallback(callback: DraftCommandCallback): void {
+		this.callbacks.draftCommand = callback;
 	}
 
 	setAutoRunSteeringCommandCallback(callback: AutoRunSteeringCommandCallback): void {

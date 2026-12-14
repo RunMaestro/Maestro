@@ -886,7 +886,7 @@ describe('process-manager.ts', () => {
 					toolType: 'codex',
 					isTerminal: false,
 					pid: 32828,
-					cwd: '/tmp',
+					cwd: os.tmpdir(),
 					startTime: Date.now(),
 					childProcess: liveChildProcess,
 				};
@@ -896,7 +896,7 @@ describe('process-manager.ts', () => {
 					processManager.spawn({
 						sessionId: 'dup-agent-session',
 						toolType: 'codex',
-						cwd: '/tmp',
+						cwd: os.tmpdir(),
 						command: 'codex',
 						args: ['exec', '--json'],
 						prompt: 'second turn',
@@ -924,7 +924,7 @@ describe('process-manager.ts', () => {
 					toolType: 'codex',
 					isTerminal: false,
 					pid: 32829,
-					cwd: '/tmp',
+					cwd: os.tmpdir(),
 					startTime: Date.now(),
 					childProcess: exitingChildProcess,
 				};
@@ -934,7 +934,7 @@ describe('process-manager.ts', () => {
 					processManager.spawn({
 						sessionId: 'draining-agent-session',
 						toolType: 'codex',
-						cwd: '/tmp',
+						cwd: os.tmpdir(),
 						command: 'codex',
 						args: ['exec', '--json'],
 						prompt: 'replayed turn',
@@ -961,7 +961,7 @@ describe('process-manager.ts', () => {
 					toolType: 'codex',
 					isTerminal: false,
 					pid: 32830,
-					cwd: '/tmp',
+					cwd: os.tmpdir(),
 					startTime: Date.now(),
 					childProcess: staleChildProcess,
 				};
@@ -972,7 +972,7 @@ describe('process-manager.ts', () => {
 					processManager.spawn({
 						sessionId: 'stale-agent-session',
 						toolType: 'codex',
-						cwd: '/tmp',
+						cwd: os.tmpdir(),
 						command: 'codex',
 						args: ['exec', '--json'],
 						prompt: 'turn after idle',
@@ -1002,7 +1002,7 @@ describe('process-manager.ts', () => {
 					toolType: 'opencode',
 					isTerminal: false,
 					pid: 32831,
-					cwd: '/tmp',
+					cwd: os.tmpdir(),
 					startTime: Date.now(),
 					sdkController: { interrupt: vi.fn(), kill: vi.fn() },
 				};
@@ -1012,7 +1012,7 @@ describe('process-manager.ts', () => {
 					processManager.spawn({
 						sessionId: 'sdk-agent-session',
 						toolType: 'opencode',
-						cwd: '/tmp',
+						cwd: os.tmpdir(),
 						command: 'opencode',
 						args: ['run'],
 						prompt: 'second turn',

@@ -757,6 +757,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('snoozedTabs');
 				trackShortcut('showSnoozeList');
+			} else if (ctx.isShortcut(e, 'sendAllDrafts')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('draftMessages');
+				trackShortcut('sendAllDrafts');
 			} else if (ctx.isShortcut(e, 'openLeaderboard')) {
 				e.preventDefault();
 				useModalStore.getState().openModal('leaderboard');

@@ -265,6 +265,9 @@ export const MODAL_PRIORITIES = {
 	/** Execution queue browser modal */
 	EXECUTION_QUEUE_BROWSER: 670,
 
+	/** Draft Messages review (Cmd+K -> Send All Draft Messages). Its Send/Delete confirm is CONFIRM. */
+	DRAFT_MESSAGES: 669,
+
 	/** Keyboard shortcuts help modal */
 	SHORTCUTS_HELP: 650,
 

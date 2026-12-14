@@ -61,6 +61,7 @@ import {
 	hasActiveWizard,
 	hasStagedAttachments,
 	hasDraft,
+	getDraftText,
 	hasWizardInteraction,
 	flattenWizardIntoTab,
 	extractQuickTabName,
@@ -3344,6 +3345,14 @@ describe('tabHelpers', () => {
 			expect(
 				hasDraft(createMockTab({ id: 'tab-1', stagedImages: [], stagedDesignPicks: [chip] }))
 			).toBe(true);
+		});
+
+		it('getDraftText prefers the live composer text over the persisted value', () => {
+			const tab = createMockTab({ id: 'tab-1', inputValue: 'saved' });
+			setLiveDraft('tab-1', 'typed just now');
+			expect(getDraftText(tab)).toBe('typed just now');
+			clearLiveDraft('tab-1');
+			expect(getDraftText(tab)).toBe('saved');
 		});
 
 		it('hasWizardInteraction counts chips staged on an active wizard tab', () => {
