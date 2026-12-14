@@ -525,7 +525,13 @@ describe('CrewControlLoop (Draft Picker, Pushback SafeGate, Posture, Watchdog & 
 			/>
 		);
 
-		// Escalating to Autopilot requires inline confirmation
+		// Wait for workspace A host hash revalidation, then escalate to Autopilot (requires inline confirmation)
+		await waitFor(
+			() => {
+				expect(screen.getByTestId('crew-settings-autonomy-control-autopilot')).toBeTruthy();
+			},
+			{ interval: 5 }
+		);
 		fireEvent.click(screen.getByTestId('crew-settings-autonomy-control-autopilot'));
 		expect(onUpdatePosture).not.toHaveBeenCalled();
 		expect(screen.getByTestId('crew-posture-autonomy-confirm')).toBeTruthy();

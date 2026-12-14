@@ -291,8 +291,8 @@ export function useCrewWorkspaceHash(
 		hash: string | undefined;
 		error: string | null;
 	} | null>(() => {
-		if (!enabled || !normalizedPath) return null;
-		const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote: effectiveIsRemote });
+		if (!enabled || !normalizedPath || !effectiveIsRemote) return null;
+		const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote: true });
 		return cached ? { activationKey, hash: cached, error: null } : null;
 	});
 
@@ -403,7 +403,9 @@ export function useCrewWorkspaceHash(
 		return { hash: undefined, pending: false, error: null, failed: false, normalizedPath, retry };
 	}
 
-	const cached = getCachedCrewWorkspaceHash(normalizedPath, { isRemote: effectiveIsRemote });
+	const cached = effectiveIsRemote
+		? getCachedCrewWorkspaceHash(normalizedPath, { isRemote: true })
+		: undefined;
 	const stateMatches = resolved?.activationKey === activationKey;
 	const hash = stateMatches ? resolved.hash : cached;
 	const error = !hash && stateMatches ? resolved.error : null;

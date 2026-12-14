@@ -30,6 +30,7 @@ function seedCheckout(
 		version?: string;
 		skills?: ('claude' | 'antigravity')[];
 		agyAgents?: boolean;
+		skipShim?: boolean;
 	} = {}
 ) {
 	const repoDir = path.join(reposDir, 'CrewFlashMob');
@@ -41,9 +42,11 @@ function seedCheckout(
 
 	const binDir = path.join(homeDir, '.local', 'bin');
 	fs.mkdirSync(binDir, { recursive: true });
-	const shimPath = path.join(binDir, PLATFORM_SHIM_NAME);
-	fs.writeFileSync(shimPath, '#!/bin/sh\n', { mode: 0o755 });
-	if (process.platform !== 'win32') fs.chmodSync(shimPath, 0o755);
+	if (!opts.skipShim) {
+		const shimPath = path.join(binDir, PLATFORM_SHIM_NAME);
+		fs.writeFileSync(shimPath, '#!/bin/sh\n', { mode: 0o755 });
+		if (process.platform !== 'win32') fs.chmodSync(shimPath, 0o755);
+	}
 
 	fs.mkdirSync(configDir, { recursive: true });
 	const personas = opts.personas ?? CREW_PUBLIC_PERSONA_IDS;
@@ -858,6 +861,7 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 			version: '2.0.0',
 			skills: ['claude'],
 			agyAgents: true,
+			skipShim: true,
 		});
 		fs.mkdirSync(path.join(repoDir, 'bin'), { recursive: true });
 		const jsEntry = path.join(repoDir, 'bin', 'crew-flashmob.js');
