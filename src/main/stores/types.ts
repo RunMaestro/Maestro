@@ -97,6 +97,8 @@ export interface MaestroSettings {
 	// Persistent web link restart memory: Live Mode was on, and the port it held
 	webInterfaceWasLive: boolean;
 	webInterfaceLastPort: number | null;
+	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran
+	remoteControlWasOn: boolean;
 	// Turn on the full web interface automatically when Maestro starts
 	webInterfaceAutoStart: boolean;
 	// Web interface custom port

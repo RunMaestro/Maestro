@@ -272,6 +272,27 @@ export const LIVE_MODE_WAS_ON_KEY = 'webInterfaceWasLive';
  */
 export const LIVE_LAST_PORT_KEY = 'webInterfaceLastPort';
 
+/**
+ * Settings key: whether Remote Control (the Cloudflare tunnel) was on when
+ * Maestro last ran. The first time Live Mode comes on after a launch, the
+ * tunnel starts again. Quitting does not clear it; turning the tunnel or Live
+ * off does. A quick tunnel gets a new `*.trycloudflare.com` address on every
+ * start, so this brings the switch back, not the old URL.
+ */
+export const REMOTE_CONTROL_WAS_ON_KEY = 'remoteControlWasOn';
+
+/**
+ * True until the first Live Mode start of this process has decided whether to
+ * bring Remote Control back. Later starts (a port change, `maestro-cli live
+ * on`) never restart the tunnel on their own.
+ */
+let remoteControlRestorePending = true;
+
+/** Make the next Live Mode start act like the first one after a launch. */
+export function resetRemoteControlRestoreForTests(): void {
+	remoteControlRestorePending = true;
+}
+
 /** A port the server can bind: a whole number from 1 to 65535. */
 export function isBindablePort(value: unknown): value is number {
 	return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
@@ -301,13 +322,59 @@ function rememberLiveMode(settingsStore: SettingsStoreInterface, port: number): 
 	}
 }
 
-/** Record that the user turned Live Mode off, so launch leaves it off. */
+/**
+ * Record that the user turned Live Mode off, so launch leaves it off. Remote
+ * Control cannot outlive Live, so it is forgotten too.
+ */
 function forgetLiveMode(settingsStore: SettingsStoreInterface): void {
 	try {
 		settingsStore.set(LIVE_MODE_WAS_ON_KEY, false);
 	} catch (err: any) {
 		logger.warn(`Failed to clear Live Mode state: ${err?.message ?? err}`, 'WebServer');
 	}
+	rememberRemoteControl(settingsStore, false);
+}
+
+/**
+ * Record whether Remote Control is on. A write failure only costs the tunnel
+ * its restart memory, so it is logged and not raised.
+ */
+function rememberRemoteControl(settingsStore: SettingsStoreInterface | undefined, on: boolean) {
+	if (!settingsStore) return;
+	try {
+		settingsStore.set(REMOTE_CONTROL_WAS_ON_KEY, on);
+	} catch (err: any) {
+		logger.warn(`Failed to remember Remote Control state: ${err?.message ?? err}`, 'Live');
+	}
+}
+
+/**
+ * On the first Live Mode start after a launch, start the tunnel again when
+ * Remote Control was on when Maestro last ran. Not awaited: cloudflared can
+ * take up to 30s, and the Live start must not wait for it. The LIVE panel
+ * follows the result through live:stateChanged.
+ */
+function restoreRemoteControlOnce(
+	webServer: WebServer,
+	settingsStore: SettingsStoreInterface,
+	tunnel: TunnelManagerLike
+): void {
+	if (!remoteControlRestorePending) return;
+	remoteControlRestorePending = false;
+	if (!settingsStore.get<boolean>(REMOTE_CONTROL_WAS_ON_KEY, false)) return;
+	if (tunnel.getStatus().isRunning) return;
+
+	logger.info('Restoring Remote Control (Cloudflare tunnel) at launch', 'Live');
+	void startTunnel(webServer, tunnel, settingsStore).then(
+		(result) => {
+			if (!result.success) {
+				logger.error(`Failed to restore Remote Control at launch: ${result.error}`, 'Live');
+			}
+		},
+		(error) => {
+			logger.error(`Failed to restore Remote Control at launch: ${String(error)}`, 'Live');
+		}
+	);
 }
 
 /**
@@ -412,7 +479,8 @@ export function notifyLiveModeChanged(
 
 /** Start the LAN web interface (replacing the loopback CLI server). */
 export async function startLiveServer(
-	deps: LiveModeDependencies
+	deps: LiveModeDependencies,
+	tunnel: TunnelManagerLike = defaultTunnelManager
 ): Promise<{ success: boolean; url?: string; error?: string }> {
 	const { getWebServer, setWebServer, createWebServer, settingsStore } = deps;
 	try {
@@ -491,6 +559,7 @@ export async function startLiveServer(
 				logger.error(`Failed to write CLI discovery file: ${err?.message ?? err}`, 'WebServer');
 			}
 			notifyLiveModeChanged(webServer);
+			restoreRemoteControlOnce(webServer, settingsStore, tunnel);
 			return { success: true, url };
 		}
 
@@ -503,6 +572,7 @@ export async function startLiveServer(
 			logger.error(`Failed to refresh CLI discovery file: ${err?.message ?? err}`, 'WebServer');
 		}
 		notifyLiveModeChanged(webServer);
+		restoreRemoteControlOnce(webServer, settingsStore, tunnel);
 		return { success: true, url: webServer.getSecureUrl() };
 	} catch (error: any) {
 		logger.error(`Failed to start web server: ${error.message}`, 'WebServer');
@@ -609,7 +679,8 @@ export async function turnLiveModeOff(
  */
 export async function startTunnel(
 	webServer: WebServer | null,
-	tunnel: TunnelManagerLike = defaultTunnelManager
+	tunnel: TunnelManagerLike = defaultTunnelManager,
+	settingsStore: SettingsStoreInterface | undefined = registeredDeps?.settingsStore
 ): Promise<TunnelResult> {
 	if (!isLiveModeOn(webServer)) {
 		return {
@@ -627,6 +698,7 @@ export async function startTunnel(
 	notifyLiveModeChanged(webServer, tunnel);
 
 	if (result.success && result.url) {
+		rememberRemoteControl(settingsStore, true);
 		// Append the token path to the tunnel URL for security
 		// e.g., "https://xyz.trycloudflare.com" + "/TOKEN" = "https://xyz.trycloudflare.com/TOKEN"
 		return { success: true, url: result.url + tokenPath };
@@ -634,11 +706,13 @@ export async function startTunnel(
 	return result;
 }
 
-/** Stop the Cloudflare tunnel. */
+/** Stop the Cloudflare tunnel, so the next launch leaves Remote Control off. */
 export async function stopTunnel(
 	webServer: WebServer | null,
-	tunnel: TunnelManagerLike = defaultTunnelManager
+	tunnel: TunnelManagerLike = defaultTunnelManager,
+	settingsStore: SettingsStoreInterface | undefined = registeredDeps?.settingsStore
 ): Promise<{ success: true }> {
+	rememberRemoteControl(settingsStore, false);
 	await tunnel.stop();
 	notifyLiveModeChanged(webServer, tunnel);
 	return { success: true };

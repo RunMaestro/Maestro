@@ -38,6 +38,7 @@ vi.mock('../../../main/web-server/auth/cli-secret', () => ({
 import {
 	turnLiveModeOff,
 	startTunnel,
+	stopTunnel,
 	isLiveModeOn,
 	startLiveServer,
 	stopLiveServer,
@@ -45,9 +46,12 @@ import {
 	rememberedLivePort,
 	LIVE_LAST_PORT_KEY,
 	LIVE_MODE_WAS_ON_KEY,
+	REMOTE_CONTROL_WAS_ON_KEY,
+	resetRemoteControlRestoreForTests,
 	type LiveModeDependencies,
 	type TunnelManagerLike,
 } from '../../../main/web-server/live-mode';
+import { tunnelManager } from '../../../main/tunnel-manager';
 
 function makeServer(overrides: Record<string, unknown> = {}) {
 	return {
@@ -72,6 +76,7 @@ function makeTunnel() {
 describe('Live Mode service', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		resetRemoteControlRestoreForTests();
 	});
 
 	describe('turnLiveModeOff', () => {
@@ -221,6 +226,8 @@ describe('Live Mode service', () => {
 
 		/** One app run: an empty server slot over the settings that are on disk. */
 		function launch(store: ReturnType<typeof memoryStore>, taken?: Set<number>) {
+			// A new process: its first Live start decides on Remote Control again.
+			resetRemoteControlRestoreForTests();
 			let current: any = null;
 			const deps = {
 				getWebServer: () => current,
@@ -314,6 +321,109 @@ describe('Live Mode service', () => {
 			expect(store.values.get(LIVE_LAST_PORT_KEY)).toBe(port);
 			// The token is what a bookmark authenticates with; it still persists.
 			expect(run.server().getSecurityToken()).toBe(TOKEN);
+		});
+
+		/** A tunnel double that connects, and reports running once it has. */
+		function connectingTunnel() {
+			let running = false;
+			const tunnel = makeTunnel();
+			tunnel.start.mockImplementation(async () => {
+				running = true;
+				return { success: true, url: 'https://quick.trycloudflare.com' };
+			});
+			tunnel.stop.mockImplementation(async () => {
+				running = false;
+			});
+			tunnel.getStatus.mockImplementation(() => ({
+				isRunning: running,
+				url: running ? 'https://quick.trycloudflare.com' : null,
+				error: null,
+			}));
+			return tunnel;
+		}
+
+		it('turns Remote Control back on with Live after a quit and relaunch (#2342)', async () => {
+			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+
+			const first = launch(store);
+			const firstTunnel = connectingTunnel();
+			await startLiveServer(first.deps, firstTunnel);
+			expect(firstTunnel.start).not.toHaveBeenCalled();
+			const started = await startTunnel(first.server(), firstTunnel, store as never);
+			expect(started.success).toBe(true);
+			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+			await quit(first);
+
+			// Auto-start path: the renderer starts Live through startLiveServer.
+			const second = launch(store);
+			const secondTunnel = connectingTunnel();
+			await startLiveServer(second.deps, secondTunnel);
+
+			expect(secondTunnel.start).toHaveBeenCalledOnce();
+			expect(secondTunnel.start).toHaveBeenCalledWith(second.server().getPort());
+			await vi.waitFor(() => expect(secondTunnel.getStatus().isRunning).toBe(true), {
+				interval: 5,
+			});
+			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+
+			// Only the first Live start of a launch restores; later ones never do.
+			await secondTunnel.stop();
+			await startLiveServer(second.deps, secondTunnel);
+			expect(secondTunnel.start).toHaveBeenCalledOnce();
+		});
+
+		it('turns Remote Control back on when launch restores the Persistent Web Link', async () => {
+			const store = memoryStore({
+				persistentWebLink: true,
+				webAuthToken: TOKEN,
+				[LIVE_MODE_WAS_ON_KEY]: true,
+				[REMOTE_CONTROL_WAS_ON_KEY]: true,
+			});
+			const run = launch(store);
+			// restorePersistentLiveMode starts the tunnel on the singleton.
+			vi.mocked(tunnelManager.start).mockResolvedValue({
+				success: true,
+				url: 'https://quick.trycloudflare.com',
+			});
+
+			expect(await restorePersistentLiveMode(run.deps)).toEqual({ restored: true });
+			expect(tunnelManager.start).toHaveBeenCalledOnce();
+			expect(tunnelManager.start).toHaveBeenCalledWith(run.server().getPort());
+		});
+
+		it('leaves Remote Control off after a relaunch when the user turned it off', async () => {
+			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+
+			const first = launch(store);
+			const firstTunnel = connectingTunnel();
+			await startLiveServer(first.deps, firstTunnel);
+			await startTunnel(first.server(), firstTunnel, store as never);
+			await stopTunnel(first.server(), firstTunnel, store as never);
+			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+			await quit(first);
+
+			const second = launch(store);
+			const secondTunnel = connectingTunnel();
+			await startLiveServer(second.deps, secondTunnel);
+			expect(secondTunnel.start).not.toHaveBeenCalled();
+		});
+
+		it('forgets Remote Control when the user turns Live off', async () => {
+			const store = memoryStore({
+				persistentWebLink: true,
+				webAuthToken: TOKEN,
+				[REMOTE_CONTROL_WAS_ON_KEY]: true,
+			});
+			const run = launch(store);
+			const tunnel = connectingTunnel();
+			resetRemoteControlRestoreForTests();
+			vi.useFakeTimers();
+			const stopping = turnLiveModeOff(run.deps, tunnel);
+			await vi.runAllTimersAsync();
+			await stopping;
+			vi.useRealTimers();
+
+			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
 		});
 
 		it('does not retry other start failures on a new port', async () => {

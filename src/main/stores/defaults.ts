@@ -114,6 +114,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	persistentWebLink: false,
 	webInterfaceWasLive: false,
 	webInterfaceLastPort: null,
+	remoteControlWasOn: false,
 	webInterfaceAutoStart: false,
 	webInterfaceUseCustomPort: false,
 	webInterfaceCustomPort: 8080,
