@@ -38,6 +38,7 @@ import { cueService } from '../../services/cue';
 import { resumeSelectionKey } from '../../services/resumableSession';
 import { saveAutoRunsForRestart } from '../../services/autoRunRestartResume';
 import { keepTurnsCutByQuit } from '../../services/turnInterrupt';
+import { saveSessionsAndConfirmQuit } from '../../services/confirmQuit';
 import type { QuitConfirmOptions } from '../../components/QuitConfirmModal';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -210,7 +211,7 @@ export function useModalHandlers(
 			});
 			captureException(error, { extra: { context: 'handleConfirmQuit.keepTurnsCutByQuit' } });
 		}
-		window.maestro.app.confirmQuit();
+		await saveSessionsAndConfirmQuit();
 	}, []);
 
 	const handleCancelQuit = useCallback(() => {

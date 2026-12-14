@@ -16,6 +16,7 @@ import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, BatchRunState, AgentError } from '../../../renderer/types';
 import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import { resetStores } from '../../helpers/resetStores';
 
 // ============================================================================
@@ -699,6 +700,38 @@ describe('useBatchHandlers', () => {
 			});
 
 			expect(window.maestro.app.confirmQuit).toHaveBeenCalled();
+		});
+
+		it('saves a reply the debounce still holds before it confirms the quit', async () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			mockGetBatchState.mockReturnValue(createDefaultBatchState({ isRunning: false }));
+
+			let finishSave: () => void = () => {};
+			const save = vi.fn(() => new Promise<void>((resolve) => (finishSave = resolve)));
+			registerSessionPersistenceFlush(save);
+
+			let quitCallback: () => Promise<void> = async () => {};
+			(window.maestro.app.onQuitConfirmationRequest as any).mockImplementation(
+				(cb: () => Promise<void>) => {
+					quitCallback = cb;
+					return vi.fn();
+				}
+			);
+
+			try {
+				renderHook(() => useBatchHandlers(createDeps()));
+
+				const quitting = quitCallback();
+				await vi.waitFor(() => expect(save).toHaveBeenCalledWith([session]), { interval: 5 });
+				expect(window.maestro.app.confirmQuit).not.toHaveBeenCalled();
+
+				finishSave();
+				await quitting;
+				expect(window.maestro.app.confirmQuit).toHaveBeenCalledTimes(1);
+			} finally {
+				registerSessionPersistenceFlush(null);
+			}
 		});
 
 		it('opens quit confirm modal when agents are busy', async () => {
