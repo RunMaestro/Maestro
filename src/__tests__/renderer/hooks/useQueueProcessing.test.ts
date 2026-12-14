@@ -62,6 +62,12 @@ vi.mock('../../../renderer/stores/agentStore', () => ({
 	}),
 }));
 
+// The host hand-over pass has its own suite (hostedQueuedTurn.test.ts); here only its wiring.
+const mockHandWaitingItemsToHost = vi.fn((_sessionId: string) => false);
+vi.mock('../../../renderer/services/hostedQueuedTurn', () => ({
+	handWaitingItemsToHost: (sessionId: string) => mockHandWaitingItemsToHost(sessionId),
+}));
+
 const mockSetSessions = vi.fn();
 
 vi.mock('../../../renderer/stores/sessionStore', () => ({
@@ -175,6 +181,8 @@ import {
 import type { UseQueueProcessingDeps } from '../../../renderer/hooks/agent/useQueueProcessing';
 import type { Session, AITab, QueuedItem } from '../../../renderer/types';
 import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Mutable store state (mutated in each test)
@@ -192,20 +200,7 @@ const mockSessionStoreState: {
 // Test Helpers
 // ============================================================================
 
-function createTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle',
-		...overrides,
-	} as AITab;
-}
+const createTab = (overrides: Partial<AITab> = {}): AITab => createMockAITab(overrides);
 
 function createQueuedItem(overrides: Partial<QueuedItem> = {}): QueuedItem {
 	return {
@@ -220,43 +215,15 @@ function createQueuedItem(overrides: Partial<QueuedItem> = {}): QueuedItem {
 
 function createSession(overrides: Partial<Session> = {}): Session {
 	const tab = createTab();
-	return {
-		id: 'session-1',
+	return createMockSession({
 		name: 'Test Agent',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
-		port: 0,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
-		executionQueue: [],
-		activeTimeMs: 0,
 		aiTabs: [tab],
 		activeTabId: tab.id,
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: tab.id }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro-autorun',
-		terminalTabs: [],
-		activeTerminalTabId: null,
 		...overrides,
-	} as Session;
+	});
 }
 
 function createDeps(overrides: Partial<UseQueueProcessingDeps> = {}): UseQueueProcessingDeps {
@@ -1512,6 +1479,29 @@ describe('dispatch - an agent still moved onto a host', () => {
 		});
 		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
 		expect(mockAgentStoreProcessQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'held-1' });
+	});
+
+	it('offers a busy agent its host hand-over, so a waiting message reaches the host while its tab runs', () => {
+		vi.useFakeTimers();
+		mockSessionStoreState.sessionsLoaded = true;
+		const busy = createSession({
+			id: 'busy-hosted',
+			state: 'busy',
+			executionQueue: [createQueuedItem({ id: 'waiting-1' })],
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		});
+		const empty = createSession({ id: 'no-queue', state: 'busy', executionQueue: [] });
+		mockSessionStoreState.sessions = [busy, empty];
+
+		renderHook(() => useQueueProcessing(createDeps()));
+		act(() => {
+			vi.advanceTimersByTime(600);
+		});
+
+		// The host hand-over runs for a busy agent, where the idle drain does not.
+		expect(mockHandWaitingItemsToHost).toHaveBeenCalledWith('busy-hosted');
+		expect(mockHandWaitingItemsToHost).not.toHaveBeenCalledWith('no-queue');
+		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
 	});
 
 	it('leaves a station queue untouched while disabled and drains on enable without a session edit', () => {

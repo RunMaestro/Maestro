@@ -7,16 +7,19 @@ import {
 	resolveModelEffortTabId,
 	resolveTabRefRenameValue,
 } from '../../utils/panelLayout';
-import { DESTINATION_SHORTCUT_IDS, getModalActions, useModalStore } from '../../stores/modalStore';
+import { DESTINATION_SHORTCUT_IDS, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
 import { isPromptLinksEnabled, openPromptLinks } from '../../services/promptLinks';
 import { requestEditLastQueuedMessage } from '../../services/editQueuedMessage';
 import { requestOpenStagedImagesOrganizer } from '../../services/stagedImagesOrganizer';
 import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
+import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { toggleAllUnreadFilters } from '../../services/unreadFilters';
 import { toggleInAppToasts } from '../../services/inAppToasts';
+import { toggleCurtains } from '../../services/curtains';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { getGitShortcutActions } from '../../services/gitShortcutActions';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -24,7 +27,12 @@ import { useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { stepMediaItem } from '../../utils/mediaItems';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
-import { selectActiveSession, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionById,
+	mapSessionTab,
+	selectActiveSession,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { FONT_ZOOM_DEFAULT, FONT_ZOOM_STEP, clampFontZoom } from '../../../shared/typography';
 import { useUIStore } from '../../stores/uiStore';
@@ -34,6 +42,7 @@ import { OUTPUT_SEARCH_INPUT_SELECTOR } from '../ui/useOutputSearchLayer';
 import { tileNewTabInSession } from '../../services/tileNewTabAction';
 import type { TileableTabKind } from '../tabs/tileNewTab';
 import { isMacOSKeyboard } from '../../utils/platformUtils';
+import { isEditingTextTarget } from '../../utils/editableTarget';
 import { editClipboardImage } from '../../components/ImageAnnotator/editClipboardImage';
 import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { requestSteerSend } from '../../services/chatSteering';
@@ -149,10 +158,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				el instanceof Element &&
 				(el.classList.contains('xterm-helper-textarea') || !!el.closest('.xterm'));
 			const isXtermTarget = isXtermElement(target) || isXtermElement(activeElement);
-			const isEditableTarget =
-				target instanceof HTMLInputElement ||
-				target instanceof HTMLTextAreaElement ||
-				(target instanceof HTMLElement && target.isContentEditable);
+			const isEditableTarget = isEditingTextTarget(target);
 
 			// Block browser refresh (Cmd+R / Ctrl+R / Cmd+Shift+R / Ctrl+Shift+R) globally
 			// We override these shortcuts for other purposes, but even in views where that
@@ -438,6 +444,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// traps the user: Cmd+O / Cmd+K go dead and there's no keyboard path
 				// back to the find input. Scoped to the find bar via uiStore so other
 				// overlays (file preview, log viewer) keep their stricter behavior.
+				// The Curtains hotkey closes the curtains over whatever is open: a
+				// modal or an overlay must not eat it. Raising them is the curtains'
+				// own key guard (services/curtains.ts), which runs before this handler.
+				const isCurtainsShortcut = ctx.isShortcut(e, 'curtains');
 				const isOutputSearchOpen = isActiveOutputSearchOpen();
 				const isOutputSearchGlobalShortcut =
 					isOutputSearchOpen &&
@@ -472,7 +482,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isMarkdownToggleShortcut &&
 						!isFontSizeShortcut &&
 						!isConcertoToggleShortcut &&
-						!isPromptComposerCycleShortcut
+						!isPromptComposerCycleShortcut &&
+						!isCurtainsShortcut
 					) {
 						return;
 					}
@@ -505,7 +516,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isOutputSearchGlobalShortcut &&
 						!isOutputSearchRefocusShortcut &&
 						!isConcertoToggleShortcut &&
-						!isFontSizeShortcut
+						!isFontSizeShortcut &&
+						!isCurtainsShortcut
 					) {
 						return;
 					}
@@ -769,6 +781,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('snoozedTabs');
 				trackShortcut('showSnoozeList');
+			} else if (ctx.isShortcut(e, 'sendAllDrafts')) {
+				e.preventDefault();
+				useModalStore.getState().openModal('draftMessages');
+				trackShortcut('sendAllDrafts');
 			} else if (ctx.isShortcut(e, 'openLeaderboard')) {
 				e.preventDefault();
 				useModalStore.getState().openModal('leaderboard');
@@ -784,10 +800,18 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				toggleInAppToasts();
 				trackShortcut('toggleInAppToasts');
+			} else if (ctx.isShortcut(e, 'curtains')) {
+				e.preventDefault();
+				void toggleCurtains();
+				trackShortcut('curtains');
 			} else if (ctx.isShortcut(e, 'didYouKnow')) {
 				e.preventDefault();
 				openRandomDidYouKnowTip();
 				trackShortcut('didYouKnow');
+			} else if (ctx.isShortcut(e, 'autoRunProgramme')) {
+				e.preventDefault();
+				void openLastAutoRunProgramme();
+				trackShortcut('autoRunProgramme');
 			} else if (
 				ctx.isShortcut(e, 'linkFederationStation') &&
 				!isWebDesktop() &&
@@ -1119,7 +1143,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				canOpenComputerHistory(ctx.encoreFeatures)
 			) {
 				e.preventDefault();
-				getModalActions().setComputerHistoryOpen(true);
+				useModalStore.getState().openModal('computerHistory');
 				trackShortcut('computerHistory');
 			} else if (ctx.isShortcut(e, 'openCue') && ctx.encoreFeatures?.maestroCue) {
 				e.preventDefault();
@@ -1127,13 +1151,13 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				trackShortcut('openCue');
 			} else if (ctx.isShortcut(e, 'openCueSafety') && ctx.encoreFeatures?.maestroCue) {
 				e.preventDefault();
-				getModalActions().openCueModalWithTab('safety');
+				useModalStore.getState().openModal('cueModal', { initialTab: 'safety' });
 				trackShortcut('openCueSafety');
 			} else if (ctx.isShortcut(e, 'toggleConcerto') && ctx.encoreFeatures?.concerto) {
 				// Toggle, not open: the stage is a window the user parks and brings
 				// back, and its panels keep running either way.
 				e.preventDefault();
-				getModalActions().toggleConcertoStage();
+				useModalStore.getState().toggleModal('concertoStage');
 				trackShortcut('toggleConcerto');
 			} else if (ctx.isShortcut(e, 'toggleCadenzas') && ctx.encoreFeatures?.concerto) {
 				e.preventDefault();
@@ -1152,6 +1176,26 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useModalStore.getState().openModal('recall');
 				trackShortcut('recall');
+			} else if (ctx.isShortcut(e, 'ompBackgroundJobs') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setBgJobsOpen(!store.bgJobsOpen);
+				trackShortcut('ompBackgroundJobs');
+			} else if (ctx.isShortcut(e, 'ompStackSwitcher') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setStackPopoverOpen(!store.stackPopoverOpen);
+				trackShortcut('ompStackSwitcher');
+			} else if (ctx.isShortcut(e, 'ompSessionTree') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setTreeModalOpen(!store.treeModalOpen);
+				trackShortcut('ompSessionTree');
+			} else if (ctx.isShortcut(e, 'newScratchpadThread') && ctx.encoreFeatures?.ompWorkbench) {
+				e.preventDefault();
+				const store = useOmpWorkbenchStore.getState();
+				store.setScratchpadLauncherOpen(!store.scratchpadLauncherOpen);
+				trackShortcut('newScratchpadThread');
 			} else if (ctx.isShortcut(e, 'openPromptLinks') && isPromptLinksEnabled()) {
 				e.preventDefault();
 				openPromptLinks();
@@ -1278,7 +1322,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					const result = ctx.navigateToClosestTerminalTab(activeSession);
 					if (result) {
 						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => (s.id === activeSession!.id ? result.session : s))
+							mapSessionById(prev, activeSession!.id, () => result.session)
 						);
 						// Focus the terminal after switching
 						setTimeout(() => ctx.mainPanelRef?.current?.focusActiveTerminal(), 100);
@@ -1586,7 +1630,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						const result = ctx.reopenUnifiedClosedTab(activeSession);
 						if (result) {
 							ctx.setSessions((prev: Session[]) =>
-								prev.map((s: Session) => (s.id === activeSession!.id ? result.session : s))
+								mapSessionById(prev, activeSession!.id, () => result.session)
 							);
 							trackShortcut('reopenClosedTab');
 						}
@@ -1620,12 +1664,32 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						trackShortcut('renameTabGroup');
 					}
 				}
+				const updateActiveSessionAiTab = (updater: (tab: AITab) => AITab) => {
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession!.id, (s) => ({
+							...s,
+							aiTabs: mapSessionTab(s.aiTabs, s.activeTabId, updater),
+						}))
+					);
+				};
+				const applyUnifiedTabNavigation = (
+					navigate: (
+						current: Session
+					) => { session: Session; type?: string; id?: string } | null | undefined
+				) => {
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) => {
+							const result = navigate(current);
+							if (!result) return current;
+							if (result.type === 'ai' && result.id && !isWebDesktop()) {
+								noteDesktopAiTabSelection(current.id, result.id);
+							}
+							return result.session;
+						})
+					);
+				};
 				// AI-tab-specific metadata toggles (read-only, save-to-history,
-				// show-thinking). These only make sense when an AI chat tab is the
-				// active tab. inputMode alone is insufficient: file and browser tabs
-				// keep inputMode 'ai' (only terminal flips it), so without also
-				// excluding active file/browser tabs these shortcuts would silently
-				// mutate the last-visited AI tab while the user is looking at a file.
+				// show-thinking). Only apply when an AI chat tab is active.
 				const isAiChatTabActive =
 					activeSession.inputMode === 'ai' &&
 					!activeSession.activeFileTabId &&
@@ -1633,32 +1697,12 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (isAiChatTabActive) {
 					if (ctx.isTabShortcut(e, 'toggleReadOnlyMode')) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => {
-								if (s.id !== activeSession!.id) return s;
-								return {
-									...s,
-									aiTabs: s.aiTabs.map((tab: AITab) =>
-										tab.id === s.activeTabId ? { ...tab, ...toggleReadOnlyModeFields(tab) } : tab
-									),
-								};
-							})
-						);
+						updateActiveSessionAiTab((tab) => ({ ...tab, ...toggleReadOnlyModeFields(tab) }));
 						trackShortcut('toggleReadOnlyMode');
 					}
 					if (ctx.isTabShortcut(e, 'toggleSaveToHistory')) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) =>
-							prev.map((s: Session) => {
-								if (s.id !== activeSession!.id) return s;
-								return {
-									...s,
-									aiTabs: s.aiTabs.map((tab: AITab) =>
-										tab.id === s.activeTabId ? { ...tab, saveToHistory: !tab.saveToHistory } : tab
-									),
-								};
-							})
-						);
+						updateActiveSessionAiTab((tab) => ({ ...tab, saveToHistory: !tab.saveToHistory }));
 						trackShortcut('toggleSaveToHistory');
 					}
 					if (ctx.isTabShortcut(e, 'toggleShowThinking')) {
@@ -1667,26 +1711,19 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 							(tab: AITab) => tab.id === activeSession!.activeTabId
 						);
 						if (thinkingTab?.wizardState?.isActive) {
-							ctx.setSessions((prev: Session[]) =>
-								prev.map((s: Session) => {
-									if (s.id !== activeSession!.id) return s;
-									return {
-										...s,
-										aiTabs: s.aiTabs.map((tab: AITab) => {
-											if (tab.id !== s.activeTabId || !tab.wizardState) return tab;
-											return {
-												...tab,
-												wizardState: {
-													...tab.wizardState,
-													showWizardThinking: !tab.wizardState.showWizardThinking,
-													thinkingContent: !tab.wizardState.showWizardThinking
-														? ''
-														: tab.wizardState.thinkingContent,
-												},
-											};
-										}),
-									};
-								})
+							updateActiveSessionAiTab((tab) =>
+								tab.wizardState
+									? {
+											...tab,
+											wizardState: {
+												...tab.wizardState,
+												showWizardThinking: !tab.wizardState.showWizardThinking,
+												thinkingContent: !tab.wizardState.showWizardThinking
+													? ''
+													: tab.wizardState.thinkingContent,
+											},
+										}
+									: tab
 							);
 						} else if (thinkingTab) {
 							// The same write the Thinking pill makes, so a hosted tab's host gets it too.
@@ -1707,80 +1744,48 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					trackShortcut('toggleTabUnread');
 				}
 				// Cmd+Shift+] / Cmd+Shift+[ - Navigate tabs in unified order
-				// Cycles through ALL tab types (AI, file, terminal) via unifiedTabOrder
 				if (ctx.isTabShortcut(e, 'nextTab')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToNextUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToNextUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('nextTab');
 				}
 				if (ctx.isTabShortcut(e, 'prevTab')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToPrevUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToPrevUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('prevTab');
 				}
-				// Cmd+Shift+Left / Cmd+Shift+Right - Move the active tab to the first /
-				// last position. Works for ALL tab kinds (AI, file, browser, terminal)
-				// since it reorders unifiedTabOrder directly.
+				// Cmd+Shift+Left / Cmd+Shift+Right - Move active tab to start / end
 				if (ctx.isTabShortcut(e, 'moveTabToStart')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const updated = moveActiveUnifiedTabToEdge(current, 'start');
-						if (updated === current) return prev;
-						return prev.map((s: Session) => (s.id === current.id ? updated : s));
-					});
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) =>
+							moveActiveUnifiedTabToEdge(current, 'start')
+						)
+					);
 					trackShortcut('moveTabToStart');
 				}
 				if (ctx.isTabShortcut(e, 'moveTabToEnd')) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const updated = moveActiveUnifiedTabToEdge(current, 'end');
-						if (updated === current) return prev;
-						return prev.map((s: Session) => (s.id === current.id ? updated : s));
-					});
+					ctx.setSessions((prev: Session[]) =>
+						mapSessionById(prev, activeSession.id, (current) =>
+							moveActiveUnifiedTabToEdge(current, 'end')
+						)
+					);
 					trackShortcut('moveTabToEnd');
 				}
 				// Cmd+1-9, Cmd+0 - Jump to tab by index in unified order.
-				// In unread-only mode, index into the filtered/visible tabs so Cmd+N matches
-				// the Nth tab currently shown in the tab bar (not the Nth tab overall).
-				// When useCmd0AsLastTab is off, fall back to browser-style mapping:
-				// Cmd+1-8 jump to tabs 1-8, Cmd+9 jumps to the last tab, Cmd+0 is unused.
 				const useCmd0AsLastTab = useSettingsStore.getState().useCmd0AsLastTab;
 				const maxNumberedTab = useCmd0AsLastTab ? 9 : 8;
 				for (let i = 1; i <= maxNumberedTab; i++) {
 					if (ctx.isTabShortcut(e, `goToTab${i}`)) {
 						e.preventDefault();
-						ctx.setSessions((prev: Session[]) => {
-							const current = prev.find((s: Session) => s.id === activeSession.id);
-							if (!current) return prev;
-							const result = ctx.navigateToUnifiedTabByIndex(current, i - 1, ctx.showUnreadOnly);
-							if (!result) return prev;
-							if (result.type === 'ai' && !isWebDesktop()) {
-								noteDesktopAiTabSelection(current.id, result.id);
-							}
-							return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-						});
+						applyUnifiedTabNavigation((current) =>
+							ctx.navigateToUnifiedTabByIndex(current, i - 1, ctx.showUnreadOnly)
+						);
 						trackShortcut(`goToTab${i}`);
 						break;
 					}
@@ -1788,16 +1793,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const lastTabActionId = useCmd0AsLastTab ? 'goToLastTab' : 'goToTab9';
 				if (ctx.isTabShortcut(e, lastTabActionId)) {
 					e.preventDefault();
-					ctx.setSessions((prev: Session[]) => {
-						const current = prev.find((s: Session) => s.id === activeSession.id);
-						if (!current) return prev;
-						const result = ctx.navigateToLastUnifiedTab(current, ctx.showUnreadOnly);
-						if (!result) return prev;
-						if (result.type === 'ai' && !isWebDesktop()) {
-							noteDesktopAiTabSelection(current.id, result.id);
-						}
-						return prev.map((s: Session) => (s.id === current.id ? result.session : s));
-					});
+					applyUnifiedTabNavigation((current) =>
+						ctx.navigateToLastUnifiedTab(current, ctx.showUnreadOnly)
+					);
 					trackShortcut('goToLastTab');
 				}
 			}

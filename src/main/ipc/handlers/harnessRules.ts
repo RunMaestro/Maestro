@@ -8,7 +8,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import {
 	getHarnessRulesService,
 	type HarnessRulesService,
@@ -16,15 +16,30 @@ import {
 
 const LOG_CONTEXT = '[HarnessRules]';
 
-function requireService(): HarnessRulesService {
-	const service = getHarnessRulesService();
-	if (!service) throw new Error('Harness rules are not available in this session');
-	return service;
+let serviceFactory: (() => HarnessRulesService | null) | null = null;
+
+/**
+ * Register a lazy service factory so IPC calls during the startup deferral
+ * window construct HarnessRulesService immediately (without starting its
+ * background timer until deferred startup runs).
+ */
+export function setHarnessRulesServiceFactory(
+	factory: (() => HarnessRulesService | null) | null
+): void {
+	serviceFactory = factory;
 }
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const resolveService = (): HarnessRulesService | null =>
+	getHarnessRulesService() ?? serviceFactory?.() ?? null;
+
+const requireService = () =>
+	requireDependency(
+		resolveService,
+		'Harness rules',
+		'Harness rules are not available in this session'
+	);
+
+const opts = createHandlerOpts(LOG_CONTEXT);
 
 export function registerHarnessRulesHandlers(): void {
 	ipcMain.handle(

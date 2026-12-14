@@ -18,7 +18,8 @@ import { useSessionStore } from '../stores/sessionStore';
 export type AutoRunCompleteToastInfo = Pick<
 	BatchCompleteInfo,
 	'sessionId' | 'sessionName' | 'completedTasks' | 'totalTasks' | 'wasStopped' | 'elapsedTimeMs'
->;
+> &
+	Partial<Pick<BatchCompleteInfo, 'programmeEntryId'>>;
 
 /**
  * The group a toast names for an agent, falling back to the parent's group for a worktree child
@@ -60,6 +61,17 @@ export function notifyAutoRunComplete(info: AutoRunCompleteToastInfo): void {
 		project: info.sessionName,
 		taskDuration: info.elapsedTimeMs,
 		sessionId: info.sessionId,
+		// The programme never opens by itself; this link is one of its ways in.
+		...(info.programmeEntryId
+			? {
+					actionLabel: 'View programme',
+					actionClick: {
+						kind: 'open-autorun-programme' as const,
+						sessionId: info.sessionId,
+						entryId: info.programmeEntryId,
+					},
+				}
+			: {}),
 	});
 }
 

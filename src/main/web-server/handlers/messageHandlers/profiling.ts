@@ -15,6 +15,7 @@ import {
 	getProfilingStatus,
 	finalizeCapture,
 } from '../../../profiling';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /**
@@ -155,3 +156,9 @@ export async function handleProfilingStop(
 		await fs.rm(tracePath, { force: true }).catch(() => {});
 	}
 }
+
+export const PROFILING_HANDLERS: Record<string, MessageHandlerFn> = {
+	profiling_start: handleProfilingStart,
+	profiling_stop: handleProfilingStop,
+	profiling_status: handleProfilingStatus,
+};

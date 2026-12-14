@@ -21,8 +21,14 @@ import {
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Session, SessionState, ToolType, LogEntry } from '../../types';
 import { isLimitError } from '../../../shared/types';
-import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import {
+	mapSessionTab,
+	updateSession,
+	updateSessionWith,
+	useSessionStore,
+} from '../../stores/sessionStore';
 import { useModalStore } from '../../stores/modalStore';
+import { useUIStore } from '../../stores/uiStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
 import { isAgentDormant } from '../../../shared/agentVisibility';
@@ -46,6 +52,7 @@ import { migrateLegacySnoozedTabs } from '../../utils/snoozeHelpers';
 import { unloadedFileTreeState } from '../../utils/fileExplorer';
 import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
+import { isImageFile } from '../../../shared/gitUtils';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -75,6 +82,13 @@ import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { releaseConnectionHeldQueueItems } from '../../utils/executionQueue';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../ui/useViewportBreakpoint';
+import { getSessionActivityTimestamp } from '../../utils/studioThreads';
+import {
+	PREFETCH_DEFERRED_SESSION_EVENT,
+	writeCachedTabTail,
+	type PrefetchDeferredSessionDetail,
+} from '../../services/webTranscriptCache';
 import {
 	BridgeTransportError,
 	isExpectedBridgeError,
@@ -221,10 +235,13 @@ export function useSessionRestoration(): SessionRestorationReturn {
 	const deferredLoadGeneration = useRef(0);
 	const authoritativeRecoverySignal = useRef<AbortSignal | null>(null);
 	const deferredLoadsFailed = useRef(new Set<string>());
+	const deferredLoadRetries = useRef(new Map<string, number>());
+	const deferredRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(
 		() => () => {
 			if (reconcileRetryTimer.current) clearTimeout(reconcileRetryTimer.current);
+			if (deferredRetryTimer.current) clearTimeout(deferredRetryTimer.current);
 			runtimeReconciliation.current?.controller.abort();
 			runtimeReconciliation.current = null;
 		},
@@ -241,17 +258,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				const agent = await window.maestro.agents.get(toolType, sshRemoteId);
 				if (!agent) {
 					logger.error(`[validateAgentInBackground] Agent not found for toolType: ${toolType}`);
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId
-								? {
-										...s,
-										aiPid: -1,
-										state: 'error' as SessionState,
-									}
-								: s
-						)
-					);
+					updateSession(sessionId, {
+						aiPid: -1,
+						state: 'error' as SessionState,
+					});
 				}
 			} catch (err) {
 				if (isExpectedBridgeError(err)) return;
@@ -364,6 +374,49 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			}
 		}
 	}, []);
+	const applyDeferredTranscriptSnapshots = (
+		current: Session,
+		updated: Session,
+		baselineSession: Session,
+		snapshots: Parameters<typeof applyRuntime>[1][] | undefined,
+		hydratedTabId: string | null,
+		hydratedCommands: boolean
+	): Session => {
+		let next = updated;
+		for (const patch of snapshots ?? []) {
+			if (patch.sessionId !== baselineSession.id) continue;
+			if (patch.tabId) {
+				const baseline = baselineSession.aiTabs.find((tab) => tab.id === patch.tabId);
+				if (!baseline) continue;
+				next = {
+					...next,
+					aiTabs: mapSessionTab(next.aiTabs, patch.tabId, (tab) =>
+						applyRuntime(tab, patch, baseline)
+					),
+				};
+			} else {
+				next = applyRuntime(next, patch, baselineSession);
+				next.unifiedTabOrder = getRepairedUnifiedTabOrder(next);
+			}
+		}
+		if (next !== current) {
+			window.dispatchEvent(
+				new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+					SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+					{
+						detail: {
+							mode: 'hydrate',
+							candidates: new Map([[current, next]]),
+							hydratedTabId,
+							hydratedCommands,
+						},
+					}
+				)
+			);
+		}
+		return next;
+	};
+
 	const loadActiveDeferredContent = useCallback(async (recovering = false): Promise<boolean> => {
 		if (!recovering && (authoritativeRecoverySignal.current || !isBridgeTransportReady()))
 			return false;
@@ -396,6 +449,15 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		if (deferredLoadsFailed.current.has(key)) return false;
 		const inFlight = deferredLoadsInFlight.current.get(key);
 		if (inFlight) return inFlight;
+		// If a speculative prefetch for this exact tab is already in flight, await
+		// it instead of firing a duplicate getDeferredContent RPC for the same logs.
+		if (tabId && includeCommands) {
+			const prefetchKey = `${session.id}:${tabId}:false`;
+			const inFlightPrefetch = deferredLoadsInFlight.current.get(prefetchKey);
+			if (inFlightPrefetch) {
+				return inFlightPrefetch.then(() => loadActiveDeferredContent(recovering));
+			}
+		}
 		const generation = deferredLoadGeneration.current;
 		const work: Promise<boolean> = window.maestro.sessions
 			.getDeferredContent(session.id, tabId, includeCommands)
@@ -408,6 +470,9 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						(!content.shellLogs || !content.agentCommands || !content.aiCommandHistory))
 				)
 					throw new Error('Incomplete host conversation snapshot');
+				if (tabId && content.logs) {
+					writeCachedTabTail(session.id, tabId, content.logs);
+				}
 				updateSessionWith(session.id, (current) => {
 					const pending = current.deferredContent;
 					if (!pending) return current;
@@ -417,14 +482,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						const logs = content.logs;
 						const tab = current.aiTabs.find((item) => item.id === tabId);
 						if (tab) {
-							aiTabs = current.aiTabs.map((item) =>
-								item.id === tabId
-									? {
-											...item,
-											logs: recovering ? logs : mergeDeferredLogs(logs, item.logs),
-										}
-									: item
-							);
+							aiTabs = mapSessionTab(current.aiTabs, tabId, (item) => ({
+								...item,
+								logs: recovering ? logs : mergeDeferredLogs(logs, item.logs),
+							}));
 							tabIds = pending.tabIds.filter((id) => id !== tabId);
 						}
 					}
@@ -434,7 +495,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						content.shellLogs &&
 						content.agentCommands &&
 						content.aiCommandHistory;
-					let updated: Session = {
+					const updated: Session = {
 						...current,
 						aiTabs,
 						...(commandsLoaded
@@ -463,39 +524,16 @@ export function useSessionRestoration(): SessionRestorationReturn {
 									}
 								: undefined,
 					};
-					for (const patch of content.transcriptSnapshots ?? []) {
-						if (patch.sessionId !== session.id) continue;
-						if (patch.tabId) {
-							const baseline = session.aiTabs.find((tab) => tab.id === patch.tabId);
-							if (!baseline) continue;
-							updated = {
-								...updated,
-								aiTabs: updated.aiTabs.map((tab) =>
-									tab.id === patch.tabId ? applyRuntime(tab, patch, baseline) : tab
-								),
-							};
-						} else {
-							updated = applyRuntime(updated, patch, session);
-							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
-						}
-					}
-					if (updated !== current) {
-						window.dispatchEvent(
-							new CustomEvent<SessionPersistenceBaselineSwapDetail>(
-								SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
-								{
-									detail: {
-										mode: 'hydrate',
-										candidates: new Map([[current, updated]]),
-										hydratedTabId: tabId,
-										hydratedCommands: Boolean(commandsLoaded),
-									},
-								}
-							)
-						);
-					}
-					return updated;
+					return applyDeferredTranscriptSnapshots(
+						current,
+						updated,
+						session,
+						content.transcriptSnapshots,
+						tabId,
+						Boolean(commandsLoaded)
+					);
 				});
+				deferredLoadRetries.current.delete(key);
 				return true;
 			})
 			.catch((error) => {
@@ -503,6 +541,19 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				deferredLoadsFailed.current.add(key);
 				if (!isExpectedBridgeError(error))
 					logger.warn(`Failed to load conversation for agent ${session.id}:`, undefined, error);
+				// Transient bridge timeouts or mobile wakeups should self-heal instead of
+				// sticking permanently on "Loading conversation..." until manual Retry.
+				const attempts = deferredLoadRetries.current.get(key) ?? 0;
+				if (!recovering && attempts < 2) {
+					deferredLoadRetries.current.set(key, attempts + 1);
+					if (deferredRetryTimer.current) clearTimeout(deferredRetryTimer.current);
+					deferredRetryTimer.current = setTimeout(() => {
+						deferredRetryTimer.current = null;
+						if (generation !== deferredLoadGeneration.current) return;
+						deferredLoadsFailed.current.delete(key);
+						void loadActiveDeferredContent();
+					}, 1500);
+				}
 				return false;
 			})
 			.then(async (loaded) => {
@@ -518,6 +569,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 
 	useEventListener(WEB_BRIDGE_STATE_EVENT, () => {
 		if (!isBridgeTransportReady()) return;
+		// Clear transient failure marks when the transport becomes ready again so
+		// tabs that failed during a brief mobile disconnect load immediately.
+		deferredLoadsFailed.current.clear();
+		deferredLoadRetries.current.clear();
 		// A selection made during the final recovery reads was fenced by the
 		// authoritative signal. Ref cleanup alone does not notify the store.
 		void loadActiveDeferredContent();
@@ -595,6 +650,13 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			})
 		);
 		if (accepted.size === 0) return;
+		for (const original of accepted.keys()) {
+			for (const tab of original.aiTabs) {
+				if (tab.logs.length > 0) {
+					writeCachedTabTail(original.id, tab.id, tab.logs);
+				}
+			}
+		}
 		for (const dehydrated of accepted.values()) {
 			for (const key of deferredLoadsFailed.current) {
 				if (key.startsWith(`${dehydrated.id}:`)) deferredLoadsFailed.current.delete(key);
@@ -605,10 +667,154 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			.setSessions((prev) => prev.map((session) => accepted.get(session) ?? session));
 	}, []);
 
+	const prefetchDeferredSession = useCallback(async (sessionId: string): Promise<void> => {
+		if (
+			!isWebDesktop() ||
+			authoritativeRecoverySignal.current ||
+			!isBridgeTransportReady() ||
+			!useSessionStore.getState().sessionsReadOk
+		) {
+			return;
+		}
+		if (typeof window.maestro.sessions.getDeferredContent !== 'function') return;
+		// Never compete with an active visible transcript load or another prefetch.
+		if (deferredLoadsInFlight.current.size > 0) return;
+		const { sessions, activeSessionId } = useSessionStore.getState();
+		if (sessionId === activeSessionId) return;
+		const session = sessions.find((item) => item.id === sessionId);
+		const deferred = session?.deferredContent;
+		if (!session || !deferred || deferred.tabIds.length === 0) return;
+		const activeRef = resolveActiveTabRef(session);
+		if (!activeRef || activeRef.type !== 'ai') return;
+		const tabId = activeRef.id;
+		if (!deferred.tabIds.includes(tabId)) return;
+		const key = `${session.id}:${tabId}:false`;
+		if (deferredLoadsInFlight.current.has(key) || deferredLoadsFailed.current.has(key)) return;
+		const generation = deferredLoadGeneration.current;
+		const work: Promise<boolean> = window.maestro.sessions
+			.getDeferredContent(session.id, tabId, false)
+			.then((content) => {
+				if (generation !== deferredLoadGeneration.current || !content?.logs) return false;
+				writeCachedTabTail(session.id, tabId, content.logs);
+				updateSessionWith(session.id, (current) => {
+					const pending = current.deferredContent;
+					if (!pending || !pending.tabIds.includes(tabId)) return current;
+					const tab = current.aiTabs.find((item) => item.id === tabId);
+					if (!tab) return current;
+					const aiTabs = mapSessionTab(current.aiTabs, tabId, (item) => ({
+						...item,
+						logs: mergeDeferredLogs(content.logs!, item.logs),
+					}));
+					const tabIds = pending.tabIds.filter((id) => id !== tabId);
+					const updated: Session = {
+						...current,
+						aiTabs,
+						deferredContent:
+							tabIds.length || pending.commands
+								? {
+										tabIds,
+										...(pending.commands ? { commands: true as const } : {}),
+									}
+								: undefined,
+					};
+					return applyDeferredTranscriptSnapshots(
+						current,
+						updated,
+						session,
+						content.transcriptSnapshots,
+						tabId,
+						false
+					);
+				});
+				// Keep the prefetched session in the hot LRU (up to MAX_HYDRATED_WEB_SESSIONS)
+				// and immediately dehydrate any overflow so repeated prefetches never grow RAM unbounded.
+				const hot = recentWebSessionIds.current.filter((id) => id !== session.id);
+				const activeId = useSessionStore.getState().activeSessionId;
+				const activeFirst = activeId ? [activeId, ...hot.filter((id) => id !== activeId)] : hot;
+				recentWebSessionIds.current = [...activeFirst.slice(0, 3), session.id].slice(0, 4);
+				dehydrateInactiveWebSessions();
+				return true;
+			})
+			.catch(() => false)
+			.finally(() => {
+				if (deferredLoadsInFlight.current.get(key) === work) {
+					deferredLoadsInFlight.current.delete(key);
+				}
+			});
+		deferredLoadsInFlight.current.set(key, work);
+		await work;
+	}, []);
+
+	useEventListener(PREFETCH_DEFERRED_SESSION_EVENT, (event: Event) => {
+		const sessionId = (event as CustomEvent<PrefetchDeferredSessionDetail>).detail?.sessionId;
+		if (sessionId) {
+			void prefetchDeferredSession(sessionId);
+		}
+	});
+
+	// On phone web, opening the thread drawer signals imminent thread switching.
+	// After the drawer slide animation settles, sequentially prefetch up to 2
+	// most recently active unhydrated threads with a cooldown so rapid drawer
+	// spamming cannot trigger an RPC storm or accumulate hydrated tabs in RAM.
+	useEffect(() => {
+		if (!isWebDesktop()) return;
+		let cancelled = false;
+		let drawerTimer: ReturnType<typeof setTimeout> | null = null;
+		let lastDrawerPrefetchAt = 0;
+		const DRAWER_PREFETCH_COOLDOWN_MS = 15_000;
+		const cancelPending = () => {
+			cancelled = true;
+			if (drawerTimer !== null) {
+				clearTimeout(drawerTimer);
+				drawerTimer = null;
+			}
+		};
+		const unsubscribe = useUIStore.subscribe((state, prevState) => {
+			if (!isPhoneLayout()) return;
+			if (state.leftSidebarOpen && !prevState.leftSidebarOpen) {
+				cancelPending();
+				if (Date.now() - lastDrawerPrefetchAt < DRAWER_PREFETCH_COOLDOWN_MS) return;
+				cancelled = false;
+				drawerTimer = setTimeout(() => {
+					drawerTimer = null;
+					if (cancelled || !useUIStore.getState().leftSidebarOpen) return;
+					const { sessions, activeSessionId } = useSessionStore.getState();
+					const candidates = sessions
+						.filter((s) => {
+							if (s.id === activeSessionId || s.archivedAt) return false;
+							if (!s.deferredContent?.tabIds.length) return false;
+							const activeRef = resolveActiveTabRef(s);
+							return activeRef?.type === 'ai' && s.deferredContent.tabIds.includes(activeRef.id);
+						})
+						.sort((a, b) => getSessionActivityTimestamp(b) - getSessionActivityTimestamp(a))
+						.slice(0, 2);
+					if (candidates.length === 0) return;
+					lastDrawerPrefetchAt = Date.now();
+					void (async () => {
+						for (const candidate of candidates) {
+							if (cancelled || !useUIStore.getState().leftSidebarOpen) return;
+							if (useSessionStore.getState().activeSessionId !== activeSessionId) return;
+							await prefetchDeferredSession(candidate.id);
+						}
+					})();
+				}, 280);
+			} else if (!state.leftSidebarOpen && prevState.leftSidebarOpen) {
+				cancelPending();
+			}
+		});
+		return () => {
+			cancelPending();
+			unsubscribe();
+		};
+	}, [prefetchDeferredSession]);
+
 	useEffect(() => {
 		if (!isWebDesktop()) return;
 		const unsubscribe = useSessionStore.subscribe((state, prevState) => {
-			if (state.activeSessionId !== prevState.activeSessionId) {
+			if (
+				state.activeSessionId !== prevState.activeSessionId ||
+				(state.sessionsReadOk && !prevState.sessionsReadOk)
+			) {
 				dehydrateInactiveWebSessions();
 			}
 			void loadActiveDeferredContent();
@@ -670,19 +876,17 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					gitRefsCacheTime = Date.now();
 				}
 
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
-							? {
-									...s,
-									isGitRepo,
-									gitBranches,
-									gitTags,
-									gitRefsCacheTime,
-									...(sshRemoteId ? { sshConnectionFailed: false } : {}),
-								}
-							: s
-					)
+				updateSessionWith(sessionId, (s) =>
+					matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+						? {
+								...s,
+								isGitRepo,
+								gitBranches,
+								gitTags,
+								gitRefsCacheTime,
+								...(sshRemoteId ? { sshConnectionFailed: false } : {}),
+							}
+						: s
 				);
 			} catch (error) {
 				if (isExpectedBridgeError(error)) return;
@@ -692,12 +896,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					error
 				);
 				if (sshRemoteId) {
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
-								? { ...s, sshConnectionFailed: true }
-								: s
-						)
+					updateSessionWith(sessionId, (s) =>
+						matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+							? { ...s, sshConnectionFailed: true }
+							: s
 					);
 				}
 			}
@@ -974,15 +1176,94 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// Media no longer gets a file preview tab - it opens in the floating
 			// player instead - so drop any left behind by an older build. Without
 			// this they come back as a permanent "Binary File" card the user has to
-			// close by hand. The stream URL's per-boot token is already stale, but
-			// the check is a prefix test, so they are still recognizable.
-			const restoredFilePreviewTabs = (correctedSession.filePreviewTabs || []).filter(
-				(tab) => !isMediaStreamUrl(tab.content)
+			// close by hand. Local raster image tabs also use per-boot
+			// `maestro-media://` URLs: keep them across restarts and refresh their
+			// stale token URL so reopening the tab loads cleanly.
+			const restorePersistedFileTab = async <
+				T extends NonNullable<Session['filePreviewTabs']>[number],
+			>(
+				tab: T
+			): Promise<T> => {
+				// Never resurrect transient loading or error state from an earlier
+				// session snapshot (e.g. quitting mid-reload), or evicted tabs stay
+				// stuck loading forever because reloaders skip `isLoading: true`.
+				const {
+					isLoading: _isLoading,
+					loadRequestId: _loadRequestId,
+					loadError: _loadError,
+					...cleanTab
+				} = tab;
+				const normalizedTab = (
+					tab.isLoading !== undefined ||
+					tab.loadRequestId !== undefined ||
+					tab.loadError !== undefined
+						? cleanTab
+						: tab
+				) as T;
+				if (isMediaStreamUrl(normalizedTab.content)) {
+					if (!normalizedTab.path) {
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					}
+					try {
+						const refreshed = await window.maestro?.fs?.readFile?.(
+							normalizedTab.path,
+							normalizedTab.sshRemoteId
+						);
+						if (refreshed && (!isWebDesktop() || !isMediaStreamUrl(refreshed))) {
+							return {
+								...normalizedTab,
+								content: refreshed,
+								lastModified: normalizedTab.lastModified,
+							};
+						}
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					} catch {
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					}
+				}
+				return normalizedTab;
+			};
+			const restoredFilePreviewTabs = await Promise.all(
+				(correctedSession.filePreviewTabs || [])
+					.filter((tab) => {
+						if (!isMediaStreamUrl(tab.content)) return true;
+						const filename = tab.path || `${tab.name}${tab.extension}`;
+						return isImageFile(filename);
+					})
+					.map(restorePersistedFileTab)
 			);
+			// Refresh expired per-boot `maestro-media://` URLs and strip stale
+			// loading/error state inside snoozed file tabs and snoozed groups too,
+			// so waking a snoozed image after restart loads cleanly.
+			const restoredSnoozedTabs = correctedSession.snoozedTabs
+				? await Promise.all(
+						correctedSession.snoozedTabs.map(async (entry) => {
+							if (entry.type === 'file') {
+								const refreshedTab = await restorePersistedFileTab(entry.tab);
+								return refreshedTab === entry.tab ? entry : { ...entry, tab: refreshedTab };
+							}
+							if (entry.type === 'group') {
+								let changed = false;
+								const refreshedMembers = await Promise.all(
+									entry.members.map(async (member) => {
+										if (member.type !== 'file') return member;
+										const refreshedTab = await restorePersistedFileTab(member.tab);
+										if (refreshedTab === member.tab) return member;
+										changed = true;
+										return { ...member, tab: refreshedTab };
+									})
+								);
+								return changed ? { ...entry, members: refreshedMembers } : entry;
+							}
+							return entry;
+						})
+					)
+				: correctedSession.snoozedTabs;
 			const restoredSession = {
 				...correctedSession,
 				aiTabs: resetAiTabs,
 				filePreviewTabs: restoredFilePreviewTabs,
+				...(restoredSnoozedTabs !== undefined ? { snoozedTabs: restoredSnoozedTabs } : {}),
 				browserTabs: resetBrowserTabs,
 				terminalTabs: resetTerminalTabs,
 			};
@@ -1071,6 +1352,16 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			if (authoritativeRecoverySignal.current) return;
 			deferredLoadsFailed.current.clear();
 			if (!useSessionStore.getState().sessionsReadOk) retrySessionLoad.current();
+			if (!useSessionStore.getState().groupsLoaded) {
+				void window.maestro.groups
+					.getAll()
+					.then((savedGroups) => {
+						setGroups(savedGroups && savedGroups.length > 0 ? savedGroups : []);
+						useSessionStore.setState({ groupPersistenceBaseline: savedGroups || [] });
+						setGroupsLoaded(true);
+					})
+					.catch(() => {});
+			}
 			void loadActiveDeferredContent();
 			// Failed submit probes can request recovery repeatedly while the host
 			// is still answering the first read. Keep one pass in flight and retain
@@ -1186,11 +1477,20 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								// A preview over the persistence limit is saved without its bytes, and
 								// nothing reloads it here until the file changes. Keep the bytes this
 								// client already loaded for the same file, with the modification time
-								// they were read at, so a newer file still reloads.
+								// they were read at, so a newer file still reloads. Also never retain
+								// a desktop-only `maestro-media://` URL on web desktop.
 								const mine = loaded.get(tab.id);
-								return mine && mine.path === tab.path && tab.content === '' && mine.content !== ''
-									? { ...tab, content: mine.content, lastModified: mine.lastModified }
-									: tab;
+								const unusableStreamUrl = isWebDesktop() && isMediaStreamUrl(tab.content);
+								if (
+									mine &&
+									mine.path === tab.path &&
+									(tab.content === '' || unusableStreamUrl) &&
+									mine.content !== '' &&
+									(!isWebDesktop() || !isMediaStreamUrl(mine.content))
+								) {
+									return { ...tab, content: mine.content, lastModified: mine.lastModified };
+								}
+								return unusableStreamUrl ? { ...tab, content: '', lastModified: 0 } : tab;
 							});
 							const updated = {
 								...merged,
@@ -1379,28 +1679,31 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						{ cwd: string; sshRemoteId: string | undefined; sessionIds: string[] }
 					>();
 
-					for (const session of restoredSessions) {
-						if (isAgentDormant(session, encoreFeatures)) continue;
-						const sshRemoteId =
-							session.sshRemoteId ||
-							(session.sessionSshRemoteConfig?.enabled
-								? session.sessionSshRemoteConfig.remoteId
-								: undefined) ||
-							undefined;
+					// On web-desktop / Maestro Lite, the desktop host already validated
+					// agent availability and SSH git repos; avoid firing 600ms+ SSH probes
+					// from the browser during cold boot.
+					if (!isWebDesktop()) {
+						for (const session of restoredSessions) {
+							if (isAgentDormant(session, encoreFeatures)) continue;
+							const sshRemoteId =
+								session.sshRemoteId ||
+								(session.sessionSshRemoteConfig?.enabled
+									? session.sessionSshRemoteConfig.remoteId
+									: undefined) ||
+								undefined;
 
-						const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
-						const existingAgent = sessionsByAgentKey.get(agentKey);
-						if (existingAgent) {
-							existingAgent.sessionIds.push(session.id);
-						} else {
-							sessionsByAgentKey.set(agentKey, {
-								toolType: session.toolType,
-								sshRemoteId,
-								sessionIds: [session.id],
-							});
-						}
+							const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
+							const existingAgent = sessionsByAgentKey.get(agentKey);
+							if (existingAgent) {
+								existingAgent.sessionIds.push(session.id);
+							} else {
+								sessionsByAgentKey.set(agentKey, {
+									toolType: session.toolType,
+									sshRemoteId,
+									sessionIds: [session.id],
+								});
+							}
 
-						if (!isWebDesktop() || sshRemoteId) {
 							const gitKey = `${sshRemoteId ?? 'local'}::${session.cwd}`;
 							const existingGit = gitTargetsByKey.get(gitKey);
 							if (existingGit) {

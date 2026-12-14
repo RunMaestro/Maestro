@@ -13,7 +13,16 @@ export interface TranslationTab {
 	usageStats?: unknown;
 	customModel?: string;
 	customEffort?: string;
+	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
+	logs?: ReadonlyArray<{ id?: string; timestamp?: number }>;
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
+	};
 	providerSessions?: Partial<
 		Record<
 			ToolType,
@@ -23,6 +32,9 @@ export interface TranslationTab {
 				usageStats?: any;
 				customModel?: string;
 				customEffort?: string;
+				lastReportedModel?: string;
+				parkedAtLogId?: string;
+				parkedAtTimestamp?: number;
 			}
 		>
 	>;
@@ -42,6 +54,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		usageStats: tab.usageStats,
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
+		lastReportedModel: tab.lastReportedModel,
 	};
 	const restored = parked[toProvider];
 	delete parked[toProvider];
@@ -52,7 +65,9 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		usageStats: restored?.usageStats,
 		customModel: restored?.customModel,
 		customEffort: restored?.customEffort,
+		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
+		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),
 		providerSessions: parked,
 	};
 }

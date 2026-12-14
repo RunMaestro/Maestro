@@ -14,8 +14,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, BatchRunState, AgentError } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
+import { resetStores } from '../../helpers/resetStores';
 
 // ============================================================================
 // Mock useBatchProcessor BEFORE importing useBatchHandlers
@@ -117,22 +118,10 @@ function createDefaultBatchState(overrides: Partial<BatchRunState> = {}): BatchR
 // Thin wrapper: pre-populates an AI tab so batch handlers have something
 // to operate on. Delegates to the shared factory for baseline fields.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		id: 'session-1',
-		name: 'Test Agent',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				label: 'AI',
-				type: 'ai',
-				logs: [],
-				state: 'idle',
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		createdAt: Date.now(),
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{ id: 'session-1', name: 'Test Agent', createdAt: Date.now(), ...overrides },
+		{ label: 'AI', type: 'ai' } as any
+	);
 }
 
 const mockSpawnAgentForSession = vi.fn().mockResolvedValue({ success: true });
@@ -161,57 +150,23 @@ beforeEach(() => {
 	mockGetBatchState.mockReturnValue(createDefaultBatchState());
 
 	// Reset stores to clean state
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		groups: [],
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-	});
+	resetStores(useSessionStore, useSettingsStore, useModalStore, useBatchStore);
 
-	useSettingsStore.setState({
-		audioFeedbackEnabled: false,
-		audioFeedbackCommand: '',
-		autoRunStats: {
-			cumulativeTimeMs: 0,
-			totalRuns: 0,
-			currentBadgeLevel: 0,
-			longestRunMs: 0,
-			longestRunTimestamp: 0,
-			lastBadgeUnlockLevel: 0,
-			lastAcknowledgedBadgeLevel: 0,
-		},
-	});
-
-	useModalStore.setState({
-		modals: new Map(),
-	});
-
-	useBatchStore.setState({
-		batchRunStates: {},
-	});
-
-	// Ensure window.maestro.app is available for quit confirmation
-	(window as any).maestro = {
-		...((window as any).maestro || {}),
-		app: {
-			onQuitConfirmationRequest: vi.fn().mockReturnValue(vi.fn()),
-			confirmQuit: vi.fn(),
-			cancelQuit: vi.fn(),
-		},
-		history: {
-			add: vi.fn().mockResolvedValue(undefined),
-		},
-		groupChat: {
-			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),
-		},
-		leaderboard: {
-			submit: vi.fn().mockResolvedValue({ success: false }),
-		},
-		process: {
-			getActiveProcesses: vi.fn().mockResolvedValue([]),
-		},
-	};
+	vi.mocked(window.maestro.app.onQuitConfirmationRequest).mockReset().mockReturnValue(vi.fn());
+	vi.mocked(window.maestro.app.confirmQuit).mockReset();
+	vi.mocked(window.maestro.app.cancelQuit).mockReset();
+	vi.mocked(window.maestro.history.add)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.groupChat.reportAutoRunComplete)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.leaderboard.submit)
+		.mockReset()
+		.mockResolvedValue({ success: false } as never);
+	vi.mocked(window.maestro.process.getActiveProcesses)
+		.mockReset()
+		.mockResolvedValue([] as never);
 });
 
 afterEach(() => {

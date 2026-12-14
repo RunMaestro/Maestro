@@ -17,23 +17,9 @@
  */
 
 import React, { useRef, useMemo, useState } from 'react';
-import {
-	AlertCircle,
-	RefreshCw,
-	KeyRound,
-	MessageSquarePlus,
-	Wifi,
-	XCircle,
-	Clock,
-	ShieldAlert,
-	ChevronDown,
-	ChevronRight,
-	Code2,
-	ArrowRight,
-	PackageX,
-	Terminal,
-} from 'lucide-react';
-import type { Theme, AgentError, AgentErrorType } from '../types';
+import { RefreshCw, ChevronDown, ChevronRight, Code2, ArrowRight, Terminal } from 'lucide-react';
+import type { Theme, AgentError } from '../types';
+import { getErrorIcon } from './agentErrorIcons';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
 import { CollapsibleJsonViewer } from './CollapsibleJsonViewer';
@@ -72,31 +58,6 @@ interface AgentErrorModalProps {
 	 * the error is historical (the user already navigated to view it).
 	 */
 	onJumpToAgent?: () => void;
-}
-
-/**
- * Get the icon for an error type. Exported so the SSH outage dialog, which takes the agent error
- * modal's slot for a lost connection, draws the same header mark as a Connection Error.
- */
-export function getErrorIcon(type: AgentErrorType): React.ReactNode {
-	switch (type) {
-		case 'auth_expired':
-			return <KeyRound className="w-6 h-6" />;
-		case 'token_exhaustion':
-			return <MessageSquarePlus className="w-6 h-6" />;
-		case 'rate_limited':
-			return <Clock className="w-6 h-6" />;
-		case 'network_error':
-			return <Wifi className="w-6 h-6" />;
-		case 'agent_crashed':
-			return <XCircle className="w-6 h-6" />;
-		case 'agent_not_installed':
-			return <PackageX className="w-6 h-6" />;
-		case 'permission_denied':
-			return <ShieldAlert className="w-6 h-6" />;
-		default:
-			return <AlertCircle className="w-6 h-6" />;
-	}
 }
 
 /**

@@ -26,17 +26,11 @@ import * as path from 'path';
 
 import type { GroupChatMessage } from '../../group-chat-types';
 import { planGroupChatStart, withParticipantMentions } from '../../groupChatRemote';
+import { errorText } from '../../serializeError';
 import type { AgentRepository } from '../agents/repository';
 import { listAutoRunDocuments, resolveAutoRunFolder } from '../autorun/documents';
 import type { EventBus } from '../client/event-bus';
-import type {
-	AutoRunApi,
-	ClientError,
-	ClientErrorCode,
-	ClientMethod,
-	ClientResult,
-	GroupChatsApi,
-} from '../client/types';
+import type { AutoRunApi, ClientMethod, ClientResult, GroupChatsApi } from '../client/types';
 import {
 	mergeGroupChatLines,
 	parseGroupChatLine,
@@ -49,6 +43,7 @@ import {
 import { createGroupChatOperations } from '../groupchat/chat-ops';
 import { runGroupChatWorkflowAction } from '../groupchat/workflow/actions';
 import { groupChatAutoRunSummary } from '../groupchat/autorun-summary';
+import { fail, ok } from './result';
 import { appendToLog, readLog } from '../groupchat/log';
 import {
 	GROUP_CHAT_STEER_BLOCKED_DETAILS,
@@ -111,20 +106,6 @@ export interface RuntimeGroupChats {
 	/** The chat store, for the consult path's and a test's reads. */
 	readonly store: GroupChatStore;
 }
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
-}
-
-const errorText = (error: unknown): string =>
-	error instanceof Error ? error.message : String(error);
 
 /** The text a store throws for a chat that is gone. */
 const isMissingChat = (error: unknown): boolean => /Group chat not found/i.test(errorText(error));

@@ -10,6 +10,7 @@ import {
 	sidebarNavKey,
 	sidebarWorktreeChildren,
 	sidebarWorktreesExpanded,
+	withFoldedWorktreeChildren,
 } from '../../../renderer/utils/sidebarRowOrder';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Group, Session } from '../../../renderer/types';
@@ -174,5 +175,24 @@ describe('buildSidebarRowOrder', () => {
 			groupChats: [],
 		});
 		expect(rows).toEqual([]);
+	});
+});
+
+describe('withFoldedWorktreeChildren', () => {
+	it("puts a folded parent's children right after it, once, and leaves an open parent alone", () => {
+		const folded = session('p1', { worktreesExpanded: false });
+		const open = session('p2');
+		const c1 = session('c1');
+		const c2 = session('c2');
+		const c3 = session('c3');
+		const children = new Map([
+			['p1', [c1, c2]],
+			['p2', [c3]],
+		]);
+
+		// c2 is already in the list, so it is not drawn twice.
+		const rows = withFoldedWorktreeChildren([folded, c2, open], children);
+
+		expect(rows.map((s) => s.id)).toEqual(['p1', 'c1', 'c2', 'p2']);
 	});
 });

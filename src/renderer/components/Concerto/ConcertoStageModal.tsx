@@ -36,7 +36,7 @@ import { Modal } from '../ui/Modal';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
+import { modalCloser, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
 import { useEventListener } from '../../hooks/utils/useEventListener';
@@ -60,7 +60,7 @@ interface ConcertoStageModalProps {
 
 export function ConcertoStageModal({ theme }: ConcertoStageModalProps) {
 	const open = useModalStore(selectModalOpen('concertoStage'));
-	const close = useCallback(() => getModalActions().setConcertoStageOpen(false), []);
+	const close = modalCloser('concertoStage');
 
 	const floating = useSettingsStore((s) => s.concertoStageFloating);
 	const setFloating = useSettingsStore((s) => s.setConcertoStageFloating);

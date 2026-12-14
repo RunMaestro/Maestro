@@ -3,6 +3,7 @@ import type {
 	NotificationInboxResult,
 } from '../../../shared/notificationInbox';
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from '../ipc-helpers';
 import type { ToastClickAction } from '../../../shared/toastClickAction';
 
 export function createNotificationRemoteApi() {
@@ -12,24 +13,20 @@ export function createNotificationRemoteApi() {
 			callback: (
 				request: NotificationInboxRequest
 			) => NotificationInboxResult | Promise<NotificationInboxResult>
-		): (() => void) => {
-			const handler = async (
-				_: unknown,
-				request: NotificationInboxRequest,
-				responseChannel: string
-			) => {
-				try {
-					ipcRenderer.send(responseChannel, await callback(request));
-				} catch (error) {
-					ipcRenderer.send(responseChannel, {
-						success: false,
-						error: error instanceof Error ? error.message : String(error),
-					});
+		): (() => void) =>
+			subscribeIpc(
+				'remote:notificationInbox',
+				async (request: NotificationInboxRequest, responseChannel: string) => {
+					try {
+						ipcRenderer.send(responseChannel, await callback(request));
+					} catch (error) {
+						ipcRenderer.send(responseChannel, {
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						});
+					}
 				}
-			};
-			ipcRenderer.on('remote:notificationInbox', handler);
-			return () => ipcRenderer.removeListener('remote:notificationInbox', handler);
-		},
+			),
 
 		/**
 		 * Subscribe to remote toast notifications from CLI/web interface.
@@ -44,16 +41,13 @@ export function createNotificationRemoteApi() {
 				duration?: number;
 				dismissible?: boolean;
 				sessionId?: string;
+				sourceAgent?: string;
 				tabId?: string;
 				actionUrl?: string;
 				actionLabel?: string;
 				clickAction?: ToastClickAction;
 			}) => void
-		): (() => void) => {
-			const handler = (_: unknown, params: Parameters<typeof callback>[0]) => callback(params);
-			ipcRenderer.on('remote:notifyToast', handler);
-			return () => ipcRenderer.removeListener('remote:notifyToast', handler);
-		},
+		): (() => void) => subscribeIpc('remote:notifyToast', callback),
 
 		/**
 		 * Subscribe to remote center-flash notifications from CLI/web interface.
@@ -66,10 +60,6 @@ export function createNotificationRemoteApi() {
 				color: 'green' | 'yellow' | 'orange' | 'red' | 'theme';
 				duration?: number;
 			}) => void
-		): (() => void) => {
-			const handler = (_: unknown, params: Parameters<typeof callback>[0]) => callback(params);
-			ipcRenderer.on('remote:notifyCenterFlash', handler);
-			return () => ipcRenderer.removeListener('remote:notifyCenterFlash', handler);
-		},
+		): (() => void) => subscribeIpc('remote:notifyCenterFlash', callback),
 	};
 }

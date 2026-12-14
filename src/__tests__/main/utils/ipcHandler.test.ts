@@ -19,16 +19,6 @@ import {
 	type IpcCustomResponse,
 } from '../../../main/utils/ipcHandler';
 
-// Mock the logger module
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-	},
-}));
-
 import { logger } from '../../../main/utils/logger';
 
 describe('ipcHandler.ts', () => {

@@ -13,7 +13,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import {
 	createPromptLink,
 	listPromptLinks,
@@ -28,9 +28,7 @@ import type {
 
 const LOG_CONTEXT = '[PromptLinks]';
 
-function handlerOpts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /** Register the `promptLinks:*` channels. */
 export function registerPromptLinkHandlers(): void {

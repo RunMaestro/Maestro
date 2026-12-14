@@ -34,6 +34,7 @@ import {
 	type MirroredRemoteAddress,
 } from '../../shared/maestro-lib/client/peer-mirror';
 import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
+import { autoResumeFields } from '../../shared/maestro-lib/autorun/launch';
 import { parseMaestroBuiltinCommand } from '../../shared/maestroBuiltinCommands';
 import type {
 	AutoRunControl,
@@ -1377,8 +1378,8 @@ export function starHostedTab(
  * reads on the host's machine over SSH), prompt, loop, model, and effort. True when the host took it;
  * a refusal shows as a toast. A no-op (false) for an agent that is not hosted.
  *
- * Not carried: a worktree, the task selection mode, and the auto-resume policy. The host runs the
- * documents in its own checkout, in order, with its own auto-resume settings.
+ * Also carried: the task selection mode and the run's auto-resume fields. A worktree run does not
+ * come here: `resolveAutoRunDispatchTarget()` hands it to the worktree's own agent first.
  */
 export async function startHostedAutoRun(
 	session: Pick<Session, 'name' | 'liftedTo' | 'autoRunFolderPath'>,
@@ -1422,6 +1423,10 @@ export async function startHostedAutoRun(
 			...(config.effort ? { effort: config.effort } : {}),
 			...(config.prompt.trim() ? { prompt: config.prompt } : {}),
 			...(config.ignoreModelHints ? { ignoreModelHints: true } : {}),
+			...(config.taskSelectionMode === 'document'
+				? { taskSelectionMode: 'document' as const }
+				: {}),
+			...autoResumeFields(config),
 		},
 	});
 	return result?.kind === 'auto-run';

@@ -4,7 +4,8 @@ import { spawn } from 'child_process';
 import * as path from 'path';
 import * as os from 'os';
 import { EventEmitter } from 'events';
-import * as pty from 'node-pty';
+import type * as pty from 'node-pty';
+import { getNodePty } from '../spawners/PtySpawner';
 import { logger } from '../../utils/logger';
 import type { CommandResult } from '../types';
 import { buildSpawnPath } from '../../utils/spawnPath';
@@ -149,7 +150,7 @@ export class LocalCommandRunner {
 
 				let ptyProcess: pty.IPty;
 				try {
-					ptyProcess = pty.spawn(shellPath, ptyArgs, {
+					ptyProcess = getNodePty().spawn(shellPath, ptyArgs, {
 						name: 'xterm-256color',
 						cols: 120,
 						rows: 40,

@@ -13,15 +13,6 @@ vi.mock('node-pty', () => ({
 	spawn: mockPtySpawn,
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		error: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../main/process-manager/utils/pathResolver', () => ({
 	resolveShellPath: mockResolveShellPath,
 	buildInteractiveShellArgs: mockBuildInteractiveShellArgs,

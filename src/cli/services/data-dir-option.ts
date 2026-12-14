@@ -16,42 +16,15 @@
  * `assertUserDataDirExists` check refuses a missing one.
  */
 
-import { resolveCliPath } from '../utils/parse';
 import { assertUserDataDirExists, resolveUserDataDir } from '../../shared/userDataDir';
 import { logger } from '../../main/utils/logger';
 
-export type DataDirSource = 'flag' | 'env' | 'default';
-
-export interface ResolvedDataDir {
-	dir: string;
-	source: DataDirSource;
-}
-
-/**
- * Apply `--data-dir` (when given) and report where the directory came from.
- * Call it first in a command's action, before anything touches disk.
- */
-export function applyDataDirOption(
-	dataDir: string | undefined,
-	env: NodeJS.ProcessEnv = process.env
-): ResolvedDataDir {
-	if (dataDir !== undefined && dataDir.trim() !== '') {
-		const dir = resolveCliPath(dataDir);
-		env.MAESTRO_USER_DATA = dir;
-		return { dir, source: 'flag' };
-	}
-	return {
-		dir: resolveUserDataDir({ env }),
-		source: env.MAESTRO_USER_DATA ? 'env' : 'default',
-	};
-}
-
-/** How a source reads in the startup log line. */
-export function describeDataDirSource(source: DataDirSource): string {
-	if (source === 'flag') return '--data-dir';
-	if (source === 'env') return 'MAESTRO_USER_DATA';
-	return 'platform default';
-}
+export {
+	applyDataDirOption,
+	describeDataDirSource,
+	type DataDirSource,
+	type ResolvedDataDir,
+} from './apply-data-dir';
 
 export interface RequireDataDirOptions {
 	json?: boolean;

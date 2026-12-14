@@ -12,10 +12,6 @@ import { persistClaudeInteractiveMode } from '../../../../../main/ipc/handlers/p
 import type { ClaudeSpawnContext } from '../../../../../main/ipc/handlers/process/resolve-claude-spawn-context';
 import type { SpawnProcessConfig } from '../../../../../main/ipc/handlers/process/spawn-types';
 
-vi.mock('../../../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), debug: vi.fn(), info: vi.fn() },
-}));
-
 function context(overrides: Partial<ClaudeSpawnContext>): ClaudeSpawnContext {
 	return {
 		isClaudeCode: true,

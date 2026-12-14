@@ -77,6 +77,7 @@ import type { QueuedItem } from '../../../../renderer/types';
 
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { ipcMain, app, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
@@ -99,25 +100,21 @@ import type { StoredSession } from '../../../../main/stores/types';
 import { WebServer } from '../../../../main/web-server';
 import { registerQueueCallbacks } from '../../../../main/web-server/callbacks/queueCallbacks';
 import type { QueueItemReceiptRequest } from '../../../../main/stores/queue-item-receipt';
-import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
+import {
+	broadcastBridgeEvent,
+	hasBridgeSubscribers,
+} from '../../../../main/web-server/handlers/bridgeHandlers';
+
+const { bridgeConnectedClientsListeners } = vi.hoisted(() => ({
+	bridgeConnectedClientsListeners: new Set<(connected: boolean) => void>(),
+}));
 
 // Mock electron's ipcMain and app
-vi.mock('electron', () => ({
-	ipcMain: {
-		on: vi.fn(),
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/mock/user/data'),
-		on: vi.fn(),
-	},
-	// settings:set notifies peer windows so a renderer never gets its own write
-	// echoed back as an external change (see notifyPeerWindows).
-	BrowserWindow: {
-		getAllWindows: vi.fn(() => []),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: { getPath: vi.fn().mockReturnValue('/mock/user/data') },
+	})
+);
 
 // Mock fs/promises; stub fsyncSync on both fs specifiers to avoid 559 tests × NTFS FlushFileBuffers stalls
 vi.mock('node:fs', async (importOriginal) => ({
@@ -129,29 +126,21 @@ vi.mock('fs', async (importOriginal) => ({
 	fsyncSync: vi.fn(),
 }));
 
-vi.mock('fs/promises', () => ({
-	readFile: vi.fn(),
-	writeFile: vi.fn(),
-	mkdir: vi.fn(),
-	access: vi.fn(),
-	realpath: vi.fn(),
-	stat: vi.fn(),
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // The lifecycle push fans out to web-desktop clients through the bridge; mock it
 // so the tests can assert what peers were told without a live WebSocket server.
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 	broadcastBridgeEvent: vi.fn(),
+	hasBridgeSubscribers: vi.fn(() => true),
+	onBridgeConnectedClientsChanged: (listener: (connected: boolean) => void) => {
+		bridgeConnectedClientsListeners.add(listener);
+		return () => {
+			bridgeConnectedClientsListeners.delete(listener);
+		};
+	},
 	isBridgeInvokeEvent: (event: { type?: unknown } | null | undefined) => event?.type === 'bridge',
 	isCliBridgeInvokeEvent: (event: { type?: unknown; cli?: boolean } | undefined) =>
 		event?.type === 'bridge' && event.cli === true,
@@ -197,7 +186,8 @@ import {
 } from '../../../../main/plugins/plugin-media-tools';
 
 describe('persistence IPC handlers', () => {
-	let handlers: Map<string, (...args: any[]) => any>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let persistence: PersistenceHandlers;
 	let mockSettingsStore: {
 		get: ReturnType<typeof vi.fn>;
@@ -226,6 +216,110 @@ describe('persistence IPC handlers', () => {
 	let deps: PersistenceHandlerDependencies;
 	let getWebServerFn: () => WebServer | null;
 	let mockFlushSessionWrites: ReturnType<typeof vi.fn<() => Promise<void>>>;
+
+	const BASE_SESSION = {
+		id: 's1',
+		name: 'Session 1',
+		cwd: '/test',
+		projectRoot: '/test',
+		state: 'idle' as const,
+		inputMode: 'ai' as const,
+		toolType: 'claude-code',
+	};
+	const makeSession = (overrides: Record<string, unknown> = {}) => ({
+		...BASE_SESSION,
+		...overrides,
+	});
+	const makeWindow = (id: number, sendImpl?: (...args: any[]) => void) => ({
+		isDestroyed: () => false,
+		webContents: {
+			id,
+			isDestroyed: () => false,
+			send: sendImpl ? vi.fn(sendImpl) : vi.fn(),
+		},
+	});
+	const invoke = (channel: string, ...args: unknown[]) =>
+		handlers.get(channel)!({} as any, ...args);
+	const invokeWith = (channel: string, event: unknown, ...args: unknown[]) =>
+		handlers.get(channel)!(event as any, ...args);
+	const lastSavedSessions = () => mockSessionsStore.set.mock.calls.at(-1)![1] as any[];
+	const backSessionsStore = (initial: any[], fallbackNonSessions?: unknown) => {
+		let stored = initial;
+		mockSessionsStore.get.mockImplementation((key: string, fallback: unknown) =>
+			key === 'sessions' ? stored : (fallbackNonSessions ?? fallback)
+		);
+		mockSessionsStore.set.mockImplementation((key: string, value: any[]) => {
+			if (key === 'sessions') stored = value;
+		});
+		return {
+			get: () => stored,
+			set: (next: any[]) => {
+				stored = next;
+			},
+		};
+	};
+	const backGroupsStore = (initial: any[]) => {
+		let groups = initial;
+		mockGroupsStore.get.mockImplementation(() => groups);
+		mockGroupsStore.set.mockImplementation((_key: string, value: any[]) => {
+			groups = value;
+		});
+		return { get: () => groups };
+	};
+	const saveViaChannel = (
+		channel: string,
+		event: unknown,
+		updates: unknown[],
+		baselines?: unknown[]
+	) =>
+		channel === 'sessions:setMany'
+			? invokeWith(channel, event, updates, [], ...(baselines !== undefined ? [baselines] : []))
+			: invokeWith(channel, event, updates, ...(baselines !== undefined ? [baselines] : []));
+	const makeNoopCapture = () =>
+		new AgentRunCaptureService({
+			getAgentRun: () => undefined,
+			upsertAgentRun: (r) => r,
+			appendAgentRunEvent: (e) => e,
+			findActiveRunBySession: () => undefined,
+		});
+	const spyWorkerStore = (
+		store: ReturnType<typeof createPianolaFsStore>,
+		isEnabled: () => boolean = () => true
+	) => [
+		vi.spyOn(cliStorage, 'readSettingValue').mockImplementation(() => ({ pianola: isEnabled() })),
+		vi
+			.spyOn(workerStore, 'readPianolaSupervisorTargets')
+			.mockImplementation(store.readSupervisorTargets),
+		vi
+			.spyOn(workerStore, 'readPianolaScopeCheckpoint')
+			.mockImplementation(store.readScopeCheckpoint),
+		vi
+			.spyOn(workerStore, 'writePianolaScopeCheckpoint')
+			.mockImplementation(store.writeScopeCheckpoint),
+		vi.spyOn(workerStore, 'readPianolaDecisions').mockImplementation(store.readDecisions),
+		vi.spyOn(workerStore, 'appendPianolaDecision').mockImplementation(store.appendDecision),
+		vi.spyOn(workerStore, 'readPianolaRules').mockReturnValue([]),
+		vi.spyOn(workerStore, 'getPianolaProfile').mockReturnValue({ entry: undefined } as never),
+	];
+	const registerCallbacksHarness = (extra: Record<string, unknown> = {}) => {
+		const callbacks: Record<string, (...args: any[]) => any> = {};
+		registerSessionCallbacks(
+			{
+				registerCallbacks: (partial: Record<string, (...args: any[]) => any>) => {
+					Object.assign(callbacks, partial);
+				},
+			} as unknown as WebServer,
+			{
+				sessionsStore: deps.sessionsStore,
+				groupsStore: deps.groupsStore,
+				getProcessManager: () => ({ get: () => undefined }) as never,
+				...extra,
+			}
+		);
+		return callbacks;
+	};
+	const errnoError = (message: string, code: string) =>
+		Object.assign(new Error(message), { code }) as NodeJS.ErrnoException;
 
 	beforeEach(() => {
 		nativeCurrentTurns.setEnabled(true);
@@ -264,11 +358,7 @@ describe('persistence IPC handlers', () => {
 		getWebServerFn = () => mockWebServer as unknown as WebServer;
 		mockFlushSessionWrites = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers
 		deps = {
@@ -296,20 +386,8 @@ describe('persistence IPC handlers', () => {
 			] as const) {
 				const agentId = generateUUID();
 				nativeCurrentTurns.setEnabled(mode === 'enabled' || mode === 'enabled-worker-disabled');
-				const owner = {
-					isDestroyed: () => false,
-					webContents: { id: 42, isDestroyed: () => false },
-				} as BrowserWindow;
+				const owner = makeWindow(42) as unknown as BrowserWindow;
 				registerPersistenceHandlers({ ...deps, getWindowForSession: () => owner });
-				const callbacks: Record<string, (...args: unknown[]) => unknown> = {};
-				const server = new Proxy(
-					{},
-					{
-						get: (_target, key: string) => (callback: (...args: unknown[]) => unknown) => {
-							callbacks[key] = callback;
-						},
-					}
-				);
 				mockSessionsStore.get.mockReturnValue([
 					{
 						id: agentId,
@@ -318,14 +396,10 @@ describe('persistence IPC handlers', () => {
 						aiTabs: [{ id: 'stream-tab', createdAt: 7, logs: [] }],
 					},
 				]);
-				registerSessionCallbacks(server as WebServer, {
-					sessionsStore: deps.sessionsStore,
-					groupsStore: deps.groupsStore,
-					getProcessManager: () => ({ get: () => undefined }) as never,
-				});
+				const callbacks = registerCallbacksHarness();
 				const read = (interest?: string) =>
 					(
-						callbacks.setGetSessionHistoryCallback('stream-tab', {
+						callbacks.getSessionHistory('stream-tab', {
 							currentTurn: true,
 							currentTurnInterest: interest,
 						}) as {
@@ -358,12 +432,7 @@ describe('persistence IPC handlers', () => {
 					);
 				const user = { id: 'boundary', text: 'Inspect', source: 'user', timestamp: 1 };
 				publish([user], [user.id]);
-				const capture = new AgentRunCaptureService({
-					getAgentRun: () => undefined,
-					upsertAgentRun: (r) => r,
-					appendAgentRunEvent: (e) => e,
-					findActiveRunBySession: () => undefined,
-				});
+				const capture = makeNoopCapture();
 				const run = capture.captureSpawn({
 					sessionId: agentId + '-ai-stream-tab',
 					toolType: 'codex',
@@ -466,10 +535,7 @@ describe('persistence IPC handlers', () => {
 
 		it('reads the full native turn and wakes the production worker only after owner commit', async () => {
 			const agentId = generateUUID();
-			const owner = {
-				isDestroyed: () => false,
-				webContents: { id: 42, isDestroyed: () => false },
-			} as BrowserWindow;
+			const owner = makeWindow(42) as unknown as BrowserWindow;
 			registerPersistenceHandlers({ ...deps, getWindowForSession: () => owner });
 			let sequence = 0;
 			const user = { id: 'user', source: 'user', text: 'Inspect the naming', timestamp: 1 };
@@ -493,12 +559,7 @@ describe('persistence IPC handlers', () => {
 					}
 				);
 			publish([user]);
-			const capture = new AgentRunCaptureService({
-				getAgentRun: () => undefined,
-				upsertAgentRun: (run) => run,
-				appendAgentRunEvent: (event) => event,
-				findActiveRunBySession: () => undefined,
-			});
+			const capture = makeNoopCapture();
 			const run = capture.captureSpawn({
 				sessionId: `${agentId}-ai-tab`,
 				toolType: 'codex',
@@ -528,27 +589,11 @@ describe('persistence IPC handlers', () => {
 				},
 			];
 			mockSessionsStore.get.mockReturnValue(sessions);
-			const callbacks = {} as {
-				setGetSessionHistoryCallback: Parameters<WebServer['setGetSessionHistoryCallback']>[0];
-				setListDesktopSessionsCallback: Parameters<WebServer['setListDesktopSessionsCallback']>[0];
-			};
-			const server = new Proxy(
-				{},
-				{
-					get: (_target, key: string) => (callback: unknown) => {
-						Reflect.set(callbacks, key, callback);
-					},
-				}
-			);
-			registerSessionCallbacks(server as WebServer, {
-				sessionsStore: deps.sessionsStore,
-				groupsStore: deps.groupsStore,
-				getProcessManager: () => ({ get: () => undefined }) as never,
-			});
+			const callbacks = registerCallbacksHarness();
 			const send = vi.fn();
 			const ctx = {
 				send,
-				callbacks: { getSessionHistory: callbacks.setGetSessionHistoryCallback },
+				callbacks: { getSessionHistory: callbacks.getSessionHistory },
 			} as unknown as MessageHandlerContext;
 			const request = (extra = {}) => {
 				handleGetSessionHistory(ctx, {} as WebClient, {
@@ -587,11 +632,11 @@ describe('persistence IPC handlers', () => {
 					}))
 				)
 			).toMatchObject({ kind: 'question', risk: 'high' });
-			const census = callbacks.setListDesktopSessionsCallback();
+			const census = callbacks.listDesktopSessions();
 			expect(census.sessions[0].supervision.currentTurn.cursor).toEqual(read.currentTurn.cursor);
 			expect(census.sessions[0].supervision.currentTurn).not.toHaveProperty('messages');
 			// Legacy callers still get the same persisted window and tail semantics.
-			expect(callbacks.setGetSessionHistoryCallback('tab', { tail: 1 }).messages).toHaveLength(1);
+			expect(callbacks.getSessionHistory('tab', { tail: 1 }).messages).toHaveLength(1);
 			// A non-owning native renderer cannot revise this observation.
 			const commitCount = committedFrames().length;
 			publish([{ ...output.at(-1)!, text: 'Foreign' }], 43);
@@ -659,20 +704,7 @@ describe('persistence IPC handlers', () => {
 				},
 			]);
 			let enabled = true;
-			vi.spyOn(cliStorage, 'readSettingValue').mockImplementation(() => ({ pianola: enabled }));
-			vi.spyOn(workerStore, 'readPianolaSupervisorTargets').mockImplementation(
-				store.readSupervisorTargets
-			);
-			vi.spyOn(workerStore, 'readPianolaScopeCheckpoint').mockImplementation(
-				store.readScopeCheckpoint
-			);
-			vi.spyOn(workerStore, 'writePianolaScopeCheckpoint').mockImplementation(
-				store.writeScopeCheckpoint
-			);
-			vi.spyOn(workerStore, 'readPianolaDecisions').mockImplementation(store.readDecisions);
-			vi.spyOn(workerStore, 'appendPianolaDecision').mockImplementation(store.appendDecision);
-			vi.spyOn(workerStore, 'readPianolaRules').mockReturnValue([]);
-			vi.spyOn(workerStore, 'getPianolaProfile').mockReturnValue({ entry: undefined } as never);
+			spyWorkerStore(store, () => enabled);
 			let connection: BridgeConnectionOptions;
 			vi.spyOn(MaestroClient.prototype, 'connect').mockImplementation(async function () {
 				connection = (this as unknown as { options: BridgeConnectionOptions }).options;
@@ -683,7 +715,7 @@ describe('persistence IPC handlers', () => {
 			vi.spyOn(MaestroClient.prototype, 'sendCommand').mockImplementation(async (message) => {
 				if (message.type === 'list_desktop_sessions') {
 					censusCount++;
-					return { success: true, ...callbacks.setListDesktopSessionsCallback() } as never;
+					return { success: true, ...callbacks.listDesktopSessions() } as never;
 				}
 				expect(message).toHaveProperty('currentTurnInterest', 'pianola');
 				handleGetSessionHistory(ctx, {} as WebClient, message as never);
@@ -770,8 +802,86 @@ describe('persistence IPC handlers', () => {
 			updates: StoredSession[] = [],
 			remove: string[] = [],
 			baseline: StoredSession[] = []
-		) => handlers.get('sessions:setMany')!({}, updates, remove, baseline);
+		) => invoke('sessions:setMany', updates, remove, baseline);
 		const confirm = () => server.confirmQueueItemFromMain(request);
+		const EMPTY_PROCESS_OPTS = {
+			conductorProfile: '',
+			customAICommands: [],
+			speckitCommands: [],
+			openspecCommands: [],
+		};
+		const makeCodexDetector = (pathValue = '/usr/local/bin/codex', beforeGet?: () => void) =>
+			({
+				getAgent: async () => {
+					beforeGet?.();
+					return {
+						...getAgentDefinition('codex'),
+						available: true,
+						path: pathValue,
+						capabilities: getAgentCapabilities('codex'),
+					};
+				},
+			}) as never;
+		const makeProcessBaseDeps = (
+			manager: unknown,
+			detector: unknown,
+			extra: Record<string, unknown> = {}
+		) => ({
+			getProcessManager: () => manager as never,
+			getAgentDetector: () => detector as never,
+			agentConfigsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
+			settingsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
+			sessionsStore: mockSessionsStore as never,
+			getMainWindow: () => null,
+			...extra,
+		});
+		const failJournalWrite = (
+			store: ReturnType<typeof createPianolaFsStore>,
+			predicate: (record: any) => boolean,
+			error: Error | (() => Error),
+			afterWrite = false
+		) => {
+			const write = store.writeDispatchAdmission.bind(store);
+			vi.spyOn(store, 'writeDispatchAdmission').mockImplementation((record) => {
+				if (afterWrite) {
+					write(record);
+					if (predicate(record)) throw typeof error === 'function' ? error() : error;
+					return;
+				}
+				if (predicate(record)) throw typeof error === 'function' ? error() : error;
+				return write(record);
+			});
+			return write;
+		};
+		const revokeRelease = (
+			f: {
+				adapter: PianolaNewTabDispatch;
+				store: ReturnType<typeof createPianolaFsStore>;
+				input: { dispatchId: string };
+			},
+			reason: 'current' | 'cancel' | 'expiry' | 'policy' | 'dispose' | 'stop',
+			doubleOp = false
+		) => {
+			if (reason === 'cancel') f.adapter.cancelQueueItem('agent', 'tab', f.input.dispatchId);
+			if (reason === 'expiry') {
+				vi.useFakeTimers();
+				vi.setSystemTime(Date.now() + 86_400_001);
+			}
+			if (reason === 'policy') f.store.writeSupervisorTargets([]);
+			if (reason === 'dispose') {
+				f.adapter.admission.dispose();
+				if (doubleOp) f.adapter.admission.dispose();
+			}
+			const supervisor = new PianolaSupervisor({
+				isEnabled: () => false,
+				getPianolaAgentId: () => undefined,
+			});
+			if (reason === 'stop') {
+				supervisor.stopAll();
+				if (doubleOp) supervisor.stopAll();
+			}
+			return supervisor;
+		};
 
 		beforeAll(async () => {
 			// Cold module transforms belong to fixture setup. In particular, a test
@@ -828,20 +938,10 @@ describe('persistence IPC handlers', () => {
 			);
 			vi.mocked(fs.readFile).mockImplementation(realFs.readFile);
 			await mockFlushSessionWrites();
-			// Real registration and real WebServer host method, transport setters inert.
-			server = Object.create(WebServer.prototype);
-			for (const name of [
-				'setEnqueueCommandCallback',
-				'setListQueueCallback',
-				'setRemoveQueueItemCallback',
-				'setSetQueueItemPausedCallback',
-				'setEditQueueItemCallback',
-				'setMoveQueueItemCallback',
-				'setSendQueueItemNowCallback',
-				'setMergeQueueItemCallback',
-				'setSteerQueueItemCallback',
-			])
-				Object.assign(server, { [name]: vi.fn() });
+			// Real registration and real WebServer host method, transport setter inert.
+			server = Object.assign(Object.create(WebServer.prototype), {
+				registerCallbacks: vi.fn(),
+			});
 			registerQueueCallbacks(server, {
 				getMainWindow: () => null,
 				confirmQueueItem: persistence.confirmQueueItem,
@@ -1105,10 +1205,7 @@ describe('persistence IPC handlers', () => {
 					expect(queuedReceipt.receipt.outcome).toBe('queued');
 					snapshot.tabs[0].busy = false;
 					snapshot.tabs[0].cursorAvailable = true;
-					const owner = {
-						isDestroyed: () => false,
-						webContents: { id: 7, isDestroyed: () => false },
-					} as BrowserWindow;
+					const owner = makeWindow(7) as unknown as BrowserWindow;
 					persistence = registerPersistenceHandlers({ ...deps, getWindowForSession: () => owner });
 					const call = (channel: string, payload: unknown) => {
 						if (channel === 'sessions:publishTranscript' && kind === 'unowned-publish')
@@ -1159,30 +1256,18 @@ describe('persistence IPC handlers', () => {
 						get: () => undefined,
 						getAll: () => [],
 					});
-					registerProcessHandlers({
-						getProcessManager: () => manager as never,
-						getAgentDetector: () =>
-							({
-								getAgent: async () => ({
-									...getAgentDefinition('codex'),
-									available: true,
-									path: '/fixture/codex',
-									capabilities: getAgentCapabilities('codex'),
-								}),
-							}) as never,
-						agentConfigsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-						settingsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-						sessionsStore: mockSessionsStore as never,
-						groupsStore: mockGroupsStore as never,
-						getMainWindow: () => null,
-						getWindowForSession: () => owner,
-						getWebServer: () =>
-							({
-								prepareQueueSpawnFromMain: (
-									...args: Parameters<typeof f.adapter.prepareQueueSpawn>
-								) => f.adapter.prepareQueueSpawn(...args),
-							}) as never,
-					});
+					registerProcessHandlers(
+						makeProcessBaseDeps(manager, makeCodexDetector('/fixture/codex'), {
+							groupsStore: mockGroupsStore as never,
+							getWindowForSession: () => owner,
+							getWebServer: () =>
+								({
+									prepareQueueSpawnFromMain: (
+										...args: Parameters<typeof f.adapter.prepareQueueSpawn>
+									) => f.adapter.prepareQueueSpawn(...args),
+								}) as never,
+						})
+					);
 					Object.assign(window, {
 						maestro: {
 							process: { spawn: (payload: unknown) => call('process:spawn', payload) },
@@ -1197,26 +1282,13 @@ describe('persistence IPC handlers', () => {
 							},
 						},
 					});
-					const callbacks: Record<string, () => unknown> = {};
-					registerSessionCallbacks(
-						new Proxy(
-							{},
-							{
-								get: (_target, key: string) => (fn: () => unknown) => {
-									callbacks[key] = fn;
-								},
-							}
-						) as WebServer,
-						{
-							sessionsStore: deps.sessionsStore,
-							groupsStore: deps.groupsStore,
-							getProcessManager: () => manager as never,
-						}
-					);
+					const callbacks = registerCallbacksHarness({
+						getProcessManager: () => manager as never,
+					});
 					const census = () =>
 						pianolaScopeSnapshotFromDesktop({
 							success: true,
-							...(callbacks.setListDesktopSessionsCallback() as object),
+							...(callbacks.listDesktopSessions() as object),
 						});
 					const read = () =>
 						nativeCurrentTurns.read({
@@ -1227,39 +1299,20 @@ describe('persistence IPC handlers', () => {
 							agentSessionId: kind.endsWith('existing') ? 'provider-existing' : null,
 							open: true,
 						});
-					const workerSpies = [
-						vi.spyOn(cliStorage, 'readSettingValue').mockReturnValue({ pianola: true }),
-						vi
-							.spyOn(workerStore, 'readPianolaSupervisorTargets')
-							.mockImplementation(f.store.readSupervisorTargets),
-						vi
-							.spyOn(workerStore, 'readPianolaScopeCheckpoint')
-							.mockImplementation(f.store.readScopeCheckpoint),
-						vi
-							.spyOn(workerStore, 'writePianolaScopeCheckpoint')
-							.mockImplementation(f.store.writeScopeCheckpoint),
-						vi.spyOn(workerStore, 'readPianolaDecisions').mockImplementation(f.store.readDecisions),
-						vi
-							.spyOn(workerStore, 'appendPianolaDecision')
-							.mockImplementation(f.store.appendDecision),
-						vi.spyOn(workerStore, 'readPianolaRules').mockReturnValue([]),
-						vi
-							.spyOn(workerStore, 'getPianolaProfile')
-							.mockReturnValue({ entry: undefined } as never),
-					];
+					const workerSpies = spyWorkerStore(f.store);
 					const workerDeps = createPianolaScopeWorkerDeps({
 						sendCommand: async (message) => {
 							if (message.type === 'list_desktop_sessions')
 								return {
 									success: true,
-									...(callbacks.setListDesktopSessionsCallback() as object),
+									...(callbacks.listDesktopSessions() as object),
 								} as never;
 							expect(message.type).toBe('get_session_history');
 							const send = vi.fn();
 							handleGetSessionHistory(
 								{
 									send,
-									callbacks: { getSessionHistory: callbacks.setGetSessionHistoryCallback },
+									callbacks: { getSessionHistory: callbacks.getSessionHistory },
 								} as unknown as MessageHandlerContext,
 								{} as WebClient,
 								message as never
@@ -1350,12 +1403,7 @@ describe('persistence IPC handlers', () => {
 							f.revoke();
 							const item = useSessionStore.getState().sessions[0].executionQueue[0];
 							const drain = () =>
-								useAgentStore.getState().processQueuedItem('agent', item, {
-									conductorProfile: '',
-									customAICommands: [],
-									speckitCommands: [],
-									openspecCommands: [],
-								});
+								useAgentStore.getState().processQueuedItem('agent', item, EMPTY_PROCESS_OPTS);
 							if (kind === 'double-drain') {
 								await act(async () => {
 									await Promise.allSettled([drain(), drain()]);
@@ -1396,12 +1444,7 @@ describe('persistence IPC handlers', () => {
 								return;
 							}
 							await act(async () => {
-								await useAgentStore.getState().processQueuedItem('agent', item, {
-									conductorProfile: '',
-									customAICommands: [],
-									speckitCommands: [],
-									openspecCommands: [],
-								});
+								await useAgentStore.getState().processQueuedItem('agent', item, EMPTY_PROCESS_OPTS);
 							});
 							expect(read()).toMatchObject({
 								status: 'complete',
@@ -1539,32 +1582,22 @@ describe('persistence IPC handlers', () => {
 			});
 			const manager = Object.assign(events, { spawn, get: () => undefined, getAll: () => [] });
 			const definition = getAgentDefinition('codex')!;
-			const processDeps = {
-				getProcessManager: () => manager as never,
-				getAgentDetector: () =>
-					({
-						getAgent: async () => {
-							if (f.store.readScopeCheckpoint(f.scopeId)) mutation?.();
-							return {
-								...definition,
-								available: true,
-								path: '/fixture/codex',
-								capabilities: getAgentCapabilities('codex'),
-							};
-						},
-					}) as never,
-				agentConfigsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-				settingsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-				sessionsStore: mockSessionsStore as never,
-				groupsStore: { get: () => [] } as never,
-				getMainWindow: () => null,
-				getWindowForSession: () => ({ webContents: { id: 7 } }) as never,
-				getWebServer: () =>
-					({
-						prepareQueueSpawnFromMain: (...args: Parameters<typeof f.adapter.prepareQueueSpawn>) =>
-							f.adapter.prepareQueueSpawn(...args),
-					}) as never,
-			};
+			const processDeps = makeProcessBaseDeps(
+				manager,
+				makeCodexDetector('/fixture/codex', () => {
+					if (f.store.readScopeCheckpoint(f.scopeId)) mutation?.();
+				}),
+				{
+					groupsStore: { get: () => [] } as never,
+					getWindowForSession: () => ({ webContents: { id: 7 } }) as never,
+					getWebServer: () =>
+						({
+							prepareQueueSpawnFromMain: (
+								...args: Parameters<typeof f.adapter.prepareQueueSpawn>
+							) => f.adapter.prepareQueueSpawn(...args),
+						}) as never,
+				}
+			);
 			registerProcessHandlers(processDeps);
 			const start = (event = { sender: { id: 7, isDestroyed: () => false } }) =>
 				handlers.get('process:spawn')!(event, {
@@ -2165,6 +2198,7 @@ describe('persistence IPC handlers', () => {
 				try {
 					const { useAgentStore } = await import('../../../../renderer/stores/agentStore');
 					const { useSessionStore } = await import('../../../../renderer/stores/sessionStore');
+					await import('../../../../renderer/services/crossAgentHandoff');
 					const { settleManagedQueue } =
 						await import('../../../../renderer/services/crossAgentConsultHold');
 					const { createMockSession } = await import('../../../helpers/mockSession');
@@ -2204,12 +2238,7 @@ describe('persistence IPC handlers', () => {
 					useSessionStore.setState({ sessions, groups: [] });
 					const item = useSessionStore.getState().sessions[0].executionQueue[0];
 					const drain = () =>
-						useAgentStore.getState().processQueuedItem('agent', item, {
-							conductorProfile: '',
-							customAICommands: [],
-							speckitCommands: [],
-							openspecCommands: [],
-						});
+						useAgentStore.getState().processQueuedItem('agent', item, EMPTY_PROCESS_OPTS);
 					if (mode === 'handoff' && ['peer-revoke', 'pause', 'owner-reset'].includes(scenario)) {
 						if (scenario === 'peer-revoke') current[0].peerAgents = [];
 						if (scenario === 'pause') f.snapshot.tabs[0].paused = true;
@@ -2421,16 +2450,17 @@ describe('persistence IPC handlers', () => {
 						return;
 					}
 					if (scenario === 'terminal-journal') {
-						const write = f.store.writeDispatchAdmission.bind(f.store);
-						vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((value) => {
-							if (
-								value.queueRouting?.steps.some(
-									(s) => s.kind === (mode === 'handoff' ? 'handoff' : 'consult') && s.terminal
-								)
-							)
-								throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
-							return write(value);
-						});
+						failJournalWrite(
+							f.store,
+							(value) =>
+								Boolean(
+									value.queueRouting?.steps.some(
+										(s: any) =>
+											s.kind === (mode === 'handoff' ? 'handoff' : 'consult') && s.terminal
+									)
+								),
+							errnoError('disk full', 'ENOSPC')
+						);
 					}
 					if (scenario === 'cleanup-io') {
 						const read = nativeFs.promises.readFile.bind(nativeFs.promises);
@@ -2961,12 +2991,16 @@ describe('persistence IPC handlers', () => {
 					f.manager.emit('exit', `cross-agent-${b.requestId}`, 0);
 					await expect(local.start()).rejects.toThrow('RepliesUnavailable');
 					if (ending === 'journal') {
-						const write = f.store.writeDispatchAdmission.bind(f.store);
-						vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-							if (record.queueRouting?.steps.some((s) => s.requestId === a.requestId && s.terminal))
-								throw new Error('ENOSPC');
-							write(record);
-						});
+						failJournalWrite(
+							f.store,
+							(record) =>
+								Boolean(
+									record.queueRouting?.steps.some(
+										(s: any) => s.requestId === a.requestId && s.terminal
+									)
+								),
+							new Error('ENOSPC')
+						);
 					}
 					if (ending === 'cancel')
 						expect(cancelCrossAgentRequestsForSource('agent', 'tab')).toBe(1);
@@ -3129,12 +3163,11 @@ describe('persistence IPC handlers', () => {
 			'keeps a positive native spawn supervised after %s start-journal failure until Stop',
 			async (code) => {
 				const f = await managedConsultFixture();
-				const write = f.store.writeDispatchAdmission.bind(f.store);
-				vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-					if (record.queueRouting?.steps.some((s) => s.status === 'started'))
-						throw Object.assign(new Error(code), { code });
-					write(record);
-				});
+				failJournalWrite(
+					f.store,
+					(record) => Boolean(record.queueRouting?.steps.some((s: any) => s.status === 'started')),
+					errnoError(code, code)
+				);
 				const { requestId } = await f.start();
 				expect(f.manager.spawn).toHaveBeenCalledTimes(1);
 				expect(f.manager.listenerCount('exit')).toBeGreaterThan(0);
@@ -3162,12 +3195,11 @@ describe('persistence IPC handlers', () => {
 
 		it('keeps a real child through natural exit after start-journal failure without claiming success', async () => {
 			const f = await managedConsultFixture();
-			const write = f.store.writeDispatchAdmission.bind(f.store);
-			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-				if (record.queueRouting?.steps.some((s) => s.status === 'started'))
-					throw new Error('EACCES');
-				write(record);
-			});
+			failJournalWrite(
+				f.store,
+				(record) => Boolean(record.queueRouting?.steps.some((s: any) => s.status === 'started')),
+				new Error('EACCES')
+			);
 			const { requestId } = await f.start();
 			f.manager.emit('session-id', `cross-agent-${requestId}`, 'actual-provider-session');
 			f.manager.emit('data', `cross-agent-${requestId}`, 'Actual output');
@@ -3191,12 +3223,11 @@ describe('persistence IPC handlers', () => {
 		it('retains watchdog ownership after a start-journal failure', async () => {
 			const f = await managedConsultFixture();
 			vi.useFakeTimers();
-			const write = f.store.writeDispatchAdmission.bind(f.store);
-			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-				if (record.queueRouting?.steps.some((s) => s.status === 'started'))
-					throw new Error('ENOSPC');
-				write(record);
-			});
+			failJournalWrite(
+				f.store,
+				(record) => Boolean(record.queueRouting?.steps.some((s: any) => s.status === 'started')),
+				new Error('ENOSPC')
+			);
 			const { requestId } = await f.start();
 			await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 1);
 			expect(f.manager.kill).toHaveBeenCalledExactlyOnceWith(`cross-agent-${requestId}`);
@@ -3213,11 +3244,11 @@ describe('persistence IPC handlers', () => {
 		it('keeps a failed terminal journal uncertain without emitting success or resending', async () => {
 			const f = await managedConsultFixture();
 			const { requestId } = await f.start();
-			const write = f.store.writeDispatchAdmission.bind(f.store);
-			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-				if (record.queueRouting?.steps.some((s) => s.terminal)) throw new Error('EACCES');
-				write(record);
-			});
+			failJournalWrite(
+				f.store,
+				(record) => Boolean(record.queueRouting?.steps.some((s: any) => s.terminal)),
+				new Error('EACCES')
+			);
 			f.manager.emit('data', `cross-agent-${requestId}`, 'Actual native answer');
 			expect(() => f.manager.emit('exit', `cross-agent-${requestId}`, 0)).not.toThrow();
 			expect(f.manager.eventNames()).toEqual([]);
@@ -3235,12 +3266,11 @@ describe('persistence IPC handlers', () => {
 			const f = await managedConsultFixture();
 			const requestId = f.store.readDispatchAdmission(f.input.dispatchId)!.queueRouting!.steps[0]
 				.requestId;
-			const write = f.store.writeDispatchAdmission.bind(f.store);
-			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-				if (record.queueRouting?.steps.some((s) => s.pid))
-					throw new Error('ENOSPC late start journal');
-				write(record);
-			});
+			failJournalWrite(
+				f.store,
+				(record) => Boolean(record.queueRouting?.steps.some((s: any) => s.pid)),
+				new Error('ENOSPC late start journal')
+			);
 			f.manager.spawn.mockImplementationOnce(() => {
 				f.manager.emit('data', `cross-agent-${requestId}`, 'Fast native answer');
 				f.manager.emit('exit', `cross-agent-${requestId}`, 0);
@@ -3261,19 +3291,7 @@ describe('persistence IPC handlers', () => {
 			async (reason) => {
 				const f = await managedConsultFixture();
 				const { requestId } = await f.start();
-				if (reason === 'cancel') f.adapter.cancelQueueItem('agent', 'tab', f.input.dispatchId);
-				if (reason === 'expiry') {
-					vi.useFakeTimers();
-					vi.setSystemTime(Date.now() + 86_400_001);
-				}
-				if (reason === 'policy') f.store.writeSupervisorTargets([]);
-				if (reason === 'dispose') f.adapter.admission.dispose();
-				const supervisor = new PianolaSupervisor({
-					isEnabled: () => false,
-					getPianolaAgentId: () => undefined,
-				});
-				if (reason === 'stop') supervisor.stopAll();
-				supervisor.getHealth();
+				revokeRelease(f, reason).getHealth();
 				await expect(f.start('peer-b')).rejects.toThrow('ReleaseUnavailable');
 				expect(f.manager.kill).not.toHaveBeenCalled();
 				f.manager.emit('data', `cross-agent-${requestId}`, 'Owned child after revocation');
@@ -3333,24 +3351,7 @@ describe('persistence IPC handlers', () => {
 					{ onSettled: settled }
 				);
 				expect(f.adapter.admission.hasQueueRoutingConsumer(f.input.dispatchId)).toBe(true);
-				if (reason === 'expiry') {
-					vi.useFakeTimers();
-					vi.setSystemTime(Date.now() + 86_400_001);
-				}
-				if (reason === 'policy') f.store.writeSupervisorTargets([]);
-				if (reason === 'cancel') f.adapter.cancelQueueItem('agent', 'tab', f.input.dispatchId);
-				if (reason === 'dispose') {
-					f.adapter.admission.dispose();
-					f.adapter.admission.dispose();
-				}
-				const supervisor = new PianolaSupervisor({
-					isEnabled: () => false,
-					getPianolaAgentId: () => undefined,
-				});
-				if (reason === 'stop') {
-					supervisor.stopAll();
-					supervisor.stopAll();
-				}
+				const supervisor = revokeRelease(f, reason, true);
 				const inspect = () =>
 					boundary === 'health' ? supervisor.getHealth() : supervisor.reconcile();
 				inspect();
@@ -3400,19 +3401,7 @@ describe('persistence IPC handlers', () => {
 					expect(settled).toHaveBeenCalledOnce();
 					const f = await managedConsultFixture('handoff', local);
 					const { requestId } = await f.start();
-					if (reason === 'cancel') f.adapter.cancelQueueItem('agent', 'tab', f.input.dispatchId);
-					if (reason === 'expiry') {
-						vi.useFakeTimers();
-						vi.setSystemTime(Date.now() + 86_400_001);
-					}
-					if (reason === 'policy') f.store.writeSupervisorTargets([]);
-					if (reason === 'dispose') f.adapter.admission.dispose();
-					const supervisor = new PianolaSupervisor({
-						isEnabled: () => false,
-						getPianolaAgentId: () => undefined,
-					});
-					if (reason === 'stop') supervisor.stopAll();
-					supervisor.getHealth();
+					revokeRelease(f, reason).getHealth();
 					expect(f.adapter.admission.hasQueueRoutingConsumer(f.input.dispatchId)).toBe(false);
 					await expect(f.start('peer-b')).rejects.toThrow('ReleaseUnavailable');
 					expect(f.manager.kill).not.toHaveBeenCalled();
@@ -3763,22 +3752,7 @@ describe('persistence IPC handlers', () => {
 						args: [],
 						prompt: f.input.prompt,
 					},
-					{
-						getProcessManager: () => manager as never,
-						getAgentDetector: () =>
-							({
-								getAgent: async () => ({
-									...definition,
-									available: true,
-									path: '/usr/local/bin/codex',
-									capabilities: getAgentCapabilities('codex'),
-								}),
-							}) as never,
-						agentConfigsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-						settingsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-						sessionsStore: mockSessionsStore as never,
-						getMainWindow: () => null,
-					}
+					makeProcessBaseDeps(manager, makeCodexDetector())
 				);
 				if (outcome === 'refused' || outcome === 'unknown') {
 					await expect(attempt).rejects.toThrow(
@@ -3878,22 +3852,7 @@ describe('persistence IPC handlers', () => {
 							prompt: 'Queued work',
 							agentSessionId: current[0].aiTabs![0].agentSessionId,
 						},
-						{
-							getProcessManager: () => manager as never,
-							getAgentDetector: () =>
-								({
-									getAgent: async () => ({
-										...definition,
-										available: true,
-										path: '/usr/local/bin/codex',
-										capabilities: getAgentCapabilities('codex'),
-									}),
-								}) as never,
-							agentConfigsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-							settingsStore: { get: (_key: string, fallback: unknown) => fallback } as never,
-							sessionsStore: mockSessionsStore as never,
-							getMainWindow: () => null,
-						}
+						makeProcessBaseDeps(manager, makeCodexDetector())
 					);
 					snapshot.tabs[0].busy = true;
 					return f.deps.readNativeRuns().at(-1)!;
@@ -4377,11 +4336,12 @@ describe('persistence IPC handlers', () => {
 					await realFs.writeFile(mockSessionsStore.path, JSON.stringify({ sessions: current }));
 				});
 			if (boundary === 'journal-ack') {
-				const write = f.store.writeDispatchAdmission.bind(f.store);
-				vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-					write(record);
-					if (record.phase === 'released') throw new Error('lost journal ack');
-				});
+				failJournalWrite(
+					f.store,
+					(record) => record.phase === 'released',
+					new Error('lost journal ack'),
+					true
+				);
 			}
 			await expect(f.adapter.admission.releaseQueue(f.input.dispatchId)).rejects.toThrow();
 			const record = f.store.readDispatchAdmission(f.input.dispatchId)!;
@@ -4470,12 +4430,11 @@ describe('persistence IPC handlers', () => {
 					f.revoke();
 					return proof;
 				});
-				const write = f.store.writeDispatchAdmission.bind(f.store);
-				vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-					if (failWrite && record.outcome === 'queued')
-						throw new Error('Outcome persistence failed');
-					write(record);
-				});
+				failJournalWrite(
+					f.store,
+					(record) => failWrite && record.outcome === 'queued',
+					new Error('Outcome persistence failed')
+				);
 				const message = {
 					type: 'enqueue_command',
 					sessionId: 'agent',
@@ -4520,14 +4479,14 @@ describe('persistence IPC handlers', () => {
 		});
 		it('keeps failed outcome persistence unknown after real durable readback and caller revocation', async () => {
 			const f = queueAdapter();
-			const write = f.store.writeDispatchAdmission.bind(f.store);
-			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-				if (record.outcome === 'queued') {
+			const write = failJournalWrite(
+				f.store,
+				(record) => record.outcome === 'queued',
+				() => {
 					f.revoke();
-					throw new Error('Outcome disk failure');
+					return new Error('Outcome disk failure');
 				}
-				write(record);
-			});
+			);
 			expect(await f.adapter.runQueue(f.client, f.input, f.arm)).toMatchObject({
 				durable: false,
 				receipt: { outcome: 'unknown' },
@@ -4541,12 +4500,12 @@ describe('persistence IPC handlers', () => {
 
 		it('does not enqueue after an uncertain prepare journal commit, even on reconciliation', async () => {
 			const f = queueAdapter();
-			const write = f.store.writeDispatchAdmission.bind(f.store);
-			vi.spyOn(f.store, 'writeDispatchAdmission').mockImplementation((record) => {
-				write(record);
-				if (record.queuePrepare && record.outcome === 'unknown')
-					throw new Error('Lost journal ack');
-			});
+			failJournalWrite(
+				f.store,
+				(record) => Boolean(record.queuePrepare && record.outcome === 'unknown'),
+				new Error('Lost journal ack'),
+				true
+			);
 			expect(await f.adapter.runQueue(f.client, f.input, f.arm)).toMatchObject({
 				durable: false,
 				receipt: { outcome: 'unknown', queueItemId: f.input.dispatchId },
@@ -4763,37 +4722,27 @@ describe('persistence IPC handlers', () => {
 	describe('sessions:getActiveSessionId', () => {
 		it('should return empty string when no active session is set', async () => {
 			mockSessionsStore.get.mockReturnValue('');
-			const handler = handlers.get('sessions:getActiveSessionId');
-			const result = await handler!({} as any);
+			const result = await invoke('sessions:getActiveSessionId');
 			expect(mockSessionsStore.get).toHaveBeenCalledWith('activeSessionId', '');
 			expect(result).toBe('');
 		});
 	});
 
 	describe('sessions:setActiveSessionId', () => {
-		// The write is debounced (see registerPersistenceHandlers) to avoid a full
-		// sessions-store re-serialize on every session/tab switch.
 		beforeEach(() => vi.useFakeTimers());
 		afterEach(() => vi.useRealTimers());
 
 		it('debounces the disk write, then flushes after the interval', async () => {
-			const setHandler = handlers.get('sessions:setActiveSessionId');
-			await setHandler!({} as any, 'test-session-123');
-
-			// Not written synchronously.
+			await invoke('sessions:setActiveSessionId', 'test-session-123');
 			expect(mockSessionsStore.set).not.toHaveBeenCalled();
 
-			// Flushes once the debounce elapses.
 			vi.advanceTimersByTime(400);
 			expect(mockSessionsStore.set).toHaveBeenCalledTimes(1);
 			expect(mockSessionsStore.set).toHaveBeenCalledWith('activeSessionId', 'test-session-123');
 		});
 
 		it('coalesces a burst of rapid switches into a single write (last wins)', async () => {
-			const setHandler = handlers.get('sessions:setActiveSessionId');
-			await setHandler!({} as any, 'a');
-			await setHandler!({} as any, 'b');
-			await setHandler!({} as any, 'c');
+			for (const id of ['a', 'b', 'c']) await invoke('sessions:setActiveSessionId', id);
 
 			vi.advanceTimersByTime(400);
 			expect(mockSessionsStore.set).toHaveBeenCalledTimes(1);
@@ -4801,22 +4750,17 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('reads back the pending id before it is flushed (read-through)', async () => {
-			const setHandler = handlers.get('sessions:setActiveSessionId');
-			const getHandler = handlers.get('sessions:getActiveSessionId');
-			await setHandler!({} as any, 'pending-id');
+			await invoke('sessions:setActiveSessionId', 'pending-id');
 
-			// Store not yet written, but the getter returns the pending value.
 			expect(mockSessionsStore.set).not.toHaveBeenCalled();
-			expect(await getHandler!({} as any)).toBe('pending-id');
+			expect(await invoke('sessions:getActiveSessionId')).toBe('pending-id');
 			expect(mockSessionsStore.get).not.toHaveBeenCalledWith('activeSessionId', '');
 		});
 
 		it('flushes synchronously on before-quit', async () => {
-			const setHandler = handlers.get('sessions:setActiveSessionId');
-			await setHandler!({} as any, 'quit-id');
+			await invoke('sessions:setActiveSessionId', 'quit-id');
 			expect(mockSessionsStore.set).not.toHaveBeenCalled();
 
-			// Invoke the registered before-quit listener.
 			const onCalls = vi.mocked(app.on).mock.calls as unknown as Array<[string, () => void]>;
 			const beforeQuit = onCalls.find(([event]) => event === 'before-quit')?.[1];
 			expect(beforeQuit).toBeDefined();
@@ -4827,24 +4771,20 @@ describe('persistence IPC handlers', () => {
 
 		describe('session.activated plugin event', () => {
 			let emitPluginEvent: ReturnType<typeof vi.fn>;
-			let setHandler: (event: unknown, id: string) => Promise<unknown>;
+			let noteSessionActivated: (id: string) => void;
 
 			beforeEach(() => {
 				handlers.clear();
 				emitPluginEvent = vi.fn();
-				const deps: PersistenceHandlerDependencies = {
-					settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
-					sessionsStore: mockSessionsStore as unknown as Store<SessionsData>,
-					groupsStore: mockGroupsStore as unknown as Store<GroupsData>,
-					getWebServer: getWebServerFn,
+				({ noteSessionActivated } = registerPersistenceHandlers({
+					...deps,
+					flushSessionWrites: undefined,
 					emitPluginEvent,
-				};
-				registerPersistenceHandlers(deps);
-				setHandler = handlers.get('sessions:setActiveSessionId') as typeof setHandler;
+				}));
 			});
 
 			it('emits a metadata-only session.activated after its own short debounce', async () => {
-				await setHandler({}, 'sess-1');
+				await invoke('sessions:setActiveSessionId', 'sess-1');
 				expect(emitPluginEvent).not.toHaveBeenCalled();
 
 				vi.advanceTimersByTime(100);
@@ -4856,9 +4796,7 @@ describe('persistence IPC handlers', () => {
 			});
 
 			it('coalesces a burst of switches into one event for the session landed on', async () => {
-				await setHandler({}, 'a');
-				await setHandler({}, 'b');
-				await setHandler({}, 'c');
+				for (const id of ['a', 'b', 'c']) await invoke('sessions:setActiveSessionId', id);
 
 				vi.advanceTimersByTime(100);
 				expect(emitPluginEvent).toHaveBeenCalledTimes(1);
@@ -4866,135 +4804,70 @@ describe('persistence IPC handlers', () => {
 			});
 
 			it('does not re-emit when the same session is re-focused', async () => {
-				await setHandler({}, 'same');
+				await invoke('sessions:setActiveSessionId', 'same');
 				vi.advanceTimersByTime(100);
-				await setHandler({}, 'same');
+				await invoke('sessions:setActiveSessionId', 'same');
 				vi.advanceTimersByTime(100);
 
 				expect(emitPluginEvent).toHaveBeenCalledTimes(1);
 			});
 
 			it('ignores an empty session id', async () => {
-				await setHandler({}, '');
+				await invoke('sessions:setActiveSessionId', '');
 				vi.advanceTimersByTime(100);
-
 				expect(emitPluginEvent).not.toHaveBeenCalled();
 			});
 
-			// Regression: the plugin focus verbs (index.ts) emit session.activated
-			// directly, bypassing flushSessionActivated's dedupe. If the plugin path
-			// does not record its id via noteSessionActivated, the two paths desync:
-			// after the user is on A and a plugin focuses B, returning to A would be
-			// wrongly suppressed and subscribers stay stuck on B.
 			it('keeps the plugin path in sync so returning to a prior session still emits', async () => {
-				handlers.clear();
-				const localEmit = vi.fn();
-				const { noteSessionActivated } = registerPersistenceHandlers({
-					settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
-					sessionsStore: mockSessionsStore as unknown as Store<SessionsData>,
-					groupsStore: mockGroupsStore as unknown as Store<GroupsData>,
-					getWebServer: getWebServerFn,
-					emitPluginEvent: localEmit,
-				});
-				const localSetHandler = handlers.get('sessions:setActiveSessionId') as (
-					event: unknown,
-					id: string
-				) => Promise<unknown>;
-
-				// User navigates to A: the flush path emits A (lastEmitted = A).
-				await localSetHandler({}, 'A');
+				await invoke('sessions:setActiveSessionId', 'A');
 				vi.advanceTimersByTime(100);
-				expect(localEmit).toHaveBeenCalledTimes(1);
-				expect(localEmit.mock.calls[0][0].payload).toEqual({ sessionId: 'A' });
+				expect(emitPluginEvent).toHaveBeenCalledTimes(1);
+				expect(emitPluginEvent.mock.calls[0][0].payload).toEqual({ sessionId: 'A' });
 
-				// A plugin calls sessions.focus(B): index.ts emits B directly, then
-				// records it through the shared dedupe. Simulate that record here.
 				noteSessionActivated('B');
 
-				// User returns to A: A differs from the last-emitted id (now B), so it
-				// must still be emitted rather than suppressed as a repeat.
-				await localSetHandler({}, 'A');
+				await invoke('sessions:setActiveSessionId', 'A');
 				vi.advanceTimersByTime(100);
-				expect(localEmit).toHaveBeenCalledTimes(2);
-				expect(localEmit.mock.calls[1][0].payload).toEqual({ sessionId: 'A' });
+				expect(emitPluginEvent).toHaveBeenCalledTimes(2);
+				expect(emitPluginEvent.mock.calls[1][0].payload).toEqual({ sessionId: 'A' });
 			});
 
-			// Regression (race): a direct plugin focus must supersede an already-queued
-			// debounced flush for a DIFFERENT session, or that stale timer fires after
-			// the plugin's emit and re-announces the wrong session.
 			it('cancels a pending debounced flush when the plugin directly focuses another session', async () => {
-				handlers.clear();
-				const localEmit = vi.fn();
-				const { noteSessionActivated } = registerPersistenceHandlers({
-					settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
-					sessionsStore: mockSessionsStore as unknown as Store<SessionsData>,
-					groupsStore: mockGroupsStore as unknown as Store<GroupsData>,
-					getWebServer: getWebServerFn,
-					emitPluginEvent: localEmit,
-				});
-				const localSetHandler = handlers.get('sessions:setActiveSessionId') as (
-					event: unknown,
-					id: string
-				) => Promise<unknown>;
+				await invoke('sessions:setActiveSessionId', 'A');
+				expect(emitPluginEvent).not.toHaveBeenCalled();
 
-				// User navigates to A: its 100ms flush is now armed but has NOT fired.
-				await localSetHandler({}, 'A');
-				expect(localEmit).not.toHaveBeenCalled();
-
-				// A plugin directly focuses B mid-window (index.ts emits B on the bus
-				// and records it here). This must cancel the pending A flush.
 				noteSessionActivated('B');
 
-				// Let the original A timer elapse: it must be dead, so A is never emitted
-				// after B. Subscribers stay on B (the real active session).
 				vi.advanceTimersByTime(100);
-				expect(localEmit).not.toHaveBeenCalled();
+				expect(emitPluginEvent).not.toHaveBeenCalled();
 
-				// And a later genuine navigation back to A still emits (B was the last
-				// recorded id, so A is not a duplicate).
-				await localSetHandler({}, 'A');
+				await invoke('sessions:setActiveSessionId', 'A');
 				vi.advanceTimersByTime(100);
-				expect(localEmit).toHaveBeenCalledTimes(1);
-				expect(localEmit.mock.calls[0][0].payload).toEqual({ sessionId: 'A' });
+				expect(emitPluginEvent).toHaveBeenCalledTimes(1);
+				expect(emitPluginEvent.mock.calls[0][0].payload).toEqual({ sessionId: 'A' });
 			});
 		});
 	});
 
 	describe('settings:get', () => {
-		it('should retrieve setting by key', async () => {
-			mockSettingsStore.get.mockReturnValue('dark');
-
-			const handler = handlers.get('settings:get');
-			const result = await handler!({} as any, 'activeThemeId');
-
-			expect(mockSettingsStore.get).toHaveBeenCalledWith('activeThemeId');
-			expect(result).toBe('dark');
-		});
-
-		it('should return undefined for missing key', async () => {
-			mockSettingsStore.get.mockReturnValue(undefined);
-
-			const handler = handlers.get('settings:get');
-			const result = await handler!({} as any, 'nonExistentKey');
-
-			expect(mockSettingsStore.get).toHaveBeenCalledWith('nonExistentKey');
-			expect(result).toBeUndefined();
-		});
-
-		it('should retrieve nested key values', async () => {
-			mockSettingsStore.get.mockReturnValue({ ctrl: true, key: 'k' });
-
-			const handler = handlers.get('settings:get');
-			const result = await handler!({} as any, 'shortcuts.openCommandPalette');
-
-			expect(mockSettingsStore.get).toHaveBeenCalledWith('shortcuts.openCommandPalette');
-			expect(result).toEqual({ ctrl: true, key: 'k' });
+		it.each([
+			{ label: 'should retrieve setting by key', key: 'activeThemeId', value: 'dark' },
+			{ label: 'should return undefined for missing key', key: 'nonExistentKey', value: undefined },
+			{
+				label: 'should retrieve nested key values',
+				key: 'shortcuts.openCommandPalette',
+				value: { ctrl: true, key: 'k' },
+			},
+		])('$label', async ({ key, value }) => {
+			mockSettingsStore.get.mockReturnValue(value);
+			const result = await invoke('settings:get', key);
+			expect(mockSettingsStore.get).toHaveBeenCalledWith(key);
+			expect(result).toEqual(value);
 		});
 	});
 
 	describe('the Federation switches before the default-off migration ran', () => {
 		const MARKER = 'migration_federationHostingDefaultOffV1';
-		/** A settings store over `data`: `get` and `set` read and write it. */
 		const backStoreWith = (data: Record<string, unknown>) => {
 			mockSettingsStore.get.mockImplementation((key: string) => data[key]);
 			mockSettingsStore.set.mockImplementation((key: string, value: unknown) => {
@@ -5007,10 +4880,10 @@ describe('persistence IPC handlers', () => {
 		it('read as off through settings:get and settings:getAll while the old true is on disk', async () => {
 			backStoreWith({ federationHostedAgents: true, federationAutoMove: true, fontSize: 14 });
 
-			expect(await handlers.get('settings:get')!({}, 'federationHostedAgents')).toBe(false);
-			expect(await handlers.get('settings:get')!({}, 'federationAutoMove')).toBe(false);
-			expect(await handlers.get('settings:get')!({}, 'fontSize')).toBe(14);
-			expect(await handlers.get('settings:getAll')!({})).toEqual({
+			expect(await invoke('settings:get', 'federationHostedAgents')).toBe(false);
+			expect(await invoke('settings:get', 'federationAutoMove')).toBe(false);
+			expect(await invoke('settings:get', 'fontSize')).toBe(14);
+			expect(await invoke('settings:getAll')).toEqual({
 				federationHostedAgents: false,
 				federationAutoMove: false,
 				fontSize: 14,
@@ -5020,8 +4893,8 @@ describe('persistence IPC handlers', () => {
 		it('read as stored once the migration ran', async () => {
 			backStoreWith({ federationHostedAgents: true, federationAutoMove: false, [MARKER]: true });
 
-			expect(await handlers.get('settings:get')!({}, 'federationHostedAgents')).toBe(true);
-			expect(await handlers.get('settings:getAll')!({})).toMatchObject({
+			expect(await invoke('settings:get', 'federationHostedAgents')).toBe(true);
+			expect(await invoke('settings:getAll')).toMatchObject({
 				federationHostedAgents: true,
 				federationAutoMove: false,
 			});
@@ -5030,15 +4903,15 @@ describe('persistence IPC handlers', () => {
 		it('a write of one switch runs the migration first, so it counts and the other old true does not', async () => {
 			const data = backStoreWith({ federationHostedAgents: false, federationAutoMove: true });
 
-			expect(await handlers.get('settings:set')!({}, 'federationHostedAgents', true)).toBe(true);
+			expect(await invoke('settings:set', 'federationHostedAgents', true)).toBe(true);
 
 			expect(data).toMatchObject({
 				federationHostedAgents: true,
 				federationAutoMove: false,
 				[MARKER]: true,
 			});
-			expect(await handlers.get('settings:get')!({}, 'federationHostedAgents')).toBe(true);
-			expect(await handlers.get('settings:get')!({}, 'federationAutoMove')).toBe(false);
+			expect(await invoke('settings:get', 'federationHostedAgents')).toBe(true);
+			expect(await invoke('settings:get', 'federationAutoMove')).toBe(false);
 		});
 	});
 
@@ -5048,7 +4921,7 @@ describe('persistence IPC handlers', () => {
 		mockSettingsStore.get.mockReturnValue('/models');
 		vi.mocked(resolveMediaRuntime).mockResolvedValue(runtime);
 		vi.mocked(getMediaToolStatus).mockReturnValue(status as never);
-		expect(await handlers.get('settings:mediaStatus')!({})).toEqual(status);
+		expect(await invoke('settings:mediaStatus')).toEqual(status);
 		expect(resolveMediaRuntime).toHaveBeenCalledWith('/models');
 		expect(getMediaToolStatus).toHaveBeenCalledWith(runtime);
 	});
@@ -5060,22 +4933,21 @@ describe('persistence IPC handlers', () => {
 			mockSettingsStore.set.mockImplementation((key: string, value: unknown) => {
 				data[key] = value;
 			});
-			const mark = handlers.get('settings:markDidYouKnowTipSeen')!;
 			await Promise.all([
-				mark({ sender: { id: 1 } }, 'maestro-cue'),
-				mark({ sender: { id: 2 } }, 'auto-run'),
+				invokeWith('settings:markDidYouKnowTipSeen', { sender: { id: 1 } }, 'maestro-cue'),
+				invokeWith('settings:markDidYouKnowTipSeen', { sender: { id: 2 } }, 'auto-run'),
 			]);
 			expect(data.didYouKnowSeenTipIds).toEqual(['maestro-cue', 'auto-run']);
-			await mark({}, 'maestro-cue');
+			await invoke('settings:markDidYouKnowTipSeen', 'maestro-cue');
 			expect(data.didYouKnowSeenTipIds).toEqual(['maestro-cue', 'auto-run']);
-			await handlers.get('settings:set')!({}, 'didYouKnowSeenTipIds', []);
+			await invoke('settings:set', 'didYouKnowSeenTipIds', []);
 			expect(data.didYouKnowSeenTipIds).toEqual([]);
-			await mark({}, 'group-chat');
+			await invoke('settings:markDidYouKnowTipSeen', 'group-chat');
 			expect(data.didYouKnowSeenTipIds).toEqual(['group-chat']);
 		});
 
 		it('rejects unknown tip ids without writing', () => {
-			expect(() => handlers.get('settings:markDidYouKnowTipSeen')!({}, 'unknown-tip')).toThrow(
+			expect(() => invoke('settings:markDidYouKnowTipSeen', 'unknown-tip')).toThrow(
 				'Unknown discovery tip'
 			);
 			expect(mockSettingsStore.set).not.toHaveBeenCalled();
@@ -5087,7 +4959,7 @@ describe('persistence IPC handlers', () => {
 			'rejects nested media key %s without overwriting the directory',
 			async (key) => {
 				mockSettingsStore.get.mockReturnValue('/canonical/models');
-				expect(await handlers.get('settings:set')!({}, key, 'replacement')).toBe(false);
+				expect(await invoke('settings:set', key, 'replacement')).toBe(false);
 				expect(mockSettingsStore.set).not.toHaveBeenCalled();
 			}
 		);
@@ -5095,7 +4967,7 @@ describe('persistence IPC handlers', () => {
 		it.each(['relative/models', '~/models', 42, null, {}])(
 			'rejects invalid media directory %j without writing',
 			async (value) => {
-				expect(await handlers.get('settings:set')!({}, 'mediaModelDirectory', value)).toBe(false);
+				expect(await invoke('settings:set', 'mediaModelDirectory', value)).toBe(false);
 				expect(mockSettingsStore.set).not.toHaveBeenCalled();
 			}
 		);
@@ -5103,9 +4975,7 @@ describe('persistence IPC handlers', () => {
 		it('stores a canonical existing media directory', async () => {
 			vi.mocked(fs.realpath).mockResolvedValue('/canonical/models');
 			vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as never);
-			expect(await handlers.get('settings:set')!({}, 'mediaModelDirectory', '/alias/models')).toBe(
-				true
-			);
+			expect(await invoke('settings:set', 'mediaModelDirectory', '/alias/models')).toBe(true);
 			expect(mockSettingsStore.set).toHaveBeenCalledWith(
 				'mediaModelDirectory',
 				'/canonical/models'
@@ -5114,40 +4984,31 @@ describe('persistence IPC handlers', () => {
 
 		it('rejects missing or non-directory media paths without overwriting the setting', async () => {
 			vi.mocked(fs.realpath).mockRejectedValueOnce(new Error('ENOENT'));
-			expect(await handlers.get('settings:set')!({}, 'mediaModelDirectory', '/missing')).toBe(
-				false
-			);
+			expect(await invoke('settings:set', 'mediaModelDirectory', '/missing')).toBe(false);
 			vi.mocked(fs.realpath).mockResolvedValue('/file');
 			vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => false } as never);
-			expect(await handlers.get('settings:set')!({}, 'mediaModelDirectory', '/file')).toBe(false);
+			expect(await invoke('settings:set', 'mediaModelDirectory', '/file')).toBe(false);
 			expect(mockSettingsStore.set).not.toHaveBeenCalled();
 		});
 
 		it('allows clearing the host directory for the environment fallback', async () => {
-			expect(await handlers.get('settings:set')!({}, 'mediaModelDirectory', '')).toBe(true);
+			expect(await invoke('settings:set', 'mediaModelDirectory', '')).toBe(true);
 			expect(mockSettingsStore.set).toHaveBeenCalledWith('mediaModelDirectory', '');
 		});
 
-		it('should store setting value', async () => {
-			const handler = handlers.get('settings:set');
-			const result = await handler!({} as any, 'fontSize', 16);
-
-			expect(mockSettingsStore.set).toHaveBeenCalledWith('fontSize', 16);
-			expect(result).toBe(true);
+		it.each([
+			{ label: 'should store setting value', key: 'fontSize', value: 16 },
+			{ label: 'should persist string value', key: 'fontFamily', value: 'Monaco' },
+			{
+				label: 'should handle nested keys',
+				key: 'shortcuts.newTab',
+				value: { ctrl: true, key: 't' },
+			},
+		])('$label', async ({ key, value }) => {
+			expect(await invoke('settings:set', key, value)).toBe(true);
+			expect(mockSettingsStore.set).toHaveBeenCalledWith(key, value);
 		});
 
-		it('should persist string value', async () => {
-			const handler = handlers.get('settings:set');
-			const result = await handler!({} as any, 'fontFamily', 'Monaco');
-
-			expect(mockSettingsStore.set).toHaveBeenCalledWith('fontFamily', 'Monaco');
-			expect(result).toBe(true);
-		});
-
-		// usageStats holds lifetime high-water marks. The merge lives here, not
-		// in the renderer, because the caller's own copy cannot be trusted: a
-		// renderer mid-hydration still holds zeros, and a second window holds a
-		// stale snapshot. Either one used to be able to overwrite a real peak.
 		describe('usageStats peaks', () => {
 			const stored = {
 				maxAgents: 89,
@@ -5157,80 +5018,64 @@ describe('persistence IPC handlers', () => {
 				maxQueueDepth: 16,
 			};
 
-			it('refuses a write that would lower a stored peak', async () => {
-				mockSettingsStore.get.mockReturnValue(stored);
-
-				const handler = handlers.get('settings:set');
-				const result = await handler!({} as any, 'usageStats', {
-					maxAgents: 12,
-					maxDefinedAgents: 12,
-					maxSimultaneousAutoRuns: 1,
-					maxSimultaneousQueries: 2,
-					maxQueueDepth: 0,
-				});
-
-				expect(mockSettingsStore.set).toHaveBeenCalledWith('usageStats', stored);
-				expect(result).toBe(true);
-			});
-
-			it('raises only the counters that were beaten', async () => {
-				mockSettingsStore.get.mockReturnValue(stored);
-
-				const handler = handlers.get('settings:set');
-				await handler!({} as any, 'usageStats', { ...stored, maxQueueDepth: 21 });
-
-				expect(mockSettingsStore.set).toHaveBeenCalledWith('usageStats', {
-					...stored,
-					maxQueueDepth: 21,
-				});
-			});
-
-			// The exact shape of the incident: an unhydrated renderer sends its
-			// zeroed defaults maxed against a live snapshot.
-			it('survives a write from a caller whose baseline is zeroed', async () => {
-				mockSettingsStore.get.mockReturnValue(stored);
-
-				const handler = handlers.get('settings:set');
-				await handler!({} as any, 'usageStats', {
-					maxAgents: 88,
-					maxDefinedAgents: 88,
-					maxSimultaneousAutoRuns: 1,
-					maxSimultaneousQueries: 3,
-					maxQueueDepth: 2,
-				});
-
-				expect(mockSettingsStore.set).toHaveBeenCalledWith('usageStats', stored);
-			});
-
-			it('accepts the first write when nothing is stored yet', async () => {
-				mockSettingsStore.get.mockReturnValue(undefined);
-
-				const handler = handlers.get('settings:set');
-				await handler!({} as any, 'usageStats', { maxAgents: 4 });
-
-				expect(mockSettingsStore.set).toHaveBeenCalledWith('usageStats', {
-					maxAgents: 4,
-					maxDefinedAgents: 0,
-					maxSimultaneousAutoRuns: 0,
-					maxSimultaneousQueries: 0,
-					maxQueueDepth: 0,
-				});
+			it.each([
+				{
+					label: 'refuses a write that would lower a stored peak',
+					initial: stored,
+					incoming: {
+						maxAgents: 12,
+						maxDefinedAgents: 12,
+						maxSimultaneousAutoRuns: 1,
+						maxSimultaneousQueries: 2,
+						maxQueueDepth: 0,
+					},
+					expected: stored,
+				},
+				{
+					label: 'raises only the counters that were beaten',
+					initial: stored,
+					incoming: { ...stored, maxQueueDepth: 21 },
+					expected: { ...stored, maxQueueDepth: 21 },
+				},
+				{
+					label: 'survives a write from a caller whose baseline is zeroed',
+					initial: stored,
+					incoming: {
+						maxAgents: 88,
+						maxDefinedAgents: 88,
+						maxSimultaneousAutoRuns: 1,
+						maxSimultaneousQueries: 3,
+						maxQueueDepth: 2,
+					},
+					expected: stored,
+				},
+				{
+					label: 'accepts the first write when nothing is stored yet',
+					initial: undefined,
+					incoming: { maxAgents: 4 },
+					expected: {
+						maxAgents: 4,
+						maxDefinedAgents: 0,
+						maxSimultaneousAutoRuns: 0,
+						maxSimultaneousQueries: 0,
+						maxQueueDepth: 0,
+					},
+				},
+			])('$label', async ({ initial, incoming, expected }) => {
+				mockSettingsStore.get.mockReturnValue(initial);
+				expect(await invoke('settings:set', 'usageStats', incoming)).toBe(true);
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('usageStats', expected);
 			});
 
 			it('leaves every other key untouched by the merge', async () => {
 				mockSettingsStore.get.mockReturnValue({ maxAgents: 99 });
-
-				const handler = handlers.get('settings:set');
-				await handler!({} as any, 'onboardingStats', { wizardStartCount: 5 });
-
+				await invoke('settings:set', 'onboardingStats', { wizardStartCount: 5 });
 				expect(mockSettingsStore.set).toHaveBeenCalledWith('onboardingStats', {
 					wizardStartCount: 5,
 				});
 			});
 		});
 
-		// autoRunStats is lifetime Conductor time, runs and badges. A Cue credit
-		// applied to a zeroed renderer copy once replaced 1,352 hours with 10.
 		describe('autoRunStats totals', () => {
 			const stored = {
 				cumulativeTimeMs: 4_869_514_889,
@@ -5244,183 +5089,164 @@ describe('persistence IPC handlers', () => {
 				badgeHistory: [{ level: 2, unlockedAt: 1_764_668_373_382 }],
 			};
 
-			it('refuses a write from a caller whose baseline was zeroed', async () => {
+			it.each([
+				{
+					label: 'refuses a write from a caller whose baseline was zeroed',
+					incoming: {
+						cumulativeTimeMs: 60_000,
+						cueTimeMs: 60_000,
+						longestRunMs: 0,
+						longestRunTimestamp: 0,
+						totalRuns: 0,
+						currentBadgeLevel: 0,
+						lastBadgeUnlockLevel: 0,
+						lastAcknowledgedBadgeLevel: 0,
+						badgeHistory: [],
+					},
+					expected: stored,
+				},
+				{
+					label: 'takes a genuine increase',
+					incoming: { ...stored, cumulativeTimeMs: stored.cumulativeTimeMs + 60_000 },
+					expected: { ...stored, cumulativeTimeMs: stored.cumulativeTimeMs + 60_000 },
+				},
+			])('$label', async ({ incoming, expected }) => {
 				mockSettingsStore.get.mockReturnValue(stored);
-
-				const handler = handlers.get('settings:set');
-				await handler!({} as any, 'autoRunStats', {
-					cumulativeTimeMs: 60_000,
-					cueTimeMs: 60_000,
-					longestRunMs: 0,
-					longestRunTimestamp: 0,
-					totalRuns: 0,
-					currentBadgeLevel: 0,
-					lastBadgeUnlockLevel: 0,
-					lastAcknowledgedBadgeLevel: 0,
-					badgeHistory: [],
-				});
-
-				expect(mockSettingsStore.set).toHaveBeenCalledWith('autoRunStats', stored);
+				await invoke('settings:set', 'autoRunStats', incoming);
+				expect(mockSettingsStore.set).toHaveBeenCalledWith('autoRunStats', expected);
 			});
-
-			it('takes a genuine increase', async () => {
-				mockSettingsStore.get.mockReturnValue(stored);
-
-				const handler = handlers.get('settings:set');
-				await handler!({} as any, 'autoRunStats', {
-					...stored,
-					cumulativeTimeMs: stored.cumulativeTimeMs + 60_000,
-				});
-
-				expect(mockSettingsStore.set).toHaveBeenCalledWith('autoRunStats', {
-					...stored,
-					cumulativeTimeMs: stored.cumulativeTimeMs + 60_000,
-				});
-			});
-		});
-
-		it('should handle nested keys', async () => {
-			const handler = handlers.get('settings:set');
-			const result = await handler!({} as any, 'shortcuts.newTab', { ctrl: true, key: 't' });
-
-			expect(mockSettingsStore.set).toHaveBeenCalledWith('shortcuts.newTab', {
-				ctrl: true,
-				key: 't',
-			});
-			expect(result).toBe(true);
 		});
 
 		it('should notify other windows but never the window that wrote', async () => {
-			const { BrowserWindow } = await import('electron');
-			const makeWindow = (id: number) => ({
-				isDestroyed: () => false,
-				webContents: { id, send: vi.fn(), isDestroyed: () => false },
-			});
 			const writer = makeWindow(1);
 			const peer = makeWindow(2);
-			(BrowserWindow.getAllWindows as unknown as ReturnType<typeof vi.fn>).mockReturnValue([
-				writer,
-				peer,
-			]);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([writer, peer] as any);
 
-			const handler = handlers.get('settings:set');
-			await handler!({ sender: { id: 1 } } as any, 'fontSize', 16);
+			await invokeWith('settings:set', { sender: { id: 1 } }, 'fontSize', 16);
 
-			// Echoing the write back to its own window makes that renderer reload
-			// settings asynchronously on top of whatever is being typed.
 			expect(writer.webContents.send).not.toHaveBeenCalled();
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'fontSize',
+				value: 16,
+			});
+		});
+
+		it('should cascade every settings change to peer windows (settings are global)', async () => {
+			const peer = makeWindow(2);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
+
+			await invokeWith('settings:set', { sender: { id: 1 } }, 'activeThemeId', 'light');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'activeThemeId',
+				value: 'light',
+			});
+
+			peer.webContents.send.mockClear();
+			await invokeWith('settings:set', { sender: { id: 1 } }, 'fontSize', 16);
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'fontSize',
+				value: 16,
+			});
+		});
+
+		it('should not cascade when the settings write fails', async () => {
+			mockSettingsStore.set.mockImplementationOnce(() => {
+				throw errnoError('disk full', 'ENOSPC');
+			});
+			const peer = makeWindow(2);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
+
+			expect(
+				await invokeWith('settings:set', { sender: { id: 1 } }, 'activeThemeId', 'light')
+			).toBe(false);
+			expect(peer.webContents.send).not.toHaveBeenCalled();
 		});
 
 		it('should broadcast theme changes to connected web clients', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(3);
 			const { getThemeById } = await import('../../../../main/themes');
 
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'activeThemeId', 'light');
+			await invoke('settings:set', 'activeThemeId', 'light');
 
 			expect(mockSettingsStore.set).toHaveBeenCalledWith('activeThemeId', 'light');
 			expect(getThemeById).toHaveBeenCalledWith('light');
 			expect(mockWebServer.broadcastThemeChange).toHaveBeenCalled();
 		});
 
-		it('should not broadcast theme changes when no web clients connected', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(0);
-
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'activeThemeId', 'light');
-
-			expect(mockWebServer.broadcastThemeChange).not.toHaveBeenCalled();
-		});
-
-		it('should cascade every settings change to peer windows (settings are global)', async () => {
-			const { BrowserWindow } = await import('electron');
-			const peer = {
-				isDestroyed: () => false,
-				webContents: { id: 2, send: vi.fn(), isDestroyed: () => false },
-			};
-			(BrowserWindow.getAllWindows as unknown as ReturnType<typeof vi.fn>).mockReturnValue([peer]);
-
-			const handler = handlers.get('settings:set');
-
-			// A UI-driven theme switch must reach every other window, not just the sender.
-			await handler!({ sender: { id: 1 } } as any, 'activeThemeId', 'light');
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
-
-			// Not theme-specific: any setting cascades so all windows stay in unison.
-			peer.webContents.send.mockClear();
-			await handler!({ sender: { id: 1 } } as any, 'fontSize', 16);
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
-		});
-
-		it('should not cascade when the settings write fails', async () => {
-			mockSettingsStore.set.mockImplementationOnce(() => {
-				const err = new Error('disk full') as NodeJS.ErrnoException;
-				err.code = 'ENOSPC';
-				throw err;
-			});
-
-			const { BrowserWindow } = await import('electron');
-			const peer = {
-				isDestroyed: () => false,
-				webContents: { id: 2, send: vi.fn(), isDestroyed: () => false },
-			};
-			(BrowserWindow.getAllWindows as unknown as ReturnType<typeof vi.fn>).mockReturnValue([peer]);
-
-			const handler = handlers.get('settings:set');
-			const result = await handler!({ sender: { id: 1 } } as any, 'activeThemeId', 'light');
-
-			expect(result).toBe(false);
-			expect(peer.webContents.send).not.toHaveBeenCalled();
-		});
-
-		it('should broadcast bionify reading mode changes to connected web clients', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'bionifyReadingMode', true);
-
-			expect(mockSettingsStore.set).toHaveBeenCalledWith('bionifyReadingMode', true);
-			expect(mockWebServer.broadcastBionifyReadingModeChange).toHaveBeenCalledWith(true);
-		});
-
-		it('should not broadcast bionify reading mode changes when no web clients connected', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(0);
-
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'bionifyReadingMode', true);
-
-			expect(mockWebServer.broadcastBionifyReadingModeChange).not.toHaveBeenCalled();
-		});
-
-		it('should broadcast custom commands changes to connected web clients', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const customCommands = [{ name: 'test', prompt: 'test prompt' }];
-
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'customAICommands', customCommands);
-
-			expect(mockWebServer.broadcastCustomCommands).toHaveBeenCalledWith(customCommands);
-		});
-
-		it('should not broadcast custom commands when no web clients connected', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(0);
-
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'customAICommands', []);
-
-			expect(mockWebServer.broadcastCustomCommands).not.toHaveBeenCalled();
+		it.each([
+			{
+				label: 'should not broadcast theme changes when no web clients connected',
+				clients: 0,
+				key: 'activeThemeId',
+				value: 'light',
+				method: 'broadcastThemeChange' as const,
+				expectedArg: undefined,
+			},
+			{
+				label: 'should broadcast bionify reading mode changes to connected web clients',
+				clients: 2,
+				key: 'bionifyReadingMode',
+				value: true,
+				method: 'broadcastBionifyReadingModeChange' as const,
+				expectedArg: true,
+			},
+			{
+				label: 'should not broadcast bionify reading mode changes when no web clients connected',
+				clients: 0,
+				key: 'bionifyReadingMode',
+				value: true,
+				method: 'broadcastBionifyReadingModeChange' as const,
+				expectedArg: undefined,
+			},
+			{
+				label: 'should broadcast custom commands changes to connected web clients',
+				clients: 2,
+				key: 'customAICommands',
+				value: [{ name: 'test', prompt: 'test prompt' }],
+				method: 'broadcastCustomCommands' as const,
+				expectedArg: [{ name: 'test', prompt: 'test prompt' }],
+			},
+			{
+				label: 'should not broadcast custom commands when no web clients connected',
+				clients: 0,
+				key: 'customAICommands',
+				value: [],
+				method: 'broadcastCustomCommands' as const,
+				expectedArg: undefined,
+			},
+			{
+				label: 'should not broadcast generic web settings when no web clients are connected',
+				clients: 0,
+				key: 'maxOutputLines',
+				value: 25,
+				method: 'broadcastSettingsChanged' as const,
+				expectedArg: undefined,
+			},
+			{
+				label: 'should not broadcast for keys outside the web-relevant set',
+				clients: 1,
+				key: 'someUnrelatedSetting',
+				value: 'value',
+				method: 'broadcastSettingsChanged' as const,
+				expectedArg: undefined,
+			},
+		])('$label', async ({ clients, key, value, method, expectedArg }) => {
+			mockWebServer.getWebClientCount.mockReturnValue(clients);
+			await invoke('settings:set', key, value);
+			if (expectedArg !== undefined) {
+				expect(mockWebServer[method]).toHaveBeenCalledWith(expectedArg);
+			} else {
+				expect(mockWebServer[method]).not.toHaveBeenCalled();
+			}
 		});
 
 		it('should broadcast generic web settings (e.g. maxOutputLines) to connected web clients', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(1);
-			mockSettingsStore.get.mockImplementation((key: string, def: unknown) => {
-				if (key === 'maxOutputLines') return 25;
-				return def;
-			});
+			mockSettingsStore.get.mockImplementation((key: string, def: unknown) =>
+				key === 'maxOutputLines' ? 25 : def
+			);
 
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'maxOutputLines', 25);
+			await invoke('settings:set', 'maxOutputLines', 25);
 
 			expect(mockSettingsStore.set).toHaveBeenCalledWith('maxOutputLines', 25);
 			expect(mockWebServer.broadcastSettingsChanged).toHaveBeenCalledTimes(1);
@@ -5429,101 +5255,55 @@ describe('persistence IPC handlers', () => {
 			);
 		});
 
-		it('should not broadcast generic web settings when no web clients are connected', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(0);
-
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'maxOutputLines', 25);
-
-			expect(mockWebServer.broadcastSettingsChanged).not.toHaveBeenCalled();
-		});
-
-		it('should not broadcast for keys outside the web-relevant set', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(1);
-
-			const handler = handlers.get('settings:set');
-			await handler!({} as any, 'someUnrelatedSetting', 'value');
-
-			expect(mockWebServer.broadcastSettingsChanged).not.toHaveBeenCalled();
-		});
-
 		it('should handle null webServer gracefully', async () => {
-			// Re-register handlers with null webServer
 			handlers.clear();
-			const deps: PersistenceHandlerDependencies = {
-				settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
-				sessionsStore: mockSessionsStore as unknown as Store<SessionsData>,
-				groupsStore: mockGroupsStore as unknown as Store<GroupsData>,
-				getWebServer: () => null,
-				flushSessionWrites: mockFlushSessionWrites,
-			};
-			registerPersistenceHandlers(deps);
+			registerPersistenceHandlers({ ...deps, getWebServer: () => null });
 
-			const handler = handlers.get('settings:set');
-			const result = await handler!({} as any, 'activeThemeId', 'dark');
-
-			expect(result).toBe(true);
+			expect(await invoke('settings:set', 'activeThemeId', 'dark')).toBe(true);
 			expect(mockSettingsStore.set).toHaveBeenCalledWith('activeThemeId', 'dark');
 		});
 
 		it('should return false on ENOSPC write error', async () => {
-			const error = new Error('ENOSPC: no space left on device') as NodeJS.ErrnoException;
-			error.code = 'ENOSPC';
 			mockSettingsStore.set.mockImplementation(() => {
-				throw error;
+				throw errnoError('ENOSPC: no space left on device', 'ENOSPC');
 			});
-
-			const handler = handlers.get('settings:set');
-			const result = await handler!({} as any, 'fontSize', 16);
-
-			expect(result).toBe(false);
+			expect(await invoke('settings:set', 'fontSize', 16)).toBe(false);
 		});
 	});
 
 	describe('settings:getAll', () => {
-		it('should return all settings', async () => {
-			const handler = handlers.get('settings:getAll');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({ activeThemeId: 'dark', fontSize: 14 });
-		});
-
-		it('should return empty object when no settings exist', async () => {
-			mockSettingsStore.store = {};
-
-			const handler = handlers.get('settings:getAll');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({});
+		it.each([
+			{
+				label: 'should return all settings',
+				store: { activeThemeId: 'dark', fontSize: 14 },
+				expected: { activeThemeId: 'dark', fontSize: 14 },
+			},
+			{ label: 'should return empty object when no settings exist', store: {}, expected: {} },
+		])('$label', async ({ store, expected }) => {
+			mockSettingsStore.store = store;
+			expect(await invoke('settings:getAll')).toEqual(expected);
 		});
 	});
 
 	describe('sessions:getAll', () => {
-		it('should load sessions from store', async () => {
-			const mockSessions = [
-				{ id: 'session-1', name: 'Session 1', cwd: '/test' },
-				{ id: 'session-2', name: 'Session 2', cwd: '/test2' },
-			];
-			mockSessionsStore.get.mockReturnValue(mockSessions);
-
-			const handler = handlers.get('sessions:getAll');
-			const result = await handler!({} as any);
-
+		it.each([
+			{
+				label: 'should load sessions from store',
+				sessions: [
+					{ id: 'session-1', name: 'Session 1', cwd: '/test' },
+					{ id: 'session-2', name: 'Session 2', cwd: '/test2' },
+				],
+			},
+			{ label: 'should return empty array for missing sessions', sessions: [] },
+		])('$label', async ({ sessions }) => {
+			mockSessionsStore.get.mockReturnValue(sessions);
+			const result = await invoke('sessions:getAll');
 			expect(mockSessionsStore.get).toHaveBeenCalledWith('sessions', []);
-			expect(result).toEqual(mockSessions);
-		});
-
-		it('should return empty array for missing sessions', async () => {
-			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:getAll');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual([]);
+			expect(result).toEqual(sessions);
 		});
 
 		it('heals closed-tab stacks to their stored form and rewrites the store once', async () => {
-			const sessions = [
+			mockSessionsStore.get.mockReturnValue([
 				{
 					id: 'session-1',
 					toolType: 'claude-code',
@@ -5540,10 +5320,9 @@ describe('persistence IPC handlers', () => {
 					],
 				},
 				{ id: 'session-2', toolType: 'claude-code', unifiedClosedTabHistory: [] },
-			];
-			mockSessionsStore.get.mockReturnValue(sessions);
+			]);
 
-			const result = (await handlers.get('sessions:getAll')!({} as any)) as any[];
+			const result = (await invoke('sessions:getAll')) as any[];
 
 			expect(result[0]).not.toHaveProperty('closedTabHistory');
 			expect(result[0].unifiedClosedTabHistory[0].tab.logs).toEqual([]);
@@ -5563,7 +5342,7 @@ describe('persistence IPC handlers', () => {
 				{ id: 'session-2', toolType: 'claude-code' },
 			]);
 
-			const result = (await handlers.get('sessions:getAll')!({} as any)) as any[];
+			const result = (await invoke('sessions:getAll')) as any[];
 
 			expect(result[0].fileTree).toEqual([]);
 			expect(result[0].fileTreeStats).toBeUndefined();
@@ -5592,7 +5371,7 @@ describe('persistence IPC handlers', () => {
 			});
 			mockSessionsStore.get.mockReturnValue([session()]);
 
-			const first = (await handlers.get('sessions:getAll')!({} as any)) as any[];
+			const first = (await invoke('sessions:getAll')) as any[];
 
 			expect(first[0].aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['open', 'consult']);
 			expect(first[0].filePreviewTabs).toEqual([{ id: 'tiled' }]);
@@ -5600,7 +5379,7 @@ describe('persistence IPC handlers', () => {
 
 			mockSessionsStore.set.mockClear();
 			mockSessionsStore.get.mockReturnValue([session()]);
-			const later = (await handlers.get('sessions:getAll')!({} as any)) as any[];
+			const later = (await invoke('sessions:getAll')) as any[];
 			expect(later[0].aiTabs).toHaveLength(3);
 			expect(mockSessionsStore.set).not.toHaveBeenCalled();
 		});
@@ -5608,86 +5387,51 @@ describe('persistence IPC handlers', () => {
 		it('leaves a legacy record with no tab order alone', async () => {
 			const legacy = { id: 'session-1', toolType: 'claude-code', aiTabs: [{ id: 'a', logs: [] }] };
 			mockSessionsStore.get.mockReturnValue([legacy]);
-			const result = (await handlers.get('sessions:getAll')!({} as any)) as any[];
+			const result = (await invoke('sessions:getAll')) as any[];
 			expect(result[0].aiTabs).toEqual(legacy.aiTabs);
 		});
 
 		it('should compact oversized tool output before returning legacy sessions', async () => {
 			const oversizedOutput = 'x'.repeat(50_000);
-			const sessions = [
+			const makeToolLog = (id: string) => ({
+				id,
+				metadata: { toolState: { status: 'completed', output: oversizedOutput } },
+			});
+			mockSessionsStore.get.mockReturnValue([
 				{
 					id: 'session-1',
 					name: 'Session 1',
 					cwd: '/test',
-					aiLogs: [
-						{
-							id: 'legacy-tool',
-							metadata: { toolState: { status: 'completed', output: oversizedOutput } },
-						},
-					],
-					aiTabs: [
-						{
-							id: 'tab-1',
-							logs: [
-								{
-									id: 'tool-1',
-									metadata: { toolState: { status: 'completed', output: oversizedOutput } },
-								},
-							],
-						},
-					],
+					aiLogs: [makeToolLog('legacy-tool')],
+					aiTabs: [{ id: 'tab-1', logs: [makeToolLog('tool-1')] }],
 					snoozedTabs: [
 						{
 							type: 'group',
 							members: [
-								{
-									type: 'ai',
-									tab: {
-										id: 'snoozed-tab',
-										logs: [
-											{
-												id: 'snoozed-tool',
-												metadata: {
-													toolState: {
-														status: 'completed',
-														output: oversizedOutput,
-													},
-												},
-											},
-										],
-									},
-								},
+								{ type: 'ai', tab: { id: 'snoozed-tab', logs: [makeToolLog('snoozed-tool')] } },
 							],
 						},
 					],
 				},
-			];
-			mockSessionsStore.get.mockReturnValue(sessions);
+			]);
 
-			const handler = handlers.get('sessions:getAll');
-			const result = (await handler!({} as any)) as typeof sessions;
+			const result = (await invoke('sessions:getAll')) as any[];
 			const output = result[0].aiTabs[0].logs[0].metadata.toolState.output;
-			const legacyOutput = result[0].aiLogs[0].metadata.toolState.output;
-			const snoozedOutput =
-				result[0].snoozedTabs[0].members[0].tab.logs[0].metadata.toolState.output;
 
 			expect(output.length).toBeLessThan(5_000);
 			expect(output).toContain('[tool output truncated');
-			expect(legacyOutput).toBe(output);
-			expect(snoozedOutput).toBe(output);
+			expect(result[0].aiLogs[0].metadata.toolState.output).toBe(output);
+			expect(result[0].snoozedTabs[0].members[0].tab.logs[0].metadata.toolState.output).toBe(
+				output
+			);
 			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', result);
 		});
 	});
 
 	describe('browser session bootstrap', () => {
 		const stored = {
-			id: 's1',
+			...BASE_SESSION,
 			name: 'Agent',
-			cwd: '/test',
-			projectRoot: '/test',
-			state: 'idle',
-			inputMode: 'ai',
-			toolType: 'claude-code',
 			createdAt: 100,
 			aiLogs: [{ id: 'legacy-ai', text: 'legacy message' }],
 			shellLogs: [{ id: 'old-shell', text: 'old shell output' }],
@@ -5727,51 +5471,39 @@ describe('persistence IPC handlers', () => {
 				},
 			];
 			const terminalTabs = [{ id: 'live-terminal', pid: 0, ptyInitialized: true }];
-			const win = {
-				isDestroyed: () => false,
-				webContents: {
-					id: 1,
-					isDestroyed: () => false,
-					send: (
-						channel: string,
-						payload: { sessionId: string; tabId: string; requestId: string; metadataOnly?: boolean }
-					) => {
-						if (channel !== 'sessions:transcriptRequest' || payload.sessionId !== stored.id) return;
-						expect(payload.metadataOnly).toBe(true);
-						handlers.get('sessions:publishTranscript')!(
-							{ sender: { id: 1 } },
-							{
-								sessionId: payload.sessionId,
-								field: 'shellLogs',
-								upserts: [],
-								removedIds: [],
-								orderIds: [],
-								snapshot: true,
-								tabInventory: [
-									{ id: 't1', state: 'idle', clearRuntimeFields: ['thinkingStartTime'] },
-									{ id: 'new-live-tab', name: 'Acknowledged before disk flush' },
-								],
-								runtime: { state: 'waiting_input', browserTabs, terminalTabs },
-								clearRuntimeFields: ['busySource', 'thinkingStartTime', 'statusMessage'],
-							},
-							payload.requestId
-						);
-					},
-				},
-			};
-			// Partial window fixture models the trusted native publication endpoint.
+			const win = makeWindow(1, (channel: string, payload: any) => {
+				if (channel !== 'sessions:transcriptBatchRequest') return;
+				expect(payload.metadataOnly).toBe(true);
+				expect(payload.sessionIds).toEqual([stored.id, 'missing-owner']);
+				invokeWith(
+					'sessions:transcriptBatchResponse',
+					{ sender: win.webContents },
+					payload.requestId,
+					[
+						{
+							sessionId: stored.id,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							tabInventory: [
+								{ id: 't1', state: 'idle', clearRuntimeFields: ['thinkingStartTime'] },
+								{ id: 'new-live-tab', name: 'Acknowledged before disk flush' },
+							],
+							runtime: { state: 'waiting_input', browserTabs, terminalTabs },
+							clearRuntimeFields: ['busySource', 'thinkingStartTime', 'statusMessage'],
+						},
+					]
+				);
+			});
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as unknown as BrowserWindow[]);
 			try {
-				const pending = handlers.get('sessions:getBootstrap')!({ type: 'bridge' });
+				const pending = invokeWith('sessions:getBootstrap', { type: 'bridge' });
 				await vi.advanceTimersByTimeAsync(5000);
-				const [bootstrap, fallback] = await pending;
+				const [bootstrap, fallback] = (await pending) as any[];
 				expect(fallback.id).toBe('missing-owner');
-				expect(
-					fallback.aiTabs.map((tab: { id: string; logs: unknown[] }) => ({
-						id: tab.id,
-						logs: tab.logs,
-					}))
-				).toEqual([
+				expect(fallback.aiTabs.map((tab: any) => ({ id: tab.id, logs: tab.logs }))).toEqual([
 					{ id: 't1', logs: [] },
 					{ id: 't2', logs: [] },
 				]);
@@ -5807,62 +5539,209 @@ describe('persistence IPC handlers', () => {
 				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
 			}
 		});
+
+		it('batches sessions:getBootstrap transcript reads into 1 IPC round-trip per owning window', async () => {
+			const s1 = { ...stored, id: 'batch-1' };
+			const s2 = { ...stored, id: 'batch-2' };
+			const s3 = { ...stored, id: 'batch-3' };
+			const s4 = { ...stored, id: 'batch-4' };
+			mockSessionsStore.get.mockReturnValue([s1, s2, s3, s4]);
+
+			const batchCallsWin1: unknown[] = [];
+			const singleCallsWin1: unknown[] = [];
+			const win1 = makeWindow(101, (channel: string, payload: any) => {
+				if (channel === 'sessions:transcriptBatchRequest') {
+					batchCallsWin1.push(payload);
+					void invokeWith(
+						'sessions:transcriptBatchResponse',
+						{ sender: win1.webContents },
+						payload.requestId,
+						payload.sessionIds.map((sessionId: string) => ({
+							sessionId,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							runtime: { state: 'busy' },
+						}))
+					);
+				} else if (channel === 'sessions:transcriptRequest') {
+					singleCallsWin1.push(payload);
+				}
+			});
+			const batchCallsWin2: unknown[] = [];
+			const singleCallsWin2: unknown[] = [];
+			const win2 = makeWindow(102, (channel: string, payload: any) => {
+				if (channel === 'sessions:transcriptBatchRequest') {
+					batchCallsWin2.push(payload);
+					void invokeWith(
+						'sessions:transcriptBatchResponse',
+						{ sender: win2.webContents },
+						payload.requestId,
+						payload.sessionIds.map((sessionId: string) => ({
+							sessionId,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							runtime: { state: 'waiting_input' },
+						}))
+					);
+				} else if (channel === 'sessions:transcriptRequest') {
+					singleCallsWin2.push(payload);
+				}
+			});
+			registerPersistenceHandlers({
+				...deps,
+				getWindowForSession: (id) =>
+					id === 'batch-1' || id === 'batch-2'
+						? (win1 as unknown as BrowserWindow)
+						: (win2 as unknown as BrowserWindow),
+			});
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
+				win1,
+				win2,
+			] as unknown as BrowserWindow[]);
+			try {
+				const result = (await invokeWith('sessions:getBootstrap', { type: 'bridge' })) as any[];
+				expect(batchCallsWin1).toHaveLength(1);
+				expect(batchCallsWin2).toHaveLength(1);
+				expect(singleCallsWin1).toHaveLength(0);
+				expect(singleCallsWin2).toHaveLength(0);
+				expect((batchCallsWin1[0] as any).sessionIds).toEqual(['batch-1', 'batch-2']);
+				expect((batchCallsWin2[0] as any).sessionIds).toEqual(['batch-3', 'batch-4']);
+				expect(result.map((s) => ({ id: s.id, state: s.state }))).toEqual([
+					{ id: 'batch-1', state: 'busy' },
+					{ id: 'batch-2', state: 'busy' },
+					{ id: 'batch-3', state: 'waiting_input' },
+					{ id: 'batch-4', state: 'waiting_input' },
+				]);
+			} finally {
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+			}
+		});
+
+		it('does not fan out per-session transcript requests when a multi-session batch reply takes longer than 50ms', async () => {
+			vi.useFakeTimers();
+			const s1 = { ...stored, id: 'slow-batch-1' };
+			const s2 = { ...stored, id: 'slow-batch-2' };
+			const s3 = { ...stored, id: 'slow-batch-3' };
+			mockSessionsStore.get.mockReturnValue([s1, s2, s3]);
+
+			const batchCalls: Array<{ requestId: string; sessionIds: string[] }> = [];
+			const singleCalls: unknown[] = [];
+			const win = makeWindow(105, (channel: string, payload: any) => {
+				if (channel === 'sessions:transcriptBatchRequest') {
+					batchCalls.push(payload);
+				} else if (channel === 'sessions:transcriptRequest') {
+					singleCalls.push(payload);
+				}
+			});
+			registerPersistenceHandlers({
+				...deps,
+				getWindowForSession: () => win as unknown as BrowserWindow,
+			});
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as unknown as BrowserWindow[]);
+			try {
+				const pending = invokeWith('sessions:getBootstrap', { type: 'bridge' });
+				// Advance well past the old 50ms probe threshold while the renderer is still busy.
+				await vi.advanceTimersByTimeAsync(250);
+				expect(batchCalls).toHaveLength(1);
+				expect(singleCalls).toHaveLength(0);
+
+				// Slow batch reply completes cleanly with zero per-session IPC fan-out.
+				await invokeWith(
+					'sessions:transcriptBatchResponse',
+					{ sender: win.webContents },
+					batchCalls[0].requestId,
+					batchCalls[0].sessionIds.map((sessionId) => ({
+						sessionId,
+						field: 'shellLogs',
+						upserts: [],
+						removedIds: [],
+						orderIds: [],
+						snapshot: true,
+						runtime: { state: 'busy' },
+					}))
+				);
+				const result = (await pending) as any[];
+				expect(singleCalls).toHaveLength(0);
+				expect(result.map((s) => ({ id: s.id, state: s.state }))).toEqual([
+					{ id: 'slow-batch-1', state: 'busy' },
+					{ id: 'slow-batch-2', state: 'busy' },
+					{ id: 'slow-batch-3', state: 'busy' },
+				]);
+			} finally {
+				vi.useRealTimers();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+			}
+		});
+
+		it('returns lightweight session IDs without live transcript reads when includeLiveTranscripts is false', async () => {
+			mockSessionsStore.get.mockReturnValue([
+				{ ...stored, id: 'probe-1' },
+				{ ...stored, id: 'probe-2' },
+			]);
+			const win = makeWindow(103);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as unknown as BrowserWindow[]);
+			try {
+				const result = (await invokeWith(
+					'sessions:getBootstrap',
+					{ type: 'bridge' },
+					{ includeLiveTranscripts: false }
+				)) as Array<{ id: string }>;
+				expect(result).toEqual([{ id: 'probe-1' }, { id: 'probe-2' }]);
+				expect(win.webContents.send).not.toHaveBeenCalled();
+			} finally {
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+			}
+		});
+
 		it('reads the unflushed canonical host conversation instead of stale disk rows', async () => {
 			mockSessionsStore.get.mockReturnValue([stored]);
 			const logs = [
 				{ id: 'owner-live-row', timestamp: 1, source: 'stdout', text: 'not yet debounced to disk' },
 			];
 			let requestId = '';
-			const peerSend = vi.fn();
-			const peer = {
-				isDestroyed: () => false,
-				webContents: { id: 2, isDestroyed: () => false, send: peerSend },
-			};
-			const win = {
-				isDestroyed: () => false,
-				webContents: {
-					id: 1,
-					isDestroyed: () => false,
-					send: (
-						channel: string,
-						payload: { sessionId: string; tabId: string; requestId: string }
-					) => {
-						if (channel !== 'sessions:transcriptRequest') return;
-						requestId = payload.requestId;
-						handlers.get('sessions:publishTranscript')!(
-							{ sender: { id: 1 } },
-							{
-								sessionId: payload.sessionId,
-								tabId: payload.tabId,
-								field: 'logs',
-								upserts: logs,
-								removedIds: [],
-								orderIds: logs.map((row) => row.id),
-								snapshot: true,
-								runtime: {
-									state: 'idle',
-									agentError: { message: 'provider exited' },
-									agentErrorPaused: true,
-								},
-								clearRuntimeFields: ['thinkingStartTime'],
-							},
-							payload.requestId
-						);
+			const peer = makeWindow(2);
+			const win = makeWindow(1, (channel: string, payload: any) => {
+				if (channel !== 'sessions:transcriptRequest') return;
+				requestId = payload.requestId;
+				invokeWith(
+					'sessions:publishTranscript',
+					{ sender: { id: 1 } },
+					{
+						sessionId: payload.sessionId,
+						tabId: payload.tabId,
+						field: 'logs',
+						upserts: logs,
+						removedIds: [],
+						orderIds: logs.map((row) => row.id),
+						snapshot: true,
+						runtime: {
+							state: 'idle',
+							agentError: { message: 'provider exited' },
+							agentErrorPaused: true,
+						},
+						clearRuntimeFields: ['thinkingStartTime'],
 					},
-				},
-			};
-			// Partial window fixture models the trusted native publication endpoint.
+					payload.requestId
+				);
+			});
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
 				win,
 				peer,
 			] as unknown as BrowserWindow[]);
 			try {
-				const content = await handlers.get('sessions:getDeferredContent')!(
+				const content = (await invokeWith(
+					'sessions:getDeferredContent',
 					{ type: 'bridge' },
 					's1',
 					'new-live-tab',
 					false
-				);
+				)) as any;
 				expect(content.logs).toEqual(logs);
 				expect(content.transcriptSnapshots).toEqual([
 					expect.objectContaining({
@@ -5875,15 +5754,17 @@ describe('persistence IPC handlers', () => {
 					}),
 				]);
 				expect(
-					peerSend.mock.calls.filter(([channel]) => channel === 'sessions:transcriptSync')
+					peer.webContents.send.mock.calls.filter(
+						([channel]) => channel === 'sessions:transcriptSync'
+					)
 				).toEqual([]);
 				expect(broadcastBridgeEvent).not.toHaveBeenCalledWith(
 					'sessions:transcriptSync',
 					expect.anything()
 				);
-				// A late duplicate remains private after its waiter has been resolved.
 				expect(
-					handlers.get('sessions:publishTranscript')!(
+					invokeWith(
+						'sessions:publishTranscript',
 						{ sender: { id: 1 } },
 						{
 							sessionId: 's1',
@@ -5898,7 +5779,9 @@ describe('persistence IPC handlers', () => {
 					)
 				).toBe(false);
 				expect(
-					peerSend.mock.calls.filter(([channel]) => channel === 'sessions:transcriptSync')
+					peer.webContents.send.mock.calls.filter(
+						([channel]) => channel === 'sessions:transcriptSync'
+					)
 				).toEqual([]);
 				expect(broadcastBridgeEvent).not.toHaveBeenCalledWith(
 					'sessions:transcriptSync',
@@ -5909,13 +5792,14 @@ describe('persistence IPC handlers', () => {
 				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
 			}
 		});
+
 		it('rejects a missing live owner rather than silently substituting disk transcript', async () => {
 			vi.useFakeTimers();
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
 			mockSessionsStore.get.mockReturnValue([stored]);
 			try {
 				const failed = expect(
-					handlers.get('sessions:getDeferredContent')!({ type: 'bridge' }, 's1', 't1', false)
+					invokeWith('sessions:getDeferredContent', { type: 'bridge' }, 's1', 't1', false)
 				).rejects.toThrow('Owning host renderer did not provide the current transcript');
 				await vi.advanceTimersByTimeAsync(5000);
 				await failed;
@@ -5923,9 +5807,11 @@ describe('persistence IPC handlers', () => {
 				vi.useRealTimers();
 			}
 		});
+
 		it('refuses remote clients attempting to mint host transcript identities', () => {
 			expect(() =>
-				handlers.get('sessions:publishTranscript')!(
+				invokeWith(
+					'sessions:publishTranscript',
 					{ type: 'bridge' },
 					{
 						sessionId: 's1',
@@ -5937,9 +5823,10 @@ describe('persistence IPC handlers', () => {
 				)
 			).toThrow('Only the owning host renderer');
 		});
+
 		it('sends metadata first and reads one conversation on demand', async () => {
 			mockSessionsStore.get.mockReturnValue([stored]);
-			const [thin] = await handlers.get('sessions:getBootstrap')!({} as any);
+			const [thin] = (await invoke('sessions:getBootstrap')) as any[];
 			expect(thin.aiTabs.map((tab: { logs: unknown[] }) => tab.logs)).toEqual([[], []]);
 			expect(thin.snoozedTabs[0].members[0].tab.logs).toEqual([]);
 			expect(thin.agentCommands).toBeUndefined();
@@ -5951,9 +5838,7 @@ describe('persistence IPC handlers', () => {
 				commands: true,
 			});
 			expect(stored.aiTabs[0].logs).toEqual([{ id: 'old-log', text: 'old message' }]);
-			expect(
-				await handlers.get('sessions:getDeferredContent')!({} as any, 's1', 't1', true)
-			).toEqual({
+			expect(await invoke('sessions:getDeferredContent', 's1', 't1', true)).toEqual({
 				logs: stored.aiTabs[0].logs,
 				shellLogs: stored.shellLogs,
 				agentCommands: stored.agentCommands,
@@ -5965,7 +5850,7 @@ describe('persistence IPC handlers', () => {
 			'%s preserves unloaded data while saving browser edits',
 			async (channel) => {
 				mockSessionsStore.get.mockReturnValue([stored, { ...stored, id: 's2' }]);
-				const [thin] = await handlers.get('sessions:getBootstrap')!({} as any);
+				const [thin] = (await invoke('sessions:getBootstrap')) as any[];
 				const changed = {
 					...thin,
 					name: 'Renamed',
@@ -5976,17 +5861,17 @@ describe('persistence IPC handlers', () => {
 					aiCommandHistory: ['new prompt'],
 					shellLogs: [{ id: 'new-shell', text: 'new shell output' }],
 				};
-				await handlers.get(channel)!({} as any, [changed], []);
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof stored)[];
+				await invoke(channel, [changed], []);
+				const saved = lastSavedSessions();
 				expect(saved.map((agent) => agent.id)).toEqual(['s1', 's2']);
 				expect(saved[0].name).toBe('Renamed');
-				expect(saved[0].aiTabs[0].logs.map((log) => log.id)).toEqual(['old-log', 'new-log']);
+				expect(saved[0].aiTabs[0].logs.map((log: any) => log.id)).toEqual(['old-log', 'new-log']);
 				expect(saved[0].aiTabs[1].logs).toEqual(stored.aiTabs[1].logs);
 				expect(saved[0].snoozedTabs[0].members[0].tab.logs).toEqual([{ id: 'parked-log' }]);
 				expect(saved[0].agentCommands).toEqual(stored.agentCommands);
 				expect(saved[0].aiCommandHistory).toEqual(['old prompt', 'new prompt']);
 				expect(saved[0].aiLogs).toEqual(stored.aiLogs);
-				expect(saved[0].shellLogs.map((log) => log.id)).toEqual(['old-shell', 'new-shell']);
+				expect(saved[0].shellLogs.map((log: any) => log.id)).toEqual(['old-shell', 'new-shell']);
 				expect((saved[0] as StoredSession).deferredContent).toBeUndefined();
 			}
 		);
@@ -5996,8 +5881,8 @@ describe('persistence IPC handlers', () => {
 			async (channel) => {
 				const afterClose = { ...stored, aiTabs: [stored.aiTabs[0]], snoozedTabs: [] };
 				mockSessionsStore.get.mockReturnValueOnce([stored]).mockReturnValue([afterClose]);
-				const [thin] = await handlers.get('sessions:getBootstrap')!({} as any);
-				await handlers.get(channel)!({} as any, [
+				const [thin] = (await invoke('sessions:getBootstrap')) as any[];
+				await invoke(channel, [
 					{
 						...thin,
 						name: 'Renamed',
@@ -6008,7 +5893,7 @@ describe('persistence IPC handlers', () => {
 						],
 					},
 				]);
-				const [saved] = mockSessionsStore.set.mock.calls.at(-1)![1];
+				const [saved] = lastSavedSessions();
 				expect(saved.name).toBe('Renamed');
 				expect(saved.aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['t1']);
 				expect(saved.aiTabs[0].logs).toEqual(stored.aiTabs[0].logs);
@@ -6022,96 +5907,55 @@ describe('persistence IPC handlers', () => {
 			'%s ignores an obsolete deferred agent while saving another agent',
 			async (channel) => {
 				mockSessionsStore.get.mockReturnValueOnce([stored]);
-				const [obsolete] = await handlers.get('sessions:getBootstrap')!({} as any);
+				const [obsolete] = (await invoke('sessions:getBootstrap')) as any[];
 				mockSessionsStore.get.mockReturnValue([{ ...stored, id: 'survivor' }]);
-				await handlers.get(channel)!({} as any, [
-					obsolete,
-					{ ...stored, id: 'survivor', name: 'Renamed' },
-				]);
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1];
-				expect(saved.map((session: StoredSession) => [session.id, session.name])).toEqual([
-					['survivor', 'Renamed'],
-				]);
+				await invoke(channel, [obsolete, { ...stored, id: 'survivor', name: 'Renamed' }]);
+				expect(
+					lastSavedSessions().map((session: StoredSession) => [session.id, session.name])
+				).toEqual([['survivor', 'Renamed']]);
 			}
 		);
 
 		it('does not resurrect a tab that the browser deliberately closed', async () => {
 			mockSessionsStore.get.mockReturnValue([stored]);
-			const [thin] = await handlers.get('sessions:getBootstrap')!({} as any);
-			await handlers.get('sessions:setMany')!({} as any, [{ ...thin, aiTabs: [thin.aiTabs[0]] }]);
-			const saved = mockSessionsStore.set.mock.calls.at(-1)![1];
-			expect(saved[0].aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['t1']);
+			const [thin] = (await invoke('sessions:getBootstrap')) as any[];
+			await invoke('sessions:setMany', [{ ...thin, aiTabs: [thin.aiTabs[0]] }]);
+			expect(lastSavedSessions()[0].aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['t1']);
 		});
 	});
 
 	describe('sessions:setAll', () => {
+		const S1 = makeSession({ id: 'session-1', projectRoot: undefined });
+
 		it('should write sessions to store', async () => {
-			const sessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
+			const sessions = [S1];
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setAll');
-			const result = await handler!({} as any, sessions);
-
+			expect(await invoke('sessions:setAll', sessions)).toBe(true);
 			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', sessions);
 			expect(mockFlushSessionWrites).toHaveBeenCalledOnce();
-			expect(result).toBe(true);
 		});
 
 		it('should compact oversized tool output before writing sessions', async () => {
-			const oversizedOutput = 'x'.repeat(50_000);
-			const sessions = [
+			mockSessionsStore.get.mockReturnValue([]);
+			await invoke('sessions:setAll', [
 				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
+					...S1,
 					aiTabs: [
-						{
-							id: 'tab-1',
-							logs: [{ metadata: { toolState: { output: oversizedOutput } } }],
-						},
+						{ id: 'tab-1', logs: [{ metadata: { toolState: { output: 'x'.repeat(50_000) } } }] },
 					],
 				},
-			];
-			mockSessionsStore.get.mockReturnValue([]);
+			]);
 
-			await handlers.get('sessions:setAll')!({} as any, sessions);
-
-			const persisted = mockSessionsStore.set.mock.calls[0][1];
-			const output = persisted[0].aiTabs[0].logs[0].metadata.toolState.output;
+			const output = lastSavedSessions()[0].aiTabs[0].logs[0].metadata.toolState.output;
 			expect(output.length).toBeLessThan(5_000);
 			expect(output).toContain('[tool output truncated');
 		});
 
 		it('should detect new sessions and broadcast to web clients', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const previousSessions: any[] = [];
-			mockSessionsStore.get.mockReturnValue(previousSessions);
+			mockSessionsStore.get.mockReturnValue([]);
 
-			const newSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, newSessions);
+			await invoke('sessions:setAll', [S1]);
 
 			expect(mockWebServer.broadcastSessionAdded).toHaveBeenCalledWith({
 				id: 'session-1',
@@ -6131,52 +5975,19 @@ describe('persistence IPC handlers', () => {
 
 		it('should preserve stored sessions omitted from a bootstrap snapshot', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const previousSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-			mockSessionsStore.get.mockReturnValue(previousSessions);
+			mockSessionsStore.get.mockReturnValue([S1]);
 
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, []);
+			await invoke('sessions:setAll', []);
 
-			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', previousSessions);
+			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', [S1]);
 			expect(mockWebServer.broadcastSessionRemoved).not.toHaveBeenCalled();
 		});
 
 		it('should detect state changes and broadcast to web clients', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const previousSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-			mockSessionsStore.get.mockReturnValue(previousSessions);
+			mockSessionsStore.get.mockReturnValue([S1]);
 
-			const updatedSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'busy',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, updatedSessions);
+			await invoke('sessions:setAll', [{ ...S1, state: 'busy' }]);
 
 			expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledWith('session-1', 'busy', {
 				name: 'Session 1',
@@ -6187,114 +5998,30 @@ describe('persistence IPC handlers', () => {
 			});
 		});
 
-		it('should detect name changes and broadcast to web clients', async () => {
+		it.each([
+			{
+				label: 'should detect name changes and broadcast to web clients',
+				prev: S1,
+				next: { ...S1, name: 'Renamed Session' },
+			},
+			{
+				label: 'should detect inputMode changes and broadcast to web clients',
+				prev: S1,
+				next: { ...S1, inputMode: 'terminal' },
+			},
+			{
+				label: 'should detect cliActivity changes and broadcast to web clients',
+				prev: { ...S1, cliActivity: null },
+				next: { ...S1, cliActivity: { active: true } },
+			},
+		])('$label', async ({ prev, next }) => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const previousSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-			mockSessionsStore.get.mockReturnValue(previousSessions);
-
-			const updatedSessions = [
-				{
-					id: 'session-1',
-					name: 'Renamed Session',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, updatedSessions);
-
+			mockSessionsStore.get.mockReturnValue([prev]);
+			await invoke('sessions:setAll', [next]);
 			expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalled();
 		});
 
-		it('should detect inputMode changes and broadcast to web clients', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const previousSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-			mockSessionsStore.get.mockReturnValue(previousSessions);
-
-			const updatedSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'terminal',
-					toolType: 'claude-code',
-				},
-			];
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, updatedSessions);
-
-			expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalled();
-		});
-
-		it('should detect cliActivity changes and broadcast to web clients', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const previousSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-					cliActivity: null,
-				},
-			];
-			mockSessionsStore.get.mockReturnValue(previousSessions);
-
-			const updatedSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-					cliActivity: { active: true },
-				},
-			];
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, updatedSessions);
-
-			expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalled();
-		});
-
-		// Characterization tests for cliActivity diff semantics. PR-A commit 2 will
-		// swap the JSON.stringify comparison for a shallow field compare; these
-		// tests pin down the exact (prev, curr) pairs that must continue to
-		// broadcast (or stay silent) so the swap is verifiable.
 		describe('cliActivity diff (lock-in for shallow-compare swap)', () => {
-			const baseSession = {
-				id: 'session-1',
-				name: 'Session 1',
-				cwd: '/test',
-				state: 'idle' as const,
-				inputMode: 'ai' as const,
-				toolType: 'claude-code',
-			};
 			const playbookA = { playbookId: 'pb-a', playbookName: 'Build', startedAt: 1000 };
 			const playbookB = { playbookId: 'pb-b', playbookName: 'Test', startedAt: 2000 };
 
@@ -6302,107 +6029,77 @@ describe('persistence IPC handlers', () => {
 				mockWebServer.getWebClientCount.mockReturnValue(2);
 			});
 
-			it('does not broadcast when both prev and curr have no cliActivity', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-				const handler = handlers.get('sessions:setAll');
-				await handler!({} as any, [{ ...baseSession }]);
-				expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
-			});
-
-			it('broadcasts when cliActivity goes from undefined to playbook', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-				const handler = handlers.get('sessions:setAll');
-				await handler!({} as any, [{ ...baseSession, cliActivity: playbookA }]);
-				expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
-			});
-
-			it('broadcasts when cliActivity goes from playbook to undefined', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession, cliActivity: playbookA }]);
-				const handler = handlers.get('sessions:setAll');
-				await handler!({} as any, [{ ...baseSession }]);
-				expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
-			});
-
-			it('broadcasts when playbookId changes', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession, cliActivity: playbookA }]);
-				const handler = handlers.get('sessions:setAll');
-				await handler!({} as any, [
-					{ ...baseSession, cliActivity: { ...playbookA, playbookId: 'pb-c' } },
-				]);
-				expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
-			});
-
-			it('broadcasts when playbookName changes', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession, cliActivity: playbookA }]);
-				const handler = handlers.get('sessions:setAll');
-				await handler!({} as any, [
-					{ ...baseSession, cliActivity: { ...playbookA, playbookName: 'NewName' } },
-				]);
-				expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
-			});
-
-			it('broadcasts when startedAt changes', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession, cliActivity: playbookA }]);
-				const handler = handlers.get('sessions:setAll');
-				await handler!({} as any, [
-					{ ...baseSession, cliActivity: { ...playbookA, startedAt: 9999 } },
-				]);
-				expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
-			});
-
-			it('does not broadcast when cliActivity reference changes but fields match', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession, cliActivity: playbookA }]);
-				const handler = handlers.get('sessions:setAll');
-				// New object, same field values - should be treated as unchanged.
-				await handler!({} as any, [{ ...baseSession, cliActivity: { ...playbookA } }]);
-				expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
-			});
-
-			it('broadcasts when entire playbook is swapped', async () => {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession, cliActivity: playbookA }]);
-				const handler = handlers.get('sessions:setAll');
-				await handler!({} as any, [{ ...baseSession, cliActivity: playbookB }]);
-				expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
+			it.each([
+				{
+					label: 'does not broadcast when both prev and curr have no cliActivity',
+					prev: undefined,
+					curr: undefined,
+					broadcasts: false,
+				},
+				{
+					label: 'broadcasts when cliActivity goes from undefined to playbook',
+					prev: undefined,
+					curr: playbookA,
+					broadcasts: true,
+				},
+				{
+					label: 'broadcasts when cliActivity goes from playbook to undefined',
+					prev: playbookA,
+					curr: undefined,
+					broadcasts: true,
+				},
+				{
+					label: 'broadcasts when playbookId changes',
+					prev: playbookA,
+					curr: { ...playbookA, playbookId: 'pb-c' },
+					broadcasts: true,
+				},
+				{
+					label: 'broadcasts when playbookName changes',
+					prev: playbookA,
+					curr: { ...playbookA, playbookName: 'NewName' },
+					broadcasts: true,
+				},
+				{
+					label: 'broadcasts when startedAt changes',
+					prev: playbookA,
+					curr: { ...playbookA, startedAt: 9999 },
+					broadcasts: true,
+				},
+				{
+					label: 'does not broadcast when cliActivity reference changes but fields match',
+					prev: playbookA,
+					curr: { ...playbookA },
+					broadcasts: false,
+				},
+				{
+					label: 'broadcasts when entire playbook is swapped',
+					prev: playbookA,
+					curr: playbookB,
+					broadcasts: true,
+				},
+			])('$label', async ({ prev, curr, broadcasts }) => {
+				mockSessionsStore.get.mockReturnValue([prev ? { ...S1, cliActivity: prev } : { ...S1 }]);
+				await invoke('sessions:setAll', [curr ? { ...S1, cliActivity: curr } : { ...S1 }]);
+				if (broadcasts) {
+					expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
+				} else {
+					expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
+				}
 			});
 		});
 
 		it('should not broadcast when no web clients connected', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(0);
-			const sessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, sessions);
-
+			await invoke('sessions:setAll', [S1]);
 			expect(mockWebServer.broadcastSessionAdded).not.toHaveBeenCalled();
 		});
 
 		it('should not broadcast when session unchanged', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const sessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-			mockSessionsStore.get.mockReturnValue(sessions);
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, sessions);
-
+			mockSessionsStore.get.mockReturnValue([S1]);
+			await invoke('sessions:setAll', [S1]);
 			expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
 			expect(mockWebServer.broadcastSessionAdded).not.toHaveBeenCalled();
 			expect(mockWebServer.broadcastSessionRemoved).not.toHaveBeenCalled();
@@ -6410,47 +6107,22 @@ describe('persistence IPC handlers', () => {
 
 		it('should handle multiple sessions with mixed changes', async () => {
 			mockWebServer.getWebClientCount.mockReturnValue(2);
-			const previousSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-				{
-					id: 'session-2',
-					name: 'Session 2',
-					cwd: '/test2',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				},
-			];
-			mockSessionsStore.get.mockReturnValue(previousSessions);
+			const s2 = makeSession({
+				id: 'session-2',
+				name: 'Session 2',
+				cwd: '/test2',
+				projectRoot: undefined,
+			});
+			const s1Busy = { ...S1, state: 'busy' };
+			const s3 = makeSession({
+				id: 'session-3',
+				name: 'Session 3',
+				cwd: '/test3',
+				projectRoot: undefined,
+			});
+			mockSessionsStore.get.mockReturnValue([S1, s2]);
 
-			const newSessions = [
-				{
-					id: 'session-1',
-					name: 'Session 1',
-					cwd: '/test',
-					state: 'busy',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				}, // state changed
-				{
-					id: 'session-3',
-					name: 'Session 3',
-					cwd: '/test3',
-					state: 'idle',
-					inputMode: 'ai',
-					toolType: 'claude-code',
-				}, // new
-			];
-
-			const handler = handlers.get('sessions:setAll');
-			await handler!({} as any, newSessions);
+			await invoke('sessions:setAll', [s1Busy, s3]);
 
 			expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledWith(
 				'session-1',
@@ -6461,64 +6133,41 @@ describe('persistence IPC handlers', () => {
 			expect(mockWebServer.broadcastSessionAdded).toHaveBeenCalledWith(
 				expect.objectContaining({ id: 'session-3' })
 			);
-			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', [
-				newSessions[0],
-				newSessions[1],
-				previousSessions[1],
-			]);
+			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', [s1Busy, s3, s2]);
 		});
 
-		it('should return false on ENOSPC write error', async () => {
-			const error = new Error('ENOSPC: no space left on device') as NodeJS.ErrnoException;
-			error.code = 'ENOSPC';
+		it.each([
+			{
+				label: 'should return false on ENOSPC write error',
+				error: errnoError('ENOSPC: no space left on device', 'ENOSPC'),
+			},
+			{
+				label: 'should return false on JSON serialization error',
+				error: new TypeError('Converting circular structure to JSON'),
+			},
+		])('$label', async ({ error }) => {
 			mockSessionsStore.set.mockImplementation(() => {
 				throw error;
 			});
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setAll');
-			const result = await handler!({} as any, [{ id: 's1', name: 'S1', state: 'idle' }]);
-
-			expect(result).toBe(false);
-		});
-
-		it('should return false on JSON serialization error', async () => {
-			mockSessionsStore.set.mockImplementation(() => {
-				throw new TypeError('Converting circular structure to JSON');
-			});
-			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setAll');
-			const result = await handler!({} as any, [{ id: 's1', name: 'S1', state: 'idle' }]);
-
-			expect(result).toBe(false);
+			expect(await invoke('sessions:setAll', [{ id: 's1', name: 'S1', state: 'idle' }])).toBe(
+				false
+			);
 		});
 	});
 
 	describe('sessions:setMany', () => {
-		const baseSession = {
-			id: 's1',
-			name: 'Session 1',
-			cwd: '/test',
-			projectRoot: '/test',
-			state: 'idle' as const,
-			inputMode: 'ai' as const,
-			toolType: 'claude-code',
-		};
-
 		it.each(['sessions:setAll', 'sessions:setMany'])(
 			'%s cannot persist a new remote human queue claim',
 			async (channel) => {
 				mockSessionsStore.get.mockReturnValue([]);
-				const incoming = {
-					...baseSession,
+				const incoming = makeSession({
 					executionQueue: [
 						{ id: 'remote-item', type: 'message', text: 'Read mail', querySource: 'user' },
 					],
-				};
-				await handlers.get(channel)!({ type: 'bridge' } as any, [incoming], []);
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof incoming)[];
-				expect(saved[0].executionQueue[0].querySource).toBe('auto');
+				});
+				await saveViaChannel(channel, { type: 'bridge' }, [incoming]);
+				expect(lastSavedSessions()[0].executionQueue[0].querySource).toBe('auto');
 			}
 		);
 
@@ -6527,21 +6176,17 @@ describe('persistence IPC handlers', () => {
 			async (channel) => {
 				const item = { id: 'host-item', type: 'message', text: 'Read mail', querySource: 'user' };
 				const untouched = { ...item, id: 'unchanged-item' };
-				const stored = { ...baseSession, executionQueue: [item, untouched] };
+				const stored = makeSession({ executionQueue: [item, untouched] });
 				const baseline = structuredClone(stored);
 				const incoming = {
 					...stored,
 					executionQueue: [{ ...item, text: 'Different operation' }, untouched],
 				};
 				mockSessionsStore.get.mockReturnValue([stored]);
-				const handler = handlers.get(channel)!;
-				const result =
-					channel === 'sessions:setAll'
-						? await handler({ type: 'bridge' } as any, [incoming], [baseline])
-						: await handler({ type: 'bridge' } as any, [incoming], [], [baseline]);
-				expect(result).toBe(true);
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof stored)[];
-				expect(saved[0].executionQueue).toEqual([
+				expect(await saveViaChannel(channel, { type: 'bridge' }, [incoming], [baseline])).toBe(
+					true
+				);
+				expect(lastSavedSessions()[0].executionQueue).toEqual([
 					{ ...item, text: 'Different operation', querySource: 'auto' },
 					untouched,
 				]);
@@ -6554,42 +6199,36 @@ describe('persistence IPC handlers', () => {
 		// is that same record: "this window changed nothing". The reply waits on
 		// this contract, so it is pinned here at the handler.
 		describe('a save whose baseline is the record itself', () => {
-			const child = { ...baseSession, id: 'child', name: 'feature/x' };
+			const child = makeSession({ id: 'child', name: 'feature/x' });
 
 			it('writes a record that is not stored yet', async () => {
-				mockSessionsStore.get.mockReturnValue([baseSession]);
-
-				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
-
-				expect(result).toBe(true);
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
-				expect(saved.map((session) => session.id)).toEqual(['s1', 'child']);
+				mockSessionsStore.get.mockReturnValue([BASE_SESSION]);
+				expect(await invoke('sessions:setMany', [child], [], [child])).toBe(true);
+				expect(lastSavedSessions().map((s) => s.id)).toEqual(['s1', 'child']);
 			});
 
 			// Another window renamed the child a moment ago. This window still holds
 			// the older name, and its confirmation must not put it back.
-			it('keeps every stored field of a record that is stored already', async () => {
+			it.each([
+				{
+					label: 'keeps every stored field of a record that is stored already',
+					baselines: [child],
+					expectedName: 'Renamed in another window',
+				},
+				{
+					label: 'differs from a save with no baseline, which takes the incoming record',
+					baselines: undefined,
+					expectedName: 'feature/x',
+				},
+			])('$label', async ({ baselines, expectedName }) => {
 				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
-				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
-
-				const result = await handlers.get('sessions:setMany')!({}, [child], [], [child]);
-
+				mockSessionsStore.get.mockReturnValue([BASE_SESSION, renamedElsewhere]);
+				const result =
+					baselines !== undefined
+						? await invoke('sessions:setMany', [child], [], baselines)
+						: await invoke('sessions:setMany', [child], []);
 				expect(result).toBe(true);
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
-				expect(saved.find((session) => session.id === 'child')!.name).toBe(
-					'Renamed in another window'
-				);
-			});
-
-			// The same save with no baseline replaces the stored record whole.
-			it('differs from a save with no baseline, which takes the incoming record', async () => {
-				const renamedElsewhere = { ...child, name: 'Renamed in another window' };
-				mockSessionsStore.get.mockReturnValue([baseSession, renamedElsewhere]);
-
-				await handlers.get('sessions:setMany')!({}, [child], []);
-
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof child)[];
-				expect(saved.find((session) => session.id === 'child')!.name).toBe('feature/x');
+				expect(lastSavedSessions().find((s) => s.id === 'child')!.name).toBe(expectedName);
 			});
 		});
 
@@ -6607,77 +6246,66 @@ describe('persistence IPC handlers', () => {
 					shellCommand: { command: 'make', status },
 				});
 				const save = async (host: unknown[], seen: unknown[], sent: unknown[]) => {
-					const withLogs = (logs: unknown[]) => ({ ...baseSession, aiTabs: [{ id: 't1', logs }] });
+					const withLogs = (logs: unknown[]) => makeSession({ aiTabs: [{ id: 't1', logs }] });
 					mockSessionsStore.get.mockReturnValue([withLogs(host)]);
-					const handler = handlers.get(channel)!;
-					const result =
-						channel === 'sessions:setAll'
-							? await handler({ type: 'bridge' } as any, [withLogs(sent)], [withLogs(seen)])
-							: await handler({ type: 'bridge' } as any, [withLogs(sent)], [], [withLogs(seen)]);
-					expect(result).toBe(true);
-					const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as ReturnType<
-						typeof withLogs
-					>[];
-					return saved[0].aiTabs[0].logs;
+					expect(
+						await saveViaChannel(channel, { type: 'bridge' }, [withLogs(sent)], [withLogs(seen)])
+					).toBe(true);
+					return lastSavedSessions()[0].aiTabs[0].logs;
 				};
 
-				// The browser loaded the card while it ran, the host finished it, and the
-				// browser's next save still carried the copy it loaded.
-				it('keeps the host copy when this browser did not change the card', async () => {
-					const logs = await save(
-						[row('h1', 100), card('done')],
-						[row('h1', 100), card('running')],
-						[row('h1', 100), card('running')]
-					);
-					expect(logs).toEqual([row('h1', 100), card('done')]);
-				});
-
-				it('keeps the host copy of a card this browser never saved', async () => {
-					const logs = await save(
-						[row('h1', 100), card('done')],
-						[row('h1', 100)],
-						[row('h1', 100), card('running')]
-					);
-					expect(logs).toEqual([row('h1', 100), card('done')]);
-				});
-
-				// The browser saved the card, then the host removed it. The browser's next
-				// save still carries its copy, changed or not.
-				it.each(['running', 'done'])(
-					'does not bring back a card the host removed (browser copy now %s)',
-					async (status) => {
-						const logs = await save(
-							[row('h1', 100)],
-							[row('h1', 100), card('running')],
-							[row('h1', 100), card(status)]
-						);
-						expect(logs).toEqual([row('h1', 100)]);
-					}
-				);
-
-				// The card was the tab's only row, so there is no host row to date it by.
-				it('does not bring back a removed card when the host holds no row at all', async () => {
-					const logs = await save([], [card('running')], [card('running')]);
-					expect(logs).toEqual([]);
-				});
-
-				it('keeps a card that is new to both sides', async () => {
-					const logs = await save(
-						[row('h1', 100)],
-						[row('h1', 100)],
-						[row('h1', 100), card('done')]
-					);
-					expect(logs).toEqual([row('h1', 100), card('done')]);
-				});
-
-				// Its own card, run to the end since its last save.
-				it('takes the change this browser made to the card', async () => {
-					const logs = await save(
-						[row('h1', 100), card('running')],
-						[row('h1', 100), card('running')],
-						[row('h1', 100), card('done')]
-					);
-					expect(logs).toEqual([row('h1', 100), card('done')]);
+				it.each([
+					{
+						label: 'keeps the host copy when this browser did not change the card',
+						host: [row('h1', 100), card('done')],
+						seen: [row('h1', 100), card('running')],
+						sent: [row('h1', 100), card('running')],
+						expected: [row('h1', 100), card('done')],
+					},
+					{
+						label: 'keeps the host copy of a card this browser never saved',
+						host: [row('h1', 100), card('done')],
+						seen: [row('h1', 100)],
+						sent: [row('h1', 100), card('running')],
+						expected: [row('h1', 100), card('done')],
+					},
+					{
+						label: 'does not bring back a card the host removed (browser copy now running)',
+						host: [row('h1', 100)],
+						seen: [row('h1', 100), card('running')],
+						sent: [row('h1', 100), card('running')],
+						expected: [row('h1', 100)],
+					},
+					{
+						label: 'does not bring back a card the host removed (browser copy now done)',
+						host: [row('h1', 100)],
+						seen: [row('h1', 100), card('running')],
+						sent: [row('h1', 100), card('done')],
+						expected: [row('h1', 100)],
+					},
+					{
+						label: 'does not bring back a removed card when the host holds no row at all',
+						host: [],
+						seen: [card('running')],
+						sent: [card('running')],
+						expected: [],
+					},
+					{
+						label: 'keeps a card that is new to both sides',
+						host: [row('h1', 100)],
+						seen: [row('h1', 100)],
+						sent: [row('h1', 100), card('done')],
+						expected: [row('h1', 100), card('done')],
+					},
+					{
+						label: 'takes the change this browser made to the card',
+						host: [row('h1', 100), card('running')],
+						seen: [row('h1', 100), card('running')],
+						sent: [row('h1', 100), card('done')],
+						expected: [row('h1', 100), card('done')],
+					},
+				])('$label', async ({ host, seen, sent, expected }) => {
+					expect(await save(host, seen, sent)).toEqual(expected);
 				});
 			}
 		);
@@ -6693,10 +6321,9 @@ describe('persistence IPC handlers', () => {
 					...extra,
 				});
 				const card = row('card', 250, { shellCommand: { command: 'ls', status: 'done' } });
-				const stored = {
-					...baseSession,
+				const stored = makeSession({
 					aiTabs: [{ id: 't1', logs: [row('h1', 100), row('h2', 200), row('h3', 300)] }],
-				};
+				});
 				const baseline = structuredClone(stored);
 				const incoming = {
 					...stored,
@@ -6716,14 +6343,14 @@ describe('persistence IPC handlers', () => {
 					],
 				};
 				mockSessionsStore.get.mockReturnValue([stored]);
-				const handler = handlers.get(channel)!;
-				const result =
-					channel === 'sessions:setAll'
-						? await handler({ type: 'bridge' } as any, [incoming], [baseline])
-						: await handler({ type: 'bridge' } as any, [incoming], [], [baseline]);
-				expect(result).toBe(true);
-				const saved = mockSessionsStore.set.mock.calls.at(-1)![1] as (typeof stored)[];
-				expect(saved[0].aiTabs[0].logs).toEqual([row('h2', 200), card, row('h3', 300)]);
+				expect(await saveViaChannel(channel, { type: 'bridge' }, [incoming], [baseline])).toBe(
+					true
+				);
+				expect(lastSavedSessions()[0].aiTabs[0].logs).toEqual([
+					row('h2', 200),
+					card,
+					row('h3', 300),
+				]);
 			}
 		);
 
@@ -6731,17 +6358,10 @@ describe('persistence IPC handlers', () => {
 			const onSessionsPersisted = vi.fn(() => {
 				expect(mockFlushSessionWrites).toHaveBeenCalledOnce();
 			});
-			registerPersistenceHandlers({
-				settingsStore: mockSettingsStore as unknown as Store<MaestroSettings>,
-				sessionsStore: mockSessionsStore as unknown as Store<SessionsData>,
-				groupsStore: mockGroupsStore as unknown as Store<GroupsData>,
-				getWebServer: getWebServerFn,
-				flushSessionWrites: mockFlushSessionWrites,
-				onSessionsPersisted,
-			});
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-			const newcomer = { ...baseSession, id: 's2' };
-			await handlers.get('sessions:setMany')!({} as any, [newcomer], ['s1']);
+			registerPersistenceHandlers({ ...deps, onSessionsPersisted });
+			mockSessionsStore.get.mockReturnValue([makeSession()]);
+			const newcomer = makeSession({ id: 's2' });
+			await invoke('sessions:setMany', [newcomer], ['s1']);
 			expect(onSessionsPersisted).toHaveBeenCalledWith([newcomer], [newcomer], ['s1']);
 		});
 
@@ -6762,7 +6382,7 @@ describe('persistence IPC handlers', () => {
 				const agentId = generateUUID();
 				let tabId = generateUUID();
 				const make = (id: string, tab: string, extra = {}) => ({
-					...baseSession,
+					...BASE_SESSION,
 					id,
 					cwd: directory,
 					toolType: 'codex',
@@ -6815,36 +6435,19 @@ describe('persistence IPC handlers', () => {
 					setActiveSessionId: (id) => disk.set('activeSessionId', id),
 					getSupervisor: () => supervisor,
 				});
-				const owner = {
-					isDestroyed: () => false,
-					webContents: { id: 42, isDestroyed: () => false },
-				} as BrowserWindow;
+				const owner = makeWindow(42) as unknown as BrowserWindow;
 				registerPersistenceHandlers({
 					...deps,
 					getWindowForSession: () => owner,
 					onSessionsPersisted: consumer,
 				});
-				const callbacks: Record<string, () => Record<string, unknown>> = {};
-				registerSessionCallbacks(
-					new Proxy(
-						{},
-						{
-							get: (_target, key: string) => (fn: () => Record<string, unknown>) => {
-								callbacks[key] = fn;
-							},
-						}
-					) as WebServer,
-					{
-						sessionsStore: deps.sessionsStore,
-						groupsStore: deps.groupsStore,
-						settingsStore: { get: () => ({ pianola: true }) } as never,
-						getProcessManager: () => ({ get: () => undefined }) as never,
-					}
-				);
+				const callbacks = registerCallbacksHarness({
+					settingsStore: { get: () => ({ pianola: true }) } as never,
+				});
 				const census = () =>
 					pianolaScopeSnapshotFromDesktop({
 						success: true,
-						...callbacks.setListDesktopSessionsCallback(),
+						...callbacks.listDesktopSessions(),
 					});
 				let sequence = 0;
 				const publish = (
@@ -6949,7 +6552,7 @@ describe('persistence IPC handlers', () => {
 					async (_target, answer, guard) => {
 						return deliverPianolaScopeDecision(
 							{
-								listDesktopSessions: callbacks.setListDesktopSessionsCallback as never,
+								listDesktopSessions: callbacks.listDesktopSessions as never,
 								getSessionHistory: readCurrentTurn as never,
 								executeCommand: async (
 									_agent,
@@ -7117,7 +6720,7 @@ describe('persistence IPC handlers', () => {
 						publish([historical], [historical.id], true);
 						const existing = sessions.find((row) => row.id === agentId)!;
 						existing.aiTabs[0] = { ...existing.aiTabs[0], ...{ logs: [historical] } };
-						const native = callbacks.setListDesktopSessionsCallback() as {
+						const native = callbacks.listDesktopSessions() as {
 							sessions: Array<{ tabId: string; supervision: unknown }>;
 						};
 						expect(native.sessions.find((tab) => tab.tabId === tabId)?.supervision).toMatchObject({
@@ -7165,12 +6768,7 @@ describe('persistence IPC handlers', () => {
 						publish([user], adapter === 'legacy-incomplete' ? ['historical', user.id] : [user.id]);
 						await cycle(); // First user row is not yet a captured turn.
 						expect(requestJudgment).not.toHaveBeenCalled();
-						const capture = new AgentRunCaptureService({
-							getAgentRun: () => undefined,
-							upsertAgentRun: (r) => r,
-							appendAgentRunEvent: (e) => e,
-							findActiveRunBySession: () => undefined,
-						});
+						const capture = makeNoopCapture();
 						const run = capture.captureSpawn({
 							sessionId: `${agentId}-ai-${tabId}`,
 							toolType: 'codex',
@@ -7217,6 +6815,33 @@ describe('persistence IPC handlers', () => {
 					// Later sibling and worktree inventory uses the same persisted owner census.
 					const sibling = { id: generateUUID(), createdAt: 20, state: 'idle', logs: [] };
 					const child = make(generateUUID(), generateUUID(), { parentSessionId: agentId });
+					const publishEmptySnapshot = (
+						sessionId: string,
+						tab: { id: string; createdAt: number },
+						sourceGeneration: string,
+						emptyCreation?: boolean
+					) =>
+						invokeWith(
+							'sessions:publishTranscript',
+							{ sender: { id: 42 } },
+							{
+								sessionId,
+								tabId: tab.id,
+								field: 'logs',
+								snapshot: true,
+								upserts: [],
+								removedIds: [],
+								orderIds: [],
+								runtime: { state: 'idle' },
+								observation: {
+									sourceGeneration,
+									sequence: 1,
+									createdAt: tab.createdAt,
+									provider: 'codex',
+									...(emptyCreation !== undefined && { emptyCreation }),
+								},
+							}
+						);
 					if (adapter === 'plugin') {
 						const futureId = generateUUID();
 						await plugin.create({ id: futureId, agentId: 'codex', projectPath: directory });
@@ -7228,56 +6853,19 @@ describe('persistence IPC handlers', () => {
 								?.status
 						).toBe('blocked');
 						const future = sessions.find((s) => s.id === futureId)!;
-						await handlers.get('sessions:publishTranscript')!(
-							{ sender: { id: 42 } },
-							{
-								sessionId: futureId,
-								tabId: future.aiTabs[0].id,
-								field: 'logs',
-								snapshot: true,
-								upserts: [],
-								removedIds: [],
-								orderIds: [],
-								runtime: { state: 'idle' },
-								observation: {
-									sourceGeneration: futureId,
-									sequence: 1,
-									createdAt: future.aiTabs[0].createdAt,
-									provider: 'codex',
-								},
-							}
-						);
+						await publishEmptySnapshot(futureId, future.aiTabs[0], futureId);
 						await cycle();
 						expect(
 							store.readScopeCheckpoint(scopeId)?.tabs.find((t) => t.agentId === futureId)
 						).toMatchObject({ baseline: null, emptyEnrollment: { runId: null, turnId: null } });
 					}
 					const updated = { ...agent, aiTabs: [...agent.aiTabs, sibling] };
-					await handlers.get('sessions:setMany')!({}, [updated, child], []);
+					await invoke('sessions:setMany', [updated, child], []);
 					for (const [id, tab] of [
 						[agentId, sibling],
 						[child.id, child.aiTabs[0]],
 					] as const) {
-						await handlers.get('sessions:publishTranscript')!(
-							{ sender: { id: 42 } },
-							{
-								sessionId: id,
-								tabId: tab.id,
-								field: 'logs',
-								snapshot: true,
-								upserts: [],
-								removedIds: [],
-								orderIds: [],
-								runtime: { state: 'idle' },
-								observation: {
-									sourceGeneration: id + tab.id,
-									sequence: 1,
-									createdAt: tab.createdAt,
-									provider: 'codex',
-									emptyCreation: true,
-								},
-							}
-						);
+						await publishEmptySnapshot(id, tab, id + tab.id, true);
 					}
 					await cycle();
 					expect(store.readScopeCheckpoint(scopeId)?.tabs).toEqual(
@@ -7355,11 +6943,8 @@ describe('persistence IPC handlers', () => {
 		);
 
 		it('writes the merged sessions array to the store', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, name: 'Updated' }], []);
-
+			mockSessionsStore.get.mockReturnValue([makeSession()]);
+			await invoke('sessions:setMany', [makeSession({ name: 'Updated' })], []);
 			expect(mockSessionsStore.set).toHaveBeenCalledWith(
 				'sessions',
 				expect.arrayContaining([expect.objectContaining({ id: 's1', name: 'Updated' })])
@@ -7367,13 +6952,11 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('normalizes the closed-tab stack of a raw write with no baseline', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			await handlers.get('sessions:setMany')!(
-				{} as any,
+			mockSessionsStore.get.mockReturnValue([makeSession()]);
+			await invoke(
+				'sessions:setMany',
 				[
-					{
-						...baseSession,
+					makeSession({
 						toolType: 'claude-code',
 						closedTabHistory: [{ tab: { id: 'closed', logs: [] }, index: 0, closedAt: 1 }],
 						unifiedClosedTabHistory: [
@@ -7389,14 +6972,13 @@ describe('persistence IPC handlers', () => {
 								closedAt: 1,
 							},
 						],
-					},
+					}),
 				],
 				[]
 			);
-
-			const persisted = mockSessionsStore.set.mock.calls[0][1];
-			expect(persisted[0]).not.toHaveProperty('closedTabHistory');
-			expect(persisted[0].unifiedClosedTabHistory[0].tab).toMatchObject({
+			const [persisted] = lastSavedSessions();
+			expect(persisted).not.toHaveProperty('closedTabHistory');
+			expect(persisted.unifiedClosedTabHistory[0].tab).toMatchObject({
 				id: 'closed',
 				logs: [],
 				state: 'idle',
@@ -7404,27 +6986,22 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('compacts oversized tool output before writing merged sessions', async () => {
-			const oversizedOutput = 'x'.repeat(50_000);
 			mockSessionsStore.get.mockReturnValue([]);
-
-			await handlers.get('sessions:setMany')!(
-				{} as any,
+			await invoke(
+				'sessions:setMany',
 				[
-					{
-						...baseSession,
+					makeSession({
 						aiTabs: [
 							{
 								id: 'tab-1',
-								logs: [{ metadata: { toolState: { output: oversizedOutput } } }],
+								logs: [{ metadata: { toolState: { output: 'x'.repeat(50_000) } } }],
 							},
 						],
-					},
+					}),
 				],
 				[]
 			);
-
-			const persisted = mockSessionsStore.set.mock.calls[0][1];
-			const output = persisted[0].aiTabs[0].logs[0].metadata.toolState.output;
+			const output = lastSavedSessions()[0].aiTabs[0].logs[0].metadata.toolState.output;
 			expect(output.length).toBeLessThan(5_000);
 			expect(output).toContain('[tool output truncated');
 		});
@@ -7433,86 +7010,94 @@ describe('persistence IPC handlers', () => {
 			'%s never persists a file-tree scan, whichever caller skipped the renderer prep',
 			async (channel) => {
 				mockSessionsStore.get.mockReturnValue([]);
-
-				await handlers.get(channel)!(
-					{} as any,
-					[
-						{
-							...baseSession,
-							fileTree: [{ name: 'src', type: 'folder', children: [] }],
-							fileTreeStats: { fileCount: 1, folderCount: 1, totalSize: 1 },
-							fileTreeLoadedCap: 250000,
-						},
-					],
-					[]
-				);
-
-				const persisted = mockSessionsStore.set.mock.calls.at(-1)![1];
-				expect(persisted[0].fileTree).toEqual([]);
-				expect(persisted[0].fileTreeStats).toBeUndefined();
-				expect(persisted[0].fileTreeLoadedCap).toBeUndefined();
+				await saveViaChannel(channel, {}, [
+					makeSession({
+						fileTree: [{ name: 'src', type: 'folder', children: [] }],
+						fileTreeStats: { fileCount: 1, folderCount: 1, totalSize: 1 },
+						fileTreeLoadedCap: 250000,
+					}),
+				]);
+				const [persisted] = lastSavedSessions();
+				expect(persisted.fileTree).toEqual([]);
+				expect(persisted.fileTreeStats).toBeUndefined();
+				expect(persisted.fileTreeLoadedCap).toBeUndefined();
 			}
 		);
 
 		it('returns true on success', async () => {
 			mockSessionsStore.get.mockReturnValue([]);
-			const handler = handlers.get('sessions:setMany');
-			const result = await handler!({} as any, [], []);
-			expect(result).toBe(true);
+			expect(await invoke('sessions:setMany', [], [])).toBe(true);
 		});
 
-		it('is a no-op when given empty updates and empty removeIds', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [], []);
-
-			// merged should equal previous (no add, no remove)
-			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', [
-				expect.objectContaining({ id: 's1' }),
-			]);
-		});
-
-		it('replaces an existing session by id', async () => {
-			mockSessionsStore.get.mockReturnValue([
-				{ ...baseSession, name: 'Old' },
-				{ ...baseSession, id: 's2', name: 'Other' },
-			]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, name: 'New' }], []);
-
-			const merged = mockSessionsStore.set.mock.calls[0][1];
-			expect(merged).toHaveLength(2);
-			expect(merged.find((s: any) => s.id === 's1').name).toBe('New');
-			expect(merged.find((s: any) => s.id === 's2').name).toBe('Other');
-		});
-
-		it('appends a new session to the end', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, id: 's2', name: 'Two' }], []);
-
-			const merged = mockSessionsStore.set.mock.calls[0][1];
-			expect(merged.map((s: any) => s.id)).toEqual(['s1', 's2']);
-		});
-
-		it('removes sessions whose id is in removeIds', async () => {
-			mockSessionsStore.get.mockReturnValue([
-				{ ...baseSession, id: 's1' },
-				{ ...baseSession, id: 's2' },
-			]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [], ['s1']);
-
-			const merged = mockSessionsStore.set.mock.calls[0][1];
-			expect(merged.map((s: any) => s.id)).toEqual(['s2']);
+		it.each([
+			{
+				label: 'is a no-op when given empty updates and empty removeIds',
+				initial: [makeSession()],
+				updates: [],
+				removeIds: [],
+				expectedIds: ['s1'],
+			},
+			{
+				label: 'replaces an existing session by id',
+				initial: [makeSession({ name: 'Old' }), makeSession({ id: 's2', name: 'Other' })],
+				updates: [makeSession({ name: 'New' })],
+				removeIds: [],
+				expectedIds: ['s1', 's2'],
+				expectedNames: { s1: 'New', s2: 'Other' },
+			},
+			{
+				label: 'appends a new session to the end',
+				initial: [makeSession()],
+				updates: [makeSession({ id: 's2', name: 'Two' })],
+				removeIds: [],
+				expectedIds: ['s1', 's2'],
+			},
+			{
+				label: 'removes sessions whose id is in removeIds',
+				initial: [makeSession({ id: 's1' }), makeSession({ id: 's2' })],
+				updates: [],
+				removeIds: ['s1'],
+				expectedIds: ['s2'],
+			},
+			{
+				label: 'handles mixed updates and removes in one call',
+				initial: [makeSession({ id: 's1' }), makeSession({ id: 's2' }), makeSession({ id: 's3' })],
+				updates: [
+					makeSession({ id: 's2', name: 'Updated' }),
+					makeSession({ id: 's4', name: 'New' }),
+				],
+				removeIds: ['s1'],
+				expectedIds: ['s2', 's3', 's4'],
+				expectedNames: { s2: 'Updated' },
+			},
+			{
+				label: 'preserves existing order when updating',
+				initial: [makeSession({ id: 'a' }), makeSession({ id: 'b' }), makeSession({ id: 'c' })],
+				updates: [makeSession({ id: 'b', name: 'B-updated' })],
+				removeIds: [],
+				expectedIds: ['a', 'b', 'c'],
+			},
+			{
+				label: 'lets remove win when an id appears in both updates and removeIds',
+				initial: [makeSession()],
+				updates: [makeSession({ name: 'Should be ignored' })],
+				removeIds: ['s1'],
+				expectedIds: [],
+			},
+		])('$label', async ({ initial, updates, removeIds, expectedIds, expectedNames }) => {
+			mockSessionsStore.get.mockReturnValue(initial);
+			await invoke('sessions:setMany', updates, removeIds);
+			const merged = lastSavedSessions();
+			expect(merged.map((s) => s.id)).toEqual(expectedIds);
+			for (const [id, name] of Object.entries(expectedNames ?? {})) {
+				expect(merged.find((s) => s.id === id)?.name).toBe(name);
+			}
 		});
 
 		it('backs up before explicit removals empty the registry', async () => {
-			const stored = [{ ...baseSession }];
+			const stored = [makeSession()];
 			mockSessionsStore.get.mockReturnValue(stored);
-
-			await handlers.get('sessions:setMany')!({} as any, [], ['s1']);
-
+			await invoke('sessions:setMany', [], ['s1']);
 			expect(backupSessionsBeforeWipeMock).toHaveBeenCalledWith(
 				stored,
 				[],
@@ -7522,13 +7107,7 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('serializes additions behind a final-agent backup', async () => {
-			let stored = [{ ...baseSession }];
-			mockSessionsStore.get.mockImplementation((key: string, fallback: unknown) =>
-				key === 'sessions' ? stored : fallback
-			);
-			mockSessionsStore.set.mockImplementation((key: string, value: StoredSession[]) => {
-				if (key === 'sessions') stored = value;
-			});
+			const store = backSessionsStore([makeSession()]);
 			let releaseBackup: (() => void) | undefined;
 			backupSessionsBeforeWipeMock.mockImplementationOnce(
 				() =>
@@ -7537,184 +7116,119 @@ describe('persistence IPC handlers', () => {
 					})
 			);
 
-			const removal = handlers.get('sessions:setMany')!({} as any, [], ['s1']);
+			const removal = invoke('sessions:setMany', [], ['s1']);
 			await vi.waitFor(() => expect(backupSessionsBeforeWipeMock).toHaveBeenCalled());
 
-			const addition = handlers.get('sessions:setAll')!({} as any, [
-				{ ...baseSession, id: 'created-concurrently' },
-			]);
+			const addition = invoke('sessions:setAll', [makeSession({ id: 'created-concurrently' })]);
 			await Promise.resolve();
 			expect(mockSessionsStore.set).not.toHaveBeenCalled();
 
 			releaseBackup?.();
 			await Promise.all([removal, addition]);
-
-			expect(stored.map((session) => session.id)).toEqual(['created-concurrently']);
+			expect(store.get().map((s) => s.id)).toEqual(['created-concurrently']);
 		});
 
-		it('handles mixed updates and removes in one call', async () => {
-			mockSessionsStore.get.mockReturnValue([
-				{ ...baseSession, id: 's1' },
-				{ ...baseSession, id: 's2' },
-				{ ...baseSession, id: 's3' },
-			]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!(
-				{} as any,
-				[
-					{ ...baseSession, id: 's2', name: 'Updated' },
-					{ ...baseSession, id: 's4', name: 'New' },
-				],
-				['s1']
-			);
-
-			const merged = mockSessionsStore.set.mock.calls[0][1];
-			// s1 removed, s2 updated, s3 untouched, s4 appended
-			expect(merged.map((s: any) => s.id)).toEqual(['s2', 's3', 's4']);
-			expect(merged.find((s: any) => s.id === 's2').name).toBe('Updated');
-		});
-
-		it('preserves existing order when updating', async () => {
-			mockSessionsStore.get.mockReturnValue([
-				{ ...baseSession, id: 'a' },
-				{ ...baseSession, id: 'b' },
-				{ ...baseSession, id: 'c' },
-			]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, id: 'b', name: 'B-updated' }], []);
-
-			const merged = mockSessionsStore.set.mock.calls[0][1];
-			expect(merged.map((s: any) => s.id)).toEqual(['a', 'b', 'c']);
-		});
-
-		it('lets remove win when an id appears in both updates and removeIds', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, name: 'Should be ignored' }], ['s1']);
-
-			const merged = mockSessionsStore.set.mock.calls[0][1];
-			expect(merged).toEqual([]);
-		});
-
-		it('treats updates with unseen ids as adds (broadcastSessionAdded)', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, id: 'new1' }], []);
-
-			expect(mockWebServer.broadcastSessionAdded).toHaveBeenCalledWith(
-				expect.objectContaining({ id: 'new1' })
-			);
-			expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
-		});
-
-		it('broadcasts state changes for updated sessions when web clients connected', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession, state: 'idle' }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, state: 'busy' }], []);
-
-			expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledWith(
-				's1',
-				'busy',
-				expect.any(Object)
-			);
-		});
-
-		it('broadcasts removals for ids that existed', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [], ['s1']);
-
-			expect(mockWebServer.broadcastSessionRemoved).toHaveBeenCalledWith('s1');
-		});
+		it.each([
+			{
+				label: 'treats updates with unseen ids as adds (broadcastSessionAdded)',
+				webClients: 2,
+				initial: [],
+				updates: [makeSession({ id: 'new1' })],
+				removeIds: [],
+				addedId: 'new1',
+			},
+			{
+				label: 'broadcasts state changes for updated sessions when web clients connected',
+				webClients: 2,
+				initial: [makeSession({ state: 'idle' })],
+				updates: [makeSession({ state: 'busy' })],
+				removeIds: [],
+				stateChange: ['s1', 'busy'] as const,
+			},
+			{
+				label: 'broadcasts removals for ids that existed',
+				webClients: 2,
+				initial: [makeSession()],
+				updates: [],
+				removeIds: ['s1'],
+				removedId: 's1',
+			},
+			{
+				label: 'does not broadcast removals for ids that did not exist',
+				webClients: 2,
+				initial: [makeSession({ id: 's1' })],
+				updates: [],
+				removeIds: ['nonexistent'],
+			},
+			{
+				label: 'does not broadcast when no web clients are connected',
+				webClients: 0,
+				initial: [makeSession()],
+				updates: [makeSession({ state: 'busy' })],
+				removeIds: ['nonexistent'],
+			},
+			{
+				label: 'does not broadcast state-change for an unchanged session',
+				webClients: 2,
+				initial: [makeSession()],
+				updates: [makeSession()],
+				removeIds: [],
+			},
+		])(
+			'$label',
+			async ({ webClients, initial, updates, removeIds, addedId, stateChange, removedId }) => {
+				mockWebServer.getWebClientCount.mockReturnValue(webClients);
+				mockSessionsStore.get.mockReturnValue(initial);
+				await invoke('sessions:setMany', updates, removeIds);
+				if (addedId) {
+					expect(mockWebServer.broadcastSessionAdded).toHaveBeenCalledWith(
+						expect.objectContaining({ id: addedId })
+					);
+				} else {
+					expect(mockWebServer.broadcastSessionAdded).not.toHaveBeenCalled();
+				}
+				if (stateChange) {
+					expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledWith(
+						stateChange[0],
+						stateChange[1],
+						expect.any(Object)
+					);
+				} else {
+					expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
+				}
+				if (removedId) {
+					expect(mockWebServer.broadcastSessionRemoved).toHaveBeenCalledWith(removedId);
+				} else {
+					expect(mockWebServer.broadcastSessionRemoved).not.toHaveBeenCalled();
+				}
+			}
+		);
 
 		it("deletes a removed agent's User Journey, and only for ids that existed", async () => {
 			deleteJourneyMock.mockClear();
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession, id: 's1' }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [], ['s1', 'nonexistent']);
-
+			mockSessionsStore.get.mockReturnValue([makeSession({ id: 's1' })]);
+			await invoke('sessions:setMany', [], ['s1', 'nonexistent']);
 			expect(deleteJourneyMock).toHaveBeenCalledTimes(1);
 			expect(deleteJourneyMock).toHaveBeenCalledWith('s1');
 		});
 
-		it('does not broadcast removals for ids that did not exist', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession, id: 's1' }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [], ['nonexistent']);
-
-			expect(mockWebServer.broadcastSessionRemoved).not.toHaveBeenCalled();
-		});
-
-		it('does not broadcast when no web clients are connected', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(0);
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, state: 'busy' }], ['nonexistent']);
-
-			expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
-			expect(mockWebServer.broadcastSessionAdded).not.toHaveBeenCalled();
-			expect(mockWebServer.broadcastSessionRemoved).not.toHaveBeenCalled();
-		});
-
-		it('does not broadcast state-change for an unchanged session', async () => {
-			mockWebServer.getWebClientCount.mockReturnValue(2);
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			const handler = handlers.get('sessions:setMany');
-			// New object with identical primitives - should be silent.
-			await handler!({} as any, [{ ...baseSession }], []);
-
-			expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
-		});
-
-		it('returns false on ENOSPC write error (recoverable)', async () => {
-			const error = new Error('ENOSPC: no space left on device') as NodeJS.ErrnoException;
-			error.code = 'ENOSPC';
+		it.each([
+			['ENOSPC', 'ENOSPC: no space left on device'],
+			['ENFILE', 'ENFILE: too many open files'],
+		])('returns false on %s write error (recoverable)', async (code, message) => {
 			mockSessionsStore.set.mockImplementation(() => {
-				throw error;
+				throw errnoError(message, code);
 			});
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setMany');
-			const result = await handler!({} as any, [{ ...baseSession }], []);
-
-			expect(result).toBe(false);
-		});
-
-		it('returns false on ENFILE write error (recoverable)', async () => {
-			const error = new Error('ENFILE: too many open files') as NodeJS.ErrnoException;
-			error.code = 'ENFILE';
-			mockSessionsStore.set.mockImplementation(() => {
-				throw error;
-			});
-			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setMany');
-			const result = await handler!({} as any, [{ ...baseSession }], []);
-
-			expect(result).toBe(false);
+			expect(await invoke('sessions:setMany', [makeSession()], [])).toBe(false);
 		});
 
 		it('returns false when a deferred write reports a recoverable disk error', async () => {
-			const error = new Error('ENOSPC: no space left on device') as NodeJS.ErrnoException;
-			error.code = 'ENOSPC';
-			mockFlushSessionWrites.mockRejectedValueOnce(error);
+			mockFlushSessionWrites.mockRejectedValueOnce(
+				errnoError('ENOSPC: no space left on device', 'ENOSPC')
+			);
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setMany');
-			const result = await handler!({} as any, [{ ...baseSession }], []);
-
-			expect(result).toBe(false);
+			expect(await invoke('sessions:setMany', [makeSession()], [])).toBe(false);
 			// Written, then put back: a refused revision is not left for a later save (#2199).
 			expect(mockSessionsStore.set.mock.calls).toEqual([
 				['sessions', [expect.objectContaining({ id: 's1' })]],
@@ -7729,27 +7243,18 @@ describe('persistence IPC handlers', () => {
 		])(
 			'%s flush failure leaves the store as it was, so a later save does not write the refused record (#2199)',
 			async (_label, code, throws) => {
-				let stored: Array<Record<string, unknown>> = [{ ...baseSession, name: 'Before' }];
-				mockSessionsStore.get.mockImplementation(
-					(_key: string, fallback: unknown) => stored ?? fallback
-				);
-				mockSessionsStore.set.mockImplementation((_key: string, value: typeof stored) => {
-					stored = value;
-				});
-				mockFlushSessionWrites.mockRejectedValueOnce(
-					Object.assign(new Error(`${code}: refused`), { code })
-				);
-				const handler = handlers.get('sessions:setMany')!;
-				const refused = handler({} as any, [{ ...baseSession, name: 'Refused' }], []);
+				const store = backSessionsStore([makeSession({ name: 'Before' })]);
+				mockFlushSessionWrites.mockRejectedValueOnce(errnoError(`${code}: refused`, code));
+				const refused = invoke('sessions:setMany', [makeSession({ name: 'Refused' })], []);
 				if (throws) await expect(refused).rejects.toThrow('refused');
 				else expect(await refused).toBe(false);
-				expect(stored).toEqual([expect.objectContaining({ id: 's1', name: 'Before' })]);
+				expect(store.get()).toEqual([expect.objectContaining({ id: 's1', name: 'Before' })]);
 
 				// A later save of another agent writes what the store holds: not the refused record.
-				expect(await handler({} as any, [{ ...baseSession, id: 's2', name: 'Other' }], [])).toBe(
-					true
-				);
-				expect(stored).toEqual([
+				expect(
+					await invoke('sessions:setMany', [makeSession({ id: 's2', name: 'Other' })], [])
+				).toBe(true);
+				expect(store.get()).toEqual([
 					expect.objectContaining({ id: 's1', name: 'Before' }),
 					expect.objectContaining({ id: 's2', name: 'Other' }),
 				]);
@@ -7757,34 +7262,26 @@ describe('persistence IPC handlers', () => {
 		);
 
 		it('a refused save takes back only its own records: an edit another writer made during the flush stays (#2199)', async () => {
-			let stored: Array<Record<string, unknown>> = [
-				{ ...baseSession, name: 'Before' },
-				{ ...baseSession, id: 's2', name: 'Other' },
-				{ ...baseSession, id: 's3', name: 'Closed by this save' },
-			];
-			mockSessionsStore.get.mockImplementation(
-				(_key: string, fallback: unknown) => stored ?? fallback
-			);
-			mockSessionsStore.set.mockImplementation((_key: string, value: typeof stored) => {
-				stored = value;
-			});
+			const store = backSessionsStore([
+				makeSession({ name: 'Before' }),
+				makeSession({ id: 's2', name: 'Other' }),
+				makeSession({ id: 's3', name: 'Closed by this save' }),
+			]);
 			mockFlushSessionWrites.mockImplementationOnce(async () => {
 				// A plugin action writes the store directly, outside the save queue.
-				stored = stored.map((s) => (s.id === 's2' ? { ...s, name: 'Renamed by plugin' } : s));
-				throw Object.assign(new Error('ENOSPC: refused'), { code: 'ENOSPC' });
+				store.set(
+					store.get().map((s) => (s.id === 's2' ? { ...s, name: 'Renamed by plugin' } : s))
+				);
+				throw errnoError('ENOSPC: refused', 'ENOSPC');
 			});
-			const handler = handlers.get('sessions:setMany')!;
 			expect(
-				await handler(
-					{} as any,
-					[
-						{ ...baseSession, name: 'Refused' },
-						{ ...baseSession, id: 's4', name: 'New' },
-					],
+				await invoke(
+					'sessions:setMany',
+					[makeSession({ name: 'Refused' }), makeSession({ id: 's4', name: 'New' })],
 					['s3']
 				)
 			).toBe(false);
-			expect(stored).toEqual([
+			expect(store.get()).toEqual([
 				expect.objectContaining({ id: 's1', name: 'Before' }),
 				expect.objectContaining({ id: 's2', name: 'Renamed by plugin' }),
 				expect.objectContaining({ id: 's3', name: 'Closed by this save' }),
@@ -7792,54 +7289,40 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('a refused save on an agent another writer edited during the flush takes back only its own fields (#2203)', async () => {
-			let stored: Array<Record<string, unknown>> = [
-				{ ...baseSession, name: 'Before', liftedTo: { peer: 'box', agentId: 'h1', at: 1 } },
-			];
-			mockSessionsStore.get.mockImplementation(
-				(_key: string, fallback: unknown) => stored ?? fallback
-			);
-			mockSessionsStore.set.mockImplementation((_key: string, value: typeof stored) => {
-				stored = value;
-			});
+			const store = backSessionsStore([
+				makeSession({ name: 'Before', liftedTo: { peer: 'box', agentId: 'h1', at: 1 } }),
+			]);
 			mockFlushSessionWrites.mockImplementationOnce(async () => {
 				// A plugin renames the agent the refused Move Back restore wrote.
-				stored = stored.map((s) => ({ ...s, name: 'Renamed by plugin' }));
-				throw Object.assign(new Error('ENOSPC: refused'), { code: 'ENOSPC' });
+				store.set(store.get().map((s) => ({ ...s, name: 'Renamed by plugin' })));
+				throw errnoError('ENOSPC: refused', 'ENOSPC');
 			});
 			const returned = { id: 'q-home', timestamp: 1, tabId: 'tab-1', type: 'message', text: 'hi' };
-			const handler = handlers.get('sessions:setMany')!;
 			expect(
-				await handler({} as any, [{ ...baseSession, name: 'Before', executionQueue: [returned] }])
+				await invoke('sessions:setMany', [
+					makeSession({ name: 'Before', executionQueue: [returned] }),
+				])
 			).toBe(false);
-			expect(stored).toHaveLength(1);
-			expect(stored[0]).toMatchObject({
+			expect(store.get()).toHaveLength(1);
+			expect(store.get()[0]).toMatchObject({
 				name: 'Renamed by plugin',
 				liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
 			});
-			expect(stored[0].executionQueue ?? []).toEqual(
-				(baseSession as Record<string, unknown>).executionQueue ?? []
+			expect(store.get()[0].executionQueue ?? []).toEqual(
+				(BASE_SESSION as Record<string, unknown>).executionQueue ?? []
 			);
 		});
 
 		it('a refused save sends the queue frames that take its queue change back (#2203)', async () => {
 			const queued = { id: 'q-wait', timestamp: 1, tabId: 'tab-1', type: 'message', text: 'wait' };
-			let stored: Array<Record<string, unknown>> = [{ ...baseSession, executionQueue: [queued] }];
-			mockSessionsStore.get.mockImplementation(
-				(_key: string, fallback: unknown) => stored ?? fallback
-			);
-			mockSessionsStore.set.mockImplementation((_key: string, value: typeof stored) => {
-				stored = value;
-			});
+			const store = backSessionsStore([makeSession({ executionQueue: [queued] })]);
 			const frames: Array<Record<string, unknown>> = [];
 			Object.assign(mockWebServer, {
 				getWebClientCount: vi.fn().mockReturnValue(1),
 				broadcastToCliClients: vi.fn((message: Record<string, unknown>) => frames.push(message)),
 			});
-			mockFlushSessionWrites.mockRejectedValueOnce(
-				Object.assign(new Error('ENOSPC: refused'), { code: 'ENOSPC' })
-			);
-			const handler = handlers.get('sessions:setMany')!;
-			expect(await handler({} as any, [{ ...baseSession, executionQueue: [] }])).toBe(false);
+			mockFlushSessionWrites.mockRejectedValueOnce(errnoError('ENOSPC: refused', 'ENOSPC'));
+			expect(await invoke('sessions:setMany', [makeSession({ executionQueue: [] })])).toBe(false);
 			// The save's frame said the queue emptied; the rollback's frame puts the item back.
 			await vi.waitFor(() => {
 				const whole = frames.filter((f) => f.type === 'queue_changed' && Array.isArray(f.items));
@@ -7847,7 +7330,7 @@ describe('persistence IPC handlers', () => {
 				expect(whole[0].items).toEqual([]);
 				expect(whole.at(-1)!.items).toEqual([expect.objectContaining({ id: 'q-wait' })]);
 			});
-			expect(stored[0].executionQueue).toEqual([queued]);
+			expect(store.get()[0].executionQueue).toEqual([queued]);
 		});
 
 		it('a refused save leaves removed a row whose admission it cancelled, and keeps the rest of the queue (#2203)', async () => {
@@ -7860,36 +7343,23 @@ describe('persistence IPC handlers', () => {
 				pendingAdmissionId: 'dispatch-1',
 			};
 			const plain = { id: 'q-plain', timestamp: 2, tabId: 'tab-1', type: 'message', text: 'plain' };
-			let stored: Array<Record<string, unknown>> = [
-				{ ...baseSession, aiTabs: [{ id: 'tab-1', logs: [] }], executionQueue: [held, plain] },
-			];
-			mockSessionsStore.get.mockImplementation(
-				(_key: string, fallback: unknown) => stored ?? fallback
-			);
-			mockSessionsStore.set.mockImplementation((_key: string, value: typeof stored) => {
-				stored = value;
-			});
-			mockFlushSessionWrites.mockRejectedValueOnce(
-				Object.assign(new Error('ENOSPC: refused'), { code: 'ENOSPC' })
-			);
-			const handler = handlers.get('sessions:setMany')!;
+			const store = backSessionsStore([
+				makeSession({ aiTabs: [{ id: 'tab-1', logs: [] }], executionQueue: [held, plain] }),
+			]);
+			mockFlushSessionWrites.mockRejectedValueOnce(errnoError('ENOSPC: refused', 'ENOSPC'));
 			expect(
-				await handler({} as any, [
-					{ ...baseSession, aiTabs: [{ id: 'tab-1', logs: [] }], executionQueue: [] },
+				await invoke('sessions:setMany', [
+					makeSession({ aiTabs: [{ id: 'tab-1', logs: [] }], executionQueue: [] }),
 				])
 			).toBe(false);
-			expect(stored[0].executionQueue).toEqual([plain]);
+			expect(store.get()[0].executionQueue).toEqual([plain]);
 		});
 
 		it('does not acknowledge an unexpected deferred write failure', async () => {
-			const error = new Error('EIO: input/output error') as NodeJS.ErrnoException;
-			error.code = 'EIO';
+			const error = errnoError('EIO: input/output error', 'EIO');
 			mockFlushSessionWrites.mockRejectedValueOnce(error);
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setMany');
-
-			await expect(handler!({} as any, [{ ...baseSession }], [])).rejects.toBe(error);
+			await expect(invoke('sessions:setMany', [makeSession()], [])).rejects.toBe(error);
 			// Written, then put back (#2199).
 			expect(mockSessionsStore.set).toHaveBeenLastCalledWith('sessions', []);
 			expect(mockFlushSessionWrites).toHaveBeenCalledOnce();
@@ -7900,10 +7370,7 @@ describe('persistence IPC handlers', () => {
 				throw new TypeError('Converting circular structure to JSON');
 			});
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setMany');
-
-			await expect(handler!({} as any, [{ ...baseSession }], [])).rejects.toThrow(
+			await expect(invoke('sessions:setMany', [makeSession()], [])).rejects.toThrow(
 				'Converting circular structure to JSON'
 			);
 		});
@@ -7915,16 +7382,6 @@ describe('persistence IPC handlers', () => {
 	// guard that stops a stale peer flush from resurrecting a closed agent
 	// (issues #1398 / #1492).
 	describe('cross-client agent lifecycle sync', () => {
-		const baseSession = {
-			id: 's1',
-			name: 'Session 1',
-			cwd: '/test',
-			projectRoot: '/test',
-			state: 'idle' as const,
-			inputMode: 'ai' as const,
-			toolType: 'claude-code',
-		};
-
 		/** The payload of the last `sessions:lifecycleSync` bridge push, if any. */
 		const lastBridgePayload = () => {
 			const calls = vi
@@ -7936,10 +7393,7 @@ describe('persistence IPC handlers', () => {
 
 		it('tells peers about an agent another client just created', async () => {
 			mockSessionsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [{ ...baseSession, id: 'from-web' }], []);
-
+			await invoke('sessions:setMany', [makeSession({ id: 'from-web' })], []);
 			expect(lastBridgePayload()).toEqual({
 				added: [expect.objectContaining({ id: 'from-web' })],
 				removedIds: [],
@@ -7947,14 +7401,11 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('sends full new agents to desktop windows and thin agents to browsers', async () => {
-			const peer = {
-				isDestroyed: () => false,
-				webContents: { id: 7, isDestroyed: () => false, send: vi.fn() },
-			};
+			const peer = makeWindow(7);
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
 			mockSessionsStore.get.mockReturnValue([]);
-			await handlers.get('sessions:setMany')!({} as any, [
-				{ ...baseSession, aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'saved' }] }] },
+			await invoke('sessions:setMany', [
+				makeSession({ aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'saved' }] }] }),
 			]);
 			expect(peer.webContents.send).toHaveBeenCalledWith(
 				SESSION_LIFECYCLE_SYNC_CHANNEL,
@@ -7971,23 +7422,19 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('keeps station pointers in desktop and browser state and out of the host roster', async () => {
-			const pointer = {
-				...baseSession,
+			const pointer = makeSession({
 				id: 'station-row',
 				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'ssh-1' },
-			};
-			const desktop = {
-				isDestroyed: () => false,
-				webContents: { id: 7, isDestroyed: () => false, send: vi.fn() },
-			};
+			});
+			const desktop = makeWindow(7);
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([desktop] as any);
 			mockSessionsStore.get.mockReturnValue([]);
-			await handlers.get('sessions:setMany')!({}, [baseSession, pointer]);
+			await invoke('sessions:setMany', [BASE_SESSION, pointer]);
 
 			expect(desktop.webContents.send).toHaveBeenCalledWith(
 				SESSION_LIFECYCLE_SYNC_CHANNEL,
 				expect.objectContaining({
-					added: [expect.objectContaining(baseSession), expect.objectContaining(pointer)],
+					added: [expect.objectContaining(BASE_SESSION), expect.objectContaining(pointer)],
 				})
 			);
 			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
@@ -8007,15 +7454,15 @@ describe('persistence IPC handlers', () => {
 				undefined,
 				'cli'
 			);
-			mockSessionsStore.get.mockReturnValue([baseSession, pointer]);
-			await expect(
-				handlers.get('sessions:getAll')!({ type: 'bridge', cli: true })
-			).resolves.toEqual([expect.objectContaining(baseSession), expect.objectContaining(pointer)]);
-			const bootstrap = handlers.get('sessions:getBootstrap')!;
+			mockSessionsStore.get.mockReturnValue([BASE_SESSION, pointer]);
+			await expect(invokeWith('sessions:getAll', { type: 'bridge', cli: true })).resolves.toEqual([
+				expect.objectContaining(BASE_SESSION),
+				expect.objectContaining(pointer),
+			]);
 			vi.useFakeTimers();
 			try {
-				const cli = bootstrap({ type: 'bridge', cli: true });
-				const browser = bootstrap({ type: 'bridge' });
+				const cli = invokeWith('sessions:getBootstrap', { type: 'bridge', cli: true });
+				const browser = invokeWith('sessions:getBootstrap', { type: 'bridge' });
 				await vi.advanceTimersByTimeAsync(5_000);
 				await expect(cli).resolves.toEqual([expect.objectContaining({ id: 's1' })]);
 				await expect(browser).resolves.toEqual([
@@ -8028,7 +7475,7 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('keeps station updates and their baselines in both browser projections only', async () => {
-			const local = { ...baseSession, createdAt: 1 };
+			const local = makeSession({ createdAt: 1 });
 			const pointer = {
 				...local,
 				id: 'station-row',
@@ -8038,7 +7485,7 @@ describe('persistence IPC handlers', () => {
 			const stationUpdate = { ...pointer, name: 'Station after' };
 			const localUpdate = { ...local, name: 'Local after' };
 			mockSessionsStore.get.mockReturnValue([local, pointer]);
-			await handlers.get('sessions:setMany')!({}, [stationUpdate, localUpdate]);
+			await invoke('sessions:setMany', [stationUpdate, localUpdate]);
 
 			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
 				SESSION_LIFECYCLE_SYNC_CHANNEL,
@@ -8082,13 +7529,12 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('omits log-only updated sessions and baselines from bridge payload even when another session is added', async () => {
-			const existing = {
-				...baseSession,
+			const existing = makeSession({
 				id: 'existing-agent',
 				aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'before' }] }],
-			};
+			});
 			mockSessionsStore.get.mockReturnValue([existing]);
-			await handlers.get('sessions:setMany')!({} as any, [
+			await invoke('sessions:setMany', [
 				{
 					...existing,
 					aiTabs: [
@@ -8101,7 +7547,7 @@ describe('persistence IPC handlers', () => {
 						},
 					],
 				},
-				{ ...baseSession, id: 'brand-new' },
+				makeSession({ id: 'brand-new' }),
 			]);
 			const payload = lastBridgePayload() as Record<string, unknown> | null;
 			expect(payload).not.toBeNull();
@@ -8111,18 +7557,17 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('ships full projected records to standard bridge clients and sparse field-only deltas to sparse-capable bridge clients', async () => {
-			const existing = {
-				...baseSession,
+			const existing = makeSession({
 				id: 'sparse-agent',
 				name: 'Before',
 				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'saved' }] }],
-			};
+			});
 			mockSessionsStore.get.mockReturnValue([existing]);
-			await handlers.get('sessions:setMany')!({} as any, [{ ...existing, name: 'After' }]);
-			const calls = vi
+			await invoke('sessions:setMany', [{ ...existing, name: 'After' }]);
+			const lastCall = vi
 				.mocked(broadcastBridgeEvent)
-				.mock.calls.filter(([channel]) => channel === SESSION_LIFECYCLE_SYNC_CHANNEL);
-			const lastCall = calls[calls.length - 1];
+				.mock.calls.filter(([channel]) => channel === SESSION_LIFECYCLE_SYNC_CHANNEL)
+				.at(-1)!;
 			const fullPayload = (lastCall[1] as Array<Record<string, unknown>>)[0] as {
 				updated?: Array<Record<string, unknown>>;
 				baselines?: Array<Record<string, unknown>>;
@@ -8143,17 +7588,13 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('skips windows the recipient filter rejects (feature windows never listen)', async () => {
-			const makeWindow = (id: number) => ({
-				isDestroyed: () => false,
-				webContents: { id, isDestroyed: () => false, send: vi.fn() },
-			});
 			const appWindow = makeWindow(7);
 			const featureWindow = makeWindow(8);
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow, featureWindow] as any);
 			setSessionLifecycleRecipientFilter((win) => win !== (featureWindow as any));
 			try {
 				mockSessionsStore.get.mockReturnValue([]);
-				await handlers.get('sessions:setMany')!({} as any, [{ ...baseSession, id: 'new' }]);
+				await invoke('sessions:setMany', [makeSession({ id: 'new' })]);
 				expect(appWindow.webContents.send).toHaveBeenCalledWith(
 					SESSION_LIFECYCLE_SYNC_CHANNEL,
 					expect.anything()
@@ -8167,28 +7608,220 @@ describe('persistence IPC handlers', () => {
 			}
 		});
 
+		it('sends sparse updated/baselines deltas to peer desktop windows too', async () => {
+			const sender = makeWindow(1);
+			const peer = makeWindow(2);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([sender, peer] as any);
+			const existing = makeSession({
+				id: 'desktop-sparse',
+				name: 'Before',
+				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'unchanged' }] }],
+			});
+			mockSessionsStore.get.mockReturnValue([existing]);
+			await invokeWith('sessions:setMany', { sender: sender.webContents }, [
+				{ ...existing, name: 'After' },
+			]);
+			expect(peer.webContents.send).toHaveBeenCalledWith(SESSION_LIFECYCLE_SYNC_CHANNEL, {
+				added: [],
+				removedIds: [],
+				updated: [{ id: 'desktop-sparse', name: 'After' }],
+				baselines: [{ id: 'desktop-sparse', name: 'Before' }],
+			});
+		});
+
+		it('filters sessions:transcriptSync with the session lifecycle recipient filter', async () => {
+			const sender = makeWindow(1);
+			const appWindow = makeWindow(2);
+			const featureWindow = makeWindow(3);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
+				sender,
+				appWindow,
+				featureWindow,
+			] as any);
+			setSessionLifecycleRecipientFilter((win) => win !== (featureWindow as any));
+			try {
+				const patch = {
+					sessionId: 's1',
+					tabId: 't1',
+					field: 'logs',
+					upserts: [],
+					removedIds: [],
+					orderIds: [],
+				};
+				await invokeWith('sessions:publishTranscript', { sender: sender.webContents }, patch);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith('sessions:transcriptSync', patch);
+				expect(featureWindow.webContents.send).not.toHaveBeenCalledWith(
+					'sessions:transcriptSync',
+					expect.anything()
+				);
+			} finally {
+				setSessionLifecycleRecipientFilter(() => true);
+			}
+		});
+
+		it('tracks transcript subscriber activity across peer windows, web/bridge clients, and Pianola', async () => {
+			const appWindow = makeWindow(10);
+			(appWindow.webContents as any).once = vi.fn();
+			const peerWindow = makeWindow(11);
+			(peerWindow.webContents as any).once = vi.fn();
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+			mockWebServer.getWebClientCount.mockReturnValue(0);
+			mockSettingsStore.get.mockReturnValue(undefined);
+			vi.mocked(hasBridgeSubscribers).mockReturnValue(false);
+
+			try {
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
+
+				// Repeated queries from the same WebContents attach only ONE destroyed listener.
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
+				expect((appWindow.webContents as any).once).toHaveBeenCalledTimes(1);
+				expect((appWindow.webContents as any).once).toHaveBeenCalledWith(
+					'destroyed',
+					expect.any(Function)
+				);
+
+				// Resumable bridge client counts as an active transcript subscriber even with 0 live sockets.
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(true);
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(false);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
+
+				// Opening a peer app window flips window 10 to active.
+				appWindow.webContents.send.mockClear();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow, peerWindow] as any);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: peerWindow.webContents })
+				).resolves.toBe(true);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				// Turning Pianola on while single-window also flips active to true.
+				appWindow.webContents.send.mockClear();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { pianola: false } : undefined
+				);
+				await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+					pianola: false,
+				});
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					false
+				);
+
+				appWindow.webContents.send.mockClear();
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { pianola: true } : undefined
+				);
+				await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+					pianola: true,
+				});
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				// Reconnecting a web client during replay grace (when hasBridgeSubscribers stays true)
+				// still notifies the renderer on both 1 -> 0 and 0 -> 1 live client transitions.
+				mockSettingsStore.get.mockReturnValue(undefined);
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+				mockWebServer.getWebClientCount.mockReturnValue(1);
+				appWindow.webContents.send.mockClear();
+				for (const listener of bridgeConnectedClientsListeners) listener(true);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				appWindow.webContents.send.mockClear();
+				mockWebServer.getWebClientCount.mockReturnValue(0);
+				for (const listener of bridgeConnectedClientsListeners) listener(false);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				appWindow.webContents.send.mockClear();
+				mockWebServer.getWebClientCount.mockReturnValue(1);
+				for (const listener of bridgeConnectedClientsListeners) listener(true);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+			} finally {
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+			}
+		});
+
+		it('notifies renderers when hasNonBridgeClients flips while overall connected web clients stay > 0', async () => {
+			vi.useFakeTimers();
+			const appWindow = makeWindow(12);
+			(appWindow.webContents as any).once = vi.fn();
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+			mockSettingsStore.get.mockReturnValue(undefined);
+			vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+			let nonBridge = false;
+			(mockWebServer as any).hasNonBridgeClients = vi.fn(() => nonBridge);
+			mockWebServer.getWebClientCount.mockReturnValue(1);
+
+			try {
+				// Register renderer while only a bridge client is connected (hasNonBridgeClients === false).
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(true);
+
+				// First legacy/CLI client joins (total clients 1 -> 2, hasNonBridgeClients false -> true).
+				appWindow.webContents.send.mockClear();
+				nonBridge = true;
+				mockWebServer.getWebClientCount.mockReturnValue(2);
+				vi.advanceTimersByTime(5_000);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				// Steady state (still true) does not re-emit.
+				appWindow.webContents.send.mockClear();
+				vi.advanceTimersByTime(5_000);
+				expect(appWindow.webContents.send).not.toHaveBeenCalled();
+
+				// Last legacy/CLI client disconnects while bridge client stays connected (true -> false).
+				nonBridge = false;
+				mockWebServer.getWebClientCount.mockReturnValue(1);
+				vi.advanceTimersByTime(5_000);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+			} finally {
+				delete (mockWebServer as any).hasNonBridgeClients;
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+				vi.useRealTimers();
+			}
+		});
+
 		it('tells peers about an agent another client just closed', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [], ['s1']);
-
+			mockSessionsStore.get.mockReturnValue([makeSession()]);
+			await invoke('sessions:setMany', [], ['s1']);
 			expect(lastBridgePayload()).toEqual({ added: [], removedIds: ['s1'] });
 		});
 
 		it('reaches every window except the one that wrote', async () => {
-			const makeWindow = (id: number) => ({
-				isDestroyed: () => false,
-				webContents: { id, isDestroyed: () => false, send: vi.fn() },
-			});
 			const sender = makeWindow(1);
 			const peer = makeWindow(2);
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([sender, peer] as any);
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			const handler = handlers.get('sessions:setMany');
-			await handler!({ sender: sender.webContents } as any, [], ['s1']);
-
+			mockSessionsStore.get.mockReturnValue([makeSession()]);
+			await invokeWith('sessions:setMany', { sender: sender.webContents }, [], ['s1']);
 			expect(sender.webContents.send).not.toHaveBeenCalled();
 			expect(peer.webContents.send).toHaveBeenCalledWith(SESSION_LIFECYCLE_SYNC_CHANNEL, {
 				added: [],
@@ -8197,102 +7830,72 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('survives a bridge call that carries no sender', async () => {
-			const peer = {
-				isDestroyed: () => false,
-				webContents: { id: 7, isDestroyed: () => false, send: vi.fn() },
-			};
+			const peer = makeWindow(7);
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-
-			const handler = handlers.get('sessions:setMany');
+			mockSessionsStore.get.mockReturnValue([makeSession()]);
 			// The web bridge dispatches with a synthetic event that has no `sender`.
-			await handler!({ senderFrame: null } as any, [], ['s1']);
-
+			await invokeWith('sessions:setMany', { senderFrame: null }, [], ['s1']);
 			expect(peer.webContents.send).toHaveBeenCalledWith(
 				SESSION_LIFECYCLE_SYNC_CHANNEL,
 				expect.objectContaining({ removedIds: ['s1'] })
 			);
 		});
 
-		it('refuses to re-add an agent a peer closed moments ago', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-			const handler = handlers.get('sessions:setMany');
-			await handler!({} as any, [], ['s1']);
-
-			// The peer's flush was already in flight, still carrying the agent.
-			mockSessionsStore.get.mockReturnValue([]);
-			await handler!({} as any, [{ ...baseSession }], []);
-
-			const merged = mockSessionsStore.set.mock.calls.at(-1)![1];
-			expect(merged).toEqual([]);
-		});
-
-		it('keeps refusing a resurrection long after the close', async () => {
-			// The client that missed the close can be away for hours - a suspended
-			// mobile browser, a laptop lid - so the guard is bounded by how many
-			// closes it remembers, never by how long ago they were.
-			vi.useFakeTimers();
+		it.each([
+			{
+				label: 'refuses to re-add an agent a peer closed moments ago',
+				channel: 'sessions:setMany',
+				advanceMs: 0,
+			},
+			{
+				label: 'keeps refusing a resurrection long after the close',
+				channel: 'sessions:setMany',
+				advanceMs: 6 * 60 * 60 * 1000,
+			},
+			{
+				label: 'blocks a resurrection arriving through the bootstrap setAll path too',
+				channel: 'sessions:setAll',
+				advanceMs: 0,
+			},
+		])('$label', async ({ channel, advanceMs }) => {
+			if (advanceMs > 0) vi.useFakeTimers();
 			try {
-				mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-				const handler = handlers.get('sessions:setMany');
-				await handler!({} as any, [], ['s1']);
-
-				vi.advanceTimersByTime(6 * 60 * 60 * 1000);
-
+				mockSessionsStore.get.mockReturnValue([makeSession()]);
+				await invoke('sessions:setMany', [], ['s1']);
+				if (advanceMs > 0) vi.advanceTimersByTime(advanceMs);
 				mockSessionsStore.get.mockReturnValue([]);
-				await handler!({} as any, [{ ...baseSession }], []);
-
-				const merged = mockSessionsStore.set.mock.calls.at(-1)![1];
-				expect(merged).toEqual([]);
+				await saveViaChannel(channel, {}, [makeSession()]);
+				expect(lastSavedSessions()).toEqual([]);
 			} finally {
-				vi.useRealTimers();
+				if (advanceMs > 0) vi.useRealTimers();
 			}
 		});
 
-		it('blocks a resurrection arriving through the bootstrap setAll path too', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession }]);
-			await handlers.get('sessions:setMany')!({} as any, [], ['s1']);
-
-			mockSessionsStore.get.mockReturnValue([]);
-			await handlers.get('sessions:setAll')!({} as any, [{ ...baseSession }]);
-
-			const merged = mockSessionsStore.set.mock.calls.at(-1)![1];
-			expect(merged).toEqual([]);
-		});
-
 		it('still accepts updates for an agent that is legitimately live', async () => {
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession, id: 'other' }]);
-			await handlers.get('sessions:setMany')!({} as any, [], ['s1']);
-
+			mockSessionsStore.get.mockReturnValue([makeSession({ id: 'other' })]);
+			await invoke('sessions:setMany', [], ['s1']);
 			// 's1' was never stored, so nothing was tombstoned and a later write
 			// naming it is an ordinary add, not a resurrection.
-			mockSessionsStore.get.mockReturnValue([{ ...baseSession, id: 'other' }]);
-			await handlers.get('sessions:setMany')!({} as any, [{ ...baseSession }], []);
-
-			const merged = mockSessionsStore.set.mock.calls.at(-1)![1];
-			expect(merged.map((sess: any) => sess.id)).toEqual(['other', 's1']);
+			mockSessionsStore.get.mockReturnValue([makeSession({ id: 'other' })]);
+			await invoke('sessions:setMany', [makeSession()], []);
+			expect(lastSavedSessions().map((s) => s.id)).toEqual(['other', 's1']);
 		});
 
 		it("preserves agents omitted from one client's opening snapshot", async () => {
 			// A client that loaded before a peer created an agent has no idea it
 			// exists; treating its absence as a close would delete a live agent.
 			mockSessionsStore.get.mockReturnValue([
-				{ ...baseSession, id: 's1' },
-				{ ...baseSession, id: 'created-elsewhere' },
+				makeSession({ id: 's1' }),
+				makeSession({ id: 'created-elsewhere' }),
 			]);
-
-			await handlers.get('sessions:setAll')!({} as any, [{ ...baseSession, id: 's1' }]);
-
-			const persisted = mockSessionsStore.set.mock.calls.at(-1)![1];
-			expect(persisted.map((session: any) => session.id)).toEqual(['s1', 'created-elsewhere']);
+			await invoke('sessions:setAll', [makeSession({ id: 's1' })]);
+			expect(lastSavedSessions().map((s) => s.id)).toEqual(['s1', 'created-elsewhere']);
 			expect(lastBridgePayload()).toBeNull();
 		});
 
 		it('reports agents a bootstrap snapshot introduces', async () => {
 			mockSessionsStore.get.mockReturnValue([]);
-
-			await handlers.get('sessions:setAll')!({} as any, [{ ...baseSession, id: 'fresh' }]);
-
+			await invoke('sessions:setAll', [makeSession({ id: 'fresh' })]);
 			expect(lastBridgePayload()).toEqual({
 				added: [expect.objectContaining({ id: 'fresh' })],
 				removedIds: [],
@@ -8306,19 +7909,13 @@ describe('persistence IPC handlers', () => {
 	// browser observed, and only the fields it changed since then land.
 	describe('web-desktop writes keep the stored AI tab inventory', () => {
 		const bridgeEvent = { type: 'bridge', senderFrame: null } as any;
-		const storedAgent = {
-			id: 's1',
+		const storedAgent = makeSession({
 			name: 'Agent',
-			cwd: '/test',
-			projectRoot: '/test',
-			state: 'idle' as const,
-			inputMode: 'ai' as const,
-			toolType: 'claude-code',
 			aiTabs: [
 				{ id: 'old', name: 'Renamed on desktop', logs: [] },
 				{ id: 'opened-while-away', name: 'New tab', logs: [] },
 			],
-		};
+		});
 		// What the browser saw before it was suspended.
 		const observedByBrowser = {
 			...storedAgent,
@@ -8332,13 +7929,8 @@ describe('persistence IPC handlers', () => {
 			'%s from a resumed browser cannot close or rename desktop tabs',
 			async (channel) => {
 				mockSessionsStore.get.mockReturnValue([storedAgent]);
-				if (channel === 'sessions:setMany') {
-					await handlers.get(channel)!(bridgeEvent, [staleBrowserCopy], [], [observedByBrowser]);
-				} else {
-					await handlers.get(channel)!(bridgeEvent, [staleBrowserCopy], [observedByBrowser]);
-				}
-
-				const [saved] = mockSessionsStore.set.mock.calls.at(-1)![1];
+				await saveViaChannel(channel, bridgeEvent, [staleBrowserCopy], [observedByBrowser]);
+				const [saved] = lastSavedSessions();
 				expect(tabsOf(saved)).toEqual([
 					['old', 'Renamed on desktop'],
 					['opened-while-away', 'New tab'],
@@ -8348,56 +7940,49 @@ describe('persistence IPC handlers', () => {
 			}
 		);
 
-		it('keeps the browser tabs of an agent the store does not hold yet', async () => {
-			mockSessionsStore.get.mockReturnValue([]);
-			await handlers.get('sessions:setMany')!(bridgeEvent, [staleBrowserCopy], []);
-
-			const [saved] = mockSessionsStore.set.mock.calls.at(-1)![1];
-			expect(tabsOf(saved)).toEqual([['old', null]]);
-		});
-
-		it('still lets a desktop window rewrite its own tabs', async () => {
-			mockSessionsStore.get.mockReturnValue([storedAgent]);
-			await handlers.get('sessions:setMany')!({} as any, [staleBrowserCopy], []);
-
-			const [saved] = mockSessionsStore.set.mock.calls.at(-1)![1];
-			expect(tabsOf(saved)).toEqual([['old', null]]);
+		it.each([
+			{
+				label: 'keeps the browser tabs of an agent the store does not hold yet',
+				initial: [],
+				event: bridgeEvent,
+			},
+			{
+				label: 'still lets a desktop window rewrite its own tabs',
+				initial: [storedAgent],
+				event: {},
+			},
+		])('$label', async ({ initial, event }) => {
+			mockSessionsStore.get.mockReturnValue(initial);
+			await invokeWith('sessions:setMany', event, [staleBrowserCopy], []);
+			expect(tabsOf(lastSavedSessions()[0])).toEqual([['old', null]]);
 		});
 	});
 
 	describe('groups:getAll', () => {
-		it('should load groups from store', async () => {
-			const mockGroups = [
-				{ id: 'group-1', name: 'Group 1' },
-				{ id: 'group-2', name: 'Group 2' },
-			];
-			mockGroupsStore.get.mockReturnValue(mockGroups);
-
-			const handler = handlers.get('groups:getAll');
-			const result = await handler!({} as any);
-
+		it.each([
+			{
+				label: 'should load groups from store',
+				groups: [
+					{ id: 'group-1', name: 'Group 1' },
+					{ id: 'group-2', name: 'Group 2' },
+				],
+			},
+			{
+				label: 'should return empty array for missing groups',
+				groups: [],
+			},
+		])('$label', async ({ groups }) => {
+			mockGroupsStore.get.mockReturnValue(groups);
+			const result = await invoke('groups:getAll');
 			expect(mockGroupsStore.get).toHaveBeenCalledWith('groups', []);
-			expect(result).toEqual(mockGroups);
-		});
-
-		it('should return empty array for missing groups', async () => {
-			mockGroupsStore.get.mockReturnValue([]);
-
-			const handler = handlers.get('groups:getAll');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual([]);
+			expect(result).toEqual(groups);
 		});
 	});
 
 	describe('groups:setAll', () => {
 		it('orders recovery reads after an accepted group deletion awaiting its backup', async () => {
 			const original = [{ id: 'last', name: 'Last group', emoji: 'G', collapsed: false }];
-			let groups = original;
-			mockGroupsStore.get.mockImplementation(() => groups);
-			mockGroupsStore.set.mockImplementation((_key, value) => {
-				groups = value;
-			});
+			backGroupsStore(original);
 			let release!: () => void;
 			let started!: () => void;
 			const backingUp = new Promise<void>((resolve) => {
@@ -8409,10 +7994,10 @@ describe('persistence IPC handlers', () => {
 					release = resolve;
 				});
 			});
-			const accepted = handlers.get('groups:setAll')!({}, [], original);
+			const accepted = invoke('groups:setAll', [], original);
 			await backingUp;
 			let readSettled = false;
-			const recovery = handlers.get('groups:getAll')!({}).then((value: unknown) => {
+			const recovery = invoke('groups:getAll').then((value: unknown) => {
 				readSettled = true;
 				return value;
 			});
@@ -8425,30 +8010,27 @@ describe('persistence IPC handlers', () => {
 			}
 			expect(await recovery).toEqual([]);
 		});
+
 		it('merges concurrent fields and preserves groups the writer never saw', async () => {
-			let groups = [{ id: 'base', name: 'Original', emoji: 'A', collapsed: false }];
-			mockGroupsStore.get.mockImplementation(() => groups);
-			mockGroupsStore.set.mockImplementation((_key, value) => {
-				groups = value;
-			});
-			const baseline = groups;
-			const handler = handlers.get('groups:setAll')!;
+			const baseline = [{ id: 'base', name: 'Original', emoji: 'A', collapsed: false }];
+			const store = backGroupsStore(baseline);
 			expect(
-				await handler(
-					{},
+				await invoke(
+					'groups:setAll',
 					[...baseline, { id: 'peer', name: 'Peer', emoji: 'P', collapsed: false }],
 					baseline
 				)
 			).toBe(true);
 			await Promise.all([
-				handler({}, [{ ...baseline[0], emoji: 'B' }], baseline),
-				handler({}, [{ ...baseline[0], name: 'Renamed' }], baseline),
+				invoke('groups:setAll', [{ ...baseline[0], emoji: 'B' }], baseline),
+				invoke('groups:setAll', [{ ...baseline[0], name: 'Renamed' }], baseline),
 			]);
-			expect(groups).toEqual([
+			expect(store.get()).toEqual([
 				{ id: 'base', name: 'Renamed', emoji: 'B', collapsed: false },
 				{ id: 'peer', name: 'Peer', emoji: 'P', collapsed: false },
 			]);
 		});
+
 		it('deletes only observed groups, promotes children, and does not resurrect peer deletions', async () => {
 			const root = { id: 'root', name: 'Root', emoji: 'R', collapsed: false };
 			const child = {
@@ -8458,27 +8040,22 @@ describe('persistence IPC handlers', () => {
 				collapsed: false,
 				parentGroupId: 'root',
 			};
-			let groups = [root, child];
-			mockGroupsStore.get.mockImplementation(() => groups);
-			mockGroupsStore.set.mockImplementation((_key, value) => {
-				groups = value;
-			});
-			const handler = handlers.get('groups:setAll')!;
-			await handler({}, [], [root]);
-			expect(groups).toEqual([{ id: 'child', name: 'Child', emoji: 'C', collapsed: false }]);
-			await handler({}, [{ ...root, name: 'Stale rename' }], [root]);
-			expect(groups).toEqual([{ id: 'child', name: 'Child', emoji: 'C', collapsed: false }]);
+			const store = backGroupsStore([root, child]);
+			await invoke('groups:setAll', [], [root]);
+			expect(store.get()).toEqual([{ id: 'child', name: 'Child', emoji: 'C', collapsed: false }]);
+			await invoke('groups:setAll', [{ ...root, name: 'Stale rename' }], [root]);
+			expect(store.get()).toEqual([{ id: 'child', name: 'Child', emoji: 'C', collapsed: false }]);
 		});
+
 		it('refuses writes without a baseline and reports disk failure', async () => {
-			const handler = handlers.get('groups:setAll')!;
-			expect(await handler({}, [])).toBe(false);
+			expect(await invoke('groups:setAll', [])).toBe(false);
 			expect(mockGroupsStore.set).not.toHaveBeenCalled();
 			mockGroupsStore.set.mockImplementation(() => {
-				throw Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+				throw errnoError('Disk full', 'ENOSPC');
 			});
-			expect(await handler({}, [{ id: 'g1', name: 'G1', emoji: 'G', collapsed: false }], [])).toBe(
-				false
-			);
+			expect(
+				await invoke('groups:setAll', [{ id: 'g1', name: 'G1', emoji: 'G', collapsed: false }], [])
+			).toBe(false);
 		});
 	});
 
@@ -8488,12 +8065,8 @@ describe('persistence IPC handlers', () => {
 				{ sessionId: 'session-1', action: 'started', timestamp: Date.now() },
 				{ sessionId: 'session-2', action: 'completed', timestamp: Date.now() },
 			];
-
 			vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ activities: mockActivities }));
-
-			const handler = handlers.get('cli:getActivity');
-			const result = await handler!({} as any);
-
+			const result = await invoke('cli:getActivity');
 			expect(app.getPath).toHaveBeenCalledWith('userData');
 			expect(fs.readFile).toHaveBeenCalledWith(
 				path.join('/mock/user/data', 'cli-activity.json'),
@@ -8502,53 +8075,37 @@ describe('persistence IPC handlers', () => {
 			expect(result).toEqual(mockActivities);
 		});
 
-		it('should return empty array when file does not exist', async () => {
-			const error = new Error('ENOENT: no such file or directory');
-			(error as any).code = 'ENOENT';
-			vi.mocked(fs.readFile).mockRejectedValue(error);
-
-			const handler = handlers.get('cli:getActivity');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual([]);
-		});
-
-		it('should return empty array for corrupted JSON', async () => {
-			vi.mocked(fs.readFile).mockResolvedValue('not valid json');
-
-			const handler = handlers.get('cli:getActivity');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual([]);
-		});
-
-		it('should return empty array when activities property is missing', async () => {
-			vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({}));
-
-			const handler = handlers.get('cli:getActivity');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual([]);
-		});
-
-		it('should return empty array for empty activities', async () => {
-			vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ activities: [] }));
-
-			const handler = handlers.get('cli:getActivity');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual([]);
+		it.each([
+			{
+				label: 'should return empty array when file does not exist',
+				setup: () =>
+					vi
+						.mocked(fs.readFile)
+						.mockRejectedValue(errnoError('ENOENT: no such file or directory', 'ENOENT')),
+			},
+			{
+				label: 'should return empty array for corrupted JSON',
+				setup: () => vi.mocked(fs.readFile).mockResolvedValue('not valid json'),
+			},
+			{
+				label: 'should return empty array when activities property is missing',
+				setup: () => vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({})),
+			},
+			{
+				label: 'should return empty array for empty activities',
+				setup: () => vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ activities: [] })),
+			},
+		])('$label', async ({ setup }) => {
+			setup();
+			expect(await invoke('cli:getActivity')).toEqual([]);
 		});
 	});
+
 	describe('multi-client observed writes', () => {
 		it.each(['sessions:setMany', 'sessions:setAll'])(
 			'keeps an ended turn clear when a stale web transcript is saved after it (%s)',
 			async (channel) => {
-				let stored: StoredSession[] = [];
-				mockSessionsStore.get.mockImplementation((key) => (key === 'sessions' ? stored : ''));
-				mockSessionsStore.set.mockImplementation((key, value) => {
-					if (key === 'sessions') stored = value;
-				});
+				const store = backSessionsStore([], '');
 				const session = (logs: LogEntry[]): StoredSession => ({
 					id: 'shared',
 					name: 'Agent',
@@ -8565,33 +8122,36 @@ describe('persistence IPC handlers', () => {
 					timestamp: 3,
 				};
 				const running = session([user, tool, thinking]);
-				const save = (event: object, update: StoredSession, baseline: StoredSession[] = []) =>
-					channel === 'sessions:setMany'
-						? handlers.get(channel)!(event, [update], [], baseline)
-						: handlers.get(channel)!(event, [update], baseline);
-				expect(await save({}, running)).toBe(true);
-				const [browserBaseline] = await handlers.get('sessions:getBootstrap')!({});
+				expect(await saveViaChannel(channel, {}, [running], [])).toBe(true);
+				const [browserBaseline] = await invoke('sessions:getBootstrap');
 				expect(browserBaseline.aiTabs[0].logs).toEqual([]);
 
 				const reply: LogEntry = { id: 'reply', source: 'stdout', text: 'Done', timestamp: 4 };
 				const ended = session(
 					cleanupExitedTabLogs([user, tool, thinking, reply], 'tab', { showThinking: 'on' })
 				);
-				expect(await save({}, ended, [running])).toBe(true);
-				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
+				expect(await saveViaChannel(channel, {}, [ended], [running])).toBe(true);
+				expect(store.get()[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
 					'prompt',
+					'tool',
 					'reply',
 				]);
-				expect(stored[0].aiTabs[0].logs[1].turnEnded).toBe(true);
+				expect(store.get()[0].aiTabs[0].logs[2].turnEnded).toBe(true);
 
 				// A browser's first hydrated snapshot can still hold cards that the owner
 				// has since cleared. Its baseline is the metadata-only bootstrap record.
 				expect(
-					await save({ type: 'bridge' }, { ...running, name: 'Renamed' }, [browserBaseline])
+					await saveViaChannel(
+						channel,
+						{ type: 'bridge' },
+						[{ ...running, name: 'Renamed' }],
+						[browserBaseline]
+					)
 				).toBe(true);
-				expect(stored[0].name).toBe('Renamed');
-				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
+				expect(store.get()[0].name).toBe('Renamed');
+				expect(store.get()[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
 					'prompt',
+					'tool',
 					'reply',
 				]);
 			}
@@ -8619,7 +8179,7 @@ describe('persistence IPC handlers', () => {
 				},
 			]);
 
-			const [restored] = await handlers.get('sessions:getAll')!({});
+			const [restored] = await invoke('sessions:getAll');
 			expect(restored.aiTabs[0].logs).toEqual(logs.filter((log) => !log.id.startsWith('resent-')));
 			expect(restored.aiTabs[1].logs).toEqual(logs);
 		});
@@ -8638,19 +8198,11 @@ describe('persistence IPC handlers', () => {
 					aiTabs: [{ id: 'one', logs: [], inputValue: 'look', stagedImages: [pasted] }],
 					executionQueue: [{ id: 'queued', type: 'message', text: 'look', images: [pasted] }],
 				};
-				let stored: StoredSession[] = [];
-				mockSessionsStore.get.mockImplementation((key) => (key === 'sessions' ? stored : ''));
-				mockSessionsStore.set.mockImplementation((key, value) => {
-					if (key === 'sessions') stored = value;
-				});
-				const save = (sessions: unknown[], baselines: unknown[]) =>
-					channel === 'sessions:setMany'
-						? handlers.get(channel)!({}, sessions, [], baselines)
-						: handlers.get(channel)!({}, sessions, baselines);
+				const store = backSessionsStore([], '');
 
 				try {
-					await save([drafted], []);
-					expect(stored[0].aiTabs[0].stagedImages?.[0]).toMatch(/^maestro-image:\/\//);
+					await saveViaChannel(channel, {}, [drafted], []);
+					expect(store.get()[0].aiTabs[0].stagedImages?.[0]).toMatch(/^maestro-image:\/\//);
 
 					const sent = {
 						...drafted,
@@ -8664,15 +8216,15 @@ describe('persistence IPC handlers', () => {
 						],
 						executionQueue: [],
 					};
-					await save([sent], [drafted]);
-
-					expect(stored[0].aiTabs[0].stagedImages).toEqual([]);
-					expect(stored[0].executionQueue).toEqual([]);
+					await saveViaChannel(channel, {}, [sent], [drafted]);
+					expect(store.get()[0].aiTabs[0].stagedImages).toEqual([]);
+					expect(store.get()[0].executionQueue).toEqual([]);
 				} finally {
 					__resetImageStoreCacheForTests();
 				}
 			}
 		);
+
 		it('broadcasts merged host state instead of stale fields from a remote save', async () => {
 			const baseline = {
 				id: 'shared',
@@ -8685,7 +8237,8 @@ describe('persistence IPC handlers', () => {
 			mockSessionsStore.get.mockReturnValue([{ ...baseline, name: 'Host renamed', state: 'busy' }]);
 			mockWebServer.getWebClientCount.mockReturnValue(1);
 			const cwd = path.join('synthetic', 'after');
-			await handlers.get('sessions:setMany')!(
+			await invokeWith(
+				'sessions:setMany',
 				{ type: 'bridge' },
 				[{ ...baseline, name: 'Stale client rename', inputMode: 'terminal', cwd }],
 				[],
@@ -8704,6 +8257,7 @@ describe('persistence IPC handlers', () => {
 				expect.objectContaining({ name: 'Host renamed', inputMode: 'ai', cwd })
 			);
 		});
+
 		it.each(['sessions:setMany', 'sessions:setAll'])(
 			'retains host transcript, new tabs, consumed queue and read-state across stale %s',
 			async (channel) => {
@@ -8723,42 +8277,37 @@ describe('persistence IPC handlers', () => {
 					],
 					executionQueue: [{ id: 'accepted', type: 'message', text: 'already running' }],
 				};
-				let stored: StoredSession[] = [
-					{
-						...baseline,
-						aiTabs: [
-							{
-								...baseline.aiTabs[0],
-								logs: [
-									{ id: 'log', text: 'finished' },
-									{ id: 'reply', text: 'host response' },
-								],
-								hasUnread: false,
-							},
-							{ id: 'host-new-tab', logs: [] },
-						],
-						executionQueue: [],
-					},
-				];
-				mockSessionsStore.get.mockImplementation((key) =>
-					key === 'sessions' ? stored : 'host-focus'
+				const store = backSessionsStore(
+					[
+						{
+							...baseline,
+							aiTabs: [
+								{
+									...baseline.aiTabs[0],
+									logs: [
+										{ id: 'log', text: 'finished' },
+										{ id: 'reply', text: 'host response' },
+									],
+									hasUnread: false,
+								},
+								{ id: 'host-new-tab', logs: [] },
+							],
+							executionQueue: [],
+						},
+					],
+					'host-focus'
 				);
-				mockSessionsStore.set.mockImplementation((key, value) => {
-					if (key === 'sessions') stored = value;
-				});
 				const stale = {
 					...baseline,
 					name: 'Renamed remotely',
 					activeTabId: 'other',
 					aiTabs: [{ ...baseline.aiTabs[0], inputValue: 'client draft' }],
 				};
-				if (channel === 'sessions:setMany')
-					await handlers.get(channel)!({ type: 'bridge' }, [stale], [], [baseline]);
-				else await handlers.get(channel)!({ type: 'bridge' }, [stale], [baseline]);
-				expect(stored[0].name).toBe('Renamed remotely');
-				expect(stored[0].executionQueue).toEqual([]);
-				expect(stored[0].activeTabId).toBe('one');
-				expect(stored[0].aiTabs).toEqual([
+				await saveViaChannel(channel, { type: 'bridge' }, [stale], [baseline]);
+				expect(store.get()[0].name).toBe('Renamed remotely');
+				expect(store.get()[0].executionQueue).toEqual([]);
+				expect(store.get()[0].activeTabId).toBe('one');
+				expect(store.get()[0].aiTabs).toEqual([
 					{
 						...baseline.aiTabs[0],
 						logs: [
@@ -8771,6 +8320,7 @@ describe('persistence IPC handlers', () => {
 				]);
 			}
 		);
+
 		it('merges simultaneous queue additions without resurrecting a consumed item or closed tab', async () => {
 			const baseline = {
 				id: 'shared',
@@ -8783,18 +8333,15 @@ describe('persistence IPC handlers', () => {
 				],
 				executionQueue: [{ id: 'consumed', type: 'message' }],
 			};
-			let stored: StoredSession[] = [
+			const store = backSessionsStore([
 				{
 					...baseline,
 					aiTabs: [baseline.aiTabs[1]],
 					executionQueue: [{ id: 'host-item', type: 'message' }],
 				},
-			];
-			mockSessionsStore.get.mockImplementation(() => stored);
-			mockSessionsStore.set.mockImplementation((_key, value) => {
-				stored = value;
-			});
-			await handlers.get('sessions:setMany')!(
+			]);
+			await invokeWith(
+				'sessions:setMany',
 				{ type: 'bridge' },
 				[
 					{
@@ -8805,18 +8352,20 @@ describe('persistence IPC handlers', () => {
 				[],
 				[baseline]
 			);
-			expect(stored[0].executionQueue.map((item: { id: string }) => item.id)).toEqual([
+			expect(store.get()[0].executionQueue.map((item: { id: string }) => item.id)).toEqual([
 				'host-item',
 				'client-item',
 			]);
-			expect(stored[0].aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['open']);
+			expect(store.get()[0].aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['open']);
 		});
+
 		it('does not erase host-only credentials omitted from masked bootstrap and save', async () => {
 			const baseline = { id: 'shared', name: 'Before', toolType: 'claude-code', cwd: '/host' };
 			mockSessionsStore.get.mockReturnValue([
 				{ ...baseline, customEnvVars: { API_KEY: 'host-only' }, remoteEnv: { TOKEN: 'private' } },
 			]);
-			await handlers.get('sessions:setMany')!(
+			await invokeWith(
+				'sessions:setMany',
 				{ type: 'bridge' },
 				[{ ...baseline, name: 'After' }],
 				[],
@@ -8829,10 +8378,135 @@ describe('persistence IPC handlers', () => {
 				remoteEnv: { TOKEN: 'private' },
 			});
 		});
+
 		it('remote navigation never replaces the host pointer', async () => {
-			await handlers.get('sessions:setActiveSessionId')!({}, 'host-agent');
-			await handlers.get('sessions:setActiveSessionId')!({ type: 'bridge' }, 'remote-agent');
-			expect(await handlers.get('sessions:getActiveSessionId')!({})).toBe('host-agent');
+			await invoke('sessions:setActiveSessionId', 'host-agent');
+			await invokeWith('sessions:setActiveSessionId', { type: 'bridge' }, 'remote-agent');
+			expect(await invoke('sessions:getActiveSessionId')).toBe('host-agent');
+		});
+
+		it('handles sparse remote save rescheduling a snoozed AI tab alongside a log update on another tab', async () => {
+			const stored = {
+				id: 'shared-snooze',
+				name: 'Agent',
+				toolType: 'claude-code',
+				cwd: '/host',
+				aiTabs: [
+					{
+						id: 'tab-open',
+						logs: [{ id: 'h1', timestamp: 100, source: 'ai', text: 'hello' }],
+					},
+				],
+				snoozedTabs: [
+					{
+						id: 'snz-1',
+						type: 'ai',
+						wakeAt: 1000,
+						tab: {
+							id: 'tab-snoozed',
+							name: 'Snoozed Tab',
+							logs: [{ id: 's1', timestamp: 50, source: 'ai', text: 'kept' }],
+						},
+					},
+				],
+			};
+			const store = backSessionsStore([stored]);
+			const sparseUpdate = {
+				id: 'shared-snooze',
+				aiTabs: [
+					{
+						id: 'tab-open',
+						logs: [
+							{ id: 'h1', timestamp: 100, source: 'ai', text: 'hello' },
+							{ id: 'cmd-1', timestamp: 200, source: 'user', shellCommand: '!ls' },
+						],
+						__sparseRow: true,
+					},
+				],
+				snoozedTabs: [
+					{
+						id: 'snz-1',
+						type: 'ai',
+						wakeAt: 5000,
+						__sparseRow: true,
+					},
+				],
+			};
+			const sparseBaseline = {
+				id: 'shared-snooze',
+				aiTabs: [
+					{
+						id: 'tab-open',
+						logs: [{ id: 'h1', timestamp: 100, source: 'ai', text: 'hello' }],
+						__sparseRow: true,
+					},
+				],
+				snoozedTabs: [
+					{
+						id: 'snz-1',
+						type: 'ai',
+						wakeAt: 1000,
+						__sparseRow: true,
+					},
+				],
+			};
+
+			await invokeWith(
+				'sessions:setMany',
+				{ type: 'bridge' },
+				[sparseUpdate],
+				[],
+				[sparseBaseline]
+			);
+
+			const persisted = store.get()[0];
+			expect(persisted.snoozedTabs).toEqual([
+				{
+					id: 'snz-1',
+					type: 'ai',
+					wakeAt: 5000,
+					tab: {
+						id: 'tab-snoozed',
+						name: 'Snoozed Tab',
+						logs: [{ id: 's1', timestamp: 50, source: 'ai', text: 'kept' }],
+					},
+				},
+			]);
+			expect(persisted.aiTabs[0].logs.map((l: { id: string }) => l.id)).toEqual(['h1', 'cmd-1']);
+		});
+
+		it('preserves first imported transcript in a sparse remote save when agentSessionId is already bound on host', async () => {
+			const stored = {
+				id: 'bound-import',
+				name: 'Agent',
+				toolType: 'claude-code',
+				cwd: '/host',
+				aiTabs: [{ id: 'tab-1', agentSessionId: 'ext-cli-99', logs: [] }],
+			};
+			const store = backSessionsStore([stored]);
+			const importedLogs = [
+				{ id: 'imp-1', timestamp: 100, source: 'user', text: 'imported prompt' },
+				{ id: 'imp-2', timestamp: 200, source: 'ai', text: 'imported reply' },
+			];
+			const sparseUpdate = {
+				id: 'bound-import',
+				aiTabs: [{ id: 'tab-1', logs: importedLogs, __sparseRow: true }],
+			};
+			const sparseBaseline = {
+				id: 'bound-import',
+				aiTabs: [{ id: 'tab-1', logs: [], __sparseRow: true }],
+			};
+
+			await invokeWith(
+				'sessions:setMany',
+				{ type: 'bridge' },
+				[sparseUpdate],
+				[],
+				[sparseBaseline]
+			);
+
+			expect(store.get()[0].aiTabs[0].logs).toEqual(importedLogs);
+			expect(store.get()[0].aiTabs[0].agentSessionId).toBe('ext-cli-99');
 		});
 	});
 });

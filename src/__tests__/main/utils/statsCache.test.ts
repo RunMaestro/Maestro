@@ -46,17 +46,7 @@ vi.mock('electron', () => ({
 }));
 
 // Mock fs/promises for file operations
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		access: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		realpath: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 // The global cache is saved through the atomic temp-file + rename writer.
 vi.mock('../../../main/utils/atomic-json-store', () => ({

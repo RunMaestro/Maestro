@@ -7,6 +7,7 @@ import { execFileNoThrow } from '../../../utils/execFile';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
 import { captureException } from '../../../utils/sentry';
+import { formatCount } from '../../../../shared/formatters';
 import type {
 	ActiveContribution,
 	CompletedContribution,
@@ -20,6 +21,7 @@ import {
 	writeState,
 	broadcastSymphonyUpdate,
 	isContributionClone,
+	recordCompletedContributionStats,
 	SymphonyHandlerDependencies,
 } from './shared';
 
@@ -79,9 +81,6 @@ async function postPRComment(
 				? `${minutes}m ${seconds}s`
 				: `${seconds}s`;
 
-	// Format token counts with commas
-	const formatNumber = (n: number) => n.toLocaleString('en-US');
-
 	// Build the comment body
 	const commentBody = `## Symphony Contribution Summary
 
@@ -90,9 +89,9 @@ This pull request was created using [Maestro Symphony](https://runmaestro.ai/sym
 ### Contribution Stats
 | Metric | Value |
 |--------|-------|
-| Input Tokens | ${formatNumber(stats.inputTokens)} |
-| Output Tokens | ${formatNumber(stats.outputTokens)} |
-| Total Tokens | ${formatNumber(stats.inputTokens + stats.outputTokens)} |
+| Input Tokens | ${formatCount(stats.inputTokens)} |
+| Output Tokens | ${formatCount(stats.outputTokens)} |
+| Total Tokens | ${formatCount(stats.inputTokens + stats.outputTokens)} |
 | Estimated Cost | $${stats.estimatedCost.toFixed(2)} |
 | Time Spent | ${timeStr} |
 | Documents Processed | ${stats.documentsProcessed} |
@@ -375,58 +374,7 @@ export function registerLifecycleHandlers({
 
 				// Update state
 				state.active.splice(contributionIndex, 1);
-				state.history.push(completed);
-
-				// Update stats
-				state.stats.totalContributions += 1;
-				state.stats.totalDocumentsProcessed += completed.documentsProcessed;
-				state.stats.totalTasksCompleted += completed.tasksCompleted;
-				state.stats.totalTokensUsed +=
-					completed.tokenUsage.inputTokens + completed.tokenUsage.outputTokens;
-				state.stats.totalTimeSpent += completed.timeSpent;
-				state.stats.estimatedCostDonated += completed.tokenUsage.totalCost;
-
-				if (!state.stats.repositoriesContributed.includes(contribution.repoSlug)) {
-					state.stats.repositoriesContributed.push(contribution.repoSlug);
-				}
-
-				state.stats.lastContributionAt = completed.completedAt;
-				if (!state.stats.firstContributionAt) {
-					state.stats.firstContributionAt = completed.completedAt;
-				}
-
-				// Update streak by week (check if last contribution was this week or last week)
-				const getWeekNumber = (date: Date): string => {
-					const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
-					const dayNum = d.getUTCDay() || 7;
-					d.setUTCDate(d.getUTCDate() + 4 - dayNum);
-					const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-					const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-					return `${d.getUTCFullYear()}-W${weekNo}`;
-				};
-				const currentWeek = getWeekNumber(new Date());
-				const lastWeek = state.stats.lastContributionDate;
-				if (lastWeek) {
-					// Calculate previous week
-					const oneWeekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-					const previousWeek = getWeekNumber(oneWeekAgo);
-					if (lastWeek === previousWeek || lastWeek === currentWeek) {
-						// Only increment if this is a new week (not same week contribution)
-						if (lastWeek !== currentWeek) {
-							state.stats.currentStreak += 1;
-						}
-						// If same week, streak stays the same (already counted this week)
-					} else {
-						// Gap of more than one week, reset streak
-						state.stats.currentStreak = 1;
-					}
-				} else {
-					state.stats.currentStreak = 1;
-				}
-				state.stats.lastContributionDate = currentWeek;
-				if (state.stats.currentStreak > state.stats.longestStreak) {
-					state.stats.longestStreak = state.stats.currentStreak;
-				}
+				recordCompletedContributionStats(state, completed);
 
 				await writeState(app, state);
 

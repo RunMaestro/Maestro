@@ -10,10 +10,11 @@
  * drawn as a sliver.
  */
 
-import { memo, useMemo, useState, type MouseEvent } from 'react';
+import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
 import { ChartTooltip } from '../widgets';
 import { DONUT_CHART, describeDonutArc } from './chartUtils';
+import { useBarChartFocus } from './useBarChartFocus';
 
 export interface DonutSliceDatum {
 	key: string;
@@ -42,9 +43,6 @@ export const DistributionDonut = memo(function DistributionDonut({
 	ariaLabel,
 	testId,
 }: DistributionDonutProps) {
-	const [hovered, setHovered] = useState<string | null>(null);
-	const [anchor, setAnchor] = useState<{ x: number; y: number } | null>(null);
-
 	const { visible, total } = useMemo(() => {
 		const nonZero = slices.filter((slice) => slice.value > 0);
 		const sum = nonZero.reduce((acc, slice) => acc + slice.value, 0);
@@ -60,17 +58,9 @@ export const DistributionDonut = memo(function DistributionDonut({
 
 	const { size, outerRadius, innerRadius, hoverExpansion, centerLabelWidth } = DONUT_CHART;
 	const center = size / 2;
-	const hoveredSlice = visible.find((slice) => slice.key === hovered) ?? null;
-
-	const enter = (key: string, event: MouseEvent) => {
-		setHovered(key);
-		setAnchor({ x: event.clientX, y: event.clientY });
-	};
-	const move = (event: MouseEvent) => setAnchor({ x: event.clientX, y: event.clientY });
-	const leave = () => {
-		setHovered(null);
-		setAnchor(null);
-	};
+	const { activeIndex, anchor, barProps } = useBarChartFocus(visible.length);
+	const hoveredSlice = activeIndex !== null ? (visible[activeIndex] ?? null) : null;
+	const hovered = hoveredSlice?.key ?? null;
 
 	return (
 		<div className="flex flex-wrap items-center justify-center gap-8" data-testid={testId}>
@@ -84,7 +74,7 @@ export const DistributionDonut = memo(function DistributionDonut({
 						.map((slice) => `${slice.label} ${slice.percentage.toFixed(1)}%`)
 						.join(', ')}`}
 				>
-					{visible.map((slice) => (
+					{visible.map((slice, index) => (
 						<path
 							key={slice.key}
 							d={describeDonutArc(
@@ -98,9 +88,7 @@ export const DistributionDonut = memo(function DistributionDonut({
 							fill={slice.color}
 							opacity={hovered === null || hovered === slice.key ? 1 : 0.5}
 							style={{ transition: 'd 0.5s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.2s ease' }}
-							onMouseEnter={(event) => enter(slice.key, event)}
-							onMouseMove={move}
-							onMouseLeave={leave}
+							{...barProps(index)}
 							data-testid={`donut-slice-${slice.key}`}
 						/>
 					))}
@@ -123,13 +111,11 @@ export const DistributionDonut = memo(function DistributionDonut({
 
 			{/* The legend carries every value in text, so nothing here is hover-only. */}
 			<div className="flex flex-col gap-3" role="list" aria-label="Chart legend">
-				{visible.map((slice) => (
+				{visible.map((slice, index) => (
 					<div
 						key={slice.key}
 						className="flex items-center gap-3"
-						onMouseEnter={(event) => enter(slice.key, event)}
-						onMouseMove={move}
-						onMouseLeave={leave}
+						{...barProps(index)}
 						role="listitem"
 						aria-label={`${slice.label}: ${slice.percentage.toFixed(1)}%, ${formatValue(slice.value)}`}
 					>

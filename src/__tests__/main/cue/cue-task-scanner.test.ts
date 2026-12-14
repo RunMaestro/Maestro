@@ -26,69 +26,16 @@ const mockPromisesReadFile = vi.fn((...args: unknown[]) =>
 	Promise.resolve(mockReadFileSync(...args))
 );
 const mockPromisesStat = vi.fn((targetPath: unknown) => Promise.resolve(mockStatSync(targetPath)));
-let nextMockFd = 100;
-const openSyncFds = new Map<number, { targetPath: unknown; data: Buffer | null; offset: number }>();
-vi.mock('fs', () => {
-	const mod = {
+vi.mock('fs', async () =>
+	(await import('../../helpers/mockFs')).createFdBackedFsMock({
 		readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
 		readdirSync: (...args: unknown[]) => mockReaddirSync(...args),
 		statSync: (targetPath: unknown) => mockStatSync(targetPath),
-		openSync: (targetPath: unknown) => {
-			const fd = nextMockFd++;
-			openSyncFds.set(fd, { targetPath, data: null, offset: 0 });
-			return fd;
-		},
-		fstatSync: (fd: number) => {
-			const entry = openSyncFds.get(fd);
-			if (!entry) throw Object.assign(new Error('EBADF'), { code: 'EBADF' });
-			return mockStatSync(entry.targetPath);
-		},
-		readSync: (fd: number, buffer: Buffer, offset: number, length: number) => {
-			const entry = openSyncFds.get(fd);
-			if (!entry) throw Object.assign(new Error('EBADF'), { code: 'EBADF' });
-			if (entry.data === null) {
-				const raw = mockReadFileSync(entry.targetPath, 'utf-8');
-				entry.data = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf-8');
-			}
-			const remaining = entry.data.length - entry.offset;
-			if (remaining <= 0) return 0;
-			const toCopy = Math.min(length, remaining);
-			entry.data.copy(buffer, offset, entry.offset, entry.offset + toCopy);
-			entry.offset += toCopy;
-			return toCopy;
-		},
-		closeSync: (fd: number) => {
-			openSyncFds.delete(fd);
-		},
-		existsSync: () => false,
-		promises: {
-			readdir: (...args: unknown[]) => mockPromisesReaddir(...args),
-			readFile: (...args: unknown[]) => mockPromisesReadFile(...args),
-			stat: (targetPath: unknown) => mockPromisesStat(targetPath),
-			open: async (targetPath: unknown) => {
-				let data: Buffer | null = null;
-				let offset = 0;
-				return {
-					stat: () => mockPromisesStat(targetPath),
-					read: async (buffer: Buffer, bufOffset: number, length: number) => {
-						if (data === null) {
-							const raw = await mockPromisesReadFile(targetPath, 'utf-8');
-							data = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf-8');
-						}
-						const remaining = data.length - offset;
-						if (remaining <= 0) return { bytesRead: 0, buffer };
-						const toCopy = Math.min(length, remaining);
-						data.copy(buffer, bufOffset, offset, offset + toCopy);
-						offset += toCopy;
-						return { bytesRead: toCopy, buffer };
-					},
-					close: async () => {},
-				};
-			},
-		},
-	};
-	return { ...mod, default: mod };
-});
+		promisesReaddir: (...args: unknown[]) => mockPromisesReaddir(...args),
+		promisesReadFile: (...args: unknown[]) => mockPromisesReadFile(...args),
+		promisesStat: (targetPath: unknown) => mockPromisesStat(targetPath),
+	})
+);
 
 // Mock picomatch. `scan` (used to find a glob's static folder) stays real.
 vi.mock('picomatch', async () => {

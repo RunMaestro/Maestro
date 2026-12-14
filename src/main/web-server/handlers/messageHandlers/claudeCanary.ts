@@ -7,6 +7,7 @@
  */
 
 import { getClaudeTuiCanary } from '../../../agents/claude-tui-canary';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /** Handle claude_canary_status - the last canary result, if any. */
@@ -48,3 +49,8 @@ export async function handleClaudeCanaryRun(
 		requestId: message.requestId,
 	});
 }
+
+export const CLAUDE_CANARY_HANDLERS: Record<string, MessageHandlerFn> = {
+	claude_canary_status: handleClaudeCanaryStatus,
+	claude_canary_run: handleClaudeCanaryRun,
+};

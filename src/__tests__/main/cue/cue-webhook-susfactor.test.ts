@@ -350,8 +350,37 @@ describe('webhook trigger source SusFactor gate', () => {
 		source.stop();
 	});
 
-	it('honors susfactor_fail_mode: closed from settings when 0DIN is down or unconfigured', async () => {
+	it('runs the event unscreened and records why when SusFactor is not connected, even under fail_mode: closed', async () => {
+		// The token is valid but its 0DIN account has no SusFactor access.
+		fetchWithTimeout.mockImplementation(async (url: string) =>
+			url === TOKEN_URL
+				? jsonResponse({ token: 'jwt-123', expires_in: 900 })
+				: jsonResponse({ error: 'insufficient claims' }, 403)
+		);
+		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' } as CueConfig['settings']);
+		const source = createCueWebhookTriggerSource(ctx)!;
+		source.start();
+
+		await deliver('hook', JSON.stringify(prBody()));
+		await settle();
+		expect(emit).toHaveBeenCalledTimes(1);
+		expect(emit.mock.calls[0][0].payload.susfactorUnscreened).toBe('access-denied');
+
 		delete process.env.ODIN_API_TOKEN;
+		resetSusFactorTokenCache();
+		await deliver('hook', JSON.stringify(prBody({ action: 'edited' })));
+		await settle();
+		expect(emit).toHaveBeenCalledTimes(2);
+		expect(emit.mock.calls[1][0].payload.susfactorUnscreened).toBe('missing-token');
+		source.stop();
+	});
+
+	it('honors susfactor_fail_mode: closed when a connected 0DIN returns no score', async () => {
+		fetchWithTimeout.mockImplementation(async (url: string) =>
+			url === TOKEN_URL
+				? jsonResponse({ token: 'jwt-123', expires_in: 900 })
+				: jsonResponse({ score: null })
+		);
 		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' } as CueConfig['settings']);
 		const source = createCueWebhookTriggerSource(ctx)!;
 		source.start();

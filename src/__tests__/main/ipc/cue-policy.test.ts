@@ -5,23 +5,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ipcMain } from 'electron';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createIpcMainHarness } from '../../helpers/mockElectron';
 
-type IpcHandler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
-
-const { invokeHandlers } = vi.hoisted(() => ({
-	invokeHandlers: new Map<string, IpcHandler>(),
-}));
-
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, handler: IpcHandler) => {
-			invokeHandlers.set(channel, handler);
-		},
-	},
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import {
 	CUE_POLICY_DESKTOP_ONLY_CHANNELS,
@@ -45,12 +35,15 @@ import {
 import type { MessageHandlerContext } from '../../../main/web-server/handlers/messageHandlers/types';
 import type { WebClient, WebClientMessage } from '../../../main/web-server/types';
 
+const ipc = createIpcMainHarness(ipcMain);
+const invokeHandlers = ipc.handlers;
+
 let tmpDir: string;
 let policyService: CuePolicyService;
 let disposeService: () => Promise<void>;
 
 beforeEach(async () => {
-	invokeHandlers.clear();
+	ipc.clear();
 	__resetDesktopOnlyChannelsForTests();
 	tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cue-policy-ipc-')));
 	const runtime = await createCuePolicyServiceForDataDir({

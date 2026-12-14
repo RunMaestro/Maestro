@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	WindowBounds,
 	WindowHighlightDropZonePayload,
@@ -64,6 +65,16 @@ export function createWindowsApi() {
 			toWindowId: string
 		): Promise<{ moved: boolean; error?: string }> =>
 			ipcRenderer.invoke('windows:moveSession', sessionId, fromWindowId, toWindowId),
+
+		/**
+		 * Atomically move multiple agents into one destination window in a single
+		 * IPC round-trip and registry broadcast.
+		 */
+		moveSessions: (
+			moves: Array<{ sessionId: string; fromWindowId: string }>,
+			toWindowId: string
+		): Promise<{ moved: boolean; movedIds: string[]; error?: string }> =>
+			ipcRenderer.invoke('windows:moveSessions', moves, toWindowId),
 
 		/**
 		 * Bring a window to the foreground.
@@ -129,13 +140,8 @@ export function createWindowsApi() {
 		 * @param callback - Invoked with the change payload on every broadcast
 		 * @returns An unsubscribe function
 		 */
-		onSessionMoved: (callback: (payload: WindowSessionMovedPayload) => void): (() => void) => {
-			const handler = (_event: unknown, payload: WindowSessionMovedPayload) => callback(payload);
-			ipcRenderer.on('windows:sessionMoved', handler);
-			return () => {
-				ipcRenderer.removeListener('windows:sessionMoved', handler);
-			};
-		},
+		onSessionMoved: (callback: (payload: WindowSessionMovedPayload) => void): (() => void) =>
+			subscribeIpc('windows:sessionMoved', callback),
 
 		/**
 		 * Toggle the drop-zone highlight on a target window's tab bar while a tab is
@@ -157,14 +163,7 @@ export function createWindowsApi() {
 		 */
 		onHighlightDropZone: (
 			callback: (payload: WindowHighlightDropZonePayload) => void
-		): (() => void) => {
-			const handler = (_event: unknown, payload: WindowHighlightDropZonePayload) =>
-				callback(payload);
-			ipcRenderer.on('windows:highlightDropZone', handler);
-			return () => {
-				ipcRenderer.removeListener('windows:highlightDropZone', handler);
-			};
-		},
+		): (() => void) => subscribeIpc('windows:highlightDropZone', callback),
 
 		/**
 		 * Subscribe to a remote window verb (`maestro-cli window`). Main sends it
@@ -173,12 +172,7 @@ export function createWindowsApi() {
 		 */
 		onRemoteCommand: (
 			callback: (request: WindowCommandRequest, responseChannel: string) => void
-		): (() => void) => {
-			const handler = (_event: unknown, request: WindowCommandRequest, responseChannel: string) =>
-				callback(request, responseChannel);
-			ipcRenderer.on('remote:windowCommand', handler);
-			return () => ipcRenderer.removeListener('remote:windowCommand', handler);
-		},
+		): (() => void) => subscribeIpc('remote:windowCommand', callback),
 
 		sendRemoteCommandResponse: (responseChannel: string, result: WindowCommandResult): void => {
 			ipcRenderer.send(responseChannel, result);

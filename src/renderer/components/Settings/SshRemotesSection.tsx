@@ -50,6 +50,8 @@ import { SshRemediationNotice } from './SshRemediationNotice';
 import { ConfirmModal } from '../ConfirmModal';
 import { stopRemoteHostFromWindow } from '../../services/agentLift';
 import { logger } from '../../utils/logger';
+import { EmptyStateArt } from '../ui/EmptyStatePlaceholder';
+import { PATRON_ART } from '../../constants/patronArt';
 
 /** What each confirmation says, so a person knows what goes before anything does. */
 export function stopHostConfirmMessage(name: string): string {
@@ -633,10 +635,7 @@ export function SshRemotesSection({ theme }: SshRemotesSectionProps) {
 							className="p-4 rounded border border-dashed text-center mb-3"
 							style={{ borderColor: theme.colors.border }}
 						>
-							<Server
-								className="w-8 h-8 mx-auto mb-2 opacity-30"
-								style={{ color: theme.colors.textDim }}
-							/>
+							<EmptyStateArt src={PATRON_ART.ssh} size="sm" className="mx-auto mb-2" />
 							<p className="text-sm" style={{ color: theme.colors.textDim }}>
 								No SSH remotes configured
 							</p>

@@ -1,15 +1,13 @@
 import { useMemo, type ComponentType } from 'react';
 import type { Theme } from '../../../../types';
-import { ChartErrorBoundary } from '../../ChartErrorBoundary';
 import { ClaudePlanUsage } from '../../ClaudePlanUsage';
 import { CodexPlanUsage } from '../../CodexPlanUsage';
 import type { PlanUsagePanelProps } from '../../quota/PlanUsagePanel';
 import { DashboardSection } from '../components';
 import type { SectionId } from '../sections';
-import type { SectionNavigationProps } from './types';
 import { DashboardTabPanel } from './DashboardTabPanel';
 
-interface ProviderQuotaUsageViewProps extends SectionNavigationProps {
+interface ProviderQuotaUsageViewProps {
 	provider: 'anthropic' | 'codex';
 	theme: Theme;
 	/**
@@ -54,9 +52,6 @@ const PROVIDER_CONFIG: Record<
 export function ProviderQuotaUsageView({
 	provider,
 	theme,
-	focusedSection,
-	setSectionRef,
-	handleSectionKeyDown,
 	onShowAccountAgents,
 }: ProviderQuotaUsageViewProps) {
 	const { viewMode, sectionId, chartName, toolType, Component } = PROVIDER_CONFIG[provider];
@@ -70,22 +65,14 @@ export function ProviderQuotaUsageView({
 
 	return (
 		<DashboardTabPanel viewMode={viewMode}>
-			<DashboardSection
-				sectionId={sectionId}
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
-			>
-				<ChartErrorBoundary theme={theme} chartName={chartName}>
-					{/*
-					 * `refreshHotkey` claims Cmd/Ctrl+R for this panel's Refresh. It is
-					 * opt-in rather than automatic because only the panel the user is
-					 * LOOKING at may answer the chord, and this view renders exactly one
-					 * provider at a time - which is what makes the claim unambiguous here.
-					 */}
-					<Component theme={theme} refreshHotkey onShowAccountAgents={showAccountAgents} />
-				</ChartErrorBoundary>
+			<DashboardSection sectionId={sectionId} chartName={chartName}>
+				{/*
+				 * `refreshHotkey` claims Cmd/Ctrl+R for this panel's Refresh. It is
+				 * opt-in rather than automatic because only the panel the user is
+				 * LOOKING at may answer the chord, and this view renders exactly one
+				 * provider at a time - which is what makes the claim unambiguous here.
+				 */}
+				<Component theme={theme} refreshHotkey onShowAccountAgents={showAccountAgents} />
 			</DashboardSection>
 		</DashboardTabPanel>
 	);

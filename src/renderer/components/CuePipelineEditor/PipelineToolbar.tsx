@@ -1,6 +1,6 @@
 /**
- * PipelineToolbar - Toolbar with trigger/agent drawer toggles, pipeline selector,
- * settings toggle, save/discard buttons, and validation error bar.
+ * PipelineToolbar - Toolbar with trigger/agent drawer toggles, the safety-check
+ * chip, pipeline selector, save/discard buttons, and validation error bar.
  */
 
 import React from 'react';
@@ -9,7 +9,7 @@ import type { Theme } from '../../types';
 import type { CuePipeline } from '../../../shared/cue-pipeline-types';
 import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import { PipelineSelector } from './PipelineSelector';
-import { PolicyDiagnosticBar } from './PolicyDiagnosticBar';
+import { PolicyDiagnosticChip } from './PolicyDiagnosticChip';
 import type { PipelineAgentScope } from './utils/pipelineMembership';
 
 export interface PipelineToolbarProps {
@@ -96,7 +96,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 				className="flex items-center justify-between px-4 py-2 border-b shrink-0"
 				style={{ borderColor: theme.colors.border }}
 			>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-1 min-w-0 items-center gap-2">
 					<button
 						onClick={() => !isAllPipelinesView && setTriggerDrawerOpen((v) => !v)}
 						disabled={isAllPipelinesView}
@@ -114,6 +114,18 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 						<Zap size={12} />
 						Triggers
 					</button>
+					{/* Safety-check summary: a chip here, never a second banner */}
+					<PolicyDiagnosticChip
+						theme={theme}
+						violations={policyViolations}
+						checking={policyChecking}
+						error={policyError}
+						onRetry={onRetryPolicyCheck}
+						onSelectNode={onSelectPolicyNode}
+						onApplySafeFix={onApplyPolicySafeFix}
+						canApplySafeFix={canApplyPolicySafeFix}
+						onReviewElevated={onReviewPolicyElevated}
+					/>
 				</div>
 				<div className="flex items-center gap-2">
 					{/* Breadcrumb: a pipeline opened from an agent-narrowed view
@@ -167,7 +179,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 						</button>
 					)}
 				</div>
-				<div className="flex items-center gap-2">
+				<div className="flex flex-1 min-w-0 items-center justify-end gap-2">
 					<button
 						onClick={() => !isAllPipelinesView && setAgentDrawerOpen((v) => !v)}
 						disabled={isAllPipelinesView}
@@ -273,19 +285,6 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 					</button>
 				</div>
 			</div>
-
-			{/* Policy diagnostics bar */}
-			<PolicyDiagnosticBar
-				theme={theme}
-				violations={policyViolations}
-				checking={policyChecking}
-				error={policyError}
-				onRetry={onRetryPolicyCheck}
-				onSelectNode={onSelectPolicyNode}
-				onApplySafeFix={onApplyPolicySafeFix}
-				canApplySafeFix={canApplyPolicySafeFix}
-				onReviewElevated={onReviewPolicyElevated}
-			/>
 
 			{/* Validation errors */}
 			{validationErrors.length > 0 && (

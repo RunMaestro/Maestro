@@ -12,17 +12,11 @@ import type { ExecResult } from '../../../main/utils/execFile';
 const mockExecFile = vi.fn();
 
 // Mock child_process module using vi.mock with dynamic import
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		default: {
-			...actual,
-			execFile: mockExecFile,
-		},
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		execFile: mockExecFile,
-	};
-});
+	})
+);
 
 // Mock util.promisify to return our mock function wrapped in a promise
 vi.mock('util', async (importOriginal) => {

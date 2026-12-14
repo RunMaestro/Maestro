@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { X, Music, RefreshCw } from 'lucide-react';
+import { Modal } from '../ui/Modal';
 import type { Theme } from '../../types';
 import type { PianolaRule } from '../../../shared/pianola/types';
 import { readPianolaOwnerIdentity } from '../../../shared/pianola/owner-identity';
@@ -9,7 +9,6 @@ import type {
 	PianolaSuggestionsFile,
 	PianolaSuggestionReview,
 } from '../../../shared/pianola/storage';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { notifyToast } from '../../stores/notificationStore';
 import { logger } from '../../utils/logger';
@@ -50,8 +49,6 @@ export interface PianolaModalProps {
  * files the CLI watcher uses, via the gated `window.maestro.pianola` bridge.
  */
 export function PianolaModal({ theme, onClose }: PianolaModalProps) {
-	useModalLayer(MODAL_PRIORITIES.PIANOLA_MODAL, 'Pianola', onClose);
-
 	const [tab, setTab] = useState<PianolaTab>('decisions');
 	const [rules, setRules] = useState<PianolaRule[]>([]);
 	const [decisions, setDecisions] = useState<PianolaDecisionRecord[]>([]);
@@ -221,26 +218,23 @@ export function PianolaModal({ theme, onClose }: PianolaModalProps) {
 		[decisions]
 	);
 
-	return createPortal(
-		<div
-			className="fixed inset-0 flex items-center justify-center select-none"
-			style={{ zIndex: MODAL_PRIORITIES.PIANOLA_MODAL }}
-			onClick={(e) => {
-				if (e.target === e.currentTarget) onClose();
-			}}
-		>
-			<div className="absolute inset-0 bg-black/50" />
-
-			<div
-				className="relative rounded-xl shadow-2xl flex flex-col"
-				style={{
-					width: '92vw',
-					maxWidth: 980,
-					height: '86vh',
-					maxHeight: 920,
-					backgroundColor: theme.colors.bgMain,
-					border: `1px solid ${theme.colors.border}`,
-				}}
+	return (
+		<>
+			<Modal
+				theme={theme}
+				title="Pianola"
+				priority={MODAL_PRIORITIES.PIANOLA_MODAL}
+				onClose={onClose}
+				closeOnBackdropClick
+				portal
+				zIndex={MODAL_PRIORITIES.PIANOLA_MODAL}
+				width={980}
+				maxWidthCss="92vw"
+				maxHeight="min(86vh, 920px)"
+				surfaceColor="bgMain"
+				showHeader={false}
+				cardClassName="rounded-xl h-[86vh] select-none"
+				contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
 			>
 				{/* Header */}
 				<div
@@ -372,7 +366,7 @@ export function PianolaModal({ theme, onClose }: PianolaModalProps) {
 					</code>
 					. Every decision it makes, here or from the CLI, is recorded above.
 				</div>
-			</div>
+			</Modal>
 
 			{/* Rule editor (create or edit) */}
 			{(creating || editing) && (
@@ -387,7 +381,6 @@ export function PianolaModal({ theme, onClose }: PianolaModalProps) {
 					onSave={handleSaveRule}
 				/>
 			)}
-		</div>,
-		document.body
+		</>
 	);
 }

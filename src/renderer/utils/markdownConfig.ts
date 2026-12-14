@@ -411,7 +411,7 @@ export function applyReadableTextTransforms(
 }
 
 /** The text content of a hast node (its text descendants, in order). */
-function hastText(node: unknown): string {
+export function hastText(node: unknown): string {
 	if (!node || typeof node !== 'object') return '';
 	const { type, value, children } = node as { type?: string; value?: unknown; children?: unknown };
 	if (type === 'text' && typeof value === 'string') return value;
@@ -606,7 +606,6 @@ export function createMarkdownComponents(options: MarkdownComponentsOptions): Pa
  * Scoped prose styles for inline wizard preview surfaces.
  * Keeps rendering style definitions centralized for:
  * - InlineWizard/DocumentGenerationView
- * - InlineWizard/StreamingDocumentPreview
  */
 export function generateInlineWizardPreviewProseStyles(
 	theme: Theme,

@@ -15,7 +15,7 @@ import { Play, CheckSquare, ListChecks, Target, Clock, Timer, Hourglass } from '
 import type { Theme } from '../../types';
 import type { StatsTimeRange, AutoRunSession } from '../../../shared/stats-types';
 import { formatCalendarDay, formatDurationHuman, formatNumber } from '../../../shared/formatters';
-import { ChartTooltip, StatCardGrid } from '../widgets';
+import { StatCardGrid } from '../widgets';
 import type { StatCardDatum } from '../widgets';
 import {
 	computeAutoRunMetrics,
@@ -26,8 +26,13 @@ import {
 import { DashboardPanelState } from './DashboardPanelState';
 import { buildAutoRunSummary } from './footerSummary';
 import { usePublishFooterSummary } from './useFooterSummary';
-import { useBarChartFocus } from './useBarChartFocus';
 import { useAutoRunSessions } from './useAutoRunSessions';
+import {
+	ChartCard,
+	VerticalBarChart,
+	type VerticalBarAxisTick,
+	type VerticalBarItem,
+} from './primitives';
 
 interface AutoRunStatsProps {
 	/** Current time range for filtering */
@@ -56,8 +61,28 @@ export const AutoRunStats = memo(function AutoRunStats({ timeRange, theme }: Aut
 		[sessions, timeRange]
 	);
 	const maxCount = useMemo(() => getAutoRunChartMax(tasksByDate), [tasksByDate]);
-	const { activeIndex, anchor, containerProps, barProps } = useBarChartFocus(tasksByDate.length);
-	const active = activeIndex !== null ? tasksByDate[activeIndex] : null;
+	const barItems = useMemo<VerticalBarItem[]>(
+		() =>
+			tasksByDate.map((day) => ({
+				key: day.date,
+				segments: [{ value: day.successCount, color: theme.colors.accent }],
+				testId: `task-bar-${day.date}`,
+			})),
+		[tasksByDate, theme.colors.accent]
+	);
+	const axisTicks = useMemo<VerticalBarAxisTick[]>(() => {
+		if (tasksByDate.length === 0) return [];
+		const ticks: VerticalBarAxisTick[] = [{ label: formatCalendarDay(tasksByDate[0].date) }];
+		if (tasksByDate.length > 2) {
+			ticks.push({
+				label: formatCalendarDay(tasksByDate[Math.floor(tasksByDate.length / 2)].date),
+			});
+		}
+		if (tasksByDate.length > 1) {
+			ticks.push({ label: formatCalendarDay(tasksByDate[tasksByDate.length - 1].date) });
+		}
+		return ticks;
+	}, [tasksByDate]);
 
 	usePublishFooterSummary(
 		'autorun',
@@ -144,89 +169,44 @@ export const AutoRunStats = memo(function AutoRunStats({ timeRange, theme }: Aut
 						<StatCardGrid theme={theme} cards={cards} />
 					</div>
 
-					<div
-						className="p-4 rounded-lg"
-						style={{ backgroundColor: theme.colors.bgMain }}
-						data-testid="autorun-tasks-chart"
+					<ChartCard
+						theme={theme}
+						title="Tasks Completed Over Time"
+						headerClassName="flex flex-wrap items-center justify-between gap-2 mb-4"
+						empty={maxCount <= 0}
+						emptyMessage="No finished document runs in this time range"
+						emptyHeight={128}
+						testId="autorun-tasks-chart"
 					>
-						<h3 className="text-sm font-medium mb-4" style={{ color: theme.colors.textMain }}>
-							Tasks Completed Over Time
-						</h3>
-
-						{maxCount > 0 ? (
-							<>
-								<div
-									{...containerProps}
-									className="flex items-end gap-px h-32 outline-none rounded focus-visible:ring-2"
-									role="group"
-									aria-label={`Tasks completed per day, ${tasksByDate.length} days`}
-									data-testid="autorun-tasks-bars"
-								>
-									{tasksByDate.map((day, i) => {
-										// Bar height tracks tasks completed, the chart's titular
-										// metric; the faint backing bar is tasks attempted.
-										const height = (day.successCount / maxCount) * 100;
-										const isActive = activeIndex === i;
-										return (
-											<div
-												key={day.date}
-												{...barProps(i)}
-												className="relative flex-1 h-full flex flex-col justify-end cursor-default"
-												style={{ minWidth: 1 }}
-												data-testid={`task-bar-${day.date}`}
-											>
-												<div
-													className="w-full rounded-t transition-all duration-200"
-													style={{
-														height: `${day.successCount > 0 ? Math.max(height, 2) : 0}%`,
-														backgroundColor: theme.colors.accent,
-														opacity: isActive ? 1 : 0.75,
-													}}
-												/>
+						<VerticalBarChart
+							items={barItems}
+							theme={theme}
+							ariaLabel={`Tasks completed per day, ${tasksByDate.length} days`}
+							maxValue={maxCount}
+							height={128}
+							gapClassName="gap-px"
+							minBarPct={2}
+							axisTicks={axisTicks}
+							axisClassName="mt-2 text-xs"
+							barsTestId="autorun-tasks-bars"
+							tooltipTestId="task-bar-tooltip"
+							describeBar={(idx) => describeDay(tasksByDate[idx])}
+							renderTooltip={(idx) => {
+								const active = tasksByDate[idx];
+								return (
+									<>
+										<div className="font-medium mb-1">{formatCalendarDay(active.date)}</div>
+										<div style={{ color: theme.colors.textDim }}>
+											<div>{formatNumber(active.successCount)} tasks done</div>
+											<div>
+												of {formatNumber(active.count)} attempted ({successPercent(active)}%)
 											</div>
-										);
-									})}
-								</div>
-								<div
-									className="flex justify-between mt-2 text-xs"
-									style={{ color: theme.colors.textDim }}
-									aria-hidden="true"
-								>
-									<span>{formatCalendarDay(tasksByDate[0].date)}</span>
-									{tasksByDate.length > 2 && (
-										<span>
-											{formatCalendarDay(tasksByDate[Math.floor(tasksByDate.length / 2)].date)}
-										</span>
-									)}
-									{tasksByDate.length > 1 && (
-										<span>{formatCalendarDay(tasksByDate[tasksByDate.length - 1].date)}</span>
-									)}
-								</div>
-							</>
-						) : (
-							<div
-								className="h-32 flex items-center justify-center text-sm"
-								style={{ color: theme.colors.textDim }}
-							>
-								No finished document runs in this time range
-							</div>
-						)}
-
-						<span className="sr-only" aria-live="polite">
-							{active ? describeDay(active) : ''}
-						</span>
-						{active && (
-							<ChartTooltip anchor={anchor} theme={theme} testId="task-bar-tooltip">
-								<div className="font-medium mb-1">{formatCalendarDay(active.date)}</div>
-								<div style={{ color: theme.colors.textDim }}>
-									<div>{formatNumber(active.successCount)} tasks done</div>
-									<div>
-										of {formatNumber(active.count)} attempted ({successPercent(active)}%)
-									</div>
-								</div>
-							</ChartTooltip>
-						)}
-					</div>
+										</div>
+									</>
+								);
+							}}
+						/>
+					</ChartCard>
 				</div>
 			</DashboardPanelState>
 		</div>

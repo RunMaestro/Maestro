@@ -14,9 +14,12 @@
  * deps.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { useUIStore } from '../../stores/uiStore';
+import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../ui/useViewportBreakpoint';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { updateSessionWith } from '../../stores/sessionStore';
 import { focusAiTabInSession, getTabDisplayName } from '../../utils/tabHelpers';
@@ -116,6 +119,23 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 	);
 	const sessionCount = useSessionStore((s) => s.sessions.length);
 	const showStarredSessionsSection = useSettingsStore((s) => s.showStarredSessionsSection);
+	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	const prevSidebarOpenRef = useRef(leftSidebarOpen);
+	// On web-desktop, defer scanning all closed/named sessions off the critical
+	// cold-boot path (500ms+ host disk scan) until 3s after mount, or immediately
+	// if a phone user actively opens the drawer after initial collapse.
+	const [webBootReady, setWebBootReady] = useState(() => !isWebDesktop());
+	useEffect(() => {
+		const openedByUser = leftSidebarOpen && !prevSidebarOpenRef.current;
+		prevSidebarOpenRef.current = leftSidebarOpen;
+		if (webBootReady) return;
+		if (openedByUser && isPhoneLayout()) {
+			setWebBootReady(true);
+			return;
+		}
+		const timer = setTimeout(() => setWebBootReady(true), 3000);
+		return () => clearTimeout(timer);
+	}, [webBootReady, leftSidebarOpen]);
 	// Pianola survives in the store while its Encore flag is off; a star inside it
 	// must not resurface the hidden agent in the Starred section (or in the
 	// Cmd+[ / Cmd+] order that shares this list).
@@ -159,8 +179,9 @@ export function useStarredItems(deps: UseStarredItemsDeps): UseStarredItemsRetur
 	// (so unstarring removes the row immediately instead of leaving a stale
 	// closed twin behind).
 	useEffect(() => {
+		if (!webBootReady) return;
 		void loadStarredNamedSessions();
-	}, [loadStarredNamedSessions, sessionCount]);
+	}, [loadStarredNamedSessions, sessionCount, webBootReady]);
 	useEffect(
 		() => onStarredSessionsChanged(() => void loadStarredNamedSessions()),
 		[loadStarredNamedSessions]

@@ -15,6 +15,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+vi.unmock('../../../main/utils/logger');
+
 vi.mock('../../../main/cue/cue-engine-lock', () => ({
 	acquireCueEngineLock: () => ({ acquired: true }),
 	releaseCueEngineLock: () => {},

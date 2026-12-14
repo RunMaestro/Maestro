@@ -110,6 +110,7 @@ describe('update_session_config', () => {
 		codexTransport: 'app-server',
 		harnessControlMode: 'native',
 		bookmarked: true,
+		sessionKind: 'conversation',
 	};
 
 	it('applies every allowlisted key it is sent on its own, or says why not', async () => {
@@ -448,6 +449,8 @@ function recordingClient(
 		tabs?: string[];
 		send?: (agentId: string, tabId: string, input: TurnInput) => ClientResult<TurnSendReceipt>;
 		launch?: () => ClientResult<void>;
+		/** False: a client with no `tabs.deleteMessage`, as an older host has. */
+		deleteMessage?: boolean;
 	} = {}
 ) {
 	const calls: Array<{ method: string; args: unknown[] }> = [];
@@ -473,6 +476,15 @@ function recordingClient(
 				created += 1;
 				return ok({ tabId: `new-${created}` });
 			},
+			...(options.deleteMessage === false
+				? {}
+				: {
+						deleteMessage: async (agentId: string, tabId: string, messageId: string) => {
+							note('tabs.deleteMessage', agentId, tabId, messageId);
+							if (agentId !== 'a1') return fail('not-found', `No agent ${agentId}.`);
+							return ok({ removedIds: [messageId, `${messageId}-reply`] });
+						},
+					}),
 		},
 		turns: {
 			send: async (agentId: string, tabId: string, input: TurnInput) => {
@@ -548,6 +560,24 @@ describe('configure_auto_run', () => {
 				],
 			},
 		]);
+	});
+
+	it('passes the task selection mode and auto-resume fields on to the launch', async () => {
+		const host = recordingClient();
+		await host.handle({
+			...base,
+			launch: true,
+			taskSelectionMode: 'document',
+			autoResumeOnError: false,
+			autoResumeAfterMin: 5,
+			maxAutoResumes: 2,
+		});
+		expect(host.named('autoRun.launch')[0].args[1]).toMatchObject({
+			taskSelectionMode: 'document',
+			autoResumeOnError: false,
+			autoResumeAfterMin: 5,
+			maxAutoResumes: 2,
+		});
 	});
 
 	it('refuses to configure without launching, since a host has no panel to fill', async () => {
@@ -1048,6 +1078,54 @@ describe('delete_history_entry and update_history_entry', () => {
 	});
 });
 
+describe('delete_message', () => {
+	const request = { type: 'delete_message', sessionId: 'a1', tabId: 't1', messageId: 'm1' };
+
+	it('deletes the message and answers the ids it took out of the tab', async () => {
+		const host = recordingClient();
+		expect(await host.handle(request)).toEqual({
+			type: 'delete_message_result',
+			success: true,
+			sessionId: 'a1',
+			tabId: 't1',
+			removedIds: ['m1', 'm1-reply'],
+		});
+		expect(host.named('tabs.deleteMessage').map((call) => call.args)).toEqual([['a1', 't1', 'm1']]);
+	});
+
+	it('answers an unknown agent as a failure with the reason', async () => {
+		const host = recordingClient();
+		expect(await host.handle({ ...request, sessionId: 'nobody' })).toMatchObject({
+			type: 'delete_message_result',
+			success: false,
+			error: expect.stringContaining('No agent nobody.'),
+		});
+	});
+
+	it.each([
+		['sessionId', 'Deleting a message requires a sessionId'],
+		['tabId', 'Deleting a message requires a tabId'],
+		['messageId', 'Deleting a message requires a messageId'],
+	])('refuses a request with no %s and deletes nothing', async (field, error) => {
+		const host = recordingClient();
+		expect(await host.handle({ ...request, [field]: '  ' })).toEqual({
+			type: 'delete_message_result',
+			success: false,
+			error,
+		});
+		expect(host.named('tabs.deleteMessage')).toEqual([]);
+	});
+
+	it('refuses on a client that cannot delete a message, rather than answering success', async () => {
+		const host = recordingClient({ deleteMessage: false });
+		expect(await host.handle(request)).toEqual({
+			type: 'delete_message_result',
+			success: false,
+			error: 'This host cannot delete a message.',
+		});
+	});
+});
+
 describe('live tab state and the host queue', () => {
 	const stored = {
 		id: 'a1',
@@ -1320,5 +1398,62 @@ describe('live tab state and the host queue', () => {
 			found: false,
 		});
 		expect(setPausedCalls).toEqual([]);
+	});
+
+	it('returns raw projected sessions on get_sessions and delegates versioning/ifNoneMatchVersion to server transport', async () => {
+		const { client } = hostClient();
+		const handle = createRequestHandler(client);
+		const first = (await handle({ type: 'get_sessions' })) as {
+			type: string;
+			sessions?: unknown[];
+			version?: string;
+			unchanged?: boolean;
+		};
+		expect(first.type).toBe('sessions_list');
+		expect(Array.isArray(first.sessions)).toBe(true);
+		expect(first.version).toBeUndefined();
+		expect(first.unchanged).toBeUndefined();
+
+		const second = (await handle({
+			type: 'get_sessions',
+			ifNoneMatchVersion: 'some-version',
+		})) as {
+			type: string;
+			sessions?: unknown[];
+			version?: string;
+			unchanged?: boolean;
+		};
+		expect(second.type).toBe('sessions_list');
+		expect(second.sessions).toEqual(first.sessions);
+		expect(second.version).toBeUndefined();
+		expect(second.unchanged).toBeUndefined();
+	});
+
+	it('returns all non-empty agent queues in one list_queue call when sessionId is omitted', async () => {
+		const { client } = hostClient();
+		(client.turns.queue as any).list = async (agentId: string) =>
+			agentId === 'a1'
+				? ok([
+						{
+							itemId: 'q1',
+							tabId: 't1',
+							queuedAt: 1000,
+							kind: 'message',
+							text: 'queued prompt',
+							paused: false,
+						},
+					])
+				: ok([]);
+		const handle = createRequestHandler(client);
+		const reply = (await handle({ type: 'list_queue', inlineImages: true })) as {
+			type: string;
+			success: boolean;
+			queues: Array<{ sessionId: string; items: unknown[] }>;
+		};
+		expect(reply.type).toBe('list_queue_result');
+		expect(reply.success).toBe(true);
+		expect(reply.queues).toHaveLength(1);
+		expect(reply.queues[0].sessionId).toBe('a1');
+		expect(reply.queues[0].items.length).toBeGreaterThan(0);
 	});
 });

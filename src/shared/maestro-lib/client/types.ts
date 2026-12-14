@@ -107,9 +107,11 @@ export type ClientMethod =
 	| 'tabs.transcript'
 	| 'tabs.closed'
 	| 'tabs.reopen'
+	| 'tabs.deleteMessage'
 	| 'turns.send'
 	| 'turns.interrupt'
 	| 'turns.queue.list'
+	| 'turns.queue.listAll'
 	| 'turns.queue.remove'
 	| 'turns.queue.setPaused'
 	| 'turns.queue.merge'
@@ -229,6 +231,8 @@ export interface AgentCreateInput {
 	autoRunFolderPath?: string;
 	nudgeMessage?: string;
 	newSessionMessage?: string;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = quick project thread. */
+	sessionKind?: 'agent' | 'conversation';
 }
 
 /**
@@ -344,6 +348,8 @@ export interface AgentPatch {
 	codexTransport?: CodexTransport | null;
 	/** Optional native protocol mode. `current` and `null` are stored as unset. */
 	harnessControlMode?: HarnessControlMode | null;
+	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
+	sessionKind?: 'agent' | 'conversation' | null;
 }
 
 export type AgentPatchField = keyof AgentPatch;
@@ -464,6 +470,17 @@ export interface TabsApi {
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	star(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	update(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
+	/**
+	 * Delete the message the person sent as transcript entry `messageId`, with the reply that
+	 * followed it, from the tab and from the agent's provider session, so the agent forgets it too.
+	 * The removed ids are named on the tab record (`AITabRecord.deletedEntryIds`), so every client
+	 * drops them. A host that cannot answers `unsupported`.
+	 */
+	deleteMessage?(
+		agentId: string,
+		tabId: string,
+		messageId: string
+	): Promise<ClientResult<{ removedIds: string[] }>>;
 	/** CH-5. The tab's transcript as the host persisted it, oldest first. */
 	transcript(
 		agentId: string,
@@ -840,6 +857,11 @@ export interface TurnsApi {
 	): Promise<ClientResult<{ stopped: boolean; stoppedItemIds?: string[] }>>;
 	readonly queue: {
 		list(agentId: string): Promise<ClientResult<QueuedTurn[]>>;
+		/**
+		 * Read every agent's waiting queue in a single `list_queue` RPC. Agents with empty
+		 * queues may be omitted from the returned map. Optional for mocks and older clients.
+		 */
+		listAll?(): Promise<ClientResult<Record<string, QueuedTurn[]>>>;
 		remove(agentId: string, itemId: string): Promise<ClientResult<{ removed: boolean }>>;
 		/**
 		 * Hold a waiting message (it keeps its place, nothing starts it) or release it: the queued

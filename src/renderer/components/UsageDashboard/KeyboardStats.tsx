@@ -34,13 +34,13 @@ import { formatCalendarDay, formatNumber } from '../../../shared/formatters';
 import { fillDaySeries } from '../../../shared/daySeries';
 import { usageReadWindow } from '../../../shared/usageDashboardReads';
 import { ShortcutKeys } from '../ui/ShortcutHint';
-import { ChartTooltip, StatCardGrid } from '../widgets';
+import { StatCardGrid } from '../widgets';
 import type { StatCardDatum } from '../widgets';
 import { buildShortcutsSummary } from './footerSummary';
 import { usePublishFooterSummary } from './useFooterSummary';
 import { DashboardPanelState } from './DashboardPanelState';
-import { useBarChartFocus } from './useBarChartFocus';
 import { useDashboardResource } from './useDashboardResource';
+import { VerticalBarChart, type VerticalBarItem } from './primitives';
 
 interface KeyboardStatsProps {
 	timeRange: StatsTimeRange;
@@ -134,64 +134,49 @@ export function buildContinuousSeries(
 }
 
 function DailyBarChart({ series, theme }: { series: ShortcutUsageDay[]; theme: Theme }) {
-	const maxCount = useMemo(() => Math.max(1, ...series.map((d) => d.count)), [series]);
-	const { activeIndex, anchor, containerProps, barProps } = useBarChartFocus(series.length);
-	const active = activeIndex !== null ? series[activeIndex] : null;
-	const describe = (entry: ShortcutUsageDay) =>
-		`${formatCalendarDay(entry.date)}: ${formatNumber(entry.count)} shortcut${entry.count === 1 ? '' : 's'}`;
+	const items = useMemo<VerticalBarItem[]>(
+		() =>
+			series.map((entry) => ({
+				key: entry.date,
+				segments: [{ value: entry.count, color: theme.colors.accent }],
+				testId: `shortcut-day-${entry.date}`,
+			})),
+		[series, theme.colors.accent]
+	);
+	const describe = (idx: number) => {
+		const entry = series[idx];
+		return `${formatCalendarDay(entry.date)}: ${formatNumber(entry.count)} shortcut${entry.count === 1 ? '' : 's'}`;
+	};
 
 	return (
-		<div className="relative">
-			<div
-				{...containerProps}
-				className="flex items-stretch gap-px outline-none rounded focus-visible:ring-2"
-				style={{ height: 160 }}
-				role="group"
-				aria-label={`Shortcut firings per day, ${series.length} days`}
-				data-testid="shortcut-daily-bars"
-			>
-				{series.map((entry, index) => {
-					const heightPct = (entry.count / maxCount) * 100;
-					const isActive = activeIndex === index;
-					return (
-						<div
-							key={entry.date}
-							{...barProps(index)}
-							className="relative flex-1 flex flex-col justify-end cursor-default"
-							style={{ minWidth: 0, height: '100%' }}
-							data-testid={`shortcut-day-${entry.date}`}
-						>
-							<div
-								className="w-full rounded-t transition-all duration-200"
-								style={{
-									height: `${entry.count > 0 ? Math.max(heightPct, 2) : 0}%`,
-									backgroundColor: isActive ? theme.colors.accent : `${theme.colors.accent}60`,
-								}}
-							/>
+		<VerticalBarChart
+			items={items}
+			theme={theme}
+			ariaLabel={`Shortcut firings per day, ${series.length} days`}
+			height={160}
+			gapClassName="gap-px"
+			minBarPct={2}
+			inactiveOpacity={0.38}
+			axisTicks={[
+				{ label: series[0] ? formatCalendarDay(series[0].date) : '' },
+				{ label: series.length > 1 ? formatCalendarDay(series[series.length - 1].date) : '' },
+			]}
+			axisClassName="mt-2 text-2xs"
+			barsTestId="shortcut-daily-bars"
+			tooltipTestId="shortcut-day-tooltip"
+			describeBar={describe}
+			renderTooltip={(idx) => {
+				const active = series[idx];
+				return (
+					<>
+						<div className="font-medium">{formatCalendarDay(active.date)}</div>
+						<div style={{ color: theme.colors.textDim }}>
+							{formatNumber(active.count)} shortcut{active.count === 1 ? '' : 's'}
 						</div>
-					);
-				})}
-			</div>
-			<div
-				className="flex justify-between mt-2 text-2xs"
-				style={{ color: theme.colors.textDim }}
-				aria-hidden="true"
-			>
-				<span>{series[0] ? formatCalendarDay(series[0].date) : ''}</span>
-				<span>{series.length > 1 ? formatCalendarDay(series[series.length - 1].date) : ''}</span>
-			</div>
-			<span className="sr-only" aria-live="polite">
-				{active ? describe(active) : ''}
-			</span>
-			{active && (
-				<ChartTooltip anchor={anchor} theme={theme} testId="shortcut-day-tooltip">
-					<div className="font-medium">{formatCalendarDay(active.date)}</div>
-					<div style={{ color: theme.colors.textDim }}>
-						{formatNumber(active.count)} shortcut{active.count === 1 ? '' : 's'}
-					</div>
-				</ChartTooltip>
-			)}
-		</div>
+					</>
+				);
+			}}
+		/>
 	);
 }
 

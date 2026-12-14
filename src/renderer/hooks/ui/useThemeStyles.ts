@@ -189,6 +189,8 @@ export interface UseThemeStylesDeps {
 	themeMode: ThemeMode;
 	/** Surface gloss level, published as `<html data-gloss>`. */
 	glossLevel: GlossLevel;
+	/** Whether the Studio Encore Feature is on, published as `<html data-studio>`. Absent means off. */
+	studio?: boolean;
 }
 
 /**
@@ -252,11 +254,13 @@ export interface UseThemeStylesReturn {
  *
  *   data-theme-mode = 'light' | 'dark' | 'vibe'
  *   data-gloss      = the `themeGloss` setting
+ *   data-studio     = present while the Studio Encore Feature is on
  *
- * Both are written together on purpose. The gloss rules in index.css opt out
- * entirely on light themes, so a build that sets one attribute from here and
- * the other from a stray effect elsewhere can render a light theme with a dark
- * theme's highlights for a frame, and nothing in a diff shows it. If you need a
+ * They are written together on purpose. The gloss rules in index.css opt out
+ * entirely on light themes, and the Studio rules in studio.css key off the
+ * theme mode too, so a build that sets one attribute from here and another
+ * from a stray effect elsewhere can render a light theme with a dark theme's
+ * highlights for a frame, and nothing in a diff shows it. If you need a
  * new theme-driven attribute, add it here rather than starting a second writer.
  *
  * This hook also handles the scrollbar fade-on-idle animation by toggling
@@ -267,7 +271,7 @@ export interface UseThemeStylesReturn {
  * @returns Empty object (all functionality via side effects)
  */
 export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
-	const { themeColors, themeMode, glossLevel } = deps;
+	const { themeColors, themeMode, glossLevel, studio } = deps;
 
 	// Set CSS variables for theme colors. App-wide scrollbar styling in
 	// index.css references these via var(--scrollbar-*) so every scrollable
@@ -351,15 +355,21 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 		themeMode,
 	]);
 
-	// Publish the theme mode and the gloss level as attributes. Kept in one
-	// effect so the pair is always written in the same commit: the gloss rules
-	// key off both, and updating them out of step paints a light theme with dark
-	// highlights until the second effect catches up.
+	// Publish the theme mode, the gloss level, and the Studio switch as
+	// attributes. Kept in one effect so they are always written in the same
+	// commit: the gloss and Studio rules key off the theme mode, and updating
+	// them out of step paints a light theme with dark highlights until the
+	// second effect catches up.
 	useEffect(() => {
 		const root = document.documentElement;
 		root.dataset.themeMode = themeMode;
 		root.dataset.gloss = glossLevel;
-	}, [themeMode, glossLevel]);
+		if (studio) {
+			root.dataset.studio = '';
+		} else {
+			delete root.dataset.studio;
+		}
+	}, [themeMode, glossLevel, studio]);
 
 	// Add scroll listeners to highlight scrollbars during active scrolling
 	// Uses passive listener and batched RAF updates to avoid blocking scroll

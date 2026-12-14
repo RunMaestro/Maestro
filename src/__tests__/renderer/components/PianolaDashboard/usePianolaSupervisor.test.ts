@@ -14,7 +14,6 @@ import { captureException } from '../../../../renderer/utils/sentry';
 import { loadAllSettings, useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
 vi.mock('../../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
-vi.mock('../../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
 	let resolve!: (v: T) => void;

@@ -78,6 +78,14 @@ import {
 	type RemoteTokenUsageRequest,
 } from './remote-breakdowns';
 
+import {
+	emitTokenUsageObserved,
+	registerTokenUsageRefresher,
+	setRemoteCountStatus,
+	type RemoteCountAgent,
+} from './token-usage-events';
+import { loadFirstUsedMs } from '../lifetime-usage/first-used';
+
 const LOG_CONTEXT = '[TokenUsageAccessor]';
 
 /** How long collected breakdowns stay fresh in memory before a re-collect. */
@@ -276,7 +284,12 @@ function refreshRemote(agents: readonly RemoteTokenAgent[]): Promise<RemoteEntry
 			};
 		}
 		const entry = { computedAt: Date.now(), targets, result };
-		if (generation === remoteGeneration) remoteMemo = entry;
+		if (generation === remoteGeneration) {
+			remoteMemo = entry;
+			setRemoteCountStatus(remoteCountStatusOf({ agents: [...agents], entry, refreshing: false }));
+		}
+		// Lifetime totals keep these numbers when the computer is offline later.
+		emitTokenUsageObserved(result.breakdowns, 'remote', result.remoteIds);
 		return entry;
 	})();
 	remoteInflight = pending;
@@ -328,6 +341,37 @@ async function loadRemote(force: boolean, waitForRemote: boolean): Promise<Remot
 		return { agents, entry, refreshing: !askedAbout(entry, agents) };
 	}
 	return { agents, entry: remoteMemo, refreshing: true };
+}
+
+/** An agent as the remote count status names it. */
+function countAgent(agent: RemoteTokenAgent): RemoteCountAgent {
+	return {
+		name: agent.name,
+		provider: agent.provider,
+		remoteId: agent.remoteId,
+		projectPath: agent.projectPath,
+	};
+}
+
+/**
+ * The status of a remote read, for the surfaces that do not draw the dashboard
+ * (Global Statistics): who was not counted, who was not asked yet, whether a
+ * refresh is reading. The same rules `withRemote` names them by.
+ */
+function remoteCountStatusOf(remote: RemoteRead): {
+	notCounted: RemoteCountAgent[];
+	pending: RemoteCountAgent[];
+	refreshing: boolean;
+} {
+	const asked = remote.entry?.targets ?? new Set<string>();
+	const current = new Set(remote.agents.map(remoteTargetKey));
+	return {
+		notCounted: (remote.entry?.result.notCounted ?? [])
+			.filter((agent) => current.has(remoteTargetKey(agent)))
+			.map(countAgent),
+		pending: remote.agents.filter((agent) => !asked.has(remoteTargetKey(agent))).map(countAgent),
+		refreshing: remote.refreshing,
+	};
 }
 
 /**
@@ -870,6 +914,7 @@ async function loadLocal(force: boolean): Promise<LocalCollection> {
 		const collection = await collectBreakdowns(cache);
 		await cache.persist();
 		memo = { computedAt: Date.now(), ...collection };
+		emitTokenUsageObserved(collection.breakdowns, 'local');
 		return collection;
 	})();
 	try {
@@ -882,6 +927,7 @@ async function loadLocal(force: boolean): Promise<LocalCollection> {
 /** Every breakdown a read counts: the local scan, with the remote count laid over it. */
 async function loadBreakdowns(force: boolean, waitForRemote: boolean): Promise<Collection> {
 	const [local, remote] = await Promise.all([loadLocal(force), loadRemote(force, waitForRemote)]);
+	setRemoteCountStatus(remoteCountStatusOf(remote));
 	return withRemote(local, remote);
 }
 
@@ -908,15 +954,35 @@ export async function getTokenUsageAggregate(
 	force = false,
 	options: TokenUsageReadOptions = {}
 ): Promise<TokenUsageAggregate> {
-	const { breakdowns, excluded } = await loadBreakdowns(force, options.waitForRemote === true);
+	const [{ breakdowns, excluded }, firstUsedMs] = await Promise.all([
+		loadBreakdowns(force, options.waitForRemote === true),
+		loadFirstUsedMs().catch(() => undefined),
+	]);
+	const windowed = startAtFirstUse(query, firstUsedMs);
 	// Read fresh on every call, outside the memo: stream samples land live.
-	const result = aggregate(breakdowns, query, excluded, Date.now(), loadStreamSpeed(query));
+	const result = aggregate(breakdowns, windowed, excluded, Date.now(), loadStreamSpeed(windowed));
 	logger.debug(
 		`Computed token usage: ${result.totals.sessionCount} sessions, $${result.totals.costUsd.toFixed(2)}`,
 		LOG_CONTEXT
 	);
 	return result;
 }
+
+/**
+ * A query that starts no earlier than the first use of Maestro on this computer.
+ * Lifetime totals leave out conversations last active before it, so a range
+ * (All Time included) never holds one they left out: no range can exceed them.
+ */
+function startAtFirstUse(query: TokenUsageQuery, firstUsedMs: number | undefined): TokenUsageQuery {
+	if (firstUsedMs === undefined) return query;
+	if (query.sinceMs !== undefined && query.sinceMs >= firstUsedMs) return query;
+	return { ...query, sinceMs: firstUsedMs };
+}
+
+// Lifetime totals refresh the remote count through this, without importing the accessor.
+registerTokenUsageRefresher(async (waitForRemote) => {
+	setRemoteCountStatus(remoteCountStatusOf(await loadRemote(false, waitForRemote)));
+});
 
 /** Joins and limits the session listings this machine runs for its Federation peers. */
 const peerListGate = createSessionListGate();
@@ -948,5 +1014,7 @@ export const _internal = {
 	buildSeries,
 	buildSpeed,
 	localDayKey,
+	startAtFirstUse,
+	remoteCountStatusOf,
 	COVERAGE_BY_AGENT,
 };

@@ -5,7 +5,7 @@
  * 8-method allowlist with zero coupling to plugin receipt workers.
  */
 
-import { parentPort, workerData } from 'node:worker_threads';
+import { workerData } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
@@ -15,6 +15,7 @@ import {
 	type CuePolicyReceiptLedgerLimits,
 } from './cue-policy-receipt-ledger';
 import { createKeyringAnchor } from '../../utils/keyring-anchor';
+import { serveWorkerRpc } from '../../utils/worker-rpc';
 
 interface WorkerConfig {
 	baseDir: string;
@@ -22,11 +23,6 @@ interface WorkerConfig {
 	policyKeyFilePath?: string;
 	allowLocalFileFallback?: boolean;
 	limits?: Partial<CuePolicyReceiptLedgerLimits>;
-}
-
-const port = parentPort;
-if (!port) {
-	throw new Error('Cue policy receipt worker requires a parent');
 }
 
 const config = workerData as WorkerConfig;
@@ -52,31 +48,18 @@ export const CUE_POLICY_WORKER_ALLOWED_METHODS = [
 	'verifyIntegrity',
 ] as const;
 
-type AllowedMethod = (typeof CUE_POLICY_WORKER_ALLOWED_METHODS)[number];
-
-port.on('message', (request: { id: number; method: string; args: unknown[] }) => {
-	try {
-		if (!CUE_POLICY_WORKER_ALLOWED_METHODS.includes(request.method as AllowedMethod)) {
-			throw new CuePolicyError(
-				'CUE_SAFETY_FLOOR_VIOLATION',
-				'Invalid Cue policy receipt operation'
-			);
-		}
-		const fn = ledger[request.method as AllowedMethod] as (...args: unknown[]) => unknown;
-		const value = fn.apply(ledger, request.args);
-		port.postMessage({ id: request.id, value });
-	} catch (error) {
+serveWorkerRpc({
+	target: ledger,
+	allowedMethods: CUE_POLICY_WORKER_ALLOWED_METHODS,
+	missingParentMessage: 'Cue policy receipt worker requires a parent',
+	createInvalidMethodError: () =>
+		new CuePolicyError('CUE_SAFETY_FLOOR_VIOLATION', 'Invalid Cue policy receipt operation'),
+	serializeError: (error) => {
 		if (error instanceof CuePolicyError) {
-			port.postMessage({
-				id: request.id,
-				error: error.message,
-				errorCode: error.code,
-			});
-			return;
+			return { error: error.message, errorCode: error.code };
 		}
-		port.postMessage({
-			id: request.id,
+		return {
 			error: error instanceof Error ? error.message : 'Cue policy receipts unavailable',
-		});
-	}
+		};
+	},
 });

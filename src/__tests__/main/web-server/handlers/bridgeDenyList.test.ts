@@ -14,11 +14,23 @@ import {
 	isRemoteMethodAllowed,
 	isRemoteSettingWritable,
 	remoteDeniedChannelError,
+	sanitizeRemoteConfiguration,
+	sanitizeRemoteResult,
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 
 describe('remote method inventory', () => {
 	it('allows remote clients to record seen discovery tips', () => {
 		expect(isRemoteMethodAllowed('settings:markDidYouKnowTipSeen')).toBe(true);
+	});
+	it('allows web-desktop file explorer remote tree listing methods', () => {
+		expect(isRemoteMethodAllowed('fs:listTreeRemote')).toBe(true);
+		expect(isRemoteMethodAllowed('fs:listTreeBatchRemote')).toBe(true);
+	});
+	it('lets a browser client close, raise, and follow the Curtains', () => {
+		for (const channel of ['curtains:getState', 'curtains:setClosed', 'curtains:toggle']) {
+			expect(isRemoteMethodAllowed(channel)).toBe(true);
+		}
+		expect(isRemoteEventAllowed('curtains:changed')).toBe(true);
 	});
 	it.each(['updates:rollback', 'webLogin:createUser', 'promptLinks:create'])(
 		'refuses %s',
@@ -69,6 +81,40 @@ describe('remote method inventory', () => {
 
 		it('prevents remote clients from mutating cueBoundaryPreset via settings:set', () => {
 			expect(isRemoteSettingWritable('cueBoundaryPreset')).toBe(false);
+		});
+	});
+
+	describe('Round 3 allowlist and CoW sanitizer fast paths', () => {
+		it('allowlists git:statusSummaryBatch and logger:levelChanged', () => {
+			expect(isRemoteMethodAllowed('git:statusSummaryBatch')).toBe(true);
+			expect(isRemoteEventAllowed('logger:levelChanged')).toBe(true);
+		});
+
+		it('returns the exact same reference from sanitizeRemoteConfiguration when no secret keys exist (CoW)', () => {
+			const clean = { id: 's1', nested: { name: 'Tab', items: [{ id: 1, count: 2 }] } };
+			const out = sanitizeRemoteConfiguration(clean);
+			expect(out).toBe(clean);
+			expect((out as typeof clean).nested).toBe(clean.nested);
+			expect((out as typeof clean).nested.items).toBe(clean.nested.items);
+		});
+
+		it('copies only the path containing stripped secret keys and preserves clean sibling refs', () => {
+			const cleanSibling = { id: 'clean', value: 42 };
+			const dirty = {
+				cleanSibling,
+				auth: { name: 'ok', apiKey: 'secret-123' },
+			};
+			const out = sanitizeRemoteConfiguration(dirty) as Record<string, unknown>;
+			expect(out).not.toBe(dirty);
+			expect(out.cleanSibling).toBe(cleanSibling);
+			expect(out.auth).toEqual({ name: 'ok' });
+		});
+
+		it('bypasses sanitizeRemoteResult for sessions:getDeferredContent', () => {
+			const payload = {
+				logs: [{ id: 'l1', token: 'content-field-untouched' }],
+			};
+			expect(sanitizeRemoteResult('sessions:getDeferredContent', payload)).toBe(payload);
 		});
 	});
 });

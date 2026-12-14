@@ -113,6 +113,12 @@ export interface DataviewAgentContext {
 	sshRemoteId?: string | null;
 }
 
+/** What names the note of a request: a path (none for a chat message) and the agent it belongs to. */
+type DataviewNoteRequest = DataviewJsSnapshotRequest;
+
+/** The made-up file that stands in for a missing note while its vault root resolves. Never read. */
+const NOTELESS_FILE_NAME = '.maestro-no-note';
+
 // The wire shapes live in `src/shared/dataview/types.ts`, so the preload and the CLI can name them.
 export type { DataviewChangeEvent, DataviewIndexStatus };
 
@@ -292,8 +298,9 @@ export class DataviewService {
 		if (wanted !== undefined && (!Number.isInteger(wanted) || wanted < 1)) {
 			throw new Error('Dataview: block must be a whole number from 1');
 		}
+		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
 		return this.runForNote(
-			request,
+			{ filePath, agentId: request.agentId },
 			async ({ index, runner }, thisPath): Promise<DataviewFileQueryResult> => {
 				const { extractDataviewBlocks } = await import('../../shared/dataview');
 				const fences = extractDataviewBlocks(await index.fs.readText(thisPath));
@@ -372,8 +379,7 @@ export class DataviewService {
 	 */
 	async jsRoot(request: DataviewJsRootRequest): Promise<DataviewJsRoot> {
 		this.requireJsEnabled();
-		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
-		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
+		const { filePath, agent } = this.locateNote(request);
 		const sshRemoteId = agent.sshRemoteId ?? null;
 		const root = await this.resolveRoot(filePath, { agentCwd: agent.agentCwd, sshRemoteId });
 		return { root: normalizeVaultRoot(root, sshRemoteId), sshRemoteId };
@@ -554,26 +560,45 @@ export class DataviewService {
 	}
 
 	/**
-	 * Open the index of the note a request names, and find the note in it. `thisPath` is the note's
-	 * vault-relative path, or null when the agent's cwd roots the note but the note sits outside it.
+	 * The note a request names and the agent it runs for. Markdown that is no note (a chat message) names
+	 * none: it stands in for a file directly in the agent's cwd, so its vault root resolves as a note's does.
 	 */
-	private async openNote(request: { filePath: string; agentId: string }): Promise<{
+	private locateNote(request: DataviewNoteRequest): {
+		agent: DataviewAgentContext;
+		filePath: string;
+		hasNote: boolean;
+	} {
+		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
+		if (request.filePath !== undefined && request.filePath !== null) {
+			const filePath = requireAbsolutePath(request.filePath, 'filePath');
+			return { agent, filePath, hasNote: true };
+		}
+		const pathApi = agent.sshRemoteId ? path.posix : path;
+		return { agent, filePath: pathApi.join(agent.agentCwd, NOTELESS_FILE_NAME), hasNote: false };
+	}
+
+	/**
+	 * Open the index of the note a request names, and find the note in it. `thisPath` is the note's
+	 * vault-relative path, null when the agent's cwd roots the note but the note sits outside it, or empty
+	 * when the request names no note (no page has that path, so `this` is empty, as upstream binds it).
+	 */
+	private async openNote(request: DataviewNoteRequest): Promise<{
 		entry: IndexEntry;
 		index: VaultIndex;
 		filePath: string;
 		thisPath: string | null;
 	}> {
-		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
-		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
+		const { agent, filePath, hasNote } = this.locateNote(request);
 		const entry = await this.getEntry(filePath, agent);
 		const { index } = entry;
 		const pathApi = index.fs.sshRemoteId ? path.posix : path;
-		return { entry, index, filePath, thisPath: toVaultRelativePath(index.root, filePath, pathApi) };
+		const thisPath = hasNote ? toVaultRelativePath(index.root, filePath, pathApi) : '';
+		return { entry, index, filePath, thisPath };
 	}
 
 	/** Open the note's index and run `run` with the note's vault-relative path bound as `this`. */
 	private async runForNote<R>(
-		request: { filePath: string; agentId: string },
+		request: DataviewNoteRequest,
 		run: (entry: IndexEntry, thisPath: string) => Promise<R>
 	): Promise<DataviewQueryResponse<R | DataviewErrorResult>> {
 		const { entry, index, filePath, thisPath } = await this.openNote(request);

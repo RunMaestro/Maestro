@@ -1,11 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('fs/promises', () => ({
-	default: {
-		stat: vi.fn(),
-		readdir: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 import fs from 'fs/promises';
 import { resolveDirentType, readDirWithResolvedTypes } from '../../../main/utils/dirent-utils';

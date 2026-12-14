@@ -8,7 +8,12 @@ import {
 	type AgentRunEvent,
 	type AgentRunStatus,
 } from '../../shared/agent-run';
-import { validateCampaignStrict, type Campaign, type CampaignStatus } from '../../shared/campaign';
+import {
+	CAMPAIGN_STATUSES,
+	validateCampaignStrict,
+	type Campaign,
+	type CampaignStatus,
+} from '../../shared/campaign';
 import {
 	appendAgentRunEvent,
 	getAgentRun,
@@ -19,52 +24,36 @@ import {
 	upsertAgentRun,
 	upsertCampaign,
 } from '../services/agent-run-store';
+import type { CliJsonOption } from '../types';
 
-const CAMPAIGN_STATUSES = new Set([
-	'queued',
-	'running',
-	'needs_review',
-	'blocked',
-	'complete',
-	'archived',
-]);
-
-interface JsonFileOptions {
+interface JsonFileOptions extends CliJsonOption {
 	file?: string;
-	json?: boolean;
 }
 
 export interface AgentRunRecordOptions extends JsonFileOptions {}
 
-export interface AgentRunAppendEventOptions {
+export interface AgentRunAppendEventOptions extends CliJsonOption {
 	type?: string;
 	status?: string;
 	message?: string;
-	json?: boolean;
 }
 
-export interface AgentRunListOptions {
+export interface AgentRunListOptions extends CliJsonOption {
 	status?: string;
 	campaign?: string;
 	limit?: string;
-	json?: boolean;
 }
 
-export interface AgentRunShowOptions {
-	json?: boolean;
-}
+export type AgentRunShowOptions = CliJsonOption;
 
 export interface CampaignRecordOptions extends JsonFileOptions {}
 
-export interface CampaignListOptions {
+export interface CampaignListOptions extends CliJsonOption {
 	status?: string;
 	limit?: string;
-	json?: boolean;
 }
 
-export interface CampaignShowOptions {
-	json?: boolean;
-}
+export type CampaignShowOptions = CliJsonOption;
 
 function emitJson(payload: Record<string, unknown>): void {
 	console.log(JSON.stringify(payload, null, 2));
@@ -73,6 +62,14 @@ function emitJson(payload: Record<string, unknown>): void {
 function fail(error: string, code: string): void {
 	emitJson({ success: false, error, code });
 	process.exit(1);
+}
+
+function runWithCodedError(code: string, fn: () => void): void {
+	try {
+		fn();
+	} catch (error) {
+		fail(error instanceof Error ? error.message : String(error), code);
+	}
 }
 
 function readJsonFile(
@@ -94,22 +91,6 @@ function readJsonFile(
 	}
 }
 
-function requireAgentRun(value: unknown): AgentRun {
-	const run = validateAgentRunStrict(value);
-	if (!run) {
-		throw new Error('Agent run file must contain a valid agent run object');
-	}
-	return run;
-}
-
-function requireCampaign(value: unknown): Campaign {
-	const campaign = validateCampaignStrict(value);
-	if (!campaign) {
-		throw new Error('Campaign file must contain a valid campaign object');
-	}
-	return campaign;
-}
-
 function parseLimit(raw: string | undefined): number | undefined {
 	if (raw === undefined) return undefined;
 	if (!/^\d+$/.test(raw.trim())) {
@@ -118,20 +99,15 @@ function parseLimit(raw: string | undefined): number | undefined {
 	return Number(raw);
 }
 
-function parseAgentRunStatus(raw: string | undefined): AgentRunStatus | undefined {
+function parseAllowedStatus<T extends string>(
+	raw: string | undefined,
+	allowed: readonly T[]
+): T | undefined {
 	if (raw === undefined) return undefined;
-	if (!AGENT_RUN_STATUSES.includes(raw as AgentRunStatus)) {
+	if (!allowed.includes(raw as T)) {
 		throw new Error(`Invalid --status value: ${raw}`);
 	}
-	return raw as AgentRunStatus;
-}
-
-function parseCampaignStatus(raw: string | undefined): CampaignStatus | undefined {
-	if (raw === undefined) return undefined;
-	if (!CAMPAIGN_STATUSES.has(raw)) {
-		throw new Error(`Invalid --status value: ${raw}`);
-	}
-	return raw as CampaignStatus;
+	return raw as T;
 }
 
 function formatRunLine(run: AgentRun): string {
@@ -144,33 +120,50 @@ function formatCampaignLine(campaign: Campaign): string {
 	return `${campaign.id}  ${campaign.status}  ${campaign.title}`;
 }
 
-export function agentRunRecord(options: AgentRunRecordOptions): void {
-	const loaded = readJsonFile(options.file);
+function recordEntityFromFile<T extends { id: string; status: string }>(spec: {
+	options: JsonFileOptions;
+	validate: (value: unknown) => T | null;
+	invalidMessage: string;
+	errorCode: string;
+	upsert: (entity: T) => T;
+	jsonKey: string;
+	label: string;
+}): void {
+	const loaded = readJsonFile(spec.options.file);
 	if (!loaded.ok) {
 		fail(loaded.error, loaded.code);
 		return;
 	}
-
-	try {
-		const run = requireAgentRun(loaded.value);
-		const saved = upsertAgentRun(run);
-		if (options.json) {
-			emitJson({ success: true, run: saved });
+	runWithCodedError(spec.errorCode, () => {
+		const parsed = spec.validate(loaded.value);
+		if (!parsed) throw new Error(spec.invalidMessage);
+		const saved = spec.upsert(parsed);
+		if (spec.options.json) {
+			emitJson({ success: true, [spec.jsonKey]: saved });
 		} else {
-			console.log(`Recorded agent run ${saved.id} (${saved.status}).`);
+			console.log(`Recorded ${spec.label} ${saved.id} (${saved.status}).`);
 		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		fail(message, 'INVALID_AGENT_RUN');
-	}
+	});
+}
+
+export function agentRunRecord(options: AgentRunRecordOptions): void {
+	recordEntityFromFile({
+		options,
+		validate: validateAgentRunStrict,
+		invalidMessage: 'Agent run file must contain a valid agent run object',
+		errorCode: 'INVALID_AGENT_RUN',
+		upsert: upsertAgentRun,
+		jsonKey: 'run',
+		label: 'agent run',
+	});
 }
 
 export function agentRunAppendEvent(runId: string, options: AgentRunAppendEventOptions): void {
-	try {
+	runWithCodedError('INVALID_AGENT_RUN_EVENT', () => {
 		if (!options.type || options.type.trim() === '') {
 			throw new Error('Missing required --type option');
 		}
-		const status = parseAgentRunStatus(options.status);
+		const status = parseAllowedStatus<AgentRunStatus>(options.status, AGENT_RUN_STATUSES);
 		const event: AgentRunEvent = {
 			id: `evt_${randomUUID()}`,
 			runId,
@@ -185,15 +178,12 @@ export function agentRunAppendEvent(runId: string, options: AgentRunAppendEventO
 		} else {
 			console.log(`Appended ${saved.type} event to ${saved.runId}.`);
 		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		fail(message, 'INVALID_AGENT_RUN_EVENT');
-	}
+	});
 }
 
 export function agentRunList(options: AgentRunListOptions): void {
-	try {
-		const status = parseAgentRunStatus(options.status);
+	runWithCodedError('INVALID_AGENT_RUN_FILTER', () => {
+		const status = parseAllowedStatus<AgentRunStatus>(options.status, AGENT_RUN_STATUSES);
 		const limit = parseLimit(options.limit);
 		const runs = listAgentRuns({
 			...(status !== undefined ? { status } : {}),
@@ -205,23 +195,16 @@ export function agentRunList(options: AgentRunListOptions): void {
 			emitJson({ success: true, runs });
 			return;
 		}
-
 		if (runs.length === 0) {
 			console.log('No agent runs found.');
 			return;
 		}
-
-		for (const run of runs) {
-			console.log(formatRunLine(run));
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		fail(message, 'INVALID_AGENT_RUN_FILTER');
-	}
+		for (const run of runs) console.log(formatRunLine(run));
+	});
 }
 
 export function agentRunShow(runId: string, options: AgentRunShowOptions): void {
-	try {
+	runWithCodedError('AGENT_RUN_SHOW_FAILED', () => {
 		const run = getAgentRun(runId);
 		if (!run) {
 			fail(`Agent run not found: ${runId}`, 'AGENT_RUN_NOT_FOUND');
@@ -234,36 +217,24 @@ export function agentRunShow(runId: string, options: AgentRunShowOptions): void 
 		}
 		console.log(formatRunLine(run));
 		console.log(`Events: ${events.length}`);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		fail(message, 'AGENT_RUN_SHOW_FAILED');
-	}
+	});
 }
 
 export function campaignRecord(options: CampaignRecordOptions): void {
-	const loaded = readJsonFile(options.file);
-	if (!loaded.ok) {
-		fail(loaded.error, loaded.code);
-		return;
-	}
-
-	try {
-		const campaign = requireCampaign(loaded.value);
-		const saved = upsertCampaign(campaign);
-		if (options.json) {
-			emitJson({ success: true, campaign: saved });
-		} else {
-			console.log(`Recorded campaign ${saved.id} (${saved.status}).`);
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		fail(message, 'INVALID_CAMPAIGN');
-	}
+	recordEntityFromFile({
+		options,
+		validate: validateCampaignStrict,
+		invalidMessage: 'Campaign file must contain a valid campaign object',
+		errorCode: 'INVALID_CAMPAIGN',
+		upsert: upsertCampaign,
+		jsonKey: 'campaign',
+		label: 'campaign',
+	});
 }
 
 export function campaignList(options: CampaignListOptions): void {
-	try {
-		const status = parseCampaignStatus(options.status);
+	runWithCodedError('INVALID_CAMPAIGN_FILTER', () => {
+		const status = parseAllowedStatus<CampaignStatus>(options.status, CAMPAIGN_STATUSES);
 		const limit = parseLimit(options.limit);
 		const campaigns = listCampaigns({
 			...(status !== undefined ? { status } : {}),
@@ -274,23 +245,16 @@ export function campaignList(options: CampaignListOptions): void {
 			emitJson({ success: true, campaigns });
 			return;
 		}
-
 		if (campaigns.length === 0) {
 			console.log('No campaigns found.');
 			return;
 		}
-
-		for (const campaign of campaigns) {
-			console.log(formatCampaignLine(campaign));
-		}
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		fail(message, 'INVALID_CAMPAIGN_FILTER');
-	}
+		for (const campaign of campaigns) console.log(formatCampaignLine(campaign));
+	});
 }
 
 export function campaignShow(campaignId: string, options: CampaignShowOptions): void {
-	try {
+	runWithCodedError('CAMPAIGN_SHOW_FAILED', () => {
 		const campaign = getCampaign(campaignId);
 		if (!campaign) {
 			fail(`Campaign not found: ${campaignId}`, 'CAMPAIGN_NOT_FOUND');
@@ -302,8 +266,5 @@ export function campaignShow(campaignId: string, options: CampaignShowOptions): 
 		}
 		console.log(formatCampaignLine(campaign));
 		console.log(`Runs: ${campaign.runIds?.length ?? 0}  Tasks: ${campaign.tasks?.length ?? 0}`);
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		fail(message, 'CAMPAIGN_SHOW_FAILED');
-	}
+	});
 }

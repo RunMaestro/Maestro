@@ -17,6 +17,7 @@ vi.mock('../../../renderer/services/sessionPersistenceFlush', () => ({
 
 import {
 	moveAgentToHost,
+	notifyMovedToHost,
 	planMoveToHost,
 	requestMoveToHost,
 	setupRemoteHostFromWindow,
@@ -41,7 +42,7 @@ const okAnswer = {
 	planText: 'Lifting "Docs"',
 	result: {
 		dryRun: false,
-		plan: { agent: { name: 'Docs' }, peer: 'box' },
+		plan: { agent: { name: 'Docs' }, peer: 'box', remote: { id: 'r1', name: 'box' } },
 		target: 'box:h1',
 		notices: ['image refs stayed'],
 	},
@@ -69,17 +70,35 @@ describe('planMoveToHost / moveAgentToHost', () => {
 		expect(notifyToast).not.toHaveBeenCalled();
 	});
 
-	it('lifts and toasts the notices and where to send from now on', async () => {
+	it('lifts, and leaves showing the outcome to the caller', async () => {
 		lift.mockResolvedValue(okAnswer);
 		const answer = await moveAgentToHost('s1', false);
 		expect(lift).toHaveBeenCalledWith('s1', { dryRun: false, withEnv: false });
 		expect(answer.ok).toBe(true);
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ color: 'yellow', message: 'image refs stayed' })
-		);
-		expect(notifyToast).toHaveBeenLastCalledWith(
-			expect.objectContaining({ color: 'green', message: expect.stringContaining('box:h1') })
-		);
+		expect(notifyToast).not.toHaveBeenCalled();
+	});
+
+	it('pops the notices and the move up only when the window is gone', () => {
+		const result = okAnswer.result as unknown as Parameters<typeof notifyMovedToHost>[0];
+		for (const popup of [true, false]) {
+			vi.mocked(notifyToast).mockClear();
+			notifyMovedToHost(result, { popup });
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({
+					color: 'yellow',
+					message: 'image refs stayed',
+					historyOnly: !popup,
+				})
+			);
+			expect(notifyToast).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					color: 'green',
+					message: expect.stringContaining('keeps working'),
+					historyOnly: !popup,
+					flashWhenToastsOff: true,
+				})
+			);
+		}
 	});
 
 	it('answers a refusal and a rejected IPC call without a success toast', async () => {

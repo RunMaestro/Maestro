@@ -1,15 +1,19 @@
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from '../ipc-helpers';
 import type { AgentDelegationNotice } from '../../../shared/agentDelegation';
 import type { InterruptTurnResult } from '../../../shared/turnInterrupt';
 import type { MentionRouting } from '../../../shared/crossAgentContext';
 import type { RemoteAskerContext } from '../../../shared/crossAgentTypes';
 
-/**
- * Helper to log via the main process logger.
- * Uses 'debug' level for preload operations.
- */
+/** Helper to log via the main process logger. */
 const log = (message: string, data?: unknown) => {
 	ipcRenderer.invoke('logger:log', 'debug', message, 'Preload', data);
+};
+
+const logCallbackError = (label: string, error: unknown) => {
+	ipcRenderer.invoke('logger:log', 'error', `Error invoking ${label} callback`, 'Preload', {
+		error: String(error),
+	});
 };
 
 export function createCommandRemoteApi() {
@@ -40,62 +44,64 @@ export function createCommandRemoteApi() {
 			) => void
 		): (() => void) => {
 			log('Registering onRemoteCommand listener');
-			/**
-			 * Decode legacy receipt-channel arguments and forward remote command delivery metadata.
-			 * Preserve a separate Pianola dispatch ID when provided; log synchronous callback failures
-			 * through the main-process logger.
-			 */
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				command: string,
-				inputMode?: 'ai' | 'terminal',
-				tabId?: string,
-				force?: boolean,
-				images?: string[],
-				background?: boolean,
-				mentionRouting?: MentionRouting,
-				dispatchOrReceipt?: string,
-				replyChannel?: string
-			) => {
-				const receiptChannel = replyChannel ?? dispatchOrReceipt;
-				const pianolaDispatchId = replyChannel ? dispatchOrReceipt : undefined;
-				log('Received remote:executeCommand IPC', {
+			return subscribeIpc<
+				[
+					sessionId: string,
+					command: string,
+					inputMode?: 'ai' | 'terminal',
+					tabId?: string,
+					force?: boolean,
+					images?: string[],
+					background?: boolean,
+					mentionRouting?: MentionRouting,
+					dispatchOrReceipt?: string,
+					replyChannel?: string,
+				]
+			>(
+				'remote:executeCommand',
+				(
 					sessionId,
-					commandPreview: command?.substring(0, 50),
+					command,
 					inputMode,
 					tabId,
 					force,
-					imageCount: images?.length ?? 0,
+					images,
 					background,
 					mentionRouting,
-					receiptChannel,
-				});
-				try {
-					callback(
+					dispatchOrReceipt,
+					replyChannel
+				) => {
+					const receiptChannel = replyChannel ?? dispatchOrReceipt;
+					const pianolaDispatchId = replyChannel ? dispatchOrReceipt : undefined;
+					log('Received remote:executeCommand IPC', {
 						sessionId,
-						command,
+						commandPreview: command?.substring(0, 50),
 						inputMode,
 						tabId,
 						force,
-						images,
+						imageCount: images?.length ?? 0,
 						background,
 						mentionRouting,
 						receiptChannel,
-						...(pianolaDispatchId ? [pianolaDispatchId] : [])
-					);
-				} catch (error) {
-					ipcRenderer.invoke(
-						'logger:log',
-						'error',
-						'Error invoking remote command callback',
-						'Preload',
-						{ error: String(error) }
-					);
+					});
+					try {
+						callback(
+							sessionId,
+							command,
+							inputMode,
+							tabId,
+							force,
+							images,
+							background,
+							mentionRouting,
+							receiptChannel,
+							...(pianolaDispatchId ? [pianolaDispatchId] : [])
+						);
+					} catch (error) {
+						logCallbackError('remote command', error);
+					}
 				}
-			};
-			ipcRenderer.on('remote:executeCommand', handler);
-			return () => ipcRenderer.removeListener('remote:executeCommand', handler);
+			);
 		},
 
 		/**
@@ -138,39 +144,22 @@ export function createCommandRemoteApi() {
 			) => void
 		): (() => void) => {
 			log('Registering onRemoteCrossAgentAsk listener');
-			const handler = (
-				_: unknown,
-				request: {
-					targetSessionId: string;
-					question: string;
-					fromSessionId?: string;
-					fromTabId?: string;
-					withContext?: boolean;
-					sideQuestion?: boolean;
-					targetTabId?: string;
-				} & RemoteAskerContext,
-				responseChannel: string
-			) => {
-				log('Received remote:crossAgentAsk IPC', {
-					targetSessionId: request?.targetSessionId,
-					fromSessionId: request?.fromSessionId,
-					withContext: request?.withContext,
-					responseChannel,
-				});
-				try {
-					callback(request, responseChannel);
-				} catch (error) {
-					ipcRenderer.invoke(
-						'logger:log',
-						'error',
-						'Error invoking remote cross-agent ask callback',
-						'Preload',
-						{ error: String(error) }
-					);
+			return subscribeIpc<Parameters<typeof callback>>(
+				'remote:crossAgentAsk',
+				(request, responseChannel) => {
+					log('Received remote:crossAgentAsk IPC', {
+						targetSessionId: request?.targetSessionId,
+						fromSessionId: request?.fromSessionId,
+						withContext: request?.withContext,
+						responseChannel,
+					});
+					try {
+						callback(request, responseChannel);
+					} catch (error) {
+						logCallbackError('remote cross-agent ask', error);
+					}
 				}
-			};
-			ipcRenderer.on('remote:crossAgentAsk', handler);
-			return () => ipcRenderer.removeListener('remote:crossAgentAsk', handler);
+			);
 		},
 
 		/** Answer a `remote:crossAgentAsk` channel with the consult's outcome. */
@@ -199,23 +188,14 @@ export function createCommandRemoteApi() {
 		 * the hand-off can be marked in its transcript. Fire-and-forget: there is
 		 * no reply channel, because the dispatch already succeeded.
 		 */
-		onRemoteAgentDelegation: (callback: (notice: AgentDelegationNotice) => void): (() => void) => {
-			const handler = (_: unknown, notice: AgentDelegationNotice) => {
+		onRemoteAgentDelegation: (callback: (notice: AgentDelegationNotice) => void): (() => void) =>
+			subscribeIpc<[AgentDelegationNotice]>('remote:agentDelegation', (notice) => {
 				try {
 					callback(notice);
 				} catch (error) {
-					ipcRenderer.invoke(
-						'logger:log',
-						'error',
-						'Error invoking remote agent delegation callback',
-						'Preload',
-						{ error: String(error) }
-					);
+					logCallbackError('remote agent delegation', error);
 				}
-			};
-			ipcRenderer.on('remote:agentDelegation', handler);
-			return () => ipcRenderer.removeListener('remote:agentDelegation', handler);
-		},
+			}),
 
 		/**
 		 * Subscribe to remote mode switch from web interface
@@ -225,17 +205,13 @@ export function createCommandRemoteApi() {
 			callback: (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) => void
 		): (() => void) => {
 			log('Registering onRemoteSwitchMode listener');
-			const handler = (
-				_: unknown,
-				sessionId: string,
-				mode: 'ai' | 'terminal',
-				background?: boolean
-			) => {
-				log('Received remote:switchMode IPC', { sessionId, mode, background });
-				callback(sessionId, mode, background === true);
-			};
-			ipcRenderer.on('remote:switchMode', handler);
-			return () => ipcRenderer.removeListener('remote:switchMode', handler);
+			return subscribeIpc<Parameters<typeof callback>>(
+				'remote:switchMode',
+				(sessionId, mode, background) => {
+					log('Received remote:switchMode IPC', { sessionId, mode, background });
+					callback(sessionId, mode, background === true);
+				}
+			);
 		},
 
 		/**
@@ -247,16 +223,16 @@ export function createCommandRemoteApi() {
 		 */
 		onRemoteInterrupt: (
 			callback: (sessionId: string, tabId?: string, responseChannel?: string) => void
-		): (() => void) => {
-			const handler = (_: unknown, sessionId: string, tabId?: unknown, responseChannel?: unknown) =>
-				callback(
-					sessionId,
-					typeof tabId === 'string' ? tabId : undefined,
-					typeof responseChannel === 'string' ? responseChannel : undefined
-				);
-			ipcRenderer.on('remote:interrupt', handler);
-			return () => ipcRenderer.removeListener('remote:interrupt', handler);
-		},
+		): (() => void) =>
+			subscribeIpc<[string, unknown?, unknown?]>(
+				'remote:interrupt',
+				(sessionId, tabId, responseChannel) =>
+					callback(
+						sessionId,
+						typeof tabId === 'string' ? tabId : undefined,
+						typeof responseChannel === 'string' ? responseChannel : undefined
+					)
+			),
 
 		/** Answer a `remote:interrupt` channel with what the stop did. */
 		sendRemoteInterruptResponse: (responseChannel: string, result: InterruptTurnResult): void => {
@@ -277,12 +253,13 @@ export function createCommandRemoteApi() {
 			callback: (sessionId: string, tabId?: string) => void
 		): (() => void) => {
 			log('Registering onRemoteSelectSession listener');
-			const handler = (_: unknown, sessionId: string, tabId?: string) => {
-				log('Received remote:selectSession IPC', { sessionId, tabId });
-				callback(sessionId, tabId);
-			};
-			ipcRenderer.on('remote:selectSession', handler);
-			return () => ipcRenderer.removeListener('remote:selectSession', handler);
+			return subscribeIpc<Parameters<typeof callback>>(
+				'remote:selectSession',
+				(sessionId, tabId) => {
+					log('Received remote:selectSession IPC', { sessionId, tabId });
+					callback(sessionId, tabId);
+				}
+			);
 		},
 	};
 }

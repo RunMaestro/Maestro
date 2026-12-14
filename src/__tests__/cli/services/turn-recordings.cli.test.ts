@@ -28,14 +28,11 @@ const mockChild = Object.assign(new EventEmitter(), {
 	kill: mockKill,
 });
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: (...args: unknown[]) => mockSpawn(...args),
-		default: { ...actual, spawn: (...args: unknown[]) => mockSpawn(...args) },
-	};
-});
+	})
+);
 
 vi.mock('fs', async () => {
 	const actual = await vi.importActual<typeof import('fs')>('fs');

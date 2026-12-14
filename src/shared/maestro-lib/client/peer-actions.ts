@@ -35,12 +35,13 @@ import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands'
 import { parseNativeSessionBinding } from '../agents/providerSwap';
 import { isCodexTransport } from '../../codexTransport';
 import {
+	autoResumeFields,
 	validateAutoRunLaunch,
 	validateGoalRunLaunch,
 	type AutoRunLaunchInput,
 	type GoalRunLaunchInput,
 } from '../autorun/launch';
-import { asThinkingMode } from '../../types';
+import { asThinkingMode, type TaskSelectionMode } from '../../types';
 import { isHarnessControlMode } from '../providers/native-control';
 import type { AgentRecord } from '../store/records';
 import type {
@@ -97,6 +98,11 @@ export type PeerAgentAction =
 	| { kind: 'star-tab'; tabId: string; starred: boolean }
 	/** The tab moves to the host's closed-tab history. */
 	| { kind: 'close-tab'; tabId: string }
+	/**
+	 * Delete the message the person sent as entry `messageId`, with its reply, from the tab and the
+	 * agent's provider session on the host (the message's Delete). Every client drops it.
+	 */
+	| { kind: 'delete-message'; tabId: string; messageId: string }
 	/** Take a message that still waits out of the host's execution queue. */
 	| { kind: 'remove-queued'; itemId: string }
 	/** Hold a waiting message (it keeps its place) or release it. */
@@ -219,6 +225,8 @@ export type PeerAgentActionResult =
 	| { kind: 'rename-tab'; tabId: string }
 	| { kind: 'star-tab'; tabId: string; starred: boolean }
 	| { kind: 'close-tab'; tabId: string }
+	/** `removedIds`: the entries that left the tab, the message first. */
+	| { kind: 'delete-message'; tabId: string; removedIds: string[] }
 	/** `removed: false`: the message no longer waits (it started, or another client removed it). */
 	| { kind: 'remove-queued'; itemId: string; removed: boolean }
 	/** `found: false`: the message no longer waits. */
@@ -263,6 +271,7 @@ const ACTION_KINDS: readonly PeerAgentActionKind[] = [
 	'rename-tab',
 	'star-tab',
 	'close-tab',
+	'delete-message',
 	'remove-queued',
 	'pause-queued',
 	'merge-queued',
@@ -398,6 +407,22 @@ export async function runPeerAgentAction(
 		case 'close-tab': {
 			const closed = await client.tabs.close(agent.id, action.tabId);
 			return closed.ok ? { ok: true, value: { kind: 'close-tab', tabId: action.tabId } } : closed;
+		}
+		case 'delete-message': {
+			if (!client.tabs.deleteMessage) {
+				return unsupportedAction('tabs.deleteMessage', 'delete a message');
+			}
+			const deleted = await client.tabs.deleteMessage(agent.id, action.tabId, action.messageId);
+			return deleted.ok
+				? {
+						ok: true,
+						value: {
+							kind: 'delete-message',
+							tabId: action.tabId,
+							removedIds: deleted.value.removedIds,
+						},
+					}
+				: deleted;
 		}
 		case 'remove-queued': {
 			const removed = await client.turns.queue.remove(agent.id, action.itemId);
@@ -657,6 +682,9 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			return { kind, tabId: tabId(), starred: value.starred };
 		case 'close-tab':
 			return { kind, tabId: tabId() };
+		case 'delete-message':
+			if (!nonEmptyString(value.messageId)) throw new Error('Missing message id');
+			return { kind, tabId: tabId(), messageId: value.messageId.trim() };
 		case 'remove-queued':
 			if (!nonEmptyString(value.itemId)) throw new Error('Missing queued item id');
 			return { kind, itemId: value.itemId };
@@ -810,6 +838,9 @@ function parseAutoRunLaunch(raw: unknown): AutoRunLaunchInput {
 	const model = optionalString(record, 'model');
 	const effort = optionalString(record, 'effort');
 	const prompt = optionalString(record, 'prompt');
+	const taskSelectionMode = optionalString(record, 'taskSelectionMode');
+	const autoResumeAfterMin = optionalCount(record, 'autoResumeAfterMin') ?? undefined;
+	const maxAutoResumes = optionalCount(record, 'maxAutoResumes') ?? undefined;
 	const checked = validateAutoRunLaunch({
 		documents,
 		...(record.loop === true ? { loop: true } : {}),
@@ -818,6 +849,15 @@ function parseAutoRunLaunch(raw: unknown): AutoRunLaunchInput {
 		...(effort !== undefined ? { effort } : {}),
 		...(prompt !== undefined ? { prompt } : {}),
 		...(record.ignoreModelHints === true ? { ignoreModelHints: true } : {}),
+		// The launch check refuses a mode it does not know.
+		...(taskSelectionMode !== undefined
+			? { taskSelectionMode: taskSelectionMode as TaskSelectionMode }
+			: {}),
+		...autoResumeFields({
+			...(record.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+			autoResumeAfterMin,
+			maxAutoResumes,
+		}),
 	});
 	if (!checked.ok) throw new Error(checked.reason);
 	return checked.value;

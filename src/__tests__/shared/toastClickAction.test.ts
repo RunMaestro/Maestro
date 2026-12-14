@@ -156,4 +156,22 @@ describe('parseToastClickAction', () => {
 			).toContain('invalid tab');
 		});
 	});
+
+	describe('open-autorun-programme', () => {
+		it('accepts a sessionId and the run entryId', () => {
+			expect(
+				parseToastClickAction({ kind: 'open-autorun-programme', sessionId: 's1', entryId: 'e1' })
+					.action
+			).toEqual({ kind: 'open-autorun-programme', sessionId: 's1', entryId: 'e1' });
+		});
+
+		it('requires both ids, since the notice must name one run', () => {
+			expect(
+				parseToastClickAction({ kind: 'open-autorun-programme', sessionId: 's1' }).error
+			).toContain('requires sessionId and entryId');
+			expect(
+				parseToastClickAction({ kind: 'open-autorun-programme', entryId: 'e1' }).error
+			).toContain('requires sessionId and entryId');
+		});
+	});
 });

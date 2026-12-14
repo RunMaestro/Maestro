@@ -11,7 +11,8 @@
  */
 
 import path from 'node:path';
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('fs', () => ({
 	existsSync: vi.fn(),
@@ -78,17 +79,7 @@ function asDirectory() {
 }
 
 describe('open-graph command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-		// The suite may run inside a Maestro agent or terminal tab; its own shell
-		// identity would otherwise pick the target agent.
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		vi.stubEnv('MAESTRO_CALLER_AGENT_ID', '');
 		vi.stubEnv('MAESTRO_TERMINAL_AGENT_ID', '');
 		vi.mocked(existsSync).mockReturnValue(true);
@@ -110,7 +101,7 @@ describe('open-graph command', () => {
 		expect(captured.sent.sessionId).toBe('session-123');
 		expect(captured.sent.files).toEqual([FILE_A, FILE_B]);
 		expect(captured.sent.directory).toBeUndefined();
-		expect(consoleSpy).toHaveBeenCalled();
+		expect(spies.consoleSpy).toHaveBeenCalled();
 	});
 
 	it('keeps a lone directory as a directory scope', async () => {
@@ -182,10 +173,10 @@ describe('open-graph command', () => {
 	it('errors when given no paths at all', async () => {
 		await openGraph([], { agent: 'session-123' });
 
-		expect(consoleErrorSpy).toHaveBeenCalledWith(
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining('at least one markdown file')
 		);
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('errors on a path that does not exist', async () => {
@@ -193,8 +184,8 @@ describe('open-graph command', () => {
 
 		await openGraph([path.join(PROJECT_ROOT, 'missing.md')], { agent: 'session-123' });
 
-		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Not found'));
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Not found'));
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('errors on a non-markdown file rather than silently dropping it', async () => {
@@ -202,9 +193,9 @@ describe('open-graph command', () => {
 
 		await openGraph([path.join(PROJECT_ROOT, 'notes.txt')], { agent: 'session-123' });
 
-		expect(consoleErrorSpy).toHaveBeenCalledWith(
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining('Not a markdown document')
 		);
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 });

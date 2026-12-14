@@ -24,35 +24,12 @@ vi.mock('../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
-// Mock logger
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock fs
-vi.mock('fs', () => ({
-	default: {
-		existsSync: vi.fn(() => false),
-		readFileSync: vi.fn(() => ''),
-		mkdirSync: vi.fn(),
-		chmodSync: vi.fn(),
-		createWriteStream: vi.fn(),
-		unlinkSync: vi.fn(),
+vi.mock('fs', async () =>
+	(await import('../helpers/mockFs')).createMockFsSync({
 		unlink: vi.fn(),
-	},
-	existsSync: vi.fn(() => false),
-	readFileSync: vi.fn(() => ''),
-	mkdirSync: vi.fn(),
-	chmodSync: vi.fn(),
-	createWriteStream: vi.fn(),
-	unlinkSync: vi.fn(),
-	unlink: vi.fn(),
-}));
+	})
+);
 
 // Mock https
 vi.mock('https', () => ({

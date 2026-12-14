@@ -12,88 +12,15 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import * as os from 'os';
-import { withHealthyIntegrityCheck } from '../../helpers/sqlitePragmaMock';
+import { createStatsDbMocks, resetStatsDbMocks } from './statsTestHarness';
 
-// Track Database constructor calls to verify file path
-let lastDbPath: string | null = null;
+const mocks = createStatsDbMocks({ healthyIntegrityCheck: true });
+const { mockDb, mockStatement, mockFs, mockUserDataPath } = mocks;
 
-// Store mock references so they can be accessed in tests
-const mockStatement = {
-	run: vi.fn(() => ({ changes: 1 })),
-	get: vi.fn(() => ({ count: 0, total_duration: 0 })),
-	all: vi.fn(() => []),
-};
-
-const mockDb = {
-	pragma: vi.fn(() => [{ user_version: 0 }]),
-	prepare: vi.fn(() => mockStatement),
-	close: vi.fn(),
-	// Transaction mock that immediately executes the function
-	transaction: vi.fn((fn: () => void) => {
-		return () => fn();
-	}),
-};
-
-// Mock better-sqlite3 as a class
-vi.mock('better-sqlite3', () => {
-	return {
-		default: class MockDatabase {
-			constructor(dbPath: string) {
-				lastDbPath = dbPath;
-			}
-			pragma = withHealthyIntegrityCheck(mockDb.pragma);
-			prepare = mockDb.prepare;
-			close = mockDb.close;
-			transaction = mockDb.transaction;
-		},
-	};
-});
-
-// Mock electron's app module with trackable userData path
-const mockUserDataPath = path.join(os.tmpdir(), 'maestro-test-stats-db');
-vi.mock('electron', () => ({
-	app: {
-		getPath: vi.fn((name: string) => {
-			if (name === 'userData') return mockUserDataPath;
-			return os.tmpdir();
-		}),
-	},
-}));
-
-// Track fs calls
-const mockFsExistsSync = vi.fn(() => true);
-const mockFsMkdirSync = vi.fn();
-const mockFsCopyFileSync = vi.fn();
-const mockFsUnlinkSync = vi.fn();
-const mockFsRenameSync = vi.fn();
-const mockFsStatSync = vi.fn(() => ({ size: 1024 }));
-const mockFsReadFileSync = vi.fn(() => '0'); // Default: old timestamp (triggers vacuum check)
-const mockFsWriteFileSync = vi.fn();
-const mockFsReaddirSync = vi.fn(() => [] as string[]); // Default: empty directory
-
-// Mock fs
-vi.mock('fs', () => ({
-	existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockFsMkdirSync(...args),
-	copyFileSync: (...args: unknown[]) => mockFsCopyFileSync(...args),
-	unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
-	renameSync: (...args: unknown[]) => mockFsRenameSync(...args),
-	statSync: (...args: unknown[]) => mockFsStatSync(...args),
-	readFileSync: (...args: unknown[]) => mockFsReadFileSync(...args),
-	writeFileSync: (...args: unknown[]) => mockFsWriteFileSync(...args),
-	readdirSync: (...args: unknown[]) => mockFsReaddirSync(...args),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('better-sqlite3', () => mocks.betterSqlite3Module());
+vi.mock('electron', () => mocks.electronModule());
+vi.mock('fs', () => mocks.fsModule());
+vi.mock('../../../main/utils/logger', () => mocks.loggerModule());
 
 // Spy on the query-event write buffer so `close()`'s flush is observable.
 // Everything else in the module stays real - only the flush entry point is
@@ -117,15 +44,7 @@ import type {
 
 describe('StatsDB class (mocked)', () => {
 	beforeEach(() => {
-		vi.clearAllMocks();
-		lastDbPath = null;
-		mockDb.pragma.mockReturnValue([{ user_version: 0 }]);
-		mockDb.prepare.mockReturnValue(mockStatement);
-		mockStatement.run.mockReturnValue({ changes: 1 });
-		mockStatement.get.mockReturnValue({ count: 0, total_duration: 0 });
-		mockStatement.all.mockReturnValue([]);
-		mockFsExistsSync.mockReturnValue(true);
-		mockFsMkdirSync.mockClear();
+		resetStatsDbMocks(mocks);
 	});
 
 	afterEach(() => {
@@ -260,16 +179,12 @@ describe('StatsDB class (mocked)', () => {
 
 	describe('migration system API', () => {
 		beforeEach(() => {
-			vi.clearAllMocks();
+			resetStatsDbMocks(mocks);
 			mockDb.pragma.mockImplementation((sql: string) => {
 				if (sql === 'user_version') return [{ user_version: 1 }];
 				return undefined;
 			});
-			mockDb.prepare.mockReturnValue(mockStatement);
-			mockStatement.run.mockReturnValue({ changes: 1 });
 			mockStatement.get.mockReturnValue(null);
-			mockStatement.all.mockReturnValue([]);
-			mockFsExistsSync.mockReturnValue(true);
 		});
 
 		afterEach(() => {
@@ -549,7 +464,7 @@ describe('StatsDB class (mocked)', () => {
 		});
 
 		it('reports a damaged database that was replaced by a fresh one, once', async () => {
-			// The default pragma mock fails the integrity check, and there are no
+			// The pragma mock fails full integrity_check, and there are no
 			// daily backups, so initialize() moves the file aside and starts over.
 			mockDb.pragma.mockImplementation(((name: string) =>
 				name === 'integrity_check'
@@ -611,12 +526,7 @@ describe('StatsDB class (mocked)', () => {
  */
 describe('Database file creation on first launch', () => {
 	beforeEach(() => {
-		vi.clearAllMocks();
-		lastDbPath = null;
-		mockDb.pragma.mockReturnValue([{ user_version: 0 }]);
-		mockDb.prepare.mockReturnValue(mockStatement);
-		mockFsExistsSync.mockReturnValue(true);
-		mockFsMkdirSync.mockClear();
+		resetStatsDbMocks(mocks);
 	});
 
 	afterEach(() => {
@@ -641,7 +551,7 @@ describe('Database file creation on first launch', () => {
 			db.initialize();
 
 			// Verify better-sqlite3 was called with the correct path
-			expect(lastDbPath).toBe(path.join(mockUserDataPath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(mockUserDataPath, 'stats.db'));
 		});
 
 		it('should use platform-appropriate userData path', async () => {
@@ -658,26 +568,26 @@ describe('Database file creation on first launch', () => {
 	describe('directory creation', () => {
 		it('should create userData directory if it does not exist', async () => {
 			// Simulate directory not existing
-			mockFsExistsSync.mockReturnValue(false);
+			mockFs.existsSync.mockReturnValue(false);
 
 			const { StatsDB } = await import('../../../main/stats');
 			const db = new StatsDB();
 			db.initialize();
 
 			// Verify mkdirSync was called with recursive option
-			expect(mockFsMkdirSync).toHaveBeenCalledWith(mockUserDataPath, { recursive: true });
+			expect(mockFs.mkdirSync).toHaveBeenCalledWith(mockUserDataPath, { recursive: true });
 		});
 
 		it('should not create directory if it already exists', async () => {
 			// Simulate directory already existing
-			mockFsExistsSync.mockReturnValue(true);
+			mockFs.existsSync.mockReturnValue(true);
 
 			const { StatsDB } = await import('../../../main/stats');
 			const db = new StatsDB();
 			db.initialize();
 
 			// Verify mkdirSync was NOT called
-			expect(mockFsMkdirSync).not.toHaveBeenCalled();
+			expect(mockFs.mkdirSync).not.toHaveBeenCalled();
 		});
 	});
 
@@ -758,7 +668,7 @@ describe('Database file creation on first launch', () => {
 		});
 
 		it('should close handle and refuse database access when a migration throws, then allow clean retry', async () => {
-			mockFsExistsSync.mockReturnValue(false);
+			mockFs.existsSync.mockReturnValue(false);
 			mockDb.prepare.mockImplementation((sql: string) => {
 				if (sql.includes('CREATE TABLE IF NOT EXISTS query_events')) {
 					throw new Error('migration v1 boom');
@@ -783,7 +693,7 @@ describe('Database file creation on first launch', () => {
 		});
 
 		it('should close handle and refuse database access when WAL setup or meta table creation throws', async () => {
-			mockFsExistsSync.mockReturnValue(false);
+			mockFs.existsSync.mockReturnValue(false);
 			mockDb.pragma.mockImplementation((pragmaStr: string) => {
 				if (pragmaStr === 'journal_mode = WAL') {
 					throw new Error('wal boom');
@@ -865,19 +775,14 @@ describe('Database file creation on first launch', () => {
 describe('Daily backup system', () => {
 	beforeEach(() => {
 		vi.resetModules();
-		vi.clearAllMocks();
-		lastDbPath = null;
-		// Return integrity_check: 'ok' so initialize() doesn't trigger corruption recovery
+		resetStatsDbMocks(mocks);
+		// Return quick_check/integrity_check: 'ok' so initialize() doesn't trigger corruption recovery
 		mockDb.pragma.mockImplementation((pragmaStr: string) => {
+			if (pragmaStr === 'quick_check(1)') return [{ quick_check: 'ok' }];
 			if (pragmaStr === 'integrity_check') return [{ integrity_check: 'ok' }];
 			return [{ user_version: 3 }];
 		});
-		mockDb.prepare.mockReturnValue(mockStatement);
-		mockStatement.run.mockReturnValue({ changes: 1 });
 		mockStatement.get.mockReturnValue({ value: '0' }); // Old vacuum timestamp
-		mockStatement.all.mockReturnValue([]);
-		mockFsExistsSync.mockReturnValue(true);
-		mockFsReaddirSync.mockReturnValue([]);
 	});
 
 	afterEach(() => {
@@ -886,7 +791,7 @@ describe('Daily backup system', () => {
 
 	describe('getAvailableBackups', () => {
 		it('should return empty array when no backups exist', async () => {
-			mockFsReaddirSync.mockReturnValue([]);
+			mockFs.readdirSync.mockReturnValue([]);
 
 			const { StatsDB } = await import('../../../main/stats');
 			const db = new StatsDB();
@@ -897,7 +802,7 @@ describe('Daily backup system', () => {
 		});
 
 		it('should detect daily backup files (stats.db.daily.YYYY-MM-DD)', async () => {
-			mockFsReaddirSync.mockReturnValue([
+			mockFs.readdirSync.mockReturnValue([
 				'stats.db.daily.2026-02-01',
 				'stats.db.daily.2026-02-02',
 				'stats.db.daily.2026-02-03',
@@ -917,7 +822,7 @@ describe('Daily backup system', () => {
 		it('should detect legacy timestamp backup files (stats.db.backup.TIMESTAMP)', async () => {
 			// Timestamp for 2026-02-03
 			const timestamp = new Date('2026-02-03').getTime();
-			mockFsReaddirSync.mockReturnValue([`stats.db.backup.${timestamp}`]);
+			mockFs.readdirSync.mockReturnValue([`stats.db.backup.${timestamp}`]);
 
 			const { StatsDB } = await import('../../../main/stats');
 			const db = new StatsDB();
@@ -929,7 +834,7 @@ describe('Daily backup system', () => {
 		});
 
 		it('should sort backups by date descending (newest first)', async () => {
-			mockFsReaddirSync.mockReturnValue([
+			mockFs.readdirSync.mockReturnValue([
 				'stats.db.daily.2026-01-15',
 				'stats.db.daily.2026-02-01',
 				'stats.db.daily.2026-01-20',
@@ -948,7 +853,7 @@ describe('Daily backup system', () => {
 
 	describe('restoreFromBackup', () => {
 		it('should return false when backup file does not exist', async () => {
-			mockFsExistsSync.mockImplementation((p: unknown) => {
+			mockFs.existsSync.mockImplementation((p: unknown) => {
 				if (typeof p === 'string' && p.includes('nonexistent')) return false;
 				return true;
 			});
@@ -978,7 +883,7 @@ describe('Daily backup system', () => {
 
 			db.restoreFromBackup('/path/to/backup.db');
 
-			expect(mockFsCopyFileSync).toHaveBeenCalledWith(
+			expect(mockFs.copyFileSync).toHaveBeenCalledWith(
 				'/path/to/backup.db',
 				expect.stringContaining('stats.db')
 			);
@@ -992,43 +897,175 @@ describe('Daily backup system', () => {
 			db.restoreFromBackup('/path/to/backup.db');
 
 			// Should attempt to unlink WAL and SHM files
-			expect(mockFsUnlinkSync).toHaveBeenCalled();
+			expect(mockFs.unlinkSync).toHaveBeenCalled();
 		});
 	});
 
 	describe('daily backup creation on initialize', () => {
-		it('should attempt to create daily backup on initialization', async () => {
-			const today = new Date().toISOString().split('T')[0];
-			// existsSync returns false for today's daily backup so createDailyBackupIfNeeded proceeds
-			mockFsExistsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
-				return true;
-			});
+		it('should defer daily backup off synchronous initialize and run it on timer', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				// existsSync returns false for today's daily backup so createDailyBackupIfNeeded proceeds
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
+					return true;
+				});
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
 
-			// Should have attempted to copy the database for backup
-			expect(mockFsCopyFileSync).toHaveBeenCalled();
+				// Synchronous startup must not block on backup copy
+				expect(mockFs.copyFileSync).not.toHaveBeenCalled();
+
+				await vi.advanceTimersByTimeAsync(10_000);
+
+				// Deferred maintenance timer should have run the backup
+				expect(mockFs.copyFileSync).toHaveBeenCalled();
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('should skip backup creation if today backup already exists', async () => {
-			const today = new Date().toISOString().split('T')[0];
-			mockFsExistsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && p.includes(`daily.${today}`)) return true;
-				return true;
-			});
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return true;
+					return true;
+				});
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				await vi.advanceTimersByTimeAsync(10_000);
 
-			// copyFileSync should not be called for daily backup (might be called for other reasons)
-			const dailyBackupCalls = mockFsCopyFileSync.mock.calls.filter(
-				(call) => typeof call[1] === 'string' && call[1].includes('daily')
-			);
-			expect(dailyBackupCalls).toHaveLength(0);
+				// copyFileSync should not be called for daily backup (might be called for other reasons)
+				const dailyBackupCalls = mockFs.copyFileSync.mock.calls.filter(
+					(call) => typeof call[1] === 'string' && call[1].includes('daily')
+				);
+				expect(dailyBackupCalls).toHaveLength(0);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('should create today missing daily backup during close if closed before timer fires without running VACUUM', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				const events: string[] = [];
+				let dailyCreated = false;
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return dailyCreated;
+					return true;
+				});
+				mockFs.copyFileSync.mockImplementation((_src: unknown, dest: unknown) => {
+					if (typeof dest === 'string' && dest.includes(`daily.${today}`)) {
+						dailyCreated = true;
+						events.push('backup');
+					}
+				});
+				mockDb.close.mockImplementation(() => {
+					events.push('close');
+				});
+
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				expect(mockFs.copyFileSync).not.toHaveBeenCalled();
+
+				db.close();
+
+				expect(events).toEqual(['backup', 'close']);
+				expect(mockDb.prepare).not.toHaveBeenCalledWith('VACUUM');
+
+				// Deferred timer was cancelled, so advancing past 10s must not run again.
+				mockFs.copyFileSync.mockClear();
+				await vi.advanceTimersByTimeAsync(10_000);
+				expect(mockFs.copyFileSync).not.toHaveBeenCalled();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('stages incremental db.backup() to a unique sibling .tmp path and renames atomically after resolve', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
+					return true;
+				});
+
+				let resolveBackup!: () => void;
+				const mockBackup = vi.fn(
+					() =>
+						new Promise<void>((resolve) => {
+							resolveBackup = resolve;
+						})
+				);
+
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				(db.database as unknown as { backup: (dest: string) => Promise<void> }).backup = mockBackup;
+
+				await vi.advanceTimersByTimeAsync(10_000);
+
+				expect(mockBackup).toHaveBeenCalledTimes(1);
+				const tmpPath = mockBackup.mock.calls[0][0] as string;
+				expect(tmpPath).toMatch(new RegExp(`\\.daily\\.${today}\\.\\d+\\.[0-9a-f]{12}\\.tmp$`));
+				// Must NOT rename until db.backup() resolves
+				expect(mockFs.renameSync).not.toHaveBeenCalled();
+
+				resolveBackup();
+				await Promise.resolve();
+				await Promise.resolve();
+
+				expect(mockFs.renameSync).toHaveBeenCalledWith(
+					tmpPath,
+					expect.stringMatching(new RegExp(`stats\\.db\\.daily\\.${today}$`))
+				);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('cleans up sibling .tmp file and skips rename when db.backup() fails', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
+					return true;
+				});
+
+				const mockBackup = vi.fn(async () => {
+					throw new Error('disk full');
+				});
+
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				(db.database as unknown as { backup: (dest: string) => Promise<void> }).backup = mockBackup;
+
+				await vi.advanceTimersByTimeAsync(10_000);
+				await Promise.resolve();
+
+				expect(mockBackup).toHaveBeenCalledTimes(1);
+				const tmpPath = mockBackup.mock.calls[0][0] as string;
+				expect(mockFs.renameSync).not.toHaveBeenCalled();
+				expect(mockFs.unlinkSync).toHaveBeenCalledWith(tmpPath);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 
@@ -1036,12 +1073,12 @@ describe('Daily backup system', () => {
 		it('should remove stale WAL/SHM files before integrity check on initialization', async () => {
 			// Track which files are checked/removed
 			const unlinkCalls: string[] = [];
-			mockFsUnlinkSync.mockImplementation((p: unknown) => {
+			mockFs.unlinkSync.mockImplementation((p: unknown) => {
 				if (typeof p === 'string') unlinkCalls.push(p);
 			});
 
 			// existsSync returns true for WAL/SHM files
-			mockFsExistsSync.mockImplementation((p: unknown) => {
+			mockFs.existsSync.mockImplementation((p: unknown) => {
 				if (typeof p === 'string' && (p.endsWith('-wal') || p.endsWith('-shm'))) return true;
 				return true;
 			});
@@ -1058,7 +1095,7 @@ describe('Daily backup system', () => {
 		});
 
 		it('should not fail if WAL/SHM files do not exist', async () => {
-			mockFsExistsSync.mockImplementation((p: unknown) => {
+			mockFs.existsSync.mockImplementation((p: unknown) => {
 				if (typeof p === 'string' && (p.endsWith('-wal') || p.endsWith('-shm'))) return false;
 				return true;
 			});
@@ -1071,19 +1108,26 @@ describe('Daily backup system', () => {
 	});
 
 	describe('WAL checkpoint before backup', () => {
-		it('should checkpoint WAL before creating daily backup', async () => {
-			const today = new Date().toISOString().split('T')[0];
-			mockFsExistsSync.mockImplementation((p: unknown) => {
-				if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
-				return true;
-			});
+		it('should checkpoint WAL before creating fallback daily backup when db.backup is unavailable', async () => {
+			vi.useFakeTimers();
+			try {
+				const today = new Date().toISOString().split('T')[0];
+				mockFs.existsSync.mockImplementation((p: unknown) => {
+					if (typeof p === 'string' && p.includes(`daily.${today}`)) return false;
+					return true;
+				});
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+				await vi.advanceTimersByTimeAsync(10_000);
 
-			// Should have called wal_checkpoint(TRUNCATE) before copyFileSync
-			expect(mockDb.pragma).toHaveBeenCalledWith('wal_checkpoint(TRUNCATE)');
+				// Should have called wal_checkpoint(TRUNCATE) before copyFileSync
+				expect(mockDb.pragma).toHaveBeenCalledWith('wal_checkpoint(TRUNCATE)');
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('should checkpoint WAL before creating manual backup', async () => {
@@ -1103,10 +1147,11 @@ describe('Daily backup system', () => {
 				if (pragmaStr === 'wal_checkpoint(TRUNCATE)') {
 					callOrder.push('checkpoint');
 				}
+				if (pragmaStr === 'quick_check(1)') return [{ quick_check: 'ok' }];
 				if (pragmaStr === 'integrity_check') return [{ integrity_check: 'ok' }];
 				return [{ user_version: 3 }];
 			});
-			mockFsCopyFileSync.mockImplementation(() => {
+			mockFs.copyFileSync.mockImplementation(() => {
 				callOrder.push('copy');
 			});
 
@@ -1115,12 +1160,49 @@ describe('Daily backup system', () => {
 			db.initialize();
 
 			mockDb.pragma.mockClear();
-			mockFsCopyFileSync.mockClear();
+			mockFs.copyFileSync.mockClear();
 			callOrder.length = 0;
 
 			db.backupDatabase();
 
 			expect(callOrder).toEqual(['checkpoint', 'copy']);
+		});
+
+		it('runs full PRAGMA integrity_check on open and defers upgraded-profile idx_query_source_time build', async () => {
+			vi.useFakeTimers();
+			try {
+				mockDb.pragma.mockImplementation((pragmaStr: string) => {
+					if (pragmaStr === 'integrity_check') return [{ integrity_check: 'ok' }];
+					return [{ user_version: 16 }];
+				});
+
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
+
+				// Full integrity_check runs on open (not quick_check(1)) so corruption
+				// that quick_check misses is recovered during openWithCorruptionHandling.
+				expect(mockDb.pragma).toHaveBeenCalledWith('integrity_check');
+				expect(mockDb.pragma).not.toHaveBeenCalledWith('quick_check(1)');
+				expect(mockDb.pragma).toHaveBeenCalledWith('synchronous = NORMAL');
+				expect(mockDb.pragma).toHaveBeenCalledWith('busy_timeout = 5000');
+				expect(mockDb.pragma).toHaveBeenCalledWith('temp_store = MEMORY');
+				expect(mockDb.pragma).toHaveBeenCalledWith('cache_size = -16000');
+
+				// Upgraded profiles must NOT build idx_query_source_time synchronously during initialize().
+				expect(mockDb.prepare).not.toHaveBeenCalledWith(
+					expect.stringContaining('idx_query_source_time')
+				);
+
+				// Deferred maintenance builds idx_query_source_time off the boot path.
+				await vi.advanceTimersByTimeAsync(10_000);
+				expect(mockDb.prepare).toHaveBeenCalledWith(
+					expect.stringContaining('idx_query_source_time')
+				);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 });

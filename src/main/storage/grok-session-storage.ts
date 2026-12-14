@@ -1518,13 +1518,7 @@ export class GrokSessionStorage extends BaseSessionStorage {
 		const transcript = await this.readTranscript(sessionDir, sshConfig);
 		if (!transcript.parsed) return [];
 
-		return transcript.parsed.messages
-			.filter((message) => message.role === 'user' || message.role === 'assistant')
-			.map((message) => ({
-				role: message.role as 'user' | 'assistant',
-				textContent: message.content,
-			}))
-			.filter((message) => message.textContent.trim().length > 0);
+		return BaseSessionStorage.toSearchableMessages(transcript.parsed.messages);
 	}
 
 	/**

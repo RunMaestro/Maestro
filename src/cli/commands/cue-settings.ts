@@ -22,19 +22,22 @@ import { readCueConfigFile, writeCueConfigFile } from '../../main/cue/config/cue
 import { validateSettings } from '../../main/cue/config/cue-config-validator';
 import { withCueYamlLocks } from '../../main/cue/config/cue-yaml-lock';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
-import { ExitCode } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
-import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
 import { readLiveSessions } from '../services/storage';
 import {
+	callCueBridge,
+	callCueBridgeOrOffline,
 	enforceConfigPolicyWithInlineFlags,
+	failUsage,
 	reportPolicyErrorAndExit,
-	shouldUseDesktopPolicyBridge,
+	runCueAction,
 	type InlineCuePolicyOptions,
 } from '../services/cue-policy-cli';
+import { parseCliBool } from '../utils/parse';
+import { isRecord } from '../../shared/typeGuards';
+import { pluralize } from '../../shared/stringUtils';
 
-const WS_TIMEOUT_MS = 15_000;
 const VALID_TIMEOUT_ON_FAIL = new Set(['break', 'continue']);
 const VALID_SUSFACTOR_FAIL_MODES = new Set<CueSusFactorFailMode>(['open', 'closed', 'escalate']);
 
@@ -62,15 +65,6 @@ export interface CueSettingsSetOptions extends InlineCuePolicyOptions {
 	susfactorMaxChars?: string;
 }
 
-function failUsage(message: string, options: { json?: boolean }): never {
-	if (options.json) {
-		console.log(JSON.stringify({ ok: false, code: 'INVALID_USAGE', error: message }, null, 2));
-	} else {
-		console.error(`Error: ${message}`);
-	}
-	process.exit(ExitCode.InvalidUsage);
-}
-
 function parseFiniteNumberOption(
 	flag: string,
 	raw: string,
@@ -87,14 +81,11 @@ function parseFiniteNumberOption(
 }
 
 function parseBooleanOption(flag: string, raw: string, options: { json?: boolean }): boolean {
-	const normalized = raw.trim().toLowerCase();
-	if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') {
-		return true;
+	try {
+		return parseCliBool(raw, flag);
+	} catch {
+		failUsage(`Invalid ${flag} "${raw}" (expected true or false)`, options);
 	}
-	if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') {
-		return false;
-	}
-	failUsage(`Invalid ${flag} "${raw}" (expected true or false)`, options);
 }
 
 function collectProjectRootsFromDisk(): string[] {
@@ -138,137 +129,116 @@ function dumpCueConfigYaml(parsed: Record<string, unknown>): string {
 	});
 }
 
-async function callParitySettingsWs<T>(
-	action: 'cue_settings_get' | 'cue_settings_set',
-	payload: Record<string, unknown>
-): Promise<T> {
-	const response = await withMaestroClient((client) =>
-		client.sendCommand<{
-			type: string;
-			ok: boolean;
-			data?: T;
-			error?: string;
-		}>({ type: action, ...payload }, `${action}_result`, WS_TIMEOUT_MS)
-	);
-	if (!response.ok) {
-		throw new Error(response.error || `Cue settings action "${action}" failed`);
-	}
-	return response.data as T;
-}
+type SettingDescriptor =
+	| {
+			opt: keyof CueSettingsSetOptions;
+			flag: string;
+			key: keyof CueSettings;
+			kind: 'number' | 'integer' | 'boolean';
+	  }
+	| {
+			opt: keyof CueSettingsSetOptions;
+			flag: string;
+			key: keyof CueSettings;
+			kind: 'enum';
+			allowed: ReadonlySet<string>;
+			expected: string;
+	  };
+
+const SETTINGS_DESCRIPTORS: readonly SettingDescriptor[] = [
+	{ opt: 'timeoutMinutes', flag: '--timeout-minutes', key: 'timeout_minutes', kind: 'number' },
+	{
+		opt: 'timeoutOnFail',
+		flag: '--timeout-on-fail',
+		key: 'timeout_on_fail',
+		kind: 'enum',
+		allowed: VALID_TIMEOUT_ON_FAIL,
+		expected: 'break or continue',
+	},
+	{ opt: 'maxConcurrent', flag: '--max-concurrent', key: 'max_concurrent', kind: 'integer' },
+	{ opt: 'queueSize', flag: '--queue-size', key: 'queue_size', kind: 'integer' },
+	{
+		opt: 'maxGlobalConcurrent',
+		flag: '--max-global-concurrent',
+		key: 'max_global_concurrent',
+		kind: 'integer',
+	},
+	{ opt: 'maxChainDepth', flag: '--max-chain-depth', key: 'max_chain_depth', kind: 'integer' },
+	{ opt: 'maxChainRuns', flag: '--max-chain-runs', key: 'max_chain_runs', kind: 'integer' },
+	{ opt: 'maxRunsPerHour', flag: '--max-runs-per-hour', key: 'max_runs_per_hour', kind: 'integer' },
+	{
+		opt: 'circuitBreakerFailures',
+		flag: '--circuit-breaker-failures',
+		key: 'circuit_breaker_failures',
+		kind: 'integer',
+	},
+	{
+		opt: 'circuitBreakerCooldownMinutes',
+		flag: '--circuit-breaker-cooldown-minutes',
+		key: 'circuit_breaker_cooldown_minutes',
+		kind: 'number',
+	},
+	{
+		opt: 'maxCostUsdPerDay',
+		flag: '--max-cost-usd-per-day',
+		key: 'max_cost_usd_per_day',
+		kind: 'number',
+	},
+	{
+		opt: 'maxTokensPerDay',
+		flag: '--max-tokens-per-day',
+		key: 'max_tokens_per_day',
+		kind: 'integer',
+	},
+	{
+		opt: 'susfactorEnabled',
+		flag: '--susfactor-enabled',
+		key: 'susfactor_enabled',
+		kind: 'boolean',
+	},
+	{
+		opt: 'susfactorThreshold',
+		flag: '--susfactor-threshold',
+		key: 'susfactor_threshold',
+		kind: 'number',
+	},
+	{
+		opt: 'susfactorFailMode',
+		flag: '--susfactor-fail-mode',
+		key: 'susfactor_fail_mode',
+		kind: 'enum',
+		allowed: VALID_SUSFACTOR_FAIL_MODES,
+		expected: 'open, closed, or escalate',
+	},
+	{
+		opt: 'susfactorMaxChars',
+		flag: '--susfactor-max-chars',
+		key: 'susfactor_max_chars',
+		kind: 'integer',
+	},
+];
 
 function parseSettingsPatch(options: CueSettingsSetOptions): Partial<CueSettings> {
-	const patch: Partial<CueSettings> = {};
-	if (options.timeoutMinutes !== undefined) {
-		patch.timeout_minutes = parseFiniteNumberOption('--timeout-minutes', options.timeoutMinutes, {
-			json: options.json,
-		});
-	}
-	if (options.timeoutOnFail !== undefined) {
-		const value = options.timeoutOnFail.trim().toLowerCase();
-		if (!VALID_TIMEOUT_ON_FAIL.has(value)) {
-			failUsage(
-				`Invalid --timeout-on-fail "${options.timeoutOnFail}" (expected break or continue)`,
-				options
-			);
+	const patch: Record<string, unknown> = {};
+	for (const desc of SETTINGS_DESCRIPTORS) {
+		const raw = options[desc.opt];
+		if (typeof raw !== 'string') continue;
+		if (desc.kind === 'number' || desc.kind === 'integer') {
+			patch[desc.key] = parseFiniteNumberOption(desc.flag, raw, {
+				json: options.json,
+				integer: desc.kind === 'integer',
+			});
+		} else if (desc.kind === 'boolean') {
+			patch[desc.key] = parseBooleanOption(desc.flag, raw, { json: options.json });
+		} else if (desc.kind === 'enum') {
+			const value = raw.trim().toLowerCase();
+			if (!desc.allowed.has(value)) {
+				failUsage(`Invalid ${desc.flag} "${raw}" (expected ${desc.expected})`, options);
+			}
+			patch[desc.key] = value;
 		}
-		patch.timeout_on_fail = value as 'break' | 'continue';
 	}
-	if (options.maxConcurrent !== undefined) {
-		patch.max_concurrent = parseFiniteNumberOption('--max-concurrent', options.maxConcurrent, {
-			json: options.json,
-			integer: true,
-		});
-	}
-	if (options.queueSize !== undefined) {
-		patch.queue_size = parseFiniteNumberOption('--queue-size', options.queueSize, {
-			json: options.json,
-			integer: true,
-		});
-	}
-	if (options.maxGlobalConcurrent !== undefined) {
-		patch.max_global_concurrent = parseFiniteNumberOption(
-			'--max-global-concurrent',
-			options.maxGlobalConcurrent,
-			{ json: options.json, integer: true }
-		);
-	}
-	if (options.maxChainDepth !== undefined) {
-		patch.max_chain_depth = parseFiniteNumberOption('--max-chain-depth', options.maxChainDepth, {
-			json: options.json,
-			integer: true,
-		});
-	}
-	if (options.maxChainRuns !== undefined) {
-		patch.max_chain_runs = parseFiniteNumberOption('--max-chain-runs', options.maxChainRuns, {
-			json: options.json,
-			integer: true,
-		});
-	}
-	if (options.maxRunsPerHour !== undefined) {
-		patch.max_runs_per_hour = parseFiniteNumberOption(
-			'--max-runs-per-hour',
-			options.maxRunsPerHour,
-			{ json: options.json, integer: true }
-		);
-	}
-	if (options.circuitBreakerFailures !== undefined) {
-		patch.circuit_breaker_failures = parseFiniteNumberOption(
-			'--circuit-breaker-failures',
-			options.circuitBreakerFailures,
-			{ json: options.json, integer: true }
-		);
-	}
-	if (options.circuitBreakerCooldownMinutes !== undefined) {
-		patch.circuit_breaker_cooldown_minutes = parseFiniteNumberOption(
-			'--circuit-breaker-cooldown-minutes',
-			options.circuitBreakerCooldownMinutes,
-			{ json: options.json }
-		);
-	}
-	if (options.maxCostUsdPerDay !== undefined) {
-		patch.max_cost_usd_per_day = parseFiniteNumberOption(
-			'--max-cost-usd-per-day',
-			options.maxCostUsdPerDay,
-			{ json: options.json }
-		);
-	}
-	if (options.maxTokensPerDay !== undefined) {
-		patch.max_tokens_per_day = parseFiniteNumberOption(
-			'--max-tokens-per-day',
-			options.maxTokensPerDay,
-			{ json: options.json, integer: true }
-		);
-	}
-	if (options.susfactorEnabled !== undefined) {
-		patch.susfactor_enabled = parseBooleanOption('--susfactor-enabled', options.susfactorEnabled, {
-			json: options.json,
-		});
-	}
-	if (options.susfactorThreshold !== undefined) {
-		patch.susfactor_threshold = parseFiniteNumberOption(
-			'--susfactor-threshold',
-			options.susfactorThreshold,
-			{ json: options.json }
-		);
-	}
-	if (options.susfactorFailMode !== undefined) {
-		const mode = options.susfactorFailMode.trim().toLowerCase() as CueSusFactorFailMode;
-		if (!VALID_SUSFACTOR_FAIL_MODES.has(mode)) {
-			failUsage(
-				`Invalid --susfactor-fail-mode "${options.susfactorFailMode}" (expected open, closed, or escalate)`,
-				options
-			);
-		}
-		patch.susfactor_fail_mode = mode;
-	}
-	if (options.susfactorMaxChars !== undefined) {
-		patch.susfactor_max_chars = parseFiniteNumberOption(
-			'--susfactor-max-chars',
-			options.susfactorMaxChars,
-			{ json: options.json, integer: true }
-		);
-	}
-	return patch;
+	return patch as Partial<CueSettings>;
 }
 
 function formatSettingsTable(settings: CueSettings): string {
@@ -284,29 +254,19 @@ export async function cueSettingsGet(options: CueSettingsGetOptions): Promise<vo
 		applyDataDirOption(options.dataDir);
 		requireDataDirOrExit({ json: options.json });
 	}
-	try {
-		let settings: CueSettings;
-		let via: 'app' | 'offline' = 'offline';
-		if (shouldUseDesktopPolicyBridge({ dataDir: options.dataDir, json: options.json })) {
-			try {
-				settings = await callParitySettingsWs<CueSettings>('cue_settings_get', {});
-				via = 'app';
-			} catch (error) {
-				if (!(error instanceof MaestroNotRunningError)) throw error;
-				settings = readSettingsFromDisk();
-			}
-		} else {
-			settings = readSettingsFromDisk();
+	await runCueAction(
+		options,
+		() =>
+			callCueBridgeOrOffline<CueSettings>('cue_settings_get', {}, () => readSettingsFromDisk(), {
+				dataDir: options.dataDir,
+				json: options.json,
+				fallbackError: 'Cue settings action "cue_settings_get" failed',
+			}),
+		{
+			json: (settings, via) => ({ ok: true, via, settings }),
+			text: (settings) => console.log(formatSettingsTable(settings)),
 		}
-
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, settings }, null, 2));
-			return;
-		}
-		console.log(formatSettingsTable(settings));
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue settings set [--max-concurrent ...] [--json]` */
@@ -323,23 +283,24 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 		);
 	}
 
-	const useDesktop = shouldUseDesktopPolicyBridge({
-		dataDir: options.dataDir,
-		policyKeyFile: options.policyKeyFile,
-		json: options.json,
-	});
-
 	let desktopCurrent: CueSettings | undefined;
 	let via: 'app' | 'offline' = 'offline';
-	if (useDesktop) {
-		try {
-			desktopCurrent = await callParitySettingsWs<CueSettings>('cue_settings_get', {});
-			via = 'app';
-		} catch (error) {
-			if (!(error instanceof MaestroNotRunningError)) {
-				reportPolicyErrorAndExit(error, options);
+	try {
+		const probe = await callCueBridgeOrOffline<CueSettings | undefined>(
+			'cue_settings_get',
+			{},
+			() => undefined,
+			{
+				dataDir: options.dataDir,
+				policyKeyFile: options.policyKeyFile,
+				json: options.json,
+				fallbackError: 'Cue settings action "cue_settings_get" failed',
 			}
-		}
+		);
+		desktopCurrent = probe.data;
+		via = probe.via;
+	} catch (error) {
+		reportPolicyErrorAndExit(error, options);
 	}
 
 	if (via === 'app') {
@@ -368,28 +329,31 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 			}
 		);
 
-		try {
-			const res = await callParitySettingsWs<{ settings: CueSettings; writtenRoots: string[] }>(
-				'cue_settings_set',
-				{ settings: merged }
-			);
-			if (options.json) {
-				console.log(
-					JSON.stringify(
-						{ ok: true, via, settings: res.settings, writtenRoots: res.writtenRoots },
-						null,
-						2
-					)
-				);
-				return;
+		await runCueAction(
+			options,
+			async () => ({
+				data: await callCueBridge<{ settings: CueSettings; writtenRoots: string[] }>(
+					'cue_settings_set',
+					{ settings: merged },
+					{ fallbackError: 'Cue settings action "cue_settings_set" failed' }
+				),
+				via: 'app' as const,
+			}),
+			{
+				json: (res, viaTag) => ({
+					ok: true,
+					via: viaTag,
+					settings: res.settings,
+					writtenRoots: res.writtenRoots,
+				}),
+				text: (res) => {
+					console.log(
+						`Updated Cue settings across ${pluralize(res.writtenRoots.length, 'config root')}.`
+					);
+					console.log(formatSettingsTable(res.settings));
+				},
 			}
-			console.log(
-				`Updated Cue settings across ${res.writtenRoots.length} config root${res.writtenRoots.length === 1 ? '' : 's'}.`
-			);
-			console.log(formatSettingsTable(res.settings));
-		} catch (error) {
-			reportPolicyErrorAndExit(error, options);
-		}
+		);
 		return;
 	}
 
@@ -413,12 +377,7 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 					const file = readCueConfigFile(root);
 					if (!file) continue;
 					const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
-					const existingSettings =
-						parsed.settings &&
-						typeof parsed.settings === 'object' &&
-						!Array.isArray(parsed.settings)
-							? (parsed.settings as Record<string, unknown>)
-							: {};
+					const existingSettings = isRecord(parsed.settings) ? parsed.settings : {};
 					const nextSettings = { ...existingSettings, ...globalPatch };
 					const effectiveGlobalSettings = withoutPerRootCueSettings({
 						...DEFAULT_CUE_SETTINGS,
@@ -506,8 +465,6 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 		console.log(JSON.stringify({ ok: true, via, settings: savedSettings, writtenRoots }, null, 2));
 		return;
 	}
-	console.log(
-		`Updated Cue settings across ${writtenRoots.length} config root${writtenRoots.length === 1 ? '' : 's'}.`
-	);
+	console.log(`Updated Cue settings across ${pluralize(writtenRoots.length, 'config root')}.`);
 	console.log(formatSettingsTable(savedSettings));
 }

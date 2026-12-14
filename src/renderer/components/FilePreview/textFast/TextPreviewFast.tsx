@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { paginate, DEFAULT_LINES_PER_PAGE } from './pagination';
-import { createTextCodeHighlighter } from './codeHighlighter';
+import { createLazyShikiObserver } from '../shared/lazyShikiObserver';
 import { findTextHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
@@ -143,7 +143,10 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 			if (!isCode) return;
 			const root = scrollRef.current;
 			if (!root) return;
-			const highlighter = createTextCodeHighlighter({ theme });
+			const highlighter = createLazyShikiObserver({
+				theme,
+				componentName: 'textFast/codeHighlighter',
+			});
 			highlighter.observe(root);
 			const rafId = requestAnimationFrame(() => highlighter.observe(root));
 			return () => {

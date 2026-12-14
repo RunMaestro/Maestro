@@ -9,3 +9,4 @@ export * from './UserSourceFilter';
 export * from './LookbackSelector';
 export * from './historyFilterPersistence';
 export * from './historyPillDensity';
+export * from './useHistoryFeedView';

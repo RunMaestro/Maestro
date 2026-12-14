@@ -9,6 +9,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { tourSteps } from './tourSteps';
 import { getElementRect } from '../../../utils/spotlight';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 
 /**
  * UI action to perform before showing a tour step
@@ -289,16 +290,7 @@ export function useTour({
 	}, [isOpen, currentStepIndex, isTransitioning, updateSpotlight]);
 
 	// Handle window resize - reposition spotlight
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleResize = () => {
-			updateSpotlight();
-		};
-
-		window.addEventListener('resize', handleResize);
-		return () => window.removeEventListener('resize', handleResize);
-	}, [isOpen, updateSpotlight]);
+	useEventListener('resize', updateSpotlight, { enabled: isOpen });
 
 	// Cleanup on unmount
 	useEffect(() => {

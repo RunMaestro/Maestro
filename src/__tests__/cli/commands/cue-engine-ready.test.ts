@@ -6,7 +6,8 @@
  * report without starting.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach, type MockInstance } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -83,12 +84,10 @@ const notReady: CueReadinessReport = {
 
 let tmp: string;
 let savedUserData: string | undefined;
-let logSpy: MockInstance;
-let errorSpy: MockInstance;
 let stderrSpy: MockInstance;
 let warnSpy: MockInstance;
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cue-engine-ready-')));
 	fs.writeFileSync(path.join(tmp, 'maestro-sessions.json'), '{"sessions":[]}');
 	savedUserData = process.env.MAESTRO_USER_DATA;
@@ -96,13 +95,8 @@ beforeEach(() => {
 	report.current = notReady;
 	vi.mocked(createStandaloneCueEngine).mockClear();
 	vi.mocked(startCueTriggerInbox).mockClear();
-	logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-	errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 	warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 	stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-	vi.spyOn(process, 'exit').mockImplementation(() => {
-		throw new Error('__exit__');
-	});
 });
 
 afterEach(() => {
@@ -115,7 +109,7 @@ afterEach(() => {
 });
 
 function everythingPrinted(): string {
-	return [logSpy, errorSpy, warnSpy, stderrSpy]
+	return [spies.consoleSpy, spies.consoleErrorSpy, warnSpy, stderrSpy]
 		.flatMap((spy) => spy.mock.calls.map((call) => call.map(String).join(' ')))
 		.join('\n');
 }
@@ -137,8 +131,8 @@ describe('cue engine start --require-ready with gaps', () => {
 		await expect(cueEngineStart({ dataDir: tmp, requireReady: true, json: true })).rejects.toThrow(
 			'__exit__'
 		);
-		expect(logSpy).toHaveBeenCalledTimes(1);
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toEqual({
+		expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+		expect(spies.getJsonOutput()).toEqual({
 			started: false,
 			code: 'NOT_READY',
 			readiness: notReady,
@@ -215,6 +209,6 @@ describe('cue engine check', () => {
 		report.current = { ...notReady, ready: true, gaps: [] };
 		await cueEngineCheck({ dataDir: tmp, json: true });
 		expect(process.exitCode).toBeUndefined();
-		expect(JSON.parse(String(logSpy.mock.calls[0][0]))).toMatchObject({ ready: true, gaps: [] });
+		expect(spies.getJsonOutput()).toMatchObject({ ready: true, gaps: [] });
 	});
 });

@@ -14,6 +14,7 @@ import { resolveTurnOutcome, type TurnOutcome } from '../streaming/turn-outcome'
 import type { ClientErrorCode, TurnToolCall } from './types';
 import { isUnsupportedInvokeError } from '../../bridgeError';
 import { toolActivityState } from '../../toolActivityLabel';
+import { isRecord as isObject } from '../../typeGuards';
 
 // ---------------------------------------------------------------------------
 // Process ids (8.1)
@@ -77,10 +78,6 @@ export type ProcessFrame =
 export interface ParsedProcessFrame {
 	target: ProcessTarget;
 	frame: ProcessFrame;
-}
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

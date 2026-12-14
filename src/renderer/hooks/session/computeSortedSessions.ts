@@ -1,10 +1,17 @@
 import type { Session, Group } from '../../types';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
+import type { AttentionContext } from '../../utils/sessionAttention';
 import {
-	sessionOrChildrenNeedAttention,
-	type AttentionContext,
-} from '../../utils/sessionAttention';
-import { passesHiddenGroupFilter, resolveHiddenGroupIds } from '../../utils/sidebarMembership';
+	passesHiddenGroupFilter,
+	passesUnreadFilter,
+	resolveHiddenGroupIds,
+} from '../../utils/sidebarMembership';
+import { sidebarWorktreesExpanded } from '../../utils/sidebarRowOrder';
+import {
+	groupConversationsByProject,
+	isArchivedConversation,
+	isStudioProjectThread,
+} from '../../utils/studioThreads';
 
 /**
  * Inputs for {@link computeSortedSessions}. Pure - safe to call from a Zustand
@@ -26,6 +33,12 @@ export interface ComputeSortedSessionsInput {
 	showHiddenGroups?: boolean;
 	/** Stations already show their members in one section, including bookmarked agents. */
 	stationGroups?: ReadonlyMap<string, unknown>;
+	/** Studio mode enabled: standalone conversations group by project above Agents. */
+	studio?: boolean;
+	/** Saved Studio project folders (ordered alongside active thread groups). */
+	studioProjectFolders?: string[];
+	/** Collapsed Studio project group keys (collapsed threads are skipped by nav). */
+	studioCollapsedProjects?: Record<string, boolean>;
 }
 
 /**
@@ -52,12 +65,15 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		sessions,
 		groups,
 		bookmarksCollapsed,
-		showUnreadAgentsOnly,
+		showUnreadAgentsOnly = false,
 		activeSessionId,
 		activeBatchSessionIds,
 		stuckOutageSessionIds,
 		showHiddenGroups,
 		stationGroups,
+		studio,
+		studioProjectFolders,
+		studioCollapsedProjects,
 	} = input;
 	const attentionCtx: AttentionContext = {
 		headlessCounts: input.headlessCounts,
@@ -95,7 +111,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	const sortedGroups = [...groups].sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	sortedGroups.forEach((group) => {
 		const groupSessions = sessions
-			.filter((s) => s.groupId === group.id && !s.parentSessionId)
+			.filter((s) => s.groupId === group.id && !s.parentSessionId && !isArchivedConversation(s))
 			.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 		groupSessions.forEach(addSessionWithWorktrees);
 	});
@@ -129,7 +145,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		if (session.parentSessionId) return;
 		navSessions.push(session);
 		navIndexMap.set(`${keyPrefix}:${session.id}`, idx++);
-		if (showUnreadAgentsOnly || session.worktreesExpanded !== false) {
+		if (sidebarWorktreesExpanded(session, showUnreadAgentsOnly)) {
 			const children = worktreeChildrenByParent.get(session.id);
 			if (children) {
 				for (const child of children) {
@@ -139,6 +155,19 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 			}
 		}
 	};
+
+	const studioThreadGroups = studio
+		? groupConversationsByProject(
+				sessions.filter(isStudioProjectThread),
+				showUnreadAgentsOnly ? [] : (studioProjectFolders ?? [])
+			)
+		: [];
+
+	const visibleStudioThreads = studio
+		? studioThreadGroups.flatMap((project) =>
+				studioCollapsedProjects?.[project.key] ? [] : project.threads
+			)
+		: [];
 
 	// A bookmark is a second ROW for an agent, not a second membership: the
 	// render path drops a hidden group's agents before it builds the bookmark
@@ -150,6 +179,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 				s.bookmarked &&
 				!(s.groupId && stationGroups?.has(s.groupId)) &&
 				!s.parentSessionId &&
+				!isArchivedConversation(s) &&
 				passesHiddenGroupFilter(s, hiddenGroupIds)
 		)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
@@ -158,10 +188,16 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	}
 	const bookmarkNavSize = idx;
 
+	// Studio project-grouped Threads render above Groups/Agents; follow the same
+	// project order and skip collapsed projects so arrow-key nav matches screen order.
+	for (const thread of visibleStudioThreads) {
+		addWithWorktrees(thread, 'ungrouped');
+	}
+
 	for (const group of sortedGroups) {
 		if (hiddenGroupIds.has(group.id)) continue;
 		const groupSessions = sessions
-			.filter((s) => s.groupId === group.id && !s.parentSessionId)
+			.filter((s) => s.groupId === group.id && !s.parentSessionId && !isArchivedConversation(s))
 			.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 		for (const session of groupSessions) {
 			addWithWorktrees(session, `group:${group.id}`);
@@ -169,44 +205,53 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	}
 
 	const navUngrouped = sessions
-		.filter((s) => !s.groupId && !s.parentSessionId)
+		.filter(
+			(s) =>
+				!s.groupId &&
+				!s.parentSessionId &&
+				!(studio && isStudioProjectThread(s)) &&
+				!isArchivedConversation(s)
+		)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	for (const session of navUngrouped) {
 		addWithWorktrees(session, 'ungrouped');
 	}
 
-	const passesUnreadFilter = (session: Session): boolean => {
-		if (!showUnreadAgentsOnly) return true;
-		const isActiveOrParentOfActive =
-			session.id === activeSessionId ||
-			worktreeChildrenByParent.get(session.id)?.some((child) => child.id === activeSessionId) ||
-			false;
-		if (isActiveOrParentOfActive) return true;
-		return sessionOrChildrenNeedAttention(
-			session,
-			worktreeChildrenByParent.get(session.id),
-			attentionCtx
-		);
-	};
+	const isDrawn = (session: Session): boolean =>
+		passesUnreadFilter(session, {
+			showUnreadAgentsOnly,
+			activeSessionId,
+			worktreeChildren: worktreeChildrenByParent.get(session.id),
+			headlessCounts: attentionCtx.headlessCounts,
+			batchSessionIds: attentionCtx.batchSessionIds,
+			stuckOutageIds: attentionCtx.stuckOutageIds,
+		});
 
 	const visibleSessions: Session[] = [];
-	if (!bookmarksCollapsed) {
+	// The unread filter hides the Bookmarks section, so it takes no jump slots.
+	if (!bookmarksCollapsed && !showUnreadAgentsOnly) {
 		const bookmarkedSessions = sessions
 			.filter(
 				(s) =>
 					s.bookmarked &&
 					!(s.groupId && stationGroups?.has(s.groupId)) &&
 					!s.parentSessionId &&
-					passesUnreadFilter(s) &&
+					!isArchivedConversation(s) &&
 					passesHiddenGroupFilter(s, hiddenGroupIds)
 			)
 			.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 		visibleSessions.push(...bookmarkedSessions);
 	}
 
+	if (studio && visibleStudioThreads.length > 0) {
+		visibleSessions.push(...visibleStudioThreads.filter(isDrawn));
+	}
+
 	const groupAndUngrouped = sortedSessions.filter((session) => {
 		if (session.parentSessionId) return false;
-		if (!passesUnreadFilter(session)) return false;
+		if (studio && isStudioProjectThread(session)) return false;
+		if (isArchivedConversation(session)) return false;
+		if (!isDrawn(session)) return false;
 		if (!session.groupId) return true;
 		const group = groupsById.get(session.groupId);
 		return group && !group.collapsed && !hiddenGroupIds.has(group.id);

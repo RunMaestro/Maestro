@@ -38,6 +38,11 @@ export interface SegmentedOption<T extends string> {
 	title?: string;
 	/** Drawn before the label (or alone, with `iconOnly`). Size and color are the caller's. */
 	icon?: ReactNode;
+	/**
+	 * Shown dimmed and not choosable, for an option that exists but does not
+	 * apply right now (say why in `title`). Arrow keys step over it.
+	 */
+	disabled?: boolean;
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -75,8 +80,12 @@ export function SegmentedControl<T extends string>({
 			if (index === -1) return;
 			e.preventDefault();
 			const delta = e.key === 'ArrowRight' ? 1 : -1;
-			const next = options[(index + delta + options.length) % options.length];
-			onChange(next.value);
+			for (let step = 1; step < options.length; step++) {
+				const next = options[(index + delta * step + options.length * step) % options.length];
+				if (next.disabled) continue;
+				onChange(next.value);
+				return;
+			}
 		},
 		[options, value, onChange]
 	);
@@ -110,7 +119,8 @@ export function SegmentedControl<T extends string>({
 						type="button"
 						{...revealActiveProps(isActive)}
 						onClick={() => onChange(opt.value)}
-						className={`shrink-0 px-2 py-1 text-xs transition-colors whitespace-nowrap${
+						disabled={opt.disabled}
+						className={`shrink-0 px-2 py-1 text-xs transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed${
 							opt.icon ? ' inline-flex items-center gap-1.5' : ''
 						}`}
 						style={{

@@ -13,8 +13,9 @@ import { isAbsolutePath } from '../formatters';
  * What a `dataviewjs` block does (DV-12, DV-14):
  * - `disabled`: the Encore Feature or the DataviewJS setting is off; the fence is ordinary code.
  * - `desktop-only`: the browser build, which never runs a guest; the fence shows a pill.
- * - `ask`: the vault is not trusted (or its root is not known yet); the block shows its source and asks.
- * - `run`: the vault is trusted; the block mounts its guest.
+ * - `ask`: the vault is not trusted (or its root is not known yet), or the script is in no note; the block shows
+ *   its source and asks.
+ * - `run`: the script is in a note of a trusted vault; the block mounts its guest.
  */
 export type DataviewJsRunPolicy = 'disabled' | 'desktop-only' | 'ask' | 'run';
 
@@ -29,14 +30,19 @@ export interface DataviewJsRunPolicyInput {
 	root: string | null;
 	/** Whether this is the web-desktop (browser) build. */
 	isWebDesktop: boolean;
+	/**
+	 * Whether the script is in a note. Trusting a vault trusts the notes in it. An agent's message is not one of
+	 * them: it can quote a script from an issue or a web page, so each script there needs its own Run.
+	 */
+	inNote: boolean;
 }
 
 /** The one decision every `dataviewjs` block makes before it shows anything (D3, DV-12, DV-14). */
 export function dataviewJsRunPolicy(input: DataviewJsRunPolicyInput): DataviewJsRunPolicy {
 	if (!input.encoreOn || !input.jsEnabled) return 'disabled';
 	if (input.isWebDesktop) return 'desktop-only';
-	if (input.root !== null && isTrustedDataviewRoot(input.root, input.trustedRoots)) return 'run';
-	return 'ask';
+	if (!input.inNote || input.root === null) return 'ask';
+	return isTrustedDataviewRoot(input.root, input.trustedRoots) ? 'run' : 'ask';
 }
 
 /**

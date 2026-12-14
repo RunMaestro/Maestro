@@ -4,7 +4,6 @@ import type {
 	BatchRunState,
 	BatchRunConfig,
 	Session,
-	HistoryEntry,
 	Group,
 	AutoRunStats,
 	AgentError,
@@ -40,7 +39,11 @@ import {
 } from '../../../../shared/autorunStall';
 import { createProgressPoll } from './batchProgressPoll';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
-import { beginSleepAwareSpan } from '../../../services/systemSleep';
+import { beginSleepAwareSpan, sleepAwareElapsedMs } from '../../../services/systemSleep';
+import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
+import { listUncheckedTaskTexts } from '../../../../shared/markdownTaskScan';
+import { getBasename } from '../../../../shared/formatters';
+import { generateId } from '../../../utils/ids';
 import { getClientInstanceId } from '../../../utils/clientInstance';
 import {
 	noteAutoRunWorkingCopy,
@@ -67,7 +70,7 @@ import {
 	type AutoRunDelegation,
 } from '../../../../shared/autoRunDelegation';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
-import type { BatchCompleteInfo, PRResultInfo } from '../useBatchProcessor';
+import type { BatchCompleteInfo, NewAutoRunHistoryEntry, PRResultInfo } from '../useBatchProcessor';
 import type { UseTimeTrackingReturn } from '../useTimeTracking';
 import type { UseWorktreeManagerReturn } from '../useWorktreeManager';
 import type {
@@ -114,7 +117,7 @@ export interface UseBatchRunnerDeps {
 	autoRunStats?: AutoRunStats;
 	onUpdateSession: (sessionId: string, updates: Partial<Session>) => void;
 	onSpawnAgent: SpawnAgentFn;
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	onPRResult?: (info: PRResultInfo) => void;
 	onProcessQueueAfterCompletion?: (sessionId: string) => void;
@@ -631,6 +634,19 @@ export function useBatchRunner({
 			}
 			noteAutoRunStatsId(sessionId, statsAutoRunId);
 
+			// One act per document for the run's printed programme (History's final
+			// entry carries it). Nothing else records which document a turn served.
+			const programmeLedger = createAutoRunProgrammeLedger({
+				kind: 'spec-driven',
+				title:
+					config.playbookName?.trim() ||
+					getBasename(folderPath) ||
+					session.name ||
+					getBasename(session.cwd),
+				agentType: session.toolType,
+				folderPath,
+			});
+
 			// Work tasks hand to other agents with `maestro-cli dispatch` reports back
 			// to this run: no task starts while some of it is still running, and the
 			// next task's prompt carries what came back (services/autoRunDelegations).
@@ -671,6 +687,7 @@ export function useBatchRunner({
 				getOutputTokens: () => totalOutputTokens,
 				getTotalCost: () => totalCost,
 				getDocumentsProcessed: () => documents.length,
+				getProgramme: () => programmeLedger.toRecord(),
 				kind: 'spec-driven',
 			};
 
@@ -885,6 +902,9 @@ export function useBatchRunner({
 
 					let docTasksCompleted = 0;
 					let skipCurrentDocumentAfterError = false;
+					// The programme's act for this document: its active time and turns.
+					const actSpan = beginSleepAwareSpan();
+					let actTurns = 0;
 
 					// Process tasks in this document until none remain
 					while (remainingTasks > 0) {
@@ -1182,6 +1202,7 @@ export function useBatchRunner({
 							);
 
 							// Update counters
+							actTurns++;
 							docTasksCompleted += tasksCompletedThisRun;
 							totalCompletedTasks += tasksCompletedThisRun;
 							loopTasksCompleted += tasksCompletedThisRun;
@@ -1504,6 +1525,31 @@ export function useBatchRunner({
 							// No error resolution pending - continue to next task on error
 							remainingTasks--;
 						}
+					}
+
+					// Close this document's act, however the loop above ended. The file
+					// is read once more for what is left: the counters can be off after
+					// an error the user skipped past, and the act names the first undone task.
+					if (actTurns > 0) {
+						let undoneTasks: string[] = [];
+						try {
+							const { content: actEndContent } = await readDocAndCountTasks(
+								folderPath,
+								effectiveFilename,
+								sshRemoteId
+							);
+							undoneTasks = listUncheckedTaskTexts(actEndContent);
+						} catch (readError) {
+							logger.warn('[BatchProcessor] Failed to read document for programme:', undefined, {
+								document: docEntry.filename,
+								error: readError,
+							});
+						}
+						programmeLedger.recordDocument(docEntry.filename, {
+							elapsedMs: sleepAwareElapsedMs(actSpan),
+							tasksCompleted: docTasksCompleted,
+							undoneTasks,
+						});
 					}
 
 					// Check for stop request before moving to next document
@@ -1831,20 +1877,26 @@ export function useBatchRunner({
 				totalInputTokens: finalTotals.totalInputTokens,
 				totalOutputTokens: finalTotals.totalOutputTokens,
 				totalCost: finalTotals.totalCost,
-				autoRunStats,
+				autoRunStats: autoRunStats ?? useSettingsStore.getState().autoRunStats,
 			});
 
 			// Claim the flush state: if killBatchRun already flushed, skip the history + stats
 			// writes here to avoid clobbering recorded duration with a stale/zero value.
 			const alreadyFlushed = claimFlushState(autoRunFlushStateRefs, sessionId) === null;
 
+			// The final entry's id is minted here so the finished notice can open
+			// this run's programme by id.
+			const finalEntryId = generateId();
+			const autoRunProgramme = programmeLedger.toRecord();
 			if (!alreadyFlushed) {
 				try {
 					await onAddHistoryEntry({
+						id: finalEntryId,
 						type: 'AUTO',
 						timestamp: Date.now(),
 						summary: finalSummary,
 						fullResponse: finalDetails,
+						...(autoRunProgramme ? { autoRunProgramme } : {}),
 						projectPath: session.cwd,
 						sessionId, // Include sessionId so the summary appears in session's history
 						success: isSuccess,
@@ -1925,6 +1977,7 @@ export function useBatchRunner({
 					documentsProcessed: documents.length,
 					kind: 'spec-driven',
 					result: finalDetails,
+					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),
 				});
 			}
 

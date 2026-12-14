@@ -111,8 +111,11 @@ export type RevivedDataviewInlineResult = DataviewInlineResult<Literal>;
 
 /** Run one `dataview` block (`dataview:query`). Main resolves the vault root and SSH from the agent. */
 export interface DataviewQueryRequest {
-	/** Absolute path of the note that holds the block. It binds `this`. */
-	filePath: string;
+	/**
+	 * Absolute path of the note that holds the block. It binds `this`. Absent or null for markdown that is no
+	 * note (an agent's chat message): the query runs in the agent's own vault with an empty `this`.
+	 */
+	filePath?: string | null;
 	/** The block's DQL source. */
 	source: string;
 	/** The agent the note belongs to: its cwd is the fallback root (DV-4), its SSH remote the host (DV-6). */
@@ -121,7 +124,8 @@ export interface DataviewQueryRequest {
 
 /** Evaluate one inline `` `= expr` `` (`dataview:queryInline`). */
 export interface DataviewInlineQueryRequest {
-	filePath: string;
+	/** As in {@link DataviewQueryRequest}. */
+	filePath?: string | null;
 	/** The expression, with or without its leading `=`. */
 	expression: string;
 	agentId: string;
@@ -137,7 +141,7 @@ export interface DataviewQueryResponse<R = DataviewResult> {
 	sshRemoteId: string | null;
 	/** The index revision the query read. Revisions only go up per root. */
 	revision: number;
-	/** The note's vault-relative POSIX path, the one `this` was bound to. */
+	/** The note's vault-relative POSIX path, the one `this` was bound to; empty when the request named no note. */
 	path: string;
 	result: R;
 }
@@ -223,8 +227,11 @@ export type DataviewFileQueryResult<V = DataviewWireValue> =
  * and the note's vault root is trusted.
  */
 export interface DataviewJsSnapshotRequest {
-	/** Absolute path of the note that holds the `dataviewjs` block. It binds `dv.current()`. */
-	filePath: string;
+	/**
+	 * Absolute path of the note that holds the `dataviewjs` block. It binds `dv.current()`, which is undefined
+	 * when the block sits in no note (absent or null, as in {@link DataviewQueryRequest}).
+	 */
+	filePath?: string | null;
 	agentId: string;
 }
 
@@ -234,8 +241,8 @@ export interface DataviewJsSnapshotRequest {
  * through a symlink) or that the index does not hold, and refuses unless DataviewJS is on and the root trusted.
  */
 export interface DataviewReadInRootRequest {
-	/** Absolute path of the note the script runs in. Its vault root bounds the read. */
-	filePath: string;
+	/** Absolute path of the note the script runs in, if any. Its vault root (else the agent's) bounds the read. */
+	filePath?: string | null;
 	agentId: string;
 	/** Vault-relative POSIX path of the file to read. */
 	path: string;

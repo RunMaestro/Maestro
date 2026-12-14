@@ -32,7 +32,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import type ArchiverModule from 'archiver';
+import { writeZipArchive } from '../../utils/zip-archive';
+import { isRecord } from '../../../shared/typeGuards';
+import { errorText } from '../../../shared/serializeError';
 import * as yaml from 'js-yaml';
 import type { Playbook, SessionInfo } from '../../../shared/types';
 import type { CuePipeline, PipelineLayoutState } from '../../../shared/cue-pipeline-types';
@@ -248,9 +250,7 @@ function readJsonFile<T>(filePath: string): T | undefined {
 		return JSON.parse(fs.readFileSync(filePath, 'utf-8')) as T;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-		throw new Error(
-			`Could not read ${path.basename(filePath)}: ${error instanceof Error ? error.message : String(error)}`
-		);
+		throw new Error(`Could not read ${path.basename(filePath)}: ${errorText(error)}`);
 	}
 }
 
@@ -410,7 +410,7 @@ function readCueDocument(root: string): RawCueDocument | undefined {
 		parsed = yaml.load(fs.readFileSync(configPath, 'utf-8'));
 	} catch (error) {
 		throw new Error(
-			`Could not parse the Cue config in workspace "${path.basename(root)}": ${error instanceof Error ? error.message : String(error)}`
+			`Could not parse the Cue config in workspace "${path.basename(root)}": ${errorText(error)}`
 		);
 	}
 	return parsed && typeof parsed === 'object' ? (parsed as RawCueDocument) : undefined;
@@ -418,9 +418,7 @@ function readCueDocument(root: string): RawCueDocument | undefined {
 
 function rawSubscriptions(doc: RawCueDocument | undefined): RawSubscription[] {
 	if (!doc || !Array.isArray(doc.subscriptions)) return [];
-	return doc.subscriptions.filter(
-		(s): s is RawSubscription => !!s && typeof s === 'object' && !Array.isArray(s)
-	);
+	return doc.subscriptions.filter(isRecord);
 }
 
 function agentRoot(session: SessionInfo): string {
@@ -953,9 +951,7 @@ function collectGrokResources(
 				mcpServers.push({ name, enabled, secrets: serverSecrets });
 			}
 		} catch (error) {
-			warnings.push(
-				`Workspace "${key}": ${MCP_CONFIG_FILE} was left out (${error instanceof Error ? error.message : String(error)}).`
-			);
+			warnings.push(`Workspace "${key}": ${MCP_CONFIG_FILE} was left out (${errorText(error)}).`);
 		}
 	}
 
@@ -1119,27 +1115,19 @@ async function writeZip(
 	await fs.promises.mkdir(path.dirname(outputPath), { recursive: true });
 	const tmpPath = `${outputPath}.${process.pid}.tmp`;
 	try {
-		await new Promise<void>((resolve, reject) => {
-			const output = fs.createWriteStream(tmpPath);
-			const archiverMod = require('archiver') as typeof ArchiverModule & {
-				default?: typeof ArchiverModule;
-			};
-			const archiver = archiverMod.default ?? archiverMod;
-			const archive = archiver('zip', { zlib: { level: 9 } });
-			output.on('close', () => resolve());
-			output.on('error', reject);
-			archive.on('error', reject);
-			archive.on('warning', reject);
-			archive.pipe(output);
-			for (const name of [...files.keys()].sort()) {
-				archive.append(files.get(name)!, {
-					name,
-					date: CUE_BUNDLE_FIXED_MTIME,
-					mode: executables.has(name) ? 0o755 : 0o644,
-				});
-			}
-			void archive.finalize();
-		});
+		await writeZipArchive(
+			tmpPath,
+			(archive) => {
+				for (const name of [...files.keys()].sort()) {
+					archive.append(files.get(name)!, {
+						name,
+						date: CUE_BUNDLE_FIXED_MTIME,
+						mode: executables.has(name) ? 0o755 : 0o644,
+					});
+				}
+			},
+			{ level: 9, failOnWarning: true }
+		);
 		await fs.promises.rename(tmpPath, outputPath);
 	} catch (error) {
 		await fs.promises.rm(tmpPath, { force: true });

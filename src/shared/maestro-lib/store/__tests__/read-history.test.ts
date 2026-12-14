@@ -8,6 +8,7 @@ import {
 	legacyHistoryFilePath,
 	pageHistoryEntries,
 	findHistoryEntries,
+	findHistoryEntriesContaining,
 	readHistory,
 	readRecentHistory,
 	type HistoryEntry,
@@ -309,5 +310,43 @@ describe('findHistoryEntries', () => {
 		);
 		expect(await findHistoryEntries(paths(), ['agent-1'], '')).toEqual([]);
 		expect(await findHistoryEntries(paths(), ['nobody'], 'abcd')).toEqual([]);
+	});
+});
+
+describe('findHistoryEntriesContaining', () => {
+	let historyDir: string;
+	const paths = () => ({ historyDir });
+
+	beforeEach(() => {
+		historyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-lib-find-field-'));
+	});
+
+	afterEach(() => {
+		fs.rmSync(historyDir, { recursive: true, force: true });
+	});
+
+	it('keeps only entries the predicate accepts among lines holding the needle', async () => {
+		const programme = { kind: 'spec-driven', title: 'T', agentType: 'claude-code', acts: [] };
+		fs.writeFileSync(
+			historyFilePath(historyDir, 'agent-1'),
+			jsonl([
+				entry('a', 1, { type: 'AUTO', autoRunProgramme: programme } as Partial<HistoryEntry>),
+				// Holds the needle in its text, but the predicate refuses it.
+				entry('b', 2, { summary: 'about "autoRunProgramme"' }),
+				entry('c', 3),
+			])
+		);
+		const found = await findHistoryEntriesContaining(
+			paths(),
+			['agent-1', 'missing'],
+			'"autoRunProgramme"',
+			(e) => Boolean((e as { autoRunProgramme?: unknown }).autoRunProgramme)
+		);
+		expect(found.map((f) => [f.agentId, f.entry.id])).toEqual([['agent-1', 'a']]);
+	});
+
+	it('returns nothing for an empty needle', async () => {
+		fs.writeFileSync(historyFilePath(historyDir, 'agent-1'), jsonl([entry('a', 1)]));
+		expect(await findHistoryEntriesContaining(paths(), ['agent-1'], '', () => true)).toEqual([]);
 	});
 });

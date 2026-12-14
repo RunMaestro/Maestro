@@ -4,8 +4,6 @@ import { useShallow } from 'zustand/react/shallow';
 import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
 import type { QuickAction, QuickActionsModalProps } from './types';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import {
@@ -16,10 +14,12 @@ import {
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { captureException } from '../../utils/sentry';
-import { getModalActions, selectModalOpen, useModalStore } from '../../stores/modalStore';
+import { modalOpener, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas, useCadenzaStore } from '../../stores/cadenzaStore';
 import { buildConcertoCommands } from './commands/concertoCommands';
 import { buildThroughputGaugeCommands } from './commands/throughputGaugeCommands';
+import { buildOmpWorkbenchCommands } from './commands/ompWorkbenchCommands';
+import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { applyThroughputGaugeSettingsPatch } from '../../../shared/throughputGauge';
 import { buildPromptLinksCommands } from './commands/promptLinksCommands';
@@ -61,11 +61,13 @@ import {
 } from './utils/quickActionSorting';
 import { QuickActionsList } from './components/QuickActionsList';
 import { QuickActionsSearchBar } from './components/QuickActionsSearchBar';
-import { ResizeHandles } from '../ui/ResizeHandles';
+import { SearchPaletteModal } from '../ui/SearchPaletteModal';
 import { buildAgentPanelCommands } from './commands/agentPanelCommands';
 import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
+import { buildCurtainsCommands } from './commands/curtainsCommands';
+import { closeCurtains } from '../../services/curtains';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { describeLinkedStations } from '../../hooks/federation/useStationSidebar';
 import { buildStatsIndexingCommands } from './commands/statsIndexingCommands';
@@ -87,6 +89,7 @@ import { buildPluginCommandPaletteCommands } from './commands/pluginCommandPalet
 import { mergePluginContributions } from '../../utils/pluginContributionMerge';
 import { buildNotificationCommands } from './commands/notificationCommands';
 import { buildRightPanelCommands } from './commands/rightPanelCommands';
+import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { buildFilePreviewCommands } from './commands/filePreviewCommands';
 import { buildSearchCommands } from './commands/searchCommands';
 import {
@@ -305,6 +308,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// here: the palette entries name what the keypress will actually do.
 	const concertoEnabled = useSettingsStore((s) => s.encoreFeatures.concerto === true);
 	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
+	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
 	// Quick Chat is on by default, and only the Electron app has its window.
 	const quickChatAvailable =
 		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
@@ -317,7 +321,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const cadenzasHidden = useCadenzaStore((s) => s.hidden);
 	const concertoStageFloating = useSettingsStore((s) => s.concertoStageFloating);
 	const setConcertoStageFloating = useSettingsStore((s) => s.setConcertoStageFloating);
-	const toggleConcertoStage = useCallback(() => getModalActions().toggleConcertoStage(), []);
+	const toggleConcertoStage = useCallback(
+		() => useModalStore.getState().toggleModal('concertoStage'),
+		[]
+	);
 	const throughputGaugeEnabled = useSettingsStore((s) => s.encoreFeatures.throughputGauge === true);
 	const throughputGaugeVisible = useThroughputGaugeStore((s) => s.visible);
 	const throughputGaugeSettings = useSettingsStore((s) => s.throughputGaugeSettings);
@@ -332,7 +339,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const computerHistoryAvailable = useSettingsStore((s) =>
 		canOpenComputerHistory(s.encoreFeatures)
 	);
-	const openComputerHistory = useCallback(() => getModalActions().setComputerHistoryOpen(true), []);
+	const openComputerHistory = modalOpener('computerHistory');
 	const toggleConcertoStageFloating = useCallback(
 		() => setConcertoStageFloating(!concertoStageFloating),
 		[concertoStageFloating, setConcertoStageFloating]
@@ -519,9 +526,6 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		}
 	}, [mode, initialMode, setQuickActionOpen]);
 
-	// Register layer on mount - escape behavior depends on current mode.
-	useModalLayer(MODAL_PRIORITIES.QUICK_ACTION, 'Quick Actions', handleEscape);
-
 	// Not on a phone. Focusing the field raises the iOS keyboard, which covers
 	// roughly the bottom half of a full-screen palette - so the list the user
 	// opened the palette to browse is buried before they have seen a single row,
@@ -682,6 +686,11 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			openQuickChat: () => void window.maestro.quickChat.window('show'),
 			setQuickActionOpen,
 		}),
+		...buildCurtainsCommands({
+			closeCurtains: () => void closeCurtains(),
+			setQuickActionOpen,
+			shortcut: shortcuts.curtains,
+		}),
 		...buildStatsIndexingCommands({
 			scanActive: statsIndexingActive,
 			showScanProgress: showStatsIndexingProgress,
@@ -725,6 +734,41 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			applySettings: applyThroughputGaugeSettings,
 			setQuickActionOpen,
 			toggleShortcut: shortcuts.toggleThroughputGauge,
+		}),
+		...buildOmpWorkbenchCommands({
+			enabled: ompWorkbenchEnabled,
+			openBgJobs: () => useOmpWorkbenchStore.getState().setBgJobsOpen(true),
+			openStackSwitcher: () => useOmpWorkbenchStore.getState().setStackPopoverOpen(true),
+			openSessionTree: () => useOmpWorkbenchStore.getState().setTreeModalOpen(true),
+			createScratchpad: () => useOmpWorkbenchStore.getState().setScratchpadLauncherOpen(true),
+			openImportSessions: () => useOmpWorkbenchStore.getState().setImportSessionsOpen(true),
+			compactActiveWarmSession:
+				activeSession?.toolType === 'omp' || activeSession?.toolType === 'pi'
+					? () => {
+							const tabId = activeSession.activeTabId;
+							const key = tabId ? `${activeSession.id}-ai-${tabId}` : `${activeSession.id}-ai`;
+							void useOmpWorkbenchStore.getState().compactSession(key, tabId);
+						}
+					: undefined,
+			resetActiveWarmSession:
+				activeSession?.toolType === 'omp' ||
+				activeSession?.toolType === 'pi' ||
+				activeSession?.toolType === 'antigravity' ||
+				activeSession?.toolType === 'qwen3-coder' ||
+				activeSession?.toolType === 'factory-droid'
+					? () => {
+							void useOmpWorkbenchStore
+								.getState()
+								.resetWarmSession(activeSession.activeTabId, activeSession.id);
+						}
+					: undefined,
+			setQuickActionOpen,
+			shortcuts: {
+				ompBackgroundJobs: shortcuts.ompBackgroundJobs,
+				ompStackSwitcher: shortcuts.ompStackSwitcher,
+				ompSessionTree: shortcuts.ompSessionTree,
+				newScratchpadThread: shortcuts.newScratchpadThread,
+			},
 		}),
 		...buildNotificationCommands({
 			visibleToastCount,
@@ -961,6 +1005,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openMemoryViewer: shortcuts.openMemoryViewer,
 				switchAccount: shortcuts.switchAccount,
 				executionQueue: shortcuts.executionQueue,
+				sendAllDrafts: shortcuts.sendAllDrafts,
 				editLastQueuedMessage: shortcuts.editLastQueuedMessage,
 				steerSend: shortcuts.steerSend,
 				openSymphony: shortcuts.openSymphony,
@@ -1051,11 +1096,13 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			setQuickActionOpen,
 			onToggleAutoRunExpanded,
 			onAutoRunResetTasks,
+			onOpenAutoRunProgramme: () => void openLastAutoRunProgramme(),
 			shortcuts: {
 				goToFiles: shortcuts.goToFiles,
 				goToHistory: shortcuts.goToHistory,
 				goToAutoRun: shortcuts.goToAutoRun,
 				toggleAutoRunExpanded: shortcuts.toggleAutoRunExpanded,
+				autoRunProgramme: shortcuts.autoRunProgramme,
 			},
 		}),
 		...buildFilePreviewCommands({
@@ -1285,47 +1332,22 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		}
 	};
 	const resizeKey = mode === 'agents' ? 'agent-switcher' : 'quick-actions';
-	const resizableModal = useResizableModal({
-		resizeKey,
-		defaultSize: { width: 600, height: 680 },
-		minSize: { width: 420, height: 320 },
-		externalRef: modalRef,
-	});
 
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center p-8 animate-in fade-in duration-100"
-			// Above the toast layer: while the palette is open it owns the screen,
-			// so a stack of notifications can't sit on top of the results list.
-			style={{ zIndex: Z_LAYERS.QUICK_ACTIONS }}
-			onMouseDown={(e) => {
-				// Dismiss when clicking outside the modal content (backdrop only).
-				if (e.target === e.currentTarget && !renamingSession && !renamingWindow) {
-					setQuickActionOpen(false);
-				}
-			}}
-		>
-			<div
-				ref={modalRef}
-				role="dialog"
-				aria-modal="true"
-				aria-label={mode === 'agents' ? 'Switch Agent' : 'Quick Actions'}
-				tabIndex={-1}
-				className="relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key={resizeKey}
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
+		<SearchPaletteModal
+			theme={theme}
+			title={mode === 'agents' ? 'Switch Agent' : 'Quick Actions'}
+			priority={MODAL_PRIORITIES.QUICK_ACTION}
+			onClose={() => setQuickActionOpen(false)}
+			onEscape={handleEscape}
+			closeOnBackdropClick={!renamingSession && !renamingWindow}
+			zIndex={Z_LAYERS.QUICK_ACTIONS}
+			resizeKey={resizeKey}
+			defaultSize={{ width: 600, height: 680 }}
+			minSize={{ width: 420, height: 320 }}
+			cardRef={modalRef}
+			initialFocusRef={inputRef}
+			customSearchBar={
 				<QuickActionsSearchBar
 					theme={theme}
 					mode={mode}
@@ -1339,29 +1361,29 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 					onKeyDown={handleKeyDown}
 					onClose={handleEscape}
 				/>
-				{!renamingSession && !renamingWindow && (
-					<QuickActionsList
-						filtered={filtered}
-						selectedIndex={selectedIndex}
-						firstVisibleIndex={firstVisibleIndex}
-						showBucketHeaders={showBucketHeaders}
-						now={now}
-						theme={theme}
-						scrollContainerRef={scrollContainerRef}
-						selectedItemRef={selectedItemRef}
-						onScroll={handleScroll}
-						onActionClick={(action) => {
-							const switchesModes =
-								action.id === 'moveToGroup' ||
-								action.id === 'back' ||
-								action.id === 'rename-current-window';
-							action.action();
-							if ((mode === 'main' || mode === 'agents') && !switchesModes)
-								setQuickActionOpen(false);
-						}}
-					/>
-				)}
-			</div>
-		</div>
+			}
+		>
+			{!renamingSession && !renamingWindow && (
+				<QuickActionsList
+					filtered={filtered}
+					selectedIndex={selectedIndex}
+					firstVisibleIndex={firstVisibleIndex}
+					showBucketHeaders={showBucketHeaders}
+					now={now}
+					theme={theme}
+					scrollContainerRef={scrollContainerRef}
+					selectedItemRef={selectedItemRef}
+					onScroll={handleScroll}
+					onActionClick={(action) => {
+						const switchesModes =
+							action.id === 'moveToGroup' ||
+							action.id === 'back' ||
+							action.id === 'rename-current-window';
+						action.action();
+						if ((mode === 'main' || mode === 'agents') && !switchesModes) setQuickActionOpen(false);
+					}}
+				/>
+			)}
+		</SearchPaletteModal>
 	);
 });

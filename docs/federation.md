@@ -232,13 +232,15 @@ The tabs and transcripts you see are the host's, copied into this machine's reco
 
 The Right Bar's History reads the host, where the agent's turns are recorded now. Files, Auto Run documents, the Memory Viewer, and Agent Sessions read the remote over SSH, as they did before the move.
 
-A send while the host is not connected fails at once with an error toast. It is **never** queued here or sent later. Your draft stays in the composer. The `HOSTED` pill turns red, and its hover card says why.
+A send while the host is not connected is kept on this machine, as an SSH agent's message is when its link is down. Agent Resilience shows its auto-retry card on the tab and sends the message when the host is back. With Agent Resilience off, the send fails with an error toast and your draft stays in the composer. The `HOSTED` pill turns red, and its hover card says why.
 
-Not yet routed to the host: running an Auto Run, and resuming a past session from Agent Sessions into a new tab. Both still act on this machine.
+**Run** in the Auto Run panel starts the run on the host, which runs the loop over the same documents with the panel's options: loop, model, effort, prompt, task selection (one task or one document per turn), and auto-resume after an error. Its progress, Stop, Skip, and Resume work here as for a local run.
+
+Not yet routed to the host: resuming a past session from Agent Sessions into a new tab. It still acts on this machine.
 
 ### Close the lid, open it again
 
-The queue and the turns belong to the host, so they keep going while your laptop sleeps. When it wakes, Maestro reconnects each peer and reads its current state again: the agent list, which tabs are busy and since when, the messages still waiting in each queue, and the transcript of the tab you look at. A turn that started while you were away shows as busy with its real elapsed time, and a message the host already ran is gone from the queue and present in the transcript. The History column reads the host again too.
+The queue and the turns belong to the host, so they keep going while your laptop sleeps. A message you queue goes to the host's queue as soon as the message ahead of it has reached the host. One exception: a message that `@mentions` another agent waits on this machine, because its consult runs here when its turn starts, and the messages behind it on that tab wait with it. When it wakes, Maestro reconnects each peer and reads its current state again: the agent list, which tabs are busy and since when, the messages still waiting in each queue, and the transcript of the tab you look at. A turn that started while you were away shows as busy with its real elapsed time, and a message the host already ran is gone from the queue and present in the transcript. The History column reads the host again too.
 
 ### History
 
@@ -285,6 +287,7 @@ Any number of conductors can drive one hosted agent at the same time.
 - **Shared settings** changed by one conductor reach the others within moments, while they are connected, and on their next connect otherwise.
 - **Your own tab choices** (model, effort, read-only, save to History) never reach anyone else. Two conductors on the same tab can send with different models.
 - **Stop** stops the turn for everyone: the turn runs on the host, not on your machine.
+- **Delete** on a message you sent removes it and its reply for everyone, and from the agent's context on the host. A host that runs without the Maestro desktop can delete only in Claude Code agents.
 - Anyone who can drive an agent can make it do anything its permissions allow on the host. Drive only agents on machines you trust, with people you trust. See [Known limits](#known-limits).
 
 ## Move an SSH agent to its host
@@ -297,7 +300,9 @@ An SSH remote agent already runs its provider on the remote as the SSH user, so 
 - Your local agent keeps its tabs and transcripts but becomes a pointer. Its Left Bar row stays in its group with a `HOSTED` pill, and clicking it opens the agent on its host, with the tabs it kept here listed after the host's. Sends to the local copy are refused. Its settings follow the host from then on (see [Settings of a hosted agent](#settings-of-a-hosted-agent)).
 - Settings the import cannot carry (bookmark, token source, Codex transport, harness control mode) are sent right after it, so the hosted agent starts with all of them.
 
-From the desktop, right-click the agent in the Left Bar and choose **Move to Host**, or run it from the command palette. The **Hosted agent** switch in **Edit Agent > SSH** does the same: it first checks that the remote runs Maestro 1.1.1-RC or later (`maestro-cli remote-host status` reports this as `hostedAgents`), offers **Install Host** or **Upgrade Host** when it does not, then opens **Move to Host**. Switching it off opens **Move Back from Host**. When the remote runs no host yet, it sets one up first and then continues. Either way it shows the plan (what moves and which env vars stay) before anything moves. From the CLI:
+From the desktop, right-click the agent in the Left Bar and choose **Move to Host**, or run it from the command palette. The **Hosted agent** switch in **Edit Agent > SSH** does the same: it first checks that the remote runs Maestro 1.1.1-RC or later (`maestro-cli remote-host status` reports this as `hostedAgents`), offers **Install Host** or **Upgrade Host** when it does not, then opens **Move to Host**. Switching it off opens **Move Back from Host**. When the remote runs no host yet, it sets one up first and then continues. Either way it shows the plan (what moves and which env vars stay) before anything moves.
+
+When the move is done, the window says what moved and what hosting gives the agent. It also asks the remote whether the host stays up after you disconnect, and shows the command to run there when it does not. From the CLI:
 
 ```bash
 maestro-cli lift docs --dry-run    # the same plan, nothing moves

@@ -24,6 +24,25 @@ export function registerLiteRoutes(
 			return reply.code(401).send({ error: 'Unauthorized', message: 'Login required' });
 		}
 		const status = await getHostStatus();
+		if (!status.ready) {
+			const currentAuth = resolveWebRequestAuth(request);
+			if (
+				!isWebRequestAuthorized(currentAuth) ||
+				currentAuth.user?.id !== auth.user?.id ||
+				currentAuth.method !== auth.method
+			) {
+				return reply
+					.code(401)
+					.send({ error: 'Unauthorized', message: 'Authorization changed during workflow checks' });
+			}
+			return reply
+				.code(503)
+				.header('cache-control', 'no-store')
+				.send({
+					error: 'Temporarily unavailable',
+					message: status.unavailableReason || 'Host is not ready to accept remote work',
+				});
+		}
 		const healthOnly = (request.query as { mode?: string } | undefined)?.mode === 'health';
 		const qualification = await qualifyRemoteWorkflows(
 			status.capabilities,

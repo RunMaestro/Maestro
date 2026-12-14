@@ -7,7 +7,7 @@
  * the same order, as a click does.
  *
  * Two scopes:
- * - Agent (no `tabId`): what the Stop pill does. Every busy tab, every live
+ * - Agent (no `tabId`): Classic Stop and the interrupt shortcut. Every busy tab, every live
  *   `{id}-ai-*` process (forced-parallel siblings and a turn the store records
  *   idle included), the agent's consults, retries and compactions, its pending
  *   synopsis, and a terminal-mode command.
@@ -22,6 +22,7 @@ import { hostedTargetOf, interruptHostedTurn } from './hostedTurns';
 import { cutHostedTurnTabs, endHostedTurnsHere, markHostedTurnsStopped } from './hostedLinkLoss';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { TURN_CANCELED_NOTE } from '../../shared/maestro-lib/store/transcript';
+import { logsKeptAtTurnEnd } from '../../shared/types';
 import type { HostStopAnswer } from '../../shared/maestro-lib/client/peer-actions';
 import type { AITab, LogEntry, QueuedItem, Session, SessionState } from '../types';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
@@ -46,6 +47,7 @@ import { canAppendToLogEntry } from '../utils/logEntries';
 import { isBridgeNotSentError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPersistenceFlush';
+import { cancelPendingToolUpdates } from '../hooks/agent/internal/useAgentToolExecutionListener';
 import {
 	interruptTurnFailure,
 	isTurnProcessInScope,
@@ -89,7 +91,7 @@ export function registerTurnInterruptDeps(deps: TurnInterruptDeps | null): void 
 // ============================================================================
 
 export interface InterruptTurnOptions {
-	/** One AI tab (or orphan) to stop. Omitted: the whole agent, as the Stop pill does. */
+	/** One AI tab (or orphan) to stop. Omitted: the whole agent. */
 	tabId?: string;
 	/**
 	 * Desktop only: asked when the signal itself fails. True escalates to a
@@ -100,9 +102,17 @@ export interface InterruptTurnOptions {
 }
 
 /** The question the desktop asks before it force-kills a turn that ignored Stop. */
-export const FORCE_KILL_PROMPT =
+const FORCE_KILL_PROMPT =
 	'Failed to interrupt the process gracefully. Would you like to force kill it?\n\n' +
 	'Warning: This may cause data loss or leave the process in an inconsistent state.';
+
+/** UI stops ask before escalating, whether the target is an agent or a single tab. */
+export function interruptTurnFromUI(
+	sessionId: string,
+	tabId?: string
+): Promise<InterruptTurnResult> {
+	return interruptTurn(sessionId, { tabId, confirmForceKill: () => confirm(FORCE_KILL_PROMPT) });
+}
 
 /** What the tab says when Stop could not reach the host because the bridge is reconnecting. */
 export const STOP_NOT_SENT_NOTE =
@@ -501,9 +511,25 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/** A stopped tab: idle, with its thinking and tool rows stripped. */
+/**
+ * A stopped tab: idle, applying the tab's thinking-mode retention policy.
+ * Non-sticky tabs strip transient thinking/tool rows; sticky tabs preserve
+ * prior thinking/tool history and settle any in-flight running tool row so it
+ * stops pulsing once canceled.
+ */
 function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
-	const logs = tab.logs.filter((log) => log.source !== 'thinking' && log.source !== 'tool');
+	const retained = logsKeptAtTurnEnd(tab.logs, tab.showThinking);
+	const logs = retained.map((log) =>
+		log.source === 'tool' && log.metadata?.toolState?.status === 'running'
+			? {
+					...log,
+					metadata: {
+						...log.metadata,
+						toolState: { ...log.metadata.toolState, status: 'failed' as const },
+					},
+				}
+			: log
+	);
 	return {
 		...tab,
 		state: 'idle',
@@ -520,6 +546,9 @@ function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
  */
 function settleStoppedTabs(sessionId: string, tabIds: Iterable<string>, note: LogEntry): void {
 	const ids = new Set(tabIds);
+	for (const id of ids) {
+		cancelPendingToolUpdates(sessionId, id);
+	}
 	updateSessionWith(sessionId, (s) => {
 		if (!s.aiTabs.some((t) => ids.has(t.id))) return s;
 		return syncAgentStateToTabs({
@@ -567,6 +596,9 @@ export async function keepTurnsCutByQuit(): Promise<void> {
 	}
 	let kept = false;
 	for (const [sessionId, tabs] of cut) {
+		for (const tabId of tabs.keys()) {
+			cancelPendingToolUpdates(sessionId, tabId);
+		}
 		updateSessionWith(sessionId, (s) => {
 			if (!s.aiTabs.some((t) => t.state === 'busy' && tabs.has(t.id))) return s;
 			kept = true;
@@ -638,6 +670,7 @@ function settleStoppedAgent(
 	/** Stop ended a turn (not only consults): the active tab gets `note` too. */
 	endedTurn: boolean
 ): void {
+	cancelPendingToolUpdates(sessionId);
 	const dispatch =
 		startQueued && turnInterruptDeps?.ownsQueue(sessionId)
 			? turnInterruptDeps.processQueuedItem

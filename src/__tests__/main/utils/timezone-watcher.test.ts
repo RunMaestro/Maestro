@@ -180,6 +180,7 @@ describe('createTimeZoneWatcher', () => {
 		const watcher = createTimeZoneWatcher({ onChange, readSystemZone: () => systemZone });
 
 		watcher.start();
+		expect(watcher.isRunning()).toBe(true);
 		expect(onChange).not.toHaveBeenCalled();
 
 		systemZone = AWAY_ZONE;
@@ -187,6 +188,7 @@ describe('createTimeZoneWatcher', () => {
 		expect(onChange).toHaveBeenCalledOnce();
 
 		watcher.stop();
+		expect(watcher.isRunning()).toBe(false);
 		systemZone = HOME_ZONE;
 		vi.advanceTimersByTime(TIMEZONE_POLL_INTERVAL_MS * 3);
 		expect(onChange).toHaveBeenCalledOnce();

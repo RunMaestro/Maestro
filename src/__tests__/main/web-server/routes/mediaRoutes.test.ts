@@ -22,10 +22,6 @@ import {
 import { buildLocalMediaStreamUrl } from '../../../../main/media/media-stream';
 import { buildMediaStreamHttpPath } from '../../../../shared/mediaTypes';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 const SECURITY_TOKEN = 'master-token';
 const dir = mkdtempSync(join(tmpdir(), 'maestro-media-route-'));
 // A real absolute path is well over 50 bytes, so its hex form is over Fastify's

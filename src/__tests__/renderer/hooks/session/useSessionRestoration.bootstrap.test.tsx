@@ -3,6 +3,7 @@ import { useSessionTranscriptSync } from '../../../../renderer/hooks/session/use
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetStores } from '../../../helpers/resetStores';
 import { BrowserWindow, ipcMain } from 'electron';
 import {
 	registerPersistenceHandlers,
@@ -101,13 +102,35 @@ beforeEach(() => {
 				send: (
 					channel: string,
 					request: {
-						sessionId: string;
-						tabId: string;
+						sessionId?: string;
+						sessionIds?: string[];
+						tabId?: string;
 						requestId: string;
 						metadataOnly: boolean;
 					}
 				) => {
-					if (channel !== 'sessions:transcriptRequest') return;
+					if (channel === 'sessions:transcriptBatchRequest') {
+						expect(request.metadataOnly).toBe(true);
+						const patches = (request.sessionIds ?? []).map((sessionId) => ({
+							sessionId,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							runtime: { ...hostRuntime.get(sessionId) },
+						}));
+						const publish = () =>
+							handlers.get('sessions:transcriptBatchResponse')!(
+								{ sender: { id: 1 } },
+								request.requestId,
+								patches
+							);
+						if (holdReplies) pendingReplies.push(publish);
+						else publish();
+						return;
+					}
+					if (channel !== 'sessions:transcriptRequest' || !request.sessionId) return;
 					expect(request.metadataOnly).toBe(true);
 					expect(request.tabId).toBe('');
 					const runtime = { ...hostRuntime.get(request.sessionId) };
@@ -134,15 +157,7 @@ beforeEach(() => {
 	vi.mocked(broadcastBridgeEvent).mockImplementation((channel, args) => {
 		if (channel === 'sessions:transcriptSync') receive?.(args[0] as SessionTranscriptPatch);
 	});
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-		sessionsReadOk: false,
-		groupsLoaded: false,
-	});
-	useGroupChatStore.setState({ groupChats: [] });
+	resetStores(useSessionStore, useGroupChatStore);
 	window.maestro.sessions = {
 		...window.maestro.sessions,
 		getBootstrap: vi.fn(async () => {
@@ -284,7 +299,7 @@ describe('browser input-request title through real bootstrap IPC', () => {
 		await waitFor(() => expect(document.title).toBe('(2) Maestro'));
 		holdReplies = true;
 		act(() => window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT)));
-		await waitFor(() => expect(pendingReplies).toHaveLength(3));
+		await waitFor(() => expect(pendingReplies).toHaveLength(1));
 		const answer: SessionTranscriptPatch = {
 			sessionId: 'waiting-a',
 			field: 'shellLogs',

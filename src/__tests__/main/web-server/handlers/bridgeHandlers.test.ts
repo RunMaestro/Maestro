@@ -46,8 +46,10 @@ vi.mock('electron', () => ({
 import {
 	broadcastBridgeEvent,
 	broadcastBridgeEventToSessionSubscribers,
+	hasBridgeSubscribers,
 	isBridgeSessionOwner,
 	handleBridgeInvoke,
+	handleBridgeSend,
 	installWebContentsBridgeHook,
 	uninstallWebContentsBridgeHook,
 } from '../../../../main/web-server/handlers/bridgeHandlers';
@@ -1168,5 +1170,81 @@ describe('Pianola memory over the bridge', () => {
 		]) {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		}
+	});
+
+	it('restores interior undefined arguments indicated by undefinedArgIndices', async () => {
+		const receivedArgs: unknown[] = [];
+		invokeHandlers.set('agentSessions:read', (_event, ...args) => {
+			receivedArgs.push(...args);
+			return { messages: [], total: 0, hasMore: false };
+		});
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			makeClient(),
+			{
+				type: 'bridge.invoke',
+				requestId: 'undef-1',
+				channel: 'agentSessions:read',
+				args: ['antigravity', null, 'session-1', null],
+				undefinedArgIndices: [1, 3],
+			},
+			send
+		);
+		expect(receivedArgs).toEqual(['antigravity', undefined, 'session-1', undefined]);
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 'undef-1', ok: true });
+	});
+
+	it('reports hasBridgeSubscribers accurately and bypasses lifecycle sanitization with 0 clients', () => {
+		uninstallWebContentsBridgeHook();
+		expect(hasBridgeSubscribers()).toBe(false);
+
+		const service = new BroadcastService();
+		const clients = new Map();
+		service.setGetWebClientsCallback(() => clients);
+		installWebContentsBridgeHook(service);
+		try {
+			expect(hasBridgeSubscribers()).toBe(false);
+			// A throwing getter inside the payload proves sanitizeRemoteConfiguration was skipped.
+			const guardedPayload = [
+				{
+					get secret() {
+						throw new Error('should not be visited with 0 subscribers');
+					},
+				},
+			];
+			expect(() => broadcastBridgeEvent('sessions:lifecycleSync', guardedPayload)).not.toThrow();
+			expect(service.getBridgeSeq()).toBe(1);
+
+			clients.set('c1', makeClient());
+			expect(hasBridgeSubscribers()).toBe(true);
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
+		expect(hasBridgeSubscribers()).toBe(false);
+	});
+
+	it('dispatches one-way bridge.send through ipcMain.on and enforces allowlist without replying', async () => {
+		const received: unknown[][] = [];
+		sendListeners.set('logger:log', (_event, ...args) => {
+			received.push(args);
+		});
+		const denied = vi.fn();
+		sendListeners.set('updates:rollback', denied);
+
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'logger:log',
+			args: ['info', 'hello', 'Ctx', null],
+			undefinedArgIndices: [3],
+		});
+		expect(received).toEqual([['info', 'hello', 'Ctx', undefined]]);
+
+		// Denied channel must never reach ipcMain.
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'updates:rollback',
+			args: [],
+		});
+		expect(denied).not.toHaveBeenCalled();
 	});
 });

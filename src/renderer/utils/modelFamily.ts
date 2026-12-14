@@ -78,3 +78,12 @@ export function groupModelsByFamily(
 		.sort(([a], [b]) => order.indexOf(a) - order.indexOf(b))
 		.map(([family, grouped]) => ({ family, models: grouped }));
 }
+
+/** Shorten recognized provider prefixes and Claude ids without guessing unknown models. */
+export function formatModelDisplayName(modelId: string): string {
+	const bare = modelId.includes('/') ? modelId.slice(modelId.lastIndexOf('/') + 1) : modelId;
+	const match = /^claude-(opus|sonnet|haiku)-(\d{1,2})(?:[.-](\d{1,2}))?(?:-\d{8})?$/.exec(bare);
+	if (!match) return bare || modelId;
+	const name = match[1][0].toUpperCase() + match[1].slice(1);
+	return `${name} ${match[2]}${match[3] ? `.${match[3]}` : ''}`;
+}

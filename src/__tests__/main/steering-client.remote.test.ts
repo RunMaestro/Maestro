@@ -21,10 +21,6 @@ import {
 } from '../../shared/chatSteering';
 import type { SshRemoteConfig } from '../../shared/types';
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), debug: vi.fn(), info: vi.fn() },
-}));
-
 const ssh = vi.hoisted(() => ({
 	built: [] as Array<{
 		command: string;

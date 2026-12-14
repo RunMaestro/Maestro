@@ -82,6 +82,33 @@ describe('CueRuntimeAlertBanner', () => {
 		expect(container.firstChild).toBeNull();
 	});
 
+	it('offers a dismiss control only when the owner passes onDismiss', () => {
+		const onDismiss = vi.fn();
+		const { rerender } = render(
+			<CueRuntimeAlertBanner
+				theme={mockTheme}
+				escalations={[makeEscalation()]}
+				onInspectEscalations={vi.fn()}
+				onApproveEscalation={vi.fn()}
+				onAbortEscalation={vi.fn()}
+			/>
+		);
+		expect(screen.queryByTestId('banner-dismiss')).not.toBeInTheDocument();
+
+		rerender(
+			<CueRuntimeAlertBanner
+				theme={mockTheme}
+				escalations={[makeEscalation()]}
+				onInspectEscalations={vi.fn()}
+				onApproveEscalation={vi.fn()}
+				onAbortEscalation={vi.fn()}
+				onDismiss={onDismiss}
+			/>
+		);
+		fireEvent.click(screen.getByTestId('banner-dismiss'));
+		expect(onDismiss).toHaveBeenCalledTimes(1);
+	});
+
 	it('renders single-click [Allow +25] and [Stop Chain] for Tier 1 chain cap hit', async () => {
 		const onApprove = vi.fn().mockResolvedValue({ ok: true });
 		const onAbort = vi.fn().mockResolvedValue({ ok: true });

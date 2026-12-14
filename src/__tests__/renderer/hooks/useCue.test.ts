@@ -11,17 +11,17 @@ import { renderHook, act } from '@testing-library/react';
 import { useCue } from '../../../renderer/hooks/useCue';
 
 // Mock Cue API
-const mockGetStatus = vi.fn();
-const mockGetActiveRuns = vi.fn();
-const mockGetActivityLog = vi.fn();
-const mockGetQueueStatus = vi.fn();
-const mockGetEventCount = vi.fn();
-const mockGetLeaseBlockedReason = vi.fn();
-const mockEnable = vi.fn();
-const mockDisable = vi.fn();
-const mockStopRun = vi.fn();
-const mockStopAll = vi.fn();
-const mockOnActivityUpdate = vi.fn();
+const mockGetStatus = vi.mocked(window.maestro.cue.getStatus);
+const mockGetActiveRuns = vi.mocked(window.maestro.cue.getActiveRuns);
+const mockGetActivityLog = vi.mocked(window.maestro.cue.getActivityLog);
+const mockGetQueueStatus = vi.mocked(window.maestro.cue.getQueueStatus);
+const mockGetEventCount = vi.mocked(window.maestro.cue.getEventCount);
+const mockGetLeaseBlockedReason = vi.mocked(window.maestro.cue.getLeaseBlockedReason);
+const mockEnable = vi.mocked(window.maestro.cue.enable);
+const mockDisable = vi.mocked(window.maestro.cue.disable);
+const mockStopRun = vi.mocked(window.maestro.cue.stopRun);
+const mockStopAll = vi.mocked(window.maestro.cue.stopAll);
+const mockOnActivityUpdate = vi.mocked(window.maestro.cue.onActivityUpdate);
 
 const mockUnsubscribe = vi.fn();
 
@@ -37,34 +37,17 @@ beforeEach(() => {
 	) as unknown as typeof setInterval;
 	globalThis.clearInterval = vi.fn() as unknown as typeof clearInterval;
 
-	mockGetStatus.mockResolvedValue([]);
-	mockGetActiveRuns.mockResolvedValue([]);
-	mockGetActivityLog.mockResolvedValue([]);
-	mockGetQueueStatus.mockResolvedValue({});
-	mockGetEventCount.mockResolvedValue(0);
-	mockGetLeaseBlockedReason.mockResolvedValue(null);
-	mockEnable.mockResolvedValue(undefined);
-	mockDisable.mockResolvedValue(undefined);
-	mockStopRun.mockResolvedValue(true);
-	mockStopAll.mockResolvedValue(undefined);
-	mockOnActivityUpdate.mockReturnValue(mockUnsubscribe);
-
-	(window as any).maestro = {
-		...(window as any).maestro,
-		cue: {
-			getStatus: mockGetStatus,
-			getActiveRuns: mockGetActiveRuns,
-			getActivityLog: mockGetActivityLog,
-			getQueueStatus: mockGetQueueStatus,
-			getEventCount: mockGetEventCount,
-			getLeaseBlockedReason: mockGetLeaseBlockedReason,
-			enable: mockEnable,
-			disable: mockDisable,
-			stopRun: mockStopRun,
-			stopAll: mockStopAll,
-			onActivityUpdate: mockOnActivityUpdate,
-		},
-	};
+	mockGetStatus.mockReset().mockResolvedValue([] as never);
+	mockGetActiveRuns.mockReset().mockResolvedValue([] as never);
+	mockGetActivityLog.mockReset().mockResolvedValue([] as never);
+	mockGetQueueStatus.mockReset().mockResolvedValue({} as never);
+	mockGetEventCount.mockReset().mockResolvedValue(0 as never);
+	mockGetLeaseBlockedReason.mockReset().mockResolvedValue(null as never);
+	mockEnable.mockReset().mockResolvedValue(undefined as never);
+	mockDisable.mockReset().mockResolvedValue(undefined as never);
+	mockStopRun.mockReset().mockResolvedValue(true as never);
+	mockStopAll.mockReset().mockResolvedValue(undefined as never);
+	mockOnActivityUpdate.mockReset().mockReturnValue(mockUnsubscribe);
 });
 
 afterEach(() => {

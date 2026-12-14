@@ -1,10 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureMessage: vi.fn() }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { captureMessage } from '../../../main/utils/sentry';
 import {
 	checkHostedAgentLaunch,

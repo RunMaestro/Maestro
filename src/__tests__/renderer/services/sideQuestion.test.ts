@@ -20,20 +20,20 @@ import {
 	replacePeerAgents,
 } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { Session } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 const ask = vi.fn();
 
-function makeSession(overrides: Partial<Session> = {}): Session {
-	return {
+const makeSession = (overrides: Partial<Session> = {}): Session =>
+	createMockSession({
 		id: 'agent-1',
 		name: 'Builder',
-		toolType: 'claude-code',
 		cwd: '/repo',
 		activeTabId: 'tab-1',
-		aiTabs: [{ id: 'tab-1', agentSessionId: 'sess-1', logs: [] }],
+		aiTabs: [createMockAITab({ agentSessionId: 'sess-1' })],
 		...overrides,
-	} as unknown as Session;
-}
+	});
 
 describe('sideQuestion service', () => {
 	beforeEach(() => {

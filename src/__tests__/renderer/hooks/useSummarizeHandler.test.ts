@@ -72,7 +72,7 @@ import {
 } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { Session, AITab } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 
 // ============================================================================
 // Helpers
@@ -94,15 +94,16 @@ function createMockTab(overrides: Partial<AITab> = {}): AITab {
 // Thin wrapper: pre-populates an AI tab and raises contextUsage above the
 // summarization threshold so the summarize handler will actually run.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		cwd: '/projects/test',
-		fullPath: '/projects/test',
-		projectRoot: '/projects/test',
-		contextUsage: 75,
-		aiTabs: [createMockTab()],
-		activeTabId: 'tab-1',
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			cwd: '/projects/test',
+			fullPath: '/projects/test',
+			projectRoot: '/projects/test',
+			contextUsage: 75,
+			...overrides,
+		},
+		createMockTab()
+	);
 }
 
 function seedActiveSession(session: Session | null) {

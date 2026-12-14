@@ -10,6 +10,7 @@
  */
 
 import { describe, it, expect, beforeEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import {
 	useBatchStore,
 	getBatchState,
@@ -57,14 +58,7 @@ function createStartBatchPayload(overrides: Partial<StartBatchPayload> = {}): St
 describe('batchStore', () => {
 	beforeEach(() => {
 		// Reset store to initial state
-		useBatchStore.setState({
-			documentList: [],
-			documentTree: [],
-			isLoadingDocuments: false,
-			documentTaskCounts: new Map(),
-			batchRunStates: {},
-			customPrompts: {},
-		});
+		resetStore(useBatchStore);
 	});
 
 	// ==========================================================================

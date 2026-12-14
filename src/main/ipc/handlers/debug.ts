@@ -10,41 +10,46 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 import fs from 'fs';
 import path from 'path';
-import Store from 'electron-store';
+import type Store from 'electron-store';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
-import {
-	generateDebugPackage,
-	previewDebugPackage,
-	DebugPackageOptions,
-	DebugPackageDependencies,
-} from '../../debug-package';
-import {
-	startProfiling,
-	stopProfiling,
-	getProfilingStatus,
-	setProfilingAutoStopHandler,
-	finalizeCapture,
-	checkFeedbackTraceBundle,
-	feedbackTraceBundlePath,
-	forgetFeedbackTraceBundle,
-	recordFeedbackTraceBundle,
-} from '../../profiling';
-import { AgentDetector } from '../../agents';
-import { ProcessManager } from '../../process-manager';
-import { WebServer } from '../../web-server';
+import type { DebugPackageOptions, DebugPackageDependencies } from '../../debug-package';
+import type { AgentDetector } from '../../agents';
+import type { ProcessManager } from '../../process-manager';
+import type { WebServer } from '../../web-server';
+
+type DebugPackageModule = typeof import('../../debug-package');
+type ProfilingModule = typeof import('../../profiling');
+
+let debugPackagePromise: Promise<DebugPackageModule> | null = null;
+function loadDebugPackage(): Promise<DebugPackageModule> {
+	if (!debugPackagePromise) {
+		debugPackagePromise = import('../../debug-package').catch((err) => {
+			debugPackagePromise = null;
+			throw err;
+		});
+	}
+	return debugPackagePromise;
+}
+
+let profilingPromise: Promise<ProfilingModule> | null = null;
+function loadProfiling(): Promise<ProfilingModule> {
+	if (!profilingPromise) {
+		profilingPromise = import('../../profiling').catch((err) => {
+			profilingPromise = null;
+			throw err;
+		});
+	}
+	return profilingPromise;
+}
 
 const execFileAsync = promisify(execFile);
 
 const LOG_CONTEXT = '[DebugPackage]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies required for debug handler registration
@@ -122,6 +127,7 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 				bootstrapStore,
 			};
 
+			const { generateDebugPackage } = await loadDebugPackage();
 			const packageResult = await generateDebugPackage(outputDir, debugDeps, options);
 
 			if (!packageResult.success) {
@@ -143,6 +149,7 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	ipcMain.handle(
 		'debug:previewPackage',
 		createIpcHandler(handlerOpts('previewPackage', false), async () => {
+			const { previewDebugPackage } = await loadDebugPackage();
 			const preview = previewDebugPackage();
 			return preview;
 		})
@@ -230,7 +237,8 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	// Off by default with zero steady-state cost: Chromium's trace points are
 	// dormant until a recording enables their category.
 
-	const profilingStatusPayload = () => {
+	const profilingStatusPayload = async () => {
+		const { getProfilingStatus } = await loadProfiling();
 		const s = getProfilingStatus();
 		return {
 			active: s.active,
@@ -249,24 +257,37 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	// renderer, which opens the same capture modal the user's own "End
 	// Performance Profiling" opens, so an automatic stop and a manual one run
 	// the identical stop -> save -> bundle path. One flow, one set of bugs.
-	setProfilingAutoStopHandler((reason) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow || mainWindow.isDestroyed()) {
-			logger.warn(
-				`${LOG_CONTEXT} Trace buffer full but no window is available to finish the capture`
-			);
-			return;
-		}
-		logger.info(`${LOG_CONTEXT} Auto-stopping capture (${reason})`);
-		try {
-			mainWindow.webContents.send('debug:profilingAutoStopped', {
-				reason,
-				...profilingStatusPayload(),
-			});
-		} catch {
-			// window gone mid-capture; ignore
-		}
-	});
+	let autoStopWired = false;
+	const ensureAutoStopHandler = (profilingMod: ProfilingModule) => {
+		if (autoStopWired) return;
+		autoStopWired = true;
+		profilingMod.setProfilingAutoStopHandler((reason) => {
+			const mainWindow = getMainWindow();
+			if (!mainWindow || mainWindow.isDestroyed()) {
+				logger.warn(
+					`${LOG_CONTEXT} Trace buffer full but no window is available to finish the capture`
+				);
+				return;
+			}
+			logger.info(`${LOG_CONTEXT} Auto-stopping capture (${reason})`);
+			try {
+				const s = profilingMod.getProfilingStatus();
+				mainWindow.webContents.send('debug:profilingAutoStopped', {
+					reason,
+					active: s.active,
+					startedAt: s.startedAt,
+					elapsedMs: s.elapsedMs,
+					categories: s.categories,
+					bufferPercent: s.bufferPercent,
+					peakBufferPercent: s.peakBufferPercent,
+					bufferSizeKb: s.bufferSizeKb,
+					autoStopRequested: s.autoStopRequested,
+				});
+			} catch {
+				// window gone mid-capture; ignore
+			}
+		});
+	};
 
 	// Whether a recording is currently in flight (drives the palette toggle) and
 	// how close it is to the buffer limit.
@@ -279,7 +300,9 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	ipcMain.handle(
 		'debug:startProfiling',
 		createIpcHandler(handlerOpts('startProfiling'), async () => {
-			await startProfiling();
+			const profilingMod = await loadProfiling();
+			ensureAutoStopHandler(profilingMod);
+			await profilingMod.startProfiling();
 			return profilingStatusPayload();
 		})
 	);
@@ -318,12 +341,13 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 				safeSend('debug:profilingProgress', payload);
 			};
 
+			const profilingMod = await loadProfiling();
 			const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 			// Flush the trace to a temp file first so recording (and its overhead)
 			// ends immediately, before the user fiddles with the save dialog.
 			const tracePath = path.join(app.getPath('temp'), `maestro-trace-${timestamp}.json`);
 			sendProgress({ phase: 'stopping' });
-			const outcome = await stopProfiling(tracePath);
+			const outcome = await profilingMod.stopProfiling(tracePath);
 			const { durationMs } = outcome;
 
 			const defaultPath = path.join(app.getPath('desktop'), `maestro-profile-${timestamp}.zip`);
@@ -356,7 +380,7 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 
 			try {
 				sendProgress({ phase: 'compressing', percent: 0 });
-				const finalized = await finalizeCapture(
+				const finalized = await profilingMod.finalizeCapture(
 					tracePath,
 					result.filePath,
 					outcome,
@@ -400,16 +424,17 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	ipcMain.handle(
 		'debug:stopProfilingToFile',
 		createIpcHandler(handlerOpts('stopProfilingToFile'), async () => {
+			const profilingMod = await loadProfiling();
 			const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 			const tracePath = path.join(app.getPath('temp'), `maestro-trace-${timestamp}.json`);
-			const outcome = await stopProfiling(tracePath);
+			const outcome = await profilingMod.stopProfiling(tracePath);
 			const { durationMs } = outcome;
 			try {
 				// Named and placed by the profiling module, whose check feedback submit
 				// and debug:discardTrace run on the path the renderer hands back.
-				const bundlePath = feedbackTraceBundlePath(timestamp);
-				const finalized = await finalizeCapture(tracePath, bundlePath, outcome);
-				await recordFeedbackTraceBundle(finalized.path);
+				const bundlePath = profilingMod.feedbackTraceBundlePath(timestamp);
+				const finalized = await profilingMod.finalizeCapture(tracePath, bundlePath, outcome);
+				await profilingMod.recordFeedbackTraceBundle(finalized.path);
 				logger.info(`${LOG_CONTEXT} Performance profile captured for feedback: ${finalized.path}`);
 				return {
 					path: finalized.path,
@@ -430,7 +455,8 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 	ipcMain.handle(
 		'debug:discardTrace',
 		createIpcHandler(handlerOpts('discardTrace', false), async (filePath?: string) => {
-			const trace = await checkFeedbackTraceBundle(filePath);
+			const profilingMod = await loadProfiling();
+			const trace = await profilingMod.checkFeedbackTraceBundle(filePath);
 			if (!trace.ok) return { success: false };
 			try {
 				await fs.promises.unlink(trace.realPath);
@@ -442,7 +468,7 @@ export function registerDebugHandlers(deps: DebugHandlerDependencies): void {
 					};
 				}
 			}
-			forgetFeedbackTraceBundle(trace.realPath);
+			profilingMod.forgetFeedbackTraceBundle(trace.realPath);
 			return { success: true };
 		})
 	);

@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useSettingsStore } from '../../stores/settingsStore';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef } from 'react';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
+import { useComposerVimMode } from '../../hooks/input/useComposerVimMode';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useComposerInputStore,
 	selectAiComposerValue,
@@ -7,7 +9,6 @@ import {
 	selectTerminalComposerValue,
 } from '../../stores/composerInputStore';
 import { ThinkingStatusPill } from '../ThinkingStatusPill';
-import { ConcertoCreationPipeline } from '../ConcertoCreationPipeline';
 import { CrossAgentResponseIndicator } from '../CrossAgentResponseIndicator';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { MergeProgressOverlay } from '../MergeProgressOverlay';
@@ -15,13 +16,22 @@ import { ExecutionQueueIndicator } from '../ExecutionQueueIndicator';
 import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
-import { WizardInputPanel } from '../InlineWizard';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
+import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { useVoiceInput } from '../../hooks/utils/useVoiceInput';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useThinkingItems } from '../../hooks/session/useThinkingItems';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { useConcertoCreationActivityStore } from '../../stores/concertoCreationActivityStore';
+
+const ConcertoCreationPipeline = lazy(() =>
+	import('../ConcertoCreationPipeline').then((m) => ({ default: m.ConcertoCreationPipeline }))
+);
+const WizardInputPanel = lazy(() =>
+	import('../InlineWizard/WizardInputPanel').then((m) => ({ default: m.WizardInputPanel }))
+);
 import { filterSlashCommands } from '../../utils/search';
 import { InputTextarea } from './components/InputTextarea';
 import { useAiTabToolbarBinding } from './hooks/useAiTabToolbarBinding';
@@ -46,6 +56,7 @@ import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
 import { filterCommandHistory, getCurrentCommandHistory } from './utils/commandHistory';
 import { resolveCommandCwd } from '../../services/shellCommand';
+import { interruptTurnFromUI } from '../../services/turnInterrupt';
 import { CommandModeBar } from './components/CommandModeBar';
 import { MentionRoutingBar } from './components/MentionRoutingBar';
 import { useMentionRouting } from './hooks/useMentionRouting';
@@ -56,9 +67,216 @@ import { dismissSideQuestion } from '../../services/sideQuestion';
 import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../stores/aiCommandStore';
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
-import { hasStandardApprovalChannel } from '../../../shared/agentMetadata';
+import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { parseMaestroBuiltinCommand } from '../../../shared/maestroBuiltinCommands';
+import { resolveWorkbenchCommand } from '../../slashCommands';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
+import { updateAiTab, useSessionStore } from '../../stores/sessionStore';
+import { Sparkles, X } from 'lucide-react';
 import { removeStagedDesignPick, setStagedDesignPickNote } from '../../services/stagedDesignPicks';
-import type { StagedDesignPick } from '../../types';
+import type {
+	AITab,
+	BatchRunState,
+	Session,
+	StagedDesignPick,
+	Theme,
+	UsageStats,
+} from '../../types';
+
+interface LiveContextUsageSlice {
+	tabUsageStats: UsageStats | undefined;
+	sessionContextUsage: number;
+}
+
+function liveContextUsageSliceEqual(
+	a: LiveContextUsageSlice | null,
+	b: LiveContextUsageSlice | null
+): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	if (a.sessionContextUsage !== b.sessionContextUsage) return false;
+	const ua = a.tabUsageStats;
+	const ub = b.tabUsageStats;
+	if (ua === ub) return true;
+	if (!ua || !ub) return false;
+	return (
+		ua.inputTokens === ub.inputTokens &&
+		ua.outputTokens === ub.outputTokens &&
+		ua.cacheReadInputTokens === ub.cacheReadInputTokens &&
+		ua.cacheCreationInputTokens === ub.cacheCreationInputTokens &&
+		ua.contextWindow === ub.contextWindow &&
+		ua.contextWindowResolved === ub.contextWindowResolved &&
+		ua.absoluteUsage?.inputTokens === ub.absoluteUsage?.inputTokens &&
+		ua.absoluteUsage?.cacheReadInputTokens === ub.absoluteUsage?.cacheReadInputTokens &&
+		ua.absoluteUsage?.cacheCreationInputTokens === ub.absoluteUsage?.cacheCreationInputTokens
+	);
+}
+
+/**
+ * Isolated wrapper around ThinkingStatusPill, ConcertoCreationPipeline, and
+ * CrossAgentResponseIndicator. Owns the `useThinkingItems` subscription so
+ * background agent busy/idle transitions do 0 re-renders on `InputArea`.
+ */
+const InputAreaThinkingStrip = React.memo(function InputAreaThinkingStrip({
+	theme,
+	sessionId,
+	activeTabId,
+	sourceTabId,
+	studio,
+	phone,
+	sendStop,
+	namedSessions,
+	onSessionClick,
+	autoRunState,
+	onStopAutoRun,
+	onInterrupt,
+}: {
+	theme: Theme;
+	sessionId: string;
+	activeTabId: string;
+	sourceTabId: string | undefined;
+	studio: boolean;
+	phone: boolean;
+	sendStop: boolean;
+	namedSessions?: Record<string, string>;
+	onSessionClick?: (sessionId: string, tabId?: string) => void;
+	autoRunState?: BatchRunState;
+	onStopAutoRun?: () => void;
+	onInterrupt: () => void;
+}) {
+	const ownsSession = useWindowContextOptional()?.ownsSession;
+	const thinkingItems = useThinkingItems(ownsSession);
+	const hasConcertoTracks = useConcertoCreationActivityStore((s) => s.tracks.length > 0);
+	const pillItems = useMemo(
+		() =>
+			studio && !phone
+				? thinkingItems.filter(
+						(item) =>
+							item.session.id !== sessionId || (item.tab !== null && item.tab.id !== activeTabId)
+					)
+				: thinkingItems,
+		[studio, phone, thinkingItems, sessionId, activeTabId]
+	);
+
+	return (
+		<>
+			{/* CrossAgentResponseIndicator - "N agents responding..." while consulted
+			    agents stream replies into this tab. Only meaningful in AI mode. */}
+			<CrossAgentResponseIndicator
+				theme={theme}
+				sourceSessionId={sessionId}
+				sourceTabId={sourceTabId}
+				onSessionClick={onSessionClick}
+				// An unrelated running turn does not cover a mention-only consult.
+				onInterrupt={
+					studio
+						? sendStop || !sourceTabId
+							? undefined
+							: () => void interruptTurnFromUI(sessionId, sourceTabId)
+						: thinkingItems.length > 0 || autoRunState?.isRunning
+							? undefined
+							: onInterrupt
+				}
+			/>
+
+			{/* Concerto creation tracks stay separate from the ordinary agent status. */}
+			{hasConcertoTracks && thinkingItems.length > 0 && (
+				<Suspense fallback={null}>
+					<ConcertoCreationPipeline
+						thinkingItems={thinkingItems}
+						theme={theme}
+						activeSessionId={sessionId}
+						activeTabId={activeTabId}
+					/>
+				</Suspense>
+			)}
+
+			{/* ThinkingStatusPill - AI mode only. It renders nothing when no work is running: it also
+			    watches Auto Runs on OTHER agents, which only it subscribes to. */}
+			<ThinkingStatusPill
+				thinkingItems={pillItems}
+				theme={theme}
+				onSessionClick={onSessionClick}
+				namedSessions={namedSessions}
+				autoRunState={autoRunState}
+				activeSessionId={sessionId}
+				activeTabId={activeTabId}
+				onStopAutoRun={onStopAutoRun}
+				onInterrupt={onInterrupt}
+			/>
+		</>
+	);
+});
+
+/**
+ * Narrowly subscribes to the active tab's live usageStats / session contextUsage
+ * so streaming usage ticks update ContextWarningSash without re-rendering
+ * MainPanel, TabBar, or InputArea. Falls back to `fallbackContextUsage` when
+ * rendered standalone in unit tests without sessionStore.
+ */
+const LiveContextWarningSash = React.memo(function LiveContextWarningSash({
+	session,
+	activeTab,
+	fallbackContextUsage,
+	theme,
+	yellowThreshold,
+	redThreshold,
+	enabled,
+	onSummarizeClick,
+	tabId,
+}: {
+	session: Session;
+	activeTab: AITab | null;
+	fallbackContextUsage: number;
+	theme: Theme;
+	yellowThreshold: number;
+	redThreshold: number;
+	enabled: boolean;
+	onSummarizeClick: () => void;
+	tabId?: string;
+}) {
+	const activeTabId = activeTab?.id;
+	const liveUsage = useStoreWithEqualityFn(
+		useSessionStore,
+		useCallback(
+			(s): LiveContextUsageSlice | null => {
+				const liveSession = s.sessions.find((item) => item.id === session.id);
+				if (!liveSession) return null;
+				const liveTab = activeTabId
+					? liveSession.aiTabs?.find((t) => t.id === activeTabId)
+					: undefined;
+				return {
+					tabUsageStats: liveTab?.usageStats,
+					sessionContextUsage: liveSession.contextUsage,
+				};
+			},
+			[session.id, activeTabId]
+		),
+		liveContextUsageSliceEqual
+	);
+	const sessionForWindow = useMemo(
+		() => (liveUsage ? { ...session, contextUsage: liveUsage.sessionContextUsage } : null),
+		[session, liveUsage]
+	);
+	const tabForWindow = useMemo(
+		() => (liveUsage && activeTab ? { ...activeTab, usageStats: liveUsage.tabUsageStats } : null),
+		[activeTab, liveUsage]
+	);
+	const { activeTabContextUsage } = useContextWindow(sessionForWindow, tabForWindow);
+	const effectiveUsage = liveUsage ? activeTabContextUsage : fallbackContextUsage;
+
+	return (
+		<ContextWarningSash
+			theme={theme}
+			contextUsage={effectiveUsage}
+			yellowThreshold={yellowThreshold}
+			redThreshold={redThreshold}
+			enabled={enabled}
+			onSummarizeClick={onSummarizeClick}
+			tabId={tabId}
+		/>
+	);
+});
 
 /** localStorage key for the phone composer fold (see PhoneComposerHandle). */
 export const PHONE_COMPOSER_COLLAPSED_KEY = 'phone.composer.collapsed';
@@ -69,6 +287,29 @@ const NO_OPTIONS: string[] = [];
 
 /** One shared "no chips", so a tab without any never hands the strip a fresh []. */
 const EMPTY_DESIGN_PICKS: StagedDesignPick[] = [];
+
+/**
+ * Allocation-free equivalent of `buildThinkingItems(sessions, ownsSession).length > 0`
+ * (see `utils/thinkingItems.ts`). Counts an owned session only when it is actively
+ * busy in AI mode OR has a busy orphaned tab (never idle parked orphans).
+ */
+export function hasAnyThinkingSessionForPhone(
+	sessions: Session[],
+	ownsSession?: (sessionId: string) => boolean
+): boolean {
+	for (let i = 0; i < sessions.length; i++) {
+		const ses = sessions[i];
+		if (ownsSession && !ownsSession(ses.id)) continue;
+		if (ses.state === 'busy' && ses.busySource === 'ai') return true;
+		const orphans = ses.orphanedThinkingTabs;
+		if (orphans) {
+			for (let j = 0; j < orphans.length; j++) {
+				if (orphans[j].state === 'busy') return true;
+			}
+		}
+	}
+	return false;
+}
 
 export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	const {
@@ -166,16 +407,28 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		currentEffort,
 		availableModels = NO_OPTIONS,
 		availableEfforts = NO_OPTIONS,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
 		refreshingModels,
 	} = props;
 
-	// Self-source thinking items with a narrow store equality so App/MainPanel
-	// are not re-rendered on every streaming log flush.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
-	const thinkingItems = useThinkingItems(ownsSession);
+	const studio = useSettingsStore(selectStudioEnabled);
+	const phone = usePhoneLayout();
+	// Narrow boolean subscription used ONLY for the non-Studio phone fold handle
+	// dot. Returns false immediately on desktop / Studio so background streaming
+	// causes 0 re-renders on InputArea.
+	const hasAnyThinkingForPhone = useSessionStore(
+		useCallback(
+			(s) => {
+				if (studio || !phone) return false;
+				return hasAnyThinkingSessionForPhone(s.sessions, ownsSession);
+			},
+			[studio, phone, ownsSession]
+		)
+	);
 
 	const spellCheckEnabled = useSettingsStore((state) => state.spellCheck);
 	const encoreFeatures = useSettingsStore((state) => state.encoreFeatures);
@@ -392,6 +645,14 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[currentCommandHistory, commandHistoryFilter]
 	);
 
+	const handleComposerKeyDown = useComposerVimMode({
+		inputRef,
+		inputValue,
+		setInputValue,
+		isPopoverOpen: slashCommandOpen || commandHistoryOpen || tabCompletionOpen || atMentionOpen,
+		fallbackOnKeyDown: handleInputKeyDown,
+	});
+
 	// PERF: shared handoff flag so the keystroke path and the autosize effect don't
 	// both reflow the textarea on the same keystroke. onChange sets it and schedules
 	// a single deferred (rAF) resize; the effect, which fires synchronously in the
@@ -466,12 +727,44 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		[voice.voiceSupported, voice.isListening, handleToggleVoiceInput]
 	);
 
-	const phoneHandleBusy = thinkingItems.length > 0 || !!autoRunState?.isRunning;
+	const phoneHandleBusy = studio
+		? !isShellInput &&
+			!isAiCommandDraft &&
+			(activeTab?.state === 'busy' || (!!autoRunState?.isRunning && !tabReadOnlyMode))
+		: hasAnyThinkingForPhone || !!autoRunState?.isRunning;
 	// Chips are an AI draft, like staged images (which read empty in terminal mode).
 	const phoneHandleHasDraft =
 		inputValue.trim().length > 0 ||
 		stagedImages.length > 0 ||
 		(!isTerminalMode && stagedDesignPicks.length > 0);
+
+	// Studio: while the active tab works, Stop sits in the composer corner. With
+	// nothing to send it takes the Send slot; once there is a draft (or staged
+	// images), Send returns beside it, so typing ahead never stops the agent.
+	const sendStop = studio && !isTerminalMode && activeTab?.state === 'busy';
+	const sendVisible = !sendStop || phoneHandleHasDraft;
+	// Provider commands and prompt macros queue like ordinary messages. Only
+	// commands handled before dispatch should keep the immediate Send action.
+	const busyDraft = sendStop && commandMode === 'off';
+	const slash = busyDraft && inputValue.trimStart().startsWith('/') ? inputValue.trim() : '';
+	const workbench =
+		slash && encoreFeatures.ompWorkbench ? resolveWorkbenchCommand(slash, session) : null;
+	const warmCompact = useOmpWorkbenchStore(
+		(s) =>
+			workbench === '/compact' &&
+			!!selectOmpRuntimeForTab(s.sessions, session.id, activeTab?.id)?.warm
+	);
+	const immediate =
+		(slash && parseMaestroBuiltinCommand(slash, session.toolType)) ||
+		(workbench === '/compact' ? warmCompact : workbench);
+	const queueMessage = busyDraft && !immediate;
+	const sendTitle = isShellInput
+		? 'Run command (Enter)'
+		: isAiCommandDraft
+			? 'Generate command'
+			: queueMessage
+				? 'Queue a message'
+				: 'Send message';
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
@@ -481,6 +774,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		isTerminalMode,
 		terminalCwd: isTerminalMode ? formatTerminalCwd(session) : undefined,
 		agentId: session.toolType,
+		session,
 		hasStandardCapability,
 		permissionMode: toolbarBinding.permissionMode,
 		onPermissionModeChange: toolbarBinding.onPermissionModeChange,
@@ -491,8 +785,10 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		onToggleTabShowThinking,
 		currentModel,
 		currentEffort,
+		lastReportedModel: activeTab?.lastReportedModel,
 		availableModels,
 		availableEfforts,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -504,6 +800,16 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		setEffortMenuOpen,
 		effortMenuRef,
 	};
+
+	// Stable callback for AgentTaskListBar so keystrokes never bust its memo.
+	const handleSteerTodoEdits = useCallback(
+		(note: string) => {
+			const current = useComposerInputStore.getState().aiValue.trim();
+			setInputValue(current ? `${current}\n\n${note}` : note);
+			inputRef.current?.focus();
+		},
+		[setInputValue, inputRef]
+	);
 
 	// Show summarization progress overlay when active for this tab
 	if (isSummarizing && session.inputMode === 'ai' && onCancelSummarize) {
@@ -537,37 +843,39 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// When in terminal mode, show the normal terminal input even if wizard is active
 	if (wizardState?.isActive && onExitWizard && session.inputMode === 'ai') {
 		return (
-			<WizardInputPanel
-				session={session}
-				theme={theme}
-				inputValue={inputValue}
-				setInputValue={setInputValue}
-				inputRef={inputRef}
-				handleInputKeyDown={handleInputKeyDown}
-				handlePaste={handlePaste}
-				processInput={processInput}
-				stagedImages={stagedImages}
-				setStagedImages={setStagedImages}
-				onOpenPromptComposer={onOpenPromptComposer}
-				toggleInputMode={toggleInputMode}
-				confidence={wizardState.confidence}
-				canAttachImages={canAttachImages}
-				isInitializing={wizardState.isInitializing ?? false}
-				isBusy={wizardState.isWaiting || activeTab?.state === 'busy'}
-				onExitWizard={onExitWizard}
-				onStopTurn={onStopWizardTurn}
-				enterToSend={enterToSend}
-				setEnterToSend={setEnterToSend}
-				onInputFocus={onInputFocus}
-				onInputBlur={onInputBlur}
-				showFlashNotification={showFlashNotification}
-				setLightboxImage={setLightboxImage}
-				showThinking={wizardShowThinking}
-				onToggleShowThinking={onToggleWizardShowThinking}
-				designPicks={stagedDesignPicks}
-				onDesignPickNoteChange={handleDesignPickNoteChange}
-				onRemoveDesignPick={handleRemoveDesignPick}
-			/>
+			<Suspense fallback={null}>
+				<WizardInputPanel
+					session={session}
+					theme={theme}
+					inputValue={inputValue}
+					setInputValue={setInputValue}
+					inputRef={inputRef}
+					handleInputKeyDown={handleInputKeyDown}
+					handlePaste={handlePaste}
+					processInput={processInput}
+					stagedImages={stagedImages}
+					setStagedImages={setStagedImages}
+					onOpenPromptComposer={onOpenPromptComposer}
+					toggleInputMode={toggleInputMode}
+					confidence={wizardState.confidence}
+					canAttachImages={canAttachImages}
+					isInitializing={wizardState.isInitializing ?? false}
+					isBusy={wizardState.isWaiting || activeTab?.state === 'busy'}
+					onExitWizard={onExitWizard}
+					onStopTurn={onStopWizardTurn}
+					enterToSend={enterToSend}
+					setEnterToSend={setEnterToSend}
+					onInputFocus={onInputFocus}
+					onInputBlur={onInputBlur}
+					showFlashNotification={showFlashNotification}
+					setLightboxImage={setLightboxImage}
+					showThinking={wizardShowThinking}
+					onToggleShowThinking={onToggleWizardShowThinking}
+					designPicks={stagedDesignPicks}
+					onDesignPickNoteChange={handleDesignPickNoteChange}
+					onRemoveDesignPick={handleRemoveDesignPick}
+				/>
+			</Suspense>
 		);
 	}
 
@@ -579,53 +887,29 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			isBusy={phoneHandleBusy}
 			hasDraft={phoneHandleHasDraft}
 			warningBorder={showQueueingBorder}
+			sendStop={sendStop}
+			queueMessage={queueMessage}
+			onInterrupt={
+				sendStop ? () => void interruptTurnFromUI(session.id, activeTab.id) : handleInterrupt
+			}
+			sendVisible={sendVisible}
 			// MainPanelContent registers the toast avoid zone around all of InputArea.
 			avoidToasts={false}
 			raised
 			aboveComposer={
 				<>
-					{/* CrossAgentResponseIndicator - "N agents responding…" while consulted
-					    agents stream replies into this tab. Only meaningful in AI mode. */}
 					{session.inputMode === 'ai' && (
-						<CrossAgentResponseIndicator
+						<InputAreaThinkingStrip
 							theme={theme}
-							sourceSessionId={session.id}
-							sourceTabId={getActiveTab(session)?.id}
-							onSessionClick={onSessionClick}
-							// A message that LEADS with a mention is answered only by the consulted
-							// agents, so this agent never goes busy and the thinking pill (the usual
-							// home of Stop) never appears - leaving the user with nothing to press
-							// while other agents work on their behalf. Carry Stop here in exactly
-							// that case, and stay out of the way when the thinking pill is already
-							// offering it: both buttons run the same agent-level interrupt, so two
-							// of them on screen is just a second copy of one control.
-							onInterrupt={
-								thinkingItems.length > 0 || autoRunState?.isRunning ? undefined : handleInterrupt
-							}
-						/>
-					)}
-
-					{/* Concerto creation tracks stay separate from the ordinary agent status. */}
-					{session.inputMode === 'ai' && thinkingItems.length > 0 && (
-						<ConcertoCreationPipeline
-							thinkingItems={thinkingItems}
-							theme={theme}
-							activeSessionId={session.id}
+							sessionId={session.id}
 							activeTabId={session.activeTabId}
-						/>
-					)}
-
-					{/* ThinkingStatusPill - AI mode only. It renders nothing when no work is running: it also
-					    watches Auto Runs on OTHER agents, which only it subscribes to. */}
-					{session.inputMode === 'ai' && (
-						<ThinkingStatusPill
-							thinkingItems={thinkingItems}
-							theme={theme}
-							onSessionClick={onSessionClick}
+							sourceTabId={activeTab?.id ?? getActiveTab(session)?.id}
+							studio={studio}
+							phone={phone}
+							sendStop={sendStop}
 							namedSessions={namedSessions}
+							onSessionClick={onSessionClick}
 							autoRunState={autoRunState}
-							activeSessionId={session.id}
-							activeTabId={session.activeTabId}
 							onStopAutoRun={onStopAutoRun}
 							onInterrupt={handleInterrupt}
 						/>
@@ -643,7 +927,55 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 					{/* AgentTaskListBar - the agent's current checklist, pinned above the
 					    composer so it doesn't scroll away with the conversation. */}
-					{session.inputMode === 'ai' && <AgentTaskListBar theme={theme} logs={activeTab?.logs} />}
+					{session.inputMode === 'ai' && (
+						<AgentTaskListBar
+							theme={theme}
+							logs={activeTab?.logs}
+							tabKey={`${session.id}:${activeTab?.id ?? 'default'}`}
+							onSteerTodoEdits={handleSteerTodoEdits}
+						/>
+					)}
+
+					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
+					{session.inputMode === 'ai' &&
+						activeTab?.pendingProviderHandoff?.toProvider === session.toolType && (
+							<div className="flex items-center">
+								<div
+									data-studio-handoff-strip
+									className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-t-lg border border-b-0 ml-5 -mb-px relative z-[1]"
+									style={{
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgSidebar,
+										color: theme.colors.textDim,
+									}}
+								>
+									<Sparkles className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
+									<span>
+										Continuing in{' '}
+										<strong style={{ color: theme.colors.textMain }}>
+											{getAgentDisplayName(session.toolType)}
+										</strong>{' '}
+										with prior thread context
+									</span>
+									<button
+										type="button"
+										data-studio-handoff-clear
+										onClick={() =>
+											updateAiTab(session.id, activeTab.id, (t) => ({
+												...t,
+												pendingProviderHandoff: undefined,
+											}))
+										}
+										title="Start fresh without prior thread context"
+										aria-label="Clear pending CLI handoff context"
+										className="p-0.5 rounded transition-colors"
+										style={{ color: theme.colors.textDim }}
+									>
+										<X className="w-3 h-3" />
+									</button>
+								</div>
+							</div>
+						)}
 				</>
 			}
 			overlays={
@@ -780,7 +1112,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					onInputFocus={onInputFocus}
 					onInputBlur={onInputBlur}
 					onChange={handleTextChange}
-					handleInputKeyDown={handleInputKeyDown}
+					handleInputKeyDown={handleComposerKeyDown}
 					handlePaste={handlePaste}
 					handleDrop={handleDrop}
 				/>
@@ -790,9 +1122,11 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 				session.inputMode === 'ai' &&
 				contextWarningsEnabled &&
 				onSummarizeAndContinue && (
-					<ContextWarningSash
+					<LiveContextWarningSash
+						session={session}
+						activeTab={activeTab ?? null}
+						fallbackContextUsage={contextUsage}
 						theme={theme}
-						contextUsage={contextUsage}
 						yellowThreshold={contextWarningYellowThreshold}
 						redThreshold={contextWarningRedThreshold}
 						enabled={contextWarningsEnabled}
@@ -827,7 +1161,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			showFlashNotification={showFlashNotification}
 			toolbarProps={toolbarProps}
 			onSend={processInput}
-			columnSendTitle={isTerminalMode ? 'Run command (Enter)' : 'Send message'}
+			sendTitle={sendTitle}
 			sendMenu={sendMenu}
 		/>
 	);

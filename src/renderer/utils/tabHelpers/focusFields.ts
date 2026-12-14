@@ -1,4 +1,4 @@
-import type { Session, AITab, LogEntry, ThinkingMode } from '../../types';
+import type { Session, AITab, LogEntry, ThinkingMode, UnifiedTabRef } from '../../types';
 
 /**
  * The session-state patch that focuses an agent's AI tab area.
@@ -181,4 +181,52 @@ export function terminalTabFocusFields(tabId: string): Partial<Session> {
 		// overlay bleeds over the terminal view (its webview sits above at z-index 2).
 		activeGroupId: null,
 	};
+}
+
+/**
+ * Return the session focus-field patch for any non-group UnifiedTabRef.
+ * Pass `{ clearGroup: true }` when navigating away from an active tiled group.
+ */
+export function focusFieldsForTabRef(
+	ref: Pick<UnifiedTabRef, 'type' | 'id'>,
+	options?: { clearGroup?: boolean }
+): Partial<Session> {
+	const groupPatch: Partial<Session> = options?.clearGroup ? { activeGroupId: null } : {};
+	switch (ref.type) {
+		case 'ai':
+			return {
+				activeTabId: ref.id,
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeTerminalTabId: null,
+				inputMode: 'ai',
+				...groupPatch,
+			};
+		case 'file':
+			return {
+				activeFileTabId: ref.id,
+				activeBrowserTabId: null,
+				activeTerminalTabId: null,
+				inputMode: 'ai',
+				...groupPatch,
+			};
+		case 'browser':
+			return {
+				activeFileTabId: null,
+				activeBrowserTabId: ref.id,
+				activeTerminalTabId: null,
+				inputMode: 'ai',
+				...groupPatch,
+			};
+		case 'terminal':
+			return {
+				activeFileTabId: null,
+				activeBrowserTabId: null,
+				activeTerminalTabId: ref.id,
+				inputMode: 'terminal',
+				...groupPatch,
+			};
+		default:
+			return {};
+	}
 }

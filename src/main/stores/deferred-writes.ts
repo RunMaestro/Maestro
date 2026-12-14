@@ -240,14 +240,18 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
  */
 export function deferStoreWrites<T extends Record<string, any>>(
 	store: Store<T>,
-	memoKey: string
+	memoKey: string,
+	initialDocument?: Record<string, unknown>
 ): DeferredWriteStore<T> {
 	const target = store as unknown as Record<string, unknown>;
 	const originalGet = store.get.bind(store);
 
-	// Seed from disk once. `store.store` is conf's full-document read; from here
-	// on it is never called again, so the file is parsed exactly once per boot.
-	let document: Record<string, unknown> = { ...(store.store as Record<string, unknown>) };
+	// Seed from the constructor's initial parse when provided, avoiding a second
+	// full-file readFileSync + JSON.parse of multi-MB maestro-sessions.json on boot.
+	// Falls back to `store.store` for standalone callers and tests.
+	let document: Record<string, unknown> = initialDocument
+		? { ...initialDocument }
+		: { ...(store.store as Record<string, unknown>) };
 
 	let writeTimer: NodeJS.Timeout | null = null;
 	let writeTimerDelayMs = 0;

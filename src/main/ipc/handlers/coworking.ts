@@ -6,7 +6,7 @@
  */
 
 import { BrowserWindow, ipcMain } from 'electron';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { coworkingRegistry } from '../../coworking/coworking-registry';
 import { setBrowserResolver, setTerminalBufferResolver } from '../../coworking/coworking-tools';
 import {
@@ -33,10 +33,7 @@ import {
 
 const LOG_CTX = '[Coworking][IPC]';
 
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CTX,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CTX);
 
 export interface CoworkingHandlerDependencies {
 	getMainWindow: () => BrowserWindow | null;

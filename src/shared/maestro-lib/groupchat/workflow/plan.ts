@@ -4,6 +4,7 @@
  */
 
 import { normalizeMentionName } from '../../../group-chat-types';
+import { isRecord } from '../../../typeGuards';
 import {
 	MAX_WORKFLOW_STAGES,
 	WORKFLOW_PLAN_FENCE_LANG,
@@ -43,10 +44,6 @@ export function extractStageDirective(text: string): StageDirective | null {
 export function stripStageDirectives(text: string): string {
 	const pattern = new RegExp(STAGE_DIRECTIVE_LINE_SOURCE, 'gm');
 	return text.replace(pattern, '').trim();
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function nonEmptyString(value: unknown): string | null {

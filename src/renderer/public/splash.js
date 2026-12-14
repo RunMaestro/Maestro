@@ -58,6 +58,10 @@
 
 		// Helper to fade out the splash
 		function fadeOut() {
+			if (window.performance && performance.mark) performance.mark('maestro:splash-hidden');
+			// Curtain up at launch (curtain-up.js): opens as the splash fades,
+			// so it adds no time to startup.
+			if (typeof window.__raiseLaunchCurtain === 'function') window.__raiseLaunchCurtain();
 			var splash = document.getElementById('initial-splash');
 			if (splash) {
 				splash.classList.add('hidden');

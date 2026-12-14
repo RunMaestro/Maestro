@@ -8,7 +8,7 @@
  * than the chart can draw.
  */
 
-import React, { memo, useMemo, useState, useCallback } from 'react';
+import { memo, useMemo } from 'react';
 import { format } from 'date-fns';
 import type { Theme } from '../../types';
 import type { StatsTimeRange, StatsAggregation } from '../../hooks/stats/useStats';
@@ -27,6 +27,8 @@ import {
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { ChartTooltip } from '../widgets';
 import { ChartLoadingOverlay } from './ChartLoadingOverlay';
+import { ChartCard } from './primitives';
+import { useBarChartFocus } from './useBarChartFocus';
 import {
 	MetricModeToggle,
 	OVERVIEW_METRIC_LABELS,
@@ -105,8 +107,6 @@ export const ProviderTrendsChart = memo(function ProviderTrendsChart({
 		METRIC_MODES,
 		'count'
 	);
-	const [hovered, setHovered] = useState<number | null>(null);
-	const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
 	const {
 		series: tokenSeries,
 		loading: tokensLoading,
@@ -197,17 +197,7 @@ export const ProviderTrendsChart = memo(function ProviderTrendsChart({
 	const yScale = (v: number) => padding.top + (1 - v / yMax) * innerHeight;
 	const xForIndex = (i: number) => padding.left + i * barWidth;
 
-	const handleMouseEnter = useCallback((idx: number, e: React.MouseEvent) => {
-		setHovered(idx);
-		setTooltipPos({ x: e.clientX, y: e.clientY });
-	}, []);
-	const handleMouseMove = useCallback((e: React.MouseEvent) => {
-		setTooltipPos({ x: e.clientX, y: e.clientY });
-	}, []);
-	const handleMouseLeave = useCallback(() => {
-		setHovered(null);
-		setTooltipPos(null);
-	}, []);
+	const { activeIndex: hovered, anchor: tooltipPos, barProps } = useBarChartFocus(buckets.length);
 
 	const showTokenError = metricMode === 'tokens' && !tokensLoading && !!tokensError;
 	const hoveredBucket = hovered !== null ? buckets[hovered] : undefined;
@@ -216,16 +206,11 @@ export const ProviderTrendsChart = memo(function ProviderTrendsChart({
 		: [];
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			role="figure"
-			aria-label={`Provider trends over time, stacked bar chart of ${metricModeNoun(metricMode)}. ${providers.length} providers across ${buckets.length} bars.`}
-		>
-			<div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-				<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-					Provider Trends Over Time
-				</h3>
+		<ChartCard
+			theme={theme}
+			title="Provider Trends Over Time"
+			headerClassName="flex flex-wrap items-center justify-between gap-2 mb-4"
+			headerRight={
 				<MetricModeToggle
 					mode={metricMode}
 					onChange={setMetricMode}
@@ -233,8 +218,32 @@ export const ProviderTrendsChart = memo(function ProviderTrendsChart({
 					labels={OVERVIEW_METRIC_LABELS}
 					tokensLoading={tokensLoading}
 				/>
-			</div>
-
+			}
+			role="figure"
+			ariaLabel={`Provider trends over time, stacked bar chart of ${metricModeNoun(metricMode)}. ${providers.length} providers across ${buckets.length} bars.`}
+			footer={
+				providers.length > 0 ? (
+					<div
+						className="flex flex-wrap items-center gap-3 mt-3 pt-3 border-t"
+						style={{ borderColor: theme.colors.border }}
+						role="list"
+						aria-label="Chart legend"
+					>
+						{providers.map((p) => (
+							<div key={p} className="flex items-center gap-1.5" role="listitem">
+								<div
+									className="w-2.5 h-2.5 rounded-sm"
+									style={{ backgroundColor: providerColors[p] }}
+								/>
+								<span className="text-xs" style={{ color: theme.colors.textDim }}>
+									{getAgentDisplayName(p)}
+								</span>
+							</div>
+						))}
+					</div>
+				) : undefined
+			}
+		>
 			<div className="relative">
 				<ChartLoadingOverlay visible={tokensLoading} theme={theme} />
 				{showTokenError ? (
@@ -293,9 +302,7 @@ export const ProviderTrendsChart = memo(function ProviderTrendsChart({
 							return (
 								<g
 									key={`bar-${bucket.days[0]}`}
-									onMouseEnter={(e) => handleMouseEnter(idx, e)}
-									onMouseMove={handleMouseMove}
-									onMouseLeave={handleMouseLeave}
+									{...barProps(idx)}
 									data-testid="provider-trend-bar"
 								>
 									{/* Hit area covers full column width so thin bars are easy to hover. */}
@@ -370,28 +377,7 @@ export const ProviderTrendsChart = memo(function ProviderTrendsChart({
 					</ChartTooltip>
 				)}
 			</div>
-
-			{providers.length > 0 && (
-				<div
-					className="flex flex-wrap items-center gap-3 mt-3 pt-3 border-t"
-					style={{ borderColor: theme.colors.border }}
-					role="list"
-					aria-label="Chart legend"
-				>
-					{providers.map((p) => (
-						<div key={p} className="flex items-center gap-1.5" role="listitem">
-							<div
-								className="w-2.5 h-2.5 rounded-sm"
-								style={{ backgroundColor: providerColors[p] }}
-							/>
-							<span className="text-xs" style={{ color: theme.colors.textDim }}>
-								{getAgentDisplayName(p)}
-							</span>
-						</div>
-					))}
-				</div>
-			)}
-		</div>
+		</ChartCard>
 	);
 });
 

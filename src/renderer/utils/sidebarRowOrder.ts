@@ -89,6 +89,30 @@ export function sidebarWorktreesExpanded(session: Session, showUnreadAgentsOnly:
 	return showUnreadAgentsOnly ? true : (session.worktreesExpanded ?? true);
 }
 
+/**
+ * The list with every folded parent's worktree children put back after it. The
+ * unread filter unfolds every parent, so a surface that filters a list which
+ * left those children out (the collapsed rail) widens it here first. A child
+ * already in the list is not added twice.
+ */
+export function withFoldedWorktreeChildren(
+	sessions: readonly Session[],
+	childrenByParentId: ReadonlyMap<string, readonly Session[]>
+): Session[] {
+	const present = new Set(sessions.map((s) => s.id));
+	const rows: Session[] = [];
+	for (const session of sessions) {
+		rows.push(session);
+		if (session.worktreesExpanded !== false) continue;
+		for (const child of childrenByParentId.get(session.id) ?? []) {
+			if (present.has(child.id)) continue;
+			present.add(child.id);
+			rows.push(child);
+		}
+	}
+	return rows;
+}
+
 export interface GroupSectionLayout {
 	group: Group;
 	/** The group's own agents, as drawn. */

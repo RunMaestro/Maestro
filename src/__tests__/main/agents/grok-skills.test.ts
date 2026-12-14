@@ -11,7 +11,6 @@ import { captureException } from '../../../main/utils/sentry';
 import { makeGrokCommandObservation } from '../../fixtures/grok-command-observation';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../main/agents/grok-probe', () => ({ runProviderProbe: vi.fn() }));
 vi.mock('../../../shared/maestro-lib/run/start-turn', () => ({ startTurn: vi.fn() }));
 vi.mock('child_process', () => ({ spawn: vi.fn(), execFile: vi.fn() }));

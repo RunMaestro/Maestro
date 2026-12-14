@@ -27,41 +27,20 @@ import {
 	estimateTokenCount,
 	calculateTotalTokens,
 } from '../utils/contextExtractor';
-let cachedContextGroomingPrompt: string | null = null;
-let cachedContextTransferPrompt: string | null = null;
-let contextGroomerPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
+
+const CONTEXT_GROOMER_PROMPT_IDS = ['context-grooming', 'context-transfer'] as const;
 
 export async function loadContextGroomerPrompts(force = false): Promise<void> {
-	if (contextGroomerPromptsLoaded && !force) return;
-
-	const [groomingResult, transferResult] = await Promise.all([
-		window.maestro.prompts.get('context-grooming'),
-		window.maestro.prompts.get('context-transfer'),
-	]);
-
-	if (!groomingResult.success) {
-		throw new Error(`Failed to load context-grooming prompt: ${groomingResult.error}`);
-	}
-	if (!transferResult.success) {
-		throw new Error(`Failed to load context-transfer prompt: ${transferResult.error}`);
-	}
-	cachedContextGroomingPrompt = groomingResult.content!;
-	cachedContextTransferPrompt = transferResult.content!;
-	contextGroomerPromptsLoaded = true;
+	await loadPromptIds(CONTEXT_GROOMER_PROMPT_IDS, force);
 }
 
 function getContextGroomingPrompt(): string {
-	if (!contextGroomerPromptsLoaded || cachedContextGroomingPrompt === null) {
-		return '';
-	}
-	return cachedContextGroomingPrompt;
+	return getPrompt('context-grooming');
 }
 
 function getContextTransferPrompt(): string {
-	if (!contextGroomerPromptsLoaded || cachedContextTransferPrompt === null) {
-		return '';
-	}
-	return cachedContextTransferPrompt;
+	return getPrompt('context-transfer');
 }
 
 /**

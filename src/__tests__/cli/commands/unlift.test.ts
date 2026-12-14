@@ -6,14 +6,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({
-	getSyncDir: vi.fn(() => '/tmp/maestro'),
-	readSessions: vi.fn(() => []),
-	resolveAgentId: vi.fn((id: string) => id),
-	readAgentConfig: vi.fn(() => ({})),
-	readSshRemotes: vi.fn(() => []),
-	resolveSshRemoteId: vi.fn((id: string) => id),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
+		getSyncDir: vi.fn(() => '/tmp/maestro'),
+	})
+);
 
 import { unlift, unliftAll, type UnliftDeps } from '../../../cli/commands/unlift';
 import { ExitCode } from '../../../cli/exit-codes';

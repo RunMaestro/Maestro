@@ -16,6 +16,7 @@ import {
 import { formatSuccess } from '../output/formatter';
 import { isQuiet } from '../output/verbosity';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import { errorText } from '../../shared/serializeError';
 import { MAX_STEERING_NOTE_LENGTH } from '../../shared/autorunSteering';
 import { getCliActivityForSession, isSessionBusyWithCli } from '../../shared/cli-activity';
 import type {
@@ -52,7 +53,7 @@ async function sendSteering(
 		if (!result.success) failCommand(result.error || 'Steering command failed', json);
 		return result;
 	} catch (error) {
-		return failCommand(error instanceof Error ? error.message : String(error), json);
+		return failCommand(errorText(error), json);
 	}
 }
 

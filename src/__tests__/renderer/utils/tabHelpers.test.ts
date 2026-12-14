@@ -62,6 +62,7 @@ import {
 	hasActiveWizard,
 	hasStagedAttachments,
 	hasDraft,
+	getDraftText,
 	hasWizardInteraction,
 	flattenWizardIntoTab,
 	extractQuickTabName,
@@ -108,8 +109,10 @@ import type {
 } from '../../../renderer/types';
 import {
 	createMockAITab as createMockTab,
+	createMockBrowserTab,
 	createMockDesignPick,
 	createMockFileTab,
+	createMockTerminalTab,
 } from '../../helpers/mockTab';
 import { createMockSession } from '../../helpers/mockSession';
 import { clearLiveDraft, setLiveDraft } from '../../../renderer/utils/liveDraftStore';
@@ -119,20 +122,38 @@ vi.mock('../../../renderer/utils/ids', () => ({
 	generateId: vi.fn(() => 'mock-generated-id'),
 }));
 
-// createMockSession, createMockTab, and createMockFileTab are imported from
-// shared factories (mockSession and mockTab) via the imports at the top.
+function makeAiTabs(...specs: Array<string | Partial<AITab>>): AITab[] {
+	return specs.map((spec) =>
+		typeof spec === 'string' ? createMockTab({ id: spec }) : createMockTab(spec)
+	);
+}
 
-function createMockBrowserTab(overrides: Record<string, unknown> = {}) {
+function sessionWithUndefined(field: 'aiTabs' | 'closedTabHistory' | 'unifiedTabOrder'): Session {
+	const session = createMockSession();
+	(session as any)[field] = undefined;
+	return session;
+}
+
+/** A tiled tab group of `refs`, focused on `focusedIndex` (-1 = no focus). */
+function makeSplitGroup(
+	refs: Array<{ type: 'ai' | 'file' | 'terminal' | 'browser'; id: string }>,
+	focusedIndex: number,
+	overrides: Record<string, unknown> = {}
+) {
 	return {
-		id: 'browser-tab-1',
-		url: 'https://example.com/',
-		title: 'Example',
-		createdAt: Date.now(),
-		canGoBack: false,
-		canGoForward: false,
-		isLoading: false,
+		id: 'g1',
+		name: 'Group',
+		createdAt: 0,
+		focusedPaneId: focusedIndex >= 0 ? `leaf-${focusedIndex}` : null,
+		layout: {
+			kind: 'split',
+			id: 'split-1',
+			direction: 'row',
+			sizes: refs.map(() => 1 / refs.length),
+			children: refs.map((tab, i) => ({ kind: 'leaf', id: `leaf-${i}`, tab })),
+		},
 		...overrides,
-	};
+	} as never;
 }
 
 describe('tabHelpers', () => {
@@ -424,27 +445,10 @@ describe('tabHelpers', () => {
 		});
 
 		it('leaves any active tiled group so the new tab gets focus', () => {
-			// Regression: a new AI tab created while a group is active must clear
-			// activeGroupId, otherwise the group keeps taking over the panel and the new
-			// tab opens in the background (never focused).
 			const session = createMockSession({
 				aiTabs: [{ id: 'a', name: null, logs: [] }] as never,
 				activeGroupId: 'g1',
-				tabGroups: [
-					{
-						id: 'g1',
-						name: 'G',
-						createdAt: 0,
-						focusedPaneId: 'l1',
-						layout: {
-							kind: 'split',
-							id: 's1',
-							direction: 'row',
-							sizes: [1],
-							children: [{ kind: 'leaf', id: 'l1', tab: { type: 'ai', id: 'a' } }],
-						},
-					},
-				] as never,
+				tabGroups: [makeSplitGroup([{ type: 'ai', id: 'a' }], 0, { name: 'G' })],
 			});
 
 			const result = createTab(session)!;
@@ -633,132 +637,110 @@ describe('tabHelpers', () => {
 			expect(result.session.activeTabId).toBe(result.tab.id);
 		});
 
-		it('inserts new AI tab directly to the right of the active AI tab in unifiedTabOrder', () => {
-			const tabA = createMockTab({ id: 'tab-a' });
-			const tabB = createMockTab({ id: 'tab-b' });
-			const tabC = createMockTab({ id: 'tab-c' });
-			const session = createMockSession({
-				aiTabs: [tabA, tabB, tabC],
-				activeTabId: 'tab-b',
-				unifiedTabOrder: [
+		it.each([
+			{
+				label: 'inserts new AI tab directly to the right of the active AI tab in unifiedTabOrder',
+				overrides: {
+					aiTabs: makeAiTabs('tab-a', 'tab-b', 'tab-c'),
+					activeTabId: 'tab-b',
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'tab-a' },
+						{ type: 'ai' as const, id: 'tab-b' },
+						{ type: 'ai' as const, id: 'tab-c' },
+					],
+				},
+				expectedOrder: (newId: string) => [
 					{ type: 'ai', id: 'tab-a' },
 					{ type: 'ai', id: 'tab-b' },
+					{ type: 'ai', id: newId },
 					{ type: 'ai', id: 'tab-c' },
 				],
-			});
-
-			const result = createTab(session)!;
-
-			expect(result.session.unifiedTabOrder).toEqual([
-				{ type: 'ai', id: 'tab-a' },
-				{ type: 'ai', id: 'tab-b' },
-				{ type: 'ai', id: result.tab.id },
-				{ type: 'ai', id: 'tab-c' },
-			]);
-		});
-
-		it('inserts new AI tab directly to the right of an active terminal tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				activeTabId: 'ai-1',
-				terminalTabs: [
-					{
-						id: 'term-1',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '',
-						createdAt: 0,
-						state: 'idle',
-					},
-				],
-				activeTerminalTabId: 'term-1',
-				inputMode: 'terminal',
-				unifiedTabOrder: [
+			},
+			{
+				label: 'inserts new AI tab directly to the right of an active terminal tab',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					terminalTabs: [
+						createMockTerminalTab({ id: 'term-1', name: null, cwd: '', createdAt: 0 }),
+					],
+					activeTerminalTabId: 'term-1',
+					inputMode: 'terminal' as const,
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'terminal' as const, id: 'term-1' },
+					],
+				},
+				expectedOrder: (newId: string) => [
 					{ type: 'ai', id: 'ai-1' },
 					{ type: 'terminal', id: 'term-1' },
+					{ type: 'ai', id: newId },
 				],
-			});
-
-			const result = createTab(session)!;
-
-			expect(result.session.unifiedTabOrder).toEqual([
-				{ type: 'ai', id: 'ai-1' },
-				{ type: 'terminal', id: 'term-1' },
-				{ type: 'ai', id: result.tab.id },
-			]);
-		});
-
-		it('inserts new AI tab directly to the right of an active file tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				activeTabId: 'ai-1',
-				filePreviewTabs: [fileTab],
-				activeFileTabId: 'file-1',
-				unifiedTabOrder: [
+			},
+			{
+				label: 'inserts new AI tab directly to the right of an active file tab',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+					activeFileTabId: 'file-1',
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'file' as const, id: 'file-1' },
+					],
+				},
+				expectedOrder: (newId: string) => [
 					{ type: 'ai', id: 'ai-1' },
 					{ type: 'file', id: 'file-1' },
+					{ type: 'ai', id: newId },
 				],
-			});
-
-			const result = createTab(session)!;
-
-			expect(result.session.unifiedTabOrder).toEqual([
-				{ type: 'ai', id: 'ai-1' },
-				{ type: 'file', id: 'file-1' },
-				{ type: 'ai', id: result.tab.id },
-			]);
-		});
-
-		it('appends new AI tab when active tab cannot be located in unifiedTabOrder', () => {
-			const tabA = createMockTab({ id: 'tab-a' });
-			const session = createMockSession({
-				aiTabs: [tabA],
-				activeTabId: 'tab-a',
-				unifiedTabOrder: [
+			},
+			{
+				label: 'appends new AI tab when active tab cannot be located in unifiedTabOrder',
+				overrides: {
+					aiTabs: makeAiTabs('tab-a'),
+					activeTabId: 'tab-a',
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'tab-a' },
+						{ type: 'ai' as const, id: 'orphan-not-in-data' },
+					],
+				},
+				expectedOrder: (newId: string) => [
 					{ type: 'ai', id: 'tab-a' },
+					{ type: 'ai', id: newId },
 					{ type: 'ai', id: 'orphan-not-in-data' },
 				],
-			});
-
-			const result = createTab(session)!;
-
-			// Active tab is tab-a at index 0 - new tab should land at index 1
-			expect(result.session.unifiedTabOrder).toEqual([
-				{ type: 'ai', id: 'tab-a' },
-				{ type: 'ai', id: result.tab.id },
-				{ type: 'ai', id: 'orphan-not-in-data' },
-			]);
+			},
+		])('$label', ({ overrides, expectedOrder }) => {
+			const result = createTab(createMockSession(overrides))!;
+			expect(result.session.unifiedTabOrder).toEqual(expectedOrder(result.tab.id));
 		});
 	});
 
 	describe('closeTab', () => {
-		it('returns null for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(closeTab(session, 'any-id')).toBeNull();
-		});
-
-		it('returns null for session with undefined aiTabs', () => {
-			const session = createMockSession();
-			(session as any).aiTabs = undefined;
-			expect(closeTab(session, 'any-id')).toBeNull();
-		});
-
-		it('returns null if tab is not found', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({ aiTabs: [tab] });
-
-			expect(closeTab(session, 'non-existent')).toBeNull();
+		it.each([
+			{
+				label: 'returns null for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+				tabId: 'any-id',
+			},
+			{
+				label: 'returns null for session with undefined aiTabs',
+				session: () => sessionWithUndefined('aiTabs'),
+				tabId: 'any-id',
+			},
+			{
+				label: 'returns null if tab is not found',
+				session: () => createMockSession({ aiTabs: makeAiTabs('tab-1') }),
+				tabId: 'non-existent',
+			},
+		])('$label', ({ session, tabId }) => {
+			expect(closeTab(session(), tabId)).toBeNull();
 		});
 
 		it('closes tab and adds to history', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				activeTabId: 'tab-1',
 				closedTabHistory: [],
 			});
@@ -782,7 +764,7 @@ describe('tabHelpers', () => {
 			it('notifies main when a tab is really closed', () => {
 				const session = createMockSession({
 					id: 'agent-9',
-					aiTabs: [createMockTab({ id: 'tab-1' }), createMockTab({ id: 'tab-2' })],
+					aiTabs: makeAiTabs('tab-1', 'tab-2'),
 					activeTabId: 'tab-1',
 				});
 
@@ -792,101 +774,90 @@ describe('tabHelpers', () => {
 				expect(notify()).toHaveBeenCalledWith('agent-9', 'tab-1');
 			});
 
-			it('does not notify when the tab was not found', () => {
-				const session = createMockSession({ aiTabs: [createMockTab({ id: 'tab-1' })] });
-
-				closeTab(session, 'nope');
-
-				expect(notify()).not.toHaveBeenCalled();
-			});
-
-			it('does not notify for a busy tab - it survives as an orphan and stays a dispatch target', () => {
-				const session = createMockSession({
-					id: 'agent-9',
-					aiTabs: [createMockTab({ id: 'tab-1', state: 'busy' }), createMockTab({ id: 'tab-2' })],
-					activeTabId: 'tab-1',
-				});
-
-				closeTab(session, 'tab-1');
-
-				expect(notify()).not.toHaveBeenCalled();
-			});
-
-			it('does not notify for a tab with queued items still to fire', () => {
-				const session = createMockSession({
-					id: 'agent-9',
-					aiTabs: [createMockTab({ id: 'tab-1' }), createMockTab({ id: 'tab-2' })],
-					activeTabId: 'tab-1',
-					executionQueue: [{ id: 'q-1', tabId: 'tab-1' } as unknown as QueuedItem],
-				});
-
-				closeTab(session, 'tab-1');
-
-				expect(notify()).not.toHaveBeenCalled();
-			});
-
-			it('does not notify when the caller preserves tab-scoped work (snooze)', () => {
-				const session = createMockSession({
-					id: 'agent-9',
-					aiTabs: [createMockTab({ id: 'tab-1' }), createMockTab({ id: 'tab-2' })],
-					activeTabId: 'tab-1',
-				});
-
-				closeTab(session, 'tab-1', false, { preserveTabScopedWork: true });
-
+			it.each([
+				{
+					label: 'does not notify when the tab was not found',
+					session: () => createMockSession({ aiTabs: makeAiTabs('tab-1') }),
+					tabId: 'nope',
+					opts: undefined,
+				},
+				{
+					label:
+						'does not notify for a busy tab - it survives as an orphan and stays a dispatch target',
+					session: () =>
+						createMockSession({
+							id: 'agent-9',
+							aiTabs: makeAiTabs({ id: 'tab-1', state: 'busy' }, 'tab-2'),
+							activeTabId: 'tab-1',
+						}),
+					tabId: 'tab-1',
+					opts: undefined,
+				},
+				{
+					label: 'does not notify for a tab with queued items still to fire',
+					session: () =>
+						createMockSession({
+							id: 'agent-9',
+							aiTabs: makeAiTabs('tab-1', 'tab-2'),
+							activeTabId: 'tab-1',
+							executionQueue: [{ id: 'q-1', tabId: 'tab-1' } as unknown as QueuedItem],
+						}),
+					tabId: 'tab-1',
+					opts: undefined,
+				},
+				{
+					label: 'does not notify when the caller preserves tab-scoped work (snooze)',
+					session: () =>
+						createMockSession({
+							id: 'agent-9',
+							aiTabs: makeAiTabs('tab-1', 'tab-2'),
+							activeTabId: 'tab-1',
+						}),
+					tabId: 'tab-1',
+					opts: { preserveTabScopedWork: true },
+				},
+			])('$label', ({ session, tabId, opts }) => {
+				closeTab(session(), tabId, false, opts);
 				expect(notify()).not.toHaveBeenCalled();
 			});
 		});
 
-		it('selects previous tab (to the left) when active tab is closed', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const tab3 = createMockTab({ id: 'tab-3' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
+		it.each([
+			{
+				label: 'selects previous tab (to the left) when active tab is closed',
+				tabs: ['tab-1', 'tab-2', 'tab-3'],
 				activeTabId: 'tab-2',
-			});
-
-			const result = closeTab(session, 'tab-2');
-
-			// Should select tab-1 (to the left), not tab-3 (to the right)
-			expect(result!.session.activeTabId).toBe('tab-1');
-		});
-
-		it('selects previous tab when closing last tab in list', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				closeId: 'tab-2',
+				expectedActive: 'tab-1',
+			},
+			{
+				label: 'selects previous tab when closing last tab in list',
+				tabs: ['tab-1', 'tab-2'],
 				activeTabId: 'tab-2',
-			});
-
-			const result = closeTab(session, 'tab-2');
-
-			expect(result!.session.activeTabId).toBe('tab-1');
-		});
-
-		it('selects new first tab when closing first tab in list', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const tab3 = createMockTab({ id: 'tab-3' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
+				closeId: 'tab-2',
+				expectedActive: 'tab-1',
+			},
+			{
+				label: 'selects new first tab when closing first tab in list',
+				tabs: ['tab-1', 'tab-2', 'tab-3'],
 				activeTabId: 'tab-1',
-			});
-
-			const result = closeTab(session, 'tab-1');
-
-			// When closing the first tab, select the new first tab (was previously to the right)
-			expect(result!.session.activeTabId).toBe('tab-2');
+				closeId: 'tab-1',
+				expectedActive: 'tab-2',
+			},
+			{
+				label: 'preserves activeTabId when closing non-active tab',
+				tabs: ['tab-1', 'tab-2'],
+				activeTabId: 'tab-1',
+				closeId: 'tab-2',
+				expectedActive: 'tab-1',
+			},
+		])('$label', ({ tabs, activeTabId, closeId, expectedActive }) => {
+			const session = createMockSession({ aiTabs: makeAiTabs(...tabs), activeTabId });
+			expect(closeTab(session, closeId)!.session.activeTabId).toBe(expectedActive);
 		});
 
 		it('creates fresh tab when closing the only tab', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				activeTabId: 'tab-1',
-			});
+			const session = createMockSession({ aiTabs: makeAiTabs('tab-1'), activeTabId: 'tab-1' });
 
 			const result = closeTab(session, 'tab-1');
 
@@ -896,9 +867,8 @@ describe('tabHelpers', () => {
 		});
 
 		it('leaves zero AI tabs when closing the only AI tab beside a terminal tab', () => {
-			const tab = createMockTab({ id: 'tab-1' });
 			const session = createMockSession({
-				aiTabs: [tab],
+				aiTabs: makeAiTabs('tab-1'),
 				activeTabId: 'tab-1',
 				terminalTabs: [{ id: 'term-1' }] as never,
 				unifiedTabOrder: [
@@ -910,19 +880,15 @@ describe('tabHelpers', () => {
 			const result = closeTab(session, 'tab-1');
 
 			expect(result!.session.aiTabs).toHaveLength(0);
-			// activeTabId must not keep pointing at the tab we just removed
 			expect(result!.session.activeTabId).toBe('');
-			// the surviving terminal tab takes over the view
 			expect(result!.session.activeTerminalTabId).toBe('term-1');
 			expect(result!.session.inputMode).toBe('terminal');
-			// no phantom AI ref is left behind in the unified order
 			expect(result!.session.unifiedTabOrder).toEqual([{ type: 'terminal', id: 'term-1' }]);
 		});
 
 		it('leaves zero AI tabs when closing the only AI tab beside a browser tab', () => {
-			const tab = createMockTab({ id: 'tab-1' });
 			const session = createMockSession({
-				aiTabs: [tab],
+				aiTabs: makeAiTabs('tab-1'),
 				activeTabId: 'tab-1',
 				browserTabs: [createMockBrowserTab()] as never,
 				unifiedTabOrder: [
@@ -939,9 +905,8 @@ describe('tabHelpers', () => {
 		});
 
 		it('does not crash closing the only AI tab beside a terminal tab in unread-filter mode', () => {
-			const tab = createMockTab({ id: 'tab-1' });
 			const session = createMockSession({
-				aiTabs: [tab],
+				aiTabs: makeAiTabs('tab-1'),
 				activeTabId: 'tab-1',
 				terminalTabs: [{ id: 'term-1' }] as never,
 				unifiedTabOrder: [
@@ -957,18 +922,9 @@ describe('tabHelpers', () => {
 		});
 
 		describe('unread-filter neighbor selection', () => {
-			// Two tabs are on screen under the filter: the active one (visible because
-			// it is active - viewing it cleared its unread flag) and one still unread.
-			// A read tab sits to the LEFT of the active tab and is hidden by the
-			// filter, so the plain left-neighbor math would land on a tab the user
-			// cannot see.
 			function createFilteredSession(): Session {
 				return createMockSession({
-					aiTabs: [
-						createMockTab({ id: 'read-left' }),
-						createMockTab({ id: 'active-tab' }),
-						createMockTab({ id: 'unread-right', hasUnread: true }),
-					],
+					aiTabs: makeAiTabs('read-left', 'active-tab', { id: 'unread-right', hasUnread: true }),
 					activeTabId: 'active-tab',
 					inputMode: 'ai',
 					unifiedTabOrder: [
@@ -984,28 +940,27 @@ describe('tabHelpers', () => {
 			});
 
 			it('lands on the other visible unread tab, not the hidden read tab', () => {
-				const result = closeTab(createFilteredSession(), 'active-tab', true);
-
-				expect(result!.session.activeTabId).toBe('unread-right');
+				expect(closeTab(createFilteredSession(), 'active-tab', true)!.session.activeTabId).toBe(
+					'unread-right'
+				);
 			});
 
 			it('reads the live filter state when no override is passed', () => {
 				useUIStore.setState({ showUnreadOnly: true });
-
-				const result = closeTab(createFilteredSession(), 'active-tab');
-
-				expect(result!.session.activeTabId).toBe('unread-right');
+				expect(closeTab(createFilteredSession(), 'active-tab')!.session.activeTabId).toBe(
+					'unread-right'
+				);
 			});
 
 			it('falls back to the plain left neighbor when the filter is off', () => {
-				const result = closeTab(createFilteredSession(), 'active-tab');
-
-				expect(result!.session.activeTabId).toBe('read-left');
+				expect(closeTab(createFilteredSession(), 'active-tab')!.session.activeTabId).toBe(
+					'read-left'
+				);
 			});
 
 			it('falls back to the plain left neighbor when nothing visible survives', () => {
 				const session = createMockSession({
-					aiTabs: [createMockTab({ id: 'read-left' }), createMockTab({ id: 'active-tab' })],
+					aiTabs: makeAiTabs('read-left', 'active-tab'),
 					activeTabId: 'active-tab',
 					inputMode: 'ai',
 					unifiedTabOrder: [
@@ -1014,16 +969,12 @@ describe('tabHelpers', () => {
 					],
 				});
 
-				const result = closeTab(session, 'active-tab', true);
-
-				expect(result!.session.activeTabId).toBe('read-left');
+				expect(closeTab(session, 'active-tab', true)!.session.activeTabId).toBe('read-left');
 			});
 
 			it('lands on a visible terminal tab and switches the view to it', () => {
-				// The terminal tab survives the filter because it is the active terminal
-				// tab, so it is a legitimate neighbor even though it has no unread state.
 				const session = createMockSession({
-					aiTabs: [createMockTab({ id: 'read-left' }), createMockTab({ id: 'active-tab' })],
+					aiTabs: makeAiTabs('read-left', 'active-tab'),
 					activeTabId: 'active-tab',
 					inputMode: 'ai',
 					terminalTabs: [{ id: 'term-1' }] as never,
@@ -1043,10 +994,8 @@ describe('tabHelpers', () => {
 		});
 
 		it('clears activeTabId when the closed sole AI tab was not the active tab', () => {
-			const tab = createMockTab({ id: 'tab-1' });
 			const session = createMockSession({
-				aiTabs: [tab],
-				// User is focused on the terminal, so activeTabId is not the tab being closed
+				aiTabs: makeAiTabs('tab-1'),
 				activeTabId: 'tab-1-stale',
 				inputMode: 'terminal',
 				terminalTabs: [{ id: 'term-1' }] as never,
@@ -1064,9 +1013,8 @@ describe('tabHelpers', () => {
 		});
 
 		it('still creates a fresh tab when closing the only AI tab with no other tabs', () => {
-			const tab = createMockTab({ id: 'tab-1' });
 			const session = createMockSession({
-				aiTabs: [tab],
+				aiTabs: makeAiTabs('tab-1'),
 				activeTabId: 'tab-1',
 				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
 			});
@@ -1079,14 +1027,13 @@ describe('tabHelpers', () => {
 		});
 
 		it('maintains max 25 items in closed tab history', () => {
-			const tab = createMockTab({ id: 'tab-1' });
 			const existingHistory: ClosedTab[] = Array.from({ length: 25 }, (_, i) => ({
 				tab: createMockTab({ id: `old-tab-${i}` }),
 				index: 0,
 				closedAt: Date.now() - i * 1000,
 			}));
 			const session = createMockSession({
-				aiTabs: [tab, createMockTab({ id: 'tab-2' })],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				activeTabId: 'tab-1',
 				closedTabHistory: existingHistory,
 			});
@@ -1097,74 +1044,47 @@ describe('tabHelpers', () => {
 			expect(result!.session.closedTabHistory[0].tab.id).toBe('tab-1');
 		});
 
-		it('preserves activeTabId when closing non-active tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
+		it.each([
+			{
+				label: 'skips adding to history when skipHistory option is true',
+				options: { skipHistory: true },
+				expectedLength: 0,
+			},
+			{
+				label: 'adds to history when skipHistory option is false',
+				options: { skipHistory: false },
+				expectedLength: 1,
+			},
+			{
+				label: 'adds to history by default when no options provided',
+				options: undefined,
+				expectedLength: 1,
+			},
+		])('$label', ({ options, expectedLength }) => {
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-			});
-
-			const result = closeTab(session, 'tab-2');
-
-			expect(result!.session.activeTabId).toBe('tab-1');
-		});
-
-		it('skips adding to history when skipHistory option is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				activeTabId: 'tab-1',
 				closedTabHistory: [],
 			});
 
-			const result = closeTab(session, 'tab-1', false, { skipHistory: true });
+			const result = options
+				? closeTab(session, 'tab-1', false, options)
+				: closeTab(session, 'tab-1');
 
 			expect(result).not.toBeNull();
 			expect(result!.session.aiTabs).toHaveLength(1);
-			expect(result!.session.closedTabHistory).toHaveLength(0); // Not added to history
-		});
-
-		it('adds to history when skipHistory option is false', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-				closedTabHistory: [],
-			});
-
-			const result = closeTab(session, 'tab-1', false, { skipHistory: false });
-
-			expect(result).not.toBeNull();
-			expect(result!.session.closedTabHistory).toHaveLength(1); // Added to history
-			expect(result!.session.closedTabHistory[0].tab.id).toBe('tab-1');
-		});
-
-		it('adds to history by default when no options provided', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-				closedTabHistory: [],
-			});
-
-			const result = closeTab(session, 'tab-1');
-
-			expect(result).not.toBeNull();
-			expect(result!.session.closedTabHistory).toHaveLength(1); // Added to history by default
+			expect(result!.session.closedTabHistory).toHaveLength(expectedLength);
+			if (expectedLength === 1) {
+				expect(result!.session.closedTabHistory[0].tab.id).toBe('tab-1');
+			}
 		});
 
 		it('preserves existing history when skipHistory is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
 			const existingHistory: ClosedTab[] = [
 				{ tab: createMockTab({ id: 'old-tab' }), index: 0, closedAt: Date.now() - 1000 },
 			];
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				activeTabId: 'tab-1',
 				closedTabHistory: existingHistory,
 			});
@@ -1172,38 +1092,31 @@ describe('tabHelpers', () => {
 			const result = closeTab(session, 'tab-1', false, { skipHistory: true });
 
 			expect(result).not.toBeNull();
-			expect(result!.session.closedTabHistory).toHaveLength(1); // Still only the old one
+			expect(result!.session.closedTabHistory).toHaveLength(1);
 			expect(result!.session.closedTabHistory[0].tab.id).toBe('old-tab');
 		});
 
 		it('uses repaired order to find neighbor when unifiedTabOrder has stale refs', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				activeTabId: 'tab-2',
 				activeFileTabId: null,
 				unifiedTabOrder: [
 					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'deleted-tab' }, // stale ref
+					{ type: 'ai', id: 'deleted-tab' },
 					{ type: 'ai', id: 'tab-2' },
 				],
 			});
 
-			// Close the active tab (tab-2). Without repaired order, the stale ref
-			// at index 1 would be the fallback neighbor and cause a bad lookup.
 			const result = closeTab(session, 'tab-2');
 			expect(result).not.toBeNull();
-			// Should fall back to tab-1 (the live tab to the left), not the stale ref
 			expect(result!.session.activeTabId).toBe('tab-1');
 		});
 
 		it('keeps session busy and tracks the closed tab in orphanedThinkingTabs when its agent is still running', () => {
-			const busyTab = createMockTab({ id: 'tab-busy', state: 'busy' });
-			const idleTab = createMockTab({ id: 'tab-idle', state: 'idle' });
 			const thinkingStartTime = Date.now();
 			const session = createMockSession({
-				aiTabs: [busyTab, idleTab],
+				aiTabs: makeAiTabs({ id: 'tab-busy', state: 'busy' }, { id: 'tab-idle', state: 'idle' }),
 				activeTabId: 'tab-busy',
 				state: 'busy',
 				busySource: 'ai',
@@ -1213,73 +1126,69 @@ describe('tabHelpers', () => {
 			const result = closeTab(session, 'tab-busy');
 
 			expect(result).not.toBeNull();
-			// Session stays busy - the underlying agent process is still running
-			// even though the tab is no longer visible.
 			expect(result!.session.state).toBe('busy');
 			expect(result!.session.busySource).toBe('ai');
 			expect(result!.session.thinkingStartTime).toBe(thinkingStartTime);
-			// The closed busy tab is tracked for the thinking pill.
 			expect(result!.session.orphanedThinkingTabs).toHaveLength(1);
 			expect(result!.session.orphanedThinkingTabs![0].id).toBe('tab-busy');
 		});
 
-		it('keeps session busy when another tab is still busy', () => {
-			const busyTab1 = createMockTab({ id: 'tab-busy-1', state: 'busy' });
-			const busyTab2 = createMockTab({ id: 'tab-busy-2', state: 'busy' });
+		it.each([
+			{
+				label: 'keeps session busy when another tab is still busy',
+				tabs: [
+					{ id: 'tab-busy-1', state: 'busy' as const },
+					{ id: 'tab-busy-2', state: 'busy' as const },
+				],
+				sessionState: 'busy' as const,
+				busySource: 'ai' as const,
+				closeId: 'tab-busy-1',
+				expectedState: 'busy',
+				expectedSource: 'ai',
+			},
+			{
+				label: 'does not change session state when closing an idle tab',
+				tabs: [
+					{ id: 'tab-1', state: 'idle' as const },
+					{ id: 'tab-2', state: 'idle' as const },
+				],
+				sessionState: 'idle' as const,
+				busySource: undefined,
+				closeId: 'tab-1',
+				expectedState: 'idle',
+				expectedSource: undefined,
+			},
+			{
+				label: 'does not clear session busy state when busySource is terminal',
+				tabs: [
+					{ id: 'tab-1', state: 'busy' as const },
+					{ id: 'tab-2', state: 'idle' as const },
+				],
+				sessionState: 'busy' as const,
+				busySource: 'terminal' as const,
+				closeId: 'tab-1',
+				expectedState: 'busy',
+				expectedSource: 'terminal',
+			},
+		])('$label', ({ tabs, sessionState, busySource, closeId, expectedState, expectedSource }) => {
 			const session = createMockSession({
-				aiTabs: [busyTab1, busyTab2],
-				activeTabId: 'tab-busy-1',
-				state: 'busy',
-				busySource: 'ai',
-				thinkingStartTime: Date.now(),
+				aiTabs: makeAiTabs(...tabs),
+				activeTabId: closeId,
+				state: sessionState,
+				...(busySource ? { busySource, thinkingStartTime: Date.now() } : {}),
 			});
 
-			const result = closeTab(session, 'tab-busy-1');
+			const result = closeTab(session, closeId);
 
 			expect(result).not.toBeNull();
-			expect(result!.session.state).toBe('busy');
-			expect(result!.session.busySource).toBe('ai');
-		});
-
-		it('does not change session state when closing an idle tab', () => {
-			const idleTab1 = createMockTab({ id: 'tab-1', state: 'idle' });
-			const idleTab2 = createMockTab({ id: 'tab-2', state: 'idle' });
-			const session = createMockSession({
-				aiTabs: [idleTab1, idleTab2],
-				activeTabId: 'tab-1',
-				state: 'idle',
-			});
-
-			const result = closeTab(session, 'tab-1');
-
-			expect(result).not.toBeNull();
-			expect(result!.session.state).toBe('idle');
-		});
-
-		it('does not clear session busy state when busySource is terminal', () => {
-			const busyTab = createMockTab({ id: 'tab-1', state: 'busy' });
-			const idleTab = createMockTab({ id: 'tab-2', state: 'idle' });
-			const session = createMockSession({
-				aiTabs: [busyTab, idleTab],
-				activeTabId: 'tab-1',
-				state: 'busy',
-				busySource: 'terminal',
-				thinkingStartTime: Date.now(),
-			});
-
-			const result = closeTab(session, 'tab-1');
-
-			expect(result).not.toBeNull();
-			// busySource is 'terminal', so closing an AI tab should NOT clear it
-			expect(result!.session.state).toBe('busy');
-			expect(result!.session.busySource).toBe('terminal');
+			expect(result!.session.state).toBe(expectedState);
+			if (expectedSource) expect(result!.session.busySource).toBe(expectedSource);
 		});
 
 		it('keeps session busy via orphanedThinkingTabs when closing the only (busy) tab and replacing it with a fresh idle tab', () => {
-			const busyTab = createMockTab({ id: 'tab-only', state: 'busy' });
 			const thinkingStartTime = Date.now();
 			const session = createMockSession({
-				aiTabs: [busyTab],
+				aiTabs: makeAiTabs({ id: 'tab-only', state: 'busy' }),
 				activeTabId: 'tab-only',
 				state: 'busy',
 				busySource: 'ai',
@@ -1289,10 +1198,8 @@ describe('tabHelpers', () => {
 			const result = closeTab(session, 'tab-only');
 
 			expect(result).not.toBeNull();
-			// A fresh idle tab was created to replace the closed one
 			expect(result!.session.aiTabs).toHaveLength(1);
 			expect(result!.session.aiTabs[0].state).toBe('idle');
-			// Session stays busy - the orphaned tab is still thinking in the background.
 			expect(result!.session.state).toBe('busy');
 			expect(result!.session.busySource).toBe('ai');
 			expect(result!.session.thinkingStartTime).toBe(thinkingStartTime);
@@ -1309,63 +1216,49 @@ describe('tabHelpers', () => {
 				text,
 			});
 
-			it('keeps queued items for a closed background tab and orphans the tab so they still send', () => {
-				const tab1 = createMockTab({ id: 'tab-1' });
-				const tab2 = createMockTab({ id: 'tab-2' });
+			it.each([
+				{
+					label:
+						'keeps queued items for a closed background tab and orphans the tab so they still send',
+					tabs: ['tab-1', 'tab-2'],
+					closeId: 'tab-2',
+					queuedTabId: 'tab-2',
+					text: 'build api',
+				},
+				{
+					label: 'keeps the queued item when the only tab is closed and orphans that tab',
+					tabs: ['tab-1'],
+					closeId: 'tab-1',
+					queuedTabId: 'tab-1',
+					text: 'deploy',
+				},
+			])('$label', ({ tabs, closeId, queuedTabId, text }) => {
 				const session = createMockSession({
-					aiTabs: [tab1, tab2],
+					aiTabs: makeAiTabs(...tabs),
 					activeTabId: 'tab-1',
-					executionQueue: [makeQueuedItem('tab-2', 'build api')],
+					executionQueue: [makeQueuedItem(queuedTabId, text)],
 				});
 
-				const result = closeTab(session, 'tab-2');
+				const result = closeTab(session, closeId);
 
-				// The queued message survives the close: it fires in the background
-				// against the now-orphaned tab rather than being discarded.
 				expect(result!.session.executionQueue).toHaveLength(1);
-				expect(result!.session.executionQueue[0].tabId).toBe('tab-2');
-				// The closed tab is orphaned so it stays a valid dispatch target.
+				expect(result!.session.executionQueue[0].tabId).toBe(queuedTabId);
 				expect(result!.session.orphanedThinkingTabs).toHaveLength(1);
-				expect(result!.session.orphanedThinkingTabs![0].id).toBe('tab-2');
-			});
-
-			it('keeps the queued item when the only tab is closed and orphans that tab', () => {
-				const tab = createMockTab({ id: 'tab-1' });
-				const session = createMockSession({
-					aiTabs: [tab],
-					activeTabId: 'tab-1',
-					executionQueue: [makeQueuedItem('tab-1', 'deploy')],
-				});
-
-				const result = closeTab(session, 'tab-1');
-
-				// A fresh tab replaces the closed one in the tab bar, but the queued
-				// item still belongs to the orphaned original and fires in the
-				// background.
-				expect(result!.session.executionQueue).toHaveLength(1);
-				expect(result!.session.executionQueue[0].tabId).toBe('tab-1');
-				expect(result!.session.orphanedThinkingTabs).toHaveLength(1);
-				expect(result!.session.orphanedThinkingTabs![0].id).toBe('tab-1');
+				expect(result!.session.orphanedThinkingTabs![0].id).toBe(closeId);
 			});
 
 			it("preserves each tab's queued items as that tab is closed", () => {
-				const tab1 = createMockTab({ id: 'tab-1' });
-				const tab2 = createMockTab({ id: 'tab-2' });
-				const tab3 = createMockTab({ id: 'tab-3' });
 				let session = createMockSession({
-					aiTabs: [tab1, tab2, tab3],
+					aiTabs: makeAiTabs('tab-1', 'tab-2', 'tab-3'),
 					activeTabId: 'tab-1',
 					executionQueue: [makeQueuedItem('tab-2', 'msg-b'), makeQueuedItem('tab-3', 'msg-c')],
 				});
 
 				session = closeTab(session, 'tab-2')!.session;
-				// Closing tab-2 keeps both queued items; tab-2 is orphaned.
 				expect(session.executionQueue).toHaveLength(2);
 				expect(session.orphanedThinkingTabs?.map((t) => t.id)).toContain('tab-2');
 
 				const result = closeTab(session, 'tab-3')!;
-
-				// Closing tab-3 keeps both items; both closed tabs are now orphaned.
 				expect(result.session.executionQueue).toHaveLength(2);
 				expect(result.session.orphanedThinkingTabs?.map((t) => t.id)).toEqual(
 					expect.arrayContaining(['tab-2', 'tab-3'])
@@ -1373,19 +1266,14 @@ describe('tabHelpers', () => {
 			});
 
 			it('does not orphan a closed idle tab that has no queued items', () => {
-				const tab1 = createMockTab({ id: 'tab-1' });
-				const tab2 = createMockTab({ id: 'tab-2' });
-				const queue = [makeQueuedItem('tab-1', 'keep me')];
 				const session = createMockSession({
-					aiTabs: [tab1, tab2],
+					aiTabs: makeAiTabs('tab-1', 'tab-2'),
 					activeTabId: 'tab-1',
-					executionQueue: queue,
+					executionQueue: [makeQueuedItem('tab-1', 'keep me')],
 				});
 
 				const result = closeTab(session, 'tab-2');
 
-				// tab-2 had no queued work and was idle, so nothing is orphaned and
-				// tab-1's queued item is left untouched.
 				expect(result!.session.executionQueue).toHaveLength(1);
 				expect(result!.session.executionQueue[0].tabId).toBe('tab-1');
 				expect(result!.session.orphanedThinkingTabs ?? []).toHaveLength(0);
@@ -1518,30 +1406,29 @@ describe('tabHelpers', () => {
 	});
 
 	describe('setActiveTab', () => {
-		it('returns null for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(setActiveTab(session, 'any-id')).toBeNull();
-		});
-
-		it('returns null for session with undefined aiTabs', () => {
-			const session = createMockSession();
-			(session as any).aiTabs = undefined;
-			expect(setActiveTab(session, 'any-id')).toBeNull();
-		});
-
-		it('returns null if tab not found', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({ aiTabs: [tab] });
-
-			expect(setActiveTab(session, 'non-existent')).toBeNull();
+		it.each([
+			{
+				label: 'returns null for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+				id: 'any-id',
+			},
+			{
+				label: 'returns null for session with undefined aiTabs',
+				session: () => sessionWithUndefined('aiTabs'),
+				id: 'any-id',
+			},
+			{
+				label: 'returns null if tab not found',
+				session: () => createMockSession({ aiTabs: makeAiTabs('tab-1') }),
+				id: 'non-existent',
+			},
+		])('$label', ({ session, id }) => {
+			expect(setActiveTab(session(), id)).toBeNull();
 		});
 
 		it('returns same session object when already active', () => {
 			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				activeTabId: 'tab-1',
-			});
+			const session = createMockSession({ aiTabs: [tab], activeTabId: 'tab-1' });
 
 			const result = setActiveTab(session, 'tab-1');
 
@@ -1550,12 +1437,8 @@ describe('tabHelpers', () => {
 		});
 
 		it('updates activeTabId when switching tabs', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-			});
+			const [tab1, tab2] = makeAiTabs('tab-1', 'tab-2');
+			const session = createMockSession({ aiTabs: [tab1, tab2], activeTabId: 'tab-1' });
 
 			const result = setActiveTab(session, 'tab-2');
 
@@ -1563,61 +1446,38 @@ describe('tabHelpers', () => {
 			expect(result!.tab).toBe(tab2);
 		});
 
-		it('clears activeFileTabId when selecting an AI tab', () => {
-			const tab = createMockTab({ id: 'tab-1' });
+		it.each([
+			{
+				label: 'clears activeFileTabId when selecting an AI tab',
+				overrides: { activeFileTabId: 'file-tab-1' },
+				expected: { activeFileTabId: null, activeTabId: 'tab-1' },
+			},
+			{
+				label: 'switches inputMode to ai when selecting an AI tab from terminal mode',
+				overrides: { inputMode: 'terminal' as const },
+				expected: { inputMode: 'ai' },
+			},
+			{
+				label:
+					'clears activeBrowserTabId when selecting an AI tab (regression: browser outranks AI)',
+				overrides: { activeBrowserTabId: 'browser-tab-1', inputMode: 'ai' as const },
+				expected: { activeBrowserTabId: null, activeTabId: 'tab-1' },
+			},
+		])('$label', ({ overrides, expected }) => {
 			const session = createMockSession({
-				aiTabs: [tab],
+				aiTabs: makeAiTabs('tab-1'),
 				activeTabId: 'tab-1',
-				activeFileTabId: 'file-tab-1', // A file tab was active
-			});
-
-			const result = setActiveTab(session, 'tab-1');
-
-			// Should return a new session with activeFileTabId cleared
-			expect(result!.session).not.toBe(session);
-			expect(result!.session.activeFileTabId).toBeNull();
-			expect(result!.session.activeTabId).toBe('tab-1');
-		});
-
-		it('switches inputMode to ai when selecting an AI tab from terminal mode', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				activeTabId: 'tab-1',
-				inputMode: 'terminal',
-			});
-
-			const result = setActiveTab(session, 'tab-1');
-
-			expect(result!.session).not.toBe(session);
-			expect(result!.session.inputMode).toBe('ai');
-		});
-
-		it('clears activeBrowserTabId when selecting an AI tab (regression: browser outranks AI)', () => {
-			// A browser tab was active. Browser outranks AI in the render precedence
-			// (terminal > file > browser > ai), so a lingering activeBrowserTabId would
-			// keep the browser view on screen even though activeTabId points at the AI tab.
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				activeTabId: 'tab-1',
-				activeBrowserTabId: 'browser-tab-1',
-				inputMode: 'ai',
+				...overrides,
 			});
 
 			const result = setActiveTab(session, 'tab-1');
 
 			expect(result!.session).not.toBe(session);
-			expect(result!.session.activeBrowserTabId).toBeNull();
-			expect(result!.session.activeTabId).toBe('tab-1');
+			expect(result!.session).toMatchObject(expected);
 		});
 
 		it('activates the group and focuses the pane when selecting a tiled AI tab', () => {
-			// The Tab Switcher lists group-member AI tabs (they stay in aiTabs), but they
-			// have no standalone chip and are excluded from buildUnifiedTabs. Selecting one
-			// must open its group and focus its pane, not fall through to the standalone path.
-			const standalone = createMockTab({ id: 'tab-1' });
-			const grouped = createMockTab({ id: 'grouped-ai' });
+			const [standalone, grouped] = makeAiTabs('tab-1', 'grouped-ai');
 			const session = createMockSession({
 				aiTabs: [standalone, grouped],
 				activeTabId: 'tab-1',
@@ -1628,34 +1488,21 @@ describe('tabHelpers', () => {
 					{ type: 'group', id: 'g1' },
 				],
 				tabGroups: [
-					{
-						id: 'g1',
-						name: 'Group',
-						createdAt: 0,
-						// Focused elsewhere so we can prove selection moves it to leaf-b.
-						focusedPaneId: 'leaf-a',
-						layout: {
-							kind: 'split',
-							id: 'split-1',
-							direction: 'row',
-							sizes: [0.5, 0.5],
-							children: [
-								{ kind: 'leaf', id: 'leaf-a', tab: { type: 'ai', id: 'other-grouped' } },
-								{ kind: 'leaf', id: 'leaf-b', tab: { type: 'ai', id: 'grouped-ai' } },
-							],
-						},
-					},
-				] as never,
+					makeSplitGroup(
+						[
+							{ type: 'ai', id: 'other-grouped' },
+							{ type: 'ai', id: 'grouped-ai' },
+						],
+						0
+					),
+				],
 			});
 
 			const result = setActiveTab(session, 'grouped-ai');
 
 			expect(result!.tab).toBe(grouped);
-			// The group takes over the panel and its focused pane moves to the selected tab.
 			expect(result!.session.activeGroupId).toBe('g1');
-			expect(result!.session.tabGroups[0].focusedPaneId).toBe('leaf-b');
-			// activeTabId is synced so the shared input targets the selected pane; standalone
-			// ids clear and we stay in AI mode.
+			expect(result!.session.tabGroups[0].focusedPaneId).toBe('leaf-1');
 			expect(result!.session.activeTabId).toBe('grouped-ai');
 			expect(result!.session.activeFileTabId).toBeNull();
 			expect(result!.session.activeBrowserTabId).toBeNull();
@@ -1664,30 +1511,12 @@ describe('tabHelpers', () => {
 		});
 
 		it('clears activeGroupId when selecting a standalone AI tab while a group is active', () => {
-			// Regression: the standalone "already active" no-op must not fire while a group
-			// is active, or the tiled view stays rendered instead of switching to the tab.
-			const standalone = createMockTab({ id: 'tab-1' });
-			const grouped = createMockTab({ id: 'grouped-ai' });
 			const session = createMockSession({
-				aiTabs: [standalone, grouped],
+				aiTabs: makeAiTabs('tab-1', 'grouped-ai'),
 				activeTabId: 'tab-1',
 				activeGroupId: 'g1',
 				inputMode: 'ai',
-				tabGroups: [
-					{
-						id: 'g1',
-						name: 'Group',
-						createdAt: 0,
-						focusedPaneId: 'leaf-a',
-						layout: {
-							kind: 'split',
-							id: 'split-1',
-							direction: 'row',
-							sizes: [1],
-							children: [{ kind: 'leaf', id: 'leaf-a', tab: { type: 'ai', id: 'grouped-ai' } }],
-						},
-					},
-				] as never,
+				tabGroups: [makeSplitGroup([{ type: 'ai', id: 'grouped-ai' }], 0)],
 			});
 
 			const result = setActiveTab(session, 'tab-1');
@@ -1751,26 +1580,7 @@ describe('tabHelpers', () => {
 	// session.activeTabId, so a group activated without syncing that id sends the
 	// user's message into a standalone tab that isn't even in the group.
 	describe('groupFocusFields', () => {
-		/** A group of `refs`, focused on the pane at `focusedIndex` (-1 = no focus). */
-		const makeGroup = (
-			refs: Array<{ type: 'ai' | 'file' | 'terminal' | 'browser'; id: string }>,
-			focusedIndex: number,
-			overrides: Record<string, unknown> = {}
-		) =>
-			({
-				id: 'g1',
-				name: 'Group',
-				createdAt: 0,
-				focusedPaneId: focusedIndex >= 0 ? `leaf-${focusedIndex}` : null,
-				layout: {
-					kind: 'split',
-					id: 'split-1',
-					direction: 'row',
-					sizes: refs.map(() => 1 / refs.length),
-					children: refs.map((tab, i) => ({ kind: 'leaf', id: `leaf-${i}`, tab })),
-				},
-				...overrides,
-			}) as never;
+		const makeGroup = makeSplitGroup;
 
 		it('points activeTabId at the focused AI pane', () => {
 			const fields = groupFocusFields(
@@ -2042,14 +1852,11 @@ describe('tabHelpers', () => {
 	});
 
 	describe('isSoleAiTabReplacement', () => {
-		// closeTab() replaces the sole remaining AI tab with a fresh empty one, so the
-		// session still has one tab but its id changed. This is the signal to focus the
-		// chat input on that new tab.
 		const single = (id: string, overrides: Partial<Session> = {}) =>
 			createMockSession({
 				id: 'session-1',
 				inputMode: 'ai',
-				aiTabs: [createMockTab({ id })],
+				aiTabs: makeAiTabs(id),
 				activeTabId: id,
 				...overrides,
 			});
@@ -2058,33 +1865,39 @@ describe('tabHelpers', () => {
 			expect(isSoleAiTabReplacement('session-1', ['old-tab'], single('fresh-tab'))).toBe(true);
 		});
 
-		it('returns false when the single tab id is unchanged', () => {
-			expect(isSoleAiTabReplacement('session-1', ['tab-1'], single('tab-1'))).toBe(false);
-		});
-
-		it('returns false when the previous session was a different agent', () => {
-			expect(isSoleAiTabReplacement('session-2', ['old-tab'], single('fresh-tab'))).toBe(false);
-		});
-
-		it('returns false when there was more than one tab before', () => {
-			expect(isSoleAiTabReplacement('session-1', ['a', 'b'], single('fresh-tab'))).toBe(false);
-		});
-
-		it('returns false when more than one tab remains', () => {
-			const session = single('fresh-tab', {
-				aiTabs: [createMockTab({ id: 'fresh-tab' }), createMockTab({ id: 'other' })],
-			});
-			expect(isSoleAiTabReplacement('session-1', ['old-tab'], session)).toBe(false);
-		});
-
-		it('returns false when the view is not in AI mode (e.g. terminal showing)', () => {
-			expect(
-				isSoleAiTabReplacement(
-					'session-1',
-					['old-tab'],
-					single('fresh-tab', { inputMode: 'terminal' })
-				)
-			).toBe(false);
+		it.each([
+			{
+				label: 'returns false when the single tab id is unchanged',
+				prevId: 'session-1',
+				prevTabs: ['tab-1'],
+				next: () => single('tab-1'),
+			},
+			{
+				label: 'returns false when the previous session was a different agent',
+				prevId: 'session-2',
+				prevTabs: ['old-tab'],
+				next: () => single('fresh-tab'),
+			},
+			{
+				label: 'returns false when there was more than one tab before',
+				prevId: 'session-1',
+				prevTabs: ['a', 'b'],
+				next: () => single('fresh-tab'),
+			},
+			{
+				label: 'returns false when more than one tab remains',
+				prevId: 'session-1',
+				prevTabs: ['old-tab'],
+				next: () => single('fresh-tab', { aiTabs: makeAiTabs('fresh-tab', 'other') }),
+			},
+			{
+				label: 'returns false when the view is not in AI mode (e.g. terminal showing)',
+				prevId: 'session-1',
+				prevTabs: ['old-tab'],
+				next: () => single('fresh-tab', { inputMode: 'terminal' }),
+			},
+		])('$label', ({ prevId, prevTabs, next }) => {
+			expect(isSoleAiTabReplacement(prevId, prevTabs, next())).toBe(false);
 		});
 
 		it('returns false for a null/undefined session', () => {
@@ -2094,69 +1907,77 @@ describe('tabHelpers', () => {
 	});
 
 	describe('getWriteModeTab', () => {
-		it('returns undefined for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(getWriteModeTab(session)).toBeUndefined();
+		it.each([
+			{
+				label: 'returns undefined for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+			},
+			{
+				label: 'returns undefined for session with undefined aiTabs',
+				session: () => sessionWithUndefined('aiTabs'),
+			},
+			{
+				label: 'returns undefined when no tab is busy',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'tab-1', state: 'idle' }, { id: 'tab-2', state: 'idle' }),
+					}),
+			},
+		])('$label', ({ session }) => {
+			expect(getWriteModeTab(session())).toBeUndefined();
 		});
 
-		it('returns undefined for session with undefined aiTabs', () => {
-			const session = createMockSession();
-			(session as any).aiTabs = undefined;
-			expect(getWriteModeTab(session)).toBeUndefined();
-		});
-
-		it('returns undefined when no tab is busy', () => {
-			const tab1 = createMockTab({ id: 'tab-1', state: 'idle' });
-			const tab2 = createMockTab({ id: 'tab-2', state: 'idle' });
-			const session = createMockSession({ aiTabs: [tab1, tab2] });
-
-			expect(getWriteModeTab(session)).toBeUndefined();
-		});
-
-		it('returns the busy tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1', state: 'idle' });
-			const tab2 = createMockTab({ id: 'tab-2', state: 'busy' });
-			const session = createMockSession({ aiTabs: [tab1, tab2] });
-
-			expect(getWriteModeTab(session)).toBe(tab2);
-		});
-
-		it('returns first busy tab when multiple are busy', () => {
-			const tab1 = createMockTab({ id: 'tab-1', state: 'busy' });
-			const tab2 = createMockTab({ id: 'tab-2', state: 'busy' });
-			const session = createMockSession({ aiTabs: [tab1, tab2] });
-
-			expect(getWriteModeTab(session)).toBe(tab1);
+		it.each([
+			{
+				label: 'returns the busy tab',
+				tabs: [
+					{ id: 'tab-1', state: 'idle' as const },
+					{ id: 'tab-2', state: 'busy' as const },
+				],
+				expectedId: 'tab-2',
+			},
+			{
+				label: 'returns first busy tab when multiple are busy',
+				tabs: [
+					{ id: 'tab-1', state: 'busy' as const },
+					{ id: 'tab-2', state: 'busy' as const },
+				],
+				expectedId: 'tab-1',
+			},
+		])('$label', ({ tabs, expectedId }) => {
+			const aiTabs = makeAiTabs(...tabs);
+			expect(getWriteModeTab(createMockSession({ aiTabs }))?.id).toBe(expectedId);
 		});
 	});
 
 	describe('getBusyTabs', () => {
-		it('returns empty array for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(getBusyTabs(session)).toEqual([]);
-		});
-
-		it('returns empty array for session with undefined aiTabs', () => {
-			const session = createMockSession();
-			(session as any).aiTabs = undefined;
-			expect(getBusyTabs(session)).toEqual([]);
-		});
-
-		it('returns empty array when no tabs are busy', () => {
-			const tab1 = createMockTab({ id: 'tab-1', state: 'idle' });
-			const tab2 = createMockTab({ id: 'tab-2', state: 'idle' });
-			const session = createMockSession({ aiTabs: [tab1, tab2] });
-
-			expect(getBusyTabs(session)).toEqual([]);
+		it.each([
+			{
+				label: 'returns empty array for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+			},
+			{
+				label: 'returns empty array for session with undefined aiTabs',
+				session: () => sessionWithUndefined('aiTabs'),
+			},
+			{
+				label: 'returns empty array when no tabs are busy',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'tab-1', state: 'idle' }, { id: 'tab-2', state: 'idle' }),
+					}),
+			},
+		])('$label', ({ session }) => {
+			expect(getBusyTabs(session())).toEqual([]);
 		});
 
 		it('returns all busy tabs', () => {
-			const tab1 = createMockTab({ id: 'tab-1', state: 'busy' });
-			const tab2 = createMockTab({ id: 'tab-2', state: 'idle' });
-			const tab3 = createMockTab({ id: 'tab-3', state: 'busy' });
-			const session = createMockSession({ aiTabs: [tab1, tab2, tab3] });
-
-			const result = getBusyTabs(session);
+			const [tab1, tab2, tab3] = makeAiTabs(
+				{ id: 'tab-1', state: 'busy' },
+				{ id: 'tab-2', state: 'idle' },
+				{ id: 'tab-3', state: 'busy' }
+			);
+			const result = getBusyTabs(createMockSession({ aiTabs: [tab1, tab2, tab3] }));
 
 			expect(result).toHaveLength(2);
 			expect(result).toContain(tab1);
@@ -2164,39 +1985,28 @@ describe('tabHelpers', () => {
 		});
 
 		it('ignores busy orphaned tabs by default', () => {
-			const tab1 = createMockTab({ id: 'tab-1', state: 'idle' });
-			const orphan = createMockTab({ id: 'orphan-1', state: 'busy' });
 			const session = createMockSession({
-				aiTabs: [tab1],
-				orphanedThinkingTabs: [orphan],
+				aiTabs: makeAiTabs({ id: 'tab-1', state: 'idle' }),
+				orphanedThinkingTabs: makeAiTabs({ id: 'orphan-1', state: 'busy' }),
 			});
-
 			expect(getBusyTabs(session)).toEqual([]);
 		});
 
 		it('includes busy orphaned tabs when includeOrphans is set', () => {
-			const tab1 = createMockTab({ id: 'tab-1', state: 'idle' });
 			const orphan = createMockTab({ id: 'orphan-1', state: 'busy' });
 			const session = createMockSession({
-				aiTabs: [tab1],
+				aiTabs: makeAiTabs({ id: 'tab-1', state: 'idle' }),
 				orphanedThinkingTabs: [orphan],
 			});
 
 			const result = getBusyTabs(session, { includeOrphans: true });
-
-			expect(result).toHaveLength(1);
-			expect(result).toContain(orphan);
+			expect(result).toEqual([orphan]);
 		});
 
 		it('counts an orphan as a busy writer even when the fresh aiTab is idle', () => {
-			// Regression: Cmd+W on a running tab parks it in orphanedThinkingTabs and
-			// leaves a fresh idle aiTab. The orphan is still a live writer, so the
-			// single-writer gate must see it (otherwise a new write spawns concurrently).
-			const freshTab = createMockTab({ id: 'fresh', state: 'idle', readOnlyMode: false });
-			const orphan = createMockTab({ id: 'orphan-1', state: 'busy', readOnlyMode: false });
 			const session = createMockSession({
-				aiTabs: [freshTab],
-				orphanedThinkingTabs: [orphan],
+				aiTabs: makeAiTabs({ id: 'fresh', state: 'idle', readOnlyMode: false }),
+				orphanedThinkingTabs: makeAiTabs({ id: 'orphan-1', state: 'busy', readOnlyMode: false }),
 			});
 
 			const busy = getBusyTabs(session, { includeOrphans: true });
@@ -2394,404 +2204,368 @@ describe('tabHelpers', () => {
 	});
 
 	describe('navigateToNextTab', () => {
-		it('returns null for session with less than 2 tabs', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({ aiTabs: [tab] });
-
-			expect(navigateToNextTab(session)).toBeNull();
+		it.each([
+			{
+				label: 'returns null for session with less than 2 tabs',
+				session: () => createMockSession({ aiTabs: makeAiTabs('tab-1') }),
+			},
+			{
+				label: 'returns null for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+			},
+			{
+				label: 'returns null for session with undefined aiTabs',
+				session: () => sessionWithUndefined('aiTabs'),
+			},
+		])('$label', ({ session }) => {
+			expect(navigateToNextTab(session())).toBeNull();
 		});
 
-		it('returns null for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(navigateToNextTab(session)).toBeNull();
-		});
-
-		it('returns null for session with undefined aiTabs', () => {
-			const session = createMockSession();
-			(session as any).aiTabs = undefined;
-			expect(navigateToNextTab(session)).toBeNull();
-		});
-
-		it('navigates to next tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const tab3 = createMockTab({ id: 'tab-3' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
+		it.each([
+			{
+				label: 'navigates to next tab',
+				tabs: ['tab-1', 'tab-2', 'tab-3'],
 				activeTabId: 'tab-1',
-			});
-
-			const result = navigateToNextTab(session);
-
-			expect(result!.tab).toBe(tab2);
-			expect(result!.session.activeTabId).toBe('tab-2');
-		});
-
-		it('wraps around to first tab from last', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				showUnreadOnly: false,
+				expectedId: 'tab-2',
+			},
+			{
+				label: 'wraps around to first tab from last',
+				tabs: ['tab-1', 'tab-2'],
 				activeTabId: 'tab-2',
-			});
-
-			const result = navigateToNextTab(session);
-
-			expect(result!.tab).toBe(tab1);
-			expect(result!.session.activeTabId).toBe('tab-1');
-		});
-
-		it('filters to unread tabs when showUnreadOnly is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: true });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
+				showUnreadOnly: false,
+				expectedId: 'tab-1',
+			},
+			{
+				label: 'filters to unread tabs when showUnreadOnly is true',
+				tabs: [
+					{ id: 'tab-1', hasUnread: false },
+					{ id: 'tab-2', hasUnread: true },
+					{ id: 'tab-3', hasUnread: true },
+				],
 				activeTabId: 'tab-2',
-			});
-
-			const result = navigateToNextTab(session, true);
-
-			expect(result!.tab).toBe(tab3);
-		});
-
-		it('includes tabs with draft content when showUnreadOnly is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false, inputValue: '' });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false, inputValue: 'draft text' });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: false, inputValue: '' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
+				showUnreadOnly: true,
+				expectedId: 'tab-3',
+			},
+			{
+				label: 'includes tabs with draft content when showUnreadOnly is true',
+				tabs: [
+					{ id: 'tab-1', hasUnread: false, inputValue: '' },
+					{ id: 'tab-2', hasUnread: false, inputValue: 'draft text' },
+					{ id: 'tab-3', hasUnread: false, inputValue: '' },
+				],
 				activeTabId: 'tab-1',
-			});
-
-			const result = navigateToNextTab(session, true);
-
-			expect(result!.tab).toBe(tab2);
-		});
-
-		it('includes tabs with staged images when showUnreadOnly is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false, stagedImages: [] });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false, stagedImages: ['image-data'] });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				showUnreadOnly: true,
+				expectedId: 'tab-2',
+			},
+			{
+				label: 'includes tabs with staged images when showUnreadOnly is true',
+				tabs: [
+					{ id: 'tab-1', hasUnread: false, stagedImages: [] },
+					{ id: 'tab-2', hasUnread: false, stagedImages: ['image-data'] },
+				],
 				activeTabId: 'tab-1',
-			});
+				showUnreadOnly: true,
+				expectedId: 'tab-2',
+			},
+			{
+				label: 'goes to first navigable tab when current is not navigable',
+				tabs: [
+					{ id: 'tab-1', hasUnread: false },
+					{ id: 'tab-2', hasUnread: true },
+					{ id: 'tab-3', hasUnread: true },
+				],
+				activeTabId: 'tab-1',
+				showUnreadOnly: true,
+				expectedId: 'tab-2',
+			},
+		])('$label', ({ tabs, activeTabId, showUnreadOnly, expectedId }) => {
+			const aiTabs = makeAiTabs(...tabs);
+			const session = createMockSession({ aiTabs, activeTabId });
+			const result = navigateToNextTab(session, showUnreadOnly);
 
-			const result = navigateToNextTab(session, true);
-
-			expect(result!.tab).toBe(tab2);
+			expect(result!.tab.id).toBe(expectedId);
+			expect(result!.session.activeTabId).toBe(expectedId);
 		});
 
 		it('returns null when no navigable tabs in filtered mode', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false });
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs({ id: 'tab-1', hasUnread: false }, { id: 'tab-2', hasUnread: false }),
 				activeTabId: 'tab-1',
 			});
-
 			expect(navigateToNextTab(session, true)).toBeNull();
 		});
 
-		it('goes to first navigable tab when current is not navigable', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: true });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
-				activeTabId: 'tab-1',
-			});
-
-			const result = navigateToNextTab(session, true);
-
-			expect(result!.tab).toBe(tab2);
-		});
-
 		it('returns null when only one navigable tab and current is not in list', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-			});
+			const [tab1, tab2] = makeAiTabs(
+				{ id: 'tab-1', hasUnread: false },
+				{ id: 'tab-2', hasUnread: true }
+			);
+			const session = createMockSession({ aiTabs: [tab1, tab2], activeTabId: 'tab-1' });
 
-			// First call switches to tab-2
 			const result1 = navigateToNextTab(session, true);
 			expect(result1!.tab).toBe(tab2);
-
-			// Now we're on tab-2, and it's the only navigable tab
-			const result2 = navigateToNextTab(result1!.session, true);
-			expect(result2).toBeNull();
+			expect(navigateToNextTab(result1!.session, true)).toBeNull();
 		});
 	});
 
 	describe('navigateToPrevTab', () => {
-		it('returns null for session with less than 2 tabs', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({ aiTabs: [tab] });
-
-			expect(navigateToPrevTab(session)).toBeNull();
+		it.each([
+			{
+				label: 'returns null for session with less than 2 tabs',
+				session: () => createMockSession({ aiTabs: makeAiTabs('tab-1') }),
+			},
+			{
+				label: 'returns null for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+			},
+		])('$label', ({ session }) => {
+			expect(navigateToPrevTab(session())).toBeNull();
 		});
 
-		it('returns null for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(navigateToPrevTab(session)).toBeNull();
-		});
-
-		it('navigates to previous tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const tab3 = createMockTab({ id: 'tab-3' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
+		it.each([
+			{
+				label: 'navigates to previous tab',
+				tabs: ['tab-1', 'tab-2', 'tab-3'],
 				activeTabId: 'tab-3',
-			});
-
-			const result = navigateToPrevTab(session);
-
-			expect(result!.tab).toBe(tab2);
-			expect(result!.session.activeTabId).toBe('tab-2');
-		});
-
-		it('wraps around to last tab from first', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				showUnreadOnly: false,
+				expectedId: 'tab-2',
+			},
+			{
+				label: 'wraps around to last tab from first',
+				tabs: ['tab-1', 'tab-2'],
 				activeTabId: 'tab-1',
-			});
-
-			const result = navigateToPrevTab(session);
-
-			expect(result!.tab).toBe(tab2);
-			expect(result!.session.activeTabId).toBe('tab-2');
-		});
-
-		it('filters to unread tabs when showUnreadOnly is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: true });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
+				showUnreadOnly: false,
+				expectedId: 'tab-2',
+			},
+			{
+				label: 'filters to unread tabs when showUnreadOnly is true',
+				tabs: [
+					{ id: 'tab-1', hasUnread: true },
+					{ id: 'tab-2', hasUnread: false },
+					{ id: 'tab-3', hasUnread: true },
+				],
 				activeTabId: 'tab-3',
-			});
+				showUnreadOnly: true,
+				expectedId: 'tab-1',
+			},
+			{
+				label: 'goes to last navigable tab when current is not navigable',
+				tabs: [
+					{ id: 'tab-1', hasUnread: true },
+					{ id: 'tab-2', hasUnread: false },
+					{ id: 'tab-3', hasUnread: true },
+				],
+				activeTabId: 'tab-2',
+				showUnreadOnly: true,
+				expectedId: 'tab-3',
+			},
+		])('$label', ({ tabs, activeTabId, showUnreadOnly, expectedId }) => {
+			const session = createMockSession({ aiTabs: makeAiTabs(...tabs), activeTabId });
+			const result = navigateToPrevTab(session, showUnreadOnly);
 
-			const result = navigateToPrevTab(session, true);
-
-			expect(result!.tab).toBe(tab1);
+			expect(result!.tab.id).toBe(expectedId);
+			expect(result!.session.activeTabId).toBe(expectedId);
 		});
 
-		it('returns null when no navigable tabs in filtered mode', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+		it.each([
+			{
+				label: 'returns null when no navigable tabs in filtered mode',
+				tabs: [
+					{ id: 'tab-1', hasUnread: false },
+					{ id: 'tab-2', hasUnread: false },
+				],
 				activeTabId: 'tab-1',
-			});
-
+			},
+			{
+				label: 'returns null when current tab is only navigable tab',
+				tabs: [
+					{ id: 'tab-1', hasUnread: false },
+					{ id: 'tab-2', hasUnread: true },
+					{ id: 'tab-3', hasUnread: false },
+				],
+				activeTabId: 'tab-2',
+			},
+		])('$label', ({ tabs, activeTabId }) => {
+			const session = createMockSession({ aiTabs: makeAiTabs(...tabs), activeTabId });
 			expect(navigateToPrevTab(session, true)).toBeNull();
-		});
-
-		it('goes to last navigable tab when current is not navigable', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: true });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
-				activeTabId: 'tab-2',
-			});
-
-			const result = navigateToPrevTab(session, true);
-
-			expect(result!.tab).toBe(tab3);
-		});
-
-		it('returns null when current tab is only navigable tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: true });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: false });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
-				activeTabId: 'tab-2',
-			});
-
-			// Current tab (tab-2) is the only unread tab
-			const result = navigateToPrevTab(session, true);
-
-			expect(result).toBeNull();
 		});
 	});
 
 	describe('navigateToTabByIndex', () => {
-		it('returns null for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(navigateToTabByIndex(session, 0)).toBeNull();
-		});
-
-		it('returns null for session with undefined aiTabs', () => {
-			const session = createMockSession();
-			(session as any).aiTabs = undefined;
-			expect(navigateToTabByIndex(session, 0)).toBeNull();
-		});
-
-		it('returns null for negative index', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({ aiTabs: [tab] });
-
-			expect(navigateToTabByIndex(session, -1)).toBeNull();
-		});
-
-		it('returns null for out of bounds index', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({ aiTabs: [tab] });
-
-			expect(navigateToTabByIndex(session, 5)).toBeNull();
+		it.each([
+			{
+				label: 'returns null for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+				index: 0,
+				unread: false,
+			},
+			{
+				label: 'returns null for session with undefined aiTabs',
+				session: () => sessionWithUndefined('aiTabs'),
+				index: 0,
+				unread: false,
+			},
+			{
+				label: 'returns null for negative index',
+				session: () => createMockSession({ aiTabs: makeAiTabs('tab-1') }),
+				index: -1,
+				unread: false,
+			},
+			{
+				label: 'returns null for out of bounds index',
+				session: () => createMockSession({ aiTabs: makeAiTabs('tab-1') }),
+				index: 5,
+				unread: false,
+			},
+			{
+				label: 'returns null for out of bounds in filtered list',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'tab-1', hasUnread: true }, { id: 'tab-2', hasUnread: false }),
+						activeTabId: 'tab-1',
+					}),
+				index: 1,
+				unread: true,
+			},
+		])('$label', ({ session, index, unread }) => {
+			expect(navigateToTabByIndex(session(), index, unread)).toBeNull();
 		});
 
 		it('navigates to tab by index', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const tab3 = createMockTab({ id: 'tab-3' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
-				activeTabId: 'tab-1',
-			});
+			const [tab1, tab2, tab3] = makeAiTabs('tab-1', 'tab-2', 'tab-3');
+			const session = createMockSession({ aiTabs: [tab1, tab2, tab3], activeTabId: 'tab-1' });
 
 			const result = navigateToTabByIndex(session, 2);
-
 			expect(result!.tab).toBe(tab3);
 			expect(result!.session.activeTabId).toBe('tab-3');
 		});
 
 		it('returns same session when already on target tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				activeTabId: 'tab-2',
 			});
-
-			const result = navigateToTabByIndex(session, 1);
-
-			expect(result!.session).toBe(session);
+			expect(navigateToTabByIndex(session, 1)!.session).toBe(session);
 		});
 
 		it('navigates within filtered list when showUnreadOnly is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: true });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
-				activeTabId: 'tab-1',
-			});
-
-			// Index 0 in filtered list (unread only) is tab-2
-			const result = navigateToTabByIndex(session, 0, true);
-
-			expect(result!.tab).toBe(tab2);
-		});
-
-		it('returns null for out of bounds in filtered list', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: true });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-			});
-
-			// Only 1 unread tab, index 1 is out of bounds
-			expect(navigateToTabByIndex(session, 1, true)).toBeNull();
+			const [tab1, tab2, tab3] = makeAiTabs(
+				{ id: 'tab-1', hasUnread: false },
+				{ id: 'tab-2', hasUnread: true },
+				{ id: 'tab-3', hasUnread: true }
+			);
+			const session = createMockSession({ aiTabs: [tab1, tab2, tab3], activeTabId: 'tab-1' });
+			expect(navigateToTabByIndex(session, 0, true)!.tab).toBe(tab2);
 		});
 	});
 
 	describe('navigateToLastTab', () => {
-		it('returns null for session with no tabs', () => {
-			const session = createMockSession({ aiTabs: [] });
-			expect(navigateToLastTab(session)).toBeNull();
+		it.each([
+			{
+				label: 'returns null for session with no tabs',
+				session: () => createMockSession({ aiTabs: [] }),
+				unread: false,
+			},
+			{
+				label: 'returns null for session with undefined aiTabs',
+				session: () => sessionWithUndefined('aiTabs'),
+				unread: false,
+			},
+			{
+				label: 'returns null when no navigable tabs in filtered mode',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs(
+							{ id: 'tab-1', hasUnread: false },
+							{ id: 'tab-2', hasUnread: false }
+						),
+						activeTabId: 'tab-1',
+					}),
+				unread: true,
+			},
+		])('$label', ({ session, unread }) => {
+			expect(navigateToLastTab(session(), unread)).toBeNull();
 		});
 
-		it('returns null for session with undefined aiTabs', () => {
-			const session = createMockSession();
-			(session as any).aiTabs = undefined;
-			expect(navigateToLastTab(session)).toBeNull();
-		});
-
-		it('navigates to last tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const tab3 = createMockTab({ id: 'tab-3' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
-				activeTabId: 'tab-1',
-			});
-
-			const result = navigateToLastTab(session);
-
-			expect(result!.tab).toBe(tab3);
-			expect(result!.session.activeTabId).toBe('tab-3');
-		});
-
-		it('navigates to last unread tab when showUnreadOnly is true', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: true });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false });
-			const tab3 = createMockTab({ id: 'tab-3', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, tab3],
-				activeTabId: 'tab-1',
-			});
-
-			const result = navigateToLastTab(session, true);
-
-			expect(result!.tab).toBe(tab3);
-		});
-
-		it('returns null when no navigable tabs in filtered mode', () => {
-			const tab1 = createMockTab({ id: 'tab-1', hasUnread: false });
-			const tab2 = createMockTab({ id: 'tab-2', hasUnread: false });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-			});
-
-			expect(navigateToLastTab(session, true)).toBeNull();
+		it.each([
+			{
+				label: 'navigates to last tab',
+				tabs: ['tab-1', 'tab-2', 'tab-3'],
+				unread: false,
+				expectedId: 'tab-3',
+			},
+			{
+				label: 'navigates to last unread tab when showUnreadOnly is true',
+				tabs: [
+					{ id: 'tab-1', hasUnread: true },
+					{ id: 'tab-2', hasUnread: false },
+					{ id: 'tab-3', hasUnread: true },
+				],
+				unread: true,
+				expectedId: 'tab-3',
+			},
+		])('$label', ({ tabs, unread, expectedId }) => {
+			const session = createMockSession({ aiTabs: makeAiTabs(...tabs), activeTabId: 'tab-1' });
+			const result = navigateToLastTab(session, unread);
+			expect(result!.tab.id).toBe(expectedId);
+			expect(result!.session.activeTabId).toBe(expectedId);
 		});
 	});
 
 	describe('navigateToUnifiedTabByIndex', () => {
-		it('returns null for session with no unifiedTabOrder', () => {
-			const session = createMockSession({ unifiedTabOrder: [] });
-			expect(navigateToUnifiedTabByIndex(session, 0)).toBeNull();
-		});
-
-		it('returns null for session with undefined unifiedTabOrder', () => {
-			const session = createMockSession();
-			(session as any).unifiedTabOrder = undefined;
-			expect(navigateToUnifiedTabByIndex(session, 0)).toBeNull();
-		});
-
-		it('returns null for negative index', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
-			});
-			expect(navigateToUnifiedTabByIndex(session, -1)).toBeNull();
-		});
-
-		it('returns null for out of bounds index', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
-			});
-			expect(navigateToUnifiedTabByIndex(session, 5)).toBeNull();
+		it.each([
+			{
+				label: 'returns null for session with no unifiedTabOrder',
+				session: () => createMockSession({ unifiedTabOrder: [] }),
+				index: 0,
+			},
+			{
+				label: 'returns null for session with undefined unifiedTabOrder',
+				session: () => sessionWithUndefined('unifiedTabOrder'),
+				index: 0,
+			},
+			{
+				label: 'returns null for negative index',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1'),
+						unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+					}),
+				index: -1,
+			},
+			{
+				label: 'returns null for out of bounds index',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1'),
+						unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+					}),
+				index: 5,
+			},
+			{
+				label: 'returns null if AI tab reference does not exist in aiTabs',
+				session: () =>
+					createMockSession({ aiTabs: [], unifiedTabOrder: [{ type: 'ai', id: 'non-existent' }] }),
+				index: 0,
+			},
+			{
+				label: 'returns null if file tab reference does not exist in filePreviewTabs',
+				session: () =>
+					createMockSession({
+						aiTabs: [],
+						filePreviewTabs: [],
+						unifiedTabOrder: [{ type: 'file', id: 'non-existent' }],
+					}),
+				index: 0,
+			},
+		])('$label', ({ session, index }) => {
+			expect(navigateToUnifiedTabByIndex(session(), index)).toBeNull();
 		});
 
 		it('navigates to AI tab by unified index', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				activeTabId: 'tab-1',
 				activeFileTabId: null,
 				unifiedTabOrder: [
@@ -2808,99 +2582,73 @@ describe('tabHelpers', () => {
 			expect(result!.session.activeFileTabId).toBeNull();
 		});
 
-		it('navigates to a group by unified index (sets activeGroupId, syncs focused AI pane)', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const grouped = createMockTab({ id: 'grouped-ai' });
-			const groupedB = createMockTab({ id: 'grouped-ai-b' });
-			const session = createMockSession({
-				aiTabs: [tab1, grouped, groupedB],
-				activeTabId: 'tab-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'group', id: 'g1' },
-				],
-				tabGroups: [
-					{
-						id: 'g1',
-						name: 'Group',
-						createdAt: 0,
-						focusedPaneId: 'leaf-a',
-						layout: {
-							kind: 'split',
-							id: 'split-1',
-							direction: 'row',
-							sizes: [0.5, 0.5],
-							children: [
-								{ kind: 'leaf', id: 'leaf-a', tab: { type: 'ai', id: 'grouped-ai' } },
-								{ kind: 'leaf', id: 'leaf-b', tab: { type: 'ai', id: 'grouped-ai-b' } },
+		it.each([
+			{
+				label: 'navigates to a group by unified index (sets activeGroupId, syncs focused AI pane)',
+				initialActiveTabId: 'tab-1',
+				initialGroupId: null as string | null,
+				targetIndex: 1,
+				expectedType: 'group',
+				expectedId: 'g1',
+				expectedGroupId: 'g1' as string | null,
+				expectedActiveTabId: 'grouped-ai',
+			},
+			{
+				label: 'clears activeGroupId when navigating from a group to a standalone tab',
+				initialActiveTabId: 'grouped-ai',
+				initialGroupId: 'g1' as string | null,
+				targetIndex: 0,
+				expectedType: 'ai',
+				expectedId: 'tab-1',
+				expectedGroupId: null as string | null,
+				expectedActiveTabId: 'tab-1',
+			},
+		])(
+			'$label',
+			({
+				initialActiveTabId,
+				initialGroupId,
+				targetIndex,
+				expectedType,
+				expectedId,
+				expectedGroupId,
+				expectedActiveTabId,
+			}) => {
+				const session = createMockSession({
+					aiTabs: makeAiTabs('tab-1', 'grouped-ai', 'grouped-ai-b'),
+					activeTabId: initialActiveTabId,
+					activeFileTabId: null,
+					unifiedTabOrder: [
+						{ type: 'ai', id: 'tab-1' },
+						{ type: 'group', id: 'g1' },
+					],
+					tabGroups: [
+						makeSplitGroup(
+							[
+								{ type: 'ai', id: 'grouped-ai' },
+								{ type: 'ai', id: 'grouped-ai-b' },
 							],
-						},
-					},
-				] as never,
-				activeGroupId: null,
-			});
+							0
+						),
+					],
+					activeGroupId: initialGroupId,
+				});
 
-			const result = navigateToUnifiedTabByIndex(session, 1);
+				const result = navigateToUnifiedTabByIndex(session, targetIndex);
 
-			expect(result!.type).toBe('group');
-			expect(result!.id).toBe('g1');
-			// The group takes over the panel; standalone selections clear; input targets
-			// the group's focused AI pane.
-			expect(result!.session.activeGroupId).toBe('g1');
-			expect(result!.session.activeTabId).toBe('grouped-ai');
-			expect(result!.session.activeFileTabId).toBeNull();
-			expect(result!.session.inputMode).toBe('ai');
-		});
-
-		it('clears activeGroupId when navigating from a group to a standalone tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const grouped = createMockTab({ id: 'grouped-ai' });
-			const groupedB = createMockTab({ id: 'grouped-ai-b' });
-			const session = createMockSession({
-				aiTabs: [tab1, grouped, groupedB],
-				activeTabId: 'grouped-ai',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'group', id: 'g1' },
-				],
-				tabGroups: [
-					{
-						id: 'g1',
-						name: 'Group',
-						createdAt: 0,
-						focusedPaneId: 'leaf-a',
-						layout: {
-							kind: 'split',
-							id: 'split-1',
-							direction: 'row',
-							sizes: [0.5, 0.5],
-							children: [
-								{ kind: 'leaf', id: 'leaf-a', tab: { type: 'ai', id: 'grouped-ai' } },
-								{ kind: 'leaf', id: 'leaf-b', tab: { type: 'ai', id: 'grouped-ai-b' } },
-							],
-						},
-					},
-				] as never,
-				activeGroupId: 'g1',
-			});
-
-			// Index 0 is the standalone tab-1; leaving the group must drop the takeover.
-			const result = navigateToUnifiedTabByIndex(session, 0);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('tab-1');
-			expect(result!.session.activeGroupId).toBeNull();
-			expect(result!.session.activeTabId).toBe('tab-1');
-		});
+				expect(result!.type).toBe(expectedType);
+				expect(result!.id).toBe(expectedId);
+				expect(result!.session.activeGroupId).toBe(expectedGroupId);
+				expect(result!.session.activeTabId).toBe(expectedActiveTabId);
+				expect(result!.session.activeFileTabId).toBeNull();
+				expect(result!.session.inputMode).toBe('ai');
+			}
+		);
 
 		it('navigates to file tab by unified index', () => {
-			const aiTab = createMockTab({ id: 'ai-tab-1' });
-			const fileTab = createMockFileTab({ id: 'file-tab-1' });
 			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
+				aiTabs: makeAiTabs('ai-tab-1'),
+				filePreviewTabs: [createMockFileTab({ id: 'file-tab-1' })],
 				activeTabId: 'ai-tab-1',
 				activeFileTabId: null,
 				unifiedTabOrder: [
@@ -2914,89 +2662,62 @@ describe('tabHelpers', () => {
 			expect(result!.type).toBe('file');
 			expect(result!.id).toBe('file-tab-1');
 			expect(result!.session.activeFileTabId).toBe('file-tab-1');
-			// activeTabId is preserved for switching back
 			expect(result!.session.activeTabId).toBe('ai-tab-1');
 		});
 
 		it('clears activeFileTabId when selecting AI tab', () => {
-			const aiTab = createMockTab({ id: 'ai-tab-1' });
-			const fileTab = createMockFileTab({ id: 'file-tab-1' });
 			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
+				aiTabs: makeAiTabs('ai-tab-1'),
+				filePreviewTabs: [createMockFileTab({ id: 'file-tab-1' })],
 				activeTabId: 'ai-tab-1',
-				activeFileTabId: 'file-tab-1', // Currently on a file tab
+				activeFileTabId: 'file-tab-1',
 				unifiedTabOrder: [
 					{ type: 'ai', id: 'ai-tab-1' },
 					{ type: 'file', id: 'file-tab-1' },
 				],
 			});
 
-			const result = navigateToUnifiedTabByIndex(session, 0); // Navigate to AI tab
+			const result = navigateToUnifiedTabByIndex(session, 0);
 
 			expect(result!.type).toBe('ai');
 			expect(result!.session.activeTabId).toBe('ai-tab-1');
 			expect(result!.session.activeFileTabId).toBeNull();
 		});
 
-		it('returns same session when already on target AI tab', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				activeTabId: 'tab-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
-			});
-
-			const result = navigateToUnifiedTabByIndex(session, 0);
-
-			expect(result!.session).toBe(session);
-		});
-
-		it('returns same session when already on target file tab', () => {
-			const fileTab = createMockFileTab({ id: 'file-tab-1' });
-			const session = createMockSession({
-				aiTabs: [],
-				filePreviewTabs: [fileTab],
-				activeTabId: '',
-				activeFileTabId: 'file-tab-1',
-				unifiedTabOrder: [{ type: 'file', id: 'file-tab-1' }],
-			});
-
-			const result = navigateToUnifiedTabByIndex(session, 0);
-
-			expect(result!.session).toBe(session);
-		});
-
-		it('returns null if AI tab reference does not exist in aiTabs', () => {
-			const session = createMockSession({
-				aiTabs: [],
-				unifiedTabOrder: [{ type: 'ai', id: 'non-existent' }],
-			});
-
-			// After pruning, the dead ref is removed and the order is empty
-			expect(navigateToUnifiedTabByIndex(session, 0)).toBeNull();
-		});
-
-		it('returns null if file tab reference does not exist in filePreviewTabs', () => {
-			const session = createMockSession({
-				aiTabs: [],
-				filePreviewTabs: [],
-				unifiedTabOrder: [{ type: 'file', id: 'non-existent' }],
-			});
-
-			expect(navigateToUnifiedTabByIndex(session, 0)).toBeNull();
+		it.each([
+			{
+				label: 'returns same session when already on target AI tab',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1'),
+						activeTabId: 'tab-1',
+						activeFileTabId: null,
+						unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+					}),
+			},
+			{
+				label: 'returns same session when already on target file tab',
+				session: () =>
+					createMockSession({
+						aiTabs: [],
+						filePreviewTabs: [createMockFileTab({ id: 'file-tab-1' })],
+						activeTabId: '',
+						activeFileTabId: 'file-tab-1',
+						unifiedTabOrder: [{ type: 'file', id: 'file-tab-1' }],
+					}),
+			},
+		])('$label', ({ session }) => {
+			const s = session();
+			expect(navigateToUnifiedTabByIndex(s, 0)!.session).toBe(s);
 		});
 
 		it('when showUnreadOnly is true, index points into the filtered (visible) tab list', () => {
-			// Three AI tabs. Only the "unread" one matches the filter; the other inactive, read
-			// tab gets hidden from the tab bar. The active AI tab always remains visible because
-			// the TabBar renders it regardless of filter.
-			const readTab = createMockTab({ id: 'ai-read', hasUnread: false });
-			const unreadTab = createMockTab({ id: 'ai-unread', hasUnread: true });
-			const activeTab = createMockTab({ id: 'ai-active', hasUnread: false });
 			const session = createMockSession({
-				aiTabs: [readTab, unreadTab, activeTab],
+				aiTabs: makeAiTabs(
+					{ id: 'ai-read', hasUnread: false },
+					{ id: 'ai-unread', hasUnread: true },
+					{ id: 'ai-active', hasUnread: false }
+				),
 				activeTabId: 'ai-active',
 				inputMode: 'ai',
 				unifiedTabOrder: [
@@ -3006,24 +2727,16 @@ describe('tabHelpers', () => {
 				],
 			});
 
-			// Without filter: index 0 → first tab in original order
 			expect(navigateToUnifiedTabByIndex(session, 0)!.id).toBe('ai-read');
-
-			// With filter: read tab is hidden, so the visible list is [unread, active].
-			// Index 0 → unread, index 1 → active, index 2 falls off the end.
 			expect(navigateToUnifiedTabByIndex(session, 0, true)!.id).toBe('ai-unread');
 			expect(navigateToUnifiedTabByIndex(session, 1, true)!.id).toBe('ai-active');
 			expect(navigateToUnifiedTabByIndex(session, 2, true)).toBeNull();
 		});
 
 		it('handles mixed AI and file tabs correctly', () => {
-			const aiTab1 = createMockTab({ id: 'ai-1' });
-			const aiTab2 = createMockTab({ id: 'ai-2' });
-			const fileTab1 = createMockFileTab({ id: 'file-1' });
-			const fileTab2 = createMockFileTab({ id: 'file-2' });
 			const session = createMockSession({
-				aiTabs: [aiTab1, aiTab2],
-				filePreviewTabs: [fileTab1, fileTab2],
+				aiTabs: makeAiTabs('ai-1', 'ai-2'),
+				filePreviewTabs: [createMockFileTab({ id: 'file-1' }), createMockFileTab({ id: 'file-2' })],
 				activeTabId: 'ai-1',
 				activeFileTabId: null,
 				unifiedTabOrder: [
@@ -3034,71 +2747,49 @@ describe('tabHelpers', () => {
 				],
 			});
 
-			// Index 0: AI tab
-			const result0 = navigateToUnifiedTabByIndex(session, 0);
-			expect(result0!.type).toBe('ai');
-			expect(result0!.id).toBe('ai-1');
-
-			// Index 1: File tab
-			const result1 = navigateToUnifiedTabByIndex(session, 1);
-			expect(result1!.type).toBe('file');
-			expect(result1!.id).toBe('file-1');
-
-			// Index 2: AI tab
-			const result2 = navigateToUnifiedTabByIndex(session, 2);
-			expect(result2!.type).toBe('ai');
-			expect(result2!.id).toBe('ai-2');
-
-			// Index 3: File tab
-			const result3 = navigateToUnifiedTabByIndex(session, 3);
-			expect(result3!.type).toBe('file');
-			expect(result3!.id).toBe('file-2');
+			const expected = [
+				['ai', 'ai-1'],
+				['file', 'file-1'],
+				['ai', 'ai-2'],
+				['file', 'file-2'],
+			] as const;
+			expected.forEach(([type, id], idx) => {
+				const result = navigateToUnifiedTabByIndex(session, idx)!;
+				expect(result.type).toBe(type);
+				expect(result.id).toBe(id);
+			});
 		});
 
-		it('resets inputMode to ai when navigating from terminal tab to AI tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const terminalTab = { id: 'term-1', shellType: 'zsh', state: 'idle' as const };
+		it.each([
+			{
+				label: 'resets inputMode to ai when navigating from terminal tab to AI tab',
+				targetType: 'ai' as const,
+				targetId: 'ai-1',
+				overrides: { aiTabs: makeAiTabs('ai-1'), activeTabId: 'ai-1' },
+			},
+			{
+				label: 'resets inputMode to ai when navigating from terminal tab to file tab',
+				targetType: 'file' as const,
+				targetId: 'file-1',
+				overrides: { aiTabs: [], filePreviewTabs: [createMockFileTab({ id: 'file-1' })] },
+			},
+		])('$label', ({ targetType, targetId, overrides }) => {
 			const session = createMockSession({
-				aiTabs: [aiTab],
-				terminalTabs: [terminalTab] as any,
-				activeTabId: 'ai-1',
+				terminalTabs: [{ id: 'term-1', shellType: 'zsh', state: 'idle' as const }] as any,
 				activeFileTabId: null,
 				inputMode: 'terminal',
 				activeTerminalTabId: 'term-1',
 				unifiedTabOrder: [
 					{ type: 'terminal', id: 'term-1' },
-					{ type: 'ai', id: 'ai-1' },
+					{ type: targetType, id: targetId },
 				],
+				...overrides,
 			});
 
-			const result = navigateToUnifiedTabByIndex(session, 1);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.session.inputMode).toBe('ai');
-			expect(result!.session.activeTerminalTabId).toBeNull();
-		});
-
-		it('resets inputMode to ai when navigating from terminal tab to file tab', () => {
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const terminalTab = { id: 'term-1', shellType: 'zsh', state: 'idle' as const };
-			const session = createMockSession({
-				aiTabs: [],
-				filePreviewTabs: [fileTab],
-				terminalTabs: [terminalTab] as any,
-				activeFileTabId: null,
-				inputMode: 'terminal',
-				activeTerminalTabId: 'term-1',
-				unifiedTabOrder: [
-					{ type: 'terminal', id: 'term-1' },
-					{ type: 'file', id: 'file-1' },
-				],
-			});
-
-			const result = navigateToUnifiedTabByIndex(session, 1);
-
-			expect(result!.type).toBe('file');
-			expect(result!.session.inputMode).toBe('ai');
-			expect(result!.session.activeTerminalTabId).toBeNull();
+			const result = navigateToUnifiedTabByIndex(session, 1)!;
+			expect(result.type).toBe(targetType);
+			expect(result.session.inputMode).toBe('ai');
+			expect(result.session.activeTerminalTabId).toBeNull();
 		});
 	});
 
@@ -3568,6 +3259,14 @@ describe('tabHelpers', () => {
 			).toBe(true);
 		});
 
+		it('getDraftText prefers the live composer text over the persisted value', () => {
+			const tab = createMockTab({ id: 'tab-1', inputValue: 'saved' });
+			setLiveDraft('tab-1', 'typed just now');
+			expect(getDraftText(tab)).toBe('typed just now');
+			clearLiveDraft('tab-1');
+			expect(getDraftText(tab)).toBe('saved');
+		});
+
 		it('hasWizardInteraction counts chips staged on an active wizard tab', () => {
 			const wizardTab = (overrides: Partial<AITab> = {}) =>
 				createMockTab({ id: 'tab-1', stagedImages: [], wizardState: activeWizard, ...overrides });
@@ -3853,23 +3552,37 @@ describe('tabHelpers', () => {
 
 	// reopenUnifiedClosedTab tests
 	describe('reopenUnifiedClosedTab', () => {
+		const closedFile = (tab: FilePreviewTab, unifiedIndex = 1) => ({
+			type: 'file' as const,
+			tab,
+			unifiedIndex,
+			closedAt: 1,
+		});
+		const closedAi = (tab: AITab, unifiedIndex = 0) => ({
+			type: 'ai' as const,
+			tab,
+			unifiedIndex,
+			closedAt: 1,
+		});
+		const closedTerminal = (tab: TerminalTab, unifiedIndex = 1) => ({
+			type: 'terminal' as const,
+			tab,
+			unifiedIndex,
+			closedAt: 1,
+		});
+
 		it('returns null when unified history is empty', () => {
-			const session = createMockSession({
-				unifiedClosedTabHistory: [],
-				closedTabHistory: [],
-			});
-			expect(reopenUnifiedClosedTab(session)).toBeNull();
+			expect(
+				reopenUnifiedClosedTab(
+					createMockSession({ unifiedClosedTabHistory: [], closedTabHistory: [] })
+				)
+			).toBeNull();
 		});
 
 		it('reopens a deeper entry by index and keeps the others in order (tab reopen --index)', () => {
-			const entry = (id: string) => ({
-				type: 'file' as const,
-				tab: createMockFileTab({ id, path: `/test/${id}.ts` }),
-				unifiedIndex: 1,
-				closedAt: 1,
-			});
+			const entry = (id: string) => closedFile(createMockFileTab({ id, path: `/test/${id}.ts` }));
 			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
+				aiTabs: makeAiTabs('ai-1'),
 				activeTabId: 'ai-1',
 				filePreviewTabs: [],
 				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
@@ -3894,21 +3607,15 @@ describe('tabHelpers', () => {
 		});
 
 		it('reopens file tab from unified history', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const closedFileTab = createMockFileTab({ id: 'closed-file', path: '/test/closed.ts' });
-			const closedEntry = {
-				type: 'file' as const,
-				tab: closedFileTab,
-				unifiedIndex: 1,
-				closedAt: Date.now(),
-			};
 			const session = createMockSession({
-				aiTabs: [aiTab],
+				aiTabs: makeAiTabs('ai-1'),
 				activeTabId: 'ai-1',
 				filePreviewTabs: [],
 				activeFileTabId: null,
 				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
-				unifiedClosedTabHistory: [closedEntry],
+				unifiedClosedTabHistory: [
+					closedFile(createMockFileTab({ id: 'closed-file', path: '/test/closed.ts' })),
+				],
 			});
 
 			const result = reopenUnifiedClosedTab(session);
@@ -3942,7 +3649,7 @@ describe('tabHelpers', () => {
 			const sessionWith = (entry: ReturnType<typeof browserEntry>) =>
 				createMockSession({
 					id: 'agent-1',
-					aiTabs: [createMockTab({ id: 'ai-1' })],
+					aiTabs: makeAiTabs('ai-1'),
 					activeTabId: 'ai-1',
 					unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
 					unifiedClosedTabHistory: [entry as any],
@@ -3967,8 +3674,6 @@ describe('tabHelpers', () => {
 		});
 
 		it('resets navigation history when restoring file tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			// Create a file tab with stale navigation history (multiple entries)
 			const closedFileTab = createMockFileTab({
 				id: 'closed-file',
 				path: '/test/fileB.ts',
@@ -3979,21 +3684,15 @@ describe('tabHelpers', () => {
 					{ path: '/test/fileB.ts', name: 'fileB', scrollTop: 100 },
 					{ path: '/test/fileC.ts', name: 'fileC', scrollTop: 200 },
 				],
-				navigationIndex: 1, // Currently viewing fileB
+				navigationIndex: 1,
 			});
-			const closedEntry = {
-				type: 'file' as const,
-				tab: closedFileTab,
-				unifiedIndex: 1,
-				closedAt: Date.now(),
-			};
 			const session = createMockSession({
-				aiTabs: [aiTab],
+				aiTabs: makeAiTabs('ai-1'),
 				activeTabId: 'ai-1',
 				filePreviewTabs: [],
 				activeFileTabId: null,
 				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
-				unifiedClosedTabHistory: [closedEntry],
+				unifiedClosedTabHistory: [closedFile(closedFileTab)],
 			});
 
 			const result = reopenUnifiedClosedTab(session);
@@ -4001,7 +3700,6 @@ describe('tabHelpers', () => {
 			expect(result).not.toBeNull();
 			expect(result!.tabType).toBe('file');
 			const restoredTab = result!.session.filePreviewTabs[0];
-			// Navigation history should be reset to just the current file
 			expect(restoredTab.navigationHistory).toHaveLength(1);
 			expect(restoredTab.navigationHistory![0].path).toBe('/test/fileB.ts');
 			expect(restoredTab.navigationHistory![0].name).toBe('fileB');
@@ -4010,19 +3708,13 @@ describe('tabHelpers', () => {
 		});
 
 		it('reopens AI tab from unified history', () => {
-			const existingAiTab = createMockTab({ id: 'ai-existing' });
-			const closedAiTab = createMockTab({ id: 'ai-closed', agentSessionId: 'session-456' });
-			const closedEntry = {
-				type: 'ai' as const,
-				tab: closedAiTab,
-				unifiedIndex: 0,
-				closedAt: Date.now(),
-			};
 			const session = createMockSession({
-				aiTabs: [existingAiTab],
+				aiTabs: makeAiTabs('ai-existing'),
 				activeTabId: 'ai-existing',
 				unifiedTabOrder: [{ type: 'ai', id: 'ai-existing' }],
-				unifiedClosedTabHistory: [closedEntry],
+				unifiedClosedTabHistory: [
+					closedAi(createMockTab({ id: 'ai-closed', agentSessionId: 'session-456' })),
+				],
 			});
 
 			const result = reopenUnifiedClosedTab(session);
@@ -4035,127 +3727,90 @@ describe('tabHelpers', () => {
 			expect(result!.session.activeFileTabId).toBeNull();
 		});
 
-		it('switches to existing file tab when duplicate found', () => {
-			const existingFileTab = createMockFileTab({ id: 'file-existing', path: '/test/same.ts' });
-			const closedFileTab = createMockFileTab({ id: 'file-closed', path: '/test/same.ts' });
-			const closedEntry = {
-				type: 'file' as const,
-				tab: closedFileTab,
-				unifiedIndex: 1,
-				closedAt: Date.now(),
-			};
-			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
-				activeTabId: 'ai-1',
-				filePreviewTabs: [existingFileTab],
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'file', id: 'file-existing' },
-				],
-				unifiedClosedTabHistory: [closedEntry],
-			});
-
-			const result = reopenUnifiedClosedTab(session);
-
-			expect(result).not.toBeNull();
-			expect(result!.tabType).toBe('file');
-			expect(result!.wasDuplicate).toBe(true);
-			expect(result!.tabId).toBe('file-existing');
-			expect(result!.session.filePreviewTabs).toHaveLength(1); // No new tab created
-			expect(result!.session.activeFileTabId).toBe('file-existing');
-			// Verify tab is ensured in unifiedTabOrder
-			expect(result!.session.unifiedTabOrder).toContainEqual({ type: 'file', id: 'file-existing' });
-		});
-
-		it('repairs unifiedTabOrder when file duplicate is orphaned', () => {
-			const existingFileTab = createMockFileTab({ id: 'file-existing', path: '/test/same.ts' });
-			const closedFileTab = createMockFileTab({ id: 'file-closed', path: '/test/same.ts' });
-			const closedEntry = {
-				type: 'file' as const,
-				tab: closedFileTab,
-				unifiedIndex: 1,
-				closedAt: Date.now(),
-			};
-			// Simulate orphaned tab: in filePreviewTabs but NOT in unifiedTabOrder
-			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
-				activeTabId: 'ai-1',
-				filePreviewTabs: [existingFileTab],
-				activeFileTabId: null,
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }], // file tab missing!
-				unifiedClosedTabHistory: [closedEntry],
-			});
-
-			const result = reopenUnifiedClosedTab(session);
-
-			expect(result).not.toBeNull();
-			expect(result!.wasDuplicate).toBe(true);
-			// The fix should have added the tab to unifiedTabOrder
-			expect(result!.session.unifiedTabOrder).toContainEqual({ type: 'file', id: 'file-existing' });
-		});
-
-		it('switches to existing AI tab when duplicate found', () => {
-			const existingAiTab = createMockTab({ id: 'ai-existing', agentSessionId: 'session-same' });
-			const closedAiTab = createMockTab({ id: 'ai-closed', agentSessionId: 'session-same' });
-			const closedEntry = {
-				type: 'ai' as const,
-				tab: closedAiTab,
-				unifiedIndex: 0,
-				closedAt: Date.now(),
-			};
-			const session = createMockSession({
-				aiTabs: [existingAiTab],
-				activeTabId: 'ai-existing',
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-existing' }],
-				unifiedClosedTabHistory: [closedEntry],
-			});
-
-			const result = reopenUnifiedClosedTab(session);
+		it.each([
+			{
+				label: 'switches to existing file tab when duplicate found',
+				tabType: 'file' as const,
+				expectedId: 'file-existing',
+				sessionOverrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					filePreviewTabs: [createMockFileTab({ id: 'file-existing', path: '/test/same.ts' })],
+					activeFileTabId: null,
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'file' as const, id: 'file-existing' },
+					],
+					unifiedClosedTabHistory: [
+						closedFile(createMockFileTab({ id: 'file-closed', path: '/test/same.ts' })),
+					],
+				},
+			},
+			{
+				label: 'repairs unifiedTabOrder when file duplicate is orphaned',
+				tabType: 'file' as const,
+				expectedId: 'file-existing',
+				sessionOverrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					filePreviewTabs: [createMockFileTab({ id: 'file-existing', path: '/test/same.ts' })],
+					activeFileTabId: null,
+					unifiedTabOrder: [{ type: 'ai' as const, id: 'ai-1' }],
+					unifiedClosedTabHistory: [
+						closedFile(createMockFileTab({ id: 'file-closed', path: '/test/same.ts' })),
+					],
+				},
+			},
+			{
+				label: 'switches to existing AI tab when duplicate found',
+				tabType: 'ai' as const,
+				expectedId: 'ai-existing',
+				sessionOverrides: {
+					aiTabs: makeAiTabs({ id: 'ai-existing', agentSessionId: 'session-same' }),
+					activeTabId: 'ai-existing',
+					unifiedTabOrder: [{ type: 'ai' as const, id: 'ai-existing' }],
+					unifiedClosedTabHistory: [
+						closedAi(createMockTab({ id: 'ai-closed', agentSessionId: 'session-same' })),
+					],
+				},
+			},
+			{
+				label: 'repairs unifiedTabOrder when AI duplicate is orphaned',
+				tabType: 'ai' as const,
+				expectedId: 'ai-existing',
+				sessionOverrides: {
+					aiTabs: makeAiTabs({ id: 'ai-existing', agentSessionId: 'session-same' }),
+					activeTabId: 'ai-existing',
+					unifiedTabOrder: [],
+					unifiedClosedTabHistory: [
+						closedAi(createMockTab({ id: 'ai-closed', agentSessionId: 'session-same' })),
+					],
+				},
+			},
+		])('$label', ({ tabType, expectedId, sessionOverrides }) => {
+			const result = reopenUnifiedClosedTab(createMockSession(sessionOverrides));
 
 			expect(result).not.toBeNull();
-			expect(result!.tabType).toBe('ai');
+			expect(result!.tabType).toBe(tabType);
 			expect(result!.wasDuplicate).toBe(true);
-			expect(result!.tabId).toBe('ai-existing');
-			expect(result!.session.aiTabs).toHaveLength(1); // No new tab created
-			// Verify tab is ensured in unifiedTabOrder
-			expect(result!.session.unifiedTabOrder).toContainEqual({ type: 'ai', id: 'ai-existing' });
-		});
-
-		it('repairs unifiedTabOrder when AI duplicate is orphaned', () => {
-			const existingAiTab = createMockTab({ id: 'ai-existing', agentSessionId: 'session-same' });
-			const closedAiTab = createMockTab({ id: 'ai-closed', agentSessionId: 'session-same' });
-			const closedEntry = {
-				type: 'ai' as const,
-				tab: closedAiTab,
-				unifiedIndex: 0,
-				closedAt: Date.now(),
-			};
-			// Simulate orphaned tab: in aiTabs but NOT in unifiedTabOrder
-			const session = createMockSession({
-				aiTabs: [existingAiTab],
-				activeTabId: 'ai-existing',
-				unifiedTabOrder: [], // orphaned!
-				unifiedClosedTabHistory: [closedEntry],
-			});
-
-			const result = reopenUnifiedClosedTab(session);
-
-			expect(result).not.toBeNull();
-			expect(result!.wasDuplicate).toBe(true);
-			// The fix should have added the tab to unifiedTabOrder
-			expect(result!.session.unifiedTabOrder).toContainEqual({ type: 'ai', id: 'ai-existing' });
+			expect(result!.tabId).toBe(expectedId);
+			if (tabType === 'file') {
+				expect(result!.session.filePreviewTabs).toHaveLength(1);
+				expect(result!.session.activeFileTabId).toBe(expectedId);
+			} else {
+				expect(result!.session.aiTabs).toHaveLength(1);
+			}
+			expect(result!.session.unifiedTabOrder).toContainEqual({ type: tabType, id: expectedId });
 		});
 
 		it('falls back to legacy closedTabHistory when unified is empty', () => {
-			const closedAiTab = createMockTab({ id: 'legacy-closed', agentSessionId: 'legacy-session' });
 			const closedEntry: ClosedTab = {
-				tab: closedAiTab,
+				tab: createMockTab({ id: 'legacy-closed', agentSessionId: 'legacy-session' }),
 				index: 0,
 				closedAt: Date.now(),
 			};
 			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
+				aiTabs: makeAiTabs('ai-1'),
 				activeTabId: 'ai-1',
 				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
 				unifiedClosedTabHistory: [],
@@ -4169,98 +3824,52 @@ describe('tabHelpers', () => {
 			expect(result!.wasDuplicate).toBe(false);
 		});
 
-		it('restores a closed terminal tab with a freshly minted coworkingId and bumps the counter', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const closedTerminalTab: TerminalTab = {
-				id: 'term-1',
-				name: null,
-				shellType: 'zsh',
-				pid: 0,
-				cwd: '/test',
-				createdAt: Date.now(),
-				state: 'idle',
-			};
-			const closedEntry = {
-				type: 'terminal' as const,
-				tab: closedTerminalTab,
+		it.each([
+			{
+				label:
+					'restores a closed terminal tab with a freshly minted coworkingId and bumps the counter',
+				nextCoworkingId: 5 as number | undefined,
+				existingTerminals: [] as TerminalTab[],
 				unifiedIndex: 1,
-				closedAt: Date.now(),
-			};
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				activeTabId: 'ai-1',
-				nextCoworkingId: 5,
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
-				unifiedClosedTabHistory: [closedEntry],
-			});
-
-			const result = reopenUnifiedClosedTab(session);
-
-			expect(result).not.toBeNull();
-			expect(result!.tabType).toBe('terminal');
-			// The restored tab must carry a numeric coworkingId (its term:N id) so it
-			// stays addressable by the coworking list_terminals registry, which only
-			// exposes terminal tabs where typeof coworkingId === 'number'. An id-less
-			// restore would be silently filtered out.
-			const restored = result!.session.terminalTabs.find((t) => t.id === result!.tabId);
-			expect(restored).toBeDefined();
-			expect(typeof restored!.coworkingId).toBe('number');
-			// nextCoworkingId was 5 and no terminal tabs existed, so the mint is 5.
-			expect(restored!.coworkingId).toBe(5);
-			// Counter bumps strictly past the minted id so ids are never reused.
-			expect(result!.session.nextCoworkingId).toBe(6);
-		});
-
-		it('clamps the restored terminal coworkingId past the highest existing terminal id', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const closedTerminalTab: TerminalTab = {
-				id: 'term-1',
-				name: null,
-				shellType: 'zsh',
-				pid: 0,
-				cwd: '/test',
-				createdAt: Date.now(),
-				state: 'idle',
-			};
-			const closedEntry = {
-				type: 'terminal' as const,
-				tab: closedTerminalTab,
+				expectedId: 5,
+				expectedNext: 6,
+			},
+			{
+				label: 'clamps the restored terminal coworkingId past the highest existing terminal id',
+				nextCoworkingId: undefined,
+				existingTerminals: [createMockTerminalTab({ id: 'term-existing', coworkingId: 9 })],
 				unifiedIndex: 2,
-				closedAt: Date.now(),
-			};
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				activeTabId: 'ai-1',
-				// nextCoworkingId intentionally left unset (legacy session). The mint must
-				// still clamp against max(existing coworkingId) + 1, not restart at 1.
-				terminalTabs: [
-					{
-						id: 'term-existing',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-						coworkingId: 9,
-					},
-				],
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'terminal', id: 'term-existing' },
-				],
-				unifiedClosedTabHistory: [closedEntry],
-			});
+				expectedId: 10,
+				expectedNext: 11,
+			},
+		])(
+			'$label',
+			({ nextCoworkingId, existingTerminals, unifiedIndex, expectedId, expectedNext }) => {
+				const session = createMockSession({
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					...(nextCoworkingId !== undefined ? { nextCoworkingId } : {}),
+					...(existingTerminals.length > 0 ? { terminalTabs: existingTerminals } : {}),
+					unifiedTabOrder: [
+						{ type: 'ai', id: 'ai-1' },
+						...existingTerminals.map((t) => ({ type: 'terminal' as const, id: t.id })),
+					],
+					unifiedClosedTabHistory: [
+						closedTerminal(createMockTerminalTab({ id: 'term-1', name: null }), unifiedIndex),
+					],
+				});
 
-			const result = reopenUnifiedClosedTab(session);
+				const result = reopenUnifiedClosedTab(session);
 
-			expect(result).not.toBeNull();
-			expect(result!.tabType).toBe('terminal');
-			const restored = result!.session.terminalTabs.find((t) => t.id === result!.tabId);
-			expect(restored).toBeDefined();
-			expect(restored!.coworkingId).toBe(10);
-			expect(result!.session.nextCoworkingId).toBe(11);
-		});
+				expect(result).not.toBeNull();
+				expect(result!.tabType).toBe('terminal');
+				const restored = result!.session.terminalTabs.find((t) => t.id === result!.tabId);
+				expect(restored).toBeDefined();
+				expect(typeof restored!.coworkingId).toBe('number');
+				expect(restored!.coworkingId).toBe(expectedId);
+				expect(result!.session.nextCoworkingId).toBe(expectedNext);
+			}
+		);
 	});
 
 	describe('reopenClosedAiTabById', () => {
@@ -4342,375 +3951,291 @@ describe('tabHelpers', () => {
 	});
 
 	describe('navigateToNextUnifiedTab', () => {
-		it('returns null for session with no unifiedTabOrder', () => {
-			const session = createMockSession({ unifiedTabOrder: [] });
-			expect(navigateToNextUnifiedTab(session)).toBeNull();
-		});
-
-		it('returns null for session with single tab', () => {
-			const tab = createMockTab({ id: 'only-tab' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				activeTabId: 'only-tab',
-				unifiedTabOrder: [{ type: 'ai', id: 'only-tab' }],
+		afterEach(() => {
+			useSettingsStore.setState({
+				showFilePreviewsInUnreadFilter: false,
+				showBrowserTabsInUnreadFilter: false,
+				showTerminalTabsInUnreadFilter: false,
 			});
-			expect(navigateToNextUnifiedTab(session)).toBeNull();
 		});
 
-		it('navigates to next AI tab in unified order', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-2' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('tab-2');
-			expect(result!.session.activeTabId).toBe('tab-2');
+		it.each([
+			{
+				label: 'returns null for session with no unifiedTabOrder',
+				overrides: { unifiedTabOrder: [] },
+			},
+			{
+				label: 'returns null for session with single tab',
+				overrides: {
+					aiTabs: makeAiTabs('only-tab'),
+					activeTabId: 'only-tab',
+					unifiedTabOrder: [{ type: 'ai' as const, id: 'only-tab' }],
+				},
+			},
+		])('$label', ({ overrides }) => {
+			expect(navigateToNextUnifiedTab(createMockSession(overrides))).toBeNull();
 		});
 
-		it('navigates from AI tab to file tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'ai-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'file', id: 'file-1' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-
-			expect(result!.type).toBe('file');
-			expect(result!.id).toBe('file-1');
-			expect(result!.session.activeFileTabId).toBe('file-1');
+		it.each([
+			{
+				label: 'navigates to next AI tab in unified order',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2'),
+						activeTabId: 'tab-1',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'tab-2', activeTabId: 'tab-2' },
+			},
+			{
+				label: 'navigates from AI tab to file tab',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1'),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'ai-1',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'ai-1' },
+							{ type: 'file', id: 'file-1' },
+						],
+					}),
+				expected: { type: 'file', id: 'file-1', activeFileTabId: 'file-1' },
+			},
+			{
+				label: 'navigates from file tab to AI tab',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1'),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'ai-1',
+						activeFileTabId: 'file-1',
+						unifiedTabOrder: [
+							{ type: 'file', id: 'file-1' },
+							{ type: 'ai', id: 'ai-1' },
+						],
+					}),
+				expected: { type: 'ai', id: 'ai-1', activeTabId: 'ai-1', activeFileTabId: null },
+			},
+			{
+				label: 'wraps around to first tab when at last tab',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2'),
+						activeTabId: 'tab-2',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'tab-1' },
+			},
+			{
+				label: 'skips read AI tabs without drafts in showUnreadOnly mode',
+				unreadOnly: true,
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs(
+							{ id: 'read-tab', hasUnread: false, inputValue: '' },
+							{ id: 'unread-tab', hasUnread: true }
+						),
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'read-tab' },
+							{ type: 'ai', id: 'unread-tab' },
+						],
+					}),
+				expected: { type: 'ai', id: 'unread-tab' },
+			},
+			{
+				label: 'includes file tabs in showUnreadOnly mode when setting enabled',
+				unreadOnly: true,
+				settings: { showFilePreviewsInUnreadFilter: true },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'read-tab', hasUnread: false, inputValue: '' }),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'read-tab' },
+							{ type: 'file', id: 'file-1' },
+						],
+					}),
+				expected: { type: 'file', id: 'file-1' },
+			},
+			{
+				label: 'skips file tabs in showUnreadOnly mode when setting disabled',
+				unreadOnly: true,
+				settings: { showFilePreviewsInUnreadFilter: false },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs(
+							{ id: 'read-tab', hasUnread: false, inputValue: '' },
+							{ id: 'unread-tab', hasUnread: true, inputValue: '' }
+						),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'read-tab' },
+							{ type: 'file', id: 'file-1' },
+							{ type: 'ai', id: 'unread-tab' },
+						],
+					}),
+				expected: { type: 'ai', id: 'unread-tab' },
+			},
+			{
+				label:
+					'keeps the active file tab visible in showUnreadOnly mode even when file-preview setting is off',
+				unreadOnly: true,
+				settings: { showFilePreviewsInUnreadFilter: false },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'read-tab', hasUnread: false, inputValue: '' }),
+						filePreviewTabs: [
+							createMockFileTab({ id: 'file-active' }),
+							createMockFileTab({ id: 'file-other' }),
+						],
+						activeTabId: 'read-tab',
+						activeFileTabId: 'file-active',
+						unifiedTabOrder: [
+							{ type: 'file', id: 'file-active' },
+							{ type: 'file', id: 'file-other' },
+							{ type: 'ai', id: 'read-tab' },
+						],
+					}),
+				expected: { type: 'ai', id: 'read-tab' },
+			},
+			{
+				label: 'includes browser tabs in showUnreadOnly mode when setting enabled',
+				unreadOnly: true,
+				settings: { showBrowserTabsInUnreadFilter: true },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'read-tab', hasUnread: false, inputValue: '' }),
+						browserTabs: [createMockBrowserTab({ id: 'browser-1' }) as any],
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'read-tab' },
+							{ type: 'browser', id: 'browser-1' },
+						],
+					}),
+				expected: { type: 'browser', id: 'browser-1' },
+			},
+			{
+				label: 'skips browser tabs in showUnreadOnly mode when setting disabled',
+				unreadOnly: true,
+				settings: { showBrowserTabsInUnreadFilter: false },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs(
+							{ id: 'read-tab', hasUnread: false, inputValue: '' },
+							{ id: 'unread-tab', hasUnread: true, inputValue: '' }
+						),
+						browserTabs: [createMockBrowserTab({ id: 'browser-1' }) as any],
+						activeTabId: 'read-tab',
+						activeBrowserTabId: null,
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'read-tab' },
+							{ type: 'browser', id: 'browser-1' },
+							{ type: 'ai', id: 'unread-tab' },
+						],
+					}),
+				expected: { type: 'ai', id: 'unread-tab' },
+			},
+			{
+				label: 'navigates to first tab when current tab not found in unified order',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2'),
+						activeTabId: 'non-existent',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'tab-1' },
+			},
+			{
+				label: 'skips orphaned AI entries in unifiedTabOrder',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1', 'ai-2'),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'ai-2',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'ai-1' },
+							{ type: 'ai', id: 'ai-2' },
+							{ type: 'ai', id: 'orphaned-ai' },
+							{ type: 'file', id: 'file-1' },
+						],
+					}),
+				expected: { type: 'file', id: 'file-1', activeFileTabId: 'file-1' },
+			},
+			{
+				label: 'skips orphaned file entries in unifiedTabOrder',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1', 'ai-2'),
+						filePreviewTabs: [],
+						activeTabId: 'ai-1',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'ai-1' },
+							{ type: 'file', id: 'orphaned-file' },
+							{ type: 'ai', id: 'ai-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'ai-2' },
+			},
+			{
+				label: 'skips orphaned entries in showUnreadOnly mode',
+				unreadOnly: true,
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs(
+							{ id: 'read-tab', hasUnread: false, inputValue: '' },
+							{ id: 'unread-tab', hasUnread: true }
+						),
+						filePreviewTabs: [],
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'read-tab' },
+							{ type: 'file', id: 'orphaned-file' },
+							{ type: 'ai', id: 'unread-tab' },
+						],
+					}),
+				expected: { type: 'ai', id: 'unread-tab' },
+			},
+		])('$label', ({ session, unreadOnly, settings, expected }) => {
+			if (settings) useSettingsStore.setState(settings);
+			const result = navigateToNextUnifiedTab(session(), unreadOnly);
+			expect(result!.type).toBe(expected.type);
+			expect(result!.id).toBe(expected.id);
+			if ('activeTabId' in expected) expect(result!.session.activeTabId).toBe(expected.activeTabId);
+			if ('activeFileTabId' in expected) {
+				expect(result!.session.activeFileTabId).toBe(expected.activeFileTabId);
+			}
 		});
 
-		it('navigates from file tab to AI tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'ai-1',
-				activeFileTabId: 'file-1', // File tab is active
-				unifiedTabOrder: [
-					{ type: 'file', id: 'file-1' },
-					{ type: 'ai', id: 'ai-1' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('ai-1');
-			expect(result!.session.activeTabId).toBe('ai-1');
-			expect(result!.session.activeFileTabId).toBeNull();
-		});
-
-		it('wraps around to first tab when at last tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-2', // At last tab
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-2' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('tab-1');
-		});
-
-		it('skips read AI tabs without drafts in showUnreadOnly mode', () => {
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const unreadTab = createMockTab({ id: 'unread-tab', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [readTab, unreadTab],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'read-tab' },
-					{ type: 'ai', id: 'unread-tab' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session, true);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('unread-tab');
-		});
-
-		it('includes file tabs in showUnreadOnly mode when setting enabled', () => {
-			useSettingsStore.setState({ showFilePreviewsInUnreadFilter: true });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [readTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'read-tab' },
-					{ type: 'file', id: 'file-1' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session, true);
-
-			expect(result!.type).toBe('file');
-			expect(result!.id).toBe('file-1');
-			useSettingsStore.setState({ showFilePreviewsInUnreadFilter: false });
-		});
-
-		it('skips file tabs in showUnreadOnly mode when setting disabled', () => {
-			useSettingsStore.setState({ showFilePreviewsInUnreadFilter: false });
-			const unreadTab = createMockTab({ id: 'unread-tab', hasUnread: true, inputValue: '' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const session = createMockSession({
-				aiTabs: [readTab, unreadTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'read-tab' },
-					{ type: 'file', id: 'file-1' },
-					{ type: 'ai', id: 'unread-tab' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session, true);
-
-			// Should skip the file tab and land on the unread AI tab
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('unread-tab');
-		});
-
-		it('keeps the active file tab visible in showUnreadOnly mode even when file-preview setting is off', () => {
-			useSettingsStore.setState({ showFilePreviewsInUnreadFilter: false });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const activeFile = createMockFileTab({ id: 'file-active' });
-			const otherFile = createMockFileTab({ id: 'file-other' });
-			const session = createMockSession({
-				aiTabs: [readTab],
-				filePreviewTabs: [activeFile, otherFile],
-				activeTabId: 'read-tab',
-				activeFileTabId: 'file-active',
-				unifiedTabOrder: [
-					{ type: 'file', id: 'file-active' },
-					{ type: 'file', id: 'file-other' },
-					{ type: 'ai', id: 'read-tab' },
-				],
-			});
-
-			// From the active file tab, Next should wrap past the hidden non-active file tab
-			// and land back on the AI tab, then on the active file tab again - confirming the
-			// active file is the only file ref in the filtered list.
-			const result = navigateToNextUnifiedTab(session, true);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('read-tab');
-		});
-
-		it('includes browser tabs in showUnreadOnly mode when setting enabled', () => {
-			useSettingsStore.setState({ showBrowserTabsInUnreadFilter: true });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const browserTab = createMockBrowserTab({ id: 'browser-1' });
-			const session = createMockSession({
-				aiTabs: [readTab],
-				browserTabs: [browserTab as any],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'read-tab' },
-					{ type: 'browser', id: 'browser-1' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session, true);
-
-			expect(result!.type).toBe('browser');
-			expect(result!.id).toBe('browser-1');
-			useSettingsStore.setState({ showBrowserTabsInUnreadFilter: false });
-		});
-
-		it('skips browser tabs in showUnreadOnly mode when setting disabled', () => {
-			useSettingsStore.setState({ showBrowserTabsInUnreadFilter: false });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const unreadTab = createMockTab({ id: 'unread-tab', hasUnread: true, inputValue: '' });
-			const browserTab = createMockBrowserTab({ id: 'browser-1' });
-			const session = createMockSession({
-				aiTabs: [readTab, unreadTab],
-				browserTabs: [browserTab as any],
-				activeTabId: 'read-tab',
-				activeBrowserTabId: null,
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'read-tab' },
-					{ type: 'browser', id: 'browser-1' },
-					{ type: 'ai', id: 'unread-tab' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session, true);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('unread-tab');
-		});
-
-		it('navigates to first tab when current tab not found in unified order', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'non-existent',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-2' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('tab-1');
-		});
-
-		it('skips orphaned AI entries in unifiedTabOrder', () => {
-			const tab1 = createMockTab({ id: 'ai-1' });
-			const tab2 = createMockTab({ id: 'ai-2' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'ai-2',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'ai', id: 'ai-2' },
-					{ type: 'ai', id: 'orphaned-ai' }, // No matching AI tab
-					{ type: 'file', id: 'file-1' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-
-			// Should skip orphaned entry and navigate to file-1
-			expect(result!.type).toBe('file');
-			expect(result!.id).toBe('file-1');
-			expect(result!.session.activeFileTabId).toBe('file-1');
-		});
-
-		it('skips orphaned file entries in unifiedTabOrder', () => {
-			const tab1 = createMockTab({ id: 'ai-1' });
-			const tab2 = createMockTab({ id: 'ai-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				filePreviewTabs: [],
-				activeTabId: 'ai-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'file', id: 'orphaned-file' }, // No matching file tab
-					{ type: 'ai', id: 'ai-2' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-
-			// Should skip orphaned file entry and navigate to ai-2
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('ai-2');
-		});
-
-		it('skips orphaned entries in showUnreadOnly mode', () => {
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const unreadTab = createMockTab({ id: 'unread-tab', hasUnread: true });
-			const session = createMockSession({
-				aiTabs: [readTab, unreadTab],
-				filePreviewTabs: [],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'read-tab' },
-					{ type: 'file', id: 'orphaned-file' }, // No matching file tab
-					{ type: 'ai', id: 'unread-tab' },
-				],
-			});
-
-			const result = navigateToNextUnifiedTab(session, true);
-
-			// Should skip orphaned file and read AI tab, navigate to unread tab
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('unread-tab');
-		});
-
-		it('does not jump to the last-active AI tab when on a terminal tab in unread filter', () => {
-			// Regression: prev/next used to treat activeTabId as reachable regardless of
-			// inputMode, so pressing next/prev on a terminal tab while an AI tab was the
-			// last-active one would jump through the hidden AI tab. TabBar hides that AI
-			// tab when inputMode !== 'ai', and navigation must match. Terminal tabs are
-			// kept visible here so the scenario isolates the AI-tab skip.
-			useSettingsStore.setState({ showTerminalTabsInUnreadFilter: true });
-			const unreadAi = createMockTab({ id: 'ai-unread', hasUnread: true });
-			const readAi = createMockTab({ id: 'ai-read', hasUnread: false, inputValue: '' });
-			const session = createMockSession({
-				aiTabs: [unreadAi, readAi],
-				terminalTabs: [
-					{ id: 'term-1', name: 'Terminal 1' } as any,
-					{ id: 'term-2', name: 'Terminal 2' } as any,
-				],
-				activeTabId: 'ai-read', // last-active AI tab (read, not busy, no draft)
-				activeTerminalTabId: 'term-2',
-				activeFileTabId: null,
-				inputMode: 'terminal',
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-unread' },
-					{ type: 'terminal', id: 'term-1' },
-					{ type: 'ai', id: 'ai-read' },
-					{ type: 'terminal', id: 'term-2' },
-				],
-			});
-
-			// From Terminal 2, next (with wrap) should land on the unread AI tab, not the
-			// hidden read AI tab sitting between term-1 and term-2.
-			const forward = navigateToNextUnifiedTab(session, true);
-			expect(forward!.type).toBe('ai');
-			expect(forward!.id).toBe('ai-unread');
-
-			// From Terminal 2, prev should land on Terminal 1 - the hidden AI tab
-			// between them must be skipped.
-			const backward = navigateToPrevUnifiedTab(session, true);
-			expect(backward!.type).toBe('terminal');
-			expect(backward!.id).toBe('term-1');
-			useSettingsStore.setState({ showTerminalTabsInUnreadFilter: false });
-		});
-
-		it('skips non-active terminal tabs in showUnreadOnly mode when setting disabled', () => {
-			useSettingsStore.setState({ showTerminalTabsInUnreadFilter: false });
-			const unreadAi = createMockTab({ id: 'ai-unread', hasUnread: true });
-			const readAi = createMockTab({ id: 'ai-read', hasUnread: false, inputValue: '' });
-			const session = createMockSession({
-				aiTabs: [unreadAi, readAi],
+		const makeTerminalUnreadSession = () =>
+			createMockSession({
+				aiTabs: makeAiTabs(
+					{ id: 'ai-unread', hasUnread: true },
+					{ id: 'ai-read', hasUnread: false, inputValue: '' }
+				),
 				terminalTabs: [
 					{ id: 'term-1', name: 'Terminal 1' } as any,
 					{ id: 'term-2', name: 'Terminal 2' } as any,
@@ -4727,207 +4252,246 @@ describe('tabHelpers', () => {
 				],
 			});
 
-			// Terminal 1 is hidden by the filter, so prev from the active Terminal 2 wraps
-			// past it (and past the hidden read AI tab) onto the unread AI tab.
+		it('does not jump to the last-active AI tab when on a terminal tab in unread filter', () => {
+			useSettingsStore.setState({ showTerminalTabsInUnreadFilter: true });
+			const session = makeTerminalUnreadSession();
+
+			const forward = navigateToNextUnifiedTab(session, true);
+			expect(forward!.type).toBe('ai');
+			expect(forward!.id).toBe('ai-unread');
+
 			const backward = navigateToPrevUnifiedTab(session, true);
+			expect(backward!.type).toBe('terminal');
+			expect(backward!.id).toBe('term-1');
+		});
+
+		it('skips non-active terminal tabs in showUnreadOnly mode when setting disabled', () => {
+			useSettingsStore.setState({ showTerminalTabsInUnreadFilter: false });
+			const backward = navigateToPrevUnifiedTab(makeTerminalUnreadSession(), true);
 			expect(backward!.type).toBe('ai');
 			expect(backward!.id).toBe('ai-unread');
 		});
 	});
 
 	describe('navigateToPrevUnifiedTab', () => {
-		it('returns null for session with no unifiedTabOrder', () => {
-			const session = createMockSession({ unifiedTabOrder: [] });
-			expect(navigateToPrevUnifiedTab(session)).toBeNull();
-		});
-
-		it('returns null for session with single tab', () => {
-			const tab = createMockTab({ id: 'only-tab' });
-			const session = createMockSession({
-				aiTabs: [tab],
-				activeTabId: 'only-tab',
-				unifiedTabOrder: [{ type: 'ai', id: 'only-tab' }],
-			});
-			expect(navigateToPrevUnifiedTab(session)).toBeNull();
-		});
-
-		it('navigates to previous AI tab in unified order', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-2',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-2' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('tab-1');
-			expect(result!.session.activeTabId).toBe('tab-1');
-		});
-
-		it('navigates from file tab to AI tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'ai-1',
-				activeFileTabId: 'file-1', // File tab is active
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'file', id: 'file-1' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('ai-1');
-			expect(result!.session.activeTabId).toBe('ai-1');
-			expect(result!.session.activeFileTabId).toBeNull();
-		});
-
-		it('navigates from AI tab to file tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'ai-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'file', id: 'file-1' },
-					{ type: 'ai', id: 'ai-1' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-
-			expect(result!.type).toBe('file');
-			expect(result!.id).toBe('file-1');
-			expect(result!.session.activeFileTabId).toBe('file-1');
-		});
-
-		it('wraps around to last tab when at first tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'tab-1', // At first tab
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-2' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('tab-2');
-		});
-
-		it('skips read AI tabs without drafts in showUnreadOnly mode', () => {
-			const unreadTab = createMockTab({ id: 'unread-tab', hasUnread: true });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const session = createMockSession({
-				aiTabs: [unreadTab, readTab],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'unread-tab' },
-					{ type: 'ai', id: 'read-tab' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session, true);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('unread-tab');
-		});
-
-		it('includes file tabs in showUnreadOnly mode when setting enabled', () => {
-			useSettingsStore.setState({ showFilePreviewsInUnreadFilter: true });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const session = createMockSession({
-				aiTabs: [readTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'file', id: 'file-1' },
-					{ type: 'ai', id: 'read-tab' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session, true);
-
-			expect(result!.type).toBe('file');
-			expect(result!.id).toBe('file-1');
-			useSettingsStore.setState({ showFilePreviewsInUnreadFilter: false });
-		});
-
-		it('skips file tabs in showUnreadOnly mode when setting disabled', () => {
-			useSettingsStore.setState({ showFilePreviewsInUnreadFilter: false });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const unreadTab = createMockTab({ id: 'unread-tab', hasUnread: true, inputValue: '' });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const session = createMockSession({
-				aiTabs: [readTab, unreadTab],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'unread-tab' },
-					{ type: 'file', id: 'file-1' },
-					{ type: 'ai', id: 'read-tab' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session, true);
-
-			// Should skip the file tab and land on the unread AI tab
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('unread-tab');
-		});
-
-		it('includes browser tabs in showUnreadOnly mode when setting enabled', () => {
-			useSettingsStore.setState({ showBrowserTabsInUnreadFilter: true });
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
-			const browserTab = createMockBrowserTab({ id: 'browser-1' });
-			const session = createMockSession({
-				aiTabs: [readTab],
-				browserTabs: [browserTab as any],
-				activeTabId: 'read-tab',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'browser', id: 'browser-1' },
-					{ type: 'ai', id: 'read-tab' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session, true);
-
-			expect(result!.type).toBe('browser');
-			expect(result!.id).toBe('browser-1');
-			useSettingsStore.setState({ showBrowserTabsInUnreadFilter: false });
-		});
-
-		it('keeps the active browser and terminal tabs visible when their settings are disabled', () => {
+		afterEach(() => {
 			useSettingsStore.setState({
+				showFilePreviewsInUnreadFilter: false,
 				showBrowserTabsInUnreadFilter: false,
 				showTerminalTabsInUnreadFilter: false,
 			});
-			const readTab = createMockTab({ id: 'read-tab', hasUnread: false, inputValue: '' });
+		});
+
+		it.each([
+			{
+				label: 'returns null for session with no unifiedTabOrder',
+				overrides: { unifiedTabOrder: [] },
+			},
+			{
+				label: 'returns null for session with single tab',
+				overrides: {
+					aiTabs: makeAiTabs('only-tab'),
+					activeTabId: 'only-tab',
+					unifiedTabOrder: [{ type: 'ai' as const, id: 'only-tab' }],
+				},
+			},
+		])('$label', ({ overrides }) => {
+			expect(navigateToPrevUnifiedTab(createMockSession(overrides))).toBeNull();
+		});
+
+		it.each([
+			{
+				label: 'navigates to previous AI tab in unified order',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2'),
+						activeTabId: 'tab-2',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'tab-1', activeTabId: 'tab-1' },
+			},
+			{
+				label: 'navigates from file tab to AI tab',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1'),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'ai-1',
+						activeFileTabId: 'file-1',
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'ai-1' },
+							{ type: 'file', id: 'file-1' },
+						],
+					}),
+				expected: { type: 'ai', id: 'ai-1', activeTabId: 'ai-1', activeFileTabId: null },
+			},
+			{
+				label: 'navigates from AI tab to file tab',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1'),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'ai-1',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'file', id: 'file-1' },
+							{ type: 'ai', id: 'ai-1' },
+						],
+					}),
+				expected: { type: 'file', id: 'file-1', activeFileTabId: 'file-1' },
+			},
+			{
+				label: 'wraps around to last tab when at first tab',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2'),
+						activeTabId: 'tab-1',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'tab-2' },
+			},
+			{
+				label: 'skips read AI tabs without drafts in showUnreadOnly mode',
+				unreadOnly: true,
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs(
+							{ id: 'unread-tab', hasUnread: true },
+							{ id: 'read-tab', hasUnread: false, inputValue: '' }
+						),
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'unread-tab' },
+							{ type: 'ai', id: 'read-tab' },
+						],
+					}),
+				expected: { type: 'ai', id: 'unread-tab' },
+			},
+			{
+				label: 'includes file tabs in showUnreadOnly mode when setting enabled',
+				unreadOnly: true,
+				settings: { showFilePreviewsInUnreadFilter: true },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'read-tab', hasUnread: false, inputValue: '' }),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'file', id: 'file-1' },
+							{ type: 'ai', id: 'read-tab' },
+						],
+					}),
+				expected: { type: 'file', id: 'file-1' },
+			},
+			{
+				label: 'skips file tabs in showUnreadOnly mode when setting disabled',
+				unreadOnly: true,
+				settings: { showFilePreviewsInUnreadFilter: false },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs(
+							{ id: 'read-tab', hasUnread: false, inputValue: '' },
+							{ id: 'unread-tab', hasUnread: true, inputValue: '' }
+						),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'unread-tab' },
+							{ type: 'file', id: 'file-1' },
+							{ type: 'ai', id: 'read-tab' },
+						],
+					}),
+				expected: { type: 'ai', id: 'unread-tab' },
+			},
+			{
+				label: 'includes browser tabs in showUnreadOnly mode when setting enabled',
+				unreadOnly: true,
+				settings: { showBrowserTabsInUnreadFilter: true },
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs({ id: 'read-tab', hasUnread: false, inputValue: '' }),
+						browserTabs: [createMockBrowserTab({ id: 'browser-1' }) as any],
+						activeTabId: 'read-tab',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'browser', id: 'browser-1' },
+							{ type: 'ai', id: 'read-tab' },
+						],
+					}),
+				expected: { type: 'browser', id: 'browser-1' },
+			},
+			{
+				label: 'navigates to last tab when current tab not found in unified order',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2'),
+						activeTabId: 'non-existent',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'tab-2' },
+			},
+			{
+				label: 'skips orphaned AI entries in unifiedTabOrder',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1', 'ai-2'),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						activeTabId: 'ai-1',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'file', id: 'file-1' },
+							{ type: 'ai', id: 'orphaned-ai' },
+							{ type: 'ai', id: 'ai-1' },
+							{ type: 'ai', id: 'ai-2' },
+						],
+					}),
+				expected: { type: 'file', id: 'file-1', activeFileTabId: 'file-1' },
+			},
+			{
+				label: 'skips orphaned file entries in unifiedTabOrder',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1', 'ai-2'),
+						filePreviewTabs: [],
+						activeTabId: 'ai-2',
+						activeFileTabId: null,
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'ai-1' },
+							{ type: 'file', id: 'orphaned-file' },
+							{ type: 'ai', id: 'ai-2' },
+						],
+					}),
+				expected: { type: 'ai', id: 'ai-1' },
+			},
+		])('$label', ({ session, unreadOnly, settings, expected }) => {
+			if (settings) useSettingsStore.setState(settings);
+			const result = navigateToPrevUnifiedTab(session(), unreadOnly);
+			expect(result!.type).toBe(expected.type);
+			expect(result!.id).toBe(expected.id);
+			if ('activeTabId' in expected) expect(result!.session.activeTabId).toBe(expected.activeTabId);
+			if ('activeFileTabId' in expected) {
+				expect(result!.session.activeFileTabId).toBe(expected.activeFileTabId);
+			}
+		});
+
+		it('keeps the active browser and terminal tabs visible when their settings are disabled', () => {
 			const session = createMockSession({
-				aiTabs: [readTab],
+				aiTabs: makeAiTabs({ id: 'read-tab', hasUnread: false, inputValue: '' }),
 				browserTabs: [
 					createMockBrowserTab({ id: 'browser-active' }) as any,
 					createMockBrowserTab({ id: 'browser-other' }) as any,
@@ -4949,84 +4513,17 @@ describe('tabHelpers', () => {
 				{ type: 'terminal' as const, id: 'term-other' },
 			];
 
-			const visible = filterUnifiedTabOrderForUnread(session, order).map((ref) => ref.id);
-
-			expect(visible).toEqual(['read-tab', 'browser-active', 'term-active']);
-		});
-
-		it('navigates to last tab when current tab not found in unified order', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				activeTabId: 'non-existent',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-2' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('tab-2');
-		});
-
-		it('skips orphaned AI entries in unifiedTabOrder', () => {
-			const tab1 = createMockTab({ id: 'ai-1' });
-			const tab2 = createMockTab({ id: 'ai-2' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				filePreviewTabs: [fileTab],
-				activeTabId: 'ai-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'file', id: 'file-1' },
-					{ type: 'ai', id: 'orphaned-ai' }, // No matching AI tab
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'ai', id: 'ai-2' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-
-			// Should skip orphaned entry and navigate to file-1
-			expect(result!.type).toBe('file');
-			expect(result!.id).toBe('file-1');
-			expect(result!.session.activeFileTabId).toBe('file-1');
-		});
-
-		it('skips orphaned file entries in unifiedTabOrder', () => {
-			const tab1 = createMockTab({ id: 'ai-1' });
-			const tab2 = createMockTab({ id: 'ai-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				filePreviewTabs: [],
-				activeTabId: 'ai-2',
-				activeFileTabId: null,
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'file', id: 'orphaned-file' }, // No matching file tab
-					{ type: 'ai', id: 'ai-2' },
-				],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-
-			// Should skip orphaned file entry and navigate to ai-1
-			expect(result!.type).toBe('ai');
-			expect(result!.id).toBe('ai-1');
+			expect(filterUnifiedTabOrderForUnread(session, order).map((ref) => ref.id)).toEqual([
+				'read-tab',
+				'browser-active',
+				'term-active',
+			]);
 		});
 
 		it('cycles through mixed AI and file tabs correctly', () => {
-			const aiTab1 = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const aiTab2 = createMockTab({ id: 'ai-2' });
 			const session = createMockSession({
-				aiTabs: [aiTab1, aiTab2],
-				filePreviewTabs: [fileTab],
+				aiTabs: makeAiTabs('ai-1', 'ai-2'),
+				filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
 				activeTabId: 'ai-2',
 				activeFileTabId: null,
 				unifiedTabOrder: [
@@ -5036,37 +4533,28 @@ describe('tabHelpers', () => {
 				],
 			});
 
-			// First navigation: ai-2 -> file-1
 			const result1 = navigateToPrevUnifiedTab(session);
 			expect(result1!.type).toBe('file');
 			expect(result1!.id).toBe('file-1');
 
-			// Second navigation: file-1 -> ai-1
 			const result2 = navigateToPrevUnifiedTab(result1!.session);
 			expect(result2!.type).toBe('ai');
 			expect(result2!.id).toBe('ai-1');
 
-			// Third navigation: ai-1 -> ai-2 (wrap around)
 			const result3 = navigateToPrevUnifiedTab(result2!.session);
 			expect(result3!.type).toBe('ai');
 			expect(result3!.id).toBe('ai-2');
 		});
 
 		// Regression: when the user is on a browser tab whose adjacent AI tab is
-		// also referenced by session.activeTabId (a stale leftover from before
-		// the browser tab was opened), navigating prev to the AI tab used to no-op
-		// because the AI branch's "already active" early-return ignored
-		// activeBrowserTabId and returned without clearing it. The browser tab
-		// outranks the AI tab in findActiveUnifiedTabIndex, so the user-visible
-		// active tab never changed.
+		// also referenced by session.activeTabId, navigating prev to the AI tab
+		// must clear activeBrowserTabId instead of no-oping.
 		it('navigates from active browser tab to AI tab even when activeTabId still points at that AI tab', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const browserTab = createMockBrowserTab({ id: 'browser-1' });
 			const session = createMockSession({
-				aiTabs: [aiTab],
-				browserTabs: [browserTab],
-				activeTabId: 'ai-1', // Stale - points at the AI tab we're about to navigate to
-				activeBrowserTabId: 'browser-1', // What the user is actually on
+				aiTabs: makeAiTabs('ai-1'),
+				browserTabs: [createMockBrowserTab({ id: 'browser-1' })],
+				activeTabId: 'ai-1',
+				activeBrowserTabId: 'browser-1',
 				activeFileTabId: null,
 				activeTerminalTabId: null,
 				inputMode: 'ai',
@@ -5378,122 +4866,86 @@ describe('tabHelpers', () => {
 	});
 
 	describe('buildUnifiedTabs', () => {
-		it('returns tabs in unifiedTabOrder sequence', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
-				unifiedTabOrder: [
-					{ type: 'file', id: 'file-1' },
-					{ type: 'ai', id: 'ai-1' },
-				],
-			});
-
-			const result = buildUnifiedTabs(session);
-
-			expect(result).toHaveLength(2);
-			expect(result[0].type).toBe('file');
-			expect(result[0].id).toBe('file-1');
-			expect(result[1].type).toBe('ai');
-			expect(result[1].id).toBe('ai-1');
-		});
-
-		it('appends orphaned AI tabs not in unifiedTabOrder', () => {
-			const aiTab1 = createMockTab({ id: 'ai-1' });
-			const aiTab2 = createMockTab({ id: 'ai-orphaned' });
-			const session = createMockSession({
-				aiTabs: [aiTab1, aiTab2],
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }], // ai-orphaned missing
-			});
-
-			const result = buildUnifiedTabs(session);
-
-			expect(result).toHaveLength(2);
-			expect(result[0].id).toBe('ai-1');
-			expect(result[1].id).toBe('ai-orphaned');
-			expect(result[1].type).toBe('ai');
-		});
-
-		it('appends orphaned file tabs not in unifiedTabOrder', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-orphaned' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }], // file-orphaned missing
-			});
-
-			const result = buildUnifiedTabs(session);
-
-			expect(result).toHaveLength(2);
-			expect(result[0].id).toBe('ai-1');
-			expect(result[1].id).toBe('file-orphaned');
-			expect(result[1].type).toBe('file');
-		});
-
-		it('skips unifiedTabOrder refs with no matching tab data', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'ai', id: 'ai-deleted' }, // no matching tab
-				],
-			});
-
-			const result = buildUnifiedTabs(session);
-
-			expect(result).toHaveLength(1);
-			expect(result[0].id).toBe('ai-1');
-		});
-
-		it('returns empty array for empty session', () => {
-			const session = createMockSession({
-				aiTabs: [],
-				filePreviewTabs: [],
-				unifiedTabOrder: [],
-			});
-
-			expect(buildUnifiedTabs(session)).toHaveLength(0);
-		});
-
-		it('hides tabs that are tiled into a group (the group chip represents them)', () => {
-			const aiTab1 = createMockTab({ id: 'ai-1' });
-			const aiTab2 = createMockTab({ id: 'ai-tiled' });
-			const fileTab = createMockFileTab({ id: 'file-tiled' });
-			const session = createMockSession({
-				aiTabs: [aiTab1, aiTab2],
-				filePreviewTabs: [fileTab],
-				// ai-1 is a standalone strip tab; the other two are tiled and were pulled
-				// from unifiedTabOrder, so they'd otherwise resurface via the orphan fallback.
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
+		const makeTiledGroupSession = (unifiedTabOrder: Session['unifiedTabOrder']) =>
+			createMockSession({
+				aiTabs: makeAiTabs('ai-1', 'ai-tiled'),
+				filePreviewTabs: [createMockFileTab({ id: 'file-tiled' })],
+				unifiedTabOrder,
 				tabGroups: [
-					{
-						id: 'g1',
-						name: 'Group',
-						createdAt: 0,
-						focusedPaneId: 'leaf-a',
-						layout: {
-							kind: 'split',
-							id: 'split-1',
-							direction: 'row',
-							sizes: [0.5, 0.5],
-							children: [
-								{ kind: 'leaf', id: 'leaf-a', tab: { type: 'ai', id: 'ai-tiled' } },
-								{ kind: 'leaf', id: 'leaf-b', tab: { type: 'file', id: 'file-tiled' } },
-							],
-						},
-					},
-				] as never,
+					makeSplitGroup(
+						[
+							{ type: 'ai', id: 'ai-tiled' },
+							{ type: 'file', id: 'file-tiled' },
+						],
+						0
+					),
+				],
 				activeGroupId: 'g1',
 			});
 
-			const result = buildUnifiedTabs(session);
+		it.each([
+			{
+				label: 'returns tabs in unifiedTabOrder sequence',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+					unifiedTabOrder: [
+						{ type: 'file' as const, id: 'file-1' },
+						{ type: 'ai' as const, id: 'ai-1' },
+					],
+				},
+				expected: [
+					{ type: 'file', id: 'file-1' },
+					{ type: 'ai', id: 'ai-1' },
+				],
+			},
+			{
+				label: 'appends orphaned AI tabs not in unifiedTabOrder',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1', 'ai-orphaned'),
+					unifiedTabOrder: [{ type: 'ai' as const, id: 'ai-1' }],
+				},
+				expected: [
+					{ type: 'ai', id: 'ai-1' },
+					{ type: 'ai', id: 'ai-orphaned' },
+				],
+			},
+			{
+				label: 'appends orphaned file tabs not in unifiedTabOrder',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					filePreviewTabs: [createMockFileTab({ id: 'file-orphaned' })],
+					unifiedTabOrder: [{ type: 'ai' as const, id: 'ai-1' }],
+				},
+				expected: [
+					{ type: 'ai', id: 'ai-1' },
+					{ type: 'file', id: 'file-orphaned' },
+				],
+			},
+			{
+				label: 'skips unifiedTabOrder refs with no matching tab data',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'ai' as const, id: 'ai-deleted' },
+					],
+				},
+				expected: [{ type: 'ai', id: 'ai-1' }],
+			},
+			{
+				label: 'returns empty array for empty session',
+				overrides: { aiTabs: [], filePreviewTabs: [], unifiedTabOrder: [] },
+				expected: [],
+			},
+		])('$label', ({ overrides, expected }) => {
+			const result = buildUnifiedTabs(createMockSession(overrides));
+			expect(result.map(({ type, id }) => ({ type, id }))).toEqual(expected);
+		});
 
-			// The two tiled members are folded away; the group shows as a single entry
-			// (appended here since this session has no group ref in unifiedTabOrder yet -
-			// the orphan-group safety net; normalizeTabGroups backfills the ref on load).
+		it('hides tabs that are tiled into a group (the group chip represents them)', () => {
+			const result = buildUnifiedTabs(makeTiledGroupSession([{ type: 'ai', id: 'ai-1' }]));
+
 			expect(result).toHaveLength(2);
 			expect(result.some((t) => t.id === 'ai-1' && t.type === 'ai')).toBe(true);
 			expect(result.some((t) => t.id === 'g1' && t.type === 'group')).toBe(true);
@@ -5502,42 +4954,14 @@ describe('tabHelpers', () => {
 		});
 
 		it('renders a group ref inline at its position in unifiedTabOrder', () => {
-			const aiTab1 = createMockTab({ id: 'ai-1' });
-			const aiTab2 = createMockTab({ id: 'ai-tiled' });
-			const fileTab = createMockFileTab({ id: 'file-tiled' });
-			const session = createMockSession({
-				aiTabs: [aiTab1, aiTab2],
-				filePreviewTabs: [fileTab],
-				// The group ref sits BEFORE ai-1 in the order, so its chip renders first.
-				unifiedTabOrder: [
+			const result = buildUnifiedTabs(
+				makeTiledGroupSession([
 					{ type: 'group', id: 'g1' },
 					{ type: 'ai', id: 'ai-1' },
-				],
-				tabGroups: [
-					{
-						id: 'g1',
-						name: 'Group',
-						createdAt: 0,
-						focusedPaneId: 'leaf-a',
-						layout: {
-							kind: 'split',
-							id: 'split-1',
-							direction: 'row',
-							sizes: [0.5, 0.5],
-							children: [
-								{ kind: 'leaf', id: 'leaf-a', tab: { type: 'ai', id: 'ai-tiled' } },
-								{ kind: 'leaf', id: 'leaf-b', tab: { type: 'file', id: 'file-tiled' } },
-							],
-						},
-					},
-				] as never,
-				activeGroupId: 'g1',
-			});
-
-			const result = buildUnifiedTabs(session);
+				])
+			);
 
 			expect(result).toHaveLength(2);
-			// Group chip renders inline at its order position (index 0), not appended last.
 			expect(result[0].type).toBe('group');
 			expect(result[0].id).toBe('g1');
 			expect(result[1]).toMatchObject({ type: 'ai', id: 'ai-1' });
@@ -5553,7 +4977,7 @@ describe('tabHelpers', () => {
 
 			const result = ensureInUnifiedTabOrder(order, 'ai', 'ai-1');
 
-			expect(result).toBe(order); // Same reference - no mutation
+			expect(result).toBe(order);
 		});
 
 		it('appends tab if not present', () => {
@@ -5563,13 +4987,12 @@ describe('tabHelpers', () => {
 
 			expect(result).toHaveLength(2);
 			expect(result[1]).toEqual({ type: 'file', id: 'file-new' });
-			expect(result).not.toBe(order); // New array
+			expect(result).not.toBe(order);
 		});
 
 		it('distinguishes between ai and file types with same id', () => {
 			const order = [{ type: 'ai' as const, id: 'same-id' }];
 
-			// Looking for 'file' type with 'same-id' - should NOT match
 			const result = ensureInUnifiedTabOrder(order, 'file', 'same-id');
 
 			expect(result).toHaveLength(2);
@@ -5586,211 +5009,167 @@ describe('tabHelpers', () => {
 
 	describe('getRepairedUnifiedTabOrder', () => {
 		it('returns original order when no orphans exist', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
 			const session = createMockSession({
-				aiTabs: [tab1, tab2],
+				aiTabs: makeAiTabs('tab-1', 'tab-2'),
 				unifiedTabOrder: [
 					{ type: 'ai', id: 'tab-1' },
 					{ type: 'ai', id: 'tab-2' },
 				],
 			});
 
-			const result = getRepairedUnifiedTabOrder(session);
-			expect(result).toBe(session.unifiedTabOrder); // Same reference
+			expect(getRepairedUnifiedTabOrder(session)).toBe(session.unifiedTabOrder);
 		});
 
-		it('appends orphaned AI tabs not in unifiedTabOrder', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const orphan = createMockTab({ id: 'orphan-tab' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, orphan],
-				unifiedTabOrder: [
+		it.each([
+			{
+				label: 'appends orphaned AI tabs not in unifiedTabOrder',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2', 'orphan-tab'),
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: [
+					{ type: 'ai', id: 'tab-1' },
+					{ type: 'ai', id: 'tab-2' },
+					{ type: 'ai', id: 'orphan-tab' },
+				],
+			},
+			{
+				label: 'appends orphaned file tabs not in unifiedTabOrder',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('ai-1'),
+						filePreviewTabs: [createMockFileTab({ id: 'file-1' })],
+						unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
+					}),
+				expected: [
+					{ type: 'ai', id: 'ai-1' },
+					{ type: 'file', id: 'file-1' },
+				],
+			},
+			{
+				label: 'handles undefined unifiedTabOrder',
+				session: () => {
+					const s = createMockSession({ aiTabs: makeAiTabs('tab-1') });
+					(s as any).unifiedTabOrder = undefined;
+					return s;
+				},
+				expected: [{ type: 'ai', id: 'tab-1' }],
+			},
+			{
+				label: 'prunes stale entries whose tabs no longer exist',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1'),
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'deleted-tab' },
+						],
+					}),
+				expected: [{ type: 'ai', id: 'tab-1' }],
+			},
+			{
+				label: 'removes duplicate live refs so navigation indices match buildUnifiedTabs',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'tab-2'),
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'tab-2' },
+						],
+					}),
+				expected: [
 					{ type: 'ai', id: 'tab-1' },
 					{ type: 'ai', id: 'tab-2' },
 				],
-			});
-
-			const result = getRepairedUnifiedTabOrder(session);
-			expect(result).toHaveLength(3);
-			expect(result[2]).toEqual({ type: 'ai', id: 'orphan-tab' });
-		});
-
-		it('appends orphaned file tabs not in unifiedTabOrder', () => {
-			const aiTab = createMockTab({ id: 'ai-1' });
-			const fileTab = createMockFileTab({ id: 'file-1' });
-			const session = createMockSession({
-				aiTabs: [aiTab],
-				filePreviewTabs: [fileTab],
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
-			});
-
-			const result = getRepairedUnifiedTabOrder(session);
-			expect(result).toHaveLength(2);
-			expect(result[1]).toEqual({ type: 'file', id: 'file-1' });
-		});
-
-		it('handles undefined unifiedTabOrder', () => {
-			const tab = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({ aiTabs: [tab] });
-			(session as any).unifiedTabOrder = undefined;
-
-			const result = getRepairedUnifiedTabOrder(session);
-			expect(result).toHaveLength(1);
-			expect(result[0]).toEqual({ type: 'ai', id: 'tab-1' });
-		});
-
-		it('prunes stale entries whose tabs no longer exist', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const session = createMockSession({
-				aiTabs: [tab1],
-				unifiedTabOrder: [
+			},
+			{
+				label:
+					'drops a lingering member ref for a tab tiled into a group so navigation matches the strip',
+				session: () =>
+					createMockSession({
+						aiTabs: makeAiTabs('tab-1', 'grouped-a', 'grouped-b'),
+						unifiedTabOrder: [
+							{ type: 'ai', id: 'tab-1' },
+							{ type: 'ai', id: 'grouped-a' },
+							{ type: 'group', id: 'g1' },
+						],
+						tabGroups: [
+							makeSplitGroup(
+								[
+									{ type: 'ai', id: 'grouped-a' },
+									{ type: 'ai', id: 'grouped-b' },
+								],
+								0
+							),
+						],
+					}),
+				expected: [
 					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'deleted-tab' },
-				],
-			});
-
-			const result = getRepairedUnifiedTabOrder(session);
-			expect(result).toHaveLength(1);
-			expect(result[0]).toEqual({ type: 'ai', id: 'tab-1' });
-		});
-
-		it('removes duplicate live refs so navigation indices match buildUnifiedTabs', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2],
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-1' }, // duplicate
-					{ type: 'ai', id: 'tab-2' },
-				],
-			});
-
-			const result = getRepairedUnifiedTabOrder(session);
-			expect(result).toHaveLength(2);
-			expect(result[0]).toEqual({ type: 'ai', id: 'tab-1' });
-			expect(result[1]).toEqual({ type: 'ai', id: 'tab-2' });
-		});
-
-		it('drops a lingering member ref for a tab tiled into a group so navigation matches the strip', () => {
-			// A tab that is tiled into a group is represented by the group ref, never its own
-			// standalone ref. buildUnifiedTabs filters such member refs out of the rendered
-			// strip; the repaired order (which drives Cmd+N / next-prev) must do the same, or
-			// navigation would step through group members individually instead of treating the
-			// group as a single stop.
-			const standalone = createMockTab({ id: 'tab-1' });
-			const groupedA = createMockTab({ id: 'grouped-a' });
-			const groupedB = createMockTab({ id: 'grouped-b' });
-			const session = createMockSession({
-				aiTabs: [standalone, groupedA, groupedB],
-				// A stale member ref (grouped-a) lingers in the order alongside the group ref.
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'grouped-a' },
 					{ type: 'group', id: 'g1' },
 				],
-				tabGroups: [
-					{
-						id: 'g1',
-						name: 'Group',
-						createdAt: 0,
-						focusedPaneId: 'leaf-a',
-						layout: {
-							kind: 'split',
-							id: 'split-1',
-							direction: 'row',
-							sizes: [0.5, 0.5],
-							children: [
-								{ kind: 'leaf', id: 'leaf-a', tab: { type: 'ai', id: 'grouped-a' } },
-								{ kind: 'leaf', id: 'leaf-b', tab: { type: 'ai', id: 'grouped-b' } },
-							],
-						},
-					},
-				] as never,
-			});
-
-			const result = getRepairedUnifiedTabOrder(session);
-			// Only the standalone tab and the group remain - no individual member refs.
-			expect(result).toEqual([
-				{ type: 'ai', id: 'tab-1' },
-				{ type: 'group', id: 'g1' },
-			]);
+			},
+		])('$label', ({ session, expected }) => {
+			expect(getRepairedUnifiedTabOrder(session())).toEqual(expected);
 		});
 	});
 
 	describe('navigation with orphaned tabs', () => {
-		it('navigateToNextUnifiedTab reaches orphaned tabs', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const tab2 = createMockTab({ id: 'tab-2' });
-			const orphan = createMockTab({ id: 'orphan-tab' });
-			const session = createMockSession({
-				aiTabs: [tab1, tab2, orphan],
+		it.each([
+			{
+				label: 'navigateToNextUnifiedTab reaches orphaned tabs',
+				tabs: ['tab-1', 'tab-2', 'orphan-tab'],
 				activeTabId: 'tab-2',
-				activeFileTabId: null,
-				// orphan-tab is in aiTabs but NOT in unifiedTabOrder
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'tab-1' },
-					{ type: 'ai', id: 'tab-2' },
+				order: [
+					{ type: 'ai' as const, id: 'tab-1' },
+					{ type: 'ai' as const, id: 'tab-2' },
 				],
-			});
-
-			const result = navigateToNextUnifiedTab(session);
-			// Should navigate to orphan-tab (appended by repair), NOT wrap to tab-1
-			expect(result).not.toBeNull();
-			expect(result!.id).toBe('orphan-tab');
-			expect(result!.session.activeTabId).toBe('orphan-tab');
-			// Repair should be persisted in the session
-			expect(result!.session.unifiedTabOrder).toHaveLength(3);
-		});
-
-		it('navigateToPrevUnifiedTab reaches orphaned tabs', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const orphan = createMockTab({ id: 'orphan-tab' });
-			const session = createMockSession({
-				aiTabs: [tab1, orphan],
+				navigate: (s: Session) => navigateToNextUnifiedTab(s),
+				expectedOrderLen: 3,
+				checkActiveTabId: true,
+			},
+			{
+				label: 'navigateToPrevUnifiedTab reaches orphaned tabs',
+				tabs: ['tab-1', 'orphan-tab'],
 				activeTabId: 'tab-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
-			});
-
-			const result = navigateToPrevUnifiedTab(session);
-			expect(result).not.toBeNull();
-			expect(result!.id).toBe('orphan-tab');
-			expect(result!.session.unifiedTabOrder).toHaveLength(2);
-		});
-
-		it('navigateToUnifiedTabByIndex navigates to orphaned tab position', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const orphan = createMockTab({ id: 'orphan-tab' });
-			const session = createMockSession({
-				aiTabs: [tab1, orphan],
+				order: [{ type: 'ai' as const, id: 'tab-1' }],
+				navigate: (s: Session) => navigateToPrevUnifiedTab(s),
+				expectedOrderLen: 2,
+			},
+			{
+				label: 'navigateToUnifiedTabByIndex navigates to orphaned tab position',
+				tabs: ['tab-1', 'orphan-tab'],
 				activeTabId: 'tab-1',
-				activeFileTabId: null,
-				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
-			});
-
-			// Index 1 is the orphaned tab (appended by repair)
-			const result = navigateToUnifiedTabByIndex(session, 1);
-			expect(result).not.toBeNull();
-			expect(result!.id).toBe('orphan-tab');
-			expect(result!.session.unifiedTabOrder).toHaveLength(2);
-		});
-
-		it('navigateToLastUnifiedTab reaches orphaned last tab', () => {
-			const tab1 = createMockTab({ id: 'tab-1' });
-			const orphan = createMockTab({ id: 'orphan-tab' });
-			const session = createMockSession({
-				aiTabs: [tab1, orphan],
+				order: [{ type: 'ai' as const, id: 'tab-1' }],
+				navigate: (s: Session) => navigateToUnifiedTabByIndex(s, 1),
+				expectedOrderLen: 2,
+			},
+			{
+				label: 'navigateToLastUnifiedTab reaches orphaned last tab',
+				tabs: ['tab-1', 'orphan-tab'],
 				activeTabId: 'tab-1',
+				order: [{ type: 'ai' as const, id: 'tab-1' }],
+				navigate: (s: Session) => navigateToLastUnifiedTab(s),
+			},
+		])('$label', ({ tabs, activeTabId, order, navigate, expectedOrderLen, checkActiveTabId }) => {
+			const session = createMockSession({
+				aiTabs: makeAiTabs(...tabs),
+				activeTabId,
 				activeFileTabId: null,
-				unifiedTabOrder: [{ type: 'ai', id: 'tab-1' }],
+				unifiedTabOrder: order,
 			});
 
-			const result = navigateToLastUnifiedTab(session);
+			const result = navigate(session);
 			expect(result).not.toBeNull();
 			expect(result!.id).toBe('orphan-tab');
+			if (checkActiveTabId) expect(result!.session.activeTabId).toBe('orphan-tab');
+			if (expectedOrderLen !== undefined) {
+				expect(result!.session.unifiedTabOrder).toHaveLength(expectedOrderLen);
+			}
 		});
 	});
 
@@ -5836,561 +5215,306 @@ describe('tabHelpers', () => {
 	});
 
 	describe('navigateToClosestTerminalTab', () => {
-		it('returns null when no terminal tabs exist', () => {
-			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
-				activeTabId: 'ai-1',
-				unifiedTabOrder: [{ type: 'ai', id: 'ai-1' }],
-			});
+		const termTabs = (...ids: string[]) =>
+			ids.map((id) => createMockTerminalTab({ id, name: null }));
 
-			expect(navigateToClosestTerminalTab(session)).toBeNull();
+		it.each([
+			{
+				label: 'returns null when no terminal tabs exist',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					unifiedTabOrder: [{ type: 'ai' as const, id: 'ai-1' }],
+				},
+			},
+			{ label: 'returns null for empty session', overrides: { unifiedTabOrder: [] } },
+		])('$label', ({ overrides }) => {
+			expect(navigateToClosestTerminalTab(createMockSession(overrides))).toBeNull();
 		});
 
-		it('navigates to the only terminal tab', () => {
-			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
-				activeTabId: 'ai-1',
-				terminalTabs: [
-					{
-						id: 'term-1',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-				],
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'terminal', id: 'term-1' },
-				],
-			});
-
-			const result = navigateToClosestTerminalTab(session);
+		it.each([
+			{
+				label: 'navigates to the only terminal tab',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					terminalTabs: termTabs('term-1'),
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'terminal' as const, id: 'term-1' },
+					],
+				},
+				expectedId: 'term-1',
+				expectInputMode: 'terminal' as const,
+			},
+			{
+				label: 'navigates to the closest terminal tab when multiple exist',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1', 'ai-2', 'ai-3'),
+					activeTabId: 'ai-2',
+					terminalTabs: termTabs('term-1', 'term-2'),
+					unifiedTabOrder: [
+						{ type: 'terminal' as const, id: 'term-1' },
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'ai' as const, id: 'ai-2' },
+						{ type: 'ai' as const, id: 'ai-3' },
+						{ type: 'terminal' as const, id: 'term-2' },
+					],
+				},
+				expectedId: 'term-1',
+			},
+			{
+				label: 'cycles to next terminal tab when already on one',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					inputMode: 'terminal' as const,
+					activeTerminalTabId: 'term-1',
+					terminalTabs: termTabs('term-1', 'term-2'),
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'terminal' as const, id: 'term-1' },
+						{ type: 'terminal' as const, id: 'term-2' },
+					],
+				},
+				expectedId: 'term-2',
+			},
+			{
+				label: 'stays on current terminal tab when only one exists',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					inputMode: 'terminal' as const,
+					activeTerminalTabId: 'term-1',
+					terminalTabs: termTabs('term-1'),
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'terminal' as const, id: 'term-1' },
+					],
+				},
+				expectedId: 'term-1',
+			},
+			{
+				label: 'wraps around to first terminal tab from the last one',
+				overrides: {
+					aiTabs: makeAiTabs('ai-1'),
+					activeTabId: 'ai-1',
+					inputMode: 'terminal' as const,
+					activeTerminalTabId: 'term-2',
+					terminalTabs: termTabs('term-1', 'term-2'),
+					unifiedTabOrder: [
+						{ type: 'ai' as const, id: 'ai-1' },
+						{ type: 'terminal' as const, id: 'term-1' },
+						{ type: 'terminal' as const, id: 'term-2' },
+					],
+				},
+				expectedId: 'term-1',
+			},
+		])('$label', ({ overrides, expectedId, expectInputMode }) => {
+			const result = navigateToClosestTerminalTab(createMockSession(overrides));
 			expect(result).not.toBeNull();
 			expect(result!.type).toBe('terminal');
-			expect(result!.id).toBe('term-1');
-			expect(result!.session.inputMode).toBe('terminal');
-		});
-
-		it('navigates to the closest terminal tab when multiple exist', () => {
-			const session = createMockSession({
-				aiTabs: [
-					createMockTab({ id: 'ai-1' }),
-					createMockTab({ id: 'ai-2' }),
-					createMockTab({ id: 'ai-3' }),
-				],
-				activeTabId: 'ai-2',
-				terminalTabs: [
-					{
-						id: 'term-1',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-					{
-						id: 'term-2',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-				],
-				unifiedTabOrder: [
-					{ type: 'terminal', id: 'term-1' },
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'ai', id: 'ai-2' },
-					{ type: 'ai', id: 'ai-3' },
-					{ type: 'terminal', id: 'term-2' },
-				],
-			});
-
-			const result = navigateToClosestTerminalTab(session);
-			expect(result).not.toBeNull();
-			expect(result!.type).toBe('terminal');
-			// ai-2 is at index 2, term-1 is at index 0 (dist=2), term-2 is at index 4 (dist=2)
-			// Equal distance - first found wins (term-1)
-			expect(result!.id).toBe('term-1');
-		});
-
-		it('cycles to next terminal tab when already on one', () => {
-			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
-				activeTabId: 'ai-1',
-				inputMode: 'terminal',
-				activeTerminalTabId: 'term-1',
-				terminalTabs: [
-					{
-						id: 'term-1',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-					{
-						id: 'term-2',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-				],
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'terminal', id: 'term-1' },
-					{ type: 'terminal', id: 'term-2' },
-				],
-			});
-
-			const result = navigateToClosestTerminalTab(session);
-			expect(result).not.toBeNull();
-			expect(result!.type).toBe('terminal');
-			expect(result!.id).toBe('term-2');
-		});
-
-		it('stays on current terminal tab when only one exists', () => {
-			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
-				activeTabId: 'ai-1',
-				inputMode: 'terminal',
-				activeTerminalTabId: 'term-1',
-				terminalTabs: [
-					{
-						id: 'term-1',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-				],
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'terminal', id: 'term-1' },
-				],
-			});
-
-			const result = navigateToClosestTerminalTab(session);
-			expect(result).not.toBeNull();
-			expect(result!.type).toBe('terminal');
-			expect(result!.id).toBe('term-1');
-		});
-
-		it('wraps around to first terminal tab from the last one', () => {
-			const session = createMockSession({
-				aiTabs: [createMockTab({ id: 'ai-1' })],
-				activeTabId: 'ai-1',
-				inputMode: 'terminal',
-				activeTerminalTabId: 'term-2',
-				terminalTabs: [
-					{
-						id: 'term-1',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-					{
-						id: 'term-2',
-						name: null,
-						shellType: 'zsh',
-						pid: 0,
-						cwd: '/test',
-						createdAt: Date.now(),
-						state: 'idle',
-					},
-				],
-				unifiedTabOrder: [
-					{ type: 'ai', id: 'ai-1' },
-					{ type: 'terminal', id: 'term-1' },
-					{ type: 'terminal', id: 'term-2' },
-				],
-			});
-
-			const result = navigateToClosestTerminalTab(session);
-			expect(result).not.toBeNull();
-			expect(result!.type).toBe('terminal');
-			expect(result!.id).toBe('term-1');
-		});
-
-		it('returns null for empty session', () => {
-			const session = createMockSession({ unifiedTabOrder: [] });
-			expect(navigateToClosestTerminalTab(session)).toBeNull();
+			expect(result!.id).toBe(expectedId);
+			if (expectInputMode) expect(result!.session.inputMode).toBe(expectInputMode);
 		});
 	});
 
+	const unreadSession = (
+		id: string,
+		tabs: Array<Partial<AITab>>,
+		activeTabId = tabs[0]?.id ?? ''
+	): Session =>
+		createMockSession({
+			id,
+			aiTabs: tabs.map((t) => createMockTab({ hasUnread: false, ...t })),
+			activeTabId,
+		});
+
 	describe('findNextUnreadSession', () => {
-		it('returns jumped=true when another session has unread tabs', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: true })],
-					activeTabId: 'tab-b',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('b');
-		});
-
-		it('never jumps to a hidden consult tab, in this session or another', () => {
-			// The jump path reveals whatever it lands on, so stopping on a hidden
-			// cross-agent consult tab would open a conversation the user never asked
-			// for - the background consult would become a foreground tab.
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [
-						createMockTab({ id: 'tab-a', hasUnread: false }),
-						createMockTab({ id: 'consult-a', hasUnread: true, hidden: true }),
-					],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'consult-b', hasUnread: true, hidden: true })],
-					activeTabId: 'consult-b',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(false);
-			expect(result.targetTabId).toBeUndefined();
-		});
-
-		it('returns the first unread tab that differs from activeTabId', () => {
-			const sessions = [
-				createMockSession({ id: 'a', aiTabs: [], activeTabId: '' }),
-				createMockSession({
-					id: 'b',
-					aiTabs: [
-						createMockTab({ id: 'tab-b1', hasUnread: false }),
-						createMockTab({ id: 'tab-b2', hasUnread: true }),
-					],
-					activeTabId: 'tab-b1',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('b');
-			expect(result.targetTabId).toBe('tab-b2');
-		});
-
-		it('does not set targetTabId when the first unread tab is already active', () => {
-			const sessions = [
-				createMockSession({ id: 'a', aiTabs: [], activeTabId: '' }),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b1', hasUnread: true })],
-					activeTabId: 'tab-b1',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetTabId).toBeUndefined();
-		});
-
-		it('wraps around to find unread sessions before current', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: true })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: false })],
-					activeTabId: 'tab-b',
-				}),
-				createMockSession({
-					id: 'c',
-					aiTabs: [createMockTab({ id: 'tab-c', hasUnread: false })],
-					activeTabId: 'tab-c',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'c');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('a');
-		});
-
-		it('returns jumped=false when no other session has unread tabs and the only unread is the active tab', () => {
-			// Active tab with hasUnread is unusual but we tolerate it: the
-			// active tab is what the user is looking at, so we don't silently
-			// clear it and don't claim to have "jumped" anywhere.
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: true })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: false })],
-					activeTabId: 'tab-b',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(false);
-			expect(result.clearedCurrent).toBe(false);
-		});
-
-		it('jumps to a non-active unread tab within the current session before searching others', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [
-						createMockTab({ id: 'tab-a1', hasUnread: false }),
-						createMockTab({ id: 'tab-a2', hasUnread: true }),
-					],
-					activeTabId: 'tab-a1',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: true })],
-					activeTabId: 'tab-b',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('a');
-			expect(result.targetTabId).toBe('tab-a2');
-			expect(result.clearedCurrent).toBe(false);
-		});
-
-		it('reports clearedCurrent=true when moving to another session and current has unread', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: true })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: true })],
-					activeTabId: 'tab-b',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('b');
-			expect(result.clearedCurrent).toBe(true);
-		});
-
-		it('reports clearedCurrent=false when current session has no unread tabs', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(false);
-			expect(result.clearedCurrent).toBe(false);
-		});
-
-		it('jumps to session with draft tab (unsent input)', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: false, inputValue: 'draft text' })],
-					activeTabId: 'tab-b',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('b');
-		});
-
-		it('jumps to session with staged images (draft)', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [
-						createMockTab({
+		it.each([
+			{
+				label: 'returns jumped=true when another session has unread tabs',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a' }]),
+					unreadSession('b', [{ id: 'tab-b', hasUnread: true }]),
+				],
+				currentId: 'a',
+				expected: { jumped: true, targetSessionId: 'b' },
+			},
+			{
+				label: 'never jumps to a hidden consult tab, in this session or another',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a' }, { id: 'consult-a', hasUnread: true, hidden: true }]),
+					unreadSession('b', [{ id: 'consult-b', hasUnread: true, hidden: true }]),
+				],
+				currentId: 'a',
+				expected: { jumped: false, targetTabId: undefined },
+			},
+			{
+				label: 'returns the first unread tab that differs from activeTabId',
+				sessions: () => [
+					unreadSession('a', []),
+					unreadSession('b', [{ id: 'tab-b1' }, { id: 'tab-b2', hasUnread: true }]),
+				],
+				currentId: 'a',
+				expected: { jumped: true, targetSessionId: 'b', targetTabId: 'tab-b2' },
+			},
+			{
+				label: 'does not set targetTabId when the first unread tab is already active',
+				sessions: () => [
+					unreadSession('a', []),
+					unreadSession('b', [{ id: 'tab-b1', hasUnread: true }]),
+				],
+				currentId: 'a',
+				expected: { jumped: true, targetTabId: undefined },
+			},
+			{
+				label: 'wraps around to find unread sessions before current',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a', hasUnread: true }]),
+					unreadSession('b', [{ id: 'tab-b' }]),
+					unreadSession('c', [{ id: 'tab-c' }]),
+				],
+				currentId: 'c',
+				expected: { jumped: true, targetSessionId: 'a' },
+			},
+			{
+				label:
+					'returns jumped=false when no other session has unread tabs and the only unread is the active tab',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a', hasUnread: true }]),
+					unreadSession('b', [{ id: 'tab-b' }]),
+				],
+				currentId: 'a',
+				expected: { jumped: false, clearedCurrent: false },
+			},
+			{
+				label:
+					'jumps to a non-active unread tab within the current session before searching others',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a1' }, { id: 'tab-a2', hasUnread: true }]),
+					unreadSession('b', [{ id: 'tab-b', hasUnread: true }]),
+				],
+				currentId: 'a',
+				expected: {
+					jumped: true,
+					targetSessionId: 'a',
+					targetTabId: 'tab-a2',
+					clearedCurrent: false,
+				},
+			},
+			{
+				label: 'reports clearedCurrent=true when moving to another session and current has unread',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a', hasUnread: true }]),
+					unreadSession('b', [{ id: 'tab-b', hasUnread: true }]),
+				],
+				currentId: 'a',
+				expected: { jumped: true, targetSessionId: 'b', clearedCurrent: true },
+			},
+			{
+				label: 'reports clearedCurrent=false when current session has no unread tabs',
+				sessions: () => [unreadSession('a', [{ id: 'tab-a' }])],
+				currentId: 'a',
+				expected: { jumped: false, clearedCurrent: false },
+			},
+			{
+				label: 'jumps to session with draft tab (unsent input)',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a' }]),
+					unreadSession('b', [{ id: 'tab-b', inputValue: 'draft text' }]),
+				],
+				currentId: 'a',
+				expected: { jumped: true, targetSessionId: 'b' },
+			},
+			{
+				label: 'jumps to session with staged images (draft)',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a' }]),
+					unreadSession('b', [
+						{
 							id: 'tab-b',
-							hasUnread: false,
 							stagedImages: [{ name: 'img.png', data: 'base64data', mediaType: 'image/png' }],
-						}),
-					],
-					activeTabId: 'tab-b',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('b');
-		});
-
-		it('does not report clearedCurrent when the only draft tab is the active one', () => {
-			// The active tab's draft is what the user is composing - we don't
-			// jump anywhere and we don't clear unread/draft state.
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false, inputValue: 'wip' })],
-					activeTabId: 'tab-a',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(false);
-			expect(result.clearedCurrent).toBe(false);
-		});
-
-		it('jumps within the current session to a non-active draft tab', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [
-						createMockTab({ id: 'tab-a1', hasUnread: false }),
-						createMockTab({ id: 'tab-a2', hasUnread: false, inputValue: 'unsent text' }),
-					],
-					activeTabId: 'tab-a1',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'a');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('a');
-			expect(result.targetTabId).toBe('tab-a2');
-		});
-
-		it('prefers the next session in order over earlier ones', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: true })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: false })],
-					activeTabId: 'tab-b',
-				}),
-				createMockSession({
-					id: 'c',
-					aiTabs: [createMockTab({ id: 'tab-c', hasUnread: true })],
-					activeTabId: 'tab-c',
-				}),
-			];
-			const result = findNextUnreadSession(sessions, 'b');
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('c');
-		});
-
-		it('treats a tab with an active wizard as actionable and jumps to it', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: false })],
-					activeTabId: 'tab-b',
-				}),
-			];
-			const isWizardActive = (tabId: string) => tabId === 'tab-b';
-			const result = findNextUnreadSession(sessions, 'a', isWizardActive);
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('b');
-		});
-
-		it('jumps within the current session to a non-active wizard tab', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [
-						createMockTab({ id: 'tab-a1', hasUnread: false }),
-						createMockTab({ id: 'tab-a2', hasUnread: false }),
-					],
-					activeTabId: 'tab-a1',
-				}),
-			];
-			const isWizardActive = (tabId: string) => tabId === 'tab-a2';
-			const result = findNextUnreadSession(sessions, 'a', isWizardActive);
-			expect(result.jumped).toBe(true);
-			expect(result.targetSessionId).toBe('a');
-			expect(result.targetTabId).toBe('tab-a2');
-		});
-
-		it('does not jump when the only wizard tab is the active one', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-			];
-			const isWizardActive = (tabId: string) => tabId === 'tab-a';
-			const result = findNextUnreadSession(sessions, 'a', isWizardActive);
-			expect(result.jumped).toBe(false);
-			expect(result.clearedCurrent).toBe(false);
+						},
+					]),
+				],
+				currentId: 'a',
+				expected: { jumped: true, targetSessionId: 'b' },
+			},
+			{
+				label: 'does not report clearedCurrent when the only draft tab is the active one',
+				sessions: () => [unreadSession('a', [{ id: 'tab-a', inputValue: 'wip' }])],
+				currentId: 'a',
+				expected: { jumped: false, clearedCurrent: false },
+			},
+			{
+				label: 'jumps within the current session to a non-active draft tab',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a1' }, { id: 'tab-a2', inputValue: 'unsent text' }]),
+				],
+				currentId: 'a',
+				expected: { jumped: true, targetSessionId: 'a', targetTabId: 'tab-a2' },
+			},
+			{
+				label: 'prefers the next session in order over earlier ones',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a', hasUnread: true }]),
+					unreadSession('b', [{ id: 'tab-b' }]),
+					unreadSession('c', [{ id: 'tab-c', hasUnread: true }]),
+				],
+				currentId: 'b',
+				expected: { jumped: true, targetSessionId: 'c' },
+			},
+			{
+				label: 'treats a tab with an active wizard as actionable and jumps to it',
+				sessions: () => [
+					unreadSession('a', [{ id: 'tab-a' }]),
+					unreadSession('b', [{ id: 'tab-b' }]),
+				],
+				currentId: 'a',
+				wizardTabId: 'tab-b',
+				expected: { jumped: true, targetSessionId: 'b' },
+			},
+			{
+				label: 'jumps within the current session to a non-active wizard tab',
+				sessions: () => [unreadSession('a', [{ id: 'tab-a1' }, { id: 'tab-a2' }])],
+				currentId: 'a',
+				wizardTabId: 'tab-a2',
+				expected: { jumped: true, targetSessionId: 'a', targetTabId: 'tab-a2' },
+			},
+			{
+				label: 'does not jump when the only wizard tab is the active one',
+				sessions: () => [unreadSession('a', [{ id: 'tab-a' }])],
+				currentId: 'a',
+				wizardTabId: 'tab-a',
+				expected: { jumped: false, clearedCurrent: false },
+			},
+		])('$label', ({ sessions, currentId, wizardTabId, expected }) => {
+			const isWizardActive = wizardTabId ? (tabId: string) => tabId === wizardTabId : undefined;
+			const result = findNextUnreadSession(sessions(), currentId, isWizardActive);
+			expect(result.jumped).toBe(expected.jumped);
+			if ('targetSessionId' in expected)
+				expect(result.targetSessionId).toBe(expected.targetSessionId);
+			if ('targetTabId' in expected) expect(result.targetTabId).toBe(expected.targetTabId);
+			if ('clearedCurrent' in expected) expect(result.clearedCurrent).toBe(expected.clearedCurrent);
 		});
 	});
 
 	describe('findPreviousUnreadSession', () => {
 		it('walks sessions backwards, wrapping around', () => {
 			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: true })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: false })],
-					activeTabId: 'tab-b',
-				}),
-				createMockSession({
-					id: 'c',
-					aiTabs: [createMockTab({ id: 'tab-c', hasUnread: true })],
-					activeTabId: 'tab-c',
-				}),
+				unreadSession('a', [{ id: 'tab-a', hasUnread: true }]),
+				unreadSession('b', [{ id: 'tab-b' }]),
+				unreadSession('c', [{ id: 'tab-c', hasUnread: true }]),
 			];
-			// Forward from 'b' lands on 'c'; backward has to land on 'a'.
 			expect(findNextUnreadSession(sessions, 'b').targetSessionId).toBe('c');
 			expect(findPreviousUnreadSession(sessions, 'b').targetSessionId).toBe('a');
 		});
 
 		it('wraps backwards past index 0 without a negative index', () => {
 			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: true })],
-					activeTabId: 'tab-b',
-				}),
+				unreadSession('a', [{ id: 'tab-a' }]),
+				unreadSession('b', [{ id: 'tab-b', hasUnread: true }]),
 			];
 			const result = findPreviousUnreadSession(sessions, 'a');
 			expect(result.jumped).toBe(true);
@@ -6399,15 +5523,11 @@ describe('tabHelpers', () => {
 
 		it('picks the LAST actionable tab in the current session, mirroring next', () => {
 			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [
-						createMockTab({ id: 'tab-a1', hasUnread: true }),
-						createMockTab({ id: 'tab-a2', hasUnread: false }),
-						createMockTab({ id: 'tab-a3', hasUnread: true }),
-					],
-					activeTabId: 'tab-a2',
-				}),
+				unreadSession(
+					'a',
+					[{ id: 'tab-a1', hasUnread: true }, { id: 'tab-a2' }, { id: 'tab-a3', hasUnread: true }],
+					'tab-a2'
+				),
 			];
 			expect(findNextUnreadSession(sessions, 'a').targetTabId).toBe('tab-a1');
 			expect(findPreviousUnreadSession(sessions, 'a').targetTabId).toBe('tab-a3');
@@ -6415,15 +5535,11 @@ describe('tabHelpers', () => {
 
 		it('picks the last actionable tab of the target session', () => {
 			const sessions = [
-				createMockSession({ id: 'a', aiTabs: [], activeTabId: '' }),
-				createMockSession({
-					id: 'b',
-					aiTabs: [
-						createMockTab({ id: 'tab-b1', hasUnread: true }),
-						createMockTab({ id: 'tab-b2', hasUnread: true }),
-					],
-					activeTabId: 'tab-b1',
-				}),
+				unreadSession('a', []),
+				unreadSession('b', [
+					{ id: 'tab-b1', hasUnread: true },
+					{ id: 'tab-b2', hasUnread: true },
+				]),
 			];
 			const result = findPreviousUnreadSession(sessions, 'a');
 			expect(result.targetSessionId).toBe('b');
@@ -6431,45 +5547,20 @@ describe('tabHelpers', () => {
 		});
 
 		it('reports jumped=false when nothing is actionable', () => {
-			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-			];
-			const result = findPreviousUnreadSession(sessions, 'a');
+			const result = findPreviousUnreadSession([unreadSession('a', [{ id: 'tab-a' }])], 'a');
 			expect(result.jumped).toBe(false);
 			expect(result.clearedCurrent).toBe(false);
 		});
 
 		it('honors drafts and active wizards the same way the forward walk does', () => {
 			const sessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [createMockTab({ id: 'tab-a', hasUnread: false })],
-					activeTabId: 'tab-a',
-				}),
-				createMockSession({
-					id: 'b',
-					aiTabs: [createMockTab({ id: 'tab-b', hasUnread: false, inputValue: 'draft' })],
-					activeTabId: 'tab-b',
-				}),
+				unreadSession('a', [{ id: 'tab-a' }]),
+				unreadSession('b', [{ id: 'tab-b', inputValue: 'draft' }]),
 			];
 			expect(findPreviousUnreadSession(sessions, 'a').targetSessionId).toBe('b');
 
-			const wizardSessions = [
-				createMockSession({
-					id: 'a',
-					aiTabs: [
-						createMockTab({ id: 'tab-a1', hasUnread: false }),
-						createMockTab({ id: 'tab-a2', hasUnread: false }),
-					],
-					activeTabId: 'tab-a1',
-				}),
-			];
 			const result = findPreviousUnreadSession(
-				wizardSessions,
+				[unreadSession('a', [{ id: 'tab-a1' }, { id: 'tab-a2' }])],
 				'a',
 				(tabId: string) => tabId === 'tab-a2'
 			);
@@ -7119,31 +6210,27 @@ describe('tabHelpers', () => {
 	});
 
 	describe('toggleReadOnlyModeFields', () => {
-		it('toggles a non-read-only tab to readonly on both fields', () => {
-			expect(toggleReadOnlyModeFields({ readOnlyMode: false })).toEqual({
-				readOnlyMode: true,
-				permissionMode: 'readonly',
-			});
-		});
-
-		it('toggles a read-only tab back to full access on both fields', () => {
-			expect(toggleReadOnlyModeFields({ readOnlyMode: true })).toEqual({
-				readOnlyMode: false,
-				permissionMode: 'full',
-			});
-		});
-
-		it('treats an unset readOnlyMode as not-read-only', () => {
-			expect(toggleReadOnlyModeFields({})).toEqual({
-				readOnlyMode: true,
-				permissionMode: 'readonly',
-			});
+		it.each([
+			{
+				label: 'toggles a non-read-only tab to readonly on both fields',
+				input: { readOnlyMode: false },
+				expected: { readOnlyMode: true, permissionMode: 'readonly' },
+			},
+			{
+				label: 'toggles a read-only tab back to full access on both fields',
+				input: { readOnlyMode: true },
+				expected: { readOnlyMode: false, permissionMode: 'full' },
+			},
+			{
+				label: 'treats an unset readOnlyMode as not-read-only',
+				input: {},
+				expected: { readOnlyMode: true, permissionMode: 'readonly' },
+			},
+		])('$label', ({ input, expected }) => {
+			expect(toggleReadOnlyModeFields(input)).toEqual(expected);
 		});
 
 		it('keeps permissionMode coherent so resolveTabPermissionMode agrees after a toggle', () => {
-			// The invariant this fix protects: the toolbar pill and the spawn path
-			// both resolve through resolveTabPermissionMode, so after toggling a Full
-			// Access tab to read-only the pill can no longer keep saying "Full Access".
 			const afterOn = toggleReadOnlyModeFields({ readOnlyMode: false });
 			expect(resolveTabPermissionMode(afterOn)).toBe('readonly');
 			const afterOff = toggleReadOnlyModeFields(afterOn);

@@ -39,7 +39,9 @@ import type { CadenzaColor, CadenzaViewType } from '../../../shared/cadenza-type
 import { useCadenzaStore, type CadenzaView } from '../../stores/cadenzaStore';
 import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
 import { getBasename, getParentDir } from '../../../shared/formatters';
+import { openAgentFile, openAgentFileInMainWindow } from '../../services/openAgentFile';
 import { Markdown } from '../Markdown';
+import { DataviewSourceProvider } from '../Markdown/components/DataviewSourceContext';
 import { LocalImage } from '../Markdown/components/LocalImage';
 import { CadenzaBlocks } from './CadenzaBlocks';
 import { ConcertoHtmlPreview } from '../Concerto/ConcertoHtmlPreview';
@@ -93,16 +95,10 @@ function expandFile(view: CadenzaView, isHud: boolean): void {
 	if (isHud) {
 		// The HUD is a separate window with no in-app listeners; route to the main
 		// window through the preload bridge, which raises Maestro and opens the tab.
-		window.maestro?.process?.openCadenzaFileTab?.(view.sessionId, view.path);
+		openAgentFileInMainWindow(view.sessionId, view.path);
 		return;
 	}
-	// In-app: reuse the CLI/remote file-open path; useAppRemoteEventListeners
-	// switches to the agent and opens the file in a preview tab.
-	window.dispatchEvent(
-		new CustomEvent('maestro:openFileTab', {
-			detail: { sessionId: view.sessionId, filePath: view.path },
-		})
-	);
+	openAgentFile(view.sessionId, view.path);
 }
 
 /** Reply to the owning agent with a decision option's value (live prompt inject). */
@@ -297,7 +293,13 @@ const CadenzaCard = memo(function CadenzaCard({
 								className="px-3 pb-2.5 pt-0.5 select-text overflow-auto"
 								style={{ maxHeight: CONTENT_MAX_HEIGHT }}
 							>
-								<Markdown content={view.body} theme={theme} preset="chat" />
+								<DataviewSourceProvider
+									agentId={view.sessionId}
+									openFile={isHud ? openAgentFileInMainWindow : undefined}
+									scripts={!isHud}
+								>
+									<Markdown content={view.body} theme={theme} preset="chat" />
+								</DataviewSourceProvider>
 							</div>
 						)}
 
@@ -318,7 +320,13 @@ const CadenzaCard = memo(function CadenzaCard({
 							className="px-3 pb-2.5 pt-0.5 select-text overflow-auto"
 							style={{ maxHeight: CONTENT_MAX_HEIGHT }}
 						>
-							<CadenzaBlocks spec={view.body} theme={theme} />
+							<DataviewSourceProvider
+								agentId={view.sessionId}
+								openFile={isHud ? openAgentFileInMainWindow : undefined}
+								scripts={!isHud}
+							>
+								<CadenzaBlocks spec={view.body} theme={theme} />
+							</DataviewSourceProvider>
 						</div>
 					)}
 

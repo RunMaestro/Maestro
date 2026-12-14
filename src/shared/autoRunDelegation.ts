@@ -32,6 +32,39 @@ import { formatDurationHuman } from './duration';
 /** Main -> renderer push for one delegation's lifecycle. */
 export const AUTORUN_DELEGATION_CHANNEL = 'autorun:delegation';
 
+/** What a dispatch names as the destination of its completion. */
+export interface DispatchCompletionRequest {
+	/** `--notify-on-complete`: the agent to wake. */
+	notifyOnComplete?: string;
+	/** `--callback-tab`: the tab of that agent to wake. */
+	callbackTab?: string;
+	/** The agent whose shell ran the dispatch (`MAESTRO_CALLER_AGENT_ID`). */
+	callerAgentId?: string;
+}
+
+/**
+ * Whether a dispatch made inside an Auto Run task hands its result to the RUN.
+ *
+ * A plain dispatch does. So does `--notify-on-complete <the caller's own agent>`
+ * with no `--callback-tab`: a task turn has no tab of its own to wake, so that
+ * callback used to open a fresh tab that ran the result with no memory of the run,
+ * while the run itself never saw it. The flag is what the peer roster tells every
+ * agent to pass, so an agent inside a task passes it too. A `--callback-tab`, or
+ * another agent, names a destination of its own and keeps it.
+ *
+ * Main applies it too, so a CLI that predates the rule cannot route around it.
+ */
+export function dispatchReportsToAutoRun(request: DispatchCompletionRequest): boolean {
+	const notify = request.notifyOnComplete?.trim();
+	if (!notify) return true;
+	const caller = request.callerAgentId?.trim();
+	return !!caller && notify === caller && !request.callbackTab?.trim();
+}
+
+/** The refusal for `--callback-prompt` on a dispatch whose result goes to the run. */
+export const AUTORUN_CALLBACK_PROMPT_ERROR =
+	'--callback-prompt does not apply inside an Auto Run: the run receives the result in its next turn';
+
 /** How a delegation ended. `pending` is the only non-terminal state. */
 export type AutoRunDelegationStatus = 'pending' | 'completed' | 'failed' | 'timeout' | 'cancelled';
 
