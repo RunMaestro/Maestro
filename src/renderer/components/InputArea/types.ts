@@ -1,5 +1,8 @@
 import type React from 'react';
-import type { TabCompletionFilter, TabCompletionSuggestion } from '../../hooks';
+import type {
+	TabCompletionFilter,
+	TabCompletionSuggestion,
+} from '../../hooks/input/useTabCompletion';
 import type { MentionPickerItem, MentionCategory } from '../../hooks/input/useMentionPicker';
 import type { BatchRunState, Shortcut, Session, Theme, ThinkingMode } from '../../types';
 import type {
@@ -120,6 +123,7 @@ export interface InputAreaProps {
 	currentEffort?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	/** Re-run model discovery past the cache; omit to hide the dropdown's Refresh. */

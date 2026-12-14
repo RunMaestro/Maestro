@@ -1,21 +1,17 @@
-import { useState, useMemo, useRef, useEffect, useCallback, memo } from 'react';
-import { Search, Star, MessageSquare, Bot, Wrench, Brain, AlertTriangle } from 'lucide-react';
+import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import { Star, MessageSquare, Bot, Wrench, Brain, AlertTriangle } from 'lucide-react';
 import type { AITab, LogEntry, Shortcut, Theme } from '../types';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useListNavigation } from '../hooks';
+import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { useDebouncedValue } from '../hooks/utils/useThrottle';
 import { useFocusOnMount } from '../hooks/utils/useFocusAfterRender';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { EscCloseButton } from './ui/EscCloseButton';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { formatRelativeTime } from '../utils/formatters';
 import { visibleAiTabs } from '../utils/tabHelpers';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
-import {
-	searchTabsMessages,
-	flattenCrossTabMatches,
-	type CrossTabSearchMatch,
-} from '../utils/crossTabSearch';
+import { searchTabsMessages, flattenCrossTabMatches } from '../utils/crossTabSearch';
+import { SearchPaletteModal } from './ui/SearchPaletteModal';
+import { HighlightSnippet } from './ui/HighlightSnippet';
 
 export interface CrossTabSearchJumpTarget {
 	tabId: string;
@@ -70,31 +66,6 @@ function getSourceMeta(source: LogEntry['source']): SourceMeta {
 	}
 }
 
-/** Render a snippet with the matched span highlighted. */
-const Snippet = memo(function Snippet({
-	match,
-	theme,
-}: {
-	match: CrossTabSearchMatch;
-	theme: Theme;
-}) {
-	const [start, end] = match.range;
-	return (
-		<span className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
-			{match.truncatedStart && '…'}
-			{match.snippet.slice(0, start)}
-			<mark
-				className="rounded px-0.5"
-				style={{ backgroundColor: theme.colors.accentDim, color: theme.colors.textMain }}
-			>
-				{match.snippet.slice(start, end)}
-			</mark>
-			{match.snippet.slice(end)}
-			{match.truncatedEnd && '…'}
-		</span>
-	);
-});
-
 /**
  * Search message history across every open AI tab of the current agent
  * (Opt+Cmd+F). Cmd+F searches the tab you're looking at; this searches all of
@@ -118,7 +89,6 @@ export function CrossTabSearchModal({
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedRowRef = useRef<HTMLButtonElement>(null);
 
-	useModalLayer(MODAL_PRIORITIES.CROSS_TAB_SEARCH, "Search Messages (This Agent's Tabs)", onClose);
 	// Phone: full-screen, and the header sheds its chord hint and chip label so
 	// the close button stays on screen (it used to be pushed off the right edge,
 	// leaving no way out of the modal short of reloading the page).
@@ -183,81 +153,52 @@ export function CrossTabSearchModal({
 	// Running index across the grouped render, so keyboard and mouse agree.
 	let rowIndex = -1;
 
-	// Overlay geometry mirrors TabSwitcherModal: centered with p-8 (the 32px
-	// MODAL_VIEWPORT_PADDING its resizable box clamps to) and the same 700px
-	// box height, so both search entry points in the popover open at the same
-	// top Y instead of one hugging the top of the window.
 	return (
-		<div
-			className={
-				phone
-					? 'fixed inset-0 z-[9999] animate-in fade-in duration-100'
-					: 'fixed inset-0 modal-overlay flex items-center justify-center p-8 z-[9999] animate-in fade-in duration-100'
+		<SearchPaletteModal
+			theme={theme}
+			title="Search Messages (This Agent's Tabs)"
+			priority={MODAL_PRIORITIES.CROSS_TAB_SEARCH}
+			onClose={onClose}
+			width={720}
+			maxHeight="100%"
+			cardClassName={phone ? '' : 'h-[700px]'}
+			query={query}
+			onQueryChange={setQuery}
+			onInputKeyDown={onInputKeyDown}
+			placeholder={
+				regexMode ? 'Regex across all open tabs…' : 'Search messages across all open tabs…'
 			}
-		>
-			<div
-				role="dialog"
-				aria-modal="true"
-				aria-label="Search Messages (This Agent's Tabs)"
-				tabIndex={-1}
-				className={
-					phone
-						? 'h-full w-full flex flex-col outline-none select-none'
-						: 'modal-w-lg rounded-xl shadow-2xl border overflow-hidden flex flex-col h-[700px] max-h-full outline-none select-none'
-				}
-				style={{ backgroundColor: theme.colors.bgActivity, borderColor: theme.colors.border }}
-			>
-				{/* Search header */}
-				<div
-					className="p-4 border-b flex items-center gap-3"
-					style={{ borderColor: theme.colors.border }}
+			inputRef={inputRef}
+			inputClassName="flex-1 min-w-0 bg-transparent outline-none text-lg placeholder-opacity-50 select-text"
+			shortcut={shortcut}
+			hideShortcut={phone}
+			headerRight={
+				<button
+					onClick={() => setRegexMode((prev) => !prev)}
+					className="flex items-center justify-center gap-1.5 pl-1 pr-2 py-1 rounded border text-xs font-medium whitespace-nowrap transition-colors shrink-0"
+					style={{
+						borderColor: result.error ? theme.colors.error : theme.colors.accent,
+						backgroundColor: theme.colors.accent + '20',
+						color: theme.colors.accent,
+					}}
+					title={regexMode ? 'Switch to plain-text search' : 'Switch to regex search'}
+					aria-pressed={regexMode}
 				>
-					<Search className="w-5 h-5 shrink-0" style={{ color: theme.colors.textDim }} />
-					<input
-						ref={inputRef}
-						className="flex-1 min-w-0 bg-transparent outline-none text-lg placeholder-opacity-50 select-text"
-						placeholder={
-							regexMode ? 'Regex across all open tabs…' : 'Search messages across all open tabs…'
-						}
-						style={{ color: theme.colors.textMain }}
-						value={query}
-						onChange={(e) => setQuery(e.target.value)}
-						onKeyDown={onInputKeyDown}
-					/>
-					{/* Same chip as the in-tab Find bar so the two searches read as one family */}
-					<button
-						onClick={() => setRegexMode((prev) => !prev)}
-						className="flex items-center justify-center gap-1.5 pl-1 pr-2 py-1 rounded border text-xs font-medium whitespace-nowrap transition-colors shrink-0"
+					<span
+						className="px-1.5 py-0.5 rounded font-mono leading-none"
 						style={{
-							borderColor: result.error ? theme.colors.error : theme.colors.accent,
-							backgroundColor: theme.colors.accent + '20',
-							color: theme.colors.accent,
+							backgroundColor: theme.colors.accent,
+							color: theme.colors.accentForeground,
 						}}
-						title={regexMode ? 'Switch to plain-text search' : 'Switch to regex search'}
-						aria-pressed={regexMode}
 					>
-						<span
-							className="px-1.5 py-0.5 rounded font-mono leading-none"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
-						>
-							{regexMode ? '.*' : 'Aa'}
-						</span>
-						{!phone && <span>{regexMode ? 'Regex' : 'Plain Text'}</span>}
-					</button>
-					{shortcut && !phone && (
-						<span className="text-xs font-mono opacity-60" style={{ color: theme.colors.textDim }}>
-							{formatShortcutKeys(shortcut.keys)}
-						</span>
-					)}
-					<EscCloseButton theme={theme} onClose={onClose} />
-				</div>
-
-				{/* Summary strip */}
+						{regexMode ? '.*' : 'Aa'}
+					</span>
+					{!phone && <span>{regexMode ? 'Regex' : 'Plain Text'}</span>}
+				</button>
+			}
+			subHeader={
 				<div
-					className="px-4 py-2 border-b flex items-center gap-2 text-xs"
+					className="px-4 py-2 border-b flex items-center gap-2 text-xs shrink-0"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 				>
 					{result.error ? (
@@ -277,105 +218,10 @@ export function CrossTabSearchModal({
 					)}
 					<span className="ml-auto opacity-70">Searching {tabs.length} open tabs</span>
 				</div>
-
-				{/* Results */}
-				<div className="flex-1 overflow-y-auto scrollbar-thin">
-					{flat.length === 0 ? (
-						<div className="px-4 py-10 text-center text-sm" style={{ color: theme.colors.textDim }}>
-							{debouncedQuery.trim() && !result.error
-								? 'No matching messages'
-								: 'Type to search every open tab in this agent'}
-						</div>
-					) : (
-						result.tabs.map((tabResult) => (
-							<div key={tabResult.tabId}>
-								<div
-									className="sticky top-0 z-10 px-4 py-1.5 flex items-center gap-2 text-xs font-medium backdrop-blur"
-									style={{
-										backgroundColor: theme.colors.bgSidebar,
-										color: theme.colors.textMain,
-										borderBottom: `1px solid ${theme.colors.border}`,
-									}}
-								>
-									{tabResult.starred && (
-										<Star
-											className="w-3 h-3 shrink-0"
-											style={{ color: theme.colors.warning }}
-											fill="currentColor"
-										/>
-									)}
-									<span className="truncate">{tabResult.tabName}</span>
-									{tabResult.tabId === activeTabId && (
-										<span
-											className="px-1.5 py-0.5 rounded-full text-2xs leading-none"
-											style={{
-												backgroundColor: `${theme.colors.accent}20`,
-												color: theme.colors.accent,
-											}}
-										>
-											current
-										</span>
-									)}
-									<span className="ml-auto opacity-60">
-										{tabResult.totalMatches} {tabResult.totalMatches === 1 ? 'hit' : 'hits'}
-									</span>
-								</div>
-
-								{tabResult.matches.map((match) => {
-									rowIndex++;
-									const index = rowIndex;
-									const isSelected = index === selectedIndex;
-									const meta = getSourceMeta(match.source);
-									const toneColor =
-										meta.tone === 'accent'
-											? theme.colors.accent
-											: meta.tone === 'error'
-												? theme.colors.error
-												: meta.tone === 'main'
-													? theme.colors.textMain
-													: theme.colors.textDim;
-									return (
-										<button
-											key={match.logId}
-											ref={isSelected ? selectedRowRef : undefined}
-											onClick={() => handleSelect(index)}
-											onMouseEnter={() => setSelectedIndex(index)}
-											className="w-full text-left px-4 py-2 flex flex-col gap-1 transition-colors"
-											style={{
-												backgroundColor: isSelected ? `${theme.colors.accent}22` : 'transparent',
-												borderLeft: `2px solid ${isSelected ? theme.colors.accent : 'transparent'}`,
-											}}
-										>
-											<div className="flex items-center gap-2 text-2xs">
-												<meta.Icon className="w-3 h-3 shrink-0" style={{ color: toneColor }} />
-												<span style={{ color: toneColor }}>{meta.label}</span>
-												<span style={{ color: theme.colors.textDim, opacity: 0.7 }}>
-													{formatRelativeTime(match.timestamp)}
-												</span>
-												{match.matchCount > 1 && (
-													<span
-														className="px-1.5 py-0.5 rounded-full leading-none"
-														style={{
-															backgroundColor: `${theme.colors.accent}20`,
-															color: theme.colors.accent,
-														}}
-													>
-														{match.matchCount} matches
-													</span>
-												)}
-											</div>
-											<Snippet match={match} theme={theme} />
-										</button>
-									);
-								})}
-							</div>
-						))
-					)}
-				</div>
-
-				{/* Footer hints */}
+			}
+			paletteFooter={
 				<div
-					className="px-4 py-2 border-t flex items-center gap-4 text-xs-plus"
+					className="px-4 py-2 border-t flex items-center gap-4 text-xs-plus shrink-0"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
 					data-shortcut-hint=""
 				>
@@ -383,7 +229,108 @@ export function CrossTabSearchModal({
 					<span>↵ jump to message</span>
 					<span>{formatShortcutKeys(['Alt', 'Meta', 'r'])} regex</span>
 				</div>
+			}
+		>
+			{/* Results */}
+			<div className="flex-1 overflow-y-auto scrollbar-thin">
+				{flat.length === 0 ? (
+					<div className="px-4 py-10 text-center text-sm" style={{ color: theme.colors.textDim }}>
+						{debouncedQuery.trim() && !result.error
+							? 'No matching messages'
+							: 'Type to search every open tab in this agent'}
+					</div>
+				) : (
+					result.tabs.map((tabResult) => (
+						<div key={tabResult.tabId}>
+							<div
+								className="sticky top-0 z-10 px-4 py-1.5 flex items-center gap-2 text-xs font-medium backdrop-blur"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									color: theme.colors.textMain,
+									borderBottom: `1px solid ${theme.colors.border}`,
+								}}
+							>
+								{tabResult.starred && (
+									<Star
+										className="w-3 h-3 shrink-0"
+										style={{ color: theme.colors.warning }}
+										fill="currentColor"
+									/>
+								)}
+								<span className="truncate">{tabResult.tabName}</span>
+								{tabResult.tabId === activeTabId && (
+									<span
+										className="px-1.5 py-0.5 rounded-full text-2xs leading-none"
+										style={{
+											backgroundColor: `${theme.colors.accent}20`,
+											color: theme.colors.accent,
+										}}
+									>
+										current
+									</span>
+								)}
+								<span className="ml-auto opacity-60">
+									{tabResult.totalMatches} {tabResult.totalMatches === 1 ? 'hit' : 'hits'}
+								</span>
+							</div>
+
+							{tabResult.matches.map((match) => {
+								rowIndex++;
+								const index = rowIndex;
+								const isSelected = index === selectedIndex;
+								const meta = getSourceMeta(match.source);
+								const toneColor =
+									meta.tone === 'accent'
+										? theme.colors.accent
+										: meta.tone === 'error'
+											? theme.colors.error
+											: meta.tone === 'main'
+												? theme.colors.textMain
+												: theme.colors.textDim;
+								return (
+									<button
+										key={match.logId}
+										ref={isSelected ? selectedRowRef : undefined}
+										onClick={() => handleSelect(index)}
+										onMouseEnter={() => setSelectedIndex(index)}
+										className="w-full text-left px-4 py-2 flex flex-col gap-1 transition-colors"
+										style={{
+											backgroundColor: isSelected ? `${theme.colors.accent}22` : 'transparent',
+											borderLeft: `2px solid ${isSelected ? theme.colors.accent : 'transparent'}`,
+										}}
+									>
+										<div className="flex items-center gap-2 text-2xs">
+											<meta.Icon className="w-3 h-3 shrink-0" style={{ color: toneColor }} />
+											<span style={{ color: toneColor }}>{meta.label}</span>
+											<span style={{ color: theme.colors.textDim, opacity: 0.7 }}>
+												{formatRelativeTime(match.timestamp)}
+											</span>
+											{match.matchCount > 1 && (
+												<span
+													className="px-1.5 py-0.5 rounded-full leading-none"
+													style={{
+														backgroundColor: `${theme.colors.accent}20`,
+														color: theme.colors.accent,
+													}}
+												>
+													{match.matchCount} matches
+												</span>
+											)}
+										</div>
+										<HighlightSnippet
+											snippet={match.snippet}
+											range={match.range}
+											truncatedStart={match.truncatedStart}
+											truncatedEnd={match.truncatedEnd}
+											theme={theme}
+										/>
+									</button>
+								);
+							})}
+						</div>
+					))
+				)}
 			</div>
-		</div>
+		</SearchPaletteModal>
 	);
 }

@@ -512,6 +512,7 @@ describe('PROVIDER_OVERRIDE_KEYS', () => {
 				'customPath',
 				'customProviderPath',
 				'enableMaestroP',
+				'harnessControlMode',
 				'maestroPMode',
 				'maestroPPath',
 			].sort()
@@ -908,5 +909,17 @@ describe('providerOverridesFor', () => {
 		preview.customModel = 'edited';
 
 		expect(onCodex.providerOverrides?.['claude-code']?.customModel).toBe('opus');
+	});
+
+	it('parks harnessControlMode when switching from omp/antigravity to claude-code so native never leaks into Claude SDK', () => {
+		const ompAgent = makeAgent('omp', { harnessControlMode: 'native' });
+		const onClaude = switchAgentProvider(ompAgent, 'claude-code').agent;
+
+		expect(onClaude.harnessControlMode).toBeUndefined();
+		expect(onClaude.providerOverrides?.['omp']?.harnessControlMode).toBe('native');
+
+		const backOnOmp = switchAgentProvider(onClaude, 'omp').agent;
+		expect(backOnOmp.harnessControlMode).toBe('native');
+		expect(backOnOmp.providerOverrides?.['omp']).toBeUndefined();
 	});
 });

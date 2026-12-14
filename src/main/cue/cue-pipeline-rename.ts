@@ -30,7 +30,11 @@ import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
 import { realpathThroughAncestor } from '../../shared/pathUtils';
 import { withCueYamlLocks } from './config/cue-yaml-lock';
 import { resolveCueConfigPath } from './cue-yaml-loader';
-import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
+import {
+	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 import { loadPipelineLayout, savePipelineLayout } from './pipeline-layout-store';
 
 /** Longest a pipeline name may be. Long enough for a sentence-ish label, short
@@ -202,7 +206,11 @@ export async function renamePipelineOnDisk(
 			);
 			const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
 			try {
-				writeCueYamlAtomicSync(configPath, header + dumped);
+				// Refuse rather than overwrite a change another writer (or a
+				// maestro-cli process) landed between this read and this write.
+				guardedCueYamlWriteSync(projectRoot, raw, () =>
+					writeCueYamlAtomicSync(configPath, header + dumped)
+				);
 			} catch (err) {
 				rootFailures++;
 				warnings.push(`could not write ${configPath}: ${errText(err)}`);

@@ -10,6 +10,7 @@ import { WebServer, type WebServerOptions } from './WebServer';
 import { tunnelManager } from '../tunnel-manager';
 import { createRemoteHostStatusProvider } from './remote-host-status';
 import { logger } from '../utils/logger';
+import { rememberedLivePort } from './live-mode';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import type { ProcessManager } from '../process-manager';
 import type { SettingsStoreInterface as SettingsStore } from '../stores/types';
@@ -92,6 +93,8 @@ export interface WebServerFactoryDependencies {
 		prompt?: string,
 		sourceAgentId?: string
 	) => boolean;
+	/** Direct CUE engine status (enabled + leaseBlockedReason) - bypasses renderer IPC round-trip. */
+	getCueStatus?: () => { enabled: boolean; leaseBlockedReason: string | null };
 	/** Direct CUE graph-data snapshot - bypasses renderer IPC round-trip.
 	 *  Required by `setGetCueSubscriptionsCallback` to answer the CLI's
 	 *  `get_cue_subscriptions` message in-process instead of forwarding it
@@ -141,10 +144,14 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 	 * server that backs maestro-cli.
 	 */
 	return function createWebServer(options: WebServerOptions = {}): WebServer {
-		// Use custom port if enabled, otherwise 0 for random port assignment
+		// Use custom port if enabled, otherwise 0 for random port assignment.
+		// A Persistent Web Link binds the Live Mode port it held last time, so
+		// the whole URL survives a restart, not just the token. The loopback CLI
+		// server keeps a random port: it is not the link anyone bookmarked.
 		const useCustomPort = settingsStore.get('webInterfaceUseCustomPort', false);
 		const customPort = settingsStore.get('webInterfaceCustomPort', 8080);
-		const port = useCustomPort ? customPort : 0;
+		const persistentPort = options.lanAccess ? rememberedLivePort(settingsStore) : null;
+		const port = useCustomPort ? customPort : (persistentPort ?? 0);
 
 		// Determine security token: persistent or ephemeral
 		let securityToken: string | undefined;
@@ -240,12 +247,12 @@ export function createWebServerFactory(deps: WebServerFactoryDependencies) {
 
 		registerMarketplaceCallbacks(server, deps);
 
-		if (deps.getDebugPackageDeps) {
-			server.setGetDebugPackageDepsCallback(deps.getDebugPackageDeps);
-		}
-		if (deps.addGroupChatParticipant) {
-			server.setAddGroupChatParticipantCallback(deps.addGroupChatParticipant);
-		}
+		server.registerCallbacks({
+			...(deps.getDebugPackageDeps ? { getDebugPackageDeps: deps.getDebugPackageDeps } : {}),
+			...(deps.addGroupChatParticipant
+				? { addGroupChatParticipant: deps.addGroupChatParticipant }
+				: {}),
+		});
 
 		return server;
 	};

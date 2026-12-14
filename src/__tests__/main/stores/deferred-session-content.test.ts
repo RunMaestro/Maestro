@@ -126,6 +126,25 @@ describe('mergeDeferredSessionContent', () => {
 		expect(merged.deferredContent).toBeUndefined();
 	});
 
+	it('merges a deferred transcript in time order and caps activity before prompts (#2266)', () => {
+		const prompt = { id: 'u1', timestamp: 1, source: 'user' };
+		const reply = { id: 'r1', timestamp: 2, source: 'stdout' };
+		const activity = Array.from({ length: 100 }, (_, i) => ({
+			id: `t${i}`,
+			timestamp: 10 + i,
+			source: 'tool',
+		}));
+		const stored = storedAgent({ aiTabs: [{ id: 'tab-a', logs: [reply, ...activity] }] });
+		// A client that slept still holds the older prompt; it must land first.
+		const incoming = {
+			...projectWebSession(stored),
+			aiTabs: [{ id: 'tab-a', logs: [prompt] }],
+		};
+		const logs = mergeDeferredSessionContent(incoming, stored).aiTabs[0].logs;
+		expect(logs).toHaveLength(100);
+		expect(logs.slice(0, 3).map((l: { id: string }) => l.id)).toEqual(['u1', 'r1', 't2']);
+	});
+
 	it('drops a deferred tab another client closed instead of resurrecting it', () => {
 		const stored = storedAgent({
 			aiTabs: [{ id: 'tab-a', logs: [{ id: 'a1' }] }],
@@ -181,6 +200,23 @@ describe('keepHostTabLogs', () => {
 		expect(keep([], [card('running')], [card('running')])).toEqual([]);
 	});
 
+	it('allows initial transcript hydration for a bound external session with empty host logs', () => {
+		const hydrated = [row('ext-1', 100), row('ext-2', 200)];
+		const incoming = {
+			id: 'a',
+			aiTabs: [{ id: 't1', agentSessionId: 'agy-123', logs: hydrated }],
+		} as StoredSession;
+		const stored = {
+			id: 'a',
+			aiTabs: [{ id: 't1', agentSessionId: 'agy-123', logs: [] }],
+		} as StoredSession;
+		const baseline = {
+			id: 'a',
+			aiTabs: [{ id: 't1', agentSessionId: 'agy-123', logs: [] }],
+		} as StoredSession;
+		expect((keepHostTabLogs(incoming, stored, baseline) as any).aiTabs[0].logs).toEqual(hydrated);
+	});
+
 	it('keeps the host copy of a card this browser did not change', () => {
 		expect(
 			keep(
@@ -218,5 +254,79 @@ describe('keepHostTabLogs', () => {
 		expect(
 			keep([row('h1', 100), row('h2', 300)], [row('h1', 100), row('h2', 300)], [row('h2', 300)])
 		).toEqual([row('h2', 300)]);
+	});
+
+	it('passes through sparse snoozed AI entries omitting tab without crashing or synthesizing tab', () => {
+		const stored = storedAgent({
+			aiTabs: [{ id: 'tab-a', logs: [row('a1', 100)] }],
+			snoozedTabs: [
+				{
+					id: 'snz-1',
+					type: 'ai',
+					wakeAt: 1000,
+					tab: { id: 'tab-s', logs: [row('s1', 50)] },
+				},
+			],
+		});
+		const incoming: StoredSession = {
+			id: stored.id,
+			aiTabs: [
+				{
+					id: 'tab-a',
+					logs: [row('a1', 100), card('done')],
+					__sparseRow: true,
+				},
+			],
+			snoozedTabs: [
+				{
+					id: 'snz-1',
+					type: 'ai',
+					wakeAt: 2000,
+					__sparseRow: true,
+				},
+			],
+		};
+		const baseline: StoredSession = {
+			id: stored.id,
+			aiTabs: [{ id: 'tab-a', logs: [row('a1', 100)], __sparseRow: true }],
+			snoozedTabs: [{ id: 'snz-1', type: 'ai', wakeAt: 1000, __sparseRow: true }],
+		};
+
+		const kept = keepHostTabLogs(incoming, stored, baseline);
+		expect(kept.snoozedTabs).toEqual([
+			{
+				id: 'snz-1',
+				type: 'ai',
+				wakeAt: 2000,
+				__sparseRow: true,
+			},
+		]);
+		expect('tab' in kept.snoozedTabs[0]).toBe(false);
+		expect(kept.aiTabs[0].logs).toEqual([row('a1', 100), card('done')]);
+	});
+
+	it('falls back to stored agentSessionId for sparse tab deltas importing initial transcripts while honoring explicit null', () => {
+		const stored = storedAgent({
+			aiTabs: [{ id: 'tab-a', agentSessionId: 'cli-bound-1', logs: [] }],
+		});
+		const imported = [row('imp-1', 100), row('imp-2', 200)];
+
+		// Sparse delta omits agentSessionId -> falls back to stored tab's agentSessionId.
+		const sparseOmitted: StoredSession = {
+			id: stored.id,
+			aiTabs: [{ id: 'tab-a', logs: imported, __sparseRow: true }],
+		};
+		const sparseBaseline: StoredSession = {
+			id: stored.id,
+			aiTabs: [{ id: 'tab-a', logs: [], __sparseRow: true }],
+		};
+		expect(keepHostTabLogs(sparseOmitted, stored, sparseBaseline).aiTabs[0].logs).toEqual(imported);
+
+		// Sparse delta explicitly sends agentSessionId: null -> honored (no fallback to stored binding).
+		const sparseExplicitNull: StoredSession = {
+			id: stored.id,
+			aiTabs: [{ id: 'tab-a', agentSessionId: null, logs: imported, __sparseRow: true }],
+		};
+		expect(keepHostTabLogs(sparseExplicitNull, stored, sparseBaseline).aiTabs[0].logs).toEqual([]);
 	});
 });

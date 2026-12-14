@@ -1,4 +1,4 @@
-<!-- Verified 2026-08-27 against origin/rc (53a448cf5) -->
+<!-- Verified 2026-12-09 against origin/rc (0a0ea84b06) -->
 
 # Deduplication Tracker
 
@@ -8,12 +8,12 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 
 > **Note:** This `agent-guides` branch does not include the underlying `SCAN-*.md` evidence files (they live on the companion `docs/codebase-dedup-guides` branch). The tracker below references them by name for cross-reference; counts here were grep-verified as of the "Refreshed" date at the top. To re-verify against current code, grep the patterns described in each finding.
 
-**Status markers (as of 2026-08-27 verification against rc 53a448cf5):**
+**Status markers (as of 2026-12-09 verification against rc 0a0ea84b06):**
 
-- This is a spot-check refresh, not a full re-scan of every count. Findings below that still quote April 2026 counts should be re-grepped before treating those numbers as current.
+- This is a targeted refresh of P0, P1, and the formatter group (#12, #22-#24), not a full re-scan of P2/P3. P2/P3 findings that still quote April 2026 counts should be re-grepped before treating those numbers as current.
 - Component decomposition PARTIALLY RESOLVED: `MainPanel/`, `TabBar/`, `FilePreview/`, `AutoRun/`, `NewInstanceModal/`, `CueModal/` all exist as decomposed directories. Over-800-line files have grown since April: `AutoRun/AutoRun.tsx` (1,064), `NewInstanceModal/NewInstanceModal.tsx` (1,250), `FilePreview/FilePreview.tsx` (2,622). `DocumentGraphView.tsx` is 2,239.
-- **Canonical duration engine now exists:** `src/shared/duration.ts` (`humanizeDuration` plus presets). Re-exported from `src/shared/formatters.ts`. Do not add another unit ladder. `ThinkingStatusPill` still has a local `formatTime` seconds ladder on `rc`. Open PR: [#1446](https://github.com/RunMaestro/Maestro/pull/1446) (`refactor/thinking-status-duration`).
-- **Canonical `formatTimestamp` now exists** at `src/shared/formatters.ts`. Finding #23 is no longer "create a canonical". Remaining work is deleting local wrappers that already call it, or that still hand-roll a relative ladder (`ParticipantCard` on `rc`). Open PR: [#1445](https://github.com/RunMaestro/Maestro/pull/1445) (`refactor/dedup-format-time`).
+- **Canonical duration engine now exists:** `src/shared/duration.ts` (`humanizeDuration` plus presets). Re-exported from `src/shared/formatters.ts`. Do not add another unit ladder. PR #1446 (`refactor/thinking-status-duration`) merged: `ThinkingStatusPill.tsx` now uses `formatElapsedTicker` from `src/shared/duration.ts` with no local `formatTime` ladder remaining.
+- **Canonical `formatTimestamp` now exists** at `src/shared/formatters.ts`. Finding #23 is no longer "create a canonical". PR #1445 (`refactor/dedup-format-time`) merged: `ParticipantCard.tsx` and `HistoryEntryItem.tsx` now use `formatTimestamp` / `formatRelativeTime` from `src/shared/formatters.ts`. Remaining work is deleting the 6 local wrappers listed in #23 (the 3 other local formats there are intentional).
 - **Shared hooks that now exist in rc:**
   - `useModalLayer` at `src/renderer/hooks/ui/useModalLayer.ts`
   - `useActiveSession` at `src/renderer/hooks/session/useActiveSession.ts`
@@ -27,7 +27,7 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **Shared widget library now exists** (`src/renderer/components/widgets/`). Full reference: [WIDGET-LIBRARY.md](WIDGET-LIBRARY.md).
 - **Shared UI primitives that now exist** (April said missing): `GhostIconButton`, `Spinner`, `EmptyStatePlaceholder` in `src/renderer/components/ui/`. There is still no component named exactly `EmptyState`.
 - **Test helpers that now exist:** `src/__tests__/helpers/` (`mockSession`, `mockTheme`, `mockTab`, `resetStores`, and others). Finding #9 is no longer "create the folder".
-- **STILL missing / still open:** unified `SpecCommandManager` base (speckit and openspec managers still separate); dedicated `spawnGroupChatAgent.ts` helper (no file by that name). `tabHelpers.ts` is still a single 3,363-line file on `rc`. Open PR: [#1444](https://github.com/RunMaestro/Maestro/pull/1444) (`refactor/split-tab-helpers`).
+- **Resolved since August / still open:** `src/main/group-chat/spawnGroupChatAgent.ts` now exists and backs `desktop-engine.ts` and `consult-runner.ts`. `tabHelpers.ts` has been split into `src/renderer/utils/tabHelpers/` (`index.ts`, `focusFields.ts`, `groupFocus.ts`) (#1444 merged). `src/main/spec-command-manager.ts` (`createSpecCommandManager`) now provides the shared manager base for SpecKit and OpenSpec, and PR #2284 (`0a0ea84b06`) unified the settings panel onto `SpecCommandsPanel.tsx`; the IPC handlers, renderer services, prompts, and manager refresh wrappers remain separate (see #13).
 
 ## Priority Legend
 
@@ -40,7 +40,7 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 
 ## P0 - Bugs / Dead Code
 
-### 1. Dead Component Files (7 files, 0 production imports)
+### 1. Dead Component Files (RESOLVED 2026-12-09)
 
 - **Evidence:** SCAN-DEADCODE.md, "Dead Component Files"
 - **Count:** 7 component files with zero non-test imports
@@ -48,93 +48,93 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **REMOVE:** `AgentSessionsModal.tsx`, `GitWorktreeSection.tsx`, `GroupChatParticipants.tsx`, `MergeProgressModal.tsx`, `ShortcutEditor.tsx`, `SummarizeProgressModal.tsx`, `ThemePicker.tsx`
 - **2026-08-26:** Six of the seven files are gone. `AgentSessionsModal.tsx` is still on disk; no production file imports that component (the modal store still has an `agentSessions` slot). Re-grep before deleting: the store surface may still be wired.
 - **2026-09-03:** `AgentSessionsModal.tsx` removed on branch `refactor/remove-dead-components`. The `agentSessions` modal store slot is unaffected - it still backs `AgentSessionsBrowser.tsx`, which is what actually renders when that modal state is open; `AgentSessionsModal.tsx` had been fully superseded and orphaned. Same pass also found and removed three more zero-production-reference components not on this original list: `QRCode.tsx`, `RetryCountdownBanner.tsx` (superseded by `RetryStatusCard.tsx`), and `ScrollArea.tsx` (never adopted; codebase uses plain Tailwind `overflow-auto`). All 4 removals verified via full-repo grep (no dynamic imports, no barrel re-exports, no string references) plus tsc/ESLint/full test suite passing unchanged.
+- **RESOLVED 2026-12-09:** Verified on `origin/rc` (`0a0ea84b06`): all 7 original files and all 3 additional components (`QRCode.tsx`, `RetryCountdownBanner.tsx`, `ScrollArea.tsx`) are absent from `src/`.
 - **Estimated savings:** ~7 files deleted entirely (all 7 now confirmed gone), plus 3 additional dead components found beyond the original scan
 
-### 2. Dead Store Selectors (53 exports across 9 store files)
+### 2. Dead Store Selectors (12 exports across 2 store files; down from 53)
 
 - **Evidence:** SCAN-DEADCODE.md, "Dead Store Selectors"
-- **Count:** 53 exported selectors/helpers with zero external references
+- **Count (2026-12-09):** 12 exports with 0 non-test external references across `settingsStore.ts` (8 of 17 exports, mostly types plus `getSettingsState`/`getSettingsActions` and 4 AutoRun/preview helpers) and `tabStore.ts` (4 of 5 exports, all types: `TerminalCloseReason`, `TabStoreState`, `TabStoreActions`, `TabStore`). Of the 31 named exports across the other 8 store files, 28 have been removed and 3 are now used (`selectModalOpen`, `selectConfig`, `selectIsAnySessionBusy`).
 - **KEEP:** Store files themselves (still contain used exports)
-- **REMOVE:** 53 specific exports: `selectAvailableAgents`, `selectAgentsDetected`, `getAgentState`, `getAgentActions` (agentStore); `selectStoppingBatchSessionIds`, `selectBatchRunState`, `getBatchActions` (batchStore); `getFileExplorerState`, `getFileExplorerActions` (fileExplorerStore); `getGroupChatState`, `getGroupChatActions` (groupChatStore); `selectModalOpen`, `selectModal` (modalStore); `selectToasts`, `selectToastCount`, `selectConfig`, `resetToastIdCounter`, `getNotificationState`, `getNotificationActions` (notificationStore); `selectIsAnyOperationInProgress`, `getOperationState`, `getOperationActions` (operationStore); `selectBookmarkedSessions`, `selectSessionsByGroup`, `selectUngroupedSessions`, `selectGroupById`, `selectSessionCount`, `selectIsReady`, `selectIsAnySessionBusy`, `getSessionState`, `getSessionActions` (sessionStore); 11 exports from settingsStore; 11 exports from tabStore
-- **Estimated savings:** ~200 lines across 9 files
+- **REMOVE:** Remaining unused value exports in `settingsStore.ts` (`getSettingsState`, `getSettingsActions`, etc., after checking test usage)
+- **Estimated savings:** ~40 lines across 2 files (down from ~200 lines across 9 files)
 
-### 3. Dead Shared Utility Exports (43 exports across 18 files)
+### 3. Dead Shared Utility Exports (2 of 22 named exports + `cli-activity.ts` remain; down from 43)
 
 - **Evidence:** SCAN-DEADCODE.md, "Dead Shared Utils"
-- **Count:** 43 exported types/functions/constants with zero external imports
+- **Count (2026-12-09):** Of the 22 exported symbols listed below (excluding `ParsedSynopsis` in `src/shared/synopsis.ts:22`, which is a non-exported interface), 16 are removed, 4 are now used externally (`CliServerInfo`, `TemplateSessionInfo`, `AGENT_DISPLAY_NAMES`, `BETA_AGENTS`), and 2 remain unreferenced outside their own file (`PipelineNodeType` in `src/shared/cue-pipeline-types.ts`, `SshRemoteStatus` in `src/shared/types.ts`). `src/shared/cli-activity.ts` also still exists.
 - **KEEP:** Files that still have used exports
 - **NOTE (re-vetted 2026-03-28):** `ORPHANED_SESSION_ID` removed from this list - it IS used in `main/ipc/handlers/history.ts:18`
-- **DE-EXPORT (keep internal), not remove:** `AGENT_DISPLAY_NAMES` and `BETA_AGENTS` in `src/shared/agentMetadata.ts` are consumed inside the file itself by `getAgentDisplayName()` (line 32) and `isBetaAgent()` (line 73). External callers should go through the wrapper functions. Drop the `export` keyword on these two constants but leave the values in place. `SHARED-UTILS.md` documents them as internal-only.
-- **REMOVE:** 41 other exports including all of `cli-activity.ts` exports; `CliServerInfo`; `DebateConfig`, `PipelineNodePosition`, `PipelineNodeType`, `PipelineViewport` (cue-pipeline-types); `buildFocusDeepLink`; 6 gitUtils exports; `DEFAULT_PAGINATION`; `shouldLogLevel`; 6 maestro-paths exports; `PlaybookSource`; `parseVersion`; `PerformanceLogger`, `createNoOpMetrics`; 3 symphony-constants exports; `SymphonyLabel`, `SymphonyErrorType`; `ParsedSynopsis`, `isNothingToReport`; `TemplateSessionInfo`; `WalkTreeOptions`, `walkTree`, `PartitionedPaths`; `SshRemoteStatus`
-- **Estimated savings:** ~290 lines across 18 files
+- **REMOVE:** Remaining unreferenced exports (`PipelineNodeType`, `SshRemoteStatus`, and any unused `cli-activity.ts` exports)
+- **Estimated savings:** ~40 lines (down from ~290 lines across 18 files)
 
-### 4. Dead Main Process Exports (75 exports across 35 files)
+### 4. Dead Main Process Exports (3 of 22 named exports remain; down from 75)
 
 - **Evidence:** SCAN-DEADCODE.md, "Dead Main Process Exports"
-- **Count:** 75 exported functions/constants/types with zero external references
+- **Count (2026-12-09):** Of the 22 named exports listed in the original finding, 13 are removed, 6 are now used externally (`detectSessionNotFoundError`, `sanitizeDisplayName`, `registerAllHandlers`, `setupProcessListeners`, `initializeSessionStorages`, `needsWindowsShell`), and 3 remain unreferenced outside their own file (`extractPendingTasks` in `src/main/cue/cue-task-scanner.ts`, `getShellCommand` in `src/main/utils/shellDetector.ts`, `buildRemoteCommand` in `src/shared/maestro-lib/launch/ssh-command-builder.ts`). (Grouped module counts like `cue-db` or `cliDetection` were not re-scanned.)
 - **KEEP:** Files that still have used exports
-- **REMOVE:** 75 exports across 35 files including: `DEBUG_GROUP_CHAT`, `debugLogLazy` (constants); 3 cue-db exports; 2 cue-heartbeat exports; `DEFAULT_FILE_DEBOUNCE_MS`; `extractPendingTasks`; 2 cue-types exports; `sanitizeText`; 5 group-chat-agent exports; `getCustomShellPath`; 2 group-chat-log exports; 3 group-chat-moderator exports; 5 group-chat-router exports; `getGroupChatsDir`; 2 output-buffer exports; 2 output-parser exports; `detectSessionNotFoundError`; `getAutoRunWatcherCount`; `sanitizeDisplayName`; `getDocumentGraphWatcherCount`; `registerAllHandlers`; 6 notification handler exports; `isValidToolType`; 2 parser index exports; `setupProcessListeners`; `getMigrations`; `initializeSessionStorages`; `findSshRemoteById` (stores/utils); 5 cliDetection exports; `needsWindowsShell`; 4 ipcHandler exports; `stopMemoryMonitoring`; `shellEscapeArgs`; `getShellCommand`; `buildRemoteCommand`; 2 ssh-config-parser exports; 2 statsCache exports; 2 terminalFilter exports; 2 wslDetector exports; 2 wakatime-manager exports
-- **Estimated savings:** ~500 lines across 35 files
+- **REMOVE:** Remaining unreferenced exports (`extractPendingTasks`, `getShellCommand`, `buildRemoteCommand`) plus any unreferenced exports in the remaining un-grepped modules
+- **Estimated savings:** ~60+ lines (down from ~500 lines across 35 files)
 
-### 5. Duplicate Interface with Self-Conflict (AgentCapabilities has 2 defs in same file)
+### 5. Duplicate Interface with Self-Conflict (RESOLVED 2026-12-09)
 
 - **Evidence:** SCAN-TYPES.md, "AgentCapabilities (6 definitions)"
-- **Count:** `renderer/global.d.ts` defines `AgentCapabilities` twice (lines 63 and 106)
-- **KEEP:** One definition in `renderer/global.d.ts`, canonical in `shared/types.ts` or `main/agents/capabilities.ts`
-- **REMOVE:** The duplicate definition within the same file, plus 4 other redundant definitions
-- **Estimated savings:** ~50 lines, eliminates potential type-shadowing bug
+- **RESOLVED 2026-12-09:** Verified on `origin/rc` (`0a0ea84b06`): `src/shared/types.ts:105` is the sole `AgentCapabilities` interface definition. `src/renderer/global.d.ts:145` now uses a single type import alias (`type AgentCapabilities = import('../shared/types').AgentCapabilities;`), eliminating both the duplicate definition in `global.d.ts` and the other redundant definitions.
+- **KEEP:** `src/shared/types.ts:105`
+- **Estimated savings:** ~50 lines (already realized)
 
 ---
 
 ## P1 - High Impact
 
-### 6. setSessions Prop-Drilling (463 calls, 68+ files)
+### 6. setSessions Prop-Drilling (520 matches, 101 files)
 
 - **Evidence:** SCAN-STATE.md, "setSessions calls"; SCAN-BLOCKS.md, "setSessions Calls by File"
-- **Count:** 463 `setSessions` calls across 68+ production files; 14+ prop-drilling sites passing `setSessions` as a function prop
+- **Count (2026-12-09):** 520 `setSessions` matches across 101 non-test files (up from 463 across 68+ files; includes direct store usage as well as prop-drilling sites)
 - **KEEP:** `sessionStore.ts` definition and direct store usage
-- **Consolidate:** Replace prop-drilling with direct `useSessionStore()` access. Top offenders: `useTabHandlers.ts` (68), `useWizardHandlers.ts` (25), `App.tsx` (22), `useInputProcessing.ts` (18), `useFileTreeManagement.ts` (18), `useRemoteIntegration.ts` (17)
+- **Consolidate:** Replace remaining prop-drilling with direct `useSessionStore()` access. Top offenders in original scan: `useTabHandlers.ts` (68), `useWizardHandlers.ts` (25), `App.tsx` (22), `useInputProcessing.ts` (18), `useFileTreeManagement.ts` (18), `useRemoteIntegration.ts` (17)
 - **Estimated savings:** ~200 lines of prop-passing interfaces/boilerplate
 
-### 7. Nested aiTabs.map/filter Duplication (82 calls, 25 files)
+### 7. Nested aiTabs.map/filter Duplication (161 matches, 74 files)
 
 - **Evidence:** SCAN-BLOCKS.md, "Nested aiTabs.map Calls"
-- **Count:** 82 `aiTabs.map`/`aiTabs.filter` calls nested inside `setSessions` updaters across 25 files
+- **Count (2026-12-09):** 161 `aiTabs.map`/`aiTabs.filter` matches across 74 non-test files (up from 82 across 25 files)
 - **KEEP:** `sessionStore.ts` as canonical location for session update helpers
-- **Consolidate:** Extract `updateAiTab(sessionId, tabId, updater)` and `updateActiveAiTab(sessionId, updater)` helpers into `sessionStore.ts`. Top offenders: `useWizardHandlers.ts` (12), `useInputProcessing.ts` (10), `useTabHandlers.ts` (8), `useAgentListeners.ts` (8), `useInterruptHandler.ts` (6), `useBatchedSessionUpdates.ts` (5)
+- **Consolidate:** Migrate the remaining callers to `updateAiTab()` (already exported at `src/renderer/stores/sessionStore.ts:508`), and extract `updateActiveAiTab(sessionId, updater)` if still needed. Top offenders in original scan: `useWizardHandlers.ts` (12), `useInputProcessing.ts` (10), `useTabHandlers.ts` (8), `useAgentListeners.ts` (8), `useInterruptHandler.ts` (6), `useBatchedSessionUpdates.ts` (5)
 - **Estimated savings:** ~400 lines of nested map boilerplate
 
-### 8. Modal registerLayer/unregisterLayer Boilerplate (53 files)
+### 8. Modal registerLayer/unregisterLayer Boilerplate (11 calls in 8 files on rc; 9 in 6 overlays after #2285)
 
 - **Evidence:** SCAN-BLOCKS.md, "registerLayer/unregisterLayer by File"
-- **Count:** 53 files with manual `registerLayer`/`unregisterLayer` boilerplate; `useModalLayer.ts` hook exists but only 1-2 files use it
-- **KEEP:** `renderer/hooks/ui/useModalLayer.ts` (existing hook)
-- **Consolidate:** Migrate all 50+ files to use `useModalLayer` hook instead of manual `registerLayer`/`unregisterLayer` pairs. Worst offender: `DocumentGraphView.tsx` (17 calls)
-- **Estimated savings:** ~200 lines (4 lines per file x 50 files)
+- **Count (2026-12-09):** `useModalLayer` is now used in 79 non-test files (163 matches). On `rc`, 11 manual `registerLayer(` calls remain across 8 non-test files (excluding `useModalLayer.ts` and the JSDoc example in `LayerStackContext.tsx`): `DocumentGraphView.tsx` (4), `useFileTreeFilter.ts` (1), `FilePreview.tsx` (1), `LightboxModal.tsx` (1), `MemoryViewer.tsx` (1), `TerminalSearchBar.tsx` (1), `WorktreeConfigModal.tsx` (1), and `useOutputSearchLayer.ts` (1).
+- **PR #2285 (merged into `main`, not yet on `rc`):** Migrates `WorktreeConfigModal.tsx` and `MemoryViewer.tsx` onto `useModalLayer`, leaving 9 manual `registerLayer(` calls in 6 files, all `type: 'overlay'`, which `useModalLayer` does not cover.
+- **KEEP:** `renderer/hooks/ui/useModalLayer.ts` (existing hook for modal layers)
+- **Consolidate:** Only the 9 overlay-specific layer registrations in 6 files remain outside `useModalLayer` once #2285 reaches `rc`; the 50-file modal migration is otherwise complete.
+- **Estimated savings:** ~10 lines (remaining modal migration in #2285; ~200 lines already realized)
 
-### 9. Test Mock Factories - createMockSession (66 definitions)
+### 9. Test Mock Factories - createMockSession (28 remaining definitions; down from 66)
 
 - **Evidence:** SCAN-MOCKS.md, "createMockSession definitions"
-- **Count:** 66 separate `createMockSession` factory definitions across 66 test files
-- **KEEP:** Create shared `src/__tests__/helpers/mockSession.ts`
-- **REMOVE:** 66 local definitions, replace with imports from shared helper
-- **Estimated savings:** ~660 lines (avg ~10 lines each)
+- **Count (2026-12-09):** 28 local `createMockSession` definitions across 28 test files remain outside `src/__tests__/helpers/mockSession.ts` (down from 66)
+- **KEEP:** Shared `src/__tests__/helpers/mockSession.ts`
+- **REMOVE:** Remaining 28 local definitions, replace with imports from shared helper
+- **Estimated savings:** ~280 lines (down from ~660 lines)
 
-### 10. Test Mock Factories - createMockTheme + mockTheme (97 definitions)
+### 10. Test Mock Factories - createMockTheme + mockTheme (2 remaining fixture definitions; down from 154)
 
 - **Evidence:** SCAN-MOCKS.md, "createMockTheme definitions" (31) + "mockTheme object definitions" (66)
-- **Count:** 35 `createMockTheme` functions (was 31) + 119 `mockTheme` inline objects (was 66) = 154 total (was 97, REGRESSION)
-- **KEEP:** Create shared `src/__tests__/helpers/mockTheme.ts`
-- **REMOVE:** 97 local definitions, replace with imports from shared helper
-- **Estimated savings:** ~500 lines
+- **Count (2026-12-09):** 0 local `createMockTheme` definitions (was 35) and 2 local `mockTheme` definitions (`MarketplaceModal/_fixtures.ts`, `SymphonyModal/_fixtures.ts`) remain outside `src/__tests__/helpers/mockTheme.ts` (down from 154 total).
+- **KEEP:** Shared `src/__tests__/helpers/mockTheme.ts`
+- **REMOVE:** Remaining 2 fixture definitions, or import from shared helper
+- **Estimated savings:** ~20 lines (down from ~500 lines)
 
-### 11. Test window.maestro Mock Setup (64 files)
+### 11. Test window.maestro Mock Setup (42 instances across 24 files; down from 117)
 
 - **Evidence:** SCAN-MOCKS.md, "Test files with window.maestro mock setup"
-- **Count:** 117 test file instances set up their own `window.maestro` mock (was 64, REGRESSION) despite shared mock existing in `src/__tests__/setup.ts:205`
+- **Count (2026-12-09):** 42 local `window.maestro` mock setups across 24 test files remain outside `src/__tests__/setup.ts` (down from 117)
 - **KEEP:** `src/__tests__/setup.ts` centralized mock
-- **CONSOLIDATE:** Extend `setup.ts` to cover all namespaces, remove 117 local setups
-- **Estimated savings:** ~1,755 lines (avg ~15 lines per instance)
+- **CONSOLIDATE:** Extend `setup.ts` to cover remaining namespaces, remove 42 local setups
+- **Estimated savings:** ~630 lines (down from ~1,755 lines)
 
 ### 12. Formatter Duplication - formatDuration (RESOLVED 2026-08-12)
 
@@ -160,23 +160,23 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
   " remaining"; `cli/output/formatter.ts formatDurationSeconds` uses an integer-seconds
   bracket. Both would change user-visible output if folded in.
 
-### 13. SpecKit/OpenSpec Parallel Implementation (~2,431 lines, ~1,100 removable)
+### 13. SpecKit/OpenSpec Parallel Implementation (partially consolidated; ~1,794 lines total across manager/panel/IPC/service files)
 
 - **Evidence:** SCAN-PATTERNS.md, "SpecKit vs OpenSpec"
-- **Count:** 5 file pairs with near-identical implementations totaling ~2,431 lines combined
-- **KEEP:** Create shared base implementation (~1,300 lines)
-- **CONSOLIDATE:** `speckit-manager.ts` (530) / `openspec-manager.ts` (471); `SpecKitCommandsPanel.tsx` (424) / `OpenSpecCommandsPanel.tsx` (426); `ipc/handlers/speckit.ts` (100) / `ipc/handlers/openspec.ts` (100); `services/speckit.ts` (56) / `services/openspec.ts` (56); `prompts/speckit/index.ts` (157) / `prompts/openspec/index.ts` (111). Also deduplicate `EditingCommand` interface (3 definitions)
-- **Estimated savings:** ~1,100 lines
+- **Status (2026-12-09):**
+  - **Managers (base extracted):** `src/main/spec-command-manager.ts` (316 lines, `createSpecCommandManager`) now provides the shared manager base; `speckit-manager.ts` (332, down from 530) and `openspec-manager.ts` (249, down from 471) wrap it with separate refresh logic.
+  - **Settings panel (DONE via PR #2284, `0a0ea84b06`):** Consolidated onto `src/renderer/components/SpecCommandsPanel.tsx` (559 lines); `SpecKitCommandsPanel.tsx` (12) and `OpenSpecCommandsPanel.tsx` (12) are thin config wrappers (down from 424 + 426).
+- **KEEP:** `src/main/spec-command-manager.ts` and `src/renderer/components/SpecCommandsPanel.tsx`
+- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers, `ipc/handlers/speckit.ts` (100) / `ipc/handlers/openspec.ts` (100), `services/speckit.ts` (57) / `services/openspec.ts` (57), `prompts/speckit/` / `prompts/openspec/`, and `EditingCommand` (still 3 definitions: `AICommandsPanel.tsx`, `BmadCommandsPanel.tsx`, `SpecCommandsPanel.tsx`).
+- **Estimated savings:** ~300-400 lines remaining (down from ~1,100 lines)
 
-### 14. Duplicate Type/Interface Definitions (28 interfaces, 98 redundant definitions)
+### 14. Duplicate Type/Interface Definitions (top offenders reduced; full 28-interface list not re-scanned)
 
 - **Evidence:** SCAN-TYPES.md, all sections
-- **Count:** 11 interfaces with 4+ definitions (47 total defs), 17 interfaces with 3 definitions (51 total defs). Top offenders: `AgentCapabilities` (6 defs), `UsageStats` (6 defs), `SessionInfo` (3 defs, was 6 - 3 Cue pipeline dups removed on rc), `AgentConfig` (5 defs), `AgentConfigsData` (5 defs)
-- **NOTE (re-vetted 2026-03-28):** SessionInfo reduced from 6 to 4 definitions. 3 Cue pipeline duplicates were removed on rc.
-- **NOTE (re-vetted 2026-04-01):** SessionInfo now at 3 definitions (was listed as 4 on 2026-03-28, corrected).
+- **Count (2026-12-09):** Top offenders from the original scan are consolidated onto `shared/types.ts` and `import(...)` type aliases in `renderer/global.d.ts`: `AgentCapabilities` (1 canonical, was 6), `UsageStats` (2: `shared/types.ts` + `Partial<BaseUsageStats>` in `web/hooks/useWebSocket.ts`, was 6), `SessionInfo` (1 canonical, was 6 -> 3), `AgentConfigsData` (1 canonical in `main/stores/types.ts`, was 5). `AgentConfig` (was 5) has 1 canonical serializable definition (`shared/types.ts:982`) plus 2 intentional domain-specific types (`shared/maestro-lib/providers/definitions.ts:120` extends `BaseAgentConfig` with main-process CLI `argBuilder` fields; `main/stores/agent-configs-store-file.ts:24` is `Record<string, unknown>` for the stored JSON file). Full 28-interface list not re-scanned.
 - **KEEP:** Canonical definitions in `shared/types.ts`, `shared/stats-types.ts`, or domain-specific files
-- **CONSOLIDATE:** Root cause is preload boundary re-declaration pattern. Types defined in `shared/`, re-declared in `main/preload/`, re-declared in `renderer/types/index.ts` and `renderer/global.d.ts`, then again locally. Fix the preload type-sharing mechanism
-- **Estimated savings:** ~370 lines
+- **CONSOLIDATE:** Any remaining duplicated interfaces from the un-scanned 28-interface list
+- **Estimated savings:** ~100-150 lines remaining (down from ~370 lines)
 
 ### 41. fetch() Timeout Handling (6 hand-rolled implementations, 11 files with none) (RESOLVED 2026-08-18)
 
@@ -216,13 +216,15 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **CONSOLIDATE:** Replace 71 inline finds with store selector usage. 8 wizard re-lookups are especially wasteful (re-finding `activeSession` that's already in scope)
 - **Estimated savings:** ~100 lines
 
-### 16. getSshRemoteById Re-definitions (6 definitions, 5 redundant)
+### 16. getSshRemoteById Re-definitions (RESOLVED)
 
 - **Evidence:** SCAN-STATE.md, "getSshRemoteById - definitions"
-- **Count:** 6 definitions: canonical at `main/stores/getters.ts:115`, plus local copies in `agentSessions.ts:82`, `agents.ts:202`, `autorun.ts:43`, `git.ts:54`, `marketplace.ts:66`
-- **KEEP:** `main/stores/getters.ts:115`
-- **REMOVE:** 5 local re-definitions, import from canonical source
-- **Estimated savings:** ~50 lines
+- **Status:** Consolidated onto `src/main/stores/getters.ts:137` (`getSshRemoteById()`):
+  - `git.ts` was already migrated prior to this cleanup.
+  - `autorun.ts` and `marketplace.ts` now call the canonical getter directly (`marketplace.ts` preserves its `enabled` filter inline at its single call site).
+  - `agentSessions.ts` intentionally keeps a thin wrapper over the canonical getter to preserve its `enabled` filter.
+  - `agents.ts` intentionally keeps a thin wrapper over the canonical getter to preserve its "not found" warning.
+- **KEEP:** `src/main/stores/getters.ts:137`
 
 ### 17. setTimeout Focus Pattern (45 calls, 28 files)
 
@@ -264,7 +266,7 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **CONSOLIDATE:** Replace 130+ console.log calls with logger.debug/info/warn/error in group chat files. Also address 14 in `useRemoteHandlers.ts`, 14 in `phaseGenerator.ts`, 11 in `graphDataBuilder.ts`, 11 in `groupChat.ts` IPC handler
 - **Estimated savings:** Improved debuggability, no line count change
 
-### 22. formatElapsedTime Re-definitions (5 redundant)
+### 22. formatElapsedTime Re-definitions (RESOLVED 2026-08-26)
 
 - **Evidence:** SCAN-FORMATTERS.md, "formatElapsed / formatElapsedTime re-definitions"
 - **Count:** 5 local `formatElapsedTime` definitions; canonical exists at `shared/formatters.ts:144`
@@ -272,24 +274,25 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **2026-08-26: RESOLVED.** Grep finds no local `function formatElapsedTime` outside `src/shared/duration.ts`. The listed modal/overlay copies are gone.
 - **Estimated savings:** ~50 lines
 
-### 23. formatTime/formatTimestamp (15 definitions, no canonical)
+### 23. formatTime/formatTimestamp (6 wrappers + 3 intentional formats)
 
 - **Evidence:** SCAN-FORMATTERS.md, "formatTime / formatTimestamp re-definitions"
 - **Count (April):** 15 local `formatTime`/`formatTimestamp` definitions with no canonical source
 - **KEEP:** Canonical `formatTimestamp(timestamp, style)` in `src/shared/formatters.ts`. Relative "just now" / "Xm ago" is `formatRelativeTime`. Elapsed tickers belong in `src/shared/duration.ts`, not this finding.
-- **2026-08-27: PARTIAL.** Canonical `formatTimestamp` exists. Remaining local wrappers on `rc` (grep `function formatTime` / local `formatTimestamp`):
-  - Timestamp wrappers (should call `formatTimestamp` / `formatRelativeTime`): `ParticipantCard.tsx`, `HistoryEntryItem.tsx`, `HistoryDetailModal.tsx`, `GroupChatHistoryPanel.tsx`, `GroupChatMessages.tsx`, `groupChatExport.ts`, `tabExport.ts`, `CueModal/BackupTab.tsx`. `ParticipantCard` and `HistoryEntryItem` are in [#1445](https://github.com/RunMaestro/Maestro/pull/1445).
-  - Not a timestamp: `ThinkingStatusPill.tsx` (elapsed seconds ladder, [#1446](https://github.com/RunMaestro/Maestro/pull/1446)), `AgentRunDashboard/dashboardHelpers.ts`
-- **CONSOLIDATE:** Delete the wrappers; do not add a second `formatTime` in formatters.ts.
-- **Estimated savings:** ~100 lines
+- **2026-12-09: PARTIAL.** Canonical `formatTimestamp` exists. PR #1445 (`ParticipantCard.tsx`, `HistoryEntryItem.tsx`) and PR #1446 (`ThinkingStatusPill.tsx`) merged; none of those three remain. Remaining local definitions on `rc` (grep `(function|const) formatTime(stamp)?\b`):
+  - Timestamp wrappers to delete (6): `HistoryDetailModal.tsx`, `GroupChatHistoryPanel.tsx`, `GroupChatMessages.tsx`, `groupChatExport.ts`, `tabExport.ts`, `CueModal/BackupTab.tsx`.
+  - Intentional formats not covered by `formatTimestamp` styles (`time`, `datetime`, `smart`, `full`) (3): `ParquetViewer/parquetFormat.ts` (ISO-ordered `YYYY-MM-DD HH:MM:SS[.mmm]`), `cli/commands/cue-policy.ts` (`toISOString()`), `cli/commands/steer-auto-run.ts` (includes seconds). Leave separate unless a new shared style is added.
+  - Not a timestamp: `AgentRunDashboard/dashboardHelpers.ts`
+- **CONSOLIDATE:** Delete the 6 wrappers; do not add a second `formatTime` in formatters.ts.
+- **Estimated savings:** ~45 lines
 
-### 24. formatNumber Re-definitions (5 redundant)
+### 24. formatNumber Re-definitions (1 exact-count helper remaining; down from 5)
 
 - **Evidence:** SCAN-FORMATTERS.md, "formatNumber / formatSize / formatFileSize definitions"
-- **Count:** 5 local `formatNumber` definitions; canonical exists at `shared/formatters.ts:41`
-- **KEEP:** `src/shared/formatters.ts:41`
-- **REMOVE:** ~~`symphony.ts:928`~~ (resolved via decomposition into `symphony/` directory), `AgentComparisonChart.tsx:93`, `AutoRunStats.tsx:70`, `LocationDistributionChart.tsx:40`, `SourceDistributionChart.tsx:62`, `SummaryCards.tsx:72`
-- **Estimated savings:** ~40 lines
+- **Count (2026-12-09):** All 5 UsageDashboard copies (`AgentComparisonChart.tsx`, `AutoRunStats.tsx`, `LocationDistributionChart.tsx`, `SourceDistributionChart.tsx`, `SummaryCards.tsx`) and `symphony.ts:928` are gone. 1 local `formatNumber` remains (`src/main/ipc/handlers/symphony/lifecycle.ts:83`), which uses `n.toLocaleString('en-US')` for exact comma-grouped counts (matching `formatCount()` at `src/shared/formatters.ts:157`, not compact `formatNumber()` at `src/shared/formatters.ts:138`).
+- **KEEP:** `src/shared/formatters.ts:138` (`formatNumber`) and `src/shared/formatters.ts:157` (`formatCount`)
+- **REMOVE:** Replace `src/main/ipc/handlers/symphony/lifecycle.ts:83` with `formatCount()`
+- **Estimated savings:** ~2 lines (down from ~40 lines)
 
 ### 25. Catch-Console.error Without Sentry (252 blocks, 118 files)
 
@@ -351,7 +354,7 @@ Numbered out of document order like #41: found while back-merging main into rc o
 
 ## P3 - Nice to Have
 
-### 28. Duplicate Constants - AUTO_RUN_FOLDER_NAME (3 definitions)
+### 28. Duplicate Constants - AUTO_RUN_FOLDER_NAME (RESOLVED 2026-08-26)
 
 - **Evidence:** SCAN-TYPES.md, "Duplicate Constant Definitions"
 - **Count:** 3 identical definitions of `AUTO_RUN_FOLDER_NAME = PLAYBOOKS_DIR`
@@ -391,13 +394,12 @@ Numbered out of document order like #41: found while back-merging main into rc o
 - **REMOVE:** `main/utils/stripAnsi.ts` (or redirect as re-export)
 - **Estimated savings:** ~30 lines
 
-### 33. formatFileSize (2 redundant definitions)
+### 33. formatFileSize (pending #2286, merged into main, not yet on rc)
 
 - **Evidence:** SCAN-FORMATTERS.md, "Local re-definitions of formatFileSize"
-- **Count:** 2 local definitions; canonical `formatSize` exists at `shared/formatters.ts:27`
-- **KEEP:** `shared/formatters.ts:27` (rename or alias to `formatFileSize`)
-- **REMOVE:** `FilePreview.tsx:265`, `documentStats.ts:92`
-- **Estimated savings:** ~15 lines
+- **Status:** Canonical `formatSize()` lives at `src/shared/formatters.ts:124`.
+  - `FilePreview/filePreviewUtils.ts:416` (`formatFileSize`) and `renderer/utils/documentStats.ts:99` (`formatFileSize`) still exist on `rc` as thin wrappers that delegate to `formatSize()` with a non-positive/negative byte guard. PR #2286 (merged into `main` at `8ad204d859`, not yet on `rc`) moves that zero/negative guard into `formatSize()` and removes these last two wrappers.
+  - `FileExplorerPanel/utils/pathHelpers.ts` (`formatBytes`) and `UsageDashboardModal/formatters.ts` (`formatDatabaseSize`) were removed and their callers (`FileExplorerPanel.tsx` and `UsageDashboardModal.tsx`) switched to `formatSize()`.
 
 ### 34. createMockTab/createMockAITab (12 definitions)
 
@@ -478,34 +480,32 @@ _Last validated: 2026-04-01 against origin/rc. All 40 findings re-verified. Chan
 - Port generation duplication: 5 -> 6 locations
 - keydown listeners: 38 -> 43
 
-| Priority  | Items  | Estimated Lines Saved | Key Themes                                                                           |
-| --------- | ------ | --------------------- | ------------------------------------------------------------------------------------ |
-| P0        | 5      | ~1,040                | Dead code removal (179 exports, 7 components, 1 type bug)                            |
-| P1        | 9      | ~5,325                | State management patterns, test mocks (growing), formatters, SpecKit/OpenSpec, types |
-| P2        | 13     | ~1,328                | UI components, logging, selectors, hooks, error handling (resolve() reduced)         |
-| P3        | 13     | ~621                  | Constants, minor formatters, CSS patterns, file size                                 |
-| **Total** | **40** | **~8,314**            | Mock proliferation driving increase                                                  |
+| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                              |
+| --------- | ------ | -------- | --------------------- | --------------------------------------------------------------------------------------- |
+| P0        | 3      | 2        | ~140+                 | Dead code removal (#1 and #5 resolved; #2-#4 counts sharply reduced)                    |
+| P1        | 8      | 2        | ~2,000                | State management patterns, remaining test mocks (#10 nearly done), #13/#14 partial      |
+| P2        | 14     | 2        | ~1,200                | UI components, logging, selectors, hooks, error handling (#16, #22 resolved; #24 at 1)  |
+| P3        | 12     | 1        | ~621                  | Constants (#28 resolved), minor formatters (#33 pending #2286), CSS patterns, file size |
+| **Total** | **37** | **7**    | **~3,961+**           | 44 headings total; P0, P1, and #22-#24 refreshed 2026-12-09; P2/P3 largely April 2026   |
 
 ---
 
 ## Recommended Execution Order
 
-1. **Delete dead code (P0 #1-4)** - Zero-risk removal of 178 unused exports and 7 unused components. Verify with `rtk tsc` after each batch.
+1. **Delete remaining dead code (P0 #2-4)** - #1 (dead components) and #5 (`AgentCapabilities` self-conflict) are resolved. Verify remaining #2-#4 removals with `rtk tsc` after each batch.
 
-2. **Fix AgentCapabilities double-definition bug (P0 #5)** - Eliminate the duplicate interface in `renderer/global.d.ts` that may cause type shadowing.
+2. **Consolidate remaining test mock factories (P1 #9, #10, #11, P3 #34)** - `src/__tests__/helpers/` now exists (`mockSession`, `mockTheme`, `mockTab`). `mockTheme` (#10) is down to 2 fixture files; remaining work is migrating the 28 `createMockSession` (#9) and 42 `window.maestro` (#11) setups.
 
-3. **Consolidate test mock factories (P1 #9, #10, #11, P3 #34)** - `src/__tests__/helpers/` now exists (`mockSession`, `mockTheme`, `mockTab`). Remaining work is migrating the still-duplicated inline mocks onto those factories, not creating the folder.
+3. **Delete remaining formatter wrappers (P2 #23, #24, P3 #31, #32, #33)** - #12 (`formatDuration`) and #22 (`formatElapsedTime`) are resolved; #33 (`formatFileSize`) is pending #2286 (merged into `main`, not yet on `rc`). Remaining work is deleting the 6 local `formatTime`/`formatTimestamp` wrappers (#23) and replacing 1 exact-count `formatNumber` with `formatCount()` (#24).
 
-4. **Extract shared formatters (P1 #12, P2 #22-24, P3 #31-33)** - Canonical formatters and the duration engine already live in `shared/formatters.ts` / `shared/duration.ts`. Remaining work is deleting local wrappers (#23) and migrating Usage Dashboard charts onto the widget library, not creating a new formatter file.
+4. **Finish SpecKit/OpenSpec unification (P1 #13)** - `SpecCommandManager` (`src/main/spec-command-manager.ts`) and `SpecCommandsPanel.tsx` (#2284) are done. Remaining work is the IPC handlers, services, prompts, manager refresh wrappers, and `EditingCommand`. Saves ~300-400 lines.
 
-5. **Unify SpecKit/OpenSpec (P1 #13)** - Create shared base class/functions for the 5 near-identical file pairs. Saves ~1,100 lines.
+5. **Fix remaining type duplication (P1 #14)** - Top offenders (`AgentCapabilities`, `SessionInfo`, `AgentConfigsData`, `UsageStats`, `AgentConfig`) are consolidated or intentional; audit remaining interfaces from the 28-interface list.
 
-6. **Fix type duplication (P1 #14)** - Establish single-source-of-truth for the 28 duplicated interfaces. Address the preload type-sharing mechanism to prevent re-declaration cascade.
+6. **Extract session update helpers (P1 #6, #7, P2 #15)** - Migrate remaining callers to `updateAiTab()` (`src/renderer/stores/sessionStore.ts:508`) and add `updateActiveAiTab()` if needed. Replace `sessions.find` with `getSessionById`. Eliminate `setSessions` prop-drilling. Saves ~700 lines.
 
-7. **Extract session update helpers (P1 #6, #7, P2 #15)** - Add `updateAiTab()`, `updateActiveAiTab()` to `sessionStore.ts`. Replace `sessions.find` with `getSessionById`. Eliminate `setSessions` prop-drilling. Saves ~700 lines.
+7. **Create shared UI components (P2 #19, #20, P3 #35)** - `<GhostIconButton>`, `<Spinner>`, and `<EmptyStatePlaceholder>` now exist. Remaining work is replacing leftover hand-rolled copies, not creating the primitives.
 
-8. **Create shared UI components (P2 #19, #20, P3 #35)** - `<GhostIconButton>`, `<Spinner>`, and `<EmptyStatePlaceholder>` now exist. Remaining work is replacing leftover hand-rolled copies, not creating the primitives.
+8. **Extract shared hooks (P2 #17, #18, P3 #36, #37)** - `useFocusAfterRender`, `useEventListener`, and debounce hooks now exist. Remaining work is migrating inline callers and `activeSession` derivations to selectors. Saves ~490 lines.
 
-9. **Extract shared hooks (P2 #17, #18, P3 #36, #37)** - Create `useFocusAfterRender`, `useEventListener`. Promote existing debounce hooks. Migrate `activeSession` derivations to selectors. Saves ~490 lines.
-
-10. **Consolidate modal boilerplate and group chat spawning (P1 #8, P2 #26, #27)** - Migrate 50+ files to `useModalLayer` hook. Extract `spawnGroupChatAgent()`. Unify store `resolve()` helper. Saves ~360 lines.
+9. **Consolidate group chat spawning and store `resolve()` (P2 #26, #27)** - `useModalLayer` (#8) migration is complete once #2285 (merged into `main`, not yet on `rc`) reaches `rc` (11 calls in 8 files on `rc`, leaving 9 `type: 'overlay'` calls in 6 files). `spawnGroupChatAgent.ts` now exists; finish any remaining P2 #26/#27 cleanup.

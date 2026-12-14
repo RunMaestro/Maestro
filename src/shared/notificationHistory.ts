@@ -52,6 +52,12 @@ export interface ToastData {
 	// Action link - clickable URL shown below message (e.g., PR URL)
 	actionUrl?: string; // URL to open when clicked
 	actionLabel?: string; // Label for the action link (defaults to URL)
+	/**
+	 * In-app action for the same link slot, when it opens a surface rather than
+	 * a URL (an Auto Run's "View programme"). Needs `actionLabel`; `actionUrl`
+	 * wins when both are set.
+	 */
+	actionClick?: ToastClickAction;
 	// Skip custom notification command for this toast (used for synopsis messages)
 	skipCustomNotification?: boolean;
 	// Skip the OS/device notification for this toast. Two callers want it: the
@@ -107,6 +113,7 @@ function isNotificationRecord(value: unknown): value is NotificationHistoryRecor
 		) &&
 		v.onClick === undefined &&
 		!parseToastClickAction(v.clickAction).error &&
+		!parseToastClickAction(v.actionClick).error &&
 		typeof v.read === 'boolean'
 	);
 }
@@ -120,6 +127,7 @@ export function parseNotificationHistory(value: unknown): NotificationHistoryRec
 		.map((record) => ({
 			...record,
 			clickAction: parseToastClickAction(record.clickAction).action,
+			actionClick: parseToastClickAction(record.actionClick).action,
 		}));
 }
 

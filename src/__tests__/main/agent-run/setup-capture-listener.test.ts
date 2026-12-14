@@ -31,9 +31,6 @@ const { runs, events, storeMocks } = vi.hoisted(() => {
 });
 
 vi.mock('../../../cli/services/agent-run-store', () => storeMocks);
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../../main/agent-run/broadcast', () => ({
 	broadcastRunUpdated: vi.fn(),
 	broadcastEventAppended: vi.fn(),

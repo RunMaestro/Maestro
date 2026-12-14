@@ -33,9 +33,11 @@ import {
 	setTerminalTabStartupCommand,
 	reorderTerminalTabs,
 	resolveTerminalTab,
+	collectTerminalScrollbackKeys,
 } from '../../../renderer/utils/terminalTabHelpers';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import { createMockSession } from '../../helpers/mockSession';
+import { createMockTerminalTab as baseCreateMockTerminalTab } from '../../helpers/mockTab';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 // Mock generateId for predictable test IDs
@@ -46,16 +48,12 @@ vi.mock('../../../renderer/utils/ids', () => ({
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function createMockTerminalTab(overrides: Partial<TerminalTab> = {}): TerminalTab {
-	return {
+	return baseCreateMockTerminalTab({
 		id: 'tab-1',
-		name: null,
-		shellType: 'zsh',
-		pid: 0,
 		cwd: '/test',
 		createdAt: 1000,
-		state: 'idle',
 		...overrides,
-	};
+	});
 }
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
@@ -984,5 +982,29 @@ describe('reorderTerminalTabs', () => {
 		const tab = createMockTerminalTab({ id: 'tab-1' });
 		const session = createMockSession({ terminalTabs: [tab] });
 		expect(reorderTerminalTabs(session, 0, 0)).toBe(session);
+	});
+
+	describe('collectTerminalScrollbackKeys', () => {
+		it('keeps open, snoozed, and group-parked terminals, and nothing else', () => {
+			const open = createMockTerminalTab({ id: 'open' });
+			const snoozed = createMockTerminalTab({ id: 'snoozed' });
+			const parked = createMockTerminalTab({ id: 'parked' });
+			const session = createMockSession({
+				id: 'agent-1',
+				terminalTabs: [open],
+				snoozedTabs: [
+					{ type: 'terminal', tab: snoozed } as never,
+					{
+						type: 'group',
+						members: [{ type: 'terminal', tab: parked }],
+					} as never,
+				],
+			});
+			expect(collectTerminalScrollbackKeys([session])).toEqual([
+				'agent-1-terminal-open',
+				'agent-1-terminal-snoozed',
+				'agent-1-terminal-parked',
+			]);
+		});
 	});
 });

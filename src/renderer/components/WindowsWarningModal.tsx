@@ -22,7 +22,6 @@ import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal, ModalFooter } from './ui/Modal';
 import { openUrl } from '../utils/openUrl';
-import { logger } from '../utils/logger';
 
 interface WindowsWarningModalProps {
 	theme: Theme;
@@ -271,17 +270,6 @@ export function WindowsWarningModal({
 	);
 }
 
-/**
- * Debug function to show the Windows warning modal from the console.
- * Usage: window.__showWindowsWarningModal()
- */
-export function exposeWindowsWarningModalDebug(
-	setShowWindowsWarning: (show: boolean) => void
-): void {
-	(window as any).__showWindowsWarningModal = () => {
-		setShowWindowsWarning(true);
-		logger.info('[WindowsWarningModal] Modal triggered via console command');
-	};
-}
+export { exposeWindowsWarningModalDebug } from './windowsWarningDebug';
 
 export default WindowsWarningModal;

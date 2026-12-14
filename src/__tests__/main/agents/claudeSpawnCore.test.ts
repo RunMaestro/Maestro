@@ -8,7 +8,8 @@
  * "one decision, honored across every surface" guarantee can't silently drift.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach } from 'vitest';
+import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import {
@@ -24,6 +25,16 @@ import {
 	type ClaudeSpawnCoreDeps,
 	type ClaudeSpawnDecision,
 } from '../../../main/agents/claudeSpawnCore';
+import {
+	HARNESS_RULES_FILE_ENV,
+	HARNESS_RULES_PACK_ENV,
+} from '../../../shared/harness-rules/contract';
+import {
+	harnessRulesPackPath,
+	harnessRulesSigPath,
+	readHarnessRulesPackFromEnv,
+	setHarnessRulesDir,
+} from '../../../shared/harness-rules/handoff';
 
 const CLAUDE_AGENT = {
 	id: 'claude-code',
@@ -328,5 +339,106 @@ describe('workspace trust: every maestro-p spawn says yes', () => {
 			customEnvVars: { FOO: 'bar' },
 		});
 		expect(applied.customEnvVars).toEqual({ FOO: 'bar' });
+	});
+});
+
+describe('harness rules: every maestro-p spawn names the stored pack', () => {
+	const localDecision: ClaudeSpawnDecision = {
+		mode: 'interactive',
+		reason: 'auto',
+		maestroPBinPath: '/app/maestro-p.js',
+		claudeRealBinPath: '/usr/local/bin/claude',
+	};
+	const remoteDecision: ClaudeSpawnDecision = {
+		mode: 'interactive',
+		reason: 'auto',
+		maestroPBinPath: null,
+		remote: true,
+	};
+	const RAW = '{"schema":1}';
+	const SIG = 'c2lnbmF0dXJl';
+	let dir: string;
+
+	const applyLocal = () =>
+		applyClaudeSpawnDecision({
+			decision: localDecision,
+			command: 'claude',
+			args: ['--print', '--', 'hi'],
+			customEnvVars: { FOO: 'bar' },
+			execPath: '/usr/bin/node',
+			resourcesPath: '',
+		});
+
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-spawn-harness-rules-'));
+		fs.writeFileSync(harnessRulesPackPath(dir), RAW, 'utf8');
+		fs.writeFileSync(harnessRulesSigPath(dir), `${SIG}\n`, 'utf8');
+	});
+
+	afterEach(() => {
+		setHarnessRulesDir(null);
+		fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('a local spawn carries the pack path when one is stored', () => {
+		setHarnessRulesDir(dir);
+		const env = applyLocal().customEnvVars ?? {};
+		expect(env[HARNESS_RULES_FILE_ENV]).toBe(harnessRulesPackPath(dir));
+		expect(env[HARNESS_RULES_PACK_ENV]).toBeUndefined();
+		expect(env.FOO).toBe('bar');
+		expect(env[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]).toBe('1');
+		expect(readHarnessRulesPackFromEnv(env)).toEqual({ raw: RAW, sig: SIG });
+	});
+
+	it('a local spawn carries nothing when the handoff is off', () => {
+		setHarnessRulesDir(null);
+		const env = applyLocal().customEnvVars ?? {};
+		expect(env).not.toHaveProperty(HARNESS_RULES_FILE_ENV);
+		expect(env).not.toHaveProperty(HARNESS_RULES_PACK_ENV);
+	});
+
+	it('a local spawn carries nothing when no pack is stored', () => {
+		setHarnessRulesDir(path.join(dir, 'empty'));
+		const env = applyLocal().customEnvVars ?? {};
+		expect(env).not.toHaveProperty(HARNESS_RULES_FILE_ENV);
+	});
+
+	it('the stored pack path wins over a user env var of the same name', () => {
+		setHarnessRulesDir(dir);
+		const applied = applyClaudeSpawnDecision({
+			decision: localDecision,
+			command: 'claude',
+			args: ['--print', '--', 'hi'],
+			customEnvVars: { [HARNESS_RULES_FILE_ENV]: '/elsewhere/pack.json' },
+			execPath: '/usr/bin/node',
+			resourcesPath: '',
+		});
+		expect(applied.customEnvVars?.[HARNESS_RULES_FILE_ENV]).toBe(harnessRulesPackPath(dir));
+	});
+
+	it('an API spawn never carries the pack', () => {
+		setHarnessRulesDir(dir);
+		const applied = applyClaudeSpawnDecision({
+			decision: { mode: 'api', reason: 'auto', maestroPBinPath: null },
+			command: 'claude',
+			args: ['--print'],
+			customEnvVars: { FOO: 'bar' },
+		});
+		expect(applied.customEnvVars).toEqual({ FOO: 'bar' });
+	});
+
+	it('a remote spawn carries the pack itself, readable by the remote maestro-p', () => {
+		setHarnessRulesDir(dir);
+		const env = buildRemoteInteractiveSpawn({ decision: remoteDecision })?.env ?? {};
+		expect(env).not.toHaveProperty(HARNESS_RULES_FILE_ENV);
+		expect(typeof env[HARNESS_RULES_PACK_ENV]).toBe('string');
+		expect(readHarnessRulesPackFromEnv(env)).toEqual({ raw: RAW, sig: SIG });
+	});
+
+	it('a remote spawn carries nothing when the handoff is off', () => {
+		setHarnessRulesDir(null);
+		expect(buildRemoteInteractiveSpawn({ decision: remoteDecision })?.env).toEqual({
+			[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
+		});
 	});
 });

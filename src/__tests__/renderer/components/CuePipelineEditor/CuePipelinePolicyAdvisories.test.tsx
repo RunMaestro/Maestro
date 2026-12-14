@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { NodePolicyBadge } from '../../../../renderer/components/CuePipelineEditor/nodes/NodePolicyBadge';
-import { PolicyDiagnosticBar } from '../../../../renderer/components/CuePipelineEditor/PolicyDiagnosticBar';
+import { PolicyDiagnosticChip } from '../../../../renderer/components/CuePipelineEditor/PolicyDiagnosticChip';
 import { CommandConfigPanel } from '../../../../renderer/components/CuePipelineEditor/panels/CommandConfigPanel';
 import { TriggerConfig } from '../../../../renderer/components/CuePipelineEditor/panels/triggers/TriggerConfig';
 import { AgentConfigPanel } from '../../../../renderer/components/CuePipelineEditor/panels/AgentConfigPanel';
 import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { CuePipeline, PipelineNode } from '../../../../shared/cue-pipeline-types';
+import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { mockTheme } from '../../../helpers/mockTheme';
 
 function makeViolation(overrides: Partial<CuePolicyViolation> = {}): CuePolicyViolation {
@@ -62,7 +63,7 @@ describe('CuePipelineEditor policy advisories', () => {
 		expect(onClick).toHaveBeenCalledTimes(1);
 	});
 
-	it('PolicyDiagnosticBar summarizes tiers, expands rows, jumps to node, applies safe fix, and handles fail-closed errors', () => {
+	it('PolicyDiagnosticChip summarizes tiers, expands rows, jumps to node, applies safe fix, and handles fail-closed errors', () => {
 		const onSelectNode = vi.fn();
 		const onApplySafeFix = vi.fn();
 		const onReviewElevated = vi.fn();
@@ -78,41 +79,87 @@ describe('CuePipelineEditor policy advisories', () => {
 		];
 
 		const { rerender } = render(
-			<PolicyDiagnosticBar
-				theme={mockTheme}
-				violations={violations}
-				onSelectNode={onSelectNode}
-				onApplySafeFix={onApplySafeFix}
-				onReviewElevated={onReviewElevated}
-			/>
+			<LayerStackProvider>
+				<PolicyDiagnosticChip
+					theme={mockTheme}
+					violations={violations}
+					onSelectNode={onSelectNode}
+					onApplySafeFix={onApplySafeFix}
+					onReviewElevated={onReviewElevated}
+				/>
+			</LayerStackProvider>
 		);
 
-		expect(screen.getByTestId('policy-diagnostic-bar')).toHaveTextContent('1 Floor');
-		expect(screen.getByTestId('policy-diagnostic-bar')).toHaveTextContent('1 Risk');
+		// Collapsed, it is one chip: the counts, and no list over the canvas.
+		const openPopover = () => fireEvent.click(screen.getByTestId('policy-diagnostic-chip'));
+		expect(screen.getByTestId('policy-diagnostic-chip')).toHaveTextContent('1 Floor');
+		expect(screen.getByTestId('policy-diagnostic-chip')).toHaveTextContent('1 Risk');
+		expect(screen.queryByTestId('policy-diagnostic-list')).not.toBeInTheDocument();
 
+		openPopover();
+		expect(screen.getByTestId('policy-diagnostic-list')).toBeInTheDocument();
+
+		// Review All hands off to the consent modal, so the popover gets out of the way.
 		fireEvent.click(screen.getByTestId('policy-bar-review-all'));
 		expect(onReviewElevated).toHaveBeenCalledTimes(1);
+		expect(screen.queryByTestId('policy-diagnostic-popover')).not.toBeInTheDocument();
 
-		fireEvent.click(screen.getByRole('button', { name: 'Details' }));
-		expect(screen.getByTestId('policy-diagnostic-bar-list')).toBeInTheDocument();
-
+		// Each row hands back its OWN violation, not just a key two rows may share.
+		openPopover();
 		fireEvent.click(screen.getAllByRole('button', { name: 'Jump to Node' })[0]);
-		expect(onSelectNode).toHaveBeenCalledWith('node-cmd-1');
+		expect(onSelectNode).toHaveBeenLastCalledWith(violations[0]);
+		openPopover();
+		fireEvent.click(screen.getAllByRole('button', { name: 'Jump to Node' })[1]);
+		expect(onSelectNode).toHaveBeenLastCalledWith(violations[1]);
 
+		openPopover();
 		fireEvent.click(screen.getAllByRole('button', { name: 'Replace with "$CUE_FILE_PATH"' })[0]);
 		expect(onApplySafeFix).toHaveBeenCalledWith(violations[0]);
 
 		rerender(
-			<PolicyDiagnosticBar
-				theme={mockTheme}
-				violations={[]}
-				error="IPC unavailable"
-				onRetry={onRetry}
-			/>
+			<LayerStackProvider>
+				<PolicyDiagnosticChip
+					theme={mockTheme}
+					violations={[]}
+					error="IPC unavailable"
+					onRetry={onRetry}
+				/>
+			</LayerStackProvider>
 		);
-		expect(screen.getByTestId('policy-diagnostic-bar-error')).toHaveTextContent('IPC unavailable');
+		expect(screen.getByTestId('policy-diagnostic-chip-error')).toHaveTextContent('IPC unavailable');
 		fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		expect(onRetry).toHaveBeenCalledTimes(1);
+	});
+
+	it('PolicyDiagnosticChip hides safe-fix button when canApplySafeFix returns false (e.g. settings-only violation)', () => {
+		const settingsViolation = makeViolation({
+			policyId: 'cue.guard.max-concurrent',
+			tier: 1,
+			nodeKey: undefined,
+			safeFix: {
+				label: 'Set max_concurrent to 2',
+				patch: { settings: { max_concurrent: 2 } },
+			},
+		});
+
+		render(
+			<LayerStackProvider>
+				<PolicyDiagnosticChip
+					theme={mockTheme}
+					violations={[settingsViolation]}
+					onApplySafeFix={vi.fn()}
+					canApplySafeFix={() => false}
+				/>
+			</LayerStackProvider>
+		);
+
+		fireEvent.click(screen.getByTestId('policy-diagnostic-chip'));
+		expect(screen.getByTestId('policy-diagnostic-list')).toHaveTextContent(
+			settingsViolation.message
+		);
+		expect(
+			screen.queryByRole('button', { name: 'Set max_concurrent to 2' })
+		).not.toBeInTheDocument();
 	});
 
 	it('CommandConfigPanel surfaces Tier 0 CuePolicyFloorNotice on {{CUE_FILE_PATH}} with 1-click safeFix', () => {

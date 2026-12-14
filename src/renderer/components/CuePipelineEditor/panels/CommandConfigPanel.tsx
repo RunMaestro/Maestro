@@ -11,7 +11,7 @@
  * affordance; to re-bind, the user clears the selection via the dropdown.
  */
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useCallback, useMemo } from 'react';
 import { ExternalLink, Send, Terminal } from 'lucide-react';
 import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
@@ -23,120 +23,15 @@ import {
 	type PipelineNode,
 } from '../../../../shared/cue-pipeline-types';
 import { isWindows } from '../../../../shared/platformDetection';
-import { useDebouncedCallback } from '../../../hooks/utils';
-import { registerPendingEdit } from '../../../hooks/cue/pendingEditsRegistry';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { isSessionRemote } from '../../../utils/sessionHelpers';
+import { rewriteShellCueVariablesToEnv } from '../../../../shared/shellTemplateVariables';
 import { CuePolicyFloorNotice } from '../../CueModal/policy/CuePolicyFloorNotice';
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 import { CueSelect } from './CueSelect';
+import { useDebouncedNodeField } from './useDebouncedNodeField';
 
 const RAW_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
-const SHELL_WORD_BREAK = /[ \t\n;&|()<>]/;
-const SHELL_IDENT_CHAR = /[A-Za-z0-9_]/;
-
-/**
- * Quote-aware rewrite of raw `{{CUE_*}}` shell template placeholders to POSIX
- * environment variable expansions, matching `src/shared/shellTemplateVariables.ts`:
- * - unquoted: `"$CUE_VAR"`
- * - inside double quotes: `$CUE_VAR` (or `${CUE_VAR}` before identifier chars)
- * - inside single quotes: `'"$CUE_VAR"'` (close single quote, expand in double quotes, reopen)
- * - inside ANSI-C `$'...'` quotes: `'"$CUE_VAR"$'`
- * - inside `#` comments: left untouched
- */
-export function rewriteShellTemplateVarsToEnv(shell: string): string {
-	type QuoteMode = 'plain' | 'single' | 'double' | 'ansi' | 'comment';
-	const state: { mode: QuoteMode; prev: string; escaped: boolean; pos: number } = {
-		mode: 'plain',
-		prev: '\n',
-		escaped: false,
-		pos: 0,
-	};
-	let out = '';
-
-	const advanceTo = (end: number) => {
-		while (state.pos < end) {
-			const ch = shell[state.pos++];
-			if (state.mode === 'single') {
-				if (ch === "'") state.mode = 'plain';
-				state.prev = ch;
-				continue;
-			}
-			if (state.mode === 'comment') {
-				if (ch === '\n') state.mode = 'plain';
-				state.prev = ch;
-				continue;
-			}
-			if (state.mode === 'ansi') {
-				if (state.escaped) state.escaped = false;
-				else if (ch === '\\') state.escaped = true;
-				else if (ch === "'") state.mode = 'plain';
-				state.prev = ch;
-				continue;
-			}
-			if (state.mode === 'double') {
-				if (state.escaped) {
-					state.escaped = false;
-					state.prev = 'a';
-					continue;
-				}
-				if (ch === '\\') state.escaped = true;
-				else if (ch === '"') state.mode = 'plain';
-				state.prev = ch;
-				continue;
-			}
-			if (state.escaped) {
-				state.escaped = false;
-				state.prev = 'a';
-				continue;
-			}
-			if (ch === '\\') state.escaped = true;
-			else if (ch === "'") state.mode = state.prev === '$' ? 'ansi' : 'single';
-			else if (ch === '"') state.mode = 'double';
-			else if (ch === '#' && SHELL_WORD_BREAK.test(state.prev)) state.mode = 'comment';
-			state.prev = ch;
-		}
-	};
-
-	const regex = new RegExp(RAW_SHELL_TEMPLATE_REGEX.source, 'g');
-	let lastIndex = 0;
-	let match: RegExpExecArray | null;
-	while ((match = regex.exec(shell)) !== null) {
-		const start = match.index;
-		const end = start + match[0].length;
-		const varName = match[1];
-		advanceTo(start);
-		out += shell.slice(lastIndex, start);
-
-		const wasEscaped = state.escaped;
-		state.escaped = false;
-		const lead = wasEscaped ? '\\' : '';
-		const nextChar = shell[end] ?? '';
-		const envRef = SHELL_IDENT_CHAR.test(nextChar) ? `\${${varName}}` : `$${varName}`;
-
-		if (state.mode === 'comment') {
-			out += match[0];
-		} else if (state.mode === 'plain') {
-			out += `${lead}"$${varName}"`;
-			state.prev = 'a';
-		} else if (state.mode === 'double') {
-			out += `${lead}${envRef}`;
-			state.prev = 'a';
-		} else if (state.mode === 'single') {
-			out += `'"$${varName}"'`;
-			state.prev = 'a';
-		} else {
-			out += `${lead}'"$${varName}"$'`;
-			state.prev = 'a';
-		}
-
-		state.pos = end;
-		lastIndex = end;
-	}
-
-	out += shell.slice(lastIndex);
-	return out;
-}
 
 interface CommandConfigPanelProps {
 	node: PipelineNode;
@@ -157,68 +52,28 @@ export function CommandConfigPanel({
 	const themedInputStyle = getInputStyle(theme);
 	const themedLabelStyle = getLabelStyle(theme);
 
-	const [localName, setLocalName] = useState(data.name ?? '');
-	const [localShell, setLocalShell] = useState(data.shell ?? '');
-	const [localCliTarget, setLocalCliTarget] = useState(data.cliTarget ?? '');
-	const [localCliMessage, setLocalCliMessage] = useState(data.cliMessage ?? '');
-
-	useEffect(() => setLocalName(data.name ?? ''), [data.name]);
-	useEffect(() => setLocalShell(data.shell ?? ''), [data.shell]);
-	useEffect(() => setLocalCliTarget(data.cliTarget ?? ''), [data.cliTarget]);
-	useEffect(() => setLocalCliMessage(data.cliMessage ?? ''), [data.cliMessage]);
-
-	const { debouncedCallback: debouncedSetName, flush: flushName } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { name: args[0] as string });
-		},
-		300
+	const nameField = useDebouncedNodeField(data.name ?? '', (name) =>
+		onUpdateNode(node.id, { name })
 	);
-	const {
-		debouncedCallback: debouncedSetShell,
-		flush: flushShell,
-		cancel: cancelShell,
-	} = useDebouncedCallback((...args: unknown[]) => {
-		onUpdateNode(node.id, { shell: args[0] as string });
-	}, 300);
+	const shellField = useDebouncedNodeField(data.shell ?? '', (shell) =>
+		onUpdateNode(node.id, { shell })
+	);
+	const cliTargetField = useDebouncedNodeField(data.cliTarget ?? '', (cliTarget) =>
+		onUpdateNode(node.id, { cliTarget })
+	);
+	const cliMessageField = useDebouncedNodeField(data.cliMessage ?? '', (cliMessage) =>
+		onUpdateNode(node.id, { cliMessage })
+	);
+
+	const localName = nameField.value;
+	const localShell = shellField.value;
+	const localCliTarget = cliTargetField.value;
+	const localCliMessage = cliMessageField.value;
+
 	const owningStoreSession = useSessionStore((state) =>
 		data.owningSessionId ? state.sessions.find((s) => s.id === data.owningSessionId) : undefined
 	);
 	const isPosixShellTarget = !isWindows() || isSessionRemote(owningStoreSession);
-	const { debouncedCallback: debouncedSetTarget, flush: flushTarget } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { cliTarget: args[0] as string });
-		},
-		300
-	);
-	const { debouncedCallback: debouncedSetMessage, flush: flushMessage } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { cliMessage: args[0] as string });
-		},
-		300
-	);
-
-	// Flush any pending edits on unmount. Combined with `key={node.id}` on the
-	// parent render, this guarantees the user's last keystrokes commit to THIS
-	// node before the component is torn down on selection change.
-	//
-	// Also register with the pending-edits registry so `handleSave` can flush
-	// this panel's pending writes before it reads pipelineState - clicking Save
-	// within 300ms of a keystroke would otherwise persist stale values.
-	useEffect(() => {
-		const unregister = registerPendingEdit(() => {
-			flushName();
-			flushShell();
-			flushTarget();
-			flushMessage();
-		});
-		return () => {
-			flushName();
-			flushShell();
-			flushTarget();
-			flushMessage();
-			unregister();
-		};
-	}, [flushName, flushShell, flushTarget, flushMessage]);
 
 	const setOwningSession = useCallback(
 		(sessionId: string) => {
@@ -253,32 +108,20 @@ export function CommandConfigPanel({
 	}, [sessions]);
 
 	const handleNameChange = useCallback(
-		(e: React.ChangeEvent<HTMLInputElement>) => {
-			setLocalName(e.target.value);
-			debouncedSetName(e.target.value);
-		},
-		[debouncedSetName]
+		(e: React.ChangeEvent<HTMLInputElement>) => nameField.setValue(e.target.value),
+		[nameField]
 	);
 	const handleShellChange = useCallback(
-		(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			setLocalShell(e.target.value);
-			debouncedSetShell(e.target.value);
-		},
-		[debouncedSetShell]
+		(e: React.ChangeEvent<HTMLTextAreaElement>) => shellField.setValue(e.target.value),
+		[shellField]
 	);
 	const handleTargetChange = useCallback(
-		(e: React.ChangeEvent<HTMLInputElement>) => {
-			setLocalCliTarget(e.target.value);
-			debouncedSetTarget(e.target.value);
-		},
-		[debouncedSetTarget]
+		(e: React.ChangeEvent<HTMLInputElement>) => cliTargetField.setValue(e.target.value),
+		[cliTargetField]
 	);
 	const handleMessageChange = useCallback(
-		(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-			setLocalCliMessage(e.target.value);
-			debouncedSetMessage(e.target.value);
-		},
-		[debouncedSetMessage]
+		(e: React.ChangeEvent<HTMLTextAreaElement>) => cliMessageField.setValue(e.target.value),
+		[cliMessageField]
 	);
 
 	const setMode = useCallback(
@@ -491,7 +334,7 @@ export function CommandConfigPanel({
 						if (matches.length === 0) return null;
 						const firstVar = matches[0];
 						const fixedCommand = isPosixShellTarget
-							? rewriteShellTemplateVarsToEnv(localShell)
+							? rewriteShellCueVariablesToEnv(localShell)
 							: null;
 						const floorViolation: CuePolicyViolation = {
 							policyId: 'cue.floor.shell-arg-safety',
@@ -534,8 +377,8 @@ export function CommandConfigPanel({
 								onApplySafeFix={
 									fixedCommand !== null
 										? () => {
-												cancelShell();
-												setLocalShell(fixedCommand);
+												shellField.cancel();
+												shellField.setLocalOnly(fixedCommand);
 												onUpdateNode(node.id, { shell: fixedCommand });
 											}
 										: undefined
@@ -604,10 +447,7 @@ export function CommandConfigPanel({
 						<CueSelect
 							aria-label="Target agent"
 							value={localCliTarget}
-							onChange={(target) => {
-								setLocalCliTarget(target);
-								debouncedSetTarget(target);
-							}}
+							onChange={(target) => cliTargetField.setValue(target)}
 							options={targetSelectOptions}
 							theme={theme}
 							filterable

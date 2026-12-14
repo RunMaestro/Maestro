@@ -5,7 +5,7 @@ import {
 	useMergeSessionWithSessions,
 	type MergeSessionRequest,
 	__resetMergeInProgress,
-} from '../../../renderer/hooks';
+} from '../../../renderer/hooks/agent/useMergeSession';
 import type { Session, AITab, LogEntry, ToolType } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';

@@ -68,8 +68,49 @@ describe('scanTaskFilesNow on a real tree', () => {
 	});
 
 	const realSetTimeout = globalThis.setTimeout;
-	const flushRealIo = async () => {
-		await new Promise<void>((resolve) => realSetTimeout(resolve, 40));
+	const waitUntil = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 5_000) => {
+		const deadline = Date.now() + timeoutMs;
+		while (!(await predicate())) {
+			if (Date.now() >= deadline) {
+				throw new Error(`Timed out after ${timeoutMs}ms waiting for scanner I/O`);
+			}
+			await new Promise<void>((resolve) => realSetTimeout(resolve, 5));
+		}
+	};
+
+	const startScanner = (options: {
+		watchGlob: string;
+		onEvent: (event: CueEvent) => void;
+		onLog: (level: string, message: string) => void;
+		triggerName: string;
+	}) => {
+		let allowScan = true;
+		const isActive = vi.fn(() => allowScan);
+		const stop = createCueTaskScanner({
+			...options,
+			pollMinutes: 1,
+			projectRoot: root,
+			isActive,
+		});
+		// Wait until the 2s startup scan resolves and registers pollInterval.
+		const waitForInitialScan = async () => {
+			await vi.advanceTimersByTimeAsync(2_000);
+			await waitUntil(() => vi.getTimerCount() > 0);
+		};
+		// Trigger one real async poll, then probe with isActive=false until
+		// scanInProgress returns to false (avoiding fixed real-clock sleeps that
+		// race with slow NTFS I/O on loaded Windows CI runners).
+		const runOnePoll = async () => {
+			allowScan = true;
+			await vi.advanceTimersByTimeAsync(60_000);
+			allowScan = false;
+			isActive.mockClear();
+			await waitUntil(async () => {
+				await vi.advanceTimersByTimeAsync(60_000);
+				return isActive.mock.calls.length > 0;
+			});
+		};
+		return { stop, waitForInitialScan, runOnePoll };
 	};
 
 	it.each(['tasks/**/*.md', '!docs/**/*.md'])(
@@ -77,31 +118,25 @@ describe('scanTaskFilesNow on a real tree', () => {
 		async (watchGlob) => {
 			vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
 			const onEvent = vi.fn();
-			const stop = createCueTaskScanner({
+			const { stop, waitForInitialScan, runOnePoll } = startScanner({
 				watchGlob,
-				pollMinutes: 1,
-				projectRoot: root,
 				onEvent,
 				onLog: vi.fn(),
 				triggerName: 'returning',
 			});
 			try {
-				await vi.advanceTimersByTimeAsync(2_000);
-				await flushRealIo();
+				await waitForInitialScan();
 				expect(onEvent).not.toHaveBeenCalled();
 				fs.unlinkSync(path.join(root, 'tasks/a.md'));
-				await vi.advanceTimersByTimeAsync(60_000);
-				await flushRealIo();
+				await runOnePoll();
 				write('tasks/a.md', `${TASK}- [ ] returned\n`);
 				write('tasks/new.md');
-				await vi.advanceTimersByTimeAsync(60_000);
-				await flushRealIo();
+				await runOnePoll();
 				expect(onEvent.mock.calls.map(([event]) => event.payload.filename).sort()).toEqual([
 					'a.md',
 					'new.md',
 				]);
-				await vi.advanceTimersByTimeAsync(60_000);
-				await flushRealIo();
+				await runOnePoll();
 				expect(onEvent).toHaveBeenCalledTimes(2);
 			} finally {
 				stop();
@@ -125,24 +160,19 @@ describe('scanTaskFilesNow on a real tree', () => {
 			write('tasks/sub/x.md');
 			const events: CueEvent[] = [];
 			vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
-			const stop = createCueTaskScanner({
+			const { stop, waitForInitialScan, runOnePoll } = startScanner({
 				watchGlob: 'tasks/**/*.md',
-				pollMinutes: 1,
-				projectRoot: root,
 				onEvent: (e) => events.push(e),
 				onLog: () => {},
 				triggerName: 'perm',
 			});
 			try {
-				await vi.advanceTimersByTimeAsync(2_000); // seeds both files
-				await flushRealIo();
+				await waitForInitialScan(); // seeds both files
 				fs.chmodSync(locked, 0o000);
-				await vi.advanceTimersByTimeAsync(60_000); // sub/ unreadable
-				await flushRealIo();
+				await runOnePoll(); // sub/ unreadable
 				fs.chmodSync(locked, 0o755);
 				fs.writeFileSync(path.join(locked, 'x.md'), `${TASK}- [ ] another\n`);
-				await vi.advanceTimersByTimeAsync(60_000);
-				await flushRealIo();
+				await runOnePoll();
 				// Had its hash been dropped, this change would be seeded in silence.
 				expect(events.map((e) => path.basename(String(e.payload.path)))).toEqual(['x.md']);
 			} finally {

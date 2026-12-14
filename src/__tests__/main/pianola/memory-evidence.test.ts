@@ -18,6 +18,7 @@ async function ownedExtraction(
 ) {
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'memory-evidence-transport-'));
 	const db = new MemoryDatabase(path.join(directory, 'bank.sqlite'));
+	db.db.pragma('synchronous = OFF');
 	let scope: ReturnType<typeof db.transport.begin> | undefined;
 	try {
 		db.set('config', { ...db.config(), ...config });

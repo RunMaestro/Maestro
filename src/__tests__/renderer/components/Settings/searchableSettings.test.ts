@@ -291,6 +291,7 @@ describe('searchableSettings', () => {
 				'encore-throughput-gauge',
 				'encore-dataview',
 				'encore-federation',
+				'encore-studio',
 				'encore-plugins',
 			]);
 			for (const entry of tiles) expect(tileIds.has(entry.id), entry.id).toBe(false);
@@ -366,6 +367,11 @@ describe('searchableSettings', () => {
 			['rate limit', 'general-auto-resume'],
 			['quota', 'general-auto-resume'],
 			['give up', 'general-auto-resume-interval'],
+			['Claude dialog fixes', 'general-harness-rule-updates'],
+			['harness rules', 'general-harness-rule-updates'],
+			['startup dialogs', 'general-harness-rule-updates'],
+			['built-in rules', 'general-harness-rule-updates'],
+			['runmaestro.ai', 'general-harness-rule-updates'],
 			['forced parallel execution', 'general-input-behavior'],
 			['shift+enter', 'general-input-behavior'],
 			['prompt composer', 'general-input-behavior'],
@@ -396,6 +402,8 @@ describe('searchableSettings', () => {
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
 			['typo', 'general-spell-check'],
+			['applause', 'general-applause'],
+			['standing ovation', 'general-applause'],
 			['user journey', 'general-user-journey'],
 			['record the files', 'general-user-journey'],
 			// Theme tab
@@ -446,6 +454,8 @@ describe('searchableSettings', () => {
 			['speed reading', 'display-bionify-reading-mode'],
 			['alt menu bar', 'display-window-chrome'],
 			['custom title bar', 'display-window-chrome'],
+			['curtain up at launch', 'display-curtains'],
+			['intermission', 'display-curtains'],
 			['compaction', 'display-context-warnings'],
 			['mindmap', 'display-document-graph'],
 			['backlinks', 'display-document-graph'],

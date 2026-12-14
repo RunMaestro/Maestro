@@ -14,6 +14,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
 	scheduleRetryForError,
+	scheduleHarnessRulesRetry,
 	noteDispatch,
 	retryNow,
 	cancelRetry,
@@ -38,6 +39,8 @@ import {
 	registerAgentErrorSurfacer,
 	outageCauseOf,
 	noteOutageCutReply,
+	withSleepContinuation,
+	SLEEP_CONTINUATION_NOTE,
 } from '../../../renderer/stores/retryStore';
 import {
 	registerContextCompactionSpawner,
@@ -349,6 +352,80 @@ describe('scheduleRetryForError - backoff continuation', () => {
 		expect(entry?.attempt).toBe(1);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(1));
 		expect(availabilityDelayMs(1)).toBeGreaterThan(availabilityDelayMs(0));
+	});
+});
+
+describe('scheduleRetryForError - turn cut off by machine sleep', () => {
+	const sleepCut = () =>
+		err({
+			type: 'network_error',
+			message: 'The connection to the provider was lost while the computer slept.',
+			interruption: 'system-sleep',
+		});
+
+	it('resends almost at once instead of after the availability delay', () => {
+		setupSession('sl1', 't1');
+		seedSnapshot('sl1', 't1');
+
+		expect(scheduleRetryForError('sl1', 't1', sleepCut())).toBe(true);
+		const entry = getRetryEntry('sl1', 't1');
+		expect(entry?.continueAfterSleep).toBe(true);
+		expect(entry!.nextRetryAt - NOW).toBeLessThan(availabilityDelayMs(0));
+	});
+
+	it('asks the agent to continue, as agent-only context ahead of the original prompt', () => {
+		setupSession('sl2', 't1');
+		seedSnapshot('sl2', 't1');
+		scheduleRetryForError('sl2', 't1', sleepCut());
+
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'sl2',
+			expect.objectContaining({ text: 'hi', agentContext: SLEEP_CONTINUATION_NOTE }),
+			withCancelCheck(deps)
+		);
+	});
+
+	it('keeps the continuation through a resend that fails again, on the normal backoff', () => {
+		setupSession('sl3', 't1');
+		seedSnapshot('sl3', 't1');
+		scheduleRetryForError('sl3', 't1', sleepCut());
+		// The resend hit a plain network error (network still coming back).
+		scheduleRetryForError('sl3', 't1', err({ type: 'network_error', message: 'ECONNRESET' }));
+
+		const entry = getRetryEntry('sl3', 't1');
+		expect(entry?.continueAfterSleep).toBe(true);
+		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(1));
+	});
+
+	it('leaves an ordinary outage resend untouched', () => {
+		setupSession('sl4', 't1');
+		seedSnapshot('sl4', 't1');
+		scheduleRetryForError('sl4', 't1', overload());
+
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+
+		const sent = processQueuedItem.mock.calls[0][1];
+		expect(sent.agentContext).toBeUndefined();
+		expect(getRetryEntry('sl4', 't1')?.continueAfterSleep).toBeUndefined();
+	});
+
+	it('withSleepContinuation keeps existing agent context and skips slash commands', () => {
+		const message = withSleepContinuation({
+			id: 'm',
+			timestamp: 1,
+			tabId: 't1',
+			type: 'message',
+			text: 'hi',
+			agentContext: 'consult replies',
+		});
+		expect(message.agentContext).toBe(`${SLEEP_CONTINUATION_NOTE}\n\nconsult replies`);
+		// Idempotent across repeated resends.
+		expect(withSleepContinuation(message).agentContext).toBe(message.agentContext);
+
+		const command = { id: 'c', timestamp: 1, tabId: 't1', type: 'command' as const, command: '/x' };
+		expect(withSleepContinuation(command)).toBe(command);
 	});
 });
 
@@ -2594,5 +2671,90 @@ describe('Grok retry and reset', () => {
 		expect(getRetryEntry('gr9', 't1')).toBeUndefined();
 		expect(getOutage(outageId)?.status).toBe('failed');
 		expectUntouched('gr9');
+	});
+});
+
+// A Claude TUI turn that failed on a startup dialog, retried once because a
+// newer harness rules pack landed (services/harnessRulesRecovery.ts).
+describe('scheduleHarnessRulesRetry', () => {
+	const tuiExited = () => err({ type: 'agent_crashed', message: 'claude exited (tui_exited)' });
+
+	it('arms an immediate retry from the snapshot when no retry exists', () => {
+		setupSession('hr1', 't1');
+		seedSnapshot('hr1', 't1');
+
+		expect(scheduleHarnessRulesRetry('hr1', 't1', tuiExited())).toBe(true);
+
+		const entry = getRetryEntry('hr1', 't1');
+		expect(entry).toMatchObject({
+			status: 'scheduled',
+			strategy: 'availability',
+			mode: 'resend',
+			attempt: 0,
+			nextRetryAt: NOW,
+			heldItemId: 'item-1',
+		});
+		expect(processQueuedItem).not.toHaveBeenCalled();
+
+		vi.advanceTimersByTime(0);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'hr1',
+			expect.objectContaining({ id: 'item-1', tabId: 't1' }),
+			withCancelCheck(deps)
+		);
+		expect(getRetryEntry('hr1', 't1')?.status).toBe('in-flight');
+	});
+
+	it('fires a retry already counting down now instead of arming another', () => {
+		setupSession('hr2', 't1');
+		seedSnapshot('hr2', 't1');
+		scheduleRetryForError('hr2', 't1', overload());
+		const before = getRetryEntry('hr2', 't1')!;
+		expect(before.nextRetryAt).toBe(NOW + availabilityDelayMs(0));
+
+		expect(scheduleHarnessRulesRetry('hr2', 't1', tuiExited())).toBe(true);
+
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+		const after = getRetryEntry('hr2', 't1')!;
+		expect(after.status).toBe('in-flight');
+		expect(after.outageId).toBe(before.outageId);
+		// The old backoff timer is gone: no second resend when it would have fired.
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves a retry already on the wire alone and returns false', () => {
+		setupSession('hr3', 't1');
+		seedSnapshot('hr3', 't1');
+		scheduleRetryForError('hr3', 't1', overload());
+		retryNow('hr3', 't1');
+		expect(getRetryEntry('hr3', 't1')?.status).toBe('in-flight');
+		const inFlight = getRetryEntry('hr3', 't1');
+
+		expect(scheduleHarnessRulesRetry('hr3', 't1', tuiExited())).toBe(false);
+
+		expect(getRetryEntry('hr3', 't1')).toEqual(inFlight);
+		expect(processQueuedItem).toHaveBeenCalledTimes(1);
+	});
+
+	it('returns false with no prompt snapshot to resend', () => {
+		setupSession('hr4', 't1');
+
+		expect(scheduleHarnessRulesRetry('hr4', 't1', tuiExited())).toBe(false);
+		expect(getRetryEntry('hr4', 't1')).toBeUndefined();
+	});
+
+	it('resumes a batch at once in batch mode', () => {
+		const resumer = vi.fn();
+		registerBatchResumer(resumer);
+		setupSession('hr5', 't1');
+
+		expect(scheduleHarnessRulesRetry('hr5', 't1', tuiExited(), { batch: true })).toBe(true);
+		expect(getRetryEntry('hr5', 't1')).toMatchObject({ mode: 'batch-resume', nextRetryAt: NOW });
+
+		vi.advanceTimersByTime(0);
+		expect(resumer).toHaveBeenCalledWith('hr5');
+		expect(processQueuedItem).not.toHaveBeenCalled();
 	});
 });

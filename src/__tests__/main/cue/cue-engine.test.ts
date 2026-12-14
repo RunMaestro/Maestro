@@ -16,115 +16,56 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as yaml from 'js-yaml';
 import type { CueConfig, CueEvent, CueRunResult } from '../../../main/cue/cue-types';
-import type { LoadCueConfigDetailedResult } from '../../../main/cue/cue-yaml-loader';
-import type { CueFailureStreakRecord } from '../../../main/cue/cue-db';
 import { ORPHANED_RUN_MESSAGE } from '../../../main/cue/cue-recovery-service';
 
-// Mock the yaml loader
-const mockLoadCueConfig = vi.fn<(projectRoot: string) => CueConfig | null>();
-const mockLoadCueConfigDetailed = vi.fn<(projectRoot: string) => LoadCueConfigDetailedResult>();
-const mockWatchCueYaml = vi.fn<(projectRoot: string, onChange: () => void) => () => void>();
-vi.mock('../../../main/cue/cue-yaml-loader', () => ({
-	loadCueConfig: (...args: unknown[]) => mockLoadCueConfig(args[0] as string),
-	loadCueConfigDetailed: (...args: unknown[]) => mockLoadCueConfigDetailed(args[0] as string),
-	watchCueYaml: (...args: unknown[]) => mockWatchCueYaml(args[0] as string, args[1] as () => void),
-}));
-
-// Mock the file watcher
-const mockCreateCueFileWatcher = vi.fn<(config: unknown) => () => void>();
-vi.mock('../../../main/cue/cue-file-watcher', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('../../../main/cue/cue-file-watcher')>();
-	return {
-		...actual,
-		createCueFileWatcher: (...args: unknown[]) => mockCreateCueFileWatcher(args[0]),
-	};
+const cueMocks = await vi.hoisted(async () => {
+	const { createCueEngineMockBundle } = await import('./cue-test-helpers');
+	return createCueEngineMockBundle();
 });
+const {
+	mockLoadCueConfig,
+	mockLoadCueConfigDetailed,
+	mockWatchCueYaml,
+	mockCreateCueFileWatcher,
+	mockCreateCueGitHubPoller,
+	mockCreateCueTaskScanner,
+	mockScanTaskFilesNow,
+	mockReadCueConfigFile,
+	mockWriteCueConfigFile,
+	mockResolveCueConfigPath,
+	cueDb: mockCueDb,
+} = cueMocks;
+const {
+	initCueDb: mockInitCueDb,
+	closeCueDb: mockCloseCueDb,
+	pruneCueEvents: mockPruneCueEvents,
+	clearPersistedQueue: mockClearPersistedQueue,
+	updateHeartbeat: mockUpdateHeartbeat,
+	getCueFailureStreakRecords: mockGetCueFailureStreakRecords,
+} = mockCueDb;
 
-// Mock the GitHub poller
-const mockCreateCueGitHubPoller = vi.fn<(config: unknown) => () => void>();
-vi.mock('../../../main/cue/cue-github-poller', () => ({
-	createCueGitHubPoller: (...args: unknown[]) => mockCreateCueGitHubPoller(args[0]),
+// Fake project roots: the cross-process cue.yaml lock under `<root>/.maestro/`
+// cannot be created, so run the guarded section without it. The lock is
+// covered on a real filesystem in cue-yaml-coordination.test.ts.
+vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
+	withFileLockSync: <T>(_lockPath: string, fn: () => T): T => fn(),
 }));
-
-// Mock the task scanner. `scanTaskFilesNow` is mocked so manual task.pending
-// triggers can be exercised without touching the filesystem; the real
-// `buildTaskPendingPayload` is reused so the asserted payload shape is genuine.
-const mockCreateCueTaskScanner = vi.fn<(config: unknown) => () => void>();
-const mockScanTaskFilesNow = vi.fn<
-	(
-		projectRoot: string,
-		watchGlob: string
-	) => import('../../../main/cue/cue-task-scanner').ScannedTaskFile[]
->(() => []);
+vi.mock('../../../main/cue/cue-yaml-loader', () => cueMocks.yamlLoader);
+vi.mock('../../../main/cue/cue-file-watcher', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/cue/cue-file-watcher')>()),
+	...cueMocks.fileWatcher,
+}));
+vi.mock('../../../main/cue/cue-github-poller', () => cueMocks.gitHubPoller);
 vi.mock('../../../main/cue/cue-task-scanner', async () => {
 	const actual = await vi.importActual<typeof import('../../../main/cue/cue-task-scanner')>(
 		'../../../main/cue/cue-task-scanner'
 	);
-	return {
-		createCueTaskScanner: (...args: unknown[]) => mockCreateCueTaskScanner(args[0]),
-		scanTaskFilesNow: (projectRoot: string, watchGlob: string) =>
-			mockScanTaskFilesNow(projectRoot, watchGlob),
-		scanTaskFilesNowDetailed: (projectRoot: string, watchGlob: string) => ({
-			files: mockScanTaskFilesNow(projectRoot, watchGlob),
-			truncated: false,
-		}),
-		buildTaskPendingPayload: actual.buildTaskPendingPayload,
-	};
+	return { ...cueMocks.taskScanner, buildTaskPendingPayload: actual.buildTaskPendingPayload };
 });
-
-// Mock the database
-const mockInitCueDb = vi.fn();
-const mockCloseCueDb = vi.fn();
-const mockPruneCueEvents = vi.fn();
-// Mock the cross-process engine lock: acquireCueEngineLock/releaseCueEngineLock
-// touch a REAL file under the real Maestro data directory (cue-engine-lock.ts is
-// deliberately global-state, cross-process by design), which would make parallel
-// test workers steal each other's lock and fail start() nondeterministically.
-vi.mock('../../../main/cue/cue-engine-lock', () => ({
-	acquireCueEngineLock: () => ({ acquired: true }),
-	releaseCueEngineLock: () => {},
-	touchCueEngineLock: () => 'held',
-	CUE_ENGINE_LOCK_HEARTBEAT_MS: 30_000,
-	readCueEngineLock: () => null,
-}));
-
-const mockGetCueFailureStreakRecords = vi.fn<(orphanedMessage: string) => CueFailureStreakRecord[]>(
-	() => []
-);
-vi.mock('../../../main/cue/cue-db', () => ({
-	initCueDb: (...args: unknown[]) => mockInitCueDb(...args),
-	closeCueDb: () => mockCloseCueDb(),
-	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
-	getCueFailureStreakRecords: (orphanedMessage: string) =>
-		mockGetCueFailureStreakRecords(orphanedMessage),
-	getCueRuntimeGuardHistory: () => ({ usageSamples: [], firingEvents: [] }),
-	failOrphanedRunningEvents: () => 0,
-	isCueDbReady: () => true,
-	recordCueEvent: vi.fn(),
-	updateCueEventStatus: vi.fn(),
-	safeRecordCueEvent: vi.fn(),
-	safeUpdateCueEventStatus: vi.fn(),
-	persistQueuedEvent: vi.fn(),
-	removeQueuedEvent: vi.fn(),
-	getQueuedEvents: vi.fn(() => []),
-	clearPersistedQueue: vi.fn(),
-	safePersistQueuedEvent: vi.fn(),
-	safeRemoveQueuedEvent: vi.fn(),
-	clearGitHubSeenForSubscription: vi.fn(),
-}));
-
-// Mock crypto
-vi.mock('crypto', () => ({
-	randomUUID: vi.fn(() => `uuid-${Math.random().toString(36).slice(2, 8)}`),
-}));
-
-// Mock the cue-config-repository so `setSubscriptionEnabled`'s YAML
-// read/write path can be exercised without touching the real filesystem.
-const mockReadCueConfigFile =
-	vi.fn<(projectRoot: string) => { filePath: string; raw: string } | null>();
-const mockWriteCueConfigFile = vi.fn<(projectRoot: string, content: string) => string>();
-// Null means "fall through to the real resolver" (file absent in tests).
-const mockResolveCueConfigPath = vi.fn<(projectRoot: string) => string | null>(() => null);
+vi.mock('../../../main/cue/cue-engine-lock', () => cueMocks.engineLock);
+vi.mock('../../../main/cue/cue-db', () => cueMocks.cueDb);
+vi.mock('crypto', () => cueMocks.crypto);
 vi.mock('../../../main/cue/config/cue-config-repository', async () => {
 	const actual = await vi.importActual<
 		typeof import('../../../main/cue/config/cue-config-repository')
@@ -140,41 +81,40 @@ vi.mock('../../../main/cue/config/cue-config-repository', async () => {
 });
 
 import { CueEngine, type CueEngineDeps } from '../../../main/cue/cue-engine';
+import type { CueEngineLease } from '../../../main/cue/cue-engine-lease';
 // `calculateNextScheduledTime` moved to triggers/cue-schedule-utils as part of
 // the Phase 4 trigger source isolation. cue-subscription-setup.ts is gone.
 import { calculateNextScheduledTime } from '../../../main/cue/triggers/cue-schedule-utils';
-import { createMockSession, createMockConfig, createMockDeps } from './cue-test-helpers';
+import {
+	createMockSession,
+	createMockConfig,
+	createMockDeps,
+	makeSettings,
+	makeSub,
+} from './cue-test-helpers';
 
 describe('CueEngine', () => {
 	let yamlWatcherCleanup: ReturnType<typeof vi.fn>;
 	let fileWatcherCleanup: ReturnType<typeof vi.fn>;
-
 	let gitHubPollerCleanup: ReturnType<typeof vi.fn>;
 	let taskScannerCleanup: ReturnType<typeof vi.fn>;
+
+	async function startEngine(
+		config: CueConfig | null = createMockConfig(),
+		depsOverrides?: Partial<CueEngineDeps>
+	) {
+		mockLoadCueConfig.mockReturnValue(config);
+		const deps = createMockDeps(depsOverrides);
+		const engine = new CueEngine(deps);
+		await engine.start();
+		return { engine, deps };
+	}
 
 	beforeEach(async () => {
 		vi.clearAllMocks();
 		vi.useFakeTimers();
-
-		yamlWatcherCleanup = vi.fn();
-		mockWatchCueYaml.mockReturnValue(yamlWatcherCleanup);
-
-		// Default loadCueConfigDetailed: derive from loadCueConfig for tests that
-		// only configure mockLoadCueConfig. Tests that need to inject warnings or
-		// load failures can override mockLoadCueConfigDetailed directly.
-		mockLoadCueConfigDetailed.mockImplementation((projectRoot: string) => {
-			const config = mockLoadCueConfig(projectRoot);
-			return config ? { ok: true, config, warnings: [] } : { ok: false, reason: 'missing' };
-		});
-
-		fileWatcherCleanup = vi.fn();
-		mockCreateCueFileWatcher.mockReturnValue(fileWatcherCleanup);
-
-		gitHubPollerCleanup = vi.fn();
-		mockCreateCueGitHubPoller.mockReturnValue(gitHubPollerCleanup);
-
-		taskScannerCleanup = vi.fn();
-		mockCreateCueTaskScanner.mockReturnValue(taskScannerCleanup);
+		({ yamlWatcherCleanup, fileWatcherCleanup, gitHubPollerCleanup, taskScannerCleanup } =
+			cueMocks.resetWatchers());
 	});
 
 	afterEach(() => {
@@ -216,25 +156,18 @@ describe('CueEngine', () => {
 		});
 
 		it('becomes enabled after start()', async () => {
-			mockLoadCueConfig.mockReturnValue(null);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(null);
 			expect(engine.isEnabled()).toBe(true);
 		});
 
 		it('becomes disabled after stop()', async () => {
-			mockLoadCueConfig.mockReturnValue(null);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(null);
 			engine.stop();
 			expect(engine.isEnabled()).toBe(false);
 		});
 
 		it('logs start and stop events', async () => {
-			mockLoadCueConfig.mockReturnValue(null);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(null);
 			engine.stop();
 
 			expect(deps.onLog).toHaveBeenCalledWith('cue', expect.stringContaining('started'), {
@@ -313,20 +246,14 @@ describe('CueEngine', () => {
 				createMockSession({ id: 's1', projectRoot: '/proj1' }),
 				createMockSession({ id: 's2', projectRoot: '/proj2' }),
 			];
-			mockLoadCueConfig.mockReturnValue(null);
-			const deps = createMockDeps({ getSessions: vi.fn(() => sessions) });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(null, { getSessions: vi.fn(() => sessions) });
 
 			expect(mockLoadCueConfig).toHaveBeenCalledWith('/proj1');
 			expect(mockLoadCueConfig).toHaveBeenCalledWith('/proj2');
 		});
 
 		it('skips sessions without a cue config', async () => {
-			mockLoadCueConfig.mockReturnValue(null);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(null);
 
 			expect(engine.getStatus()).toHaveLength(0);
 		});
@@ -343,10 +270,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			const status = engine.getStatus();
 			expect(status).toHaveLength(1);
@@ -354,9 +278,7 @@ describe('CueEngine', () => {
 		});
 
 		it('sets up YAML file watcher for config changes', async () => {
-			mockLoadCueConfig.mockReturnValue(createMockConfig());
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(createMockConfig());
 
 			expect(mockWatchCueYaml).toHaveBeenCalled();
 		});
@@ -375,10 +297,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// Should fire immediately
 			expect(deps.onCueRun).toHaveBeenCalledWith(
@@ -403,10 +322,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// Flush microtasks to let the initial run complete and free the concurrency slot
 			await vi.advanceTimersByTimeAsync(0);
@@ -435,10 +351,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			expect(deps.onCueRun).not.toHaveBeenCalled();
 			engine.stop();
@@ -456,10 +369,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			vi.clearAllMocks();
 			engine.stop();
@@ -482,9 +392,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueFileWatcher).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -504,9 +412,7 @@ describe('CueEngine', () => {
 					{ name: 'watch', event: 'file.changed', enabled: true, prompt: 'test', watch: '**/*.ts' },
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 			engine.stop();
 
 			expect(fileWatcherCleanup).toHaveBeenCalled();
@@ -526,10 +432,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			vi.clearAllMocks();
 			engine.notifyAgentCompleted('agent-a');
@@ -538,10 +441,7 @@ describe('CueEngine', () => {
 				expect.objectContaining({
 					sessionId: 'session-1',
 					prompt: 'follow up',
-					event: expect.objectContaining({
-						type: 'agent.completed',
-						triggerName: 'on-done',
-					}),
+					event: expect.objectContaining({ type: 'agent.completed', triggerName: 'on-done' }),
 				})
 			);
 		});
@@ -558,10 +458,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			vi.clearAllMocks();
 			engine.notifyAgentCompleted('agent-b');
@@ -581,10 +478,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			vi.clearAllMocks();
 
@@ -598,10 +492,7 @@ describe('CueEngine', () => {
 				expect.objectContaining({
 					sessionId: 'session-1',
 					prompt: 'aggregate',
-					event: expect.objectContaining({
-						type: 'agent.completed',
-						triggerName: 'all-done',
-					}),
+					event: expect.objectContaining({ type: 'agent.completed', triggerName: 'all-done' }),
 				})
 			);
 		});
@@ -618,10 +509,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			vi.clearAllMocks();
 
@@ -650,10 +538,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			engine.removeSession('session-1');
 			// Session still appears in getSessions() + config still on disk → shows as dormant
@@ -772,10 +657,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			vi.clearAllMocks();
 			{
@@ -871,11 +753,7 @@ describe('CueEngine', () => {
 				await vi.advanceTimersByTimeAsync(450);
 				await refresh;
 				expect(engine.getStatus()).toEqual([
-					expect.objectContaining({
-						sessionId: 'session-1',
-						subscriptionCount: 1,
-						enabled: true,
-					}),
+					expect.objectContaining({ sessionId: 'session-1', subscriptionCount: 1, enabled: true }),
 				]);
 				expect(deps.onLog).not.toHaveBeenCalledWith(
 					'cue',
@@ -1124,10 +1002,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// Capture the yaml watcher callback
 			const watchCall = mockWatchCueYaml.mock.calls[0];
@@ -1151,10 +1026,7 @@ describe('CueEngine', () => {
 		});
 
 		it('does not log "Config removed" when session never had config', async () => {
-			mockLoadCueConfig.mockReturnValue(null);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(null);
 
 			vi.clearAllMocks();
 			// Session never had a config, so refreshSession with null should not log "Config removed"
@@ -1184,10 +1056,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// Wait for the async run to complete
 			await vi.advanceTimersByTimeAsync(100);
@@ -1209,10 +1078,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// Run multiple intervals
 			await vi.advanceTimersByTimeAsync(1 * 60 * 1000);
@@ -1453,10 +1319,12 @@ describe('CueEngine', () => {
 			]);
 			expect(a).toBe(true);
 			expect(b).toBe(true);
-			// Strict alternation - the second read happens AFTER the first
-			// write. Interleaved `read, read, write, write` would surface a
+			// Strict alternation - the second toggle's reads happen AFTER the
+			// first write. Each toggle reads twice: once to mutate, once for the
+			// stale-read check right before its write (`assertCueYamlUnchanged`).
+			// Interleaved reads before the first write would surface a
 			// regression of the unguarded race window.
-			expect(callLog).toEqual(['read', 'write', 'read', 'write']);
+			expect(callLog).toEqual(['read', 'read', 'write', 'read', 'read', 'write']);
 		});
 	});
 
@@ -1467,9 +1335,7 @@ describe('CueEngine', () => {
 		});
 
 		it('stopRun signals the executor callback for active runs', async () => {
-			const deps = createMockDeps({
-				onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})),
-			});
+			const deps = createMockDeps({ onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})) });
 			const config = createMockConfig({
 				subscriptions: [
 					{
@@ -1496,9 +1362,7 @@ describe('CueEngine', () => {
 		});
 
 		it('stopRun adds the stopped run to the activity log', async () => {
-			const deps = createMockDeps({
-				onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})),
-			});
+			const deps = createMockDeps({ onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})) });
 			const config = createMockConfig({
 				subscriptions: [
 					{
@@ -1574,9 +1438,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueGitHubPoller).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1604,9 +1466,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueGitHubPoller).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1632,9 +1492,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			engine.removeSession('session-1');
 
@@ -1654,9 +1512,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueGitHubPoller).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1672,17 +1528,10 @@ describe('CueEngine', () => {
 		it('disabled github subscription is skipped', async () => {
 			const config = createMockConfig({
 				subscriptions: [
-					{
-						name: 'pr-watcher',
-						event: 'github.pull_request',
-						enabled: false,
-						prompt: 'review',
-					},
+					{ name: 'pr-watcher', event: 'github.pull_request', enabled: false, prompt: 'review' },
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueGitHubPoller).not.toHaveBeenCalled();
 
@@ -1704,9 +1553,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueTaskScanner).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -1732,14 +1579,10 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueTaskScanner).toHaveBeenCalledWith(
-				expect.objectContaining({
-					pollMinutes: 1,
-				})
+				expect.objectContaining({ pollMinutes: 1 })
 			);
 
 			engine.stop();
@@ -1757,9 +1600,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			engine.removeSession('session-1');
 
@@ -1778,9 +1619,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const engine = new CueEngine(createMockDeps());
-			await engine.start();
+			const { engine } = await startEngine(config);
 
 			expect(mockCreateCueTaskScanner).not.toHaveBeenCalled();
 
@@ -1808,10 +1647,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			const status = engine.getStatus();
 			expect(status).toHaveLength(1);
@@ -1861,10 +1697,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// While running, enabled is true
 			expect(engine.getStatus()[0].enabled).toBe(true);
@@ -1916,10 +1749,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps({ onCueRun });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config, { onCueRun });
 
 			await vi.advanceTimersByTimeAsync(100);
 
@@ -1969,10 +1799,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps({ onCueRun });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config, { onCueRun });
 
 			await vi.advanceTimersByTimeAsync(100);
 
@@ -2021,10 +1848,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps({ onCueRun });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config, { onCueRun });
 
 			await vi.advanceTimersByTimeAsync(100);
 
@@ -2050,10 +1874,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			await vi.advanceTimersByTimeAsync(100);
 
@@ -2077,10 +1898,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			const graph = engine.getGraphData();
 			expect(graph).toHaveLength(1);
@@ -2126,10 +1944,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 			engine.stop();
 
 			const graph = engine.getGraphData();
@@ -2159,10 +1974,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			const graph = engine.getGraphData();
 			expect(graph).toHaveLength(1);
@@ -2228,9 +2040,7 @@ describe('CueEngine', () => {
 
 			const session1 = createMockSession({ id: 'session-1', name: 'Agent A' });
 			const session2 = createMockSession({ id: 'session-2', name: 'Agent B' });
-			const deps = createMockDeps({
-				getSessions: vi.fn(() => [session1, session2]),
-			});
+			const deps = createMockDeps({ getSessions: vi.fn(() => [session1, session2]) });
 			const engine = new CueEngine(deps);
 			await engine.start();
 
@@ -2383,10 +2193,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// Advance past the 60s check interval - time becomes 09:00
 			await vi.advanceTimersByTimeAsync(60_000);
@@ -2396,9 +2203,7 @@ describe('CueEngine', () => {
 					sessionId: 'session-1',
 					prompt: 'run daily check',
 					subscriptionName: 'daily-check',
-					event: expect.objectContaining({
-						type: 'time.scheduled',
-					}),
+					event: expect.objectContaining({ type: 'time.scheduled' }),
 				})
 			);
 
@@ -2421,10 +2226,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			await vi.advanceTimersByTimeAsync(60_000);
 
@@ -2449,10 +2251,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			await vi.advanceTimersByTimeAsync(60_000);
 
@@ -2477,10 +2276,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			await vi.advanceTimersByTimeAsync(60_000);
 
@@ -2501,10 +2297,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// No interval should be created, no run triggered
 			expect(deps.onCueRun).not.toHaveBeenCalled();
@@ -2526,10 +2319,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 			engine.stop(); // Disable
 
 			await vi.advanceTimersByTimeAsync(60_000);
@@ -2553,10 +2343,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			await vi.advanceTimersByTimeAsync(60_000);
 
@@ -2582,10 +2369,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			await vi.advanceTimersByTimeAsync(60_000);
 
@@ -2622,10 +2406,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			const status = engine.getStatus();
 			const sessionStatus = status.find((s) => s.sessionId === 'session-1');
@@ -2651,10 +2432,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			const statusBefore = engine.getStatus();
 			const subBefore = statusBefore.find((s) => s.sessionId === 'session-1');
@@ -2696,17 +2474,12 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			await vi.advanceTimersByTimeAsync(60_000);
 
 			expect(deps.onCueRun).toHaveBeenCalledWith(
-				expect.objectContaining({
-					prompt: 'hydrated prompt content',
-				})
+				expect.objectContaining({ prompt: 'hydrated prompt content' })
 			);
 
 			engine.stop();
@@ -2760,9 +2533,7 @@ describe('CueEngine', () => {
 			expect(deps.onCueRun).toHaveBeenCalledTimes(2);
 			// Second call should be the output prompt
 			expect(deps.onCueRun).toHaveBeenLastCalledWith(
-				expect.objectContaining({
-					prompt: expect.stringContaining('summarize results'),
-				})
+				expect.objectContaining({ prompt: expect.stringContaining('summarize results') })
 			);
 
 			engine.stop();
@@ -2782,10 +2553,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 			engine.stop();
 
 			// After stop, advancing to 08:59 then 60s more = 09:00
@@ -2809,10 +2577,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			vi.advanceTimersByTime(60_000);
 
@@ -2904,10 +2669,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps();
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config);
 
 			// Advance to 09:00 - fires
 			await vi.advanceTimersByTimeAsync(60_000);
@@ -2998,10 +2760,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps({ onCueRun });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config, { onCueRun });
 
 			await vi.advanceTimersByTimeAsync(100);
 
@@ -3051,10 +2810,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps({ onCueRun });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config, { onCueRun });
 
 			await vi.advanceTimersByTimeAsync(100);
 
@@ -3102,10 +2858,7 @@ describe('CueEngine', () => {
 					},
 				],
 			});
-			mockLoadCueConfig.mockReturnValue(config);
-			const deps = createMockDeps({ onCueRun });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config, { onCueRun });
 
 			await vi.advanceTimersByTimeAsync(100);
 
@@ -3179,10 +2932,7 @@ describe('CueEngine', () => {
 				return result;
 			});
 
-			const deps = createMockDeps({
-				getSessions: vi.fn(() => [sessionA, sessionB]),
-				onCueRun,
-			});
+			const deps = createMockDeps({ getSessions: vi.fn(() => [sessionA, sessionB]), onCueRun });
 
 			const engine = new CueEngine(deps);
 			await engine.start();
@@ -3411,12 +3161,7 @@ describe('CueEngine', () => {
 
 		it('changed max_concurrent applies to next drain', async () => {
 			const config1 = createMockConfig({
-				settings: {
-					timeout_minutes: 30,
-					timeout_on_fail: 'break',
-					max_concurrent: 1,
-					queue_size: 10,
-				},
+				settings: makeSettings(),
 				subscriptions: [
 					{
 						name: 'heartbeat',
@@ -3458,10 +3203,7 @@ describe('CueEngine', () => {
 				.mockReturnValueOnce(firstRunPromise)
 				.mockResolvedValue(subsequentResult);
 
-			mockLoadCueConfig.mockReturnValue(config1);
-			const deps = createMockDeps({ onCueRun });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(config1, { onCueRun });
 
 			// First heartbeat fires immediately, occupying the single slot
 			await vi.advanceTimersByTimeAsync(0);
@@ -3472,12 +3214,7 @@ describe('CueEngine', () => {
 
 			// Reload with max_concurrent=2
 			const config2 = createMockConfig({
-				settings: {
-					timeout_minutes: 30,
-					timeout_on_fail: 'break',
-					max_concurrent: 2,
-					queue_size: 10,
-				},
+				settings: makeSettings({ max_concurrent: 2 }),
 				subscriptions: [
 					{
 						name: 'heartbeat',
@@ -3496,10 +3233,7 @@ describe('CueEngine', () => {
 			await vi.advanceTimersByTimeAsync(0);
 
 			// Resolve the first run to free the slot
-			resolveFirstRun!({
-				...subsequentResult,
-				runId: 'run-1',
-			});
+			resolveFirstRun!({ ...subsequentResult, runId: 'run-1' });
 			await vi.advanceTimersByTimeAsync(0);
 
 			// After reload with max_concurrent=2, at least one additional run should have dispatched
@@ -3561,11 +3295,7 @@ describe('CueEngine', () => {
 				],
 			});
 			// No warnings - the loader successfully resolved the prompt file content.
-			mockLoadCueConfigDetailed.mockReturnValue({
-				ok: true,
-				config,
-				warnings: [],
-			});
+			mockLoadCueConfigDetailed.mockReturnValue({ ok: true, config, warnings: [] });
 			const deps = createMockDeps();
 			const engine = new CueEngine(deps);
 			await engine.start();
@@ -3584,12 +3314,7 @@ describe('CueEngine', () => {
 		it('should include sourceAgentId in the event payload', async () => {
 			const config = createMockConfig({
 				subscriptions: [
-					{
-						name: 'test-sub',
-						event: 'cli.trigger',
-						enabled: true,
-						prompt: 'Do the thing',
-					},
+					{ name: 'test-sub', event: 'cli.trigger', enabled: true, prompt: 'Do the thing' },
 				],
 			});
 			mockLoadCueConfig.mockReturnValue(config);
@@ -3605,10 +3330,7 @@ describe('CueEngine', () => {
 			expect(deps.onCueRun).toHaveBeenCalledWith(
 				expect.objectContaining({
 					event: expect.objectContaining({
-						payload: expect.objectContaining({
-							manual: true,
-							sourceAgentId: 'agent-xyz-123',
-						}),
+						payload: expect.objectContaining({ manual: true, sourceAgentId: 'agent-xyz-123' }),
 					}),
 				})
 			);
@@ -3619,12 +3341,7 @@ describe('CueEngine', () => {
 		it('should not include sourceAgentId in event payload when not provided', async () => {
 			const config = createMockConfig({
 				subscriptions: [
-					{
-						name: 'test-sub',
-						event: 'cli.trigger',
-						enabled: true,
-						prompt: 'Do the thing',
-					},
+					{ name: 'test-sub', event: 'cli.trigger', enabled: true, prompt: 'Do the thing' },
 				],
 			});
 			mockLoadCueConfig.mockReturnValue(config);
@@ -3637,11 +3354,7 @@ describe('CueEngine', () => {
 
 			expect(deps.onCueRun).toHaveBeenCalledWith(
 				expect.objectContaining({
-					event: expect.objectContaining({
-						payload: expect.objectContaining({
-							manual: true,
-						}),
-					}),
+					event: expect.objectContaining({ payload: expect.objectContaining({ manual: true }) }),
 				})
 			);
 			// Verify sourceAgentId is NOT in the payload
@@ -3654,12 +3367,7 @@ describe('CueEngine', () => {
 		it('should include both sourceAgentId and cliPrompt in event payload', async () => {
 			const config = createMockConfig({
 				subscriptions: [
-					{
-						name: 'test-sub',
-						event: 'cli.trigger',
-						enabled: true,
-						prompt: 'Default prompt',
-					},
+					{ name: 'test-sub', event: 'cli.trigger', enabled: true, prompt: 'Default prompt' },
 				],
 			});
 			mockLoadCueConfig.mockReturnValue(config);
@@ -4041,6 +3749,7 @@ describe('CueEngine', () => {
 			engine.stop();
 		});
 	});
+
 	describe('plugin event emission', () => {
 		const heartbeatConfig = () =>
 			createMockConfig({
@@ -4184,10 +3893,9 @@ describe('CueEngine', () => {
 		}
 
 		it('alerts once when a subscription fails the threshold number of runs in a row', async () => {
-			mockLoadCueConfig.mockReturnValue(triggerConfig());
-			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(5).fill('failed')) });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(triggerConfig(), {
+				onCueRun: scriptedRuns(Array(5).fill('failed')),
+			});
 
 			await runTimes(engine, 2);
 			expect(streakPayloads(deps, 'subscriptionFailing')).toHaveLength(0);
@@ -4214,10 +3922,9 @@ describe('CueEngine', () => {
 		});
 
 		it('escalates once at ten times the threshold and then stays quiet', async () => {
-			mockLoadCueConfig.mockReturnValue(triggerConfig({ failure_alert_threshold: 2 }));
-			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(25).fill('timeout')) });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(triggerConfig({ failure_alert_threshold: 2 }), {
+				onCueRun: scriptedRuns(Array(25).fill('timeout')),
+			});
 
 			await runTimes(engine, 25);
 			const alerts = streakPayloads(deps, 'subscriptionFailing');
@@ -4258,10 +3965,9 @@ describe('CueEngine', () => {
 		});
 
 		it('never alerts when failure_alert_threshold is 0, but still counts', async () => {
-			mockLoadCueConfig.mockReturnValue(triggerConfig({ failure_alert_threshold: 0 }));
-			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(4).fill('failed')) });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(triggerConfig({ failure_alert_threshold: 0 }), {
+				onCueRun: scriptedRuns(Array(4).fill('failed')),
+			});
 
 			await runTimes(engine, 4);
 			expect(streakPayloads(deps, 'subscriptionFailing')).toHaveLength(0);
@@ -4272,10 +3978,9 @@ describe('CueEngine', () => {
 		});
 
 		it('forgets the streaks of a removed session', async () => {
-			mockLoadCueConfig.mockReturnValue(triggerConfig());
-			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(3).fill('failed')) });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(triggerConfig(), {
+				onCueRun: scriptedRuns(Array(3).fill('failed')),
+			});
 			await runTimes(engine, 3);
 			expect(engine.getFailureStreaks()).toHaveLength(1);
 
@@ -4342,15 +4047,12 @@ describe('CueEngine', () => {
 			expect(streakPayloads(deps, 'subscriptionFailing')).toEqual([
 				expect.objectContaining({ consecutiveFailures: 3, escalated: false }),
 			]);
-
-			engine.stop();
 		});
 
 		it('re-judges existing streaks when failure_alert_threshold changes in cue.yaml', async () => {
-			mockLoadCueConfig.mockReturnValue(triggerConfig());
-			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(3).fill('failed')) });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(triggerConfig(), {
+				onCueRun: scriptedRuns(Array(3).fill('failed')),
+			});
 			await runTimes(engine, 3);
 			expect(engine.getStatus()[0].failingSubscriptions).toHaveLength(1);
 
@@ -4375,15 +4077,356 @@ describe('CueEngine', () => {
 		});
 
 		it('forgets streaks when the engine stops', async () => {
-			mockLoadCueConfig.mockReturnValue(triggerConfig());
-			const deps = createMockDeps({ onCueRun: scriptedRuns(Array(3).fill('failed')) });
-			const engine = new CueEngine(deps);
-			await engine.start();
+			const { engine, deps } = await startEngine(triggerConfig(), {
+				onCueRun: scriptedRuns(Array(3).fill('failed')),
+			});
 			await runTimes(engine, 3);
 			expect(engine.getFailureStreaks()).toHaveLength(1);
 
 			engine.stop();
 			expect(engine.getFailureStreaks()).toEqual([]);
+		});
+	});
+
+	// Cross-process exclusion: the lease is what keeps a second Maestro process
+	// on the same data directory from running a second engine (and firing every
+	// subscription twice). The lease module itself is covered in
+	// cue-engine-lease.test.ts; these pin how the engine reacts to it.
+	describe('engine lease', () => {
+		function createLease(overrides: Partial<CueEngineLease> = {}) {
+			return {
+				acquire: vi.fn<CueEngineLease['acquire']>(() => ({ ok: true })),
+				renew: vi.fn<CueEngineLease['renew']>(() => true),
+				release: vi.fn<CueEngineLease['release']>(),
+				...overrides,
+			};
+		}
+
+		beforeEach(() => {
+			mockInitCueDb.mockImplementation(() => {});
+			mockLoadCueConfig.mockReturnValue(null);
+		});
+
+		it('acquires the lease before opening the database and releases it on stop', async () => {
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+
+			await engine.start();
+			expect(lease.acquire).toHaveBeenCalledTimes(1);
+			expect(lease.acquire.mock.invocationCallOrder[0]).toBeLessThan(
+				mockInitCueDb.mock.invocationCallOrder[0]
+			);
+			expect(engine.isEnabled()).toBe(true);
+
+			engine.stop();
+			expect(lease.release).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not start (or touch the database) while another process holds the lease', async () => {
+			const lease = createLease({
+				acquire: vi.fn(() => ({
+					ok: false as const,
+					holder: null,
+					reason: 'Cue engine lease is held by another Maestro process (pid 4242)',
+				})),
+			});
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+
+			await engine.start();
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(mockInitCueDb).not.toHaveBeenCalled();
+			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('pid 4242'));
+		});
+
+		// Cue is switched on, so being locked out is temporary by nature: the
+		// holder quits eventually. Before this, the app stayed idle until the user
+		// toggled Cue or restarted, while the setting said Cue was on.
+		it('keeps retrying and starts once the other process releases the lease', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockReturnValueOnce({
+					ok: false as const,
+					holder: null,
+					reason: 'Cue engine lease is held by another Maestro process (pid 4242)',
+				})
+				.mockReturnValue({ ok: true });
+			const engine = new CueEngine(createMockDeps({ engineLease: createLease({ acquire }) }));
+
+			await engine.start();
+			expect(engine.isEnabled()).toBe(false);
+			expect(engine.getLeaseBlockedReason()).toContain('pid 4242');
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			expect(engine.getLeaseBlockedReason()).toBeNull();
+			engine.stop();
+		});
+
+		it('stops retrying once the user switches Cue off', async () => {
+			const acquire = vi.fn<CueEngineLease['acquire']>(() => ({
+				ok: false as const,
+				holder: null,
+				reason: 'held elsewhere',
+			}));
+			const engine = new CueEngine(createMockDeps({ engineLease: createLease({ acquire }) }));
+
+			await engine.start();
+			engine.stop();
+			const callsAtStop = acquire.mock.calls.length;
+
+			// Even if the peer releases the lease later, the engine must stay off.
+			acquire.mockReturnValue({ ok: true });
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(acquire).toHaveBeenCalledTimes(callsAtStop);
+			expect(engine.isEnabled()).toBe(false);
+		});
+
+		it('takes the engine back after a peer that took it over goes away', async () => {
+			const lease = createLease({ renew: vi.fn(() => false) });
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(false);
+			expect(engine.getLeaseBlockedReason()).toContain('took over');
+
+			// The peer quits; the retry claims it again.
+			lease.renew.mockReturnValue(true);
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('releases the lease when the database fails to open', async () => {
+			mockInitCueDb.mockImplementation(() => {
+				throw new Error('DB corrupted');
+			});
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+
+			await engine.start();
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(lease.release).toHaveBeenCalledTimes(1);
+		});
+
+		it('starts anyway when the lease file itself cannot be written', async () => {
+			const lease = createLease({
+				acquire: vi.fn(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				}),
+			});
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+
+			await engine.start();
+
+			expect(engine.isEnabled()).toBe(true);
+			expect(deps.onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('starting without it')
+			);
+			engine.stop();
+		});
+
+		// An engine that started fail-open holds no lease, so `renew()` answers
+		// false for it. Reading that as a takeover switched Cue off 30s after every
+		// fail-open start, and logged a peer that did not exist.
+		it('does not mistake a fail-open start for a peer takeover on the next tick', async () => {
+			const lease = createLease({
+				acquire: vi.fn(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				}),
+				renew: vi.fn(() => false),
+			});
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			expect(lease.renew).not.toHaveBeenCalled();
+			expect(deps.onLog).not.toHaveBeenCalledWith('warn', expect.stringContaining('took over'));
+			engine.stop();
+		});
+
+		it('takes the lease on a later tick once the file becomes usable', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockImplementationOnce(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				})
+				.mockImplementation(() => ({ ok: true }));
+			const lease = createLease({ acquire, renew: vi.fn(() => true) });
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(acquire).toHaveBeenCalledTimes(2);
+
+			// Now it is ours, so the tick after that renews rather than re-acquiring.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(acquire).toHaveBeenCalledTimes(2);
+			expect(lease.renew).toHaveBeenCalledTimes(1);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('stops a fail-open engine once a live peer is found holding the lease', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockImplementationOnce(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				})
+				.mockImplementation(() => ({
+					ok: false as const,
+					holder: null,
+					reason: 'Cue engine lease is held by another Maestro process (pid 4242)',
+				}));
+			const lease = createLease({ acquire });
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('pid 4242'));
+			// Cue is still on: the dashboard says why, and the engine keeps polling
+			// so it takes over once the peer quits.
+			expect(engine.getLeaseBlockedReason()).toContain('pid 4242');
+			expect(acquire).toHaveBeenCalledTimes(2);
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(acquire).toHaveBeenCalledTimes(3);
+			expect(engine.isEnabled()).toBe(false);
+
+			acquire.mockImplementation(() => ({ ok: true }));
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			expect(engine.getLeaseBlockedReason()).toBeNull();
+
+			engine.stop();
+		});
+
+		it('keeps a fail-open engine running when retry sees an unreadable lease file', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockImplementationOnce(() => {
+					throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+				})
+				.mockImplementationOnce(() => ({
+					ok: false as const,
+					holder: null,
+					unreadable: true,
+					reason: 'Could not read the Cue engine lease (EBUSY), retrying',
+				}))
+				.mockImplementation(() => ({ ok: true }));
+			const lease = createLease({ acquire });
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+
+			await engine.start();
+			expect(engine.isEnabled()).toBe(true);
+
+			// Heartbeat retry hits unreadable lease -> stays running.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			expect(engine.getLeaseBlockedReason()).toBeNull();
+
+			// Next heartbeat acquires the lease cleanly.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('renews the lease on each heartbeat tick', async () => {
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(lease.renew).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(lease.renew).toHaveBeenCalledTimes(2);
+
+			engine.stop();
+		});
+
+		it('stops the engine when a peer has taken the lease over without clearing the shared queue', async () => {
+			const lease = createLease({ renew: vi.fn(() => false) });
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+			await engine.start();
+			mockClearPersistedQueue.mockClear();
+			mockUpdateHeartbeat.mockClear();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('took over'));
+			expect(mockClearPersistedQueue).not.toHaveBeenCalled();
+			expect(lease.release).not.toHaveBeenCalled();
+			expect(mockUpdateHeartbeat).not.toHaveBeenCalled();
+		});
+
+		it('keeps the takeover retry armed when the database fails to open on retry', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockReturnValueOnce({ ok: false as const, holder: null, reason: 'held elsewhere' })
+				.mockReturnValue({ ok: true });
+			mockInitCueDb
+				.mockImplementationOnce(() => {
+					throw new Error('DB busy');
+				})
+				.mockImplementation(() => {});
+			const lease = createLease({ acquire });
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+
+			await engine.start();
+			expect(engine.isEnabled()).toBe(false);
+
+			// First retry acquires the lease, hits DB failure, and releases it.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(false);
+			expect(lease.release).toHaveBeenCalledTimes(1);
+
+			// Next retry succeeds once the DB recovers.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('keeps running when a renewal write fails transiently', async () => {
+			const lease = createLease({
+				renew: vi.fn(() => {
+					throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+				}),
+			});
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('checks the lease on wake before reconciling, and stops if it was lost', async () => {
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			lease.renew.mockReturnValue(false);
+			engine.reconcileAfterWake();
+
+			expect(lease.renew).toHaveBeenCalledTimes(1);
+			expect(engine.isEnabled()).toBe(false);
 		});
 	});
 });

@@ -26,15 +26,6 @@ vi.mock('../../../main/agents/codex-usage-startup', () => ({
 	runCodexUsageSampling: runCodexMock,
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 import { UsageRefreshScheduler } from '../../../main/agents/usage-refresh-scheduler';
 import type { UsageRefreshSchedulerDeps } from '../../../main/agents/usage-refresh-scheduler';
 import { USAGE_STATS_FIRST_PARTY_PLUGIN } from '../../../shared/plugins/first-party';

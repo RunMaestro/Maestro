@@ -9,9 +9,6 @@ import * as os from 'os';
 import * as path from 'path';
 
 vi.mock('electron', () => ({ ipcMain: { handle: vi.fn() } }));
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 import { ipcMain } from 'electron';
 import {

@@ -688,51 +688,63 @@ export class PluginSandboxHost {
 			request.method === 'agents.send' &&
 			(request.params as { opts?: { originalAttachments?: unknown } } | undefined)?.opts
 				?.originalAttachments !== undefined;
-		/** Sanitize media/service failures to public codes and send the matching request id; tolerate child exit. */
-		const respond = (res: Omit<HostResponse, 'id'>): void => {
-			if (PLUGIN_PRIMITIVE_METHODS.includes(request.method) && !res.ok) {
+		/** Sanitize media/service/primitive failures to public codes before crossing the RPC boundary. */
+		const sanitizeRpcError = (res: Omit<HostResponse, 'id'>): Omit<HostResponse, 'id'> => {
+			if (res.ok) return res;
+			const message = res.error ?? '';
+			if (PLUGIN_PRIMITIVE_METHODS.includes(request.method)) {
 				const code = Object.prototype.hasOwnProperty.call(
 					PLUGIN_PRIMITIVE_ERRORS,
 					res.errorCode ?? ''
 				)
 					? res.errorCode!
-					: /rate limit|concurrent|concurrency|size limit/.test(res.error ?? '')
+					: /rate limit|concurrent|concurrency|size limit/.test(message)
 						? 'PLUGIN_LIMIT'
-						: /not implemented/.test(res.error ?? '')
+						: /not implemented/.test(message)
 							? 'PLUGIN_UNAVAILABLE'
 							: 'PLUGIN_DENIED';
-				res = {
+				return {
 					ok: false,
 					error: PLUGIN_PRIMITIVE_ERRORS[code as keyof typeof PLUGIN_PRIMITIVE_ERRORS],
 					errorCode: code,
 				};
 			}
-			if ((request.method.startsWith('media.') || originalSend) && !res.ok) {
-				const code = (MEDIA_ERROR_CODES as readonly string[]).includes(res.error ?? '')
-					? res.error!
-					: /permission denied/.test(res.error ?? '')
-						? 'MediaDenied'
-						: /rate limit|concurrent|concurrency limit/.test(res.error ?? '')
-							? 'MediaBusy'
-							: /not implemented/.test(res.error ?? '')
-								? 'MediaUnavailable'
-								: /serializable|size limit/.test(res.error ?? '')
-									? 'MediaInvalid'
-									: 'MediaProcessFailed';
-				res = { ok: false, error: code, errorCode: code };
-			}
-			if (request.method.startsWith('services.') && !res.ok) {
-				const code = (SERVICE_ERROR_CODES as readonly string[]).includes(res.error ?? '')
-					? res.error!
-					: /permission denied/.test(res.error ?? '')
-						? 'ServiceDenied'
-						: /rate limit|concurrent|concurrency limit/.test(res.error ?? '')
-							? 'ServiceBusy'
-							: /not implemented/.test(res.error ?? '')
-								? 'ServiceUnavailable'
-								: 'ServiceFailed';
-				res = { ok: false, error: code, errorCode: code };
-			}
+			const family =
+				request.method.startsWith('media.') || originalSend
+					? {
+							known: MEDIA_ERROR_CODES as readonly string[],
+							denied: 'MediaDenied',
+							busy: 'MediaBusy',
+							unavailable: 'MediaUnavailable',
+							invalid: 'MediaInvalid',
+							fallback: 'MediaProcessFailed',
+						}
+					: request.method.startsWith('services.')
+						? {
+								known: SERVICE_ERROR_CODES as readonly string[],
+								denied: 'ServiceDenied',
+								busy: 'ServiceBusy',
+								unavailable: 'ServiceUnavailable',
+								invalid: undefined,
+								fallback: 'ServiceFailed',
+							}
+						: null;
+			if (!family) return res;
+			const code = family.known.includes(message)
+				? message
+				: /permission denied/.test(message)
+					? family.denied
+					: /rate limit|concurrent|concurrency limit/.test(message)
+						? family.busy
+						: /not implemented/.test(message)
+							? family.unavailable
+							: family.invalid && /serializable|size limit/.test(message)
+								? family.invalid
+								: family.fallback;
+			return { ok: false, error: code, errorCode: code };
+		};
+		const respond = (res: Omit<HostResponse, 'id'>): void => {
+			res = sanitizeRpcError(res);
 			try {
 				proc.postMessage({ id: request.id, ...res });
 			} catch {

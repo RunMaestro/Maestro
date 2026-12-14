@@ -13,43 +13,16 @@
 
 import { ipcMain } from 'electron';
 import * as path from 'path';
-import * as yaml from 'js-yaml';
-import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
-import { validateCueConfig } from '../../cue/cue-yaml-loader';
-import { validateSettings } from '../../cue/config/cue-config-validator';
-import { withCueYamlLock } from '../../cue/config/cue-yaml-lock';
-import { CUE_LIVE_OUTPUT_IPC_MAX_BYTES, sliceLiveOutputTail } from '../../cue/cue-ring-buffer';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import { cueDebugLog } from '../../../shared/cueDebug';
-import {
-	deleteCueConfigFile,
-	readCueConfigFile,
-	readCuePromptFile,
-	pruneOrphanedPromptFiles,
-	removeEmptyMaestroDir,
-	removeEmptyPromptsDir,
-	writeCueConfigFile,
-	writeCuePromptFile,
-} from '../../cue/config/cue-config-repository';
-import {
-	mergeForeignSubscriptions,
-	planForeignAwareDelete,
-} from '../../cue/config/cue-foreign-preservation';
 import { collectPromptFileRefs } from '../../../shared/cue/foreign-subscriptions';
-import { setCueActive } from '../../cue/cue-active-state';
-import {
-	cancelScheduledTask,
-	collectScheduledTasks,
-	createScheduledTask,
-	updateScheduledTask,
-	type ScheduledTaskAgent,
-} from '../../cue/cue-scheduled-tasks';
+import type { ScheduledTaskAgent } from '../../cue/cue-scheduled-tasks';
 import { getLiveSessions, getSessionsStore, getSettingsStore } from '../../stores';
 import {
 	hostVisibleProjectRoot,
 	resolveHostProjectRoot,
 } from '../../../shared/hostVisibleProjectRoot';
-import { loadPipelineLayout, savePipelineLayout } from '../../cue/pipeline-layout-store';
-import { renamePipelineOnDisk, type RenamePipelineResult } from '../../cue/cue-pipeline-rename';
+import type { RenamePipelineResult } from '../../cue/cue-pipeline-rename';
 import { captureException } from '../../utils/sentry';
 import {
 	requireEncoreFeature,
@@ -62,6 +35,7 @@ import type {
 	CueSessionStatus,
 	CueSettings,
 } from '../../cue/cue-types';
+import type { ClearableCueSettingKey, CueSaveSettingsResult } from '../../../shared/cue/contracts';
 import type { PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import type {
 	ScheduledTask,
@@ -72,10 +46,7 @@ import type {
 const LOG_CONTEXT = '[Cue]';
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Every agent, in the shape the scheduled-task module wants. Read straight
@@ -113,9 +84,12 @@ function readKnownAgentIds(): Set<string> {
 }
 
 /** Read a root's cue.yaml text, or `null` when it is missing or unreadable. */
-function readExistingCueYaml(projectRoot: string): string | null {
+function readExistingCueYaml(
+	readCueConfigFileFn: typeof import('../../cue/config/cue-config-repository').readCueConfigFile,
+	projectRoot: string
+): string | null {
 	try {
-		return readCueConfigFile(projectRoot)?.raw ?? null;
+		return readCueConfigFileFn(projectRoot)?.raw ?? null;
 	} catch {
 		return null;
 	}
@@ -173,9 +147,10 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 			handlerOpts('saveSettings'),
 			async (options: {
 				settings: CueSettings;
-				clearKeys?: import('../../../shared/cue/contracts').ClearableCueSettingKey[];
-			}): Promise<{ writtenRoots: string[] }> => {
+				clearKeys?: ClearableCueSettingKey[];
+			}): Promise<CueSaveSettingsResult> => {
 				requireCue();
+				const { validateSettings } = await import('../../cue/config/cue-config-validator');
 				const validationErrors = validateSettings(options.settings);
 				if (validationErrors.length > 0) {
 					throw new Error(`Invalid Cue settings: ${validationErrors.join('; ')}`);
@@ -191,6 +166,16 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(handlerOpts('getStatus'), async (): Promise<CueSessionStatus[]> => {
 			return requireEngine().getStatus();
 		})
+	);
+
+	// Why the engine is idle while Cue is on. An engine locked out by a peer is
+	// indistinguishable from a broken one without this.
+	ipcMain.handle(
+		'cue:getLeaseBlockedReason',
+		withIpcErrorLogging(
+			handlerOpts('getLeaseBlockedReason'),
+			async (): Promise<string | null> => requireEngine().getLeaseBlockedReason()
+		)
 	);
 
 	// Get currently active Cue runs
@@ -211,6 +196,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 			async (options: { runId: string }): Promise<{ stdout: string; stderr: string } | null> => {
 				const live = requireEngine().getRunLiveOutput(options.runId);
 				if (!live) return null;
+				const { CUE_LIVE_OUTPUT_IPC_MAX_BYTES, sliceLiveOutputTail } =
+					await import('../../cue/cue-ring-buffer');
 				return {
 					stdout: sliceLiveOutputTail(live.stdout, CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 					stderr: sliceLiveOutputTail(live.stderr, CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
@@ -272,6 +259,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					`cue:setActive expected boolean, got ${typeof active} (${String(active)})`
 				);
 			}
+			const { setCueActive } = await import('../../cue/cue-active-state');
 			setCueActive(active);
 		})
 	);
@@ -389,6 +377,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('listScheduledTasks'),
 			async (): Promise<{ tasks: ScheduledTask[]; warnings: string[] }> => {
+				const { collectScheduledTasks } = await import('../../cue/cue-scheduled-tasks');
 				return collectScheduledTasks(readTaskAgents());
 			}
 		)
@@ -402,6 +391,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				requireCue();
 				const agent = readTaskAgents().find((entry) => entry.id === options.input.agentId);
 				if (!agent) throw new Error(`Agent ${options.input.agentId} not found`);
+				const { createScheduledTask } = await import('../../cue/cue-scheduled-tasks');
 				const { names } = await createScheduledTask(agent, options.input);
 				return { names };
 			}
@@ -418,6 +408,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				patch: ScheduledTaskUpdateInput;
 			}): Promise<{ updated: boolean; reason?: string }> => {
 				requireCue();
+				const { updateScheduledTask } = await import('../../cue/cue-scheduled-tasks');
 				return updateScheduledTask(filesystemRoot(options), options.name, options.patch);
 			}
 		)
@@ -432,6 +423,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				name: string;
 			}): Promise<{ removed: boolean; reason?: string }> => {
 				requireCue();
+				const { cancelScheduledTask } = await import('../../cue/cue-scheduled-tasks');
 				return cancelScheduledTask(filesystemRoot(options), options.name);
 			}
 		)
@@ -443,6 +435,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('readYaml'),
 			async (options: { projectRoot: string; sessionId?: string }): Promise<string | null> => {
+				const { readCueConfigFile } = await import('../../cue/config/cue-config-repository');
 				const file = readCueConfigFile(filesystemRoot(options));
 				return file ? file.raw : null;
 			}
@@ -458,6 +451,13 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 	// prompt files. Only the raw Edit YAML editor passes false: it shows the
 	// whole file and writes exactly what the user typed. The result's `content`
 	// is the text now on disk, for the caller's read-back check.
+	//
+	// `baseContent` is the cue.yaml text the caller's document was built from
+	// (`null`: no file existed). When it is given and the file on disk no longer
+	// holds it, nothing is written and the result carries `conflict: true`, so an
+	// editor opened before another writer changed the file cannot overwrite that
+	// change. The body runs synchronously from the read to the write, so no other
+	// writer in this process can land in between.
 	ipcMain.handle(
 		'cue:writeYaml',
 		withIpcErrorLogging(
@@ -468,7 +468,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				content: string;
 				promptFiles?: Record<string, string>;
 				preserveForeign?: boolean;
-			}): Promise<{ changed: boolean; content: string }> => {
+				baseContent?: string | null;
+			}): Promise<{ changed: boolean; content: string; conflict?: boolean }> => {
 				requireCue();
 				const projectRoot = filesystemRoot(options);
 				cueDebugLog('main:writeYaml:received', {
@@ -535,6 +536,34 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// Parse and validate YAML BEFORE writing any files to disk so
 				// malformed or schema-invalid configs cannot overwrite a valid
 				// cue.yaml or orphan prompt files.
+				const [
+					yaml,
+					{ validateCueConfig },
+					{ withCueYamlLock },
+					{
+						CueYamlConflictError,
+						guardedCueYamlWriteSync,
+						lockedCueYamlWriteSync,
+						readCurrentCueYaml,
+					},
+					{
+						readCueConfigFile,
+						readCuePromptFile,
+						pruneOrphanedPromptFiles,
+						removeEmptyPromptsDir,
+						writeCueConfigFile,
+						writeCuePromptFile,
+					},
+					{ mergeForeignSubscriptions },
+				] = await Promise.all([
+					import('js-yaml'),
+					import('../../cue/cue-yaml-loader'),
+					import('../../cue/config/cue-yaml-lock'),
+					import('../../cue/cue-yaml-write'),
+					import('../../cue/config/cue-config-repository'),
+					import('../../cue/config/cue-foreign-preservation'),
+				]);
+
 				let parsed:
 					| { subscriptions?: Array<Record<string, unknown>>; settings?: Record<string, unknown> }
 					| null
@@ -571,7 +600,24 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					// pipeline.
 					// An unreadable existing file reads as null -> assume changed so the
 					// write proceeds and the engine refreshes (conservative default).
-					const existingYaml = readExistingCueYaml(projectRoot);
+					let existingYaml: string | null;
+					try {
+						existingYaml = readCurrentCueYaml(projectRoot);
+					} catch {
+						// Unreadable is not absent. A checked save cannot prove its base is
+						// still current, so it is a conflict; a null base must not pass here.
+						if (options.baseContent !== undefined) {
+							cueDebugLog('main:writeYaml:conflict', { projectRoot });
+							return { changed: false, content: '', conflict: true };
+						}
+						existingYaml = null; // unchecked save: assume changed, the write proceeds
+					}
+					// The document was built from text that is no longer on disk: another
+					// writer changed the file since, so refuse rather than overwrite it.
+					if (options.baseContent !== undefined && options.baseContent !== existingYaml) {
+						cueDebugLog('main:writeYaml:conflict', { projectRoot });
+						return { changed: false, content: existingYaml ?? '', conflict: true };
+					}
 					const content =
 						options.preserveForeign === false
 							? options.content
@@ -580,13 +626,16 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					const yamlChanged = existingYaml !== content;
 					let promptsChanged = false;
 					const keepPaths = new Set<string>();
+					// Prompt files are written with the cue.yaml write, under the same guard,
+					// so a conflict leaves both the YAML and the prompt files unchanged.
+					const pendingPromptWrites: Array<[string, string]> = [];
 
 					for (const [normalizedKey, promptContent] of normalizedPromptFiles) {
 						// Skip the write when the prompt file already holds identical
 						// content - avoids an mtime bump that would wake the prompt
 						// watcher and trigger a needless reload/re-execution.
 						if (readCuePromptFile(projectRoot, normalizedKey) !== promptContent) {
-							writeCuePromptFile(projectRoot, normalizedKey, promptContent);
+							pendingPromptWrites.push([normalizedKey, promptContent]);
 							promptsChanged = true;
 						}
 						keepPaths.add(normalizedKey);
@@ -619,8 +668,34 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					// Only rewrite cue.yaml when its content actually changed. Writing
 					// identical bytes still bumps mtime and wakes the config watcher,
 					// which refreshes the session and re-arms its triggers.
-					if (yamlChanged) {
-						writeCueConfigFile(projectRoot, content);
+					const saveFiles = (): void => {
+						for (const [key, text] of pendingPromptWrites) {
+							writeCuePromptFile(projectRoot, key, text);
+						}
+						if (yamlChanged) writeCueConfigFile(projectRoot, content);
+					};
+					if (yamlChanged || pendingPromptWrites.length > 0) {
+						// The check above runs before any write; re-check under the cross-process
+						// lock so a CLI or scheduler write landing since then is reported as a
+						// conflict. The prompt files and cue.yaml are written under that same guard.
+						try {
+							if (options.baseContent === undefined) {
+								// An unchecked save (the pipeline editor) has no base to compare, but it
+								// still takes the cross-process lock so it cannot land between a
+								// guarded writer's check and its rename.
+								lockedCueYamlWriteSync(projectRoot, saveFiles);
+							} else {
+								guardedCueYamlWriteSync(projectRoot, options.baseContent, saveFiles);
+							}
+						} catch (err) {
+							if (!(err instanceof CueYamlConflictError)) throw err;
+							cueDebugLog('main:writeYaml:conflict', { projectRoot });
+							return {
+								changed: false,
+								content: readExistingCueYaml(readCueConfigFile, projectRoot) ?? '',
+								conflict: true,
+							};
+						}
 					}
 
 					try {
@@ -693,9 +768,25 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 			}): Promise<{ deleted: boolean; preservedForeign: number }> => {
 				requireCue();
 				const projectRoot = filesystemRoot(options);
+				const [
+					{ withCueYamlLock },
+					{
+						deleteCueConfigFile,
+						readCueConfigFile,
+						pruneOrphanedPromptFiles,
+						removeEmptyMaestroDir,
+						removeEmptyPromptsDir,
+						writeCueConfigFile,
+					},
+					{ planForeignAwareDelete },
+				] = await Promise.all([
+					import('../../cue/config/cue-yaml-lock'),
+					import('../../cue/config/cue-config-repository'),
+					import('../../cue/config/cue-foreign-preservation'),
+				]);
 				return withCueYamlLock(projectRoot, () => {
 					const plan = planForeignAwareDelete(
-						readExistingCueYaml(projectRoot),
+						readExistingCueYaml(readCueConfigFile, projectRoot),
 						readKnownAgentIds()
 					);
 					if (plan.action === 'keep') {
@@ -736,6 +827,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					.getStatus()
 					.map((s) => s.projectRoot)
 					.filter((root): root is string => typeof root === 'string' && root.length > 0);
+				const { renamePipelineOnDisk } = await import('../../cue/cue-pipeline-rename');
 				return renamePipelineOnDisk(roots, options.oldName, options.newName);
 			}
 		)
@@ -747,6 +839,10 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('validateYaml'),
 			async (options: { content: string }): Promise<{ valid: boolean; errors: string[] }> => {
+				const [yaml, { validateCueConfig }] = await Promise.all([
+					import('js-yaml'),
+					import('../../cue/cue-yaml-loader'),
+				]);
 				try {
 					const parsed = yaml.load(options.content);
 					return validateCueConfig(parsed);
@@ -765,6 +861,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 			handlerOpts('savePipelineLayout'),
 			async (options: { layout: PipelineLayoutState }): Promise<void> => {
 				requireCue();
+				const { savePipelineLayout } = await import('../../cue/pipeline-layout-store');
 				savePipelineLayout(options.layout);
 			}
 		)
@@ -776,6 +873,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('loadPipelineLayout'),
 			async (): Promise<PipelineLayoutState | null> => {
+				const { loadPipelineLayout } = await import('../../cue/pipeline-layout-store');
 				return loadPipelineLayout();
 			}
 		)

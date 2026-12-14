@@ -24,11 +24,7 @@ vi.mock('fs', async () => {
 	return { ...actual, renameSync: vi.fn(actual.renameSync) };
 });
 
-vi.mock('electron', () => ({
-	// Never actually called (MAESTRO_USER_DATA wins in dataDir()), but present so
-	// the named `app` import resolves cleanly under the test runner.
-	app: { getPath: () => os.tmpdir() },
-}));
+vi.mock('electron', async () => (await import('../../helpers/mockElectron')).createMockElectron());
 
 import { packPluginArchive } from '../../../shared/plugins/plugin-archive';
 import { PluginManager } from '../../../main/plugins/plugin-manager';

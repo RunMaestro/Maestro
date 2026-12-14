@@ -1,8 +1,8 @@
 import { memo, useState, useMemo } from 'react';
-import { Search, X } from 'lucide-react';
 import type { CueEventType } from '../../../../shared/cue-pipeline-types';
 import type { Theme } from '../../../types';
 import { EVENT_ICONS, EVENT_COLORS } from '../cueEventConstants';
+import { PipelineDrawer } from './PipelineDrawer';
 
 export interface TriggerDrawerProps {
 	isOpen: boolean;
@@ -89,7 +89,20 @@ const TRIGGER_ITEMS: TriggerItem[] = [
 		icon: EVENT_ICONS['plugin.event'],
 		color: EVENT_COLORS['plugin.event'],
 	},
-
+	{
+		eventType: 'presence.return',
+		label: 'User Returns',
+		description: 'You come back to the machine',
+		icon: EVENT_ICONS['presence.return'],
+		color: EVENT_COLORS['presence.return'],
+	},
+	{
+		eventType: 'presence.leave',
+		label: 'User Leaves',
+		description: 'You step away from the machine',
+		icon: EVENT_ICONS['presence.leave'],
+		color: EVENT_COLORS['presence.leave'],
+	},
 	{
 		eventType: 'webhook.received',
 		label: 'Webhook',
@@ -126,135 +139,65 @@ export const TriggerDrawer = memo(function TriggerDrawer({
 	}, [search]);
 
 	return (
-		<div
-			style={{
-				position: 'absolute',
-				left: 0,
-				top: 0,
-				bottom: 0,
-				width: 220,
-				zIndex: 20,
-				backgroundColor: theme.colors.bgMain,
-				borderRight: `1px solid ${theme.colors.border}`,
-				transform: isOpen ? 'translateX(0)' : 'translateX(-100%)',
-				transition: 'transform 200ms ease',
-				display: 'flex',
-				flexDirection: 'column',
-				overflow: 'hidden',
-			}}
+		<PipelineDrawer
+			side="left"
+			width={220}
+			isOpen={isOpen}
+			title="Triggers"
+			onClose={onClose}
+			theme={theme}
+			search={search}
+			onSearchChange={setSearch}
+			searchPlaceholder="Filter triggers..."
 		>
-			{/* Header */}
-			<div
-				style={{
-					display: 'flex',
-					alignItems: 'center',
-					justifyContent: 'space-between',
-					padding: '10px 12px',
-					borderBottom: `1px solid ${theme.colors.border}`,
-					flexShrink: 0,
-				}}
-			>
-				<span style={{ color: theme.colors.textMain, fontSize: 13, fontWeight: 600 }}>
-					Triggers
-				</span>
-				<button
-					onClick={onClose}
-					style={{
-						background: 'none',
-						border: 'none',
-						cursor: 'pointer',
-						padding: 2,
-						display: 'flex',
-						alignItems: 'center',
-						color: theme.colors.textDim,
-					}}
-				>
-					<X size={14} />
-				</button>
-			</div>
-
-			{/* Search */}
-			<div style={{ padding: '8px 12px 4px', flexShrink: 0 }}>
-				<div
-					style={{
-						display: 'flex',
-						alignItems: 'center',
-						gap: 6,
-						backgroundColor: theme.colors.bgActivity,
-						borderRadius: 6,
-						padding: '4px 8px',
-						border: `1px solid ${theme.colors.border}`,
-					}}
-				>
-					<Search size={12} style={{ color: theme.colors.textDim, flexShrink: 0 }} />
-					<input
-						type="text"
-						value={search}
-						onChange={(e) => setSearch(e.target.value)}
-						placeholder="Filter triggers..."
-						style={{
-							flex: 1,
-							background: 'none',
-							border: 'none',
-							outline: 'none',
-							color: theme.colors.textMain,
-							fontSize: 12,
-						}}
-					/>
-				</div>
-			</div>
-
-			{/* Trigger list */}
-			<div style={{ flex: 1, overflowY: 'auto', padding: '4px 8px 8px' }}>
-				{filtered.map((item) => {
-					const Icon = item.icon;
-					return (
-						<div
-							key={item.eventType}
-							draggable
-							onDragStart={(e) => handleDragStart(e, item)}
-							style={{
-								display: 'flex',
-								alignItems: 'center',
-								gap: 8,
-								padding: '8px 10px',
-								marginBottom: 4,
-								borderRadius: 6,
-								borderLeft: `3px solid ${item.color}`,
-								backgroundColor: theme.colors.bgActivity,
-								cursor: 'grab',
-								transition: 'filter 0.15s',
-							}}
-							onMouseEnter={(e) => {
-								(e.currentTarget as HTMLElement).style.filter = 'brightness(1.2)';
-							}}
-							onMouseLeave={(e) => {
-								(e.currentTarget as HTMLElement).style.filter = 'brightness(1)';
-							}}
-						>
-							<Icon size={14} style={{ color: item.color, flexShrink: 0 }} />
-							<div style={{ flex: 1, minWidth: 0 }}>
-								<div style={{ color: theme.colors.textMain, fontSize: 12, fontWeight: 500 }}>
-									{item.label}
-								</div>
-								<div style={{ color: theme.colors.textDim, fontSize: 10 }}>{item.description}</div>
-							</div>
-						</div>
-					);
-				})}
-				{filtered.length === 0 && (
+			{filtered.map((item) => {
+				const Icon = item.icon;
+				return (
 					<div
+						key={item.eventType}
+						draggable
+						onDragStart={(e) => handleDragStart(e, item)}
 						style={{
-							color: theme.colors.textDim,
-							fontSize: 12,
-							textAlign: 'center',
-							padding: '20px 0',
+							display: 'flex',
+							alignItems: 'center',
+							gap: 8,
+							padding: '8px 10px',
+							marginBottom: 4,
+							borderRadius: 6,
+							borderLeft: `3px solid ${item.color}`,
+							backgroundColor: theme.colors.bgActivity,
+							cursor: 'grab',
+							transition: 'filter 0.15s',
+						}}
+						onMouseEnter={(e) => {
+							(e.currentTarget as HTMLElement).style.filter = 'brightness(1.2)';
+						}}
+						onMouseLeave={(e) => {
+							(e.currentTarget as HTMLElement).style.filter = 'brightness(1)';
 						}}
 					>
-						No triggers match
+						<Icon size={14} style={{ color: item.color, flexShrink: 0 }} />
+						<div style={{ flex: 1, minWidth: 0 }}>
+							<div style={{ color: theme.colors.textMain, fontSize: 12, fontWeight: 500 }}>
+								{item.label}
+							</div>
+							<div style={{ color: theme.colors.textDim, fontSize: 10 }}>{item.description}</div>
+						</div>
 					</div>
-				)}
-			</div>
-		</div>
+				);
+			})}
+			{filtered.length === 0 && (
+				<div
+					style={{
+						color: theme.colors.textDim,
+						fontSize: 12,
+						textAlign: 'center',
+						padding: '20px 0',
+					}}
+				>
+					No triggers match
+				</div>
+			)}
+		</PipelineDrawer>
 	);
 });

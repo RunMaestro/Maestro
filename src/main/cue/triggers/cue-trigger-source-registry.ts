@@ -23,6 +23,7 @@ import { createCueFileWatcherTriggerSource } from './cue-file-watcher-trigger-so
 import { createCueGitHubPollerTriggerSource } from './cue-github-poller-trigger-source';
 import { createCueHeartbeatTriggerSource } from './cue-heartbeat-trigger-source';
 import { createCueOnceTriggerSource } from './cue-once-trigger-source';
+import { createCuePresenceTriggerSource } from './cue-presence-trigger-source';
 import { createCueScheduledTriggerSource } from './cue-scheduled-trigger-source';
 import { createCueTaskScannerTriggerSource } from './cue-task-scanner-trigger-source';
 import type { CueTriggerSource, CueTriggerSourceContext } from './cue-trigger-source';
@@ -49,6 +50,9 @@ export function createTriggerSource(
 			return createCueGitHubPollerTriggerSource(ctx);
 		case 'plugin.event':
 			return createCuePluginTriggerSource(ctx);
+		case 'presence.return':
+		case 'presence.leave':
+			return createCuePresenceTriggerSource(ctx);
 		case 'webhook.received':
 			return createCueWebhookTriggerSource(ctx);
 		case 'agent.completed':

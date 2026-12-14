@@ -22,7 +22,7 @@
  * engine built here, so none of their callers change.
  */
 
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../shared/uuid';
 import type { AgentDetector } from '../agents';
 import { powerManager } from '../power-manager';
 import { getPrompt } from '../prompt-manager';

@@ -139,7 +139,7 @@ interface Bounds {
 
 const BOUNDS_SQL = `
   SELECT MIN(start_time) AS first_query,
-         (SELECT MIN(start_time) FROM query_events WHERE source != 'auto') AS first_prompt
+         (SELECT MIN(start_time) FROM query_events WHERE source = 'user') AS first_prompt
   FROM query_events
 `;
 

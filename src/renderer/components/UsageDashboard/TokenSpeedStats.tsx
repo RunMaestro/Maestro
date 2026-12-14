@@ -11,7 +11,7 @@
  * `TOKEN_SPEED_PEAK_MIN_BUCKET_MS` of call time; see `shared/tokenSpeed.ts` for why.
  */
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import { format } from 'date-fns';
 import type { Theme } from '../../types';
 import {
@@ -31,9 +31,9 @@ import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { ChartErrorBoundary } from './ChartErrorBoundary';
-import { ChartTooltip } from '../widgets';
 import { TokenSpeedCards } from './TokenSpeedCards';
 import { getSeriesColor } from './chartUtils';
+import { VerticalBarChart, type VerticalBarItem } from './primitives';
 
 type SpeedMetric = 'output' | 'input' | 'total';
 
@@ -303,6 +303,8 @@ interface HourOfDayBarsProps {
 	color: string;
 }
 
+const HOUR_AXIS_TICKS = [0, 6, 12, 18, 23].map((h) => ({ label: formatHourOfDay(h) }));
+
 /** Average speed per local clock hour; empty hours keep their slot so 24 bars always line up. */
 const HourOfDayBars = memo(function HourOfDayBars({
 	hours,
@@ -311,12 +313,18 @@ const HourOfDayBars = memo(function HourOfDayBars({
 	theme,
 	color,
 }: HourOfDayBarsProps) {
-	const [hovered, setHovered] = useState<{ hour: number; x: number; y: number } | null>(null);
-	const values = hours.map((h) => avgOf(h, metric));
-	const max = Math.max(...values, 0);
+	const values = useMemo(() => hours.map((h) => avgOf(h, metric)), [hours, metric]);
 	const measured = values.filter((v) => v > 0);
 	const fastest = measured.length ? values.indexOf(Math.max(...measured)) : -1;
 	const slowest = measured.length ? values.indexOf(Math.min(...measured)) : -1;
+	const items = useMemo<VerticalBarItem[]>(
+		() =>
+			values.map((v, hour) => ({
+				key: String(hour),
+				segments: [{ value: v, color }],
+			})),
+		[values, color]
+	);
 
 	return (
 		<div data-testid="token-speed-by-hour">
@@ -331,44 +339,27 @@ const HourOfDayBars = memo(function HourOfDayBars({
 					</span>
 				)}
 			</div>
-			<div className="flex items-end gap-0.5 h-28">
-				{values.map((v, hour) => (
-					<div
-						key={hour}
-						className="flex-1 h-full flex flex-col justify-end min-w-0"
-						onMouseEnter={(e) => setHovered({ hour, x: e.clientX, y: e.clientY })}
-						onMouseMove={(e) => setHovered({ hour, x: e.clientX, y: e.clientY })}
-						onMouseLeave={() => setHovered(null)}
-					>
-						<div
-							className="w-full rounded-t-sm transition-opacity"
-							style={{
-								height: `${max > 0 ? (v / max) * 100 : 0}%`,
-								minHeight: v > 0 ? 2 : 0,
-								backgroundColor: color,
-								opacity: hovered && hovered.hour !== hour ? 0.5 : 1,
-							}}
-						/>
-					</div>
-				))}
-			</div>
-			<div className="flex justify-between mt-1 text-2xs" style={{ color: theme.colors.textDim }}>
-				{[0, 6, 12, 18, 23].map((h) => (
-					<span key={h}>{formatHourOfDay(h)}</span>
-				))}
-			</div>
-			{hovered && (
-				<ChartTooltip anchor={{ x: hovered.x, y: hovered.y }} theme={theme}>
-					<div className="font-semibold mb-1">
-						{formatHourOfDay(hovered.hour)} - {formatHourOfDay((hovered.hour + 1) % 24)}
-					</div>
-					<div>Average: {formatTokensPerSecond(avgOf(hours[hovered.hour], metric))} tok/s</div>
-					<div>
-						Peak model-hour: {formatTokensPerSecond(peakOf(hours[hovered.hour], metric))} tok/s
-					</div>
-					<div>Calls: {formatNumber(hours[hovered.hour].calls)}</div>
-				</ChartTooltip>
-			)}
+			<VerticalBarChart
+				items={items}
+				theme={theme}
+				ariaLabel={`${metricLabel} speed by hour of day`}
+				height={112}
+				minBarPx={2}
+				inactiveOpacity={1}
+				dimOthersOpacity={0.5}
+				barRoundedClassName="rounded-t-sm"
+				axisTicks={HOUR_AXIS_TICKS}
+				renderTooltip={(hour) => (
+					<>
+						<div className="font-semibold mb-1">
+							{formatHourOfDay(hour)} - {formatHourOfDay((hour + 1) % 24)}
+						</div>
+						<div>Average: {formatTokensPerSecond(avgOf(hours[hour], metric))} tok/s</div>
+						<div>Peak model-hour: {formatTokensPerSecond(peakOf(hours[hour], metric))} tok/s</div>
+						<div>Calls: {formatNumber(hours[hour].calls)}</div>
+					</>
+				)}
+			/>
 		</div>
 	);
 });

@@ -33,6 +33,7 @@ const mkFlush = (over: Partial<AutoRunFlushState> = {}): AutoRunFlushState => ({
 	statsAutoRunId: 'stats-1',
 	sessionName: 'demo',
 	projectPath: '/repo',
+	carriedElapsedMs: 0,
 	getCompletedTasks: () => 3,
 	getTotalTasks: () => 5,
 	getInputTokens: () => 100,
@@ -108,6 +109,27 @@ describe('useBatchKillAction', () => {
 		expect(entry.success).toBe(false);
 	});
 
+	it('carries the run programme on the killed entry and names that entry to onComplete', async () => {
+		const programme = {
+			kind: 'spec-driven' as const,
+			title: 'Ship it',
+			agentType: 'claude-code',
+			acts: [{ name: 'Plan', elapsedMs: 1000, tasksCompleted: 1, tasksTotal: 3 }],
+		};
+		const { hook, onAddHistoryEntry, onComplete } = setupHook({
+			flushAtStart: mkFlush({ getProgramme: () => programme }),
+		});
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		const entry = onAddHistoryEntry.mock.calls[0][0];
+		expect(entry.autoRunProgramme).toEqual(programme);
+		expect(typeof entry.id).toBe('string');
+		expect(onComplete.mock.calls[0][0].programmeEntryId).toBe(entry.id);
+	});
+
 	it('calls stats.endAutoRun with the captured elapsed time before stopTracking', async () => {
 		const { hook, timeTracking } = setupHook();
 
@@ -137,6 +159,7 @@ describe('useBatchKillAction', () => {
 			totalTasks: 5,
 			wasStopped: true,
 			elapsedTimeMs: 12_345,
+			carriedElapsedMs: 0,
 			inputTokens: 100,
 			outputTokens: 50,
 			totalCostUsd: 0.01,
@@ -163,6 +186,20 @@ describe('useBatchKillAction', () => {
 		});
 
 		expect(onComplete.mock.calls[0][0].kind).toBeUndefined();
+	});
+
+	it('forwards the time a resumed run carried across a quit, so the leaderboard skips it', async () => {
+		// The tracker was seeded with 10_000 ms of pre-quit time; that time already
+		// reached the leaderboard through the uncommitted-credit recovery.
+		const { hook, onComplete } = setupHook({ flushAtStart: mkFlush({ carriedElapsedMs: 10_000 }) });
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		expect(onComplete).toHaveBeenCalledWith(
+			expect.objectContaining({ elapsedTimeMs: 12_345, carriedElapsedMs: 10_000 })
+		);
 	});
 
 	it('uses persisted session history when it exceeds the in-memory kill snapshot', async () => {

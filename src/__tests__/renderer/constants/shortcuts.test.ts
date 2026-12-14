@@ -385,6 +385,8 @@ describe('every registered action has a handler', () => {
 		'clearAllNotifications',
 		'toggleInAppToasts',
 		'openThemeSettings',
+		'toggleChatRawText',
+		'curtains',
 	];
 
 	it('registers each unbound id with empty keys', () => {

@@ -114,6 +114,10 @@ describe('extensionModel first-party projection (all Encore features)', () => {
 			'throughputGauge',
 			'dataview',
 			'promptLinks',
+			'crew',
+			'recall',
+			'studio',
+			'ompWorkbench',
 		]);
 
 		for (const def of BUILTIN_FEATURES) {

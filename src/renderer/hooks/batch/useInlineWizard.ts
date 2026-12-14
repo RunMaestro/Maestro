@@ -47,6 +47,7 @@ export function useInlineWizard(): UseInlineWizardReturn {
 	const {
 		setConfidence,
 		setGoal,
+		setCrewCompatible,
 		setGeneratingDocs,
 		setGeneratedDocuments,
 		setExistingDocuments,
@@ -111,6 +112,7 @@ export function useInlineWizard(): UseInlineWizardReturn {
 		generationProgress: state.generationProgress,
 		wizardTabId: state.tabId,
 		agentSessionId: state.agentSessionId,
+		crewCompatible: Boolean(state.crewCompatible),
 		state,
 		getStateForTab,
 		isWizardActiveForTab,
@@ -123,6 +125,7 @@ export function useInlineWizard(): UseInlineWizardReturn {
 		setConfidence,
 		setMode,
 		setGoal,
+		setCrewCompatible,
 		setGeneratingDocs,
 		setGeneratedDocuments,
 		setExistingDocuments,

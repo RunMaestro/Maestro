@@ -3,9 +3,8 @@
  *
  * Memory only (FED-SSH-05). The main-process `PeerMirrorService` owns the truth;
  * `usePeerMirrorBridge()` loads its snapshot and folds its `federation:event` pushes in here. A
- * mirrored agent NEVER enters `sessionStore`, `maestro-sessions.json`, or any persisted store:
- * this store has no `persist` middleware and nothing here calls an IPC writer, so a disconnect or
- * a removed peer can never change local data. Input (FED-SSH-06) goes out through
+ * mirrored host record lives here only. Linked stations keep separate, local session pointers
+ * through `federationStations.ts`. Input (FED-SSH-06) goes out through
  * `services/peerMirror.ts`.
  *
  * There is no view of its own: a hosted agent draws through the Main Window as its own Left Bar
@@ -381,7 +380,13 @@ export const usePeerMirrorStore = create<PeerMirrorState>()((set, get) => ({
 
 	reset: () => set({ ...EMPTY }),
 
-	applyPush: (push) => set((state) => reducePeerMirrorPush(state, push)),
+	applyPush: (push) =>
+		set((state) => {
+			// A new peer starts with peer.state after Federation is turned back on.
+			const next =
+				!state.enabled && push.event.type === 'peer.state' ? { ...state, enabled: true } : state;
+			return reducePeerMirrorPush(next, push);
+		}),
 
 	beginTranscriptRead: (peerId, agentId, tabId) => {
 		const key = liveTurnKey(agentId, tabId);

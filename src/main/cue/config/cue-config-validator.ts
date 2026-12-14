@@ -1,5 +1,4 @@
 import { parseCuePluginSource } from '../triggers/cue-plugin-trigger-source';
-import { MAX_CONFIGURABLE_SCORED_CHARS } from '../cue-susfactor';
 import picomatch from 'picomatch';
 import {
 	CUE_EVENT_TYPES,
@@ -824,6 +823,29 @@ function validateEventSpecificFields(
 				event
 			);
 		}
+	} else if (event === 'presence.return' || event === 'presence.leave') {
+		if (sub.away_minutes !== undefined) {
+			if (
+				typeof sub.away_minutes !== 'number' ||
+				!Number.isFinite(sub.away_minutes) ||
+				sub.away_minutes < 1
+			) {
+				errors.push(`${prefix}: "away_minutes" must be a number >= 1 for ${event} events`);
+			}
+		}
+		if (sub.settle_minutes !== undefined) {
+			if (event === 'presence.leave') {
+				errors.push(
+					`${prefix}: "settle_minutes" only applies to presence.return events (a leave already waits "away_minutes")`
+				);
+			} else if (
+				typeof sub.settle_minutes !== 'number' ||
+				!Number.isFinite(sub.settle_minutes) ||
+				sub.settle_minutes < 0
+			) {
+				errors.push(`${prefix}: "settle_minutes" must be a number >= 0 for presence.return events`);
+			}
+		}
 	} else if (event === 'github.pull_request' || event === 'github.issue') {
 		if (sub.repo !== undefined && typeof sub.repo !== 'string') {
 			errors.push(`${prefix}: "repo" must be a string (e.g., "owner/repo") for ${event} events`);
@@ -1138,15 +1160,16 @@ export function validateSettings(rawSettings: unknown): string[] {
 		}
 	}
 	if (settings.susfactor_max_chars !== undefined) {
+		// Accept any positive finite integer so existing cue.yaml files with
+		// values above MAX_CONFIGURABLE_SCORED_CHARS keep loading (runtime clamps
+		// them via resolveSusFactorMaxChars instead of disarming all subscriptions).
 		if (
 			typeof settings.susfactor_max_chars !== 'number' ||
+			!Number.isFinite(settings.susfactor_max_chars) ||
 			!Number.isInteger(settings.susfactor_max_chars) ||
-			settings.susfactor_max_chars < 1_000 ||
-			settings.susfactor_max_chars > MAX_CONFIGURABLE_SCORED_CHARS
+			settings.susfactor_max_chars < 1
 		) {
-			errors.push(
-				`"settings.susfactor_max_chars" must be an integer between 1000 and ${MAX_CONFIGURABLE_SCORED_CHARS}`
-			);
+			errors.push('"settings.susfactor_max_chars" must be a positive integer');
 		}
 	}
 	if (settings.failure_alert_threshold !== undefined) {

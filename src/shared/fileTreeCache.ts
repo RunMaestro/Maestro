@@ -31,6 +31,7 @@ export function unloadedFileTreeState() {
 		fileTreeLoadedCap: undefined,
 		fileTreeMaestroTruncatedCap: undefined,
 		fileTreeLoading: false,
+		fileTreeLoadStopped: undefined,
 		fileTreeLoadingProgress: undefined,
 		fileTreeLastScanTime: undefined,
 		fileTreeError: undefined,

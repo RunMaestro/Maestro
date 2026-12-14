@@ -1,11 +1,16 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
+import type mermaidType from 'mermaid';
 import DOMPurify from 'dompurify';
 import type { Theme } from '../types';
 import { logger } from '../utils/logger';
-import { normalizeMermaidSource } from '../../shared/mermaidSource';
+import { prepareMermaidSource } from '../../shared/mermaidSource';
 import { expandSvgViewBoxToContent } from '../utils/svgViewBox';
 import { repairDiagramLabelContrast } from '../utils/diagramLabelContrast';
+import {
+	anchorRotatedXyChartLabels,
+	withXyChartLabelRotation,
+	xyChartLabelRotation,
+} from '../utils/xyChartAxisLabels';
 import { ExpandToViewerButton } from './ZoomViewer/ExpandToViewerButton';
 import {
 	adjustBrightness,
@@ -14,6 +19,20 @@ import {
 	readableTextOn,
 	transparentize,
 } from '../../shared/colorContrast';
+
+// Lazy-load mermaid (2.5MB+) only when a diagram actually renders.
+let mermaidModulePromise: Promise<typeof mermaidType> | null = null;
+function loadMermaid(): Promise<typeof mermaidType> {
+	if (!mermaidModulePromise) {
+		mermaidModulePromise = import('mermaid')
+			.then((m) => m.default ?? m)
+			.catch((err) => {
+				mermaidModulePromise = null;
+				throw err;
+			});
+	}
+	return mermaidModulePromise;
+}
 
 // Track theme for mermaid initialization
 let lastThemeId: string | null = null;
@@ -120,7 +139,7 @@ interface MermaidRendererProps {
  * Initialize mermaid with theme-aware settings using the app's color scheme
  * Designed for beautiful, readable diagrams with clear visual hierarchy
  */
-const initMermaid = (theme: Theme) => {
+const initMermaid = (mermaid: typeof mermaidType, theme: Theme) => {
 	const colors = theme.colors;
 
 	// Determine if this is a dark theme by checking background luminance
@@ -487,20 +506,23 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 			setError(null);
 			setSvgContent(null);
 
-			// Initialize mermaid with the app's theme colors (only when theme changes)
-			if (lastThemeId !== theme.name) {
-				initMermaid(theme);
-				lastThemeId = theme.name;
-			}
-
 			try {
+				const mermaid = await loadMermaid();
+				if (cancelled) return;
+
+				// Initialize mermaid with the app's theme colors (only when theme changes)
+				if (lastThemeId !== theme.name) {
+					initMermaid(mermaid, theme);
+					lastThemeId = theme.name;
+				}
+
 				// Pre-validate chart syntax before render to prevent DOM pollution.
-				// `normalizeMermaidSource` first repairs the `@`-in-a-label case
-				// mermaid's edge-id lexer rule rejects (see that module); the
-				// error branch below still shows the author's original source.
-				const trimmed = normalizeMermaidSource(chart.trim());
+				// `prepareMermaidSource` repairs the grammar traps agents fall into
+				// (see mermaidSource / mermaidDiagramRepairs); the error branch
+				// below still shows the author's original source.
+				let trimmed: string;
 				try {
-					await mermaid.parse(trimmed);
+					trimmed = await prepareMermaidSource(chart.trim(), (text) => mermaid.parse(text));
 				} catch (parseErr) {
 					if (cancelled) return;
 					const detail = parseErr instanceof Error ? parseErr.message : 'Invalid mermaid syntax';
@@ -511,8 +533,14 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 				// Generate a unique ID for this diagram
 				const id = newDiagramId();
 
-				// Render the diagram - mermaid.render returns { svg: string }
-				const result = await mermaid.render(id, trimmed);
+				// Render the diagram - mermaid.render returns { svg: string }. An
+				// xychart whose category labels collide is drawn again with them
+				// angled (see xyChartAxisLabels).
+				let result = await mermaid.render(id, trimmed);
+				const labelRotation = result?.svg ? xyChartLabelRotation(trimmed, result.svg) : null;
+				if (labelRotation !== null && !cancelled) {
+					result = await mermaid.render(id, withXyChartLabelRotation(trimmed, labelRotation));
+				}
 
 				if (cancelled) return;
 
@@ -576,6 +604,7 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 				const appended = containerRef.current.appendChild(
 					document.importNode(svgElement, true)
 				) as SVGSVGElement;
+				anchorRotatedXyChartLabels(appended);
 				expandSvgViewBoxToContent(appended);
 				repairDiagramLabelContrast(appended);
 			}

@@ -29,6 +29,8 @@
 		"node_modules",
 		"dist",
 		"release",
+		"**/*.test.ts",
+		"**/__tests__/**",
 		"src/main/lite/preload.ts",
 		"src/main/lite/discovery/preload.ts",
 		"src/main/lite/pairing/host-preload.ts"

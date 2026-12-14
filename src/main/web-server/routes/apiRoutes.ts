@@ -13,11 +13,33 @@
  * - GET /api/history - Get history entries
  */
 
+import { createHash } from 'node:crypto';
 import { FastifyInstance } from 'fastify';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { HistoryEntry } from '../../../shared/types';
 import { logger } from '../../utils/logger';
+import { enrichSessionWithLiveInfo } from '../handlers/messageHandlers/shared';
 import type { InterruptTurnResult } from '../../../shared/turnInterrupt';
 import type { Theme, SessionData, SessionDetail, LiveSessionInfo, RateLimitConfig } from '../types';
+
+function computeWeakEtag(payload: unknown): string {
+	const digest = createHash('sha256')
+		.update(canonicalJson(payload))
+		.digest('base64url')
+		.slice(0, 16);
+	return `W/"${digest}"`;
+}
+
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+	if (!header) return false;
+	const raw = Array.isArray(header) ? header.join(',') : header;
+	const bare = etag.startsWith('W/') ? etag.slice(2) : etag;
+	for (const part of raw.split(',')) {
+		const token = part.trim();
+		if (token === '*' || token === etag || token === bare || token === `W/${bare}`) return true;
+	}
+	return false;
+}
 
 // Re-export types for backwards compatibility
 export type {
@@ -96,19 +118,25 @@ export class ApiRoutes {
 					},
 				},
 			},
-			async () => {
+			async (request, reply) => {
 				const sessions = this.callbacks.getSessions ? this.callbacks.getSessions() : [];
 
 				// Enrich all sessions with live info if available
-				const sessionData = sessions.map((s) => {
-					const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
-					return {
-						...s,
-						agentSessionId: liveInfo?.agentSessionId || s.agentSessionId,
-						liveEnabledAt: liveInfo?.enabledAt,
-						isLive: this.callbacks.isSessionLive?.(s.id) || false,
-					};
-				});
+				const sessionData = sessions.map((s) =>
+					enrichSessionWithLiveInfo(
+						s,
+						this.callbacks.getLiveSessionInfo,
+						this.callbacks.isSessionLive
+					)
+				);
+
+				if (reply && typeof reply.header === 'function') {
+					const etag = computeWeakEtag(sessionData);
+					reply.header('ETag', etag);
+					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+						return reply.code(304).send();
+					}
+				}
 
 				return {
 					sessions: sessionData,
@@ -151,14 +179,21 @@ export class ApiRoutes {
 					});
 				}
 
-				const liveInfo = this.callbacks.getLiveSessionInfo?.(id);
+				const enriched = enrichSessionWithLiveInfo(
+					session,
+					this.callbacks.getLiveSessionInfo,
+					this.callbacks.isSessionLive
+				);
+				if (reply && typeof reply.header === 'function') {
+					const etag = computeWeakEtag(enriched);
+					reply.header('ETag', etag);
+					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+						return reply.code(304).send();
+					}
+				}
+
 				return {
-					session: {
-						...session,
-						agentSessionId: liveInfo?.agentSessionId || session.agentSessionId,
-						liveEnabledAt: liveInfo?.enabledAt,
-						isLive: this.callbacks.isSessionLive?.(id) || false,
-					},
+					session: enriched,
 					timestamp: Date.now(),
 				};
 			}
@@ -225,7 +260,7 @@ export class ApiRoutes {
 					},
 				},
 			},
-			async (_request, reply) => {
+			async (request, reply) => {
 				if (!this.callbacks.getTheme) {
 					return reply.code(503).send({
 						error: 'Service Unavailable',
@@ -241,6 +276,14 @@ export class ApiRoutes {
 						message: 'No theme currently configured',
 						timestamp: Date.now(),
 					});
+				}
+
+				if (reply && typeof reply.header === 'function') {
+					const etag = computeWeakEtag(theme);
+					reply.header('ETag', etag);
+					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+						return reply.code(304).send();
+					}
 				}
 
 				return {
@@ -343,6 +386,13 @@ export class ApiRoutes {
 
 				try {
 					const entries = await this.callbacks.getHistory(projectPath, sessionId);
+					if (reply && typeof reply.header === 'function') {
+						const etag = computeWeakEtag(entries);
+						reply.header('ETag', etag);
+						if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+							return reply.code(304).send();
+						}
+					}
 					return {
 						entries,
 						count: entries.length,

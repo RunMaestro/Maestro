@@ -23,6 +23,8 @@ export function setupSessionIdListener(
 		// Capture before any callback can finish the process and clear its receipt.
 		// This scope belongs to the emitting launch, not the agent's current settings.
 		const nativeSessionLaunch = processManager.nativeSessionLaunchOf(sessionId);
+		// A claude copy made by an account switch (see ManagedProcess.sessionCopiedFrom).
+		const copiedFrom = processManager.get(sessionId)?.sessionCopiedFrom;
 
 		// Fast path: skip the engine for non-group-chat sessions (performance optimization)
 		if (sessionId.startsWith(GROUP_CHAT_PREFIX)) {
@@ -34,6 +36,8 @@ export function setupSessionIdListener(
 		// mismatched resume without replacing the retained conversation or its scope.
 		if (nativeSessionLaunch) {
 			safeSend('process:session-id', sessionId, agentSessionId, nativeSessionLaunch);
+		} else if (copiedFrom) {
+			safeSend('process:session-id', sessionId, agentSessionId, undefined, copiedFrom);
 		} else {
 			safeSend('process:session-id', sessionId, agentSessionId);
 		}

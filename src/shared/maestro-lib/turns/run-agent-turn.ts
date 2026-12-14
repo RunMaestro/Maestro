@@ -55,7 +55,7 @@ import {
 	parseEffortRejection,
 	type EffortRejection,
 } from '../../effortRejection';
-import { logger } from '../host';
+import { adjustOpenCodeLocalEnv, logger } from '../host';
 import { INTERACTIVE_STOP_GRACE_MS } from '../control/termination';
 import { guardTurn, recordRemoteAgent, type RemoteAgentTarget } from '../control/turn-guard';
 import {
@@ -608,6 +608,11 @@ export async function runAgentTurn(
 		return abandon('ssh-unresolved', planned.error);
 	}
 	const plan = providerId === 'grok' ? structuredClone(planned.plan) : planned.plan;
+	// Keep the user's own OpenCode deny rules in force (#2265). Local only: an
+	// SSH spawn's OpenCode reads the remote host's config.
+	if (providerId === 'opencode' && plan.target.kind === 'local' && plan.env) {
+		plan.env = await adjustOpenCodeLocalEnv(plan.env, plan.cwd);
+	}
 	// The known prompt tail is data, not native selectors (a prompt may itself say --resume).
 	const nativeArgs =
 		'args' in plan.prompt && (plan.target.kind === 'local' || plan.prompt.via === 'file')

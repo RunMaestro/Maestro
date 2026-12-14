@@ -16,7 +16,8 @@ import type { SettingsStoreInterface, WindowState } from '../stores/types';
 import type { WindowState as SharedWindowState } from '../../shared/window-types';
 import { WINDOW_STATE_DEFAULTS } from '../stores/defaults';
 import { logger } from '../utils/logger';
-import { initAutoUpdater } from '../auto-updater';
+// `initAutoUpdater` is lazy-loaded inside setImmediate so electron-updater
+// (~100ms / 7.7MB heap) is kept off the critical BrowserWindow creation path.
 import { generateUUID } from '../../shared/uuid';
 import type { WindowRegistry } from '../window-registry';
 import { saveWindowState, WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
@@ -294,14 +295,18 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 					// Only save bounds when the window is in its normal state. While
 					// minimized, Windows reports bounds of (-32000, -32000), which would
 					// otherwise persist and make the window spawn off-screen next launch.
+					// Persist all fields in a single object write instead of 6 sequential writes.
+					const stateUpdate: Partial<WindowState> = {
+						isMaximized,
+						isFullScreen,
+					};
 					if (!isMaximized && !isFullScreen && !isMinimized) {
-						windowStateStore.set('x', savedBounds.x);
-						windowStateStore.set('y', savedBounds.y);
-						windowStateStore.set('width', savedBounds.width);
-						windowStateStore.set('height', savedBounds.height);
+						stateUpdate.x = savedBounds.x;
+						stateUpdate.y = savedBounds.y;
+						stateUpdate.width = savedBounds.width;
+						stateUpdate.height = savedBounds.height;
 					}
-					windowStateStore.set('isMaximized', isMaximized);
-					windowStateStore.set('isFullScreen', isFullScreen);
+					windowStateStore.set(stateUpdate);
 				} catch {
 					// Ignore ENFILE/ENOSPC errors during window close - non-critical
 				}
@@ -404,13 +409,23 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 		// window - update checks/installs are a single app-wide concern).
 		if (isMain) {
 			if (!isDevelopment) {
-				initAutoUpdater(browserWindow, {
-					onBeforeQuitAndInstall: () => {
-						const confirmQuit = getConfirmQuit?.();
-						confirmQuit?.();
-					},
+				setImmediate(() => {
+					if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+					void import('../auto-updater')
+						.then(({ initAutoUpdater }) => {
+							if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+							initAutoUpdater(browserWindow, {
+								onBeforeQuitAndInstall: () => {
+									const confirmQuit = getConfirmQuit?.();
+									confirmQuit?.();
+								},
+							});
+							logger.info('Auto-updater initialized', 'Window');
+						})
+						.catch((err) => {
+							logger.error(`Failed to initialize auto-updater: ${err}`, 'Window');
+						});
 				});
-				logger.info('Auto-updater initialized', 'Window');
 			} else {
 				// Register stub handlers in development mode so users get a helpful error
 				registerDevAutoUpdaterStubs();

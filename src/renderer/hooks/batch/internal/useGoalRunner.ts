@@ -1,13 +1,6 @@
 import { useCallback } from 'react';
 import type { MutableRefObject } from 'react';
-import type {
-	BatchRunState,
-	BatchRunConfig,
-	Session,
-	HistoryEntry,
-	UsageStats,
-	Group,
-} from '../../../types';
+import type { BatchRunState, BatchRunConfig, Session, UsageStats, Group } from '../../../types';
 import type { SpawnAgentRunOverrides } from '../../agent/useAgentExecution';
 import type {
 	GoalIterationRecord,
@@ -29,7 +22,13 @@ import {
 	sanitizeHandoffBlurb,
 } from '../../../../shared/goalDriven/goalHandoff';
 import { hasCapabilityCached } from '../../agent/useAgentCapabilities';
-import { formatElapsedTime, truncateCommand } from '../../../../shared/formatters';
+import {
+	formatElapsedTime,
+	truncateAtWordBoundary,
+	truncateCommand,
+} from '../../../../shared/formatters';
+import { createAutoRunProgrammeLedger } from '../../../../shared/autoRunProgramme';
+import { generateId } from '../../../utils/ids';
 import {
 	substituteTemplateVariables,
 	type TemplateContext,
@@ -51,7 +50,7 @@ import type { BatchAction } from '../batchReducer';
 import type { ErrorResolutionAction, ErrorResolutionEntry } from './useBatchControlActions';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import { getClientInstanceId } from '../../../utils/clientInstance';
-import type { BatchCompleteInfo } from '../useBatchProcessor';
+import type { BatchCompleteInfo, NewAutoRunHistoryEntry } from '../useBatchProcessor';
 import type { AutoRunSpawnAgentFn } from '../useDocumentProcessor';
 import { AUTO_RUN_TURN_ABORTED, untilAutoRunTurnAborted } from './autoRunTurnAbort';
 import {
@@ -153,7 +152,7 @@ export interface UseGoalRunnerDeps {
 	 * exit synopsis; SSH + agent-config overrides are honored on the resume.
 	 */
 	spawnBackgroundSynopsis: SpawnBackgroundSynopsisFn;
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	onProcessQueueAfterCompletion?: (sessionId: string) => void;
 }
@@ -250,6 +249,15 @@ export function useGoalRunner({
 				});
 				return;
 			}
+
+			// Normalize and validate the optional Crew draft prompt BEFORE claiming/publishing
+			// run state or requesting the power hold. Malformed persisted configs (e.g. non-string
+			// `prompt`) are treated as absent so the loop never throws after claiming resources.
+			const rawConfigPrompt: unknown = config.prompt;
+			const trimmedConfigPrompt = typeof rawConfigPrompt === 'string' ? rawConfigPrompt.trim() : '';
+			const crewDraftBlock = trimmedConfigPrompt.startsWith('[CREW-DRAFT ')
+				? trimmedConfigPrompt
+				: '';
 
 			// Prefer getSessions(), then the store for just-created sessions.
 			const session =
@@ -495,18 +503,27 @@ export function useGoalRunner({
 			}
 			noteAutoRunStatsId(sessionId, statsAutoRunId);
 
+			// One act per pass for the run's printed programme, titled by the goal.
+			const programmeLedger = createAutoRunProgrammeLedger({
+				kind: 'goal-driven',
+				title: truncateAtWordBoundary(goalConfig.goal.trim(), 120),
+				agentType: session.toolType,
+			});
+
 			// Register for emergency stats/history flush on force-kill. Getters read the
 			// live cumulative counters above so killBatchRun records accurate numbers.
 			autoRunFlushStateRefs.current[sessionId] = {
 				statsAutoRunId,
 				sessionName,
 				projectPath: session.cwd,
+				carriedElapsedMs,
 				getCompletedTasks: () => finalProgress,
 				getTotalTasks: () => 100,
 				getInputTokens: () => totalInputTokens,
 				getOutputTokens: () => totalOutputTokens,
 				getTotalCost: () => totalCost,
 				getDocumentsProcessed: () => 0,
+				getProgramme: () => programmeLedger.toRecord(),
 				kind: 'goal-driven',
 			};
 
@@ -593,7 +610,12 @@ export function useGoalRunner({
 				const delegationBlock = formatDelegationResultsBlock(delegationResults);
 				const substitutedPrompt = substituteTemplateVariables(goalPromptTemplate, templateContext);
 				const prompt = prependNewSessionMessage(
-					joinAutoRunPromptBlocks([steeringBlock, delegationBlock, substitutedPrompt]),
+					joinAutoRunPromptBlocks([
+						crewDraftBlock,
+						steeringBlock,
+						delegationBlock,
+						substitutedPrompt,
+					]),
 					session.newSessionMessage
 				);
 				if (steeringBlock) {
@@ -736,6 +758,7 @@ export function useGoalRunner({
 				const { reported: reportedProgress, display: displayProgress } =
 					resolveGoalIterationProgress(markers, history, finalProgress);
 				finalProgress = displayProgress;
+				programmeLedger.recordGoalPass({ elapsedMs: elapsedTimeMs, progress: displayProgress });
 
 				history.push({
 					iteration,
@@ -996,13 +1019,18 @@ export function useGoalRunner({
 			// stats writes here so we don't clobber the recorded duration with a stale value.
 			const alreadyFlushed = claimFlushState(autoRunFlushStateRefs, sessionId) === null;
 
+			// Minted here so the finished notice can open this run's programme by id.
+			const finalEntryId = generateId();
+			const autoRunProgramme = programmeLedger.toRecord();
 			if (!alreadyFlushed) {
 				try {
 					await onAddHistoryEntry({
+						id: finalEntryId,
 						type: 'AUTO',
 						timestamp: Date.now(),
 						summary: finalSummary,
 						fullResponse: finalDetails,
+						...(autoRunProgramme ? { autoRunProgramme } : {}),
 						projectPath: session.cwd,
 						sessionId,
 						success: isSuccess,
@@ -1061,12 +1089,14 @@ export function useGoalRunner({
 					totalTasks: 100,
 					wasStopped,
 					elapsedTimeMs: totalElapsedMs,
+					carriedElapsedMs,
 					inputTokens: totalInputTokens,
 					outputTokens: totalOutputTokens,
 					totalCostUsd: totalCost,
 					documentsProcessed: 0,
 					kind: 'goal-driven',
 					result: finalDetails,
+					...(autoRunProgramme ? { programmeEntryId: finalEntryId } : {}),
 				});
 			}
 

@@ -11,9 +11,12 @@
  */
 
 import { useEffect, useCallback, useRef } from 'react';
-import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
+import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
+import { useUIStore } from '../../stores/uiStore';
+import { isWebDesktop } from '../../utils/runtimeContext';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { countMarkdownTasks } from './batchUtils';
 
 // ============================================================================
@@ -116,7 +119,6 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	});
 
 	// --- Store actions (stable via getState) ---
-	const { setSessions } = useSessionStore.getState();
 	const {
 		setDocumentList: setAutoRunDocumentList,
 		setDocumentTree: setAutoRunDocumentTree,
@@ -134,32 +136,32 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	);
 
 	// Helper: update a session's autoRunContent if it actually changed.
-	const applySelectedContent = useCallback(
-		(sessionId: string, nextContent: string) => {
-			setSessions((prev) => {
-				const target = prev.find((s) => s.id === sessionId);
-				if (!target) return prev;
-				if (target.autoRunContent === nextContent) return prev;
-				return prev.map((s) =>
-					s.id === sessionId
-						? {
-								...s,
-								autoRunContent: nextContent,
-								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-							}
-						: s
-				);
-			});
-		},
-		[setSessions]
+	const applySelectedContent = useCallback((sessionId: string, nextContent: string) => {
+		updateSessionWith(sessionId, (s) =>
+			s.autoRunContent === nextContent
+				? s
+				: {
+						...s,
+						autoRunContent: nextContent,
+						autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+					}
+		);
+	}, []);
+
+	const autoRunPanelActive = useUIStore(
+		(s) => !isWebDesktop() || (s.rightPanelOpen && s.activeRightTab === 'autorun')
 	);
+	const hasActiveBatchForSession = useBatchStore((s) =>
+		Boolean(activeSessionId && s.batchRunStates[activeSessionId]?.isRunning)
+	);
+	const shouldLoadAutoRunDocs = autoRunPanelActive || hasActiveBatchForSession;
 
 	// Loader effect: full reload on session/folder/sshRemoteId change,
 	// targeted single-file content fetch when only selectedFile changes.
 	useEffect(() => {
 		const currentLoadSequence = ++loadSequenceRef.current;
 
-		if (!autoRunFolderPath || !activeSessionId) {
+		if (!autoRunFolderPath || !activeSessionId || !shouldLoadAutoRunDocs) {
 			loadedStructureKeyRef.current = null;
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
@@ -216,17 +218,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 								if (currentLoadSequence !== loadSequenceRef.current) return;
 								content = contentResult.success ? contentResult.content || '' : '';
 							}
-							setSessions((prev) =>
-								prev.map((s) =>
-									s.id === sessionId
-										? {
-												...s,
-												autoRunContent: content,
-												autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-											}
-										: s
-								)
-							);
+							updateSessionWith(sessionId, (s) => ({
+								...s,
+								autoRunContent: content,
+								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+							}));
 						}
 					}
 				} finally {
@@ -243,23 +239,29 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				);
 				if (currentLoadSequence !== loadSequenceRef.current) return;
 				const newContent = contentResult.success ? contentResult.content || '' : '';
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									autoRunContent: newContent,
-									autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-								}
-							: s
-					)
-				);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					autoRunContent: newContent,
+					autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+				}));
 			}
 		};
 
-		load();
+		void load().catch((error) => {
+			if (isExpectedBridgeError(error)) return;
+			console.warn('[AutoRun] Failed to load documents', error);
+			captureException(error, {
+				extra: { operation: 'useAutoRunDocumentLoader.load' },
+			});
+		});
 		// Note: Use primitive values (remoteId) not object refs (sessionSshRemoteConfig) to avoid infinite re-render loops
-	}, [activeSessionId, autoRunFolderPath, autoRunSelectedFile, autoRunSshRemoteId]);
+	}, [
+		activeSessionId,
+		autoRunFolderPath,
+		autoRunSelectedFile,
+		autoRunSshRemoteId,
+		shouldLoadAutoRunDocs,
+	]);
 
 	// File watching for Auto Run - watch whenever a folder is configured
 	// Updates reflect immediately whether from batch runs, terminal commands, or external editors
@@ -270,14 +272,17 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		const folderPath = autoRunFolderPath;
 		const sshRemoteId = autoRunSshRemoteId;
 
-		// Only watch if folder is set
-		if (!folderPath || !sessionId) return;
+		// Only watch if folder is set and Auto Run is active (avoiding 40+ doc reads per switch on web/mobile)
+		if (!folderPath || !sessionId || !shouldLoadAutoRunDocs) return;
 
 		let disposed = false;
 		let unsubscribe = () => {};
 		let remotePollTimeout: ReturnType<typeof setTimeout> | null = null;
 		let isRefreshing = false;
-		let refreshQueued = false;
+		// Work queued behind the pass in flight: a full pass (list and re-read
+		// every document), or a re-read of only the documents whose content changed.
+		let fullRefreshQueued = false;
+		const changedDocsQueued = new Set<string>();
 
 		const refreshAutoRunData = async () => {
 			const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
@@ -321,44 +326,98 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			}
 		};
 
+		// An edit to a document already in the list changes only that document's
+		// task count and, when it is the open one, its content. Re-reading the whole
+		// folder for it cost one IPC read per document: 317 reads for every checkbox
+		// an Auto Run ticked in a large playbooks folder. A document that cannot be
+		// read (removed mid-flight) falls back to a full pass.
+		const refreshChangedDocuments = async (filenames: string[]) => {
+			const currentSelected = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === sessionId)?.autoRunSelectedFile;
+			const { updateTaskCount } = useBatchStore.getState();
+
+			await Promise.all(
+				filenames.map(async (filename) => {
+					const result = await window.maestro.autorun.readDoc(
+						folderPath,
+						filename + '.md',
+						sshRemoteId
+					);
+					if (disposed) return;
+					if (!result.success) {
+						fullRefreshQueued = true;
+						return;
+					}
+					const content = result.content || '';
+					const taskCount = countMarkdownTasks(content);
+					updateTaskCount(filename, taskCount.checked, taskCount.total);
+					if (filename === currentSelected) {
+						applySelectedContent(sessionId, content);
+					}
+				})
+			);
+		};
+
 		(async () => {
 			const watchResult = await window.maestro.autorun.watchFolder(folderPath, sshRemoteId);
 			if (disposed) return;
 
 			// SSH remote sessions don't support file watchers; fall back to polling.
+			// Pause polling while the window is hidden and wake immediately on return.
 			if ((watchResult as any)?.isRemote) {
+				const scheduleNextPoll = () => {
+					if (disposed || remotePollTimeout) return;
+					remotePollTimeout = setTimeout(() => {
+						remotePollTimeout = null;
+						void runRemotePoll();
+					}, REMOTE_POLL_INTERVAL_MS);
+				};
 				const runRemotePoll = async () => {
 					if (disposed || isRefreshing) return;
+					if (typeof document !== 'undefined' && document.hidden) return;
 					isRefreshing = true;
 					try {
 						await refreshAutoRunData();
 					} finally {
 						isRefreshing = false;
-						if (!disposed) {
-							remotePollTimeout = setTimeout(() => {
-								void runRemotePoll();
-							}, REMOTE_POLL_INTERVAL_MS);
+						if (!disposed && (typeof document === 'undefined' || !document.hidden)) {
+							scheduleNextPoll();
 						}
 					}
 				};
+				const handleVisibilityChange = () => {
+					if (disposed || document.hidden) return;
+					if (remotePollTimeout) {
+						clearTimeout(remotePollTimeout);
+						remotePollTimeout = null;
+					}
+					void runRemotePoll();
+				};
+				if (typeof document !== 'undefined') {
+					document.addEventListener('visibilitychange', handleVisibilityChange);
+					const prevUnsub = unsubscribe;
+					unsubscribe = () => {
+						document.removeEventListener('visibilitychange', handleVisibilityChange);
+						prevUnsub();
+					};
+				}
 				// Defer the first poll. The loader effect just performed the
 				// initial pass; firing immediately would duplicate that work.
-				remotePollTimeout = setTimeout(() => {
-					void runRemotePoll();
-				}, REMOTE_POLL_INTERVAL_MS);
+				if (typeof document === 'undefined' || !document.hidden) {
+					scheduleNextPoll();
+				}
 				return;
 			}
 
 			// Local sessions use file change events. The watcher sends one event
 			// per changed file, so a copy or extract of hundreds of documents
-			// arrives as hundreds of events. Each refresh lists the folder and
-			// re-reads every document, so run at most one at a time and fold every
-			// event that lands meanwhile into a single trailing refresh (#2208).
+			// arrives as hundreds of events. Run at most one pass at a time and fold
+			// every event that lands meanwhile into a single trailing pass (#2208).
+			// A content edit to a listed document re-reads only that document; an
+			// add, a removal, or an event of unknown kind lists the folder again.
 			const refreshCoalesced = async () => {
-				if (isRefreshing) {
-					refreshQueued = true;
-					return;
-				}
+				if (isRefreshing) return;
 				isRefreshing = true;
 				// A failed pass must not swallow the refresh queued behind it: the
 				// document list would stay stale until some later file event. Keep
@@ -366,17 +425,21 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				let firstError: unknown;
 				let failed = false;
 				try {
-					do {
-						refreshQueued = false;
+					while ((fullRefreshQueued || changedDocsQueued.size > 0) && !disposed) {
+						const full = fullRefreshQueued;
+						const changed = [...changedDocsQueued];
+						fullRefreshQueued = false;
+						changedDocsQueued.clear();
 						try {
-							await refreshAutoRunData();
+							// A full pass re-reads every document, the changed ones included.
+							await (full ? refreshAutoRunData() : refreshChangedDocuments(changed));
 						} catch (err) {
 							if (!failed) {
 								failed = true;
 								firstError = err;
 							}
 						}
-					} while (refreshQueued && !disposed);
+					}
 				} finally {
 					isRefreshing = false;
 				}
@@ -386,15 +449,28 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				if (disposed) return;
 				if (data.folderPath !== folderPath) return;
 
-				await refreshCoalesced();
+				const isListedEdit =
+					data.eventType === 'change' &&
+					useBatchStore.getState().documentList.includes(data.filename);
+				if (isListedEdit) {
+					changedDocsQueued.add(data.filename);
+				} else {
+					fullRefreshQueued = true;
+				}
+				await refreshCoalesced().catch((error) => {
+					if (isExpectedBridgeError(error)) return;
+					throw error;
+				});
 			});
 		})().catch((error) => {
 			// The bridge can lose the acknowledgement after the host accepted
 			// this request. Report the failure without retrying the mutation.
 			console.warn('[AutoRun] Failed to watch folder', error);
-			captureException(error, {
-				extra: { operation: 'useAutoRunDocumentLoader.watchFolder' },
-			});
+			if (!isExpectedBridgeError(error)) {
+				captureException(error, {
+					extra: { operation: 'useAutoRunDocumentLoader.watchFolder' },
+				});
+			}
 		});
 
 		// Cleanup: stop watching when folder changes or unmount
@@ -406,9 +482,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			}
 			void window.maestro.autorun.unwatchFolder(folderPath).catch((error) => {
 				console.warn('[AutoRun] Failed to unwatch folder', error);
-				captureException(error, {
-					extra: { operation: 'useAutoRunDocumentLoader.unwatchFolder' },
-				});
+				if (!isExpectedBridgeError(error)) {
+					captureException(error, {
+						extra: { operation: 'useAutoRunDocumentLoader.unwatchFolder' },
+					});
+				}
 			});
 			unsubscribe();
 		};
@@ -416,7 +494,13 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		// the latest selected file from the store at refresh time, so changing
 		// the selected doc shouldn't tear down and re-establish the watcher.
 		// Note: Use primitive values (remoteId) not object refs (sessionSshRemoteConfig) to avoid infinite re-render loops
-	}, [activeSessionId, autoRunFolderPath, autoRunSshRemoteId, applySelectedContent]);
+	}, [
+		activeSessionId,
+		autoRunFolderPath,
+		autoRunSshRemoteId,
+		shouldLoadAutoRunDocs,
+		applySelectedContent,
+	]);
 
 	return { loadTaskCounts };
 }

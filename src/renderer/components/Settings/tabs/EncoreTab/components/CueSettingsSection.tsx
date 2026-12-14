@@ -15,25 +15,22 @@ import {
 	type CueConcreteBoundaryPreset,
 	type CueSusFactorFailMode,
 } from '../../../../../../shared/cue';
-import type { Theme } from '../../../../../types';
-import { getModalActions } from '../../../../../stores/modalStore';
+import { useModalStore } from '../../../../../stores/modalStore';
+import { useSettingsStore } from '../../../../../stores/settingsStore';
 import { launchFromSettings } from '../../../../../utils/launchFromSettings';
 import { isWebDesktop } from '../../../../../utils/runtimeContext';
 import { ToggleButtonGroup } from '../../../../ToggleButtonGroup';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { SectionCard } from '../../DisplayTab/components/SectionCard';
-import { ToggleSettingRow } from '../../DisplayTab/components/ToggleSettingRow';
-import type { CueSettingsState } from '../types';
+import { SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useCueSettingsState } from '../hooks';
 import {
 	boundaryNumberStringsFromSettings,
 	countCustomBoundaryLimits,
 	type CueBoundaryNumberKey,
 } from '../utils';
 
-interface CueSettingsSectionProps {
-	theme: Theme;
-	cueState: CueSettingsState;
-}
+const BOUNDARY_CHAIN_LIMIT_ERROR_ID = 'cue-boundary-chain-limit-error';
 
 const PRESET_OPTIONS: Array<{ value: CueBoundaryPreset; label: string }> = [
 	{ value: 'strict', label: 'Strict' },
@@ -59,7 +56,9 @@ function failModeLabel(mode: CueSusFactorFailMode): string {
  * Maestro Cue config BODY (extension detail pane, Settings tab). Chromeless:
  * the detail-pane header carries the title/beta badge/state/enable toggle.
  */
-export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps) {
+export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
+	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
+	const cueState = useCueSettingsState({ isOpen, maestroCueEnabled });
 	const webDesktop = isWebDesktop();
 	const effectivePreset: CueBoundaryPreset = cueState.presetState?.preset ?? 'balanced';
 	const presetConfig =
@@ -199,9 +198,10 @@ export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps)
 	};
 
 	const openCueSafetyTab = () => {
-		launchFromSettings(() => getModalActions().openCueModalWithTab('safety'));
+		launchFromSettings(() =>
+			useModalStore.getState().openModal('cueModal', { initialTab: 'safety' })
+		);
 	};
-
 	return (
 		<div data-setting-id="encore-cue" className="space-y-5">
 			{/* Section 1: Safety & Boundaries */}
@@ -375,6 +375,7 @@ export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps)
 									</p>
 									{cueState.boundaryError && (
 										<div
+											id={BOUNDARY_CHAIN_LIMIT_ERROR_ID}
 											role="alert"
 											className="text-xs"
 											style={{ color: theme.colors.error }}
@@ -384,37 +385,47 @@ export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps)
 										</div>
 									)}
 									<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-										{boundaryFields.map((field) => (
-											<div key={field.key}>
-												<label
-													htmlFor={field.id}
-													className="block text-xs font-medium mb-1"
-													style={{ color: theme.colors.textMain }}
-												>
-													{field.label}
-												</label>
-												<input
-													id={field.id}
-													type="number"
-													min={field.min}
-													max={field.max}
-													step={field.step}
-													placeholder={`Default: ${field.placeholder}`}
-													value={boundaryStrings[field.key]}
-													onChange={(event) =>
-														cueState.handleBoundaryNumberChange?.(field.key, event.target.value)
-													}
-													onBlur={() => cueState.handleBoundaryNumberBlur?.(field.key)}
-													className="w-full px-3 py-1.5 rounded-lg border outline-none text-sm"
-													style={{
-														backgroundColor: theme.colors.bgActivity,
-														borderColor: theme.colors.border,
-														color: theme.colors.textMain,
-													}}
-												/>
-												<p className="text-2xs mt-1 opacity-70">{field.hint}</p>
-											</div>
-										))}
+										{boundaryFields.map((field) => {
+											const isChainRunsError =
+												Boolean(cueState.boundaryError) && field.key === 'max_chain_runs';
+											return (
+												<div key={field.key}>
+													<label
+														htmlFor={field.id}
+														className="block text-xs font-medium mb-1"
+														style={{ color: theme.colors.textMain }}
+													>
+														{field.label}
+													</label>
+													<input
+														id={field.id}
+														type="number"
+														min={field.min}
+														max={field.max}
+														step={field.step}
+														placeholder={`Default: ${field.placeholder}`}
+														value={boundaryStrings[field.key]}
+														aria-invalid={isChainRunsError || undefined}
+														aria-describedby={
+															isChainRunsError ? BOUNDARY_CHAIN_LIMIT_ERROR_ID : undefined
+														}
+														onChange={(event) =>
+															cueState.handleBoundaryNumberChange?.(field.key, event.target.value)
+														}
+														onBlur={() => cueState.handleBoundaryNumberBlur?.(field.key)}
+														className="w-full px-3 py-1.5 rounded-lg border outline-none text-sm"
+														style={{
+															backgroundColor: theme.colors.bgActivity,
+															borderColor: isChainRunsError
+																? theme.colors.error
+																: theme.colors.border,
+															color: theme.colors.textMain,
+														}}
+													/>
+													<p className="text-2xs mt-1 opacity-70">{field.hint}</p>
+												</div>
+											);
+										})}
 									</div>
 								</div>
 							)}

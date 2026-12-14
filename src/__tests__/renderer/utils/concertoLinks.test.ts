@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { parseConcertoHref, flashConcertoTarget } from '../../../renderer/utils/concertoLinks';
 import { applyMovementPayload, useMovementStore } from '../../../renderer/stores/movementStore';
 import { useCadenzaStore } from '../../../renderer/stores/cadenzaStore';
-import { getModalActions, useModalStore } from '../../../renderer/stores/modalStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
 
 describe('parseConcertoHref', () => {
 	it('parses the canonical maestro:// form for both surfaces', () => {
@@ -61,7 +61,7 @@ describe('flashConcertoTarget', () => {
 		vi.useFakeTimers();
 		useMovementStore.setState({ items: [], dismissedItems: [], flashedId: null });
 		useCadenzaStore.setState({ cadenzas: [], hidden: true, flashedId: null });
-		getModalActions().setConcertoStageOpen(false);
+		useModalStore.getState().closeModal('concertoStage');
 		flashCadenza = vi.fn();
 		setCadenzasHidden = vi.fn();
 		origMaestro = win.maestro;
@@ -82,7 +82,7 @@ describe('flashConcertoTarget', () => {
 
 	it('flashes the movement store and reopens the closed stage for a live movement href', async () => {
 		applyMovementPayload({ op: 'add', id: 'deploy' });
-		getModalActions().setConcertoStageOpen(false);
+		useModalStore.getState().closeModal('concertoStage');
 
 		await expect(flashConcertoTarget('maestro://concerto/movement/deploy')).resolves.toBe(true);
 		expect(useMovementStore.getState().flashedId).toBe('deploy');

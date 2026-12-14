@@ -55,6 +55,7 @@ Built-in features work with the community plugin subsystem switched off - that i
 | [Concerto](./concerto)                    | UI         | `Opt+Cmd+C` / `Alt+Ctrl+C`             | Agents answer with something you can look at and click: interactive views on the Concerto stage, plus always-on-top Cadenza HUD cards |
 | [Throughput Gauge](./throughput-gauge)    | UI         | `Opt+Cmd+Shift+T` / `Alt+Ctrl+Shift+T` | A floating gauge with the live tokens-per-second your agents read and write, plus a peak mark                                         |
 | [Maestro Symphony](./symphony)            | Agents     | `Opt+Cmd+Y` / `Alt+Ctrl+Y`             | Contribute to open source by donating AI tokens                                                                                       |
+| [Maestro Crew](./crew)                    | Agents     | `Ctrl+Cmd+C` / `Ctrl+Win+C`            | Visualize live Crew FlashMob UML workflows, browse audited persona dossiers with 5-horizon contribution spotlights, and install Crew  |
 | [Prompt Links](./deep-links#prompt-links) | Automation | `Opt+Cmd+Shift+L` / `Alt+Ctrl+Shift+L` | `maestro://run` links that open a new tab in an agent and send a prompt you wrote; one-shot by default                                |
 | [Quick Chat](./quick-chat)                | UI         | `Opt+Space` / `Alt+Space`              | A small floating chat with one agent, opened from any app by a system-wide hotkey                                                     |
 | [Groups+](./general-usage#groups)         | UI         | -                                      | Organize agent groups into folders, and personalize them with icons and label colors                                                  |
@@ -62,8 +63,10 @@ Built-in features work with the community plugin subsystem switched off - that i
 | Coworking                                 | Agents     | -                                      | Lets an agent read terminal scrollback and inspect or drive browser tabs, through a per-agent MCP server                              |
 | OpenCode Server                           | Agents     | -                                      | Runs local OpenCode through a shared `opencode serve` process instead of spawning the CLI per prompt                                  |
 | [Computer History](./computer-history)    | Data       | -                                      | Records what you read and type across your apps, locally, so any agent can recall it                                                  |
+| [Recall](./recall)                        | Data       | `Opt+Cmd+A` / `Alt+Ctrl+A`             | One search over every agent's conversations, filtered by group, agent, provider, host, speaker and date, with a jump to the message   |
 | [MaestroRun](./maestro-run)               | Automation | -                                      | macOS only. Installs a signed launcher that holds one Full Disk Access grant for your scheduled scripts                               |
 | [Dataview](./dataview)                    | Data       | -                                      | Renders Obsidian Dataview queries as live tables, lists, and task lists in File Preview and the Auto Run preview                      |
+| [Studio](./studio)                        | UI         | -                                      | A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer                            |
 
 Features without a shortcut are not opened from the keyboard: they change how something you already use behaves, rather than putting a new surface on screen.
 

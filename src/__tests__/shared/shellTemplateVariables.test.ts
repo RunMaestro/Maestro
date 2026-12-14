@@ -14,6 +14,7 @@ import * as path from 'node:path';
 import {
 	SHELL_TEMPLATE_ENV_PREFIX,
 	ShellTemplateError,
+	rewriteShellCueVariablesToEnv,
 	substituteShellTemplateVariables,
 } from '../../shared/shellTemplateVariables';
 import type { TemplateContext } from '../../shared/templateVariables';
@@ -412,3 +413,50 @@ describe.skipIf(process.platform === 'win32')(
 		});
 	}
 );
+
+describe('rewriteShellCueVariablesToEnv', () => {
+	it('preserves unquoted, double-quoted, single-quoted, ANSI-C, and comment shell contexts', () => {
+		// Unquoted -> wrapped in double quotes
+		expect(rewriteShellCueVariablesToEnv('npm run lint -- {{CUE_FILE_PATH}}')).toBe(
+			'npm run lint -- "$CUE_FILE_PATH"'
+		);
+		// Inside single quotes -> closes single quote, expands in double quotes, reopens single quote
+		expect(rewriteShellCueVariablesToEnv("echo 'file {{CUE_FILE_PATH}}'")).toBe(
+			`echo 'file '"$CUE_FILE_PATH"''`
+		);
+		// Inside double quotes -> expands without inserting nested quotes that cause word splitting
+		expect(rewriteShellCueVariablesToEnv('echo "file {{CUE_FILE_PATH}}"')).toBe(
+			'echo "file $CUE_FILE_PATH"'
+		);
+		// Inside double quotes before an identifier char -> uses braces to avoid variable name collision
+		expect(rewriteShellCueVariablesToEnv('echo "{{CUE_FILE_PATH}}_backup"')).toBe(
+			'echo "${CUE_FILE_PATH}_backup"'
+		);
+		// Escaped quotes inside double quotes do not exit double-quote mode
+		expect(rewriteShellCueVariablesToEnv('echo "say \\"hi\\" {{CUE_FILE_PATH}}"')).toBe(
+			'echo "say \\"hi\\" $CUE_FILE_PATH"'
+		);
+		// ANSI-C quoting $'...'
+		expect(rewriteShellCueVariablesToEnv("printf $'line\\n{{CUE_FILE_PATH}}'")).toBe(
+			`printf $'line\\n'"$CUE_FILE_PATH"$''`
+		);
+		// Comments are left untouched
+		expect(rewriteShellCueVariablesToEnv('echo ok # {{CUE_FILE_PATH}}')).toBe(
+			'echo ok # {{CUE_FILE_PATH}}'
+		);
+	});
+
+	it('rewrites unquoted heredoc bodies to bare $NAME and refuses quoted heredocs and arithmetic', () => {
+		expect(rewriteShellCueVariablesToEnv('cat <<EOF\n{{CUE_FILE_PATH}}\nEOF')).toBe(
+			'cat <<EOF\n$CUE_FILE_PATH\nEOF'
+		);
+		expect(rewriteShellCueVariablesToEnv("cat <<'EOF'\n{{CUE_FILE_PATH}}\nEOF")).toBeNull();
+		expect(rewriteShellCueVariablesToEnv('echo $(({{CUE_FILE_PATH}} + 1))')).toBeNull();
+	});
+
+	it('keeps a placeholder inside a quoted command substitution as one argument', () => {
+		expect(rewriteShellCueVariablesToEnv(`printf '%s\\n' "$(printf '' "{{CUE_FILE_PATH}}")"`)).toBe(
+			`printf '%s\\n' "$(printf '' "$CUE_FILE_PATH")"`
+		);
+	});
+});

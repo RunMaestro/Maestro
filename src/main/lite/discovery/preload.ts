@@ -110,7 +110,7 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 	let dismissed = '';
 	let localError = '';
 	let pinError = '';
-	let target: { key: string; name: string } | undefined;
+	let target: { key: string; name: string; endpoint?: string } | undefined;
 	let cancelledHere = false;
 	let requesting = false;
 	let pending = false;
@@ -210,7 +210,7 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 				return view(
 					'ended',
 					'Request expired',
-					'Pairing codes last 2 minutes. Try again to get a new code.'
+					'Pairing codes last 10 minutes. Try again to get a new code.'
 				);
 			case 'locked':
 				return view(
@@ -300,6 +300,14 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 			target &&
 			view.phase !== 'network-changed'
 		);
+		const showForgetConflict =
+			view.kind === 'ended' &&
+			!!target?.endpoint &&
+			/(identity changed|identity differs|forget|revoked|pair again)/i.test(
+				`${view.status} ${localError}`
+			);
+		button('pair-forget-conflict').hidden = !showForgetConflict;
+		button('pair-forget-conflict').disabled = pending || requesting;
 		button('pair-dismiss').hidden = view.kind !== 'ended';
 		setText(
 			button('pair-dismiss'),
@@ -361,10 +369,19 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 		el('discovery-intro').hidden = !!readyCount;
 		el('discovery-status').hidden =
 			!offline && !network && !input('discovery-peers').checked && !readyCount;
-		const blocked = Object.entries(discovery?.sources ?? {})
-			.filter(([source]) => source !== 'cloudflare')
-			.every(([, result]) =>
+		const nonCloudflareSources = Object.entries(discovery?.sources ?? {}).filter(
+			([source]) => source !== 'cloudflare'
+		);
+		const blocked =
+			nonCloudflareSources.length > 0 &&
+			nonCloudflareSources.every(([, result]) =>
 				['offline', 'permission-denied', 'unavailable', 'stopped'].includes(result.status)
+			);
+		const finishedEmpty =
+			nonCloudflareSources.length > 0 &&
+			nonCloudflareSources.some(([, result]) => result.status === 'empty') &&
+			nonCloudflareSources.every(([, result]) =>
+				['empty', 'offline', 'permission-denied', 'unavailable', 'stopped'].includes(result.status)
 			);
 		setText(
 			el('discovery-status'),
@@ -378,7 +395,9 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 							? 'Search stopped. Choose Search again to look for hosts.'
 							: blocked
 								? "Automatic search isn't available on this network. Use an invitation or a manual connection."
-								: 'Searching…'
+								: finishedEmpty
+									? 'No Maestro hosts found yet.'
+									: 'Searching…'
 		);
 		el('discovered-hosts').setAttribute(
 			'aria-busy',
@@ -463,7 +482,7 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 		if (requesting || pending || !state) return;
 		const row = state.discovery.candidates.find((candidate) => candidate.key === key);
 		page = 'hosts';
-		target = { key, name };
+		target = { key, name, endpoint: row?.endpoint };
 		cancelledHere = false;
 		pinError = '';
 		dismissed = '';
@@ -556,6 +575,24 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 		void start();
 	}
 	button('discovery-lan').onclick = findOnLan;
+	button('pair-forget-conflict').onclick = async () => {
+		if (!target?.endpoint || pending || requesting) return;
+		pending = true;
+		render();
+		try {
+			await ipcRenderer.invoke('lite:control', 'pair-forget', { origin: target.endpoint });
+			localError = '';
+			dismissed = '';
+			pending = false;
+			await request(target.key, target.name);
+			return;
+		} catch (error) {
+			localError = readableError(error);
+		} finally {
+			pending = false;
+			render();
+		}
+	};
 	button('pair-return').onclick = () => void action('dismiss');
 	button('discovery-start').onclick = () => void start();
 	/** Keep Tailscale discovery selected while toggling its optional active peer probes. */
@@ -666,7 +703,7 @@ export function installDiscoveryControls(report: (error: unknown) => void): {
 			offline = name === 'offline';
 			render();
 			void action('network-changed');
-			input('discovery-peers').checked = false;
+			if (offline) input('discovery-peers').checked = false;
 		});
 	void start();
 	return {

@@ -39,6 +39,53 @@ const PRESET_ORDER: Record<CueConcreteBoundaryPreset, number> = {
 	'power-user': 2,
 };
 
+export type PendingCueClearTokens = Map<ClearableCueSettingKey, number>;
+
+/**
+ * Reconcile a `cueService.saveSettings` result against the dispatched clear
+ * tokens. Only acknowledges and removes clear tokens when every target root
+ * succeeded (`failedRoots.length === 0`); on partial or total write failure,
+ * retains the pending clear keys so a subsequent save retries them.
+ */
+export function reconcileCueSettingsSaveResult(
+	pendingClearTokens: PendingCueClearTokens,
+	dispatchedClears: ReadonlyArray<readonly [ClearableCueSettingKey, number]>,
+	result: { writtenRoots: string[]; failedRoots?: string[] }
+): 'error' | 'no-targets' | 'saved' {
+	const failedRoots = result.failedRoots ?? [];
+	if (failedRoots.length > 0) {
+		return 'error';
+	}
+	for (const [key, token] of dispatchedClears) {
+		if (pendingClearTokens.get(key) === token) {
+			pendingClearTokens.delete(key);
+		}
+	}
+	return result.writtenRoots.length === 0 ? 'no-targets' : 'saved';
+}
+
+/**
+ * Hydrate disk-loaded settings on Settings reopen while preserving any
+ * unacknowledged clears in `pendingClearTokens`. Keys still awaiting a
+ * successful clear remain absent in the hydrated object so the UI stays
+ * consistent and the next save still includes them.
+ */
+export function hydrateCueSettingsWithPendingClears(
+	loadedSettings: CueSettings,
+	pendingClearTokens: ReadonlyMap<ClearableCueSettingKey, number>
+): CueSettings {
+	const merged = mergeCueSettings(loadedSettings);
+	if (pendingClearTokens.size === 0) {
+		return merged;
+	}
+	const hydrated: CueSettings = { ...merged };
+	const record = hydrated as unknown as Record<string, unknown>;
+	for (const key of pendingClearTokens.keys()) {
+		delete record[key];
+	}
+	return hydrated;
+}
+
 export function useCueSettingsState({
 	isOpen,
 	maestroCueEnabled,
@@ -60,9 +107,10 @@ export function useCueSettingsState({
 	const [presetError, setPresetError] = useState<string | null>(null);
 
 	const pendingCueSettingsRef = useRef<CueSettings | null>(null);
-	const pendingClearTokensRef = useRef<Map<ClearableCueSettingKey, number>>(new Map());
+	const pendingClearTokensRef = useRef<PendingCueClearTokens>(new Map());
 	const mutationSeqRef = useRef(0);
 	const saveSeqRef = useRef(0);
+	const inFlightSavesRef = useRef(0);
 
 	useEffect(() => {
 		if (!isOpen || !maestroCueEnabled) return;
@@ -71,21 +119,27 @@ export function useCueSettingsState({
 		cueService
 			.getSettings()
 			.then((settings) => {
-				if (cancelled || mutationSeqRef.current > loadSeq) return;
-				for (const [key, token] of pendingClearTokensRef.current.entries()) {
-					if (token <= loadSeq) {
-						pendingClearTokensRef.current.delete(key);
-					}
+				if (
+					cancelled ||
+					mutationSeqRef.current > loadSeq ||
+					pendingCueSettingsRef.current !== null
+				) {
+					return;
 				}
-				pendingCueSettingsRef.current = null;
-				saveSeqRef.current += 1;
-				setCueSettingsSaveState('idle');
+				const hasPendingClears = pendingClearTokensRef.current.size > 0;
+				if (inFlightSavesRef.current === 0) {
+					saveSeqRef.current += 1;
+					setCueSettingsSaveState(hasPendingClears ? 'error' : 'idle');
+				}
 				setBoundaryError(null);
-				const merged = mergeCueSettings(settings);
-				setCueSettings(merged);
-				setCueQueueSizeStr(String(merged.queue_size));
-				setCueCommandLaneStr(commandLaneInputText(merged));
-				setBoundaryStrings(boundaryNumberStringsFromSettings(merged));
+				const hydrated = hydrateCueSettingsWithPendingClears(
+					settings,
+					pendingClearTokensRef.current
+				);
+				setCueSettings(hydrated);
+				setCueQueueSizeStr(String(hydrated.queue_size));
+				setCueCommandLaneStr(commandLaneInputText(hydrated));
+				setBoundaryStrings(boundaryNumberStringsFromSettings(hydrated));
 			})
 			.finally(() => {
 				if (!cancelled) setCueSettingsLoaded(true);
@@ -122,6 +176,7 @@ export function useCueSettingsState({
 			dispatchedClears: ReadonlyArray<readonly [ClearableCueSettingKey, number]> = []
 		) => {
 			const seq = ++saveSeqRef.current;
+			inFlightSavesRef.current += 1;
 			setCueSettingsSaveState('saving');
 			const clearKeys = dispatchedClears.map(([key]) => key);
 			const savePromise =
@@ -130,13 +185,13 @@ export function useCueSettingsState({
 					: cueService.saveSettings(next);
 			savePromise
 				.then((result) => {
-					for (const [key, token] of dispatchedClears) {
-						if (pendingClearTokensRef.current.get(key) === token) {
-							pendingClearTokensRef.current.delete(key);
-						}
-					}
+					const nextState = reconcileCueSettingsSaveResult(
+						pendingClearTokensRef.current,
+						dispatchedClears,
+						result
+					);
 					if (seq === saveSeqRef.current) {
-						setCueSettingsSaveState(result.writtenRoots.length === 0 ? 'no-targets' : 'saved');
+						setCueSettingsSaveState(nextState);
 					}
 				})
 				.catch((err: unknown) => {
@@ -146,6 +201,9 @@ export function useCueSettingsState({
 					captureException(err instanceof Error ? err : new Error(String(err)), {
 						extra: { context: 'EncoreTab.saveCueSettings' },
 					});
+				})
+				.finally(() => {
+					inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
 				});
 		},
 		[]

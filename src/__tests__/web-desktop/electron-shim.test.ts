@@ -34,6 +34,12 @@ class InertWebSocket {
 	closeCalls = 0;
 	closeCodes: Array<number | undefined> = [];
 	close(code?: number): void {
+		if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+			throw new DOMException(
+				`Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`,
+				'InvalidAccessError'
+			);
+		}
 		this.closeCalls += 1;
 		this.closeCodes.push(code);
 	}
@@ -74,6 +80,7 @@ const reconcileInPlace = (event: Event) => {
 	const detail = (event as CustomEvent).detail;
 	if (detail?.authoritative) detail.waitUntil(Promise.resolve());
 };
+const cleanups: Array<() => void> = [];
 beforeEach(async () => {
 	vi.resetModules();
 	vi.useFakeTimers();
@@ -84,13 +91,31 @@ beforeEach(async () => {
 		writable: true,
 		value: { ...originalLocation, reload: vi.fn() },
 	});
-	({ ipcRenderer, webFrame, BRIDGE_HEARTBEAT_INTERVAL_MS, BRIDGE_PONG_TIMEOUT_MS } =
-		await import('../../web-desktop/electron-shim'));
+	const origWinAdd = window.addEventListener.bind(window);
+	const origDocAdd = document.addEventListener.bind(document);
+	const winSpy = vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, opts) => {
+		cleanups.push(() => window.removeEventListener(type, listener, opts));
+		return origWinAdd(type, listener, opts);
+	});
+	const docSpy = vi
+		.spyOn(document, 'addEventListener')
+		.mockImplementation((type, listener, opts) => {
+			cleanups.push(() => document.removeEventListener(type, listener, opts));
+			return origDocAdd(type, listener, opts);
+		});
+	try {
+		({ ipcRenderer, webFrame, BRIDGE_HEARTBEAT_INTERVAL_MS, BRIDGE_PONG_TIMEOUT_MS } =
+			await import('../../web-desktop/electron-shim'));
+	} finally {
+		winSpy.mockRestore();
+		docSpy.mockRestore();
+	}
 	window.addEventListener('maestro:webBridgeReconcile', reconcileInPlace);
 });
 afterEach(() => {
-	InertWebSocket.instances.at(-1)?.emit('close');
+	InertWebSocket.instances.at(-1)?.emit('close', { code: 4403 });
 	window.removeEventListener('maestro:webBridgeReconcile', reconcileInPlace);
+	for (const cleanup of cleanups.splice(0)) cleanup();
 	vi.clearAllTimers();
 	vi.useRealTimers();
 });
@@ -357,11 +382,77 @@ describe('web-desktop electron-shim chunked transfers', () => {
 			socket.sent
 				.map((data) => JSON.parse(data))
 				.filter((packet) => packet.type === 'bridge.chunkAck')
-		).toEqual([
-			{ type: 'bridge.chunkAck', offset: splitAt },
-			{ type: 'bridge.chunkAck', offset: event.length },
-		]);
+		).toEqual([{ type: 'bridge.chunkAck', offset: event.length }]);
 		expect(socket.closeCodes).toEqual([]);
+	});
+
+	it('coalesces bridge.chunkAck by chunk count, byte threshold, 50ms fallback timer, and immediate final flush', () => {
+		const socket = InertWebSocket.instances[0];
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', frame({ type: 'connected', bridgeEpoch: 'ack-run', bridgeSeq: 0 }));
+		socket.sent.length = 0;
+
+		const payload = JSON.stringify({
+			type: 'bridge.event',
+			channel: 'test:coalesce',
+			args: ['a'.repeat(100)],
+			seq: 1,
+		});
+		const total = payload.length;
+		// Send 2 small chunks (<4 chunks, <256 KiB): no immediate ACK yet.
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.chunk', data: payload.slice(0, 10), offset: 0, total, final: false })
+		);
+		socket.emit(
+			'message',
+			frame({ type: 'bridge.chunk', data: payload.slice(10, 20), offset: 10, total, final: false })
+		);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([]);
+
+		// 50ms fallback timer flushes one cumulative ACK at offset 20.
+		vi.advanceTimersByTime(50);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: 20 }]);
+
+		// 4 more small chunks trigger immediate coalesced ACK at the 4th chunk.
+		socket.sent.length = 0;
+		for (let i = 0; i < 4; i++) {
+			const start = 20 + i * 5;
+			socket.emit(
+				'message',
+				frame({
+					type: 'bridge.chunk',
+					data: payload.slice(start, start + 5),
+					offset: start,
+					total,
+					final: false,
+				})
+			);
+		}
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: 40 }]);
+
+		// Final chunk flushes immediately.
+		socket.sent.length = 0;
+		socket.emit(
+			'message',
+			frame({
+				type: 'bridge.chunk',
+				data: payload.slice(40),
+				offset: 40,
+				total,
+				final: true,
+			})
+		);
+		expect(
+			socket.sent.map((d) => JSON.parse(d)).filter((p) => p.type === 'bridge.chunkAck')
+		).toEqual([{ type: 'bridge.chunkAck', offset: total }]);
 	});
 
 	it('resumes before the incomplete sequence and starts its replay from a clean assembly', async () => {
@@ -521,7 +612,7 @@ describe('web-desktop electron-shim chunked transfers', () => {
 		{ name: 'payload beyond total', start: false, data: '{}', offset: 0, total: 1, final: true },
 		{ name: 'premature final flag', start: false, data: '{', offset: 0, total: 2, final: true },
 		{ name: 'missing final flag', start: false, data: '{}', offset: 0, total: 2, final: false },
-	])('closes malformed chunk streams with 1003: $name', ({ start, data, offset, total, final }) => {
+	])('closes malformed chunk streams with 4003: $name', ({ start, data, offset, total, final }) => {
 		const socket = InertWebSocket.instances[0];
 		socket.readyState = InertWebSocket.OPEN;
 		socket.emit('open');
@@ -531,12 +622,20 @@ describe('web-desktop electron-shim chunked transfers', () => {
 				frame({ type: 'bridge.chunk', data: '{', offset: 0, total: 5, final: false })
 			);
 		socket.emit('message', frame({ type: 'bridge.chunk', data, offset, total, final }));
-		expect(socket.closeCodes).toEqual([1003]);
+		expect(socket.closeCodes).toEqual([4003]);
 		expect(
 			socket.sent
 				.map((packet) => JSON.parse(packet))
 				.filter((packet) => packet.type === 'bridge.chunkAck')
-		).toHaveLength(start ? 1 : 0);
+		).toHaveLength(0);
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('reconnecting');
+	});
+	it('closes malformed JSON frames with valid application code 4003 without throwing', () => {
+		const socket = InertWebSocket.instances[0];
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		expect(() => socket.emit('message', { data: '{corrupted-json' })).not.toThrow();
+		expect(socket.closeCodes).toEqual([4003]);
 		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('reconnecting');
 	});
 });
@@ -1017,6 +1116,44 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 		expect(ws.sent.slice(before).filter((f) => JSON.parse(f).type === 'ping')).toHaveLength(0);
 	});
 
+	it('disconnects dead sockets after consecutive throttled heartbeat probes instead of deferring forever', () => {
+		const ws = liveSocket();
+		let fakeNow = Date.now();
+		const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+		try {
+			// Start first probe; simulate background timer throttling (>BRIDGE_PONG_TIMEOUT_MS + 1000).
+			vi.advanceTimersByTime(BRIDGE_HEARTBEAT_INTERVAL_MS);
+			fakeNow += BRIDGE_PONG_TIMEOUT_MS + 2000;
+			vi.advanceTimersByTime(BRIDGE_PONG_TIMEOUT_MS);
+			// First throttled probe is deferred once to give a waking tab a chance.
+			expect(ws.closeCalls).toBe(0);
+			// Second consecutive throttled probe with zero inbound server frames closes the dead socket.
+			fakeNow += BRIDGE_PONG_TIMEOUT_MS + 2000;
+			vi.advanceTimersByTime(BRIDGE_PONG_TIMEOUT_MS);
+			expect(ws.closeCalls).toBe(1);
+			expect(ws.closeCodes).toEqual([4000]);
+		} finally {
+			nowSpy.mockRestore();
+		}
+	});
+
+	it('coalesces coincident wake events onto a healthy <2s CONNECTING socket and retries immediately if an online-flagged handshake fails', () => {
+		const initial = InertWebSocket.instances[0];
+		expect(initial.readyState).toBe(InertWebSocket.CONNECTING);
+		// Rapid wake burst while the initial socket is <2s old must not abort the handshake.
+		window.dispatchEvent(new Event('online'));
+		document.dispatchEvent(new Event('visibilitychange'));
+		window.dispatchEvent(new Event('pageshow'));
+		window.dispatchEvent(new Event('online'));
+		expect(initial.closeCalls).toBe(0);
+		expect(InertWebSocket.instances).toHaveLength(1);
+		// If that socket was started on a dead network right before `online` fired,
+		// its failure must trigger an immediate (0ms) reconnect instead of exponential backoff.
+		initial.emit('close', { code: 1006 });
+		vi.advanceTimersByTime(0);
+		expect(InertWebSocket.instances).toHaveLength(2);
+	});
+
 	it('reconciles a lost save acknowledgement even when retained events resume', async () => {
 		const frame = (packet: Record<string, unknown>) => ({ data: JSON.stringify(packet) });
 		const socket = InertWebSocket.instances.at(-1)!;
@@ -1045,5 +1182,98 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 		).toEqual([]);
 		await vi.advanceTimersByTimeAsync(0);
 		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('connected');
+	});
+
+	it('strips trailing undefined args and marks interior undefined indices in bridge.invoke', () => {
+		const socket = InertWebSocket.instances.at(-1)!;
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		socket.emit('message', {
+			data: JSON.stringify({ type: 'connected', bridgeEpoch: 'run-undef' }),
+		});
+
+		const before = socket.sent.length;
+		const req1 = ipcRenderer.invoke(
+			'agentSessions:read',
+			'antigravity',
+			'C:/repo',
+			'session-1',
+			{ limit: 20 },
+			undefined
+		);
+		const req2 = ipcRenderer.invoke(
+			'agentSessions:read',
+			'antigravity',
+			undefined,
+			'session-2',
+			undefined
+		);
+		req1.catch(() => {});
+		req2.catch(() => {});
+
+		const frames = socket.sent.slice(before).map((raw) => JSON.parse(raw));
+		expect(frames[0]).toMatchObject({
+			type: 'bridge.invoke',
+			channel: 'agentSessions:read',
+			args: ['antigravity', 'C:/repo', 'session-1', { limit: 20 }],
+		});
+		expect(frames[0].undefinedArgIndices).toBeUndefined();
+
+		expect(frames[1]).toMatchObject({
+			type: 'bridge.invoke',
+			channel: 'agentSessions:read',
+			args: ['antigravity', null, 'session-2'],
+			undefinedArgIndices: [1],
+		});
+	});
+
+	it('routes logger:log through the guarded local-diagnostic fallback from both send and invoke', async () => {
+		const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const socket = InertWebSocket.instances.at(-1)!;
+			// While disconnected/connecting, neither invoke nor send transmits logger:log over WS.
+			await ipcRenderer.invoke('logger:log', 'warn', 'offline invoke', 'Ctx');
+			ipcRenderer.send('logger:log', 'warn', 'offline send', 'Ctx');
+			await Promise.resolve();
+			expect(socket.sent).toEqual([]);
+			expect(warnSpy).toHaveBeenCalledWith('[bridge:local]', 'offline invoke', 'Ctx', undefined);
+			expect(warnSpy).toHaveBeenCalledWith('[bridge:local]', 'offline send', 'Ctx', undefined);
+			expect(errorSpy).not.toHaveBeenCalled();
+
+			// Once connected, both invoke('logger:log') and send('logger:log') use one-way bridge.send.
+			socket.readyState = InertWebSocket.OPEN;
+			socket.emit('open');
+			socket.emit('message', {
+				data: JSON.stringify({ type: 'connected', bridgeEpoch: 'run-log' }),
+			});
+			const before = socket.sent.length;
+			const p = ipcRenderer.invoke('logger:log', 'info', 'online invoke', 'Ctx');
+			ipcRenderer.send('logger:log', 'info', 'online send', 'Ctx');
+			ipcRenderer.send('tabs:aiTabClosed', 'agent-1', 'tab-1');
+			const frames = socket.sent.slice(before).map((raw) => JSON.parse(raw));
+			expect(frames).toHaveLength(3);
+			expect(frames[0]).toEqual({
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'online invoke', 'Ctx'],
+			});
+			expect(frames[1]).toEqual({
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'online send', 'Ctx'],
+			});
+			expect(frames[2]).toEqual({
+				type: 'bridge.send',
+				channel: 'tabs:aiTabClosed',
+				args: ['agent-1', 'tab-1'],
+			});
+			// Resolves immediately with no bridge.response round trip.
+			await p;
+			expect(errorSpy).not.toHaveBeenCalled();
+		} finally {
+			warnSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
 	});
 });

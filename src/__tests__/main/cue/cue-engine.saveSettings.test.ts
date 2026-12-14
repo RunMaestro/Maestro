@@ -95,6 +95,14 @@ vi.mock('../../../main/cue/config/cue-config-repository', () => ({
 	removeEmptyMaestroDir: vi.fn(() => false),
 }));
 
+// The roots here are fake paths, so the cross-process lock under
+// `<root>/.maestro/` cannot be created. Run the guarded section without it; the
+// lock itself is covered on a real filesystem in cue-yaml-coordination.test.ts.
+vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
+	withFileLockSync: <T>(_lockPath: string, fn: () => T): T => fn(),
+}));
+
 // Mock sentry so caught errors don't try to invoke the real exporter.
 const mockCaptureException = vi.fn();
 vi.mock('../../../main/utils/sentry', () => ({
@@ -192,6 +200,7 @@ describe('CueEngine.saveSettings', () => {
 		});
 
 		expect(result.writtenRoots).toEqual(['/mixed']);
+		expect(result.failedRoots).toEqual([]);
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
 		const written = yaml.load(mockWriteCueConfigFile.mock.calls[0][1]) as {
 			subscriptions: unknown[];
@@ -432,7 +441,7 @@ describe('CueEngine.saveSettings', () => {
 			expect('max_chain_runs' in engine.getSettings()).toBe(false);
 		});
 
-		it('rejects merged settings with susfactor_max_chars above 100000 without writing or mutating live state', async () => {
+		it('rejects non-positive or non-integer susfactor_max_chars without writing or mutating live state while allowing legacy values above 100000 (clamped at runtime)', async () => {
 			const initialSettings = {
 				...base,
 				susfactor_max_chars: 20_000,
@@ -449,13 +458,29 @@ describe('CueEngine.saveSettings', () => {
 			});
 			mockCaptureException.mockClear();
 
-			await expect(engine.saveSettings({ ...base, susfactor_max_chars: 100_001 })).rejects.toThrow(
+			await expect(engine.saveSettings({ ...base, susfactor_max_chars: 0 })).rejects.toThrow(
+				/susfactor_max_chars/
+			);
+			await expect(engine.saveSettings({ ...base, susfactor_max_chars: 10_000.5 })).rejects.toThrow(
 				/susfactor_max_chars/
 			);
 
 			expect(mockWriteCueConfigFile).not.toHaveBeenCalled();
 			expect(mockCaptureException).not.toHaveBeenCalled();
 			expect(engine.getSettings().susfactor_max_chars).toBe(20_000);
+
+			// Existing cue.yaml with legacy susfactor_max_chars > 100000 still saves cleanly
+			// (runtime clamps above MAX_CONFIGURABLE_SCORED_CHARS instead of breaking config load/save).
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({
+					settings: { ...base, susfactor_max_chars: 150_000 },
+					subscriptions: [],
+				}),
+			});
+			const legacyResult = await engine.saveSettings({ ...base, queue_size: 42 });
+			expect(legacyResult).toEqual({ writtenRoots: ['/proj'], failedRoots: [] });
+			expect(writtenSettings(0).susfactor_max_chars).toBe(150_000);
 		});
 
 		it('validates all roots before writing any root so a failing second root leaves the first root untouched on disk and in live state', async () => {
@@ -676,6 +701,43 @@ describe('CueEngine.saveSettings', () => {
 		});
 	});
 
+	it('keeps old in-memory settings for a root whose write was refused, and reports it', async () => {
+		const old = {
+			timeout_minutes: 30,
+			timeout_on_fail: 'break' as const,
+			max_concurrent: 1,
+			queue_size: 10,
+		};
+		const engine = await startEngineWithSessions([
+			{ id: 's1', projectRoot: '/ok', config: createMockConfig({ settings: { ...old } }) },
+			{ id: 's2', projectRoot: '/edited', config: createMockConfig({ settings: { ...old } }) },
+		]);
+		// /edited changes on disk between saveSettings' read and the guarded
+		// re-read, so the guard refuses its write with a conflict.
+		let editedReads = 0;
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw:
+				root === '/edited' && ++editedReads > 1
+					? yaml.dump({ settings: {}, subscriptions: [{ name: 'added-elsewhere' }] })
+					: yaml.dump({ settings: {}, subscriptions: [] }),
+		}));
+
+		const result = await engine.saveSettings({ ...old, timeout_minutes: 77 });
+
+		expect(result.writtenRoots).toEqual(['/ok']);
+		expect(result.failedRoots).toEqual(['/edited']);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledWith('/ok', expect.any(String));
+		const states = (
+			engine as unknown as {
+				registry: { snapshot(): Map<string, { config: CueConfig }> };
+			}
+		).registry.snapshot();
+		expect(states.get('s1')?.config.settings.timeout_minutes).toBe(77);
+		expect(states.get('s2')?.config.settings.timeout_minutes).toBe(30);
+	});
+
 	it('returns an empty writtenRoots list when no sessions are registered', async () => {
 		// Engine constructed but never started → registry empty.
 		const deps = createMockDeps({ getSessions: vi.fn(() => []) });
@@ -716,6 +778,7 @@ describe('CueEngine.saveSettings', () => {
 		});
 
 		expect(result.writtenRoots).toEqual(['/has-yaml']);
+		expect(result.failedRoots).toEqual([]);
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
 		expect(mockWriteCueConfigFile).toHaveBeenCalledWith('/has-yaml', expect.any(String));
 	});
@@ -746,6 +809,7 @@ describe('CueEngine.saveSettings', () => {
 		});
 
 		expect(result.writtenRoots).toEqual(['/good']);
+		expect(result.failedRoots).toEqual(['/bad']);
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
 		expect(mockCaptureException).toHaveBeenCalledTimes(1);
 		const [err, ctx] = mockCaptureException.mock.calls[0];
@@ -798,6 +862,7 @@ describe('CueEngine.saveSettings', () => {
 		});
 
 		expect(result.writtenRoots).toEqual([]);
+		expect(result.failedRoots).toEqual(['/locked-root', '/good-root']);
 		expect(mockWriteCueConfigFile).not.toHaveBeenCalled();
 		expect(mockCaptureException).toHaveBeenCalledTimes(1);
 		const [err, ctx] = mockCaptureException.mock.calls[0];
@@ -1119,5 +1184,50 @@ describe('CueEngine.saveSettings', () => {
 		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(5);
 		expect(registry.get('sx-anchor')?.config.settings.max_concurrent).toBe(5);
 		expect(registry.get('sy')?.config.settings.max_concurrent).toBe(5);
+	});
+
+	it('reports write errors in failedRoots while preserving live settings for the failed root only', async () => {
+		const initial = {
+			timeout_minutes: 30,
+			timeout_on_fail: 'break' as const,
+			max_concurrent: 1,
+			queue_size: 10,
+		};
+		const engine = await startEngineWithSessions([
+			{
+				id: 's1',
+				projectRoot: '/ok-write',
+				config: createMockConfig({ settings: { ...initial } }),
+			},
+			{
+				id: 's2',
+				projectRoot: '/disk-full',
+				config: createMockConfig({ settings: { ...initial } }),
+			},
+		]);
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yaml.dump({ settings: initial, subscriptions: [] }),
+		}));
+		mockWriteCueConfigFile.mockImplementation((root: string) => {
+			if (root === '/disk-full') throw new Error('ENOSPC: no space left on device');
+			return `${root}/.maestro/cue.yaml`;
+		});
+
+		mockCaptureException.mockClear();
+		const result = await engine.saveSettings({ ...initial, max_concurrent: 4 });
+
+		expect(result).toEqual({
+			writtenRoots: ['/ok-write'],
+			failedRoots: ['/disk-full'],
+		});
+		expect(mockCaptureException).toHaveBeenCalledTimes(1);
+		const states = (
+			engine as unknown as {
+				registry: { snapshot(): Map<string, { config: CueConfig }> };
+			}
+		).registry.snapshot();
+		expect(states.get('s1')?.config.settings.max_concurrent).toBe(4);
+		expect(states.get('s2')?.config.settings.max_concurrent).toBe(1);
 	});
 });

@@ -21,7 +21,9 @@ import {
 	DEFAULT_DISCOVERY_TIMEOUT_MS,
 	cwdSlug,
 	discoverSessionId,
+	findForkedSession,
 	findLatestSessionId,
+	isForkedFromRow,
 	noConversationFoundMessage,
 	sessionTranscriptPath,
 } from '../../maestro-p/session-watcher';
@@ -519,6 +521,98 @@ describe('session-watcher', () => {
 			setMtime(writeJsonl('agent-1234'), 1);
 			fs.mkdirSync(path.join(projectsDir(), `${B}.jsonl`));
 			expect(await findLatestSessionId(configDir, cwd)).toBe(A);
+		});
+	});
+
+	describe('findForkedSession (claude copied a resumed conversation to another account)', () => {
+		const RESUMED = '11111111-1111-4111-8111-111111111111';
+		const FORK = '22222222-2222-4222-8222-222222222222';
+		const OTHER = '33333333-3333-4333-8333-333333333333';
+		// Row shapes from claude 2.1.341's copy: metadata first, then the copied
+		// conversation, each copied row tagged with the session it came from.
+		const forkRows = (from: string) =>
+			[
+				{ type: 'session-owner', sessionId: FORK },
+				{ type: 'api-request-route', sessionId: FORK },
+				{
+					type: 'user',
+					sessionId: FORK,
+					forkedFrom: { sessionId: from, messageUuid: 'm1' },
+					message: { role: 'user', content: 'an earlier prompt' },
+				},
+			]
+				.map((row) => JSON.stringify(row))
+				.join('\n') + '\n';
+
+		it('finds the copy by its forkedFrom rows, not by being the newest file', async () => {
+			writeJsonl(RESUMED, '{"type":"user"}\n');
+			const since = Date.now() - 1000;
+			writeJsonl(FORK, forkRows(RESUMED));
+			// A concurrent fresh spawn in the same folder, written after the copy.
+			writeJsonl(OTHER, '{"type":"user","sessionId":"x"}\n');
+			const found = await findForkedSession({
+				configDir,
+				cwd,
+				fromSessionId: RESUMED,
+				since,
+				timeoutMs: 50,
+				pollIntervalMs: FAST_POLL_MS,
+			});
+			expect(found).toEqual({
+				sessionId: FORK,
+				jsonlPath: path.join(projectsDir(), `${FORK}.jsonl`),
+			});
+		});
+
+		it('ignores a copy of a different session, and one made before the answer', async () => {
+			writeJsonl(FORK, forkRows(OTHER));
+			expect(
+				await findForkedSession({
+					configDir,
+					cwd,
+					fromSessionId: RESUMED,
+					since: 0,
+					timeoutMs: 30,
+					pollIntervalMs: FAST_POLL_MS,
+				})
+			).toBeNull();
+			writeJsonl(FORK, forkRows(RESUMED));
+			expect(
+				await findForkedSession({
+					configDir,
+					cwd,
+					fromSessionId: RESUMED,
+					since: Date.now() + 60_000,
+					timeoutMs: 30,
+					pollIntervalMs: FAST_POLL_MS,
+				})
+			).toBeNull();
+		});
+
+		it('waits for a copy that lands after the call', async () => {
+			ensureProjectsDir();
+			const pending = findForkedSession({
+				configDir,
+				cwd,
+				fromSessionId: RESUMED,
+				since: Date.now() - 1000,
+				timeoutMs: 2000,
+				pollIntervalMs: FAST_POLL_MS,
+			});
+			await sleep(30);
+			writeJsonl(FORK, forkRows(RESUMED));
+			expect((await pending)?.sessionId).toBe(FORK);
+		});
+
+		it('isForkedFromRow tells copied rows from the turn the copy then runs', () => {
+			expect(isForkedFromRow({ type: 'user', forkedFrom: { sessionId: RESUMED } }, RESUMED)).toBe(
+				true
+			);
+			expect(isForkedFromRow({ type: 'user', forkedFrom: { sessionId: OTHER } }, RESUMED)).toBe(
+				false
+			);
+			expect(isForkedFromRow({ type: 'user', sessionId: FORK }, RESUMED)).toBe(false);
+			expect(isForkedFromRow(null, RESUMED)).toBe(false);
 		});
 	});
 });

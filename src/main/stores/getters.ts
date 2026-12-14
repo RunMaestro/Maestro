@@ -22,8 +22,13 @@ import type {
 import type { SshRemoteConfig } from '../../shared/types';
 
 import { isInitialized, getStoreInstances, getCachedPaths } from './instances';
+import { getStoreReadOnly } from './cached-reads';
 import { logger } from '../utils/logger';
 import { filterLiveAgents } from '../../shared/agentVisibility';
+import {
+	resolveEncoreFeatures,
+	type EncoreFeatureDefaults,
+} from '../../shared/encoreFeatureDefaults';
 
 // ============================================================================
 // Initialization Check
@@ -127,7 +132,14 @@ export function getProductionDataPath(): string {
 export function getLiveSessions(): StoredSession[] {
 	const sessions = getSessionsStore().get('sessions', []);
 	if (!Array.isArray(sessions)) return [];
-	return filterLiveAgents(sessions, getSettingsStore().get('encoreFeatures'));
+	return filterLiveAgents(sessions, getStoreReadOnly(getSettingsStore(), 'encoreFeatures'));
+}
+
+/**
+ * Zero-clone read of a single Encore Feature flag from the settings store.
+ */
+export function isSettingsEncoreFeatureEnabled(flag: keyof EncoreFeatureDefaults): boolean {
+	return resolveEncoreFeatures(getStoreReadOnly(getSettingsStore(), 'encoreFeatures'))[flag];
 }
 
 /** Logged at most once per process - see getSshRemoteById. */
@@ -150,7 +162,7 @@ let warnedAboutMalformedSshRemotes = false;
  * `.id` off a null entry throws exactly the same way the missing `.find` did.
  */
 export function getSshRemoteById(sshRemoteId: string): SshRemoteConfig | undefined {
-	const sshRemotes = getSettingsStore().get('sshRemotes', []);
+	const sshRemotes = getStoreReadOnly<SshRemoteConfig[]>(getSettingsStore(), 'sshRemotes', []);
 	if (!Array.isArray(sshRemotes)) {
 		warnAboutMalformedSshRemotes(`expected an array, got ${typeof sshRemotes}`);
 		return undefined;
@@ -166,7 +178,7 @@ export function getSshRemoteById(sshRemoteId: string): SshRemoteConfig | undefin
 	if (sawMalformedEntry) {
 		warnAboutMalformedSshRemotes('one or more entries are not objects');
 	}
-	return match;
+	return match ? structuredClone(match) : undefined;
 }
 
 function warnAboutMalformedSshRemotes(detail: string): void {

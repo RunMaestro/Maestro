@@ -71,6 +71,7 @@ import { captureMessage } from '../utils/sentry';
 import { getSnapshot, resolveConfigDirKey, type UsageSnapshot } from '../stores/claudeUsageStore';
 import { readClaudeAccountIdentity } from './claude-account-identity';
 import { MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV } from './claudeSpawnCore';
+import { harnessRulesSpawnEnv } from '../../shared/harness-rules/handoff';
 import {
 	CLAUDE_OAUTH_USAGE_DEFAULT_TIMEOUT_MS,
 	fetchClaudeOAuthUsage,
@@ -323,6 +324,10 @@ export function buildMaestroPProbeEnv(
 	// Current maestro-p always answers claude's folder-trust prompt "Yes". Every
 	// maestro-p spawn still sets this for an older maestro-p that reads it.
 	childEnv[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV] = '1';
+
+	// The verified harness rules pack, when one is stored, so a probe (and the TUI
+	// canary, which shares this env) answers the dialogs a real turn would.
+	Object.assign(childEnv, harnessRulesSpawnEnv('local'));
 
 	// `maestro-p.js` is shipped via `extraResources` at the resources root and
 	// `require('node-pty')` (left external by its esbuild bundle). From outside

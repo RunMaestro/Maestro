@@ -14,12 +14,14 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStores } from '../../helpers/resetStores';
 import { renderHook, act, waitFor, cleanup } from '@testing-library/react';
 import { captureException } from '@sentry/electron/renderer';
 import { BridgeTransportError } from '../../../shared/bridgeError';
 import type { Session } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 
+vi.unmock('../../../renderer/utils/sentry');
 vi.mock('@sentry/electron/renderer', () => ({ captureException: vi.fn() }));
 
 // ============================================================================
@@ -27,6 +29,7 @@ vi.mock('@sentry/electron/renderer', () => ({ captureException: vi.fn() }));
 // ============================================================================
 
 import { useAutoRunDocumentLoader } from '../../../renderer/hooks/batch/useAutoRunDocumentLoader';
+import { setSentrySdk } from '../../../renderer/utils/sentry';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 
@@ -37,32 +40,21 @@ import { useBatchStore } from '../../../renderer/stores/batchStore';
 // Thin wrapper: pre-populates an AI tab so the auto run doc loader has a
 // tab to hydrate.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		name: 'Test Agent',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				label: 'AI',
-				type: 'ai',
-				logs: [],
-				state: 'idle',
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		createdAt: Date.now(),
-		...overrides,
-	});
+	return createMockSessionWithTab({ name: 'Test Agent', createdAt: Date.now(), ...overrides }, {
+		label: 'AI',
+		type: 'ai',
+	} as any);
 }
 
 // ============================================================================
 // Mock autorun IPC
 // ============================================================================
 
-const mockListDocs = vi.fn();
-const mockReadDoc = vi.fn();
-const mockWatchFolder = vi.fn();
-const mockOnFileChanged = vi.fn();
-const mockUnwatchFolder = vi.fn();
+const mockListDocs = vi.mocked(window.maestro.autorun.listDocs);
+const mockReadDoc = vi.mocked(window.maestro.autorun.readDoc);
+const mockWatchFolder = vi.mocked(window.maestro.autorun.watchFolder);
+const mockOnFileChanged = vi.mocked(window.maestro.autorun.onFileChanged);
+const mockUnwatchFolder = vi.mocked(window.maestro.autorun.unwatchFolder);
 
 // ============================================================================
 // Setup / Teardown
@@ -70,45 +62,21 @@ const mockUnwatchFolder = vi.fn();
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	setSentrySdk({ captureException, captureMessage: vi.fn() });
 
 	// Reset stores to clean state
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		groups: [],
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-	});
-
-	useBatchStore.setState({
-		documentList: [],
-		documentTree: [],
-		isLoadingDocuments: false,
-		documentTaskCounts: new Map(),
-		batchRunStates: {},
-		customPrompts: {},
-	});
+	resetStores(useSessionStore, useBatchStore);
 
 	// Default mock implementations
-	mockListDocs.mockResolvedValue({ success: true, files: [], tree: [] });
-	mockReadDoc.mockResolvedValue({ success: true, content: '' });
-	mockWatchFolder.mockResolvedValue(undefined);
-	mockOnFileChanged.mockReturnValue(vi.fn()); // returns unsubscribe fn
-	mockUnwatchFolder.mockResolvedValue(undefined);
-
-	// Setup window.maestro
-	(window as any).maestro = {
-		autorun: {
-			listDocs: mockListDocs,
-			readDoc: mockReadDoc,
-			watchFolder: mockWatchFolder,
-			onFileChanged: mockOnFileChanged,
-			unwatchFolder: mockUnwatchFolder,
-		},
-	};
+	mockListDocs.mockReset().mockResolvedValue({ success: true, files: [], tree: [] } as never);
+	mockReadDoc.mockReset().mockResolvedValue({ success: true, content: '' } as never);
+	mockWatchFolder.mockReset().mockResolvedValue(undefined as never);
+	mockOnFileChanged.mockReset().mockReturnValue(vi.fn()); // returns unsubscribe fn
+	mockUnwatchFolder.mockReset().mockResolvedValue(undefined as never);
 });
 
 afterEach(() => {
+	setSentrySdk(null);
 	cleanup();
 	vi.restoreAllMocks();
 });
@@ -1335,6 +1303,126 @@ describe('useAutoRunDocumentLoader', () => {
 			const counts = useBatchStore.getState().documentTaskCounts;
 			expect(counts.get('task-doc')).toEqual({ completed: 1, total: 2 });
 		});
+
+		it('re-reads only the edited document when a listed document changes', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({
+				success: true,
+				files: ['doc-a', 'doc-b', 'doc-c'],
+				tree: [],
+			});
+			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Pending' });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/docs',
+				autoRunSelectedFile: 'doc-b',
+				autoRunContent: '',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentTaskCounts.size).toBe(3);
+			});
+
+			const listCallsBefore = mockListDocs.mock.calls.length;
+			mockReadDoc.mockClear();
+			mockReadDoc.mockResolvedValue({ success: true, content: '- [x] Done\n- [ ] Pending' });
+
+			await act(async () => {
+				await fileChangedCallback!({ folderPath: '/docs', filename: 'doc-b', eventType: 'change' });
+			});
+
+			expect(mockListDocs.mock.calls.length).toBe(listCallsBefore);
+			expect(mockReadDoc).toHaveBeenCalledTimes(1);
+			expect(mockReadDoc).toHaveBeenCalledWith('/docs', 'doc-b.md', undefined);
+			const counts = useBatchStore.getState().documentTaskCounts;
+			expect(counts.get('doc-b')).toEqual({ completed: 1, total: 2 });
+			expect(counts.get('doc-a')).toEqual({ completed: 0, total: 1 });
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+			expect(updated?.autoRunContent).toBe('- [x] Done\n- [ ] Pending');
+		});
+
+		it('lists the folder again when a document is added or removed', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentList).toEqual(['doc-a']);
+			});
+
+			const listCallsBefore = mockListDocs.mock.calls.length;
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a', 'doc-new'], tree: [] });
+
+			// A 'change' for a document not yet in the list is an add as far as the
+			// list is concerned, so it takes the full pass too.
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/docs',
+					filename: 'doc-new',
+					eventType: 'change',
+				});
+			});
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(1);
+			expect(useBatchStore.getState().documentList).toEqual(['doc-a', 'doc-new']);
+
+			await act(async () => {
+				await fileChangedCallback!({ folderPath: '/docs', filename: 'doc-a', eventType: 'rename' });
+			});
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(2);
+		});
+
+		it('falls back to a full pass when an edited document can no longer be read', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a', 'doc-b'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentList).toEqual(['doc-a', 'doc-b']);
+			});
+
+			const listCallsBefore = mockListDocs.mock.calls.length;
+			mockReadDoc.mockResolvedValueOnce({ success: false, error: 'ENOENT' });
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+
+			await act(async () => {
+				await fileChangedCallback!({ folderPath: '/docs', filename: 'doc-b', eventType: 'change' });
+			});
+
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(1);
+			expect(useBatchStore.getState().documentList).toEqual(['doc-a']);
+		});
 	});
 
 	// ========================================================================
@@ -1454,6 +1542,44 @@ describe('useAutoRunDocumentLoader', () => {
 			await waitFor(() => {
 				expect(mockListDocs).toHaveBeenCalledWith('/new/path', undefined);
 			});
+		});
+
+		it('swallows expected BRIDGE_RECONNECTING rejections when switching sessions mid-reconnect', async () => {
+			mockListDocs.mockRejectedValue(
+				new BridgeTransportError(
+					'Not submitted: reconnecting to the host.',
+					'BRIDGE_RECONNECTING',
+					'not-sent',
+					'autorun:listDocs'
+				)
+			);
+
+			const unhandled: unknown[] = [];
+			const onUnhandled = (reason: unknown) => unhandled.push(reason);
+			process.on('unhandledRejection', onUnhandled);
+
+			const session = createMockSession({
+				id: 'session-reconnect',
+				autoRunFolderPath: '/docs',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-reconnect' });
+
+			try {
+				renderHook(() => useAutoRunDocumentLoader());
+
+				await waitFor(() => {
+					expect(mockListDocs).toHaveBeenCalledWith('/docs', undefined);
+					expect(useBatchStore.getState().isLoadingDocuments).toBe(false);
+				});
+
+				await act(async () => {
+					await Promise.resolve();
+				});
+				expect(unhandled).toEqual([]);
+				expect(captureException).not.toHaveBeenCalled();
+			} finally {
+				process.off('unhandledRejection', onUnhandled);
+			}
 		});
 	});
 });

@@ -9,6 +9,7 @@ import {
 	applyPeerEvent,
 	clearTabStale,
 	createMirroredPeer,
+	endUnconfirmedAutoRuns,
 	findMirrorPeer,
 	hostReportIsCurrent,
 	markAllTabsStale,
@@ -555,5 +556,49 @@ describe('Auto Run the host drives', () => {
 		});
 		const removed = applyPeerEvent(peer, { type: 'agent.removed', agentId: 'a2' }, ctx());
 		expect(removed.peer.autoRuns).toEqual({ a1: frame(1) });
+	});
+
+	it('a reconnect drops a run that ended in the outage and keeps one the host replayed (#2290)', () => {
+		let peer = peerWith([agent('a1'), agent('a2')]);
+		peer = setAgentAutoRun(peer, 'a1', frame(1)).peer;
+		peer = setAgentAutoRun(peer, 'a2', frame(2)).peer;
+		// The link drops; a1's run ends on the host with no end frame reaching here.
+		peer = setPeerConnection(peer, 'reconnecting').peer;
+		expect(peer.unconfirmedAutoRuns?.sort()).toEqual(['a1', 'a2']);
+		peer = setPeerConnection(peer, 'connected').peer;
+		// The client emits the snapshot first, then the frames it held during the attach: the
+		// snapshot alone must not end a run, or a live one blinks to finished (a "Complete" toast).
+		const listed = applyPeerEvent(
+			peer,
+			{ type: 'snapshot', agents: [agent('a1'), agent('a2')], groups: [] },
+			ctx()
+		);
+		expect(listed.peer.autoRuns).toEqual({ a1: frame(1), a2: frame(2) });
+		expect(listed.push.some((p) => p.type === 'agent.autorun')).toBe(false);
+		// The host's held replay of its live run arrives next.
+		const replayed = applyPeerEvent(listed.peer, { ...stateEvent(frame(2)), agentId: 'a2' }, ctx());
+		expect(replayed.peer.unconfirmedAutoRuns).toEqual(['a1']);
+		const ended = endUnconfirmedAutoRuns(replayed.peer);
+		expect(ended.peer.autoRuns).toEqual({ a2: frame(2) });
+		expect(ended.peer.unconfirmedAutoRuns).toBeUndefined();
+		expect(ended.push).toEqual([{ type: 'agent.autorun', agentId: 'a1', state: null }]);
+		// With no outage in between, a list read and a settle leave every run alone.
+		const again = replacePeerAgents(ended.peer, [agent('a1'), agent('a2')], [], 3000);
+		expect(again.peer.autoRuns).toEqual({ a2: frame(2) });
+		expect(again.push.some((p) => p.type === 'agent.autorun')).toBe(false);
+		expect(endUnconfirmedAutoRuns(again.peer).push).toEqual([]);
+	});
+
+	it('a link that drops again before the settle keeps every held run (#2290)', () => {
+		let peer = peerWith([agent('a1')]);
+		peer = setAgentAutoRun(peer, 'a1', frame(1)).peer;
+		peer = setPeerConnection(peer, 'reconnecting').peer;
+		peer = setPeerConnection(peer, 'connected').peer;
+		peer = replacePeerAgents(peer, [agent('a1')], [], 2000).peer;
+		peer = setPeerConnection(peer, 'reconnecting').peer;
+		const step = endUnconfirmedAutoRuns(peer);
+		expect(step.peer).toBe(peer);
+		expect(step.push).toEqual([]);
+		expect(peer.autoRuns).toEqual({ a1: frame(1) });
 	});
 });

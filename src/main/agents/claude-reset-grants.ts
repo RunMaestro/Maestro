@@ -33,9 +33,7 @@ import {
 	type ClaudeResetGrantConsumeResult,
 	type ClaudeResetGrantsDetail,
 } from '../../shared/claudeResetGrants';
-import { fetchWithBodyTimeout } from '../utils/fetchWithTimeout';
 import { logger } from '../utils/logger';
-import { captureMessage } from '../utils/sentry';
 import { readClaudeAccountIdentity } from './claude-account-identity';
 import {
 	CLAUDE_API_BASE_URL,
@@ -43,9 +41,9 @@ import {
 	readClaudeOAuthCredentials,
 } from './claude-oauth';
 import { fetchClaudeOAuthUsage, type ClaudeOAuthUsageFailure } from './claude-oauth-usage';
+import { DEFAULT_QUOTA_HTTP_TIMEOUT_MS, requestQuotaEndpoint } from './quota-http';
 
 const LOG_CONTEXT = '[ClaudeResetGrants]';
-const CLAIM_TIMEOUT_MS = 15_000;
 
 export interface ClaudeResetGrantsReadResult {
 	ok: boolean;
@@ -116,83 +114,69 @@ export async function consumeClaudeResetGrant(
 		);
 	}
 
-	try {
-		return await fetchWithBodyTimeout(
-			`${CLAUDE_API_BASE_URL}/api/organizations/${encodeURIComponent(identity.organizationUuid)}/reset_rate_limits`,
-			async (response) => {
-				if (!response.ok) {
-					if (response.status === 401 || response.status === 403) return fail('auth_error');
-					if (response.status === 429) return fail('rate_limited');
-					if (response.status < 500) {
-						void captureMessage('claude reset-grant claim refused', 'warning', {
-							status: response.status,
-						});
-					}
-					return fail('error', `Claude reset request returned HTTP ${response.status}.`);
-				}
+	const res = await requestQuotaEndpoint<Record<string, unknown>>({
+		url: `${CLAUDE_API_BASE_URL}/api/organizations/${encodeURIComponent(identity.organizationUuid)}/reset_rate_limits`,
+		method: 'POST',
+		headers: claudeOAuthHeaders(credentials.accessToken, {
+			'Content-Type': 'application/json',
+		}),
+		body: JSON.stringify({
+			program: CLAUDE_RESET_GRANT_PROGRAM,
+			grant_id: opts.grantId,
+			request_id: requestId,
+		}),
+		timeoutMs: DEFAULT_QUOTA_HTTP_TIMEOUT_MS,
+		requireJsonObject: true,
+		sentry: {
+			httpMessage: 'claude reset-grant claim refused',
+			formatHttpContext: (status) => ({ status }),
+		},
+	});
 
-				let raw: unknown;
-				try {
-					raw = await response.json();
-				} catch {
-					return fail('error', 'Claude returned an unreadable response to the reset.');
-				}
-				if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-					return fail('error', 'Claude returned an unreadable response to the reset.');
-				}
-				const body = raw as Record<string, unknown>;
-
-				const result = asClaudeResetClaimResult(body.result);
-				const cleared = Array.isArray(body.cleared)
-					? body.cleared.filter((c): c is string => typeof c === 'string')
-					: [];
-				const resetsLeft =
-					typeof body.resets_left === 'number' && Number.isInteger(body.resets_left)
-						? body.resets_left
-						: undefined;
-
-				if (result === 'reset') {
-					logger.info('Redeemed Claude reset grant', LOG_CONTEXT, {
-						configDirKey: opts.configDirKey,
-						cleared,
-					});
-					return {
-						ok: true,
-						result,
-						cleared,
-						...(resetsLeft !== undefined ? { resetsLeft } : {}),
-						message: describeClaudeClaimResult(result),
-					};
-				}
-				logger.warn('Claude reset grant was not applied', LOG_CONTEXT, {
-					configDirKey: opts.configDirKey,
-					result,
-				});
-				return {
-					ok: false,
-					result,
-					cleared,
-					...(resetsLeft !== undefined ? { resetsLeft } : {}),
-					message: describeClaudeClaimResult(result),
-				};
-			},
-			{
-				method: 'POST',
-				headers: claudeOAuthHeaders(credentials.accessToken, {
-					'Content-Type': 'application/json',
-				}),
-				body: JSON.stringify({
-					program: CLAUDE_RESET_GRANT_PROGRAM,
-					grant_id: opts.grantId,
-					request_id: requestId,
-				}),
-			},
-			CLAIM_TIMEOUT_MS
-		);
-	} catch {
-		// The request may have landed: the outcome is undecided, not failed.
-		return fail('error');
+	if (!res.ok) {
+		if (res.kind === 'network') return fail('error');
+		if (res.kind === 'malformed') {
+			return fail('error', 'Claude returned an unreadable response to the reset.');
+		}
+		if (res.statusClass === 'auth') return fail('auth_error');
+		if (res.statusClass === 'rate_limited') return fail('rate_limited');
+		return fail('error', `Claude reset request returned HTTP ${res.status}.`);
 	}
+
+	const body = res.data;
+	const result = asClaudeResetClaimResult(body.result);
+	const cleared = Array.isArray(body.cleared)
+		? body.cleared.filter((c): c is string => typeof c === 'string')
+		: [];
+	const resetsLeft =
+		typeof body.resets_left === 'number' && Number.isInteger(body.resets_left)
+			? body.resets_left
+			: undefined;
+
+	if (result === 'reset') {
+		logger.info('Redeemed Claude reset grant', LOG_CONTEXT, {
+			configDirKey: opts.configDirKey,
+			cleared,
+		});
+		return {
+			ok: true,
+			result,
+			cleared,
+			...(resetsLeft !== undefined ? { resetsLeft } : {}),
+			message: describeClaudeClaimResult(result),
+		};
+	}
+	logger.warn('Claude reset grant was not applied', LOG_CONTEXT, {
+		configDirKey: opts.configDirKey,
+		result,
+	});
+	return {
+		ok: false,
+		result,
+		cleared,
+		...(resetsLeft !== undefined ? { resetsLeft } : {}),
+		message: describeClaudeClaimResult(result),
+	};
 }
 
 /** Why a read could not happen, in the user's terms. */

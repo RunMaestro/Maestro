@@ -58,29 +58,31 @@ describe('WebServer E2E Sync Tests', () => {
 		server = new WebServer(0); // Random port
 
 		// Set up minimal callbacks required for operation
-		server.setGetSessionsCallback(() => [
-			{
-				id: 'session-1',
+		server.registerCallbacks({
+			getSessions: () => [
+				{
+					id: 'session-1',
+					name: 'Test Session',
+					toolType: 'claude-code',
+					state: 'idle',
+					inputMode: 'ai' as const,
+					cwd: '/test',
+					groupId: null,
+					groupName: null,
+					groupEmoji: null,
+				},
+			],
+			getSessionDetail: (sessionId) => ({
+				id: sessionId,
 				name: 'Test Session',
 				toolType: 'claude-code',
 				state: 'idle',
-				inputMode: 'ai' as const,
+				inputMode: 'ai',
 				cwd: '/test',
-				groupId: null,
-				groupName: null,
-				groupEmoji: null,
-			},
-		]);
-		server.setGetSessionDetailCallback((sessionId) => ({
-			id: sessionId,
-			name: 'Test Session',
-			toolType: 'claude-code',
-			state: 'idle',
-			inputMode: 'ai',
-			cwd: '/test',
-		}));
-		server.setGetThemeCallback(() => TEST_THEME);
-		server.setGetCustomCommandsCallback(() => []);
+			}),
+			getTheme: () => TEST_THEME,
+			getCustomCommands: () => [],
+		});
 
 		const { port, token } = await server.start();
 		serverUrl = `http://localhost:${port}/${token}`;
@@ -331,7 +333,7 @@ describe('WebServer E2E Sync Tests', () => {
 		describe('Tab Selection', () => {
 			it('should invoke desktop callback when web client selects a tab', async () => {
 				const desktopCallback = vi.fn().mockResolvedValue(true);
-				server.setSelectTabCallback(desktopCallback);
+				server.registerCallbacks({ selectTab: desktopCallback });
 
 				const client = await createConnectedClient();
 				await new Promise((r) => setTimeout(r, 100));
@@ -359,7 +361,7 @@ describe('WebServer E2E Sync Tests', () => {
 
 			it('should return failure when callback not set', async () => {
 				// Don't set the callback - simulates broken wiring
-				// Note: setSelectTabCallback is NOT called
+				// Note: selectTab callback is NOT registered
 
 				const client = await createConnectedClient();
 				await new Promise((r) => setTimeout(r, 100));
@@ -384,7 +386,7 @@ describe('WebServer E2E Sync Tests', () => {
 		describe('Session Selection', () => {
 			it('should invoke desktop callback when web client selects a session', async () => {
 				const desktopCallback = vi.fn().mockResolvedValue(true);
-				server.setSelectSessionCallback(desktopCallback);
+				server.registerCallbacks({ selectSession: desktopCallback });
 
 				const client = await createConnectedClient();
 				await new Promise((r) => setTimeout(r, 100));
@@ -410,7 +412,7 @@ describe('WebServer E2E Sync Tests', () => {
 		describe('Command Execution', () => {
 			it('should invoke desktop callback when web client sends a command', async () => {
 				const desktopCallback = vi.fn().mockResolvedValue(true);
-				server.setExecuteCommandCallback(desktopCallback);
+				server.registerCallbacks({ executeCommand: desktopCallback });
 
 				const client = await createConnectedClient();
 				await new Promise((r) => setTimeout(r, 100));
@@ -438,7 +440,7 @@ describe('WebServer E2E Sync Tests', () => {
 		describe('Mode Switching', () => {
 			it('should invoke desktop callback when web client switches mode', async () => {
 				const desktopCallback = vi.fn().mockResolvedValue(true);
-				server.setSwitchModeCallback(desktopCallback);
+				server.registerCallbacks({ switchMode: desktopCallback });
 
 				const client = await createConnectedClient();
 				await new Promise((r) => setTimeout(r, 100));
@@ -467,33 +469,35 @@ describe('WebServer E2E Sync Tests', () => {
 	describe('Full Round-Trip Sync', () => {
 		it('should complete full sync cycle: web selects tab → desktop callback → broadcast to all clients', async () => {
 			// Set up desktop callback that broadcasts tab change back to all clients
-			server.setSelectTabCallback(async (sessionId, tabId) => {
-				// Simulate desktop processing the tab change
-				server.broadcastTabsChange(
-					sessionId,
-					[
-						{
-							id: 'tab-1',
-							agentSessionId: null,
-							name: 'Tab 1',
-							starred: false,
-							inputValue: '',
-							createdAt: Date.now(),
-							state: 'idle',
-						},
-						{
-							id: tabId,
-							agentSessionId: null,
-							name: 'Selected Tab',
-							starred: false,
-							inputValue: '',
-							createdAt: Date.now(),
-							state: 'idle',
-						},
-					],
-					tabId
-				);
-				return true;
+			server.registerCallbacks({
+				selectTab: async (sessionId, tabId) => {
+					// Simulate desktop processing the tab change
+					server.broadcastTabsChange(
+						sessionId,
+						[
+							{
+								id: 'tab-1',
+								agentSessionId: null,
+								name: 'Tab 1',
+								starred: false,
+								inputValue: '',
+								createdAt: Date.now(),
+								state: 'idle',
+							},
+							{
+								id: tabId,
+								agentSessionId: null,
+								name: 'Selected Tab',
+								starred: false,
+								inputValue: '',
+								createdAt: Date.now(),
+								state: 'idle',
+							},
+						],
+						tabId
+					);
+					return true;
+				},
 			});
 
 			// Connect two web clients

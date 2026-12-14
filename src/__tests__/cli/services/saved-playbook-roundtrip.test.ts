@@ -38,16 +38,6 @@ vi.mock('../../../shared/cli-activity', () => ({
 	updateCliActivity: vi.fn(),
 	unregisterCliActivity: vi.fn(),
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		toast: vi.fn(),
-		autorun: vi.fn(),
-	},
-}));
 
 import { runPlaybook } from '../../../cli/services/batch-processor';
 import { spawnAgent } from '../../../cli/services/agent-spawner';

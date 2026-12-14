@@ -14,12 +14,9 @@ import type { CueEvent, CueRunResult, CueSettings } from '../../../main/cue/cue-
 
 // ─── Mocks ──────────────────────────────────────────���────────────────────────
 
-vi.mock('../../../main/cue/cue-db', () => ({
-	recordCueEvent: vi.fn(),
-	updateCueEventStatus: vi.fn(),
-	safeRecordCueEvent: vi.fn(),
-	safeUpdateCueEventStatus: vi.fn(),
-}));
+vi.mock('../../../main/cue/cue-db', async () =>
+	(await import('./cue-test-helpers')).createCueDbMock()
+);
 
 const mockCaptureException = vi.fn();
 vi.mock('../../../main/utils/sentry', () => ({
@@ -38,20 +35,17 @@ interface RunMaestroCliSendResult {
 	stderr: string;
 	resolvedTarget: string;
 }
-const mockRunMaestroCliSend = vi.fn<
-	(
-		target: string,
-		message: string,
-		timeoutMs?: number,
-		runId?: string,
-		delivery?: unknown,
-		options?: {
-			signal?: AbortSignal;
-			isServerMode?: boolean;
-			extraEnv?: Record<string, string>;
-		}
-	) => Promise<RunMaestroCliSendResult & { cancelled?: boolean }>
->();
+const mockRunMaestroCliSend =
+	vi.fn<
+		(
+			target: string,
+			message: string,
+			timeoutMs?: number,
+			runId?: string,
+			delivery?: unknown,
+			options?: { signal?: AbortSignal; isServerMode?: boolean; extraEnv?: Record<string, string> }
+		) => Promise<RunMaestroCliSendResult & { cancelled?: boolean }>
+	>();
 mockRunMaestroCliSend.mockResolvedValue({
 	ok: true,
 	exitCode: 0,
@@ -83,41 +77,9 @@ import {
 
 // ─── Helpers ─────────────────────────────────────���──────────────────────���────
 
-function createEvent(overrides: Partial<CueEvent> = {}): CueEvent {
-	return {
-		id: 'evt-1',
-		type: 'time.heartbeat',
-		timestamp: new Date().toISOString(),
-		triggerName: 'test',
-		payload: {},
-		...overrides,
-	};
-}
+import { createEvent, makeResult, makeSettings } from './cue-test-helpers';
 
-function makeResult(overrides: Partial<CueRunResult> = {}): CueRunResult {
-	return {
-		runId: 'r1',
-		sessionId: 'session-1',
-		sessionName: 'Test Session',
-		subscriptionName: 'test-sub',
-		event: createEvent(),
-		status: 'completed',
-		stdout: 'output',
-		stderr: '',
-		exitCode: 0,
-		durationMs: 100,
-		startedAt: new Date().toISOString(),
-		endedAt: new Date().toISOString(),
-		...overrides,
-	};
-}
-
-const defaultSettings: CueSettings = {
-	timeout_minutes: 30,
-	timeout_on_fail: 'break',
-	max_concurrent: 1,
-	queue_size: 10,
-};
+const defaultSettings: CueSettings = makeSettings();
 
 function createDeps(overrides: Partial<CueRunManagerDeps> = {}): CueRunManagerDeps {
 	return {
@@ -132,6 +94,11 @@ function createDeps(overrides: Partial<CueRunManagerDeps> = {}): CueRunManagerDe
 		onAllowSleep: vi.fn(),
 		...overrides,
 	};
+}
+
+function makeManager(overrides: Partial<CueRunManagerDeps> = {}) {
+	const deps = createDeps(overrides);
+	return { deps, manager: createCueRunManager(deps) };
 }
 
 // ─── Tests ────────────────────��────────────────────────────────��─────────────
@@ -149,8 +116,7 @@ describe('createCueRunManager', () => {
 
 	describe('phase state machine', () => {
 		it('creates run with phase "running"', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 
@@ -160,8 +126,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('stopRun transitions phase to "stopping" then removes from activeRuns', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -173,13 +138,12 @@ describe('createCueRunManager', () => {
 		});
 
 		it('stopRun returns false for unknown runId', () => {
-			const manager = createCueRunManager(createDeps());
+			const { manager } = makeManager();
 			expect(manager.stopRun('nonexistent')).toBe(false);
 		});
 
 		it('double stopRun returns false on second call', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -189,8 +153,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('natural completion transitions through finished phase', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -203,8 +166,7 @@ describe('createCueRunManager', () => {
 
 	describe('run lifecycle', () => {
 		it('calls onRunCompleted on successful completion', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -227,8 +189,7 @@ describe('createCueRunManager', () => {
 				totalCostUsd: 0.01,
 				contextWindow: 200000,
 			};
-			const deps = createDeps({ onCueRun: vi.fn(async () => makeResult({ usage })) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(async () => makeResult({ usage })) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -273,10 +234,7 @@ describe('createCueRunManager', () => {
 
 			expect(deps.onRunCompleted).toHaveBeenCalledWith(
 				'session-1',
-				expect.objectContaining({
-					status: 'failed',
-					stderr: 'spawn ENOENT',
-				}),
+				expect.objectContaining({ status: 'failed', stderr: 'spawn ENOENT' }),
 				'test-sub',
 				undefined,
 				expect.any(String)
@@ -284,8 +242,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('calls onRunStopped on manual stop', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -300,8 +257,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('sets endedAt and durationMs on stop', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -314,8 +270,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('passes chainDepth through to onRunCompleted', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, 3);
 			await vi.advanceTimersByTimeAsync(0);
@@ -353,8 +308,7 @@ describe('createCueRunManager', () => {
 
 	describe('sleep prevention', () => {
 		it('calls onPreventSleep when run starts', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 
@@ -362,8 +316,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('calls onAllowSleep on natural completion', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -372,8 +325,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('calls onAllowSleep eagerly on stop', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -414,9 +366,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('frees concurrency slot eagerly on stop', () => {
-			const deps = createDeps({
-				onCueRun: vi.fn(() => new Promise(() => {})),
-			});
+			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
 			const manager = createCueRunManager(deps);
 
 			// First run takes the slot
@@ -557,8 +507,9 @@ describe('createCueRunManager', () => {
 		}
 
 		it('hands the model choice to onCueRun on an immediate dispatch', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({
+				onCueRun: vi.fn(() => new Promise<CueRunResult>(() => {})),
+			});
 
 			executeWithSettings(manager, 'deep-review');
 
@@ -592,18 +543,14 @@ describe('createCueRunManager', () => {
 		});
 
 		it('runs the output-prompt phase on the same model choice', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			executeWithSettings(manager, 'deep-review', 'summarize it');
 			await vi.advanceTimersByTimeAsync(0);
 
 			expect(deps.onCueRun).toHaveBeenCalledTimes(2);
 			expect(deps.onCueRun).toHaveBeenLastCalledWith(
-				expect.objectContaining({
-					subscriptionName: 'deep-review:output',
-					turnSettings: settings,
-				})
+				expect.objectContaining({ subscriptionName: 'deep-review:output', turnSettings: settings })
 			);
 		});
 	});
@@ -646,8 +593,7 @@ describe('createCueRunManager', () => {
 
 		it('unset: a command waits behind a prompt run in the shared slot', () => {
 			const { onCueRun } = pendingRuns();
-			const deps = createDeps({ onCueRun });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'long-prompt');
 			runCommand(manager, 'shell-job');
@@ -658,8 +604,10 @@ describe('createCueRunManager', () => {
 
 		it('set: a prompt run holding the only prompt slot does not delay a command', () => {
 			const { onCueRun } = pendingRuns();
-			const deps = createDeps({ onCueRun, getSessionSettings: vi.fn(() => laneSettings) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({
+				onCueRun,
+				getSessionSettings: vi.fn(() => laneSettings),
+			});
 
 			manager.execute('session-1', 'prompt', createEvent(), 'long-prompt');
 			runCommand(manager, 'shell-job');
@@ -670,8 +618,10 @@ describe('createCueRunManager', () => {
 
 		it('set: commands do not consume prompt slots', () => {
 			const { onCueRun } = pendingRuns();
-			const deps = createDeps({ onCueRun, getSessionSettings: vi.fn(() => laneSettings) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({
+				onCueRun,
+				getSessionSettings: vi.fn(() => laneSettings),
+			});
 
 			runCommand(manager, 'shell-1');
 			runCommand(manager, 'shell-2');
@@ -682,8 +632,10 @@ describe('createCueRunManager', () => {
 
 		it('set: commands queue at their own cap and drain when a command finishes', async () => {
 			const { onCueRun, resolvers } = pendingRuns();
-			const deps = createDeps({ onCueRun, getSessionSettings: vi.fn(() => laneSettings) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({
+				onCueRun,
+				getSessionSettings: vi.fn(() => laneSettings),
+			});
 
 			runCommand(manager, 'shell-1');
 			runCommand(manager, 'shell-2');
@@ -753,8 +705,10 @@ describe('createCueRunManager', () => {
 		it('set: a run releases the lane it was admitted into when the setting is removed mid-run', async () => {
 			const { onCueRun, resolvers } = pendingRuns();
 			let settings: CueSettings = { ...laneSettings, max_concurrent_commands: 1 };
-			const deps = createDeps({ onCueRun, getSessionSettings: vi.fn(() => settings) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({
+				onCueRun,
+				getSessionSettings: vi.fn(() => settings),
+			});
 
 			runCommand(manager, 'shell-1');
 			settings = defaultSettings;
@@ -786,8 +740,10 @@ describe('createCueRunManager', () => {
 
 		it('set: the self-overlap guard still serializes a command with itself', () => {
 			const { onCueRun } = pendingRuns();
-			const deps = createDeps({ onCueRun, getSessionSettings: vi.fn(() => laneSettings) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({
+				onCueRun,
+				getSessionSettings: vi.fn(() => laneSettings),
+			});
 
 			runCommand(manager, 'shell-1');
 			runCommand(manager, 'shell-1');
@@ -798,8 +754,10 @@ describe('createCueRunManager', () => {
 		it('drainAllQueues: turning the lane on starts a command queued behind a prompt', () => {
 			const { onCueRun } = pendingRuns();
 			let settings: CueSettings = defaultSettings;
-			const deps = createDeps({ onCueRun, getSessionSettings: vi.fn(() => settings) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({
+				onCueRun,
+				getSessionSettings: vi.fn(() => settings),
+			});
 
 			manager.execute('session-1', 'prompt', createEvent(), 'long-prompt');
 			runCommand(manager, 'shell-job');
@@ -816,8 +774,7 @@ describe('createCueRunManager', () => {
 
 	describe('DB recording', () => {
 		it('updates DB status on natural completion', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -857,9 +814,7 @@ describe('createCueRunManager', () => {
 
 		it('stores the excerpt and full output for a chatty run', async () => {
 			const stdout = 'Merged PR #12. Closed two stale issues.';
-			const deps = createDeps({
-				onCueRun: vi.fn(async () => makeResult({ stdout })),
-			});
+			const deps = createDeps({ onCueRun: vi.fn(async () => makeResult({ stdout })) });
 			const manager = createCueRunManager(deps);
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
@@ -897,8 +852,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('updates DB status to stopped on manual stop', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -1158,8 +1112,7 @@ describe('createCueRunManager', () => {
 
 	describe('output prompt', () => {
 		it('executes output prompt when main task completes successfully', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', 'follow-up prompt');
 			await vi.advanceTimersByTimeAsync(0);
@@ -1172,9 +1125,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('skips output prompt when main task fails', async () => {
-			const deps = createDeps({
-				onCueRun: vi.fn(async () => makeResult({ status: 'failed' })),
-			});
+			const deps = createDeps({ onCueRun: vi.fn(async () => makeResult({ status: 'failed' })) });
 			const manager = createCueRunManager(deps);
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', 'follow-up prompt');
@@ -1205,9 +1156,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('clears event queue', () => {
-			const deps = createDeps({
-				onCueRun: vi.fn(() => new Promise(() => {})),
-			});
+			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
 			const manager = createCueRunManager(deps);
 
 			manager.execute('session-1', 'prompt', createEvent(), 'sub-1');
@@ -1238,9 +1187,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('clears all internal state', () => {
-			const deps = createDeps({
-				onCueRun: vi.fn(() => new Promise(() => {})),
-			});
+			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
 			const manager = createCueRunManager(deps);
 
 			manager.execute('session-1', 'prompt', createEvent(), 'sub-1');
@@ -1256,8 +1203,7 @@ describe('createCueRunManager', () => {
 
 	describe('logging', () => {
 		it('logs run started on dispatch', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 
@@ -1269,8 +1215,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('logs run finished on natural completion', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -1283,8 +1228,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('logs run stopped on manual stop', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -1301,8 +1245,7 @@ describe('createCueRunManager', () => {
 
 	describe('process signaling', () => {
 		it('calls onStopCueRun when stopping a run', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -1313,8 +1256,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('aborts the AbortController on stop', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = [...manager.getActiveRunMap().keys()][0];
@@ -1362,8 +1304,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('stopRun does not double-call onStopCueRun when not in output phase', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -1382,8 +1323,7 @@ describe('createCueRunManager', () => {
 			(updateCueEventStatus as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
 				throw dbError;
 			});
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			const runId = manager.getActiveRuns()[0].runId;
@@ -1405,8 +1345,7 @@ describe('createCueRunManager', () => {
 			(updateCueEventStatus as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
 				throw dbError;
 			});
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -1420,7 +1359,7 @@ describe('createCueRunManager', () => {
 
 	describe('getActiveRunCount', () => {
 		it('returns 0 for unknown session', () => {
-			const manager = createCueRunManager(createDeps());
+			const { manager } = makeManager();
 			expect(manager.getActiveRunCount('unknown')).toBe(0);
 		});
 
@@ -1466,8 +1405,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('triggers runMaestroCliSend with run tracking, delegation env, and abort signal when run succeeds', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute(
 				'session-1',
@@ -1495,8 +1433,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('skips delivery when target resolves to empty string', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 			const event = createEvent({ payload: {} });
 
 			manager.execute('session-1', 'prompt', event, 'test-sub', undefined, undefined, {
@@ -1533,8 +1470,7 @@ describe('createCueRunManager', () => {
 				stderr: 'Connection refused',
 				resolvedTarget: 'agent-42',
 			});
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
 				target: 'agent-42',
@@ -1555,8 +1491,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('substitutes template variables in target before execution', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 			const event = createEvent({
 				type: 'cli.trigger',
 				payload: { sourceAgentId: 'resolved-agent-99' },
@@ -1582,8 +1517,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('is not called when cliOutput is not provided', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			await vi.advanceTimersByTimeAsync(0);
@@ -1597,9 +1531,7 @@ describe('createCueRunManager', () => {
 			// CLI_SEND_OUTPUT_MAX_CHARS = 100_000). Validate the run-manager
 			// forwards the raw output unchanged so the helper can cap it.
 			const longOutput = 'x'.repeat(150_000);
-			const deps = createDeps({
-				onCueRun: vi.fn(async () => makeResult({ stdout: longOutput })),
-			});
+			const deps = createDeps({ onCueRun: vi.fn(async () => makeResult({ stdout: longOutput })) });
 			const manager = createCueRunManager(deps);
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
@@ -1622,8 +1554,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('logs success message on delivery', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
 				target: 'agent-42',
@@ -1651,8 +1582,7 @@ describe('createCueRunManager', () => {
 		});
 
 		it('blocks option-injected cli_output target via default cueCliRouteSupport admission', async () => {
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
 				target: '--force',
@@ -1671,8 +1601,7 @@ describe('createCueRunManager', () => {
 				supported: false,
 				reason: 'managed policy forbids legacy cli_output',
 			}));
-			const deps = createDeps({ cueCliRouteSupport, isServerMode: true });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ cueCliRouteSupport, isServerMode: true });
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
 				target: 'agent-42',
@@ -1722,8 +1651,7 @@ describe('createCueRunManager', () => {
 					});
 				}
 			);
-			const deps = createDeps();
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager();
 
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
 				target: 'agent-42',
@@ -1771,8 +1699,7 @@ describe('createCueRunManager', () => {
 					makeResult({ status: 'failed', stdout: '', stderr: 'output prompt died' })
 				);
 
-			const deps = createDeps({ onCueRun });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun });
 
 			manager.execute('session-1', 'main-prompt', createEvent(), 'test-sub', 'output-prompt-body');
 			await vi.advanceTimersByTimeAsync(0);
@@ -1819,8 +1746,7 @@ describe('createCueRunManager', () => {
 				.mockResolvedValueOnce(makeResult({ status: 'completed', stdout: 'MAIN_OK' }))
 				.mockRejectedValueOnce(new Error('spawn ENOENT'));
 
-			const deps = createDeps({ onCueRun });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun });
 
 			manager.execute('session-1', 'main', createEvent(), 'test-sub', 'out-prompt');
 			await vi.advanceTimersByTimeAsync(0);
@@ -1856,8 +1782,7 @@ describe('createCueRunManager', () => {
 			});
 
 			const onStopCueRun = vi.fn(() => true);
-			const deps = createDeps({ onCueRun, onStopCueRun });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun, onStopCueRun });
 
 			manager.execute('session-1', 'main', createEvent(), 'test-sub', 'out-prompt');
 			// Let the main task complete; run-manager now dispatches the
@@ -1908,11 +1833,7 @@ describe('createCueRunManager', () => {
 			const persistence = makeMockPersistence();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 5,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 5 })),
 				queuePersistence: persistence,
 			});
 			const manager = createCueRunManager(deps);
@@ -1933,11 +1854,7 @@ describe('createCueRunManager', () => {
 			const persistence = makeMockPersistence();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 5,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 5 })),
 				queuePersistence: persistence,
 			});
 			const manager = createCueRunManager(deps);
@@ -1971,11 +1888,7 @@ describe('createCueRunManager', () => {
 			const persistence = makeMockPersistence();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 5,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 5 })),
 				queuePersistence: persistence,
 			});
 			const manager = createCueRunManager(deps);
@@ -2012,11 +1925,7 @@ describe('createCueRunManager', () => {
 					.fn()
 					.mockImplementationOnce(() => new Promise<CueRunResult>((r) => (resolveFirst = r)))
 					.mockResolvedValue(makeResult()),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 5,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 5 })),
 				queuePersistence: persistence,
 			});
 			const manager = createCueRunManager(deps);
@@ -2034,11 +1943,7 @@ describe('createCueRunManager', () => {
 			const persistence = makeMockPersistence();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 1,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 1 })),
 				queuePersistence: persistence,
 			});
 			const manager = createCueRunManager(deps);
@@ -2054,11 +1959,7 @@ describe('createCueRunManager', () => {
 			const onLog = vi.fn();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 5,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 5 })),
 				queuePersistence: persistence,
 				onLog,
 			});
@@ -2118,7 +2019,7 @@ describe('createCueRunManager', () => {
 
 		it('retainQueue on a session with nothing queued drops nothing and logs nothing', () => {
 			const onLog = vi.fn();
-			const manager = createCueRunManager(createDeps({ onLog }));
+			const { manager } = makeManager({ onLog });
 			expect(manager.retainQueue('session-1', () => 'subscription-missing')).toBe(0);
 			expect(onLog).not.toHaveBeenCalled();
 		});
@@ -2151,8 +2052,7 @@ describe('createCueRunManager', () => {
 		);
 
 		it('works without queuePersistence dep (back-compat)', () => {
-			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})) });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: vi.fn(() => new Promise(() => {})) });
 			expect(() => {
 				manager.execute('session-1', 'p1', createEvent(), 'sub-1');
 				manager.execute('session-1', 'p2', createEvent(), 'sub-2');
@@ -2163,11 +2063,7 @@ describe('createCueRunManager', () => {
 			const persistence = makeMockPersistence();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 5,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 5 })),
 				queuePersistence: persistence,
 			});
 			const manager = createCueRunManager(deps);
@@ -2197,11 +2093,7 @@ describe('createCueRunManager', () => {
 			const onQueueOverflow = vi.fn();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})), // never resolves - stays active
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 2,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 2 })),
 				onQueueOverflow,
 			});
 			const manager = createCueRunManager(deps);
@@ -2291,10 +2183,7 @@ describe('createCueRunManager', () => {
 
 		it('does NOT invoke onQueueOverflow when capacity is available', () => {
 			const onQueueOverflow = vi.fn();
-			const deps = createDeps({
-				onCueRun: vi.fn(() => new Promise(() => {})),
-				onQueueOverflow,
-			});
+			const deps = createDeps({ onCueRun: vi.fn(() => new Promise(() => {})), onQueueOverflow });
 			const manager = createCueRunManager(deps);
 			manager.execute('session-1', 'p1', createEvent(), 'sub-1');
 			expect(onQueueOverflow).not.toHaveBeenCalled();
@@ -2303,11 +2192,7 @@ describe('createCueRunManager', () => {
 		it('works without onQueueOverflow dep (back-compat)', () => {
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 1,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 1 })),
 				// Intentionally no onQueueOverflow
 			});
 			const manager = createCueRunManager(deps);
@@ -2321,11 +2206,7 @@ describe('createCueRunManager', () => {
 			const onQueueOverflow = vi.fn();
 			const deps = createDeps({
 				onCueRun: vi.fn(() => new Promise(() => {})),
-				getSessionSettings: vi.fn(() => ({
-					...defaultSettings,
-					max_concurrent: 1,
-					queue_size: 0,
-				})),
+				getSessionSettings: vi.fn(() => ({ ...defaultSettings, max_concurrent: 1, queue_size: 0 })),
 				onQueueOverflow,
 			});
 			const manager = createCueRunManager(deps);
@@ -2415,7 +2296,7 @@ describe('createCueRunManager', () => {
 
 		it('stamps every queued entry on persistQueueForRestart', () => {
 			const queuePersistence = persistenceSpy();
-			const manager = createCueRunManager(createDeps({ queuePersistence }));
+			const { manager } = makeManager({ queuePersistence });
 			manager.setDraining(true);
 			manager.execute('session-1', 'p', createEvent(), 'a');
 			manager.execute('session-1', 'p', createEvent(), 'b');
@@ -2431,7 +2312,7 @@ describe('createCueRunManager', () => {
 
 		it('discardInMemory forgets the queue without deleting persisted rows, and a later reset() leaves them too', () => {
 			const queuePersistence = persistenceSpy();
-			const manager = createCueRunManager(createDeps({ queuePersistence }));
+			const { manager } = makeManager({ queuePersistence });
 			manager.setDraining(true);
 			manager.execute('session-1', 'p', createEvent(), 'a');
 			manager.discardInMemory();
@@ -2533,8 +2414,7 @@ describe('createCueRunManager', () => {
 
 		it('hands every launch the run signal and aborts it on stop', async () => {
 			const launch = gatedLaunch();
-			const deps = createDeps({ onCueRun: launch.onCueRun });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: launch.onCueRun });
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			expect(launch.signals[0]?.aborted).toBe(false);
 
@@ -2568,7 +2448,7 @@ describe('createCueRunManager', () => {
 						finishMain = resolve;
 					})
 			);
-			const manager = createCueRunManager(createDeps({ onCueRun }));
+			const { manager } = makeManager({ onCueRun });
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', 'output prompt');
 
 			manager.stopRun('run-1');
@@ -2582,8 +2462,7 @@ describe('createCueRunManager', () => {
 
 		it('a stop during the output phase cancels that launch too', async () => {
 			const launch = gatedLaunch();
-			const deps = createDeps({ onCueRun: launch.onCueRun });
-			const manager = createCueRunManager(deps);
+			const { deps, manager } = makeManager({ onCueRun: launch.onCueRun });
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', 'output prompt');
 			await launch.openGate(); // main phase completes
 			expect(launch.onCueRun).toHaveBeenCalledTimes(2);
@@ -2626,7 +2505,7 @@ describe('createCueRunManager', () => {
 
 		it('whenIdle does not wait for a stopped launch', async () => {
 			const launch = gatedLaunch();
-			const manager = createCueRunManager(createDeps({ onCueRun: launch.onCueRun }));
+			const { manager } = makeManager({ onCueRun: launch.onCueRun });
 			manager.execute('session-1', 'prompt', createEvent(), 'test-sub');
 			manager.stopRun('run-1');
 			await expect(manager.whenIdle()).resolves.toBeUndefined();
@@ -2654,8 +2533,10 @@ describe('durable plugin admission and revocation', () => {
 			restoreAll: () => new Map(),
 		} satisfies CueQueuePersistence;
 		const completion = Promise.withResolvers<CueRunResult>();
-		const deps = createDeps({ queuePersistence: queue, onCueRun: vi.fn(() => completion.promise) });
-		const manager = createCueRunManager(deps);
+		const { deps, manager } = makeManager({
+			queuePersistence: queue,
+			onCueRun: vi.fn(() => completion.promise),
+		});
 		const mail = createEvent({ type: 'plugin.event' });
 		return {
 			queue,
@@ -2952,7 +2833,7 @@ describe('durable plugin admission and revocation', () => {
 	});
 	it('refuses a plugin event when durable persistence is absent', () => {
 		const h = harness();
-		const manager = createCueRunManager(createDeps());
+		const { manager } = makeManager();
 		expect(manager.execute('session-1', 'mail', h.mail, 'mail-sub')).toBe(false);
 	});
 });
@@ -2994,7 +2875,7 @@ describe('plugin output-prompt boundary', () => {
 				.fn()
 				.mockImplementationOnce(() => done.promise)
 				.mockResolvedValue(makeResult());
-			const manager = createCueRunManager(createDeps({ queuePersistence: queue, onCueRun }));
+			const { manager } = makeManager({ queuePersistence: queue, onCueRun });
 			expect(manager.execute('session-1', 'metadata', event, 'mail-sub', 'Summarize output')).toBe(
 				true
 			);

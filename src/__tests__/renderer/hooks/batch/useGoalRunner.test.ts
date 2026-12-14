@@ -10,10 +10,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { AgentError, Session, Group, BatchRunConfig } from '../../../../renderer/types';
-import { useBatchProcessor } from '../../../../renderer/hooks';
+import { useBatchProcessor } from '../../../../renderer/hooks/batch/useBatchProcessor';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { createMockSession as baseCreateMockSession } from '../../../helpers/mockSession';
+import { createMockGroup as baseCreateMockGroup } from '../../../helpers/mockTab';
 import { GOAL_RUN_HARD_ITERATION_CAP } from '../../../../shared/goalDriven/types';
 import { GOAL_SYNOPSIS_REQUEST_PROMPT } from '../../../../shared/goalDriven/goalHandoff';
 import {
@@ -56,12 +57,8 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			...overrides,
 		});
 
-	const createMockGroup = (overrides?: Partial<Group>): Group => ({
-		id: 'test-group-id',
-		name: 'Test Group',
-		collapsed: false,
-		...overrides,
-	});
+	const createMockGroup = (overrides?: Partial<Group>): Group =>
+		baseCreateMockGroup({ id: 'test-group-id', ...overrides });
 
 	let mockOnUpdateSession: ReturnType<typeof vi.fn>;
 	let mockOnSpawnAgent: ReturnType<typeof vi.fn>;
@@ -137,37 +134,33 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			agentSessionId: 'goal-agent-session',
 			response: 'Handoff: data layer migrated; wire up the UI next.',
 		});
-		mockPowerAddReason = vi.fn();
-		mockPowerRemoveReason = vi.fn();
-
-		window.maestro = {
-			...window.maestro,
-			prompts: {
-				...window.maestro.prompts,
-				get: vi.fn().mockResolvedValue({
-					success: true,
-					content:
-						'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nIteration: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}',
-				}),
-			},
-			web: {
-				...window.maestro.web,
-				broadcastAutoRunState: vi.fn(),
-			},
-			agentSessions: {
-				...window.maestro.agentSessions,
-				registerSessionOrigin: vi.fn().mockResolvedValue(undefined),
-			},
-			power: {
-				addReason: mockPowerAddReason,
-				removeReason: mockPowerRemoveReason,
-				setEnabled: vi.fn(),
-				isEnabled: vi.fn().mockResolvedValue(true),
-				getStatus: vi
-					.fn()
-					.mockResolvedValue({ enabled: true, blocking: false, reasons: [], platform: 'darwin' }),
-			},
-		};
+		mockPowerAddReason = vi.mocked(window.maestro.power.addReason);
+		mockPowerRemoveReason = vi.mocked(window.maestro.power.removeReason);
+		mockPowerAddReason.mockReset();
+		mockPowerRemoveReason.mockReset();
+		vi.mocked(window.maestro.power.setEnabled).mockReset();
+		vi.mocked(window.maestro.power.isEnabled)
+			.mockReset()
+			.mockResolvedValue(true as never);
+		vi.mocked(window.maestro.power.getStatus)
+			.mockReset()
+			.mockResolvedValue({
+				enabled: true,
+				blocking: false,
+				reasons: [],
+				platform: 'darwin',
+			} as never);
+		vi.mocked(window.maestro.prompts.get)
+			.mockReset()
+			.mockResolvedValue({
+				success: true,
+				content:
+					'Goal: {{GOAL}}\nExit: {{GOAL_EXIT_CRITERIA}}\nIteration: {{LOOP_NUMBER}}\n{{PREDECESSOR_HANDOFF}}',
+			} as never);
+		vi.mocked(window.maestro.web.broadcastAutoRunState).mockReset();
+		vi.mocked(window.maestro.agentSessions.registerSessionOrigin)
+			.mockReset()
+			.mockResolvedValue(undefined as never);
 	});
 
 	afterEach(() => {
@@ -276,6 +269,22 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(summary.summary).toContain('100%');
 		expect(summary.success).toBe(true);
 
+		// The summary carries the run's programme: one act per pass, titled by the
+		// goal, and names itself to onComplete so the notice can link to it.
+		expect(summary.autoRunProgramme).toMatchObject({
+			kind: 'goal-driven',
+			title: 'Ship the feature',
+			acts: [
+				{ name: 'Pass 1', tasksCompleted: 30, tasksTotal: 100 },
+				{ name: 'Pass 2', tasksCompleted: 70, tasksTotal: 100 },
+				{ name: 'Pass 3', tasksCompleted: 100, tasksTotal: 100 },
+			],
+		});
+		expect(typeof summary.id).toBe('string');
+		expect(mockOnComplete).toHaveBeenCalledWith(
+			expect.objectContaining({ programmeEntryId: summary.id })
+		);
+
 		// onComplete fired with the goal's 100/100 progress and not stopped.
 		expect(mockOnComplete).toHaveBeenCalledWith(
 			expect.objectContaining({
@@ -289,6 +298,38 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 
 		// COMPLETE_BATCH reset the state.
 		expect(result.current.getBatchState(SESSION_ID).isRunning).toBe(false);
+	});
+
+	it('reports the time a resumed run carried across a quit, so the leaderboard skips it', async () => {
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				{ ...goalConfig('Ship it', 'Done', 5), carryOver: { elapsedMs: 3_600_000 } },
+				'/test/folder'
+			);
+		});
+
+		// The clock continues from the carried time (one continuous run), and the
+		// completion names how much of it came from before the quit.
+		const info = mockOnComplete.mock.calls[0][0];
+		expect(info.carriedElapsedMs).toBe(3_600_000);
+		expect(info.elapsedTimeMs).toBeGreaterThanOrEqual(3_600_000);
+	});
+
+	it('reports no carried time for a run that never crossed a quit', async () => {
+		const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+
+		await act(async () => {
+			await result.current.startBatchRun(
+				SESSION_ID,
+				goalConfig('Ship it', 'Done', 5),
+				'/test/folder'
+			);
+		});
+
+		expect(mockOnComplete.mock.calls[0][0].carriedElapsedMs).toBe(0);
 	});
 
 	it('captures a predecessor handoff and threads it into the next iteration prompt', async () => {
@@ -1572,6 +1613,43 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 			const delivered = useAutoRunSteeringStore.getState().delivered[SESSION_ID] ?? [];
 			expect(delivered).toHaveLength(1);
 			expect(delivered[0].response).toMatchObject({ success: false });
+		});
+
+		it('safely ignores malformed non-string config.prompt without throwing or leaking power holds while preserving valid Crew preambles', async () => {
+			mockOnSpawnAgent.mockResolvedValue({
+				success: true,
+				agentSessionId: 'goal-agent-malformed',
+				response: progressResponse(100, 'done'),
+			});
+
+			const { result } = renderProcessor([createMockSession()], [createMockGroup()]);
+			const malformedConfig = {
+				...goalConfig('Ship safely', 'All tests pass', 2),
+				prompt: 123 as unknown as string,
+			};
+
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, malformedConfig, '/test/folder');
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnSpawnAgent.mock.calls[0][1]).not.toContain('[CREW-DRAFT');
+			expect(window.maestro.power.removeReason).toHaveBeenCalledWith(`autorun:${SESSION_ID}`);
+
+			// Valid Crew preamble is preserved
+			mockOnSpawnAgent.mockClear();
+			const validCrewPrompt =
+				'[CREW-DRAFT preset=core-build personas=propellerhead,neckbeard]\nUse Crew skills lazily.';
+			const validCrewConfig = {
+				...goalConfig('Ship with crew', 'All tests pass', 2),
+				prompt: validCrewPrompt,
+			};
+			await act(async () => {
+				await result.current.startBatchRun(SESSION_ID, validCrewConfig, '/test/folder');
+			});
+
+			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(1);
+			expect(mockOnSpawnAgent.mock.calls[0][1]).toContain(validCrewPrompt);
 		});
 	});
 });

@@ -14,8 +14,8 @@
  * sits: `"${NAME}"` unquoted, `${NAME}` inside double quotes or a heredoc,
  * `'"${NAME}"'` inside single quotes. A shell never parses the result of an
  * expansion as syntax. The quote tracker below therefore decides only how tidy
- * the value arrives: where it misreads a command (inside `$(...)`, say), the
- * worst outcome is word splitting, never a command run.
+ * the value arrives: where it misreads a command (inside backticks or `${...}`,
+ * say), the worst outcome is word splitting, never a command run.
  *
  * POSIX shells only (`sh -c`, `bash -c`, an SSH remote). cmd.exe expands
  * `%NAME%` before it parses the line, so this does not protect a Windows shell.
@@ -163,14 +163,7 @@ export function substituteShellTemplateVariables(
 			if (safeValue === '' && where !== 'heredoc') return where === 'plain' ? `${lead}''` : lead;
 			const envName = envNameFor(name);
 			env[envName] = safeValue;
-			const ref = `\${${envName}}`;
-			if (where === 'plain') return `${lead}"${ref}"`;
-			// Close the author's quote, expand inside double quotes, reopen it.
-			if (where === 'single') return `'"${ref}"'`;
-			if (where === 'ansi') return `${lead}'"${ref}"$'`;
-			// Inside double quotes, nested command substitution, or an unquoted heredoc body
-			// an expansion is already one literal piece of text.
-			return lead + ref;
+			return expansionFor(where, lead, `\${${envName}}`);
 		},
 	});
 
@@ -234,6 +227,85 @@ export function substitutePosixQuotedShellTemplateVariables(
 			return `${lead}'${quoted}$'`;
 		},
 	});
+}
+
+const RAW_CUE_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
+const SHELL_IDENT_CHAR = /[A-Za-z0-9_]/;
+
+/**
+ * Rewrite raw `{{CUE_*}}` template placeholders in a POSIX shell command to
+ * environment variable expansions (`"$CUE_VAR"`, `$CUE_VAR`, `'"$CUE_VAR"'`).
+ * Uses `ShellQuoteTracker` so unquoted heredocs emit bare `$CUE_VAR` and
+ * contexts the runtime refuses (quoted heredoc, heredoc delimiter, arithmetic)
+ * return `null`.
+ */
+export function rewriteShellCueVariablesToEnv(shell: string): string | null {
+	const tracker = new ShellQuoteTracker(shell);
+	const regex = new RegExp(RAW_CUE_SHELL_TEMPLATE_REGEX.source, 'g');
+	let out = '';
+	let lastIndex = 0;
+	let match: RegExpExecArray | null;
+
+	while ((match = regex.exec(shell)) !== null) {
+		const start = match.index;
+		const end = start + match[0].length;
+		const placeholder = match[0];
+		const varName = match[1];
+
+		tracker.advanceTo(start);
+		tracker.skipTo(end);
+
+		let where: Where;
+		let escaped: boolean;
+		try {
+			({ where, escaped } = tracker.placeholder(placeholder));
+		} catch (error) {
+			// The tracker refuses a placeholder the runtime cannot pass (a heredoc
+			// delimiter, say); anything else is a bug and should surface.
+			if (error instanceof ShellTemplateError) return null;
+			throw error;
+		}
+
+		if (where === 'quoted-heredoc' || where === 'arithmetic') {
+			return null;
+		}
+
+		out += shell.slice(lastIndex, start);
+		if (where === 'comment') {
+			out += placeholder;
+		} else {
+			const lead = escaped ? '\\' : '';
+			// Braces only where the next character would extend the name; the
+			// quoted forms close the name themselves.
+			const bareRef = SHELL_IDENT_CHAR.test(shell[end] ?? '') ? `\${${varName}}` : `$${varName}`;
+			out += expansionFor(where, lead, isQuotedForm(where) ? `$${varName}` : bareRef);
+		}
+
+		lastIndex = end;
+	}
+
+	out += shell.slice(lastIndex);
+	return out;
+}
+
+/** Whether `expansionFor` wraps the reference in its own double quotes. */
+function isQuotedForm(where: Where): boolean {
+	return where === 'plain' || where === 'single' || where === 'ansi';
+}
+
+/**
+ * The text a placeholder becomes, given where it sits and the parameter
+ * reference to expand. One rule for the runtime (`substituteShellTemplateVariables`)
+ * and the editor's fix (`rewriteShellCueVariablesToEnv`), so the two cannot drift.
+ */
+function expansionFor(where: Where, lead: string, ref: string): string {
+	if (where === 'plain') return `${lead}"${ref}"`;
+	// Close the author's quote, expand inside double quotes, reopen it.
+	if (where === 'single') return `'"${ref}"'`;
+	if (where === 'ansi') return `${lead}'"${ref}"$'`;
+	// Inside double quotes, nested command substitution, or an unquoted heredoc body
+	// an expansion is already one literal piece of text.
+	return lead + ref;
 }
 
 /** Where a placeholder sits in a shell command. */
@@ -318,8 +390,9 @@ function closesWithDoubleParen(text: string, start: number): boolean {
 /**
  * Follows a shell command one character at a time, far enough to tell where a
  * placeholder sits: quotes (single, double, `$'...'`), backslashes, comments,
- * heredoc bodies, and arithmetic contexts (`$((...))` / `((...))`). It does
- * not follow `$(...)`, backticks or `${...}`.
+ * heredoc bodies, arithmetic contexts (`$((...))` / `((...))`), and the quotes
+ * inside a `$(...)` that sits within double quotes. It does not follow
+ * backticks or `${...}`.
  */
 class ShellQuoteTracker {
 	private mode:

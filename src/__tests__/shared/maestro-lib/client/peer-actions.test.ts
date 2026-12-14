@@ -273,6 +273,34 @@ describe('runPeerAgentAction', () => {
 		expect(client.tabs.close).toHaveBeenCalledWith('a1', 't2');
 	});
 
+	it("deletes a message on the host and answers the host's removed ids", async () => {
+		const { client, asClient } = fakeClient();
+		const deleteMessage = vi.fn(async () => ok({ removedIds: ['m1', 'r1', 'r2'] }));
+		(client.tabs as Record<string, unknown>).deleteMessage = deleteMessage;
+		expect(
+			await runPeerAgentAction(asClient, agent, {
+				kind: 'delete-message',
+				tabId: 't2',
+				messageId: 'm1',
+			})
+		).toEqual(ok({ kind: 'delete-message', tabId: 't2', removedIds: ['m1', 'r1', 'r2'] }));
+		expect(deleteMessage).toHaveBeenCalledWith('a1', 't2', 'm1');
+	});
+
+	it('refuses a message delete on a host whose client has no call for it', async () => {
+		const { asClient } = fakeClient();
+		const answer = await runPeerAgentAction(asClient, agent, {
+			kind: 'delete-message',
+			tabId: 't2',
+			messageId: 'm1',
+		});
+		expect(answer.ok).toBe(false);
+		if (!answer.ok) {
+			expect(answer.error.code).toBe('unsupported');
+			expect(answer.error.message).toBe('This host cannot delete a message.');
+		}
+	});
+
 	it('sends the images with turns.send, and none when the list is empty', async () => {
 		const { client, asClient } = fakeClient();
 		const png = 'data:image/png;base64,AAAA';
@@ -440,7 +468,7 @@ describe('runPeerAgentAction', () => {
 
 	it('names the asker to the host by (this machine, asking agent, asking tab), for its own consult tab', async () => {
 		const { client, asClient } = fakeClient();
-		client.consults.ask.mockResolvedValue({ ok: true, value: { answer: 'a' } });
+		client.consults.ask.mockResolvedValue({ ok: true, value: { answer: 'a', agentName: 'Docs' } });
 		await runPeerAgentAction(
 			asClient,
 			agent,
@@ -519,6 +547,30 @@ describe('runPeerAgentAction', () => {
 		const read = await runPeerAgentAction(asClient, agent, { kind: 'closed-tabs' });
 		expect(read.ok).toBe(false);
 		if (!read.ok) expect(read.error.code).toBe('unsupported');
+	});
+
+	it('forwards a scoped reopen binding through the same tab action as other conductors', async () => {
+		const { client, asClient } = fakeClient();
+		const tabs = client.tabs as unknown as Record<string, unknown>;
+		tabs.reopen = vi.fn(async () => ok({ tabId: 'new-id' }));
+		const expectedNativeSessionBinding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'ssh', identity: 'fixture-host' },
+			cwd: '/host/work',
+		} as const;
+		const request = { kind: 'reopen-tab', tabId: 'archive-id', expectedNativeSessionBinding };
+		expect(await runPeerAgentAction(asClient, agent, parsePeerAgentAction(request))).toEqual(
+			ok({ kind: 'reopen-tab', tabId: 'new-id' })
+		);
+		expect(tabs.reopen).toHaveBeenCalledWith('a1', {
+			tabId: 'archive-id',
+			expectedNativeSessionBinding,
+		});
+		expect(() => parsePeerAgentAction({ ...request, tabId: undefined, index: 0 })).toThrow();
 	});
 
 	it('edits a waiting message on the host', async () => {
@@ -908,6 +960,9 @@ describe('parsePeerAgentAction', () => {
 			kind: 'close-tab',
 			tabId: 't1',
 		});
+		expect(
+			parsePeerAgentAction({ kind: 'delete-message', tabId: 't1', messageId: ' m1 ' })
+		).toEqual({ kind: 'delete-message', tabId: 't1', messageId: 'm1' });
 		const png = 'data:image/png;base64,AAAA';
 		expect(parsePeerAgentAction({ kind: 'send', tabId: 't1', text: '', images: [png] })).toEqual({
 			kind: 'send',
@@ -923,6 +978,9 @@ describe('parsePeerAgentAction', () => {
 			'Unknown action: delete-agent'
 		);
 		expect(() => parsePeerAgentAction({ kind: 'close-tab' })).toThrow('Missing tab id');
+		expect(() => parsePeerAgentAction({ kind: 'delete-message', tabId: 't1' })).toThrow(
+			'Missing message id'
+		);
 		expect(() =>
 			parsePeerAgentAction({ kind: 'send', tabId: 't1', text: 'hi', images: 'x' })
 		).toThrow('images must be a list of data URLs');

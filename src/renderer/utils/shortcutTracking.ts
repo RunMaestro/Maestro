@@ -18,12 +18,12 @@
  */
 
 import { useSettingsStore } from '../stores/settingsStore';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 
 export function trackShortcutUsage(shortcutId: string): void {
 	const result = useSettingsStore.getState().recordShortcutUsage(shortcutId);
 	if (result.newLevel !== null) {
-		getModalActions().setPendingKeyboardMasteryLevel(result.newLevel);
+		useModalStore.getState().openModal('keyboardMastery', { level: result.newLevel });
 	}
 	void window.maestro?.stats?.recordShortcutUsage?.(Date.now(), shortcutId);
 }

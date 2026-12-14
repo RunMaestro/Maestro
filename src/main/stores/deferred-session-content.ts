@@ -18,17 +18,18 @@ import type { StoredSession } from './types';
 import type { SessionRuntimeSnapshot } from '../../shared/sessionTranscript';
 import { unloadedFileTreeState } from '../../shared/fileTreeCache';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { isSparseRow } from '../../shared/sessionPersistenceMerge';
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
-	MAX_PERSISTED_SESSION_LOGS,
 	mergeDeferredItems,
 	mergeDeferredLogs,
+	trimPersistedLogs,
 	type DeferredSessionContent,
 } from '../../shared/deferredSessionContent';
 
 type StoredAiTab = {
 	id: string;
-	logs: { id?: string; timestamp?: number; shellCommand?: unknown }[];
+	logs: { id?: string; timestamp?: number; source?: string; shellCommand?: unknown }[];
 };
 
 /** What `sessions:getDeferredContent` returns for one agent. */
@@ -47,25 +48,32 @@ export interface DeferredContentPayload {
  */
 function mapStoredAiTabs(
 	session: StoredSession,
-	mapTab: (tab: StoredAiTab) => StoredAiTab | undefined
+	mapTab: (tab: StoredAiTab, isSparse: boolean) => StoredAiTab | undefined
 ): StoredSession {
 	return {
 		...session,
 		aiTabs: session.aiTabs?.flatMap((tab: StoredAiTab) => {
-			const mapped = mapTab(tab);
+			const mapped = mapTab(tab, isSparseRow(tab));
 			return mapped ? [mapped] : [];
 		}),
 		snoozedTabs: session.snoozedTabs?.flatMap((entry: StoredSession) => {
+			const entrySparse = Boolean(isSparseRow(entry));
 			if (entry.type === 'group') {
+				if (entrySparse && entry.members === undefined) return [entry];
 				const members = entry.members?.flatMap((member: StoredSession) => {
 					if (member.type !== 'ai') return [member];
-					const tab = mapTab(member.tab);
+					const memberSparse = Boolean(isSparseRow(member));
+					if ((entrySparse || memberSparse) && member.tab === undefined) return [member];
+					const tabSparse = Boolean(isSparseRow(member.tab));
+					const tab = mapTab(member.tab, entrySparse || memberSparse || tabSparse);
 					return tab ? [{ ...member, tab }] : [];
 				});
 				return members?.length || !entry.members?.length ? [{ ...entry, members }] : [];
 			}
 			if (entry.type !== 'ai') return [entry];
-			const tab = mapTab(entry.tab);
+			if (entrySparse && entry.tab === undefined) return [entry];
+			const tabSparse = Boolean(isSparseRow(entry.tab));
+			const tab = mapTab(entry.tab, entrySparse || tabSparse);
 			return tab ? [{ ...entry, tab }] : [];
 		}),
 	};
@@ -111,14 +119,27 @@ export function projectWebSession(session: StoredSession): StoredSession {
 		createdAt = earliest === Infinity ? Date.now() : earliest;
 	}
 	// Closed-tab stacks belong to each client: a browser keeps its own in memory
-	// and never sees or writes the host's.
+	// and never sees or writes the host's. Oversized cached gitBranches/gitTags
+	// lists (>12 entries) can add 300KB+ to bootstrap across dozens of repos, so
+	// strip only large lists while preserving small host git metadata intact.
 	const {
 		closedTabHistory: _closedTabHistory,
 		unifiedClosedTabHistory: _unifiedClosedTabHistory,
+		gitBranches,
+		gitTags,
+		gitRefsCacheTime,
 		...withoutClosedTabs
 	} = projected;
+	const keepGitBranches =
+		Array.isArray(gitBranches) && gitBranches.length <= 12 ? gitBranches : undefined;
+	const keepGitTags = Array.isArray(gitTags) && gitTags.length <= 12 ? gitTags : undefined;
+	const keepGitRefsCacheTime =
+		keepGitBranches !== undefined || keepGitTags !== undefined ? gitRefsCacheTime : undefined;
 	return {
 		...withoutClosedTabs,
+		...(keepGitBranches !== undefined ? { gitBranches: keepGitBranches } : {}),
+		...(keepGitTags !== undefined ? { gitTags: keepGitTags } : {}),
+		...(keepGitRefsCacheTime !== undefined ? { gitRefsCacheTime: keepGitRefsCacheTime } : {}),
 		// The browser scans its own tree on activation; a stored one is megabytes
 		// a phone would download, and a write that kept it is not this read's fault.
 		...unloadedFileTreeState(),
@@ -180,13 +201,30 @@ export function keepHostTabLogs(
 	baseline: StoredSession | undefined
 ): StoredSession {
 	if (!stored) return incoming;
-	return mapStoredAiTabs(incoming, (tab) => {
-		const hostLogs = findStoredAiTab(stored, tab.id)?.logs;
+	return mapStoredAiTabs(incoming, (tab, isSparse) => {
+		const hostTab = findStoredAiTab(stored, tab.id);
+		const hostLogs = hostTab?.logs;
 		if (!hostLogs) return tab;
 		const sent = new Set((tab.logs ?? []).map((log) => log.id));
 		const seen = new Map(
 			((baseline && findStoredAiTab(baseline, tab.id)?.logs) ?? []).map((log) => [log.id, log])
 		);
+		const hasIncomingAgentSessionId = Object.prototype.hasOwnProperty.call(tab, 'agentSessionId');
+		const effectiveAgentSessionId =
+			hasIncomingAgentSessionId || !isSparse
+				? (tab as { agentSessionId?: string | null }).agentSessionId
+				: (hostTab as { agentSessionId?: string | null }).agentSessionId;
+		// Allow a browser to persist initial transcript hydration for a bound
+		// external CLI session whose host copy is still empty (e.g. imported before
+		// history hydration or refreshed on mobile).
+		if (
+			hostLogs.length === 0 &&
+			seen.size === 0 &&
+			Boolean(effectiveAgentSessionId) &&
+			(tab.logs?.length ?? 0) > 0
+		) {
+			return tab;
+		}
 		const held = new Set(hostLogs.map((log) => log.id));
 		// Not hostLogs[0]: a transcript a stale phone already scrambled is out of order.
 		const oldest = hostLogs.length ? Math.min(...hostLogs.map((log) => log.timestamp ?? 0)) : 0;
@@ -243,7 +281,7 @@ export function mergeDeferredSessionContent(
 		}
 		return {
 			...tab,
-			logs: mergeDeferredLogs(previousTab.logs, tab.logs, MAX_PERSISTED_SESSION_LOGS),
+			logs: trimPersistedLogs(mergeDeferredLogs(previousTab.logs, tab.logs)),
 		};
 	});
 	const { deferredContent: _deferredContent, ...complete } = merged;
@@ -278,6 +316,15 @@ export function mergeDeferredSessionContent(
 			(command: string) => command,
 			MAX_PERSISTED_AI_COMMAND_HISTORY
 		);
+	}
+	if (!incoming.gitBranches && stored.gitBranches) {
+		complete.gitBranches = stored.gitBranches;
+	}
+	if (!incoming.gitTags && stored.gitTags) {
+		complete.gitTags = stored.gitTags;
+	}
+	if (!incoming.gitRefsCacheTime && stored.gitRefsCacheTime) {
+		complete.gitRefsCacheTime = stored.gitRefsCacheTime;
 	}
 	return complete;
 }

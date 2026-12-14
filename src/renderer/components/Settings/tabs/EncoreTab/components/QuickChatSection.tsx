@@ -2,12 +2,11 @@ import { Keyboard, MessageSquare, PanelTop } from 'lucide-react';
 import type { QuickChatDefaultTab, QuickChatSettings } from '../../../../../../shared/quickChat';
 import { useSessionStore } from '../../../../../stores/sessionStore';
 import { useSettingsStore } from '../../../../../stores/settingsStore';
-import type { Theme } from '../../../../../types';
 import { KeyCaptureButton } from '../../../../ui/KeyCaptureButton';
 import { RadioGroup, type RadioOption } from '../../../../ui/RadioGroup';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { SectionCard } from '../../DisplayTab/components/SectionCard';
-import { ToggleSettingRow } from '../../DisplayTab/components/ToggleSettingRow';
+import { SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
 const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 	{
@@ -22,24 +21,26 @@ const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 		description:
 			'Every chat starts in a new tab. Maestro does not look at your other tabs, so the first message sends at once.',
 	},
+	{
+		value: 'daily',
+		label: 'Daily tab',
+		description:
+			"One tab per day, named Quick Chat YYYY-MM-DD. When the day changes in the middle of a conversation, Maestro asks before it starts the new day's tab.",
+	},
 ];
 
-interface QuickChatSectionProps {
-	theme: Theme;
-	quickChatSettings: QuickChatSettings;
-	setQuickChatSettings: (settings: QuickChatSettings) => void;
-}
+/** The day's tab is always kept, so in Daily tab mode this toggle covers only the tabs you start yourself. */
+const DAILY_PERSISTENCE_NOTE =
+	" In Daily tab mode the day's tab is always kept; this applies to a new tab you pick in the window.";
 
 /**
  * Quick Chat's settings, shown in its Extensions tile: the system-wide hotkey,
  * the agent chats run on, where a chat's first message goes, and what happens
  * to a chat when the next one starts.
  */
-export function QuickChatSection({
-	theme,
-	quickChatSettings,
-	setQuickChatSettings,
-}: QuickChatSectionProps) {
+export function QuickChatSection({ theme }: SettingsSectionProps) {
+	const quickChatSettings = useSettingsStore((s) => s.quickChatSettings);
+	const setQuickChatSettings = useSettingsStore((s) => s.setQuickChatSettings);
 	const agents = useSessionStore((s) => s.sessions).filter((s) => s.toolType !== 'terminal');
 	const update = (patch: Partial<QuickChatSettings>) =>
 		setQuickChatSettings({ ...quickChatSettings, ...patch });
@@ -125,9 +126,10 @@ export function QuickChatSection({
 						theme={theme}
 						title="Keep new chats as tabs"
 						description={
-							quickChatSettings.persistent
+							(quickChatSettings.persistent
 								? 'A tab a chat creates is visible on its agent and stays after you start the next chat.'
-								: 'A tab a chat creates is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had are never touched.'
+								: 'A tab a chat creates is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had are never touched.') +
+							(quickChatSettings.defaultTab === 'daily' ? DAILY_PERSISTENCE_NOTE : '')
 						}
 						checked={quickChatSettings.persistent}
 						onChange={(persistent) => update({ persistent })}

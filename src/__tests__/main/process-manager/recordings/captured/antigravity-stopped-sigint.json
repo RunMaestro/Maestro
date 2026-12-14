@@ -1,0 +1,27 @@
+{
+	"provider": "antigravity",
+	"providerVersion": "1.5.25",
+	"capturedOn": "2026-12-07",
+	"platform": "linux",
+	"command": [
+		"agy",
+		"--dangerously-skip-permissions",
+		"--output-format",
+		"stream-json",
+		"-p",
+		"<prompt>"
+	],
+	"prompt": "Use your shell tool to run exactly this command: sleep 41. After it finishes, reply with the single word: done.",
+	"stop": "SIGINT 1500ms after \"sleep 41\" appeared in stdout. The tool (sleep 41) was gone once the agent exited.",
+	"chunks": [
+		"{\"event\":\"init\",\"conversation_id\":\"ec1ee5db-8730-461a-9124-21be43bc36c2\",\"init\":{\"cwd\":\"/project\",\"tools\":[\"ask_custom_permission\",\"ask_permission\",\"ask_question\",\"browser_click_element\",\"browser_drag_pixel_to_pixel\",\"browser_get_dom\",\"browser_get_network_request\",\"browser_input\",\"browser_list_network_requests\",\"browser_mouse_down\",\"browser_mouse_up\",\"browser_move_mouse\",\"browser_press_key\",\"browser_refresh_page\",\"browser_resize_window\",\"browser_scroll\",\"browser_scroll_dom\",\"browser_select_option\",\"browser_subagent\",\"call_mcp_tool\",\"capture_browser_console_logs\",\"capture_browser_screenshot\",\"click_browser_pixel\",\"command_status\",\"define_subagent\",\"delete_knowledge\",\"execute_browser_javascript\",\"find_by_name\",\"finish\",\"generate_image\",\"grep_search\",\"invoke_subagent\",\"list_browser_pages\",\"list_dir\",\"list_permissions\",\"list_plugin_accounts\",\"list_resources\",\"manage_inbox\",\"manage_subagents\",\"manage_task\",\"multi_replace_file_content\",\"notebook_edit\",\"notebook_execution\",\"open_browser_url\",\"read_browser_page\",\"read_resource\",\"read_url_content\",\"replace_file_content\",\"run_command\",\"run_workflow\",\"schedule\",\"search_marketplace\",\"search_web\",\"sed_file\",\"send_command_input\",\"send_message\",\"view_file\",\"wait\",\"wait_5_seconds\",\"write_to_file\"],\"permission_mode\":\"always-proceed\"}}\n",
+		"{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"ec1ee5db-8730-461a-9124-21be43bc36c2\",\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"user_input\"}}\n",
+		"{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"ec1ee5db-8730-461a-9124-21be43bc36c2\",\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"duration_seconds\":3.121082535,\"usage\":{\"input_tokens\":11707,\"output_tokens\":220,\"thinking_tokens\":169,\"cache_read_tokens\":0,\"total_tokens\":11927}}}\n{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"ec1ee5db-8730-461a-9124-21be43bc36c2\",\"step_index\":2,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"CommandLine\":\"sleep 41\"}}}}\n",
+		"{\"event\":\"result\",\"result\":{\"conversation_id\":\"ec1ee5db-8730-461a-9124-21be43bc36c2\",\"status\":\"ERROR\",\"response\":\"\",\"error\":\"interrupted\",\"duration_seconds\":5.074697031,\"num_turns\":1,\"usage\":{\"input_tokens\":11707,\"output_tokens\":220,\"thinking_tokens\":169,\"cache_read_tokens\":0,\"total_tokens\":11927},\"finished_reason\":\"interrupted\"}}\n"
+	],
+	"stderr": "error: interrupted\n",
+	"close": {
+		"code": 1,
+		"signal": null
+	}
+}

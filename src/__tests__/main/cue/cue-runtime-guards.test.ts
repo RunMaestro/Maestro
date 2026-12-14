@@ -21,6 +21,8 @@ import {
 import { getCueBoundaryPresetConfig } from '../../../shared/cue/policy-registry';
 import { setDesktopCuePolicyService } from '../../../main/cue/policy/cue-policy-runtime';
 import type { CuePolicyService } from '../../../main/cue/policy/cue-policy-service';
+import { setInstalledCueEnterprisePolicyProvider } from '../../../main/enterprise/cue-policy';
+import { resolveSusFactorMaxChars } from '../../../main/cue/cue-susfactor';
 import {
 	createCueFileWatcher,
 	CUE_WATCH_SKIPPED_DIR_NAMES,
@@ -1770,18 +1772,20 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 		}
 	});
 
-	it('caps susfactor_max_chars at 100000 in validateSettings', () => {
+	it('accepts positive finite integers for susfactor_max_chars in validateSettings (runtime clamps > 100000)', () => {
+		expect(validateSettings({ susfactor_max_chars: 1 })).toEqual([]);
+		expect(validateSettings({ susfactor_max_chars: 999 })).toEqual([]);
 		expect(validateSettings({ susfactor_max_chars: 1_000 })).toEqual([]);
 		expect(validateSettings({ susfactor_max_chars: 100_000 })).toEqual([]);
+		// Legacy cue.yaml values above 100,000 must still load and clamp at runtime.
+		expect(validateSettings({ susfactor_max_chars: 100_001 })).toEqual([]);
+		expect(resolveSusFactorMaxChars(100_001)).toBe(100_000);
 
-		const tooHigh = validateSettings({ susfactor_max_chars: 100_001 });
-		expect(tooHigh).toHaveLength(1);
-		expect(tooHigh[0]).toContain('100000');
-
-		expect(validateSettings({ susfactor_max_chars: 999 })).toHaveLength(1);
 		expect(validateSettings({ susfactor_max_chars: 0 })).toHaveLength(1);
+		expect(validateSettings({ susfactor_max_chars: -5 })).toHaveLength(1);
 		expect(validateSettings({ susfactor_max_chars: 10_000.5 })).toHaveLength(1);
 		expect(validateSettings({ susfactor_max_chars: Number.POSITIVE_INFINITY })).toHaveLength(1);
+		expect(validateSettings({ susfactor_max_chars: Number.NaN })).toHaveLength(1);
 	});
 
 	it('enforces live power-user -> strict preset downgrade and cleared max_runs_per_hour on queued runs at drain time', async () => {
@@ -2111,4 +2115,353 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 			expect(onTripped).toHaveBeenCalledWith(expect.objectContaining({ consecutiveFailures: 3 }));
 		}
 	);
+
+	it('applies preset max_tokens_per_day fallback ONLY when usage lacks USD pricing while preserving explicit max_tokens_per_day', async () => {
+		const strictPreset = getCueBoundaryPresetConfig('strict'); // $10/day, 500_000 tokens/day
+		const ev = createCueEvent('time.heartbeat', 'priced-token-sub', {});
+
+		// 1. Fully priced usage ($2 < $10) exceeding Strict's 500k preset token fallback
+		//    must NOT be blocked when max_tokens_per_day is unset.
+		const pricedGuards = new CueRuntimeGuards();
+		const pricedMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5 }),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: pricedGuards,
+			onCueRun: vi.fn(async (req) =>
+				makeRunResult({
+					runId: req.runId,
+					usage: { inputTokens: 600_000, outputTokens: 100_000, totalCostUsd: 2.0 },
+				})
+			),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		expect(pricedMgr.execute('s1', 'p1', ev, 'priced-token-sub')).toBe(true);
+		await pricedMgr.whenIdle();
+		// 700k tokens > 500k preset fallback, but all usage has USD pricing ($2 < $10) -> allowed!
+		expect(pricedMgr.execute('s1', 'p2', ev, 'priced-token-sub')).toBe(true);
+		await pricedMgr.whenIdle();
+
+		// 2. Explicit user-configured max_tokens_per_day IS still enforced on priced usage.
+		const explicitGuards = new CueRuntimeGuards();
+		const explicitLog = vi.fn();
+		const explicitMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({
+				max_concurrent: 1,
+				queue_size: 5,
+				max_tokens_per_day: 500_000,
+			}),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: explicitGuards,
+			onCueRun: vi.fn(async (req) =>
+				makeRunResult({
+					runId: req.runId,
+					usage: { inputTokens: 600_000, outputTokens: 100_000, totalCostUsd: 2.0 },
+				})
+			),
+			onLog: explicitLog,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		expect(explicitMgr.execute('s1', 'p1', ev, 'priced-token-sub')).toBe(true);
+		await explicitMgr.whenIdle();
+		expect(explicitMgr.execute('s1', 'p2', ev, 'priced-token-sub')).toBe(false);
+		expect(explicitLog).toHaveBeenCalledWith(
+			'warn',
+			expect.stringContaining('Daily Cue token budget cap reached')
+		);
+	});
+
+	it('rechecks live max_chain_runs on queue drain for reserved slots without double-counting the entry or later queued entries', async () => {
+		let liveMaxChainRuns = 10;
+		const guards = new CueRuntimeGuards();
+		const log = vi.fn();
+		const started: string[] = [];
+		const resolvers: Array<() => void> = [];
+
+		const mgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({
+				max_concurrent: 1,
+				queue_size: 10,
+				max_chain_runs: liveMaxChainRuns,
+			}),
+			runtimeGuards: guards,
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.prompt);
+				await new Promise<void>((resolve) => resolvers.push(resolve));
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: log,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+
+		const ev = createCueEvent('agent.completed', 'chain-sub', {});
+		const chainRoot = 'chain-live-recheck';
+		// Under max_chain_runs=10: hop-1 starts, hop-2/hop-3/hop-4 queue with reserved slots (count=4).
+		for (const hop of ['hop-1', 'hop-2', 'hop-3', 'hop-4']) {
+			expect(
+				mgr.execute(
+					's1',
+					hop,
+					ev,
+					hop,
+					undefined,
+					1,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					chainRoot
+				)
+			).toBe(true);
+		}
+		expect(started).toEqual(['hop-1']);
+		expect(mgr.getQueueStatus().get('s1')).toBe(3);
+
+		// Lower live max_chain_runs to 2 before hop-1 finishes: hop-2 fits (2nd run), hop-3 & hop-4 exceed cap.
+		liveMaxChainRuns = 2;
+		resolvers.shift()!();
+		await vi.waitFor(() => expect(started).toEqual(['hop-1', 'hop-2']));
+
+		// Finish hop-2 -> hop-3 and hop-4 must both be blocked on drain.
+		resolvers.shift()!();
+		await mgr.whenIdle();
+
+		expect(started).toEqual(['hop-1', 'hop-2']);
+		expect(mgr.getQueueStatus().size).toBe(0);
+		expect(log).toHaveBeenCalledWith('error', expect.stringContaining('max_chain_runs (2)'));
+	});
+
+	it('reads current circuit breaker settings at run completion rather than stale run-start snapshot', async () => {
+		vi.useFakeTimers();
+		try {
+			const baseNow = new Date('2026-06-01T12:00:00Z').getTime();
+			vi.setSystemTime(baseNow);
+
+			let liveSettings: CueSettings = {
+				max_concurrent: 1,
+				queue_size: 5,
+				circuit_breaker_failures: 5,
+				circuit_breaker_cooldown_minutes: 30,
+			};
+			let finishRun!: () => void;
+			const guards = new CueRuntimeGuards();
+			const onTripped = vi.fn();
+
+			const mgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => liveSettings,
+				runtimeGuards: guards,
+				onCueRun: vi.fn(async (req) => {
+					await new Promise<void>((resolve) => {
+						finishRun = resolve;
+					});
+					return makeRunResult({ runId: req.runId, status: 'failed', exitCode: 1 });
+				}),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+				onCircuitBreakerTripped: onTripped,
+			});
+
+			const ev = createCueEvent('time.heartbeat', 'dynamic-breaker', {});
+			expect(mgr.execute('s1', 'p', ev, 'dynamic-breaker')).toBe(true);
+
+			// Tighten circuit breaker settings WHILE the run is still in flight.
+			liveSettings = {
+				max_concurrent: 1,
+				queue_size: 5,
+				circuit_breaker_failures: 1,
+				circuit_breaker_cooldown_minutes: 4,
+			};
+			finishRun();
+			await mgr.whenIdle();
+
+			expect(onTripped).toHaveBeenCalledTimes(1);
+			expect(onTripped).toHaveBeenCalledWith(expect.objectContaining({ consecutiveFailures: 1 }));
+			expect(guards.getCircuitBreakerState('s1\u0000dynamic-breaker')?.openUntil).toBe(
+				baseNow + 4 * 60_000
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('resolves saved desktop preset and enterprise ceiling in CueEngine before policy UI initializes', async () => {
+		const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-engine-startup-preset-'));
+		const prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
+		fs.writeFileSync(
+			path.join(userDataDir, 'maestro-settings.json'),
+			JSON.stringify({ cueBoundaryPreset: 'power-user' }),
+			'utf8'
+		);
+
+		const sessions = [
+			createMockSession({ id: 's1', name: 'Agent 1', projectRoot: '/tmp/startup' }),
+		];
+		const config: CueConfig = {
+			settings: { max_concurrent: 2, queue_size: 5 },
+			subscriptions: [
+				{
+					name: 'next-hop',
+					event: 'agent.completed',
+					enabled: true,
+					source_session: 's1',
+					prompt: 'continue',
+				},
+			],
+		};
+		const loadSpy = vi
+			.spyOn(yamlLoader, 'loadCueConfigDetailed')
+			.mockReturnValue({ ok: true, config, warnings: [] });
+		const watchSpy = vi.spyOn(yamlLoader, 'watchCueYaml').mockReturnValue(() => {});
+		const onLog = vi.fn();
+		const onCueRun = vi.fn(async (req) => makeRunResult({ runId: req.runId }));
+
+		setDesktopCuePolicyService(null);
+		setInstalledCueEnterprisePolicyProvider(null);
+
+		const engine = new CueEngine(createMockDeps({ getSessions: () => sessions, onCueRun, onLog }));
+		try {
+			await engine.start();
+
+			// 1. Saved 'power-user' (max_chain_depth=12) allows depth 10 even with policyService === null.
+			engine.notifyAgentCompleted('s1', {
+				status: 'completed',
+				exitCode: 0,
+				durationMs: 10,
+				stdout: 'ok',
+				chainDepth: 10,
+			});
+			await vi.waitFor(() => expect(onCueRun).toHaveBeenCalledTimes(1));
+
+			// 2. Enterprise ceiling 'strict' (max_chain_depth=5) clamps saved 'power-user' down to 5.
+			setInstalledCueEnterprisePolicyProvider({
+				getStatus: () => ({
+					appliedRevision: 1,
+					connectivity: 'online',
+					management: 'managed',
+					admission: { possible: true },
+				}),
+				getInstalledCeiling: () => ({
+					policyRevision: 1,
+					maxPreset: 'strict',
+					rules: {},
+				}),
+			});
+			engine.notifyAgentCompleted('s1', {
+				status: 'completed',
+				exitCode: 0,
+				durationMs: 10,
+				stdout: 'ok',
+				chainDepth: 5,
+			});
+			expect(onCueRun).toHaveBeenCalledTimes(1);
+			expect(onLog).toHaveBeenCalledWith(
+				'error',
+				expect.stringContaining('Max chain depth (5) exceeded')
+			);
+		} finally {
+			engine.stop();
+			setInstalledCueEnterprisePolicyProvider(null);
+			setDesktopCuePolicyService(null);
+			loadSpy.mockRestore();
+			watchSpy.mockRestore();
+			if (prevUserData === undefined) {
+				delete process.env.MAESTRO_USER_DATA;
+			} else {
+				process.env.MAESTRO_USER_DATA = prevUserData;
+			}
+			fs.rmSync(userDataDir, { recursive: true, force: true });
+		}
+	});
+
+	it('guards CueEngine boundary preset read failures so run finalization and queue draining never abort', async () => {
+		const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-engine-preset-throw-'));
+		const prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
+
+		const sessions = [createMockSession({ id: 's1', name: 'Agent 1', projectRoot: '/tmp/throw' })];
+		const config: CueConfig = {
+			settings: { max_concurrent: 1, queue_size: 5 },
+			subscriptions: [
+				{
+					name: 'flaky-run',
+					event: 'cli.trigger',
+					enabled: true,
+					prompt: 'run',
+				},
+			],
+		};
+		const loadSpy = vi
+			.spyOn(yamlLoader, 'loadCueConfigDetailed')
+			.mockReturnValue({ ok: true, config, warnings: [] });
+		const watchSpy = vi.spyOn(yamlLoader, 'watchCueYaml').mockReturnValue(() => {});
+		const onLog = vi.fn();
+		let throwOnPreset = false;
+		let finishFirst!: () => void;
+		const completedRunIds: string[] = [];
+		const onCueRun = vi.fn(async (req) => {
+			if (completedRunIds.length === 0) {
+				await new Promise<void>((resolve) => {
+					finishFirst = resolve;
+				});
+			}
+			completedRunIds.push(req.runId);
+			return makeRunResult({ runId: req.runId, status: 'failed', exitCode: 1 });
+		});
+
+		const flakyPolicyService = {
+			getPreset: () => {
+				if (throwOnPreset) {
+					throw new Error('simulated corrupt settings store');
+				}
+				return {
+					preset: 'strict',
+					requestedPreset: 'strict',
+					enterpriseMaxPreset: 'power-user',
+					clamped: false,
+					config: getCueBoundaryPresetConfig('strict'),
+				};
+			},
+		} as unknown as CuePolicyService;
+		setDesktopCuePolicyService(flakyPolicyService);
+
+		const engine = new CueEngine(createMockDeps({ getSessions: () => sessions, onCueRun, onLog }));
+		try {
+			await engine.start();
+			expect(engine.triggerSubscription('flaky-run')).toBe(true);
+			expect(engine.triggerSubscription('flaky-run')).toBe(true);
+			await vi.waitFor(() => expect(onCueRun).toHaveBeenCalledTimes(1));
+
+			// Corrupt the preset store right before run 1 finishes: finalization must still
+			// log the fallback warning, complete activity bookkeeping, and drain queued run 2.
+			throwOnPreset = true;
+			finishFirst();
+			await vi.waitFor(() => expect(onCueRun).toHaveBeenCalledTimes(2));
+			await vi.waitFor(() => expect(engine.getActivityLog()).toHaveLength(2));
+			expect(onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('Failed to resolve boundary preset')
+			);
+		} finally {
+			engine.stop();
+			setDesktopCuePolicyService(null);
+			loadSpy.mockRestore();
+			watchSpy.mockRestore();
+			if (prevUserData === undefined) {
+				delete process.env.MAESTRO_USER_DATA;
+			} else {
+				process.env.MAESTRO_USER_DATA = prevUserData;
+			}
+			fs.rmSync(userDataDir, { recursive: true, force: true });
+		}
+	});
 });

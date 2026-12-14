@@ -257,28 +257,57 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 	// drag-feedback state; cleared by the source window on drag end.
 	const [isDropTarget, setIsDropTarget] = useState(false);
 
+	const hydrateInFlightRef = useRef<Promise<void> | null>(null);
+	const hydratePendingRef = useRef(false);
+	const mountedRef = useRef(true);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
+
 	/**
 	 * Pull this window's owned agents + active agent from the main-process
 	 * registry, plus the full window list (for cross-window ownership). Reused on
-	 * mount and (later Phase 2 task) when a `windows:sessionMoved` broadcast says
-	 * ownership changed.
+	 * mount and when a `windows:sessionMoved` broadcast says ownership changed.
+	 * Coalesces concurrent triggers into a single in-flight read plus at most one
+	 * trailing re-run if another broadcast arrived mid-flight.
 	 */
 	const hydrate = useCallback(async () => {
 		// Never hydrate on web-desktop: the registry describes Electron windows,
 		// and adopting its ownership map would scope (i.e. drop) agents here.
 		if (!windowScoped) return;
-		// Each call degrades to null independently so one failed invoke (e.g. a
-		// transient IPC error) can't kill the whole hydrate with an unhandled
-		// rejection - this runs behind `void hydrate()`.
-		const [state, allWindows] = await Promise.all([
-			window.maestro.windows.getState().catch(() => null),
-			window.maestro.windows.list().catch(() => null),
-		]);
-		if (!state) return;
-		// The primary window has no URL param, so adopt the registry's id for it.
-		setWindowId((prev) => prev ?? state.id);
-		setScope({ sessionIds: state.sessionIds, activeSessionId: state.activeSessionId });
-		setWindows(allWindows ?? []);
+		if (hydrateInFlightRef.current) {
+			hydratePendingRef.current = true;
+			return hydrateInFlightRef.current;
+		}
+		const run = (async () => {
+			try {
+				do {
+					hydratePendingRef.current = false;
+					// Each call degrades to null independently so one failed invoke (e.g. a
+					// transient IPC error) can't kill the whole hydrate with an unhandled
+					// rejection - this runs behind `void hydrate()`.
+					const [state, allWindows] = await Promise.all([
+						window.maestro.windows.getState().catch(() => null),
+						window.maestro.windows.list().catch(() => null),
+					]);
+					if (!mountedRef.current) return;
+					if (!state) continue;
+					// The primary window has no URL param, so adopt the registry's id for it.
+					setWindowId((prev) => prev ?? state.id);
+					setScope({ sessionIds: state.sessionIds, activeSessionId: state.activeSessionId });
+					setWindows(allWindows ?? []);
+				} while (hydratePendingRef.current && mountedRef.current);
+			} finally {
+				hydrateInFlightRef.current = null;
+				hydratePendingRef.current = false;
+			}
+		})();
+		hydrateInFlightRef.current = run;
+		return run;
 	}, [windowScoped]);
 
 	useEffect(() => {
@@ -557,11 +586,19 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 			if (!created) return { moved: false, error: 'Could not create a new window' };
 			// The new window already owns every member; these transfers strip each
 			// one from its previous owner (enforcing single-window-per-agent) and emit
-			// the moves so every window refreshes. Serialized in the registry's move
-			// queue.
+			// the move broadcast so every window refreshes. Batch into one IPC call
+			// when moving multiple sessions (with feature-check fallback for mocks).
+			const moves: Array<{ sessionId: string; fromWindowId: string }> = [];
 			for (let i = 0; i < units.length; i++) {
 				for (const id of units[i]) {
-					await window.maestro.windows.moveSession(id, sources[i] as string, created.id);
+					moves.push({ sessionId: id, fromWindowId: sources[i] as string });
+				}
+			}
+			if (moves.length > 1 && typeof window.maestro.windows.moveSessions === 'function') {
+				await window.maestro.windows.moveSessions(moves, created.id);
+			} else {
+				for (const move of moves) {
+					await window.maestro.windows.moveSession(move.sessionId, move.fromWindowId, created.id);
 				}
 			}
 			// No-op unless this window happened to own a member; the broadcast handles
@@ -587,14 +624,25 @@ export function WindowProvider({ children }: { children: ReactNode }) {
 			const blocked = blocksEmptyingPrimary(units.map(({ unit }) => unit[0]));
 			if (blocked) return { moved: false, error: blocked };
 			const movedIds: string[] = [];
+			const moves: Array<{ sessionId: string; fromWindowId: string }> = [];
 			for (const { unit, source } of units) {
 				for (const id of unit) {
+					moves.push({ sessionId: id, fromWindowId: source as string });
+				}
+			}
+			if (moves.length > 1 && typeof window.maestro.windows.moveSessions === 'function') {
+				const result = await window.maestro.windows.moveSessions(moves, targetWindowId);
+				if (result?.moved && Array.isArray(result.movedIds)) {
+					movedIds.push(...result.movedIds);
+				}
+			} else {
+				for (const move of moves) {
 					const result = await window.maestro.windows.moveSession(
-						id,
-						source as string,
+						move.sessionId,
+						move.fromWindowId,
 						targetWindowId
 					);
-					if (result?.moved) movedIds.push(id);
+					if (result?.moved) movedIds.push(move.sessionId);
 				}
 			}
 			// Only drop members from this window once the registry confirms a move,

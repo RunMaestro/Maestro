@@ -21,7 +21,7 @@ import type { Session, Theme } from '../types';
 import { formatSize, formatRelativeTime, formatNumber } from '../utils/formatters';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import { useLayerStack } from '../contexts/LayerStackContext';
+import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { DualPaneFileEditor, type DualPaneFileEditorItem } from './shared/DualPaneFileEditor';
 import { Modal, ModalFooter } from './ui/Modal';
@@ -209,7 +209,6 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	/** Move keyboard focus back to the file list (see `listFocusToken`). */
 	const focusList = useCallback(() => setListFocusToken((t) => t + 1), []);
 
-	const layerIdRef = useRef<string>();
 	/**
 	 * Escape is a LADDER, climbed one rung per press, never skipping to close.
 	 *
@@ -226,8 +225,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 	 * a registered surface - and without this ladder the whole pane would close
 	 * while the user was only trying to leave the filter box.
 	 */
-	const onEscapeRef = useRef<() => void>(() => {});
-	onEscapeRef.current = () => {
+	const handleEscape = useCallback(() => {
 		// `visibleNamesRef` guards the hand-off: a filter that matched nothing has
 		// no row to focus, so blurring would drop focus on <body> and the arrows
 		// the user just reached for would do nothing. In that case fall through
@@ -242,7 +240,7 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 			return;
 		}
 		onClose();
-	};
+	}, [filterQuery, focusList, onClose]);
 
 	/**
 	 * Jump to the filter box: Cmd/Ctrl+F, or bare `/`.
@@ -320,23 +318,12 @@ export function MemoryViewer({ theme, activeSession, onClose }: MemoryViewerProp
 		}
 	}, [viewMode, createModalOpen, focusList]);
 
-	const { registerLayer, unregisterLayer } = useLayerStack();
-
 	// Register as a modal layer so Escape closes us at the right priority.
-	useEffect(() => {
-		layerIdRef.current = registerLayer({
-			type: 'modal',
-			priority: MODAL_PRIORITIES.AGENT_SESSIONS,
-			blocksLowerLayers: true,
-			capturesFocus: false,
-			focusTrap: 'lenient',
-			ariaLabel: 'Project Memory Viewer',
-			onEscape: () => onEscapeRef.current(),
-		});
-		return () => {
-			if (layerIdRef.current) unregisterLayer(layerIdRef.current);
-		};
-	}, [registerLayer, unregisterLayer]);
+	useModalLayer(MODAL_PRIORITIES.AGENT_SESSIONS, 'Project Memory Viewer', handleEscape, {
+		blocksLowerLayers: true,
+		capturesFocus: false,
+		focusTrap: 'lenient',
+	});
 
 	// Auto-dismiss success message
 	useEffect(() => {

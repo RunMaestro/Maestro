@@ -5,13 +5,15 @@ import type {
 	MutableRefObject,
 	SetStateAction,
 } from 'react';
-import { Brain } from 'lucide-react';
 import type { Theme } from '../../../../../types';
 import { READY_CONFIDENCE_THRESHOLD } from '../../../services/wizardPrompts';
 import type { WizardMessage } from '../../../WizardContext';
 import { formatShortcutKeys } from '../../../../../utils/shortcutFormatter';
 import { isImeComposing } from '../../../../../utils/ime';
-import { useAutosizeTextarea } from '../../../../../hooks/ui/useAutosizeTextarea';
+import {
+	WizardAutoResizeTextarea,
+	WizardThinkingToggle,
+} from '../../../shared/WizardComposerControls';
 
 const MAX_TEXTAREA_HEIGHT = 120;
 
@@ -38,15 +40,6 @@ export function ConversationInputPanel({
 	setShowThinking: Dispatch<SetStateAction<boolean>>;
 	onSendMessage: () => void;
 }): JSX.Element {
-	// Grow the composer with its content and keep the caret visible once it is
-	// tall enough to scroll (a bare height='auto' toggle scrolls back to the top
-	// on every keystroke, which clips the line being typed).
-	useAutosizeTextarea({
-		textareaRef: inputRef,
-		value: inputValue,
-		maxHeight: MAX_TEXTAREA_HEIGHT,
-	});
-
 	const canSend = !!inputValue.trim() && !isConversationLoading;
 	const lastMessage = conversationHistory[conversationHistory.length - 1];
 	const shouldShowYourTurn =
@@ -84,20 +77,19 @@ export function ConversationInputPanel({
 			)}
 			<div className="flex gap-3">
 				<div className="flex-1 relative flex items-center">
-					<textarea
-						ref={inputRef}
+					<WizardAutoResizeTextarea
+						textareaRef={inputRef}
 						value={inputValue}
-						onChange={(e) => setInputValue(e.target.value)}
+						onValueChange={setInputValue}
+						maxHeight={MAX_TEXTAREA_HEIGHT}
 						onKeyDown={handleTextareaKeyDown}
 						placeholder="Describe your project..."
 						disabled={isConversationLoading}
-						rows={1}
 						className="w-full px-4 py-3 rounded-lg border resize-none outline-none transition-all"
 						style={{
 							backgroundColor: theme.colors.bgMain,
 							borderColor: theme.colors.border,
 							color: theme.colors.textMain,
-							maxHeight: `${MAX_TEXTAREA_HEIGHT}px`,
 							lineHeight: '1.5',
 							minHeight: '48px',
 						}}
@@ -145,23 +137,18 @@ export function ConversationInputPanel({
 					>
 						{formatShortcutKeys(['Meta', 'Shift', 'k'])}
 					</kbd>
-					<button
-						onClick={() => setShowThinking(!showThinking)}
-						className={`flex items-center gap-1 px-2 py-1 rounded hover:bg-white/5 transition-opacity focus:outline-none focus:ring-2 focus:ring-offset-1 ${
-							showThinking ? 'opacity-100' : 'opacity-50 hover:opacity-100'
-						}`}
-						title={showThinking ? 'Hide AI thinking (show filler messages)' : 'Show AI thinking'}
+					<WizardThinkingToggle
+						theme={theme}
+						showThinking={showThinking}
+						onToggle={() => setShowThinking(!showThinking)}
+						className="focus:outline-none focus:ring-2 focus:ring-offset-1"
 						style={
 							{
-								color: showThinking ? theme.colors.accent : theme.colors.textDim,
 								'--tw-ring-color': theme.colors.accent,
 								'--tw-ring-offset-color': theme.colors.bgSidebar,
 							} as CSSProperties
 						}
-					>
-						<Brain className="w-3 h-3" />
-						<span>Thinking</span>
-					</button>
+					/>
 				</span>
 				<span className="text-xs flex items-center gap-1" style={{ color: theme.colors.textDim }}>
 					<kbd

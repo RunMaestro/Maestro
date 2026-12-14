@@ -31,8 +31,10 @@ import {
 	IMAGE_REF_PREFIX,
 } from '../../main/storage/session-image-store';
 import { fileTimestampSlug, formatSize, formatRelativeTime } from '../../shared/formatters';
+import { errorText } from '../../shared/serializeError';
 import { nudgeFileTreeForPaths } from '../services/file-tree-refresh';
-import { ExitCode, exitWith } from '../exit-codes';
+import { emitCodedError } from '../services/session-command';
+import { ExitCode } from '../exit-codes';
 
 export interface ImageListOptions {
 	agent?: string;
@@ -77,9 +79,10 @@ interface ImageBearingTab {
 }
 
 function emitError(error: string, code: string, json?: boolean): never {
-	if (json) console.log(JSON.stringify({ success: false, error, code }, null, 2));
-	else console.error(`Error: ${error}`);
-	return exitWith(code === 'INVALID_USAGE' ? ExitCode.InvalidUsage : ExitCode.GeneralError);
+	return emitCodedError(error, code, {
+		json: Boolean(json),
+		exitCode: code === 'INVALID_USAGE' ? ExitCode.InvalidUsage : ExitCode.GeneralError,
+	});
 }
 
 /** Short, single-line preview of the message an image was attached to. */
@@ -152,11 +155,7 @@ function resolveScope(
 		try {
 			agentId = resolveAgentId(options.agent);
 		} catch (error) {
-			emitError(
-				error instanceof Error ? error.message : String(error),
-				'AGENT_NOT_FOUND',
-				options.json
-			);
+			emitError(errorText(error), 'AGENT_NOT_FOUND', options.json);
 		}
 	}
 	const tabId = options.tab?.trim() || undefined;
@@ -401,7 +400,7 @@ export async function imageSave(
 			});
 		}
 	} catch (error) {
-		emitError(error instanceof Error ? error.message : String(error), 'WRITE_FAILED', options.json);
+		emitError(errorText(error), 'WRITE_FAILED', options.json);
 	}
 
 	// A file just appeared in somebody's workspace. The Files panel refreshes on

@@ -25,6 +25,8 @@ The `window.maestro` API exposes the following namespaces:
 - `shell` - OS shell integration: openExternal, openPath, trashItem, showItemInFolder, clipboard image read/write, and `capturePage(rect?)`. `capturePage` screenshots the CALLING window as a PNG data URL (`window:capturePage` shoots `event.sender`, so a surface opened in a second window captures itself); pass a viewport-relative CSS-pixel rect to narrow the shot to one region, omit it for the whole page. Resolves null when there is nothing to capture.
 - `logger` - System logging
 
+`process.onModelReported(callback)` receives `(processSessionId, modelId)` from `process:model-reported`. This display-only push carries provider-reported model metadata from init, assistant, or usage events, including events with no token metrics. It is separate from `process:usage` so a model report cannot create token spend or a Context Timeline point. The normal safe-send broadcast and browser event allowlist carry it to desktop and web-desktop clients.
+
 ## Agent & Provider Sessions
 
 - `agents` - Detect, get, config, refresh, custom paths, getCapabilities
@@ -60,7 +62,7 @@ The `window.maestro` API exposes the following namespaces:
 - `webserver` - getUrl, getConnectedClients
 - `tunnel` - Cloudflare tunnel: isCloudflaredInstalled, start, stop, getStatus
 - `webLogin` - Web Login accounts: listUsers, createUser, setPassword, setDisplayName, setDisabled, deleteUser
-- `federation` - Mirror of Federation peers (desktop-only, memory only): status, peers, snapshot, transcript, reconnect, act (send, Stop, new tab, rename and star a tab on a mirrored agent; never queued), lift (Move to Host: `maestro-cli lift` for a local SSH agent, `dryRun` for the plan; the pointer comes back through the window's `remote:updateSessionConfig`), onEvent (`federation:event`), onReset (`federation:reset`). No service, and `status()` reads `{ enabled: false }`, while the Encore Feature is off
+- `federation` - Mirror of Federation peers (desktop-only, memory only): status, peers, snapshot, transcript, reconnect, act (send, Stop, new tab, rename and star a tab on a mirrored agent; never queued), lift (Move to Host: `maestro-cli lift` for a local SSH agent, `dryRun` for the plan; the pointer comes back through the window's `remote:updateSessionConfig`), onEvent (`federation:event`), onReset (`federation:reset`). No service, and `status()` reads `{ enabled: false }`, while hosted agents are off (`federationHostedAgents`, off by default), and after quit stops it (Federation has no Encore gate)
 
 ## Automation
 

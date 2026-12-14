@@ -38,6 +38,41 @@ function parseLength(value: string | null): number | null {
 }
 
 /**
+ * Stretch every rect that painted the whole declared canvas so it paints the
+ * grown one too. xychart draws a `rect.background` exactly the size of its
+ * viewBox; when an author gives it a colour and a long title widens the box,
+ * the new strip is left unpainted, and white title text on it vanishes against
+ * a light page.
+ */
+function stretchCanvasBackgrounds(
+	svg: SVGSVGElement,
+	declared: { x: number; y: number; width: number; height: number },
+	minX: number,
+	minY: number,
+	width: number,
+	height: number
+): void {
+	const near = (value: string | null, expected: number) => {
+		const parsed = value === null ? 0 : parseLength(value);
+		return parsed !== null && Math.abs(parsed - expected) <= OVERFLOW_TOLERANCE;
+	};
+	for (const rect of Array.from(svg.querySelectorAll('rect'))) {
+		if (
+			!near(rect.getAttribute('x'), declared.x) ||
+			!near(rect.getAttribute('y'), declared.y) ||
+			!near(rect.getAttribute('width'), declared.width) ||
+			!near(rect.getAttribute('height'), declared.height)
+		) {
+			continue;
+		}
+		rect.setAttribute('x', String(minX));
+		rect.setAttribute('y', String(minY));
+		rect.setAttribute('width', String(width));
+		rect.setAttribute('height', String(height));
+	}
+}
+
+/**
  * Expand `svg`'s viewBox to cover its actual content bounds.
  *
  * Must run after the element is in the document: `getBBox()` needs a layout.
@@ -87,6 +122,7 @@ export function expandSvgViewBoxToContent(
 	if (width <= vw + OVERFLOW_TOLERANCE && height <= vh + OVERFLOW_TOLERANCE) return false;
 
 	svg.setAttribute('viewBox', `${minX} ${minY} ${width} ${height}`);
+	stretchCanvasBackgrounds(svg, { x: vx, y: vy, width: vw, height: vh }, minX, minY, width, height);
 
 	// Scale the rendered size by the larger growth factor so the diagram keeps
 	// its original on-screen scale instead of shrinking to fit the wider box.

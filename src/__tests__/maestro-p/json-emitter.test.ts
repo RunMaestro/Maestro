@@ -91,6 +91,23 @@ describe('JsonEmitter', () => {
 			]);
 		});
 
+		it('names the resumed session on init and result when the run followed a copy of it', () => {
+			const emitter = new JsonEmitter();
+			emitter.setCopiedFromSessionId('resumed-id');
+			emitter.emitInit({ sessionId: 'copy-id', model: null, cwd: '/cwd' });
+			emitter.emitResult({ sessionId: 'copy-id', durationMs: 5, isError: false });
+
+			const events = parseEmissions() as Array<Record<string, unknown>>;
+			expect(events[0]).toMatchObject({
+				session_id: 'copy-id',
+				copied_from_session_id: 'resumed-id',
+			});
+			expect(events[1]).toMatchObject({
+				session_id: 'copy-id',
+				copied_from_session_id: 'resumed-id',
+			});
+		});
+
 		it('writes model as null when the caller does not know it yet', () => {
 			const emitter = new JsonEmitter();
 			emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });
@@ -399,6 +416,56 @@ describe('JsonEmitter', () => {
 
 			const events = parseEmissions() as Array<Record<string, unknown>>;
 			expect(events[1]).toHaveProperty('total_cost_usd', 0);
+		});
+
+		describe('harness_rules_serial', () => {
+			it('is absent when setHarnessRulesSerial was never called', () => {
+				const emitter = new JsonEmitter();
+				emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });
+				emitter.emitResult({
+					sessionId: 'abc',
+					durationMs: 100,
+					isError: true,
+					error: 'tui_exited',
+				});
+
+				const events = parseEmissions() as Array<Record<string, unknown>>;
+				expect(events[1]).not.toHaveProperty('harness_rules_serial');
+			});
+
+			it('carries the serial of the pack the run answered dialogs with', () => {
+				const emitter = new JsonEmitter();
+				emitter.setHarnessRulesSerial(12);
+				emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });
+				emitter.emitResult({ sessionId: 'abc', durationMs: 100, isError: false });
+
+				const events = parseEmissions() as Array<Record<string, unknown>>;
+				expect(events[1]).toHaveProperty('harness_rules_serial', 12);
+			});
+
+			it('carries null when the run answered with the built-ins alone', () => {
+				const emitter = new JsonEmitter();
+				emitter.setHarnessRulesSerial(null);
+				emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });
+				emitter.emitResult({
+					sessionId: 'abc',
+					durationMs: 100,
+					isError: true,
+					error: 'ready_timeout',
+				});
+
+				const events = parseEmissions() as Array<Record<string, unknown>>;
+				expect(events[1]).toHaveProperty('harness_rules_serial', null);
+			});
+
+			it('never appears on the init envelope', () => {
+				const emitter = new JsonEmitter();
+				emitter.setHarnessRulesSerial(12);
+				emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });
+
+				const events = parseEmissions() as Array<Record<string, unknown>>;
+				expect(events[0]).not.toHaveProperty('harness_rules_serial');
+			});
 		});
 	});
 

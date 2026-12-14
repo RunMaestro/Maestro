@@ -1,38 +1,34 @@
 import { ChevronDown } from 'lucide-react';
-import type { Theme } from '../../../../../types';
-import type { StatsTimeRange, WakatimeSettingsState } from '../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useWakatimeSettingsState } from '../hooks';
+import type { StatsTimeRange } from '../types';
 import { WakatimeSettings } from './WakatimeSettings';
 // The dashboard's own range labels, so the default offered here reads exactly
 // like the dropdown it pre-selects.
 import { TIME_RANGE_OPTIONS } from '../../../../UsageDashboard/UsageDashboardModal/constants';
 
-interface UsageStatsSectionProps {
-	theme: Theme;
-	defaultStatsTimeRange: StatsTimeRange;
-	setDefaultStatsTimeRange: (range: StatsTimeRange) => void;
-	wakatimeEnabled: boolean;
-	setWakatimeEnabled: (enabled: boolean) => void;
-	wakatimeApiKey: string;
-	wakatimeDetailedTracking: boolean;
-	setWakatimeDetailedTracking: (enabled: boolean) => void;
-	wakatimeState: WakatimeSettingsState;
-}
-
 /**
  * Usage & Stats config BODY (extension detail pane, Settings tab). Chromeless:
  * the detail-pane header carries the title/state/enable toggle.
  */
-export function UsageStatsSection({
-	theme,
-	defaultStatsTimeRange,
-	setDefaultStatsTimeRange,
-	wakatimeEnabled,
-	setWakatimeEnabled,
-	wakatimeApiKey,
-	wakatimeDetailedTracking,
-	setWakatimeDetailedTracking,
-	wakatimeState,
-}: UsageStatsSectionProps) {
+export function UsageStatsSection({ theme, isOpen }: SettingsSectionProps) {
+	const {
+		defaultStatsTimeRange,
+		setDefaultStatsTimeRange,
+		wakatimeEnabled,
+		setWakatimeEnabled,
+		wakatimeApiKey,
+		setWakatimeApiKey,
+		wakatimeDetailedTracking,
+		setWakatimeDetailedTracking,
+	} = useSettingsValues();
+	const wakatimeState = useWakatimeSettingsState({
+		isOpen,
+		wakatimeEnabled,
+		wakatimeApiKey,
+		setWakatimeApiKey,
+	});
 	return (
 		<div data-setting-id="encore-usage-stats" className="space-y-3">
 			<div className="flex items-center justify-between">

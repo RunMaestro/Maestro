@@ -44,8 +44,8 @@ export interface OpenSqliteDatabase {
 	 * path that now names a different file (a rebuilt fixture, a restored
 	 * backup) needs a fresh connection; edits to the same file do not.
 	 */
-	dev: number;
-	ino: number;
+	dev: bigint;
+	ino: bigint;
 	/**
 	 * Run when the connection is released (closed or reaped), before it
 	 * closes. Work that outlives a call (an integrity check or a query run in
@@ -75,7 +75,7 @@ export async function openSqliteDatabase(filePath: string): Promise<SqliteDataba
 	if (!(await isSqliteDatabaseFile(filePath))) {
 		throw new Error(`Not a SQLite database: ${filePath}`);
 	}
-	const stat = await fs.stat(filePath);
+	const stat = await fs.stat(filePath, { bigint: true });
 	if (!stat.isFile()) throw new Error(`Not a file: ${filePath}`);
 
 	const alreadyOpen = openDatabases.find(
@@ -96,7 +96,7 @@ export async function openSqliteDatabase(filePath: string): Promise<SqliteDataba
 	const info: SqliteDatabaseInfo = {
 		handle: id,
 		displayPath: filePath,
-		fileBytes: stat.size,
+		fileBytes: Number(stat.size),
 	};
 	openDatabases.add(id, {
 		id,

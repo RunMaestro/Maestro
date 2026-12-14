@@ -18,6 +18,8 @@
  * Search matches the SUMMARY only, or every digest would match the model's name.
  */
 
+import { collapseWhitespace } from '../stringUtils';
+
 /** A digest body split into its header and the writer's answer. */
 export interface DigestBodyParts {
 	/** The `Segment: ...` / `From ...` provenance line, without markdown, or null. */
@@ -71,4 +73,76 @@ export function splitDigestBody(body: string): DigestBodyParts {
 		i++;
 	}
 	return { provenance, ...splitSources(lines.slice(i).join('\n').trim()) };
+}
+
+/** A digest summary split into what a timeline row shows up front and what it folds. */
+export interface DigestSummaryParts {
+	/** The `**title**` line the format asks for, without the asterisks, or null. */
+	title: string | null;
+	/** The one-sentence paragraph after the title, or null. */
+	lead: string | null;
+	/** Everything after the lead (Threads, Open items, Context to keep): markdown, untrusted. */
+	details: string;
+}
+
+const TITLE_LINE_RE = /^\*\*(.+?)\*\*$/;
+
+/**
+ * Split a digest summary (`splitDigestBody().summary`) into its title, lead
+ * sentence, and the sections below them (`digestFormatInstructions()` is the
+ * shape). A summary whose first line is not a bold title comes back whole as
+ * `details`, so a writer that ignored the format still shows everything.
+ */
+export function splitDigestSummary(summary: string): DigestSummaryParts {
+	const paragraphs = summary
+		.replace(/\r\n/g, '\n')
+		.trim()
+		.split(/\n\s*\n/);
+	const title = TITLE_LINE_RE.exec(paragraphs[0]?.trim() ?? '')?.[1].trim();
+	if (!title) return { title: null, lead: null, details: summary.trim() };
+	const next = paragraphs[1]?.trim() ?? '';
+	const hasLead = next !== '' && !/^(#|[-*+] |\d+\. )/.test(next);
+	return {
+		title,
+		lead: hasLead ? next.replace(/\s*\n\s*/g, ' ') : null,
+		details: paragraphs
+			.slice(hasLead ? 2 : 1)
+			.join('\n\n')
+			.trim(),
+	};
+}
+
+/** Share of a digest's bullets found word for word in the previous digest that marks a copy. */
+const REPEAT_BULLET_SHARE = 0.6;
+
+function normalizedBullets(details: string): string[] {
+	return details
+		.split('\n')
+		.map((line) => collapseWhitespace(line).toLowerCase())
+		.filter((line) => /^[-*+] /.test(line) && line.slice(2) !== 'none seen.');
+}
+
+/**
+ * Whether a new digest restates the previous one instead of describing its
+ * own window. A small model handed the previous digest "for continuity" on a
+ * window with little activity copies it: the same lead sentence, the same
+ * bullets. Thread names and titles may repeat when the work continues, so
+ * those alone are not a copy. Both arguments are summaries
+ * (`splitDigestBody().summary`), not whole files.
+ */
+export function digestRepeatsPrevious(previousSummary: string, nextSummary: string): boolean {
+	const prev = splitDigestSummary(previousSummary);
+	const next = splitDigestSummary(nextSummary);
+	if (prev.lead && next.lead) {
+		if (
+			collapseWhitespace(prev.lead).toLowerCase() === collapseWhitespace(next.lead).toLowerCase()
+		) {
+			return true;
+		}
+	}
+	const nextBullets = normalizedBullets(next.details);
+	if (nextBullets.length < 2) return false;
+	const previous = new Set(normalizedBullets(prev.details));
+	const copied = nextBullets.filter((bullet) => previous.has(bullet)).length;
+	return copied / nextBullets.length >= REPEAT_BULLET_SHARE;
 }

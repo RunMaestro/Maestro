@@ -134,6 +134,9 @@ describe('describeQuickChatNextTarget', () => {
 			describeQuickChatNextTarget({ kind: 'tab', tabId: 't1', name: 'Build', chosen: true })
 		).toBe('tab "Build" (t1), chosen');
 		expect(describeQuickChatNextTarget({ kind: 'auto' })).toMatch(/^any tab/);
+		expect(describeQuickChatNextTarget({ kind: 'daily', name: 'Quick Chat 2026-12-09' })).toBe(
+			`today's tab "Quick Chat 2026-12-09"`
+		);
 	});
 });
 

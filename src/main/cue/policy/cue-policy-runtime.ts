@@ -19,12 +19,7 @@ import {
 } from '../../../shared/cue/policy-contracts';
 import { DEFAULT_CUE_BOUNDARY_PRESET } from '../../../shared/cue/policy-registry';
 import { resolveUserDataDir } from '../../../shared/userDataDir';
-import {
-	getCueDbHandle,
-	initCueDb,
-	listSusFactorBlocksFiltered,
-	type CueSusFactorBlock,
-} from '../cue-db';
+import type { CueSusFactorBlock } from '../cue-db';
 import {
 	readInstalledCueEnterpriseCeiling,
 	type ResolvedCueEnterpriseCeiling,
@@ -44,6 +39,18 @@ import { CuePolicyService, type CuePresetStore } from './cue-policy-service';
 import type { CueEscalationGate } from './cue-escalation-gate';
 
 export const CUE_BOUNDARY_PRESET_SETTING_KEY = 'cueBoundaryPreset';
+
+type CueDbModule = typeof import('../cue-db');
+let cueDbModulePromise: Promise<CueDbModule> | null = null;
+function loadCueDb(): Promise<CueDbModule> {
+	if (!cueDbModulePromise) {
+		cueDbModulePromise = import('../cue-db').catch((err) => {
+			cueDbModulePromise = null;
+			throw err;
+		});
+	}
+	return cueDbModulePromise;
+}
 
 export interface CueEscalationApproveInput {
 	escalationId: string;
@@ -250,20 +257,26 @@ export async function createCuePolicyServiceForDataDir(
 	const baseDir = path.join(dataDir, 'policy-receipts');
 	const cueDbPath = path.join(dataDir, 'cue.db');
 
-	if (options.initCueDb && !getCueDbHandle()) {
-		initCueDb(undefined, cueDbPath);
-	}
-
 	let boundGetDb: () => Database.Database | null;
 	if (options.getDb) {
+		if (options.initCueDb) {
+			const cueDb = await loadCueDb();
+			if (!cueDb.getCueDbHandle()) {
+				cueDb.initCueDb(undefined, cueDbPath);
+			}
+		}
 		boundGetDb = options.getDb;
 	} else {
-		const existingGlobal = getCueDbHandle();
+		const cueDb = await loadCueDb();
+		if (options.initCueDb && !cueDb.getCueDbHandle()) {
+			cueDb.initCueDb(undefined, cueDbPath);
+		}
+		const existingGlobal = cueDb.getCueDbHandle();
 		if (existingGlobal) {
 			assertDbMatchesRequestedPath(existingGlobal, cueDbPath, dataDir);
 		}
 		boundGetDb = () => {
-			const handle = getCueDbHandle();
+			const handle = cueDb.getCueDbHandle();
 			if (!handle) return null;
 			assertDbMatchesRequestedPath(handle, cueDbPath, dataDir);
 			return handle;
@@ -359,6 +372,7 @@ export function createDefaultSusFactorAdapter(
 	return {
 		async listBlocks(filter: CueSusFactorListFilter = {}): Promise<CueSusFactorBlock[]> {
 			const limit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 50)));
+			const { listSusFactorBlocksFiltered } = await loadCueDb();
 			return listSusFactorBlocksFiltered({
 				sessionId: filter.sessionId,
 				subscriptionId: filter.subscriptionId,

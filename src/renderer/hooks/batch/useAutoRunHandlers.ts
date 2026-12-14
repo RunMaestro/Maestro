@@ -1,6 +1,12 @@
 import { useCallback, useRef, useEffect } from 'react';
 import type { Session, BatchRunConfig } from '../../types';
-import { useSessionStore, selectActiveSession, selectSessionById } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	selectActiveSession,
+	selectSessionById,
+	mapSessionById,
+	type SessionUpdater,
+} from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { resolveAutoRunDispatchTarget } from '../../services/autoRunDispatchTarget';
 import { countMarkdownTasks } from './batchUtils';
@@ -117,6 +123,13 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		startBatchRun,
 	} = deps;
 
+	const patchSession = useCallback(
+		(sessionId: string, updater: SessionUpdater) => {
+			setSessions((prev) => mapSessionById(prev, sessionId, updater));
+		},
+		[setSessions]
+	);
+
 	// Handler for auto run folder selection from setup modal
 	// `sessionId` binds the folder to the agent that asked for it. A caller that awaited a picker
 	// passes it, because the active agent can change while the picker is open. Without it the
@@ -161,38 +174,25 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 						firstFileContent = contentResult.content || '';
 					}
 				}
-				// Update session with folder, file, AND content (atomically)
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === target.id
-							? {
-									...s,
-									autoRunFolderPath: folderPath,
-									autoRunSelectedFile: firstFile,
-									autoRunContent: firstFileContent,
-									autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-								}
-							: s
-					)
-				);
+				patchSession(target.id, (s) => ({
+					...s,
+					autoRunFolderPath: folderPath,
+					autoRunSelectedFile: firstFile,
+					autoRunContent: firstFileContent,
+					autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+				}));
 			} else {
 				if (isShown()) {
 					setAutoRunDocumentList([]);
 					setAutoRunDocumentTree([]);
 				}
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === target.id
-							? {
-									...s,
-									autoRunFolderPath: folderPath,
-									autoRunSelectedFile: undefined,
-									autoRunContent: '',
-									autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-								}
-							: s
-					)
-				);
+				patchSession(target.id, (s) => ({
+					...s,
+					autoRunFolderPath: folderPath,
+					autoRunSelectedFile: undefined,
+					autoRunContent: '',
+					autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+				}));
 			}
 			if (!isShown()) return;
 			setAutoRunSetupModalOpen(false);
@@ -202,7 +202,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			setActiveFocus('right');
 		},
 		[
-			setSessions,
+			patchSession,
 			setAutoRunDocumentList,
 			setAutoRunDocumentTree,
 			setAutoRunSetupModalOpen,
@@ -387,11 +387,9 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		async (content: string) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) return;
-			setSessions((prev) =>
-				prev.map((s) => (s.id === activeSession.id ? { ...s, autoRunContent: content } : s))
-			);
+			patchSession(activeSession.id, { autoRunContent: content });
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run mode change handler
@@ -399,11 +397,9 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		(mode: 'edit' | 'preview') => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) return;
-			setSessions((prev) =>
-				prev.map((s) => (s.id === activeSession.id ? { ...s, autoRunMode: mode } : s))
-			);
+			patchSession(activeSession.id, { autoRunMode: mode });
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run state change handler (scroll/cursor positions)
@@ -416,21 +412,14 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 		}) => {
 			const activeSession = selectActiveSession(useSessionStore.getState());
 			if (!activeSession) return;
-			setSessions((prev) =>
-				prev.map((s) =>
-					s.id === activeSession.id
-						? {
-								...s,
-								autoRunMode: state.mode,
-								autoRunCursorPosition: state.cursorPosition,
-								autoRunEditScrollPos: state.editScrollPos,
-								autoRunPreviewScrollPos: state.previewScrollPos,
-							}
-						: s
-				)
-			);
+			patchSession(activeSession.id, {
+				autoRunMode: state.mode,
+				autoRunCursorPosition: state.cursorPosition,
+				autoRunEditScrollPos: state.editScrollPos,
+				autoRunPreviewScrollPos: state.previewScrollPos,
+			});
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run document selection handler
@@ -441,7 +430,6 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			if (!activeSession?.autoRunFolderPath) return;
 
 			const sshRemoteId = getSessionSshRemoteId(activeSession);
-			// Load new document content
 			const result = await window.maestro.autorun.readDoc(
 				activeSession.autoRunFolderPath,
 				filename + '.md',
@@ -449,22 +437,14 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			);
 			const newContent = result.success ? result.content || '' : '';
 
-			// Update both selectedFile and content atomically in session state
-			// This prevents any race conditions or mismatched file/content
-			setSessions((prev) =>
-				prev.map((s) =>
-					s.id === activeSession.id
-						? {
-								...s,
-								autoRunSelectedFile: filename,
-								autoRunContent: newContent,
-								autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-							}
-						: s
-				)
-			);
+			patchSession(activeSession.id, (s) => ({
+				...s,
+				autoRunSelectedFile: filename,
+				autoRunContent: newContent,
+				autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+			}));
 		},
-		[setSessions]
+		[patchSession]
 	);
 
 	// Auto Run refresh handler - reload document list and show flash notification
@@ -591,20 +571,13 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 						setAutoRunDocumentTree(listResult.tree || []);
 					}
 
-					// Select the new document, set content, and switch to edit mode (atomically)
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === activeSession.id
-								? {
-										...s,
-										autoRunSelectedFile: filename,
-										autoRunContent: '',
-										autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
-										autoRunMode: 'edit',
-									}
-								: s
-						)
-					);
+					patchSession(activeSession.id, (s) => ({
+						...s,
+						autoRunSelectedFile: filename,
+						autoRunContent: '',
+						autoRunContentVersion: (s.autoRunContentVersion || 0) + 1,
+						autoRunMode: 'edit',
+					}));
 
 					return true;
 				}
@@ -614,7 +587,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				return false;
 			}
 		},
-		[setSessions, setAutoRunDocumentList, setAutoRunDocumentTree]
+		[patchSession, setAutoRunDocumentList, setAutoRunDocumentTree]
 	);
 
 	return {

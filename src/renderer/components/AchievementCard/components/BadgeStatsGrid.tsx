@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { Clock, Radio, Trophy, Zap } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { useSettingsStore } from '../../../stores/settingsStore';
+import type { AchievementCardVariant } from '../types';
+import { THEATRE_COLORS } from '../../../utils/theatrePalette';
 
 interface BadgeStatsGridProps {
 	theme: Theme;
@@ -13,6 +15,7 @@ interface BadgeStatsGridProps {
 	hasCueTime: boolean;
 	longestRunFormatted: string;
 	totalRuns: number;
+	variant?: AchievementCardVariant;
 }
 
 interface StatTileProps {
@@ -22,9 +25,30 @@ interface StatTileProps {
 	label: string;
 	/** Native tooltip for tiles that need a word of explanation */
 	title?: string;
+	/** The theatre tile: a gilt top edge, a larger figure, no icon. */
+	theatre?: boolean;
 }
 
-function StatTile({ theme, icon, value, label, title }: StatTileProps) {
+function StatTile({ theme, icon, value, label, title, theatre }: StatTileProps) {
+	if (theatre) {
+		return (
+			<div
+				className="text-center px-2 py-1.5 rounded-md"
+				style={{
+					backgroundColor: theme.colors.bgMain,
+					borderTop: `2px solid ${THEATRE_COLORS.gold}`,
+				}}
+				title={title}
+			>
+				<div className="text-sm font-mono font-bold" style={{ color: theme.colors.textMain }}>
+					{value}
+				</div>
+				<div className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+					{label}
+				</div>
+			</div>
+		);
+	}
 	return (
 		<div
 			className="text-center p-2 rounded"
@@ -51,7 +75,9 @@ export function BadgeStatsGrid({
 	hasCueTime,
 	longestRunFormatted,
 	totalRuns,
+	variant = 'standard',
 }: BadgeStatsGridProps) {
+	const theatre = variant === 'theatre';
 	// Fixed 4 columns rather than a `lg:` breakpoint: Tailwind breakpoints key off
 	// the viewport, not this card's container, so a breakpoint here would reflow
 	// the tiles on window resize while the card itself stayed the same width.
@@ -62,8 +88,11 @@ export function BadgeStatsGrid({
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
 	const showCueTime = maestroCueEnabled || hasCueTime;
 	return (
-		<div className={`grid ${showCueTime ? 'grid-cols-4' : 'grid-cols-3'} gap-2 mb-4`}>
+		<div
+			className={`grid ${showCueTime ? 'grid-cols-4' : 'grid-cols-3'} gap-2 ${theatre ? '' : 'mb-3'}`}
+		>
 			<StatTile
+				theatre={theatre}
 				theme={theme}
 				icon={<Clock className="w-3 h-3" style={{ color: theme.colors.textDim }} />}
 				value={cumulativeTimeFormatted}
@@ -75,6 +104,7 @@ export function BadgeStatsGrid({
 
 			{showCueTime && (
 				<StatTile
+					theatre={theatre}
 					theme={theme}
 					icon={<Radio className="w-3 h-3" style={{ color: theme.colors.accent }} />}
 					value={cueTimeFormatted}
@@ -84,6 +114,7 @@ export function BadgeStatsGrid({
 			)}
 
 			<StatTile
+				theatre={theatre}
 				theme={theme}
 				icon={<Trophy className="w-3 h-3" style={{ color: '#FFD700' }} />}
 				value={longestRunFormatted}
@@ -91,6 +122,7 @@ export function BadgeStatsGrid({
 			/>
 
 			<StatTile
+				theatre={theatre}
 				theme={theme}
 				icon={<Zap className="w-3 h-3" style={{ color: theme.colors.accent }} />}
 				value={String(totalRuns)}

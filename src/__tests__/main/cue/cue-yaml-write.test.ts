@@ -9,8 +9,12 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { spawnSync } from 'child_process';
 import {
+	CueYamlLockBusyError,
 	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	lockedCueYamlWriteSync,
 	writeCueYamlAtomicSync,
 } from '../../../main/cue/cue-yaml-write';
 import { withCueYamlLock, withCueYamlLocks } from '../../../main/cue/config/cue-yaml-lock';
@@ -266,5 +270,98 @@ describe('withCueYamlLock', () => {
 			setTimeoutSpy.mockRestore();
 			fs.rmSync(root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe('guardedCueYamlWriteSync stale lock', () => {
+	let dir = '';
+	let lockPath = '';
+
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-yaml-lock-'));
+		fs.mkdirSync(path.join(dir, '.maestro'));
+		lockPath = path.join(dir, '.maestro', 'cue.yaml.lock');
+		fs.writeFileSync(lockPath, '');
+		const old = new Date(Date.now() - 60_000);
+		fs.utimesSync(lockPath, old, old);
+	});
+
+	afterEach(() => {
+		if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('takes over a stale lock and performs the write', () => {
+		const write = vi.fn();
+		guardedCueYamlWriteSync(dir, null, write);
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it('reclaims a fresh lock at once when its holder process is dead', () => {
+		// A reaped child's pid is guaranteed dead. The lock is brand new, so only
+		// the dead-holder probe (not the stale age) can free it.
+		const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: deadPid, instanceId: 'crashed', acquiredAt: Date.now() })
+		);
+		const write = vi.fn();
+		const started = Date.now();
+		guardedCueYamlWriteSync(dir, null, write);
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it('does not delete a lock another writer took over while it was writing', () => {
+		// The review case: a writer stalls past the stale window, a peer reclaims
+		// the lock, and the first writer must not remove the peer's lock on release.
+		const peer = { pid: process.pid, instanceId: 'peer', acquiredAt: Date.now() };
+		guardedCueYamlWriteSync(dir, null, () => {
+			fs.writeFileSync(lockPath, JSON.stringify(peer));
+		});
+		expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8'))).toEqual(peer);
+	});
+});
+
+describe('lockedCueYamlWriteSync', () => {
+	let dir = '';
+	let lockPath = '';
+
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-yaml-locked-'));
+		lockPath = path.join(dir, '.maestro', 'cue.yaml.lock');
+	});
+
+	afterEach(() => {
+		if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('runs the write while holding the lock, with no conflict check, and releases it', () => {
+		fs.mkdirSync(path.join(dir, '.maestro'));
+		fs.writeFileSync(path.join(dir, '.maestro', 'cue.yaml'), 'subscriptions: []\n');
+		let heldDuringWrite = false;
+		lockedCueYamlWriteSync(dir, () => {
+			heldDuringWrite = fs.existsSync(lockPath);
+		});
+		expect(heldDuringWrite).toBe(true);
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it('creates the .maestro folder for a first save', () => {
+		const write = vi.fn();
+		lockedCueYamlWriteSync(dir, write);
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(fs.existsSync(path.join(dir, '.maestro'))).toBe(true);
+	});
+
+	it('throws CueYamlLockBusyError and skips the write when a live writer holds the lock', () => {
+		fs.mkdirSync(path.join(dir, '.maestro'));
+		const holder = { pid: process.pid, instanceId: 'live-peer', acquiredAt: Date.now() };
+		fs.writeFileSync(lockPath, JSON.stringify(holder));
+		const write = vi.fn();
+		expect(() => lockedCueYamlWriteSync(dir, write)).toThrow(CueYamlLockBusyError);
+		expect(write).not.toHaveBeenCalled();
+		expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8'))).toEqual(holder);
 	});
 });

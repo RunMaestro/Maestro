@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import { useSettings } from '../../../renderer/hooks';
+import { useSettings, useSettingsLifecycle } from '../../../renderer/hooks/settings/useSettings';
 import type { AutoRunStats, OnboardingStats, CustomAICommand } from '../../../renderer/types';
 import { DEFAULT_SHORTCUTS } from '../../../renderer/constants/shortcuts';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -1892,6 +1892,43 @@ describe('useSettings', () => {
 			});
 			expect(result.current.wakatimeApiKey).toBe('');
 			expect(window.maestro.settings.set).toHaveBeenCalledWith('wakatimeApiKey', '');
+		});
+	});
+
+	describe('useSettingsLifecycle isolation', () => {
+		it('triggers 0 re-renders when totalActiveTimeMs or unrelated settings mutate', async () => {
+			let renders = 0;
+			const { result } = renderHook(() => {
+				renders++;
+				useSettingsLifecycle();
+				return useSettingsStore((s) => s.enterToSendAI);
+			});
+
+			await waitFor(() => {
+				expect(useSettingsStore.getState().settingsLoaded).toBe(true);
+			});
+
+			const baselineRenders = renders;
+			expect(result.current).toBe(false);
+
+			act(() => {
+				useSettingsStore.getState().addTotalActiveTimeMs(30_000);
+				useSettingsStore.getState().addTotalActiveTimeMs(30_000);
+				useSettingsStore.getState().recordShortcutUsage('toggleSidebar');
+				useSettingsStore.getState().setLeftSidebarWidth(320);
+				useSettingsStore.getState().setRightPanelWidth(420);
+				useSettingsStore.getState().setModalSize('settings', { width: 900, height: 700 });
+			});
+
+			expect(useSettingsStore.getState().totalActiveTimeMs).toBe(60_000);
+			expect(renders).toBe(baselineRenders);
+
+			// Mutating the subscribed setting DOES re-render
+			act(() => {
+				useSettingsStore.getState().setEnterToSendAI(true);
+			});
+			expect(result.current).toBe(true);
+			expect(renders).toBe(baselineRenders + 1);
 		});
 	});
 });

@@ -52,7 +52,6 @@ describe('walkDirectorySize', () => {
 			totalSize: 60,
 			fileCount: 3,
 			folderCount: 3,
-			fileCountCapped: false,
 		});
 	});
 
@@ -66,7 +65,6 @@ describe('walkDirectorySize', () => {
 			totalSize: 5,
 			fileCount: 1,
 			folderCount: 3,
-			fileCountCapped: false,
 		});
 	});
 
@@ -97,7 +95,6 @@ describe('walkDirectorySize', () => {
 			totalSize: 100_010,
 			fileCount: 50_005,
 			folderCount: 0,
-			fileCountCapped: false,
 		});
 	});
 
@@ -112,7 +109,6 @@ describe('walkDirectorySize', () => {
 			totalSize: 10,
 			fileCount: 2,
 			folderCount: 1,
-			fileCountCapped: false,
 		});
 		// A folder no pattern names is counted, hidden or not.
 		writeFile('.git/HEAD', 1);
@@ -129,7 +125,6 @@ describe('walkDirectorySize', () => {
 			totalSize: 3,
 			fileCount: 1,
 			folderCount: 0,
-			fileCountCapped: false,
 		});
 	});
 
@@ -154,7 +149,6 @@ describe('walkDirectorySize', () => {
 				totalSize: 44,
 				fileCount: 2,
 				folderCount: 1,
-				fileCountCapped: false,
 			});
 		});
 
@@ -168,7 +162,6 @@ describe('walkDirectorySize', () => {
 				totalSize: 504,
 				fileCount: 2,
 				folderCount: 0,
-				fileCountCapped: false,
 			});
 		});
 
@@ -183,7 +176,6 @@ describe('walkDirectorySize', () => {
 				totalSize: 4,
 				fileCount: 1,
 				folderCount: 0,
-				fileCountCapped: false,
 			});
 		});
 
@@ -198,7 +190,6 @@ describe('walkDirectorySize', () => {
 				totalSize: 4,
 				fileCount: 4,
 				folderCount: 4,
-				fileCountCapped: false,
 			});
 		});
 	});
@@ -220,7 +211,6 @@ describe('walkDirectorySize', () => {
 			totalSize: 2,
 			fileCount: 1,
 			folderCount: 1,
-			fileCountCapped: false,
 		});
 	});
 
@@ -229,7 +219,6 @@ describe('walkDirectorySize', () => {
 			totalSize: 0,
 			fileCount: 0,
 			folderCount: 0,
-			fileCountCapped: false,
 		});
 	});
 });

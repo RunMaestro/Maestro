@@ -15,124 +15,113 @@
  * etc.) without crashing the run.
  */
 
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
-import { withCueYamlLock } from './config/cue-yaml-lock';
 import { resolveCueConfigPath } from './cue-yaml-loader';
-import { extractLeadingCommentBlock } from './cue-yaml-write';
-
-/**
- * Asynchronous atomic file write: creates an exclusive sibling temp file
- * (`wx`, mode `0o600`), writes and fsyncs via `fs.promises`, closes, then
- * renames over `filePath`. Cleans up the temp file on failure without
- * blocking the engine event loop on mounted or slow workspaces.
- */
-async function writeCueYamlAtomicAsync(filePath: string, content: string): Promise<void> {
-	const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-	let handle: fs.promises.FileHandle | null = null;
-	try {
-		handle = await fs.promises.open(tmpPath, 'wx', 0o600);
-		await handle.writeFile(content, 'utf-8');
-		await handle.sync();
-		await handle.close();
-		handle = null;
-		await fs.promises.rename(tmpPath, filePath);
-	} catch (err) {
-		if (handle !== null) {
-			try {
-				await handle.close();
-			} catch {
-				// ignore close error during cleanup
-			}
-		}
-		try {
-			await fs.promises.unlink(tmpPath);
-		} catch {
-			// ignore - original file is still intact
-		}
-		throw err;
-	}
-}
+import {
+	CueYamlConflictError,
+	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	updateCueYaml,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 
 export interface SelfDestructResult {
 	removed: boolean;
 	reason?: string;
 }
 
+/**
+ * Remove the subscription named `subscriptionName`. Runs through
+ * {@link updateCueYaml}, so a write another writer lands between this read and
+ * this write is kept rather than overwritten.
+ */
 export async function removeSubscriptionFromYaml(
 	projectRoot: string,
 	subscriptionName: string
 ): Promise<SelfDestructResult> {
-	return withCueYamlLock(projectRoot, async () => {
-		const configPath = resolveCueConfigPath(projectRoot);
-		if (!configPath) {
-			return { removed: false, reason: 'cue.yaml not found' };
-		}
+	try {
+		return await updateCueYaml(projectRoot, () => removeOnce(projectRoot, subscriptionName));
+	} catch (err) {
+		if (err instanceof CueYamlConflictError) return { removed: false, reason: err.message };
+		throw err;
+	}
+}
 
-		let raw: string;
-		try {
-			raw = await fs.promises.readFile(configPath, 'utf-8');
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return { removed: false, reason: `read failed: ${message}` };
-		}
+async function removeOnce(
+	projectRoot: string,
+	subscriptionName: string
+): Promise<SelfDestructResult> {
+	const configPath = resolveCueConfigPath(projectRoot);
+	if (!configPath) {
+		return { removed: false, reason: 'cue.yaml not found' };
+	}
 
-		let parsed: unknown;
-		try {
-			parsed = yaml.load(raw);
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return { removed: false, reason: `yaml parse failed: ${message}` };
-		}
+	let raw: string;
+	try {
+		raw = await fs.promises.readFile(configPath, 'utf-8');
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		return { removed: false, reason: `read failed: ${message}` };
+	}
 
-		if (!parsed || typeof parsed !== 'object') {
-			return { removed: false, reason: 'cue.yaml root is not a mapping' };
-		}
+	let parsed: unknown;
+	try {
+		parsed = yaml.load(raw);
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		return { removed: false, reason: `yaml parse failed: ${message}` };
+	}
 
-		const root = parsed as Record<string, unknown>;
-		const subs = root.subscriptions;
-		if (!Array.isArray(subs)) {
-			return { removed: false, reason: 'subscriptions array missing' };
-		}
+	if (!parsed || typeof parsed !== 'object') {
+		return { removed: false, reason: 'cue.yaml root is not a mapping' };
+	}
 
-		const filtered = subs.filter(
-			(entry) =>
-				!(
-					entry &&
-					typeof entry === 'object' &&
-					(entry as { name?: unknown }).name === subscriptionName
-				)
-		);
+	const root = parsed as Record<string, unknown>;
+	const subs = root.subscriptions;
+	if (!Array.isArray(subs)) {
+		return { removed: false, reason: 'subscriptions array missing' };
+	}
 
-		if (filtered.length === subs.length) {
-			return { removed: false, reason: `subscription "${subscriptionName}" not present` };
-		}
+	const filtered = subs.filter(
+		(entry) =>
+			!(
+				entry &&
+				typeof entry === 'object' &&
+				(entry as { name?: unknown }).name === subscriptionName
+			)
+	);
 
-		root.subscriptions = filtered;
+	if (filtered.length === subs.length) {
+		return { removed: false, reason: `subscription "${subscriptionName}" not present` };
+	}
 
-		let dumped: string;
-		try {
-			dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return { removed: false, reason: `yaml dump failed: ${message}` };
-		}
+	root.subscriptions = filtered;
 
-		const header = extractLeadingCommentBlock(raw);
-		const output = header + dumped;
+	let dumped: string;
+	try {
+		dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		return { removed: false, reason: `yaml dump failed: ${message}` };
+	}
 
-		try {
-			await writeCueYamlAtomicAsync(configPath, output);
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			return { removed: false, reason: `write failed: ${message}` };
-		}
+	const header = extractLeadingCommentBlock(raw);
+	const output = header + dumped;
 
-		console.log(
-			`[CUE] self-destruct removed "${subscriptionName}" from ${path.relative(projectRoot, configPath)}`
-		);
-		return { removed: true };
-	});
+	// The check and the rename run under the cross-process cue.yaml lock.
+	// `writeCueYamlAtomicSync` cleans up its temp file.
+	try {
+		guardedCueYamlWriteSync(projectRoot, raw, () => writeCueYamlAtomicSync(configPath, output));
+	} catch (err) {
+		if (err instanceof CueYamlConflictError) throw err; // updateCueYaml re-runs us
+		const message = err instanceof Error ? err.message : String(err);
+		return { removed: false, reason: `write failed: ${message}` };
+	}
+
+	console.log(
+		`[CUE] self-destruct removed "${subscriptionName}" from ${path.relative(projectRoot, configPath)}`
+	);
+	return { removed: true };
 }

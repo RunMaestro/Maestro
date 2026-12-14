@@ -67,6 +67,47 @@ describe('Modal', () => {
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
+	it('hangs a frame around the card without taking the pointer from the handles or the X', () => {
+		const { onClose } = renderModal({ frame: <div data-testid="test-frame" /> });
+
+		const card = document.querySelector('[data-modal-resize-key="shared-modal-test"]')!;
+		const frameHost = card.querySelector('[data-modal-frame]')!;
+		expect(frameHost).toContainElement(screen.getByTestId('test-frame'));
+		expect(frameHost).toHaveClass('pointer-events-none');
+		// Painted first, so every resize handle sits above it.
+		const handle = screen.getByTestId('modal-resize-handle-se');
+		expect(
+			frameHost.compareDocumentPosition(handle) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		// The card must not clip the frame, and goes square-cornered behind it.
+		expect(card).toHaveClass('overflow-visible');
+		expect(card).not.toHaveClass('overflow-hidden');
+		expect(card).not.toHaveClass('rounded-lg');
+
+		fireEvent.click(screen.getByLabelText('Close modal'));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps an unframed card rounded and clipped', () => {
+		renderModal();
+
+		const card = document.querySelector('[data-modal-resize-key="shared-modal-test"]')!;
+		expect(card.querySelector('[data-modal-frame]')).toBeNull();
+		expect(card).toHaveClass('rounded-lg');
+		expect(card).toHaveClass('overflow-hidden');
+	});
+
+	it('draws the surface header with the ESC pill as its close control', () => {
+		const { onClose } = renderModal({ headerVariant: 'surface' });
+
+		expect(screen.queryByLabelText('Close modal')).not.toBeInTheDocument();
+		expect(screen.getByRole('heading', { name: 'Shared Modal' })).toHaveClass('text-base');
+
+		fireEvent.click(screen.getByRole('button', { name: 'Close (Esc)' }));
+
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
 	it('keeps backdrop close behavior opt-in', () => {
 		const { onClose } = renderModal({ closeOnBackdropClick: true });
 
@@ -448,6 +489,56 @@ describe('Modal', () => {
 
 			expect(fireEvent.keyDown(allow, { key: 'Enter', repeat: true })).toBe(true);
 			expect(onConfirm).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('backdrop dismissal after interacting inside card', () => {
+		it('closes on the first backdrop click after a click inside the modal card', () => {
+			const onClose = vi.fn();
+			render(
+				<LayerStackProvider>
+					<Modal
+						theme={mockTheme}
+						title="Detail Dialog"
+						priority={100}
+						onClose={onClose}
+						closeOnBackdropClick
+					>
+						<button type="button">Inside Action</button>
+					</Modal>
+				</LayerStackProvider>
+			);
+
+			const insideButton = screen.getByRole('button', { name: 'Inside Action' });
+			fireEvent.mouseDown(insideButton);
+			fireEvent.click(insideButton);
+			expect(onClose).not.toHaveBeenCalled();
+
+			const backdrop = screen.getByRole('dialog');
+			fireEvent.mouseDown(backdrop);
+			fireEvent.click(backdrop);
+			expect(onClose).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not close when a drag starts inside the card and releases on the backdrop', () => {
+			const onClose = vi.fn();
+			render(
+				<LayerStackProvider>
+					<Modal
+						theme={mockTheme}
+						title="Detail Dialog"
+						priority={100}
+						onClose={onClose}
+						closeOnBackdropClick
+					>
+						<div>Selectable text</div>
+					</Modal>
+				</LayerStackProvider>
+			);
+
+			fireEvent.mouseDown(screen.getByText('Selectable text'));
+			fireEvent.click(screen.getByRole('dialog'));
+			expect(onClose).not.toHaveBeenCalled();
 		});
 	});
 });

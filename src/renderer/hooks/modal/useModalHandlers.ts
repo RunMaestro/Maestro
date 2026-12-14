@@ -1,16 +1,12 @@
 /**
  * useModalHandlers - Extracted from App.tsx (Phase 2C)
  *
- * Handles all modal open/close lifecycle callbacks, agent error recovery,
- * lightbox navigation, celebration modals, leaderboard, quit confirmation,
- * and quick-action modal openers.
+ * Handles non-trivial modal lifecycle callbacks (agent error recovery,
+ * lightbox navigation/mutation, celebration modals, leaderboard, quit confirmation,
+ * git diff, and Director's Notes session resumption).
  *
- * Reads from: useModalStore, useSettingsStore, useSessionStore,
- *             useGroupChatStore, useAgentStore
- *
- * NOTE: getModalActions() calls are a legacy shim that wraps modalStore methods
- * for backward compatibility. New code should prefer useModalStore.getState()
- * directly. These will be migrated in a future cleanup pass.
+ * Simple 1-line open/close handlers use `modalOpener(id)` / `modalCloser(id)`
+ * from `modalStore` directly.
  */
 
 import { useCallback, useEffect, useMemo, useRef } from 'react';
@@ -18,8 +14,8 @@ import type { Session, LeaderboardRegistration, AgentError } from '../../types';
 import type { RecoveryAction } from '../../components/AgentErrorModal';
 import type { UnifiedHistoryTabProps } from '../../components/DirectorNotes/UnifiedHistoryTab';
 import type { UseAgentSessionManagementReturn } from '../agent/useAgentSessionManagement';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { useModalStore } from '../../stores/modalStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useSessionStore,
 	selectActiveSession,
@@ -47,6 +43,7 @@ import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
+import { useEventListener } from '../utils/useEventListener';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -65,26 +62,6 @@ export interface ModalHandlersReturn {
 	 */
 	handleJumpToFailingAgent?: () => void;
 
-	// Simple close handlers
-	handleCloseGitDiff: () => void;
-	handleCloseGitLog: () => void;
-	handleCloseSettings: () => void;
-	handleCloseDebugPackage: () => void;
-	handleCloseShortcutsHelp: () => void;
-	handleCloseAboutModal: () => void;
-	handleCloseUpdateCheckModal: () => void;
-	handleCloseFeedbackModal: () => void;
-	handleCloseProcessMonitor: () => void;
-	handleCloseLogViewer: () => void;
-	handleCloseConfirmModal: () => void;
-
-	// Session-related close handlers
-	handleCloseDeleteAgentModal: () => void;
-	handleCloseNewInstanceModal: () => void;
-	handleCloseEditAgentModal: () => void;
-	handleCloseRenameSessionModal: () => void;
-	handleCloseRenameTabModal: () => void;
-
 	// Quit handlers
 	handleConfirmQuit: (options?: QuitConfirmOptions) => Promise<void>;
 	handleCancelQuit: () => void;
@@ -94,42 +71,21 @@ export interface ModalHandlersReturn {
 	onKeyboardMasteryLevelUp: (level: number) => void;
 	handleKeyboardMasteryCelebrationClose: () => void;
 	handleStandingOvationClose: () => void;
-	handleFirstRunCelebrationClose: () => void;
 
 	// Leaderboard handlers
-	handleOpenLeaderboardRegistration: () => void;
 	handleOpenLeaderboardRegistrationFromAbout: () => void;
-	handleCloseLeaderboardRegistration: () => void;
 	handleSaveLeaderboardRegistration: (registration: LeaderboardRegistration) => void;
 	handleLeaderboardOptOut: () => void;
 
 	// Agent error handlers
-	handleCloseAgentErrorModal: () => void;
 	handleShowAgentErrorModal: (error?: AgentError) => void;
 	handleClearAgentError: (sessionId: string, tabId?: string) => void;
-	handleStartNewSessionAfterError: (sessionId: string) => void;
-	handleRetryAfterError: (sessionId: string) => void;
-	handleRestartAgentAfterError: (sessionId: string) => Promise<void>;
-	handleAuthenticateAfterError: (sessionId: string) => void;
 
-	// Open handlers
-	handleOpenQueueBrowser: () => void;
-	handleOpenTabSearch: () => void;
-	handleOpenCrossTabSearch: () => void;
-	handleOpenPromptComposer: () => void;
-	handleOpenFuzzySearch: () => void;
-	handleOpenCreatePR: () => void;
-	handleOpenAboutModal: () => void;
+	// Openers with logic / payload
 	handleOpenFeedbackModal: () => void;
-	handleOpenBatchRunner: () => void;
-	handleOpenMarketplace: () => void;
-
-	// Session list openers
 	handleEditAgent: (session: Session) => void;
 	handleOpenCreatePRSession: (session: Session) => void;
 	handleConfigureCue: (session: Session) => void;
-
-	// Tour
 	handleStartTour: () => void;
 
 	// Lightbox
@@ -143,26 +99,13 @@ export interface ModalHandlersReturn {
 	handleDeleteLightboxImage: (img: string) => void;
 	handleUpdateLightboxImage: (oldImg: string, newDataUrl: string) => void;
 
-	// Utility close handlers
-	handleCloseAutoRunSetup: () => void;
-	handleCloseBatchRunner: () => void;
-	handleCloseTabSwitcher: () => void;
-	handleCloseCrossTabSearch: () => void;
-	handleCloseFileSearch: () => void;
+	// Close handlers with side effects
 	handleClosePromptComposer: () => void;
-	handleCloseCreatePRModal: () => void;
 	handleCloseSendToAgent: () => void;
-	handleCloseQueueBrowser: () => void;
-	handleCloseRenameGroupModal: () => void;
 
-	// Quick actions modal openers
+	// Quick actions modal openers with logic
 	handleQuickActionsRenameTab: () => void;
 	handleQuickActionsOpenTabSwitcher: () => void;
-	handleQuickActionsStartTour: () => void;
-	handleQuickActionsEditAgent: (session: Session) => void;
-	handleQuickActionsOpenMergeSession: () => void;
-	handleQuickActionsOpenSendToAgent: () => void;
-	handleQuickActionsOpenCreatePR: (session: Session) => void;
 
 	// LogViewer shortcut handler
 	handleLogViewerShortcutUsed: (shortcutId: string) => void;
@@ -177,7 +120,7 @@ export interface ModalHandlersReturn {
 }
 
 // ---------------------------------------------------------------------------
-// Selectors
+// Selectors & Helpers
 // ---------------------------------------------------------------------------
 
 const selectAgentErrorSessionId = (s: ReturnType<typeof useModalStore.getState>) =>
@@ -185,8 +128,29 @@ const selectAgentErrorSessionId = (s: ReturnType<typeof useModalStore.getState>)
 const selectAgentErrorHistorical = (s: ReturnType<typeof useModalStore.getState>) =>
 	s.getData('agentError')?.historicalError ?? null;
 const selectLogViewerOpen = (s: ReturnType<typeof useModalStore.getState>) => s.isOpen('logViewer');
-const selectShortcutsHelpOpen = (s: ReturnType<typeof useModalStore.getState>) =>
-	s.isOpen('shortcutsHelp');
+
+function mutateLightboxImages(transform: (images: string[]) => string[]): void {
+	const lightboxData = useModalStore.getState().getData('lightbox');
+	if (lightboxData?.isGroupChat) {
+		useGroupChatStore.getState().setGroupChatStagedImages(transform);
+	} else {
+		const { sessions, activeSessionId } = useSessionStore.getState();
+		const session = sessions.find((s) => s.id === activeSessionId);
+		if (session) {
+			updateSessionWith(session.id, (s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((tab) =>
+					tab.id === s.activeTabId
+						? { ...tab, stagedImages: transform(tab.stagedImages || []) }
+						: tab
+				),
+			}));
+		}
+	}
+	useModalStore.getState().updateModalData('lightbox', {
+		images: transform(lightboxData?.images ?? []),
+	});
+}
 
 // ---------------------------------------------------------------------------
 // Hook
@@ -200,11 +164,9 @@ export function useModalHandlers(
 	>,
 	groupChatInputRef?: React.RefObject<HTMLTextAreaElement | null>
 ): ModalHandlersReturn {
-	// --- Reactive subscriptions (for derived state & effects) ---
 	const agentErrorModalSessionId = useModalStore(selectAgentErrorSessionId);
 	const historicalAgentError = useModalStore(selectAgentErrorHistorical);
 	const logViewerOpen = useModalStore(selectLogViewerOpen);
-	const shortcutsHelpOpen = useModalStore(selectShortcutsHelpOpen);
 	const settingsLoaded = useSettingsStore((s) => s.settingsLoaded);
 	const sessionsLoaded = useSessionStore((s) => s.sessionsLoaded);
 
@@ -220,90 +182,11 @@ export function useModalHandlers(
 	const errorSession = useSessionStore(errorSessionSelector) ?? null;
 
 	// ====================================================================
-	// Group A: Simple Close Handlers
-	// ====================================================================
-
-	const handleCloseGitDiff = useCallback(() => {
-		getModalActions().setGitDiffPreview(null);
-	}, []);
-
-	const handleCloseGitLog = useCallback(() => {
-		getModalActions().setGitLogOpen(false);
-	}, []);
-
-	const handleCloseSettings = useCallback(() => {
-		getModalActions().setSettingsModalOpen(false);
-	}, []);
-
-	const handleCloseDebugPackage = useCallback(() => {
-		getModalActions().setDebugPackageModalOpen(false);
-	}, []);
-
-	const handleCloseShortcutsHelp = useCallback(() => {
-		getModalActions().setShortcutsHelpOpen(false);
-	}, []);
-
-	const handleCloseAboutModal = useCallback(() => {
-		getModalActions().setAboutModalOpen(false);
-	}, []);
-
-	const handleCloseFeedbackModal = useCallback(() => {
-		getModalActions().setFeedbackModalOpen(false);
-	}, []);
-
-	const handleCloseUpdateCheckModal = useCallback(() => {
-		getModalActions().setUpdateCheckModalOpen(false);
-	}, []);
-
-	const handleCloseProcessMonitor = useCallback(() => {
-		getModalActions().setProcessMonitorOpen(false);
-	}, []);
-
-	const handleCloseLogViewer = useCallback(() => {
-		getModalActions().setLogViewerOpen(false);
-	}, []);
-
-	const handleCloseConfirmModal = useCallback(() => {
-		getModalActions().setConfirmModalOpen(false);
-	}, []);
-
-	// ====================================================================
-	// Group B: Session-Related Close Handlers
-	// ====================================================================
-
-	const handleCloseDeleteAgentModal = useCallback(() => {
-		// setDeleteAgentSession(null) calls closeModal('deleteAgent') which clears both
-		// the open state and the session data - no separate setDeleteAgentModalOpen needed.
-		getModalActions().setDeleteAgentSession(null);
-	}, []);
-
-	const handleCloseNewInstanceModal = useCallback(() => {
-		getModalActions().setNewInstanceModalOpen(false);
-		getModalActions().setDuplicatingSessionId(null);
-	}, []);
-
-	const handleCloseEditAgentModal = useCallback(() => {
-		// setEditAgentSession(null) calls closeModal('editAgent') which clears both
-		// the open state and the session data - no separate setEditAgentModalOpen needed.
-		getModalActions().setEditAgentSession(null);
-	}, []);
-
-	const handleCloseRenameSessionModal = useCallback(() => {
-		getModalActions().setRenameInstanceModalOpen(false);
-		getModalActions().setRenameInstanceSessionId(null);
-	}, []);
-
-	const handleCloseRenameTabModal = useCallback(() => {
-		getModalActions().setRenameTabModalOpen(false);
-		getModalActions().setRenameTabId(null);
-	}, []);
-
-	// ====================================================================
-	// Group C: Quit Handlers
+	// Quit Handlers
 	// ====================================================================
 
 	const handleConfirmQuit = useCallback(async (options?: QuitConfirmOptions) => {
-		getModalActions().setQuitConfirmModalOpen(false);
+		useModalStore.getState().closeModal('quitConfirm');
 		// Save each running Auto Run's place so the next launch continues it,
 		// unless the user unchecked the option: then the quit is an emergency
 		// stop and nothing is saved. The user already chose to quit, so a failed
@@ -331,7 +214,7 @@ export function useModalHandlers(
 	}, []);
 
 	const handleCancelQuit = useCallback(() => {
-		getModalActions().setQuitConfirmModalOpen(false);
+		useModalStore.getState().closeModal('quitConfirm');
 		window.maestro.app.cancelQuit();
 	}, []);
 
@@ -339,17 +222,17 @@ export function useModalHandlers(
 	// running, and arm the idle watcher (useQuitWhenIdle) to quit once everything
 	// finishes.
 	const handleQuitWhenIdle = useCallback(() => {
-		getModalActions().setQuitConfirmModalOpen(false);
+		useModalStore.getState().closeModal('quitConfirm');
 		useQuitWhenIdleStore.getState().arm();
 		window.maestro.app.cancelQuit();
 	}, []);
 
 	// ====================================================================
-	// Group D: Celebration Handlers
+	// Celebration Handlers
 	// ====================================================================
 
 	const onKeyboardMasteryLevelUp = useCallback((level: number) => {
-		getModalActions().setPendingKeyboardMasteryLevel(level);
+		useModalStore.getState().openModal('keyboardMastery', { level });
 	}, []);
 
 	const handleKeyboardMasteryCelebrationClose = useCallback(() => {
@@ -357,7 +240,7 @@ export function useModalHandlers(
 		if (pendingLevel !== null) {
 			useSettingsStore.getState().acknowledgeKeyboardMasteryLevel(pendingLevel);
 		}
-		getModalActions().setPendingKeyboardMasteryLevel(null);
+		useModalStore.getState().closeModal('keyboardMastery');
 	}, []);
 
 	const handleStandingOvationClose = useCallback(() => {
@@ -365,11 +248,7 @@ export function useModalHandlers(
 		if (data) {
 			useSettingsStore.getState().acknowledgeBadge(data.badge.level);
 		}
-		getModalActions().setStandingOvationData(null);
-	}, []);
-
-	const handleFirstRunCelebrationClose = useCallback(() => {
-		getModalActions().setFirstRunCelebrationData(null);
+		useModalStore.getState().closeModal('standingOvation');
 	}, []);
 
 	const handleLogViewerShortcutUsed = useCallback(
@@ -386,20 +265,13 @@ export function useModalHandlers(
 	);
 
 	// ====================================================================
-	// Group E: Leaderboard Handlers
+	// Leaderboard Handlers
 	// ====================================================================
 
-	const handleOpenLeaderboardRegistration = useCallback(() => {
-		getModalActions().setLeaderboardRegistrationOpen(true);
-	}, []);
-
 	const handleOpenLeaderboardRegistrationFromAbout = useCallback(() => {
-		getModalActions().setAboutModalOpen(false);
-		getModalActions().setLeaderboardRegistrationOpen(true);
-	}, []);
-
-	const handleCloseLeaderboardRegistration = useCallback(() => {
-		getModalActions().setLeaderboardRegistrationOpen(false);
+		const store = useModalStore.getState();
+		store.closeModal('about');
+		store.openModal('leaderboard');
 	}, []);
 
 	const handleSaveLeaderboardRegistration = useCallback((registration: LeaderboardRegistration) => {
@@ -411,12 +283,8 @@ export function useModalHandlers(
 	}, []);
 
 	// ====================================================================
-	// Group F: Agent Error Handlers
+	// Agent Error Handlers
 	// ====================================================================
-
-	const handleCloseAgentErrorModal = useCallback(() => {
-		getModalActions().setAgentErrorModalSessionId(null);
-	}, []);
 
 	const handleShowAgentErrorModal = useCallback((historicalError?: AgentError) => {
 		const { sessions: currentSessions, activeSessionId } = useSessionStore.getState();
@@ -424,19 +292,19 @@ export function useModalHandlers(
 		if (!currentSession) return;
 
 		if (historicalError) {
-			// Show a historical error from a chat log entry
-			getModalActions().showHistoricalAgentError(currentSession.id, historicalError);
+			useModalStore
+				.getState()
+				.openModal('agentError', { sessionId: currentSession.id, historicalError });
 		} else {
-			// Show the current live error on the active tab
 			const activeTab = currentSession.aiTabs.find((t) => t.id === currentSession.activeTabId);
 			if (!activeTab?.agentError) return;
-			getModalActions().setAgentErrorModalSessionId(currentSession.id);
+			useModalStore.getState().openModal('agentError', { sessionId: currentSession.id });
 		}
 	}, []);
 
 	const handleClearAgentError = useCallback((sessionId: string, tabId?: string) => {
 		useAgentStore.getState().clearAgentError(sessionId, tabId);
-		getModalActions().setAgentErrorModalSessionId(null);
+		useModalStore.getState().closeModal('agentError');
 	}, []);
 
 	const handleStartNewSessionAfterError = useCallback(
@@ -446,7 +314,7 @@ export function useModalHandlers(
 				saveToHistory: defaultSaveToHistory,
 				showThinking: defaultShowThinking,
 			});
-			getModalActions().setAgentErrorModalSessionId(null);
+			useModalStore.getState().closeModal('agentError');
 			setTimeout(() => inputRef.current?.focus(), 0);
 		},
 		[inputRef]
@@ -455,7 +323,7 @@ export function useModalHandlers(
 	const handleRetryAfterError = useCallback(
 		(sessionId: string) => {
 			useAgentStore.getState().retryAfterError(sessionId);
-			getModalActions().setAgentErrorModalSessionId(null);
+			useModalStore.getState().closeModal('agentError');
 			setTimeout(() => inputRef.current?.focus(), 0);
 		},
 		[inputRef]
@@ -464,7 +332,7 @@ export function useModalHandlers(
 	const handleRestartAgentAfterError = useCallback(
 		async (sessionId: string) => {
 			await useAgentStore.getState().restartAgentAfterError(sessionId);
-			getModalActions().setAgentErrorModalSessionId(null);
+			useModalStore.getState().closeModal('agentError');
 			setTimeout(() => inputRef.current?.focus(), 0);
 		},
 		[inputRef]
@@ -484,16 +352,18 @@ export function useModalHandlers(
 			tabId: session?.agentErrorTabId,
 		});
 		useAgentStore.getState().authenticateAfterError(sessionId);
-		getModalActions().setAgentErrorModalSessionId(null);
-		if (providerKey) getModalActions().openReauthModal({ providerKey });
+		const store = useModalStore.getState();
+		store.closeModal('agentError');
+		if (providerKey) store.openModal('reauth', { providerKey });
 	}, []);
 
 	// The CLI never started, so the fix is an install, not a restart. The install
 	// runs in its own terminal dialog, which replays the failed turn on Retry.
 	const handleInstallAfterError = useCallback((sessionId: string) => {
 		const session = selectSessionById(sessionId)(useSessionStore.getState());
-		getModalActions().setAgentErrorModalSessionId(null);
-		getModalActions().openProviderInstallModal({
+		const store = useModalStore.getState();
+		store.closeModal('agentError');
+		store.openModal('providerInstall', {
 			sessionId,
 			tabId: session?.agentErrorTabId,
 			reason: session?.agentError?.message,
@@ -535,36 +405,8 @@ export function useModalHandlers(
 	});
 
 	// ====================================================================
-	// Group G: Simple Open Handlers
+	// Openers with Logic / Payloads
 	// ====================================================================
-
-	const handleOpenQueueBrowser = useCallback(() => {
-		getModalActions().setQueueBrowserOpen(true);
-	}, []);
-
-	const handleOpenTabSearch = useCallback(() => {
-		getModalActions().setTabSwitcherOpen(true);
-	}, []);
-
-	const handleOpenCrossTabSearch = useCallback(() => {
-		getModalActions().setCrossTabSearchOpen(true);
-	}, []);
-
-	const handleOpenPromptComposer = useCallback(() => {
-		getModalActions().setPromptComposerOpen(true);
-	}, []);
-
-	const handleOpenFuzzySearch = useCallback(() => {
-		getModalActions().setFuzzyFileSearchOpen(true);
-	}, []);
-
-	const handleOpenCreatePR = useCallback(() => {
-		getModalActions().setCreatePRModalOpen(true);
-	}, []);
-
-	const handleOpenAboutModal = useCallback(() => {
-		getModalActions().setAboutModalOpen(true);
-	}, []);
 
 	const handleOpenFeedbackModal = useCallback(() => {
 		// If the modal is minimized to the sidebar Feedback button, restore it
@@ -576,36 +418,22 @@ export function useModalHandlers(
 			draft.setMinimized(false);
 			return;
 		}
-		getModalActions().setFeedbackModalOpen(true);
+		useModalStore.getState().openModal('feedback');
 	}, []);
-
-	const handleOpenBatchRunner = useCallback(() => {
-		getModalActions().setBatchRunnerModalOpen(true);
-	}, []);
-
-	const handleOpenMarketplace = useCallback(() => {
-		getModalActions().setMarketplaceModalOpen(true);
-	}, []);
-
-	// ====================================================================
-	// Group H: Session List Modal Openers
-	// ====================================================================
 
 	const handleEditAgent = useCallback((session: Session) => {
-		getModalActions().setEditAgentSession(session);
+		useModalStore.getState().openModal('editAgent', { session });
 	}, []);
 
 	const handleOpenCreatePRSession = useCallback((session: Session) => {
-		getModalActions().setCreatePRSession(session);
+		useModalStore.getState().openModal('createPR', { session });
 	}, []);
 
 	const handleConfigureCue = useCallback(async (session: Session) => {
 		// Pick the initial tab from whether THIS agent already has Cue config:
 		// an agent that is already wired up lands on the Dashboard, one that is
 		// not lands in the Pipeline Graph where its first pipeline gets built.
-		// Asking "does *any* agent have config" instead dumps someone who just
-		// right-clicked a fresh agent onto a dashboard that says nothing about
-		// it. Falls back to 'pipeline' if the status query fails - first-run is
+		// Falls back to 'pipeline' if the status query fails - first-run is
 		// the safer landing for a user who has nothing configured yet.
 		let initialTab: 'dashboard' | 'pipeline' = 'pipeline';
 		try {
@@ -616,149 +444,66 @@ export function useModalHandlers(
 		}
 		// The dashboard lists every Cue-enabled agent. Carrying the id through is
 		// what lets it mark the row the user actually right-clicked.
-		getModalActions().openCueModalWithTab(initialTab, session.id);
+		useModalStore.getState().openModal('cueModal', { initialTab, focusSessionId: session.id });
 	}, []);
-
-	// ====================================================================
-	// Group I: Tour Handler
-	// ====================================================================
 
 	const handleStartTour = useCallback(() => {
-		getModalActions().setTourFromWizard(false);
-		getModalActions().setTourOpen(true);
+		useModalStore.getState().openModal('tour', { fromWizard: false });
 	}, []);
 
 	// ====================================================================
-	// Group J: Lightbox Handlers
+	// Lightbox Handlers
 	// ====================================================================
 
 	const handleSetLightboxImage = useCallback(
 		(image: string | null, contextImages?: string[], source: 'staged' | 'history' = 'history') => {
-			const { activeGroupChatId } = useGroupChatStore.getState();
-			const actions = getModalActions();
-			// setLightboxImage opens the modal - must be called first so that
-			// subsequent updateModalData calls (isGroupChat, allowDelete) find an active modal.
-			actions.setLightboxImage(image);
-			actions.setLightboxIsGroupChat(activeGroupChatId !== null);
-			actions.setLightboxAllowDelete(source === 'staged');
-			actions.setLightboxImages(contextImages || []);
-			actions.setLightboxSource(source);
+			if (!image) {
+				useModalStore.getState().closeModal('lightbox');
+				return;
+			}
+			const isGroupChat = useGroupChatStore.getState().activeGroupChatId !== null;
+			useModalStore.getState().openModal('lightbox', {
+				image,
+				images: contextImages || [],
+				source,
+				isGroupChat,
+				allowDelete: source === 'staged',
+			});
 		},
 		[]
 	);
 
 	const handleCloseLightbox = useCallback(() => {
-		const actions = getModalActions();
-		actions.setLightboxImage(null);
-		actions.setLightboxImages([]);
-		actions.setLightboxSource('history');
-		actions.setLightboxIsGroupChat(false);
-		actions.setLightboxAllowDelete(false);
+		useModalStore.getState().closeModal('lightbox');
 		setTimeout(() => inputRef.current?.focus(), 0);
 	}, [inputRef]);
 
-	const handleNavigateLightbox = useCallback((img: string) => {
-		getModalActions().setLightboxImage(img);
+	const handleNavigateLightbox = useCallback((image: string) => {
+		const store = useModalStore.getState();
+		const current = store.getData('lightbox');
+		store.openModal('lightbox', {
+			image,
+			images: current?.images ?? [],
+			source: current?.source ?? 'history',
+			isGroupChat: current?.isGroupChat ?? false,
+			allowDelete: current?.allowDelete ?? false,
+		});
 	}, []);
 
 	const handleDeleteLightboxImage = useCallback((img: string) => {
-		const lightboxData = useModalStore.getState().getData('lightbox');
-		const isGroupChat = lightboxData?.isGroupChat ?? false;
-
-		if (isGroupChat) {
-			useGroupChatStore
-				.getState()
-				.setGroupChatStagedImages((prev) => prev.filter((i) => i !== img));
-		} else {
-			// Update staged images for active tab in session store
-			const { sessions: currentSessions, activeSessionId } = useSessionStore.getState();
-			const session = currentSessions.find((s) => s.id === activeSessionId);
-			if (session) {
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== session.id) return s;
-						return {
-							...s,
-							aiTabs: s.aiTabs.map((tab) => {
-								if (tab.id !== s.activeTabId) return tab;
-								return {
-									...tab,
-									stagedImages: (tab.stagedImages || []).filter((i) => i !== img),
-								};
-							}),
-						};
-					})
-				);
-			}
-		}
-
-		// Update lightbox images so navigation stays in sync
-		const currentImages = lightboxData?.images ?? [];
-		getModalActions().setLightboxImages(currentImages.filter((i) => i !== img));
+		mutateLightboxImages((images) => images.filter((i) => i !== img));
 	}, []);
 
 	const handleUpdateLightboxImage = useCallback((oldImg: string, newDataUrl: string) => {
-		const lightboxData = useModalStore.getState().getData('lightbox');
-		const isGroupChat = lightboxData?.isGroupChat ?? false;
-
-		if (isGroupChat) {
-			useGroupChatStore
-				.getState()
-				.setGroupChatStagedImages((prev) => prev.map((i) => (i === oldImg ? newDataUrl : i)));
-		} else {
-			const { sessions: currentSessions, activeSessionId } = useSessionStore.getState();
-			const session = currentSessions.find((s) => s.id === activeSessionId);
-			if (session) {
-				useSessionStore.getState().setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== session.id) return s;
-						return {
-							...s,
-							aiTabs: s.aiTabs.map((tab) => {
-								if (tab.id !== s.activeTabId) return tab;
-								return {
-									...tab,
-									stagedImages: (tab.stagedImages || []).map((i) =>
-										i === oldImg ? newDataUrl : i
-									),
-								};
-							}),
-						};
-					})
-				);
-			}
-		}
-
-		const currentImages = lightboxData?.images ?? [];
-		getModalActions().setLightboxImages(currentImages.map((i) => (i === oldImg ? newDataUrl : i)));
+		mutateLightboxImages((images) => images.map((i) => (i === oldImg ? newDataUrl : i)));
 	}, []);
 
 	// ====================================================================
-	// Group K: Utility Close Handlers
+	// Close Handlers with Side Effects
 	// ====================================================================
-
-	const handleCloseAutoRunSetup = useCallback(() => {
-		getModalActions().setAutoRunSetupModalOpen(false);
-	}, []);
-
-	const handleCloseBatchRunner = useCallback(() => {
-		getModalActions().setBatchRunnerModalOpen(false);
-	}, []);
-
-	const handleCloseTabSwitcher = useCallback(() => {
-		getModalActions().setTabSwitcherOpen(false);
-	}, []);
-
-	const handleCloseCrossTabSearch = useCallback(() => {
-		getModalActions().setCrossTabSearchOpen(false);
-	}, []);
-
-	const handleCloseFileSearch = useCallback(() => {
-		getModalActions().setFuzzyFileSearchOpen(false);
-	}, []);
 
 	const handleClosePromptComposer = useCallback(() => {
-		getModalActions().setPromptComposerOpen(false);
+		useModalStore.getState().closeModal('promptComposer');
 		// The composer serves both the agent composer and a group chat room, so
 		// hand the caret back to whichever one is actually on screen. The AI
 		// input isn't rendered while a room is open, so focusing it there lands
@@ -768,27 +513,14 @@ export function useModalHandlers(
 		setTimeout(() => targetRef.current?.focus(), 0);
 	}, [inputRef, groupChatInputRef]);
 
-	const handleCloseCreatePRModal = useCallback(() => {
-		getModalActions().setCreatePRModalOpen(false);
-		getModalActions().setCreatePRSession(null);
-	}, []);
-
 	const handleCloseSendToAgent = useCallback(() => {
-		getModalActions().setSendToAgentModalOpen(false);
+		useModalStore.getState().closeModal('sendToAgent');
 		// Drop any queued terminal-buffer send so it doesn't bleed into the next open
 		useTabStore.getState().setPendingTerminalBufferSend(null);
 	}, []);
 
-	const handleCloseQueueBrowser = useCallback(() => {
-		getModalActions().setQueueBrowserOpen(false);
-	}, []);
-
-	const handleCloseRenameGroupModal = useCallback(() => {
-		getModalActions().setRenameGroupModalOpen(false);
-	}, []);
-
 	// ====================================================================
-	// Group M: Quick Actions Modal Openers
+	// Quick Actions Modal Openers with Logic
 	// ====================================================================
 
 	const handleQuickActionsRenameTab = useCallback(() => {
@@ -803,39 +535,18 @@ export function useModalHandlers(
 		const renameValue = resolveTabRefRenameValue(currentSession, renameRef);
 		if (renameValue === null) return;
 
-		const actions = getModalActions();
-		actions.setRenameTabId(renameRef.id);
-		actions.setRenameTabInitialName(renameValue);
-		actions.setRenameTabModalOpen(true);
+		useModalStore.getState().openModal('renameTab', {
+			tabId: renameRef.id,
+			initialName: renameValue,
+		});
 	}, []);
 
 	const handleQuickActionsOpenTabSwitcher = useCallback(() => {
 		const { sessions: currentSessions, activeSessionId } = useSessionStore.getState();
 		const currentSession = currentSessions.find((s) => s.id === activeSessionId);
 		if (currentSession?.aiTabs) {
-			getModalActions().setTabSwitcherOpen(true);
+			useModalStore.getState().openModal('tabSwitcher');
 		}
-	}, []);
-
-	const handleQuickActionsStartTour = useCallback(() => {
-		getModalActions().setTourFromWizard(false);
-		getModalActions().setTourOpen(true);
-	}, []);
-
-	const handleQuickActionsEditAgent = useCallback((session: Session) => {
-		getModalActions().setEditAgentSession(session);
-	}, []);
-
-	const handleQuickActionsOpenMergeSession = useCallback(() => {
-		getModalActions().setMergeSessionModalOpen(true);
-	}, []);
-
-	const handleQuickActionsOpenSendToAgent = useCallback(() => {
-		getModalActions().setSendToAgentModalOpen(true);
-	}, []);
-
-	const handleQuickActionsOpenCreatePR = useCallback((session: Session) => {
-		getModalActions().setCreatePRSession(session);
 	}, []);
 
 	// ====================================================================
@@ -859,13 +570,6 @@ export function useModalHandlers(
 		return () => clearTimeout(timer);
 	}, [logViewerOpen, inputRef, terminalOutputRef]);
 
-	// Reset shortcuts search when modal closes
-	useEffect(() => {
-		if (!shortcutsHelpOpen) {
-			getModalActions().setShortcutsSearchQuery('');
-		}
-	}, [shortcutsHelpOpen]);
-
 	// Check for unacknowledged badges on startup (show missed standing ovations)
 	useEffect(() => {
 		if (settingsLoaded && sessionsLoaded) {
@@ -874,92 +578,62 @@ export function useModalHandlers(
 			if (unacknowledgedLevel !== null) {
 				const badge = CONDUCTOR_BADGES.find((b) => b.level === unacknowledgedLevel);
 				if (badge) {
-					// Show the standing ovation overlay for the missed badge
-					// Small delay to ensure UI is fully rendered
 					setTimeout(() => {
-						getModalActions().setStandingOvationData({
+						useModalStore.getState().openModal('standingOvation', {
 							badge,
-							isNewRecord: false, // We don't know if it was a record, so default to false
+							isNewRecord: false,
 							recordTimeMs: autoRunStats.longestRunMs,
 						});
 					}, 1000);
 				}
 			}
 		}
-		// autoRunStats.longestRunMs and getUnacknowledgedBadgeLevel intentionally omitted -
-		// this effect runs once on startup to check for missed badges, not on every stats update
 	}, [settingsLoaded, sessionsLoaded]);
 
 	// Check for unacknowledged badges when user returns to the app
-	// Uses multiple triggers: visibility change, window focus, and mouse activity
-	// This catches badges earned during overnight Auto Runs when display was off
-	useEffect(() => {
-		if (!settingsLoaded || !sessionsLoaded) return;
-
-		// Debounce to avoid showing multiple times
-		let checkPending = false;
-
-		const checkForUnacknowledgedBadge = () => {
-			// Don't show if there's already an ovation displayed
-			const currentOvation = useModalStore.getState().getData('standingOvation');
-			if (currentOvation) return;
-			if (checkPending) return;
-
-			const { getUnacknowledgedBadgeLevel, autoRunStats } = useSettingsStore.getState();
-			const unacknowledgedLevel = getUnacknowledgedBadgeLevel();
-			if (unacknowledgedLevel !== null) {
-				const badge = CONDUCTOR_BADGES.find((b) => b.level === unacknowledgedLevel);
-				if (badge) {
-					checkPending = true;
-					// Small delay to let the UI stabilize
-					setTimeout(() => {
-						// Double-check in case it was acknowledged in the meantime
-						if (!useModalStore.getState().getData('standingOvation')) {
-							getModalActions().setStandingOvationData({
-								badge,
-								isNewRecord: false,
-								recordTimeMs: autoRunStats.longestRunMs,
-							});
-						}
-						checkPending = false;
-					}, 500);
-				}
+	// (catches badges earned during overnight Auto Runs when display was off)
+	const badgeCheckPendingRef = useRef(false);
+	const lastMouseBadgeCheckRef = useRef(0);
+	const checkForUnacknowledgedBadge = useCallback(() => {
+		if (useModalStore.getState().getData('standingOvation') || badgeCheckPendingRef.current) return;
+		const { getUnacknowledgedBadgeLevel, autoRunStats } = useSettingsStore.getState();
+		const unacknowledgedLevel = getUnacknowledgedBadgeLevel();
+		if (unacknowledgedLevel === null) return;
+		const badge = CONDUCTOR_BADGES.find((b) => b.level === unacknowledgedLevel);
+		if (!badge) return;
+		badgeCheckPendingRef.current = true;
+		setTimeout(() => {
+			if (!useModalStore.getState().getData('standingOvation')) {
+				useModalStore.getState().openModal('standingOvation', {
+					badge,
+					isNewRecord: false,
+					recordTimeMs: autoRunStats.longestRunMs,
+				});
 			}
-		};
+			badgeCheckPendingRef.current = false;
+		}, 500);
+	}, []);
 
-		const handleVisibilityChange = () => {
-			// Only check when becoming visible
-			if (!document.hidden) {
-				checkForUnacknowledgedBadge();
-			}
-		};
-
-		const handleWindowFocus = () => {
-			// Window gained focus - user is actively looking at the app
-			checkForUnacknowledgedBadge();
-		};
-
-		// Mouse move handler with heavy debounce - only triggers once per 30 seconds
-		let lastMouseCheck = 0;
-		const handleMouseMove = () => {
+	const badgeChecksEnabled = settingsLoaded && sessionsLoaded;
+	useEventListener(
+		'visibilitychange',
+		() => {
+			if (!document.hidden) checkForUnacknowledgedBadge();
+		},
+		{ target: document, enabled: badgeChecksEnabled }
+	);
+	useEventListener('focus', checkForUnacknowledgedBadge, { enabled: badgeChecksEnabled });
+	useEventListener(
+		'mousemove',
+		() => {
 			const now = Date.now();
-			if (now - lastMouseCheck > 30000) {
-				// 30 second debounce
-				lastMouseCheck = now;
+			if (now - lastMouseBadgeCheckRef.current > 30000) {
+				lastMouseBadgeCheckRef.current = now;
 				checkForUnacknowledgedBadge();
 			}
-		};
-
-		document.addEventListener('visibilitychange', handleVisibilityChange);
-		window.addEventListener('focus', handleWindowFocus);
-		document.addEventListener('mousemove', handleMouseMove, { passive: true });
-
-		return () => {
-			document.removeEventListener('visibilitychange', handleVisibilityChange);
-			window.removeEventListener('focus', handleWindowFocus);
-			document.removeEventListener('mousemove', handleMouseMove);
-		};
-	}, [settingsLoaded, sessionsLoaded]);
+		},
+		{ target: document, passive: true, enabled: badgeChecksEnabled }
+	);
 
 	// Check for unacknowledged keyboard mastery levels on startup
 	useEffect(() => {
@@ -968,14 +642,11 @@ export function useModalHandlers(
 				.getState()
 				.getUnacknowledgedKeyboardMasteryLevel();
 			if (unacknowledgedLevel !== null) {
-				// Show the keyboard mastery level-up celebration after a short delay
 				setTimeout(() => {
-					getModalActions().setPendingKeyboardMasteryLevel(unacknowledgedLevel);
-				}, 1200); // Slightly longer delay than badge to avoid overlap
+					useModalStore.getState().openModal('keyboardMastery', { level: unacknowledgedLevel });
+				}, 1200);
 			}
 		}
-		// getUnacknowledgedKeyboardMasteryLevel intentionally omitted -
-		// this effect runs once on startup to check for unacknowledged levels, not on function changes
 	}, [settingsLoaded, sessionsLoaded]);
 
 	// ====================================================================
@@ -993,10 +664,6 @@ export function useModalHandlers(
 	// Agent Error: Jump to Failing Tab
 	// ====================================================================
 
-	// Only offer "Jump to failing tab" for live errors (not historical, since
-	// the user already navigated to view the historical entry) and only when
-	// the user isn't already focused on the failing tab. The failing tab id
-	// is recorded on the session as `agentErrorTabId`.
 	const failingTabId = !isHistorical ? errorSession?.agentErrorTabId : undefined;
 	const isAlreadyOnFailingTab =
 		errorSession != null &&
@@ -1028,6 +695,7 @@ export function useModalHandlers(
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!activeSession || !activeSession.isGitRepo) return;
 
+		const sessionId = activeSession.id;
 		const cwd =
 			activeSession.inputMode === 'terminal'
 				? activeSession.shellCwd || activeSession.cwd
@@ -1038,10 +706,14 @@ export function useModalHandlers(
 				? activeSession.sessionSshRemoteConfig.remoteId
 				: undefined) ||
 			undefined;
-		const diff = await gitService.getDiff(cwd, undefined, sshRemoteId);
+		const diff = selectStudioEnabled(useSettingsStore.getState())
+			? await gitService.getReviewDiff(cwd, sshRemoteId)
+			: await gitService.getDiff(cwd, undefined, sshRemoteId);
 
 		if (diff.diff) {
-			getModalActions().setGitDiffPreview(diff.diff);
+			useModalStore
+				.getState()
+				.openModal('gitDiff', { diff: diff.diff, cwd, sessionId, sshRemoteId });
 		} else {
 			notifyCenterFlash({ message: 'No diff to examine', color: 'theme' });
 			// Polling cache said there were changes but `git diff` is empty -
@@ -1118,8 +790,6 @@ export function useModalHandlers(
 			const selectionIsCurrent = (nextSession?: Session) => {
 				const currentState = useSessionStore.getState();
 				const currentOwner = selectSessionById(sourceSessionId)(currentState);
-				// Only this exact admitted updater result may move the focus baseline.
-				// Other navigation, including away-and-back, remains invalidating.
 				if (expectedCommit && currentOwner === expectedCommit) {
 					expectedOwner = expectedCommit;
 					if (expectedActive?.id === sourceSessionId) expectedActive = expectedCommit;
@@ -1142,8 +812,6 @@ export function useModalHandlers(
 					opts?.canResume?.(nextSession) !== false
 				);
 			};
-			// Latch transitions synchronously so navigating away and back cannot
-			// make a stale completion current again. Ordinary session updates are fine.
 			const invalidateSelection = () => {
 				if (!selectionIsCurrent()) invalidated = true;
 			};
@@ -1176,12 +844,10 @@ export function useModalHandlers(
 				);
 				if (resumed !== true || !selectionIsCurrent()) return false;
 
-				// Admission succeeded for the recorded owner. Only now leave history
-				// and clear the group chat that otherwise takes precedence in the view.
 				cleanup();
 				useSessionStore.getState().setActiveSessionId(sourceSessionId);
 				useGroupChatStore.getState().setActiveGroupChatId(null);
-				getModalActions().setDirectorNotesOpen(false);
+				useModalStore.getState().closeModal('directorNotes');
 				return true;
 			} finally {
 				cleanup();
@@ -1198,114 +864,37 @@ export function useModalHandlers(
 	// ====================================================================
 
 	return {
-		// Derived state
 		errorSession,
 		effectiveAgentError: effectiveError ?? null,
 		recoveryActions,
 		handleJumpToFailingAgent,
-
-		// Simple close handlers
-		handleCloseGitDiff,
-		handleCloseGitLog,
-		handleCloseSettings,
-		handleCloseDebugPackage,
-		handleCloseShortcutsHelp,
-		handleCloseAboutModal,
-		handleCloseFeedbackModal,
-		handleCloseUpdateCheckModal,
-		handleCloseProcessMonitor,
-		handleCloseLogViewer,
-		handleCloseConfirmModal,
-
-		// Session-related close handlers
-		handleCloseDeleteAgentModal,
-		handleCloseNewInstanceModal,
-		handleCloseEditAgentModal,
-		handleCloseRenameSessionModal,
-		handleCloseRenameTabModal,
-
-		// Quit handlers
 		handleConfirmQuit,
 		handleCancelQuit,
 		handleQuitWhenIdle,
-
-		// Celebration handlers
 		onKeyboardMasteryLevelUp,
 		handleKeyboardMasteryCelebrationClose,
 		handleStandingOvationClose,
-		handleFirstRunCelebrationClose,
-
-		// Leaderboard handlers
-		handleOpenLeaderboardRegistration,
 		handleOpenLeaderboardRegistrationFromAbout,
-		handleCloseLeaderboardRegistration,
 		handleSaveLeaderboardRegistration,
 		handleLeaderboardOptOut,
-
-		// Agent error handlers
-		handleCloseAgentErrorModal,
 		handleShowAgentErrorModal,
 		handleClearAgentError,
-		handleStartNewSessionAfterError,
-		handleRetryAfterError,
-		handleRestartAgentAfterError,
-		handleAuthenticateAfterError,
-
-		// Open handlers
-		handleOpenQueueBrowser,
-		handleOpenTabSearch,
-		handleOpenCrossTabSearch,
-		handleOpenPromptComposer,
-		handleOpenFuzzySearch,
-		handleOpenCreatePR,
-		handleOpenAboutModal,
 		handleOpenFeedbackModal,
-		handleOpenBatchRunner,
-		handleOpenMarketplace,
-
-		// Session list openers
 		handleEditAgent,
 		handleOpenCreatePRSession,
 		handleConfigureCue,
-
-		// Tour
 		handleStartTour,
-
-		// Lightbox
 		handleSetLightboxImage,
 		handleCloseLightbox,
 		handleNavigateLightbox,
 		handleDeleteLightboxImage,
 		handleUpdateLightboxImage,
-
-		// Utility close handlers
-		handleCloseAutoRunSetup,
-		handleCloseBatchRunner,
-		handleCloseTabSwitcher,
-		handleCloseCrossTabSearch,
-		handleCloseFileSearch,
 		handleClosePromptComposer,
-		handleCloseCreatePRModal,
 		handleCloseSendToAgent,
-		handleCloseQueueBrowser,
-		handleCloseRenameGroupModal,
-
-		// Quick actions modal openers
 		handleQuickActionsRenameTab,
 		handleQuickActionsOpenTabSwitcher,
-		handleQuickActionsStartTour,
-		handleQuickActionsEditAgent,
-		handleQuickActionsOpenMergeSession,
-		handleQuickActionsOpenSendToAgent,
-		handleQuickActionsOpenCreatePR,
-
-		// LogViewer shortcut handler
 		handleLogViewerShortcutUsed,
-
-		// Git diff opener (Tier 3C)
 		handleViewGitDiff,
-
-		// Director's Notes session navigation (Tier 3C)
 		handleDirectorNotesResumeSession,
 	};
 }

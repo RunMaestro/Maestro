@@ -30,6 +30,7 @@ async function fixture(
 	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pianola-concurrency-'));
 	directories.push(directory);
 	const engine = new MemoryEngine(directory);
+	engine.database.db.pragma('synchronous = OFF');
 	databases.push(engine.database);
 	vi.stubGlobal('fetch', () => {
 		throw new Error('Network forbidden in concurrency fixtures');

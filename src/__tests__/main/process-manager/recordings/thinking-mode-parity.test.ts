@@ -15,13 +15,6 @@ import { EventEmitter } from 'events';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
 vi.mock('../../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(() => null),
 }));
@@ -81,6 +74,8 @@ const STREAMS: TurnRecording[] = [
 	TWO_MESSAGES,
 	RECORDINGS.interleaved,
 	CAPTURED_RECORDINGS['captured-opencode-normal'],
+	// Antigravity's only normal turn is a capture now (no documented one).
+	CAPTURED_RECORDINGS['captured-antigravity-normal'],
 	...Object.values(DOCUMENTED_RECORDINGS),
 ];
 

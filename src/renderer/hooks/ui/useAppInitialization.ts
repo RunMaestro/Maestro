@@ -24,7 +24,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SpecKitCommand, OpenSpecCommand, BmadCommand } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useWizard } from '../../components/Wizard/WizardContext';
 import { useTabStore } from '../../stores/tabStore';
 import { useNotificationStore, notifyToast } from '../../stores/notificationStore';
@@ -32,7 +32,7 @@ import { getSpeckitCommands } from '../../services/speckit';
 import { getOpenSpecCommands } from '../../services/openspec';
 import { getBmadCommands } from '../../services/bmad';
 import { captureException } from '../../utils/sentry';
-import { exposeWindowsWarningModalDebug } from '../../components/WindowsWarningModal';
+import { exposeWindowsWarningModalDebug } from '../../components/windowsWarningDebug';
 import type { GistInfo } from '../../components/GistPublishModal';
 import {
 	exposeOnboardingSeriesDebug,
@@ -47,6 +47,7 @@ import {
 import { useIsLifecycleOwner, useWindowContextOptional } from '../../contexts/WindowContext';
 import { logger } from '../../utils/logger';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { downloadUpdateForAutoInstall } from '../../services/autoUpdate';
 
 // ============================================================================
 // Return type
@@ -65,6 +66,59 @@ export interface AppInitializationReturn {
 	bmadCommands: BmadCommand[];
 	/** Save a gist URL for a file path (persisted to settings) */
 	saveFileGistUrl: (filePath: string, gistInfo: GistInfo) => void;
+}
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+/**
+ * Load a bundled methodology command set once settings have hydrated and the
+ * bundle is enabled. On web-desktop, defer these 670KB+ prompt bundles off the
+ * critical boot path so the active thread renders first without competing on
+ * the shared WebSocket.
+ */
+function useDeferredSpecCommands<T>(
+	settingsLoaded: boolean,
+	enabled: boolean,
+	loader: () => Promise<T[]>,
+	onError: (error: unknown) => void
+): T[] {
+	const [commands, setCommands] = useState<T[]>([]);
+	const loaderRef = useRef(loader);
+	const onErrorRef = useRef(onError);
+	loaderRef.current = loader;
+	onErrorRef.current = onError;
+
+	useEffect(() => {
+		if (!settingsLoaded) return;
+		if (!enabled) {
+			setCommands([]);
+			return;
+		}
+		let cancelled = false;
+		const load = async () => {
+			try {
+				const loaded = await loaderRef.current();
+				if (!cancelled) setCommands(loaded);
+			} catch (error) {
+				onErrorRef.current(error);
+			}
+		};
+		if (isWebDesktop()) {
+			const timer = setTimeout(() => void load(), 12_000);
+			return () => {
+				cancelled = true;
+				clearTimeout(timer);
+			};
+		}
+		void load();
+		return () => {
+			cancelled = true;
+		};
+	}, [settingsLoaded, enabled]);
+
+	return commands;
 }
 
 // ============================================================================
@@ -88,6 +142,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	const hasAnySession = useSessionStore((s) => s.sessions.length > 0);
 	const enableBetaUpdates = useSettingsStore((s) => s.enableBetaUpdates);
 	const checkForUpdatesOnStartup = useSettingsStore((s) => s.checkForUpdatesOnStartup);
+	const autoInstallUpdates = useSettingsStore((s) => s.autoInstallUpdates);
 	const leaderboardAuthToken = useSettingsStore((s) => s.leaderboardRegistration?.authToken);
 	const toastDuration = useSettingsStore((s) => s.toastDuration);
 	const audioFeedbackEnabled = useSettingsStore((s) => s.audioFeedbackEnabled);
@@ -110,58 +165,69 @@ export function useAppInitialization(): AppInitializationReturn {
 	// --- Local state ---
 	const [ghCliAvailable, setGhCliAvailable] = useState(false);
 	const [sshRemoteConfigs, setSshRemoteConfigs] = useState<Array<{ id: string; name: string }>>([]);
-	const [speckitCommands, setSpeckitCommands] = useState<SpecKitCommand[]>([]);
-	const [openspecCommands, setOpenspecCommands] = useState<OpenSpecCommand[]>([]);
-	const [bmadCommands, setBmadCommands] = useState<BmadCommand[]>([]);
 
 	// --- Splash screen coordination ---
-	// Progress stages: 0-40% React bootstrap (splash.js), 40-60% settings,
-	// 60-80% sessions, 80-90% file tree, 90-95% UI rendering, 95-100% ready.
-	// We wait for settings, sessions, AND the initial file tree load before
-	// dismissing, so the user doesn't see "Loading files..." or an unresponsive UI.
+	// Dismiss as soon as settings and sessions are hydrated and React paints the
+	// workspace shell; the file tree populates asynchronously in the Right Panel
+	// so large Windows repos never hold the entire app behind the splash screen.
+	// Race requestAnimationFrame against a short timer so occluded/hidden windows
+	// (where Chromium pauses rAF) still dismiss the splash promptly.
+	const splashDismissedRef = useRef(false);
 	useEffect(() => {
+		if (splashDismissedRef.current) return;
 		if (settingsLoaded && !sessionsLoaded) {
 			window.__updateSplash?.(60, 'Warming up the ensemble...');
 		}
 		if (!settingsLoaded && sessionsLoaded) {
 			window.__updateSplash?.(60, 'Warming up the ensemble...');
 		}
-		if (settingsLoaded && sessionsLoaded && !initialFileTreeReady) {
-			window.__updateSplash?.(80, 'Indexing the score...');
+		if (settingsLoaded && sessionsLoaded) {
+			window.__updateSplash?.(95, 'Maestro takes the podium...');
+			const dismiss = () => {
+				if (splashDismissedRef.current) return;
+				splashDismissedRef.current = true;
+				window.__hideSplash?.();
+			};
+			// When the window starts occluded/hidden on Windows, Chromium pauses rAF
+			// and clamps setTimeout to 1000ms. React has already committed the shell
+			// DOM by the time useEffect runs, so dismiss via microtask immediately.
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				queueMicrotask(dismiss);
+				return;
+			}
+			const rafId = requestAnimationFrame(dismiss);
+			const fallbackTimer = setTimeout(dismiss, 32);
+			return () => {
+				cancelAnimationFrame(rafId);
+				clearTimeout(fallbackTimer);
+			};
 		}
-		if (settingsLoaded && sessionsLoaded && initialFileTreeReady) {
-			window.__updateSplash?.(90, 'The concertmaster rises...');
-			// Wait for React to render the UI with loaded data before hiding splash.
-			// Double rAF ensures at least one full paint cycle has completed,
-			// then a short delay lets the file tree and heavy components settle.
-			requestAnimationFrame(() => {
-				requestAnimationFrame(() => {
-					window.__updateSplash?.(95, 'Maestro takes the podium...');
-					setTimeout(() => {
-						window.__hideSplash?.();
-					}, 150);
-				});
-			});
-		}
-	}, [settingsLoaded, sessionsLoaded, initialFileTreeReady]);
+	}, [settingsLoaded, sessionsLoaded]);
 
-	// --- GitHub CLI availability check ---
+	// --- GitHub CLI availability check (deferred off critical cold-start path) ---
 	useEffect(() => {
-		window.maestro.git
-			.checkGhCli()
-			.then((status) => {
-				setGhCliAvailable(status.installed && status.authenticated);
-			})
-			.catch(() => {
-				setGhCliAvailable(false);
-			});
+		const timer = setTimeout(() => {
+			window.maestro.git
+				.checkGhCli()
+				.then((status) => {
+					setGhCliAvailable(status.installed && status.authenticated);
+				})
+				.catch(() => {
+					setGhCliAvailable(false);
+				});
+		}, 1500);
+		return () => clearTimeout(timer);
 	}, []);
 
 	// --- Windows warning modal ---
 	const windowsWarningShownRef = useRef(false);
 	useEffect(() => {
 		if (isWebDesktop()) return;
-		const { setWindowsWarningModalOpen } = getModalActions();
+		const setWindowsWarningModalOpen = (open: boolean) => {
+			const store = useModalStore.getState();
+			if (open) store.openModal('windowsWarning');
+			else store.closeModal('windowsWarning');
+		};
 		exposeWindowsWarningModalDebug(setWindowsWarningModalOpen);
 
 		if (!settingsLoaded) return;
@@ -274,18 +340,21 @@ export function useAppInitialization(): AppInitializationReturn {
 		activeThemeId,
 	]);
 
-	// --- Load file gist URLs from settings ---
+	// --- Load file gist URLs from settings (deferred off critical cold-start path) ---
 	useEffect(() => {
-		window.maestro.settings
-			.get('fileGistUrls')
-			.then((savedUrls) => {
-				if (savedUrls && typeof savedUrls === 'object') {
-					useTabStore.getState().setFileGistUrls(savedUrls as Record<string, GistInfo>);
-				}
-			})
-			.catch((error) => {
-				logger.debug('[useAppInitialization] Failed to load fileGistUrls:', undefined, error);
-			});
+		const timer = setTimeout(() => {
+			window.maestro.settings
+				.get('fileGistUrls')
+				.then((savedUrls) => {
+					if (savedUrls && typeof savedUrls === 'object') {
+						useTabStore.getState().setFileGistUrls(savedUrls as Record<string, GistInfo>);
+					}
+				})
+				.catch((error) => {
+					logger.debug('[useAppInitialization] Failed to load fileGistUrls:', undefined, error);
+				});
+		}, 500);
+		return () => clearTimeout(timer);
 	}, []);
 
 	// --- Save file gist URL helper ---
@@ -317,7 +386,16 @@ export function useAppInitialization(): AppInitializationReturn {
 			try {
 				const result = await window.maestro.updates.check(enableBetaUpdates);
 				if (result.updateAvailable && !result.error) {
-					getModalActions().setUpdateCheckModalOpen(true);
+					// Automatic updates download without asking (one window only, so two
+					// never download at once); `useAutoInstallUpdates` restarts into it.
+					// Until the release's assets are published, fall back to the modal.
+					const autoTag =
+						autoInstallUpdates && result.assetsReady ? result.releases[0]?.tag_name : undefined;
+					if (autoTag) {
+						if (isLifecycleOwner) await downloadUpdateForAutoInstall(autoTag);
+					} else {
+						useModalStore.getState().openModal('updateCheck');
+					}
 				}
 			} catch (error) {
 				logger.error('Failed to check for updates:', undefined, error);
@@ -334,7 +412,13 @@ export function useAppInitialization(): AppInitializationReturn {
 			clearTimeout(timer);
 			if (intervalId) clearInterval(intervalId);
 		};
-	}, [settingsLoaded, checkForUpdatesOnStartup, enableBetaUpdates]);
+	}, [
+		settingsLoaded,
+		checkForUpdatesOnStartup,
+		enableBetaUpdates,
+		autoInstallUpdates,
+		isLifecycleOwner,
+	]);
 
 	// --- Leaderboard startup sync ---
 	useEffect(() => {
@@ -396,108 +480,80 @@ export function useAppInitialization(): AppInitializationReturn {
 		return () => clearTimeout(timer);
 	}, [settingsLoaded, leaderboardAuthToken, isLifecycleOwner]);
 
-	// --- SpecKit commands loading ---
-	// Wait for settings so we know whether the user has disabled this bundle.
-	// When disabled, skip the IPC fetch and clear any previously loaded commands
-	// so they disappear from slash-command autocomplete immediately.
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!speckitEnabled) {
-			setSpeckitCommands([]);
-			return;
-		}
-		(async () => {
-			try {
-				const commands = await getSpeckitCommands();
-				setSpeckitCommands(commands);
-			} catch (error) {
-				logger.error('[SpecKit] Failed to load commands:', undefined, error);
-			}
-		})();
-	}, [settingsLoaded, speckitEnabled]);
+	// --- SpecKit / OpenSpec / BMAD commands loading ---
+	const speckitCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		speckitEnabled,
+		getSpeckitCommands,
+		(error) => logger.error('[SpecKit] Failed to load commands:', undefined, error)
+	);
+	const openspecCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		openspecEnabled,
+		getOpenSpecCommands,
+		(error) => logger.error('[OpenSpec] Failed to load commands:', undefined, error)
+	);
+	const bmadCommands = useDeferredSpecCommands(
+		settingsLoaded,
+		bmadEnabled,
+		getBmadCommands,
+		(error) => captureException(error, { extra: { context: 'useAppInitialization - BMAD load' } })
+	);
 
-	// --- OpenSpec commands loading ---
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!openspecEnabled) {
-			setOpenspecCommands([]);
-			return;
-		}
-		(async () => {
-			try {
-				const commands = await getOpenSpecCommands();
-				setOpenspecCommands(commands);
-			} catch (error) {
-				logger.error('[OpenSpec] Failed to load commands:', undefined, error);
-			}
-		})();
-	}, [settingsLoaded, openspecEnabled]);
-
-	// --- BMAD commands loading ---
-	useEffect(() => {
-		if (!settingsLoaded) return;
-		if (!bmadEnabled) {
-			setBmadCommands([]);
-			return;
-		}
-		(async () => {
-			try {
-				const commands = await getBmadCommands();
-				setBmadCommands(commands);
-			} catch (error) {
-				captureException(error, {
-					extra: {
-						context: 'useAppInitialization - BMAD load',
-					},
-				});
-			}
-		})();
-	}, [settingsLoaded, bmadEnabled]);
-
-	// --- SSH remote configs loading ---
+	// --- SSH remote configs loading (deferred off critical cold-start path) ---
 	// Non-critical: SSH may not be configured. Failures are logged but not
 	// reported to Sentry since the app functions fully without SSH remotes.
 	useEffect(() => {
-		window.maestro?.sshRemote
-			?.getConfigs()
-			.then((result) => {
-				if (result.success && result.configs) {
-					setSshRemoteConfigs(
-						result.configs.map((c: { id: string; name: string }) => ({
-							id: c.id,
-							name: c.name,
-						}))
+		const timer = setTimeout(() => {
+			window.maestro?.sshRemote
+				?.getConfigs()
+				.then((result) => {
+					if (result.success && result.configs) {
+						setSshRemoteConfigs(
+							result.configs.map((c: { id: string; name: string }) => ({
+								id: c.id,
+								name: c.name,
+							}))
+						);
+					}
+				})
+				.catch((error) => {
+					logger.warn(
+						'[useAppInitialization] Failed to load SSH remote configs:',
+						undefined,
+						error
 					);
-				}
-			})
-			.catch((error) => {
-				logger.warn('[useAppInitialization] Failed to load SSH remote configs:', undefined, error);
-			});
+				});
+		}, 400);
+		return () => clearTimeout(timer);
 	}, []);
 
-	// --- Stats DB corruption check ---
+	// --- Stats DB corruption check (deferred off critical cold-start path) ---
 	// Main reports a damaged stats database it had to replace (restored from a
 	// backup, or started fresh) exactly once: the lifecycle owner shows it and
 	// clears it, so a secondary window or a reload does not repeat the notice.
 	useEffect(() => {
 		if (!isLifecycleOwner) return;
-		window.maestro?.stats
-			?.getInitializationResult()
-			.then((result) => {
-				if (!result?.userMessage) return;
-				notifyToast({
-					color: 'yellow',
-					title: 'Usage Statistics Reset',
-					message: result.userMessage,
-					// Sticky: it explains missing dashboard history, so it must not
-					// vanish before it is read.
-					dismissible: true,
+		const timer = setTimeout(() => {
+			window.maestro?.stats
+				?.getInitializationResult()
+				.then((result) => {
+					if (!result?.userMessage) return;
+					notifyToast({
+						color: 'yellow',
+						title: 'Usage Statistics Reset',
+						message: result.userMessage,
+						// Sticky: it explains missing dashboard history, so it must not
+						// vanish before it is read.
+						dismissible: true,
+					});
+					return window.maestro?.stats?.clearInitializationResult();
+				})
+				.catch((error) => {
+					captureException(error, { extra: { operation: 'stats:initializationResult' } });
 				});
-				return window.maestro?.stats?.clearInitializationResult();
-			})
-			.catch((error) => {
-				captureException(error, { extra: { operation: 'stats:initializationResult' } });
-			});
+		}, 600);
+		return () => clearTimeout(timer);
 	}, [isLifecycleOwner]);
 
 	// --- Notification settings sync ---
@@ -526,7 +582,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	// --- Playground debug function ---
 	useEffect(() => {
 		(window as unknown as { playground: () => void }).playground = () => {
-			getModalActions().setPlaygroundOpen(true);
+			useModalStore.getState().openModal('playground');
 		};
 		return () => {
 			delete (window as unknown as { playground?: () => void }).playground;

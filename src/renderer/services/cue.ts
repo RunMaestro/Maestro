@@ -8,6 +8,7 @@
 
 import type {
 	ClearableCueSettingKey,
+	CueSaveSettingsResult,
 	CueSettings,
 	CueSessionStatus,
 	CueGraphSession,
@@ -21,285 +22,112 @@ import type {
 } from '../../shared/cue/scheduled-tasks';
 import { createIpcMethod } from './ipcWrapper';
 
+function cueRead<T>(name: string, call: () => Promise<T>, defaultValue: T): Promise<T> {
+	return createIpcMethod({ call, errorContext: `Cue ${name}`, defaultValue });
+}
+
+function cueWrite<T>(name: string, call: () => Promise<T>): Promise<T> {
+	return createIpcMethod({ call, errorContext: `Cue ${name}`, rethrow: true });
+}
+
 export const cueService = {
-	// ── Read methods (return default on error) ────────────────────────────────
-
-	async getSettings(): Promise<CueSettings> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getSettings(),
-			errorContext: 'Cue getSettings',
-			defaultValue: {} as CueSettings,
-		});
-	},
-
-	async saveSettings(
+	// Read methods (return default on error)
+	getSettings: (): Promise<CueSettings> =>
+		cueRead('getSettings', () => window.maestro.cue.getSettings(), {} as CueSettings),
+	saveSettings: (
 		settings: CueSettings,
 		clearKeys?: ClearableCueSettingKey[]
-	): Promise<{ writtenRoots: string[] }> {
-		return createIpcMethod({
-			call: () =>
-				clearKeys && clearKeys.length > 0
-					? window.maestro.cue.saveSettings(settings, clearKeys)
-					: window.maestro.cue.saveSettings(settings),
-			errorContext: 'Cue saveSettings',
-			rethrow: true,
-		});
-	},
+	): Promise<CueSaveSettingsResult> =>
+		cueWrite('saveSettings', () =>
+			clearKeys && clearKeys.length > 0
+				? window.maestro.cue.saveSettings(settings, clearKeys)
+				: window.maestro.cue.saveSettings(settings)
+		),
+	getStatus: (): Promise<CueSessionStatus[]> =>
+		cueRead('getStatus', () => window.maestro.cue.getStatus(), []),
+	getGraphData: (): Promise<CueGraphSession[]> =>
+		cueRead('getGraphData', () => window.maestro.cue.getGraphData(), []),
+	getActiveRuns: (): Promise<CueRunResult[]> =>
+		cueRead('getActiveRuns', () => window.maestro.cue.getActiveRuns(), []),
+	getActivityLog: (limit?: number): Promise<CueRunResult[]> =>
+		cueRead('getActivityLog', () => window.maestro.cue.getActivityLog(limit), []),
+	getEventCount: (): Promise<number> =>
+		cueRead('getEventCount', () => window.maestro.cue.getEventCount(), 0),
+	getQueueStatus: (): Promise<Record<string, number>> =>
+		cueRead('getQueueStatus', () => window.maestro.cue.getQueueStatus(), {}),
+	getMetrics: (): Promise<import('../../main/cue/cue-metrics').CueMetrics | null> =>
+		cueRead('getMetrics', () => window.maestro.cue.getMetrics(), null),
+	getFanInHealth: (): Promise<import('../../main/cue/cue-fan-in-tracker').FanInHealthEntry[]> =>
+		cueRead('getFanInHealth', () => window.maestro.cue.getFanInHealth(), []),
+	// Rethrow so callers distinguish "file does not exist" (null) from IPC / fs failure.
+	readYaml: (projectRoot: string, sessionId?: string): Promise<string | null> =>
+		cueWrite('readYaml', () => window.maestro.cue.readYaml(projectRoot, sessionId)),
+	loadPipelineLayout: (): Promise<Record<string, unknown> | null> =>
+		cueRead('loadPipelineLayout', () => window.maestro.cue.loadPipelineLayout(), null),
+	// Rethrow on IPC failure rather than falling back to `{ valid: true }`.
+	validateYaml: (content: string): Promise<{ valid: boolean; errors: string[] }> =>
+		cueWrite('validateYaml', () => window.maestro.cue.validateYaml(content)),
 
-	async getStatus(): Promise<CueSessionStatus[]> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getStatus(),
-			errorContext: 'Cue getStatus',
-			defaultValue: [],
-		});
-	},
-
-	async getGraphData(): Promise<CueGraphSession[]> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getGraphData(),
-			errorContext: 'Cue getGraphData',
-			defaultValue: [],
-		});
-	},
-
-	async getActiveRuns(): Promise<CueRunResult[]> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getActiveRuns(),
-			errorContext: 'Cue getActiveRuns',
-			defaultValue: [],
-		});
-	},
-
-	async getActivityLog(limit?: number): Promise<CueRunResult[]> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getActivityLog(limit),
-			errorContext: 'Cue getActivityLog',
-			defaultValue: [],
-		});
-	},
-
-	async getEventCount(): Promise<number> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getEventCount(),
-			errorContext: 'Cue getEventCount',
-			defaultValue: 0,
-		});
-	},
-
-	async getQueueStatus(): Promise<Record<string, number>> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getQueueStatus(),
-			errorContext: 'Cue getQueueStatus',
-			defaultValue: {},
-		});
-	},
-
-	async getMetrics(): Promise<import('../../main/cue/cue-metrics').CueMetrics | null> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getMetrics(),
-			errorContext: 'Cue getMetrics',
-			defaultValue: null,
-		});
-	},
-
-	async getFanInHealth(): Promise<import('../../main/cue/cue-fan-in-tracker').FanInHealthEntry[]> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getFanInHealth(),
-			errorContext: 'Cue getFanInHealth',
-			defaultValue: [],
-		});
-	},
-
-	async readYaml(projectRoot: string, sessionId?: string): Promise<string | null> {
-		// rethrow (instead of swallow + null) so callers can distinguish two
-		// outcomes that the IPC handler models distinctly:
-		//   - resolves to null  → file does not exist (handler returned null)
-		//   - throws            → IPC / fs read failure
-		// The previous defaultValue: null collapsed both into "null" and made
-		// callers like CueYamlEditor silently fall back to a template even on
-		// transport errors. Existing call sites already cope with throws via
-		// outer try/catch (CueYamlEditor) or the write-back verification path
-		// in handleSave (which is now strictly more informative - the IPC
-		// error message propagates instead of "did not persist").
-		return createIpcMethod({
-			call: () => window.maestro.cue.readYaml(projectRoot, sessionId),
-			errorContext: 'Cue readYaml',
-			rethrow: true,
-		});
-	},
-
-	async loadPipelineLayout(): Promise<Record<string, unknown> | null> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.loadPipelineLayout(),
-			errorContext: 'Cue loadPipelineLayout',
-			defaultValue: null,
-		});
-	},
-
-	async validateYaml(content: string): Promise<{ valid: boolean; errors: string[] }> {
-		// rethrow on IPC failure (instead of swallowing as `{ valid: true }`).
-		// The previous default was actively dangerous: a transport failure
-		// would surface as "yaml is valid, save freely" - exactly the wrong
-		// fallback. Callers (CueYamlEditor) already catch the rejection and
-		// gate Save by setting isValid=false + a meaningful error.
-		return createIpcMethod({
-			call: () => window.maestro.cue.validateYaml(content),
-			errorContext: 'Cue validateYaml',
-			rethrow: true,
-		});
-	},
-
-	// ── Write methods (rethrow on error) ──────────────────────────────────────
-
-	async enable(): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.enable(),
-			errorContext: 'Cue enable',
-			rethrow: true,
-		});
-	},
-
-	async disable(): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.disable(),
-			errorContext: 'Cue disable',
-			rethrow: true,
-		});
-	},
-
-	async stopRun(runId: string): Promise<boolean> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.stopRun(runId),
-			errorContext: 'Cue stopRun',
-			rethrow: true,
-		});
-	},
-
-	// Read-side: getter for live in-flight stdout/stderr of an active Cue run.
-	// Returns `null` when the runId is no longer active (or was never active),
-	// so the dashboard's expand-row UI degrades silently to "no live output"
-	// rather than throwing on completed/stopped runs.
-	async getRunLiveOutput(runId: string): Promise<{ stdout: string; stderr: string } | null> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.getRunLiveOutput(runId),
-			errorContext: 'Cue getRunLiveOutput',
-			defaultValue: null,
-		});
-	},
-
-	async stopAll(): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.stopAll(),
-			errorContext: 'Cue stopAll',
-			rethrow: true,
-		});
-	},
-
-	async triggerSubscription(
+	// Write methods (rethrow on error)
+	enable: (): Promise<void> => cueWrite('enable', () => window.maestro.cue.enable()),
+	disable: (): Promise<void> => cueWrite('disable', () => window.maestro.cue.disable()),
+	stopRun: (runId: string): Promise<boolean> =>
+		cueWrite('stopRun', () => window.maestro.cue.stopRun(runId)),
+	getRunLiveOutput: (runId: string): Promise<{ stdout: string; stderr: string } | null> =>
+		cueRead('getRunLiveOutput', () => window.maestro.cue.getRunLiveOutput(runId), null),
+	stopAll: (): Promise<void> => cueWrite('stopAll', () => window.maestro.cue.stopAll()),
+	triggerSubscription: (
 		subscriptionName: string,
 		prompt?: string,
 		sourceAgentId?: string
-	): Promise<boolean> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.triggerSubscription(subscriptionName, prompt, sourceAgentId),
-			errorContext: 'Cue triggerSubscription',
-			rethrow: true,
-		});
-	},
+	): Promise<boolean> =>
+		cueWrite('triggerSubscription', () =>
+			window.maestro.cue.triggerSubscription(subscriptionName, prompt, sourceAgentId)
+		),
+	refreshSession: (sessionId: string, projectRoot: string): Promise<void> =>
+		cueWrite('refreshSession', () => window.maestro.cue.refreshSession(sessionId, projectRoot)),
+	removeSession: (sessionId: string): Promise<void> =>
+		cueWrite('removeSession', () => window.maestro.cue.removeSession(sessionId)),
 
-	async refreshSession(sessionId: string, projectRoot: string): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.refreshSession(sessionId, projectRoot),
-			errorContext: 'Cue refreshSession',
-			rethrow: true,
-		});
-	},
-
-	async removeSession(sessionId: string): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.removeSession(sessionId),
-			errorContext: 'Cue removeSession',
-			rethrow: true,
-		});
-	},
-
-	// ── Scheduled Tasks ───────────────────────────────────────────────────────
-	// Listing degrades to an empty list (the tab shows its empty state); every
-	// mutation rethrows so the tab can surface exactly what went wrong.
-
-	async listScheduledTasks(): Promise<{ tasks: ScheduledTask[]; warnings: string[] }> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.listScheduledTasks(),
-			errorContext: 'Cue listScheduledTasks',
-			defaultValue: { tasks: [], warnings: [] },
-		});
-	},
-
-	async createScheduledTask(input: ScheduledTaskCreateInput): Promise<{ names: string[] }> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.createScheduledTask(input),
-			errorContext: 'Cue createScheduledTask',
-			rethrow: true,
-		});
-	},
-
-	async updateScheduledTask(
+	// Scheduled Tasks
+	listScheduledTasks: (): Promise<{ tasks: ScheduledTask[]; warnings: string[] }> =>
+		cueRead('listScheduledTasks', () => window.maestro.cue.listScheduledTasks(), {
+			tasks: [],
+			warnings: [],
+		}),
+	createScheduledTask: (input: ScheduledTaskCreateInput): Promise<{ names: string[] }> =>
+		cueWrite('createScheduledTask', () => window.maestro.cue.createScheduledTask(input)),
+	updateScheduledTask: (
 		projectRoot: string,
 		name: string,
 		patch: ScheduledTaskUpdateInput
-	): Promise<{ updated: boolean; reason?: string }> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.updateScheduledTask(projectRoot, name, patch),
-			errorContext: 'Cue updateScheduledTask',
-			rethrow: true,
-		});
-	},
-
-	async cancelScheduledTask(
+	): Promise<{ updated: boolean; reason?: string }> =>
+		cueWrite('updateScheduledTask', () =>
+			window.maestro.cue.updateScheduledTask(projectRoot, name, patch)
+		),
+	cancelScheduledTask: (
 		projectRoot: string,
 		name: string
-	): Promise<{ removed: boolean; reason?: string }> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.cancelScheduledTask(projectRoot, name),
-			errorContext: 'Cue cancelScheduledTask',
-			rethrow: true,
-		});
-	},
-
-	/** Write a cue.yaml. Subscriptions the existing file holds for agents on
-	 *  another install are carried into it unless `options.preserveForeign` is
-	 *  false; the result's `content` is the text now on disk. */
-	async writeYaml(
+	): Promise<{ removed: boolean; reason?: string }> =>
+		cueWrite('cancelScheduledTask', () =>
+			window.maestro.cue.cancelScheduledTask(projectRoot, name)
+		),
+	writeYaml: (
 		projectRoot: string,
 		content: string,
 		promptFiles?: Record<string, string>,
 		sessionId?: string,
-		options?: { preserveForeign?: boolean }
-	): Promise<{ changed: boolean; content: string }> {
-		return createIpcMethod({
-			call: () =>
-				window.maestro.cue.writeYaml(projectRoot, content, promptFiles, sessionId, options),
-			errorContext: 'Cue writeYaml',
-			rethrow: true,
-		});
-	},
-
-	/** Delete a cue.yaml. A file holding another install's subscriptions is
-	 *  kept, with only this install's removed (`preservedForeign` > 0). */
-	async deleteYaml(
+		options?: { preserveForeign?: boolean; baseContent?: string | null }
+	): Promise<{ changed: boolean; content: string; conflict?: boolean }> =>
+		cueWrite('writeYaml', () =>
+			window.maestro.cue.writeYaml(projectRoot, content, promptFiles, sessionId, options)
+		),
+	deleteYaml: (
 		projectRoot: string,
 		sessionId?: string
-	): Promise<{ deleted: boolean; preservedForeign: number }> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.deleteYaml(projectRoot, sessionId),
-			errorContext: 'Cue deleteYaml',
-			rethrow: true,
-		});
-	},
-
-	/** Rename a pipeline across every cue.yaml it spans. Rethrows so the caller
-	 *  can tell the user their rename did not land. */
-	async renamePipeline(
+	): Promise<{ deleted: boolean; preservedForeign: number }> =>
+		cueWrite('deleteYaml', () => window.maestro.cue.deleteYaml(projectRoot, sessionId)),
+	renamePipeline: (
 		oldName: string,
 		newName: string
 	): Promise<{
@@ -308,24 +136,11 @@ export const cueService = {
 		filesWritten: string[];
 		reason?: string;
 		warnings: string[];
-	}> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.renamePipeline(oldName, newName),
-			errorContext: 'Cue renamePipeline',
-			rethrow: true,
-		});
-	},
+	}> => cueWrite('renamePipeline', () => window.maestro.cue.renamePipeline(oldName, newName)),
+	savePipelineLayout: (layout: Record<string, unknown>): Promise<void> =>
+		cueWrite('savePipelineLayout', () => window.maestro.cue.savePipelineLayout(layout)),
 
-	async savePipelineLayout(layout: Record<string, unknown>): Promise<void> {
-		return createIpcMethod({
-			call: () => window.maestro.cue.savePipelineLayout(layout),
-			errorContext: 'Cue savePipelineLayout',
-			rethrow: true,
-		});
-	},
-
-	// ── Event passthrough ─────────────────────────────────────────────────────
-
+	// Event passthrough
 	onActivityUpdate(callback: (data: CueLogPayload) => void): () => void {
 		return window.maestro.cue.onActivityUpdate(callback);
 	},

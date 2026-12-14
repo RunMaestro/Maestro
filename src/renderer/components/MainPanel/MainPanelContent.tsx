@@ -1,23 +1,37 @@
 import React from 'react';
 
-import { Spinner } from '../ui/Spinner';
+import { FileTabLoadStateView, isFileTabLoadBlocked } from './FileTabLoadStateView';
 import { TerminalOutput } from '../TerminalOutput';
 import {
 	TerminalView,
 	createTabStateChangeHandler,
 	createTabPidChangeHandler,
+	pickTerminalViewSessionSlice,
 	type TerminalViewHandle,
+	type TerminalViewSessionSlice,
 } from '../TerminalView';
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
-import { WizardConversationView, DocumentGenerationView } from '../InlineWizard';
-import { BrowserTabView, type BrowserTabViewHandle } from './BrowserTabView';
-import {
-	TiledLayout,
-	type PaneChatActions,
-	type PaneFileActions,
-	type PaneTabActions,
-} from './TiledLayout';
+import type { WizardConversationViewProps } from '../InlineWizard/WizardConversationView';
+import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
+const WizardConversationView = React.lazy(() =>
+	import('../InlineWizard/WizardConversationView').then((m) => ({
+		default: m.WizardConversationView,
+	}))
+);
+const DocumentGenerationView = React.lazy(() =>
+	import('../InlineWizard/DocumentGenerationView').then((m) => ({
+		default: m.DocumentGenerationView,
+	}))
+);
+import type { BrowserTabViewHandle } from './BrowserTabView';
+const BrowserTabView = React.lazy(() =>
+	import('./BrowserTabView').then((m) => ({ default: m.BrowserTabView }))
+);
+import type { PaneChatActions, PaneFileActions, PaneTabActions } from './TiledLayout';
+const TiledLayout = React.lazy(() =>
+	import('./TiledLayout').then((m) => ({ default: m.TiledLayout }))
+);
 import { PaneDropZones } from './PaneDropZones';
 import { PaneDragOverlay } from './PaneDragOverlay';
 import {
@@ -33,6 +47,7 @@ import { updateSessionWith } from '../../stores/sessionStore';
 import { useBrowserTabMounting } from '../../hooks/browser/useBrowserTabMounting';
 import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { setChatRawTextModeFromUser } from '../../services/chatRawTextMode';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
 import { useToastAvoidZone } from '../../hooks/ui/useToastAvoidZone';
 import { useTabStore } from '../../stores/tabStore';
@@ -57,7 +72,10 @@ import type {
 	QueuedItemEditPatch,
 } from '../../types';
 import type { SlashCommand } from './types';
-import type { TabCompletionSuggestion, TabCompletionFilter } from '../../hooks';
+import type {
+	TabCompletionSuggestion,
+	TabCompletionFilter,
+} from '../../hooks/input/useTabCompletion';
 import type { FileNode } from '../../types/fileTree';
 import { quoteIntoAgentComposer } from '../../services/quoteIntoComposer';
 import type {
@@ -67,6 +85,31 @@ import type {
 	MergeResult,
 } from '../../types/contextMerge';
 import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
+
+/**
+ * Bridges per-tab Crew Playbook state from InlineWizardContext into WizardConversationView
+ * without subscribing normal terminal renders to inline wizard context updates.
+ */
+function InlineWizardConversationHost({
+	tabId,
+	...props
+}: Omit<WizardConversationViewProps, 'crewCompatible' | 'onToggleCrewCompatible'> & {
+	tabId?: string;
+}) {
+	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
+	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
+	const handleToggleCrewCompatible = React.useCallback(() => {
+		setCrewCompatible(!crewCompatible, tabId);
+	}, [crewCompatible, setCrewCompatible, tabId]);
+
+	return (
+		<WizardConversationView
+			{...props}
+			crewCompatible={crewCompatible}
+			onToggleCrewCompatible={handleToggleCrewCompatible}
+		/>
+	);
+}
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
 // react-syntax-highlighter, and the full react-markdown/remark/rehype stack into
@@ -121,7 +164,7 @@ export interface MainPanelContentProps {
 	// Terminal mounting props
 	terminalViewRefs: React.MutableRefObject<Map<string, TerminalViewHandle>>;
 	mountedTerminalSessionIds: string[];
-	mountedTerminalSessionsRef: React.MutableRefObject<Map<string, Session>>;
+	mountedTerminalSessionsRef: React.MutableRefObject<Map<string, TerminalViewSessionSlice>>;
 	terminalSearchOpen: boolean;
 	setTerminalSearchOpen: (open: boolean) => void;
 	/** Copy a highlighted terminal selection to the clipboard (right-click menu handler). */
@@ -135,7 +178,7 @@ export interface MainPanelContentProps {
 	isMobileLandscape: boolean;
 
 	// Context warnings
-	activeTabContextUsage: number;
+	activeTabContextUsage?: number;
 	contextWarningsEnabled: boolean;
 	contextWarningYellowThreshold: number;
 	contextWarningRedThreshold: number;
@@ -318,6 +361,7 @@ export interface MainPanelContentProps {
 	currentEffort?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	onRefreshModels?: () => void;
@@ -488,6 +532,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		currentEffort,
 		availableModels,
 		availableEfforts,
+		loadingModelOptions,
 		onModelChange,
 		onEffortChange,
 		onRefreshModels,
@@ -772,7 +817,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			onSteerQueuedItem,
 			onInterrupt: handleInterrupt,
 			setLightboxImage,
-			setMarkdownEditMode: useSettingsStore.getState().setChatRawTextMode,
+			setMarkdownEditMode: setChatRawTextModeFromUser,
 			onReplayMessage,
 			onForkConversation,
 			onSessionRecover,
@@ -830,6 +875,123 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		]
 	);
 
+	// Memoized narrow session slice for TerminalView so AI streaming updates
+	// do not invalidate TerminalView's React.memo or retain full Session trees.
+	const activeTerminalSessionSlice = React.useMemo<TerminalViewSessionSlice>(
+		() => pickTerminalViewSessionSlice(activeSession),
+		[
+			activeSession.id,
+			activeSession.cwd,
+			activeSession.remoteCwd,
+			activeSession.shellCwd,
+			activeSession.fullPath,
+			activeSession.projectRoot,
+			activeSession.toolType,
+			activeSession.inputMode,
+			activeSession.terminalTabs,
+			activeSession.activeTerminalTabId,
+			activeSession.sshRemoteId,
+			activeSession.sessionSshRemoteConfig,
+			activeSession.customEnvVars,
+		]
+	);
+
+	// Cache per-session TerminalView state/pid handlers so mounted TerminalViews
+	// receive stable callback references across MainPanelContent re-renders.
+	const tabStateHandlersRef = React.useRef<
+		Map<string, ReturnType<typeof createTabStateChangeHandler>>
+	>(new Map());
+	const tabPidHandlersRef = React.useRef<Map<string, ReturnType<typeof createTabPidChangeHandler>>>(
+		new Map()
+	);
+	React.useEffect(() => {
+		const live = new Set(mountedTerminalSessionIds);
+		for (const id of tabStateHandlersRef.current.keys()) {
+			if (!live.has(id)) tabStateHandlersRef.current.delete(id);
+		}
+		for (const id of tabPidHandlersRef.current.keys()) {
+			if (!live.has(id)) tabPidHandlersRef.current.delete(id);
+		}
+	}, [mountedTerminalSessionIds]);
+
+	const getTabStateChangeHandler = React.useCallback((sid: string) => {
+		let fn = tabStateHandlersRef.current.get(sid);
+		if (!fn) {
+			fn = createTabStateChangeHandler(sid);
+			tabStateHandlersRef.current.set(sid, fn);
+		}
+		return fn;
+	}, []);
+
+	const getTabPidChangeHandler = React.useCallback((sid: string) => {
+		let fn = tabPidHandlersRef.current.get(sid);
+		if (!fn) {
+			fn = createTabPidChangeHandler(sid);
+			tabPidHandlersRef.current.set(sid, fn);
+		}
+		return fn;
+	}, []);
+
+	// Stabilized callbacks for FilePreview, InputArea, and TerminalView so
+	// memoized children avoid unnecessary re-renders during streaming.
+	const handleTerminalSearchClose = React.useCallback(
+		() => setTerminalSearchOpen(false),
+		[setTerminalSearchOpen]
+	);
+	const handleTerminalPaneMouseDown = React.useCallback(
+		(tid: string) => focusTiledPaneByTab({ type: 'terminal', id: tid }),
+		[focusTiledPaneByTab]
+	);
+	const handlePreviewTierChange = React.useCallback(
+		(tier: 'rich' | 'fast' | 'giant' | undefined) => {
+			if (activeFileTabId) {
+				useTabStore.getState().setFileTabPreviewTier(activeFileTabId, tier);
+			}
+		},
+		[activeFileTabId]
+	);
+	const handleHtmlRenderModeChange = React.useCallback(
+		(value: boolean) => {
+			if (activeFileTabId) {
+				useTabStore.getState().setFileTabHtmlRenderMode(activeFileTabId, value);
+			}
+		},
+		[activeFileTabId]
+	);
+	const handleQuoteSelection = React.useCallback(
+		(text: string) => quoteIntoAgentComposer(activeSession.id, text),
+		[activeSession.id]
+	);
+	const handlePendingScrollToLineConsumed = React.useCallback(() => {
+		if (activeFileTabId) {
+			useTabStore.getState().clearFileTabPendingScrollToLine(activeFileTabId);
+		}
+	}, [activeFileTabId]);
+	const handleSetEnterToSend = React.useCallback(
+		(value: boolean) => {
+			if (onToggleTabEnterToSend) {
+				onToggleTabEnterToSend();
+			} else {
+				useSettingsStore.getState().setEnterToSendAI(value);
+			}
+		},
+		[onToggleTabEnterToSend]
+	);
+	const handleStopAutoRun = React.useCallback(
+		() => onStopBatchRun?.(activeSession.id),
+		[onStopBatchRun, activeSession.id]
+	);
+	const handleSummarizeAndContinueCallback = React.useCallback(() => {
+		onSummarizeAndContinue?.(activeSession.activeTabId);
+	}, [onSummarizeAndContinue, activeSession.activeTabId]);
+	const handleSummarizeAndContinue = onSummarizeAndContinue
+		? handleSummarizeAndContinueCallback
+		: undefined;
+	const handleTerminalFileSavedCallback = React.useCallback(() => {
+		void refreshFileTree?.(activeSession.id);
+	}, [refreshFileTree, activeSession.id]);
+	const handleTerminalFileSaved = refreshFileTree ? handleTerminalFileSavedCallback : undefined;
+
 	return (
 		/* Content area: Show FilePreview when file tab is active, otherwise show terminal output */
 		/* Content wrapper: always-rendered relative container so terminal overlay covers
@@ -855,37 +1017,28 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			    below still mount so their guests survive; they stay hidden while a group
 			    is active because no terminal/browser tab is the active single view. */}
 			{activeGroup ? (
-				<TiledLayout
-					group={activeGroup}
-					session={activeSession}
-					theme={theme}
-					zoomedPaneId={zoomedPaneId}
-					onPaneRectsChange={setPaneRects}
-					paneTabActions={paneTabActions}
-					paneChatActions={paneChatActions}
-					paneFileActions={paneFileActions}
-				/>
+				<React.Suspense fallback={null}>
+					<TiledLayout
+						group={activeGroup}
+						session={activeSession}
+						theme={theme}
+						zoomedPaneId={zoomedPaneId}
+						onPaneRectsChange={setPaneRects}
+						paneTabActions={paneTabActions}
+						paneChatActions={paneChatActions}
+						paneFileActions={paneFileActions}
+					/>
+				</React.Suspense>
 			) : /* Browser tabs render through the persistent keep-alive overlay block below (not
 			    inline) so their <webview> never remounts when switching tabs. Skip rendering
 			    inline content when loading a remote file - loading state takes over the area. */
-			activeSession.inputMode === 'ai' && activeFileTab?.isLoading ? (
-				<div
-					className="flex-1 flex items-center justify-center"
-					style={{ backgroundColor: theme.colors.bgMain }}
-				>
-					<div className="flex flex-col items-center gap-3">
-						<Spinner size={32} color={theme.colors.accent} />
-						<div className="text-center">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								Loading {activeFileTab.name}
-								{activeFileTab.extension}
-							</div>
-							<div className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-								Fetching from remote server...
-							</div>
-						</div>
-					</div>
-				</div>
+			activeSession.inputMode === 'ai' && activeFileTab && isFileTabLoadBlocked(activeFileTab) ? (
+				<FileTabLoadStateView
+					tab={activeFileTab}
+					theme={theme}
+					onRetry={handleFilePreviewReload}
+					onClose={handleFilePreviewClose}
+				/>
 			) : activeSession.inputMode === 'ai' &&
 			  activeFileTabId &&
 			  activeFileTab &&
@@ -947,25 +1100,19 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							onReloadFile={handleFilePreviewReload}
 							// Phase 2: per-tab preview tier override.
 							previewTierOverride={activeFileTab.previewTierOverride}
-							onPreviewTierChange={(tier) =>
-								useTabStore.getState().setFileTabPreviewTier(activeFileTabId, tier)
-							}
+							onPreviewTierChange={handlePreviewTierChange}
 							// HTML render mode (per-tab, persists across tab switches).
 							htmlRenderMode={activeFileTab.htmlRenderMode}
-							onHtmlRenderModeChange={(value) =>
-								useTabStore.getState().setFileTabHtmlRenderMode(activeFileTabId, value)
-							}
+							onHtmlRenderModeChange={handleHtmlRenderModeChange}
 							// Transient deep-link scroll target. FilePreview clears this
 							// via onPendingScrollToLineConsumed once the editor has
 							// jumped, so subsequent re-renders don't re-scroll.
 							onSendSelectionToAgent={onFileSendSelectionToAgent}
-							onQuoteSelection={(text) => quoteIntoAgentComposer(activeSession.id, text)}
+							onQuoteSelection={handleQuoteSelection}
 							// Line review comments go to the agent this file tab belongs to.
 							reviewSessionId={activeSession.id}
 							pendingScrollToLine={activeFileTab.pendingScrollToLine}
-							onPendingScrollToLineConsumed={() =>
-								useTabStore.getState().clearFileTabPendingScrollToLine(activeFileTabId)
-							}
+							onPendingScrollToLineConsumed={handlePendingScrollToLineConsumed}
 						/>
 					</React.Suspense>
 				</div>
@@ -978,49 +1125,55 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						{activeSession.inputMode === 'ai' &&
 						(activeTab?.wizardState?.isGeneratingDocs ||
 							(activeTab?.wizardState?.generatedDocuments?.length ?? 0) > 0) ? (
-							<DocumentGenerationView
-								key={`wizard-gen-${activeSession.id}-${activeSession.activeTabId}`}
-								theme={theme}
-								documents={activeTab?.wizardState?.generatedDocuments ?? []}
-								currentDocumentIndex={activeTab?.wizardState?.currentDocumentIndex ?? 0}
-								isGenerating={activeTab?.wizardState?.isGeneratingDocs ?? false}
-								streamingContent={activeTab?.wizardState?.streamingContent}
-								onComplete={onWizardComplete || (() => {})}
-								onCompleteAndStartAutoRun={onWizardCompleteAndStartAutoRun}
-								onDocumentSelect={onWizardDocumentSelect || (() => {})}
-								folderPath={
-									activeTab?.wizardState?.subfolderPath ?? activeTab?.wizardState?.autoRunFolderPath
-								}
-								onContentChange={onWizardContentChange}
-								progressMessage={activeTab?.wizardState?.progressMessage}
-								currentGeneratingIndex={activeTab?.wizardState?.currentGeneratingIndex}
-								totalDocuments={activeTab?.wizardState?.totalDocuments}
-								onCancel={onWizardCancelGeneration}
-								subfolderName={activeTab?.wizardState?.subfolderName}
-								startedAt={activeTab?.wizardState?.docGenerationStartedAt}
-							/>
+							<React.Suspense fallback={null}>
+								<DocumentGenerationView
+									key={`wizard-gen-${activeSession.id}-${activeSession.activeTabId}`}
+									theme={theme}
+									documents={activeTab?.wizardState?.generatedDocuments ?? []}
+									currentDocumentIndex={activeTab?.wizardState?.currentDocumentIndex ?? 0}
+									isGenerating={activeTab?.wizardState?.isGeneratingDocs ?? false}
+									streamingContent={activeTab?.wizardState?.streamingContent}
+									onComplete={onWizardComplete || (() => {})}
+									onCompleteAndStartAutoRun={onWizardCompleteAndStartAutoRun}
+									onDocumentSelect={onWizardDocumentSelect || (() => {})}
+									folderPath={
+										activeTab?.wizardState?.subfolderPath ??
+										activeTab?.wizardState?.autoRunFolderPath
+									}
+									onContentChange={onWizardContentChange}
+									progressMessage={activeTab?.wizardState?.progressMessage}
+									currentGeneratingIndex={activeTab?.wizardState?.currentGeneratingIndex}
+									totalDocuments={activeTab?.wizardState?.totalDocuments}
+									onCancel={onWizardCancelGeneration}
+									subfolderName={activeTab?.wizardState?.subfolderName}
+									startedAt={activeTab?.wizardState?.docGenerationStartedAt}
+								/>
+							</React.Suspense>
 						) : activeSession.inputMode === 'ai' && activeTab?.wizardState?.isActive ? (
-							<WizardConversationView
-								key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
-								theme={theme}
-								conversationHistory={activeTab.wizardState.conversationHistory}
-								isLoading={activeTab.wizardState.isWaiting ?? false}
-								agentName={activeSession.name}
-								confidence={activeTab.wizardState.confidence}
-								ready={activeTab.wizardState.ready}
-								onLetsGo={onWizardLetsGo}
-								error={activeTab.wizardState.error}
-								onRetry={onWizardRetry}
-								onClearError={onWizardClearError}
-								showThinking={activeTab.wizardState.showWizardThinking ?? false}
-								thinkingContent={activeTab.wizardState.thinkingContent ?? ''}
-								toolExecutions={activeTab.wizardState.toolExecutions ?? []}
-								hasStartedGenerating={
-									activeTab.wizardState.isGeneratingDocs ||
-									(activeTab.wizardState.generatedDocuments?.length ?? 0) > 0
-								}
-								setLightboxImage={setLightboxImage}
-							/>
+							<React.Suspense fallback={null}>
+								<InlineWizardConversationHost
+									key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
+									tabId={activeSession.activeTabId}
+									theme={theme}
+									conversationHistory={activeTab.wizardState.conversationHistory}
+									isLoading={activeTab.wizardState.isWaiting ?? false}
+									agentName={activeSession.name}
+									confidence={activeTab.wizardState.confidence}
+									ready={activeTab.wizardState.ready}
+									onLetsGo={onWizardLetsGo}
+									error={activeTab.wizardState.error}
+									onRetry={onWizardRetry}
+									onClearError={onWizardClearError}
+									showThinking={activeTab.wizardState.showWizardThinking ?? false}
+									thinkingContent={activeTab.wizardState.thinkingContent ?? ''}
+									toolExecutions={activeTab.wizardState.toolExecutions ?? []}
+									hasStartedGenerating={
+										activeTab.wizardState.isGeneratingDocs ||
+										(activeTab.wizardState.generatedDocuments?.length ?? 0) > 0
+									}
+									setLightboxImage={setLightboxImage}
+								/>
+							</React.Suspense>
 						) : (
 							<TerminalOutput
 								key={`${activeSession.id}-${activeSession.activeTabId}`}
@@ -1057,7 +1210,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								initialScrollTop={activeTab?.scrollTop}
 								initialIsAtBottom={activeTab?.isAtBottom}
 								markdownEditMode={chatRawTextMode}
-								setMarkdownEditMode={useSettingsStore.getState().setChatRawTextMode}
+								setMarkdownEditMode={setChatRawTextModeFromUser}
 								onReplayMessage={onReplayMessage}
 								onForkConversation={onForkConversation}
 								onSessionRecover={onSessionRecover}
@@ -1072,9 +1225,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								projectRoot={activeSession.fullPath}
 								onFileClick={onFileClick}
 								onShowErrorDetails={onShowAgentErrorModal}
-								onFileSaved={
-									refreshFileTree ? () => refreshFileTree?.(activeSession.id) : undefined
-								}
+								onFileSaved={handleTerminalFileSaved}
 								userMessageAlignment={userMessageAlignment}
 								onOpenInTab={onOpenSavedFileInTab}
 								ghCliAvailable={ghCliAvailable}
@@ -1097,17 +1248,13 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			    input's own opaque chrome, stacked above, hides that transient bleed. Stays
 			    below the z-30 tiling drop overlay so drags still hit-test on top. */}
 			{shouldShowInputArea && (
-				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[3] shrink-0">
+				<div data-tour="input-area" ref={inputAreaAvoidRef} className="relative z-[25] shrink-0">
 					<InputArea
 						session={activeSession}
 						theme={theme}
 						setInputValue={setInputValue}
 						enterToSend={activeTab?.enterToSend ?? enterToSendAI}
-						setEnterToSend={
-							onToggleTabEnterToSend
-								? () => onToggleTabEnterToSend()
-								: useSettingsStore.getState().setEnterToSendAI
-						}
+						setEnterToSend={handleSetEnterToSend}
 						stagedImages={stagedImages}
 						setStagedImages={setStagedImages}
 						setLightboxImage={setLightboxImage}
@@ -1154,7 +1301,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						isAutoModeActive={isCurrentSessionAutoMode}
 						onSessionClick={handleSessionClick}
 						autoRunState={currentSessionBatchState || undefined}
-						onStopAutoRun={() => onStopBatchRun?.(activeSession.id)}
+						onStopAutoRun={handleStopAutoRun}
 						onOpenQueueBrowser={onOpenQueueBrowser}
 						tabReadOnlyMode={
 							(activeTab?.readOnlyMode ?? false) || activeTab?.permissionMode === 'readonly'
@@ -1173,11 +1320,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						contextWarningsEnabled={contextWarningsEnabled}
 						contextWarningYellowThreshold={contextWarningYellowThreshold}
 						contextWarningRedThreshold={contextWarningRedThreshold}
-						onSummarizeAndContinue={
-							onSummarizeAndContinue
-								? () => onSummarizeAndContinue(activeSession.activeTabId)
-								: undefined
-						}
+						onSummarizeAndContinue={handleSummarizeAndContinue}
 						// Summarization progress props
 						summarizeProgress={summarizeProgress}
 						summarizeResult={summarizeResult}
@@ -1202,6 +1345,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						currentEffort={currentEffort}
 						availableModels={availableModels}
 						availableEfforts={availableEfforts}
+						loadingModelOptions={loadingModelOptions}
 						onModelChange={onModelChange}
 						onEffortChange={onEffortChange}
 						onRefreshModels={onRefreshModels}
@@ -1216,7 +1360,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			{mountedTerminalSessionIds.map((sessionId) => {
 				const isCurrentSession = sessionId === activeSession.id;
 				const session = isCurrentSession
-					? activeSession
+					? activeTerminalSessionSlice
 					: mountedTerminalSessionsRef.current.get(sessionId);
 				if (!session) return null;
 				// Tiling: this session has terminal tabs that are leaves in the active
@@ -1256,16 +1400,12 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							// the per-surface ratio the terminal size setting now
 							// expresses explicitly and lets the user change.
 							fontSize={terminal.fontSize}
-							onTabStateChange={createTabStateChangeHandler(sessionId)}
-							onTabPidChange={createTabPidChangeHandler(sessionId)}
+							onTabStateChange={getTabStateChangeHandler(sessionId)}
+							onTabPidChange={getTabPidChangeHandler(sessionId)}
 							searchOpen={isCurrentSession ? terminalSearchOpen : false}
-							onSearchClose={isCurrentSession ? () => setTerminalSearchOpen(false) : undefined}
+							onSearchClose={isCurrentSession ? handleTerminalSearchClose : undefined}
 							paneRects={hasTerminalPanes ? terminalPaneRects : undefined}
-							onPaneMouseDown={
-								hasTerminalPanes
-									? (tid) => focusTiledPaneByTab({ type: 'terminal', id: tid })
-									: undefined
-							}
+							onPaneMouseDown={hasTerminalPanes ? handleTerminalPaneMouseDown : undefined}
 							// Visible in standalone terminal mode OR when tiling terminal panes,
 							// so XTerminal keeps its WebGL renderer alive and repaints on show.
 							isVisible={isTerminalVisible || hasTerminalPanes}
@@ -1338,34 +1478,43 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 									}
 						}
 					>
-						<BrowserTabView
-							ref={(handle) => {
-								if (handle) browserViewRefs.current.set(tabId, handle);
-								else browserViewRefs.current.delete(tabId);
-							}}
-							tab={browserTab}
-							theme={theme}
-							isActive={isBrowserFocusActive}
-							isCurrent={isBrowserCurrent}
-							onUpdateTab={(tid, updates) =>
-								handleBrowserTabUpdate?.(activeSession.id, tid, updates)
-							}
-							onDesignPick={async (capture) =>
-								!!(await deliverDesignPick({
-									...capture,
-									sessionId: activeSession.id,
-									browserTabId: tabId,
-								}))
-							}
-							onDesignQueue={(capture) =>
-								queueDesignPick({
-									...capture,
-									sessionId: activeSession.id,
-									browserTabId: tabId,
-								})
-							}
-							designTargets={browserDesignTargets}
-						/>
+						<React.Suspense fallback={null}>
+							<BrowserTabView
+								ref={(handle) => {
+									if (handle) browserViewRefs.current.set(tabId, handle);
+									else browserViewRefs.current.delete(tabId);
+									if (
+										browserViewRef &&
+										activeSession.inputMode === 'ai' &&
+										activeSession.activeBrowserTabId === tabId
+									) {
+										browserViewRef.current = handle;
+									}
+								}}
+								tab={browserTab}
+								theme={theme}
+								isActive={isBrowserFocusActive}
+								isCurrent={isBrowserCurrent}
+								onUpdateTab={(tid, updates) =>
+									handleBrowserTabUpdate?.(activeSession.id, tid, updates)
+								}
+								onDesignPick={async (capture) =>
+									!!(await deliverDesignPick({
+										...capture,
+										sessionId: activeSession.id,
+										browserTabId: tabId,
+									}))
+								}
+								onDesignQueue={(capture) =>
+									queueDesignPick({
+										...capture,
+										sessionId: activeSession.id,
+										browserTabId: tabId,
+									})
+								}
+								designTargets={browserDesignTargets}
+							/>
+						</React.Suspense>
 					</div>
 				);
 			})}

@@ -23,11 +23,9 @@
  * `vi.mock('electron-store')` before the module is touched.
  */
 
-import Store from 'electron-store';
-
 import type { UsageSnapshot } from '../agents/claude-mode-selector';
 import { resolveConfigDirKeyFromEnv } from '../agents/claudeSpawnCore';
-import { partitionSnapshotsByAge, SNAPSHOT_RETENTION_MS } from './usageSnapshotRetention';
+import { createUsageSnapshotStore } from './usageSnapshotRetention';
 
 // Re-export so consumers can grab the type from either module.
 export type { UsageSnapshot } from '../agents/claude-mode-selector';
@@ -36,45 +34,11 @@ export { SNAPSHOT_RETENTION_MS } from './usageSnapshotRetention';
 /** TTL after which a snapshot is no longer trusted (but is still retained). */
 export const SNAPSHOT_TTL_MS = 24 * 60 * 60 * 1000;
 
-interface ClaudeUsageStoreData {
-	snapshots: Record<string, UsageSnapshot>;
-}
-
-const STORE_NAME = 'claude-usage-snapshots';
-const STORE_DEFAULTS: ClaudeUsageStoreData = { snapshots: {} };
-
-let _store: Store<ClaudeUsageStoreData> | null = null;
-
-/**
- * Lazily create (or return) the backing electron-store instance. Tests that
- * `vi.mock('electron-store')` before importing this module rely on this
- * lazy init - constructing eagerly at module-load would capture the real
- * Store class before the mock is installed.
- */
-function getStore(): Store<ClaudeUsageStoreData> {
-	if (_store === null) {
-		_store = new Store<ClaudeUsageStoreData>({
-			name: STORE_NAME,
-			defaults: STORE_DEFAULTS,
-		});
-	}
-	return _store;
-}
-
-/**
- * Split the stored map by the two clocks and write back when anything aged out
- * of retention. `live` holds what may be acted on, `retained` what may be
- * displayed.
- */
-function readPartitioned(now: number) {
-	const store = getStore();
-	const current = store.get('snapshots', {});
-	const partitioned = partitionSnapshotsByAge(current, now, SNAPSHOT_TTL_MS, SNAPSHOT_RETENTION_MS);
-	if (partitioned.prunedAny) {
-		store.set('snapshots', partitioned.retained);
-	}
-	return partitioned;
-}
+const usageStore = createUsageSnapshotStore<UsageSnapshot>({
+	storeName: 'claude-usage-snapshots',
+	ttlMs: SNAPSHOT_TTL_MS,
+	keyOf: (snapshot) => snapshot.configDirKey,
+});
 
 /**
  * Write a snapshot, keyed by its `configDirKey`. Concurrently prunes neighbors
@@ -82,28 +46,21 @@ function readPartitioned(now: number) {
  * after long-quiet periods. Merely-expired neighbors are kept: the dashboard
  * still draws their last known bars.
  */
-export function setSnapshot(snapshot: UsageSnapshot): void {
-	const store = getStore();
-	const { retained } = readPartitioned(Date.now());
-	store.set('snapshots', { ...retained, [snapshot.configDirKey]: snapshot });
-}
+export const setSnapshot = (snapshot: UsageSnapshot): void => usageStore.set(snapshot);
 
 /**
  * Read a snapshot by canonical config-dir key. Returns null if missing,
  * expired (older than `SNAPSHOT_TTL_MS`), or carrying an unparseable
  * `sampledAt`. Entries past retention are pruned from disk on read.
  */
-export function getSnapshot(configDirKey: string): UsageSnapshot | null {
-	return readPartitioned(Date.now()).live[configDirKey] ?? null;
-}
+export const getSnapshot = (configDirKey: string): UsageSnapshot | null =>
+	usageStore.get(configDirKey);
 
 /**
  * Return every non-expired snapshot in the store, keyed by `configDirKey`.
  * This is the decision-grade map - the mode selector and the spawner read it.
  */
-export function getAllSnapshots(): Record<string, UsageSnapshot> {
-	return readPartitioned(Date.now()).live;
-}
+export const getAllSnapshots = (): Record<string, UsageSnapshot> => usageStore.getAll();
 
 /**
  * Return every snapshot still within retention, including expired ones. This is
@@ -111,30 +68,16 @@ export function getAllSnapshots(): Record<string, UsageSnapshot> {
  * last known bars (badged "stale") after the TTL, so an account nobody is
  * running agents on right now does not disappear from the panel.
  */
-export function getRetainedSnapshots(): Record<string, UsageSnapshot> {
-	return readPartitioned(Date.now()).retained;
-}
+export const getRetainedSnapshots = (): Record<string, UsageSnapshot> => usageStore.getRetained();
 
 /** Drop the snapshots stored under `keys` (no-op for keys with no snapshot). */
-export function forgetSnapshots(keys: Iterable<string>): void {
-	const drop = new Set(keys);
-	if (drop.size === 0) return;
-	const { retained } = readPartitioned(Date.now());
-	if (!Object.keys(retained).some((key) => drop.has(key))) return;
-	const next: Record<string, UsageSnapshot> = {};
-	for (const [key, snapshot] of Object.entries(retained)) {
-		if (!drop.has(key)) next[key] = snapshot;
-	}
-	getStore().set('snapshots', next);
-}
+export const forgetSnapshots = (keys: Iterable<string>): void => usageStore.forget(keys);
 
 /**
  * Drop every snapshot. Intended for tests; production code should rely on
  * TTL-based pruning.
  */
-export function clear(): void {
-	getStore().set('snapshots', {});
-}
+export const clear = (): void => usageStore.clear();
 
 /**
  * Canonical key for a `CLAUDE_CONFIG_DIR` account. Falls back to `~/.claude`
@@ -168,6 +111,4 @@ export function getStoredExplicitConfigDir(configDirKey: string): boolean | unde
  * Test-only hook: reset the cached singleton so the next call constructs a
  * fresh `Store`. Not exported from the module's public API.
  */
-export function __resetForTests(): void {
-	_store = null;
-}
+export const __resetForTests = (): void => usageStore.__resetForTests();

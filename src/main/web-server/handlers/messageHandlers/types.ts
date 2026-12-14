@@ -36,6 +36,7 @@ import type {
 	AddGroupChatParticipantResult,
 	CueSubscriptionInfo,
 	CueActivityEntry,
+	CueEngineStatusInfo,
 	AchievementData,
 	PickBrowserElementRequest,
 	PickBrowserElementResult,
@@ -59,9 +60,16 @@ import type {
 	RenameTabResult,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
+	DeleteSessionCallback,
+	RecallCommandCallback,
 	MessagePinCommandCallback,
+	MessageDeleteCallback,
 	TabContextOpCallback,
+	DraftCommandCallback,
+	AccountCommandCallback,
+	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
+	AutoRunProgrammeCommandCallback,
 	DiffReviewCommandCallback,
 	DesignPickCommandCallback,
 	WindowCommandCallback,
@@ -179,10 +187,22 @@ export interface MessageHandlerCallbacks {
 	snoozeCommand: SnoozeCommandCallback;
 	/** `maestro-cli tab closed` / `tab reopen` - read and reopen the closed-tab stack. */
 	closedTabCommand: ClosedTabCommandCallback;
+	/** `maestro-cli recall search` / `recall open` - search every agent's messages, jump to one. */
+	recallCommand: RecallCommandCallback;
 	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
 	messagePinCommand: MessagePinCommandCallback;
+	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */
+	deleteMessage: MessageDeleteCallback;
+	/** `maestro-cli drafts` - list, edit, send, delete unsent composer drafts. */
+	draftCommand: DraftCommandCallback;
+	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
+	accountCommand: AccountCommandCallback;
+	/** `maestro-cli dispatch --shell` / `shell` - run, read, or stop a chat shell command. */
+	chatShellCommand: ChatShellCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback;
+	/** `maestro-cli autorun programme --output` - draw a run's programme as a PNG. */
+	autoRunProgrammeCommand: AutoRunProgrammeCommandCallback;
 	/** `maestro-cli diff-review` - list, add, remove, clear, send Git Diff review comments. */
 	diffReviewCommand: DiffReviewCommandCallback;
 	/** `maestro-cli window` - list windows, move an agent or a group between them. */
@@ -211,7 +231,11 @@ export interface MessageHandlerCallbacks {
 	designPickCommand?: DesignPickCommandCallback;
 	/** Open a modal/dashboard by `UiSurface.id`, optionally on a validated tab id. */
 	notificationInbox?: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>;
-	openModal: (params: { surface: string; tab?: string }) => Promise<boolean>;
+	openModal: (payload: {
+		surface: string;
+		tab?: string;
+		params?: Record<string, string>;
+	}) => Promise<boolean>;
 	/** Render the Document Graph over an explicit file set or directory. */
 	openDocumentGraph: (params: {
 		sessionId: string;
@@ -245,7 +269,8 @@ export interface MessageHandlerCallbacks {
 		background?: boolean,
 		hidden?: boolean,
 		mentionRouting?: MentionRouting,
-		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+		quietCompletion?: boolean
 	) => Promise<import('../../types').NewAITabWithPromptResult>;
 	/** Stop a running turn, the agent's or one tab's (`maestro-cli interrupt`). */
 	interruptSession: InterruptSessionCallback;
@@ -357,7 +382,7 @@ export interface MessageHandlerCallbacks {
 		sessionId: string,
 		folderPath: string
 	) => Promise<{ success: boolean; error?: string }>;
-	getSessions: () => Array<{
+	getSessions: (hostRoster?: boolean) => Array<{
 		id: string;
 		name: string;
 		toolType: string;
@@ -428,7 +453,7 @@ export interface MessageHandlerCallbacks {
 		},
 		background?: boolean
 	) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
-	deleteSession: (sessionId: string) => Promise<boolean>;
+	deleteSession: DeleteSessionCallback;
 	renameSession: (sessionId: string, newName: string) => Promise<boolean>;
 	updateSessionCwd: (
 		sessionId: string,
@@ -481,6 +506,7 @@ export interface MessageHandlerCallbacks {
 		isPublic: boolean,
 		agentSessionId?: string
 	) => Promise<{ success: boolean; gistUrl?: string; error?: string }>;
+	getCueStatus?: () => Promise<CueEngineStatusInfo>;
 	getCueSubscriptions: (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 	toggleCueSubscription: (subscriptionId: string, enabled: boolean) => Promise<boolean>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;

@@ -16,6 +16,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerAutorunHandlers } from '../../../../main/ipc/handlers/autorun';
 import fs from 'fs/promises';
 import path from 'path';
@@ -23,38 +24,16 @@ import Store from 'electron-store';
 import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-	App: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		App: vi.fn(),
+	})
+);
 
 // Mock fs/promises - use named exports to match how vitest handles the module
-vi.mock('fs/promises', () => ({
-	readdir: vi.fn(),
-	readFile: vi.fn(),
-	writeFile: vi.fn(),
-	stat: vi.fn(),
-	access: vi.fn(),
-	mkdir: vi.fn(),
-	unlink: vi.fn(),
-	rm: vi.fn(),
-	copyFile: vi.fn(),
-	default: {
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-		mkdir: vi.fn(),
-		unlink: vi.fn(),
-		rm: vi.fn(),
-		copyFile: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Don't mock path - use the real Node.js implementation
 
@@ -76,14 +55,23 @@ vi.mock('chokidar', () => ({
 }));
 
 // Mock electron-store
-vi.mock('electron-store', () => {
-	return {
-		default: vi.fn().mockImplementation(() => ({
-			get: vi.fn(),
-			set: vi.fn(),
-		})),
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../../helpers/mockElectronStore')).createElectronStoreMock()
+);
+
+// Mock store instances so the real getSshRemoteById() in stores/getters.ts
+// runs against this test's mockSettingsStore.
+const { storeInstancesState } = vi.hoisted(() => ({
+	storeInstancesState: {
+		settingsStore: null as { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> } | null,
+	},
+}));
+
+vi.mock('../../../../main/stores/instances', () => ({
+	isInitialized: () => storeInstancesState.settingsStore !== null,
+	getStoreInstances: () => ({ settingsStore: storeInstancesState.settingsStore }),
+	getCachedPaths: () => ({ syncPath: '/mock/sync', productionDataPath: '/mock/userData' }),
+}));
 
 // Mock remote-fs for SSH operations using vi.hoisted for factory hoisting
 const {
@@ -115,23 +103,9 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	statRemote: vi.fn(),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-// Mock Sentry so malformed-STATUS.json reporting has no real side effects
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 describe('autorun IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: Partial<BrowserWindow>;
 	let mockApp: Partial<App>;
 	let appEventHandlers: Map<string, Function>;
@@ -149,12 +123,7 @@ describe('autorun IPC handlers', () => {
 	beforeEach(() => {
 		// Clear mocks
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Create mock BrowserWindow
 		mockMainWindow = {
@@ -175,6 +144,7 @@ describe('autorun IPC handlers', () => {
 			}),
 			set: vi.fn(),
 		};
+		storeInstancesState.settingsStore = mockSettingsStore;
 
 		// Reset remote-fs mocks
 		mockReadDirRemote.mockReset();
@@ -194,12 +164,11 @@ describe('autorun IPC handlers', () => {
 			}),
 		};
 
-		// Register handlers with settingsStore for SSH remote support
+		// Register handlers
 		registerAutorunHandlers({
 			mainWindow: mockMainWindow as BrowserWindow,
 			getMainWindow: () => mockMainWindow as BrowserWindow,
 			app: mockApp as App,
-			settingsStore: mockSettingsStore as unknown as Store,
 		});
 	});
 
@@ -2108,28 +2077,16 @@ describe('autorun IPC handlers', () => {
 				expect(mockWriteFileRemote).toHaveBeenCalled();
 			});
 
-			it('should use local fs for all operations when settingsStore is not provided', async () => {
-				// Clear handlers and re-register without settingsStore
-				handlers.clear();
-				vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-					handlers.set(channel, handler);
+			it('should not throw when sshRemotes setting is malformed', async () => {
+				// Return a non-array value (simulating hand-edited or corrupted settings.json)
+				mockSettingsStore.get.mockImplementation((key: string, defaultValue?: unknown) => {
+					if (key === 'sshRemotes') return 'not-an-array';
+					return defaultValue;
 				});
-
-				// Re-register handlers WITHOUT settingsStore
-				registerAutorunHandlers({
-					mainWindow: mockMainWindow as BrowserWindow,
-					getMainWindow: () => mockMainWindow as BrowserWindow,
-					app: mockApp as App,
-					// Note: settingsStore is NOT provided
-				});
-
-				vi.mocked(fs.mkdir).mockResolvedValue(undefined);
-				vi.mocked(fs.writeFile).mockResolvedValue(undefined);
 
 				const base64Data = Buffer.from('fake image data').toString('base64');
 				const handler = handlers.get('autorun:saveImage');
 
-				// Passing sshRemoteId should fail when settingsStore is not available
 				const result = await handler!(
 					{} as any,
 					'/test/folder',
@@ -2139,7 +2096,6 @@ describe('autorun IPC handlers', () => {
 					'ssh-remote-1'
 				);
 
-				// Should fail because SSH remote lookup fails without settingsStore
 				expect(result.success).toBe(false);
 				expect(result.error).toContain('SSH remote not found');
 			});

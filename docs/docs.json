@@ -97,9 +97,12 @@
 					"pianola",
 					"coworking",
 					"computer-history",
+					"recall",
 					"dataview",
 					"maestro-run",
 					"federation",
+					"crew",
+					"studio",
 					{
 						"group": "Maestro Cue",
 						"icon": "bolt",

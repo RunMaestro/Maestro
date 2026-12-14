@@ -11,9 +11,12 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
+	ClearableCueSettingKey,
 	CueGraphSession,
 	CueRunResult,
+	CueSaveSettingsResult,
 	CueSessionStatus,
 	CueSettings,
 } from '../../shared/cue';
@@ -45,35 +48,41 @@ export type { CueLogPayload } from '../../shared/cue-log-types';
  */
 export type CueActivityPayload = CueLogPayload;
 
+const invoke = bindInvoke('cue');
+
 /**
  * Creates the Cue API object for preload exposure
  */
 export function createCueApi() {
 	return {
 		// Get global Cue settings (timeout, concurrency, queue)
-		getSettings: (): Promise<CueSettings> => ipcRenderer.invoke('cue:getSettings'),
+		getSettings: invoke<[], CueSettings>('getSettings'),
 
 		// Persist global Cue settings to every known cue.yaml on disk +
 		// refresh engine in-memory state. Returns the list of project roots
-		// that were actually written so callers can detect the "no sessions
-		// registered" case and warn the user.
+		// that were written so callers can detect the "no sessions registered"
+		// case, and the roots whose write failed so callers can report it.
 		saveSettings: (
 			settings: CueSettings,
-			clearKeys?: import('../../shared/cue/contracts').ClearableCueSettingKey[]
-		): Promise<{ writtenRoots: string[] }> =>
+			clearKeys?: ClearableCueSettingKey[]
+		): Promise<CueSaveSettingsResult> =>
 			ipcRenderer.invoke('cue:saveSettings', {
 				settings,
 				...(clearKeys && clearKeys.length > 0 ? { clearKeys } : {}),
 			}),
 
 		// Get status of all Cue-enabled sessions
-		getStatus: (): Promise<CueSessionStatus[]> => ipcRenderer.invoke('cue:getStatus'),
+		getStatus: invoke<[], CueSessionStatus[]>('getStatus'),
+
+		// Why the engine is idle although Cue is switched on (another Maestro
+		// process holds the engine lease), or null when it is running.
+		getLeaseBlockedReason: invoke<[], string | null>('getLeaseBlockedReason'),
 
 		// Get all sessions with their subscriptions (for graph visualization)
-		getGraphData: (): Promise<CueGraphSession[]> => ipcRenderer.invoke('cue:getGraphData'),
+		getGraphData: invoke<[], CueGraphSession[]>('getGraphData'),
 
 		// Get currently active Cue runs
-		getActiveRuns: (): Promise<CueRunResult[]> => ipcRenderer.invoke('cue:getActiveRuns'),
+		getActiveRuns: invoke<[], CueRunResult[]>('getActiveRuns'),
 
 		// Snapshot the in-flight stdout/stderr for an active Cue run (live logs).
 		// Returns null when the runId isn't currently active.
@@ -85,24 +94,24 @@ export function createCueApi() {
 			ipcRenderer.invoke('cue:getActivityLog', { limit }),
 
 		// Lifetime count of Cue events (dashboard stats)
-		getEventCount: (): Promise<number> => ipcRenderer.invoke('cue:getEventCount'),
+		getEventCount: invoke<[], number>('getEventCount'),
 
 		// Enable the Cue engine (runtime control)
-		enable: (): Promise<void> => ipcRenderer.invoke('cue:enable'),
+		enable: invoke<[], void>('enable'),
 
 		// Disable the Cue engine (runtime control)
-		disable: (): Promise<void> => ipcRenderer.invoke('cue:disable'),
+		disable: invoke<[], void>('disable'),
 
 		// Visibility-aware pause - the renderer flips this on visibilitychange
 		// so the scanner subsystem skips expensive background work while the
 		// app is hidden. Idempotent.
-		setActive: (active: boolean): Promise<void> => ipcRenderer.invoke('cue:setActive', active),
+		setActive: invoke<[active: boolean], void>('setActive'),
 
 		// Stop a specific running Cue execution
 		stopRun: (runId: string): Promise<boolean> => ipcRenderer.invoke('cue:stopRun', { runId }),
 
 		// Stop all running Cue executions
-		stopAll: (): Promise<void> => ipcRenderer.invoke('cue:stopAll'),
+		stopAll: invoke<[], void>('stopAll'),
 
 		// Manually trigger a subscription by name (Run Now), with optional prompt override
 		triggerSubscription: (
@@ -113,13 +122,13 @@ export function createCueApi() {
 			ipcRenderer.invoke('cue:triggerSubscription', { subscriptionName, prompt, sourceAgentId }),
 
 		// Get queue status per session
-		getQueueStatus: (): Promise<Record<string, number>> => ipcRenderer.invoke('cue:getQueueStatus'),
+		getQueueStatus: invoke<[], Record<string, number>>('getQueueStatus'),
 
 		// Get engine metrics snapshot (runsStarted, eventsDropped, etc.)
-		getMetrics: (): Promise<CueMetrics | null> => ipcRenderer.invoke('cue:getMetrics'),
+		getMetrics: invoke<[], CueMetrics | null>('getMetrics'),
 
 		// Get stalled fan-in subscriptions (> 50% timeout). Empty = healthy.
-		getFanInHealth: (): Promise<FanInHealthEntry[]> => ipcRenderer.invoke('cue:getFanInHealth'),
+		getFanInHealth: invoke<[], FanInHealthEntry[]>('getFanInHealth'),
 
 		// Refresh a session's Cue configuration
 		refreshSession: (sessionId: string, projectRoot: string): Promise<void> =>
@@ -129,10 +138,11 @@ export function createCueApi() {
 		removeSession: (sessionId: string): Promise<void> =>
 			ipcRenderer.invoke('cue:removeSession', { sessionId }),
 
-		// ── Scheduled Tasks (time.once / time.scheduled / time.heartbeat) ──
+		// Scheduled Tasks (time.once / time.scheduled / time.heartbeat)
 		// Same on-disk representation as `maestro-cli cue schedule`.
-		listScheduledTasks: (): Promise<{ tasks: ScheduledTask[]; warnings: string[] }> =>
-			ipcRenderer.invoke('cue:listScheduledTasks'),
+		listScheduledTasks: invoke<[], { tasks: ScheduledTask[]; warnings: string[] }>(
+			'listScheduledTasks'
+		),
 
 		createScheduledTask: (input: ScheduledTaskCreateInput): Promise<{ names: string[] }> =>
 			ipcRenderer.invoke('cue:createScheduledTask', { input }),
@@ -157,20 +167,23 @@ export function createCueApi() {
 		// Write YAML content to a session's maestro-cue.yaml (with optional external prompt files)
 		// `content` in the result is the text now on disk: unless
 		// `options.preserveForeign` is false, subscriptions the existing file
-		// holds for agents on another install are carried into it.
+		// holds for agents on another install are carried into it. With
+		// `options.baseContent` (the text the document was built from, `null` for
+		// no file), a file changed since then is left alone and `conflict` is true.
 		writeYaml: (
 			projectRoot: string,
 			content: string,
 			promptFiles?: Record<string, string>,
 			sessionId?: string,
-			options?: { preserveForeign?: boolean }
-		): Promise<{ changed: boolean; content: string }> =>
+			options?: { preserveForeign?: boolean; baseContent?: string | null }
+		): Promise<{ changed: boolean; content: string; conflict?: boolean }> =>
 			ipcRenderer.invoke('cue:writeYaml', {
 				projectRoot,
 				content,
 				promptFiles,
 				sessionId,
 				preserveForeign: options?.preserveForeign,
+				baseContent: options?.baseContent,
 			}),
 
 		// Delete a session's cue.yaml config file. A file that holds another
@@ -203,19 +216,13 @@ export function createCueApi() {
 			ipcRenderer.invoke('cue:savePipelineLayout', { layout }),
 
 		// Load saved pipeline layout
-		loadPipelineLayout: (): Promise<Record<string, unknown> | null> =>
-			ipcRenderer.invoke('cue:loadPipelineLayout'),
+		loadPipelineLayout: invoke<[], Record<string, unknown> | null>('loadPipelineLayout'),
 
 		// Listen for real-time activity updates from the main process. Payload
 		// is a typed CueLogPayload discriminated union - narrow on `data.type`
 		// to handle specific events (queueOverflow, runFinished, ...).
-		onActivityUpdate: (callback: (data: CueActivityPayload) => void): (() => void) => {
-			const handler = (_e: unknown, data: CueActivityPayload) => callback(data);
-			ipcRenderer.on('cue:activityUpdate', handler);
-			return () => {
-				ipcRenderer.removeListener('cue:activityUpdate', handler);
-			};
-		},
+		onActivityUpdate: (callback: (data: CueActivityPayload) => void): (() => void) =>
+			subscribeIpc('cue:activityUpdate', callback),
 	};
 }
 

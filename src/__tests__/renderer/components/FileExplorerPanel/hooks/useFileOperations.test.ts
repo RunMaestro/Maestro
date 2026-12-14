@@ -11,10 +11,6 @@ vi.mock('../../../../../renderer/utils/fileExplorer', () => ({
 	countNodesInTree: vi.fn(() => ({ fileCount: 0, folderCount: 0 })),
 }));
 
-vi.mock('../../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 vi.mock('../../../../../renderer/services/userJourney', () => ({
 	recordJourney: vi.fn(),
 }));
@@ -43,21 +39,24 @@ const defaultArgs = {
 	onShowFlash: vi.fn(),
 };
 
-// Mock window.maestro
 const mockMaestro = {
 	fs: {
-		rename: vi.fn().mockResolvedValue(undefined),
-		writeFile: vi.fn().mockResolvedValue(undefined),
-		mkdir: vi.fn().mockResolvedValue(undefined),
-		delete: vi.fn().mockResolvedValue(undefined),
-		countItems: vi.fn().mockResolvedValue({ fileCount: 2, folderCount: 1 }),
+		rename: vi.mocked(window.maestro.fs.rename),
+		writeFile: vi.mocked(window.maestro.fs.writeFile),
+		mkdir: vi.mocked(window.maestro.fs.mkdir),
+		delete: vi.mocked(window.maestro.fs.delete),
+		countItems: vi.mocked(window.maestro.fs.countItems),
 	},
 };
-(window as any).maestro = mockMaestro;
 
 describe('useFileOperations', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		mockMaestro.fs.rename.mockResolvedValue(undefined as never);
+		mockMaestro.fs.writeFile.mockResolvedValue(undefined as never);
+		mockMaestro.fs.mkdir.mockResolvedValue(undefined as never);
+		mockMaestro.fs.delete.mockResolvedValue(undefined as never);
+		mockMaestro.fs.countItems.mockResolvedValue({ fileCount: 2, folderCount: 1 } as never);
 	});
 
 	// ─── rename ──────────────────────────────────────────────────────────────

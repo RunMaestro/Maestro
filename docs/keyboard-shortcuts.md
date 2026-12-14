@@ -67,6 +67,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | System Process Monitor        | `Opt+Cmd+P`             | `Alt+Ctrl+P`              |
 | Usage Dashboard               | `Opt+Cmd+U`             | `Alt+Ctrl+U`              |
 | View Execution Queue          | `Cmd+Shift+X`           | `Ctrl+Shift+X`            |
+| Send All Draft Messages       | unassigned by default   | unassigned by default     |
 | Jump to Nearest Terminal      | `Opt+Cmd+J`             | `Alt+Ctrl+J`              |
 | Jump to Bottom                | `Cmd+Shift+J`           | `Ctrl+Shift+J`            |
 | Toggle Bookmark               | `Cmd+Shift+B`           | `Ctrl+Shift+B`            |
@@ -74,6 +75,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Director's Notes              | `Cmd+Shift+O`           | `Ctrl+Shift+O`            |
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
+| Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
 | Show/Hide All Cadenzas        | `Opt+Cmd+Shift+C`       | `Alt+Ctrl+Shift+C`        |
 | Show/Hide Throughput Gauge    | `Opt+Cmd+Shift+T`       | `Alt+Ctrl+Shift+T`        |
@@ -83,6 +85,9 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Steer Running Turn            | `Opt+Cmd+Enter`         | `Alt+Ctrl+Enter`          |
 | Cycle Focus Areas             | `Tab`                   | `Tab`                     |
 | Cycle Focus Backwards         | `Shift+Tab`             | `Shift+Tab`               |
+| Curtains                      | unassigned by default   | unassigned by default     |
+
+**Curtains** brings a theatre curtain across every Maestro window, with "Intermission" and a count of agents still working. Agents, Auto Run, and Cue keep running behind it. While it is closed it takes every key, so nothing you type reaches the app; press `Enter`, `Escape`, or the Curtains shortcut, or click or tap the curtain, to raise it. It is a screen, not a lock: anyone at the keyboard can raise it. Bind a chord in **Settings** -> **Shortcuts**, or run it from Quick Actions (`Cmd+K`, then "Curtains").
 
 The full-window surfaces in that table (Settings, Usage Dashboard, Director's
 Notes, Symphony, Cue, Process Monitor, System Logs, Agent Sessions, Memory)
@@ -91,31 +96,42 @@ of them is up. Press `Opt+Cmd+U` from Director's Notes to land on the Usage
 Dashboard, then `Cmd+Shift+O` to go straight back. This holds for a rebound
 surface too, so a chord you chose yourself behaves the same as the default.
 
+When [Maestro Crew](./crew) is enabled in **Settings > Plugins**, `Ctrl+Cmd+C`
+(`Ctrl+Win+C` on Windows/Linux) toggles Crew HQ without intercepting copy
+(`Cmd+C` / `Ctrl+C`); **Crew: Open Team Dossiers** and **Crew: Dock / Float Live
+Stage** ship unbound and can be bound in **Settings > Shortcuts** or invoked
+from Quick Actions (`Cmd+K` / `Ctrl+K`).
+
 ## Panel Shortcuts
 
-| Action                         | macOS                 | Windows/Linux         |
-| ------------------------------ | --------------------- | --------------------- |
-| Go to Files Tab                | `Cmd+Shift+F`         | `Ctrl+Shift+F`        |
-| Go to History Tab              | `Cmd+Shift+H`         | `Ctrl+Shift+H`        |
-| Go to Auto Run Tab             | `Cmd+Shift+1`         | `Ctrl+Shift+1`        |
-| Toggle Edit/Preview (Markdown) | `Cmd+E`               | `Ctrl+E`              |
-| Run Auto Run                   | `Cmd+Shift+2`         | `Ctrl+Shift+2`        |
-| Auto Run Expanded Preview      | `Cmd+Shift+3`         | `Ctrl+Shift+3`        |
-| Insert Checkbox (Auto Run)     | `Cmd+L`               | `Ctrl+L`              |
-| Git: View Diff                 | `Cmd+Shift+D`         | `Ctrl+Shift+D`        |
-| Git: View Log                  | `Cmd+Shift+G`         | `Ctrl+Shift+G`        |
-| Git: Pull                      | unassigned by default | unassigned by default |
-| Git: Push                      | unassigned by default | unassigned by default |
-| Git: Change Branch             | unassigned by default | unassigned by default |
-| Git: Create Pull Request       | unassigned by default | unassigned by default |
-| Refresh Files, Git, History    | `Opt+Cmd+R`           | `Alt+Ctrl+R`          |
-| Fuzzy File Search              | `Cmd+G`               | `Ctrl+G`              |
+| Action                             | macOS                 | Windows/Linux         |
+| ---------------------------------- | --------------------- | --------------------- |
+| Go to Files Tab                    | `Cmd+Shift+F`         | `Ctrl+Shift+F`        |
+| Go to History Tab                  | `Cmd+Shift+H`         | `Ctrl+Shift+H`        |
+| Go to Auto Run Tab                 | `Cmd+Shift+1`         | `Ctrl+Shift+1`        |
+| Toggle Edit/Preview (Markdown)     | `Cmd+E`               | `Ctrl+E`              |
+| Toggle Chat Plain Text / Formatted | unassigned by default | unassigned by default |
+| Run Auto Run                       | `Cmd+Shift+2`         | `Ctrl+Shift+2`        |
+| Auto Run Expanded Preview          | `Cmd+Shift+3`         | `Ctrl+Shift+3`        |
+| Insert Checkbox (Auto Run)         | `Cmd+L`               | `Ctrl+L`              |
+| Git: View Diff                     | `Cmd+Shift+D`         | `Ctrl+Shift+D`        |
+| Git: View Log                      | `Cmd+Shift+G`         | `Ctrl+Shift+G`        |
+| Git: Pull                          | unassigned by default | unassigned by default |
+| Git: Push                          | unassigned by default | unassigned by default |
+| Git: Change Branch                 | unassigned by default | unassigned by default |
+| Git: Create Pull Request           | unassigned by default | unassigned by default |
+| Refresh Files, Git, History        | `Opt+Cmd+R`           | `Alt+Ctrl+R`          |
+| Fuzzy File Search                  | `Cmd+G`               | `Ctrl+G`              |
 
 `Cmd+E` toggles edit and preview on a markdown File Preview, in the Memories
 viewer (`Cmd+Shift+M`), where the pane opens on the rendered document, and on
 the Maestro Prompts tab in Settings, where it opens on the source. Inside the
 Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
 filter, in place of their usual meanings.
+
+`Cmd+E` does not touch the chat. To switch the chat between formatted markdown
+and plain text, click the eye / page icon on any message, or bind **Toggle Chat
+Plain Text / Formatted** in Settings > Shortcuts.
 
 **Git: Pull**, **Git: Push**, **Git: Change Branch**, and **Git: Create Pull Request** ship
 unbound. They run against the active agent's repository, exactly as the branch
@@ -231,35 +247,36 @@ If you scroll the tab strip away while the tab header still holds focus, the nex
 
 ## Tab Management Shortcuts
 
-| Action                     | macOS                   | Windows/Linux             |
-| -------------------------- | ----------------------- | ------------------------- |
-| New Tab                    | `Cmd+T`                 | `Ctrl+T`                  |
-| New Browser Tab            | `Cmd+B`                 | `Ctrl+B`                  |
-| New File Tab               | `Opt+N`                 | `Alt+N`                   |
-| New Terminal Tab           | `Ctrl+Shift+` + `` ` `` | `Ctrl+Shift+` + `` ` ``   |
-| Focus Browser Address Bar  | `Cmd+L`                 | `Ctrl+L`                  |
-| Find in Browser Tab        | `Cmd+F`                 | `Ctrl+F`                  |
-| Toggle Browser Design Mode | `Cmd+Shift+C`           | `Ctrl+Shift+C`            |
-| Focus Active Tab           | `Opt+Cmd+Up`            | `Alt+Ctrl+Up`             |
-| Snooze Tab                 | `Opt+Cmd+S`             | `Alt+Ctrl+S`              |
-| Change Model and Effort    | `Opt+Cmd+.`             | `Alt+Ctrl+.`              |
-| Show Snoozed Tabs          | unassigned by default   | unassigned by default     |
-| Did You Know?              | unassigned by default   | unassigned by default     |
-| Move Tab to First          | `Cmd+Opt+[`             | `Ctrl+Alt+[`              |
-| Move Tab to Last           | `Cmd+Opt+]`             | `Ctrl+Alt+]`              |
-| Close Tab                  | `Cmd+W`                 | `Ctrl+W`                  |
-| Close All Tabs             | `Cmd+Shift+W`           | `Ctrl+Shift+W`            |
-| Close Other Tabs           | `Opt+Cmd+W`             | `Alt+Ctrl+W`              |
-| Close Tabs to Left         | `Cmd+Shift+Opt+[`       | `Ctrl+Shift+Alt+[`        |
-| Close Tabs to Right        | `Cmd+Shift+Opt+]`       | `Ctrl+Shift+Alt+]`        |
-| Reopen Closed Tab          | `Cmd+Shift+T`           | `Ctrl+Shift+T`            |
-| Previous Tab               | `Cmd+Shift+[`           | `Ctrl+Shift+[`            |
-| Next Tab                   | `Cmd+Shift+]`           | `Ctrl+Shift+]`            |
-| Tab Switcher               | `Opt+Cmd+T`             | `Alt+Ctrl+T`              |
-| Rename Tab                 | `Cmd+Shift+R`           | `Ctrl+Shift+R`            |
-| Rename Tab Group           | unassigned by default   | unassigned by default     |
-| Go to Tab 1-9              | `Cmd+1` through `Cmd+9` | `Ctrl+1` through `Ctrl+9` |
-| Go to Last Tab             | `Cmd+0`                 | `Ctrl+0`                  |
+| Action                       | macOS                   | Windows/Linux             |
+| ---------------------------- | ----------------------- | ------------------------- |
+| New Tab                      | `Cmd+T`                 | `Ctrl+T`                  |
+| New Browser Tab              | `Cmd+B`                 | `Ctrl+B`                  |
+| New File Tab                 | `Opt+N`                 | `Alt+N`                   |
+| New Terminal Tab             | `Ctrl+Shift+` + `` ` `` | `Ctrl+Shift+` + `` ` ``   |
+| Focus Browser Address Bar    | `Cmd+L`                 | `Ctrl+L`                  |
+| Find in Browser Tab          | `Cmd+F`                 | `Ctrl+F`                  |
+| Toggle Browser Design Mode   | `Cmd+Shift+C`           | `Ctrl+Shift+C`            |
+| Focus Active Tab             | `Opt+Cmd+Up`            | `Alt+Ctrl+Up`             |
+| Snooze Tab                   | `Opt+Cmd+S`             | `Alt+Ctrl+S`              |
+| Change Model and Effort      | `Opt+Cmd+.`             | `Alt+Ctrl+.`              |
+| Show Snoozed Tabs            | unassigned by default   | unassigned by default     |
+| Did You Know?                | unassigned by default   | unassigned by default     |
+| Show last Auto Run programme | unassigned by default   | unassigned by default     |
+| Move Tab to First            | `Cmd+Opt+[`             | `Ctrl+Alt+[`              |
+| Move Tab to Last             | `Cmd+Opt+]`             | `Ctrl+Alt+]`              |
+| Close Tab                    | `Cmd+W`                 | `Ctrl+W`                  |
+| Close All Tabs               | `Cmd+Shift+W`           | `Ctrl+Shift+W`            |
+| Close Other Tabs             | `Opt+Cmd+W`             | `Alt+Ctrl+W`              |
+| Close Tabs to Left           | `Cmd+Shift+Opt+[`       | `Ctrl+Shift+Alt+[`        |
+| Close Tabs to Right          | `Cmd+Shift+Opt+]`       | `Ctrl+Shift+Alt+]`        |
+| Reopen Closed Tab            | `Cmd+Shift+T`           | `Ctrl+Shift+T`            |
+| Previous Tab                 | `Cmd+Shift+[`           | `Ctrl+Shift+[`            |
+| Next Tab                     | `Cmd+Shift+]`           | `Ctrl+Shift+]`            |
+| Tab Switcher                 | `Opt+Cmd+T`             | `Alt+Ctrl+T`              |
+| Rename Tab                   | `Cmd+Shift+R`           | `Ctrl+Shift+R`            |
+| Rename Tab Group             | unassigned by default   | unassigned by default     |
+| Go to Tab 1-9                | `Cmd+1` through `Cmd+9` | `Ctrl+1` through `Ctrl+9` |
+| Go to Last Tab               | `Cmd+0`                 | `Ctrl+0`                  |
 
 In a group chat there are no AI tabs, so `Cmd+Shift+[` / `Cmd+Shift+]` walk the
 Right Bar instead, switching between the Participants and History panels. The Right
@@ -461,6 +478,7 @@ Use `@` in AI chat and Group Chat rooms to reference files or mention agents:
 | Jump to Entry Session (History)     | `Cmd+Enter` on selected entry      | `Ctrl+Enter` on selected entry     |
 | Search Output (in Main Window)      | `Cmd+F`                            | `Ctrl+F`                           |
 | Search Messages (This Agent's Tabs) | `Opt+Cmd+F`                        | `Alt+Ctrl+F`                       |
+| Recall: Search All Agents (Encore)  | `Opt+Cmd+A`                        | `Alt+Ctrl+A`                       |
 | Search System Logs                  | `Cmd+F`                            | `Ctrl+F`                           |
 | Search Director's Notes             | `Cmd+F`                            | `Ctrl+F`                           |
 | Open File Preview                   | `Enter` on selected file           | `Enter` on selected file           |
@@ -470,13 +488,14 @@ Use `@` in AI chat and Group Chat rooms to reference files or mention agents:
 
 ### Searching Message History
 
-Two searches cover your conversations, both reachable from the magnifying-glass
-menu in the tab bar and both supporting plain text or regex:
+Three searches cover your conversations, all reachable from the magnifying-glass
+menu in the tab bar and all supporting plain text or regex:
 
-| Search           | Shortcut                   | Scope                               |
-| ---------------- | -------------------------- | ----------------------------------- |
-| Find bar         | `Cmd+F` / `Ctrl+F`         | The tab you're currently viewing    |
-| Cross-tab search | `Opt+Cmd+F` / `Alt+Ctrl+F` | Every open tab in the current agent |
+| Search           | Shortcut                   | Scope                                                                |
+| ---------------- | -------------------------- | -------------------------------------------------------------------- |
+| Find bar         | `Cmd+F` / `Ctrl+F`         | The tab you're currently viewing                                     |
+| Cross-tab search | `Opt+Cmd+F` / `Alt+Ctrl+F` | Every open tab in the current agent                                  |
+| Recall (Encore)  | `Opt+Cmd+A` / `Alt+Ctrl+A` | Every agent's tabs, open and recently closed. See [Recall](./recall) |
 
 The Find bar highlights matches inline; `Enter` and `Shift+Enter` step through
 them. Cross-tab search opens a modal listing hits grouped by tab. Choosing one

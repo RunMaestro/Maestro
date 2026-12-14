@@ -26,7 +26,13 @@ import {
 	type QueuedItemSnapshot,
 } from '../../shared/queueSnapshot';
 import { captureException } from '../utils/sentry';
-import { withQueueItemImages } from './handlers/messageHandlers/queue';
+// Lazy-load `withQueueItemImages` so importing `queue-change-broadcast` from
+// persistence handlers does not eagerly pull in web-server handlers at startup.
+async function loadWithQueueItemImages(): Promise<
+	typeof import('./handlers/messageHandlers/queue').withQueueItemImages
+> {
+	return (await import('./handlers/messageHandlers/queue')).withQueueItemImages;
+}
 import { forgetFramedQueue, framedQueue, recordFramedQueue } from './queue-change-frames';
 
 /** Which clients the CLI secret admitted a frame is for: those that read changes, or the rest. */
@@ -63,7 +69,9 @@ async function changesFrames(
 		.filter((index) => before?.items.get(items[index].id) !== values[index]);
 	const changed = inlinedAll
 		? changedIndexes.map((index) => inlinedAll[index])
-		: await withQueueItemImages(
+		: await (
+				await loadWithQueueItemImages()
+			)(
 				changedIndexes.map((index) => items[index]),
 				true
 			);
@@ -127,7 +135,11 @@ export function broadcastDesktopQueueChanges(
 				const toWhole = !counts || counts['whole-queue'] > 0;
 				const toChanges = !counts || counts['queue-changes'] > 0;
 				// Read once for both audiences: a whole frame inlines every item's images.
-				const inlinedAll = toWhole ? await withQueueItemImages(change.items, true) : undefined;
+				const inlinedAll = toWhole
+					? await (
+							await loadWithQueueItemImages()
+						)(change.items, true)
+					: undefined;
 				const changes = toChanges
 					? await changesFrames(change.agentId, change.items, frames.length, inlinedAll)
 					: [];

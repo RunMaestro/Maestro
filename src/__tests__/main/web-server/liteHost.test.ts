@@ -243,6 +243,34 @@ describe('Lite host handshake and readiness', () => {
 		expect(mutations).toEqual([]);
 	});
 
+	it('passes lightweight options to bootstrap and active-process probes and skips probes when host is not ready', async () => {
+		installWorkflowFixture();
+		const bootstrapArgs: unknown[][] = [];
+		const processArgs: unknown[][] = [];
+		handlers.set('sessions:getBootstrap', (_event: unknown, ...args: unknown[]) => {
+			bootstrapArgs.push(args);
+			return [];
+		});
+		handlers.set('process:getActiveProcesses', (_event: unknown, ...args: unknown[]) => {
+			processArgs.push(args);
+			return [];
+		});
+
+		const readyServer = await httpHost(windowWithReply(true));
+		const ok = await readyServer.inject('/' + token + '/api/lite/handshake');
+		expect(ok.statusCode).toBe(200);
+		expect(bootstrapArgs).toEqual([[{ includeLiveTranscripts: false }]]);
+		expect(processArgs).toEqual([[{ includeChildProcesses: false }]]);
+
+		bootstrapArgs.length = 0;
+		processArgs.length = 0;
+		const unreadyServer = await httpHost(null);
+		const unready = await unreadyServer.inject('/' + token + '/api/lite/handshake');
+		expect(unready.statusCode).toBe(503);
+		expect(bootstrapArgs).toEqual([]);
+		expect(processArgs).toEqual([]);
+	});
+
 	it('rejects a nominal session capability with a missing conversation-close operation', async () => {
 		installWorkflowFixture();
 		handlers.delete('web:requestCloseTab');

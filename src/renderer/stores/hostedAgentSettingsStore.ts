@@ -5,10 +5,10 @@
  * here is what the host does not hold yet, or must never hold:
  *
  * - `pending`: edits made on a mirrored agent that have not reached its host (the peer was down,
- *   or the send is in flight), by `mirrorKey()`. `values` is what this conductor set; `base` is the
+ *   or the send is in flight), by settings target key. `values` is what this conductor set; `base` is the
  *   host's value when the edit was made, so a host change since then reads as a conflict.
  * - `conflicts` and `resolutions`: fields both sides changed, waiting for the person, by
- *   `mirrorKey()` of the host agent, and the picks made for them until the host takes them.
+ *   settings target key, and the picks made for them until the host takes them.
  *
  * `pending` survives a restart (guarded local storage of the window that keeps it); conflicts are
  * worked out again from the records on every pass. A hosted agent's own settings are edited in its
@@ -37,6 +37,7 @@ export interface PendingHostedEdit {
 /** The conflicts of one hosted agent. */
 export interface HostedConflictSet {
 	peerId: string;
+	remoteId?: string;
 	agentId: string;
 	agentName: string;
 	conflicts: LiftSyncConflict[];

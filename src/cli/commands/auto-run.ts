@@ -25,6 +25,23 @@ interface AutoRunOptions {
 	effort?: string;
 	/** Skip the documents' MAESTRO:MODEL markers for this run (--ignore-model-hints). */
 	ignoreModelHints?: boolean;
+	/** One agent turn per document instead of one per task (--per-document). */
+	perDocument?: boolean;
+	/** Commander's `--no-auto-resume`: true unless the flag was passed. */
+	autoResume?: boolean;
+	autoResumeAfter?: string;
+	maxAutoResumes?: string;
+}
+
+/** A whole-number flag of 1 or more, or exit naming the flag that was wrong. */
+function positiveCountFlag(raw: string | undefined, flag: string): number | undefined {
+	if (raw === undefined) return undefined;
+	const n = Number(raw);
+	if (!Number.isInteger(n) || n < 1) {
+		console.error(`Error: ${flag} must be a positive integer`);
+		process.exit(1);
+	}
+	return n;
 }
 
 export async function autoRun(docs: string[], options: AutoRunOptions): Promise<void> {
@@ -117,6 +134,11 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 		process.exit(1);
 	}
 
+	// Auto-resume after an error, this run only, as the Auto Run panel sets it. Absent fields keep
+	// the defaults; `autoResumeOnError` defaults to on, so only the opt-out is sent.
+	const autoResumeAfterMin = positiveCountFlag(options.autoResumeAfter, '--auto-resume-after');
+	const maxAutoResumes = positiveCountFlag(options.maxAutoResumes, '--max-auto-resumes');
+
 	// Run-scoped model/effort overrides. Sent only when set so an omitted flag
 	// leaves the agent's configured default untouched.
 	const runModel = options.model?.trim() || undefined;
@@ -143,6 +165,10 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 					...(runModel && { model: runModel }),
 					...(runEffort && { effort: runEffort }),
 					...(options.ignoreModelHints && { ignoreModelHints: true }),
+					...(options.perDocument && { taskSelectionMode: 'document' }),
+					...(options.autoResume === false && { autoResumeOnError: false }),
+					...(autoResumeAfterMin !== undefined && { autoResumeAfterMin }),
+					...(maxAutoResumes !== undefined && { maxAutoResumes }),
 				},
 				'configure_auto_run_result'
 			);

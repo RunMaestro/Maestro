@@ -15,6 +15,8 @@
  * App had to remember to feed. One registry, registered once by App.
  */
 
+import type { BatchRunConfig } from '../types';
+
 let batchResumer: ((sessionId: string) => void) | null = null;
 
 /**
@@ -32,4 +34,28 @@ export function registerBatchResumer(fn: ((sessionId: string) => void) | null): 
  */
 export function getBatchResumer(): ((sessionId: string) => void) | null {
 	return batchResumer;
+}
+
+/** The launch every Auto Run goes through (`useBatchHandlers().startBatchRun`). */
+export type AutoRunLauncher = (
+	sessionId: string,
+	config: BatchRunConfig,
+	folderPath: string
+) => Promise<void>;
+
+let autoRunLauncher: AutoRunLauncher | null = null;
+
+/**
+ * Wire the Auto Run launch callback, for starters outside App's hook tree (the
+ * programme's "Finish the last task"). Called once by App with `startBatchRun`,
+ * and with `null` on teardown. Same reason as the resumer: the launch lives in
+ * a React hook, and there is exactly one of it.
+ */
+export function registerAutoRunLauncher(fn: AutoRunLauncher | null): void {
+	autoRunLauncher = fn;
+}
+
+/** The registered launcher, or `null` when nothing is wired (tests, other windows). */
+export function getAutoRunLauncher(): AutoRunLauncher | null {
+	return autoRunLauncher;
 }

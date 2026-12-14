@@ -8,9 +8,11 @@ import { cleanupTempFiles } from '../utils/imageUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import { emitToolResultBlocks } from '../utils/toolResultBlocks';
 import type { ManagedProcess, AgentError, TurnSettlement } from '../types';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import type { DataBufferManager } from './DataBufferManager';
+import { MAX_BATCH_JSON_BUFFER_CHARS, type BatchJsonOverflowState } from './StdoutHandler';
 import type { SshRemoteConfig } from '../../../shared/types';
 import { captureException } from '../../utils/sentry';
 import { getSshRemoteById } from '../../stores/getters';
@@ -104,7 +106,8 @@ export class ExitHandler {
 				resultEmitted: managedProcess.resultEmitted,
 				streamedTextLength: managedProcess.streamedText?.length || 0,
 				streamedTextPreview: managedProcess.streamedText?.substring(0, 200) || '(empty)',
-				stdoutBufferLength: managedProcess.stdoutBuffer?.length || 0,
+				stdoutBufferLength:
+					managedProcess.stdoutRingBuffer?.length ?? managedProcess.stdoutBuffer?.length ?? 0,
 				stderrBufferLength: managedProcess.stderrBuffer?.length || 0,
 				stderrPreview: managedProcess.stderrBuffer?.substring(0, 200) || '(empty)',
 			});
@@ -159,7 +162,12 @@ export class ExitHandler {
 		});
 
 		// Handle regular batch mode (not stream-json)
-		if (isBatchMode && !isStreamJsonMode && managedProcess.jsonBuffer) {
+		const batchOverflow = managedProcess as ManagedProcess & BatchJsonOverflowState;
+		if (
+			isBatchMode &&
+			!isStreamJsonMode &&
+			(managedProcess.jsonBuffer || batchOverflow.jsonBufferOverflow)
+		) {
 			this.handleBatchModeExit(sessionId, managedProcess);
 		}
 
@@ -199,6 +207,8 @@ export class ExitHandler {
 				// The flushed line never went through StdoutHandler, so this is where
 				// it is handed on as a parsed event, like every line before it.
 				emitParsedEvent(this.emitter, sessionId, event);
+				const reportedModel = event.reportedModel || event.usage?.model;
+				if (reportedModel) this.emitter.emit('model-reported', sessionId, reportedModel);
 				const eventSessionId = outputParser.extractSessionId(event);
 				if (eventSessionId) {
 					managedProcess.agentSessionId = eventSessionId;
@@ -237,6 +247,11 @@ export class ExitHandler {
 			} else if (event?.type === 'error' || flushedError) {
 				const agentError = flushedError;
 				if (agentError) {
+					// Settle the tools a failed result leaves running (Antigravity's),
+					// ahead of the error, as StdoutHandler does for a line with its
+					// newline. Not after a Stop: there is no error then, and the Stop
+					// already removed the tab's tool rows.
+					if (event) emitToolResultBlocks(this.emitter, sessionId, managedProcess, event);
 					agentError.sessionId = sessionId;
 					if (managedProcess.sshRemoteId) {
 						agentError.sshRemoteId = managedProcess.sshRemoteId;
@@ -752,6 +767,42 @@ export class ExitHandler {
 	 * Handle batch mode exit - parse accumulated JSON
 	 */
 	private handleBatchModeExit(sessionId: string, managedProcess: ManagedProcess): void {
+		const overflowState = managedProcess as ManagedProcess & BatchJsonOverflowState;
+		if (overflowState.jsonBufferOverflow) {
+			const limitBytes = overflowState.jsonBufferOverflowLimit ?? MAX_BATCH_JSON_BUFFER_CHARS;
+			const limitMb = Math.round(limitBytes / (1024 * 1024));
+			logger.error(
+				'[ProcessManager] Batch JSON response exceeded output limit; rejecting truncated reply',
+				'ProcessManager',
+				{
+					sessionId,
+					toolType: managedProcess.toolType,
+					limitBytes,
+					bufferedLength: managedProcess.jsonBuffer?.length ?? 0,
+				}
+			);
+			const agentError: AgentError = {
+				type: 'unknown',
+				message: `${getAgentDisplayName(managedProcess.toolType)} output exceeded the ${limitMb} MB batch response limit and was truncated. Try narrowing the request or asking for a shorter response.`,
+				recoverable: true,
+				agentId: managedProcess.toolType,
+				sessionId,
+				...(managedProcess.sshRemoteId ? { sshRemoteId: managedProcess.sshRemoteId } : {}),
+				timestamp: Date.now(),
+				raw: {
+					stderr: `Batch JSON output exceeded ${limitBytes} byte limit`,
+				},
+			};
+			emitAgentErrorAfterOutput(
+				this.emitter,
+				this.bufferManager,
+				sessionId,
+				managedProcess,
+				agentError
+			);
+			return;
+		}
+
 		try {
 			const jsonResponse = JSON.parse(managedProcess.jsonBuffer!);
 

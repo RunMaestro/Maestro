@@ -78,6 +78,13 @@ export function needsWindowsShell(command: string): boolean {
 		'python3',
 		'pip',
 		'pip3',
+		'where',
+		'ssh',
+		'scp',
+		'powershell',
+		'pwsh',
+		'cloudflared',
+		'taskkill',
 	]);
 	const commandBaseName = commandForDetection.split(/[\\/]/).pop() || commandForDetection;
 	if (knownExeCommands.has(commandBaseName)) {
@@ -294,6 +301,7 @@ export function execFileStreaming(
 		cwd,
 		env,
 		shell: useShell,
+		windowsHide: true,
 		stdio: ['ignore', 'pipe', 'pipe'],
 	});
 
@@ -390,6 +398,7 @@ async function execFileWithInput(
 			cwd,
 			env,
 			shell: useShell,
+			windowsHide: true,
 			stdio: ['pipe', 'pipe', 'pipe'],
 		});
 

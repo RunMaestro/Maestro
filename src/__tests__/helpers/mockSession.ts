@@ -1,4 +1,5 @@
-import type { Session } from '../../renderer/types';
+import type { AITab, Session } from '../../renderer/types';
+import type { SessionInfo } from '../../shared/types';
 
 /**
  * Shared test factory for the `Session` interface.
@@ -59,6 +60,40 @@ export function createMockSession(overrides: Partial<Session> = {}): Session {
 	} as Session;
 }
 
+/**
+ * Shared test factory for a `Session` pre-populated with a single AI tab.
+ *
+ * Avoids repeating the 15-30 line `createMockSession` + default `AITab` wiring
+ * in renderer suites that require an active AI tab.
+ */
+export function createMockSessionWithTab(
+	overrides: Partial<Session> = {},
+	tabOverrides: Partial<AITab> = {}
+): Session {
+	const tab: AITab = {
+		id: 'tab-1',
+		agentSessionId: null,
+		name: null,
+		starred: false,
+		logs: [],
+		inputValue: '',
+		stagedImages: [],
+		createdAt: 0,
+		state: 'idle',
+		...tabOverrides,
+	} as AITab;
+	const aiTabs = overrides.aiTabs ?? [tab];
+	const activeTabId = overrides.activeTabId ?? aiTabs[0]?.id ?? tab.id;
+	const unifiedTabOrder =
+		overrides.unifiedTabOrder ?? aiTabs.map((t) => ({ type: 'ai' as const, id: t.id }));
+	return createMockSession({
+		aiTabs,
+		activeTabId,
+		unifiedTabOrder,
+		...overrides,
+	});
+}
+
 /** The three agent modes a parity test renders a surface in. */
 export const AGENT_MODES = ['local', 'ssh', 'hosted'] as const;
 export type AgentMode = (typeof AGENT_MODES)[number];
@@ -84,4 +119,18 @@ export function agentModeFields(mode: AgentMode): Partial<Session> {
 		sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
 		...(mode === 'hosted' ? { liftedTo: { peer: 'box', agentId: 'h1', at: 1 } } : {}),
 	} as Partial<Session>;
+}
+
+/**
+ * Shared test factory for the simplified `SessionInfo` interface (CLI / Cue / main-process).
+ */
+export function createMockSessionInfo(overrides: Partial<SessionInfo> = {}): SessionInfo {
+	return {
+		id: 'session-1',
+		name: 'Test Session',
+		toolType: 'claude-code',
+		cwd: '/test/project',
+		projectRoot: '/test/project',
+		...overrides,
+	};
 }

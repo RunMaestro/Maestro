@@ -37,7 +37,7 @@ import { useGlobalAgentStats } from '../../../hooks/stats/useGlobalAgentStats';
 import type { UsageDashboardModalProps } from './types';
 import { getSectionsForViewMode, type SectionId } from './sections';
 import { getTimeRangeLabel } from './constants';
-import { formatDatabaseSize } from './formatters';
+import { formatSize } from '../../../../shared/formatters';
 import {
 	hasUsefulAnthropicQuotaDetails,
 	hasUsefulCodexQuotaDetails,
@@ -50,7 +50,12 @@ import {
 	useUsageDashboardLayout,
 	useUsageDashboardTabs,
 } from './hooks';
-import { DashboardSection, UsageDashboardHeader, UsageDashboardTabs } from './components';
+import {
+	DashboardSection,
+	DashboardSectionNavProvider,
+	UsageDashboardHeader,
+	UsageDashboardTabs,
+} from './components';
 import { UsageDashboardFooter } from '../UsageDashboardFooter';
 import {
 	ActivityView,
@@ -237,7 +242,7 @@ export function UsageDashboardModal({
 		data && data.totalQueries > 0
 			? `Showing ${getTimeRangeLabel(timeRange, earliestQueryAt)}`
 			: 'No queries in this range';
-	const footerDatabaseSizeLabel = databaseSize !== null ? formatDatabaseSize(databaseSize) : null;
+	const footerDatabaseSizeLabel = databaseSize !== null ? formatSize(databaseSize) : null;
 	const footerSummary = useMemo(
 		() => buildModalOwnedFooterSummary(viewMode, { data, sessions }),
 		[viewMode, data, sessions]
@@ -322,16 +327,7 @@ export function UsageDashboardModal({
 		}
 
 		if (viewMode === 'shortcuts') {
-			return (
-				<ShortcutsView
-					key={viewMode}
-					timeRange={timeRange}
-					theme={theme}
-					focusedSection={focusedSection}
-					setSectionRef={setSectionRef}
-					handleSectionKeyDown={handleSectionKeyDown}
-				/>
-			);
+			return <ShortcutsView key={viewMode} timeRange={timeRange} theme={theme} />;
 		}
 
 		// Token usage is read from each agent's on-disk transcripts, not the stats
@@ -344,9 +340,6 @@ export function UsageDashboardModal({
 					timeRange={timeRange}
 					theme={theme}
 					colorBlindMode={colorBlindMode}
-					focusedSection={focusedSection}
-					setSectionRef={setSectionRef}
-					handleSectionKeyDown={handleSectionKeyDown}
 				/>
 			);
 		}
@@ -357,9 +350,6 @@ export function UsageDashboardModal({
 					key={viewMode}
 					provider={viewMode === 'anthropic-usage' ? 'anthropic' : 'codex'}
 					theme={theme}
-					focusedSection={focusedSection}
-					setSectionRef={setSectionRef}
-					handleSectionKeyDown={handleSectionKeyDown}
 					onShowAccountAgents={handleShowAccountAgents}
 				/>
 			);
@@ -381,9 +371,6 @@ export function UsageDashboardModal({
 						data={data}
 						theme={theme}
 						sessions={sessions}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 						onShowAgentDetails={setDetailSession}
 						groups={groups}
 						profileFilter={agentProfileFilter}
@@ -400,9 +387,6 @@ export function UsageDashboardModal({
 						groups={groups}
 						activeGroupId={detailGroupId}
 						onSelectGroup={handleSelectGroup}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			case 'agent-overview':
@@ -414,9 +398,6 @@ export function UsageDashboardModal({
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 						sessions={sessions}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			case 'autorun':
@@ -427,21 +408,12 @@ export function UsageDashboardModal({
 						timeRange={timeRange}
 						theme={theme}
 						layout={layout}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			case 'cue':
 				return (
 					<DashboardTabPanel key={viewMode} viewMode="cue">
-						<DashboardSection
-							sectionId="cue-stats"
-							focusedSection={focusedSection}
-							setSectionRef={setSectionRef}
-							handleSectionKeyDown={handleSectionKeyDown}
-							theme={theme}
-						>
+						<DashboardSection sectionId="cue-stats">
 							<CueStats timeRange={timeRange} theme={theme} colorBlindMode={colorBlindMode} />
 						</DashboardSection>
 					</DashboardTabPanel>
@@ -467,9 +439,6 @@ export function UsageDashboardModal({
 						cueSourceTotals={cueSourceTotals}
 						delegationTotals={delegationTotals}
 						lifetimeDelegation={lifetimeDelegation}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			case 'activity':
@@ -481,15 +450,17 @@ export function UsageDashboardModal({
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 						delegationByDay={delegationByDay}
-						focusedSection={focusedSection}
-						setSectionRef={setSectionRef}
-						handleSectionKeyDown={handleSectionKeyDown}
 					/>
 				);
 			default:
 				return null;
 		}
 	};
+
+	const sectionNav = useMemo(
+		() => ({ focusedSection, setSectionRef, handleSectionKeyDown, theme }),
+		[focusedSection, setSectionRef, handleSectionKeyDown, theme]
+	);
 
 	if (!isOpen) return null;
 
@@ -565,7 +536,9 @@ export function UsageDashboardModal({
 					style={{ backgroundColor: theme.colors.bgMain }}
 					data-testid="usage-dashboard-scroller"
 				>
-					<TokenSeriesProvider timeRange={timeRange}>{renderTabContent()}</TokenSeriesProvider>
+					<DashboardSectionNavProvider value={sectionNav}>
+						<TokenSeriesProvider timeRange={timeRange}>{renderTabContent()}</TokenSeriesProvider>
+					</DashboardSectionNavProvider>
 				</div>
 
 				<UsageDashboardFooter

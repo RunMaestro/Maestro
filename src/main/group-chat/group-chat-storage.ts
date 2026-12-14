@@ -13,7 +13,7 @@
 import * as path from 'path';
 import { app } from 'electron';
 import Store from 'electron-store';
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../shared/uuid';
 import { GROUP_CHATS_DIR_NAME } from '../../shared/maestro-lib/paths/resolve';
 import { createGroupChatStore } from '../../shared/maestro-lib/groupchat/storage';
 import type { BootstrapSettings } from '../stores/types';

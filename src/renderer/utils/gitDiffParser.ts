@@ -32,24 +32,95 @@ export function buildSyntheticGitDiff(
 }
 
 /**
+ * Decode a git patch path token and validate its expected prefix (`a/` or `b/`).
+ * Git quotes non-ASCII bytes and control characters in patch headers.
+ * Returns `null` if the token is malformed or does not carry `expectedPrefix`.
+ */
+function decodePatchPath(token: string, expectedPrefix: 'a/' | 'b/'): string | null {
+	let decoded: string;
+	if (!token.startsWith('"')) {
+		decoded = token;
+	} else {
+		if (token.length < 2 || !token.endsWith('"')) return null;
+		const bytes: number[] = [];
+		const encoder = new TextEncoder();
+		const escapes: Record<string, number> = {
+			a: 7,
+			b: 8,
+			t: 9,
+			n: 10,
+			v: 11,
+			f: 12,
+			r: 13,
+			'"': 34,
+			'\\': 92,
+		};
+		const body = token.slice(1, -1);
+		for (let index = 0; index < body.length; index++) {
+			if (body[index] !== '\\') {
+				const character = String.fromCodePoint(body.codePointAt(index)!);
+				bytes.push(...encoder.encode(character));
+				index += character.length - 1;
+				continue;
+			}
+			const octal = body.slice(index + 1).match(/^[0-7]{1,3}/)?.[0];
+			if (octal) {
+				bytes.push(parseInt(octal, 8));
+				index += octal.length;
+			} else {
+				index++;
+				if (index >= body.length) return null;
+				bytes.push(escapes[body[index]] ?? body.charCodeAt(index));
+			}
+		}
+		decoded = new TextDecoder().decode(new Uint8Array(bytes));
+	}
+	if (!decoded.startsWith(expectedPrefix) || decoded.length <= expectedPrefix.length) {
+		return null;
+	}
+	return decoded.slice(expectedPrefix.length);
+}
+
+/**
  * Parse git diff output and separate it by file
  * @param diffText - The raw git diff output
  * @returns Array of parsed file diffs
  */
-export function parseGitDiff(diffText: string): ParsedFileDiff[] {
+export function parseGitDiff(diffText: string, workingTreePaths = false): ParsedFileDiff[] {
 	if (!diffText || diffText.trim() === '') {
 		return [];
 	}
 
-	// Split by "diff --git" to get individual file diffs
-	const fileSections = diffText.split(/(?=diff --git)/g).filter((section) => section.trim());
+	// Only real patch headers may select files for a mutation. Classic retains
+	// its existing parsing behavior for saved comparisons.
+	const fileSections = diffText
+		.split(workingTreePaths ? /(?=^diff --git)/gm : /(?=diff --git)/g)
+		.filter((section) => section.trim());
 
-	return fileSections.map((section) => {
+	return fileSections.flatMap((section) => {
 		// Extract file paths from the diff header
 		// Format: "diff --git a/path/to/file.ts b/path/to/file.ts"
-		const pathMatch = section.match(/diff --git a\/(.*?) b\/(.*)/);
-		const oldPath = pathMatch?.[1] || 'unknown';
-		const newPath = pathMatch?.[2] || 'unknown';
+		let oldPath: string;
+		let newPath: string;
+		if (workingTreePaths) {
+			// Studio requests --no-renames with forced a/ and b/ prefixes, so both
+			// halves name the same path. Reject unsupported or unprefixed headers
+			// rather than falling back to an ambiguous path for Stage/Revert.
+			const headerLine = section.split(/\r?\n/, 1)[0];
+			if (!headerLine.startsWith('diff --git ')) return [];
+			const header = headerLine.slice('diff --git '.length);
+			const middle = Math.floor(header.length / 2);
+			if (header[middle] !== ' ') return [];
+			const before = decodePatchPath(header.slice(0, middle), 'a/');
+			const after = decodePatchPath(header.slice(middle + 1), 'b/');
+			if (before === null || after === null || before !== after) return [];
+			oldPath = before;
+			newPath = after;
+		} else {
+			const pathMatch = section.match(/diff --git a\/(.*?) b\/(.*)/);
+			oldPath = pathMatch?.[1] || 'unknown';
+			newPath = pathMatch?.[2] || 'unknown';
+		}
 
 		// Detect binary files - git outputs "Binary files ... differ"
 		const isBinary = /Binary files .* differ/.test(section);

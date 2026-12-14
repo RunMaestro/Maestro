@@ -32,6 +32,19 @@ But let's be real - getting to Level 11 is going to take some serious hacking. Y
 
 The achievement panel shows your current rank, progress to the next level, and total accumulated time. Each rank includes flavor text and information about a legendary conductor who exemplifies that level of mastery.
 
+## Standing Ovation
+
+When you reach a new rank, the Standing Ovation takes the stage: the new level's conductor portrait in a gold ring, in front of a house on its feet, with roses thrown onto the stage and a burst of confetti. The card shows the rank, its flavor text, its example conductor, your Auto Run totals, and the next rank to chase. **Take a Bow** closes it; **Share Achievement** copies or saves the share image.
+
+| Setting                                                                  | Default | What it does                                                          |
+| ------------------------------------------------------------------------ | ------- | --------------------------------------------------------------------- |
+| **Settings > General > Rendering Options > Disable confetti animations** | Off     | Skips the confetti.                                                   |
+| **Settings > General > Applause > Applause on level-up**                 | Off     | Plays a short recording of real applause, once, as the ovation opens. |
+
+With **Reduce motion** turned on in your operating system, the roses are not thrown and the house stands still.
+
+The applause is a real curtain call: "2023-06-03 Ronacher Wien Schlussaplaus Publikum-Musical" by DrTrumpet, [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:2023-06-03_Ronacher_Wien_Schlussaplaus_Publikum-Musical.ogg), licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0). Maestro plays its first 13 seconds, in mono, with a fade in and out.
+
 ## Sharing Your Achievements
 
 Generate a shareable image of your achievements to celebrate milestones or compare progress with other Maestro users. The share image captures **unique statistics not tracked anywhere else** in the app.

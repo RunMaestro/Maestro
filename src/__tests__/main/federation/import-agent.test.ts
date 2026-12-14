@@ -24,7 +24,6 @@ const userData = { dir: '' };
 vi.mock('../../../main/utils/app-user-data', () => ({
 	getAppUserDataDir: () => userData.dir,
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../main/stores/getters', () => ({
 	getSessionsStore: () => fakeStore('sessions'),
 	getGroupsStore: () => fakeStore('groups'),

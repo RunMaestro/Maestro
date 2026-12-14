@@ -17,29 +17,18 @@
  */
 
 import React, { useRef, useMemo, useState } from 'react';
-import {
-	AlertCircle,
-	RefreshCw,
-	KeyRound,
-	MessageSquarePlus,
-	Wifi,
-	XCircle,
-	Clock,
-	ShieldAlert,
-	ChevronDown,
-	ChevronRight,
-	Code2,
-	ArrowRight,
-	PackageX,
-	Terminal,
-} from 'lucide-react';
-import type { Theme, AgentError, AgentErrorType } from '../types';
+import { RefreshCw, ChevronDown, ChevronRight, Code2, ArrowRight, Terminal } from 'lucide-react';
+import type { Theme, AgentError } from '../types';
+import { getErrorIcon } from './agentErrorIcons';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
 import { CollapsibleJsonViewer } from './CollapsibleJsonViewer';
 import { QuotaLimitEvidence } from './ui/QuotaLimitEvidence';
 import { parseQuotaLimitDetail } from '../../shared/quotaLimitDetail';
 import { withoutFailureScreen } from '../../shared/failureScreen';
+import { CopyIconButton } from './ui/CopyIconButton';
+import { getErrorTitleForType } from '../hooks/agent/internal/helpers/errorTitles';
+import { formatAgentErrorReport } from '../utils/agentErrorReport';
 
 /**
  * Props for recovery action buttons
@@ -69,55 +58,6 @@ interface AgentErrorModalProps {
 	 * the error is historical (the user already navigated to view it).
 	 */
 	onJumpToAgent?: () => void;
-}
-
-/**
- * Get the icon for an error type. Exported so the SSH outage dialog, which takes the agent error
- * modal's slot for a lost connection, draws the same header mark as a Connection Error.
- */
-export function getErrorIcon(type: AgentErrorType): React.ReactNode {
-	switch (type) {
-		case 'auth_expired':
-			return <KeyRound className="w-6 h-6" />;
-		case 'token_exhaustion':
-			return <MessageSquarePlus className="w-6 h-6" />;
-		case 'rate_limited':
-			return <Clock className="w-6 h-6" />;
-		case 'network_error':
-			return <Wifi className="w-6 h-6" />;
-		case 'agent_crashed':
-			return <XCircle className="w-6 h-6" />;
-		case 'agent_not_installed':
-			return <PackageX className="w-6 h-6" />;
-		case 'permission_denied':
-			return <ShieldAlert className="w-6 h-6" />;
-		default:
-			return <AlertCircle className="w-6 h-6" />;
-	}
-}
-
-/**
- * Get a human-readable title for an error type
- */
-function getErrorTitle(type: AgentErrorType): string {
-	switch (type) {
-		case 'auth_expired':
-			return 'Authentication Required';
-		case 'token_exhaustion':
-			return 'Context Limit Reached';
-		case 'rate_limited':
-			return 'Rate Limit Exceeded';
-		case 'network_error':
-			return 'Connection Error';
-		case 'agent_crashed':
-			return 'Agent Error';
-		case 'agent_not_installed':
-			return 'Provider CLI Not Installed';
-		case 'permission_denied':
-			return 'Permission Denied';
-		default:
-			return 'Error';
-	}
 }
 
 /**
@@ -163,7 +103,7 @@ export function AgentErrorModal({
 
 	const errorColor = getErrorColor(error, theme);
 	const errorIcon = getErrorIcon(error.type);
-	const errorTitle = getErrorTitle(error.type);
+	const errorTitle = getErrorTitleForType(error.type);
 
 	return (
 		<Modal
@@ -207,13 +147,24 @@ export function AgentErrorModal({
 					</div>
 				)}
 
-				{/* Error message */}
-				<p
-					className="text-sm leading-relaxed whitespace-pre-wrap break-words"
-					style={{ color: theme.colors.textMain }}
-				>
-					{withoutFailureScreen(error.message)}
-				</p>
+				{/* Error message, with one button that copies the whole error
+				    (message, context, untruncated JSON, raw output) */}
+				<div className="flex items-start gap-2">
+					<p
+						className="flex-1 min-w-0 text-sm leading-relaxed whitespace-pre-wrap break-words"
+						style={{ color: theme.colors.textMain }}
+					>
+						{withoutFailureScreen(error.message)}
+					</p>
+					<CopyIconButton
+						value={() => formatAgentErrorReport(error, { agentName, sessionName })}
+						theme={theme}
+						title="Copy full error to clipboard"
+						flash
+						className="shrink-0 -mt-0.5"
+						testId="agent-error-copy"
+					/>
+				</div>
 
 				{/* Plan-limit evidence: a provider's limit notice collapses to one
 				    sentence that can't say which window was exhausted or whether

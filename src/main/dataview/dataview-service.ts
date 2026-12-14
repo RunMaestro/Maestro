@@ -39,29 +39,28 @@ import { getSettingsStore, getSshRemoteById } from '../stores/getters';
 import { encoreDisabledMessage, isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { sshUnresolvedRemoteMessage } from '../../shared/maestro-lib/launch/ssh-spawn-wrapper';
 import { isAbsolutePath } from '../../shared/formatters';
-import {
-	extractDataviewBlocks,
-	type DataviewChangeEvent,
-	type DataviewErrorResult,
-	type DataviewFileBlock,
-	type DataviewFileQueryRequest,
-	type DataviewFileQueryResult,
-	type DataviewIndexStatus,
-	type DataviewInlineQueryRequest,
-	type DataviewInlineResult,
-	type DataviewQueryRequest,
-	type DataviewQueryResponse,
-	type DataviewJsRoot,
-	type DataviewJsRootRequest,
-	type DataviewJsSnapshotRequest,
-	type DataviewReadInRootRequest,
-	type DataviewReadInRootResponse,
-	type DataviewRebuildRequest,
-	type DataviewResult,
-	type DataviewStatusRequest,
-	type DataviewTrustRequest,
-	type DataviewTrustResponse,
-	type SandboxSnapshotPayload,
+import type {
+	DataviewChangeEvent,
+	DataviewErrorResult,
+	DataviewFileBlock,
+	DataviewFileQueryRequest,
+	DataviewFileQueryResult,
+	DataviewIndexStatus,
+	DataviewInlineQueryRequest,
+	DataviewInlineResult,
+	DataviewQueryRequest,
+	DataviewQueryResponse,
+	DataviewJsRoot,
+	DataviewJsRootRequest,
+	DataviewJsSnapshotRequest,
+	DataviewReadInRootRequest,
+	DataviewReadInRootResponse,
+	DataviewRebuildRequest,
+	DataviewResult,
+	DataviewStatusRequest,
+	DataviewTrustRequest,
+	DataviewTrustResponse,
+	SandboxSnapshotPayload,
 } from '../../shared/dataview';
 import {
 	cleanTrustedRoots,
@@ -81,8 +80,8 @@ import {
 	isIndexedVaultPath,
 	type VaultFs,
 } from './vault-fs';
-import { VaultIndex } from './vault-index';
-import { DataviewQueryRunner, type DataviewQueryRunnerOptions } from './query-runner';
+import type { VaultIndex } from './vault-index';
+import type { DataviewQueryRunner, DataviewQueryRunnerOptions } from './query-runner';
 import { resolveVaultRoot } from './vault-root';
 import { toVaultRelativePath } from './vault-watcher';
 import { resolveDataviewAgentContext } from './agent-context';
@@ -113,6 +112,12 @@ export interface DataviewAgentContext {
 	agentCwd: string;
 	sshRemoteId?: string | null;
 }
+
+/** What names the note of a request: a path (none for a chat message) and the agent it belongs to. */
+type DataviewNoteRequest = DataviewJsSnapshotRequest;
+
+/** The made-up file that stands in for a missing note while its vault root resolves. Never read. */
+const NOTELESS_FILE_NAME = '.maestro-no-note';
 
 // The wire shapes live in `src/shared/dataview/types.ts`, so the preload and the CLI can name them.
 export type { DataviewChangeEvent, DataviewIndexStatus };
@@ -293,9 +298,11 @@ export class DataviewService {
 		if (wanted !== undefined && (!Number.isInteger(wanted) || wanted < 1)) {
 			throw new Error('Dataview: block must be a whole number from 1');
 		}
+		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
 		return this.runForNote(
-			request,
+			{ filePath, agentId: request.agentId },
 			async ({ index, runner }, thisPath): Promise<DataviewFileQueryResult> => {
+				const { extractDataviewBlocks } = await import('../../shared/dataview');
 				const fences = extractDataviewBlocks(await index.fs.readText(thisPath));
 				const blocks: DataviewFileBlock[] = [];
 				let position = 0;
@@ -372,8 +379,7 @@ export class DataviewService {
 	 */
 	async jsRoot(request: DataviewJsRootRequest): Promise<DataviewJsRoot> {
 		this.requireJsEnabled();
-		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
-		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
+		const { filePath, agent } = this.locateNote(request);
 		const sshRemoteId = agent.sshRemoteId ?? null;
 		const root = await this.resolveRoot(filePath, { agentCwd: agent.agentCwd, sshRemoteId });
 		return { root: normalizeVaultRoot(root, sshRemoteId), sshRemoteId };
@@ -554,26 +560,45 @@ export class DataviewService {
 	}
 
 	/**
-	 * Open the index of the note a request names, and find the note in it. `thisPath` is the note's
-	 * vault-relative path, or null when the agent's cwd roots the note but the note sits outside it.
+	 * The note a request names and the agent it runs for. Markdown that is no note (a chat message) names
+	 * none: it stands in for a file directly in the agent's cwd, so its vault root resolves as a note's does.
 	 */
-	private async openNote(request: { filePath: string; agentId: string }): Promise<{
+	private locateNote(request: DataviewNoteRequest): {
+		agent: DataviewAgentContext;
+		filePath: string;
+		hasNote: boolean;
+	} {
+		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
+		if (request.filePath !== undefined && request.filePath !== null) {
+			const filePath = requireAbsolutePath(request.filePath, 'filePath');
+			return { agent, filePath, hasNote: true };
+		}
+		const pathApi = agent.sshRemoteId ? path.posix : path;
+		return { agent, filePath: pathApi.join(agent.agentCwd, NOTELESS_FILE_NAME), hasNote: false };
+	}
+
+	/**
+	 * Open the index of the note a request names, and find the note in it. `thisPath` is the note's
+	 * vault-relative path, null when the agent's cwd roots the note but the note sits outside it, or empty
+	 * when the request names no note (no page has that path, so `this` is empty, as upstream binds it).
+	 */
+	private async openNote(request: DataviewNoteRequest): Promise<{
 		entry: IndexEntry;
 		index: VaultIndex;
 		filePath: string;
 		thisPath: string | null;
 	}> {
-		const filePath = requireAbsolutePath(request?.filePath, 'filePath');
-		const agent = this.resolveAgent(requireString(request?.agentId, 'agentId'));
+		const { agent, filePath, hasNote } = this.locateNote(request);
 		const entry = await this.getEntry(filePath, agent);
 		const { index } = entry;
 		const pathApi = index.fs.sshRemoteId ? path.posix : path;
-		return { entry, index, filePath, thisPath: toVaultRelativePath(index.root, filePath, pathApi) };
+		const thisPath = hasNote ? toVaultRelativePath(index.root, filePath, pathApi) : '';
+		return { entry, index, filePath, thisPath };
 	}
 
 	/** Open the note's index and run `run` with the note's vault-relative path bound as `this`. */
 	private async runForNote<R>(
-		request: { filePath: string; agentId: string },
+		request: DataviewNoteRequest,
 		run: (entry: IndexEntry, thisPath: string) => Promise<R>
 	): Promise<DataviewQueryResponse<R | DataviewErrorResult>> {
 		const { entry, index, filePath, thisPath } = await this.openNote(request);
@@ -618,7 +643,16 @@ export class DataviewService {
 			// Re-insert, so the map's order stays least recently queried first.
 			this.entries.delete(key);
 		} else {
-			entry = this.createEntry(key, normalized, sshRemoteId);
+			// Lazy-load VaultIndex and DataviewQueryRunner (which pull in luxon,
+			// markdown-it, and the DQL parser) only when a vault is actually opened.
+			const [{ VaultIndex: VaultIndexCtor }, { DataviewQueryRunner: QueryRunnerCtor }] =
+				await Promise.all([import('./vault-index'), import('./query-runner')]);
+			entry = this.entries.get(key);
+			if (entry) {
+				this.entries.delete(key);
+			} else {
+				entry = this.createEntry(key, normalized, sshRemoteId, VaultIndexCtor, QueryRunnerCtor);
+			}
 		}
 		this.entries.set(key, entry);
 		this.armIdleTimer(entry);
@@ -627,8 +661,14 @@ export class DataviewService {
 		return entry;
 	}
 
-	private createEntry(key: string, root: string, sshRemoteId: string | null): IndexEntry {
-		const index = new VaultIndex(this.createVaultFs(root, sshRemoteId), {
+	private createEntry(
+		key: string,
+		root: string,
+		sshRemoteId: string | null,
+		VaultIndexCtor: typeof import('./vault-index').VaultIndex,
+		QueryRunnerCtor: typeof import('./query-runner').DataviewQueryRunner
+	): IndexEntry {
+		const index = new VaultIndexCtor(this.createVaultFs(root, sshRemoteId), {
 			cacheDir: this.cacheDir() ?? undefined,
 			watch: this.watch,
 		});
@@ -638,7 +678,7 @@ export class DataviewService {
 		const entry: IndexEntry = {
 			key,
 			index,
-			runner: new DataviewQueryRunner(index, this.queryRunnerOptions),
+			runner: new QueryRunnerCtor(index, this.queryRunnerOptions),
 			ready: Promise.resolve(),
 			idleTimer: null,
 			unsubscribe,

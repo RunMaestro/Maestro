@@ -12,49 +12,16 @@
 
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { QuitConfirmModal } from '../../../renderer/components/QuitConfirmModal';
-import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import type { Theme } from '../../../renderer/types';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import {
 	resetAutoRunRestartTrackingForTests,
 	trackAutoRunLaunch,
 } from '../../../renderer/services/autoRunRestartResume';
-
-// Mock lucide-react
-vi.mock('lucide-react', () => ({
-	AlertTriangle: () => <svg data-testid="alert-triangle-icon" />,
-	MessageSquare: () => <svg data-testid="message-square-icon" />,
-	Hourglass: () => <svg data-testid="hourglass-icon" />,
-	Play: () => <svg data-testid="play-icon" />,
-}));
-
-// Create a test theme
-const testTheme: Theme = {
-	id: 'test-theme',
-	name: 'Test Theme',
-	mode: 'dark',
-	colors: {
-		bgMain: '#1e1e1e',
-		bgSidebar: '#252526',
-		bgActivity: '#333333',
-		textMain: '#d4d4d4',
-		textDim: '#808080',
-		accent: '#007acc',
-		accentForeground: '#ffffff',
-		border: '#404040',
-		error: '#f14c4c',
-		warning: '#cca700',
-		success: '#89d185',
-	},
-};
-
-// Helper to render with LayerStackProvider
-const renderWithLayerStack = (ui: React.ReactElement) => {
-	return render(<LayerStackProvider>{ui}</LayerStackProvider>);
-};
+import { mockTheme as testTheme } from '../../helpers/mockTheme';
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
 
 describe('QuitConfirmModal', () => {
 	beforeEach(() => {

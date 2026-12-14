@@ -31,8 +31,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
-import { useKeyboardNavigation } from '../../../renderer/hooks';
-import type { UseKeyboardNavigationDeps } from '../../../renderer/hooks';
+import { useKeyboardNavigation } from '../../../renderer/hooks/keyboard/useKeyboardNavigation';
+import type { UseKeyboardNavigationDeps } from '../../../renderer/hooks/keyboard/useKeyboardNavigation';
 import { useCycleSession } from '../../../renderer/hooks/session/useCycleSession';
 import type { UseCycleSessionDeps } from '../../../renderer/hooks/session/useCycleSession';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
@@ -40,6 +40,14 @@ import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useUIStore } from '../../../renderer/stores/uiStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useCenterFlashStore } from '../../../renderer/stores/centerFlashStore';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { createMirroredPeer } from '../../../shared/maestro-lib/client/peer-mirror';
+import { projectStationSidebar } from '../../../renderer/hooks/federation/useStationSidebar';
+import {
+	linkFederationStation,
+	setFederationStationCollapsed,
+	useFederationStationStore,
+} from '../../../renderer/services/federationStations';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Session, Group } from '../../../renderer/types';
 
@@ -287,6 +295,33 @@ describe('sidebar navigation contract: arrows expand, Cmd+[] skips', () => {
 	};
 
 	const LAST_INDEX = 3;
+
+	it('ArrowDown expands a station through its local link rather than updating saved groups', () => {
+		const peer = {
+			...createMirroredPeer({ remoteId: 'ssh-keys', peerId: 'keys', name: 'Keys' }),
+			connection: 'connected' as const,
+		};
+		usePeerMirrorStore.getState().hydrate([peer]);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		expect(linkFederationStation(peer.remoteId)).toBe(true);
+		expect(setFederationStationCollapsed(peer.remoteId, true)).toBe(true);
+		const stationLinks = () => useFederationStationStore.getState().links;
+		const hosted = createMockSession({
+			id: 'hosted-keys',
+			liftedTo: { peer: 'keys', agentId: 'remote-agent', at: 1, stationRemoteId: peer.remoteId },
+		});
+		const projected = projectStationSidebar([hosted], groups, stationLinks(), [peer], true, false);
+		const section: SectionCase = {
+			name: 'station',
+			collapse: () => setFederationStationCollapsed(peer.remoteId, true),
+			readCollapsed: () =>
+				stationLinks().find((link) => link.remoteId === peer.remoteId)?.collapsed === true,
+			navDeps: () => ({ navSessions: [sessions[0], ...projected.sessions] }),
+		};
+		renderArrowNav(section).press('ArrowDown', 1);
+		expect(section.readCollapsed()).toBe(false);
+		expect(setGroups).not.toHaveBeenCalled();
+	});
 
 	describe.each(CASES)('$name', (section) => {
 		// Starred sits above every other section, so there is no row above it to

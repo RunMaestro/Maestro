@@ -1,8 +1,15 @@
 import { createSocket, type Socket } from 'node:dgram';
 import { isIPv4 } from 'node:net';
-import * as dns from 'dns-packet';
+import type * as DnsPacket from 'dns-packet';
 import { candidate, connectionOrigin, type DiscoveryAdapter } from './types';
 import type { Candidate } from '../../../shared/lite-discovery';
+
+let dnsPacketModule: typeof DnsPacket | undefined;
+/** Load dns-packet only when LAN mDNS is actually used, keeping Tailscale/SSH startup lean. */
+export function getDnsPacket(): typeof DnsPacket {
+	dnsPacketModule ??= require('dns-packet') as typeof DnsPacket;
+	return dnsPacketModule;
+}
 export const SERVICE = '_maestro._tcp.local';
 const GROUP = '224.0.0.251';
 const normalize = (name: string) => name.replace(/\.$/, '').toLowerCase();
@@ -10,13 +17,13 @@ export type SocketFactory = () => Socket;
 const socketFactory: SocketFactory = () => createSocket({ type: 'udp4', reuseAddr: true });
 /** Cross-packet DNS-SD cache. Discovery is a location hint, never authorization. */
 export class MdnsCache {
-	private records = new Map<string, { record: dns.Record; until: number }>();
+	private records = new Map<string, { record: DnsPacket.Record; until: number }>();
 	constructor(private now = Date.now) {}
 	ingest(bytes: Uint8Array): void {
 		if (bytes.byteLength > 9000) return;
-		let packet: dns.Packet;
+		let packet: DnsPacket.Packet;
 		try {
-			packet = dns.decode(bytes);
+			packet = getDnsPacket().decode(bytes);
 		} catch {
 			return;
 		}
@@ -103,6 +110,7 @@ export class MdnsBrowser implements DiscoveryAdapter {
 	private socket?: Socket;
 	private tick?: ReturnType<typeof setInterval>;
 	private query?: ReturnType<typeof setInterval>;
+	private warmupTimers: ReturnType<typeof setTimeout>[] = [];
 	private cancelStart?: () => void;
 	constructor(
 		private address: string,
@@ -121,11 +129,11 @@ export class MdnsBrowser implements DiscoveryAdapter {
 		this.socket = socket;
 		const send = () =>
 			socket.send(
-				dns.encode({ type: 'query', questions: [{ name: SERVICE, type: 'PTR' }] }),
+				getDnsPacket().encode({ type: 'query', questions: [{ name: SERVICE, type: 'PTR' }] }),
 				5353,
 				GROUP,
 				(error) => {
-					if (error) {
+					if (error && this.socket === socket) {
 						this.stop();
 						failed('LAN query failed');
 					}
@@ -170,8 +178,21 @@ export class MdnsBrowser implements DiscoveryAdapter {
 						reject(new Error('LAN discovery query failed'));
 						return;
 					}
+					// Re-query quickly after startup (1s, 3s, 10s) so dropped Wi-Fi multicast packets or
+					// hosts that just started advertising appear within seconds instead of waiting 60s.
+					for (const delay of [1000, 3000, 10000]) {
+						const t = setTimeout(() => {
+							const idx = this.warmupTimers.indexOf(t);
+							if (idx >= 0) this.warmupTimers.splice(idx, 1);
+							if (this.socket === socket) send();
+						}, delay);
+						t.unref?.();
+						this.warmupTimers.push(t);
+					}
 					this.query = setInterval(send, 60000);
+					this.query.unref?.();
 					this.tick = setInterval(() => publish(this.cache.rows()), 1000);
+					this.tick.unref?.();
 					resolve();
 				} catch (error) {
 					fail(error);
@@ -185,6 +206,8 @@ export class MdnsBrowser implements DiscoveryAdapter {
 	stop(): void {
 		clearInterval(this.tick);
 		clearInterval(this.query);
+		for (const t of this.warmupTimers) clearTimeout(t);
+		this.warmupTimers = [];
 		this.cancelStart?.();
 		this.cancelStart = undefined;
 		const socket = this.socket;
@@ -208,7 +231,7 @@ export function advertisement(id: string, name: string, endpoint: string, ttl = 
 	const origin = new URL(connectionOrigin(endpoint));
 	const row = candidate(id, name, origin.origin, 'lan', 0);
 	const instance = row.id + '.' + SERVICE;
-	return dns.encode({
+	return getDnsPacket().encode({
 		type: 'response',
 		flags: 0x8400,
 		answers: [

@@ -120,7 +120,7 @@ export async function sqliteEditingRefusal(database: OpenSqliteDatabase): Promis
 
 	let stat;
 	try {
-		stat = await fs.stat(filePath);
+		stat = await fs.stat(filePath, { bigint: true });
 	} catch (error) {
 		if (errorCode(error) === 'ENOENT') return `${filePath} no longer exists.`;
 		throw error;
@@ -255,7 +255,7 @@ function openSqliteWriteConnection(handle: string, editToken: unknown): Database
 	if (open) return open;
 	// A connection opens a PATH. If the path now names another file, opening
 	// it would write to a file nobody unlocked or backed up.
-	const stat = statSync(database.displayPath);
+	const stat = statSync(database.displayPath, { bigint: true });
 	if (stat.dev !== database.dev || stat.ino !== database.ino) {
 		throw new Error(sqliteFileReplacedMessage(database.displayPath));
 	}

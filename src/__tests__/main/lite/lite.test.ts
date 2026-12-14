@@ -224,8 +224,9 @@ describe('Lite SSH ownership and argument safety', () => {
 			tunnel.stop();
 			tunnel.stop();
 			await closed;
-			expect(owned.killed).toBe(true);
-			expect(unrelated.killed).toBe(false);
+			expect(owned.exitCode !== null || owned.signalCode !== null).toBe(true);
+			expect(() => process.kill(owned.pid!, 0)).toThrow();
+			expect(unrelated.exitCode === null && unrelated.signalCode === null).toBe(true);
 			expect(() => process.kill(unrelated.pid!, 0)).not.toThrow();
 		} finally {
 			owned.kill();

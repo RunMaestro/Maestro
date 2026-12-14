@@ -9,6 +9,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { BridgeTransportError } from '../../shared/bridgeError';
 import {
 	RELOAD_COOLDOWN_MS,
 	decideLoadFailureAction,
@@ -119,6 +120,35 @@ describe('decideLoadFailureAction', () => {
 				lastReloadAt: 0,
 			})
 		).toBe('show-error');
+	});
+
+	it('never reloads a running app on chunk failure while offline or disconnected', () => {
+		expect(
+			decideLoadFailureAction(staleError, {
+				booted: true,
+				now: 1000,
+				lastReloadAt: 0,
+				online: false,
+			})
+		).toBe('ignore');
+	});
+
+	it('ignores transient bridge transport errors even before boot finishes', () => {
+		expect(
+			decideLoadFailureAction(
+				new BridgeTransportError(
+					'bridge disconnected: connection lost before response to sessions:getBootstrap',
+					'BRIDGE_DISCONNECTED',
+					'read-only',
+					'sessions:getBootstrap'
+				),
+				{
+					booted: false,
+					now: 1000,
+					lastReloadAt: 0,
+				}
+			)
+		).toBe('ignore');
 	});
 });
 

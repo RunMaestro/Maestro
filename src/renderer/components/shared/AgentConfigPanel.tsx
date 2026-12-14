@@ -17,6 +17,7 @@ import { useState, useRef, useMemo, useEffect } from 'react';
 import { RefreshCw, Plus, Trash2, HelpCircle, ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { ToggleButtonGroup } from '../ToggleButtonGroup';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { Theme, AgentConfig, AgentConfigOption } from '../../types';
 import {
 	getClaudeTokenMode,
@@ -163,8 +164,9 @@ function ModelTextInput({
 	}, [availableOptions, filterText]);
 
 	// Close dropdown when clicking outside
-	useEffect(() => {
-		const handleClickOutside = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
 				setShowDropdown(false);
 				// Reset to committed value if we were filtering
@@ -173,12 +175,9 @@ function ModelTextInput({
 					setIsFiltering(false);
 				}
 			}
-		};
-		if (showDropdown) {
-			document.addEventListener('mousedown', handleClickOutside);
-			return () => document.removeEventListener('mousedown', handleClickOutside);
-		}
-	}, [showDropdown, isFiltering]);
+		},
+		{ target: document, enabled: showDropdown }
+	);
 
 	const isModelField = option.key === 'model';
 	const hasOptions = !disabled && availableOptions.length > 0;

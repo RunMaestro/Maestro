@@ -57,7 +57,8 @@ import { NoFolderState, EmptyFolderState } from './AutoRunEmptyStates';
 import { useBatchStore } from '../../stores/batchStore';
 import { useThoughtStreamStore, selectActivityCount } from '../../stores/thoughtStreamStore';
 import { AutoRunAttachmentsPanel } from './AutoRunAttachmentsPanel';
-import { useAutoRunUndo, useAutoRunImageHandling } from '../../hooks';
+import { useAutoRunUndo } from '../../hooks/batch/useAutoRunUndo';
+import { useAutoRunImageHandling } from '../../hooks/batch/useAutoRunImageHandling';
 import { useEditorTemplateAutocomplete } from '../../hooks/input/useEditorTemplateAutocomplete';
 import { MarkdownEditor, type MarkdownEditorHandle } from '../FilePreview/markdownEditor';
 import { TemplateAutocompleteDropdown } from '../TemplateAutocompleteDropdown';
@@ -72,9 +73,11 @@ import { isAutoRunRunDocument } from '../../utils/autoRunDraft';
 import { useAutoRunErrorPaused } from '../../hooks/batch/useAutoRunPause';
 import { useAutoRunContentSync } from '../../hooks/batch/useAutoRunContentSync';
 import { useAutoRunSearch } from '../../hooks/batch/useAutoRunSearch';
-import type { DataviewDocumentScope } from '../Markdown/components/DataviewDocumentContext';
+import {
+	useDataviewEnabled,
+	type DataviewDocumentScope,
+} from '../Markdown/components/DataviewDocumentContext';
 import { DataviewDocumentProvider } from '../Markdown/components/DataviewDocumentProvider';
-import { useDataviewEnabled } from '../Markdown/components/dataviewSurface';
 import { normalizeWorktreePath } from '../../../shared/worktreePaths';
 import { joinPath } from '../../../shared/formatters';
 import { useAutoRunKeyboard } from '../../hooks/batch/useAutoRunKeyboard';

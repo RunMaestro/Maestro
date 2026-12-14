@@ -33,6 +33,7 @@ import type { SelectModeInput, SelectModeResult, UsageSnapshot } from './claude-
 import { isMaestroPBinaryPath, type ClaudeTokenMode } from '../../claudeTokenMode';
 import { isBlankEnvValue } from '../../agentEnvironment';
 import { effectiveAgentCustomEnvVars } from '../../providerProfiles';
+import { harnessRulesSpawnEnv } from '../../harness-rules/handoff';
 
 const LOG_CONTEXT = 'ClaudeSpawnCore';
 
@@ -503,6 +504,8 @@ export function applyClaudeSpawnDecision(input: ApplyClaudeSpawnInput): ApplyCla
 			ELECTRON_RUN_AS_NODE: '1',
 			// A maestro-p from a custom path can predate the unconditional "Yes".
 			[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
+			// The verified harness rules pack, when one is stored (harness-rules/handoff.ts).
+			...harnessRulesSpawnEnv('local'),
 		};
 		// Under ELECTRON_RUN_AS_NODE, maestro-p runs as pure Node and does
 		// `require('node-pty')`, which esbuild left external. In a packaged app
@@ -623,7 +626,12 @@ export function buildRemoteInteractiveSpawn(input: {
 			: [];
 	// The remote host may run an older maestro-p that answers claude's
 	// folder-trust prompt only when this is set.
-	const env: Record<string, string> = { [MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1' };
+	// The remote maestro-p cannot read this machine's harness rules pack, so the
+	// pack itself travels in the env (harness-rules/handoff.ts).
+	const env: Record<string, string> = {
+		[MAESTRO_P_ACCEPT_WORKSPACE_TRUST_ENV]: '1',
+		...harnessRulesSpawnEnv('remote'),
+	};
 	if (remoteClaudeBin && remoteClaudeBin.length > 0) {
 		env.MAESTRO_CLAUDE_BIN = remoteClaudeBin;
 	}

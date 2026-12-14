@@ -23,10 +23,6 @@ vi.mock('../../../shared/maestro-lib/launch/getShellPath', () => ({
 	peekShellPath: vi.fn(() => null),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), warn: vi.fn(), info: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../shared/platformDetection', () => ({
 	isWindows: vi.fn(() => false),
 }));

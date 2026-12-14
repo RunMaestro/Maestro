@@ -229,18 +229,36 @@ describe('useSnoozeScheduler', () => {
 		expect(notifyToast).toHaveBeenCalledTimes(1);
 	});
 
-	it('does no work and touches no store when nothing is snoozed', () => {
+	it('does no work, schedules zero timers, and touches no store when nothing is snoozed', () => {
 		seedSession();
 		const setSessionsSpy = spyOnSetSessions();
 
 		renderHook(() => useSnoozeScheduler());
+		expect(vi.getTimerCount()).toBe(0);
 		act(() => {
 			vi.advanceTimersByTime(SWEEP_INTERVAL_MS * 4);
 		});
 
+		expect(vi.getTimerCount()).toBe(0);
 		expect(setSessionsSpy).not.toHaveBeenCalled();
 		expect(notifyToast).not.toHaveBeenCalled();
 		setSessionsSpy.mockRestore();
+	});
+
+	it('schedules a single timer only while snoozed tabs exist and clears it once all wake', () => {
+		seedSession();
+		snoozeInStore('b', Date.now() + 25_000, 'soon');
+
+		renderHook(() => useSnoozeScheduler());
+		expect(vi.getTimerCount()).toBe(1);
+
+		act(() => {
+			vi.advanceTimersByTime(25_000);
+		});
+
+		expect(currentSession().snoozedTabs).toHaveLength(0);
+		expect(notifyToast).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	it('releases the transcript mirror when a tab wakes', () => {
@@ -378,5 +396,66 @@ describe('useSnoozeScheduler wake prompts', () => {
 
 		expect(notifyToast.mock.calls[0][0].message).toBe('check the build');
 		expect(currentSession().executionQueue[0].text).toBe('run the test suite');
+	});
+
+	it('excludes in-flight file snooze stat checks from sweep and scheduleNext without 1ms spin', async () => {
+		let resolveStat!: (value: { size: number; modifiedAt: string }) => void;
+		const statMock = vi.fn(
+			() =>
+				new Promise<{ size: number; modifiedAt: string }>((resolve) => {
+					resolveStat = resolve;
+				})
+		);
+		window.maestro.fs.stat = statMock as unknown as typeof window.maestro.fs.stat;
+
+		const session = seedSession({
+			filePreviewTabs: [],
+			snoozedTabs: [
+				{
+					id: 'file-snooze-1',
+					type: 'file',
+					tab: {
+						id: 'ft-1',
+						name: 'notes.md',
+						path: '/remote/notes.md',
+						content: 'hi',
+						language: 'markdown',
+						scrollTop: 0,
+						editMode: false,
+						navigationHistory: [],
+						navigationIndex: 0,
+					},
+					unifiedIndex: 0,
+					snoozedAt: Date.now() - 10_000,
+					wakeAt: Date.now() - 1_000,
+					note: 'review notes',
+				},
+			],
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+
+		renderHook(() => useSnoozeScheduler());
+
+		// One fs.stat check was launched; zero 1ms spin timers should be armed while in flight.
+		expect(statMock).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
+
+		// Even advancing timers or firing focus while stat is in flight must not re-run stat.
+		act(() => {
+			vi.advanceTimersByTime(500);
+			window.dispatchEvent(new Event('focus'));
+		});
+		expect(statMock).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
+
+		// Resolve the slow stat -> file tab wakes and notifies once.
+		await act(async () => {
+			resolveStat({ size: 2, modifiedAt: '2026-01-01T00:00:00.000Z' });
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+		expect(currentSession().snoozedTabs).toHaveLength(0);
+		expect(notifyToast).toHaveBeenCalledTimes(1);
+		expect(vi.getTimerCount()).toBe(0);
 	});
 });

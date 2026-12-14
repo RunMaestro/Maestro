@@ -1,423 +1,229 @@
-/**
- * Tests for useCueAutoDiscovery hook
- *
- * This hook auto-discovers .maestro/cue.yaml files when sessions are loaded,
- * created, or removed. Session discovery always runs so the Cue indicator
- * shows in the Left Bar. The encore feature flag only gates engine start/stop.
- */
-
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, act } from '@testing-library/react';
+import { act, renderHook } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useCueAutoDiscovery } from '../../../renderer/hooks/useCueAutoDiscovery';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
-import { resetStore } from '../../helpers/resetStores';
-import type { Session, EncoreFeatureFlags } from '../../../renderer/types';
+import type { EncoreFeatureFlags, Session } from '../../../renderer/types';
+import { logger } from '../../../renderer/utils/logger';
+import { resolveHostProjectRoot } from '../../../shared/hostVisibleProjectRoot';
+import { createMockSession } from '../../helpers/mockSession';
 
-// Mock Cue API
-const mockRefreshSession = vi.fn();
-const mockRemoveSession = vi.fn();
-const mockEnable = vi.fn();
-const mockDisable = vi.fn();
-
-beforeEach(() => {
-	vi.clearAllMocks();
-	resetStore(useSessionStore);
-
-	mockRefreshSession.mockResolvedValue(undefined);
-	mockRemoveSession.mockResolvedValue(undefined);
-	mockEnable.mockResolvedValue(undefined);
-	mockDisable.mockResolvedValue(undefined);
-
-	(window as any).maestro = {
-		...(window as any).maestro,
-		cue: {
-			...(window as any).maestro?.cue,
-			refreshSession: mockRefreshSession,
-			removeSession: mockRemoveSession,
-			enable: mockEnable,
-			disable: mockDisable,
-		},
-	};
-});
-
-function makeSession(id: string, projectRoot: string): Session {
-	return {
-		id,
-		name: `session-${id}`,
-		projectRoot,
-		cwd: projectRoot,
-	} as unknown as Session;
-}
-
-function makeEncoreFeatures(maestroCue: boolean): EncoreFeatureFlags {
-	return { maestroCue } as EncoreFeatureFlags;
-}
-
-function seedSessions(sessions: Session[], sessionsLoaded = false) {
-	useSessionStore.setState({ sessions, sessionsLoaded });
-}
+const FLAGS = { maestroCue: true } as EncoreFeatureFlags;
+const agent = (id: string, projectRoot: string) =>
+	createMockSession({ id, cwd: projectRoot, fullPath: projectRoot, projectRoot });
 
 describe('useCueAutoDiscovery', () => {
-	describe('lifecycle ownership', () => {
-		it('does not run main-process Cue lifecycle work in a browser mirror', async () => {
-			const sessions = [makeSession('s1', '/project/a')];
-			seedSessions(sessions, true);
+	/** Main's copy of the agents: only what a save has landed, as `cue:refreshSession` sees it. */
+	let savedAgents: Session[];
+	/** The root main read cue.yaml from, per successful registration. */
+	let registered: string[];
+	const removeSession = vi.fn(async () => {});
+	const originalMaestro = window.maestro;
 
-			const { rerender } = renderHook(({ encore }) => useCueAutoDiscovery(encore, false), {
-				initialProps: { encore: makeEncoreFeatures(false) },
-			});
-
-			rerender({ encore: makeEncoreFeatures(true) });
-			await act(async () => {});
-
-			expect(mockRefreshSession).not.toHaveBeenCalled();
-			expect(mockRemoveSession).not.toHaveBeenCalled();
-			expect(mockEnable).not.toHaveBeenCalled();
-			expect(mockDisable).not.toHaveBeenCalled();
+	beforeEach(() => {
+		vi.useFakeTimers();
+		savedAgents = [];
+		registered = [];
+		removeSession.mockClear();
+		vi.spyOn(logger, 'error').mockImplementation(() => {});
+		window.maestro = {
+			...originalMaestro,
+			cue: {
+				...originalMaestro?.cue,
+				enable: vi.fn(async () => {}),
+				removeSession,
+				refreshSession: vi.fn(async (id: string, root: string) => {
+					registered.push(`${id} ${resolveHostProjectRoot(root, savedAgents, [], id)}`);
+				}),
+			},
+		} as typeof window.maestro;
+		registerSessionPersistenceFlush(async (latest) => {
+			await Promise.resolve();
+			savedAgents = latest ?? useSessionStore.getState().sessions;
 		});
 	});
 
-	describe('initial scan on app startup', () => {
-		it('should not call refreshSession before sessions are loaded', () => {
-			const sessions = [makeSession('s1', '/project/a')];
-			const encoreFeatures = makeEncoreFeatures(true);
-
-			seedSessions(sessions, false);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			expect(mockRefreshSession).not.toHaveBeenCalled();
-		});
-
-		it('should scan all sessions once sessionsLoaded becomes true', async () => {
-			const sessions = [makeSession('s1', '/project/a'), makeSession('s2', '/project/b')];
-			const encoreFeatures = makeEncoreFeatures(true);
-
-			seedSessions(sessions, false);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			// Simulate sessions loaded
-			act(() => {
-				useSessionStore.setState({ sessionsLoaded: true });
-			});
-
-			expect(mockRefreshSession).toHaveBeenCalledTimes(2);
-			expect(mockRefreshSession).toHaveBeenCalledWith('s1', '/project/a');
-			expect(mockRefreshSession).toHaveBeenCalledWith('s2', '/project/b');
-		});
-
-		it('should not scan sessions while maestroCue is disabled (no footprint)', () => {
-			const sessions = [makeSession('s1', '/project/a')];
-			const encoreFeatures = makeEncoreFeatures(false);
-
-			seedSessions(sessions, false);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			act(() => {
-				useSessionStore.setState({ sessionsLoaded: true });
-			});
-
-			expect(mockRefreshSession).not.toHaveBeenCalled();
-		});
-
-		it('should skip sessions without projectRoot', () => {
-			const sessions = [makeSession('s1', '/project/a'), makeSession('s2', '')];
-			const encoreFeatures = makeEncoreFeatures(true);
-
-			seedSessions(sessions, false);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			act(() => {
-				useSessionStore.setState({ sessionsLoaded: true });
-			});
-
-			expect(mockRefreshSession).toHaveBeenCalledTimes(1);
-			expect(mockRefreshSession).toHaveBeenCalledWith('s1', '/project/a');
-		});
+	afterEach(() => {
+		registerSessionPersistenceFlush(null);
+		window.maestro = originalMaestro;
+		vi.restoreAllMocks();
+		vi.useRealTimers();
 	});
 
-	describe('session additions', () => {
-		it('should refresh new sessions when added', () => {
-			const initialSessions = [makeSession('s1', '/project/a')];
-			const encoreFeatures = makeEncoreFeatures(true);
+	/** Mount with these agents already saved, and let the startup scan finish. */
+	async function startWith(sessions: Session[]) {
+		savedAgents = sessions;
+		useSessionStore.setState({ sessions, sessionsLoaded: true });
+		renderHook(() => useCueAutoDiscovery(FLAGS));
+		await act(() => vi.advanceTimersByTimeAsync(1500));
+		registered.length = 0;
+	}
 
-			seedSessions(initialSessions, true);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			mockRefreshSession.mockClear();
-
-			// Add a new session
-			act(() => {
-				seedSessions([...initialSessions, makeSession('s2', '/project/b')], true);
-			});
-
-			expect(mockRefreshSession).toHaveBeenCalledWith('s2', '/project/b');
+	const changeAgents = (sessions: Session[]) =>
+		act(async () => {
+			useSessionStore.setState({ sessions });
+			await vi.advanceTimersByTimeAsync(0);
 		});
+
+	it('registers a new agent that is not saved yet', async () => {
+		await startWith([]);
+
+		await changeAgents([agent('new', '/work/new')]);
+
+		expect(registered).toEqual(['new /work/new']);
+		expect(logger.error).not.toHaveBeenCalled();
 	});
 
-	describe('session removals', () => {
-		it('should notify engine when session is removed', () => {
-			const initialSessions = [makeSession('s1', '/project/a'), makeSession('s2', '/project/b')];
-			const encoreFeatures = makeEncoreFeatures(true);
+	it('registers an agent created just before the startup scan', async () => {
+		useSessionStore.setState({ sessions: [], sessionsLoaded: true });
+		renderHook(() => useCueAutoDiscovery(FLAGS));
+		await changeAgents([agent('early', '/work/early')]);
 
-			seedSessions(initialSessions, true);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
+		await act(() => vi.advanceTimersByTimeAsync(1500));
 
-			mockRefreshSession.mockClear();
-			mockRemoveSession.mockClear();
-
-			// Remove session s2
-			act(() => {
-				seedSessions([makeSession('s1', '/project/a')], true);
-			});
-
-			expect(mockRemoveSession).toHaveBeenCalledWith('s2');
-		});
+		expect(registered).toEqual(['early /work/early']);
 	});
 
-	describe('projectRoot moves', () => {
-		it('removes and refreshes when an existing session changes projectRoot', async () => {
-			const initialSessions = [makeSession('s1', '/project/a')];
-			const encoreFeatures = makeEncoreFeatures(true);
-
-			seedSessions(initialSessions, true);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			mockRefreshSession.mockClear();
-			mockRemoveSession.mockClear();
-
-			act(() => {
-				seedSessions([makeSession('s1', '/project/moved')], true);
-			});
-
-			expect(mockRemoveSession).toHaveBeenCalledWith('s1');
-			await act(async () => {});
-			expect(mockRefreshSession).toHaveBeenCalledWith('s1', '/project/moved');
+	it('registers an agent created just before Cue is switched on', async () => {
+		useSessionStore.setState({ sessions: [], sessionsLoaded: true });
+		const { rerender } = renderHook(({ flags }) => useCueAutoDiscovery(flags), {
+			initialProps: { flags: { maestroCue: false } as EncoreFeatureFlags },
 		});
+		await changeAgents([agent('new', '/work/new')]);
 
-		it('removes without refresh when projectRoot is cleared', async () => {
-			const initialSessions = [makeSession('s1', '/project/a')];
-			const encoreFeatures = makeEncoreFeatures(true);
+		rerender({ flags: FLAGS });
+		await act(() => vi.advanceTimersByTimeAsync(0));
 
-			seedSessions(initialSessions, true);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			mockRefreshSession.mockClear();
-			mockRemoveSession.mockClear();
-
-			act(() => {
-				seedSessions([makeSession('s1', '')], true);
-			});
-
-			expect(mockRemoveSession).toHaveBeenCalledWith('s1');
-			await act(async () => {});
-			expect(mockRefreshSession).not.toHaveBeenCalled();
-		});
+		expect(registered).toEqual(['new /work/new']);
 	});
 
-	describe('encore feature toggle', () => {
-		it('should enable Cue and scan all sessions when maestroCue is toggled ON', async () => {
-			const sessions = [makeSession('s1', '/project/a'), makeSession('s2', '/project/b')];
+	it('reads the new directory of an agent that just moved', async () => {
+		await startWith([agent('a', '/work/old')]);
 
-			seedSessions(sessions, true);
+		await changeAgents([agent('a', '/work/new')]);
 
-			const { rerender } = renderHook(({ encore }) => useCueAutoDiscovery(encore), {
-				initialProps: { encore: makeEncoreFeatures(false) },
-			});
-
-			mockRefreshSession.mockClear();
-			mockEnable.mockClear();
-
-			// Toggle maestroCue ON
-			rerender({ encore: makeEncoreFeatures(true) });
-			await act(async () => {});
-
-			expect(mockEnable).toHaveBeenCalledTimes(1);
-			expect(mockRefreshSession).toHaveBeenCalledTimes(2);
-			expect(mockRefreshSession).toHaveBeenCalledWith('s1', '/project/a');
-			expect(mockRefreshSession).toHaveBeenCalledWith('s2', '/project/b');
-		});
-
-		it('should call disable when maestroCue is toggled OFF', async () => {
-			const sessions = [makeSession('s1', '/project/a')];
-
-			seedSessions(sessions, true);
-
-			const { rerender } = renderHook(({ encore }) => useCueAutoDiscovery(encore), {
-				initialProps: { encore: makeEncoreFeatures(true) },
-			});
-
-			// Toggle maestroCue OFF
-			rerender({ encore: makeEncoreFeatures(false) });
-			// Toggle calls are now serialized on a Promise chain, so the
-			// disable fires on the next microtask rather than synchronously.
-			await act(async () => {});
-
-			expect(mockDisable).toHaveBeenCalledTimes(1);
-		});
-
-		it('should not trigger actions when feature toggle value unchanged', () => {
-			const sessions = [makeSession('s1', '/project/a')];
-
-			seedSessions(sessions, true);
-
-			const { rerender } = renderHook(({ encore }) => useCueAutoDiscovery(encore), {
-				initialProps: { encore: makeEncoreFeatures(true) },
-			});
-
-			mockRefreshSession.mockClear();
-			mockDisable.mockClear();
-
-			// Rerender with same feature state
-			rerender({ encore: makeEncoreFeatures(true) });
-
-			// Only the initial scan calls should exist, no toggle-related calls
-			expect(mockDisable).not.toHaveBeenCalled();
-		});
+		expect(removeSession).toHaveBeenCalledWith('a');
+		expect(registered).toEqual(['a /work/new']);
 	});
 
-	describe('discovery is gated on the encore flag', () => {
-		it('should not refresh or remove sessions while maestroCue is disabled', () => {
-			const initialSessions = [makeSession('s1', '/project/a')];
-			const encoreFeatures = makeEncoreFeatures(false);
-
-			seedSessions(initialSessions, true);
-			renderHook(() => useCueAutoDiscovery(encoreFeatures));
-
-			// Add and remove agents while the feature is off - no IPC either way
-			act(() => {
-				seedSessions([makeSession('s2', '/project/b')], true);
-			});
-
-			expect(mockRefreshSession).not.toHaveBeenCalled();
-			expect(mockRemoveSession).not.toHaveBeenCalled();
+	it('saves once for a batch of new agents', async () => {
+		await startWith([]);
+		const save = vi.fn(async (latest?: Session[]) => {
+			savedAgents = latest ?? savedAgents;
 		});
+		registerSessionPersistenceFlush(save);
 
-		it('rescans each agent exactly once when maestroCue is switched back on', async () => {
-			seedSessions([makeSession('s1', '/project/a')], true);
-			const { rerender } = renderHook(({ encore }) => useCueAutoDiscovery(encore), {
-				initialProps: { encore: makeEncoreFeatures(false) },
-			});
+		await changeAgents([agent('a', '/work/a'), agent('b', '/work/b')]);
 
-			// An agent added while off is picked up by the enable rescan, not twice
-			act(() => {
-				seedSessions([makeSession('s1', '/project/a'), makeSession('s2', '/project/b')], true);
-			});
-			rerender({ encore: makeEncoreFeatures(true) });
-			await act(async () => {});
-
-			expect(mockEnable).toHaveBeenCalledTimes(1);
-			expect(mockRefreshSession).toHaveBeenCalledTimes(2);
-			expect(mockRefreshSession).toHaveBeenCalledWith('s1', '/project/a');
-			expect(mockRefreshSession).toHaveBeenCalledWith('s2', '/project/b');
-			expect(mockRemoveSession).not.toHaveBeenCalled();
-		});
+		expect(registered).toEqual(['a /work/a', 'b /work/b']);
+		expect(save).toHaveBeenCalledTimes(1);
 	});
 
-	describe('rapid-toggle serialization', () => {
-		// These tests guard the queueing behavior that prevents ON → OFF → ON
-		// toggles from racing when enable/disable IPC calls have different
-		// latencies. Without serialization, a slow enable() resolving after a
-		// fast disable() could leave the engine enabled when the flag says off.
-
-		it('serializes enable/disable calls in flag-change order even when IPC latency varies', async () => {
-			const sessions = [makeSession('s1', '/project/a')];
-			seedSessions(sessions, true);
-
-			const callOrder: string[] = [];
-			let resolveEnable: (() => void) | undefined;
-			mockEnable.mockImplementationOnce(
-				() =>
-					new Promise<void>((resolve) => {
-						callOrder.push('enable:start');
-						resolveEnable = () => {
-							callOrder.push('enable:resolve');
-							resolve();
-						};
-					})
-			);
-			mockDisable.mockImplementationOnce(async () => {
-				callOrder.push('disable:start');
-				callOrder.push('disable:resolve');
-			});
-
-			const { rerender } = renderHook(({ encore }) => useCueAutoDiscovery(encore), {
-				initialProps: { encore: makeEncoreFeatures(false) },
-			});
-
-			// ON → queues enable (which will hang until we resolve it)
-			rerender({ encore: makeEncoreFeatures(true) });
-			await act(async () => {});
-			// OFF → queues disable. Must NOT execute until enable resolves.
-			rerender({ encore: makeEncoreFeatures(false) });
-			await act(async () => {});
-
-			// Disable has not started yet; it's waiting in the chain.
-			expect(callOrder).toEqual(['enable:start']);
-			expect(mockDisable).not.toHaveBeenCalled();
-
-			// Resolve enable; disable should then fire in order.
-			await act(async () => {
-				resolveEnable!();
-			});
-			await act(async () => {});
-
-			expect(callOrder).toEqual([
-				'enable:start',
-				'enable:resolve',
-				'disable:start',
-				'disable:resolve',
-			]);
+	it('does not register an agent that closed while the save ran', async () => {
+		await startWith([]);
+		let finishSave: () => void = () => {};
+		registerSessionPersistenceFlush((latest) => {
+			savedAgents = latest ?? savedAgents;
+			return new Promise<void>((resolve) => (finishSave = resolve));
 		});
 
-		it('applies the final flag value when rapid toggles occur', async () => {
-			const sessions = [makeSession('s1', '/project/a')];
-			seedSessions(sessions, true);
+		await changeAgents([agent('gone', '/work/gone')]);
+		await changeAgents([]);
+		await act(async () => finishSave());
 
-			const { rerender } = renderHook(({ encore }) => useCueAutoDiscovery(encore), {
-				initialProps: { encore: makeEncoreFeatures(false) },
+		expect(registered).toEqual([]);
+	});
+
+	it('skips an agent that closed while the startup scan waited for the save', async () => {
+		let finishSave: () => void = () => {};
+		registerSessionPersistenceFlush((latest) => {
+			savedAgents = latest ?? useSessionStore.getState().sessions;
+			return new Promise<boolean>((resolve) => {
+				finishSave = () => resolve(true);
 			});
+		});
+		const kept = agent('kept', '/work/kept');
+		const gone = agent('gone', '/work/gone');
+		savedAgents = [kept, gone];
+		useSessionStore.setState({ sessions: [kept, gone], sessionsLoaded: true });
+		renderHook(() => useCueAutoDiscovery(FLAGS));
 
-			// OFF → ON → OFF → ON, firing 3 transitions back-to-back
-			rerender({ encore: makeEncoreFeatures(true) });
-			rerender({ encore: makeEncoreFeatures(false) });
-			rerender({ encore: makeEncoreFeatures(true) });
-			await act(async () => {});
-			// Let the microtask chain drain across all three toggles.
-			await act(async () => {});
+		// Start the startup scan so it awaits the flush.
+		await act(() => vi.advanceTimersByTimeAsync(1200));
+		expect(registered).toEqual([]);
 
-			// Every transition must have been observed once - never skipped or
-			// reordered. Final call is enable to match the final flag value.
-			expect(mockEnable).toHaveBeenCalledTimes(2);
-			expect(mockDisable).toHaveBeenCalledTimes(1);
+		// Close `gone` while the startup save is still in flight.
+		await changeAgents([kept]);
+		expect(removeSession).toHaveBeenCalledWith('gone');
+
+		// Once the save finishes, only `kept` should be refreshed.
+		await act(async () => {
+			finishSave();
+			await vi.advanceTimersByTimeAsync(0);
 		});
 
-		it('drops queued lifecycle work after the hook unmounts', async () => {
-			seedSessions([makeSession('s1', '/project/a')], true);
-			let resolveEnable: (() => void) | undefined;
-			mockEnable.mockReturnValueOnce(
-				new Promise<void>((resolve) => {
-					resolveEnable = resolve;
-				})
-			);
+		expect(registered).toEqual(['kept /work/kept']);
+	});
 
-			const { rerender, unmount } = renderHook(({ encore }) => useCueAutoDiscovery(encore), {
-				initialProps: { encore: makeEncoreFeatures(false) },
+	it('skips a moved agent whose root changed while the startup scan waited for the save', async () => {
+		const finishSaves: Array<() => void> = [];
+		registerSessionPersistenceFlush((latest) => {
+			savedAgents = latest ?? useSessionStore.getState().sessions;
+			return new Promise<boolean>((resolve) => {
+				finishSaves.push(() => resolve(true));
 			});
-			mockRefreshSession.mockClear();
-
-			rerender({ encore: makeEncoreFeatures(true) });
-			await act(async () => {});
-			expect(mockEnable).toHaveBeenCalledOnce();
-
-			rerender({ encore: makeEncoreFeatures(false) });
-			unmount();
-			await act(async () => {
-				resolveEnable?.();
-			});
-			await act(async () => {});
-
-			expect(mockRefreshSession).not.toHaveBeenCalled();
-			expect(mockDisable).not.toHaveBeenCalled();
 		});
+		const moved = agent('moved', '/work/old');
+		savedAgents = [moved];
+		useSessionStore.setState({ sessions: [moved], sessionsLoaded: true });
+		renderHook(() => useCueAutoDiscovery(FLAGS));
+
+		await act(() => vi.advanceTimersByTimeAsync(1200));
+		expect(registered).toEqual([]);
+
+		// Move `moved` to a new root while the startup save is in flight.
+		await changeAgents([agent('moved', '/work/new')]);
+		await act(async () => {
+			for (const finish of finishSaves) finish();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		// The startup worker must not refresh the stale `/work/old` root.
+		expect(window.maestro.cue.refreshSession).not.toHaveBeenCalledWith('moved', '/work/old');
+		expect(registered).not.toContain('moved /work/old');
+		expect(registered).toContain('moved /work/new');
+	});
+
+	it('skips closed or moved agents when Cue is switched on during a save', async () => {
+		const finishSaves: Array<() => void> = [];
+		registerSessionPersistenceFlush((latest) => {
+			savedAgents = latest ?? useSessionStore.getState().sessions;
+			return new Promise<boolean>((resolve) => {
+				finishSaves.push(() => resolve(true));
+			});
+		});
+		const kept = agent('kept', '/work/kept');
+		const gone = agent('gone', '/work/gone');
+		const moved = agent('moved', '/work/old');
+		savedAgents = [kept, gone, moved];
+		useSessionStore.setState({ sessions: [kept, gone, moved], sessionsLoaded: true });
+		const { rerender } = renderHook(({ flags }) => useCueAutoDiscovery(flags), {
+			initialProps: { flags: { maestroCue: false } as EncoreFeatureFlags },
+		});
+
+		rerender({ flags: FLAGS });
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(registered).toEqual([]);
+
+		await changeAgents([kept, agent('moved', '/work/new')]);
+		await act(async () => {
+			for (const finish of finishSaves) finish();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		expect(window.maestro.cue.refreshSession).not.toHaveBeenCalledWith('moved', '/work/old');
+		expect(registered).not.toContain('gone /work/gone');
+		expect(registered).not.toContain('moved /work/old');
+		expect(registered).toContain('kept /work/kept');
 	});
 });

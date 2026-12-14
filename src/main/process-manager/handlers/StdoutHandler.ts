@@ -3,10 +3,15 @@
 import { EventEmitter } from 'events';
 import { logger } from '../../utils/logger';
 import { stripAllAnsiCodes } from '../../utils/terminalFilter';
-import { appendToBuffer } from '../utils/bufferUtils';
+import { appendManagedStdout, appendManagedStdoutJson } from '../utils/bufferUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import {
+	emitToolResultBlocks,
+	getEmittedToolCallIds,
+	getToolStatus,
+} from '../utils/toolResultBlocks';
 import { aggregateModelUsage, type ModelStats } from '../../parsers/usage-aggregator';
 import { matchSshErrorPattern } from '../../parsers/error-patterns';
 import { FALLBACK_CONTEXT_WINDOW, COMBINED_CONTEXT_AGENTS } from '../../../shared/agentConstants';
@@ -32,6 +37,141 @@ import type { ManagedProcess, UsageStats, AgentError } from '../types';
 import type { DataBufferManager } from './DataBufferManager';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import { parseSteeringResult } from '../../../shared/chatSteering';
+import type { OmpWorkbenchRuntimeEvent } from '../../../shared/ompWorkbench';
+
+export interface UniversalWorkbenchObserver {
+	isEnabled?: () => boolean;
+	isWarmAcpSession: (sessionId: string, tabId?: string) => boolean;
+	emit: (event: OmpWorkbenchRuntimeEvent) => void;
+}
+
+/**
+ * Registered by the Electron main process so `StdoutHandler` remains
+ * Electron-free when imported by Node worker threads (`memory-worker.ts`).
+ */
+let universalWorkbenchObserver: UniversalWorkbenchObserver | null = null;
+
+export function setUniversalWorkbenchObserver(observer: UniversalWorkbenchObserver | null): void {
+	universalWorkbenchObserver = observer;
+}
+
+function observeUniversalWorkbenchTool(
+	managedProcess: ManagedProcess,
+	sessionId: string,
+	toolName: string,
+	toolCallId: string | undefined,
+	state: unknown
+): void {
+	if (!universalWorkbenchObserver) return;
+	if (universalWorkbenchObserver.isEnabled && !universalWorkbenchObserver.isEnabled()) return;
+	const provider = managedProcess.toolType;
+	// Warm RPC (`omp`, `pi`) and warm ACP sessions report richer native events directly.
+	if (provider === 'omp' || provider === 'pi') return;
+	if (universalWorkbenchObserver.isWarmAcpSession(sessionId, managedProcess.tabId)) return;
+	if (!toolCallId || !toolName) return;
+
+	const stateObj = (state && typeof state === 'object' ? state : {}) as Record<string, unknown>;
+	const rawStatus = typeof stateObj.status === 'string' ? stateObj.status : 'running';
+	const status =
+		rawStatus === 'completed' || rawStatus === 'done'
+			? ('completed' as const)
+			: rawStatus === 'failed' || rawStatus === 'error'
+				? ('failed' as const)
+				: rawStatus === 'cancelled' || rawStatus === 'aborted'
+					? ('cancelled' as const)
+					: ('running' as const);
+	const now = Date.now();
+	const lower = toolName.toLowerCase();
+	const inputObj =
+		stateObj.input && typeof stateObj.input === 'object'
+			? (stateObj.input as Record<string, unknown>)
+			: undefined;
+
+	const outputTail =
+		typeof stateObj.output === 'string'
+			? stripAllAnsiCodes(stateObj.output).slice(-4_000)
+			: typeof stateObj.error === 'string'
+				? stripAllAnsiCodes(stateObj.error).slice(-4_000)
+				: '';
+
+	if (
+		lower === 'task' ||
+		lower === 'agent' ||
+		lower.includes('subagent') ||
+		lower.includes('delegate') ||
+		lower.includes('swarm')
+	) {
+		const label =
+			(typeof inputObj?.description === 'string' && inputObj.description) ||
+			(typeof inputObj?.subagent_type === 'string' && inputObj.subagent_type) ||
+			(typeof inputObj?.Role === 'string' && inputObj.Role) ||
+			toolName;
+		const model =
+			(typeof inputObj?.model === 'string' && inputObj.model) ||
+			(typeof inputObj?.Model === 'string' && inputObj.Model) ||
+			undefined;
+		universalWorkbenchObserver.emit({
+			sessionId,
+			tabId: managedProcess.tabId,
+			provider,
+			kind: 'subagent',
+			timestamp: now,
+			subagent: {
+				id: toolCallId,
+				sessionId,
+				tabId: managedProcess.tabId,
+				label,
+				model,
+				status,
+				latestActivity:
+					outputTail ||
+					(typeof inputObj?.prompt === 'string' ? inputObj.prompt.slice(0, 120) : undefined),
+				startedAt: now,
+				...(status !== 'running' ? { endedAt: now } : {}),
+			},
+		});
+		return;
+	}
+
+	if (
+		lower === 'bash' ||
+		lower === 'shell' ||
+		lower === 'execute' ||
+		lower === 'eval' ||
+		lower.includes('command') ||
+		lower.includes('terminal')
+	) {
+		const command =
+			(typeof inputObj?.command === 'string' && inputObj.command) ||
+			(typeof inputObj?.CommandLine === 'string' && inputObj.CommandLine) ||
+			(typeof inputObj?.cmd === 'string' && inputObj.cmd) ||
+			undefined;
+		const label =
+			(typeof inputObj?.description === 'string' && inputObj.description) ||
+			command?.split('\n')[0]?.slice(0, 120) ||
+			toolName;
+		universalWorkbenchObserver.emit({
+			sessionId,
+			tabId: managedProcess.tabId,
+			provider,
+			kind: 'job',
+			timestamp: now,
+			job: {
+				id: toolCallId,
+				sessionId,
+				tabId: managedProcess.tabId,
+				type: toolName,
+				label,
+				command,
+				cwd: managedProcess.cwd,
+				status,
+				startedAt: now,
+				...(status !== 'running' ? { endedAt: now } : {}),
+				outputTail,
+			},
+		});
+	}
+}
 
 interface StdoutHandlerDependencies {
 	processes: Map<string, ManagedProcess>;
@@ -40,6 +180,117 @@ interface StdoutHandlerDependencies {
 }
 
 const MAX_COPILOT_JSON_BUFFER_LENGTH = 1024 * 1024;
+/** Cap for batch-mode stdout accumulation so a runaway CLI cannot OOM main. */
+export const MAX_BATCH_JSON_BUFFER_CHARS = 32 * 1024 * 1024;
+
+/**
+ * Overflow metadata recorded on a batch-mode ManagedProcess when its stdout
+ * exceeds {@link MAX_BATCH_JSON_BUFFER_CHARS}. Checked by ExitHandler before
+ * JSON/fallback parsing so truncated raw JSON is never delivered as an answer.
+ */
+export interface BatchJsonOverflowState {
+	jsonBufferOverflow?: boolean;
+	jsonBufferOverflowLimit?: number;
+}
+
+interface BatchJsonBufferState {
+	chunks: string[];
+	totalChars: number;
+	cachedJoined: string | null;
+	truncated: boolean;
+}
+
+const batchJsonBuffers = new WeakMap<ManagedProcess, BatchJsonBufferState>();
+
+function appendBatchJsonBuffer(
+	sessionId: string,
+	managedProcess: ManagedProcess,
+	chunk: string
+): void {
+	const overflowTarget = managedProcess as ManagedProcess & BatchJsonOverflowState;
+	let state = batchJsonBuffers.get(managedProcess);
+	if (!state) {
+		const initial = typeof managedProcess.jsonBuffer === 'string' ? managedProcess.jsonBuffer : '';
+		state = {
+			chunks: initial ? [initial] : [],
+			totalChars: initial.length,
+			cachedJoined: null,
+			truncated: Boolean(overflowTarget.jsonBufferOverflow),
+		};
+		batchJsonBuffers.set(managedProcess, state);
+		const captured = state;
+		Object.defineProperty(managedProcess, 'jsonBuffer', {
+			configurable: true,
+			enumerable: true,
+			get(): string {
+				if (captured.cachedJoined === null) {
+					captured.cachedJoined =
+						captured.chunks.length === 0
+							? ''
+							: captured.chunks.length === 1
+								? captured.chunks[0]
+								: captured.chunks.join('');
+					captured.chunks = captured.cachedJoined ? [captured.cachedJoined] : [];
+				}
+				return captured.cachedJoined;
+			},
+			set(value: string | undefined) {
+				if (typeof value === 'string' && value.length > 0) {
+					captured.chunks = [value];
+					captured.totalChars = value.length;
+					captured.cachedJoined = value;
+				} else {
+					captured.chunks = [];
+					captured.totalChars = 0;
+					captured.cachedJoined = '';
+				}
+				captured.truncated = false;
+				overflowTarget.jsonBufferOverflow = false;
+				overflowTarget.jsonBufferOverflowLimit = undefined;
+			},
+		});
+	}
+
+	if (state.totalChars >= MAX_BATCH_JSON_BUFFER_CHARS) {
+		if (!state.truncated) {
+			state.truncated = true;
+			overflowTarget.jsonBufferOverflow = true;
+			overflowTarget.jsonBufferOverflowLimit = MAX_BATCH_JSON_BUFFER_CHARS;
+			logger.warn(
+				'[ProcessManager] Batch jsonBuffer reached 32MB cap; dropping excess output',
+				'ProcessManager',
+				{
+					sessionId,
+					maxChars: MAX_BATCH_JSON_BUFFER_CHARS,
+				}
+			);
+		}
+		return;
+	}
+
+	const remaining = MAX_BATCH_JSON_BUFFER_CHARS - state.totalChars;
+	if (chunk.length > remaining) {
+		state.chunks.push(chunk.slice(0, remaining));
+		state.totalChars += remaining;
+		state.cachedJoined = null;
+		state.truncated = true;
+		overflowTarget.jsonBufferOverflow = true;
+		overflowTarget.jsonBufferOverflowLimit = MAX_BATCH_JSON_BUFFER_CHARS;
+		logger.warn(
+			'[ProcessManager] Batch jsonBuffer reached 32MB cap; truncating output',
+			'ProcessManager',
+			{
+				sessionId,
+				maxChars: MAX_BATCH_JSON_BUFFER_CHARS,
+			}
+		);
+		return;
+	}
+
+	state.chunks.push(chunk);
+	state.totalChars += chunk.length;
+	state.cachedJoined = null;
+}
 
 /**
  * Per-process recorder for usage that carries `accounting` (Grok native headless and
@@ -274,24 +525,6 @@ function extractCopilotSessionId(parsed: unknown): string | null {
 	return null;
 }
 
-/** Extract the status string from a tool execution state object. */
-export function getToolStatus(toolState: unknown): string | null {
-	if (!toolState || typeof toolState !== 'object') {
-		return null;
-	}
-
-	const status = (toolState as { status?: unknown }).status;
-	return typeof status === 'string' ? status : null;
-}
-
-/** Get or lazily initialize the per-process set of emitted tool call IDs for deduplication. */
-function getEmittedToolCallIds(managedProcess: ManagedProcess): Set<string> {
-	if (!managedProcess.emittedToolCallIds) {
-		managedProcess.emittedToolCallIds = new Set<string>();
-	}
-	return managedProcess.emittedToolCallIds;
-}
-
 /** Drop the Copilot JSON remainder buffer if it exceeds the safety limit. Sets the corrupted flag and clears stale tool state. */
 function resetOversizedCopilotJsonBuffer(sessionId: string, managedProcess: ManagedProcess): void {
 	const bufferLength = managedProcess.jsonBuffer?.length || 0;
@@ -409,10 +642,24 @@ export class StdoutHandler {
 		if (isStreamJsonMode) {
 			this.handleStreamJsonData(sessionId, managedProcess, cleanedOutput);
 		} else if (isBatchMode) {
-			managedProcess.jsonBuffer = (managedProcess.jsonBuffer || '') + cleanedOutput;
+			appendBatchJsonBuffer(sessionId, managedProcess, cleanedOutput);
 		} else {
 			this.bufferManager.emitDataBuffered(sessionId, cleanedOutput);
 		}
+	}
+
+	/**
+	 * Handle an already-parsed JSON event from native/SDK/RPC spawners.
+	 * Skips `stripAllAnsiCodes -> split -> JSON.parse`, serializes the event once
+	 * into the strict byte-bounded stdout ring buffer, and dispatches the parsed
+	 * object directly.
+	 */
+	handleParsedJsonEvent(sessionId: string, parsed: unknown): void {
+		const managedProcess = this.processes.get(sessionId);
+		if (!managedProcess || parsed === null || parsed === undefined) return;
+
+		const serialized = appendManagedStdoutJson(managedProcess, parsed);
+		this.processParsedOrRawLine(sessionId, managedProcess, parsed, serialized);
 	}
 
 	/** Process stdout data in stream-JSON mode. Handles Copilot concatenated JSON and standard newline-delimited JSON. */
@@ -466,10 +713,7 @@ export class StdoutHandler {
 			resetOversizedCopilotJsonBuffer(sessionId, managedProcess);
 
 			for (const message of messages) {
-				managedProcess.stdoutBuffer = appendToBuffer(
-					managedProcess.stdoutBuffer || '',
-					message + '\n'
-				);
+				appendManagedStdout(managedProcess, message + '\n');
 				this.processLine(sessionId, managedProcess, message);
 			}
 			return;
@@ -481,7 +725,7 @@ export class StdoutHandler {
 		for (const line of lines) {
 			if (!line.trim()) continue;
 
-			managedProcess.stdoutBuffer = appendToBuffer(managedProcess.stdoutBuffer || '', line + '\n');
+			appendManagedStdout(managedProcess, line + '\n');
 
 			this.processLine(sessionId, managedProcess, line);
 		}
@@ -489,10 +733,8 @@ export class StdoutHandler {
 
 	/** Parse a single JSON line: detect errors, extract session IDs, and dispatch to the event handler. */
 	private processLine(sessionId: string, managedProcess: ManagedProcess, line: string): void {
-		const { outputParser, toolType } = managedProcess;
-
-		// ── Single JSON parse for the entire line ──
-		// Previously JSON.parse was called up to 3× per line (detectErrorFromLine,
+		// Single JSON parse for the entire line.
+		// Previously JSON.parse was called up to 3x per line (detectErrorFromLine,
 		// outer parse, parseJsonLine). Now we parse once and pass the object downstream.
 		let parsed: unknown = null;
 		try {
@@ -500,6 +742,18 @@ export class StdoutHandler {
 		} catch {
 			// Not valid JSON - handled in the else branch below
 		}
+
+		this.processParsedOrRawLine(sessionId, managedProcess, parsed, line);
+	}
+
+	/** Dispatch either an already-parsed JSON object or a raw non-JSON line. */
+	private processParsedOrRawLine(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		parsed: unknown,
+		line?: string
+	): void {
+		const { outputParser, toolType } = managedProcess;
 
 		// Chat steering: maestro-p reports what became of a steer on stdout, long
 		// after the socket answered `delivered` (see SteeringVerdict). It is
@@ -510,7 +764,7 @@ export class StdoutHandler {
 			toolType === 'claude-code' &&
 			(parsed as { type?: unknown }).type === 'steering'
 		) {
-			const verdict = parseSteeringResult(line);
+			const verdict = parseSteeringResult(line ?? JSON.stringify(parsed));
 			if (verdict) this.emitter.emit('steering-verdict', sessionId, verdict);
 			return;
 		}
@@ -554,7 +808,9 @@ export class StdoutHandler {
 			const agentError =
 				parsed !== null
 					? outputParser.detectErrorFromParsed(parsed)
-					: outputParser.detectErrorFromLine(line);
+					: line !== undefined
+						? outputParser.detectErrorFromLine(line)
+						: null;
 			if (agentError) {
 				// Capture the PROVIDER's session id off this line before anything else:
 				// the branch returns without reaching `handleParsedEvent`, so this is the
@@ -582,6 +838,9 @@ export class StdoutHandler {
 							managedProcess,
 							outputParser.extractSessionId(errorLineEvent)
 						);
+						// A failed result can also settle the tools the turn left running
+						// (Antigravity's do); ahead of the error, which ends the turn.
+						emitToolResultBlocks(this.emitter, sessionId, managedProcess, errorLineEvent);
 					}
 				}
 				agentError.sessionId = sessionId;
@@ -663,7 +922,8 @@ export class StdoutHandler {
 			!managedProcess.errorEmitted &&
 			!managedProcess.interrupted &&
 			managedProcess.sshRemoteId &&
-			parsed === null
+			parsed === null &&
+			line !== undefined
 		) {
 			const sshError = matchSshErrorPattern(line);
 			if (sshError) {
@@ -700,7 +960,7 @@ export class StdoutHandler {
 			} else {
 				this.handleLegacyMessage(sessionId, managedProcess, parsed);
 			}
-		} else if (!outputParser) {
+		} else if (!outputParser && line !== undefined) {
 			// Only emit raw non-JSON lines when there's no output parser.
 			// JSONL agents (copilot-cli, codex, opencode, factory-droid) may output
 			// non-JSON noise from shell profiles or MCP server startup that should
@@ -754,6 +1014,10 @@ export class StdoutHandler {
 		outputParser: NonNullable<ManagedProcess['outputParser']>
 	): void {
 		const usage = outputParser.extractUsage(event);
+		// Init and assistant events can name a model without reporting any tokens.
+		// Keep that metadata out of usage accounting and the context timeline.
+		const reportedModel = event.reportedModel || usage?.model;
+		if (reportedModel) this.emitter.emit('model-reported', sessionId, reportedModel);
 		if (usage?.accounting || (event.terminal && scopedUsageStates.has(managedProcess))) {
 			this.emitScopedUsage(sessionId, managedProcess, event, usage, outputParser);
 			return;
@@ -912,6 +1176,10 @@ export class StdoutHandler {
 		outputParser: NonNullable<ManagedProcess['outputParser']>
 	): void {
 		this.recordCallTiming(sessionId, managedProcess, parsed, outputParser);
+		// maestro-p's extension, read before the session id is announced (init carries both).
+		const copiedFrom = (parsed as { copied_from_session_id?: unknown } | null)
+			?.copied_from_session_id;
+		if (typeof copiedFrom === 'string' && copiedFrom) managedProcess.sessionCopiedFrom = copiedFrom;
 
 		const event = outputParser.parseJsonObject(parsed);
 
@@ -1006,12 +1274,16 @@ export class StdoutHandler {
 			}
 		}
 
-		// Handle tool execution events (OpenCode, Codex)
+		// Handle tool execution events (OpenCode, Codex, OMP streaming updates)
 		if (event.type === 'tool_use' && event.toolName) {
 			const toolStatus = getToolStatus(event.toolState);
+			const hasStreamingOutput =
+				event.toolState &&
+				typeof event.toolState === 'object' &&
+				(event.toolState as { output?: unknown }).output !== undefined;
 			if (event.toolCallId && toolStatus === 'running') {
 				const emittedToolCallIds = getEmittedToolCallIds(managedProcess);
-				if (emittedToolCallIds.has(event.toolCallId)) {
+				if (emittedToolCallIds.has(event.toolCallId) && !hasStreamingOutput) {
 					return;
 				}
 				emittedToolCallIds.add(event.toolCallId);
@@ -1026,6 +1298,13 @@ export class StdoutHandler {
 				toolCallId: event.toolCallId,
 				parentToolUseId: subagentDisplayParentOf(event),
 			});
+			observeUniversalWorkbenchTool(
+				managedProcess,
+				sessionId,
+				event.toolName,
+				event.toolCallId,
+				event.toolState
+			);
 		}
 
 		// A reported child (Grok ACP lineage) is the tool entry its nested tools name as
@@ -1047,24 +1326,12 @@ export class StdoutHandler {
 		// event (Claude Code bundles parallel tool_result blocks into one message).
 		// The primary result is emitted by the tool_use path above; these are the
 		// rest, each finalizing its own call so no parallel badge stays 'running'.
-		if (event.toolResultBlocks?.length) {
-			for (const result of event.toolResultBlocks) {
-				const status = getToolStatus(result.toolState);
-				if (
-					result.toolCallId &&
-					(status === 'completed' || status === 'failed' || status === 'error')
-				) {
-					getEmittedToolCallIds(managedProcess).delete(result.toolCallId);
-				}
-				this.emitter.emit('tool-execution', sessionId, {
-					toolName: result.toolName,
-					state: result.toolState,
-					timestamp: Date.now(),
-					toolCallId: result.toolCallId,
-					parentToolUseId: result.parentToolUseId,
-				});
-			}
-		}
+		// Not for a failed result: a failing turn's settles go out with its error
+		// (the parser-error branch). One that gets here belongs to a turn the user
+		// stopped, whose tool rows the Stop already removed; settling them would
+		// draw them again under "Canceled by user".
+		if (event.type !== 'error')
+			emitToolResultBlocks(this.emitter, sessionId, managedProcess, event);
 
 		// Handle tool_use blocks embedded in text events (Claude Code mixed content)
 		if (event.toolUseBlocks?.length) {
@@ -1083,6 +1350,10 @@ export class StdoutHandler {
 					timestamp: Date.now(),
 					toolCallId: tool.id,
 					parentToolUseId: event.parentToolUseId,
+				});
+				observeUniversalWorkbenchTool(managedProcess, sessionId, tool.name, tool.id, {
+					status: 'running',
+					input: tool.input,
 				});
 			}
 		}

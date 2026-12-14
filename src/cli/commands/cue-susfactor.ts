@@ -11,7 +11,7 @@ import type {
 } from '../../main/cue/policy/cue-policy-runtime';
 import { ExitCode } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
-import { callCuePolicyBackend, reportPolicyErrorAndExit } from '../services/cue-policy-cli';
+import { callCuePolicyBackend, failUsage, runCueAction } from '../services/cue-policy-cli';
 
 export interface CueSusFactorListOptions {
 	session?: string;
@@ -47,61 +47,48 @@ export async function cueSusFactorList(options: CueSusFactorListOptions): Promis
 	if (options.limit !== undefined) {
 		const n = Number(options.limit);
 		if (!Number.isInteger(n) || n <= 0) {
-			if (options.json) {
-				console.log(
-					JSON.stringify(
-						{ ok: false, code: 'INVALID_USAGE', error: `Invalid --limit "${options.limit}"` },
-						null,
-						2
-					)
-				);
-			} else {
-				console.error(`Error: Invalid --limit "${options.limit}"`);
-			}
-			process.exit(ExitCode.InvalidUsage);
+			failUsage(`Invalid --limit "${options.limit}"`, options);
 		}
 		filter.limit = n;
 	}
 
-	try {
-		const { data: blocks, via } = await callCuePolicyBackend<CueSusFactorBlock[]>(
-			'cue_susfactor_list',
-			{ filter },
-			async ({ susFactor }) => susFactor.listBlocks(filter),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, count: blocks.length, blocks }, null, 2));
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CueSusFactorBlock[]>(
+				'cue_susfactor_list',
+				{ filter },
+				async ({ susFactor }) => susFactor.listBlocks(filter),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (blocks, via) => ({ ok: true, via, count: blocks.length, blocks }),
+			text: (blocks) => {
+				if (blocks.length === 0) {
+					console.log('No quarantined SusFactor blocks found.');
+					return;
+				}
+				const rows = blocks.map((b) => [
+					b.subscriptionId,
+					b.subscriptionName,
+					b.contentHash.slice(0, 16),
+					b.score.toFixed(2),
+					b.allowed ? 'allowed' : b.dismissed ? 'dismissed' : 'blocked',
+					new Date(b.blockedAt).toISOString(),
+				]);
+				console.log(
+					formatTextTable(
+						['SUBSCRIPTION ID', 'SUBSCRIPTION', 'HASH', 'SCORE', 'STATUS', 'CREATED'],
+						rows
+					)
+				);
+			},
 		}
-
-		if (blocks.length === 0) {
-			console.log('No quarantined SusFactor blocks found.');
-			return;
-		}
-
-		const rows = blocks.map((b) => [
-			b.subscriptionId,
-			b.subscriptionName,
-			b.contentHash.slice(0, 16),
-			b.score.toFixed(2),
-			b.allowed ? 'allowed' : b.dismissed ? 'dismissed' : 'blocked',
-			new Date(b.blockedAt).toISOString(),
-		]);
-		console.log(
-			formatTextTable(
-				['SUBSCRIPTION ID', 'SUBSCRIPTION', 'HASH', 'SCORE', 'STATUS', 'CREATED'],
-				rows
-			)
-		);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
-/** `maestro-cli cue susfactor allow <sub-id> <hash> [--reason "<text>"] [--dispatch] [--json]` */
-export async function cueSusFactorAllow(
+async function runSusFactorBlockAction(
+	kind: 'allow' | 'dismiss',
 	subscriptionId: string,
 	contentHash: string,
 	options: CueSusFactorAllowOptions
@@ -110,63 +97,58 @@ export async function cueSusFactorAllow(
 		subscriptionId,
 		contentHash,
 		...(options.reason !== undefined ? { reason: options.reason } : {}),
-		...(options.dispatch ? { dispatch: true } : {}),
+		...(kind === 'allow' && options.dispatch ? { dispatch: true } : {}),
 	};
-	try {
-		const { data: result, via } = await callCuePolicyBackend<CueSusFactorActionResult>(
-			'cue_susfactor_allow',
-			{ input },
-			async ({ susFactor }) => susFactor.allowBlock({ ...input, actorSurface: 'cli-offline' }),
-			{ dataDir: options.dataDir, json: options.json }
-		);
+	await runCueAction(
+		options,
+		() =>
+			callCuePolicyBackend<CueSusFactorActionResult>(
+				kind === 'allow' ? 'cue_susfactor_allow' : 'cue_susfactor_dismiss',
+				{ input },
+				async ({ susFactor }) =>
+					kind === 'allow'
+						? susFactor.allowBlock({ ...input, actorSurface: 'cli-offline' })
+						: susFactor.dismissBlock({ ...input, actorSurface: 'cli-offline' }),
+				{ dataDir: options.dataDir, json: options.json }
+			),
+		{
+			json: (result, via) => ({ ...result, via }),
+			text: (result) => {
+				if (!result.ok) {
+					console.error(
+						`Error: SusFactor block (${subscriptionId}, ${contentHash}) was not found.`
+					);
+					return;
+				}
+				if (kind === 'allow') {
+					console.log(
+						`Allowed SusFactor block ${contentHash.slice(0, 16)} for ${subscriptionId}${result.policyReceiptId ? ` (receipt: ${result.policyReceiptId})` : ''}${result.dispatched ? ' [dispatched]' : ''}.`
+					);
+				} else {
+					console.log(
+						`Dismissed SusFactor block ${contentHash.slice(0, 16)} for ${subscriptionId}.`
+					);
+				}
+			},
+			exitCode: (result) => (result.ok ? undefined : ExitCode.GeneralError),
+		}
+	);
+}
 
-		if (options.json) {
-			console.log(JSON.stringify({ ...result, via }, null, 2));
-			if (!result.ok) process.exit(ExitCode.GeneralError);
-			return;
-		}
-		if (!result.ok) {
-			console.error(`Error: SusFactor block (${subscriptionId}, ${contentHash}) was not found.`);
-			process.exit(ExitCode.GeneralError);
-		}
-		console.log(
-			`Allowed SusFactor block ${contentHash.slice(0, 16)} for ${subscriptionId}${result.policyReceiptId ? ` (receipt: ${result.policyReceiptId})` : ''}${result.dispatched ? ' [dispatched]' : ''}.`
-		);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+/** `maestro-cli cue susfactor allow <sub-id> <hash> [--reason "<text>"] [--dispatch] [--json]` */
+export function cueSusFactorAllow(
+	subscriptionId: string,
+	contentHash: string,
+	options: CueSusFactorAllowOptions
+): Promise<void> {
+	return runSusFactorBlockAction('allow', subscriptionId, contentHash, options);
 }
 
 /** `maestro-cli cue susfactor dismiss <sub-id> <hash> [--reason "<text>"] [--json]` */
-export async function cueSusFactorDismiss(
+export function cueSusFactorDismiss(
 	subscriptionId: string,
 	contentHash: string,
 	options: CueSusFactorDismissOptions
 ): Promise<void> {
-	const input = {
-		subscriptionId,
-		contentHash,
-		...(options.reason !== undefined ? { reason: options.reason } : {}),
-	};
-	try {
-		const { data: result, via } = await callCuePolicyBackend<CueSusFactorActionResult>(
-			'cue_susfactor_dismiss',
-			{ input },
-			async ({ susFactor }) => susFactor.dismissBlock({ ...input, actorSurface: 'cli-offline' }),
-			{ dataDir: options.dataDir, json: options.json }
-		);
-
-		if (options.json) {
-			console.log(JSON.stringify({ ...result, via }, null, 2));
-			if (!result.ok) process.exit(ExitCode.GeneralError);
-			return;
-		}
-		if (!result.ok) {
-			console.error(`Error: SusFactor block (${subscriptionId}, ${contentHash}) was not found.`);
-			process.exit(ExitCode.GeneralError);
-		}
-		console.log(`Dismissed SusFactor block ${contentHash.slice(0, 16)} for ${subscriptionId}.`);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	return runSusFactorBlockAction('dismiss', subscriptionId, contentHash, options);
 }

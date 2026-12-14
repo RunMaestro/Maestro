@@ -1,9 +1,12 @@
 import { networkInterfaces } from 'node:os';
 import { isIPv4 } from 'node:net';
-import { TAILNET_PORT } from './tailnet-origin';
+import { isTailnetPort, TAILNET_DEV_PORT, TAILNET_PORT, TAILNET_PORTS } from './tailnet-origin';
 
-/** Direct Lite access uses the same application port on separate network interfaces. */
+/** Direct Lite access uses the same bounded application port pool on separate network interfaces. */
 export const LAN_PORT = TAILNET_PORT;
+export const LAN_DEV_PORT = TAILNET_DEV_PORT;
+export const LAN_PORTS = TAILNET_PORTS;
+export const isLanPort = isTailnetPort;
 
 /** Accept canonical IPv4 addresses only within the RFC 1918 private address ranges. */
 export function lanIPv4(value: unknown): value is string {
@@ -14,15 +17,14 @@ export function lanIPv4(value: unknown): value is string {
 
 /** Only explicit private IPv4 addresses are accepted; DNS and alternate IPv4 spellings cannot redirect access. */
 export function lanOrigin(value: unknown): string {
-	if (
-		typeof value !== 'string' ||
-		!new RegExp('^http://\\d+\\.\\d+\\.\\d+\\.\\d+:' + LAN_PORT + '/?$').test(value)
-	)
+	if (typeof value !== 'string' || !/^http:\/\/\d+\.\d+\.\d+\.\d+:\d+\/?$/.test(value))
 		throw new Error('Direct LAN access requires a private IPv4 address on the Maestro port.');
 	const url = new URL(value);
+	const port = Number(url.port);
 	if (
 		!lanIPv4(url.hostname) ||
-		url.port !== String(LAN_PORT) ||
+		!url.port ||
+		!isLanPort(port) ||
 		(value !== url.origin && value !== url.origin + '/')
 	)
 		throw new Error('Direct LAN access requires a private IPv4 address on the Maestro port.');
@@ -77,7 +79,7 @@ export async function lanDestination(
 				}
 			}
 		}
-	if (localAddress) return { hostname: url.hostname, port: LAN_PORT, localAddress };
+	if (localAddress) return { hostname: url.hostname, port: Number(url.port), localAddress };
 	throw new Error(
 		'This host is not on an active private local network. Connect both computers to the same LAN.'
 	);

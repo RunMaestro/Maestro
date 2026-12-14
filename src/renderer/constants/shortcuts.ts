@@ -98,6 +98,20 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Edit/Preview',
 		keys: ['Meta', 'e'],
 	},
+	// Ships unbound. It used to ride Cmd+E (toggleMarkdownMode), which was too
+	// easy to hit by accident in the chat and not obvious to undo. The eye /
+	// page button on every message still toggles it; bind a chord in
+	// Settings -> Shortcuts to get a key back. toggleMarkdownMode keeps Cmd+E
+	// for File Preview, Auto Run, and the other edit/preview surfaces.
+	toggleChatRawText: {
+		id: 'toggleChatRawText',
+		label: 'Toggle Chat Plain Text / Formatted',
+		keys: [],
+	},
+	// The Curtains: a visual screen over every window, not a lock. Ships
+	// unbound; bind a chord in Settings -> Shortcuts. Pressing it again (or
+	// Enter, Escape, a click) raises them.
+	curtains: { id: 'curtains', label: 'Curtains', keys: [] },
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',
@@ -139,11 +153,18 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Alt', 'Meta', 'p'],
 	},
 	usageDashboard: { id: 'usageDashboard', label: 'Usage Dashboard', keys: ['Alt', 'Meta', 'u'] },
+	// Unbound by default: every free Alt+Meta / Meta+Shift letter near it is a
+	// chord someone already uses. Listing it here is what puts it in Settings ->
+	// Shortcuts, the help sheet, and Cmd+K, so it can be bound.
+	switchAccount: { id: 'switchAccount', label: 'Switch Provider Account', keys: [] },
 	executionQueue: {
 		id: 'executionQueue',
 		label: 'View Execution Queue',
 		keys: ['Meta', 'Shift', 'x'],
 	},
+	// Unbound by default: no chord was asked for, and every free one near the
+	// queue shortcuts is taken. Bind it in Settings -> Shortcuts.
+	sendAllDrafts: { id: 'sendAllDrafts', label: 'Send All Draft Messages', keys: [] },
 	editLastQueuedMessage: {
 		id: 'editLastQueuedMessage',
 		label: 'Edit Last Queued Message',
@@ -200,6 +221,23 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'computerHistory',
 		label: 'Computer History',
 		keys: ['Control', 'Meta', 'h'],
+	},
+	// Ctrl+Cmd+C for Crew HQ (Alt+Meta+C belongs to Concerto). Matched strictly
+	// via isPaneShortcut so plain Cmd+C / Ctrl+C copy is never intercepted.
+	openCrew: {
+		id: 'openCrew',
+		label: 'Crew: Open Crew HQ',
+		keys: ['Control', 'Meta', 'c'],
+	},
+	openCrewDossiers: {
+		id: 'openCrewDossiers',
+		label: 'Crew: Open Team Dossiers',
+		keys: [],
+	},
+	toggleCrewFloating: {
+		id: 'toggleCrewFloating',
+		label: 'Crew: Dock / Float Live Stage',
+		keys: [],
 	},
 	// Opt+Cmd, not a bare Opt: on macOS a plain Opt+letter is a TEXT-ENTRY combo
 	// (Opt+C types "ç", Opt+U starts a dead-key umlaut), so it lands as a
@@ -303,6 +341,38 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'searchAllTabs',
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
+	},
+	// Recall (Encore). Opt+Cmd+A, "A" for all agents: it sits in the same
+	// modifier pair as Opt+Cmd+F, which searches this agent's tabs.
+	//
+	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
+	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
+	// web contents: the keydown reaches neither `before-input-event` nor the
+	// renderer, so the binding was dead on every Mac that kept the default.
+	recall: {
+		id: 'recall',
+		label: 'Recall: Search All Agents',
+		keys: ['Alt', 'Meta', 'a'],
+	},
+	ompBackgroundJobs: {
+		id: 'ompBackgroundJobs',
+		label: 'Background Jobs & Workers',
+		keys: ['Alt', 'Meta', 'Shift', 'j'],
+	},
+	ompStackSwitcher: {
+		id: 'ompStackSwitcher',
+		label: 'Roles, Modes & Agents',
+		keys: ['Alt', 'Meta', 'Shift', 'm'],
+	},
+	ompSessionTree: {
+		id: 'ompSessionTree',
+		label: 'Session Tree',
+		keys: ['Alt', 'Meta', 'Shift', 'b'],
+	},
+	newScratchpadThread: {
+		id: 'newScratchpadThread',
+		label: 'New Scratchpad Thread',
+		keys: ['Alt', 'Meta', 'n'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
@@ -457,6 +527,12 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	autoRunProgramme: {
+		id: 'autoRunProgramme',
+		label: 'Show last Auto Run programme',
+		keys: [],
+	},
+	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

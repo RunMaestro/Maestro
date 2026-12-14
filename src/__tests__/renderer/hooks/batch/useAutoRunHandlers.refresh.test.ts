@@ -9,33 +9,15 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useAutoRunHandlers } from '../../../../renderer/hooks';
-import type { Session } from '../../../../renderer/types';
-import { createMockSession } from '../../../helpers/mockSession';
+import { useAutoRunHandlers } from '../../../../renderer/hooks/batch/useAutoRunHandlers';
 import { useBatchStore } from '../../../../renderer/stores/batchStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { createAutoRunDeps, createAutoRunSession } from './autoRunTestHelpers';
 
-const createSession = (overrides: Partial<Session> = {}): Session =>
-	createMockSession({
-		id: 'session-1',
-		autoRunFolderPath: '/projects/autorun-docs',
-		...overrides,
-	});
+const createSession = () =>
+	createAutoRunSession({ id: 'session-1', autoRunFolderPath: '/projects/autorun-docs' });
 
-const createDeps = () => ({
-	setSessions: vi.fn(),
-	setAutoRunDocumentList: vi.fn(),
-	setAutoRunDocumentTree: vi.fn(),
-	setAutoRunIsLoadingDocuments: vi.fn(),
-	setAutoRunSetupModalOpen: vi.fn(),
-	setBatchRunnerModalOpen: vi.fn(),
-	setActiveRightTab: vi.fn(),
-	setRightPanelOpen: vi.fn(),
-	setActiveFocus: vi.fn(),
-	setSuccessFlashNotification: vi.fn(),
-	autoRunDocumentList: ['Phase 1'],
-	startBatchRun: vi.fn(),
-});
+const createDeps = () => createAutoRunDeps({ autoRunDocumentList: ['Phase 1'] });
 
 const DOC_CONTENT: Record<string, string> = {
 	'Phase 1.md': '- [x] done\n- [ ] todo\n- [ ] todo again\n',

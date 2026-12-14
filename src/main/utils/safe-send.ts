@@ -25,6 +25,24 @@ export type GetBroadcastWindows = () =>
 	| ReadonlyArray<BrowserWindow | null | undefined>;
 
 /**
+ * Optional filter deciding whether a BrowserWindow should receive a broadcast
+ * on `channel`. Installed once at startup so offscreen host browser pages and
+ * non-app feature windows (Quick Chat, Cadenza HUD, Floating Widgets) do not
+ * receive high-volume app-only broadcasts they never listen to.
+ */
+export type SafeSendRecipientFilter = (win: BrowserWindow, channel: string) => boolean;
+
+let recipientFilter: SafeSendRecipientFilter | null = null;
+
+/**
+ * Register a process-wide filter applied by every `createSafeSend` broadcast.
+ * Pass `null` to clear (used in unit tests).
+ */
+export function setSafeSendRecipientFilter(filter: SafeSendRecipientFilter | null): void {
+	recipientFilter = filter;
+}
+
+/**
  * Creates a safeSend function with the provided window enumerator.
  * This allows dependency injection of the window references.
  *
@@ -65,9 +83,10 @@ export function createSafeSend(getWindows: GetBroadcastWindows) {
 			? target
 			: [target];
 
+		const filter = recipientFilter;
 		for (const win of windows) {
 			try {
-				if (isWebContentsAvailable(win)) {
+				if (isWebContentsAvailable(win) && (!filter || filter(win, channel))) {
 					win.webContents.send(channel, ...args);
 				}
 			} catch (error) {

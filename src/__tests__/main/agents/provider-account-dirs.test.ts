@@ -17,14 +17,6 @@ import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SshRemoteConfig } from '../../../shared/types';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 // The module reads the sessions / agent-configs stores when the caller does not
 // inject them. Every test here injects, so the stores only need to not explode
 // at import time.
@@ -680,6 +672,41 @@ describe('resolveAgentAccountDir', () => {
 		expect(resolveAgentAccountDir('agent-1', { ...base(), sessions })).toBe(
 			path.join(homeDir, '.claude')
 		);
+	});
+
+	it('reads a blank at the first layer holding the key as the default dir, as the spawner does', () => {
+		const globalDir = path.join(outsideHome, 'global');
+		const envDir = path.join(outsideHome, 'env');
+		const defaultDir = path.join(homeDir, '.claude');
+		const layered = {
+			...base(),
+			globalShellEnvVars: { CLAUDE_CONFIG_DIR: globalDir },
+			env: { CLAUDE_CONFIG_DIR: envDir },
+		};
+
+		// The agent's own blank (what the switcher writes for the default account).
+		expect(
+			resolveAgentAccountDir('agent-1', {
+				...layered,
+				sessions: [agent({ customEnvVars: { CLAUDE_CONFIG_DIR: '' } })],
+			})
+		).toBe(defaultDir);
+		// A blank in the provider-level set the agent inherits.
+		expect(
+			resolveAgentAccountDir('agent-1', {
+				...layered,
+				agentLevelEnvVars: { CLAUDE_CONFIG_DIR: '  ' },
+				sessions: [agent()],
+			})
+		).toBe(defaultDir);
+		// A blank in Settings -> Environment cancels Maestro's own launch env.
+		expect(
+			resolveAgentAccountDir('agent-1', {
+				...layered,
+				globalShellEnvVars: { CLAUDE_CONFIG_DIR: '' },
+				sessions: [agent()],
+			})
+		).toBe(defaultDir);
 	});
 
 	it('returns an SSH agent its remote path untouched, and nothing when it set none', () => {

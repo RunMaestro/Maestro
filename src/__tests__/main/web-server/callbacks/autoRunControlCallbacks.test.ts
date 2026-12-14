@@ -6,12 +6,9 @@ import type {
 } from '../../../../shared/autoRunRemote';
 import type { BatchRunConfig } from '../../../../shared/types';
 
-vi.mock('electron', () => ({
-	ipcMain: { on: vi.fn(), removeListener: vi.fn() },
-}));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: () => true,
 }));
@@ -42,22 +39,15 @@ function renderer(ownsRun: boolean) {
 function setup(resolveOwner = true) {
 	let start!: StartAutoRunCallback;
 	let control!: ControlAutoRunCallback;
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, name) => {
-				if (name === 'setStartAutoRunCallback')
-					return (callback: StartAutoRunCallback) => {
-						start = callback;
-					};
-				if (name === 'setControlAutoRunCallback')
-					return (callback: ControlAutoRunCallback) => {
-						control = callback;
-					};
-				return () => {};
-			},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: {
+			startAutoRun?: StartAutoRunCallback;
+			controlAutoRun?: ControlAutoRunCallback;
+		}) => {
+			if (partial.startAutoRun) start = partial.startAutoRun;
+			if (partial.controlAutoRun) control = partial.controlAutoRun;
+		},
+	};
 	const primary = renderer(!resolveOwner);
 	const owner = renderer(true);
 	const getWindowForSession = vi.fn(() => owner);

@@ -123,19 +123,3 @@ export type Layer = ModalLayer | OverlayLayer;
 export type ModalLayerInput = Omit<ModalLayer, 'id'>;
 export type OverlayLayerInput = Omit<OverlayLayer, 'id'>;
 export type LayerInput = ModalLayerInput | OverlayLayerInput;
-
-/**
- * Type guard to check if a layer is a modal
- * @internal Only used in tests - production code uses direct property checks
- */
-export function isModalLayer(layer: Layer): layer is ModalLayer {
-	return layer.type === 'modal';
-}
-
-/**
- * Type guard to check if a layer is an overlay
- * @internal Only used in tests - production code uses direct property checks
- */
-export function isOverlayLayer(layer: Layer): layer is OverlayLayer {
-	return layer.type === 'overlay';
-}

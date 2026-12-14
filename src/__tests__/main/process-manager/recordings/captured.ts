@@ -19,9 +19,13 @@
  *   on the signal with no exit code.
  * - A CLI stop sends SIGTERM (linkAbortSignal in agent-spawner.ts). Claude
  *   Code exits 143 without a result; OpenCode again dies on the signal.
+ * - Antigravity answers both signals the same way: it ends the running
+ *   command, writes a result with `status: "ERROR"` and `error: "interrupted"`,
+ *   prints `error: interrupted` to stderr and exits 1.
  *
- * Captured on macOS, 2026-09-28, Claude Code 2.1.282 and OpenCode 1.18.23,
- * with the args Maestro passes (see `command` in each file). New captures are
+ * Captured on macOS, 2026-09-28, Claude Code 2.1.282 and OpenCode 1.18.23, and
+ * on Linux, 2026-12-07, Antigravity CLI (agy) 1.5.25, with the args Maestro
+ * passes (see `command` in each file). New captures are
  * made with `scripts/record-provider-turn.mjs`, which does the trimming below
  * and refuses to write a file that still names the capturing machine. To keep the
  * capturing machine out of the repo, the Claude init event is trimmed: `cwd`
@@ -43,6 +47,10 @@ import opencodeNormal from './captured/opencode-normal.json';
 import opencodeResumed from './captured/opencode-resumed.json';
 import opencodeStoppedSigint from './captured/opencode-stopped-sigint.json';
 import opencodeStoppedSigterm from './captured/opencode-stopped-sigterm.json';
+import antigravityNormal from './captured/antigravity-normal.json';
+import antigravityResumed from './captured/antigravity-resumed.json';
+import antigravityStoppedSigint from './captured/antigravity-stopped-sigint.json';
+import antigravityStoppedSigterm from './captured/antigravity-stopped-sigterm.json';
 
 interface CapturedTurn {
 	provider: string;
@@ -54,6 +62,7 @@ interface CapturedTurn {
 /** The session id of each provider's normal turn, which its resumed turn continues. */
 export const CAPTURED_CLAUDE_CODE_SESSION_ID = '45d40dd0-9d71-4dce-ac14-9e613684200b';
 export const CAPTURED_OPENCODE_SESSION_ID = 'ses_f16769d8cffe7rc1MP406tiARM';
+export const CAPTURED_ANTIGRAVITY_CONVERSATION_ID = '1bc4606c-eed8-403e-89aa-f814dc4c9a07';
 
 /**
  * Every provider with an output parser. A capture of any of them, made with
@@ -145,6 +154,29 @@ export const CAPTURED_RECORDINGS: Record<string, TurnRecording> = {
 		opencodeStoppedSigterm,
 		{ interrupted: true }
 	),
+	'captured-antigravity-normal': fromCapture(
+		'captured-antigravity-normal',
+		'Real Antigravity turn: init (with the conversation id at the top level), a user_input step, the answer as agent_response text deltas, a SUCCESS result. Exit 0.',
+		antigravityNormal
+	),
+	'captured-antigravity-resumed': fromCapture(
+		'captured-antigravity-resumed',
+		'Real Antigravity turn spawned with --conversation against the normal turn. The conversation id is unchanged, and the result usage is the whole conversation (num_turns 2) while the agent_response step counts this turn alone.',
+		antigravityResumed,
+		{ agentSessionIdBeforeStart: CAPTURED_ANTIGRAVITY_CONVERSATION_ID }
+	),
+	'captured-antigravity-stopped-sigint': fromCapture(
+		'captured-antigravity-stopped-sigint',
+		'Real Antigravity turn stopped with SIGINT (the desktop Stop button) while run_command ran. agy ends its own tool, writes an ERROR result with error "interrupted", prints "error: interrupted" to stderr and exits 1.',
+		antigravityStoppedSigint,
+		{ interrupted: true }
+	),
+	'captured-antigravity-stopped-sigterm': fromCapture(
+		'captured-antigravity-stopped-sigterm',
+		'Real Antigravity turn stopped with SIGTERM (a CLI stop) while run_command ran. agy answers SIGTERM exactly as it answers SIGINT: an ERROR result with error "interrupted", "error: interrupted" on stderr, exit 1.',
+		antigravityStoppedSigterm,
+		{ interrupted: true }
+	),
 
 	// The same SIGTERM bytes with nobody pressing Stop: a shutdown, a container
 	// stop, or anything else outside Maestro that kills the agent mid-turn. The
@@ -158,5 +190,10 @@ export const CAPTURED_RECORDINGS: Record<string, TurnRecording> = {
 		'captured-opencode-killed-sigterm',
 		'The captured OpenCode SIGTERM turn, but NOT stopped by the user. OpenCode died on the signal (code null) after writing partial text.',
 		opencodeStoppedSigterm
+	),
+	'captured-antigravity-killed-sigterm': fromCapture(
+		'captured-antigravity-killed-sigterm',
+		'The captured Antigravity SIGTERM turn, but NOT stopped by the user. agy wrote an interrupted ERROR result and exited 1.',
+		antigravityStoppedSigterm
 	),
 };

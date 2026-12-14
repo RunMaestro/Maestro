@@ -3,8 +3,10 @@
  *
  * The header carries the app, window, site, and time span; the body lists
  * what happened there: text typed into fields, selections, window changes,
- * and screen-text snapshots (collapsed, since one can be 32 KB). Everything
- * shown is captured from other apps, so URLs are displayed, never linked.
+ * and screen-text snapshots (collapsed, since one can be 32 KB). A visit with
+ * nothing in it (an app switch) is one slim line, so a burst of switching
+ * does not bury the visits that captured something. Everything shown is
+ * captured from other apps, so URLs are displayed, never linked.
  */
 
 import { memo, useState } from 'react';
@@ -15,7 +17,7 @@ import { CopyIconButton } from '../ui/CopyIconButton';
 import { highlightMatches } from '../../utils/highlightMatches';
 import { formatDurationCompact } from '../../../shared/duration';
 import type { StoredEvent } from '../../../shared/computer-history/types';
-import { clockLabel, eventKey, urlHostLabel, type Visit } from './timelineModel';
+import { clockLabel, eventKey, isTitleRedundant, urlHostLabel, type Visit } from './timelineModel';
 
 const SNAPSHOT_PREVIEW_CHARS = 180;
 
@@ -42,25 +44,37 @@ export const VisitCard = memo(function VisitCard({
 }: VisitCardProps) {
 	const host = urlHostLabel(visit.url);
 	const spanMs = visit.endMs - visit.startMs;
+	const empty = visit.rows.length === 0;
+	const title = isTitleRedundant(visit.appName, visit.title) ? undefined : visit.title;
 	return (
 		<article
-			className="rounded-lg border overflow-hidden"
-			style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgActivity }}
+			className={empty ? 'rounded-md overflow-hidden' : 'rounded-lg border overflow-hidden'}
+			style={{
+				borderColor: theme.colors.border,
+				backgroundColor: empty ? undefined : theme.colors.bgActivity,
+			}}
 			data-testid="computer-history-visit"
+			data-empty={empty || undefined}
 		>
 			<header
-				className="flex items-center gap-2 px-3 py-2"
+				className={`flex items-center gap-2 px-3 ${empty ? 'py-1' : 'py-2'}`}
 				style={{ borderLeft: `3px solid ${color}` }}
 			>
-				<span className="text-sm font-semibold truncate" style={{ color: theme.colors.textMain }}>
+				<span
+					className={`${empty ? 'text-xs font-medium' : 'text-sm font-semibold'} truncate`}
+					style={{ color: empty ? theme.colors.textDim : theme.colors.textMain }}
+				>
 					{visit.appName}
 				</span>
-				{visit.title && (
-					<span className="text-sm truncate min-w-0 flex-1" style={{ color: theme.colors.textDim }}>
-						{highlightMatches(visit.title, highlight, theme.colors.accent)}
+				{title && (
+					<span
+						className={`${empty ? 'text-xs' : 'text-sm'} truncate min-w-0 flex-1`}
+						style={{ color: theme.colors.textDim }}
+					>
+						{highlightMatches(title, highlight, theme.colors.accent)}
 					</span>
 				)}
-				{!visit.title && <span className="flex-1" />}
+				{!title && <span className="flex-1" />}
 				{host && (
 					<span
 						className="text-xs font-mono px-1.5 py-0.5 rounded flex-shrink-0"
@@ -81,7 +95,7 @@ export const VisitCard = memo(function VisitCard({
 						: ''}
 				</span>
 			</header>
-			{visit.rows.length > 0 && (
+			{!empty && (
 				<ul className="px-3 pb-2 space-y-1.5 select-text">
 					{visit.rows.map((e) => (
 						<EventRow key={eventKey(e)} theme={theme} event={e} highlight={highlight} />

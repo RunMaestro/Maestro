@@ -14,8 +14,9 @@ import {
 	readGroups,
 } from '../services/storage';
 import { withMaestroClient, UnsupportedCommandError } from '../services/maestro-client';
-import { resolveDesktopAgentId } from '../services/session-command';
+import { emitCodedError, resolveDesktopAgentId } from '../services/session-command';
 import { ExitCode } from '../exit-codes';
+import { errorText } from '../../shared/serializeError';
 import { MaestroNotRunningError, MAESTRO_NOT_RUNNING_CODE } from '../services/maestro-not-running';
 import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
@@ -25,6 +26,10 @@ import {
 	readCallerIdentity,
 	type CallerIdentity,
 } from '../../shared/agentDelegation';
+import {
+	AUTORUN_CALLBACK_PROMPT_ERROR,
+	dispatchReportsToAutoRun,
+} from '../../shared/autoRunDelegation';
 import { parseMentionRoutingField, type MentionRouting } from '../../shared/crossAgentContext';
 import { resolveMentionedTargetSessionIds } from '../../shared/maestro-lib/mentions/roster';
 import {
@@ -38,6 +43,7 @@ import {
 
 /** Runs one bridge call: on the local desktop, or on a peer's host (`withBridge`). */
 type BridgeRunner = typeof withMaestroClient;
+import type { ChatShellCommandResult } from '../../shared/chatShellCommands';
 
 export interface DispatchOptions {
 	dispatchId?: string;
@@ -99,6 +105,11 @@ export interface DispatchOptions {
 	 * wording decides, exactly as for a typed message.
 	 */
 	routing?: string;
+	/**
+	 * Run the message as a shell command in the chat (command mode, `!`) instead
+	 * of sending it to the agent. Read the output back with `shell read`.
+	 */
+	shell?: boolean;
 }
 
 /** Hard cap mirrored from the main-process registry (24h). */
@@ -142,6 +153,10 @@ export interface DispatchResponse {
 	peer?: string;
 	/** Federation: the exit code a peer failure carries. Not printed. */
 	exitCode?: ExitCode;
+	/** Id of the started command (only with --shell); usable with `shell read`. */
+	runId?: string;
+	/** Directory the command runs in (only with --shell). */
+	cwd?: string;
 }
 
 /**
@@ -157,8 +172,13 @@ export interface DispatchResponse {
  * callback goes back to the tab that ran this command (from its stamped shell
  * identity). Falling back to the agent's ACTIVE tab dropped the result into
  * whatever unrelated conversation the user was viewing when the run finished,
- * so a caller with no tab (a Cue or bot run, a human's shell) gets a new tab
- * instead; main decides that at delivery time.
+ * so a caller with no tab (a Cue or bot run, a human's shell) gets a new hidden
+ * tab instead; main decides that at delivery time.
+ *
+ * Inside an Auto Run task, notifying the task's own agent with no
+ * `--callback-tab` reports to the run instead (`dispatchReportsToAutoRun`): the
+ * fields carry the run id beside the callback, main tracks it for the run, and
+ * keeps the plain callback only when the run cannot take it.
  */
 function buildCallbackFields(
 	options: DispatchOptions,
@@ -223,8 +243,26 @@ function buildCallbackFields(
 		return { ok: false, response: { success: false, error: msg, code: 'AGENT_NOT_FOUND' } };
 	}
 
-	const callbackTab =
-		options.callbackTab ?? (caller?.agentId === callerAgentId ? caller.tabId : undefined);
+	// Inside an Auto Run task, notifying the task's own agent with no `--callback-tab`
+	// means "tell the run": a task turn has no tab to wake. The rule is shared with
+	// main, which falls back to a plain callback when the run cannot track it.
+	const reportsToRun =
+		!!autoRunId &&
+		dispatchReportsToAutoRun({
+			notifyOnComplete: callerAgentId,
+			callbackTab: options.callbackTab,
+			callerAgentId: caller?.agentId,
+		});
+	if (reportsToRun && options.callbackPrompt !== undefined) {
+		return {
+			ok: false,
+			response: { success: false, error: AUTORUN_CALLBACK_PROMPT_ERROR, code: 'INVALID_OPTIONS' },
+		};
+	}
+
+	const callbackTab = reportsToRun
+		? undefined
+		: (options.callbackTab ?? (caller?.agentId === callerAgentId ? caller.tabId : undefined));
 
 	// A callback that wakes the tab it is waiting on never terminates.
 	if (
@@ -249,8 +287,10 @@ function buildCallbackFields(
 	return {
 		ok: true,
 		callerAgentId,
+		...(reportsToRun ? { autoRunTracked: true } : {}),
 		fields: {
 			notifyOnComplete: callerAgentId,
+			...(reportsToRun ? { autoRunId } : {}),
 			...(callbackTab ? { callbackTab } : {}),
 			...(options.callbackPrompt ? { callbackPrompt: options.callbackPrompt } : {}),
 			...(callbackTimeoutSeconds !== undefined ? { callbackTimeout: callbackTimeoutSeconds } : {}),
@@ -309,10 +349,6 @@ class DispatchRefusedError extends Error {
 	}
 }
 
-function emitErrorJson(error: string, code: string): void {
-	console.log(JSON.stringify({ success: false, error, code }, null, 2));
-}
-
 /**
  * Map a thrown dispatch/enqueue error to the stable DispatchResponse error
  * codes downstream consumers (Maestro-Discord, Cue) rely on. Shared by the
@@ -346,6 +382,8 @@ interface DispatchedPrompt {
 	unknown?: boolean;
 	tabId?: string;
 	callbackId?: string;
+	/** The desktop's word on whether an Auto Run took the callback. */
+	autoRunTracked?: boolean;
 	queued: boolean;
 	itemId?: string;
 	queuePosition?: number;
@@ -362,7 +400,7 @@ function mapDispatchError(error: unknown, agentId: string): DispatchResponse {
 	if (error instanceof DispatchRefusedError) {
 		return { success: false, error: error.message, code: error.code };
 	}
-	const msg = error instanceof Error ? error.message : String(error);
+	const msg = errorText(error);
 	// Checked before the substring sniffing below: this reason came from the
 	// desktop verbatim, so it must not be re-classified by whatever words it
 	// happens to contain.
@@ -412,6 +450,8 @@ export async function runDispatch(
 	message: string,
 	typedOptions: DispatchOptions
 ): Promise<DispatchResponse> {
+	// Before the Auto Run defaults: they add a turn's callback, which a shell command has no use for.
+	if (typedOptions.shell) return runShellDispatch(agentIdArg, message, typedOptions);
 	const options = applyAutoRunDispatchDefaults(agentIdArg, typedOptions, process.env);
 	if (options.dispatchId && !isPianolaScopeId(options.dispatchId))
 		return {
@@ -511,7 +551,13 @@ export async function runDispatch(
 	// desktop, which hands the turn to its host and arms the callback and the routing here (a
 	// callback wakes a local agent, a routing steers local @mentions). Only with no desktop does
 	// the dispatch go straight to the host, below, where those flags cannot apply.
-	const hostRoute = liftedPeerTarget(getSessionById(agentId));
+	let hostRoute: PeerTarget | undefined;
+	try {
+		hostRoute = liftedPeerTarget(getSessionById(agentId));
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		return peerFailureResponse(error);
+	}
 
 	// A routing only steers the consults a message's `@mentions` start, so a
 	// message that mentions no other agent has nothing for it to route. Resolved
@@ -540,7 +586,7 @@ export async function runDispatch(
 	// The Auto Run this runs under, when it is a task of one. Its tracking is
 	// best-effort by design: the hand-off happens either way, and the reply says
 	// whether the run will wait for it.
-	const autoRunId = options.notifyOnComplete ? undefined : readCallerAutoRunId(process.env);
+	const autoRunId = readCallerAutoRunId(process.env);
 	const callback = buildCallbackFields(options, agentId, callerIdentity, autoRunId);
 	if (!callback.ok) return callback.response;
 
@@ -570,7 +616,16 @@ export async function runDispatch(
 		});
 	}
 	if (!autoRunId || !result.success) return result;
-	return { ...result, autoRunTracked: callback.autoRunTracked === true && !!result.callbackId };
+	// A callback with a destination of its own (another agent, a `--callback-tab`) is not the run's.
+	if (callback.callerAgentId && !callback.autoRunTracked) return result;
+	// The desktop says whether the run took it. A desktop that predates that field
+	// tracked a plain dispatch whenever it acked a callback, and never tracked one
+	// that also named `--notify-on-complete`.
+	const desktopTracked = result.autoRunTracked ?? !callback.callerAgentId;
+	return {
+		...result,
+		autoRunTracked: callback.autoRunTracked === true && !!result.callbackId && desktopTracked,
+	};
 }
 
 /** What a resolved dispatch sends beside the prompt. */
@@ -609,6 +664,7 @@ async function deliverDispatch(
 					unknown?: boolean;
 					tabId?: string;
 					callbackId?: string;
+					autoRunTracked?: boolean;
 					queued?: boolean;
 					error?: string;
 				}>(
@@ -655,6 +711,9 @@ async function deliverDispatch(
 					...(result.admission ? { admission: result.admission } : {}),
 					...(result.unknown ? { unknown: true } : {}),
 					callbackId: result.callbackId,
+					...(typeof result.autoRunTracked === 'boolean'
+						? { autoRunTracked: result.autoRunTracked }
+						: {}),
 					queued: result.queued === true,
 				};
 			}
@@ -666,6 +725,7 @@ async function deliverDispatch(
 				admission?: PianolaDispatchReceipt;
 				tabId?: string;
 				callbackId?: string;
+				autoRunTracked?: boolean;
 				queued?: boolean;
 				itemId?: string;
 				queuePosition?: number;
@@ -715,6 +775,9 @@ async function deliverDispatch(
 				...(result.dispatchId ? { dispatchId: result.dispatchId } : {}),
 				...(result.admission ? { admission: result.admission } : {}),
 				callbackId: result.callbackId,
+				...(typeof result.autoRunTracked === 'boolean'
+					? { autoRunTracked: result.autoRunTracked }
+					: {}),
 				// A headless host queues the message behind the running turn and
 				// says so; the desktop answers a busy target tab with a refusal.
 				queued: result.queued === true,
@@ -760,6 +823,9 @@ async function deliverDispatch(
 				: {}),
 			...(dispatched.queued && dispatched.itemId ? { itemId: dispatched.itemId } : {}),
 			...(dispatched.callbackId ? { callbackId: dispatched.callbackId } : {}),
+			...(dispatched.autoRunTracked !== undefined
+				? { autoRunTracked: dispatched.autoRunTracked }
+				: {}),
 			...(callback.callerAgentId ? { notifyOnComplete: callback.callerAgentId } : {}),
 		};
 	} catch (error) {
@@ -816,6 +882,7 @@ async function runQueueDispatch(
 				queueLength?: number;
 				itemId?: string;
 				callbackId?: string;
+				autoRunTracked?: boolean;
 				error?: string;
 			}>(
 				{
@@ -881,6 +948,9 @@ async function runQueueDispatch(
 			...(result.queuePosition !== undefined ? { queuePosition: result.queuePosition } : {}),
 			...(result.itemId ? { itemId: result.itemId } : {}),
 			...(result.callbackId ? { callbackId: result.callbackId } : {}),
+			...(typeof result.autoRunTracked === 'boolean'
+				? { autoRunTracked: result.autoRunTracked }
+				: {}),
 			...(typeof callbackFields.notifyOnComplete === 'string'
 				? { notifyOnComplete: callbackFields.notifyOnComplete }
 				: {}),
@@ -984,6 +1054,78 @@ async function runPeerDispatch(
  * Print the dispatch receipt and exit with the CLI error code on failure. Preserve admission
  * and unknown outcomes in JSON so callers can reconcile without resending.
  */
+/**
+ * Flags that only mean something for a turn. A shell command starts no turn, so
+ * there is no busy tab to wait for or bypass and no turn end to call back on.
+ */
+const TURN_ONLY_FLAGS: ReadonlyArray<[keyof DispatchOptions, string]> = [
+	['newTab', '--new-tab'],
+	['visible', '--visible'],
+	['force', '--force'],
+	['queue', '--queue'],
+	['wait', '--wait'],
+	['held', '--held'],
+	['routing', '--routing'],
+	['dispatchId', '--dispatch-id'],
+	['notifyOnComplete', '--notify-on-complete'],
+	['callbackTab', '--callback-tab'],
+	['callbackPrompt', '--callback-prompt'],
+	['callbackTimeout', '--callback-timeout'],
+];
+
+/**
+ * `dispatch --shell` path: command mode (`!`) from the CLI. Runs now, even while
+ * the tab is mid-turn, and returns as soon as the card exists.
+ */
+async function runShellDispatch(
+	agentIdArg: string,
+	command: string,
+	options: DispatchOptions
+): Promise<DispatchResponse> {
+	const conflict = TURN_ONLY_FLAGS.find(([key]) => options[key] !== undefined);
+	if (conflict) {
+		return {
+			success: false,
+			error: `--shell cannot be combined with ${conflict[1]} (a shell command is not an agent turn; it runs now in an existing tab)`,
+			code: 'INVALID_OPTIONS',
+		};
+	}
+	if (!command.trim()) {
+		return { success: false, error: '--shell requires a command', code: 'INVALID_OPTIONS' };
+	}
+
+	let agentId: string;
+	try {
+		agentId = resolveAgentId(agentIdArg);
+	} catch (error) {
+		const msg = error instanceof Error ? error.message : 'Unknown error';
+		return { success: false, error: msg, code: 'AGENT_NOT_FOUND' };
+	}
+
+	try {
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<ChatShellCommandResult>(
+				{
+					type: 'chat_shell_command',
+					action: 'run',
+					sessionId: agentId,
+					command,
+					...(options.tab ? { tabId: options.tab } : {}),
+					...(resolveBackgroundFlag(options, 'dispatch-new-tab') ? { background: true } : {}),
+				},
+				'chat_shell_command_result'
+			)
+		);
+		if (!result.success) {
+			return { success: false, error: result.error, code: result.code ?? 'COMMAND_FAILED' };
+		}
+		const { runId, tabId, cwd } = result.run;
+		return { success: true, agentId, sessionId: tabId, tabId, runId, cwd };
+	} catch (error) {
+		return mapDispatchError(error, agentId);
+	}
+}
+
 export async function dispatch(
 	agentIdArg: string,
 	message: string,
@@ -993,26 +1135,18 @@ export async function dispatch(
 
 	if (!result.success) {
 		const { exitCode, ...printed } = result;
-		if (printed.unknown || printed.admission) console.log(JSON.stringify(printed, null, 2));
-		else if (printed.peer) {
-			console.log(
-				JSON.stringify(
-					{
-						success: false,
-						error: printed.error ?? 'Unknown error',
-						code: printed.code ?? 'UNKNOWN',
-						peer: printed.peer,
-					},
-					null,
-					2
-				)
-			);
-		} else emitErrorJson(printed.error ?? 'Unknown error', printed.code ?? 'UNKNOWN');
-		process.exit(
+		const finalExit =
 			exitCode ??
-				(printed.code === MAESTRO_NOT_RUNNING_CODE ? ExitCode.NotRunning : ExitCode.GeneralError)
-		);
-		return;
+			(printed.code === MAESTRO_NOT_RUNNING_CODE ? ExitCode.NotRunning : ExitCode.GeneralError);
+		if (printed.unknown || printed.admission) {
+			console.log(JSON.stringify(printed, null, 2));
+			process.exit(finalExit);
+			return;
+		}
+		return emitCodedError(printed.error ?? 'Unknown error', printed.code ?? 'UNKNOWN', {
+			...(printed.peer ? { extra: { peer: printed.peer } } : {}),
+			exitCode: finalExit,
+		});
 	}
 
 	console.log(
@@ -1034,6 +1168,7 @@ export async function dispatch(
 				...(result.notifyOnComplete ? { notifyOnComplete: result.notifyOnComplete } : {}),
 				...(result.autoRunTracked !== undefined ? { autoRunTracked: result.autoRunTracked } : {}),
 				...(result.peer ? { peer: result.peer } : {}),
+				...(result.runId ? { runId: result.runId, cwd: result.cwd } : {}),
 			},
 			null,
 			2
@@ -1041,7 +1176,9 @@ export async function dispatch(
 	);
 	if (result.autoRunTracked === false) {
 		console.error(
-			'Note: this Auto Run will not wait for this dispatch or receive its result. Dispatch with --new-tab or --tab for the run to track it.'
+			result.callbackId
+				? 'Note: this Auto Run will not wait for this dispatch. Its result goes to a new background tab of the notified agent.'
+				: 'Note: this Auto Run will not wait for this dispatch or receive its result. Dispatch with --new-tab or --tab for the run to track it.'
 		);
 	}
 }

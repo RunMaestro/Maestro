@@ -13,11 +13,12 @@ import {
 	Wand2,
 	Info,
 } from 'lucide-react';
-import { useSettings } from '../../hooks';
+import { useSettings } from '../../hooks/settings/useSettings';
 import type { Theme } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { ResizeHandles } from '../ui/ResizeHandles';
@@ -273,7 +274,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	// On xs phones the fixed 248px sidebar leaves too little room for content,
 	// so collapse the two-column layout into a horizontal tab strip above the
 	// content. sm and up keep the pixel-identical sidebar layout.
-	const { isXs } = useViewportBreakpoint();
+	const { isNarrow } = useViewportBreakpoint();
 
 	const handleSearchActiveChange = useCallback((active: boolean) => {
 		setSearchActive(active);
@@ -457,10 +458,10 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	);
 
 	// Tab navigation with Cmd+Shift+[ and ]
-	useEffect(() => {
-		if (!isOpen) return;
-
-		const handleTabNavigation = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			const tabs = tabItems.map((t) => t.id);
 			const currentIndex = tabs.indexOf(activeTab);
 
@@ -473,11 +474,9 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 				const nextIndex = (currentIndex + 1) % tabs.length;
 				selectTab(tabs[nextIndex]);
 			}
-		};
-
-		window.addEventListener('keydown', handleTabNavigation);
-		return () => window.removeEventListener('keydown', handleTabNavigation);
-	}, [isOpen, activeTab, tabItems, selectTab]);
+		},
+		{ enabled: isOpen }
+	);
 
 	useEffect(() => {
 		if (
@@ -548,12 +547,12 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 					/>
 				)}
 
-				{/* Body: Sidebar + Content (two-column on sm+, stacked on xs) */}
+				{/* Body: Sidebar + Content (two-column on md+, stacked on xs/sm) */}
 				<div
-					className={`flex ${isXs ? 'flex-col' : ''} flex-1 min-h-0 overflow-hidden ${searchActive ? 'hidden' : ''}`}
+					className={`flex ${isNarrow ? 'flex-col' : ''} flex-1 min-h-0 overflow-hidden ${searchActive ? 'hidden' : ''}`}
 				>
-					{isXs ? (
-						/* Horizontal tab strip above content (xs phones) */
+					{isNarrow ? (
+						/* Horizontal tab strip above content (xs/sm) */
 						<nav
 							ref={tabNavRef}
 							className="flex-shrink-0 flex border-b overflow-x-auto scrollbar-thin"
@@ -572,10 +571,10 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 							))}
 						</nav>
 					) : (
-						/* Left Sidebar Tabs (sm and up) */
+						/* Left Sidebar Tabs (md and up) */
 						<nav
 							ref={tabNavRef}
-							className="w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
+							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"
 						>

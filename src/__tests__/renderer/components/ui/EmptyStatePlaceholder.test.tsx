@@ -1,61 +1,48 @@
 /**
- * Tests for EmptyStatePlaceholder component
+ * The empty-state painting slot: the art is decoration, so it must be hidden
+ * from assistive tech, load lazily, and take the icon's place rather than
+ * stacking with it. Copy and actions render exactly as before.
  */
 
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { EmptyStatePlaceholder } from '../../../../renderer/components/ui/EmptyStatePlaceholder';
-import type { Theme } from '../../../../renderer/types';
+import { mockTheme } from '../../../helpers/mockTheme';
 
-const mockTheme: Theme = {
-	id: 'test-theme',
-	name: 'Test Theme',
-	mode: 'dark',
-	colors: {
-		bgMain: '#1a1a1a',
-		bgSidebar: '#242424',
-		bgActivity: '#2a2a2a',
-		textMain: '#ffffff',
-		textDim: '#888888',
-		accent: '#3b82f6',
-		accentForeground: '#ffffff',
-		border: '#333333',
-		error: '#ef4444',
-		success: '#22c55e',
-		warning: '#f59e0b',
-		cursor: '#ffffff',
-		terminalBg: '#1a1a1a',
-	},
-};
-
-describe('EmptyStatePlaceholder', () => {
-	it('renders title only', () => {
-		render(<EmptyStatePlaceholder theme={mockTheme} title="No items" />);
-		expect(screen.getByText('No items')).toBeInTheDocument();
-	});
-
-	it('renders icon when provided', () => {
-		render(
-			<EmptyStatePlaceholder theme={mockTheme} title="No items" icon={<svg data-testid="icon" />} />
-		);
-		expect(screen.getByTestId('icon')).toBeInTheDocument();
-	});
-
-	it('renders description when provided', () => {
-		render(
+describe('EmptyStatePlaceholder art', () => {
+	it('draws a decorative, lazy painting in place of the icon', () => {
+		const { container } = render(
 			<EmptyStatePlaceholder
 				theme={mockTheme}
-				title="Empty"
-				description="Try adjusting your filters"
+				icon={<span data-testid="icon" />}
+				art="/patron.webp"
+				title="Waiting for your cue"
+				titleTone="heading"
+				description="Build event-driven automations by connecting triggers to agents"
+				action={<button>Create your first pipeline</button>}
 			/>
 		);
-		expect(screen.getByText('Try adjusting your filters')).toBeInTheDocument();
+		const img = container.querySelector('img[data-empty-state-art]');
+		expect(img?.getAttribute('src')).toBe('/patron.webp');
+		expect(img?.getAttribute('alt')).toBe('');
+		expect(img?.getAttribute('aria-hidden')).toBe('true');
+		expect(img?.getAttribute('loading')).toBe('lazy');
+		expect(screen.queryByTestId('icon')).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Waiting for your cue' })).toBeTruthy();
+		expect(screen.getByText(/connecting triggers to agents/)).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Create your first pipeline' })).toBeTruthy();
 	});
 
-	it('renders action when provided', () => {
-		render(
-			<EmptyStatePlaceholder theme={mockTheme} title="Empty" action={<button>Clear</button>} />
+	it('keeps the icon and the quiet title when no art is given', () => {
+		const { container } = render(
+			<EmptyStatePlaceholder
+				theme={mockTheme}
+				icon={<span data-testid="icon" />}
+				title="No matches"
+			/>
 		);
-		expect(screen.getByRole('button', { name: 'Clear' })).toBeInTheDocument();
+		expect(container.querySelector('img')).toBeNull();
+		expect(screen.getByTestId('icon')).toBeTruthy();
+		expect(screen.queryByRole('heading')).toBeNull();
 	});
 });

@@ -19,9 +19,17 @@
  */
 const AVERAGE_CHAR_WIDTH_RATIO = 0.55;
 
+/**
+ * Character advance of a monospace font (Menlo, SF Mono, Consolas) as a
+ * fraction of its font size: every glyph is the same width, near 0.6em.
+ */
+export const MONOSPACE_CHAR_WIDTH_RATIO = 0.6;
+
 export interface LabelWidthOptions {
 	/** Size the labels render at, in px: `text-xs` is 12, `text-sm` is 14. */
 	fontSizePx: number;
+	/** Character advance as a fraction of the font size. Defaults to a proportional UI font. */
+	charWidthRatio?: number;
 	/** Everything in the row that is not the label: padding, icons, gaps, borders. */
 	chromePx?: number;
 	/** Floor, for when every label is short. */
@@ -41,8 +49,8 @@ function clampWidth(width: number, { minPx, maxPx }: LabelWidthOptions): number 
 
 /** Width a container needs to show `label` in full, chrome included. */
 export function estimateLabelWidth(label: string, options: LabelWidthOptions): number {
-	const { fontSizePx, chromePx = 0 } = options;
-	const text = label.length * fontSizePx * AVERAGE_CHAR_WIDTH_RATIO;
+	const { fontSizePx, chromePx = 0, charWidthRatio = AVERAGE_CHAR_WIDTH_RATIO } = options;
+	const text = label.length * fontSizePx * charWidthRatio;
 	return clampWidth(text + chromePx, options);
 }
 

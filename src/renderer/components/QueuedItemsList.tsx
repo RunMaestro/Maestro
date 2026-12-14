@@ -27,6 +27,7 @@ import {
 	getSteerTitle,
 } from '../utils/executionQueue';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { formatNumber } from '../../shared/formatters';
 import { Modal, ModalFooter } from './ui/Modal';
@@ -36,7 +37,9 @@ import { QueuedItemEditModal } from './QueuedItemEditModal';
 import { QueuedMergeConfirmModal } from './QueuedMergeConfirmModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
+import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { MiniBadge } from './ui/MiniBadge';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { DispatchCallbackCard } from './DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
@@ -120,6 +123,9 @@ interface QueuedItemsListProps {
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
 	waitingNote?: string;
+	// True only where Studio renders a replacement queue surface (ExecutionQueueIndicator).
+	// Surfaces without a replacement (e.g. Group Chat) keep this false so queued cards stay visible.
+	hideInStudio?: boolean;
 }
 
 /**
@@ -152,6 +158,7 @@ export const QueuedItemsList = memo(
 		shortcutEnabled = true,
 		onOpenLightbox,
 		waitingNote,
+		hideInStudio = false,
 	}: QueuedItemsListProps) => {
 		// Filter to only show items for the active tab if activeTabId is provided
 		const filteredQueue = activeTabId
@@ -332,7 +339,12 @@ export const QueuedItemsList = memo(
 		return (
 			<>
 				{/* QUEUED separator */}
-				<div className="mx-6 my-3 flex items-center gap-3">
+				{/* `data-queued-list="studio-replaced"` is set only when the host
+				    surface provides Studio's replacement queue strip above the composer. */}
+				<div
+					className="mx-6 my-3 flex items-center gap-3"
+					data-queued-list={hideInStudio ? 'studio-replaced' : ''}
+				>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 					<span
 						className="text-xs font-bold tracking-wider"
@@ -353,7 +365,10 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
-				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`}>
+				<div
+					className={`mx-6 ${QUEUE_PROSE_SCOPE}`}
+					data-queued-list={hideInStudio ? 'studio-replaced' : ''}
+				>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
 						// Ask for eligibility whenever a handler is wired and the item is
@@ -775,7 +790,7 @@ function QueuedItemRow({
 							<MarkdownRenderer
 								content={visibleText}
 								theme={theme}
-								onCopy={(text) => void safeClipboardWrite(text)}
+								onCopy={copyTextWithFlash}
 								chatLineBreaks
 								chatMath
 							/>
@@ -871,13 +886,10 @@ function QueuedItemRow({
 				    pills centered between them. mt-auto pushes the row to the
 				    bottom of the flex column. The three-column grid is what puts
 				    the pills on the card's true center line the way the finished
-				    turn's pills sit on the message's: the outer columns are equal
-				    1fr tracks, so the middle one stays centered no matter how wide
-				    the Force Send button or the control cluster gets, and nothing
-				    overlaps the way an absolutely-positioned center would. */}
-				<div
-					className={`mt-auto pt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
-				>
+				    turn's pills sit on the message's. When the card is too narrow
+				    for all three groups, the controls keep their width and the pills
+				    give way: off center first, then dropped (FittingPillRow). */}
+				<div className={`mt-auto pt-2 gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}>
 					<div className="flex items-center gap-2 min-w-0">
 						{showForceSendButton && (
 							<button
@@ -896,20 +908,25 @@ function QueuedItemRow({
 							</button>
 						)}
 						{showSteerButton && (
-							<button
-								onClick={canSteer ? onSteer : undefined}
-								aria-disabled={!canSteer}
-								className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
-								style={{
-									backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
-									color: theme.colors.accent,
-									opacity: canSteer ? 1 : 0.5,
-								}}
-								title={steerTitle}
-							>
-								<Navigation className="w-3.5 h-3.5" />
-								Steer
-							</button>
+							// A styled tooltip, not `title=`: a dimmed Steer button reads as broken
+							// unless its reason shows as soon as the pointer lands on it, and the
+							// native tooltip waits about a second and often never appears.
+							<HoverTooltip theme={theme} label={steerTitle} maxWidth={320}>
+								<button
+									onClick={canSteer ? onSteer : undefined}
+									aria-disabled={!canSteer}
+									aria-label={canSteer || !steerTitle ? 'Steer' : `Steer: ${steerTitle}`}
+									className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
+									style={{
+										backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
+										color: theme.colors.accent,
+										opacity: canSteer ? 1 : 0.5,
+									}}
+								>
+									<Navigation className="w-3.5 h-3.5" />
+									Steer
+								</button>
+							</HoverTooltip>
 						)}
 					</div>
 
@@ -917,13 +934,13 @@ function QueuedItemRow({
 					    any number of model/effort changes, so naming the frozen values
 					    here is the only way the user can tell which pending message is
 					    on the big model. Same pills the finished turn gets. */}
-					<div className="flex items-center justify-center gap-1 min-w-0">
+					<FittingPillRow>
 						<TurnSettingPills
 							theme={theme}
 							model={item.turnSettings?.model}
 							effort={item.turnSettings?.effort}
 						/>
-					</div>
+					</FittingPillRow>
 
 					<div className="flex items-center justify-end gap-1">
 						{/* Merge into the message above */}

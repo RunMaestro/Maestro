@@ -47,7 +47,11 @@ import * as runToCompletion from '../../../../shared/maestro-lib/run/run-to-comp
 import { DEFAULT_MAX_LINE_LENGTH } from '../../../../shared/maestro-lib/run/start-turn';
 import * as pipeSpawn from '../../../../shared/maestro-lib/run/pipe-spawn';
 import * as turnArgs from '../../../../shared/maestro-lib/turns/args';
-import { logger, setMaestroLibImageRefResolver } from '../../../../shared/maestro-lib/host';
+import {
+	logger,
+	setMaestroLibImageRefResolver,
+	setMaestroLibOpenCodeEnvAdjuster,
+} from '../../../../shared/maestro-lib/host';
 import type { EmbeddedImageSupport } from '../../../../shared/maestro-lib/launch/image-refs';
 import { nativeAccountRef, type GrokLaunchScopePorts } from '../../../../shared/agentAccountDir';
 import type { NativeSessionBinding } from '../../../../shared/maestro-lib/agents/providerSwap';
@@ -168,6 +172,51 @@ function assembleWithFakeAgent(toolType: string, options: FakeOptions): Assemble
 
 function outFile(name: string): string {
 	return path.join(scratch.dir, `${name}-${++sequence}.out`);
+}
+
+function makeSshRemote(overrides: Partial<SshRemoteConfig> = {}): SshRemoteConfig {
+	return {
+		id: 'remote-1',
+		name: 'Build box',
+		host: 'build.example.com',
+		port: 22,
+		username: 'dev',
+		privateKeyPath: '~/.ssh/id_ed25519',
+		enabled: true,
+		...overrides,
+	};
+}
+
+function makeFakeSshWrap(
+	remote: SshRemoteConfig,
+	sshArgs: string[],
+	sshStdinScript = 'synthetic remote transfer'
+) {
+	return vi.fn<NonNullable<RunAgentTurnDeps['wrapSpawnWithSsh']>>(async () => ({
+		command: process.execPath,
+		args: [FAKE_AGENT_PATH, ...sshArgs],
+		cwd: scratch.dir,
+		sshStdinScript,
+		sshRemoteUsed: structuredClone(remote),
+	}));
+}
+
+function spyAllLoggerLevels() {
+	return (['debug', 'info', 'warn', 'error'] as const).map((level) =>
+		vi.spyOn(logger, level).mockImplementation(() => {})
+	);
+}
+
+function expectNoSecretDisclosure(
+	started: unknown,
+	logs: ReturnType<typeof spyAllLoggerLevels>,
+	secrets: string[]
+) {
+	const disclosure = JSON.stringify({ started, logs: logs.map((log) => log.mock.calls) });
+	for (const secret of secrets) {
+		expect(disclosure).not.toContain(secret);
+		expect(disclosure).not.toContain(JSON.stringify(secret).slice(1, -1));
+	}
 }
 
 function optionsFor(overrides: Partial<RunAgentTurnOptions> = {}): RunAgentTurnOptions {
@@ -294,6 +343,29 @@ describe('runAgentTurn: a local turn', () => {
 		expect(env.MAESTRO_CALLER_TAB_ID).toBe('tab-1');
 	});
 
+	it("runs a local OpenCode turn with the environment the host's deny-rule adjuster returns (#2265)", async () => {
+		const envOut = outFile('env');
+		const turn = assembleWithFakeAgent('opencode', {
+			recording: 'captured-opencode-normal',
+			env: { FAKE_AGENT_ENV_OUT: envOut },
+		});
+		const adjuster = vi.fn(async (env: NodeJS.ProcessEnv, _cwd: string) => ({
+			...env,
+			OPENCODE_CONFIG_CONTENT: 'with-user-denies',
+		}));
+		setMaestroLibOpenCodeEnvAdjuster(adjuster);
+		try {
+			const run = await start(turn);
+			await run.result;
+		} finally {
+			setMaestroLibOpenCodeEnvAdjuster(async (env) => env);
+		}
+
+		const env = JSON.parse(fs.readFileSync(envOut, 'utf8')) as Record<string, string>;
+		expect(adjuster).toHaveBeenCalledWith(expect.any(Object), turn.launch.cwd);
+		expect(env.OPENCODE_CONFIG_CONTENT).toBe('with-user-denies');
+	});
+
 	it('resumes with the tab session id and returns the id the provider announced', async () => {
 		const argvOut = outFile('argv');
 		const run = await start(
@@ -371,83 +443,31 @@ describe('runAgentTurn: stopping', () => {
 });
 
 describe('runAgentTurn: an SSH remote', () => {
-	const remote: SshRemoteConfig = {
-		id: 'remote-1',
-		name: 'Build box',
-		host: 'build.example.com',
-		port: 22,
-		username: 'dev',
-		privateKeyPath: '~/.ssh/id_ed25519',
-		enabled: true,
-	};
+	const remote = makeSshRemote();
 	const sshAgent: Partial<TurnAgent> = {
 		sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 	};
 
-	it('fails when the remote does not exist, and never runs the agent here in its place', async () => {
-		const argvOut = outFile('argv');
-		const turn = assembleWithFakeAgent('opencode', {
-			recording: 'captured-opencode-normal',
-			agent: { sessionSshRemoteConfig: { enabled: true, remoteId: 'gone' } },
-			env: { FAKE_AGENT_ARGV_OUT: argvOut },
-		});
-
-		const started = await runAgentTurn(
-			turn,
-			optionsFor({ sshStore: { getSshRemotes: () => [remote] } })
-		);
-
-		expect(started.ok).toBe(false);
-		if (started.ok) return;
-		expect(started.reason).toBe('ssh-unresolved');
-		expect(started.message).toContain('"gone"');
-		expect(started.message).toContain('nothing ran on this machine');
-		expect(fs.existsSync(argvOut)).toBe(false);
-	});
-
-	it('fails when the remote is disabled', async () => {
-		const argvOut = outFile('argv');
-		const turn = assembleWithFakeAgent('opencode', {
-			recording: 'captured-opencode-normal',
-			agent: sshAgent,
-			env: { FAKE_AGENT_ARGV_OUT: argvOut },
-		});
-
-		const started = await runAgentTurn(
-			turn,
-			optionsFor({ sshStore: { getSshRemotes: () => [{ ...remote, enabled: false }] } })
-		);
-
-		expect(started.ok).toBe(false);
-		if (!started.ok) expect(started.message).toContain('disabled');
-		expect(fs.existsSync(argvOut)).toBe(false);
-	});
-
-	it('fails when there is no remote list to look the remote up in', async () => {
-		const argvOut = outFile('argv');
-		const turn = assembleWithFakeAgent('opencode', {
-			recording: 'captured-opencode-normal',
-			agent: sshAgent,
-			env: { FAKE_AGENT_ARGV_OUT: argvOut },
-		});
-
-		const started = await runAgentTurn(turn, optionsFor());
-
-		expect(started.ok).toBe(false);
-		expect(fs.existsSync(argvOut)).toBe(false);
-	});
-
-	it('fails when the wrapper degrades to a local spawn', async () => {
-		const argvOut = outFile('argv');
-		const turn = assembleWithFakeAgent('opencode', {
-			recording: 'captured-opencode-normal',
-			agent: sshAgent,
-			env: { FAKE_AGENT_ARGV_OUT: argvOut },
-		});
-
-		const started = await runAgentTurn(
-			turn,
-			optionsFor({
+	it.each([
+		[
+			'fails when the remote does not exist, and never runs the agent here in its place',
+			{ sessionSshRemoteConfig: { enabled: true, remoteId: 'gone' } },
+			{ sshStore: { getSshRemotes: () => [remote] } },
+			'ssh-unresolved',
+			['"gone"', 'nothing ran on this machine'],
+		],
+		[
+			'fails when the remote is disabled',
+			sshAgent,
+			{ sshStore: { getSshRemotes: () => [{ ...remote, enabled: false }] } },
+			undefined,
+			['disabled'],
+		],
+		['fails when there is no remote list to look the remote up in', sshAgent, {}, undefined, []],
+		[
+			'fails when the wrapper degrades to a local spawn',
+			sshAgent,
+			{
 				sshStore: { getSshRemotes: () => [remote] },
 				deps: {
 					wrapSpawnWithSsh: async (config) => ({
@@ -457,11 +477,25 @@ describe('runAgentTurn: an SSH remote', () => {
 						sshRemoteUsed: null,
 					}),
 				},
-			})
-		);
+			},
+			'ssh-unresolved',
+			[],
+		],
+	] as const)('%s', async (_label, agent, extraOptions, expectedReason, messageSnippets) => {
+		const argvOut = outFile('argv');
+		const turn = assembleWithFakeAgent('opencode', {
+			recording: 'captured-opencode-normal',
+			agent,
+			env: { FAKE_AGENT_ARGV_OUT: argvOut },
+		});
+
+		const started = await runAgentTurn(turn, optionsFor(extraOptions));
 
 		expect(started.ok).toBe(false);
-		if (!started.ok) expect(started.reason).toBe('ssh-unresolved');
+		if (!started.ok) {
+			if (expectedReason) expect(started.reason).toBe(expectedReason);
+			for (const snippet of messageSnippets) expect(started.message).toContain(snippet);
+		}
 		expect(fs.existsSync(argvOut)).toBe(false);
 	});
 
@@ -712,15 +746,7 @@ describe('runAgentTurn: refusals', () => {
 });
 
 describe('runAgentTurn: Grok launch refusals', () => {
-	const remote: SshRemoteConfig = {
-		id: 'remote-1',
-		name: 'Build box',
-		host: 'build.example.com',
-		port: 22,
-		username: 'dev',
-		privateKeyPath: '~/.ssh/id_ed25519',
-		enabled: true,
-	};
+	const remote = makeSshRemote();
 	let turn: AssembledTurn;
 
 	beforeEach(() => {
@@ -863,9 +889,7 @@ describe('runAgentTurn: Grok launch refusals', () => {
 					const cleanup = vi.spyOn(pipeSpawn, 'removeTempFiles');
 					const getSshRemotes = vi.fn(() => [remote]);
 					const wrap = vi.fn<NonNullable<RunAgentTurnDeps['wrapSpawnWithSsh']>>();
-					const logs = (['debug', 'info', 'warn', 'error'] as const).map((level) =>
-						vi.spyOn(logger, level).mockImplementation(() => {})
-					);
+					const logs = spyAllLoggerLevels();
 					const started = await runAgentTurn(
 						turn,
 						optionsFor({
@@ -899,11 +923,12 @@ describe('runAgentTurn: Grok launch refusals', () => {
 					expect(wrap).not.toHaveBeenCalled();
 					expect(runToCompletion.runTurn).not.toHaveBeenCalled();
 					expect(remoteSignals).toEqual([]);
-					const disclosure = JSON.stringify({ started, logs: logs.map((log) => log.mock.calls) });
-					for (const secret of [root, privateText, turn.launch.prompt!, account]) {
-						expect(disclosure).not.toContain(secret);
-						expect(disclosure).not.toContain(JSON.stringify(secret).slice(1, -1));
-					}
+					expectNoSecretDisclosure(started, logs, [
+						root,
+						privateText,
+						turn.launch.prompt!,
+						account,
+					]);
 				}
 			);
 		});
@@ -974,15 +999,12 @@ describe('runAgentTurn: Grok launch refusals', () => {
 });
 
 describe('runAgentTurn: private prompt-file handoff', () => {
-	const remote: SshRemoteConfig = {
+	const remote = makeSshRemote({
 		id: 'remote-file',
 		name: 'File host',
 		host: 'files.example.test',
 		port: 2222,
-		username: 'dev',
-		privateKeyPath: '~/.ssh/id_ed25519',
-		enabled: true,
-	};
+	});
 	const fileAgent = {
 		...makeContext('grok').provider,
 		promptFile: { format: 'acp-json' as const, exclusivePromptFlags: ['-p', '--prompt-json-file'] },
@@ -1058,13 +1080,7 @@ describe('runAgentTurn: private prompt-file handoff', () => {
 						: { owner: 'local' as const, path: outFile('private-prompt') + '.json' };
 				turn.launch.promptFileDestination = destination;
 				const sshArgs = ['-p', '2222', 'dev@files.example.test', ...SSH_STDIN_REMOTE_SHELL];
-				const wrap = vi.fn<NonNullable<RunAgentTurnDeps['wrapSpawnWithSsh']>>(async () => ({
-					command: process.execPath,
-					args: [FAKE_AGENT_PATH, ...sshArgs],
-					cwd: scratch.dir,
-					sshStdinScript: 'synthetic remote transfer',
-					sshRemoteUsed: remote,
-				}));
+				const wrap = makeFakeSshWrap(remote, sshArgs);
 				const plan = vi.spyOn(launchPlanner, 'buildAgentLaunchPlan');
 				const getSshRemotes = vi.fn(() => [remote]);
 				const scope = grokScopeFixture(
@@ -1223,9 +1239,7 @@ describe('runAgentTurn: private prompt-file handoff', () => {
 			vi.mocked(runToCompletion.runTurn).mockImplementation(() => {
 				throw new Error('A refused launch must never start a process');
 			});
-			const logs = (['debug', 'info', 'warn', 'error'] as const).map((level) =>
-				vi.spyOn(logger, level).mockImplementation(() => {})
-			);
+			const logs = spyAllLoggerLevels();
 			const getSshRemotes = vi.fn(() => [remote]);
 			const wrap = vi
 				.fn<NonNullable<RunAgentTurnDeps['wrapSpawnWithSsh']>>()
@@ -1292,31 +1306,24 @@ describe('runAgentTurn: private prompt-file handoff', () => {
 			expect(fs.readFileSync(untouched, 'utf8')).toBe('keep unowned bytes');
 			if (host === 'local') expect(fs.existsSync(destination.path)).toBe(false);
 			expect(remoteSignals).toEqual([]);
-			const disclosure = JSON.stringify({ started, logs: logs.map((log) => log.mock.calls) });
-			for (const secret of [
+			expectNoSecretDisclosure(started, logs, [
 				privateText,
 				'never disclose',
 				turn.launch.prompt!,
 				owned,
 				destination.path,
-			]) {
-				expect(disclosure).not.toContain(secret);
-				expect(disclosure).not.toContain(JSON.stringify(secret).slice(1, -1));
-			}
+			]);
 		});
 	});
 });
 
 describe('runAgentTurn: Grok ordered image payloads', () => {
-	const remote: SshRemoteConfig = {
+	const remote = makeSshRemote({
 		id: 'remote-images',
 		name: 'Image host',
 		host: 'images.example.test',
 		port: 2222,
-		username: 'dev',
-		privateKeyPath: '~/.ssh/id_ed25519',
-		enabled: true,
-	};
+	});
 	// phase02's embedded-image wire shapes: canonical padded base64 bytes, never a path.
 	const PNG = 'iVBORw0KGgo=';
 	const JPEG = '/9j/4AAQ';
@@ -1384,13 +1391,7 @@ describe('runAgentTurn: Grok ordered image payloads', () => {
 				: { owner: 'local' as const, path: outFile('image-prompt') + '.json' };
 		turn.launch.promptFileDestination = destination;
 		const sshArgs = ['-p', '2222', 'dev@images.example.test', ...SSH_STDIN_REMOTE_SHELL];
-		const wrap = vi.fn<NonNullable<RunAgentTurnDeps['wrapSpawnWithSsh']>>(async () => ({
-			command: process.execPath,
-			args: [FAKE_AGENT_PATH, ...sshArgs],
-			cwd: scratch.dir,
-			sshStdinScript: 'synthetic remote transfer',
-			sshRemoteUsed: remote,
-		}));
+		const wrap = makeFakeSshWrap(remote, sshArgs);
 		const scope = grokScopeFixture(
 			scratch.dir,
 			env.GROK_HOME,
@@ -1671,15 +1672,11 @@ describe.each(['local', 'SSH'] as const)('runAgentTurn: Grok worktree child on %
 	] as const)(
 		'launches or refuses account $account, $permission, refusal=$refusal',
 		async ({ account, permission, refusal }) => {
-			const remote: SshRemoteConfig = {
+			const remote = makeSshRemote({
 				id: 'worktree-host',
 				name: 'Worktree host',
 				host: 'worktree.example.test',
-				port: 22,
-				username: 'dev',
-				privateKeyPath: '~/.ssh/id_ed25519',
-				enabled: true,
-			};
+			});
 			const cwd = host === 'SSH' ? '/remote/worktree' : outFile('worktree');
 			if (host === 'local') fs.mkdirSync(cwd);
 			const accountRoot =
@@ -1752,13 +1749,11 @@ describe.each(['local', 'SSH'] as const)('runAgentTurn: Grok worktree child on %
 				success: true,
 				data: { cwd: { canonicalPath: cwd }, account: { canonicalPath: accountRoot } },
 			});
-			const wrap = vi.fn<NonNullable<RunAgentTurnDeps['wrapSpawnWithSsh']>>(async () => ({
-				command: process.execPath,
-				args: [FAKE_AGENT_PATH, 'dev@worktree.example.test', ...SSH_STDIN_REMOTE_SHELL],
-				cwd: scratch.dir,
-				sshStdinScript: 'synthetic worktree transfer',
-				sshRemoteUsed: remote,
-			}));
+			const wrap = makeFakeSshWrap(
+				remote,
+				['dev@worktree.example.test', ...SSH_STDIN_REMOTE_SHELL],
+				'synthetic worktree transfer'
+			);
 			const runTurn = vi.spyOn(runToCompletion, 'runTurn');
 			const accountRef = nativeAccountRef('grok', accountRoot);
 			const started = await runAgentTurn(
@@ -1855,15 +1850,11 @@ describe.each(['local', 'SSH'] as const)('runAgentTurn: Grok native ownership on
 	let scope: ReturnType<typeof grokScopeFixture>;
 	let remote: SshRemoteConfig;
 	beforeEach(() => {
-		remote = {
+		remote = makeSshRemote({
 			id: 'native-host',
 			name: 'Native host',
 			host: 'native.example.test',
-			port: 22,
-			username: 'dev',
-			privateKeyPath: '~/.ssh/id_ed25519',
-			enabled: true,
-		};
+		});
 		const account =
 			host === 'SSH' ? '/selected/account' : path.join(scratch.dir, 'selected-account');
 		turn = assembleWithFakeAgent('grok', {
@@ -1883,13 +1874,10 @@ describe.each(['local', 'SSH'] as const)('runAgentTurn: Grok native ownership on
 			retainedNativeSessionBinding: scope.binding,
 			sshStore: { getSshRemotes: () => [remote] },
 			deps: {
-				wrapSpawnWithSsh: vi.fn(async () => ({
-					command: process.execPath,
-					args: [FAKE_AGENT_PATH, 'dev@native.example.test', ...SSH_STDIN_REMOTE_SHELL],
-					sshStdinScript: 'synthetic remote transfer',
-					cwd: scratch.dir,
-					sshRemoteUsed: structuredClone(remote),
-				})),
+				wrapSpawnWithSsh: makeFakeSshWrap(remote, [
+					'dev@native.example.test',
+					...SSH_STDIN_REMOTE_SHELL,
+				]),
 			},
 		});
 		vi.spyOn(runToCompletion, 'runTurn').mockImplementation(() => {
@@ -2280,15 +2268,7 @@ describe('runAgentTurn: a resumed Claude session', () => {
 });
 
 describe('runAgentTurn: an SSH turn’s remote agent', () => {
-	const remote: SshRemoteConfig = {
-		id: 'remote-1',
-		name: 'Build box',
-		host: 'build.example.com',
-		port: 22,
-		username: 'dev',
-		privateKeyPath: '~/.ssh/id_ed25519',
-		enabled: true,
-	};
+	const remote = makeSshRemote();
 
 	/** An SSH turn whose ssh client is the fake agent, holding until stopped. */
 	async function startRemote(stdinOut: string) {

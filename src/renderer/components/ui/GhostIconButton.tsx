@@ -30,6 +30,7 @@ import React, { forwardRef } from 'react';
 import type { CSSProperties, ReactNode, MouseEvent } from 'react';
 
 export interface GhostIconButtonProps {
+	id?: string;
 	/** Icon (or any) content inside the button */
 	children: ReactNode;
 	/** Click handler */
@@ -80,6 +81,7 @@ export interface GhostIconButtonProps {
 export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProps>(
 	function GhostIconButton(
 		{
+			id,
 			children,
 			onClick,
 			title,
@@ -108,6 +110,7 @@ export const GhostIconButton = forwardRef<HTMLButtonElement, GhostIconButtonProp
 
 		return (
 			<button
+				id={id}
 				ref={ref}
 				type={type}
 				onClick={handleClick}

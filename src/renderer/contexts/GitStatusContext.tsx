@@ -1,10 +1,10 @@
-import { createContext, useContext, useMemo, ReactNode } from 'react';
+import { createContext, useContext, useMemo, useRef, ReactNode } from 'react';
 import {
 	useGitStatusPolling,
 	type GitStatusData,
 	type GitFileChange,
 	type UseGitStatusPollingOptions,
-} from '../hooks';
+} from '../hooks/git/useGitStatusPolling';
 import type { Session } from '../types';
 
 // ============================================================================
@@ -115,13 +115,30 @@ export function GitStatusProvider({
 		activeSessionId,
 	});
 
+	// Keep a ref to the latest map so split context values only change identity
+	// when THEIR slice of git state changes (branch vs fileCount vs details).
+	const gitStatusMapRef = useRef(gitStatusMap);
+	gitStatusMapRef.current = gitStatusMap;
+
+	const { branchSig, fileCountSig } = useMemo(() => {
+		const bParts: string[] = [];
+		const fParts: string[] = [];
+		for (const [id, data] of gitStatusMap) {
+			bParts.push(
+				`${id}:${data.branch ?? ''}:${data.remote ?? ''}:${data.ahead ?? 0}:${data.behind ?? 0}`
+			);
+			fParts.push(`${id}:${data.fileCount ?? 0}`);
+		}
+		return { branchSig: bParts.join('|'), fileCountSig: fParts.join('|') };
+	}, [gitStatusMap]);
+
 	// ============================================================================
 	// BRANCH CONTEXT VALUE (rarely changes)
 	// ============================================================================
 	const branchContextValue = useMemo<GitBranchContextValue>(
 		() => ({
 			getBranchInfo: (sessionId: string) => {
-				const data = gitStatusMap.get(sessionId);
+				const data = gitStatusMapRef.current.get(sessionId);
 				if (!data) return undefined;
 				return {
 					branch: data.branch,
@@ -131,7 +148,7 @@ export function GitStatusProvider({
 				};
 			},
 		}),
-		[gitStatusMap]
+		[branchSig]
 	);
 
 	// ============================================================================
@@ -139,10 +156,11 @@ export function GitStatusProvider({
 	// ============================================================================
 	const fileStatusContextValue = useMemo<GitFileStatusContextValue>(
 		() => ({
-			getFileCount: (sessionId: string) => gitStatusMap.get(sessionId)?.fileCount ?? 0,
-			hasChanges: (sessionId: string) => (gitStatusMap.get(sessionId)?.fileCount ?? 0) > 0,
+			getFileCount: (sessionId: string) => gitStatusMapRef.current.get(sessionId)?.fileCount ?? 0,
+			hasChanges: (sessionId: string) =>
+				(gitStatusMapRef.current.get(sessionId)?.fileCount ?? 0) > 0,
 		}),
-		[gitStatusMap]
+		[fileCountSig]
 	);
 
 	// ============================================================================

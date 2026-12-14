@@ -378,6 +378,13 @@ describe('cancelShellCommand', () => {
 });
 
 describe('the generating request', () => {
+	beforeEach(() => {
+		runCommand.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+			queueMicrotask(() => emitExit(sessionId, 0));
+			return { exitCode: 0 };
+		});
+	});
+
 	test('is stamped on the card when the command came from AI command mode', async () => {
 		await runShellCommand({
 			session: useSessionStore.getState().sessions[0],
@@ -412,6 +419,13 @@ describe('the generating request', () => {
 });
 
 describe('dispatchShellCommand', () => {
+	beforeEach(() => {
+		runCommand.mockImplementation(async ({ sessionId }: { sessionId: string }) => {
+			queueMicrotask(() => emitExit(sessionId, 0));
+			return { exitCode: 0 };
+		});
+	});
+
 	function history(): string[] {
 		return (
 			useSessionStore.getState().sessions.find((s) => s.id === SESSION_ID)?.aiCommandHistory ?? []

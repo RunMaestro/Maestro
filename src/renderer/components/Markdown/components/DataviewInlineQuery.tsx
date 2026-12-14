@@ -2,12 +2,11 @@
  * DataviewInlineQuery - an inline `` `= expr` `` code span evaluated by Dataview
  * (DV-1, DV-7, DV-9, DV-10, D7).
  *
- * The surface opts in by passing `createDataviewInlineCodeRenderer(theme)` as the
- * `renderInlineCode` option of `createMarkdownComponents()`; no other surface
- * does, so chat and every other markdown keeps the span as code. Inside, the
- * same guards as `DataviewBlock` apply: outside a `DataviewDocumentContext`, with
- * the Encore Feature off, or in an untitled buffer the span renders as the plain
- * code it was.
+ * The surface opts in by passing `createDataviewInlineCodeRenderer(theme)` as its
+ * `renderInlineCode` option. Inside, the same guards as `DataviewBlock` apply:
+ * outside a `DataviewDocumentContext`, with the Encore Feature off, or in an
+ * untitled buffer the span renders as the plain code it was. In markdown that is
+ * no note (a chat message), a span without an answer stays code too.
  *
  * The expression runs in main (`window.maestro.dataview.queryInline`) with `this`
  * bound to the note on screen, and the value renders through `DataviewValue`, so
@@ -23,10 +22,9 @@ import {
 	type DataviewQueryResponse,
 	type RevivedDataviewInlineResult,
 } from '../../../../shared/dataview';
-import { useSettingsStore } from '../../../stores/settingsStore';
 import { useLiveDataviewResult } from '../../../hooks/file/useLiveDataviewResult';
 import { ipcErrorMessage } from '../../../utils/ipcErrorMessage';
-import { useDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
+import { useActiveDataviewDocument, type DataviewDocumentScope } from './DataviewDocumentContext';
 import { DataviewValue, DataviewValueProvider } from './DataviewValue';
 import { DataviewInlineRefreshing } from './DataviewLoading';
 
@@ -47,7 +45,7 @@ export function parseDataviewInlineQuery(code: string): string | null {
 /** The cache key of one inline span's value. */
 export function dataviewInlineCacheKey(
 	agentId: string,
-	filePath: string,
+	filePath: string | null,
 	expression: string
 ): string {
 	return JSON.stringify(['dataview:inline', agentId, filePath, expression]);
@@ -74,10 +72,13 @@ export interface DataviewInlineQueryProps {
 }
 
 export function DataviewInlineQuery({ expression, theme, fallback }: DataviewInlineQueryProps) {
-	const doc = useDataviewDocument();
-	const enabled = useSettingsStore((s) => s.encoreFeatures?.dataview === true);
-	if (!doc || !enabled || !doc.filePath) return fallback;
+	const doc = useActiveDataviewDocument();
+	if (!doc) return fallback;
 	return <InlineQueryView expression={expression} theme={theme} fallback={fallback} doc={doc} />;
+}
+
+function hasInlineAnswer(data: DataviewInlineData | undefined): boolean {
+	return data?.result.kind === 'value' && data.result.value !== null;
 }
 
 function InlineQueryView({
@@ -102,9 +103,17 @@ function InlineQueryView({
 	}, [agentId, filePath, expression]);
 	const { data, error, loading, refreshing } = useLiveDataviewResult(key, fetchValue);
 
+	// Markdown that is no note is usually about code, where `=>`, `== null`, or a spreadsheet's `=A1+1` is
+	// text, not a query. Only an expression with an answer replaces its source there.
+	if (filePath === null && !loading && !hasInlineAnswer(data)) return fallback;
+
 	if (data?.result.kind === 'value') {
 		return (
-			<span className="dataview dataview-inline-query" data-dataview-inline="">
+			<span
+				className="dataview dataview-inline-query"
+				data-dataview-inline=""
+				title={filePath === null ? `= ${expression}` : undefined}
+			>
 				<DataviewInlineRefreshing refreshing={refreshing}>
 					<DataviewValueProvider root={data.root} theme={theme}>
 						<DataviewValue value={data.result.value} />

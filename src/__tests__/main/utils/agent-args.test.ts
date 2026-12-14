@@ -29,15 +29,6 @@ import { setMaestroLibLogger } from '../../../shared/maestro-lib/host';
 import { noteEffortRejection, resetEffortRejections } from '../../../shared/effortRejection';
 import { readAntigravityModelEffortArgs } from '../../../shared/antigravityModels';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 /**
  * Helper to create a minimal AgentConfig for testing.
  * Only the fields relevant to agent-args are populated.

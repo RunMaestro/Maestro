@@ -11,16 +11,17 @@ import { renderHook, act } from '@testing-library/react';
 import { useCue } from '../../../renderer/hooks/useCue';
 
 // Mock Cue API
-const mockGetStatus = vi.fn();
-const mockGetActiveRuns = vi.fn();
-const mockGetActivityLog = vi.fn();
-const mockGetQueueStatus = vi.fn();
-const mockGetEventCount = vi.fn();
-const mockEnable = vi.fn();
-const mockDisable = vi.fn();
-const mockStopRun = vi.fn();
-const mockStopAll = vi.fn();
-const mockOnActivityUpdate = vi.fn();
+const mockGetStatus = vi.mocked(window.maestro.cue.getStatus);
+const mockGetActiveRuns = vi.mocked(window.maestro.cue.getActiveRuns);
+const mockGetActivityLog = vi.mocked(window.maestro.cue.getActivityLog);
+const mockGetQueueStatus = vi.mocked(window.maestro.cue.getQueueStatus);
+const mockGetEventCount = vi.mocked(window.maestro.cue.getEventCount);
+const mockGetLeaseBlockedReason = vi.mocked(window.maestro.cue.getLeaseBlockedReason);
+const mockEnable = vi.mocked(window.maestro.cue.enable);
+const mockDisable = vi.mocked(window.maestro.cue.disable);
+const mockStopRun = vi.mocked(window.maestro.cue.stopRun);
+const mockStopAll = vi.mocked(window.maestro.cue.stopAll);
+const mockOnActivityUpdate = vi.mocked(window.maestro.cue.onActivityUpdate);
 
 const mockUnsubscribe = vi.fn();
 
@@ -36,32 +37,17 @@ beforeEach(() => {
 	) as unknown as typeof setInterval;
 	globalThis.clearInterval = vi.fn() as unknown as typeof clearInterval;
 
-	mockGetStatus.mockResolvedValue([]);
-	mockGetActiveRuns.mockResolvedValue([]);
-	mockGetActivityLog.mockResolvedValue([]);
-	mockGetQueueStatus.mockResolvedValue({});
-	mockGetEventCount.mockResolvedValue(0);
-	mockEnable.mockResolvedValue(undefined);
-	mockDisable.mockResolvedValue(undefined);
-	mockStopRun.mockResolvedValue(true);
-	mockStopAll.mockResolvedValue(undefined);
-	mockOnActivityUpdate.mockReturnValue(mockUnsubscribe);
-
-	(window as any).maestro = {
-		...(window as any).maestro,
-		cue: {
-			getStatus: mockGetStatus,
-			getActiveRuns: mockGetActiveRuns,
-			getActivityLog: mockGetActivityLog,
-			getQueueStatus: mockGetQueueStatus,
-			getEventCount: mockGetEventCount,
-			enable: mockEnable,
-			disable: mockDisable,
-			stopRun: mockStopRun,
-			stopAll: mockStopAll,
-			onActivityUpdate: mockOnActivityUpdate,
-		},
-	};
+	mockGetStatus.mockReset().mockResolvedValue([] as never);
+	mockGetActiveRuns.mockReset().mockResolvedValue([] as never);
+	mockGetActivityLog.mockReset().mockResolvedValue([] as never);
+	mockGetQueueStatus.mockReset().mockResolvedValue({} as never);
+	mockGetEventCount.mockReset().mockResolvedValue(0 as never);
+	mockGetLeaseBlockedReason.mockReset().mockResolvedValue(null as never);
+	mockEnable.mockReset().mockResolvedValue(undefined as never);
+	mockDisable.mockReset().mockResolvedValue(undefined as never);
+	mockStopRun.mockReset().mockResolvedValue(true as never);
+	mockStopAll.mockReset().mockResolvedValue(undefined as never);
+	mockOnActivityUpdate.mockReset().mockReturnValue(mockUnsubscribe);
 });
 
 afterEach(() => {
@@ -134,6 +120,74 @@ describe('useCue', () => {
 			const { result } = await renderAndSettle();
 
 			expect(result.current.loading).toBe(false);
+		});
+
+		it('exposes the lease-blocked reason', async () => {
+			mockGetLeaseBlockedReason.mockResolvedValue('held by pid 4242');
+
+			const { result } = await renderAndSettle();
+
+			expect(result.current.leaseBlockedReason).toBe('held by pid 4242');
+			expect(result.current.error).toBeNull();
+		});
+
+		it('still applies the status data when the lease-reason read fails', async () => {
+			mockGetStatus.mockResolvedValue([mockSession]);
+			mockGetActivityLog.mockResolvedValue([mockRun]);
+			mockGetLeaseBlockedReason.mockRejectedValue(new Error('lease IPC failed'));
+
+			const { result } = await renderAndSettle();
+
+			expect(result.current.sessions).toEqual([mockSession]);
+			expect(result.current.activityLog).toEqual([mockRun]);
+			expect(result.current.error).toBe('lease IPC failed');
+		});
+
+		it('clears a stale lease-blocked reason even when a core read fails', async () => {
+			mockGetLeaseBlockedReason.mockResolvedValueOnce('held by pid 4242');
+			const { result } = await renderAndSettle();
+			expect(result.current.leaseBlockedReason).toBe('held by pid 4242');
+
+			mockGetStatus.mockRejectedValueOnce(new Error('status IPC failed'));
+			mockGetLeaseBlockedReason.mockResolvedValueOnce(null);
+			await act(async () => {
+				await result.current.refresh();
+			});
+
+			expect(result.current.leaseBlockedReason).toBeNull();
+			expect(result.current.error).toBe('status IPC failed');
+		});
+
+		it('clears leaseBlockedReason on disable even if an older refresh resolves later or fails', async () => {
+			mockGetLeaseBlockedReason.mockResolvedValue('held by pid 4242');
+			const { result } = await renderAndSettle();
+			expect(result.current.leaseBlockedReason).toBe('held by pid 4242');
+
+			let resolveStaleLease!: (value: string | null) => void;
+			mockGetLeaseBlockedReason.mockImplementationOnce(
+				() =>
+					new Promise<string | null>((resolve) => {
+						resolveStaleLease = resolve;
+					})
+			);
+			let staleRefresh!: Promise<void>;
+			act(() => {
+				staleRefresh = result.current.refresh();
+			});
+
+			// Disable completes and its refresh sees a failed lease read.
+			mockGetLeaseBlockedReason.mockRejectedValueOnce(new Error('lease IPC failed'));
+			await act(async () => {
+				await result.current.disable();
+			});
+			expect(result.current.leaseBlockedReason).toBeNull();
+
+			// The older refresh resolving with the old reason must not restore it.
+			await act(async () => {
+				resolveStaleLease('held by pid 4242');
+				await staleRefresh;
+			});
+			expect(result.current.leaseBlockedReason).toBeNull();
 		});
 	});
 

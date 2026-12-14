@@ -121,6 +121,7 @@ export function eventMatchesShortcutKeys(
 	if (mainKey === ']' && (key === ']' || key === '}')) return true;
 	if (mainKey === ',' && (key === ',' || key === '<')) return true;
 	if (mainKey === '.' && (key === '.' || key === '>')) return true;
+	if (mainKey === '/' && (key === '/' || key === '?')) return true;
 	if (SHIFT_NUMBER_MAP[key] === mainKey) return true;
 
 	// Alt-rewritten characters: trust the physical key instead.
