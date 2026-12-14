@@ -14,8 +14,6 @@ import {
 	readPianolaCampaigns,
 	upsertAgentRun,
 	upsertCampaign,
-	writeAgentRuns,
-	writeCampaigns,
 	type AgentRun,
 	type AgentRunEvent,
 	type Campaign,
@@ -166,7 +164,7 @@ describe('agent-run-store', () => {
 	});
 
 	it('atomically writes runs and replaces an existing run by id', () => {
-		writeAgentRuns([run({ status: 'queued' })]);
+		upsertAgentRun(run({ status: 'queued' }));
 
 		const updated = upsertAgentRun(run({ status: 'running', updatedAt: 300 }));
 		const persisted = JSON.parse(mockFs.files.get(runsPath) ?? '{"runs":[]}') as {
@@ -210,7 +208,7 @@ describe('agent-run-store', () => {
 			checks: [{ status: 'passed' }],
 		} as unknown as AgentRun;
 
-		expect(() => writeAgentRuns([invalid])).toThrow('Invalid agent run');
+		expect(() => upsertAgentRun(invalid)).toThrow('Invalid agent run');
 		expect(mockFs.files.has(runsPath)).toBe(false);
 	});
 
@@ -233,7 +231,7 @@ describe('agent-run-store', () => {
 	});
 
 	it('lists runs sorted by recency with status, campaign, and limit filters', () => {
-		writeAgentRuns([
+		for (const entry of [
 			run({ id: 'old', status: 'running', updatedAt: 10 }),
 			run({ id: 'new-not-campaign', status: 'running', updatedAt: 50 }),
 			run({ id: 'new-campaign', status: 'running', updatedAt: 40 }),
@@ -243,8 +241,10 @@ describe('agent-run-store', () => {
 				updatedAt: 60,
 				metadata: { campaignId: 'campaign-1' },
 			}),
-		]);
-		writeCampaigns([
+		]) {
+			upsertAgentRun(entry);
+		}
+		upsertCampaign(
 			campaign({
 				id: 'campaign-1',
 				runIds: ['old'],
@@ -257,8 +257,8 @@ describe('agent-run-store', () => {
 						runId: 'new-campaign',
 					},
 				],
-			}),
-		]);
+			})
+		);
 
 		const result = listAgentRuns({ status: 'running', campaignId: 'campaign-1', limit: 2 });
 
@@ -266,7 +266,7 @@ describe('agent-run-store', () => {
 	});
 
 	it('appends events as JSONL and updates an existing run status and timestamp', () => {
-		writeAgentRuns([run({ status: 'running', updatedAt: 100 })]);
+		upsertAgentRun(run({ status: 'running', updatedAt: 100 }));
 
 		appendAgentRunEvent(event({ status: 'completed', timestamp: 500 }));
 		appendAgentRunEvent(event({ id: 'event-2', runId: 'other-run', timestamp: 600 }));
@@ -360,7 +360,7 @@ describe('agent-run-store', () => {
 			tasks: [{ id: 'task-1', title: 'Bad Task', status: 'not-real', dependsOn: [] }],
 		} as unknown as Campaign;
 
-		expect(() => writeCampaigns([invalid])).toThrow('Invalid campaign');
+		expect(() => upsertCampaign(invalid)).toThrow('Invalid campaign');
 		expect(mockFs.files.has(campaignsPath)).toBe(false);
 	});
 
@@ -412,11 +412,13 @@ describe('agent-run-store', () => {
 	});
 
 	it('atomically writes campaigns, replaces by id, and lists with filters', () => {
-		writeCampaigns([
+		for (const entry of [
 			campaign({ id: 'campaign-old', status: 'running', updatedAt: 10 }),
 			campaign({ id: 'campaign-keep', status: 'running', updatedAt: 20 }),
 			campaign({ id: 'campaign-archived', status: 'archived', updatedAt: 30 }),
-		]);
+		]) {
+			upsertCampaign(entry);
+		}
 
 		upsertCampaign(
 			campaign({ id: 'campaign-old', title: 'Updated', status: 'running', updatedAt: 40 })
@@ -492,7 +494,6 @@ describe('agent-run-store', () => {
 	it('rejects native writes that would shadow read-only Pianola campaigns', () => {
 		const bridged = campaign({ id: 'pianola:plan-1' });
 
-		expect(() => writeCampaigns([bridged])).toThrow('Pianola campaign ids are read-only');
 		expect(() => upsertCampaign(bridged)).toThrow('Pianola campaign ids are read-only');
 		expect(mockFs.files.has(campaignsPath)).toBe(false);
 	});
@@ -533,15 +534,21 @@ describe('agent-run-store', () => {
 			return (JSON.parse(raw).runs as AgentRun[]).map((entry) => entry.id);
 		};
 
+		/** Seed `entries` into the runs file and flush retention via the live upsert path. */
+		const seedAndFlush = (entries: AgentRun[]): void => {
+			mockFs.files.set(runsPath, JSON.stringify({ runs: entries.slice(0, -1) }));
+			upsertAgentRun(entries[entries.length - 1]);
+		};
+
 		it('leaves the live file untouched below the terminal cap', () => {
-			writeAgentRuns(terminalRuns(2000));
+			seedAndFlush(terminalRuns(2000));
 
 			expect(idsIn(runsPath)).toHaveLength(2000);
 			expect(mockFs.files.has(archivePath)).toBe(false);
 		});
 
 		it('evicts the oldest terminal runs past the cap into the archive', () => {
-			writeAgentRuns(terminalRuns(2050));
+			seedAndFlush(terminalRuns(2050));
 
 			const live = idsIn(runsPath);
 			const archived = idsIn(archivePath);
@@ -558,7 +565,7 @@ describe('agent-run-store', () => {
 		});
 
 		it('still returns evicted runs from readAgentRuns, so history is not lost', () => {
-			writeAgentRuns(terminalRuns(2050));
+			seedAndFlush(terminalRuns(2050));
 
 			const all = readAgentRuns().map((entry) => entry.id);
 			expect(all).toHaveLength(2050);
@@ -573,7 +580,7 @@ describe('agent-run-store', () => {
 				createdAt: 0,
 				updatedAt: 0,
 			});
-			writeAgentRuns([ancientLive, ...terminalRuns(2050)]);
+			seedAndFlush([ancientLive, ...terminalRuns(2050)]);
 
 			expect(idsIn(runsPath)).toContain('run-live');
 			expect(idsIn(archivePath)).not.toContain('run-live');
@@ -581,14 +588,14 @@ describe('agent-run-store', () => {
 
 		it('bounds the archive itself rather than growing a second unbounded file', () => {
 			// Two evictions of 1500 each: the archive must cap at 2000, not reach 3000.
-			writeAgentRuns(terminalRuns(3500));
-			writeAgentRuns(terminalRuns(3500, 10000));
+			seedAndFlush(terminalRuns(3500));
+			seedAndFlush(terminalRuns(3500, 10000));
 
 			expect(idsIn(archivePath).length).toBeLessThanOrEqual(2000);
 		});
 
 		it('prefers the live copy when a run also exists in the archive', () => {
-			writeAgentRuns(terminalRuns(2050));
+			seedAndFlush(terminalRuns(2050));
 			// Reopen the oldest archived run; the upsert puts it back in the live file.
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 99999 }));
 
@@ -611,12 +618,12 @@ describe('agent-run-store', () => {
 		// in the archive, and the live-wins dedupe in readAgentRuns cannot see an
 		// archive-vs-archive collision - so the archive has to dedupe itself.
 		it('never lists a run twice after it is archived, reopened, and archived again', () => {
-			writeAgentRuns(terminalRuns(2050));
+			seedAndFlush(terminalRuns(2050));
 			expect(idsIn(archivePath)).toContain('run-0000');
 
 			// Reopen the archived run, then complete it and push it back out.
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 50_000 }));
-			writeAgentRuns([
+			seedAndFlush([
 				run({ id: 'run-0000', status: 'completed', createdAt: 1, updatedAt: 60_000 }),
 				...terminalRuns(2050, 100_000),
 			]);
@@ -627,9 +634,9 @@ describe('agent-run-store', () => {
 		});
 
 		it('keeps the newest copy when the archive dedupes a run', () => {
-			writeAgentRuns(terminalRuns(2050));
+			seedAndFlush(terminalRuns(2050));
 			upsertAgentRun(run({ id: 'run-0000', status: 'running', createdAt: 1, updatedAt: 50_000 }));
-			writeAgentRuns([
+			seedAndFlush([
 				run({ id: 'run-0000', status: 'discarded', createdAt: 1, updatedAt: 60_000 }),
 				...terminalRuns(2050, 100_000),
 			]);
@@ -641,7 +648,7 @@ describe('agent-run-store', () => {
 		// definition in the live file. Touching the archive here would add a
 		// multi-MB read to a lookup that runs every time work is dispatched.
 		it('finds an active run without reading the archive at all', () => {
-			writeAgentRuns([
+			seedAndFlush([
 				run({ id: 'run-live', sessionId: 'agent-1', status: 'running', updatedAt: 10 }),
 				...terminalRuns(2050),
 			]);

@@ -17,8 +17,9 @@
  * cannot express (an unset the host would read as its own default) never overrides it.
  *
  * Shared is the agent's own setting. A tab's model, effort, read-only, save to History, thinking,
- * Enter to send, and star are each conductor's own: they ride along on that conductor's messages
- * (`TurnOverrides`) or stay on screen, so the only tab field that syncs is its name.
+ * and Enter to send are each conductor's own: they ride along on that conductor's messages
+ * (`TurnOverrides`) or stay on screen. The tab fields every conductor shares are its name and its
+ * star (`starHostedTab()` writes the star on the host, which draws the tab for everyone).
  *
  * What crosses follows the lift (`planAgentLift()`): the provider's working directory on the
  * remote (`liftRemoteCwd()`), a playbook folder only inside it (`liftedAutoRunFolder()`), and env
@@ -294,6 +295,10 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 	maestroPPath: { scope: 'machine', why: 'A binary path on one machine.' },
 	codexTransport: { scope: 'shared', why: 'How the host runs Codex turns.' },
 	harnessControlMode: { scope: 'shared', why: 'How the host drives the provider.' },
+	sessionKind: {
+		scope: 'machine',
+		why: 'Studio Left Bar organization (quick thread vs long-lasting agent) belongs to each machine.',
+	},
 };
 
 /**

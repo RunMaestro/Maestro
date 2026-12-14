@@ -1,9 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import {
 	migrateClaudeSessionNamesFromHistory,
 	CLAUDE_SESSION_NAMES_BACKFILL_MARKER,

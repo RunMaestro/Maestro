@@ -12,10 +12,7 @@
 
 import type Database from 'better-sqlite3';
 import type { MultiWindowUsage, StatsTimeRange } from '../../shared/stats-types';
-import { LOG_CONTEXT, StatementCache, rangeStartYmd, toLocalYmd } from './utils';
-import { logger } from '../utils/logger';
-
-const stmtCache = new StatementCache();
+import { getStmt, rangeStartYmd, toLocalYmd } from './utils';
 
 // On a fresh day the row is inserted with the open's concurrent count as the
 // peak; on a repeat open the same day, `windows_opened` increments and
@@ -51,7 +48,7 @@ export function recordWindowOpened(
 	concurrentWindowCount: number
 ): string {
 	const date = toLocalYmd(openedAt);
-	const stmt = stmtCache.get(db, UPSERT_SQL);
+	const stmt = getStmt(db, UPSERT_SQL);
 	stmt.run(date, concurrentWindowCount);
 	return date;
 }
@@ -66,18 +63,10 @@ export function getMultiWindowUsage(
 	range: StatsTimeRange
 ): MultiWindowUsage {
 	const startDate = rangeStartYmd(range);
-	const stmt = stmtCache.get(db, SELECT_AGGREGATE_SQL);
+	const stmt = getStmt(db, SELECT_AGGREGATE_SQL);
 	const row = stmt.get(startDate) as { windowsOpened: number; peakConcurrent: number } | undefined;
 	return {
 		windowsOpened: row?.windowsOpened ?? 0,
 		peakConcurrent: row?.peakConcurrent ?? 0,
 	};
-}
-
-/**
- * Clear the statement cache (call when database is closed).
- */
-export function clearMultiWindowUsageCache(): void {
-	stmtCache.clear();
-	logger.debug('Cleared multi-window usage statement cache', LOG_CONTEXT);
 }

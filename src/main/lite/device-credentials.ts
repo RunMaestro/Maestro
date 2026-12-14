@@ -1,11 +1,15 @@
 import { safeStorage } from 'electron';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { assertSerializedJsonIsSafe, parseJsonWithBom } from '../../shared/jsonUtils';
 import { connectionOrigin } from './discovery/types';
 import { tailnetIPv4 } from './tailnet-origin';
-import { atomicWriteFile, createKeyedWriteQueue } from '../utils/atomic-json-store';
+import { createKeyedWriteQueue } from '../utils/atomic-json-store';
+import { DEVICE_CREDENTIAL_RE } from './pairing/protocol';
+import {
+	createPrivateJsonStore,
+	createSafeStorageSeal,
+	type PrivateJsonStore,
+} from './private-json-store';
 
 interface SavedDevice {
 	instanceId: string;
@@ -13,23 +17,22 @@ interface SavedDevice {
 	credential: string;
 	peerId?: string;
 }
+const seal = createSafeStorageSeal(safeStorage);
 /** Main-process only. Never send credentials to the renderer, URLs, clipboard or logs. */
 export class DeviceCredentials {
 	private rows = new Map<string, { instanceId: string; origin: string; encrypted: string }>();
 	private writes = createKeyedWriteQueue();
 	private loaded?: Promise<void>;
-	private readonly file: string;
+	private readonly store: PrivateJsonStore;
 	constructor(directory: string) {
-		this.file = path.join(directory, 'lite-device-credentials.json');
+		this.store = createPrivateJsonStore(path.join(directory, 'lite-device-credentials.json'), {
+			maxLength: 1024 * 1024,
+			tooLargeMessage: 'Saved device credentials are invalid.',
+			bom: true,
+		});
 	}
 	assertAvailable(): void {
-		if (
-			!safeStorage.isEncryptionAvailable() ||
-			(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')
-		)
-			throw new Error(
-				'Unlock the operating-system credential store before pairing. Unencrypted storage is not allowed.'
-			);
+		seal.assertAvailable();
 	}
 	private key(instanceId: string, origin: string): string {
 		return createHash('sha256')
@@ -39,18 +42,11 @@ export class DeviceCredentials {
 	private load(): Promise<void> {
 		if (!this.loaded) {
 			const loading = (async () => {
-				let text: string;
-				try {
-					text = await readFile(this.file, 'utf8');
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-						this.rows = new Map();
-						return;
-					}
-					throw error;
+				const rows = await this.store.readJson();
+				if (rows === undefined) {
+					this.rows = new Map();
+					return;
 				}
-				if (text.length > 1024 * 1024) throw new Error('Saved device credentials are invalid.');
-				const rows = parseJsonWithBom<unknown>(text);
 				if (!Array.isArray(rows) || rows.length > 128)
 					throw new Error('Saved device credentials are invalid.');
 				const loadedRows = new Map<
@@ -92,14 +88,12 @@ export class DeviceCredentials {
 			);
 		const row = this.rows.get(this.key(instanceId, origin));
 		if (!row) return;
-		const value = JSON.parse(
-			safeStorage.decryptString(Buffer.from(row.encrypted, 'base64'))
-		) as SavedDevice;
+		const value = seal.decryptJson<SavedDevice>(row.encrypted);
 		if (
 			value.instanceId !== instanceId ||
 			value.origin !== origin ||
 			(tailnet && value.peerId !== peerId) ||
-			!/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(value.credential)
+			!DEVICE_CREDENTIAL_RE.test(value.credential)
 		)
 			throw new Error('Saved device identity does not match.');
 		return value.credential;
@@ -111,13 +105,13 @@ export class DeviceCredentials {
 		credential: string,
 		peerId?: string
 	): Promise<void> {
-		await this.writes.enqueue(this.file, async () => {
+		await this.writes.enqueue(this.store.file, async () => {
 			await this.load();
 			this.assertAvailable();
 			origin = connectionOrigin(origin);
 			if (origin.startsWith('http:') && tailnetIPv4(new URL(origin).hostname) && !peerId)
 				throw new Error('A verified Tailscale node identity is required.');
-			if (!/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(credential) || !instanceId)
+			if (!DEVICE_CREDENTIAL_RE.test(credential) || !instanceId)
 				throw new Error('Invalid paired-device credential.');
 			const key = this.key(instanceId, origin);
 			if (!this.rows.has(key) && this.rows.size >= 128)
@@ -126,9 +120,7 @@ export class DeviceCredentials {
 			this.rows.set(key, {
 				instanceId,
 				origin,
-				encrypted: safeStorage
-					.encryptString(JSON.stringify({ instanceId, origin, credential, peerId }))
-					.toString('base64'),
+				encrypted: seal.encryptJson({ instanceId, origin, credential, peerId }),
 			});
 			try {
 				await this.persist();
@@ -149,9 +141,7 @@ export class DeviceCredentials {
 		for (const row of this.rows.values()) {
 			if (row.origin !== normalized) continue;
 			try {
-				const value = JSON.parse(
-					safeStorage.decryptString(Buffer.from(row.encrypted, 'base64'))
-				) as SavedDevice;
+				const value = seal.decryptJson<SavedDevice>(row.encrypted);
 				const credentialId = value.credential?.split('.')[0];
 				if (credentialId) results.push({ instanceId: row.instanceId, credentialId });
 			} catch {
@@ -161,14 +151,13 @@ export class DeviceCredentials {
 		return results;
 	}
 	async forget(origin: string, expectedCredential?: string): Promise<void> {
-		await this.writes.enqueue(this.file, async () => {
+		await this.writes.enqueue(this.store.file, async () => {
 			await this.load();
 			for (const [key, row] of this.rows) {
 				if (row.origin !== connectionOrigin(origin)) continue;
 				if (
 					expectedCredential &&
-					JSON.parse(safeStorage.decryptString(Buffer.from(row.encrypted, 'base64'))).credential !==
-						expectedCredential
+					seal.decryptJson<SavedDevice>(row.encrypted).credential !== expectedCredential
 				)
 					continue;
 				this.rows.delete(key);
@@ -177,9 +166,6 @@ export class DeviceCredentials {
 		});
 	}
 	private async persist(): Promise<void> {
-		const text = JSON.stringify([...this.rows.values()]);
-		assertSerializedJsonIsSafe(text, this.file);
-		await mkdir(path.dirname(this.file), { recursive: true });
-		await atomicWriteFile(this.file, text, { mode: 0o600, durable: true });
+		await this.store.writeJson([...this.rows.values()]);
 	}
 }

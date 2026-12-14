@@ -7,17 +7,21 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
-vi.mock('electron', () => ({ session: { fromPartition: vi.fn() } }));
+const { mockApp } = vi.hoisted(() => ({ mockApp: { isPackaged: false } }));
+vi.mock('electron', () => ({ app: mockApp, session: { fromPartition: vi.fn() } }));
 const { warnSpy, errorSpy } = vi.hoisted(() => ({ warnSpy: vi.fn(), errorSpy: vi.fn() }));
 vi.mock('../../../main/utils/logger', () => ({
 	logger: { warn: warnSpy, info: vi.fn(), error: errorSpy, debug: vi.fn() },
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import {
 	DATAVIEW_GUEST_DOCUMENT_FILE,
 	attachDataviewGuestSecurity,
+	clearDataviewGuestDocumentCache,
 	hardenDataviewGuestSession,
 	hardenDataviewGuestWebPreferences,
 	isDataviewGuestSession,
@@ -55,6 +59,8 @@ const documentOptions = (overrides: Record<string, unknown> = {}) => ({
 beforeEach(() => {
 	warnSpy.mockClear();
 	errorSpy.mockClear();
+	mockApp.isPackaged = false;
+	clearDataviewGuestDocumentCache();
 	setDataviewJsServingCheck(() => false);
 });
 
@@ -135,6 +141,60 @@ describe('serveDataviewGuestDocument', () => {
 			404
 		);
 		expect(errorSpy).toHaveBeenCalled();
+	});
+
+	it('reads directly from disk on every request in unpackaged dev mode (no stale cache)', async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dataview-guest-dev-'));
+		const docPath = path.join(tmpDir, DATAVIEW_GUEST_DOCUMENT_FILE);
+		try {
+			fs.writeFileSync(docPath, GUEST_HTML, 'utf8');
+			const readSpy = vi.spyOn(fs.promises, 'readFile');
+			const statSpy = vi.spyOn(fs.promises, 'stat');
+			const opts = { documentDir: tmpDir, isServing: () => true };
+
+			const first = await serveDataviewGuestDocument({ url: DATAVIEW_GUEST_URL }, opts);
+			expect(first.status).toBe(200);
+			expect(await first.text()).toContain('<body>guest</body>');
+
+			// Simulate same-size / same-mtime rebuilt guest HTML on disk
+			const updated = GUEST_HTML.replace('<body>guest</body>', '<body>v2new</body>');
+			fs.writeFileSync(docPath, updated, 'utf8');
+			const second = await serveDataviewGuestDocument({ url: DATAVIEW_GUEST_URL }, opts);
+			expect(second.status).toBe(200);
+			expect(await second.text()).toContain('<body>v2new</body>');
+			expect(readSpy).toHaveBeenCalledTimes(2);
+			expect(readSpy).toHaveBeenCalledWith(docPath, 'utf8');
+			expect(statSpy).not.toHaveBeenCalled();
+			readSpy.mockRestore();
+			statSpy.mockRestore();
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
+
+	it('caches the decoded UTF-8 string permanently without stat when app.isPackaged is true', async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dataview-guest-packaged-'));
+		const docPath = path.join(tmpDir, DATAVIEW_GUEST_DOCUMENT_FILE);
+		try {
+			mockApp.isPackaged = true;
+			fs.writeFileSync(docPath, GUEST_HTML, 'utf8');
+			const readSpy = vi.spyOn(fs.promises, 'readFile');
+			const statSpy = vi.spyOn(fs.promises, 'stat');
+			const opts = { documentDir: tmpDir, isServing: () => true };
+
+			const first = await serveDataviewGuestDocument({ url: DATAVIEW_GUEST_URL }, opts);
+			const second = await serveDataviewGuestDocument({ url: DATAVIEW_GUEST_URL }, opts);
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(200);
+			expect(await second.text()).toContain('<body>guest</body>');
+			expect(readSpy).toHaveBeenCalledTimes(1);
+			expect(readSpy).toHaveBeenCalledWith(docPath, 'utf8');
+			expect(statSpy).not.toHaveBeenCalled();
+			readSpy.mockRestore();
+			statSpy.mockRestore();
+		} finally {
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
 	});
 });
 

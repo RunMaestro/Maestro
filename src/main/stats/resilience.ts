@@ -10,10 +10,8 @@
 
 import type Database from 'better-sqlite3';
 import type { ResilienceEvent, StatsTimeRange } from '../../shared/stats-types';
-import { getTimeRangeStart, LOG_CONTEXT, StatementCache } from './utils';
+import { LOG_CONTEXT, getStmt, queryRangeRows } from './utils';
 import { logger } from '../utils/logger';
-
-const stmtCache = new StatementCache();
 
 const INSERT_SQL = `
   INSERT OR REPLACE INTO resilience_events
@@ -27,7 +25,7 @@ const INSERT_SQL = `
  * latest outcome instead of throwing or double-counting.
  */
 export function recordResilienceEvent(db: Database.Database, event: ResilienceEvent): string {
-	const stmt = stmtCache.get(db, INSERT_SQL);
+	const stmt = getStmt(db, INSERT_SQL);
 	stmt.run(
 		event.id,
 		event.sessionId,
@@ -58,29 +56,23 @@ export function getResilienceEvents(
 	db: Database.Database,
 	range: StatsTimeRange
 ): ResilienceEvent[] {
-	const startTime = getTimeRangeStart(range);
-	const stmt = stmtCache.get(
+	return queryRangeRows<ResilienceEventRow, ResilienceEvent>(
 		db,
 		`
       SELECT * FROM resilience_events
       WHERE started_at >= ?
       ORDER BY started_at DESC
-    `
+    `,
+		range,
+		(row) => ({
+			id: row.id,
+			sessionId: row.session_id,
+			agentType: row.agent_type,
+			strategy: row.strategy,
+			outcome: row.outcome,
+			startedAt: row.started_at,
+			resolvedAt: row.resolved_at,
+			retries: row.retries,
+		})
 	);
-	const rows = stmt.all(startTime) as ResilienceEventRow[];
-	return rows.map((row) => ({
-		id: row.id,
-		sessionId: row.session_id,
-		agentType: row.agent_type,
-		strategy: row.strategy,
-		outcome: row.outcome,
-		startedAt: row.started_at,
-		resolvedAt: row.resolved_at,
-		retries: row.retries,
-	}));
-}
-
-/** Clear the statement cache (call when database is closed). */
-export function clearResilienceCache(): void {
-	stmtCache.clear();
 }

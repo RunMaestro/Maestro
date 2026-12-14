@@ -499,6 +499,111 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		return db;
 	}
 
+	private loadPendingEscalationForResolution(
+		db: Database.Database,
+		escalationId: string,
+		correlationToken: string,
+		now: number
+	): CuePendingEscalationRecord {
+		this.expireStale(now);
+		const row = getPendingEscalation(escalationId, db);
+		if (!row) {
+			throw new CuePolicyError(
+				'CUE_ESCALATION_EXPIRED',
+				`Pending escalation "${escalationId}" was not found or has already expired.`
+			);
+		}
+		if (row.status === 'expired' || row.expiresAt <= now) {
+			if (row.status === 'pending') this.expireStale(now);
+			throw new CuePolicyError(
+				'CUE_ESCALATION_EXPIRED',
+				`Pending escalation "${escalationId}" has expired.`
+			);
+		}
+		if (row.status !== 'pending') {
+			throw new CuePolicyError(
+				'CUE_ESCALATION_CONFLICT',
+				`Escalation "${escalationId}" is already ${row.status}.`
+			);
+		}
+		if (!correlationToken || !secureTokenEquals(correlationToken, row.correlationToken)) {
+			throw new CuePolicyError(
+				'CUE_ESCALATION_CONFLICT',
+				`Invalid correlation token for escalation "${escalationId}".`
+			);
+		}
+		return row;
+	}
+
+	private throwEscalationCasConflict(db: Database.Database, escalationId: string): never {
+		const fresh = getPendingEscalation(escalationId, db);
+		if (!fresh || fresh.status === 'expired' || fresh.expiresAt <= this.now()) {
+			throw new CuePolicyError(
+				'CUE_ESCALATION_EXPIRED',
+				`Pending escalation "${escalationId}" has expired.`
+			);
+		}
+		throw new CuePolicyError(
+			'CUE_ESCALATION_CONFLICT',
+			`Escalation "${escalationId}" is already ${fresh.status}.`
+		);
+	}
+
+	private notifyEscalationResolved(event: CueEscalationResolvedPayload): void {
+		try {
+			this.onEscalationResolved?.(event);
+		} catch {
+			/* UI push hook is best-effort */
+		}
+	}
+
+	private async appendApprovalAudit(
+		service: CuePolicyService,
+		row: CuePendingEscalationRecord,
+		waiver: CueWaiverRecord,
+		policySessionId: string,
+		actorSurface: Parameters<CuePolicyService['appendPolicyAudit']>[0]['actorSurface'],
+		overrideValue: unknown,
+		extraDetails?: Record<string, string | number | boolean | null>
+	): Promise<void> {
+		await service.appendPolicyAudit({
+			kind: 'escalation_approved',
+			policyId: row.policyId,
+			tier: row.tier,
+			chokePoint: 'escalation-resolve',
+			actorSurface,
+			waiverId: waiver.waiverId,
+			escalationId: row.escalationId,
+			sessionId: waiver.sessionId ?? policySessionId,
+			subscriptionName: row.subscriptionName,
+			details: {
+				scope: waiver.scope,
+				expiresAt: waiver.expiresAt,
+				overrideValue:
+					typeof overrideValue === 'number' ||
+					typeof overrideValue === 'string' ||
+					typeof overrideValue === 'boolean'
+						? overrideValue
+						: null,
+				confirmPhraseVerified: waiver.confirmPhraseVerified,
+				...extraDetails,
+				...(policySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
+			},
+		});
+	}
+
+	private async appendBestEffortAudit(
+		input: Parameters<CuePolicyService['appendPolicyAudit']>[0]
+	): Promise<string | undefined> {
+		try {
+			const service = await this.resolvePolicyService();
+			const audit = await service.appendPolicyAudit(input);
+			return audit.receiptId;
+		} catch {
+			return undefined;
+		}
+	}
+
 	/**
 	 * Handle a runtime Tier 1/2/3 boundary hit:
 	 * - Standalone headless mode: fails closed immediately (`recordHeadlessBlock`).
@@ -520,31 +625,23 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		input: CueEscalationParkInput
 	): Promise<{ outcome: 'blocked'; policyReceiptId?: string }> {
 		const eventRowId = randomUUID();
-		let policyReceiptId: string | undefined;
-
-		try {
-			const service = await this.resolvePolicyService();
-			const policySessionId = resolvePolicySessionId(input.sessionId, input.dispatchContext);
-			const audit = await service.appendPolicyAudit({
-				kind: 'policy_blocked',
-				policyId: input.policyId,
-				tier: input.tier,
-				chokePoint: input.chokePoint,
-				actorSurface: 'standalone-engine',
-				runId: eventRowId,
-				sessionId: policySessionId,
-				subscriptionName: input.subscriptionName,
-				details: {
-					headlessFailClosed: true,
-					guardKind: input.guardKind ?? input.dispatchContext.guardKind ?? null,
-					code: input.violation.code,
-					...(policySessionId !== input.sessionId ? { targetSessionId: input.sessionId } : {}),
-				},
-			});
-			policyReceiptId = audit.receiptId;
-		} catch {
-			/* audit persistence is best-effort on fail-closed path; never fail open */
-		}
+		const policySessionId = resolvePolicySessionId(input.sessionId, input.dispatchContext);
+		const policyReceiptId = await this.appendBestEffortAudit({
+			kind: 'policy_blocked',
+			policyId: input.policyId,
+			tier: input.tier,
+			chokePoint: input.chokePoint,
+			actorSurface: 'standalone-engine',
+			runId: eventRowId,
+			sessionId: policySessionId,
+			subscriptionName: input.subscriptionName,
+			details: {
+				headlessFailClosed: true,
+				guardKind: input.guardKind ?? input.dispatchContext.guardKind ?? null,
+				code: input.violation.code,
+				...(policySessionId !== input.sessionId ? { targetSessionId: input.sessionId } : {}),
+			},
+		});
 
 		safeRecordCueEvent({
 			id: eventRowId,
@@ -674,30 +771,23 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 
 		insertPendingEscalation(record, db);
 
-		let openedReceiptId: string | undefined;
-		try {
-			const service = await this.resolvePolicyService();
-			const policySessionId = resolvePolicySessionId(input.sessionId, dispatchContext);
-			const audit = await service.appendPolicyAudit({
-				kind: 'escalation_opened',
-				policyId: input.policyId,
-				tier: input.tier,
-				chokePoint: input.chokePoint,
-				actorSurface: 'system',
-				escalationId,
-				runId: eventRowId,
-				sessionId: policySessionId,
-				subscriptionName: input.subscriptionName,
-				details: {
-					expiresAt: record.expiresAt,
-					guardKind: guardKind ?? null,
-					...(policySessionId !== input.sessionId ? { targetSessionId: input.sessionId } : {}),
-				},
-			});
-			openedReceiptId = audit.receiptId;
-		} catch {
-			/* opening audit is best-effort; escalation row is already durable */
-		}
+		const policySessionId = resolvePolicySessionId(input.sessionId, dispatchContext);
+		const openedReceiptId = await this.appendBestEffortAudit({
+			kind: 'escalation_opened',
+			policyId: input.policyId,
+			tier: input.tier,
+			chokePoint: input.chokePoint,
+			actorSurface: 'system',
+			escalationId,
+			runId: eventRowId,
+			sessionId: policySessionId,
+			subscriptionName: input.subscriptionName,
+			details: {
+				expiresAt: record.expiresAt,
+				guardKind: guardKind ?? null,
+				...(policySessionId !== input.sessionId ? { targetSessionId: input.sessionId } : {}),
+			},
+		});
 
 		safeRecordCueEvent({
 			id: eventRowId,
@@ -749,40 +839,24 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		if (!db) return 0;
 		const expired = expireStalePendingEscalations(now, db);
 		for (const row of expired) {
-			try {
-				this.onEscalationResolved?.({
-					escalationId: row.escalationId,
-					status: 'expired',
-				});
-			} catch {
-				/* best-effort notification */
-			}
+			this.notifyEscalationResolved({ escalationId: row.escalationId, status: 'expired' });
 			const expiredDispatchCtx = parseDispatchContext(row.dispatchContextJson);
 			const expiredPolicySessionId = resolvePolicySessionId(row.sessionId, expiredDispatchCtx);
-			void Promise.resolve()
-				.then(() => this.resolvePolicyService())
-				.then((service) =>
-					service.appendPolicyAudit({
-						kind: 'escalation_expired',
-						policyId: row.policyId,
-						tier: row.tier,
-						chokePoint: 'escalation-resolve',
-						actorSurface: 'system',
-						escalationId: row.escalationId,
-						sessionId: expiredPolicySessionId,
-						subscriptionName: row.subscriptionName,
-						details: {
-							expiredAt: now,
-							originalExpiresAt: row.expiresAt,
-							...(expiredPolicySessionId !== row.sessionId
-								? { targetSessionId: row.sessionId }
-								: {}),
-						},
-					})
-				)
-				.catch(() => {
-					/* best-effort expiry audit */
-				});
+			void this.appendBestEffortAudit({
+				kind: 'escalation_expired',
+				policyId: row.policyId,
+				tier: row.tier,
+				chokePoint: 'escalation-resolve',
+				actorSurface: 'system',
+				escalationId: row.escalationId,
+				sessionId: expiredPolicySessionId,
+				subscriptionName: row.subscriptionName,
+				details: {
+					expiredAt: now,
+					originalExpiresAt: row.expiresAt,
+					...(expiredPolicySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
+				},
+			});
 		}
 		return expired.length;
 	}
@@ -814,39 +888,12 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 
 		const db = this.requireDb();
 		const now = this.now();
-		this.expireStale(now);
-
-		const row = getPendingEscalation(input.escalationId, db);
-		if (!row) {
-			throw new CuePolicyError(
-				'CUE_ESCALATION_EXPIRED',
-				`Pending escalation "${input.escalationId}" was not found or has already expired.`
-			);
-		}
-		if (row.status === 'expired' || row.expiresAt <= now) {
-			if (row.status === 'pending') {
-				this.expireStale(now);
-			}
-			throw new CuePolicyError(
-				'CUE_ESCALATION_EXPIRED',
-				`Pending escalation "${input.escalationId}" has expired.`
-			);
-		}
-		if (row.status !== 'pending') {
-			throw new CuePolicyError(
-				'CUE_ESCALATION_CONFLICT',
-				`Escalation "${input.escalationId}" is already ${row.status}.`
-			);
-		}
-		if (
-			!input.correlationToken ||
-			!secureTokenEquals(input.correlationToken, row.correlationToken)
-		) {
-			throw new CuePolicyError(
-				'CUE_ESCALATION_CONFLICT',
-				`Invalid correlation token for escalation "${input.escalationId}".`
-			);
-		}
+		const row = this.loadPendingEscalationForResolution(
+			db,
+			input.escalationId,
+			input.correlationToken,
+			now
+		);
 
 		if (this.verifyHashes) {
 			const hashCheck = await this.verifyHashes(row);
@@ -914,46 +961,21 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		})();
 
 		if (casChanges !== 1) {
-			const fresh = getPendingEscalation(row.escalationId, db);
-			if (!fresh || fresh.status === 'expired' || fresh.expiresAt <= this.now()) {
-				throw new CuePolicyError(
-					'CUE_ESCALATION_EXPIRED',
-					`Pending escalation "${input.escalationId}" has expired.`
-				);
-			}
-			throw new CuePolicyError(
-				'CUE_ESCALATION_CONFLICT',
-				`Escalation "${input.escalationId}" is already ${fresh.status}.`
-			);
+			this.throwEscalationCasConflict(db, row.escalationId);
 		}
 
 		// Phase 2: Idempotent commit to `policy-receipts.sqlite` BEFORE Phase 3 side effects (`INV-CUE-POL-05`).
 		let storedWaiver: CueWaiverRecord;
 		try {
 			storedWaiver = await service.putWaiverLedgerOnly(prepared.record);
-			await service.appendPolicyAudit({
-				kind: 'escalation_approved',
-				policyId: row.policyId,
-				tier: row.tier,
-				chokePoint: 'escalation-resolve',
-				actorSurface: input.actorSurface,
-				waiverId: storedWaiver.waiverId,
-				escalationId: row.escalationId,
-				sessionId: storedWaiver.sessionId ?? policySessionId,
-				subscriptionName: row.subscriptionName,
-				details: {
-					scope: storedWaiver.scope,
-					expiresAt: storedWaiver.expiresAt,
-					overrideValue:
-						typeof input.overrideValue === 'number' ||
-						typeof input.overrideValue === 'string' ||
-						typeof input.overrideValue === 'boolean'
-							? input.overrideValue
-							: null,
-					confirmPhraseVerified: storedWaiver.confirmPhraseVerified,
-					...(policySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
-				},
-			});
+			await this.appendApprovalAudit(
+				service,
+				row,
+				storedWaiver,
+				policySessionId,
+				input.actorSurface,
+				input.overrideValue
+			);
 		} catch (err) {
 			// Only revert Phase 1 back to 'pending' when a successful ledger lookup
 			// confirms the waiver did NOT commit. If the lookup itself fails, ledger
@@ -1021,15 +1043,11 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			this.appliedRecoveredEscalationIds.add(row.escalationId);
 		}
 
-		try {
-			this.onEscalationResolved?.({
-				escalationId: row.escalationId,
-				status: 'approved',
-				policyReceiptId: preCommitWaiver.receiptId,
-			});
-		} catch {
-			/* UI push hook is best-effort */
-		}
+		this.notifyEscalationResolved({
+			escalationId: row.escalationId,
+			status: 'approved',
+			policyReceiptId: preCommitWaiver.receiptId,
+		});
 
 		// Drain queue outside TX (skipped cleanly if draining; the durable queue row replays on next start).
 		if (!this.isDraining()) {
@@ -1189,37 +1207,12 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 	async abortEscalation(input: CueEscalationAbortInput): Promise<CueEscalationResolveResult> {
 		const db = this.requireDb();
 		const now = this.now();
-		this.expireStale(now);
-
-		const row = getPendingEscalation(input.escalationId, db);
-		if (!row) {
-			throw new CuePolicyError(
-				'CUE_ESCALATION_EXPIRED',
-				`Pending escalation "${input.escalationId}" was not found or has already expired.`
-			);
-		}
-		if (row.status === 'expired' || row.expiresAt <= now) {
-			if (row.status === 'pending') this.expireStale(now);
-			throw new CuePolicyError(
-				'CUE_ESCALATION_EXPIRED',
-				`Pending escalation "${input.escalationId}" has expired.`
-			);
-		}
-		if (row.status !== 'pending') {
-			throw new CuePolicyError(
-				'CUE_ESCALATION_CONFLICT',
-				`Escalation "${input.escalationId}" is already ${row.status}.`
-			);
-		}
-		if (
-			!input.correlationToken ||
-			!secureTokenEquals(input.correlationToken, row.correlationToken)
-		) {
-			throw new CuePolicyError(
-				'CUE_ESCALATION_CONFLICT',
-				`Invalid correlation token for escalation "${input.escalationId}".`
-			);
-		}
+		const row = this.loadPendingEscalationForResolution(
+			db,
+			input.escalationId,
+			input.correlationToken,
+			now
+		);
 
 		const changes = db
 			.prepare(
@@ -1233,55 +1226,40 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			.run(now, row.escalationId, row.correlationToken, now).changes;
 
 		if (changes !== 1) {
-			const fresh = getPendingEscalation(row.escalationId, db);
-			if (!fresh || fresh.status === 'expired' || fresh.expiresAt <= this.now()) {
-				throw new CuePolicyError(
-					'CUE_ESCALATION_EXPIRED',
-					`Pending escalation "${input.escalationId}" has expired.`
-				);
+			this.throwEscalationCasConflict(db, row.escalationId);
+		}
+
+		const abortDispatchCtx = parseDispatchContext(row.dispatchContextJson);
+		const abortPolicySessionId = resolvePolicySessionId(row.sessionId, abortDispatchCtx);
+		const policyReceiptId = await this.appendBestEffortAudit({
+			kind: 'escalation_aborted',
+			policyId: row.policyId,
+			tier: row.tier,
+			chokePoint: 'escalation-resolve',
+			actorSurface: input.actorSurface,
+			escalationId: row.escalationId,
+			sessionId: abortPolicySessionId,
+			subscriptionName: row.subscriptionName,
+			details: {
+				reason: input.reason?.trim() || `Aborted via ${input.actorSurface}`,
+				...(abortPolicySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
+			},
+		});
+		if (policyReceiptId) {
+			try {
+				db.prepare(
+					`UPDATE cue_pending_escalations SET policy_receipt_id = ? WHERE escalation_id = ?`
+				).run(policyReceiptId, row.escalationId);
+			} catch {
+				/* best-effort receipt link on abort */
 			}
-			throw new CuePolicyError(
-				'CUE_ESCALATION_CONFLICT',
-				`Escalation "${input.escalationId}" is already ${fresh.status}.`
-			);
 		}
 
-		let policyReceiptId: string | undefined;
-		try {
-			const service = await this.resolvePolicyService();
-			const abortDispatchCtx = parseDispatchContext(row.dispatchContextJson);
-			const abortPolicySessionId = resolvePolicySessionId(row.sessionId, abortDispatchCtx);
-			const audit = await service.appendPolicyAudit({
-				kind: 'escalation_aborted',
-				policyId: row.policyId,
-				tier: row.tier,
-				chokePoint: 'escalation-resolve',
-				actorSurface: input.actorSurface,
-				escalationId: row.escalationId,
-				sessionId: abortPolicySessionId,
-				subscriptionName: row.subscriptionName,
-				details: {
-					reason: input.reason?.trim() || `Aborted via ${input.actorSurface}`,
-					...(abortPolicySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
-				},
-			});
-			policyReceiptId = audit.receiptId;
-			db.prepare(
-				`UPDATE cue_pending_escalations SET policy_receipt_id = ? WHERE escalation_id = ?`
-			).run(policyReceiptId, row.escalationId);
-		} catch {
-			/* best-effort audit on abort */
-		}
-
-		try {
-			this.onEscalationResolved?.({
-				escalationId: row.escalationId,
-				status: 'aborted',
-				...(policyReceiptId ? { policyReceiptId } : {}),
-			});
-		} catch {
-			/* UI push hook is best-effort */
-		}
+		this.notifyEscalationResolved({
+			escalationId: row.escalationId,
+			status: 'aborted',
+			...(policyReceiptId ? { policyReceiptId } : {}),
+		});
 
 		return {
 			ok: true,
@@ -1477,30 +1455,15 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 							row.policyId
 						);
 						if (!auditExists) {
-							await service.appendPolicyAudit({
-								kind: 'escalation_approved',
-								policyId: row.policyId,
-								tier: row.tier,
-								chokePoint: 'escalation-resolve',
-								actorSurface: initialLedgerWaiver.actorSurface,
-								waiverId: initialLedgerWaiver.waiverId,
-								escalationId: row.escalationId,
-								sessionId: initialLedgerWaiver.sessionId ?? policySessionId,
-								subscriptionName: row.subscriptionName,
-								details: {
-									scope: initialLedgerWaiver.scope,
-									expiresAt: initialLedgerWaiver.expiresAt,
-									overrideValue:
-										typeof initialLedgerWaiver.overrideValue === 'number' ||
-										typeof initialLedgerWaiver.overrideValue === 'string' ||
-										typeof initialLedgerWaiver.overrideValue === 'boolean'
-											? initialLedgerWaiver.overrideValue
-											: null,
-									confirmPhraseVerified: initialLedgerWaiver.confirmPhraseVerified,
-									repairedOnReconcile: true,
-									...(policySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
-								},
-							});
+							await this.appendApprovalAudit(
+								service,
+								row,
+								initialLedgerWaiver,
+								policySessionId,
+								initialLedgerWaiver.actorSurface,
+								initialLedgerWaiver.overrideValue,
+								{ repairedOnReconcile: true }
+							);
 						}
 
 						// Re-read the authoritative ledger waiver AFTER all async awaits

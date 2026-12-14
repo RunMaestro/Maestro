@@ -3,6 +3,7 @@ import type { PianolaDecisionRecord } from './storage';
 import type { PianolaSupervisedTarget } from './storage';
 import type { ProgramLoopMemo } from './pianola-program-loop';
 import type { AgentRun } from '../agent-run/types';
+import { isRecord } from '../typeGuards';
 
 export type PianolaProgramStatus = 'active' | 'paused';
 export interface PianolaProgramRole {
@@ -107,8 +108,6 @@ export interface PianolaBrief {
 	programs: PianolaBriefProgram[];
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === 'object' && value !== null && !Array.isArray(value);
 const optionalString = (value: Record<string, unknown>, key: string): boolean =>
 	value[key] === undefined || typeof value[key] === 'string';
 const iso = (value: unknown): value is string =>

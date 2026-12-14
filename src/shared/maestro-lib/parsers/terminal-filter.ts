@@ -80,70 +80,124 @@ function filterTerminalPrompts(text: string, lastCommand?: string): string {
  *
  * Note: This preserves ANSI color codes which are handled by ansi-to-html in the renderer
  */
+/**
+ * Precompiled regex guards and patterns for terminal control stripping.
+ * Keeping these at module scope avoids re-creating regex instances and lets
+ * `stripControlSequences` short-circuit plain output with zero allocations.
+ */
+const HAS_CONTROL_OR_ESC_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
+const HAS_STRIP_TARGET_RE = /[\x00-\x08\x0B-\x1F\u00AD]/;
+const HAS_STRIPPABLE_CONTROL_RE = /[\x00-\x08\x0B-\x0C\x0E-\x1A\x1C-\x1F]/;
+
+const OSC_SEQUENCE_RE = /\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g;
+const CSI_SEQUENCE_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+const KEYPAD_MODE_RE = /\x1b[=>]/g;
+const OSC_133_RE = /\x1b\]133;[^\x07\x1b]*(\x07|\x1b\\)/g;
+const OSC_1337_RE = /\x1b\]1337;[^\x07\x1b]*(\x07|\x1b\\)/g;
+const OSC_7_RE = /\x1b\]7;[^\x07\x1b]*(\x07|\x1b\\)/g;
+const OSC_NUMBERED_RE = /\x1b\][0-9];[^\x07\x1b]*(\x07|\x1b\\)/g;
+const CHARSET_SEQUENCE_RE = /\x1b[()][AB012]/g;
+
+const BARE_1337_BEL_RE = /\]1337;[^\x07]*\x07/g;
+const BARE_133_BEL_RE = /\]133;[^\x07]*\x07/g;
+const BARE_7_BEL_RE = /\]7;[^\x07]*\x07/g;
+const BARE_1337_CHAIN_RE = /\]1337;[^\]\x07\x1b]*(?=\])/g;
+const BARE_133_CHAIN_RE = /\]133;[^\]\x07\x1b]*(?=\])/g;
+const BARE_7_CHAIN_RE = /\]7;[^\]\x07\x1b]*(?=\])/g;
+const BARE_1337_VERSION_RE = /\]1337;ShellIntegrationVersion=[\d;a-zA-Z=]*/g;
+const BARE_1337_PROP_RE = /\]1337;(?:RemoteHost|CurrentDir|User|HostName)=[^\/\]\x07\{]*/g;
+const BARE_1337_EOL_RE = /^\]1337;[^\]\x07]*$/g;
+const BARE_133_EOL_RE = /^\]133;[^\]\x07]*$/g;
+const BARE_7_EOL_RE = /^\]7;[^\]\x07]*$/g;
+
+const SOFT_HYPHEN_RE = /\u00AD/g;
+const CRLF_RE = /\r\n/g;
+const STRIPPABLE_CONTROL_RE = /[\x00-\x08\x0B-\x0C\x0E-\x1A\x1C-\x1F]/g;
+
+function hasBareShellIntegration(text: string): boolean {
+	return text.indexOf(']') !== -1 && (text.indexOf(']133') !== -1 || text.indexOf(']7;') !== -1);
+}
+
 export function stripControlSequences(
 	text: string,
 	lastCommand?: string,
 	isTerminal: boolean = false
 ): string {
+	// Fast path: plain text with no control/ESC/CR/soft-hyphen bytes and no bare
+	// shell-integration markers needs zero regex replacement passes.
+	if (!HAS_STRIP_TARGET_RE.test(text) && !hasBareShellIntegration(text)) {
+		return isTerminal ? filterTerminalPrompts(text, lastCommand) : text;
+	}
+
 	let cleaned = text;
 
-	// Remove OSC (Operating System Command) sequences
-	// Format: ESC ] ... (BEL or ST)
-	// Examples: window title changes, hyperlinks, custom sequences
-	cleaned = cleaned.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '');
+	// Escape-prefixed sequences (OSC, CSI, keypad toggles, numbered OSC)
+	if (cleaned.indexOf('\x1b') !== -1) {
+		// Remove OSC (Operating System Command) sequences: ESC ] ... (BEL or ST)
+		cleaned = cleaned.replace(OSC_SEQUENCE_RE, '');
 
-	// Remove CSI (Control Sequence Introducer) sequences that aren't color codes.
-	// This also strips DEC private-mode toggles like ESC[?1h and bracketed paste.
-	cleaned = cleaned.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, (sequence) =>
-		sequence.endsWith('m') ? sequence : ''
-	);
+		// Remove CSI (Control Sequence Introducer) sequences that aren't color codes.
+		// This also strips DEC private-mode toggles like ESC[?1h and bracketed paste.
+		cleaned = cleaned.replace(CSI_SEQUENCE_RE, (sequence) =>
+			sequence.endsWith('m') ? sequence : ''
+		);
 
-	// Remove standalone escape sequences used for keypad/application mode switching.
-	cleaned = cleaned.replace(/\x1b[=>]/g, '');
+		// Remove standalone escape sequences used for keypad/application mode switching.
+		cleaned = cleaned.replace(KEYPAD_MODE_RE, '');
 
-	// Remove shell integration markers (VSCode, iTerm2, etc.)
-	// Format: ESC ] 133 ; ... BEL/ST
-	cleaned = cleaned.replace(/\x1b\]133;[^\x07\x1b]*(\x07|\x1b\\)/g, '');
-	cleaned = cleaned.replace(/\x1b\]1337;[^\x07\x1b]*(\x07|\x1b\\)/g, '');
-	cleaned = cleaned.replace(/\x1b\]7;[^\x07\x1b]*(\x07|\x1b\\)/g, '');
+		// Remove shell integration markers (VSCode, iTerm2, etc.) and numbered OSC
+		if (cleaned.indexOf('\x1b]') !== -1) {
+			cleaned = cleaned
+				.replace(OSC_133_RE, '')
+				.replace(OSC_1337_RE, '')
+				.replace(OSC_7_RE, '')
+				.replace(OSC_NUMBERED_RE, '');
+		}
+	}
 
 	// Remove BARE shell integration sequences (without ESC prefix)
 	// SSH interactive shells emit these when .zshrc/.bashrc loads shell integration
-	// Format: ]1337;Key=Value]1337;Key=Value...actual content (no ESC prefix)
-	// Process BEL-terminated sequences first
-	cleaned = cleaned.replace(/\]1337;[^\x07]*\x07/g, '');
-	cleaned = cleaned.replace(/\]133;[^\x07]*\x07/g, '');
-	cleaned = cleaned.replace(/\]7;[^\x07]*\x07/g, '');
-	// Handle chained sequences (followed by another ])
-	cleaned = cleaned.replace(/\]1337;[^\]\x07\x1b]*(?=\])/g, '');
-	cleaned = cleaned.replace(/\]133;[^\]\x07\x1b]*(?=\])/g, '');
-	cleaned = cleaned.replace(/\]7;[^\]\x07\x1b]*(?=\])/g, '');
-	// Handle last sequence in chain (ShellIntegrationVersion followed by content)
-	cleaned = cleaned.replace(/\]1337;ShellIntegrationVersion=[\d;a-zA-Z=]*/g, '');
-	cleaned = cleaned.replace(/\]1337;(?:RemoteHost|CurrentDir|User|HostName)=[^\/\]\x07\{]*/g, '');
-	// Handle sequences at end of string
-	cleaned = cleaned.replace(/^\]1337;[^\]\x07]*$/g, '');
-	cleaned = cleaned.replace(/^\]133;[^\]\x07]*$/g, '');
-	cleaned = cleaned.replace(/^\]7;[^\]\x07]*$/g, '');
-
-	// Remove other OSC sequences by number
-	cleaned = cleaned.replace(/\x1b\][0-9];[^\x07\x1b]*(\x07|\x1b\\)/g, '');
+	if (hasBareShellIntegration(cleaned)) {
+		// Process BEL-terminated sequences first
+		cleaned = cleaned
+			.replace(BARE_1337_BEL_RE, '')
+			.replace(BARE_133_BEL_RE, '')
+			.replace(BARE_7_BEL_RE, '')
+			// Handle chained sequences (followed by another ])
+			.replace(BARE_1337_CHAIN_RE, '')
+			.replace(BARE_133_CHAIN_RE, '')
+			.replace(BARE_7_CHAIN_RE, '')
+			// Handle last sequence in chain (ShellIntegrationVersion followed by content)
+			.replace(BARE_1337_VERSION_RE, '')
+			.replace(BARE_1337_PROP_RE, '')
+			// Handle sequences at end of string
+			.replace(BARE_1337_EOL_RE, '')
+			.replace(BARE_133_EOL_RE, '')
+			.replace(BARE_7_EOL_RE, '');
+	}
 
 	// Remove soft hyphen and other invisible formatting
-	cleaned = cleaned.replace(/\u00AD/g, '');
+	if (cleaned.indexOf('\u00AD') !== -1) {
+		cleaned = cleaned.replace(SOFT_HYPHEN_RE, '');
+	}
 
 	// Remove carriage returns that are followed by newlines (Windows-style)
 	// But keep standalone \r for terminal overwrites
-	cleaned = cleaned.replace(/\r\n/g, '\n');
+	if (cleaned.indexOf('\r') !== -1) {
+		cleaned = cleaned.replace(CRLF_RE, '\n');
+	}
 
-	// Remove any remaining standalone escape sequences without parameters
-	cleaned = cleaned.replace(/\x1b[()][AB012]/g, '');
+	// Remove any remaining standalone escape sequences without parameters after
+	// bare-marker and CRLF passes so text split by a charset reset cannot form a
+	// spurious bare marker.
+	if (cleaned.indexOf('\x1b') !== -1) {
+		cleaned = cleaned.replace(CHARSET_SEQUENCE_RE, '');
+	}
 
-	// Remove BEL (bell) character
-	cleaned = cleaned.replace(/\x07/g, '');
-
-	// Remove other control characters except newline, tab, and ANSI escape start
-	cleaned = cleaned.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1A\x1C-\x1F]/g, '');
+	// Remove BEL (\x07) and other control characters except newline, tab, CR, and ANSI ESC
+	if (HAS_STRIPPABLE_CONTROL_RE.test(cleaned)) {
+		cleaned = cleaned.replace(STRIPPABLE_CONTROL_RE, '');
+	}
 
 	// For terminal mode, apply aggressive filtering to show ONLY command output
 	if (isTerminal) {
@@ -166,16 +220,24 @@ export function stripControlSequences(
  * @see src/shared/stringUtils.ts for the basic version
  */
 export function stripAllAnsiCodes(text: string): string {
-	// Remove all ANSI escape sequences including color codes
+	// Fast path: plain UTF-8 / JSON text without control or ESC bytes needs no regex pass.
+	if (!HAS_CONTROL_OR_ESC_RE.test(text)) {
+		return text;
+	}
+
+	let cleaned = text;
+	// Remove all ANSI escape sequences including color codes only when ESC is present.
 	// Format: ESC [ ... final byte (CSI sequences, including DEC private modes)
 	// Format: ESC ] ... BEL/ST (OSC sequences)
-	return text
-		.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '') // All CSI sequences
-		.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '') // OSC sequences
-		.replace(/\x1b[=>]/g, '') // Keypad/application mode toggles
-		.replace(/\x1b[()][AB012]/g, '') // Character set selection
-		.replace(/\x07/g, '') // BEL character
-		.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1A\x1C-\x1F]/g, ''); // Other control chars
+	if (cleaned.indexOf('\x1b') !== -1) {
+		cleaned = cleaned
+			.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '') // All CSI sequences
+			.replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '') // OSC sequences
+			.replace(/\x1b[=>]/g, '') // Keypad/application mode toggles
+			.replace(/\x1b[()][AB012]/g, ''); // Character set selection
+	}
+	// Strips BEL (\x07) and all other control chars except \t (\x09), \n (\x0A), \r (\x0D), and ESC (\x1B).
+	return cleaned.replace(/[\x00-\x08\x0B-\x0C\x0E-\x1A\x1C-\x1F]/g, '');
 }
 
 /**

@@ -12,15 +12,6 @@ import { EventEmitter } from 'events';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../shared/maestro-lib/parsers/error-patterns', () => ({
 	getErrorPatterns: vi.fn(() => ({})),
 	matchErrorPattern: vi.fn(() => null),
@@ -42,10 +33,6 @@ vi.mock('../../../../shared/maestro-lib/parsers/usage-aggregator', () => ({
 
 vi.mock('../../../../main/process-manager/utils/imageUtils', () => ({
 	cleanupTempFiles: vi.fn(),
-}));
-
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
 }));
 
 // SSH config resolution: real getters require initialized stores, which don't
@@ -80,7 +67,7 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 
 import { ExitHandler } from '../../../../main/process-manager/handlers/ExitHandler';
 import { StdoutHandler } from '../../../../main/process-manager/handlers/StdoutHandler';
-import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../../shared/maestro-lib/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
 import {
 	nextSpawnGeneration,
@@ -2206,6 +2193,51 @@ describe('ExitHandler', () => {
 
 			expect(receivedArgs).toEqual(['unknown-session', 0]);
 			expect(receivedArgs[3]).toBeUndefined();
+		});
+
+		it('emits an output-limit error instead of raw truncated JSON when batch jsonBuffer overflows', async () => {
+			const proc = createMockProcess({
+				toolType: 'claude-code',
+				isBatchMode: true,
+				isStreamJsonMode: false,
+				jsonBuffer: '{"result":"truncated raw json without closing brace',
+			});
+			Object.assign(proc, {
+				jsonBufferOverflow: true,
+				jsonBufferOverflowLimit: 32 * 1024 * 1024,
+			});
+			processes.set('test-session', proc);
+
+			const dataEvents: string[] = [];
+			const errors: Array<[string, Record<string, unknown>]> = [];
+			let receivedSettlement: TurnSettlement | undefined;
+
+			emitter.on('data', (_sid: string, data: string) => dataEvents.push(data));
+			emitter.on('agent-error', (sid: string, err: Record<string, unknown>) =>
+				errors.push([sid, err])
+			);
+			emitter.on(
+				'exit',
+				(_sid: string, _code: number, _signal?: string, settlement?: TurnSettlement) => {
+					receivedSettlement = settlement;
+				}
+			);
+
+			await exitHandler.handleExit('test-session', 0);
+
+			expect(dataEvents).toEqual([]);
+			expect(errors).toHaveLength(1);
+			expect(errors[0][1]).toMatchObject({
+				type: 'unknown',
+				recoverable: true,
+				agentId: 'claude-code',
+				sessionId: 'test-session',
+			});
+			expect(String(errors[0][1].message)).toContain('32 MB');
+			expect(receivedSettlement).toEqual({
+				outcome: 'crashed',
+				answerCaptured: false,
+			});
 		});
 	});
 });

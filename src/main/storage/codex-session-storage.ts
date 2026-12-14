@@ -29,8 +29,6 @@ import type { ClaudeSessionOriginsData } from '../stores/types';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { isExpectedSessionReadError } from '../utils/session-read-errors';
-import { getAppUserDataDir } from '../utils/app-user-data';
-import { readFileRemote, readDirRemote, statRemote } from '../utils/remote-fs';
 import type {
 	AgentSessionInfo,
 	SessionMessagesResult,
@@ -41,53 +39,50 @@ import type { DeleteMessagePairResult } from '../agents';
 import { MESSAGE_NOT_IN_TRANSCRIPT } from '../agents/session-storage';
 import type { SessionListObserver, SkippedSessionFile } from '../agents/session-storage';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
-import { BaseSessionStorage, MessagePageCollector } from './base-session-storage';
-import type { SearchableMessage } from './base-session-storage';
-import { readFirstJsonlLine } from '../utils/jsonl-stream';
+import {
+	BaseSessionStorage,
+	MessagePageCollector,
+	isPathUnderProject,
+	type SearchableMessage,
+} from './base-session-storage';
+import { createStorageFs } from './storage-fs';
+import { fileFingerprint, getSessionInfoCache, type SessionFileRef } from './session-info-cache';
+import { listFilesWithStatsRemote, readFileFirstLineRemote } from '../utils/remote-fs';
+import {
+	isZstdTranscript,
+	readFirstJsonlLine,
+	readTranscriptText,
+	transcriptFileStem,
+	uniqueTranscriptFiles,
+} from '../utils/jsonl-stream';
+import {
+	LOCAL_SESSION_READ_CONCURRENCY,
+	REMOTE_SESSION_READ_CONCURRENCY,
+	mapWithConcurrency,
+} from '../utils/concurrency';
 import { forEachLocalTranscriptLine, readRemoteTranscript } from './transcript-read';
-import { CodexTokenCounts } from '../../shared/codexTokenUsage';
 import { runTranscriptParse } from '../transcript-parse/transcript-parse-pool';
 import {
-	CODEX_FIRST_MESSAGE_PREVIEW_LENGTH,
-	extractCwdFromText,
+	codexSessionInfoFold,
 	extractTextFromContent,
-	isSystemContextMessage,
-	normalizeProjectPath,
 	type CodexMessageContent,
 	type CodexSessionMetadata,
 } from '../transcript-parse/codex-session-info';
 
 const LOG_CONTEXT = '[CodexSessionStorage]';
 const MAX_SESSION_FILE_SIZE = 100 * 1024 * 1024; // 100 MB
+const MAX_SESSION_FILE_PATH_CACHE = 512;
+const FALLBACK_HEADER_LINE_MAX_BYTES = 64 * 1024; // 64 KB
+const REMOTE_ROLLOUT_PATH_PATTERN = /^\d{4}\/\d{2}\/\d{2}\/[^/]+\.jsonl$/;
 
 /**
  * Get Codex sessions base directory (platform-specific)
  * - Linux/macOS: ~/.codex/sessions
  * - Windows: %USERPROFILE%\.codex\sessions (Codex uses dotfile convention on all platforms)
- *
- * `accountDir` is the `CODEX_HOME` an agent was pointed at, not the `sessions`
- * subdir. It is a parameter rather than a module const because Maestro sets
- * `CODEX_HOME` per agent in `customEnvVars`, never in its own environment: the
- * value this process would read is never the value an agent's process received.
  */
 function getCodexSessionsDir(accountDir?: string): string {
-	// Codex CLI uses ~/.codex on all platforms (including Windows)
 	return path.join(accountDir || path.join(os.homedir(), '.codex'), 'sessions');
 }
-
-// Bumped to 4: Codex's `total_token_usage` is a running session total and was
-// being summed per event, so cached entries hold inflated token counts. Entries
-// are reused whenever `fileMtimeMs` still covers the file, which a parsing fix
-// does not change, so the old numbers would be served until a session is touched.
-//
-// Bumped to 5: pruning is now scoped to the account dir that was walked, so
-// entries left behind by an account dir that no longer exists are unreachable.
-// One clean slate here retires the ones that predate the scoped prune.
-//
-// Bumped to 6: sessions carry per-call token speed buckets (`speed`), which
-// cached entries lack and the fingerprint cannot ask for.
-const CODEX_SESSION_CACHE_VERSION = 6;
-const CODEX_SESSION_CACHE_FILENAME = 'codex-sessions-cache.json';
 
 /**
  * Tool use entry shape used when building SessionMessage.toolUse arrays.
@@ -106,33 +101,21 @@ interface CodexToolUseEntry {
 
 /**
  * Extract the session ID (UUID) from a Codex session filename
- * Format: rollout-TIMESTAMP-UUID.jsonl
+ * Format: rollout-TIMESTAMP-UUID.jsonl, or rollout-TIMESTAMP-UUID.jsonl.zst once
+ * Codex compressed it (the same session, so the same ID).
  */
 function extractSessionIdFromFilename(filename: string): string | null {
 	// Match pattern: rollout-YYYYMMDD_HHMMSS_MMM-UUID.jsonl or similar
-	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl$/i);
+	const match = filename.match(/rollout-[\d_]+-([a-f0-9-]+)\.jsonl(?:\.zst)?$/i);
 	if (match) {
 		return match[1];
 	}
 	// Fallback: use filename without extension
-	return filename.replace('.jsonl', '');
-}
-
-function isSessionForProject(sessionProjectPath: string, projectPath: string): boolean {
-	const normalizedSession = normalizeProjectPath(sessionProjectPath);
-	const normalizedProject = normalizeProjectPath(projectPath);
-	if (normalizedSession === normalizedProject) {
-		return true;
-	}
-	const prefix = normalizedProject.endsWith(path.sep)
-		? normalizedProject
-		: `${normalizedProject}${path.sep}`;
-	return normalizedSession.startsWith(prefix);
+	return transcriptFileStem(filename) ?? filename;
 }
 
 /**
- * How far into a rollout its `session_meta` line is looked for. The line carries the working
- * directory and the instructions, so it is long, but a header past this is not read at all.
+ * How far into a rollout its `session_meta` line is looked for.
  */
 const ROLLOUT_HEADER_MAX_BYTES = 1024 * 1024;
 
@@ -151,57 +134,15 @@ async function readRolloutCwd(filePath: string): Promise<string | undefined> {
 
 /**
  * The oversized rollouts that belong to `projectPath`. One whose working directory could not be
- * read may belong to any project, so it counts against every one: a total is then named short
- * rather than quietly short.
+ * read may belong to any project, so it counts against every one.
  */
 function skippedForProject(
 	oversized: ReadonlyArray<{ file: SkippedSessionFile; cwd: string | undefined }>,
 	projectPath: string
 ): SkippedSessionFile[] {
 	return oversized
-		.filter(({ cwd }) => cwd === undefined || isSessionForProject(cwd, projectPath))
+		.filter(({ cwd }) => cwd === undefined || isPathUnderProject(cwd, projectPath))
 		.map(({ file }) => file);
-}
-
-interface CodexSessionCacheEntry {
-	session: AgentSessionInfo;
-	fileMtimeMs: number;
-}
-
-interface CodexSessionCache {
-	version: number;
-	lastProcessedAt: number;
-	sessions: Record<string, CodexSessionCacheEntry>;
-}
-
-function getCodexSessionCachePath(): string {
-	return path.join(getAppUserDataDir(), 'stats-cache', CODEX_SESSION_CACHE_FILENAME);
-}
-
-async function loadCodexSessionCache(): Promise<CodexSessionCache | null> {
-	try {
-		const cachePath = getCodexSessionCachePath();
-		const content = await fs.readFile(cachePath, 'utf-8');
-		const cache = JSON.parse(content) as CodexSessionCache;
-		if (cache.version !== CODEX_SESSION_CACHE_VERSION) {
-			return null;
-		}
-		return cache;
-	} catch {
-		return null;
-	}
-}
-
-async function saveCodexSessionCache(cache: CodexSessionCache): Promise<void> {
-	try {
-		const cachePath = getCodexSessionCachePath();
-		const cacheDir = path.dirname(cachePath);
-		await fs.mkdir(cacheDir, { recursive: true });
-		await fs.writeFile(cachePath, JSON.stringify(cache), 'utf-8');
-	} catch (error) {
-		void captureException(error);
-		logger.warn('Failed to save Codex session cache', LOG_CONTEXT, { error });
-	}
 }
 
 /**
@@ -262,33 +203,83 @@ async function parseSessionFile(
  */
 export class CodexSessionStorage extends BaseSessionStorage {
 	readonly agentId: ToolType = 'codex';
+	/** Bounded LRU lookup cache from `${sshId|local}\0${accountDir}\0${sessionId}` to rollout file path (filename-encoded IDs only). */
+	private readonly sessionFilePathCache = new Map<string, string>();
 
 	constructor(private readonly originsStore?: Store<ClaudeSessionOriginsData>) {
 		super();
 	}
 
-	private attachOriginInfo(sessions: AgentSessionInfo[], projectPath: string): AgentSessionInfo[] {
+	private sessionFileCacheKey(
+		sessionId: string,
+		accountDir?: string,
+		sshConfig?: SshRemoteConfig
+	): string {
+		return `${sshConfig?.id ?? 'local'}\0${accountDir ?? ''}\0${sessionId}`;
+	}
+
+	private cacheSessionFilePath(
+		sessionId: string,
+		filePath: string,
+		accountDir?: string,
+		sshConfig?: SshRemoteConfig
+	): void {
+		// Only cache bindings whose sessionId is encoded in the filename itself;
+		// legacy header-derived IDs can change if the file is rewritten in place.
+		const basename = sshConfig ? path.posix.basename(filePath) : path.basename(filePath);
+		if (extractSessionIdFromFilename(basename) !== sessionId) {
+			return;
+		}
+		const key = this.sessionFileCacheKey(sessionId, accountDir, sshConfig);
+		this.sessionFilePathCache.delete(key);
+		this.sessionFilePathCache.set(key, filePath);
+		if (this.sessionFilePathCache.size > MAX_SESSION_FILE_PATH_CACHE) {
+			const oldest = this.sessionFilePathCache.keys().next().value;
+			if (oldest !== undefined) {
+				this.sessionFilePathCache.delete(oldest);
+			}
+		}
+	}
+
+	private async lookupCachedSessionFilePath(
+		sessionId: string,
+		accountDir?: string,
+		sshConfig?: SshRemoteConfig
+	): Promise<string | null> {
+		const key = this.sessionFileCacheKey(sessionId, accountDir, sshConfig);
+		const cached = this.sessionFilePathCache.get(key);
+		if (!cached) return null;
+		try {
+			if (sshConfig) {
+				const exists = await createStorageFs(sshConfig).exists(cached);
+				if (!exists) {
+					this.sessionFilePathCache.delete(key);
+					return null;
+				}
+			} else {
+				await fs.access(cached);
+			}
+			// Refresh LRU position on verified hit
+			this.sessionFilePathCache.delete(key);
+			this.sessionFilePathCache.set(key, cached);
+			return cached;
+		} catch {
+			this.sessionFilePathCache.delete(key);
+			return null;
+		}
+	}
+
+	private attachOriginInfo(
+		sessions: AgentSessionInfo[],
+		projectPath: string,
+		preloadedOrigins?: ClaudeSessionOriginsData['origins']
+	): AgentSessionInfo[] {
 		if (!this.originsStore) return sessions;
-		const origins = this.originsStore.get('origins', {});
-		return sessions.map((session) => {
-			const record =
-				origins[projectPath]?.[session.sessionId] ??
-				origins[normalizeProjectPath(projectPath)]?.[session.sessionId] ??
-				origins[session.projectPath]?.[session.sessionId] ??
-				origins[normalizeProjectPath(session.projectPath)]?.[session.sessionId];
-			if (!record) return session;
-			const info = typeof record === 'string' ? { origin: record } : record;
-			return {
-				...session,
-				...(info.origin !== undefined ? { origin: info.origin } : {}),
-				...(typeof record === 'object' && record.sessionName !== undefined
-					? { sessionName: record.sessionName }
-					: {}),
-				...(typeof record === 'object' && record.starred !== undefined
-					? { starred: record.starred }
-					: {}),
-			};
-		});
+		return BaseSessionStorage.attachOriginsToSessions(
+			sessions,
+			preloadedOrigins ?? this.originsStore.get('origins', {}),
+			projectPath
+		);
 	}
 
 	/**
@@ -308,152 +299,63 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
-	 * Find all session files, organized by date directories
+	 * Find all session files, organized by YYYY/MM/DD date directories (local or SSH remote).
 	 */
 	private async findAllSessionFiles(
 		accountDir?: string,
-		/** Counts the folders that are there but could not be listed (their rollouts are missed). */
-		unreadable?: { dirs: number }
+		/** Counts folders that exist locally but could not be listed (their rollouts are missed). */
+		unreadable?: { dirs: number },
+		sshConfig?: SshRemoteConfig
 	): Promise<Array<{ filePath: string; filename: string }>> {
-		const sessionsDir = this.getSessionsDir(accountDir);
+		const storageFs = createStorageFs(sshConfig);
+		const sessionsDir = storageFs.isRemote
+			? this.getRemoteSessionsDir(accountDir)
+			: this.getSessionsDir(accountDir);
 		const sessionFiles: Array<{ filePath: string; filename: string }> = [];
 		const missed = (error: unknown): void => {
 			if (unreadable && (error as NodeJS.ErrnoException)?.code !== 'ENOENT') unreadable.dirs++;
 		};
 
-		// A missing root is an account with no rollouts; one that is there but cannot be listed
-		// misses all of them, and says so.
-		let years: string[];
-		try {
-			await fs.access(sessionsDir);
-			years = await fs.readdir(sessionsDir);
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException)?.code;
-			if (code !== 'ENOENT' && code !== 'ENOTDIR') missed(error);
-			return [];
-		}
-
-		// Scan YYYY directories
-		for (const year of years) {
-			if (!/^\d{4}$/.test(year)) continue;
-
-			const yearDir = path.join(sessionsDir, year);
+		if (!storageFs.isRemote) {
 			try {
-				const yearStat = await fs.stat(yearDir);
-				if (!yearStat.isDirectory()) continue;
+				await fs.access(sessionsDir);
 			} catch (error) {
-				missed(error);
-				continue;
-			}
-
-			// Scan MM directories; an unlisted year misses only its own rollouts.
-			let months: string[];
-			try {
-				months = await fs.readdir(yearDir);
-			} catch (error) {
-				missed(error);
-				continue;
-			}
-			for (const month of months) {
-				if (!/^\d{2}$/.test(month)) continue;
-
-				const monthDir = path.join(yearDir, month);
-				try {
-					const monthStat = await fs.stat(monthDir);
-					if (!monthStat.isDirectory()) continue;
-				} catch (error) {
-					missed(error);
-					continue;
-				}
-
-				// Scan DD directories; an unlisted month misses only its own rollouts.
-				let days: string[];
-				try {
-					days = await fs.readdir(monthDir);
-				} catch (error) {
-					missed(error);
-					continue;
-				}
-				for (const day of days) {
-					if (!/^\d{2}$/.test(day)) continue;
-
-					const dayDir = path.join(monthDir, day);
-					try {
-						const dayStat = await fs.stat(dayDir);
-						if (!dayStat.isDirectory()) continue;
-
-						// Find session files
-						const files = await fs.readdir(dayDir);
-						for (const file of files) {
-							if (file.endsWith('.jsonl')) {
-								sessionFiles.push({
-									filePath: path.join(dayDir, file),
-									filename: file,
-								});
-							}
-						}
-					} catch (error) {
-						missed(error);
-						continue;
-					}
-				}
+				const code = (error as NodeJS.ErrnoException)?.code;
+				if (code !== 'ENOENT' && code !== 'ENOTDIR') missed(error);
+				return [];
 			}
 		}
 
-		return sessionFiles;
-	}
+		const years = await storageFs.listDir(sessionsDir, missed);
+		if (!years) return [];
 
-	/**
-	 * Find all session files on a remote host via SSH, organized by date directories
-	 * Recursively scans the YYYY/MM/DD directory structure
-	 */
-	private async findAllSessionFilesRemote(
-		sshConfig: SshRemoteConfig,
-		accountDir?: string
-	): Promise<Array<{ filePath: string; filename: string }>> {
-		const sessionsDir = this.getRemoteSessionsDir(accountDir);
-		const sessionFiles: Array<{ filePath: string; filename: string }> = [];
-
-		// List YYYY directories
-		const yearsResult = await readDirRemote(sessionsDir, sshConfig);
-		if (!yearsResult.success || !yearsResult.data) {
-			return [];
-		}
-
-		for (const yearEntry of yearsResult.data) {
+		for (const yearEntry of years) {
 			if (!yearEntry.isDirectory || !/^\d{4}$/.test(yearEntry.name)) continue;
+			const yearDir = storageFs.pathJoin(sessionsDir, yearEntry.name);
+			const months = await storageFs.listDir(yearDir, missed);
+			if (!months) continue;
 
-			const yearDir = `${sessionsDir}/${yearEntry.name}`;
-
-			// List MM directories
-			const monthsResult = await readDirRemote(yearDir, sshConfig);
-			if (!monthsResult.success || !monthsResult.data) continue;
-
-			for (const monthEntry of monthsResult.data) {
+			for (const monthEntry of months) {
 				if (!monthEntry.isDirectory || !/^\d{2}$/.test(monthEntry.name)) continue;
+				const monthDir = storageFs.pathJoin(yearDir, monthEntry.name);
+				const days = await storageFs.listDir(monthDir, missed);
+				if (!days) continue;
 
-				const monthDir = `${yearDir}/${monthEntry.name}`;
-
-				// List DD directories
-				const daysResult = await readDirRemote(monthDir, sshConfig);
-				if (!daysResult.success || !daysResult.data) continue;
-
-				for (const dayEntry of daysResult.data) {
+				for (const dayEntry of days) {
 					if (!dayEntry.isDirectory || !/^\d{2}$/.test(dayEntry.name)) continue;
+					const dayDir = storageFs.pathJoin(monthDir, dayEntry.name);
+					const files = await storageFs.listDir(dayDir, missed);
+					if (!files) continue;
 
-					const dayDir = `${monthDir}/${dayEntry.name}`;
-
-					// List session files
-					const filesResult = await readDirRemote(dayDir, sshConfig);
-					if (!filesResult.success || !filesResult.data) continue;
-
-					for (const fileEntry of filesResult.data) {
-						if (!fileEntry.isDirectory && fileEntry.name.endsWith('.jsonl')) {
-							sessionFiles.push({
-								filePath: `${dayDir}/${fileEntry.name}`,
-								filename: fileEntry.name,
-							});
-						}
+					// Plain rollouts, and locally the ones Codex compressed (`.jsonl.zst`),
+					// one per rollout. A remote one is read as text over SSH, so only
+					// its plain rollouts are listed.
+					const names = files.filter((entry) => !entry.isDirectory).map((entry) => entry.name);
+					const rollouts = storageFs.isRemote
+						? names.filter((name) => name.endsWith('.jsonl'))
+						: uniqueTranscriptFiles(names);
+					for (const name of rollouts) {
+						sessionFiles.push({ filePath: storageFs.pathJoin(dayDir, name), filename: name });
 					}
 				}
 			}
@@ -463,7 +365,8 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
-	 * Parse a session file and extract metadata from remote via SSH
+	 * Parse a session file and extract metadata from remote via SSH using the
+	 * canonical `codexSessionInfoFold`.
 	 */
 	private async parseSessionFileRemote(
 		filePath: string,
@@ -480,177 +383,17 @@ export class CodexSessionStorage extends BaseSessionStorage {
 				return null;
 			}
 
-			const result = await readFileRemote(filePath, sshConfig);
-			if (!result.success || !result.data) {
-				logger.error(
-					`Failed to read remote Codex session file: ${filePath} - ${result.error}`,
-					LOG_CONTEXT
-				);
+			const content = await createStorageFs(sshConfig).readFile(filePath);
+			if (!content) {
+				logger.error(`Failed to read remote Codex session file: ${filePath}`, LOG_CONTEXT);
 				return null;
 			}
 
-			const content = result.data;
-			const lines = content.split('\n').filter((l) => l.trim());
-
-			if (lines.length === 0) {
-				return null;
+			const fold = codexSessionInfoFold(sessionId, stats);
+			for (const line of content.split('\n')) {
+				if (line.trim()) fold.line(line);
 			}
-
-			// Parse first line as metadata
-			let metadata: CodexSessionMetadata | null = null;
-			let timestamp = new Date(stats.mtimeMs).toISOString();
-			let sessionProjectPath: string | null = null;
-
-			try {
-				const firstLine = JSON.parse(lines[0]);
-				// New format: { type: 'session_meta', payload: { id, cwd, timestamp, ... } }
-				if (firstLine.type === 'session_meta' && firstLine.payload) {
-					metadata = firstLine as CodexSessionMetadata;
-					timestamp = firstLine.payload.timestamp || firstLine.timestamp || timestamp;
-					if (firstLine.payload.cwd) {
-						sessionProjectPath = firstLine.payload.cwd;
-					}
-				}
-				// Legacy format: { id, timestamp, ... } at top level
-				else if (firstLine.id && firstLine.timestamp) {
-					metadata = firstLine as CodexSessionMetadata;
-					timestamp = firstLine.timestamp || timestamp;
-				}
-			} catch {
-				// First line may not be metadata, continue parsing
-			}
-
-			// Count messages and find first assistant response (preferred) or user message (fallback)
-			let firstAssistantMessage = '';
-			let firstUserMessage = '';
-			let userMessageCount = 0;
-			let assistantMessageCount = 0;
-			const tokenCounts = new CodexTokenCounts();
-			let firstTimestamp = timestamp;
-			let lastTimestamp = timestamp;
-
-			for (let i = 0; i < lines.length; i++) {
-				try {
-					const entry = JSON.parse(lines[i]);
-
-					// Handle turn.completed for usage stats (already per-turn)
-					if (entry.type === 'turn.completed' && entry.usage) {
-						tokenCounts.addTurn(entry.usage);
-					}
-
-					// Handle Codex "event_msg" usage stats
-					if (entry.type === 'event_msg' && entry.payload?.type === 'token_count') {
-						tokenCounts.addTokenCountEvent(entry.payload.info);
-					}
-
-					// Handle message entries (legacy format)
-					if (entry.type === 'message') {
-						if (entry.role === 'user') {
-							userMessageCount++;
-							if (entry.content) {
-								const text = extractTextFromContent(entry.content);
-								if (!firstUserMessage && text.trim() && !isSystemContextMessage(text)) {
-									firstUserMessage = text;
-								}
-								if (!sessionProjectPath) {
-									const cwd = extractCwdFromText(text);
-									if (cwd) {
-										sessionProjectPath = cwd;
-									}
-								}
-							}
-						} else if (entry.role === 'assistant') {
-							assistantMessageCount++;
-							if (!firstAssistantMessage && entry.content) {
-								const text = extractTextFromContent(entry.content);
-								if (text.trim()) {
-									firstAssistantMessage = text;
-								}
-							}
-						}
-					}
-
-					// Handle response_item entries (current Codex format)
-					if (entry.type === 'response_item' && entry.payload?.type === 'message') {
-						if (entry.payload.role === 'user') {
-							userMessageCount++;
-							if (entry.payload.content) {
-								const text = extractTextFromContent(entry.payload.content);
-								if (!firstUserMessage && text.trim() && !isSystemContextMessage(text)) {
-									firstUserMessage = text;
-								}
-								if (!sessionProjectPath) {
-									const cwd = extractCwdFromText(text);
-									if (cwd) {
-										sessionProjectPath = cwd;
-									}
-								}
-							}
-						} else if (entry.payload.role === 'assistant') {
-							assistantMessageCount++;
-							if (!firstAssistantMessage && entry.payload.content) {
-								const text = extractTextFromContent(entry.payload.content);
-								if (text.trim()) {
-									firstAssistantMessage = text;
-								}
-							}
-						}
-					}
-
-					// Handle item.completed for agent messages
-					if (entry.type === 'item.completed' && entry.item) {
-						if (entry.item.type === 'agent_message') {
-							assistantMessageCount++;
-							if (!firstAssistantMessage && entry.item.text) {
-								firstAssistantMessage = entry.item.text;
-							}
-						}
-					}
-
-					// Track timestamps for duration
-					if (entry.timestamp) {
-						const entryTime = new Date(entry.timestamp).getTime();
-						const firstTime = new Date(firstTimestamp).getTime();
-						const lastTime = new Date(lastTimestamp).getTime();
-
-						if (entryTime < firstTime) {
-							firstTimestamp = entry.timestamp;
-						}
-						if (entryTime > lastTime) {
-							lastTimestamp = entry.timestamp;
-						}
-					}
-				} catch {
-					// Skip malformed lines
-				}
-			}
-
-			// Use assistant response as preview if available, otherwise fall back to user message
-			const previewMessage = firstAssistantMessage || firstUserMessage;
-
-			const messageCount = userMessageCount + assistantMessageCount;
-
-			const startTime = new Date(firstTimestamp).getTime();
-			const endTime = new Date(lastTimestamp).getTime();
-			const durationSeconds = Math.max(0, Math.floor((endTime - startTime) / 1000));
-
-			// Extract session ID from metadata (new format uses payload.id, legacy uses id)
-			const metadataSessionId = metadata?.payload?.id || metadata?.id || sessionId;
-
-			return {
-				sessionId: metadataSessionId,
-				projectPath: sessionProjectPath ? normalizeProjectPath(sessionProjectPath) : '',
-				timestamp: firstTimestamp,
-				modifiedAt: new Date(stats.mtimeMs).toISOString(),
-				firstMessage: previewMessage.slice(0, CODEX_FIRST_MESSAGE_PREVIEW_LENGTH),
-				messageCount,
-				sizeBytes: stats.size,
-				inputTokens: tokenCounts.inputTokens,
-				outputTokens: tokenCounts.outputTokens,
-				cacheReadTokens: tokenCounts.cachedTokens,
-				cacheCreationTokens: 0,
-				durationSeconds,
-			};
+			return fold.finish();
 		} catch (error) {
 			logger.error(`Error reading remote Codex session file: ${filePath}`, LOG_CONTEXT, error);
 			captureException(error, { operation: 'codexStorage:readRemoteSessionFile', filePath });
@@ -660,124 +403,97 @@ export class CodexSessionStorage extends BaseSessionStorage {
 
 	/**
 	 * Every local session of one account that has a working directory, newest
-	 * first: one walk of its rollouts, served from the parse cache where a file
+	 * first: one walk of its rollouts, served from `SessionInfoCache` where a file
 	 * is unchanged. Callers filter by project.
 	 */
 	private async scanLocalSessions(accountDir?: string): Promise<{
 		sessions: AgentSessionInfo[];
 		fileCount: number;
-		/**
-		 * Rollouts left out (past the size cap, or unreadable), with the working directory their first
-		 * line names when it can be read.
-		 */
 		oversized: Array<{ file: SkippedSessionFile; cwd: string | undefined }>;
 	}> {
 		const sessionsDir = this.getSessionsDir(accountDir);
 		const unreadableDirs = { dirs: 0 };
 		const allSessionFiles = await this.findAllSessionFiles(accountDir, unreadableDirs);
 
-		const cache = (await loadCodexSessionCache()) || {
-			version: CODEX_SESSION_CACHE_VERSION,
-			lastProcessedAt: 0,
-			sessions: {},
-		};
-
-		const sessions: AgentSessionInfo[] = [];
 		const oversized: Array<{ file: SkippedSessionFile; cwd: string | undefined }> = [];
-		const currentFilePaths = new Set<string>();
-		let cacheUpdated = false;
+		const refs: SessionFileRef[] = [];
+		const fileMetaByKey = new Map<
+			string,
+			{ filePath: string; filename: string; size: number; mtimeMs: number }
+		>();
 
-		for (const { filePath, filename } of allSessionFiles) {
-			currentFilePaths.add(filePath);
-			let stats: { size: number; mtimeMs: number };
-
-			try {
-				const fileStat = await fs.stat(filePath);
-				if (fileStat.size === 0) continue;
-				stats = { size: fileStat.size, mtimeMs: fileStat.mtimeMs };
-				if (stats.size > MAX_SESSION_FILE_SIZE) {
-					// Never parsed (`parseSessionFile`), so its usage is missing from every
-					// total. Its first line names its working directory, so the listing can
-					// say which project is short.
-					oversized.push({
-						file: { sizeBytes: stats.size, reason: 'too-large' },
-						cwd: await readRolloutCwd(filePath),
+		await mapWithConcurrency(
+			allSessionFiles,
+			LOCAL_SESSION_READ_CONCURRENCY,
+			async ({ filePath, filename }) => {
+				try {
+					const fileStat = await fs.stat(filePath);
+					if (fileStat.size === 0) return;
+					const fileSessionId = extractSessionIdFromFilename(filename);
+					if (fileSessionId) {
+						this.cacheSessionFilePath(fileSessionId, filePath, accountDir);
+					}
+					const stats = { size: fileStat.size, mtimeMs: fileStat.mtimeMs };
+					if (stats.size > MAX_SESSION_FILE_SIZE) {
+						// Never parsed or served from cache; report against the project its header names.
+						oversized.push({
+							file: { sizeBytes: stats.size, reason: 'too-large' },
+							cwd: await readRolloutCwd(filePath),
+						});
+						return;
+					}
+					refs.push({
+						key: filePath,
+						fingerprint: fileFingerprint(stats.size, stats.mtimeMs),
+						sizeBytes: stats.size,
 					});
-					// Left out whole: an older cached reading of the same path is not served either.
-					continue;
+					fileMetaByKey.set(filePath, { filePath, filename, ...stats });
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+						oversized.push({ file: { sizeBytes: 0, reason: 'unreadable' }, cwd: undefined });
+					}
+					if (isExpectedSessionReadError(error)) {
+						logger.warn(`Could not stat Codex session file: ${filename}`, LOG_CONTEXT, error);
+						return;
+					}
+					logger.error(`Error stating Codex session file: ${filename}`, LOG_CONTEXT, error);
+					captureException(error, { operation: 'codexStorage:statSessionFile', filename });
 				}
-			} catch (error) {
-				// Listed but not stattable: its usage is missing, and its project unknown.
-				if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
-					oversized.push({ file: { sizeBytes: 0, reason: 'unreadable' }, cwd: undefined });
+			}
+		);
+
+		const resolved = await getSessionInfoCache('codex').resolve(
+			sessionsDir,
+			refs,
+			async (ref) => {
+				const meta = fileMetaByKey.get(ref.key);
+				if (!meta) return null;
+				const sessionId = extractSessionIdFromFilename(meta.filename) || meta.filename;
+				let unreadableFile = false;
+				const session = await parseSessionFile(
+					meta.filePath,
+					sessionId,
+					{ size: meta.size, mtimeMs: meta.mtimeMs },
+					() => {
+						unreadableFile = true;
+					}
+				);
+				if (unreadableFile) {
+					oversized.push({
+						file: { sizeBytes: meta.size, reason: 'unreadable' },
+						cwd: await readRolloutCwd(meta.filePath),
+					});
 				}
-				if (isExpectedSessionReadError(error)) {
-					logger.warn(`Could not stat Codex session file: ${filename}`, LOG_CONTEXT, error);
-					continue;
-				}
-				logger.error(`Error stating Codex session file: ${filename}`, LOG_CONTEXT, error);
-				captureException(error, { operation: 'codexStorage:statSessionFile', filename });
-				continue;
-			}
+				return session;
+			},
+			// A walk that could not list a folder did not see its rollouts: keep their entries.
+			{ prune: unreadableDirs.dirs === 0 && oversized.length === 0 }
+		);
 
-			const cached = cache.sessions[filePath];
-			if (cached && cached.fileMtimeMs >= stats.mtimeMs) {
-				if (cached.session.projectPath) sessions.push(cached.session);
-				continue;
-			}
+		const sessions = BaseSessionStorage.sortSessionsByModifiedDesc(
+			resolved.filter((session) => Boolean(session.projectPath))
+		);
 
-			const sessionId = extractSessionIdFromFilename(filename) || filename;
-			let unreadableFile = false;
-			const session = await parseSessionFile(
-				filePath,
-				sessionId,
-				{ size: stats.size, mtimeMs: stats.mtimeMs },
-				() => {
-					unreadableFile = true;
-				}
-			);
-			if (unreadableFile) {
-				oversized.push({
-					file: { sizeBytes: stats.size, reason: 'unreadable' },
-					cwd: await readRolloutCwd(filePath),
-				});
-			}
-
-			if (session) {
-				cache.sessions[filePath] = { session, fileMtimeMs: stats.mtimeMs };
-				cacheUpdated = true;
-				if (session.projectPath) sessions.push(session);
-			}
-		}
-
-		// Prune only entries under the account we just walked. Cache keys are
-		// absolute rollout paths, so two accounts never collide, but a blind
-		// prune would delete the OTHER account's entries on every pass: with
-		// multiple accounts the two calls would take turns evicting each other
-		// and every dashboard refresh would reparse every transcript.
-		// Entries under an account dir the user has since deleted are no longer
-		// reachable by any prefix, so they survive until the cache version is
-		// bumped. They are a handful of stale records, not stale numbers: every
-		// session served to a caller comes from the account it just walked.
-		// A walk that could not list a folder did not see its rollouts: keep their entries.
-		const accountPrefix = sessionsDir.endsWith(path.sep)
-			? sessionsDir
-			: `${sessionsDir}${path.sep}`;
-		for (const cachedPath of unreadableDirs.dirs > 0 ? [] : Object.keys(cache.sessions)) {
-			if (!cachedPath.startsWith(accountPrefix)) continue;
-			if (!currentFilePaths.has(cachedPath)) {
-				delete cache.sessions[cachedPath];
-				cacheUpdated = true;
-			}
-		}
-
-		if (cacheUpdated) {
-			cache.lastProcessedAt = Date.now();
-			await saveCodexSessionCache(cache);
-		}
-
-		// Sort by modified date (newest first)
-		sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
 		// A date folder that could not be listed may hold rollouts of any project.
 		for (let i = 0; i < unreadableDirs.dirs; i++) {
 			oversized.push({ file: { sizeBytes: 0, reason: 'unreadable' }, cwd: undefined });
@@ -787,9 +503,7 @@ export class CodexSessionStorage extends BaseSessionStorage {
 
 	/**
 	 * The local sessions of several projects of one account, from ONE walk of
-	 * its rollouts (`listSessions` walks them all for every project). Each
-	 * project gets what `listSessions(projectPath, undefined, accountDir)` would
-	 * return for it.
+	 * its rollouts.
 	 */
 	async listSessionsForProjects(
 		projectPaths: readonly string[],
@@ -797,24 +511,22 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		observer?: { onSkippedFile?(projectPath: string, file: SkippedSessionFile): void }
 	): Promise<Map<string, AgentSessionInfo[]>> {
 		const { sessions: all, oversized } = await this.scanLocalSessions(accountDir);
+		const preloadedOrigins = this.originsStore ? this.originsStore.get('origins', {}) : undefined;
 		const byProject = new Map<string, AgentSessionInfo[]>();
 		for (const projectPath of projectPaths) {
 			for (const skipped of skippedForProject(oversized, projectPath)) {
 				observer?.onSkippedFile?.(projectPath, skipped);
 			}
 			const sessions = all.filter(
-				(session) => session.projectPath && isSessionForProject(session.projectPath, projectPath)
+				(session) => session.projectPath && isPathUnderProject(session.projectPath, projectPath)
 			);
-			byProject.set(projectPath, this.attachOriginInfo(sessions, projectPath));
+			byProject.set(projectPath, this.attachOriginInfo(sessions, projectPath, preloadedOrigins));
 		}
 		return byProject;
 	}
 
 	/**
 	 * List sessions for a project.
-	 *
-	 * `accountDir` selects which `CODEX_HOME` account's rollouts to read;
-	 * undefined reads the default account. See {@link AgentSessionStorage}.
 	 */
 	async listSessions(
 		projectPath: string,
@@ -822,7 +534,6 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		accountDir?: string,
 		observer?: SessionListObserver
 	): Promise<AgentSessionInfo[]> {
-		// Use SSH remote access if config provided
 		if (sshConfig) {
 			return this.listSessionsRemote(projectPath, sshConfig, accountDir);
 		}
@@ -831,7 +542,7 @@ export class CodexSessionStorage extends BaseSessionStorage {
 			observer?.onSkippedFile?.(skipped);
 		}
 		const sessions = all.filter(
-			(session) => session.projectPath && isSessionForProject(session.projectPath, projectPath)
+			(session) => session.projectPath && isPathUnderProject(session.projectPath, projectPath)
 		);
 
 		if (fileCount === 0) {
@@ -847,45 +558,104 @@ export class CodexSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
-	 * List sessions from remote host via SSH
+	 * Enumerate all remote Codex rollout files and their `(size, mtime)` in ONE
+	 * SSH call instead of a 4-level `YYYY/MM/DD` `readDirRemote` tree walk + N
+	 * per-file `statRemote` calls.
+	 */
+	private async findAllRemoteSessionFilesWithStats(
+		accountDir: string | undefined,
+		sshConfig: SshRemoteConfig
+	): Promise<Array<{ filePath: string; filename: string; size: number; mtimeMs: number }>> {
+		const sessionsDir = this.getRemoteSessionsDir(accountDir);
+		const listed = await listFilesWithStatsRemote(sessionsDir, [], sshConfig);
+		if (!listed.success || !listed.data) {
+			return [];
+		}
+
+		const results: Array<{ filePath: string; filename: string; size: number; mtimeMs: number }> =
+			[];
+		for (const entry of listed.data) {
+			if (!REMOTE_ROLLOUT_PATH_PATTERN.test(entry.path)) continue;
+			const filePath = `${sessionsDir}/${entry.path}`;
+			const filename = path.posix.basename(entry.path);
+			const fileSessionId = extractSessionIdFromFilename(filename);
+			if (fileSessionId) {
+				this.cacheSessionFilePath(fileSessionId, filePath, accountDir, sshConfig);
+			}
+			results.push({
+				filePath,
+				filename,
+				size: entry.size,
+				mtimeMs: entry.mtime,
+			});
+		}
+		return results;
+	}
+
+	/**
+	 * List sessions from remote host via SSH using one `listFilesWithStatsRemote`
+	 * enumeration and `SessionInfoCache` so unchanged rollouts are never re-read.
 	 */
 	private async listSessionsRemote(
 		projectPath: string,
 		sshConfig: SshRemoteConfig,
 		accountDir?: string
 	): Promise<AgentSessionInfo[]> {
-		const allSessionFiles = await this.findAllSessionFilesRemote(sshConfig, accountDir);
+		const sessionsDir = this.getRemoteSessionsDir(accountDir);
+		const scopeKey = `ssh:${sshConfig.id}:${sessionsDir}`;
+		const allSessionFiles = await this.findAllRemoteSessionFilesWithStats(accountDir, sshConfig);
 
 		if (allSessionFiles.length === 0) {
+			await getSessionInfoCache('codex').resolve(scopeKey, [], async () => null, { prune: true });
 			logger.info(`No Codex sessions found on remote`, LOG_CONTEXT);
 			return [];
 		}
 
-		const sessions: AgentSessionInfo[] = [];
-
-		for (const { filePath, filename } of allSessionFiles) {
-			// Get file stats via SSH
-			const statResult = await statRemote(filePath, sshConfig);
-			if (!statResult.success || !statResult.data) {
-				logger.error(`Error stating remote Codex session file: ${filename}`, LOG_CONTEXT);
+		const refs: SessionFileRef[] = [];
+		const fileMetaByKey = new Map<
+			string,
+			{ filePath: string; filename: string; size: number; mtimeMs: number }
+		>();
+		for (const file of allSessionFiles) {
+			if (file.size === 0) continue;
+			if (file.size > MAX_SESSION_FILE_SIZE) {
+				logger.warn('Skipping oversized remote Codex session file', LOG_CONTEXT, {
+					filePath: file.filePath,
+					size: file.size,
+				});
 				continue;
 			}
-
-			const stats = { size: statResult.data.size, mtimeMs: statResult.data.mtime };
-			if (stats.size === 0) continue;
-
-			const sessionId = extractSessionIdFromFilename(filename) || filename;
-			const session = await this.parseSessionFileRemote(filePath, sessionId, stats, sshConfig);
-
-			if (session) {
-				if (session.projectPath && isSessionForProject(session.projectPath, projectPath)) {
-					sessions.push(session);
-				}
-			}
+			refs.push({
+				key: file.filePath,
+				fingerprint: fileFingerprint(file.size, file.mtimeMs),
+				sizeBytes: file.size,
+			});
+			fileMetaByKey.set(file.filePath, file);
 		}
 
-		// Sort by modified date (newest first)
-		sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+		const resolved = await getSessionInfoCache('codex').resolve(
+			scopeKey,
+			refs,
+			async (ref) => {
+				const meta = fileMetaByKey.get(ref.key);
+				if (!meta) return null;
+				const sessionId = extractSessionIdFromFilename(meta.filename) || meta.filename;
+				return this.parseSessionFileRemote(
+					meta.filePath,
+					sessionId,
+					{ size: meta.size, mtimeMs: meta.mtimeMs },
+					sshConfig
+				);
+			},
+			{ prune: true, concurrency: REMOTE_SESSION_READ_CONCURRENCY }
+		);
+
+		const sessions = BaseSessionStorage.sortSessionsByModifiedDesc(
+			resolved.filter(
+				(session) =>
+					Boolean(session.projectPath) && isPathUnderProject(session.projectPath, projectPath)
+			)
+		);
 
 		logger.info(
 			`Found ${sessions.length} Codex sessions for project: ${projectPath} (remote via SSH)`,
@@ -1077,14 +847,11 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		};
 
 		if (sshConfig) {
-			// For SSH, find the session file remotely
-			const sessionFilePath = await this.findSessionFileRemote(sessionId, sshConfig);
+			const sessionFilePath = await this.findSessionFile(sessionId, undefined, sshConfig);
 			if (!sessionFilePath) {
 				logger.warn(`Codex session file not found on remote: ${sessionId}`, LOG_CONTEXT);
 				return { messages: [], total: 0, hasMore: false };
 			}
-			// A transcript that does not exist is an empty conversation; one that exists and cannot be
-			// read rejects, in every mode (see transcript-read.ts).
 			const content = await readRemoteTranscript(sessionFilePath, sshConfig);
 			for (const line of (content ?? '').split('\n')) {
 				if (line.trim()) collect(line);
@@ -1116,23 +883,14 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		_projectPath: string,
 		sshConfig?: SshRemoteConfig
 	): Promise<SearchableMessage[]> {
-		let content: string;
-
-		try {
-			if (sshConfig) {
-				const sessionFilePath = await this.findSessionFileRemote(sessionId, sshConfig);
-				if (!sessionFilePath) return [];
-				const result = await readFileRemote(sessionFilePath, sshConfig);
-				if (!result.success || !result.data) return [];
-				content = result.data;
-			} else {
-				const sessionFilePath = await this.findSessionFile(sessionId);
-				if (!sessionFilePath) return [];
-				content = await fs.readFile(sessionFilePath, 'utf-8');
-			}
-		} catch {
-			return [];
-		}
+		const storageFs = createStorageFs(sshConfig);
+		const sessionFilePath = await this.findSessionFile(sessionId, undefined, sshConfig);
+		if (!sessionFilePath) return [];
+		// A local rollout Codex compressed (`.jsonl.zst`) is read decompressed.
+		const content = storageFs.isRemote
+			? await storageFs.readFile(sessionFilePath)
+			: await readTranscriptText(sessionFilePath).catch(() => null);
+		if (!content) return [];
 
 		const searchableMessages: SearchableMessage[] = [];
 
@@ -1143,19 +901,16 @@ export class CodexSessionStorage extends BaseSessionStorage {
 				let textContent = '';
 				let role: 'user' | 'assistant' | null = null;
 
-				// Handle message entries (legacy format)
 				if (entry.type === 'message') {
 					role = entry.role;
 					textContent = extractTextFromContent(entry.content);
 				}
 
-				// Handle response_item messages (current Codex format)
 				if (entry.type === 'response_item' && entry.payload?.type === 'message') {
 					role = entry.payload.role;
 					textContent = extractTextFromContent(entry.payload.content);
 				}
 
-				// Handle item.completed agent_message
 				if (entry.type === 'item.completed' && entry.item?.type === 'agent_message') {
 					role = 'assistant';
 					textContent = entry.item.text || '';
@@ -1178,69 +933,57 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		_sshConfig?: SshRemoteConfig
 	): string | null {
 		// Synchronous version - returns null since we need async file search
-		// Use findSessionFile for async access
-		// Note: For SSH, would need to use findSessionFileRemote which is async
 		return null;
 	}
 
 	/**
-	 * Find the file path for a session by ID (async)
+	 * Find the file path for a session by ID (local or SSH remote).
 	 */
-	async findSessionFile(sessionId: string, accountDir?: string): Promise<string | null> {
-		const allFiles = await this.findAllSessionFiles(accountDir);
+	async findSessionFile(
+		sessionId: string,
+		accountDir?: string,
+		sshConfig?: SshRemoteConfig
+	): Promise<string | null> {
+		const cached = await this.lookupCachedSessionFilePath(sessionId, accountDir, sshConfig);
+		if (cached) return cached;
+
+		const allFiles = sshConfig
+			? await this.findAllRemoteSessionFilesWithStats(accountDir, sshConfig)
+			: await this.findAllSessionFiles(accountDir, undefined);
 
 		for (const { filePath, filename } of allFiles) {
 			const fileSessionId = extractSessionIdFromFilename(filename);
+			if (fileSessionId) {
+				this.cacheSessionFilePath(fileSessionId, filePath, accountDir, sshConfig);
+			}
 			if (fileSessionId === sessionId) {
 				return filePath;
 			}
+		}
 
-			// Also check by reading first line for session ID. Only that line: this
-			// runs for every rollout until the match, and a rollout can be hundreds
-			// of MB (#1862).
+		// Fallback: only after checking all filename IDs, inspect the first line
+		// (capped at 64 KB) for legacy files whose metadata session ID differs
+		// from the filename stem.
+		for (const { filePath } of allFiles) {
 			try {
-				const firstLine = await readFirstJsonlLine(filePath);
+				let firstLine: string | null | undefined;
+				if (sshConfig) {
+					const headerResult = await readFileFirstLineRemote(
+						filePath,
+						sshConfig,
+						FALLBACK_HEADER_LINE_MAX_BYTES
+					);
+					firstLine = headerResult.success ? headerResult.data : null;
+				} else {
+					firstLine = await readFirstJsonlLine(filePath, {
+						maxBytes: FALLBACK_HEADER_LINE_MAX_BYTES,
+					});
+				}
 				if (firstLine) {
 					const metadata = JSON.parse(firstLine) as CodexSessionMetadata;
 					const metadataId = metadata?.payload?.id || metadata.id;
 					if (metadataId === sessionId) {
 						return filePath;
-					}
-				}
-			} catch {
-				// Skip files that can't be read
-			}
-		}
-
-		return null;
-	}
-
-	/**
-	 * Find the file path for a session by ID on a remote host via SSH
-	 */
-	private async findSessionFileRemote(
-		sessionId: string,
-		sshConfig: SshRemoteConfig
-	): Promise<string | null> {
-		const allFiles = await this.findAllSessionFilesRemote(sshConfig);
-
-		for (const { filePath, filename } of allFiles) {
-			const fileSessionId = extractSessionIdFromFilename(filename);
-			if (fileSessionId === sessionId) {
-				return filePath;
-			}
-
-			// Also check by reading first line for session ID
-			try {
-				const result = await readFileRemote(filePath, sshConfig);
-				if (result.success && result.data) {
-					const firstLine = result.data.split('\n')[0];
-					if (firstLine) {
-						const metadata = JSON.parse(firstLine) as CodexSessionMetadata;
-						const metadataId = metadata?.payload?.id || metadata.id;
-						if (metadataId === sessionId) {
-							return filePath;
-						}
 					}
 				}
 			} catch {
@@ -1271,6 +1014,14 @@ export class CodexSessionStorage extends BaseSessionStorage {
 		if (!sessionFilePath) {
 			logger.warn('Codex session file not found for deletion', LOG_CONTEXT, { sessionId });
 			return { success: false, error: 'Session file not found' };
+		}
+
+		// Codex compressed this rollout as finished history: it is read, never rewritten.
+		if (isZstdTranscript(sessionFilePath)) {
+			return {
+				success: false,
+				error: 'This session is archived (compressed) and cannot be edited',
+			};
 		}
 
 		try {

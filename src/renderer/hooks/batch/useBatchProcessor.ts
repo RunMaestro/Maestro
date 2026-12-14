@@ -90,7 +90,16 @@ export interface BatchCompleteInfo {
 	kind?: AutoRunKind;
 	/** Full final batch result suitable for downstream handoffs. */
 	result?: string;
+	/** Id of the final History entry when it carries the run's programme ("View programme"). */
+	programmeEntryId?: string;
 }
+
+/**
+ * A History entry a runner hands to `onAddHistoryEntry`. The id is minted by
+ * the handler unless the runner set one: the final summary does, so the
+ * finished notice can open that entry's programme.
+ */
+export type NewAutoRunHistoryEntry = Omit<HistoryEntry, 'id'> & { id?: string };
 
 export interface PRResultInfo {
 	sessionId: string;
@@ -110,7 +119,7 @@ export interface UseBatchProcessorProps {
 	 * document runner uses for its exit synopsis.
 	 */
 	spawnBackgroundSynopsis: UseGoalRunnerDeps['spawnBackgroundSynopsis'];
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	// Callback for PR creation results (success or failure)
 	onPRResult?: (info: PRResultInfo) => void;

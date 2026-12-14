@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { MarkdownEditorHandle } from '../../components/FilePreview/markdownEditor';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 
 /**
  * Cache for loaded images to avoid repeated IPC calls.
@@ -181,7 +182,7 @@ export function useAutoRunImageHandling({
 									.readFile(absolutePath, sshRemoteId)
 									.then((dataUrl) => {
 										if (isStale) return;
-										if (dataUrl && dataUrl.startsWith('data:')) {
+										if (dataUrl && (dataUrl.startsWith('data:') || isMediaStreamUrl(dataUrl))) {
 											setAttachmentPreviews((prev) => new Map(prev).set(img.relativePath, dataUrl));
 										}
 									})
@@ -465,7 +466,8 @@ export function useAutoRunImageHandling({
 		if (
 			filenameOrUrl.startsWith('http://') ||
 			filenameOrUrl.startsWith('https://') ||
-			filenameOrUrl.startsWith('data:')
+			filenameOrUrl.startsWith('data:') ||
+			isMediaStreamUrl(filenameOrUrl)
 		) {
 			setLightboxExternalUrl(filenameOrUrl);
 			setLightboxFilename(filenameOrUrl); // Use URL as display name

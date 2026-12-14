@@ -3,10 +3,12 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import type { Session } from '../../types';
 import { gitService } from '../../services/git';
+import { parseGitNumstat, parseGitStatusPorcelain } from '../../../shared/gitUtils';
 import { updateSessionWith } from '../../stores/sessionStore';
 import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { isPhoneLayout } from '../ui/useViewportBreakpoint';
 
 /**
  * Extended git status data for a session.
@@ -95,6 +97,10 @@ export interface UseGitStatusPollingOptions {
 
 const DEFAULT_POLL_INTERVAL = 30000; // 30 seconds
 const DEFAULT_INACTIVITY_TIMEOUT = 60000; // 60 seconds
+/** Minimum interval between full background-session git status sweeps (desktop + web-desktop). */
+export const BACKGROUND_SESSION_MIN_INTERVAL_MS = 60_000;
+/** Minimum interval between background non-git repo transition probes (`git init` detection). */
+export const NON_GIT_REPO_TRANSITION_MIN_INTERVAL_MS = 60_000;
 
 /**
  * PERF: Scale polling interval based on the number of git sessions.
@@ -301,6 +307,12 @@ async function demoteIfNoLongerGitRepo(
  * @param options - Optional configuration for polling behavior
  * @returns Object containing gitStatusMap, refreshGitStatus function, and isLoading state
  */
+function getSessionRepoKey(session: Session): string {
+	const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
+	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+	return `${sshRemoteId ?? ''}\0${cwd}`;
+}
+
 export function useGitStatusPolling(
 	sessions: Session[],
 	options: UseGitStatusPollingOptions = {}
@@ -339,7 +351,250 @@ export function useGitStatusPolling(
 	// which means nothing else stops it from overlapping itself on a slow
 	// folder. One at a time, the same rule `runPoll` applies to the main poll.
 	const transitionCheckInFlightRef = useRef(false);
-	const lastBackgroundTransitionCheckRef = useRef(0);
+	// Throttle background non-git transition checks and inactive git status sweeps
+	// on both desktop and web-desktop so dozens of idle sessions do not trigger a
+	// subprocess storm on every poll tick. On web-desktop cold boot, start the
+	// window at now so initial boot polls only the active session first.
+	const lastBackgroundTransitionCheckRef = useRef(isWebDesktop() ? Date.now() : 0);
+	const lastBackgroundGitPollRef = useRef(isWebDesktop() ? Date.now() : 0);
+	// Monotonic sequence for single-session active-switch polls so out-of-order
+	// responses from superseded tab switches or repo changes never commit.
+	const singlePollSeqRef = useRef(0);
+
+	type PollResult = readonly [
+		sessionId: string,
+		data: GitStatusData,
+		queryKey: string,
+		wasActive: boolean,
+	];
+
+	const pollSessionRecord = useCallback(
+		async (
+			session: Session,
+			isActiveSession: boolean,
+			getDedupedStatus: (
+				cwd: string,
+				sshRemoteId: string | undefined,
+				queryKey: string
+			) => ReturnType<typeof gitService.getStatus>
+		): Promise<PollResult | null> => {
+			const keepPrevious = (sessionId: string, queryKey: string): PollResult | null => {
+				const previous = lastGoodRef.current.get(sessionId);
+				return previous && previous.queryKey === queryKey
+					? [sessionId, previous.data, queryKey, isActiveSession]
+					: null;
+			};
+
+			try {
+				const cwd =
+					session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
+
+				// Get SSH remote ID from session for remote git operations
+				// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
+				// we must fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH Remote Sessions".
+				const sshRemoteId =
+					session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+				const queryKey = `${sshRemoteId ?? ''}\0${cwd}`;
+
+				// For non-active sessions, just get basic status (file count)
+				if (!isActiveSession) {
+					const status = await getDedupedStatus(cwd, sshRemoteId, queryKey);
+					if (status.timedOut) return keepPrevious(session.id, queryKey);
+					if (status.notARepo) {
+						await demoteIfNoLongerGitRepo(session, cwd, sshRemoteId);
+						return null;
+					}
+					const statusData: GitStatusData = {
+						fileCount: status.files.length,
+						branch: status.branch,
+						behind: 0,
+						ahead: 0,
+						totalAdditions: 0,
+						totalDeletions: 0,
+						modifiedCount: 0,
+						lastUpdated: Date.now(),
+					};
+					return [session.id, statusData, queryKey, false] as const;
+				}
+
+				// On phone web-desktop, Studio hides the header git-status file-list widget.
+				// Fetch only lightweight `git:info` (branch/ahead/behind) instead of shipping
+				// 50KB+ `git:status` + `git:numstat` file lists on every thread tap.
+				if (isWebDesktop() && isPhoneLayout()) {
+					const gitInfo = await window.maestro.git.info(cwd, sshRemoteId);
+					if (gitInfo.timedOut) {
+						return keepPrevious(session.id, queryKey);
+					}
+					const prevEntry = lastGoodRef.current.get(session.id);
+					const prevData = prevEntry?.queryKey === queryKey ? prevEntry.data : undefined;
+					const statusData: GitStatusData = {
+						fileCount: prevData?.fileCount ?? 0,
+						branch: gitInfo.branch,
+						remote: gitInfo.remote,
+						behind: gitInfo.behind,
+						ahead: gitInfo.ahead,
+						fileChanges: prevData?.fileChanges ?? [],
+						totalAdditions: prevData?.totalAdditions ?? 0,
+						totalDeletions: prevData?.totalDeletions ?? 0,
+						modifiedCount: prevData?.modifiedCount ?? 0,
+						lastUpdated: Date.now(),
+					};
+					return [session.id, statusData, queryKey, true] as const;
+				}
+
+				// For active session, get comprehensive data including numstat.
+				// Both local and remote SSH sessions request `includeNumstat: true` so
+				// `git:info` returns `statusStdout` and `numstatStdout` in ONE IPC round
+				// trip (and ONE batched SSH call on remote), falling back to
+				// `gitService.getNumstat` only if a mock/older host omits `numstatStdout`.
+				const gitInfo = await window.maestro.git.info(cwd, sshRemoteId, undefined, {
+					includeNumstat: true,
+				});
+				if (gitInfo.timedOut) {
+					return keepPrevious(session.id, queryKey);
+				}
+
+				const extendedInfo = gitInfo as typeof gitInfo & {
+					statusStdout?: string;
+					numstatStdout?: string;
+					notARepo?: boolean;
+				};
+				if (extendedInfo.notARepo) {
+					await demoteIfNoLongerGitRepo(session, cwd, sshRemoteId);
+					return null;
+				}
+
+				let numstat: Awaited<ReturnType<typeof gitService.getNumstat>>;
+				if (typeof extendedInfo.numstatStdout === 'string') {
+					numstat = { files: parseGitNumstat(extendedInfo.numstatStdout) };
+				} else {
+					numstat = await gitService.getNumstat(cwd, sshRemoteId);
+					if (numstat.timedOut) {
+						return keepPrevious(session.id, queryKey);
+					}
+				}
+
+				let statusFiles: Array<{ path: string; status: string }>;
+				if (typeof extendedInfo.statusStdout === 'string') {
+					statusFiles = parseGitStatusPorcelain(extendedInfo.statusStdout);
+				} else {
+					const status = await getDedupedStatus(cwd, sshRemoteId, queryKey);
+					if (status.timedOut) return keepPrevious(session.id, queryKey);
+					if (status.notARepo) {
+						await demoteIfNoLongerGitRepo(session, cwd, sshRemoteId);
+						return null;
+					}
+					statusFiles = status.files;
+				}
+
+				// Create a map of path -> numstat data
+				const numstatMap = new Map<string, { additions: number; deletions: number }>();
+				numstat.files.forEach((file) => {
+					numstatMap.set(file.path, { additions: file.additions, deletions: file.deletions });
+				});
+
+				// Parse porcelain format and merge with numstat
+				const fileChanges: GitFileChange[] = [];
+				let totalAdditions = 0;
+				let totalDeletions = 0;
+				let modifiedCount = 0;
+
+				statusFiles.forEach((file) => {
+					const statusCode = file.status.trim();
+					const indexStatus = statusCode[0];
+					const workingStatus = statusCode[1] || ' ';
+					const stats = numstatMap.get(file.path) || { additions: 0, deletions: 0 };
+
+					const change: GitFileChange = {
+						path: file.path,
+						status: statusCode,
+						additions: stats.additions,
+						deletions: stats.deletions,
+						modified: false,
+					};
+
+					// Accumulate totals
+					totalAdditions += stats.additions;
+					totalDeletions += stats.deletions;
+
+					// Check for modifications
+					if (
+						indexStatus === 'M' ||
+						workingStatus === 'M' ||
+						indexStatus === 'R' ||
+						workingStatus === 'R'
+					) {
+						change.modified = true;
+						modifiedCount++;
+					}
+
+					fileChanges.push(change);
+				});
+
+				const statusData: GitStatusData = {
+					fileCount: statusFiles.length,
+					branch: gitInfo.branch,
+					remote: gitInfo.remote,
+					behind: gitInfo.behind,
+					ahead: gitInfo.ahead,
+					fileChanges,
+					totalAdditions,
+					totalDeletions,
+					modifiedCount,
+					lastUpdated: Date.now(),
+				};
+
+				return [session.id, statusData, queryKey, true] as const;
+			} catch {
+				return null;
+			}
+		},
+		[]
+	);
+
+	// Poll ONLY a single session (used on activeSessionId switch so clicking
+	// between tabs never triggers a full-fleet git poll across all sessions).
+	const pollSingleSession = useCallback(
+		async (targetSessionId: string) => {
+			if (!isBridgeTransportReady()) return;
+			if (pauseWhenHidden && document.hidden) return;
+
+			const session = sessionsRef.current.find((s) => s.id === targetSessionId);
+			if (!session) return;
+
+			const requestSeq = ++singlePollSeqRef.current;
+
+			if (!session.isGitRepo) {
+				if (!transitionCheckInFlightRef.current) {
+					transitionCheckInFlightRef.current = true;
+					void detectGitRepoTransitions([session]).finally(() => {
+						transitionCheckInFlightRef.current = false;
+					});
+				}
+				return;
+			}
+
+			const result = await pollSessionRecord(session, true, (cwd, sshRemoteId) =>
+				gitService.getStatus(cwd, sshRemoteId)
+			);
+			if (!result || !isBridgeTransportReady()) return;
+			// Reject superseded requests (a newer single-session switch started).
+			if (singlePollSeqRef.current !== requestSeq) return;
+			const [sessionId, data, queryKey] = result;
+			// Reject stale results if the session was removed, demoted, or switched repo mid-flight.
+			const liveSession = sessionsRef.current.find((s) => s.id === sessionId);
+			if (!liveSession || !liveSession.isGitRepo || getSessionRepoKey(liveSession) !== queryKey) {
+				return;
+			}
+			lastGoodRef.current.set(sessionId, { queryKey, data });
+			setGitStatusMap((prev) => {
+				const next = new Map(prev);
+				next.set(sessionId, data);
+				return gitStatusMapsEqual(prev, next) ? prev : next;
+			});
+		},
+		[pauseWhenHidden, pollSessionRecord]
+	);
 
 	// Poll git status for all Git sessions
 	const pollGitStatusOnce = useCallback(async () => {
@@ -348,29 +603,24 @@ export function useGitStatusPolling(
 		if (pauseWhenHidden && document.hidden) return;
 
 		const allSessions = sessionsRef.current;
-		type PollResult = readonly [sessionId: string, data: GitStatusData, queryKey: string];
-		const keepPrevious = (sessionId: string, queryKey: string): PollResult | null => {
-			const previous = lastGoodRef.current.get(sessionId);
-			return previous && previous.queryKey === queryKey
-				? [sessionId, previous.data, queryKey]
-				: null;
-		};
 		const gitSessions = allSessions.filter((s) => s.isGitRepo);
 		const nonGitSessions = allSessions.filter((s) => !s.isGitRepo);
 
 		// Re-check non-git sessions in case the user ran `git init` after
 		// agent creation. On transition, update the session so the worktree
 		// menu and other git-gated features unlock without restart.
-		// Fire-and-forget - runs in parallel with the main git poll.
+		// Throttle background non-git sessions to NON_GIT_REPO_TRANSITION_MIN_INTERVAL_MS
+		// on both desktop and web-desktop while always checking the active non-git session.
 		if (nonGitSessions.length > 0 && !transitionCheckInFlightRef.current) {
 			const now = Date.now();
 			let sessionsToCheck = nonGitSessions;
-			if (isWebDesktop() && now - lastBackgroundTransitionCheckRef.current < 60_000) {
-				// Over the remote bridge, re-check only the active non-git session on every tick
-				// and scan background non-git sessions at most once per minute.
+			if (
+				now - lastBackgroundTransitionCheckRef.current <
+				NON_GIT_REPO_TRANSITION_MIN_INTERVAL_MS
+			) {
 				const activeId = activeSessionIdRef.current;
 				sessionsToCheck = nonGitSessions.filter((s) => s.id === activeId);
-			} else if (isWebDesktop()) {
+			} else {
 				lastBackgroundTransitionCheckRef.current = now;
 			}
 			if (sessionsToCheck.length > 0) {
@@ -391,6 +641,7 @@ export function useGitStatusPolling(
 
 		try {
 			const currentActiveSessionId = activeSessionIdRef.current;
+			const fleetStartSeq = singlePollSeqRef.current;
 
 			// Deduplicate identical (sshRemoteId, cwd) status queries within one poll
 			// tick, prioritize the active session first, and cap concurrency at 4 so
@@ -405,161 +656,254 @@ export function useGitStatusPolling(
 				return p;
 			};
 
-			const orderedSessions = [...gitSessions].sort((a, b) =>
+			const now = Date.now();
+			const pollAllBackgroundGit =
+				(!isWebDesktop() || !isPhoneLayout()) &&
+				now - lastBackgroundGitPollRef.current >= BACKGROUND_SESSION_MIN_INTERVAL_MS;
+			if (pollAllBackgroundGit) {
+				lastBackgroundGitPollRef.current = now;
+			}
+			const sessionsToPoll = pollAllBackgroundGit
+				? gitSessions
+				: gitSessions.filter((s) => s.id === currentActiveSessionId);
+			const orderedSessions = [...sessionsToPoll].sort((a, b) =>
 				a.id === currentActiveSessionId ? -1 : b.id === currentActiveSessionId ? 1 : 0
 			);
 			const results: Array<PollResult | null> = new Array(orderedSessions.length).fill(null);
-			const pollOne = async (
-				session: (typeof orderedSessions)[number]
-			): Promise<PollResult | null> => {
-				try {
-					const cwd =
-						session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
+			const activeIndex = orderedSessions.findIndex((s) => s.id === currentActiveSessionId);
+			const backgroundEntries: Array<{ idx: number; session: Session }> = [];
+			for (let i = 0; i < orderedSessions.length; i++) {
+				if (i !== activeIndex) {
+					backgroundEntries.push({ idx: i, session: orderedSessions[i] });
+				}
+			}
 
-					const isActiveSession = session.id === currentActiveSessionId;
-
-					// Get SSH remote ID from session for remote git operations
-					// Note: sshRemoteId is only set after AI agent spawns. For terminal-only SSH sessions,
-					// we must fall back to sessionSshRemoteConfig.remoteId. See CLAUDE.md "SSH Remote Sessions".
-					const sshRemoteId =
-						session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
-					const queryKey = `${sshRemoteId ?? ''}\0${cwd}`;
-
-					// For non-active sessions, just get basic status (file count)
-					if (!isActiveSession) {
-						const status = await getDedupedStatus(cwd, sshRemoteId, queryKey);
-						if (status.timedOut) return keepPrevious(session.id, queryKey);
-						if (status.notARepo) {
-							await demoteIfNoLongerGitRepo(session, cwd, sshRemoteId);
-							return null;
-						}
-						const statusData: GitStatusData = {
-							fileCount: status.files.length,
-							branch: status.branch,
-							behind: 0,
-							ahead: 0,
-							totalAdditions: 0,
-							totalDeletions: 0,
-							modifiedCount: 0,
-							lastUpdated: Date.now(),
-						};
-						return [session.id, statusData, queryKey] as const;
-					}
-
-					// For active session, get comprehensive data including numstat
-					// Use git:info for branch/remote/ahead/behind (single IPC call, 4 parallel git commands)
-					// Plus get detailed file changes with numstat
-					const [gitInfo, status, numstat] = await Promise.all([
-						window.maestro.git.info(cwd, sshRemoteId),
-						getDedupedStatus(cwd, sshRemoteId, queryKey),
-						gitService.getNumstat(cwd, sshRemoteId),
-					]);
-					if (gitInfo.timedOut || status.timedOut || numstat.timedOut) {
-						return keepPrevious(session.id, queryKey);
-					}
-					if (status.notARepo) {
-						await demoteIfNoLongerGitRepo(session, cwd, sshRemoteId);
-						return null;
-					}
-
-					// Create a map of path -> numstat data
-					const numstatMap = new Map<string, { additions: number; deletions: number }>();
-					numstat.files.forEach((file) => {
-						numstatMap.set(file.path, { additions: file.additions, deletions: file.deletions });
+			const publishActiveResult = (result: PollResult | null) => {
+				if (!result || !isBridgeTransportReady()) return;
+				const [sessionId, data, queryKey] = result;
+				const liveSession = sessionsRef.current.find((s) => s.id === sessionId);
+				if (
+					liveSession &&
+					liveSession.isGitRepo &&
+					getSessionRepoKey(liveSession) === queryKey &&
+					singlePollSeqRef.current === fleetStartSeq
+				) {
+					lastGoodRef.current.set(sessionId, { queryKey, data });
+					setGitStatusMap((prev) => {
+						const next = new Map(prev);
+						next.set(sessionId, data);
+						return gitStatusMapsEqual(prev, next) ? prev : next;
 					});
-
-					// Parse porcelain format and merge with numstat
-					const fileChanges: GitFileChange[] = [];
-					let totalAdditions = 0;
-					let totalDeletions = 0;
-					let modifiedCount = 0;
-
-					status.files.forEach((file) => {
-						const statusCode = file.status.trim();
-						const indexStatus = statusCode[0];
-						const workingStatus = statusCode[1] || ' ';
-						const stats = numstatMap.get(file.path) || { additions: 0, deletions: 0 };
-
-						const change: GitFileChange = {
-							path: file.path,
-							status: statusCode,
-							additions: stats.additions,
-							deletions: stats.deletions,
-							modified: false,
-						};
-
-						// Accumulate totals
-						totalAdditions += stats.additions;
-						totalDeletions += stats.deletions;
-
-						// Check for modifications
-						if (
-							indexStatus === 'M' ||
-							workingStatus === 'M' ||
-							indexStatus === 'R' ||
-							workingStatus === 'R'
-						) {
-							change.modified = true;
-							modifiedCount++;
-						}
-
-						fileChanges.push(change);
-					});
-
-					const statusData: GitStatusData = {
-						fileCount: status.files.length,
-						branch: gitInfo.branch,
-						remote: gitInfo.remote,
-						behind: gitInfo.behind,
-						ahead: gitInfo.ahead,
-						fileChanges,
-						totalAdditions,
-						totalDeletions,
-						modifiedCount,
-						lastUpdated: Date.now(),
-					};
-
-					return [session.id, statusData, queryKey] as const;
-				} catch {
-					return null;
 				}
 			};
 
-			const CONCURRENCY = 4;
-			let cursor = 0;
-			const runWorker = async () => {
-				while (cursor < orderedSessions.length) {
-					const idx = cursor++;
-					const session = orderedSessions[idx];
-					const result = await pollOne(session);
-					results[idx] = result;
-					// Publish the active session's status as soon as it settles so slow
-					// background repositories cannot keep the active branch/changes stale.
-					if (result && session.id === currentActiveSessionId && isBridgeTransportReady()) {
-						const [sessionId, data, queryKey] = result;
-						lastGoodRef.current.set(sessionId, { queryKey, data });
-						setGitStatusMap((prev) => {
-							const next = new Map(prev);
-							next.set(sessionId, data);
-							return gitStatusMapsEqual(prev, next) ? prev : next;
-						});
-					}
-				}
-			};
-			await Promise.all(
-				Array.from({ length: Math.min(CONCURRENCY, orderedSessions.length) }, () => runWorker())
-			);
+			// Active session runs immediately so slow background repos never delay it.
+			const activePromise =
+				activeIndex >= 0
+					? pollSessionRecord(orderedSessions[activeIndex], true, getDedupedStatus).then(
+							(result) => {
+								results[activeIndex] = result;
+								publishActiveResult(result);
+							}
+						)
+					: Promise.resolve();
+
+			// Background sessions: when `git:statusSummaryBatch` is exposed on the
+			// bridge, send bounded batches of at most 4 unique repositories per IPC
+			// call (matching main's concurrency cap) and publish each batch
+			// independently so one slow group cannot stall or wipe out the rest.
+			const STATUS_SUMMARY_BATCH_SIZE = 4;
+			const hasSummaryBatch = typeof window.maestro?.git?.statusSummaryBatch === 'function';
+			const backgroundPromise =
+				backgroundEntries.length === 0
+					? Promise.resolve()
+					: hasSummaryBatch
+						? (async () => {
+								const uniqueOrder: string[] = [];
+								const uniqueRepoMap = new Map<
+									string,
+									{
+										req: { cwd: string; sshRemoteId?: string };
+										entries: Array<{ idx: number; session: Session }>;
+									}
+								>();
+								for (const entry of backgroundEntries) {
+									const { session } = entry;
+									const cwd =
+										session.inputMode === 'terminal'
+											? session.shellCwd || session.cwd
+											: session.cwd;
+									const sshRemoteId =
+										session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+									const queryKey = `${sshRemoteId ?? ''}\0${cwd}`;
+									let group = uniqueRepoMap.get(queryKey);
+									if (!group) {
+										group = { req: { cwd, sshRemoteId }, entries: [] };
+										uniqueRepoMap.set(queryKey, group);
+										uniqueOrder.push(queryKey);
+									}
+									group.entries.push(entry);
+								}
+
+								for (
+									let offset = 0;
+									offset < uniqueOrder.length;
+									offset += STATUS_SUMMARY_BATCH_SIZE
+								) {
+									const batchKeys = uniqueOrder.slice(offset, offset + STATUS_SUMMARY_BATCH_SIZE);
+									const batchGroups = batchKeys.map((key) => uniqueRepoMap.get(key)!);
+									const batchRequests = batchGroups.map((g) => g.req);
+									const summaries = await gitService.getStatusSummaryBatch(batchRequests);
+									const batchPublishUpdates: Array<{
+										sessionId: string;
+										queryKey: string;
+										data: GitStatusData;
+									}> = [];
+
+									await Promise.all(
+										batchGroups.map(async (group, i) => {
+											const queryKey = batchKeys[i];
+											const summary = summaries[i];
+											if (!summary || summary.timedOut) {
+												for (const { idx, session } of group.entries) {
+													const previous = lastGoodRef.current.get(session.id);
+													results[idx] =
+														previous && previous.queryKey === queryKey
+															? [session.id, previous.data, queryKey, false]
+															: null;
+												}
+												return;
+											}
+											if (summary.notARepo) {
+												await Promise.all(
+													group.entries.map(async ({ idx, session }) => {
+														await demoteIfNoLongerGitRepo(
+															session,
+															group.req.cwd,
+															group.req.sshRemoteId
+														);
+														results[idx] = null;
+													})
+												);
+												return;
+											}
+											const nowTs = Date.now();
+											for (const { idx, session } of group.entries) {
+												const data: GitStatusData = {
+													fileCount: summary.fileCount,
+													branch: summary.branch,
+													behind: 0,
+													ahead: 0,
+													totalAdditions: 0,
+													totalDeletions: 0,
+													modifiedCount: 0,
+													lastUpdated: nowTs,
+												};
+												results[idx] = [session.id, data, queryKey, false] as const;
+												batchPublishUpdates.push({ sessionId: session.id, queryKey, data });
+											}
+										})
+									);
+
+									if (batchPublishUpdates.length > 0 && isBridgeTransportReady()) {
+										const liveById = new Map(sessionsRef.current.map((s) => [s.id, s]));
+										const liveActiveId = activeSessionIdRef.current;
+										const appliedUpdates: Array<{ sessionId: string; data: GitStatusData }> = [];
+										for (const { sessionId, queryKey, data } of batchPublishUpdates) {
+											if (sessionId === liveActiveId) continue;
+											const liveSession = liveById.get(sessionId);
+											if (
+												liveSession &&
+												liveSession.isGitRepo &&
+												getSessionRepoKey(liveSession) === queryKey
+											) {
+												lastGoodRef.current.set(sessionId, { queryKey, data });
+												appliedUpdates.push({ sessionId, data });
+											}
+										}
+										if (appliedUpdates.length > 0) {
+											setGitStatusMap((prev) => {
+												const next = new Map(prev);
+												for (const { sessionId, data } of appliedUpdates) {
+													next.set(sessionId, data);
+												}
+												return gitStatusMapsEqual(prev, next) ? prev : next;
+											});
+										}
+									}
+								}
+							})()
+						: (async () => {
+								const CONCURRENCY = 4;
+								let cursor = 0;
+								const runWorker = async () => {
+									while (cursor < backgroundEntries.length) {
+										const { idx, session } = backgroundEntries[cursor++];
+										results[idx] = await pollSessionRecord(session, false, getDedupedStatus);
+									}
+								};
+								await Promise.all(
+									Array.from({ length: Math.min(CONCURRENCY, backgroundEntries.length) }, () =>
+										runWorker()
+									)
+								);
+							})();
+
+			await Promise.all([activePromise, backgroundPromise]);
 
 			// A disconnect can settle IPC wrappers with placeholders. Keep the last
 			// authoritative status until the post-recovery poll has real answers.
 			if (!isBridgeTransportReady()) return;
+			const liveGitSessions = sessionsRef.current.filter((s) => s.isGitRepo);
+			const liveGitById = new Map(liveGitSessions.map((s) => [s.id, s]));
+			const validGitIds = new Set(liveGitById.keys());
+			const liveActiveSessionId = activeSessionIdRef.current;
 			const newStatusMap = new Map<string, GitStatusData>();
 			const newLastGood = new Map<string, { queryKey: string; data: GitStatusData }>();
+			if (!pollAllBackgroundGit) {
+				for (const [sessionId, entry] of lastGoodRef.current) {
+					if (validGitIds.has(sessionId)) {
+						newStatusMap.set(sessionId, entry.data);
+						newLastGood.set(sessionId, entry);
+					}
+				}
+			}
 			for (const result of results) {
-				if (result) {
-					const [sessionId, data, queryKey] = result;
-					newStatusMap.set(sessionId, data);
-					newLastGood.set(sessionId, { queryKey, data });
+				if (!result) continue;
+				const [sessionId, data, queryKey, wasActive] = result;
+				const liveSession = liveGitById.get(sessionId);
+				if (!liveSession || getSessionRepoKey(liveSession) !== queryKey) {
+					continue;
+				}
+				// Never overwrite the currently active session with a result fetched
+				// in background mode (which lacks numstat/fileChanges/ahead/behind),
+				// or with a fleet result superseded by a newer single-session poll.
+				if (
+					sessionId === liveActiveSessionId &&
+					(!wasActive || singlePollSeqRef.current !== fleetStartSeq)
+				) {
+					const existing = lastGoodRef.current.get(sessionId);
+					if (existing && existing.queryKey === getSessionRepoKey(liveSession)) {
+						newStatusMap.set(sessionId, existing.data);
+						newLastGood.set(sessionId, existing);
+					}
+					continue;
+				}
+				newStatusMap.set(sessionId, data);
+				newLastGood.set(sessionId, { queryKey, data });
+			}
+			// Preserve a fresh single-session active result even if the active session
+			// was not in this fleet pass's `results`.
+			if (
+				liveActiveSessionId &&
+				!newStatusMap.has(liveActiveSessionId) &&
+				singlePollSeqRef.current !== fleetStartSeq
+			) {
+				const liveActive = liveGitById.get(liveActiveSessionId);
+				const existing = lastGoodRef.current.get(liveActiveSessionId);
+				if (liveActive && existing && existing.queryKey === getSessionRepoKey(liveActive)) {
+					newStatusMap.set(liveActiveSessionId, existing.data);
+					newLastGood.set(liveActiveSessionId, existing);
 				}
 			}
 			lastGoodRef.current = newLastGood;
@@ -569,7 +913,7 @@ export function useGitStatusPolling(
 		} finally {
 			setIsLoading(false);
 		}
-	}, [pauseWhenHidden]);
+	}, [pauseWhenHidden, pollSessionRecord]);
 
 	// At most one poll at a time. On a folder where git hangs (iCloud Drive
 	// offloading), overlapping polls are how stuck `git status` processes
@@ -647,25 +991,14 @@ export function useGitStatusPolling(
 	});
 
 	// Handle visibility changes
-	useEffect(() => {
-		const handleVisibilityChange = () => {
-			if (document.hidden) {
-				stopPolling();
-			} else if (isActiveRef.current) {
-				startPolling();
-			}
-		};
-
-		if (pauseWhenHidden) {
-			document.addEventListener('visibilitychange', handleVisibilityChange);
-		}
-
-		return () => {
-			if (pauseWhenHidden) {
-				document.removeEventListener('visibilitychange', handleVisibilityChange);
-			}
-		};
-	}, [pauseWhenHidden, startPolling, stopPolling]);
+	useEventListener(
+		'visibilitychange',
+		() => {
+			if (document.hidden) stopPolling();
+			else if (isActiveRef.current) startPolling();
+		},
+		{ target: document, enabled: pauseWhenHidden }
+	);
 
 	// Debounce timer ref for activity handler
 	const activityDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -742,12 +1075,16 @@ export function useGitStatusPolling(
 		}
 	}, [gitSessionCount, pollInterval, stopPolling, startPolling, pauseWhenHidden]);
 
-	// Refresh immediately when active session changes to get detailed data
+	// Refresh ONLY the newly active session on switch instead of triggering a
+	// full-fleet poll across every background session.
+	const prevActiveSessionIdRef = useRef<string | undefined>(activeSessionId);
 	useEffect(() => {
-		if (activeSessionId) {
-			pollGitStatus();
+		const prev = prevActiveSessionIdRef.current;
+		prevActiveSessionIdRef.current = activeSessionId;
+		if (activeSessionId && activeSessionId !== prev) {
+			void pollSingleSession(activeSessionId);
 		}
-	}, [activeSessionId, pollGitStatus]);
+	}, [activeSessionId, pollSingleSession]);
 
 	return {
 		gitStatusMap,

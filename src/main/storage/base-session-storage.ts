@@ -17,11 +17,13 @@
  * - searchSessions() - full-text search with configurable mode
  */
 
+import path from 'path';
 import type { ToolType, SshRemoteConfig } from '../../shared/types';
 import { logger } from '../utils/logger';
 import type {
 	AgentSessionStorage,
 	AgentSessionInfo,
+	AgentSessionOrigin,
 	DeleteMessagePairResult,
 	PaginatedSessionsResult,
 	SessionMessagesResult,
@@ -31,6 +33,56 @@ import type {
 	SessionReadOptions,
 	SessionMessage,
 } from '../agents/session-storage';
+
+const TRAILING_SEP_RE = new RegExp(`${path.sep.replace('\\', '\\\\')}+$`);
+
+/**
+ * Normalize a project or working-directory path for comparison.
+ * Local paths are resolved and stripped of trailing separators; remote POSIX
+ * paths are stripped of trailing forward slashes without touching local drives.
+ */
+export function normalizePathForProjectMatch(targetPath: string, isRemote = false): string {
+	if (isRemote) {
+		const stripped = targetPath.replace(/\/+$/, '');
+		return stripped || targetPath;
+	}
+	const resolved = path.resolve(targetPath);
+	const stripped = resolved.replace(TRAILING_SEP_RE, '');
+	return stripped || resolved;
+}
+
+/**
+ * Check whether `candidatePath` matches `projectPath` (exact or subdirectory).
+ * When `bidirectional` is true, also matches when `projectPath` is inside `candidatePath`.
+ */
+export function isPathUnderProject(
+	candidatePath: string | undefined,
+	projectPath: string,
+	options?: { isRemote?: boolean; bidirectional?: boolean }
+): boolean {
+	if (!candidatePath) return false;
+	const isRemote = options?.isRemote === true;
+	const sep = isRemote ? '/' : path.sep;
+	const normCandidate = normalizePathForProjectMatch(candidatePath, isRemote);
+	const normProject = normalizePathForProjectMatch(projectPath, isRemote);
+	if (normCandidate === normProject) return true;
+	const projectPrefix = normProject.endsWith(sep) ? normProject : `${normProject}${sep}`;
+	if (normCandidate.startsWith(projectPrefix)) return true;
+	if (options?.bidirectional) {
+		const candPrefix = normCandidate.endsWith(sep) ? normCandidate : `${normCandidate}${sep}`;
+		if (normProject.startsWith(candPrefix)) return true;
+	}
+	return false;
+}
+
+/** Shape of a persisted session origin entry in `claudeSessionOrigins` store. */
+export type StoredSessionOriginRecord =
+	| AgentSessionOrigin
+	| {
+			origin?: AgentSessionOrigin;
+			sessionName?: string;
+			starred?: boolean;
+	  };
 
 /**
  * Builds the page `applyMessagePagination` would return while holding only the
@@ -148,18 +200,23 @@ export abstract class BaseSessionStorage implements AgentSessionStorage {
 
 	/**
 	 * Load messages from a session in a simplified format for search.
-	 * Subclasses implement this to load and normalize agent-specific message formats.
-	 *
-	 * @param sessionId - The session identifier
-	 * @param projectPath - The project directory path
-	 * @param sshConfig - Optional SSH config for remote access
-	 * @returns Array of simplified messages with role and text content
+	 * Defaults to reading all messages via `readSessionMessages()` and filtering
+	 * user/assistant entries with non-empty text; subclasses may override for
+	 * faster or format-specific extraction.
 	 */
-	protected abstract getSearchableMessages(
+	protected async getSearchableMessages(
 		sessionId: string,
 		projectPath: string,
 		sshConfig?: SshRemoteConfig
-	): Promise<SearchableMessage[]>;
+	): Promise<SearchableMessage[]> {
+		const { messages } = await this.readSessionMessages(
+			projectPath,
+			sessionId,
+			{ offset: 0, limit: Number.MAX_SAFE_INTEGER },
+			sshConfig
+		);
+		return BaseSessionStorage.toSearchableMessages(messages);
+	}
 
 	/**
 	 * Cursor-based pagination over listSessions() results.
@@ -270,6 +327,60 @@ export abstract class BaseSessionStorage implements AgentSessionStorage {
 	// ========================================================================
 	// Static utility methods (shared logic, no instance state needed)
 	// ========================================================================
+
+	/** Convert `SessionMessage[]` into non-empty user/assistant `SearchableMessage[]`. */
+	static toSearchableMessages(messages: SessionMessage[]): SearchableMessage[] {
+		return messages
+			.filter((message) => message.role === 'user' || message.role === 'assistant')
+			.map((message) => ({
+				role: message.role as 'user' | 'assistant',
+				textContent: message.content,
+			}))
+			.filter((message) => message.textContent.trim().length > 0);
+	}
+
+	/** Sort sessions in place by `modifiedAt` descending (newest first). */
+	static sortSessionsByModifiedDesc<T extends { modifiedAt: string }>(sessions: T[]): T[] {
+		return sessions.sort(
+			(a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime()
+		);
+	}
+
+	/** Attach a single persisted origin/name/starred record to a session info object. */
+	static attachOriginInfo(
+		session: AgentSessionInfo,
+		originData: StoredSessionOriginRecord | undefined
+	): AgentSessionInfo {
+		if (!originData) return session;
+		const origin = typeof originData === 'string' ? originData : originData.origin;
+		const sessionName = typeof originData === 'object' ? originData.sessionName : undefined;
+		const starred = typeof originData === 'object' ? originData.starred : undefined;
+		return {
+			...session,
+			...(origin !== undefined ? { origin } : {}),
+			...(sessionName !== undefined ? { sessionName } : {}),
+			...(starred !== undefined ? { starred } : {}),
+		};
+	}
+
+	/** Attach persisted origin records across a batch of sessions using raw or normalized project keys. */
+	static attachOriginsToSessions(
+		sessions: AgentSessionInfo[],
+		originsByProject: Record<string, Record<string, StoredSessionOriginRecord>>,
+		projectPath: string
+	): AgentSessionInfo[] {
+		const normalizedProject = normalizePathForProjectMatch(projectPath);
+		return sessions.map((session) => {
+			const record =
+				originsByProject[projectPath]?.[session.sessionId] ??
+				originsByProject[normalizedProject]?.[session.sessionId] ??
+				originsByProject[session.projectPath]?.[session.sessionId] ??
+				(session.projectPath
+					? originsByProject[normalizePathForProjectMatch(session.projectPath)]?.[session.sessionId]
+					: undefined);
+			return BaseSessionStorage.attachOriginInfo(session, record);
+		});
+	}
 
 	/**
 	 * Paginate a pre-sorted list of sessions using cursor-based pagination.

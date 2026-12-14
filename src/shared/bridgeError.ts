@@ -85,31 +85,151 @@ export function isUnsupportedInvokeError(text: string): boolean {
 
 export const WEB_BRIDGE_STATE_EVENT = 'maestro:bridge-state';
 
-/** Native Electron has no bridge state. Browser work resumes after reconciliation. */
-export function isBridgeTransportReady(): boolean {
+function getBridgeTransportState(): string | undefined {
 	const bridgeWindow = (globalThis as unknown as { window?: Record<string, unknown> }).window;
 	const state = bridgeWindow?.__MAESTRO_BRIDGE_STATE__;
+	return typeof state === 'string' ? state : undefined;
+}
+
+/** Native Electron has no bridge state. Browser work resumes after reconciliation. */
+export function isBridgeTransportReady(): boolean {
+	const state = getBridgeTransportState();
 	return state === undefined || state === 'connected';
 }
 
 /**
  * Resolves true once the bridge reports connected (at once when it already is,
- * or in native Electron), false when `timeoutMs` passes first.
+ * or in native Electron), false when `timeoutMs` passes first, the transport
+ * enters a terminal `disconnected` state, or `signal` aborts.
  */
-export function waitForBridgeTransportReady(timeoutMs: number): Promise<boolean> {
-	if (isBridgeTransportReady()) return Promise.resolve(true);
+export function waitForBridgeTransportReady(
+	timeoutMs: number,
+	signal?: AbortSignal
+): Promise<boolean> {
+	if (signal?.aborted) return Promise.resolve(false);
+	const initialState = getBridgeTransportState();
+	if (initialState === undefined || initialState === 'connected') return Promise.resolve(true);
+	if (initialState === 'disconnected') return Promise.resolve(false);
 	const target = (globalThis as unknown as { window?: EventTarget }).window;
 	if (!target) return Promise.resolve(false);
 	return new Promise((resolve) => {
+		let settled = false;
 		const finish = (ready: boolean) => {
+			if (settled) return;
+			settled = true;
 			clearTimeout(timer);
 			target.removeEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+			signal?.removeEventListener('abort', onAbort);
 			resolve(ready);
 		};
 		const onState = () => {
-			if (isBridgeTransportReady()) finish(true);
+			const state = getBridgeTransportState();
+			if (state === undefined || state === 'connected') finish(true);
+			else if (state === 'disconnected') finish(false);
 		};
+		const onAbort = () => finish(false);
 		const timer = setTimeout(() => finish(false), timeoutMs);
 		target.addEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+		signal?.addEventListener('abort', onAbort, { once: true });
 	});
+}
+
+/**
+ * True when an error represents a transient transport interruption on a safe
+ * read-only or unsent request that can be transparently retried once the
+ * WebSocket reconnects (never true for host business errors or uncertain writes).
+ */
+export function isBridgeRecoverableReadError(error: unknown): boolean {
+	if (!isExpectedBridgeError(error)) return false;
+	if (isBridgeTransportError(error)) {
+		if (error.code === 'BRIDGE_TIMEOUT') return error.submission === 'not-sent';
+		return true;
+	}
+	const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+	return (
+		/^Not submitted: (?:reconnecting to the host|restoring authoritative host state)\./.test(
+			message
+		) ||
+		/^bridge disconnected: (?:host connection is unavailable|request was not submitted|connection lost before response to )/.test(
+			message
+		) ||
+		/^Bridge connection timed out; request was not submitted$/.test(message)
+	);
+}
+
+export interface BridgeReadRecoveryOptions {
+	/** Max milliseconds to wait for the bridge to reconnect per attempt (default 15s). */
+	waitTimeoutMs?: number;
+	/** Max automatic retry attempts after transient disconnects (default 2). */
+	maxRetries?: number;
+	/** Optional AbortSignal to cancel waiting when a modal unmounts or navigates. */
+	signal?: AbortSignal;
+	/** Optional hook called right before waiting for reconnect so UI can show a calm status. */
+	onReconnecting?: (error: unknown) => void;
+}
+
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<boolean> {
+	if (signal?.aborted) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (ok: boolean) => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', onAbort);
+			resolve(ok);
+		};
+		const onAbort = () => finish(false);
+		const timer = setTimeout(() => finish(true), ms);
+		signal?.addEventListener('abort', onAbort, { once: true });
+	});
+}
+
+/**
+ * Runs a side-effect-free read operation and transparently retries it if the
+ * mobile/web WebSocket briefly drops mid-flight or while waking from sleep.
+ */
+export async function withBridgeReadRecovery<T>(
+	operation: () => Promise<T>,
+	options: BridgeReadRecoveryOptions = {}
+): Promise<T> {
+	const waitTimeoutMs = options.waitTimeoutMs ?? 15_000;
+	const maxRetries = options.maxRetries ?? 2;
+	const { signal, onReconnecting } = options;
+
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return await operation();
+		} catch (error) {
+			if (
+				attempt >= maxRetries ||
+				signal?.aborted ||
+				!isBridgeRecoverableReadError(error) ||
+				getBridgeTransportState() === 'disconnected'
+			) {
+				throw error;
+			}
+			onReconnecting?.(error);
+			const ready = isBridgeTransportReady()
+				? await abortableDelay(200, signal)
+				: await waitForBridgeTransportReady(waitTimeoutMs, signal);
+			if (!ready || signal?.aborted) {
+				throw error;
+			}
+		}
+	}
+}
+
+/**
+ * Converts low-level bridge transport errors into calm, user-facing text while
+ * leaving real host/application errors intact.
+ */
+export function formatUserFacingBridgeError(error: unknown, fallback: string): string {
+	if (isBridgeRecoverableReadError(error)) {
+		return 'Connection to the Maestro host was interrupted. Waiting to reconnect...';
+	}
+	if (isBridgeTransportError(error) && error.code === 'BRIDGE_TIMEOUT') {
+		return 'The Maestro host took too long to respond. Please try again.';
+	}
+	return error instanceof Error && error.message ? error.message : fallback;
 }

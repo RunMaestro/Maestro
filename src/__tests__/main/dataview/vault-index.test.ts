@@ -13,7 +13,6 @@ vi.mock('../../../main/utils/remote-fs', () => ({
 	listFilesWithStatsRemote: vi.fn(),
 	readFileRemote: vi.fn(),
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { EXPRESSION, PageIndex } from '../../../shared/dataview';
 import type { Source } from '../../../shared/dataview';

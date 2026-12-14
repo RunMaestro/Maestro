@@ -67,17 +67,21 @@ vi.mock('../../../renderer/constants/modalPriorities', () => ({
 	},
 }));
 
-vi.mock('../../../renderer/stores/modalStore', () => ({
-	useModalStore: vi.fn((selector: (s: any) => any) =>
-		selector({
-			modals: new Map([['cueModal', { open: false, data: undefined }]]),
-		})
-	),
-	selectModalOpen: (id: string) => (state: any) => state.modals.get(id)?.open ?? false,
-	getModalActions: () => ({
-		openCueModalWithTab: vi.fn(),
-	}),
-}));
+vi.mock('../../../renderer/stores/modalStore', () => {
+	const state = {
+		modals: new Map([['cueModal', { open: false, data: undefined }]]),
+		openModal: vi.fn(),
+		closeModal: vi.fn(),
+	};
+	const useModalStore = Object.assign(
+		vi.fn((selector: (s: any) => any) => selector(state)),
+		{ getState: () => state }
+	);
+	return {
+		useModalStore,
+		selectModalOpen: (id: string) => (s: any) => s.modals.get(id)?.open ?? false,
+	};
+});
 
 const mockSession = {
 	id: 'sess-1',

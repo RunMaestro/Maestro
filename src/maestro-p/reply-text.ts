@@ -17,6 +17,40 @@
 // back to its own concatenation of every streamed partial when `result` is
 // empty, which is exactly the run-on this module exists to prevent.
 
+export interface ToolUseBlock {
+	type: 'tool_use';
+	name: string;
+	input?: unknown;
+}
+
+/**
+ * Find the first `tool_use` content block for `toolName` in an assistant
+ * message (optionally matching `predicate`), or `null` if none is present.
+ */
+export function findToolUseBlock(
+	message: unknown,
+	toolName: string,
+	predicate?: (block: ToolUseBlock) => boolean
+): ToolUseBlock | null {
+	if (!message || typeof message !== 'object') return null;
+	const content = (message as { content?: unknown }).content;
+	if (!Array.isArray(content)) return null;
+	for (const block of content) {
+		if (
+			!block ||
+			typeof block !== 'object' ||
+			(block as { type?: unknown }).type !== 'tool_use' ||
+			(block as { name?: unknown }).name !== toolName
+		) {
+			continue;
+		}
+		const toolUse = block as ToolUseBlock;
+		if (predicate && !predicate(toolUse)) continue;
+		return toolUse;
+	}
+	return null;
+}
+
 export function collectAssistantText(message: unknown): string {
 	if (!message || typeof message !== 'object') return '';
 	const content = (message as { content?: unknown }).content;

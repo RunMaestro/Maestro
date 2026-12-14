@@ -36,6 +36,7 @@ import { availableShortcuts } from '../../../renderer/utils/encoreShortcuts';
 import { DEFAULT_CUSTOM_THEME_COLORS } from '../../../renderer/constants/themes';
 import { TYPOGRAPHY_PRESETS } from '../../../shared/typographyPresets';
 import * as runtimeContext from '../../../renderer/utils/runtimeContext';
+import { resetStore } from '../../helpers/resetStores';
 
 // Pull defaults from a freshly-initialized store so tests don't need to re-import them.
 // Deep-cloned so test mutations can't affect the captured reference.
@@ -82,113 +83,6 @@ function getBadgeLevelForTime(cumulativeTimeMs: number): number {
 		}
 	}
 	return level;
-}
-
-/**
- * Reset the Zustand store to initial state between tests.
- * Zustand stores are singletons, so state persists across tests unless explicitly reset.
- */
-function resetStore() {
-	useSettingsStore.setState({
-		settingsLoaded: false,
-		conductorProfile: '',
-		globalShowHotkey: [],
-		defaultShell: 'zsh',
-		customShellPath: '',
-		mediaModelDirectory: '',
-		shellArgs: '',
-		shellEnvVars: {},
-		ghPath: '',
-		fontFamily: MAESTRO_FONT_STACK,
-		fontSize: 14,
-		activeThemeId: 'dracula',
-		customThemeColors: DEFAULT_CUSTOM_THEME_COLORS,
-		customThemeBaseId: 'dracula',
-		enterToSendAI: true,
-		enterToSendAIExpanded: false,
-		defaultSaveToHistory: true,
-		defaultShowThinking: 'off',
-		showToolCalls: false,
-		showWorktreeProvider: false,
-		leftSidebarWidth: 256,
-		rightPanelWidth: 384,
-		modalSizes: {},
-		markdownEditMode: false,
-		chatRawTextMode: false,
-		groupChatAutoScroll: true,
-		showHiddenFiles: true,
-		fileExplorerIconTheme: 'rich',
-		toastPosition: 'bottom-right',
-		terminalWidth: 100,
-		logLevel: 'info',
-		maxLogBuffer: 10000,
-		maxOutputLines: Infinity,
-		osNotificationsEnabled: true,
-		audioFeedbackEnabled: false,
-		audioFeedbackCommand: 'say',
-		toastDuration: 20,
-		notificationCenterEnabled: false,
-		toastDurationBeforeOff: 20,
-		notificationCenterLarge: false,
-		notificationCenterDetails: false,
-		notificationCenterKeyboardNavigation: false,
-		notificationHistoryQueuedReplies: false,
-		notificationHistoryAutoRunTasks: false,
-		idleNotificationEnabled: false,
-		idleNotificationCommand: 'say Maestro is idle',
-		checkForUpdatesOnStartup: true,
-		autoInstallUpdates: false,
-		autoInstallUpdatesMaxWaitHours: 6,
-		enableBetaUpdates: false,
-		harnessRuleUpdates: true,
-		crashReportingEnabled: true,
-		logViewerSelectedLevels: ['debug', 'info', 'warn', 'error', 'toast'],
-		shortcuts: DEFAULT_SHORTCUTS,
-		tabShortcuts: TAB_SHORTCUTS,
-		customAICommands: DEFAULT_AI_COMMANDS,
-		totalActiveTimeMs: 0,
-		autoRunStats: DEFAULT_AUTO_RUN_STATS,
-		usageStats: DEFAULT_USAGE_STATS,
-		ungroupedCollapsed: false,
-		groupChatsExpanded: true,
-		tourCompleted: false,
-		didYouKnowEnabled: true,
-		didYouKnowSeenTipIds: [],
-		didYouKnowSeed: 0,
-		firstAutoRunCompleted: false,
-		onboardingStats: DEFAULT_ONBOARDING_STATS,
-		leaderboardRegistration: null,
-		webInterfaceAutoStart: false,
-		webInterfaceUseCustomPort: false,
-		webInterfaceCustomPort: 8080,
-		contextManagementSettings: DEFAULT_CONTEXT_MANAGEMENT_SETTINGS,
-		keyboardMasteryStats: DEFAULT_KEYBOARD_MASTERY_STATS,
-		colorBlindMode: false,
-		documentGraphShowExternalLinks: false,
-		documentGraphMaxNodes: 50,
-		documentGraphPreviewCharLimit: 100,
-		documentGraphLayoutType: 'hierarchical',
-		statsCollectionEnabled: true,
-		defaultStatsTimeRange: 'week',
-		preventSleepEnabled: false,
-		preventDisplaySleepEnabled: false,
-		disableGpuAcceleration: false,
-		disableConfetti: false,
-		sshRemoteIgnorePatterns: ['.git', '*cache*'],
-		sshRemoteHonorGitignore: true,
-		automaticTabNamingEnabled: true,
-		shortenLongTabNames: false,
-		fileTabAutoRefreshEnabled: false,
-		suppressWindowsWarning: false,
-		directorNotesSettings: { provider: 'claude-code', defaultLookbackDays: 7 },
-		cueHistoryRetentionDays: DEFAULT_CUE_HISTORY_RETENTION_DAYS,
-		groupCueEntries: true,
-		wakatimeApiKey: '',
-		wakatimeEnabled: false,
-		forcedParallelExecution: false,
-		forcedParallelAcknowledged: false,
-		forcedParallelAlways: false,
-	});
 }
 
 describe('settingsStore', () => {
@@ -279,7 +173,7 @@ describe('settingsStore', () => {
 	});
 
 	beforeEach(() => {
-		resetStore();
+		resetStore(useSettingsStore);
 
 		// Add power mock (not in global setup)
 		if (!window.maestro.power) {
@@ -353,6 +247,7 @@ describe('settingsStore', () => {
 			expect(state.markdownEditMode).toBe(false);
 			expect(state.chatRawTextMode).toBe(false);
 			expect(state.groupChatAutoScroll).toBe(true);
+			expect(state.curtainUpAtLaunch).toBe(true);
 			expect(state.showHiddenFiles).toBe(true);
 			expect(state.fileExplorerIconTheme).toBe('rich');
 			expect(state.fileExplorerMaxDepth).toBe(10);
@@ -412,7 +307,9 @@ describe('settingsStore', () => {
 			expect(state.suppressWindowsWarning).toBe(false);
 			expect(state.directorNotesSettings).toEqual({
 				provider: 'claude-code',
+				autoSelectProvider: true,
 				defaultLookbackDays: 7,
+				defaultMode: 'rich',
 			});
 			expect(state.wakatimeApiKey).toBe('');
 			expect(state.wakatimeEnabled).toBe(false);
@@ -431,42 +328,127 @@ describe('settingsStore', () => {
 			expect(useSettingsStore.getState().showWorktreeProvider).toBe(enabled);
 			expect(window.maestro.settings.set).toHaveBeenCalledWith('showWorktreeProvider', enabled);
 		});
+
+		it.each([
+			['setDefaultShell', 'defaultShell', 'bash'],
+			['setCustomShellPath', 'customShellPath', '/usr/local/bin/fish'],
+			['setShellArgs', 'shellArgs', '--login'],
+			['setShellEnvVars', 'shellEnvVars', { NODE_ENV: 'development', PORT: '3000' }],
+			['setShellEnvVarsDisabled', 'shellEnvVarsDisabled', { HTTP_PROXY: 'http://proxy:8080' }],
+			['setGhPath', 'ghPath', '/usr/local/bin/gh'],
+			['setFontFamily', 'fontFamily', 'Fira Code'],
+			['setTerminalFontFamily', 'terminalFontFamily', 'Verdana'],
+			['setChatFontFamily', 'chatFontFamily', 'Verdana'],
+			['setFilePreviewFontFamily', 'filePreviewFontFamily', 'Verdana'],
+			['setFileEditorFontFamily', 'fileEditorFontFamily', 'Verdana'],
+			['setTypographyPromptSeen', 'typographyPromptSeen', true],
+			['setFontSize', 'fontSize', 18],
+			['setActiveThemeId', 'activeThemeId', 'monokai'],
+			[
+				'setCustomThemeColors',
+				'customThemeColors',
+				{ ...DEFAULT_CUSTOM_THEME_COLORS, background: '#111111' },
+			],
+			['setCustomThemeBaseId', 'customThemeBaseId', 'one-dark-pro'],
+			['setEnterToSendAI', 'enterToSendAI', true],
+			['setDefaultSaveToHistory', 'defaultSaveToHistory', false],
+			['setDefaultShowThinking', 'defaultShowThinking', 'on'],
+			['setShowToolCalls', 'showToolCalls', true],
+			['setRightPanelWidth', 'rightPanelWidth', 500],
+			['setMarkdownEditMode', 'markdownEditMode', true],
+			['setChatRawTextMode', 'chatRawTextMode', true],
+			['setGroupChatAutoScroll', 'groupChatAutoScroll', false],
+			['setCurtainUpAtLaunch', 'curtainUpAtLaunch', false],
+			['setShowHiddenFiles', 'showHiddenFiles', false],
+			['setFileExplorerIconTheme', 'fileExplorerIconTheme', 'rich'],
+			['setMaxOutputLines', 'maxOutputLines', 50],
+			['setOsNotificationsEnabled', 'osNotificationsEnabled', false],
+			['setAudioFeedbackEnabled', 'audioFeedbackEnabled', true],
+			['setAudioFeedbackCommand', 'audioFeedbackCommand', 'afplay'],
+			['setCheckForUpdatesOnStartup', 'checkForUpdatesOnStartup', false],
+			['setAutoInstallUpdates', 'autoInstallUpdates', true],
+			['setEnableBetaUpdates', 'enableBetaUpdates', true],
+			['setCrashReportingEnabled', 'crashReportingEnabled', false],
+			['setLogViewerSelectedLevels', 'logViewerSelectedLevels', ['error', 'warn']],
+			[
+				'setShortcuts',
+				'shortcuts',
+				{
+					...DEFAULT_SHORTCUTS,
+					toggleSidebar: { ...DEFAULT_SHORTCUTS.toggleSidebar, keys: ['Meta', 'b'] },
+				},
+			],
+			[
+				'setTabShortcuts',
+				'tabShortcuts',
+				{
+					...TAB_SHORTCUTS,
+					newTab: { ...TAB_SHORTCUTS.newTab, keys: ['Meta', 'Shift', 't'] },
+				},
+			],
+			[
+				'setCustomAICommands',
+				'customAICommands',
+				[
+					...DEFAULT_AI_COMMANDS,
+					{
+						id: 'test',
+						command: '/test',
+						description: 'Test command',
+						prompt: 'test',
+						isBuiltIn: false,
+					},
+				],
+			],
+			['setUngroupedCollapsed', 'ungroupedCollapsed', true],
+			['setGroupChatsExpanded', 'groupChatsExpanded', false],
+			['setGroupChatSortAlphabetical', 'groupChatSortAlphabetical', true],
+			['setStarredSessionsCollapsed', 'starredSessionsCollapsed', true],
+			['setTourCompleted', 'tourCompleted', true],
+			['setFirstAutoRunCompleted', 'firstAutoRunCompleted', true],
+			[
+				'setLeaderboardRegistration',
+				'leaderboardRegistration',
+				{ email: 'test@test.com', emailConfirmed: true, authToken: 'abc' },
+			],
+			['setWebInterfaceAutoStart', 'webInterfaceAutoStart', true],
+			['setWebInterfaceUseCustomPort', 'webInterfaceUseCustomPort', true],
+			['setColorBlindMode', 'colorBlindMode', true],
+			['setDocumentGraphShowExternalLinks', 'documentGraphShowExternalLinks', true],
+			['setDocumentGraphLayoutType', 'documentGraphLayoutType', 'radial'],
+			['setCueHistoryRetentionDays', 'cueHistoryRetentionDays', 30],
+			['setGroupCueEntries', 'groupCueEntries', false],
+			['setStatsCollectionEnabled', 'statsCollectionEnabled', false],
+			['setDefaultStatsTimeRange', 'defaultStatsTimeRange', 'month'],
+			['setDisableGpuAcceleration', 'disableGpuAcceleration', true],
+			['setDisableConfetti', 'disableConfetti', true],
+			['setSshRemoteIgnorePatterns', 'sshRemoteIgnorePatterns', ['.git', 'node_modules']],
+			['setSshRemoteHonorGitignore', 'sshRemoteHonorGitignore', false],
+			['setAutomaticTabNamingEnabled', 'automaticTabNamingEnabled', false],
+			['setShortenLongTabNames', 'shortenLongTabNames', true],
+			['setFileTabAutoRefreshEnabled', 'fileTabAutoRefreshEnabled', true],
+			['setDesignModeCollapsePanels', 'designModeCollapsePanels', false],
+			['setSuppressWindowsWarning', 'suppressWindowsWarning', true],
+			[
+				'setDirectorNotesSettings',
+				'directorNotesSettings',
+				{ provider: 'codex', defaultLookbackDays: 14 },
+			],
+			['setWakatimeApiKey', 'wakatimeApiKey', 'waka_test_key_123'],
+			['setWakatimeEnabled', 'wakatimeEnabled', true],
+			['setForcedParallelExecution', 'forcedParallelExecution', true],
+			['setForcedParallelAcknowledged', 'forcedParallelAcknowledged', true],
+			['setForcedParallelAlways', 'forcedParallelAlways', true],
+		] as const)('%s updates %s and persists', (action, key, value) => {
+			const store = useSettingsStore.getState() as unknown as Record<string, (v: unknown) => void>;
+			store[action](value);
+			expect((useSettingsStore.getState() as unknown as Record<string, unknown>)[key]).toEqual(
+				value
+			);
+			expect(window.maestro.settings.set).toHaveBeenCalledWith(key, value);
+		});
+
 		describe('Shell', () => {
-			it('setDefaultShell updates state and persists', () => {
-				useSettingsStore.getState().setDefaultShell('bash');
-				expect(useSettingsStore.getState().defaultShell).toBe('bash');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('defaultShell', 'bash');
-			});
-
-			it('setCustomShellPath updates state and persists', () => {
-				useSettingsStore.getState().setCustomShellPath('/usr/local/bin/fish');
-				expect(useSettingsStore.getState().customShellPath).toBe('/usr/local/bin/fish');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'customShellPath',
-					'/usr/local/bin/fish'
-				);
-			});
-
-			it('setShellArgs updates state and persists', () => {
-				useSettingsStore.getState().setShellArgs('--login');
-				expect(useSettingsStore.getState().shellArgs).toBe('--login');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('shellArgs', '--login');
-			});
-
-			it('setShellEnvVars updates state and persists', () => {
-				const envVars = { NODE_ENV: 'development', PORT: '3000' };
-				useSettingsStore.getState().setShellEnvVars(envVars);
-				expect(useSettingsStore.getState().shellEnvVars).toEqual(envVars);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('shellEnvVars', envVars);
-			});
-
-			it('setShellEnvVarsDisabled updates state and persists', () => {
-				const parked = { HTTP_PROXY: 'http://proxy:8080' };
-				useSettingsStore.getState().setShellEnvVarsDisabled(parked);
-				expect(useSettingsStore.getState().shellEnvVarsDisabled).toEqual(parked);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('shellEnvVarsDisabled', parked);
-			});
-
 			it('keeps parked variables out of the effective shell env', () => {
 				// The two records are separate on purpose: a spawner reads only
 				// shellEnvVars, so parking a variable is what stops it shipping.
@@ -474,38 +456,9 @@ describe('settingsStore', () => {
 				useSettingsStore.getState().setShellEnvVarsDisabled({ OFF: 'no' });
 				expect(useSettingsStore.getState().shellEnvVars).toEqual({ KEEP: 'yes' });
 			});
-
-			it('setGhPath updates state and persists', () => {
-				useSettingsStore.getState().setGhPath('/usr/local/bin/gh');
-				expect(useSettingsStore.getState().ghPath).toBe('/usr/local/bin/gh');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('ghPath', '/usr/local/bin/gh');
-			});
 		});
 
 		describe('Appearance', () => {
-			it('setFontFamily updates state and persists', () => {
-				useSettingsStore.getState().setFontFamily('Fira Code');
-				expect(useSettingsStore.getState().fontFamily).toBe('Fira Code');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('fontFamily', 'Fira Code');
-			});
-
-			it.each([
-				['setTerminalFontFamily', 'terminalFontFamily'],
-				['setChatFontFamily', 'chatFontFamily'],
-				['setFilePreviewFontFamily', 'filePreviewFontFamily'],
-				['setFileEditorFontFamily', 'fileEditorFontFamily'],
-			] as const)('%s updates state and persists', (action, key) => {
-				const store = useSettingsStore.getState() as unknown as Record<
-					string,
-					(value: string) => void
-				>;
-				store[action]('Verdana');
-				expect((useSettingsStore.getState() as unknown as Record<string, string>)[key]).toBe(
-					'Verdana'
-				);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(key, 'Verdana');
-			});
-
 			it('applyTypographyPreset writes every font field in one state update', () => {
 				useSettingsStore.getState().applyTypographyPreset('default');
 				const state = useSettingsStore.getState();
@@ -571,107 +524,9 @@ describe('settingsStore', () => {
 				useSettingsStore.getState().restoreTypographySnapshot();
 				expect(useSettingsStore.getState().fontFamily).toBe('Verdana');
 			});
-
-			it('setTypographyPromptSeen updates state and persists', () => {
-				useSettingsStore.getState().setTypographyPromptSeen(true);
-				expect(useSettingsStore.getState().typographyPromptSeen).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('typographyPromptSeen', true);
-			});
-
-			it('setFontSize updates state and persists', () => {
-				useSettingsStore.getState().setFontSize(18);
-				expect(useSettingsStore.getState().fontSize).toBe(18);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('fontSize', 18);
-			});
-
-			it('setActiveThemeId updates state and persists', () => {
-				useSettingsStore.getState().setActiveThemeId('monokai' as any);
-				expect(useSettingsStore.getState().activeThemeId).toBe('monokai');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('activeThemeId', 'monokai');
-			});
-
-			it('setCustomThemeColors updates state and persists', () => {
-				const colors = { ...DEFAULT_CUSTOM_THEME_COLORS, background: '#111111' };
-				useSettingsStore.getState().setCustomThemeColors(colors);
-				expect(useSettingsStore.getState().customThemeColors).toEqual(colors);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('customThemeColors', colors);
-			});
-
-			it('setCustomThemeBaseId updates state and persists', () => {
-				useSettingsStore.getState().setCustomThemeBaseId('one-dark-pro' as any);
-				expect(useSettingsStore.getState().customThemeBaseId).toBe('one-dark-pro');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'customThemeBaseId',
-					'one-dark-pro'
-				);
-			});
-		});
-
-		describe('Editor', () => {
-			it('setEnterToSendAI updates state and persists', () => {
-				useSettingsStore.getState().setEnterToSendAI(true);
-				expect(useSettingsStore.getState().enterToSendAI).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('enterToSendAI', true);
-			});
-
-			it('setDefaultSaveToHistory updates state and persists', () => {
-				useSettingsStore.getState().setDefaultSaveToHistory(false);
-				expect(useSettingsStore.getState().defaultSaveToHistory).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('defaultSaveToHistory', false);
-			});
-
-			it('setDefaultShowThinking updates state and persists', () => {
-				useSettingsStore.getState().setDefaultShowThinking('on');
-				expect(useSettingsStore.getState().defaultShowThinking).toBe('on');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('defaultShowThinking', 'on');
-			});
-
-			it('setShowToolCalls updates state and persists', () => {
-				useSettingsStore.getState().setShowToolCalls(true);
-				expect(useSettingsStore.getState().showToolCalls).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('showToolCalls', true);
-			});
-		});
-
-		describe('Layout', () => {
-			it('setRightPanelWidth updates state and persists', () => {
-				useSettingsStore.getState().setRightPanelWidth(500);
-				expect(useSettingsStore.getState().rightPanelWidth).toBe(500);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('rightPanelWidth', 500);
-			});
 		});
 
 		describe('Display', () => {
-			it('setMarkdownEditMode updates state and persists', () => {
-				useSettingsStore.getState().setMarkdownEditMode(true);
-				expect(useSettingsStore.getState().markdownEditMode).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('markdownEditMode', true);
-			});
-
-			it('setChatRawTextMode updates state and persists', () => {
-				useSettingsStore.getState().setChatRawTextMode(true);
-				expect(useSettingsStore.getState().chatRawTextMode).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('chatRawTextMode', true);
-			});
-
-			it('setGroupChatAutoScroll updates state and persists', () => {
-				useSettingsStore.getState().setGroupChatAutoScroll(false);
-				expect(useSettingsStore.getState().groupChatAutoScroll).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('groupChatAutoScroll', false);
-			});
-
-			it('setShowHiddenFiles updates state and persists', () => {
-				useSettingsStore.getState().setShowHiddenFiles(false);
-				expect(useSettingsStore.getState().showHiddenFiles).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('showHiddenFiles', false);
-			});
-
-			it('setFileExplorerIconTheme updates state and persists', () => {
-				useSettingsStore.getState().setFileExplorerIconTheme('rich');
-				expect(useSettingsStore.getState().fileExplorerIconTheme).toBe('rich');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('fileExplorerIconTheme', 'rich');
-			});
-
 			describe('setToastWidth', () => {
 				beforeEach(() => {
 					useNotificationStore.setState({ toasts: [] });
@@ -755,33 +610,7 @@ describe('settingsStore', () => {
 			});
 		});
 
-		describe('Terminal', () => {
-			it('setMaxOutputLines updates state and persists', () => {
-				useSettingsStore.getState().setMaxOutputLines(50);
-				expect(useSettingsStore.getState().maxOutputLines).toBe(50);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('maxOutputLines', 50);
-			});
-		});
-
 		describe('Notifications', () => {
-			it('setOsNotificationsEnabled updates state and persists', () => {
-				useSettingsStore.getState().setOsNotificationsEnabled(false);
-				expect(useSettingsStore.getState().osNotificationsEnabled).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('osNotificationsEnabled', false);
-			});
-
-			it('setAudioFeedbackEnabled updates state and persists', () => {
-				useSettingsStore.getState().setAudioFeedbackEnabled(true);
-				expect(useSettingsStore.getState().audioFeedbackEnabled).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('audioFeedbackEnabled', true);
-			});
-
-			it('setAudioFeedbackCommand updates state and persists', () => {
-				useSettingsStore.getState().setAudioFeedbackCommand('afplay');
-				expect(useSettingsStore.getState().audioFeedbackCommand).toBe('afplay');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('audioFeedbackCommand', 'afplay');
-			});
-
 			it('setToastDuration updates state and persists', () => {
 				useSettingsStore.getState().setToastDuration(10);
 				expect(useSettingsStore.getState().toastDuration).toBe(10);
@@ -826,18 +655,6 @@ describe('settingsStore', () => {
 		});
 
 		describe('Updates', () => {
-			it('setCheckForUpdatesOnStartup updates state and persists', () => {
-				useSettingsStore.getState().setCheckForUpdatesOnStartup(false);
-				expect(useSettingsStore.getState().checkForUpdatesOnStartup).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('checkForUpdatesOnStartup', false);
-			});
-
-			it('setAutoInstallUpdates updates state and persists', () => {
-				useSettingsStore.getState().setAutoInstallUpdates(true);
-				expect(useSettingsStore.getState().autoInstallUpdates).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('autoInstallUpdates', true);
-			});
-
 			it('setAutoInstallUpdatesMaxWaitHours keeps whole hours from 0 up', () => {
 				useSettingsStore.getState().setAutoInstallUpdatesMaxWaitHours(12.7);
 				expect(useSettingsStore.getState().autoInstallUpdatesMaxWaitHours).toBe(12);
@@ -847,12 +664,6 @@ describe('settingsStore', () => {
 				);
 				useSettingsStore.getState().setAutoInstallUpdatesMaxWaitHours(-5);
 				expect(useSettingsStore.getState().autoInstallUpdatesMaxWaitHours).toBe(0);
-			});
-
-			it('setEnableBetaUpdates updates state and persists', () => {
-				useSettingsStore.getState().setEnableBetaUpdates(true);
-				expect(useSettingsStore.getState().enableBetaUpdates).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('enableBetaUpdates', true);
 			});
 
 			it('harnessRuleUpdates defaults on, persists under its shared key, and restores', async () => {
@@ -873,92 +684,9 @@ describe('settingsStore', () => {
 				await loadAllSettings();
 				expect(useSettingsStore.getState().harnessRuleUpdates).toBe(false);
 			});
-
-			it('setCrashReportingEnabled updates state and persists', () => {
-				useSettingsStore.getState().setCrashReportingEnabled(false);
-				expect(useSettingsStore.getState().crashReportingEnabled).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('crashReportingEnabled', false);
-			});
-		});
-
-		describe('Logging', () => {
-			it('setLogViewerSelectedLevels updates state and persists', () => {
-				const levels = ['error', 'warn'];
-				useSettingsStore.getState().setLogViewerSelectedLevels(levels);
-				expect(useSettingsStore.getState().logViewerSelectedLevels).toEqual(levels);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('logViewerSelectedLevels', levels);
-			});
-		});
-
-		describe('Shortcuts', () => {
-			it('setShortcuts updates state and persists', () => {
-				const newShortcuts = {
-					...DEFAULT_SHORTCUTS,
-					toggleSidebar: { ...DEFAULT_SHORTCUTS.toggleSidebar, keys: ['Meta', 'b'] },
-				};
-				useSettingsStore.getState().setShortcuts(newShortcuts);
-				expect(useSettingsStore.getState().shortcuts).toEqual(newShortcuts);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('shortcuts', newShortcuts);
-			});
-
-			it('setTabShortcuts updates state and persists', () => {
-				const newTabShortcuts = {
-					...TAB_SHORTCUTS,
-					newTab: { ...TAB_SHORTCUTS.newTab, keys: ['Meta', 'Shift', 't'] },
-				};
-				useSettingsStore.getState().setTabShortcuts(newTabShortcuts);
-				expect(useSettingsStore.getState().tabShortcuts).toEqual(newTabShortcuts);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('tabShortcuts', newTabShortcuts);
-			});
-
-			it('setCustomAICommands updates state and persists', () => {
-				const commands = [
-					...DEFAULT_AI_COMMANDS,
-					{
-						id: 'test',
-						command: '/test',
-						description: 'Test command',
-						prompt: 'test',
-						isBuiltIn: false,
-					},
-				];
-				useSettingsStore.getState().setCustomAICommands(commands);
-				expect(useSettingsStore.getState().customAICommands).toEqual(commands);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('customAICommands', commands);
-			});
 		});
 
 		describe('Misc', () => {
-			it('setUngroupedCollapsed updates state and persists', () => {
-				useSettingsStore.getState().setUngroupedCollapsed(true);
-				expect(useSettingsStore.getState().ungroupedCollapsed).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('ungroupedCollapsed', true);
-			});
-
-			it('setGroupChatsExpanded updates state and persists', () => {
-				useSettingsStore.getState().setGroupChatsExpanded(false);
-				expect(useSettingsStore.getState().groupChatsExpanded).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('groupChatsExpanded', false);
-			});
-
-			it('setGroupChatSortAlphabetical updates state and persists', () => {
-				useSettingsStore.getState().setGroupChatSortAlphabetical(true);
-				expect(useSettingsStore.getState().groupChatSortAlphabetical).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('groupChatSortAlphabetical', true);
-			});
-
-			it('setStarredSessionsCollapsed updates state and persists', () => {
-				useSettingsStore.getState().setStarredSessionsCollapsed(true);
-				expect(useSettingsStore.getState().starredSessionsCollapsed).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('starredSessionsCollapsed', true);
-			});
-
-			it('setTourCompleted updates state and persists', () => {
-				useSettingsStore.getState().setTourCompleted(true);
-				expect(useSettingsStore.getState().tourCompleted).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('tourCompleted', true);
-			});
-
 			it('initializes Did You Know with enabled, unseen, unassigned defaults', () => {
 				const initial = useSettingsStore.getInitialState();
 				expect(initial.didYouKnowEnabled).toBe(true);
@@ -992,62 +720,9 @@ describe('settingsStore', () => {
 					expect(window.maestro.settings.set).toHaveBeenLastCalledWith('didYouKnowSeed', value);
 				}
 			});
-
-			it('setFirstAutoRunCompleted updates state and persists', () => {
-				useSettingsStore.getState().setFirstAutoRunCompleted(true);
-				expect(useSettingsStore.getState().firstAutoRunCompleted).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('firstAutoRunCompleted', true);
-			});
-
-			it('setLeaderboardRegistration updates state and persists', () => {
-				const reg = { email: 'test@test.com', emailConfirmed: true, authToken: 'abc' };
-				useSettingsStore.getState().setLeaderboardRegistration(reg as any);
-				expect(useSettingsStore.getState().leaderboardRegistration).toEqual(reg);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('leaderboardRegistration', reg);
-			});
-		});
-
-		describe('Web', () => {
-			it('setWebInterfaceAutoStart updates state and persists', () => {
-				useSettingsStore.getState().setWebInterfaceAutoStart(true);
-				expect(useSettingsStore.getState().webInterfaceAutoStart).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('webInterfaceAutoStart', true);
-			});
-
-			it('setWebInterfaceUseCustomPort updates state and persists', () => {
-				useSettingsStore.getState().setWebInterfaceUseCustomPort(true);
-				expect(useSettingsStore.getState().webInterfaceUseCustomPort).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('webInterfaceUseCustomPort', true);
-			});
-		});
-
-		describe('Accessibility', () => {
-			it('setColorBlindMode updates state and persists', () => {
-				useSettingsStore.getState().setColorBlindMode(true);
-				expect(useSettingsStore.getState().colorBlindMode).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('colorBlindMode', true);
-			});
 		});
 
 		describe('Graph', () => {
-			it('setDocumentGraphShowExternalLinks updates state and persists', () => {
-				useSettingsStore.getState().setDocumentGraphShowExternalLinks(true);
-				expect(useSettingsStore.getState().documentGraphShowExternalLinks).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'documentGraphShowExternalLinks',
-					true
-				);
-			});
-
-			it('setDocumentGraphLayoutType updates state and persists', () => {
-				useSettingsStore.getState().setDocumentGraphLayoutType('radial');
-				expect(useSettingsStore.getState().documentGraphLayoutType).toBe('radial');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'documentGraphLayoutType',
-					'radial'
-				);
-			});
-
 			it('setDocumentGraphLayoutType rejects invalid values and persists fallback', () => {
 				useSettingsStore.getState().setDocumentGraphLayoutType('invalid' as any);
 				expect(useSettingsStore.getState().documentGraphLayoutType).toBe('hierarchical');
@@ -1064,12 +739,6 @@ describe('settingsStore', () => {
 					DEFAULT_CUE_HISTORY_RETENTION_DAYS
 				);
 			});
-
-			it('setCueHistoryRetentionDays updates state and persists', () => {
-				useSettingsStore.getState().setCueHistoryRetentionDays(30);
-				expect(useSettingsStore.getState().cueHistoryRetentionDays).toBe(30);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('cueHistoryRetentionDays', 30);
-			});
 		});
 
 		describe('Cue History grouping', () => {
@@ -1079,91 +748,12 @@ describe('settingsStore', () => {
 				expect(useSettingsStore.getState().groupCueEntries).toBe(true);
 				expect(SETTINGS_METADATA.groupCueEntries.default).toBe(true);
 			});
-
-			it('setGroupCueEntries updates state and persists', () => {
-				useSettingsStore.getState().setGroupCueEntries(false);
-				expect(useSettingsStore.getState().groupCueEntries).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('groupCueEntries', false);
-			});
-		});
-
-		describe('Stats settings', () => {
-			it('setStatsCollectionEnabled updates state and persists', () => {
-				useSettingsStore.getState().setStatsCollectionEnabled(false);
-				expect(useSettingsStore.getState().statsCollectionEnabled).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('statsCollectionEnabled', false);
-			});
-
-			it('setDefaultStatsTimeRange updates state and persists', () => {
-				useSettingsStore.getState().setDefaultStatsTimeRange('month');
-				expect(useSettingsStore.getState().defaultStatsTimeRange).toBe('month');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('defaultStatsTimeRange', 'month');
-			});
-		});
-
-		describe('GPU/Confetti', () => {
-			it('setDisableGpuAcceleration updates state and persists', () => {
-				useSettingsStore.getState().setDisableGpuAcceleration(true);
-				expect(useSettingsStore.getState().disableGpuAcceleration).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('disableGpuAcceleration', true);
-			});
-
-			it('setDisableConfetti updates state and persists', () => {
-				useSettingsStore.getState().setDisableConfetti(true);
-				expect(useSettingsStore.getState().disableConfetti).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('disableConfetti', true);
-			});
-		});
-
-		describe('SSH', () => {
-			it('setSshRemoteIgnorePatterns updates state and persists', () => {
-				const patterns = ['.git', 'node_modules'];
-				useSettingsStore.getState().setSshRemoteIgnorePatterns(patterns);
-				expect(useSettingsStore.getState().sshRemoteIgnorePatterns).toEqual(patterns);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'sshRemoteIgnorePatterns',
-					patterns
-				);
-			});
-
-			it('setSshRemoteHonorGitignore updates state and persists', () => {
-				useSettingsStore.getState().setSshRemoteHonorGitignore(false);
-				expect(useSettingsStore.getState().sshRemoteHonorGitignore).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('sshRemoteHonorGitignore', false);
-			});
 		});
 
 		describe('Tabs', () => {
-			it('setAutomaticTabNamingEnabled updates state and persists', () => {
-				useSettingsStore.getState().setAutomaticTabNamingEnabled(false);
-				expect(useSettingsStore.getState().automaticTabNamingEnabled).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'automaticTabNamingEnabled',
-					false
-				);
-			});
-
-			it('setShortenLongTabNames updates state and persists', () => {
-				useSettingsStore.getState().setShortenLongTabNames(true);
-				expect(useSettingsStore.getState().shortenLongTabNames).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('shortenLongTabNames', true);
-			});
-
-			it('setFileTabAutoRefreshEnabled updates state and persists', () => {
-				useSettingsStore.getState().setFileTabAutoRefreshEnabled(true);
-				expect(useSettingsStore.getState().fileTabAutoRefreshEnabled).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('fileTabAutoRefreshEnabled', true);
-			});
-
 			it('keeps designModeCollapsePanels on by default, in step with its metadata', () => {
 				expect(SETTINGS_METADATA.designModeCollapsePanels.default).toBe(true);
 				expect(useSettingsStore.getInitialState().designModeCollapsePanels).toBe(true);
-			});
-
-			it('setDesignModeCollapsePanels updates state and persists', () => {
-				useSettingsStore.getState().setDesignModeCollapsePanels(false);
-				expect(useSettingsStore.getState().designModeCollapsePanels).toBe(false);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('designModeCollapsePanels', false);
 			});
 
 			it('hydrates a saved designModeCollapsePanels and ignores a value that is not a boolean', async () => {
@@ -1180,64 +770,15 @@ describe('settingsStore', () => {
 				await loadAllSettings();
 				expect(useSettingsStore.getState().designModeCollapsePanels).toBe(false);
 			});
-
-			it('setSuppressWindowsWarning updates state and persists', () => {
-				useSettingsStore.getState().setSuppressWindowsWarning(true);
-				expect(useSettingsStore.getState().suppressWindowsWarning).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('suppressWindowsWarning', true);
-			});
-
-			it('setDirectorNotesSettings updates state and persists', () => {
-				const settings = { provider: 'codex' as const, defaultLookbackDays: 14 };
-				useSettingsStore.getState().setDirectorNotesSettings(settings);
-				expect(useSettingsStore.getState().directorNotesSettings).toEqual(settings);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('directorNotesSettings', settings);
-			});
-
-			it('setWakatimeApiKey updates state and persists', () => {
-				useSettingsStore.getState().setWakatimeApiKey('waka_test_key_123');
-				expect(useSettingsStore.getState().wakatimeApiKey).toBe('waka_test_key_123');
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'wakatimeApiKey',
-					'waka_test_key_123'
-				);
-			});
-
-			it('setWakatimeEnabled updates state and persists', () => {
-				useSettingsStore.getState().setWakatimeEnabled(true);
-				expect(useSettingsStore.getState().wakatimeEnabled).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('wakatimeEnabled', true);
-			});
 		});
 
 		describe('Forced Parallel Execution', () => {
-			it('setForcedParallelExecution updates state and persists', () => {
-				useSettingsStore.getState().setForcedParallelExecution(true);
-				expect(useSettingsStore.getState().forcedParallelExecution).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('forcedParallelExecution', true);
-			});
-
-			it('setForcedParallelAcknowledged updates state and persists', () => {
-				useSettingsStore.getState().setForcedParallelAcknowledged(true);
-				expect(useSettingsStore.getState().forcedParallelAcknowledged).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith(
-					'forcedParallelAcknowledged',
-					true
-				);
-			});
-
 			it('forcedParallelExecution defaults to false', () => {
 				expect(useSettingsStore.getState().forcedParallelExecution).toBe(false);
 			});
 
 			it('forcedParallelAcknowledged defaults to false', () => {
 				expect(useSettingsStore.getState().forcedParallelAcknowledged).toBe(false);
-			});
-
-			it('setForcedParallelAlways updates state and persists', () => {
-				useSettingsStore.getState().setForcedParallelAlways(true);
-				expect(useSettingsStore.getState().forcedParallelAlways).toBe(true);
-				expect(window.maestro.settings.set).toHaveBeenCalledWith('forcedParallelAlways', true);
 			});
 
 			it('forcedParallelAlways defaults to false', () => {

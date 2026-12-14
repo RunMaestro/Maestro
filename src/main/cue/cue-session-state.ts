@@ -70,20 +70,6 @@ export function getEarliestNextTriggerIso(state: SessionState): string | undefin
 	return earliest === null ? undefined : new Date(earliest).toISOString();
 }
 
-export function hasTimeBasedSubscriptions(config: CueConfig, sessionId: string): boolean {
-	return config.subscriptions.some(
-		(sub) =>
-			sub.enabled !== false &&
-			(!sub.agent_id || sub.agent_id === sessionId) &&
-			((sub.event === 'time.heartbeat' &&
-				typeof sub.interval_minutes === 'number' &&
-				sub.interval_minutes > 0) ||
-				(sub.event === 'time.scheduled' &&
-					Array.isArray(sub.schedule_times) &&
-					sub.schedule_times.length > 0))
-	);
-}
-
 /**
  * Minimal shape needed by {@link computeOwnershipWarning}. Kept intentionally
  * narrow so tests don't need to construct full `SessionInfo` objects.

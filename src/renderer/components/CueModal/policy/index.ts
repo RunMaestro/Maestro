@@ -7,6 +7,9 @@ export type { CuePolicyRiskModalProps, CuePolicyRiskModalContext } from './CuePo
 export { CuePolicyCriticalModal } from './CuePolicyCriticalModal';
 export type { CuePolicyCriticalModalProps } from './CuePolicyCriticalModal';
 
+export { CuePolicyReviewModal } from './CuePolicyReviewModal';
+export type { CuePolicyReviewModalProps } from './CuePolicyReviewModal';
+
 export { CueEscalationDrawer } from './CueEscalationDrawer';
 export type {
 	CueEscalationDrawerProps,

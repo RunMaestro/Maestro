@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ChevronDown, ChevronUp, RefreshCw, X } from 'lucide-react';
 import { useCrossAgentInFlightStore } from '../../stores/crossAgentInFlightStore';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import type { ProcessDetailData, ProcessMonitorProps, ProcessNode } from './types';
 import { buildProcessTree } from './processTree';
@@ -13,7 +11,8 @@ import { useProcessKeyboardNav } from './hooks/useProcessKeyboardNav';
 import { ProcessListView } from './ProcessListView';
 import { ProcessDetailView } from './ProcessDetailView';
 import { KillConfirmDialog } from './KillConfirmDialog';
-import { ResizeHandles } from '../ui/ResizeHandles';
+import { Modal } from '../ui/Modal';
+import { Spinner } from '../ui/Spinner';
 
 // Hook composition order:
 //   1. useProcessMonitorData owns polling and exposes refresh.
@@ -111,17 +110,13 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 	// KillConfirmDialog is mounted it registers a higher-priority layer
 	// (MODAL_PRIORITIES.CONFIRM = 1000 > PROCESS_MONITOR = 550) so the dialog
 	// wins Escape automatically - no killConfirm guard needed here.
-	useModalLayer(MODAL_PRIORITIES.PROCESS_MONITOR, 'System Processes', () => {
+	const handleProcessEscape = useCallback(() => {
 		if (detailView) {
 			setDetailView(null);
 		} else {
 			onClose();
 		}
-	});
-
-	useEffect(() => {
-		containerRef.current?.focus();
-	}, []);
+	}, [detailView, onClose]);
 
 	// Restore focus to the container when returning from detail view.
 	useEffect(() => {
@@ -135,41 +130,27 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 	}, []);
 
 	const totalActiveProcesses = data.activeProcesses.length;
-	const resizableModal = useResizableModal({
-		resizeKey: 'process-monitor',
-		defaultSize: { width: 960, height: 680 },
-		minSize: { width: 700, height: 420 },
-		externalRef: containerRef,
-	});
 
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center z-[9999] animate-in fade-in duration-100"
-			onClick={onClose}
-		>
-			<div
-				ref={containerRef}
-				tabIndex={-1}
-				role="dialog"
-				aria-modal="true"
-				aria-label={detailView ? 'Process Details' : 'System Processes'}
-				className="relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				onClick={(e) => e.stopPropagation()}
+		<>
+			<Modal
+				theme={theme}
+				title={detailView ? 'Process Details' : 'System Processes'}
+				priority={MODAL_PRIORITIES.PROCESS_MONITOR}
+				onClose={onClose}
+				onEscape={handleProcessEscape}
+				closeOnBackdropClick
+				showHeader={false}
+				surfaceColor="bgActivity"
+				resizeKey="process-monitor"
+				defaultSize={{ width: 960, height: 680 }}
+				minSize={{ width: 700, height: 420 }}
+				cardRef={containerRef}
+				initialFocusRef={containerRef}
+				cardClassName="rounded-xl select-none outline-none"
+				contentClassName="flex-1 flex flex-col min-h-0 overflow-hidden"
 				onKeyDown={detailView ? undefined : onKeyDown}
-				data-modal-resize-key="process-monitor"
 			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
 				{detailView ? (
 					<ProcessDetailView
 						theme={theme}
@@ -212,7 +193,11 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 									onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
 									title="Refresh (R)"
 								>
-									<RefreshCw className={`w-4 h-4 ${data.isRefreshing ? 'animate-spin' : ''}`} />
+									{data.isRefreshing ? (
+										<Spinner size={16} icon={RefreshCw} decorative />
+									) : (
+										<RefreshCw className="w-4 h-4" />
+									)}
 								</button>
 								<button
 									onClick={expansion.expandStep}
@@ -295,7 +280,7 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 						</div>
 					</>
 				)}
-			</div>
+			</Modal>
 
 			{killConfirm && (
 				<KillConfirmDialog
@@ -305,6 +290,6 @@ export function ProcessMonitor(props: ProcessMonitorProps) {
 					onCancel={() => setKillConfirm(null)}
 				/>
 			)}
-		</div>
+		</>
 	);
 }

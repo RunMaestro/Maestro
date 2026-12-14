@@ -17,18 +17,14 @@ import { EventEmitter } from 'events';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-vi.mock('../../../../main/process-manager/utils/bufferUtils', () => ({
-	appendToBuffer: vi.fn((buf: string, data: string) => buf + data),
-}));
+vi.mock('../../../../main/process-manager/utils/bufferUtils', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../main/process-manager/utils/bufferUtils')>();
+	return {
+		...actual,
+		appendToBuffer: vi.fn((buf: string, data: string) => buf + data),
+	};
+});
 
 vi.mock('../../../../shared/maestro-lib/parsers/usage-aggregator', () => ({
 	aggregateModelUsage: vi.fn(() => ({
@@ -62,11 +58,11 @@ import {
 	matchErrorPattern,
 	matchSshErrorPattern,
 } from '../../../../shared/maestro-lib/parsers/error-patterns';
-import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../../shared/maestro-lib/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
-import { CopilotOutputParser } from '../../../../main/parsers/copilot-output-parser';
-import { OmpOutputParser } from '../../../../main/parsers/omp-output-parser';
-import { PiOutputParser } from '../../../../main/parsers/pi-output-parser';
+import { CopilotOutputParser } from '../../../../shared/maestro-lib/parsers/copilot-output-parser';
+import { OmpOutputParser } from '../../../../shared/maestro-lib/parsers/omp-output-parser';
+import { PiOutputParser } from '../../../../shared/maestro-lib/parsers/pi-output-parser';
 import type { ManagedProcess } from '../../../../main/process-manager/types';
 import { logger } from '../../../../main/utils/logger';
 import type { AgentOutputParser } from '../../../../main/parsers/agent-output-parser';
@@ -122,6 +118,100 @@ function createTestContext(processOverrides: Partial<ManagedProcess> = {}) {
 	const handler = new StdoutHandler({ processes, emitter, bufferManager: bufferManager as any });
 
 	return { processes, emitter, bufferManager, handler, sessionId, proc };
+}
+
+function createStreamContext(processOverrides: Partial<ManagedProcess> = {}) {
+	return createTestContext({ isStreamJsonMode: true, ...processOverrides });
+}
+
+function createClaudeContext(processOverrides: Partial<ManagedProcess> = {}) {
+	return createStreamContext({
+		toolType: 'claude-code',
+		outputParser: new ClaudeOutputParser(),
+		...processOverrides,
+	});
+}
+
+function createCopilotContext(processOverrides: Partial<ManagedProcess> = {}) {
+	return createStreamContext({
+		toolType: 'copilot-cli',
+		outputParser: new CopilotOutputParser(),
+		...processOverrides,
+	});
+}
+
+function createCodexContext(processOverrides: Partial<ManagedProcess> = {}) {
+	return createStreamContext({
+		toolType: 'codex',
+		outputParser: new CodexOutputParser(),
+		...processOverrides,
+	});
+}
+
+function createOmpContext(processOverrides: Partial<ManagedProcess> = {}) {
+	return createStreamContext({
+		toolType: 'omp',
+		outputParser: new OmpOutputParser(),
+		...processOverrides,
+	});
+}
+
+type StubUsage = {
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens?: number;
+	cacheCreationTokens?: number;
+	costUsd?: number;
+	contextWindow?: number;
+	contextWindowReported?: boolean;
+	reasoningTokens?: number;
+	model?: string;
+};
+
+function createStubParser(
+	overrides: {
+		agentId?: string;
+		usage?: StubUsage | null;
+		parseObject?: (parsed: any) => any;
+		parseJsonLine?: (line: string) => any;
+		parseJsonObject?: (parsed: any) => any;
+		extractUsage?: (event: any) => any;
+		extractSessionId?: (event: any) => any;
+		extractSlashCommands?: (event: any) => any;
+		isResultMessage?: (event: any) => boolean;
+		detectErrorFromLine?: (line: string) => any;
+		detectErrorFromParsed?: (parsed: any) => any;
+		detectErrorFromExit?: (code: number) => any;
+	} = {}
+) {
+	const parseObj =
+		overrides.parseObject ??
+		((parsed: any) => ({
+			type: parsed.type || 'message',
+			text: parsed.text,
+			isPartial: false,
+		}));
+	return {
+		agentId: overrides.agentId ?? 'claude-code',
+		parseJsonLine: vi.fn(
+			overrides.parseJsonLine ??
+				((line: string) => {
+					try {
+						return parseObj(JSON.parse(line));
+					} catch {
+						return null;
+					}
+				})
+		),
+		parseJsonObject: vi.fn(overrides.parseJsonObject ?? parseObj),
+		extractUsage: vi.fn(overrides.extractUsage ?? (() => overrides.usage ?? null)),
+		extractSessionId: vi.fn(overrides.extractSessionId ?? (() => null)),
+		extractSlashCommands: vi.fn(overrides.extractSlashCommands ?? (() => null)),
+		isResultMessage: vi.fn(overrides.isResultMessage ?? (() => false)),
+		detectErrorFromLine: vi.fn(overrides.detectErrorFromLine ?? (() => null)),
+		detectErrorFromParsed: vi.fn(overrides.detectErrorFromParsed ?? (() => null)),
+		detectErrorFromExit: vi.fn(overrides.detectErrorFromExit ?? (() => null)),
+	};
 }
 
 /**
@@ -235,35 +325,20 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should process concatenated Copilot JSON objects without newlines', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, bufferManager, emitter, sessionId, proc } = createCopilotContext();
 			const sessionIdSpy = vi.fn();
 			emitter.on('session-id', sessionIdSpy);
 
 			const payload = [
 				JSON.stringify({
 					type: 'assistant.message',
-					data: {
-						content: 'Working on it...',
-						phase: 'commentary',
-					},
+					data: { content: 'Working on it...', phase: 'commentary' },
 				}),
 				JSON.stringify({
 					type: 'assistant.message',
-					data: {
-						content: 'Final answer',
-						phase: 'final_answer',
-					},
+					data: { content: 'Final answer', phase: 'final_answer' },
 				}),
-				JSON.stringify({
-					type: 'result',
-					sessionId: 'copilot-session-123',
-					exitCode: 0,
-				}),
+				JSON.stringify({ type: 'result', sessionId: 'copilot-session-123', exitCode: 0 }),
 			].join(' ');
 
 			handler.handleData(sessionId, payload);
@@ -274,35 +349,20 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should buffer partial Copilot JSON objects across chunks', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, bufferManager, emitter, sessionId, proc } = createCopilotContext();
 			const sessionIdSpy = vi.fn();
 			emitter.on('session-id', sessionIdSpy);
 
 			const chunkOne = JSON.stringify({
 				type: 'assistant.message',
-				data: {
-					content: 'Working on it...',
-					phase: 'commentary',
-				},
+				data: { content: 'Working on it...', phase: 'commentary' },
 			});
 			const chunkTwo = [
 				JSON.stringify({
 					type: 'assistant.message',
-					data: {
-						content: 'Final answer',
-						phase: 'final_answer',
-					},
+					data: { content: 'Final answer', phase: 'final_answer' },
 				}),
-				JSON.stringify({
-					type: 'result',
-					sessionId: 'copilot-session-456',
-					exitCode: 0,
-				}),
+				JSON.stringify({ type: 'result', sessionId: 'copilot-session-456', exitCode: 0 }),
 			].join('');
 
 			handler.handleData(sessionId, chunkOne.slice(0, 25));
@@ -317,12 +377,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should drop oversized incomplete Copilot JSON buffers', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, bufferManager, sessionId, proc } = createCopilotContext();
 
 			// Seed stale tool IDs to verify they get cleared on corruption
 			proc.emittedToolCallIds = new Set(['stale_call_1']);
@@ -348,12 +403,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should resync after corrupted buffer on the next valid JSON object', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, bufferManager, emitter, sessionId, proc } = createCopilotContext();
 			const sessionIdSpy = vi.fn();
 			emitter.on('session-id', sessionIdSpy);
 
@@ -378,22 +428,14 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should discard Copilot preamble noise once JSON output begins', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, bufferManager, sessionId, proc } = createCopilotContext();
 
 			handler.handleData(
 				sessionId,
 				'Authenticating...\n' +
 					JSON.stringify({
 						type: 'assistant.message',
-						data: {
-							content: 'Final answer',
-							phase: 'final_answer',
-						},
+						data: { content: 'Final answer', phase: 'final_answer' },
 					})
 			);
 
@@ -407,12 +449,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should emit non-JSON Copilot output immediately when no JSON payload follows', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, bufferManager, sessionId, proc } = createCopilotContext();
 
 			handler.handleData(sessionId, 'Authenticating...');
 
@@ -433,12 +470,7 @@ describe('StdoutHandler', () => {
 			// authoritative end-of-session signal lives in the on-disk
 			// events.jsonl; ExitHandler is responsible for awaiting it and
 			// flushing.
-			const parser = new CopilotOutputParser();
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, bufferManager, sessionId, proc } = createCopilotContext();
 
 			handler.handleData(sessionId, JSON.stringify({ type: 'assistant.turn_start' }));
 
@@ -447,10 +479,7 @@ describe('StdoutHandler', () => {
 				sessionId,
 				JSON.stringify({
 					type: 'assistant.message',
-					data: {
-						content: "I'll delegate this to the coding agent.",
-						toolRequests: [],
-					},
+					data: { content: "I'll delegate this to the coding agent.", toolRequests: [] },
 				})
 			);
 
@@ -469,10 +498,7 @@ describe('StdoutHandler', () => {
 				sessionId,
 				JSON.stringify({
 					type: 'assistant.message',
-					data: {
-						content: 'Subagent finished. Here is the final answer.',
-						toolRequests: [],
-					},
+					data: { content: 'Subagent finished. Here is the final answer.', toolRequests: [] },
 				})
 			);
 			handler.handleData(sessionId, JSON.stringify({ type: 'assistant.turn_end' }));
@@ -488,19 +514,11 @@ describe('StdoutHandler', () => {
 			// events.jsonl for its post-exit shutdown wait. The session id
 			// only ever appears in `session.start`, so we have to stash it
 			// onto the managed process the first time we see it.
-			const parser = new CopilotOutputParser();
-			const { handler, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, sessionId, proc } = createCopilotContext();
 
 			handler.handleData(
 				sessionId,
-				JSON.stringify({
-					type: 'session.start',
-					data: { sessionId: 'cp-session-abc' },
-				})
+				JSON.stringify({ type: 'session.start', data: { sessionId: 'cp-session-abc' } })
 			);
 
 			expect(proc.agentSessionId).toBe('cp-session-abc');
@@ -508,12 +526,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should still emit Copilot session IDs from result events with non-zero exit codes', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId } = createCopilotContext();
 			const sessionIdSpy = vi.fn();
 			const errorSpy = vi.fn();
 			emitter.on('session-id', sessionIdSpy);
@@ -521,11 +534,7 @@ describe('StdoutHandler', () => {
 
 			handler.handleData(
 				sessionId,
-				JSON.stringify({
-					type: 'result',
-					sessionId: 'copilot-session-error',
-					exitCode: 1,
-				})
+				JSON.stringify({ type: 'result', sessionId: 'copilot-session-error', exitCode: 1 })
 			);
 
 			// Session ID should still be extracted from bare exit-code result events
@@ -536,12 +545,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should dedupe Copilot tool starts emitted from tool.execution_start and final toolUseBlocks', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId } = createCopilotContext();
 			const toolSpy = vi.fn();
 			emitter.on('tool-execution', toolSpy);
 
@@ -549,11 +553,7 @@ describe('StdoutHandler', () => {
 				sessionId,
 				JSON.stringify({
 					type: 'tool.execution_start',
-					data: {
-						toolCallId: 'call_123',
-						toolName: 'view',
-						arguments: { path: '/tmp/project' },
-					},
+					data: { toolCallId: 'call_123', toolName: 'view', arguments: { path: '/tmp/project' } },
 				})
 			);
 
@@ -565,11 +565,7 @@ describe('StdoutHandler', () => {
 						content: 'Done',
 						phase: 'final_answer',
 						toolRequests: [
-							{
-								toolCallId: 'call_123',
-								name: 'view',
-								arguments: { path: '/tmp/project' },
-							},
+							{ toolCallId: 'call_123', name: 'view', arguments: { path: '/tmp/project' } },
 						],
 					},
 				})
@@ -580,21 +576,13 @@ describe('StdoutHandler', () => {
 				sessionId,
 				expect.objectContaining({
 					toolName: 'view',
-					state: {
-						status: 'running',
-						input: { path: '/tmp/project' },
-					},
+					state: { status: 'running', input: { path: '/tmp/project' } },
 				})
 			);
 		});
 
 		it('should forward parentToolUseId on claude subagent tool events', () => {
-			const parser = new ClaudeOutputParser();
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId } = createClaudeContext();
 			const toolSpy = vi.fn();
 			emitter.on('tool-execution', toolSpy);
 
@@ -631,12 +619,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should emit a terminal event for every parallel tool_result in one message', () => {
-			const parser = new ClaudeOutputParser();
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId } = createClaudeContext();
 			const toolSpy = vi.fn();
 			emitter.on('tool-execution', toolSpy);
 
@@ -674,12 +657,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should omit parentToolUseId for main-transcript claude tool events', () => {
-			const parser = new ClaudeOutputParser();
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId } = createClaudeContext();
 			const toolSpy = vi.fn();
 			emitter.on('tool-execution', toolSpy);
 
@@ -696,11 +674,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('keeps OMP answer deltas out of thinking while preserving reasoning and the final answer', () => {
-			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'omp',
-				outputParser: new OmpOutputParser(),
-			});
+			const { handler, emitter, sessionId, proc, bufferManager } = createOmpContext();
 			const thinking = vi.fn();
 			emitter.on('thinking-chunk', thinking);
 			sendJsonLine(handler, sessionId, {
@@ -723,11 +697,7 @@ describe('StdoutHandler', () => {
 		it('streams labeled Codex commentary to thinking, as answer text the final answer replaces', () => {
 			// The app-server transport labels Codex's progress narration `commentary`. Before
 			// this, a normal turn never showed it: it only fed the fallback answer.
-			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: new CodexOutputParser(),
-			});
+			const { handler, emitter, sessionId, proc, bufferManager } = createCodexContext();
 			const thinking = vi.fn();
 			emitter.on('thinking-chunk', thinking);
 			sendJsonLine(handler, sessionId, {
@@ -764,11 +734,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('keeps unlabeled Codex messages (codex exec) out of thinking, as before', () => {
-			const { handler, emitter, sessionId, bufferManager } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: new CodexOutputParser(),
-			});
+			const { handler, emitter, sessionId, bufferManager } = createCodexContext();
 			const thinking = vi.fn();
 			emitter.on('thinking-chunk', thinking);
 			sendJsonLine(handler, sessionId, {
@@ -788,90 +754,53 @@ describe('StdoutHandler', () => {
 			expect(bufferManager.emitDataBuffered.mock.calls).toEqual([[sessionId, 'done']]);
 		});
 
-		it('should not emit Copilot reasoning summaries as thinking chunks or final text', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
-			const thinkingSpy = vi.fn();
-			emitter.on('thinking-chunk', thinkingSpy);
-
-			handler.handleData(
-				sessionId,
-				JSON.stringify({
+		it.each([
+			[
+				'summaries',
+				{
 					type: 'assistant.reasoning',
-					data: {
-						content: 'Analyzing the codebase before making edits...',
-					},
-				})
-			);
+					data: { content: 'Analyzing the codebase before making edits...' },
+				},
+			],
+			[
+				'deltas',
+				{ type: 'assistant.reasoning_delta', data: { deltaContent: 'Live reasoning chunk...' } },
+			],
+		])(
+			'should not emit Copilot reasoning %s as thinking chunks or final text',
+			(_kind, payload) => {
+				const { handler, emitter, sessionId, proc } = createCopilotContext();
+				const thinkingSpy = vi.fn();
+				emitter.on('thinking-chunk', thinkingSpy);
 
-			expect(thinkingSpy).not.toHaveBeenCalled();
-			expect(proc.streamedText).toBe('');
-		});
+				handler.handleData(sessionId, JSON.stringify(payload));
 
-		it('should not emit Copilot reasoning deltas as thinking chunks or final text', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
-			const thinkingSpy = vi.fn();
-			emitter.on('thinking-chunk', thinkingSpy);
-
-			handler.handleData(
-				sessionId,
-				JSON.stringify({
-					type: 'assistant.reasoning_delta',
-					data: {
-						deltaContent: 'Live reasoning chunk...',
-					},
-				})
-			);
-
-			expect(thinkingSpy).not.toHaveBeenCalled();
-			expect(proc.streamedText).toBe('');
-		});
+				expect(thinkingSpy).not.toHaveBeenCalled();
+				expect(proc.streamedText).toBe('');
+			}
+		);
 
 		it('should keep failed Copilot tool executions as tool events instead of agent errors', () => {
-			const parser = new CopilotOutputParser();
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'copilot-cli',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId } = createCopilotContext();
 			const toolSpy = vi.fn();
 			const errorSpy = vi.fn();
 			emitter.on('tool-execution', toolSpy);
 			emitter.on('agent-error', errorSpy);
 
+			const errorMsg =
+				'Invalid shell ID: $SHELL_2. Please supply a valid shell ID to read output from. <no active shell sessions>';
 			handler.handleData(
 				sessionId,
 				JSON.stringify({
 					type: 'tool.execution_complete',
-					data: {
-						toolCallId: 'call_456',
-						toolName: 'read_bash',
-						success: false,
-						error:
-							'Invalid shell ID: $SHELL_2. Please supply a valid shell ID to read output from. <no active shell sessions>',
-					},
+					data: { toolCallId: 'call_456', toolName: 'read_bash', success: false, error: errorMsg },
 				})
 			);
 
 			expect(errorSpy).not.toHaveBeenCalled();
 			expect(toolSpy).toHaveBeenCalledWith(
 				sessionId,
-				expect.objectContaining({
-					state: {
-						status: 'failed',
-						output:
-							'Invalid shell ID: $SHELL_2. Please supply a valid shell ID to read output from. <no active shell sessions>',
-					},
-				})
+				expect.objectContaining({ state: { status: 'failed', output: errorMsg } })
 			);
 		});
 	});
@@ -879,36 +808,23 @@ describe('StdoutHandler', () => {
 	// ── Legacy message handling (no outputParser) ──────────────────────────
 
 	describe('legacy message handling (no outputParser)', () => {
-		it('should emit result data for type=result messages', () => {
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
+		const createLegacyContext = (overrides: Partial<ManagedProcess> = {}) =>
+			createStreamContext({ outputParser: undefined, ...overrides });
 
-			sendJsonLine(handler, sessionId, {
-				type: 'result',
-				result: 'Here is the answer.',
-			});
+		it('should emit result data for type=result messages', () => {
+			const { handler, bufferManager, sessionId, proc } = createLegacyContext();
+
+			sendJsonLine(handler, sessionId, { type: 'result', result: 'Here is the answer.' });
 
 			expect(proc.resultEmitted).toBe(true);
 			expect(bufferManager.emitDataBuffered).toHaveBeenCalledWith(sessionId, 'Here is the answer.');
 		});
 
 		it('should only emit result once (first result wins)', () => {
-			const { handler, bufferManager, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
+			const { handler, bufferManager, sessionId } = createLegacyContext();
 
-			sendJsonLine(handler, sessionId, {
-				type: 'result',
-				result: 'First answer.',
-			});
-
-			sendJsonLine(handler, sessionId, {
-				type: 'result',
-				result: 'Second answer.',
-			});
+			sendJsonLine(handler, sessionId, { type: 'result', result: 'First answer.' });
+			sendJsonLine(handler, sessionId, { type: 'result', result: 'Second answer.' });
 
 			const resultCalls = (bufferManager.emitDataBuffered as any).mock.calls.filter(
 				(call: any[]) => call[1] === 'First answer.' || call[1] === 'Second answer.'
@@ -923,11 +839,7 @@ describe('StdoutHandler', () => {
 			// empty result would flip resultEmitted with nothing shown, silently
 			// defeating the ExitHandler omp silent-exit guard (which keys off
 			// !resultEmitted) - the reported "done after a second, nothing happened" turn.
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'omp',
-				outputParser: new OmpOutputParser(),
-			});
+			const { handler, bufferManager, sessionId, proc } = createOmpContext();
 
 			sendJsonLine(handler, sessionId, {
 				type: 'agent_end',
@@ -942,11 +854,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('marks resultEmitted and emits text for an omp agent_end with a real final answer', () => {
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'omp',
-				outputParser: new OmpOutputParser(),
-			});
+			const { handler, bufferManager, sessionId, proc } = createOmpContext();
 
 			sendJsonLine(handler, sessionId, {
 				type: 'agent_end',
@@ -961,28 +869,18 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should extract session_id and emit session-id event', () => {
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
+			const { handler, emitter, sessionId, proc } = createLegacyContext();
 			const sessionIdSpy = vi.fn();
 			emitter.on('session-id', sessionIdSpy);
 
-			sendJsonLine(handler, sessionId, {
-				session_id: 'agent-session-xyz',
-			});
+			sendJsonLine(handler, sessionId, { session_id: 'agent-session-xyz' });
 
 			expect(proc.sessionIdEmitted).toBe(true);
 			expect(sessionIdSpy).toHaveBeenCalledWith(sessionId, 'agent-session-xyz');
 		});
 
 		it('should only emit session-id once', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
+			const { handler, emitter, sessionId } = createLegacyContext();
 			const sessionIdSpy = vi.fn();
 			emitter.on('session-id', sessionIdSpy);
 
@@ -994,11 +892,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should emit slash-commands for system init messages', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
+			const { handler, emitter, sessionId } = createLegacyContext();
 			const slashSpy = vi.fn();
 			emitter.on('slash-commands', slashSpy);
 
@@ -1011,103 +905,48 @@ describe('StdoutHandler', () => {
 			expect(slashSpy).toHaveBeenCalledWith(sessionId, ['/help', '/compact']);
 		});
 
-		it('should skip error messages in legacy mode', () => {
-			const { handler, bufferManager, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
-			sendJsonLine(handler, sessionId, {
-				type: 'error',
-				error: 'Something went wrong',
-			});
-
-			// Error messages should not be emitted via bufferManager
+		it.each([
+			['error messages', { type: 'error', error: 'Something went wrong' }],
+			['messages with error field', { error: 'auth failed' }],
+		])('should skip %s in legacy mode', (_label, payload) => {
+			const { handler, bufferManager, sessionId } = createLegacyContext();
+			sendJsonLine(handler, sessionId, payload);
 			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
 		});
 
-		it('should skip messages with error field in legacy mode', () => {
-			const { handler, bufferManager, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
-			sendJsonLine(handler, sessionId, {
-				error: 'auth failed',
-			});
-
-			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
-		});
-
-		it('should emit usage stats for messages with modelUsage', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, {
-				modelUsage: {
-					'claude-3-sonnet': {
-						inputTokens: 1000,
-						outputTokens: 500,
-					},
+		it.each([
+			[
+				'modelUsage',
+				{
+					modelUsage: { 'claude-3-sonnet': { inputTokens: 1000, outputTokens: 500 } },
+					total_cost_usd: 0.05,
 				},
-				total_cost_usd: 0.05,
-			});
-
-			expect(usageSpy).toHaveBeenCalledTimes(1);
-			// The mock aggregateModelUsage always returns the fixed value
-			expect(usageSpy).toHaveBeenCalledWith(sessionId, {
-				inputTokens: 100,
-				outputTokens: 50,
-				cacheReadInputTokens: 0,
-				cacheCreationInputTokens: 0,
-				totalCostUsd: 0.01,
-				contextWindow: 200000,
-			});
-		});
-
-		it('should emit usage stats for messages with usage field', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
+				{
+					inputTokens: 100,
+					outputTokens: 50,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0.01,
+					contextWindow: 200000,
+				},
+			],
+			['usage field', { usage: { input_tokens: 500, output_tokens: 200 } }, undefined],
+			['total_cost_usd only', { total_cost_usd: 0.03 }, undefined],
+		])('should emit usage stats for messages with %s', (_label, payload, expected) => {
+			const { handler, emitter, sessionId } = createLegacyContext();
 			const usageSpy = vi.fn();
 			emitter.on('usage', usageSpy);
 
-			sendJsonLine(handler, sessionId, {
-				usage: { input_tokens: 500, output_tokens: 200 },
-			});
+			sendJsonLine(handler, sessionId, payload);
 
 			expect(usageSpy).toHaveBeenCalledTimes(1);
-		});
-
-		it('should emit usage stats for messages with total_cost_usd only', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, {
-				total_cost_usd: 0.03,
-			});
-
-			expect(usageSpy).toHaveBeenCalledTimes(1);
+			if (expected) {
+				expect(usageSpy).toHaveBeenCalledWith(sessionId, expected);
+			}
 		});
 
 		it('should handle combined result and session_id in one message', () => {
-			const { handler, emitter, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
+			const { handler, emitter, bufferManager, sessionId, proc } = createLegacyContext();
 			const sessionIdSpy = vi.fn();
 			emitter.on('session-id', sessionIdSpy);
 
@@ -1126,13 +965,10 @@ describe('StdoutHandler', () => {
 
 	describe('codex multi-message turn handling', () => {
 		it('should emit only the final Codex result at turn completion', () => {
-			const parser = {
+			const parser = createStubParser({
 				agentId: 'codex',
-				parseJsonLine: vi.fn((line: string) => {
-					const parsed = JSON.parse(line);
-					if (parsed.type === 'agent') {
-						return { type: 'result', text: parsed.text };
-					}
+				parseObject: (parsed: any) => {
+					if (parsed.type === 'agent') return { type: 'result', text: parsed.text };
 					if (parsed.type === 'done') {
 						return {
 							type: 'usage',
@@ -1146,35 +982,12 @@ describe('StdoutHandler', () => {
 						};
 					}
 					return { type: 'system' };
-				}),
-				parseJsonObject: vi.fn((parsed: any) => {
-					if (parsed.type === 'agent') {
-						return { type: 'result', text: parsed.text };
-					}
-					if (parsed.type === 'done') {
-						return {
-							type: 'usage',
-							usage: {
-								inputTokens: 100,
-								outputTokens: 50,
-								cacheReadTokens: 0,
-								cacheCreationTokens: 0,
-								contextWindow: 400000,
-							},
-						};
-					}
-					return { type: 'system' };
-				}),
-				extractUsage: vi.fn((event: any) => event.usage || null),
-				extractSessionId: vi.fn(() => null),
-				extractSlashCommands: vi.fn(() => null),
-				isResultMessage: vi.fn((event: any) => event.type === 'result' && !!event.text),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => null),
-			};
+				},
+				extractUsage: (event: any) => event.usage || null,
+				isResultMessage: (event: any) => event.type === 'result' && !!event.text,
+			});
 
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, bufferManager, sessionId, proc } = createStreamContext({
 				toolType: 'codex',
 				outputParser: parser as any,
 			});
@@ -1215,11 +1028,7 @@ describe('StdoutHandler', () => {
 		};
 
 		it('emits a completed warning on stderr without a thinking subscriber', () => {
-			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: new CodexOutputParser(),
-			});
+			const { handler, bufferManager, emitter, sessionId, proc } = createCodexContext();
 			const stderrSpy = vi.fn();
 			const errorSpy = vi.fn();
 			emitter.on('stderr', stderrSpy);
@@ -1249,11 +1058,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('delimits consecutive warning messages before stderr chunks are batched', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: new CodexOutputParser(),
-			});
+			const { handler, emitter, sessionId } = createCodexContext();
 			const stderrChunks: string[] = [];
 			emitter.on('stderr', (_sessionId: string, text: string) => stderrChunks.push(text));
 
@@ -1270,11 +1075,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('keeps warnings separate from reasoning and the final answer through turn completion', () => {
-			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: new CodexOutputParser(),
-			});
+			const { handler, bufferManager, emitter, sessionId, proc } = createCodexContext();
 			const stderrSpy = vi.fn();
 			const thinkingSpy = vi.fn();
 			const errorSpy = vi.fn();
@@ -1318,11 +1119,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('does not turn a warning-only completed turn into an assistant answer', () => {
-			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: new CodexOutputParser(),
-			});
+			const { handler, bufferManager, emitter, sessionId, proc } = createCodexContext();
 			const stderrSpy = vi.fn();
 			const thinkingSpy = vi.fn();
 			const errorSpy = vi.fn();
@@ -1346,11 +1143,7 @@ describe('StdoutHandler', () => {
 			{ type: 'error', message: 'The request could not be completed.' },
 			{ type: 'turn.failed', error: { message: 'The request could not be completed.' } },
 		])('still emits a terminal $type after a nonfatal warning', (terminalError) => {
-			const { handler, bufferManager, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: new CodexOutputParser(),
-			});
+			const { handler, bufferManager, emitter, sessionId, proc } = createCodexContext();
 			const stderrSpy = vi.fn();
 			const errorSpy = vi.fn();
 			emitter.on('stderr', stderrSpy);
@@ -1400,11 +1193,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('emits call-usage once per API call, ahead of the thinking chunk, and never as usage', () => {
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: new ClaudeOutputParser(),
-			});
+			const { handler, emitter, sessionId } = createClaudeContext();
 			const order: string[] = [];
 			const callUsageSpy = vi.fn(() => order.push('call-usage'));
 			const usageSpy = vi.fn();
@@ -1434,19 +1223,15 @@ describe('StdoutHandler', () => {
 	});
 
 	describe('chat steering verdicts (maestro-p stdout)', () => {
-		function claudeContext() {
-			const ctx = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: new ClaudeOutputParser(),
-			});
+		function steeringContext() {
+			const ctx = createClaudeContext();
 			const verdictSpy = vi.fn();
 			ctx.emitter.on('steering-verdict', verdictSpy);
 			return { ...ctx, verdictSpy };
 		}
 
 		it('forwards a steering frame and keeps it out of the transcript', () => {
-			const { handler, sessionId, verdictSpy, bufferManager } = claudeContext();
+			const { handler, sessionId, verdictSpy, bufferManager } = steeringContext();
 
 			sendJsonLine(handler, sessionId, { type: 'steering', id: 's1', verdict: 'dropped' });
 
@@ -1459,7 +1244,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('drops a malformed steering frame instead of forwarding it', () => {
-			const { handler, sessionId, verdictSpy } = claudeContext();
+			const { handler, sessionId, verdictSpy } = steeringContext();
 
 			sendJsonLine(handler, sessionId, { type: 'steering', id: 's1', verdict: 'exploded' });
 
@@ -1469,11 +1254,7 @@ describe('StdoutHandler', () => {
 
 	describe('a resumed session claude copied to another account (maestro-p stdout)', () => {
 		it('records copied_from_session_id before announcing the copy id', () => {
-			const { handler, sessionId, emitter, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: new ClaudeOutputParser(),
-			});
+			const { handler, sessionId, emitter, proc } = createClaudeContext();
 			const seen: Array<{ id: string; copiedFrom: string | undefined }> = [];
 			emitter.on('session-id', (_sid: string, id: string) => {
 				seen.push({ id, copiedFrom: proc.sessionCopiedFrom });
@@ -1492,11 +1273,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('leaves it unset for an ordinary init', () => {
-			const { handler, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: new ClaudeOutputParser(),
-			});
+			const { handler, sessionId, proc } = createClaudeContext();
 			sendJsonLine(handler, sessionId, {
 				type: 'system',
 				subtype: 'init',
@@ -1540,11 +1317,7 @@ describe('StdoutHandler', () => {
 		};
 
 		function claudeContext() {
-			const ctx = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: new ClaudeOutputParser(),
-			});
+			const ctx = createClaudeContext();
 			const errorSpy = vi.fn();
 			ctx.emitter.on('agent-error', errorSpy);
 			return { ...ctx, errorSpy };
@@ -1742,81 +1515,60 @@ describe('StdoutHandler', () => {
 		 * that returns usage data, allowing us to observe the normalized result
 		 * via the 'usage' event emitter.
 		 */
+		const runUsageSequence = (
+			toolType: ManagedProcess['toolType'],
+			sequence: Array<StubUsage | null>,
+			overrides: Partial<ManagedProcess> = {}
+		) => {
+			let callCount = 0;
+			const parser = createStubParser({
+				agentId: toolType,
+				extractUsage: () => sequence[callCount++] ?? null,
+			});
+			const ctx = createStreamContext({
+				toolType,
+				outputParser: parser as unknown as AgentOutputParser,
+				...overrides,
+			});
+			const usageSpy = vi.fn();
+			ctx.emitter.on('usage', usageSpy);
+			sequence.forEach((_, idx) =>
+				sendJsonLine(ctx.handler, ctx.sessionId, { type: 'message', text: `turn ${idx + 1}` })
+			);
+			return { ...ctx, usageSpy, calls: () => usageSpy.mock.calls.map((c) => c[1]) };
+		};
 
-		function createOutputParserMock(
-			usageReturn: {
-				inputTokens: number;
-				outputTokens: number;
-				cacheReadTokens?: number;
-				cacheCreationTokens?: number;
-				costUsd?: number;
-				contextWindow?: number;
-				contextWindowReported?: boolean;
-				reasoningTokens?: number;
-				model?: string;
-			} | null
-		) {
-			return {
-				agentId: 'claude-code',
-				parseJsonLine: vi.fn((line: string) => {
-					try {
-						const parsed = JSON.parse(line);
-						return {
-							type: parsed.type || 'message',
-							text: parsed.text,
-							isPartial: false,
-						};
-					} catch {
-						return null;
-					}
-				}),
-				parseJsonObject: vi.fn((parsed: any) => {
-					return {
-						type: parsed.type || 'message',
-						text: parsed.text,
-						isPartial: false,
-					};
-				}),
-				extractUsage: vi.fn(() => usageReturn),
-				extractSessionId: vi.fn(() => null),
-				extractSlashCommands: vi.fn(() => null),
-				isResultMessage: vi.fn(() => false),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => null),
-			};
-		}
+		const ompCatalogUsage: StubUsage = {
+			inputTokens: 1000,
+			outputTokens: 500,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 0,
+			costUsd: 0.05,
+			contextWindow: 0,
+			model: 'claude-opus-4-8',
+		};
 
 		it('should pass through usage stats on first call (no previous totals)', () => {
-			const parser = createOutputParserMock({
-				inputTokens: 1000,
-				outputTokens: 500,
-				cacheReadTokens: 200,
-				cacheCreationTokens: 100,
-				costUsd: 0.05,
-				contextWindow: 200000,
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hello' });
+			const { usageSpy, calls, proc } = runUsageSequence('claude-code', [
+				{
+					inputTokens: 1000,
+					outputTokens: 500,
+					cacheReadTokens: 200,
+					cacheCreationTokens: 100,
+					costUsd: 0.05,
+					contextWindow: 200000,
+				},
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(1);
-			const emittedUsage = usageSpy.mock.calls[0][1];
-			expect(emittedUsage.inputTokens).toBe(1000);
-			expect(emittedUsage.outputTokens).toBe(500);
-			expect(emittedUsage.cacheReadInputTokens).toBe(200);
-			expect(emittedUsage.cacheCreationInputTokens).toBe(100);
-			expect(emittedUsage.totalCostUsd).toBe(0.05);
-			expect(emittedUsage.contextWindow).toBe(200000);
-
-			// Should have stored totals for next call
+			expect(calls()[0]).toMatchObject({
+				inputTokens: 1000,
+				outputTokens: 500,
+				cacheReadInputTokens: 200,
+				cacheCreationInputTokens: 100,
+				totalCostUsd: 0.05,
+				contextWindow: 200000,
+			});
 			expect(proc.lastUsageTotals).toEqual({
 				inputTokens: 1000,
 				outputTokens: 500,
@@ -1827,9 +1579,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should compute delta on second cumulative call (monotonically increasing)', () => {
-			// Start with a parser that returns increasing cumulative values
-			let callCount = 0;
-			const usageSequence = [
+			const { usageSpy, calls, proc } = runUsageSequence('claude-code', [
 				{
 					inputTokens: 1000,
 					outputTokens: 500,
@@ -1846,56 +1596,26 @@ describe('StdoutHandler', () => {
 					costUsd: 0.09,
 					contextWindow: 200000,
 				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			// First call: returns raw values
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-
-			expect(usageSpy).toHaveBeenCalledTimes(1);
-			expect(usageSpy.mock.calls[0][1].inputTokens).toBe(1000);
-			expect(usageSpy.mock.calls[0][1].outputTokens).toBe(500);
-
-			// Second call: should return delta
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			const delta = usageSpy.mock.calls[1][1];
-			expect(delta.inputTokens).toBe(800); // 1800 - 1000
-			expect(delta.outputTokens).toBe(400); // 900 - 500
-			expect(delta.cacheReadInputTokens).toBe(150); // 350 - 200
-			expect(delta.cacheCreationInputTokens).toBe(80); // 180 - 100
-
-			// Cost and contextWindow should still be passed through from the raw stats
-			expect(delta.totalCostUsd).toBe(0.09);
-			expect(delta.contextWindow).toBe(200000);
-
-			// Claude Code is NOT a combined-context provider: its per-call values are
-			// already the current context, so no absolute snapshot is attached even
-			// during a monotonic stretch (attaching one would let the timeline plot
-			// cumulative token spend as context fill).
+			expect(calls()[0]).toMatchObject({ inputTokens: 1000, outputTokens: 500 });
+			const delta = calls()[1];
+			expect(delta).toMatchObject({
+				inputTokens: 800,
+				outputTokens: 400,
+				cacheReadInputTokens: 150,
+				cacheCreationInputTokens: 80,
+				totalCostUsd: 0.09,
+				contextWindow: 200000,
+			});
+			// Claude Code is NOT a combined-context provider: no absolute snapshot is attached.
 			expect(delta.absoluteUsage).toBeUndefined();
-
-			// usageIsCumulative should be set to true
 			expect(proc.usageIsCumulative).toBe(true);
 		});
 
 		it('attaches absoluteUsage on the delta event for Codex (combined-context cumulative provider)', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { calls } = runUsageSequence('codex', [
 				{
 					inputTokens: 1000,
 					outputTokens: 500,
@@ -1912,30 +1632,12 @@ describe('StdoutHandler', () => {
 					costUsd: 0.09,
 					contextWindow: 200000,
 				},
-			];
+			]);
 
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => usageSequence[callCount++] || null);
-
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
 			// First event is raw (already absolute), so no snapshot rides along.
-			expect(usageSpy.mock.calls[0][1].absoluteUsage).toBeUndefined();
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
-			const delta = usageSpy.mock.calls[1][1];
-			// Top-level fields are the per-turn delta...
+			expect(calls()[0].absoluteUsage).toBeUndefined();
+			const delta = calls()[1];
 			expect(delta.inputTokens).toBe(800);
-			// ...while absoluteUsage carries the pre-normalization cumulative totals so
-			// the Context Timeline can plot true window occupancy.
 			expect(delta.absoluteUsage).toEqual({
 				inputTokens: 1800,
 				outputTokens: 900,
@@ -1945,128 +1647,59 @@ describe('StdoutHandler', () => {
 			});
 		});
 
-		it('sets contextWindowResolved when a non-omp parser flags a provider-reported window', () => {
-			// The parser saw the window in the provider's own payload (e.g. codex's
-			// model_context_window), so the value is authoritative and must outrank
-			// the session's stored customContextWindow in the renderer (finding P1).
-			const parser = createOutputParserMock({
-				inputTokens: 1000,
-				outputTokens: 500,
-				costUsd: 0.05,
-				contextWindow: 400000,
-				contextWindowReported: true,
-			});
+		it.each([
+			[
+				'sets contextWindowResolved when a non-omp parser flags a provider-reported window',
+				true,
+				true,
+			],
+			['does not set contextWindowResolved for an unflagged usage payload', undefined, undefined],
+		])('%s', (_label, contextWindowReported, expectedResolved) => {
+			const { calls } = runUsageSequence(
+				'codex',
+				[
+					{
+						inputTokens: 1000,
+						outputTokens: 500,
+						costUsd: 0.05,
+						contextWindow: 400000,
+						...(contextWindowReported !== undefined ? { contextWindowReported } : {}),
+					},
+				],
+				{ contextWindow: 200000 }
+			);
 
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				// Spawn config carries a different number; the reported one wins.
-				contextWindow: 200000,
-				outputParser: parser as unknown as AgentOutputParser,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
-
-			const stats = usageSpy.mock.calls[0][1];
-			expect(stats.contextWindow).toBe(400000);
-			expect(stats.contextWindowResolved).toBe(true);
-		});
-
-		it('does not set contextWindowResolved for an unflagged usage payload', () => {
-			// Same window value, but the parser injected it from config or a static
-			// table rather than reading it from the provider. Provenance is only
-			// knowable at the parser, so an unflagged window stays a fallback.
-			const parser = createOutputParserMock({
-				inputTokens: 1000,
-				outputTokens: 500,
-				costUsd: 0.05,
-				contextWindow: 400000,
-			});
-
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				contextWindow: 200000,
-				outputParser: parser as unknown as AgentOutputParser,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
-
-			const stats = usageSpy.mock.calls[0][1];
-			expect(stats.contextWindow).toBe(400000);
-			expect(stats.contextWindowResolved).toBeUndefined();
+			expect(calls()[0].contextWindow).toBe(400000);
+			expect(calls()[0].contextWindowResolved).toBe(expectedResolved);
 		});
 
 		it('resolves the omp model window from the local catalog and flags it authoritative', () => {
 			__resetOmpModelCatalogForTests();
 			const catalogKey = computeOmpCatalogKey('/usr/local/bin/omp', undefined);
 			setOmpModelCatalog([{ id: 'claude-opus-4-8', contextWindow: 1_000_000 }], catalogKey);
-			const parser = createOutputParserMock({
-				inputTokens: 1000,
-				outputTokens: 500,
-				cacheReadTokens: 0,
-				cacheCreationTokens: 0,
-				costUsd: 0.05,
-				contextWindow: 0,
-				model: 'claude-opus-4-8',
-			});
 
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'omp',
-				// Agent-level configured fallback (the misleading 200k default).
+			const { calls } = runUsageSequence('omp', [ompCatalogUsage], {
 				contextWindow: 200000,
 				ompModelCatalogKey: catalogKey,
-				outputParser: parser as unknown as AgentOutputParser,
 			});
 
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
-
-			const stats = usageSpy.mock.calls[0][1];
-			expect(stats.contextWindow).toBe(1_000_000);
-			expect(stats.contextWindowResolved).toBe(true);
+			expect(calls()[0].contextWindow).toBe(1_000_000);
+			expect(calls()[0].contextWindowResolved).toBe(true);
 		});
 
 		it('pushes a corrected window once when a late catalog prime lands', () => {
 			__resetOmpModelCatalogForTests();
 			const catalogKey = computeOmpCatalogKey('/usr/local/bin/omp', undefined);
-			const parser = createOutputParserMock({
-				inputTokens: 1000,
-				outputTokens: 500,
-				cacheReadTokens: 0,
-				cacheCreationTokens: 0,
-				costUsd: 0.05,
-				contextWindow: 0,
-				model: 'claude-opus-4-8',
-			});
 
-			// The spawn stamped the key, but the prime exceeded the spawn cap so the
-			// catalog is still empty when the first turn's usage arrives.
-			const { handler, emitter, processes, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'omp',
-				contextWindow: 200000,
-				ompModelCatalogKey: catalogKey,
-				outputParser: parser as unknown as AgentOutputParser,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
+			const { usageSpy, calls, emitter, processes, sessionId, proc } = runUsageSequence(
+				'omp',
+				[ompCatalogUsage],
+				{ contextWindow: 200000, ompModelCatalogKey: catalogKey }
+			);
 
 			expect(usageSpy).toHaveBeenCalledTimes(1);
-			expect(usageSpy.mock.calls[0][1].contextWindow).toBe(200000);
-			expect(usageSpy.mock.calls[0][1].contextWindowResolved).toBeUndefined();
+			expect(calls()[0].contextWindow).toBe(200000);
+			expect(calls()[0].contextWindowResolved).toBeUndefined();
 			expect(proc.pendingOmpUsagePush?.model).toBe('claude-opus-4-8');
 
 			// Late prime lands: the corrected window is pushed without a second turn.
@@ -2074,23 +1707,18 @@ describe('StdoutHandler', () => {
 			expect(pushResolvedOmpContextWindow(processes, emitter, sessionId, catalogKey)).toBe(true);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			const corrected = usageSpy.mock.calls[1][1];
-			expect(corrected.contextWindow).toBe(1_000_000);
-			expect(corrected.contextWindowResolved).toBe(true);
-			// Token/cost fields are zeroed AT THE SOURCE: the correction re-emits
-			// through the ProcessManager EventEmitter, so every on('usage') consumer
-			// sees it. Zeroing here keeps the replayed (already-counted) turn from
-			// landing twice in any accumulating consumer.
-			expect(corrected.inputTokens).toBe(0);
-			expect(corrected.outputTokens).toBe(0);
-			expect(corrected.cacheReadInputTokens).toBe(0);
-			expect(corrected.cacheCreationInputTokens).toBe(0);
-			expect(corrected.totalCostUsd).toBe(0);
-			expect(corrected.reasoningTokens).toBe(0);
-			// Flagged correction-only so accumulating consumers update the window
-			// without re-counting the replayed turn's tokens/cost.
-			expect(corrected.contextWindowCorrectionOnly).toBe(true);
-			expect(corrected.contextWindowModel).toBe('claude-opus-4-8');
+			expect(calls()[1]).toMatchObject({
+				contextWindow: 1_000_000,
+				contextWindowResolved: true,
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0,
+				reasoningTokens: 0,
+				contextWindowCorrectionOnly: true,
+				contextWindowModel: 'claude-opus-4-8',
+			});
 
 			// Pending payload is cleared, so a repeat call cannot double-emit.
 			expect(proc.pendingOmpUsagePush).toBeUndefined();
@@ -2098,78 +1726,36 @@ describe('StdoutHandler', () => {
 			expect(usageSpy).toHaveBeenCalledTimes(2);
 		});
 
-		it('does not resolve a mismatched-identity catalog (different binary/env)', () => {
+		it.each([
+			[
+				'does not resolve a mismatched-identity catalog (different binary/env)',
+				'/opt/other/omp',
+				undefined,
+			],
+			[
+				'keeps the configured window for an SSH omp process (local catalog not trusted remotely)',
+				'/usr/local/bin/omp',
+				'remote-1',
+			],
+		])('%s', (_label, primedBinary, sshRemoteId) => {
 			__resetOmpModelCatalogForTests();
-			// Catalog primed for one identity...
 			setOmpModelCatalog(
 				[{ id: 'claude-opus-4-8', contextWindow: 1_000_000 }],
-				computeOmpCatalogKey('/opt/other/omp', undefined)
+				computeOmpCatalogKey(primedBinary, undefined)
 			);
-			const parser = createOutputParserMock({
-				inputTokens: 1000,
-				outputTokens: 500,
-				cacheReadTokens: 0,
-				cacheCreationTokens: 0,
-				costUsd: 0.05,
-				contextWindow: 0,
-				model: 'claude-opus-4-8',
-			});
-			// ...but this process ran a DIFFERENT binary, so it must not reuse it.
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'omp',
+
+			const { calls } = runUsageSequence('omp', [ompCatalogUsage], {
 				contextWindow: 200000,
+				sshRemoteId,
 				ompModelCatalogKey: computeOmpCatalogKey('/usr/local/bin/omp', undefined),
-				outputParser: parser as unknown as AgentOutputParser,
 			});
 
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
-
-			const stats = usageSpy.mock.calls[0][1];
-			expect(stats.contextWindow).toBe(200000);
-			expect(stats.contextWindowResolved).toBeUndefined();
-		});
-
-		it('keeps the configured window for an SSH omp process (local catalog not trusted remotely)', () => {
-			__resetOmpModelCatalogForTests();
-			const catalogKey = computeOmpCatalogKey('/usr/local/bin/omp', undefined);
-			setOmpModelCatalog([{ id: 'claude-opus-4-8', contextWindow: 1_000_000 }], catalogKey);
-			const parser = createOutputParserMock({
-				inputTokens: 1000,
-				outputTokens: 500,
-				cacheReadTokens: 0,
-				cacheCreationTokens: 0,
-				costUsd: 0.05,
-				contextWindow: 0,
-				model: 'claude-opus-4-8',
-			});
-
-			// Even with a matching catalog + key, an SSH remote must NOT resolve from
-			// the local catalog and keeps the configured window.
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'omp',
-				contextWindow: 200000,
-				sshRemoteId: 'remote-1',
-				ompModelCatalogKey: catalogKey,
-				outputParser: parser as unknown as AgentOutputParser,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
-
-			const stats = usageSpy.mock.calls[0][1];
-			expect(stats.contextWindow).toBe(200000);
-			expect(stats.contextWindowResolved).toBeUndefined();
+			expect(calls()[0].contextWindow).toBe(200000);
+			expect(calls()[0].contextWindowResolved).toBeUndefined();
 		});
 
 		it('should detect non-monotonic decrease and switch to raw mode', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { usageSpy, calls, proc } = runUsageSequence('claude-code', [
 				{
 					inputTokens: 1000,
 					outputTokens: 500,
@@ -2179,7 +1765,6 @@ describe('StdoutHandler', () => {
 					contextWindow: 200000,
 				},
 				{
-					// inputTokens decreased: indicates per-turn reporting, not cumulative
 					inputTokens: 300,
 					outputTokens: 150,
 					cacheReadTokens: 50,
@@ -2187,43 +1772,21 @@ describe('StdoutHandler', () => {
 					costUsd: 0.02,
 					contextWindow: 200000,
 				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			// First call: raw values
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			expect(usageSpy.mock.calls[0][1].inputTokens).toBe(1000);
-
-			// Second call: decrease detected, returns raw values (not negative deltas)
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			const rawStats = usageSpy.mock.calls[1][1];
-			expect(rawStats.inputTokens).toBe(300);
-			expect(rawStats.outputTokens).toBe(150);
-			expect(rawStats.cacheReadInputTokens).toBe(50);
-			expect(rawStats.cacheCreationInputTokens).toBe(20);
-
-			// Should have flagged as non-cumulative
+			expect(calls()[0].inputTokens).toBe(1000);
+			expect(calls()[1]).toMatchObject({
+				inputTokens: 300,
+				outputTokens: 150,
+				cacheReadInputTokens: 50,
+				cacheCreationInputTokens: 20,
+			});
 			expect(proc.usageIsCumulative).toBe(false);
 		});
 
 		it('should continue returning raw stats once usageIsCumulative is false', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { usageSpy, calls, proc } = runUsageSequence('claude-code', [
 				{
 					inputTokens: 1000,
 					outputTokens: 500,
@@ -2233,7 +1796,6 @@ describe('StdoutHandler', () => {
 					contextWindow: 200000,
 				},
 				{
-					// Decrease triggers non-cumulative detection
 					inputTokens: 300,
 					outputTokens: 150,
 					cacheReadTokens: 50,
@@ -2242,8 +1804,6 @@ describe('StdoutHandler', () => {
 					contextWindow: 200000,
 				},
 				{
-					// Third call: even though this looks "cumulative" relative to 2nd,
-					// usageIsCumulative is false so it returns raw
 					inputTokens: 800,
 					outputTokens: 400,
 					cacheReadTokens: 100,
@@ -2251,45 +1811,20 @@ describe('StdoutHandler', () => {
 					costUsd: 0.04,
 					contextWindow: 200000,
 				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			// Turn 1
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			// Turn 2: triggers non-cumulative
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
-			expect(proc.usageIsCumulative).toBe(false);
-
-			// Turn 3: should still return raw since flag is false
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 3' });
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(3);
-			const thirdCallUsage = usageSpy.mock.calls[2][1];
-			expect(thirdCallUsage.inputTokens).toBe(800);
-			expect(thirdCallUsage.outputTokens).toBe(400);
-			expect(thirdCallUsage.cacheReadInputTokens).toBe(100);
-			expect(thirdCallUsage.cacheCreationInputTokens).toBe(50);
-
-			// Flag should remain false
+			expect(calls()[2]).toMatchObject({
+				inputTokens: 800,
+				outputTokens: 400,
+				cacheReadInputTokens: 100,
+				cacheCreationInputTokens: 50,
+			});
 			expect(proc.usageIsCumulative).toBe(false);
 		});
 
 		it('should handle multiple consecutive cumulative turns correctly', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { calls, proc } = runUsageSequence('claude-code', [
 				{
 					inputTokens: 500,
 					outputTokens: 200,
@@ -2314,94 +1849,42 @@ describe('StdoutHandler', () => {
 					costUsd: 0.12,
 					contextWindow: 200000,
 				},
-			];
+			]);
 
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
+			expect(calls()[0].inputTokens).toBe(500);
+			expect(calls()[1]).toMatchObject({ inputTokens: 700, outputTokens: 400 });
+			expect(calls()[2]).toMatchObject({
+				inputTokens: 800,
+				outputTokens: 400,
+				cacheReadInputTokens: 200,
+				cacheCreationInputTokens: 80,
 			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			// Turn 1: raw
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			expect(usageSpy.mock.calls[0][1].inputTokens).toBe(500);
-
-			// Turn 2: delta from turn 1
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
-			expect(usageSpy.mock.calls[1][1].inputTokens).toBe(700); // 1200 - 500
-			expect(usageSpy.mock.calls[1][1].outputTokens).toBe(400); // 600 - 200
-
-			// Turn 3: delta from turn 2
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 3' });
-			expect(usageSpy.mock.calls[2][1].inputTokens).toBe(800); // 2000 - 1200
-			expect(usageSpy.mock.calls[2][1].outputTokens).toBe(400); // 1000 - 600
-			expect(usageSpy.mock.calls[2][1].cacheReadInputTokens).toBe(200); // 500 - 300
-			expect(usageSpy.mock.calls[2][1].cacheCreationInputTokens).toBe(80); // 200 - 120
-
 			expect(proc.usageIsCumulative).toBe(true);
 		});
 
 		it('should handle zero deltas correctly (same cumulative values)', () => {
-			let callCount = 0;
-			const usageSequence = [
-				{
-					inputTokens: 1000,
-					outputTokens: 500,
-					cacheReadTokens: 200,
-					cacheCreationTokens: 100,
-					costUsd: 0.05,
-					contextWindow: 200000,
-				},
-				{
-					// Identical to first (no new tokens consumed)
-					inputTokens: 1000,
-					outputTokens: 500,
-					cacheReadTokens: 200,
-					cacheCreationTokens: 100,
-					costUsd: 0.05,
-					contextWindow: 200000,
-				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
+			const turn = {
+				inputTokens: 1000,
+				outputTokens: 500,
+				cacheReadTokens: 200,
+				cacheCreationTokens: 100,
+				costUsd: 0.05,
+				contextWindow: 200000,
+			};
+			const { usageSpy, calls, proc } = runUsageSequence('claude-code', [turn, turn]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			const delta = usageSpy.mock.calls[1][1];
-			expect(delta.inputTokens).toBe(0);
-			expect(delta.outputTokens).toBe(0);
-			expect(delta.cacheReadInputTokens).toBe(0);
-			expect(delta.cacheCreationInputTokens).toBe(0);
-
-			// Zero delta is still monotonic, so cumulative stays true
+			expect(calls()[1]).toMatchObject({
+				inputTokens: 0,
+				outputTokens: 0,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+			});
 			expect(proc.usageIsCumulative).toBe(true);
 		});
 
 		it('should handle reasoningTokens in cumulative delta calculations', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { usageSpy, calls } = runUsageSequence('codex', [
 				{
 					inputTokens: 500,
 					outputTokens: 200,
@@ -2420,35 +1903,18 @@ describe('StdoutHandler', () => {
 					contextWindow: 200000,
 					reasoningTokens: 250,
 				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			const delta = usageSpy.mock.calls[1][1];
-			expect(delta.inputTokens).toBe(500); // 1000 - 500
-			expect(delta.outputTokens).toBe(200); // 400 - 200
-			expect(delta.reasoningTokens).toBe(150); // 250 - 100
+			expect(calls()[1]).toMatchObject({
+				inputTokens: 500,
+				outputTokens: 200,
+				reasoningTokens: 150,
+			});
 		});
 
 		it('should detect decrease in reasoningTokens as non-monotonic', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { usageSpy, calls, proc } = runUsageSequence('codex', [
 				{
 					inputTokens: 500,
 					outputTokens: 200,
@@ -2459,7 +1925,6 @@ describe('StdoutHandler', () => {
 					reasoningTokens: 300,
 				},
 				{
-					// All fields increase except reasoningTokens decreases
 					inputTokens: 1000,
 					outputTokens: 400,
 					cacheReadTokens: 50,
@@ -2468,38 +1933,19 @@ describe('StdoutHandler', () => {
 					contextWindow: 200000,
 					reasoningTokens: 100,
 				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			// Non-monotonic detected -- raw values returned
-			const rawStats = usageSpy.mock.calls[1][1];
-			expect(rawStats.inputTokens).toBe(1000);
-			expect(rawStats.outputTokens).toBe(400);
-			expect(rawStats.reasoningTokens).toBe(100);
-
+			expect(calls()[1]).toMatchObject({
+				inputTokens: 1000,
+				outputTokens: 400,
+				reasoningTokens: 100,
+			});
 			expect(proc.usageIsCumulative).toBe(false);
 		});
 
 		it('should NOT normalize usage for non-claude-code/codex toolTypes', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { usageSpy, calls, proc } = runUsageSequence('opencode', [
 				{
 					inputTokens: 500,
 					outputTokens: 200,
@@ -2516,38 +1962,15 @@ describe('StdoutHandler', () => {
 					costUsd: 0.07,
 					contextWindow: 200000,
 				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'opencode',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			// opencode does NOT go through normalizeUsageToDelta, so raw values
-			const second = usageSpy.mock.calls[1][1];
-			expect(second.inputTokens).toBe(1200);
-			expect(second.outputTokens).toBe(600);
-
-			// lastUsageTotals should NOT be set since normalization was skipped
+			expect(calls()[1]).toMatchObject({ inputTokens: 1200, outputTokens: 600 });
 			expect(proc.lastUsageTotals).toBeUndefined();
 		});
 
 		it('should normalize usage for codex toolType (not just claude-code)', () => {
-			let callCount = 0;
-			const usageSequence = [
+			const { usageSpy, calls, proc } = runUsageSequence('codex', [
 				{
 					inputTokens: 500,
 					outputTokens: 200,
@@ -2564,48 +1987,15 @@ describe('StdoutHandler', () => {
 					costUsd: 0.07,
 					contextWindow: 200000,
 				},
-			];
-
-			const parser = createOutputParserMock(null);
-			parser.extractUsage.mockImplementation(() => {
-				return usageSequence[callCount++] || null;
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'codex',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 1' });
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'turn 2' });
+			]);
 
 			expect(usageSpy).toHaveBeenCalledTimes(2);
-			const delta = usageSpy.mock.calls[1][1];
-			expect(delta.inputTokens).toBe(700); // 1200 - 500
-			expect(delta.outputTokens).toBe(400); // 600 - 200
-
+			expect(calls()[1]).toMatchObject({ inputTokens: 700, outputTokens: 400 });
 			expect(proc.usageIsCumulative).toBe(true);
 		});
 
 		it('should not emit usage when extractUsage returns null', () => {
-			const parser = createOutputParserMock(null);
-			// extractUsage always returns null (already the default from our null param)
-
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser as any,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'no usage' });
-
+			const { usageSpy } = runUsageSequence('claude-code', [null]);
 			expect(usageSpy).not.toHaveBeenCalled();
 		});
 	});
@@ -2613,78 +2003,46 @@ describe('StdoutHandler', () => {
 	// ── buildUsageStats (indirectly tested via defaults) ───────────────────
 
 	describe('buildUsageStats defaults', () => {
-		it('should default optional fields to 0 when not provided by parser', () => {
-			const parser = createMinimalOutputParser({
-				inputTokens: 100,
-				outputTokens: 50,
-				// No cacheReadTokens, cacheCreationTokens, costUsd, contextWindow
-			});
-
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'opencode', // avoid normalization
+		it.each([
+			[
+				'should default optional fields to 0 when not provided by parser',
+				{ inputTokens: 100, outputTokens: 50 },
+				128000,
+				{
+					inputTokens: 100,
+					outputTokens: 50,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0,
+					contextWindow: 128000,
+				},
+			],
+			[
+				'should use parser-reported contextWindow over managedProcess default',
+				{ inputTokens: 100, outputTokens: 50, contextWindow: 1000000 },
+				200000,
+				{ contextWindow: 1000000 },
+			],
+			[
+				'should fall back to 200000 when neither parser nor process has contextWindow',
+				{ inputTokens: 100, outputTokens: 50 },
+				undefined,
+				{ contextWindow: 200000 },
+			],
+		])('%s', (_label, usage, processContextWindow, expected) => {
+			const parser = createStubParser({ agentId: 'opencode', usage });
+			const { handler, emitter, sessionId } = createStreamContext({
+				toolType: 'opencode',
 				outputParser: parser as any,
-				contextWindow: 128000,
+				contextWindow: processContextWindow,
 			});
-
 			const usageSpy = vi.fn();
 			emitter.on('usage', usageSpy);
 
 			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
 
 			expect(usageSpy).toHaveBeenCalledTimes(1);
-			const stats = usageSpy.mock.calls[0][1];
-			expect(stats.inputTokens).toBe(100);
-			expect(stats.outputTokens).toBe(50);
-			expect(stats.cacheReadInputTokens).toBe(0);
-			expect(stats.cacheCreationInputTokens).toBe(0);
-			expect(stats.totalCostUsd).toBe(0);
-			// Falls back to managedProcess.contextWindow
-			expect(stats.contextWindow).toBe(128000);
-		});
-
-		it('should use parser-reported contextWindow over managedProcess default', () => {
-			const parser = createMinimalOutputParser({
-				inputTokens: 100,
-				outputTokens: 50,
-				contextWindow: 1000000,
-			});
-
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'opencode',
-				outputParser: parser as any,
-				contextWindow: 200000,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
-
-			expect(usageSpy.mock.calls[0][1].contextWindow).toBe(1000000);
-		});
-
-		it('should fall back to 200000 when neither parser nor process has contextWindow', () => {
-			const parser = createMinimalOutputParser({
-				inputTokens: 100,
-				outputTokens: 50,
-				// no contextWindow from parser
-			});
-
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'opencode',
-				outputParser: parser as any,
-				contextWindow: undefined,
-			});
-
-			const usageSpy = vi.fn();
-			emitter.on('usage', usageSpy);
-
-			sendJsonLine(handler, sessionId, { type: 'message', text: 'hi' });
-
-			expect(usageSpy.mock.calls[0][1].contextWindow).toBe(200000);
+			expect(usageSpy.mock.calls[0][1]).toMatchObject(expected);
 		});
 	});
 
@@ -2692,8 +2050,7 @@ describe('StdoutHandler', () => {
 
 	describe('stream JSON mode line splitting', () => {
 		it('should process multiple complete JSON lines in a single chunk', () => {
-			const { handler, emitter, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, emitter, bufferManager, sessionId, proc } = createStreamContext({
 				outputParser: undefined,
 			});
 
@@ -2715,8 +2072,7 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should reassemble split JSON lines across multiple chunks', () => {
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, bufferManager, sessionId, proc } = createStreamContext({
 				outputParser: undefined,
 			});
 
@@ -2724,11 +2080,9 @@ describe('StdoutHandler', () => {
 			const half1 = fullJson.substring(0, Math.floor(fullJson.length / 2));
 			const half2 = fullJson.substring(Math.floor(fullJson.length / 2));
 
-			// Send first half (no newline, so it stays in buffer)
 			handler.handleData(sessionId, half1);
 			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
 
-			// Send second half with newline
 			handler.handleData(sessionId, half2 + '\n');
 			expect(proc.resultEmitted).toBe(true);
 			expect(bufferManager.emitDataBuffered).toHaveBeenCalledWith(sessionId, 'split-result');
@@ -2739,8 +2093,7 @@ describe('StdoutHandler', () => {
 
 	describe('edge cases', () => {
 		it('should emit non-JSON lines via bufferManager in stream JSON mode', () => {
-			const { handler, bufferManager, sessionId } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, bufferManager, sessionId } = createStreamContext({
 				outputParser: undefined,
 			});
 
@@ -2749,47 +2102,26 @@ describe('StdoutHandler', () => {
 		});
 
 		it('should append to stdoutBuffer for each processed line in stream JSON mode', () => {
-			const { handler, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, sessionId, proc } = createStreamContext({
 				outputParser: undefined,
 				stdoutBuffer: '',
 			});
 
 			sendJsonLine(handler, sessionId, { session_id: 'x' });
 
-			// stdoutBuffer should contain the processed line
 			expect(proc.stdoutBuffer).toContain('session_id');
 		});
 
-		it('should handle result with empty result string gracefully', () => {
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
+		it.each([
+			['empty result string', { type: 'result', result: '' }],
+			['no result field', { type: 'result' }],
+		])('should handle result with %s gracefully', (_label, payload) => {
+			const { handler, bufferManager, sessionId, proc } = createStreamContext({
 				outputParser: undefined,
 			});
 
-			sendJsonLine(handler, sessionId, {
-				type: 'result',
-				result: '',
-			});
+			sendJsonLine(handler, sessionId, payload);
 
-			// Empty string is falsy in JS, so the legacy handler's
-			// `msgRecord.result && ...` guard skips it entirely
-			expect(proc.resultEmitted).toBe(false);
-			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
-		});
-
-		it('should handle result with no result field gracefully', () => {
-			const { handler, bufferManager, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				outputParser: undefined,
-			});
-
-			sendJsonLine(handler, sessionId, {
-				type: 'result',
-				// no result field
-			});
-
-			// msgRecord.result is undefined which is falsy, so resultEmitted stays false
 			expect(proc.resultEmitted).toBe(false);
 			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
 		});
@@ -2799,65 +2131,30 @@ describe('StdoutHandler', () => {
 
 	describe('opencode multi-step result handling', () => {
 		/**
-		 * OpenCode emits multiple steps: step_start → text → tool_use → step_finish(tool-calls) → repeat.
-		 * Each step can have a text event (intermediate thinking). Only the last text event
-		 * (before step_finish with reason:"stop") is the real result.
-		 *
-		 * Bug reproduced from issue #512: the first text event locked resultEmitted=true,
-		 * causing subsequent text events (including the final summary) to be silently dropped.
-		 *
-		 * Fix: reset resultEmitted on each new step_start for opencode.
+		 * OpenCode emits multiple steps: step_start -> text -> tool_use -> step_finish(tool-calls) -> repeat.
+		 * Fix for #512: reset resultEmitted on each new step_start for opencode.
 		 */
 		function createOpenCodeParser() {
-			return {
+			return createStubParser({
 				agentId: 'opencode',
-				parseJsonLine: vi.fn((line: string) => {
-					const parsed = JSON.parse(line);
-					if (parsed.type === 'step_start') {
-						return { type: 'init', sessionId: parsed.sessionID };
-					}
-					if (parsed.type === 'text') {
+				parseObject: (parsed: any) => {
+					if (parsed.type === 'step_start') return { type: 'init', sessionId: parsed.sessionID };
+					if (parsed.type === 'text')
 						return { type: 'result', text: parsed.part?.text, sessionId: parsed.sessionID };
-					}
-					if (parsed.type === 'tool_use') {
+					if (parsed.type === 'tool_use')
 						return { type: 'tool_use', toolName: parsed.part?.tool, sessionId: parsed.sessionID };
-					}
-					if (parsed.type === 'step_finish') {
-						return { type: 'system', sessionId: parsed.sessionID };
-					}
+					if (parsed.type === 'step_finish') return { type: 'system', sessionId: parsed.sessionID };
 					return { type: 'system' };
-				}),
-				parseJsonObject: vi.fn((parsed: any) => {
-					if (parsed.type === 'step_start') {
-						return { type: 'init', sessionId: parsed.sessionID };
-					}
-					if (parsed.type === 'text') {
-						return { type: 'result', text: parsed.part?.text, sessionId: parsed.sessionID };
-					}
-					if (parsed.type === 'tool_use') {
-						return { type: 'tool_use', toolName: parsed.part?.tool, sessionId: parsed.sessionID };
-					}
-					if (parsed.type === 'step_finish') {
-						return { type: 'system', sessionId: parsed.sessionID };
-					}
-					return { type: 'system' };
-				}),
-				extractUsage: vi.fn(() => null),
-				extractSessionId: vi.fn((event: any) => event.sessionId || null),
-				extractSlashCommands: vi.fn(() => null),
-				isResultMessage: vi.fn((event: any) => event.type === 'result'),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => null),
-			};
+				},
+				extractSessionId: (event: any) => event.sessionId || null,
+				isResultMessage: (event: any) => event.type === 'result',
+			});
 		}
 
 		it('should emit the final text result (last step) not just the first', () => {
-			// Reproduces issue #512: step1 text was shown, step3 final summary was dropped
-			const parser = createOpenCodeParser();
-			const { handler, bufferManager, sessionId } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, bufferManager, sessionId } = createStreamContext({
 				toolType: 'opencode',
-				outputParser: parser as any,
+				outputParser: createOpenCodeParser() as any,
 			});
 
 			// Step 1: tool call with no text before it
@@ -2908,24 +2205,19 @@ describe('StdoutHandler', () => {
 				(call: any[]) => call[1]
 			);
 
-			// Both the intermediate and final texts should be emitted
 			expect(emittedTexts).toContain('Intermediate thinking...');
 			expect(emittedTexts).toContain('Final summary answer.');
 		});
 
 		it('should reset resultEmitted on each new step_start for opencode', () => {
-			const parser = createOpenCodeParser();
-			const { handler, proc, sessionId } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, proc, sessionId } = createStreamContext({
 				toolType: 'opencode',
-				outputParser: parser as any,
+				outputParser: createOpenCodeParser() as any,
 			});
 
-			// After first step_start, resultEmitted should be false
 			sendJsonLine(handler, sessionId, { type: 'step_start', sessionID: 'ses_abc' });
 			expect(proc.resultEmitted).toBe(false);
 
-			// After text (result), resultEmitted becomes true
 			sendJsonLine(handler, sessionId, {
 				type: 'text',
 				sessionID: 'ses_abc',
@@ -2933,36 +2225,22 @@ describe('StdoutHandler', () => {
 			});
 			expect(proc.resultEmitted).toBe(true);
 
-			// New step_start resets it
 			sendJsonLine(handler, sessionId, { type: 'step_start', sessionID: 'ses_abc' });
 			expect(proc.resultEmitted).toBe(false);
 		});
 
 		it('should NOT reset resultEmitted on step_start for non-opencode agents', () => {
-			// claude-code should keep the one-result-per-run gate intact
-			const parser = {
+			const parser = createStubParser({
 				agentId: 'claude-code',
-				parseJsonLine: vi.fn((line: string) => {
-					const parsed = JSON.parse(line);
+				parseObject: (parsed: any) => {
 					if (parsed.type === 'step_start') return { type: 'init', sessionId: 'x' };
 					if (parsed.type === 'text') return { type: 'result', text: parsed.text };
 					return { type: 'system' };
-				}),
-				parseJsonObject: vi.fn((parsed: any) => {
-					if (parsed.type === 'step_start') return { type: 'init', sessionId: 'x' };
-					if (parsed.type === 'text') return { type: 'result', text: parsed.text };
-					return { type: 'system' };
-				}),
-				extractUsage: vi.fn(() => null),
-				extractSessionId: vi.fn(() => null),
-				extractSlashCommands: vi.fn(() => null),
-				isResultMessage: vi.fn((event: any) => event.type === 'result'),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => null),
-			};
+				},
+				isResultMessage: (event: any) => event.type === 'result',
+			});
 
-			const { handler, proc, sessionId } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, proc, sessionId } = createStreamContext({
 				toolType: 'claude-code',
 				outputParser: parser as any,
 			});
@@ -2971,45 +2249,11 @@ describe('StdoutHandler', () => {
 			sendJsonLine(handler, sessionId, { type: 'text', text: 'First result.' });
 			expect(proc.resultEmitted).toBe(true);
 
-			// step_start should NOT reset for claude-code
 			sendJsonLine(handler, sessionId, { type: 'step_start' });
 			expect(proc.resultEmitted).toBe(true);
 		});
 	});
 });
-
-// ── Shared helper for minimal parser ───────────────────────────────────────
-
-function createMinimalOutputParser(usageReturn: {
-	inputTokens: number;
-	outputTokens: number;
-	cacheReadTokens?: number;
-	cacheCreationTokens?: number;
-	costUsd?: number;
-	contextWindow?: number;
-	reasoningTokens?: number;
-}) {
-	return {
-		agentId: 'opencode',
-		parseJsonLine: vi.fn((line: string) => {
-			try {
-				const parsed = JSON.parse(line);
-				return { type: parsed.type || 'message', text: parsed.text, isPartial: false };
-			} catch {
-				return null;
-			}
-		}),
-		parseJsonObject: vi.fn((parsed: any) => {
-			return { type: parsed.type || 'message', text: parsed.text, isPartial: false };
-		}),
-		extractUsage: vi.fn(() => usageReturn),
-		extractSessionId: vi.fn(() => null),
-		extractSlashCommands: vi.fn(() => null),
-		isResultMessage: vi.fn(() => false),
-		detectErrorFromLine: vi.fn(() => null),
-		detectErrorFromParsed: vi.fn(() => null),
-	};
-}
 
 // ── Performance: single JSON.parse per NDJSON line ──────────────────────
 
@@ -3049,21 +2293,13 @@ describe('StdoutHandler - parsed-event', () => {
 		session_id: 'claude-session',
 	};
 
-	function claudeContext() {
-		return createTestContext({
-			isStreamJsonMode: true,
-			toolType: 'claude-code',
-			outputParser: new ClaudeOutputParser(),
-		});
-	}
-
 	/** Everything emitted under one event name, as argument lists. */
 	function emitsOf(calls: unknown[][], name: string): unknown[][] {
 		return calls.filter((call) => call[0] === name).map((call) => call.slice(1));
 	}
 
 	it('emits nothing while nobody is subscribed', () => {
-		const { handler, sessionId, emitter } = claudeContext();
+		const { handler, sessionId, emitter } = createClaudeContext();
 		const emitSpy = vi.spyOn(emitter, 'emit');
 
 		sendJsonLine(handler, sessionId, assistantText);
@@ -3075,7 +2311,7 @@ describe('StdoutHandler - parsed-event', () => {
 	});
 
 	it('emits each line once, with the event the parser built, while something is subscribed', () => {
-		const { handler, sessionId, emitter } = claudeContext();
+		const { handler, sessionId, emitter } = createClaudeContext();
 		const seen: Array<{ sessionId: string; raw: unknown; type: string }> = [];
 		emitter.on('parsed-event', (id: string, event: { raw: unknown; type: string }) => {
 			seen.push({ sessionId: id, raw: event.raw, type: event.type });
@@ -3091,7 +2327,7 @@ describe('StdoutHandler - parsed-event', () => {
 	});
 
 	it('stops emitting when the last subscriber leaves', () => {
-		const { handler, sessionId, emitter } = claudeContext();
+		const { handler, sessionId, emitter } = createClaudeContext();
 		const listener = vi.fn();
 		emitter.on('parsed-event', listener);
 		sendJsonLine(handler, sessionId, assistantText);
@@ -3110,20 +2346,12 @@ describe('StdoutHandler - parsed-event', () => {
 			toolCallId: 'call-1',
 			toolState: { status: 'running' },
 		};
-		const mockParser = {
+		const mockParser = createStubParser({
 			agentId: 'opencode',
-			parseJsonLine: vi.fn(() => toolEvent),
-			parseJsonObject: vi.fn((parsed: unknown) => ({ ...toolEvent, raw: parsed })),
-			isResultMessage: vi.fn(() => false),
-			extractSessionId: vi.fn(() => null),
-			extractUsage: vi.fn(() => null),
-			extractSlashCommands: vi.fn(() => null),
-			detectErrorFromLine: vi.fn(() => null),
-			detectErrorFromParsed: vi.fn(() => null),
-			detectErrorFromExit: vi.fn(() => null),
-		};
-		const { handler, sessionId, emitter } = createTestContext({
-			isStreamJsonMode: true,
+			parseJsonLine: () => toolEvent,
+			parseJsonObject: (parsed: unknown) => ({ ...toolEvent, raw: parsed }),
+		});
+		const { handler, sessionId, emitter } = createStreamContext({
 			toolType: 'opencode',
 			outputParser: mockParser as any,
 		});
@@ -3141,7 +2369,7 @@ describe('StdoutHandler - parsed-event', () => {
 	});
 
 	it('emits a line the error branch holds back, which never reaches the event handler', () => {
-		const { handler, sessionId, emitter, proc } = claudeContext();
+		const { handler, sessionId, emitter, proc } = createClaudeContext();
 		const seen: unknown[] = [];
 		emitter.on('parsed-event', (_id: string, event: { raw: unknown }) => seen.push(event.raw));
 
@@ -3169,7 +2397,7 @@ describe('StdoutHandler - parsed-event', () => {
 			},
 			total_cost_usd: 0.01,
 		};
-		const { handler, sessionId, emitter, proc } = claudeContext();
+		const { handler, sessionId, emitter, proc } = createClaudeContext();
 		const errors = vi.fn();
 		const seen: Array<{ raw: unknown; usage?: unknown }> = [];
 		emitter.on('agent-error', errors);
@@ -3188,7 +2416,7 @@ describe('StdoutHandler - parsed-event', () => {
 	});
 
 	it('emits nothing for a line that is not JSON', () => {
-		const { handler, sessionId, emitter } = claudeContext();
+		const { handler, sessionId, emitter } = createClaudeContext();
 		const listener = vi.fn();
 		emitter.on('parsed-event', listener);
 
@@ -3198,7 +2426,7 @@ describe('StdoutHandler - parsed-event', () => {
 	});
 
 	it('goes on handling the line when a subscriber throws', () => {
-		const { handler, sessionId, emitter } = claudeContext();
+		const { handler, sessionId, emitter } = createClaudeContext();
 		emitter.on('parsed-event', () => {
 			throw new Error('subscriber failed');
 		});
@@ -3218,62 +2446,37 @@ describe('StdoutHandler - parsed-event', () => {
 
 describe('StdoutHandler - single JSON parse per line', () => {
 	it('parses JSON exactly once per NDJSON line (output parser path)', () => {
-		// Instrument JSON.parse to count calls
 		const originalParse = JSON.parse;
 		let parseCount = 0;
-		const countingParse = vi.fn((...args: Parameters<typeof JSON.parse>) => {
+		JSON.parse = vi.fn((...args: Parameters<typeof JSON.parse>) => {
 			parseCount++;
 			return originalParse.apply(JSON, args);
 		});
-		JSON.parse = countingParse;
 
 		try {
-			const mockParser = {
-				agentId: 'claude-code',
-				parseJsonLine: vi.fn(() => ({
-					type: 'text' as const,
-					text: 'hello',
-					isPartial: true,
-					raw: {},
-				})),
-				parseJsonObject: vi.fn((parsed: unknown) => ({
+			const mockParser = createStubParser({
+				parseJsonLine: () => ({ type: 'text' as const, text: 'hello', isPartial: true, raw: {} }),
+				parseJsonObject: (parsed: unknown) => ({
 					type: 'text' as const,
 					text: 'hello',
 					isPartial: true,
 					raw: parsed,
-				})),
-				isResultMessage: vi.fn(() => false),
-				extractSessionId: vi.fn(() => null),
-				extractUsage: vi.fn(() => null),
-				extractSlashCommands: vi.fn(() => null),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => null),
-				detectErrorFromExit: vi.fn(() => null),
-			};
+				}),
+			});
 
-			const { handler, sessionId } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, sessionId } = createStreamContext({
 				toolType: 'claude-code',
 				outputParser: mockParser as any,
 			});
 
-			// Send a valid JSON line
-			const jsonLine = JSON.stringify({
-				type: 'assistant',
-				content: 'hi',
-			});
-			parseCount = 0; // reset after the stringify parse above
+			const jsonLine = JSON.stringify({ type: 'assistant', content: 'hi' });
+			parseCount = 0;
 
 			handler.handleData(sessionId, jsonLine + '\n');
 
-			// Should parse exactly once (in processLine), not 3× as before
 			expect(parseCount).toBe(1);
-
-			// parseJsonObject should be called with pre-parsed object (not parseJsonLine)
 			expect(mockParser.parseJsonObject).toHaveBeenCalledTimes(1);
 			expect(mockParser.parseJsonLine).not.toHaveBeenCalled();
-
-			// detectErrorFromParsed should be called (not detectErrorFromLine)
 			expect(mockParser.detectErrorFromParsed).toHaveBeenCalledTimes(1);
 			expect(mockParser.detectErrorFromLine).not.toHaveBeenCalled();
 		} finally {
@@ -3282,36 +2485,25 @@ describe('StdoutHandler - single JSON parse per line', () => {
 	});
 
 	it('falls back to detectErrorFromLine for non-JSON lines', () => {
-		const mockParser = {
-			agentId: 'claude-code',
-			parseJsonLine: vi.fn(() => null),
-			parseJsonObject: vi.fn(() => null),
-			isResultMessage: vi.fn(() => false),
-			extractSessionId: vi.fn(() => null),
-			extractUsage: vi.fn(() => null),
-			extractSlashCommands: vi.fn(() => null),
-			detectErrorFromLine: vi.fn(() => null),
-			detectErrorFromParsed: vi.fn(() => null),
-			detectErrorFromExit: vi.fn(() => null),
-		};
-
-		const { handler, sessionId } = createTestContext({
-			isStreamJsonMode: true,
+		const mockParser = createStubParser({
+			parseJsonLine: () => null,
+			parseJsonObject: () => null,
+		});
+		const { handler, sessionId } = createStreamContext({
 			toolType: 'claude-code',
 			outputParser: mockParser as any,
 		});
 
-		// Send a non-JSON line (e.g., stderr with embedded JSON)
 		handler.handleData(sessionId, 'Error streaming: 400 {"type":"error"}\n');
 
-		// Should fall back to line-based detection since JSON.parse fails
 		expect(mockParser.detectErrorFromLine).toHaveBeenCalledTimes(1);
 		expect(mockParser.detectErrorFromParsed).not.toHaveBeenCalled();
 	});
 
 	describe('Grok thinking-chunk vs streamedText routing', () => {
 		it('streams assistant text as it arrives and does not repeat it at end', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const parser = new GrokOutputParser();
 			const { handler, emitter, sessionId, proc, bufferManager } = createTestContext({
 				isStreamJsonMode: true,
@@ -3348,7 +2540,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 		it('emits only reasoningText as Antigravity thinking: the answer stays out of the thinking block', async () => {
 			const { AntigravityOutputParser } =
-				await import('../../../../main/parsers/antigravity-output-parser');
+				await import('../../../../shared/maestro-lib/parsers/antigravity-output-parser');
 			const parser = new AntigravityOutputParser({
 				readThinking: () => 'Uppercasing keeps the order.',
 				readToolResult: () => '',
@@ -3376,7 +2568,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 		it('still emits thinking-chunk for Factory Droid assistant partials without isReasoning', async () => {
 			const { FactoryDroidOutputParser } =
-				await import('../../../../main/parsers/factory-droid-output-parser');
+				await import('../../../../shared/maestro-lib/parsers/factory-droid-output-parser');
 			const parser = new FactoryDroidOutputParser();
 			const { handler, emitter, sessionId, proc } = createTestContext({
 				isStreamJsonMode: true,
@@ -3404,7 +2596,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		// headless, it ends a cancelled turn with `stopReason: "cancelled"`, which
 		// the parser (correctly) classifies as a turn that died early.
 		it('does not emit agent-error for a cancelled grok end after interrupt', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { handler, emitter, sessionId, proc } = createTestContext({
 				isStreamJsonMode: true,
 				toolType: 'grok',
@@ -3437,46 +2630,34 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			recoverable: false,
 		};
 
-		it('does not emit agent-error for an SSH pattern on stdout after interrupt', () => {
+		it.each([
+			['does not emit agent-error for an SSH pattern on stdout after interrupt', true, 0],
+			[
+				'still emits agent-error for an SSH pattern on stdout when the user did not stop it',
+				false,
+				1,
+			],
+		])('%s', (_label, interrupted, expectedCalls) => {
 			const mockedMatchSsh = vi.mocked(matchSshErrorPattern);
 			mockedMatchSsh.mockReturnValue(sshFailure);
+			onTestFinished(() => mockedMatchSsh.mockReset());
 
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, emitter, sessionId, proc } = createStreamContext({
 				sshRemoteId: 'remote-1',
-				interrupted: true,
+				...(interrupted ? { interrupted: true } : {}),
 			});
 			const errorSpy = vi.fn();
 			emitter.on('agent-error', errorSpy);
 
 			handler.handleData(sessionId, SSH_LINE);
 
-			expect(errorSpy).not.toHaveBeenCalled();
-			expect(proc.errorEmitted).toBe(false);
-
-			mockedMatchSsh.mockReset();
-		});
-
-		it('still emits agent-error for an SSH pattern on stdout when the user did not stop it', () => {
-			const mockedMatchSsh = vi.mocked(matchSshErrorPattern);
-			mockedMatchSsh.mockReturnValue(sshFailure);
-
-			const { handler, emitter, sessionId } = createTestContext({
-				isStreamJsonMode: true,
-				sshRemoteId: 'remote-1',
-			});
-			const errorSpy = vi.fn();
-			emitter.on('agent-error', errorSpy);
-
-			handler.handleData(sessionId, SSH_LINE);
-
-			expect(errorSpy).toHaveBeenCalledTimes(1);
-
-			mockedMatchSsh.mockReset();
+			expect(errorSpy).toHaveBeenCalledTimes(expectedCalls);
+			expect(proc.errorEmitted).toBe(expectedCalls > 0);
 		});
 
 		it('still emits agent-error for a cancelled grok end when the user did not stop it', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { handler, emitter, sessionId } = createTestContext({
 				isStreamJsonMode: true,
 				toolType: 'grok',
@@ -3500,7 +2681,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		// died early, the error branch is the last place the id passes through -
 		// dropping it makes recovery resume into a brand-new conversation.
 		it('still captures the provider session id from a failing terminal envelope', async () => {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { handler, emitter, sessionId, proc } = createTestContext({
 				isStreamJsonMode: true,
 				toolType: 'grok',
@@ -3530,7 +2712,8 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			state: Record<string, any>;
 		};
 		async function grokCapture() {
-			const { GrokOutputParser } = await import('../../../../main/parsers/grok-output-parser');
+			const { GrokOutputParser } =
+				await import('../../../../shared/maestro-lib/parsers/grok-output-parser');
 			const { GrokAcpEventAdapter } =
 				await import('../../../../shared/maestro-lib/grok/acp-events');
 			const { subagentToolCallId } =
@@ -3705,12 +2888,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		// normal (non-extended-thinking) turn and the inline thinking display stopped
 		// streaming (the busy-state ThinkingStatusPill is a separate concern).
 		it('emits thinking-chunk for ordinary assistant text partials (isReasoning undefined)', () => {
-			const parser = new ClaudeOutputParser();
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId, proc } = createClaudeContext();
 			const thinkingSpy = vi.fn();
 			emitter.on('thinking-chunk', thinkingSpy);
 
@@ -3720,20 +2898,13 @@ describe('StdoutHandler - single JSON parse per line', () => {
 				message: { role: 'assistant', content: [{ type: 'text', text: 'Here is my answer' }] },
 			});
 
-			// Live preview streams to the thinking panel...
 			expect(thinkingSpy).toHaveBeenCalledTimes(1);
 			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'Here is my answer', true);
-			// ...and the same text still accumulates for the final result emit.
 			expect(proc.streamedText).toBe('Here is my answer');
 		});
 
 		it('emits thinking-chunk for extended-thinking blocks and keeps them out of streamedText', () => {
-			const parser = new ClaudeOutputParser();
-			const { handler, emitter, sessionId, proc } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: parser,
-			});
+			const { handler, emitter, sessionId, proc } = createClaudeContext();
 			const thinkingSpy = vi.fn();
 			emitter.on('thinking-chunk', thinkingSpy);
 
@@ -3744,7 +2915,6 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			});
 
 			expect(thinkingSpy).toHaveBeenCalledWith(sessionId, 'Let me reason');
-			// Reasoning is internal - it must not leak into the final response text.
 			expect(proc.streamedText).toBe('');
 		});
 	});
@@ -3755,25 +2925,19 @@ describe('StdoutHandler - single JSON parse per line', () => {
 		});
 
 		function mockAuthParser(agentId: string, message: string) {
-			return {
+			return createStubParser({
 				agentId,
-				parseJsonLine: vi.fn(() => null),
-				parseJsonObject: vi.fn(() => null),
-				isResultMessage: vi.fn(() => false),
-				extractSessionId: vi.fn(() => null),
-				extractUsage: vi.fn(() => null),
-				extractSlashCommands: vi.fn(() => null),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => ({
+				parseJsonLine: () => null,
+				parseJsonObject: () => null,
+				detectErrorFromParsed: () => ({
 					type: 'auth_expired' as const,
 					message,
 					recoverable: true,
 					agentId,
 					timestamp: Date.now(),
 					raw: {},
-				})),
-				detectErrorFromExit: vi.fn(() => null),
-			};
+				}),
+			});
 		}
 
 		describe.each([
@@ -3817,8 +2981,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 					'grok',
 					'Not authenticated. Please run "grok login" to authenticate.'
 				);
-				const { handler, sessionId, emitter, proc } = createTestContext({
-					isStreamJsonMode: true,
+				const { handler, sessionId, emitter, proc } = createStreamContext({
 					toolType: 'grok',
 					outputParser: mockParser as any,
 					maestroEnvVars,
@@ -3862,6 +3025,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 
 		it.each([
 			{
+				label: 'preserves claude-code login guidance locally',
 				agentId: 'claude-code' as const,
 				sshRemoteId: undefined,
 				sshRemoteHost: undefined,
@@ -3869,6 +3033,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 				expected: 'Authentication failed. Run claude /login to re-authenticate.',
 			},
 			{
+				label: 'preserves codex login guidance locally',
 				agentId: 'codex' as const,
 				sshRemoteId: undefined,
 				sshRemoteHost: undefined,
@@ -3876,6 +3041,7 @@ describe('StdoutHandler - single JSON parse per line', () => {
 				expected: 'Authentication failed. Run codex login to re-authenticate.',
 			},
 			{
+				label: 'preserves codex login guidance and remote identity on SSH',
 				agentId: 'codex' as const,
 				sshRemoteId: 'remote-1',
 				sshRemoteHost: 'build-box',
@@ -3883,146 +3049,70 @@ describe('StdoutHandler - single JSON parse per line', () => {
 				expected:
 					'Authentication failed on remote host "build-box". SSH into the remote and run "codex login --device-auth" to re-authenticate.',
 			},
-		])(
-			'preserves $agentId login guidance and remote identity ($sshRemoteId)',
-			({ agentId, sshRemoteId, sshRemoteHost, message, expected }) => {
-				const { handler, sessionId, emitter } = createTestContext({
-					isStreamJsonMode: true,
-					toolType: agentId,
-					outputParser: mockAuthParser(agentId, message) as any,
-					sshRemoteId,
-					sshRemoteHost,
-				});
-				const errorSpy = vi.fn();
-				emitter.on('agent-error', errorSpy);
-
-				sendJsonLine(handler, sessionId, { type: 'error', message: 'authentication failed' });
-
-				expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
-					sessionId,
-					expect.objectContaining({ type: 'auth_expired', agentId, sessionId, message: expected })
-				);
-				expect(errorSpy.mock.calls[0][1].sshRemoteId).toBe(sshRemoteId);
-			}
-		);
-
-		it('uses the claude login command even when the pattern message is generic', () => {
-			// Pattern-58 style message: no login command in the text. The
-			// agentId map must still produce "claude /login" so Claude SSH
-			// users keep actionable guidance.
-			const mockParser = mockAuthParser(
-				'claude-code',
-				'Authentication failed. Please log in again.'
-			);
-
-			const { handler, sessionId, emitter } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'claude-code',
-				outputParser: mockParser as any,
+			{
+				label: 'uses the claude login command even when the pattern message is generic',
+				agentId: 'claude-code' as const,
 				sshRemoteId: 'remote-1',
 				sshRemoteHost: 'build-box',
+				message: 'Authentication failed. Please log in again.',
+				expected:
+					'Authentication failed on remote host "build-box". SSH into the remote and run "claude /login" to re-authenticate.',
+			},
+			{
+				label: 'omits a login command for agents without a known CLI login',
+				agentId: 'hermes' as const,
+				sshRemoteId: 'remote-1',
+				sshRemoteHost: 'build-box',
+				message: 'Authentication required. Please configure your credentials.',
+				expected:
+					'Authentication failed on remote host "build-box". SSH into the remote to re-authenticate.',
+			},
+			{
+				label: 'names the TUI slash command for agents whose login is not a one-liner',
+				agentId: 'factory-droid' as const,
+				sshRemoteId: 'remote-1',
+				sshRemoteHost: 'build-box',
+				message: 'Authentication failed.',
+				expected:
+					'Authentication failed on remote host "build-box". SSH into the remote and run "droid" then type "/login" to re-authenticate.',
+			},
+		])('$label', ({ agentId, sshRemoteId, sshRemoteHost, message, expected }) => {
+			const { handler, sessionId, emitter } = createStreamContext({
+				toolType: agentId,
+				outputParser: mockAuthParser(agentId, message) as any,
+				sshRemoteId,
+				sshRemoteHost,
 			});
-
 			const errorSpy = vi.fn();
 			emitter.on('agent-error', errorSpy);
 
-			handler.handleData(
+			sendJsonLine(handler, sessionId, { type: 'error', message: 'authentication failed' });
+
+			expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
 				sessionId,
-				JSON.stringify({ type: 'error', message: 'authentication failed' }) + '\n'
+				expect.objectContaining({ type: 'auth_expired', agentId, sessionId, message: expected })
 			);
-
-			expect(errorSpy).toHaveBeenCalledTimes(1);
-			const emitted = errorSpy.mock.calls[0][1];
-			expect(emitted.message).toBe(
-				'Authentication failed on remote host "build-box". SSH into the remote and run "claude /login" to re-authenticate.'
-			);
-			expect(emitted.message).toContain('claude /login');
-		});
-
-		it('omits a login command for agents without a known CLI login', () => {
-			const mockParser = mockAuthParser(
-				'hermes',
-				'Authentication required. Please configure your credentials.'
-			);
-
-			const { handler, sessionId, emitter } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'hermes',
-				outputParser: mockParser as any,
-				sshRemoteId: 'remote-1',
-				sshRemoteHost: 'build-box',
-			});
-
-			const errorSpy = vi.fn();
-			emitter.on('agent-error', errorSpy);
-
-			handler.handleData(
-				sessionId,
-				JSON.stringify({ type: 'error', message: 'authentication' }) + '\n'
-			);
-
-			expect(errorSpy).toHaveBeenCalledTimes(1);
-			const emitted = errorSpy.mock.calls[0][1];
-			expect(emitted.message).toBe(
-				'Authentication failed on remote host "build-box". SSH into the remote to re-authenticate.'
-			);
-			expect(emitted.message).not.toContain('claude /login');
-			expect(emitted.message).not.toContain('grok login');
-		});
-
-		it('names the TUI slash command for agents whose login is not a one-liner', () => {
-			const mockParser = mockAuthParser('factory-droid', 'Authentication failed.');
-
-			const { handler, sessionId, emitter } = createTestContext({
-				isStreamJsonMode: true,
-				toolType: 'factory-droid',
-				outputParser: mockParser as any,
-				sshRemoteId: 'remote-1',
-				sshRemoteHost: 'build-box',
-			});
-
-			const errorSpy = vi.fn();
-			emitter.on('agent-error', errorSpy);
-
-			handler.handleData(
-				sessionId,
-				JSON.stringify({ type: 'error', message: 'authentication failed' }) + '\n'
-			);
-
-			const emitted = errorSpy.mock.calls[0][1];
-			expect(emitted.message).toBe(
-				'Authentication failed on remote host "build-box". SSH into the remote and run "droid" then type "/login" to re-authenticate.'
-			);
+			expect(errorSpy.mock.calls[0][1].sshRemoteId).toBe(sshRemoteId);
 		});
 	});
 
 	describe('SSH error pattern false-positive prevention', () => {
+		const sshCmdNotFound = {
+			type: 'agent_crashed' as const,
+			message: 'OpenCode command not found.',
+			recoverable: false,
+		};
+
 		it('should NOT check SSH patterns on valid JSON lines (prevents false positives from response text)', () => {
 			const mockedMatchSsh = vi.mocked(matchSshErrorPattern);
-			mockedMatchSsh.mockReturnValue({
-				type: 'agent_crashed',
-				message: 'OpenCode command not found.',
-				recoverable: false,
+			mockedMatchSsh.mockReturnValue(sshCmdNotFound);
+			onTestFinished(() => mockedMatchSsh.mockReset());
+
+			const mockParser = createStubParser({
+				parseJsonLine: () => null,
+				parseJsonObject: () => ({ type: 'text', text: 'response with opencode command not found' }),
 			});
-
-			const mockParser = {
-				agentId: 'claude-code',
-				parseJsonLine: vi.fn(() => null),
-				parseJsonObject: vi.fn(() => ({
-					type: 'text',
-					text: 'response with opencode command not found',
-				})),
-				isResultMessage: vi.fn(() => false),
-				extractSessionId: vi.fn(() => null),
-				extractUsage: vi.fn(() => null),
-				extractSlashCommands: vi.fn(() => null),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => null),
-				detectErrorFromExit: vi.fn(() => null),
-			};
-
-			const { handler, sessionId, emitter } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, sessionId, emitter } = createStreamContext({
 				toolType: 'claude-code',
 				outputParser: mockParser as any,
 				sshRemoteId: 'remote-1',
@@ -4031,43 +3121,25 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			const errors: unknown[] = [];
 			emitter.on('agent-error', (...args: unknown[]) => errors.push(args));
 
-			// Send a valid JSON line whose text content would match SSH error patterns
-			const jsonLine = JSON.stringify({
+			sendJsonLine(handler, sessionId, {
 				type: 'assistant',
 				message: { content: [{ text: 'bash: opencode: command not found' }] },
 			});
-			handler.handleData(sessionId, jsonLine + '\n');
 
-			// SSH pattern check should NOT have been called for a valid JSON line
 			expect(mockedMatchSsh).not.toHaveBeenCalled();
 			expect(errors).toHaveLength(0);
-
-			mockedMatchSsh.mockReset();
 		});
 
 		it('should check SSH patterns on non-JSON lines for SSH sessions', () => {
 			const mockedMatchSsh = vi.mocked(matchSshErrorPattern);
-			mockedMatchSsh.mockReturnValue({
-				type: 'agent_crashed',
-				message: 'OpenCode command not found.',
-				recoverable: false,
+			mockedMatchSsh.mockReturnValue(sshCmdNotFound);
+			onTestFinished(() => mockedMatchSsh.mockReset());
+
+			const mockParser = createStubParser({
+				parseJsonLine: () => null,
+				parseJsonObject: () => null,
 			});
-
-			const mockParser = {
-				agentId: 'claude-code',
-				parseJsonLine: vi.fn(() => null),
-				parseJsonObject: vi.fn(() => null),
-				isResultMessage: vi.fn(() => false),
-				extractSessionId: vi.fn(() => null),
-				extractUsage: vi.fn(() => null),
-				extractSlashCommands: vi.fn(() => null),
-				detectErrorFromLine: vi.fn(() => null),
-				detectErrorFromParsed: vi.fn(() => null),
-				detectErrorFromExit: vi.fn(() => null),
-			};
-
-			const { handler, sessionId, emitter } = createTestContext({
-				isStreamJsonMode: true,
+			const { handler, sessionId, emitter } = createStreamContext({
 				toolType: 'claude-code',
 				outputParser: mockParser as any,
 				sshRemoteId: 'remote-1',
@@ -4076,14 +3148,10 @@ describe('StdoutHandler - single JSON parse per line', () => {
 			const errors: Array<[string, unknown]> = [];
 			emitter.on('agent-error', (sid: string, err: unknown) => errors.push([sid, err]));
 
-			// Send a plain text line (not JSON) - this is a real SSH error
 			handler.handleData(sessionId, 'bash: opencode: command not found\n');
 
-			// SSH pattern check SHOULD be called for non-JSON lines
 			expect(mockedMatchSsh).toHaveBeenCalledWith('bash: opencode: command not found');
 			expect(errors).toHaveLength(1);
-
-			mockedMatchSsh.mockReset();
 		});
 	});
 });
@@ -4097,13 +3165,20 @@ describe('token speed timed off the live stream', () => {
 		return samples;
 	}
 
-	it('times a stream-measured provider (pi) call from turn start to message_end', () => {
+	function withFrozenClock(fn: () => void) {
 		vi.useFakeTimers();
 		try {
 			vi.setSystemTime(new Date(2026, 10, 15, 10, 0, 0));
-			const { handler, emitter, sessionId } = createTestContext({
+			fn();
+		} finally {
+			vi.useRealTimers();
+		}
+	}
+
+	it('times a stream-measured provider (pi) call from turn start to message_end', () => {
+		withFrozenClock(() => {
+			const { handler, emitter, sessionId } = createStreamContext({
 				toolType: 'pi',
-				isStreamJsonMode: true,
 				outputParser: new PiOutputParser(),
 			});
 			const samples = collectSpeed(emitter);
@@ -4114,17 +3189,11 @@ describe('token speed timed off the live stream', () => {
 				message: { role: 'assistant', usage: { input: 500, output: 90 } },
 			});
 			expect(samples).toEqual([{ agentType: 'pi', durationMs: 3_000, outputTokens: 90 }]);
-		} finally {
-			vi.useRealTimers();
-		}
+		});
 	});
 
 	it('leaves a LOCAL Claude Code process to its transcript (no double count)', () => {
-		const { handler, emitter, sessionId } = createTestContext({
-			toolType: 'claude-code',
-			isStreamJsonMode: true,
-			outputParser: new ClaudeOutputParser(),
-		});
+		const { handler, emitter, sessionId } = createClaudeContext();
 		const samples = collectSpeed(emitter);
 		sendJsonLine(handler, sessionId, { type: 'system', subtype: 'init', session_id: 's' });
 		sendJsonLine(handler, sessionId, {
@@ -4135,15 +3204,8 @@ describe('token speed timed off the live stream', () => {
 	});
 
 	it('times Claude Code from the stream when it runs on an SSH host', () => {
-		vi.useFakeTimers();
-		try {
-			vi.setSystemTime(new Date(2026, 10, 15, 10, 0, 0));
-			const { handler, emitter, sessionId } = createTestContext({
-				toolType: 'claude-code',
-				isStreamJsonMode: true,
-				outputParser: new ClaudeOutputParser(),
-				sshRemoteId: 'remote-1',
-			});
+		withFrozenClock(() => {
+			const { handler, emitter, sessionId } = createClaudeContext({ sshRemoteId: 'remote-1' });
 			const samples = collectSpeed(emitter);
 			sendJsonLine(handler, sessionId, { type: 'system', subtype: 'init', session_id: 's' });
 			vi.advanceTimersByTime(2_000);
@@ -4151,11 +3213,138 @@ describe('token speed timed off the live stream', () => {
 				type: 'assistant',
 				message: { id: 'm1', model: 'claude', usage: { input_tokens: 5, output_tokens: 40 } },
 			});
-			// The keyed call closes at the next mark.
 			sendJsonLine(handler, sessionId, { type: 'user', message: { content: [] } });
 			expect(samples).toEqual([{ agentType: 'claude-code', durationMs: 2_000, outputTokens: 40 }]);
-		} finally {
-			vi.useRealTimers();
+		});
+	});
+});
+
+describe('StdoutHandler.handleParsedJsonEvent and RingStringBuffer', () => {
+	it('dispatches already-parsed JSON objects without calling JSON.parse and materializes stdoutBuffer lazily', () => {
+		const { handler, emitter, sessionId, proc } = createStreamContext({
+			outputParser: new ClaudeOutputParser(),
+			stdoutBuffer: '',
+		});
+		const sessionIds: string[] = [];
+		emitter.on('session-id', (_sid: string, agentSessionId: string) => {
+			sessionIds.push(agentSessionId);
+		});
+
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		handler.handleParsedJsonEvent(sessionId, {
+			type: 'system',
+			subtype: 'init',
+			session_id: 'native-sdk-session-1',
+		});
+
+		expect(parseSpy).not.toHaveBeenCalled();
+		expect(sessionIds).toEqual(['native-sdk-session-1']);
+		expect(proc.stdoutBuffer).toContain('native-sdk-session-1');
+		parseSpy.mockRestore();
+	});
+
+	it('bounds RingStringBuffer tail length strictly by byte budget and handles reset cleanly', async () => {
+		const { RingStringBuffer, appendManagedStdoutJson } =
+			await import('../../../../main/process-manager/utils/bufferUtils');
+		const ring = new RingStringBuffer(16);
+		for (let i = 0; i < 100; i++) {
+			ring.append(`line-${String(i).padStart(3, '0')}\n`);
 		}
+		const tail = ring.toString();
+		expect(tail.length).toBe(16);
+		expect(tail.endsWith('line-099\n')).toBe(true);
+
+		ring.reset('abc');
+		expect(ring.toString()).toBe('abc');
+		ring.clear();
+		expect(ring.toString()).toBe('');
+
+		// Serializing >128 small JSON events must retain every event that fits in maxSize
+		// (never truncating by an arbitrary event-count cap) and strictly cap oversized payloads.
+		const smallProc = { stdoutBuffer: '' } as unknown as ManagedProcess;
+		for (let i = 0; i < 200; i++) {
+			appendManagedStdoutJson(smallProc, { i }, 10_000);
+		}
+		const smallLines = smallProc.stdoutBuffer!.trim().split('\n');
+		expect(smallLines).toHaveLength(200);
+		expect(smallLines[0]).toBe('{"i":0}');
+		expect(smallLines[199]).toBe('{"i":199}');
+
+		const boundedProc = { stdoutBuffer: '' } as unknown as ManagedProcess;
+		appendManagedStdoutJson(boundedProc, { payload: 'x'.repeat(2_000) }, 64);
+		expect(boundedProc.stdoutRingBuffer!.length).toBe(64);
+		expect(boundedProc.stdoutBuffer!.length).toBe(64);
+		expect(boundedProc.stdoutBuffer!.endsWith('}\n')).toBe(true);
+	});
+
+	it('skips universal workbench observation when observer isEnabled returns false', async () => {
+		const { setUniversalWorkbenchObserver } =
+			await import('../../../../main/process-manager/handlers/StdoutHandler');
+		const emit = vi.fn();
+		let enabled = false;
+		setUniversalWorkbenchObserver({
+			isEnabled: () => enabled,
+			isWarmAcpSession: () => false,
+			emit,
+		});
+		try {
+			const { handler, sessionId } = createStreamContext({
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+				cwd: '/tmp/project',
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				message: {
+					content: [
+						{
+							type: 'tool_use',
+							id: 'tu-1',
+							name: 'Bash',
+							input: { command: 'echo hi' },
+						},
+					],
+				},
+			});
+			expect(emit).not.toHaveBeenCalled();
+
+			enabled = true;
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				message: {
+					content: [
+						{
+							type: 'tool_use',
+							id: 'tu-2',
+							name: 'Bash',
+							input: { command: 'echo hi 2' },
+						},
+					],
+				},
+			});
+			expect(emit).toHaveBeenCalledTimes(1);
+		} finally {
+			setUniversalWorkbenchObserver(null);
+		}
+	});
+
+	it('bounds isBatchMode jsonBuffer at 32 MB, sets jsonBufferOverflow, and joins chunks lazily on read', () => {
+		const { handler, sessionId, proc } = createStreamContext({
+			isStreamJsonMode: false,
+			isBatchMode: true,
+			jsonBuffer: '',
+		});
+		const fourMb = 'a'.repeat(4 * 1024 * 1024);
+		for (let i = 0; i < 10; i++) {
+			handler.handleData(sessionId, fourMb);
+		}
+		const joined = proc.jsonBuffer!;
+		expect(joined.length).toBe(32 * 1024 * 1024);
+		const overflow = proc as ManagedProcess & {
+			jsonBufferOverflow?: boolean;
+			jsonBufferOverflowLimit?: number;
+		};
+		expect(overflow.jsonBufferOverflow).toBe(true);
+		expect(overflow.jsonBufferOverflowLimit).toBe(32 * 1024 * 1024);
 	});
 });

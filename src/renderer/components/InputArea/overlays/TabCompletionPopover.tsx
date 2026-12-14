@@ -6,7 +6,7 @@ import type {
 	TabCompletionSuggestion,
 } from '../../../hooks/input/useTabCompletion';
 import type { Theme } from '../../../types';
-import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
+import { ComposerPopoverFrame, ComposerPopoverRow } from './ComposerPopoverFrame';
 
 interface TabCompletionPopoverProps {
 	isOpen: boolean;
@@ -91,94 +91,84 @@ export const TabCompletionPopover = memo(function TabCompletionPopover({
 	}
 
 	return (
-		<div
-			className="absolute bottom-full left-0 right-0 mb-2 rounded-lg max-h-64 overflow-hidden"
-			style={elevatedSurfaceStyle(theme)}
+		<ComposerPopoverFrame
+			theme={theme}
+			header={
+				<div
+					className="px-3 py-2 border-b flex items-center justify-between"
+					style={{ borderColor: theme.colors.border }}
+				>
+					<span className="text-xs opacity-60" style={{ color: theme.colors.textDim }}>
+						Tab Completion
+					</span>
+					{isGitRepo && setFilter && (
+						<div className="flex gap-1">
+							{TAB_COMPLETION_FILTERS.map((filterType) => {
+								const isActive = filter === filterType;
+								const Icon = getFilterIcon(filterType);
+								return (
+									<button
+										key={filterType}
+										type="button"
+										onClick={(e) => {
+											e.stopPropagation();
+											setFilter(filterType);
+											setSelectedIndex?.(0);
+										}}
+										className={`px-2 py-0.5 text-2xs rounded flex items-center gap-1 transition-colors ${
+											isActive ? 'font-medium' : 'opacity-60 hover:opacity-100'
+										}`}
+										style={{
+											backgroundColor: isActive ? theme.colors.accent + '30' : 'transparent',
+											color: isActive ? theme.colors.accent : theme.colors.textDim,
+											border: isActive
+												? `1px solid ${theme.colors.accent}50`
+												: '1px solid transparent',
+										}}
+									>
+										{Icon && <Icon className="w-3 h-3" />}
+										{getFilterLabel(filterType)}
+									</button>
+								);
+							})}
+						</div>
+					)}
+				</div>
+			}
 		>
-			<div
-				className="px-3 py-2 border-b flex items-center justify-between"
-				style={{ borderColor: theme.colors.border }}
-			>
-				<span className="text-xs opacity-60" style={{ color: theme.colors.textDim }}>
-					Tab Completion
-				</span>
-				{isGitRepo && setFilter && (
-					<div className="flex gap-1">
-						{TAB_COMPLETION_FILTERS.map((filterType) => {
-							const isActive = filter === filterType;
-							const Icon = getFilterIcon(filterType);
-							return (
-								<button
-									key={filterType}
-									type="button"
-									onClick={(e) => {
-										e.stopPropagation();
-										setFilter(filterType);
-										setSelectedIndex?.(0);
-									}}
-									className={`px-2 py-0.5 text-2xs rounded flex items-center gap-1 transition-colors ${
-										isActive ? 'font-medium' : 'opacity-60 hover:opacity-100'
-									}`}
-									style={{
-										backgroundColor: isActive ? theme.colors.accent + '30' : 'transparent',
-										color: isActive ? theme.colors.accent : theme.colors.textDim,
-										border: isActive
-											? `1px solid ${theme.colors.accent}50`
-											: '1px solid transparent',
-									}}
-								>
-									{Icon && <Icon className="w-3 h-3" />}
-									{getFilterLabel(filterType)}
-								</button>
-							);
-						})}
-					</div>
-				)}
-			</div>
-			<div className="overflow-y-auto max-h-56 scrollbar-thin">
-				{suggestions.length > 0 ? (
-					suggestions.map((suggestion, idx) => {
-						const isSelected = idx === selectedIndex;
-						const IconComponent = getSuggestionIcon(suggestion.type);
-
-						return (
-							<button
-								type="button"
-								key={`${suggestion.type}-${suggestion.value}`}
-								ref={(el) => (itemRefs.current[idx] = el)}
-								className={`w-full px-3 py-2 text-left text-sm font-mono flex items-center gap-2 ${isSelected ? 'ring-1 ring-inset' : ''}`}
-								style={
-									{
-										backgroundColor: isSelected ? theme.colors.bgActivity : 'transparent',
-										'--tw-ring-color': theme.colors.accent,
-										color: theme.colors.textMain,
-									} as React.CSSProperties
-								}
-								onClick={() => {
-									setInputValue(suggestion.value);
-									setOpen?.(false);
-									inputRef.current?.focus();
-								}}
-								onMouseEnter={() => setSelectedIndex?.(idx)}
-							>
-								<IconComponent
-									className="w-3.5 h-3.5 flex-shrink-0"
-									style={{ color: getSuggestionColor(suggestion.type, theme) }}
-								/>
-								<span className="flex-1 truncate">{suggestion.displayText}</span>
-								<span className="text-2xs opacity-40 flex-shrink-0">{suggestion.type}</span>
-							</button>
-						);
-					})
-				) : (
-					<div
-						className="px-3 py-4 text-center text-sm opacity-50"
-						style={{ color: theme.colors.textDim }}
-					>
-						No matching {getEmptyLabel(filter)}
-					</div>
-				)}
-			</div>
-		</div>
+			{suggestions.length > 0 ? (
+				suggestions.map((suggestion, idx) => {
+					const IconComponent = getSuggestionIcon(suggestion.type);
+					return (
+						<ComposerPopoverRow
+							key={`${suggestion.type}-${suggestion.value}`}
+							buttonRef={(el) => (itemRefs.current[idx] = el)}
+							theme={theme}
+							isSelected={idx === selectedIndex}
+							onClick={() => {
+								setInputValue(suggestion.value);
+								setOpen?.(false);
+								inputRef.current?.focus();
+							}}
+							onMouseEnter={() => setSelectedIndex?.(idx)}
+						>
+							<IconComponent
+								className="w-3.5 h-3.5 flex-shrink-0"
+								style={{ color: getSuggestionColor(suggestion.type, theme) }}
+							/>
+							<span className="flex-1 truncate">{suggestion.displayText}</span>
+							<span className="text-2xs opacity-40 flex-shrink-0">{suggestion.type}</span>
+						</ComposerPopoverRow>
+					);
+				})
+			) : (
+				<div
+					className="px-3 py-4 text-center text-sm opacity-50"
+					style={{ color: theme.colors.textDim }}
+				>
+					No matching {getEmptyLabel(filter)}
+				</div>
+			)}
+		</ComposerPopoverFrame>
 	);
 });

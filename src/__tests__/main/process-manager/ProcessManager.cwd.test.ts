@@ -1,7 +1,7 @@
-import { EventEmitter } from 'events';
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { ChildProcess, SpawnOptionsWithoutStdio } from 'child_process';
+import { FakeChildProcess, makeFakePty } from '../../helpers/mockChildProcess';
 
 const { mockPtySpawn, mockChildSpawn, mockGetBridgeSocketPath } = vi.hoisted(() => ({
 	mockPtySpawn: vi.fn(),
@@ -13,31 +13,13 @@ vi.mock('node-pty', () => ({
 	spawn: mockPtySpawn,
 }));
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	const overrides = {
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: mockChildSpawn,
 		execFile: vi.fn(),
 		execFileSync: vi.fn(),
-	};
-	// Mirror the overrides onto `default` too: some modules in the ProcessManager
-	// import graph import child_process via its default export, and vitest throws
-	// if the mock omits it.
-	return {
-		...actual,
-		...overrides,
-		default: { ...actual, ...overrides },
-	};
-});
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
+	})
+);
 
 vi.mock('../../../shared/platformDetection', () => ({
 	isWindows: () => false,
@@ -61,39 +43,6 @@ type PtySpawnOptions = {
 };
 
 type ChildSpawnCall = [command: string, args: string[], options: SpawnOptionsWithoutStdio];
-
-class FakeReadable extends EventEmitter {
-	setEncoding = vi.fn();
-}
-
-class FakeWritable extends EventEmitter {
-	write = vi.fn();
-	end = vi.fn();
-}
-
-class FakeChildProcess extends EventEmitter {
-	pid = 24680;
-	stdout = new FakeReadable();
-	stderr = new FakeReadable();
-	stdin = new FakeWritable();
-	killed = false;
-	exitCode: number | null = null;
-	kill = vi.fn(() => {
-		this.killed = true;
-		return true;
-	});
-}
-
-function makeFakePty() {
-	return {
-		pid: 13579,
-		onData: vi.fn(),
-		onExit: vi.fn(),
-		write: vi.fn(),
-		resize: vi.fn(),
-		kill: vi.fn(),
-	};
-}
 
 function spawnTerminal(pm: ProcessManager, cwd: string, sessionId = `term-${cwd}`) {
 	return pm.spawn({

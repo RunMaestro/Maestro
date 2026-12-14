@@ -1,0 +1,69 @@
+/* ---- The update screen's marquee ------------------------------------------
+ * The runmaestro.ai house exterior at night (exterior.webp), the marquee
+ * over its doors, the caption on the steps. Fixed colours: stage dressing.
+ */
+
+.update-marquee {
+	position: relative;
+	height: 236px;
+	overflow: hidden;
+	container-type: inline-size;
+	background: #0c0616 url('../../assets/theatre/exterior.webp') 50% 38% / cover no-repeat;
+}
+
+/* Night falls toward the edges and the steps, so the sign and the caption
+   hold the eye and the painting has no hard border. */
+.update-marquee::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	background:
+		radial-gradient(ellipse 55% 75% at 50% 45%, rgba(12, 6, 22, 0.1), rgba(12, 6, 22, 0.72)),
+		linear-gradient(transparent 62%, rgba(12, 6, 22, 0.78));
+}
+
+.update-marquee-sign {
+	position: absolute;
+	left: 50%;
+	top: 18px;
+	transform: translateX(-50%);
+	font-size: 16px;
+}
+
+/* The version takes the board's gilt and glow, a little smaller than the
+   house name, in one serif face: the Maestro Marquee face holds only the
+   letters of MAESTRO, so "1.1.4-RC" would draw its R in circus type and its C
+   in the fallback. It is read as written, so it stays selectable. */
+.update-marquee-version {
+	font-family: 'Cinzel Decorative', Georgia, serif;
+	font-weight: 700;
+	font-size: 2.7em;
+	white-space: nowrap;
+	user-select: text;
+	cursor: text;
+}
+
+.update-marquee-caption {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 14px;
+	margin: 0;
+	text-align: center;
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	font-size: 12px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.32em;
+	color: #f3e4c2;
+	text-shadow:
+		0 1px 4px #000,
+		0 0 10px #000;
+}
+
+/* A narrow modal: a smaller sign. */
+@container (max-width: 520px) {
+	.update-marquee-sign {
+		font-size: 12px;
+	}
+}

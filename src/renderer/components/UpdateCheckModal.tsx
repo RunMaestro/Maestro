@@ -24,6 +24,7 @@ import { Modal } from './ui/Modal';
 import { useSettings } from '../hooks/settings/useSettings';
 import { UpdateReleaseCard } from './UpdateReleaseCard';
 import { UpdateRollbackPanel } from './UpdateRollbackPanel';
+import { UpdateMarquee } from './UpdateMarquee/UpdateMarquee';
 import { openUrl } from '../utils/openUrl';
 import { selectIsAnySessionBusy, useSessionStore } from '../stores/sessionStore';
 import { selectHasAnyActiveBatch, useBatchStore } from '../stores/batchStore';
@@ -620,6 +621,11 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 					</div>
 				) : result?.updateAvailable ? (
 					<>
+						{/* The new release on the marquee, full width under the header */}
+						<div className="-mx-6 -mt-4">
+							<UpdateMarquee version={result.latestVersion} updateAvailable />
+						</div>
+
 						{/* Update Available Banner */}
 						<div
 							className="p-4 rounded-lg border"
@@ -732,10 +738,20 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 						</div>
 					</>
 				) : (
-					<div className="flex flex-col items-center justify-center py-8 gap-3">
-						<CheckCircle2 className="w-12 h-12" style={{ color: theme.colors.success }} />
+					<div className="flex flex-col items-center justify-center pb-4 gap-3">
+						{/* The running version on the marquee, bulbs lit and still */}
+						<div className="-mx-6 -mt-4 self-stretch">
+							<UpdateMarquee
+								version={result?.currentVersion || __APP_VERSION__}
+								updateAvailable={false}
+							/>
+						</div>
 						<div className="text-center">
-							<div className="text-sm font-bold mb-1" style={{ color: theme.colors.textMain }}>
+							<div
+								className="flex items-center justify-center gap-1.5 text-sm font-bold mb-1"
+								style={{ color: theme.colors.textMain }}
+							>
+								<CheckCircle2 className="w-4 h-4" style={{ color: theme.colors.success }} />
 								You're up to date!
 							</div>
 							<div className="text-xs font-mono" style={{ color: theme.colors.textDim }}>

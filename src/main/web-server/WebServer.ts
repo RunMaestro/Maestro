@@ -1,5 +1,3 @@
-import type { GroupChatWorkflowAction } from '../../shared/group-chat-workflow-types';
-import type { QueuedTurnEdit } from '../../shared/maestro-lib/client/types';
 import type { CliAudience } from './queue-change-broadcast';
 import type { ManagedQueueRoutingProgress } from '../../shared/crossAgentTypes';
 import { pianolaScopeSnapshotFromDesktop } from '../../shared/pianola/pianola-scope-cycle';
@@ -36,11 +34,6 @@ import type {
  *   it knows the URL
  */
 
-import type {
-	NotificationInboxRequest,
-	NotificationInboxResult,
-} from '../../shared/notificationInbox';
-
 import Fastify from 'fastify';
 import websocket from '@fastify/websocket';
 import rateLimit from '@fastify/rate-limit';
@@ -59,7 +52,6 @@ import { registerPairingRoutes } from '../lite/pairing/routes';
 import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
 import { logger } from '../utils/logger';
 import { resolvePianolaDecision } from '../pianola/pianola-decisions';
-import type { GroupAppearance, GroupUpdateRequest } from '../../shared/groupAppearance';
 import { getLocalIpAddress } from '../utils/networkUtils';
 import {
 	createNetworkAddressWatcher,
@@ -89,17 +81,11 @@ import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
 import { closeBrowserRelayClient } from '../browser/browser-relay';
-import type {
-	AutoRunRemoteControl,
-	AutoRunRemoteResult,
-	StartAutoRunCallback,
-	ControlAutoRunCallback,
-} from '../../shared/autoRunRemote';
-import type { MentionRouting } from '../../shared/crossAgentContext';
+import type { AutoRunRemoteControl, AutoRunRemoteResult } from '../../shared/autoRunRemote';
 import type { BatchRunConfig } from '../../shared/types';
 import { getWebUserStore } from './auth/web-user-store';
 import { WEB_LOGIN_WS_CLOSE_CODE } from '../../shared/webLogin';
-import { LiveSessionManager, CallbackRegistry } from './managers';
+import { LiveSessionManager, CallbackRegistry, type WebServerCallbacks } from './managers';
 import { isAllowedRequestOrigin } from './originPolicy';
 
 // Import shared types from canonical location
@@ -110,160 +96,12 @@ import type {
 	AITabData,
 	CustomAICommand,
 	AutoRunState,
-	AutoRunDocument,
 	CliActivity,
-	NotificationEvent,
 	SessionBroadcastData,
 	WebClient,
 	WebClientMessage,
 	WebSettings,
-	GetSessionsCallback,
-	GetSessionDetailCallback,
-	WriteToSessionCallback,
-	ExecuteCommandCallback,
-	InterruptSessionCallback,
-	SwitchModeCallback,
-	SelectSessionCallback,
-	SelectTabCallback,
-	NewTabCallback,
-	CloseTabCallback,
-	ReopenTabCallback,
-	RenameTabCallback,
-	StarTabCallback,
-	SnoozeCommandCallback,
-	ClosedTabCommandCallback,
-	RecallCommandCallback,
-	MessagePinCommandCallback,
-	AccountCommandCallback,
-	AutoRunSteeringCommandCallback,
-	DiffReviewCommandCallback,
-	WindowCommandCallback,
-	ThroughputGaugeCommandCallback,
-	ReorderTabCallback,
-	ToggleBookmarkCallback,
-	OpenFileTabCallback,
-	OpenFileTabOptions,
-	OpenDocumentGraphCallback,
-	OpenModalCallback,
-	RefreshFileTreeCallback,
-	OpenBrowserTabCallback,
-	CloseBrowserTabCallback,
-	PickBrowserElementCallback,
-	BrowserViewportCallback,
-	DesignPickCommandCallback,
-	OpenTerminalTabCallback,
-	WriteTerminalTabCallback,
-	WriteTerminalTabPayload,
-	ListTerminalTabsCallback,
-	ReadTerminalTabCallback,
-	ReadTerminalTabPayload,
-	NewAITabWithPromptCallback,
-	ConsultAgentCallback,
-	ConsultAgentParams,
-	ConsultAgentResult,
-	NoteAgentDelegationCallback,
-	EnqueueCommandCallback,
-	ListQueueCallback,
-	RemoveQueueItemCallback,
-	SteerQueueItemCallback,
-	SetQueueItemPausedCallback,
-	MergeQueueItemCallback,
-	EditQueueItemCallback,
-	MoveQueueItemCallback,
-	SendQueueItemNowCallback,
-	RefreshAutoRunDocsCallback,
-	ConfigureAutoRunCallback,
-	LaunchGoalRunCallback,
-	SetSessionAutoRunFolderCallback,
-	GetThemeCallback,
-	GetBionifyReadingModeCallback,
-	GetCustomCommandsCallback,
-	GetHistoryCallback,
-	GetAutoRunDocsCallback,
-	GetAutoRunDocContentCallback,
-	SaveAutoRunDocCallback,
-	StopAutoRunCallback,
-	ResetAutoRunDocTasksCallback,
-	ResumeAutoRunErrorCallback,
-	SkipAutoRunDocumentCallback,
-	AbortAutoRunErrorCallback,
-	ListPlaybooksCallback,
-	CreatePlaybookCallback,
-	UpdatePlaybookCallback,
-	DeletePlaybookCallback,
-	GetSettingsCallback,
-	SetSettingCallback,
-	GetGroupsCallback,
-	CreateGroupCallback,
-	RenameGroupCallback,
-	UpdateGroupCallback,
-	DeleteGroupCallback,
-	MoveSessionToGroupCallback,
-	CreateSessionCallback,
-	CreateWorktreeSessionCallback,
-	CreateSessionConfig,
-	DeleteSessionCallback,
-	RenameSessionCallback,
-	UpdateSessionCwdCallback,
-	UpdateSessionSshCallback,
-	UpdateSessionConfigCallback,
-	GetGitStatusCallback,
-	GetGitDiffCallback,
-	GetGitBranchesForSessionCallback,
-	ListWorktreesForSessionCallback,
-	GroupData,
-	GetGroupChatsCallback,
-	StartGroupChatCallback,
-	StartGroupChatOptions,
-	GetGroupChatStateCallback,
-	StopGroupChatCallback,
-	ArchiveGroupChatCallback,
-	SetGroupChatUnreadCallback,
-	AddGroupChatParticipantCallback,
-	SendGroupChatMessageCallback,
-	SteerGroupChatCallback,
-	SteerGroupChatRequest,
-	EditGroupChatQueuedItemCallback,
-	GroupChatWorkflowCallback,
-	GroupChatMessage,
-	GroupChatState,
-	TabContextOpCallback,
-	CreateGistCallback,
-	GetCueStatusCallback,
-	GetCueSubscriptionsCallback,
-	ToggleCueSubscriptionCallback,
-	TriggerCueSubscriptionCallback,
-	GetCueActivityCallback,
-	CueParityActionCallback,
-	CueActivityEntry,
-	CueSubscriptionInfo,
-	GetAchievementsCallback,
-	GenerateDirectorNotesSynopsisCallback,
-	NotifyToastCallback,
-	CadenzaViewCallback,
-	MovementViewCallback,
-	GetMovementStateCallback,
-	GetMovementDesignerInspectionCallback,
-	InteractMovementDesignerCallback,
-	NotifyCenterFlashCallback,
-	GetDebugPackageDepsCallback,
-	GetMarketplaceManifestCallback,
-	GetMarketplaceDocumentCallback,
-	GetMarketplaceReadmeCallback,
-	ImportMarketplacePlaybookCallback,
-	ListDesktopSessionsCallback,
-	GetSessionHistoryCallback,
 } from './types';
-import type { SnoozeCommandRequest } from '../../shared/snoozeCommands';
-import type { ClosedTabCommandRequest } from '../../shared/closedTabCommands';
-import type { RecallCommandRequest } from '../../shared/recallCommands';
-import type { MessagePinCommandRequest } from '../../shared/messagePinCommands';
-import type { TabContextOpRequest } from '../../shared/tabContextOps';
-import type { AccountCommandRequest } from '../../shared/agentAccountCommands';
-import type { SteeringCommandRequest } from '../../shared/autoRunSteeringCommands';
-import type { DiffReviewCommandRequest } from '../../shared/diffReviewCommands';
-import type { WindowCommandRequest } from '../../shared/windowCommands';
-import type { ThroughputGaugeCommandRequest } from '../../shared/throughputGaugeCommands';
 
 // Logger context for all web server logs
 const LOG_CONTEXT = 'WebServer';
@@ -559,230 +397,20 @@ export class WebServer {
 		return `http://${this.localIpAddress}:${this.port}/${this.securityToken}/session/${sessionId}`;
 	}
 
-	// ============ Callback Setters (Delegated to CallbackRegistry) ============
+	// ============ Callbacks & Main-Process Dispatch ============
 
-	setGetSessionsCallback(callback: GetSessionsCallback): void {
-		this.callbackRegistry.setGetSessionsCallback(callback);
-	}
-
-	setGetSessionDetailCallback(callback: GetSessionDetailCallback): void {
-		this.callbackRegistry.setGetSessionDetailCallback(callback);
-	}
-
-	setGetThemeCallback(callback: GetThemeCallback): void {
-		this.callbackRegistry.setGetThemeCallback(callback);
-	}
-
-	setGetBionifyReadingModeCallback(callback: GetBionifyReadingModeCallback): void {
-		this.callbackRegistry.setGetBionifyReadingModeCallback(callback);
-	}
-
-	setGetCustomCommandsCallback(callback: GetCustomCommandsCallback): void {
-		this.callbackRegistry.setGetCustomCommandsCallback(callback);
-	}
-
-	setWriteToSessionCallback(callback: WriteToSessionCallback): void {
-		this.callbackRegistry.setWriteToSessionCallback(callback);
-	}
-
-	private writeToTerminalCallback: ((sessionId: string, data: string) => boolean) | null = null;
-	private resizeTerminalCallback:
-		| ((sessionId: string, cols: number, rows: number) => boolean)
-		| null = null;
-	private spawnTerminalForWebCallback:
-		| ((
-				sessionId: string,
-				config: { cwd: string; cols?: number; rows?: number }
-		  ) => Promise<{ success: boolean; pid: number }>)
-		| null = null;
-	private killTerminalForWebCallback: ((sessionId: string) => boolean) | null = null;
-
-	setWriteToTerminalCallback(callback: (sessionId: string, data: string) => boolean): void {
-		this.writeToTerminalCallback = callback;
-	}
-
-	setResizeTerminalCallback(
-		callback: (sessionId: string, cols: number, rows: number) => boolean
-	): void {
-		this.resizeTerminalCallback = callback;
-	}
-
-	setSpawnTerminalForWebCallback(
-		callback: (
-			sessionId: string,
-			config: { cwd: string; cols?: number; rows?: number }
-		) => Promise<{ success: boolean; pid: number }>
-	): void {
-		this.spawnTerminalForWebCallback = callback;
-	}
-
-	setKillTerminalForWebCallback(callback: (sessionId: string) => boolean): void {
-		this.killTerminalForWebCallback = callback;
-	}
-
-	setExecuteCommandCallback(callback: ExecuteCommandCallback): void {
-		this.callbackRegistry.setExecuteCommandCallback(callback);
+	/** Bulk-register any subset of WebServer callbacks. */
+	registerCallbacks(partial: Partial<WebServerCallbacks>): void {
+		this.callbackRegistry.registerCallbacks(partial);
 	}
 
 	/** Explicit renderer action, sharing native admission with manager answers. */
 	resolvePianolaHumanDecision(payload: unknown, actorId: string, principal?: 'owner') {
-		return resolvePianolaDecision(this.callbackRegistry, payload, {
+		return resolvePianolaDecision(this.callbackRegistry.toMessageHandlerCallbacks(), payload, {
 			kind: 'human',
 			actorId,
 			principal,
 		});
-	}
-
-	setInterruptSessionCallback(callback: InterruptSessionCallback): void {
-		this.callbackRegistry.setInterruptSessionCallback(callback);
-	}
-
-	setSwitchModeCallback(callback: SwitchModeCallback): void {
-		this.callbackRegistry.setSwitchModeCallback(callback);
-	}
-
-	setSelectSessionCallback(callback: SelectSessionCallback): void {
-		this.callbackRegistry.setSelectSessionCallback(callback);
-	}
-
-	setSelectTabCallback(callback: SelectTabCallback): void {
-		this.callbackRegistry.setSelectTabCallback(callback);
-	}
-
-	setNewTabCallback(callback: NewTabCallback): void {
-		this.callbackRegistry.setNewTabCallback(callback);
-	}
-
-	setCloseTabCallback(callback: CloseTabCallback): void {
-		this.callbackRegistry.setCloseTabCallback(callback);
-	}
-
-	/** Register the owner-side conversation restore callback. */
-	setReopenTabCallback(callback: ReopenTabCallback): void {
-		this.callbackRegistry.setReopenTabCallback(callback);
-	}
-
-	setRenameTabCallback(callback: RenameTabCallback): void {
-		this.callbackRegistry.setRenameTabCallback(callback);
-	}
-
-	setStarTabCallback(callback: StarTabCallback): void {
-		this.callbackRegistry.setStarTabCallback(callback);
-	}
-
-	setAccountCommandCallback(callback: AccountCommandCallback): void {
-		this.callbackRegistry.setAccountCommandCallback(callback);
-	}
-
-	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
-		this.callbackRegistry.setSnoozeCommandCallback(callback);
-	}
-
-	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
-		this.callbackRegistry.setClosedTabCommandCallback(callback);
-	}
-
-	setRecallCommandCallback(callback: RecallCommandCallback): void {
-		this.callbackRegistry.setRecallCommandCallback(callback);
-	}
-
-	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {
-		this.callbackRegistry.setMessagePinCommandCallback(callback);
-	}
-
-	setAutoRunSteeringCommandCallback(callback: AutoRunSteeringCommandCallback): void {
-		this.callbackRegistry.setAutoRunSteeringCommandCallback(callback);
-	}
-
-	setDiffReviewCommandCallback(callback: DiffReviewCommandCallback): void {
-		this.callbackRegistry.setDiffReviewCommandCallback(callback);
-	}
-
-	setWindowCommandCallback(callback: WindowCommandCallback): void {
-		this.callbackRegistry.setWindowCommandCallback(callback);
-	}
-
-	setThroughputGaugeCommandCallback(callback: ThroughputGaugeCommandCallback): void {
-		this.callbackRegistry.setThroughputGaugeCommandCallback(callback);
-	}
-
-	setReorderTabCallback(callback: ReorderTabCallback): void {
-		this.callbackRegistry.setReorderTabCallback(callback);
-	}
-
-	setToggleBookmarkCallback(callback: ToggleBookmarkCallback): void {
-		this.callbackRegistry.setToggleBookmarkCallback(callback);
-	}
-
-	setOpenFileTabCallback(callback: OpenFileTabCallback): void {
-		this.callbackRegistry.setOpenFileTabCallback(callback);
-	}
-
-	setOpenDocumentGraphCallback(callback: OpenDocumentGraphCallback): void {
-		this.callbackRegistry.setOpenDocumentGraphCallback(callback);
-	}
-
-	/** Register the request-response bridge to the desktop history store. */
-	setNotificationInboxCallback(
-		callback: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>
-	): void {
-		this.callbackRegistry.setNotificationInboxCallback(callback);
-	}
-
-	setOpenModalCallback(callback: OpenModalCallback): void {
-		this.callbackRegistry.setOpenModalCallback(callback);
-	}
-
-	setRefreshFileTreeCallback(callback: RefreshFileTreeCallback): void {
-		this.callbackRegistry.setRefreshFileTreeCallback(callback);
-	}
-
-	setOpenBrowserTabCallback(callback: OpenBrowserTabCallback): void {
-		this.callbackRegistry.setOpenBrowserTabCallback(callback);
-	}
-
-	setCloseBrowserTabCallback(callback: CloseBrowserTabCallback): void {
-		this.callbackRegistry.setCloseBrowserTabCallback(callback);
-	}
-
-	setPickBrowserElementCallback(callback: PickBrowserElementCallback): void {
-		this.callbackRegistry.setPickBrowserElementCallback(callback);
-	}
-
-	setBrowserViewportCallback(callback: BrowserViewportCallback): void {
-		this.callbackRegistry.setBrowserViewportCallback(callback);
-	}
-
-	setDesignPickCommandCallback(callback: DesignPickCommandCallback): void {
-		this.callbackRegistry.setDesignPickCommandCallback(callback);
-	}
-
-	setOpenTerminalTabCallback(callback: OpenTerminalTabCallback): void {
-		this.callbackRegistry.setOpenTerminalTabCallback(callback);
-	}
-
-	setWriteTerminalTabCallback(callback: WriteTerminalTabCallback): void {
-		this.callbackRegistry.setWriteTerminalTabCallback(callback);
-	}
-
-	setListTerminalTabsCallback(callback: ListTerminalTabsCallback): void {
-		this.callbackRegistry.setListTerminalTabsCallback(callback);
-	}
-
-	setReadTerminalTabCallback(callback: ReadTerminalTabCallback): void {
-		this.callbackRegistry.setReadTerminalTabCallback(callback);
-	}
-
-	setNewAITabWithPromptCallback(callback: NewAITabWithPromptCallback): void {
-		this.callbackRegistry.setNewAITabWithPromptCallback(callback);
-	}
-
-	setConsultAgentCallback(callback: ConsultAgentCallback): void {
-		this.callbackRegistry.setConsultAgentCallback(callback);
-	}
-
-	setNoteAgentDelegationCallback(callback: NoteAgentDelegationCallback): void {
-		this.callbackRegistry.setNoteAgentDelegationCallback(callback);
 	}
 
 	startQueueHandoffFromMain(
@@ -836,10 +464,6 @@ export class WebServer {
 		);
 	}
 
-	setEnqueueCommandCallback(callback: EnqueueCommandCallback): void {
-		this.callbackRegistry.setEnqueueCommandCallback(callback);
-	}
-
 	/**
 	 * Enqueue a prompt into a session's execution queue from inside the main
 	 * process (not from a web client). Used by dispatch callbacks to deliver a
@@ -878,89 +502,25 @@ export class WebServer {
 	/**
 	 * Open a new AI tab in an agent with `prompt` as its first turn, from the main
 	 * process. Always background, for the same reason as
-	 * {@link enqueueCommandFromMain}: no user gesture is behind it.
+	 * {@link enqueueCommandFromMain}: no user gesture is behind it. A dispatch
+	 * callback with no caller tab passes `hidden` (no chip in the strip) and
+	 * `quietCompletion` (no completion toast).
 	 */
 	newAITabWithPromptFromMain(
 		sessionId: string,
-		prompt: string
-	): ReturnType<CallbackRegistry['newAITabWithPrompt']> {
-		return this.callbackRegistry.newAITabWithPrompt(sessionId, prompt, true);
-	}
-
-	setListQueueCallback(callback: ListQueueCallback): void {
-		this.callbackRegistry.setListQueueCallback(callback);
-	}
-
-	setRemoveQueueItemCallback(callback: RemoveQueueItemCallback): void {
-		this.callbackRegistry.setRemoveQueueItemCallback(callback);
-	}
-
-	setSteerQueueItemCallback(callback: SteerQueueItemCallback): void {
-		this.callbackRegistry.setSteerQueueItemCallback(callback);
-	}
-
-	setSetQueueItemPausedCallback(callback: SetQueueItemPausedCallback): void {
-		this.callbackRegistry.setSetQueueItemPausedCallback(callback);
-	}
-
-	setMergeQueueItemCallback(callback: MergeQueueItemCallback): void {
-		this.callbackRegistry.setMergeQueueItemCallback(callback);
-	}
-
-	setEditQueueItemCallback(callback: EditQueueItemCallback): void {
-		this.callbackRegistry.setEditQueueItemCallback(callback);
-	}
-
-	setMoveQueueItemCallback(callback: MoveQueueItemCallback): void {
-		this.callbackRegistry.setMoveQueueItemCallback(callback);
-	}
-
-	setSendQueueItemNowCallback(callback: SendQueueItemNowCallback): void {
-		this.callbackRegistry.setSendQueueItemNowCallback(callback);
-	}
-
-	setRefreshAutoRunDocsCallback(callback: RefreshAutoRunDocsCallback): void {
-		this.callbackRegistry.setRefreshAutoRunDocsCallback(callback);
-	}
-
-	setConfigureAutoRunCallback(callback: ConfigureAutoRunCallback): void {
-		this.callbackRegistry.setConfigureAutoRunCallback(callback);
-	}
-
-	setLaunchGoalRunCallback(callback: LaunchGoalRunCallback): void {
-		this.callbackRegistry.setLaunchGoalRunCallback(callback);
-	}
-
-	setSessionAutoRunFolderCallback(callback: SetSessionAutoRunFolderCallback): void {
-		this.callbackRegistry.setSessionAutoRunFolderCallback(callback);
-	}
-
-	setGetHistoryCallback(callback: GetHistoryCallback): void {
-		this.callbackRegistry.setGetHistoryCallback(callback);
-	}
-
-	setGetAutoRunDocsCallback(callback: GetAutoRunDocsCallback): void {
-		this.callbackRegistry.setGetAutoRunDocsCallback(callback);
-	}
-
-	setGetAutoRunDocContentCallback(callback: GetAutoRunDocContentCallback): void {
-		this.callbackRegistry.setGetAutoRunDocContentCallback(callback);
-	}
-
-	setSaveAutoRunDocCallback(callback: SaveAutoRunDocCallback): void {
-		this.callbackRegistry.setSaveAutoRunDocCallback(callback);
-	}
-
-	setStopAutoRunCallback(callback: StopAutoRunCallback): void {
-		this.callbackRegistry.setStopAutoRunCallback(callback);
-	}
-
-	setStartAutoRunCallback(callback: StartAutoRunCallback): void {
-		this.callbackRegistry.setStartAutoRunCallback(callback);
-	}
-
-	setControlAutoRunCallback(callback: ControlAutoRunCallback): void {
-		this.callbackRegistry.setControlAutoRunCallback(callback);
+		prompt: string,
+		placement: { hidden?: boolean; quietCompletion?: boolean } = {}
+	): ReturnType<NonNullable<WebServerCallbacks['newAITabWithPrompt']>> {
+		return this.callbackRegistry.call(
+			'newAITabWithPrompt',
+			sessionId,
+			prompt,
+			true,
+			placement.hidden,
+			undefined,
+			undefined,
+			placement.quietCompletion
+		);
 	}
 
 	requestStartAutoRun(
@@ -968,266 +528,14 @@ export class WebServer {
 		config: BatchRunConfig,
 		folderPath: string
 	): Promise<AutoRunRemoteResult> {
-		return this.callbackRegistry.startAutoRun(sessionId, config, folderPath);
+		return this.callbackRegistry.call('startAutoRun', sessionId, config, folderPath);
 	}
 
 	requestControlAutoRun(
 		sessionId: string,
 		control: AutoRunRemoteControl
 	): Promise<AutoRunRemoteResult> {
-		return this.callbackRegistry.controlAutoRun(sessionId, control);
-	}
-
-	setResetAutoRunDocTasksCallback(callback: ResetAutoRunDocTasksCallback): void {
-		this.callbackRegistry.setResetAutoRunDocTasksCallback(callback);
-	}
-
-	setResumeAutoRunErrorCallback(callback: ResumeAutoRunErrorCallback): void {
-		this.callbackRegistry.setResumeAutoRunErrorCallback(callback);
-	}
-
-	setSkipAutoRunDocumentCallback(callback: SkipAutoRunDocumentCallback): void {
-		this.callbackRegistry.setSkipAutoRunDocumentCallback(callback);
-	}
-
-	setAbortAutoRunErrorCallback(callback: AbortAutoRunErrorCallback): void {
-		this.callbackRegistry.setAbortAutoRunErrorCallback(callback);
-	}
-
-	setListPlaybooksCallback(callback: ListPlaybooksCallback): void {
-		this.callbackRegistry.setListPlaybooksCallback(callback);
-	}
-
-	setCreatePlaybookCallback(callback: CreatePlaybookCallback): void {
-		this.callbackRegistry.setCreatePlaybookCallback(callback);
-	}
-
-	setUpdatePlaybookCallback(callback: UpdatePlaybookCallback): void {
-		this.callbackRegistry.setUpdatePlaybookCallback(callback);
-	}
-
-	setDeletePlaybookCallback(callback: DeletePlaybookCallback): void {
-		this.callbackRegistry.setDeletePlaybookCallback(callback);
-	}
-
-	setGetSettingsCallback(callback: GetSettingsCallback): void {
-		this.callbackRegistry.setGetSettingsCallback(callback);
-	}
-
-	setSetSettingCallback(callback: SetSettingCallback): void {
-		this.callbackRegistry.setSetSettingCallback(callback);
-	}
-
-	setGetGroupsCallback(callback: GetGroupsCallback): void {
-		this.callbackRegistry.setGetGroupsCallback(callback);
-	}
-
-	setCreateGroupCallback(callback: CreateGroupCallback): void {
-		this.callbackRegistry.setCreateGroupCallback(callback);
-	}
-
-	setRenameGroupCallback(callback: RenameGroupCallback): void {
-		this.callbackRegistry.setRenameGroupCallback(callback);
-	}
-
-	setUpdateGroupCallback(callback: UpdateGroupCallback): void {
-		this.callbackRegistry.setUpdateGroupCallback(callback);
-	}
-
-	setDeleteGroupCallback(callback: DeleteGroupCallback): void {
-		this.callbackRegistry.setDeleteGroupCallback(callback);
-	}
-
-	setMoveSessionToGroupCallback(callback: MoveSessionToGroupCallback): void {
-		this.callbackRegistry.setMoveSessionToGroupCallback(callback);
-	}
-
-	setCreateSessionCallback(callback: CreateSessionCallback): void {
-		this.callbackRegistry.setCreateSessionCallback(callback);
-	}
-
-	setCreateWorktreeSessionCallback(callback: CreateWorktreeSessionCallback): void {
-		this.callbackRegistry.setCreateWorktreeSessionCallback(callback);
-	}
-
-	setDeleteSessionCallback(callback: DeleteSessionCallback): void {
-		this.callbackRegistry.setDeleteSessionCallback(callback);
-	}
-
-	setRenameSessionCallback(callback: RenameSessionCallback): void {
-		this.callbackRegistry.setRenameSessionCallback(callback);
-	}
-
-	setUpdateSessionCwdCallback(callback: UpdateSessionCwdCallback): void {
-		this.callbackRegistry.setUpdateSessionCwdCallback(callback);
-	}
-
-	setUpdateSessionSshCallback(callback: UpdateSessionSshCallback): void {
-		this.callbackRegistry.setUpdateSessionSshCallback(callback);
-	}
-
-	setUpdateSessionConfigCallback(callback: UpdateSessionConfigCallback): void {
-		this.callbackRegistry.setUpdateSessionConfigCallback(callback);
-	}
-
-	setGetGitStatusCallback(callback: GetGitStatusCallback): void {
-		this.callbackRegistry.setGetGitStatusCallback(callback);
-	}
-
-	setGetGitDiffCallback(callback: GetGitDiffCallback): void {
-		this.callbackRegistry.setGetGitDiffCallback(callback);
-	}
-
-	setGetGitBranchesForSessionCallback(callback: GetGitBranchesForSessionCallback): void {
-		this.callbackRegistry.setGetGitBranchesForSessionCallback(callback);
-	}
-
-	setListWorktreesForSessionCallback(callback: ListWorktreesForSessionCallback): void {
-		this.callbackRegistry.setListWorktreesForSessionCallback(callback);
-	}
-
-	setGetGroupChatsCallback(callback: GetGroupChatsCallback): void {
-		this.callbackRegistry.setGetGroupChatsCallback(callback);
-	}
-
-	setStartGroupChatCallback(callback: StartGroupChatCallback): void {
-		this.callbackRegistry.setStartGroupChatCallback(callback);
-	}
-
-	setGetGroupChatStateCallback(callback: GetGroupChatStateCallback): void {
-		this.callbackRegistry.setGetGroupChatStateCallback(callback);
-	}
-
-	setStopGroupChatCallback(callback: StopGroupChatCallback): void {
-		this.callbackRegistry.setStopGroupChatCallback(callback);
-	}
-
-	setArchiveGroupChatCallback(callback: ArchiveGroupChatCallback): void {
-		this.callbackRegistry.setArchiveGroupChatCallback(callback);
-	}
-
-	setSetGroupChatUnreadCallback(callback: SetGroupChatUnreadCallback): void {
-		this.callbackRegistry.setSetGroupChatUnreadCallback(callback);
-	}
-
-	setAddGroupChatParticipantCallback(callback: AddGroupChatParticipantCallback): void {
-		this.callbackRegistry.setAddGroupChatParticipantCallback(callback);
-	}
-
-	setSendGroupChatMessageCallback(callback: SendGroupChatMessageCallback): void {
-		this.callbackRegistry.setSendGroupChatMessageCallback(callback);
-	}
-
-	setSteerGroupChatCallback(callback: SteerGroupChatCallback): void {
-		this.callbackRegistry.setSteerGroupChatCallback(callback);
-	}
-
-	setEditGroupChatQueuedItemCallback(callback: EditGroupChatQueuedItemCallback): void {
-		this.callbackRegistry.setEditGroupChatQueuedItemCallback(callback);
-	}
-
-	setGroupChatWorkflowCallback(callback: GroupChatWorkflowCallback): void {
-		this.callbackRegistry.setGroupChatWorkflowCallback(callback);
-	}
-
-	setTabContextOpCallback(callback: TabContextOpCallback): void {
-		this.callbackRegistry.setTabContextOpCallback(callback);
-	}
-
-	setCreateGistCallback(callback: CreateGistCallback): void {
-		this.callbackRegistry.setCreateGistCallback(callback);
-	}
-
-	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
-		this.callbackRegistry.setGetCueStatusCallback(callback);
-	}
-
-	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {
-		this.callbackRegistry.setGetCueSubscriptionsCallback(callback);
-	}
-
-	setToggleCueSubscriptionCallback(callback: ToggleCueSubscriptionCallback): void {
-		this.callbackRegistry.setToggleCueSubscriptionCallback(callback);
-	}
-
-	setTriggerCueSubscriptionCallback(callback: TriggerCueSubscriptionCallback): void {
-		this.callbackRegistry.setTriggerCueSubscriptionCallback(callback);
-	}
-
-	setCueParityActionCallback(callback: CueParityActionCallback): void {
-		this.callbackRegistry.setCueParityActionCallback(callback);
-	}
-
-	setGetCueActivityCallback(callback: GetCueActivityCallback): void {
-		this.callbackRegistry.setGetCueActivityCallback(callback);
-	}
-
-	setGetAchievementsCallback(callback: GetAchievementsCallback): void {
-		this.callbackRegistry.setGetAchievementsCallback(callback);
-	}
-
-	setGenerateDirectorNotesSynopsisCallback(callback: GenerateDirectorNotesSynopsisCallback): void {
-		this.callbackRegistry.setGenerateDirectorNotesSynopsisCallback(callback);
-	}
-
-	setNotifyToastCallback(callback: NotifyToastCallback): void {
-		this.callbackRegistry.setNotifyToastCallback(callback);
-	}
-
-	setCadenzaViewCallback(callback: CadenzaViewCallback): void {
-		this.callbackRegistry.setCadenzaViewCallback(callback);
-	}
-
-	setMovementViewCallback(callback: MovementViewCallback): void {
-		this.callbackRegistry.setMovementViewCallback(callback);
-	}
-
-	setGetMovementStateCallback(callback: GetMovementStateCallback): void {
-		this.callbackRegistry.setGetMovementStateCallback(callback);
-	}
-
-	setGetMovementDesignerInspectionCallback(callback: GetMovementDesignerInspectionCallback): void {
-		this.callbackRegistry.setGetMovementDesignerInspectionCallback(callback);
-	}
-
-	setInteractMovementDesignerCallback(callback: InteractMovementDesignerCallback): void {
-		this.callbackRegistry.setInteractMovementDesignerCallback(callback);
-	}
-
-	setNotifyCenterFlashCallback(callback: NotifyCenterFlashCallback): void {
-		this.callbackRegistry.setNotifyCenterFlashCallback(callback);
-	}
-
-	setGetDebugPackageDepsCallback(callback: GetDebugPackageDepsCallback): void {
-		this.callbackRegistry.setGetDebugPackageDepsCallback(callback);
-	}
-
-	setGetMarketplaceManifestCallback(callback: GetMarketplaceManifestCallback): void {
-		this.callbackRegistry.setGetMarketplaceManifestCallback(callback);
-	}
-
-	setGetMarketplaceDocumentCallback(callback: GetMarketplaceDocumentCallback): void {
-		this.callbackRegistry.setGetMarketplaceDocumentCallback(callback);
-	}
-
-	setGetMarketplaceReadmeCallback(callback: GetMarketplaceReadmeCallback): void {
-		this.callbackRegistry.setGetMarketplaceReadmeCallback(callback);
-	}
-
-	setImportMarketplacePlaybookCallback(callback: ImportMarketplacePlaybookCallback): void {
-		this.callbackRegistry.setImportMarketplacePlaybookCallback(callback);
-	}
-
-	setListDesktopSessionsCallback(callback: ListDesktopSessionsCallback): void {
-		this.callbackRegistry.setListDesktopSessionsCallback(callback);
-	}
-
-	setGetSessionHistoryCallback(callback: GetSessionHistoryCallback): void {
-		this.callbackRegistry.setGetSessionHistoryCallback(callback);
-	}
-
-	broadcastGroupsChanged(groups: GroupData[]): void {
-		this.broadcastService.broadcastGroupsChanged(groups);
+		return this.callbackRegistry.call('controlAutoRun', sessionId, control);
 	}
 
 	// ============ Rate Limiting ============
@@ -1285,6 +593,7 @@ export class WebServer {
 					threshold: 1024,
 					serverNoContextTakeover: true,
 					clientNoContextTakeover: true,
+					zlibDeflateOptions: { level: 1 },
 				},
 			},
 		});
@@ -1424,15 +733,16 @@ export class WebServer {
 
 		// Setup API routes callbacks and register routes
 		this.apiRoutes.setCallbacks({
-			getSessions: () => this.callbackRegistry.getSessions(),
+			getSessions: () => this.callbackRegistry.call('getSessions'),
 			getSessionDetail: (sessionId, tabId) =>
-				this.callbackRegistry.getSessionDetail(sessionId, tabId),
-			getTheme: () => this.callbackRegistry.getTheme(),
-			writeToSession: (sessionId, data) => this.callbackRegistry.writeToSession(sessionId, data),
+				this.callbackRegistry.call('getSessionDetail', sessionId, tabId),
+			getTheme: () => this.callbackRegistry.call('getTheme'),
+			writeToSession: (sessionId, data) =>
+				this.callbackRegistry.call('writeToSession', sessionId, data),
 			interruptSession: (sessionId, tabId) =>
 				this.callbackRegistry.interruptSession(sessionId, tabId),
 			getHistory: (projectPath, sessionId) =>
-				this.callbackRegistry.getHistory(projectPath, sessionId),
+				this.callbackRegistry.call('getHistory', projectPath, sessionId),
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
 		});
@@ -1452,15 +762,16 @@ export class WebServer {
 		// Setup WebSocket route callbacks and register route
 		this.wsRoute.setCallbacks({
 			isOriginAllowed: (origin, host) => this.isRequestOriginAllowed(origin, host),
-			getSessions: () => this.callbackRegistry.getSessions(),
-			getTheme: () => this.callbackRegistry.getTheme(),
-			getBionifyReadingMode: () => this.callbackRegistry.getBionifyReadingMode(),
-			getCustomCommands: () => this.callbackRegistry.getCustomCommands(),
+			getSessions: (hostRoster) => this.callbackRegistry.call('getSessions', hostRoster),
+			getTheme: () => this.callbackRegistry.call('getTheme'),
+			getBionifyReadingMode: () => this.callbackRegistry.call('getBionifyReadingMode'),
+			getCustomCommands: () => this.callbackRegistry.call('getCustomCommands'),
 			getAutoRunStates: () => this.liveSessionManager.getAutoRunStates(),
 			getLiveSessionInfo: (sessionId) => this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
 			onClientConnect: (client) => {
 				this.webClients.set(client.id, client);
+				this.broadcastService.noteClientConnected(client);
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
 			},
 			onClientDisconnect: (clientId) => {
@@ -1518,7 +829,9 @@ export class WebServer {
 	}
 
 	private async releaseWebClient(clientId: string): Promise<void> {
+		const client = this.webClients.get(clientId);
 		if (!this.webClients.delete(clientId)) return;
+		this.broadcastService.noteClientDisconnected(client);
 		closeBrowserRelayClient(clientId);
 		try {
 			const [autorun, documentGraph] = await Promise.all([
@@ -1545,299 +858,24 @@ export class WebServer {
 
 	private setupMessageHandlerCallbacks(): void {
 		this.messageHandler.setCallbacks({
-			getSessionDetail: (sessionId: string) => this.callbackRegistry.getSessionDetail(sessionId),
+			...this.callbackRegistry.toMessageHandlerCallbacks(),
+			// Message handlers only inspect session metadata (state, inputMode, cwd, activeTabId,
+			// agentSessionId), never aiLogs - skip synchronous image-ref base64 reads.
+			getSessionDetail: (sessionId: string) =>
+				(
+					this.callbackRegistry.call as (
+						key: 'getSessionDetail',
+						id: string,
+						tabId?: string,
+						options?: { includeLogs?: boolean }
+					) => ReturnType<NonNullable<WebServerCallbacks['getSessionDetail']>>
+				)('getSessionDetail', sessionId, undefined, { includeLogs: false }),
 			getAutoRunState: (sessionId: string) => this.liveSessionManager.getAutoRunState(sessionId),
-			/**
-			 * Forward command execution to the callback registry, retaining optional receipt and
-			 * dispatch metadata. Omit unused trailing arguments to preserve legacy callback invocation
-			 * behavior.
-			 */
-			executeCommand: async (
-				sessionId: string,
-				command: string,
-				inputMode?: 'ai' | 'terminal',
-				tabId?: string,
-				force?: boolean,
-				images?: string[],
-				background?: boolean,
-				mentionRouting?: MentionRouting,
-				requireDeliveryReceipt?: boolean,
-				pianolaDispatchId?: string
-			) =>
-				this.callbackRegistry.executeCommand(
-					sessionId,
-					command,
-					inputMode,
-					tabId,
-					force,
-					images,
-					background,
-					mentionRouting,
-					...((pianolaDispatchId
-						? [requireDeliveryReceipt, pianolaDispatchId]
-						: requireDeliveryReceipt
-							? [true]
-							: []) as [boolean?, string?])
-				),
-			switchMode: async (sessionId: string, mode: 'ai' | 'terminal', background?: boolean) =>
-				this.callbackRegistry.switchMode(sessionId, mode, background),
-			selectSession: async (sessionId: string, tabId?: string, focus?: boolean) =>
-				this.callbackRegistry.selectSession(sessionId, tabId, focus),
-			selectTab: async (sessionId: string, tabId: string) =>
-				this.callbackRegistry.selectTab(sessionId, tabId),
-			newTab: async (sessionId: string, background?: boolean, tabId?: string) =>
-				this.callbackRegistry.newTab(sessionId, background, tabId),
-			closeTab: async (sessionId: string, tabId: string) =>
-				this.callbackRegistry.closeTab(sessionId, tabId),
-			renameTab: async (sessionId: string, tabId: string, newName: string) =>
-				this.callbackRegistry.renameTab(sessionId, tabId, newName),
-			starTab: async (sessionId: string, tabId: string, starred: boolean) =>
-				this.callbackRegistry.starTab(sessionId, tabId, starred),
-			snoozeCommand: async (request: SnoozeCommandRequest) =>
-				this.callbackRegistry.snoozeCommand(request),
-			closedTabCommand: async (request: ClosedTabCommandRequest) =>
-				this.callbackRegistry.closedTabCommand(request),
-			recallCommand: async (request: RecallCommandRequest) =>
-				this.callbackRegistry.recallCommand(request),
-			messagePinCommand: async (request: MessagePinCommandRequest) =>
-				this.callbackRegistry.messagePinCommand(request),
-			accountCommand: async (request: AccountCommandRequest) =>
-				this.callbackRegistry.accountCommand(request),
-			autoRunSteeringCommand: async (request: SteeringCommandRequest) =>
-				this.callbackRegistry.autoRunSteeringCommand(request),
-			diffReviewCommand: async (request: DiffReviewCommandRequest) =>
-				this.callbackRegistry.diffReviewCommand(request),
-			windowCommand: async (request: WindowCommandRequest) =>
-				this.callbackRegistry.windowCommand(request),
-			throughputGaugeCommand: async (request: ThroughputGaugeCommandRequest) =>
-				this.callbackRegistry.throughputGaugeCommand(request),
-			reorderTab: async (sessionId: string, fromIndex: number, toIndex: number) =>
-				this.callbackRegistry.reorderTab(sessionId, fromIndex, toIndex),
-			toggleBookmark: async (sessionId: string) => this.callbackRegistry.toggleBookmark(sessionId),
-			openFileTab: async (sessionId: string, filePath: string, options: OpenFileTabOptions) =>
-				this.callbackRegistry.openFileTab(sessionId, filePath, options),
-			openDocumentGraph: async (params) => this.callbackRegistry.openDocumentGraph(params),
-			openModal: async (params) => this.callbackRegistry.openModal(params),
-			notificationInbox: (request) => this.callbackRegistry.notificationInbox(request),
-			refreshFileTree: async (sessionId: string) =>
-				this.callbackRegistry.refreshFileTree(sessionId),
-			openBrowserTab: async (sessionId: string, url: string, options?: { background?: boolean }) =>
-				this.callbackRegistry.openBrowserTab(sessionId, url, options),
-			closeBrowserTab: async (tabId: string) => this.callbackRegistry.closeBrowserTab(tabId),
-			pickBrowserElement: async (request) => this.callbackRegistry.pickBrowserElement(request),
-			browserViewport: async (request) => this.callbackRegistry.browserViewport(request),
-			designPickCommand: async (request) => this.callbackRegistry.designPickCommand(request),
-			openTerminalTab: async (
-				sessionId: string,
-				config: { cwd?: string; shell?: string; name?: string | null; command?: string },
-				options?: { background?: boolean }
-			) => this.callbackRegistry.openTerminalTab(sessionId, config, options),
-			writeTerminalTab: async (sessionId: string, payload: WriteTerminalTabPayload) =>
-				this.callbackRegistry.writeTerminalTab(sessionId, payload),
-			listTerminalTabs: async (sessionId?: string) =>
-				this.callbackRegistry.listTerminalTabs(sessionId),
-			readTerminalTab: async (sessionId: string, payload: ReadTerminalTabPayload) =>
-				this.callbackRegistry.readTerminalTab(sessionId, payload),
-			newAITabWithPrompt: async (
-				sessionId: string,
-				prompt: string,
-				background?: boolean,
-				hidden?: boolean,
-				mentionRouting?: MentionRouting,
-				control?: import('../../shared/pianola/pianola-dispatch').PianolaNewTabControl
-			) =>
-				this.callbackRegistry.newAITabWithPrompt(
-					sessionId,
-					prompt,
-					background,
-					hidden,
-					mentionRouting,
-					control
-				),
-			interruptSession: (sessionId: string, tabId?: string) =>
-				this.callbackRegistry.interruptSession(sessionId, tabId),
-			consultAgent: async (params: ConsultAgentParams): Promise<ConsultAgentResult> =>
-				this.callbackRegistry.consultAgent(params),
-			noteAgentDelegation: (notice: Parameters<NoteAgentDelegationCallback>[0]) =>
-				this.callbackRegistry.noteAgentDelegation(notice),
-			confirmQueueItem: (request) => this.confirmQueueItemFromMain(request),
-			releaseQueueItem: (...args) => this.releaseQueueItemFromMain(...args),
-			enqueueCommand: async (
-				sessionId: string,
-				command: string,
-				inputMode?: 'ai' | 'terminal',
-				tabId?: string,
-				images?: string[],
-				background?: boolean,
-				held?: boolean,
-				mentionRouting?: MentionRouting,
-				dispatchCallback?: boolean,
-				control?: import('../../shared/pianola/pianola-dispatch').PianolaQueueControl,
-				turnOverrides?: import('../../shared/maestro-lib/client/types').TurnOverrides,
-				agentText?: import('../../shared/maestro-lib/client/types').TurnAgentText,
-				entryId?: string
-			) =>
-				this.callbackRegistry.enqueueCommand(
-					sessionId,
-					command,
-					inputMode,
-					tabId,
-					images,
-					background,
-					held,
-					mentionRouting,
-					dispatchCallback,
-					control,
-					turnOverrides,
-					agentText,
-					entryId
-				),
-			listQueue: async (sessionId?: string) => this.callbackRegistry.listQueue(sessionId),
-			removeQueueItem: async (sessionId: string, itemId: string) =>
-				this.callbackRegistry.removeQueueItem(sessionId, itemId),
-			steerQueueItem: async (sessionId: string, itemId: string) =>
-				this.callbackRegistry.steerQueueItem(sessionId, itemId),
-			setQueueItemPaused: async (sessionId: string, itemId: string, paused: boolean) =>
-				this.callbackRegistry.setQueueItemPaused(sessionId, itemId, paused),
-			mergeQueueItem: async (sessionId: string, itemId: string) =>
-				this.callbackRegistry.mergeQueueItem(sessionId, itemId),
-			editQueueItem: async (sessionId: string, itemId: string, edit: QueuedTurnEdit) =>
-				this.callbackRegistry.editQueueItem(sessionId, itemId, edit),
-			moveQueueItem: async (sessionId: string, itemId: string, toIndex: number, tabId?: string) =>
-				this.callbackRegistry.moveQueueItem(sessionId, itemId, toIndex, tabId),
-			sendQueueItemNow: async (sessionId: string, itemId: string) =>
-				this.callbackRegistry.sendQueueItemNow(sessionId, itemId),
-			refreshAutoRunDocs: async (sessionId: string, background?: boolean) =>
-				this.callbackRegistry.refreshAutoRunDocs(sessionId, background),
-			configureAutoRun: async (
-				sessionId: string,
-				config: Parameters<CallbackRegistry['configureAutoRun']>[1]
-			) => this.callbackRegistry.configureAutoRun(sessionId, config),
-			launchGoalRun: async (
-				sessionId: string,
-				config: Parameters<CallbackRegistry['launchGoalRun']>[1]
-			) => this.callbackRegistry.launchGoalRun(sessionId, config),
-			setSessionAutoRunFolder: async (sessionId: string, folderPath: string) =>
-				this.callbackRegistry.setSessionAutoRunFolder(sessionId, folderPath),
-			getSessions: () => this.callbackRegistry.getSessions(),
 			getLiveSessionInfo: (sessionId: string) =>
 				this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId: string) => this.liveSessionManager.isSessionLive(sessionId),
-			getAutoRunDocs: async (sessionId: string) => this.callbackRegistry.getAutoRunDocs(sessionId),
-			getAutoRunDocContent: async (sessionId: string, filename: string) =>
-				this.callbackRegistry.getAutoRunDocContent(sessionId, filename),
-			saveAutoRunDoc: async (sessionId: string, filename: string, content: string) =>
-				this.callbackRegistry.saveAutoRunDoc(sessionId, filename, content),
-			stopAutoRun: async (sessionId: string) => this.callbackRegistry.stopAutoRun(sessionId),
-			resetAutoRunDocTasks: async (sessionId: string, filename: string) =>
-				this.callbackRegistry.resetAutoRunDocTasks(sessionId, filename),
-			resumeAutoRunError: async (sessionId: string) =>
-				this.callbackRegistry.resumeAutoRunError(sessionId),
-			skipAutoRunDocument: async (sessionId: string) =>
-				this.callbackRegistry.skipAutoRunDocument(sessionId),
-			abortAutoRunError: async (sessionId: string) =>
-				this.callbackRegistry.abortAutoRunError(sessionId),
-			listPlaybooks: async (sessionId: string) => this.callbackRegistry.listPlaybooks(sessionId),
-			createPlaybook: async (
-				sessionId: string,
-				playbook: Parameters<CallbackRegistry['createPlaybook']>[1]
-			) => this.callbackRegistry.createPlaybook(sessionId, playbook),
-			updatePlaybook: async (
-				sessionId: string,
-				playbookId: string,
-				updates: Parameters<CallbackRegistry['updatePlaybook']>[2]
-			) => this.callbackRegistry.updatePlaybook(sessionId, playbookId, updates),
-			deletePlaybook: async (sessionId: string, playbookId: string) =>
-				this.callbackRegistry.deletePlaybook(sessionId, playbookId),
-			getSettings: () => this.callbackRegistry.getSettings(),
-			setSetting: async (key: string, value: any) => this.callbackRegistry.setSetting(key, value),
-			getGroups: () => this.callbackRegistry.getGroups(),
-			createGroup: async (
-				name: string,
-				emoji?: string,
-				parentGroupId?: string,
-				appearance?: GroupAppearance
-			) => this.callbackRegistry.createGroup(name, emoji, parentGroupId, appearance),
-			renameGroup: async (groupId: string, name: string) =>
-				this.callbackRegistry.renameGroup(groupId, name),
-			updateGroup: async (groupId: string, update: GroupUpdateRequest) =>
-				this.callbackRegistry.updateGroup(groupId, update),
-			deleteGroup: async (groupId: string) => this.callbackRegistry.deleteGroup(groupId),
-			moveSessionToGroup: async (sessionId: string, groupId: string | null) =>
-				this.callbackRegistry.moveSessionToGroup(sessionId, groupId),
-			createSession: async (
-				name: string,
-				toolType: string,
-				cwd: string,
-				groupId?: string,
-				config?: CreateSessionConfig,
-				background?: boolean
-			) => this.callbackRegistry.createSession(name, toolType, cwd, groupId, config, background),
-			createWorktreeSession: async (
-				parentSessionId: string,
-				config: Parameters<CallbackRegistry['createWorktreeSession']>[1],
-				background?: boolean
-			) => this.callbackRegistry.createWorktreeSession(parentSessionId, config, background),
-			deleteSession: async (sessionId: string) => this.callbackRegistry.deleteSession(sessionId),
-			renameSession: async (sessionId: string, newName: string) =>
-				this.callbackRegistry.renameSession(sessionId, newName),
-			updateSessionCwd: async (sessionId: string, newCwd: string) =>
-				this.callbackRegistry.updateSessionCwd(sessionId, newCwd),
-			updateSessionSsh: async (sessionId: string, sshPatch: Record<string, unknown>) =>
-				this.callbackRegistry.updateSessionSsh(sessionId, sshPatch),
-			updateSessionConfig: async (sessionId: string, configPatch: Record<string, unknown>) =>
-				this.callbackRegistry.updateSessionConfig(sessionId, configPatch),
-			getGitStatus: async (sessionId: string) => this.callbackRegistry.getGitStatus(sessionId),
-			getGitDiff: async (sessionId: string, filePath?: string) =>
-				this.callbackRegistry.getGitDiff(sessionId, filePath),
-			getGitBranchesForSession: async (sessionId: string) =>
-				this.callbackRegistry.getGitBranchesForSession(sessionId),
-			listWorktreesForSession: async (sessionId: string) =>
-				this.callbackRegistry.listWorktreesForSession(sessionId),
-			getGroupChats: async () => this.callbackRegistry.getGroupChats(),
-			startGroupChat: async (
-				topic: string,
-				participantIds: string[],
-				options?: StartGroupChatOptions
-			) => this.callbackRegistry.startGroupChat(topic, participantIds, options),
-			getGroupChatState: async (chatId: string) => this.callbackRegistry.getGroupChatState(chatId),
-			stopGroupChat: async (chatId: string) => this.callbackRegistry.stopGroupChat(chatId),
-			archiveGroupChat: async (chatId: string, archived: boolean) =>
-				this.callbackRegistry.archiveGroupChat(chatId, archived),
-			setGroupChatUnread: async (chatId: string, unread: boolean) =>
-				this.callbackRegistry.setGroupChatUnread(chatId, unread),
-			addGroupChatParticipant: async (chatId: string, agentId: string) =>
-				this.callbackRegistry.addGroupChatParticipant(chatId, agentId),
-			sendGroupChatMessage: async (chatId: string, message: string) =>
-				this.callbackRegistry.sendGroupChatMessage(chatId, message),
-			steerGroupChat: async (chatId: string, request: SteerGroupChatRequest) =>
-				this.callbackRegistry.steerGroupChat(chatId, request),
-			editGroupChatQueuedItem: async (chatId: string, itemId: string, text: string) =>
-				this.callbackRegistry.editGroupChatQueuedItem(chatId, itemId, text),
-			groupChatWorkflow: async (chatId: string, action: GroupChatWorkflowAction) =>
-				this.callbackRegistry.groupChatWorkflow(chatId, action),
-			tabContextOp: async (request: TabContextOpRequest) =>
-				this.callbackRegistry.tabContextOp(request),
-			createGist: async (
-				sessionId: string,
-				description: string,
-				isPublic: boolean,
-				agentSessionId?: string
-			) => this.callbackRegistry.createGist(sessionId, description, isPublic, agentSessionId),
-			getCueStatus: async () => this.callbackRegistry.getCueStatus(),
-			getCueSubscriptions: async (sessionId?: string) =>
-				this.callbackRegistry.getCueSubscriptions(sessionId),
-			toggleCueSubscription: async (subscriptionId: string, enabled: boolean) =>
-				this.callbackRegistry.toggleCueSubscription(subscriptionId, enabled),
-			getCueActivity: async (sessionId?: string, limit?: number) =>
-				this.callbackRegistry.getCueActivity(sessionId, limit),
-			triggerCueSubscription: async (
-				subscriptionName: string,
-				prompt?: string,
-				sourceAgentId?: string
-			) => this.callbackRegistry.triggerCueSubscription(subscriptionName, prompt, sourceAgentId),
-			cueParityAction: async (action, payload, actor) =>
-				this.callbackRegistry.cueParityAction(action, payload, actor),
+			confirmQueueItem: (request) => this.confirmQueueItemFromMain(request),
+			releaseQueueItem: (...args) => this.releaseQueueItemFromMain(...args),
 			// Cue pipeline-layout mutations operate directly on the
 			// main-process layout file via the mutation primitives - no
 			// renderer round-trip needed. The Pipeline Graph (when open)
@@ -2003,45 +1041,6 @@ export class WebServer {
 						throw new Error(`Unsupported Cue policy action: ${action}`);
 				}
 			},
-			getAchievements: async () => this.callbackRegistry.getAchievements(),
-			generateDirectorNotesSynopsis: async (lookbackDays: number, provider: string) =>
-				this.callbackRegistry.generateDirectorNotesSynopsis(lookbackDays, provider),
-			writeToTerminal: (sessionId: string, data: string) =>
-				this.writeToTerminalCallback?.(sessionId, data) ?? false,
-			resizeTerminal: (sessionId: string, cols: number, rows: number) =>
-				this.resizeTerminalCallback?.(sessionId, cols, rows) ?? false,
-			spawnTerminalForWeb: (
-				sessionId: string,
-				config: { cwd: string; cols?: number; rows?: number }
-			) =>
-				this.spawnTerminalForWebCallback?.(sessionId, config) ??
-				Promise.resolve({ success: false, pid: 0 }),
-			killTerminalForWeb: (sessionId: string) =>
-				this.killTerminalForWebCallback?.(sessionId) ?? false,
-			notifyToast: async (params) => this.callbackRegistry.notifyToast(params),
-			cadenzaView: async (params) => this.callbackRegistry.cadenzaView(params),
-			movementView: async (params) => this.callbackRegistry.movementView(params),
-			getMovementState: async () => this.callbackRegistry.getMovementState(),
-			getMovementDesignerInspection: async (id) =>
-				this.callbackRegistry.getMovementDesignerInspection(id),
-			interactMovementDesigner: async (id, action) =>
-				this.callbackRegistry.interactMovementDesigner(id, action),
-			notifyCenterFlash: async (params) => this.callbackRegistry.notifyCenterFlash(params),
-			getDebugPackageDeps: () => this.callbackRegistry.getDebugPackageDeps(),
-			getMarketplaceManifest: async (options) =>
-				this.callbackRegistry.getMarketplaceManifest(options),
-			getMarketplaceDocument: async (playbookPath: string, filename: string) =>
-				this.callbackRegistry.getMarketplaceDocument(playbookPath, filename),
-			getMarketplaceReadme: async (playbookPath: string) =>
-				this.callbackRegistry.getMarketplaceReadme(playbookPath),
-			importMarketplacePlaybook: async (
-				sessionId: string,
-				playbookId: string,
-				targetFolderName: string
-			) => this.callbackRegistry.importMarketplacePlaybook(sessionId, playbookId, targetFolderName),
-			listDesktopSessions: () => this.callbackRegistry.listDesktopSessions(),
-			getSessionHistory: (tabId, options) =>
-				this.callbackRegistry.getSessionHistory(tabId, options),
 		});
 	}
 
@@ -2049,10 +1048,6 @@ export class WebServer {
 
 	broadcastToWebClients(message: object): void {
 		this.broadcastService.broadcastToAll(message);
-	}
-
-	broadcastNotificationEvent(event: NotificationEvent): void {
-		this.broadcastService.broadcastNotificationEvent(event);
 	}
 
 	broadcastToSessionClients(sessionId: string, message: object): void {
@@ -2091,7 +1086,7 @@ export class WebServer {
 	getPianolaScopeSnapshot() {
 		return pianolaScopeSnapshotFromDesktop({
 			success: true,
-			...this.callbackRegistry.listDesktopSessions(),
+			...this.callbackRegistry.call('listDesktopSessions'),
 		});
 	}
 
@@ -2101,10 +1096,6 @@ export class WebServer {
 
 	broadcastSessionRemoved(sessionId: string): void {
 		this.broadcastService.broadcastSessionRemoved(sessionId);
-	}
-
-	broadcastSessionsList(sessions: SessionBroadcastData[]): void {
-		this.broadcastService.broadcastSessionsList(sessions);
 	}
 
 	broadcastActiveSessionChange(sessionId: string): void {
@@ -2130,12 +1121,12 @@ export class WebServer {
 
 	/** Resolve true only after the owning renderer confirms closure. */
 	requestCloseTab(sessionId: string, tabId: string): Promise<boolean> {
-		return this.callbackRegistry.closeTab(sessionId, tabId);
+		return this.callbackRegistry.call('closeTab', sessionId, tabId);
 	}
 
 	/** Reopen a browser-selected history entry using the desktop's tab identity. */
 	requestReopenTab(sessionId: string, tabId: string): Promise<{ tabId: string } | null> {
-		return this.callbackRegistry.reopenTab(sessionId, tabId);
+		return this.callbackRegistry.call('reopenTab', sessionId, tabId);
 	}
 
 	broadcastThemeChange(theme: Theme): void {
@@ -2162,36 +1153,8 @@ export class WebServer {
 		this.liveSessionManager.setAutoRunState(sessionId, state);
 	}
 
-	broadcastAutoRunDocsChanged(sessionId: string, documents: AutoRunDocument[]): void {
-		this.broadcastService.broadcastAutoRunDocsChanged(sessionId, documents);
-	}
-
 	broadcastUserInput(sessionId: string, command: string, inputMode: 'ai' | 'terminal'): void {
 		this.broadcastService.broadcastUserInput(sessionId, command, inputMode);
-	}
-
-	broadcastGroupChatMessage(chatId: string, message: GroupChatMessage): void {
-		this.broadcastService.broadcastGroupChatMessage(chatId, message);
-	}
-
-	broadcastGroupChatStateChange(chatId: string, state: Partial<GroupChatState>): void {
-		this.broadcastService.broadcastGroupChatStateChange(chatId, state);
-	}
-
-	broadcastContextOperationProgress(sessionId: string, operation: string, progress: number): void {
-		this.broadcastService.broadcastContextOperationProgress(sessionId, operation, progress);
-	}
-
-	broadcastContextOperationComplete(sessionId: string, operation: string, success: boolean): void {
-		this.broadcastService.broadcastContextOperationComplete(sessionId, operation, success);
-	}
-
-	broadcastCueActivity(entry: CueActivityEntry): void {
-		this.broadcastService.broadcastCueActivity(entry);
-	}
-
-	broadcastCueSubscriptionsChanged(subscriptions: CueSubscriptionInfo[]): void {
-		this.broadcastService.broadcastCueSubscriptionsChanged(subscriptions);
 	}
 
 	broadcastToolEvent(
@@ -2219,6 +1182,11 @@ export class WebServer {
 
 	getWebClientCount(): number {
 		return this.webClients.size;
+	}
+
+	/** True when at least one legacy/CLI (non-bridge) WebSocket client is open or within its post-disconnect resume grace window. */
+	hasNonBridgeClients(): boolean {
+		return this.broadcastService.hasNonBridgeClients();
 	}
 
 	/**
@@ -2414,6 +1382,19 @@ export class WebServer {
 		// Clear all session state (handles live sessions and autorun states)
 		this.liveSessionManager.clearAll();
 
+		// Release connected clients first so getWebClientCount() reaches 0 and
+		// connected-client presence listeners observe the >0 -> 0 transition before
+		// tearing down the bridge hook.
+		let clientReleasePromise: Promise<void[]> | null = null;
+		try {
+			clientReleasePromise = Promise.all(
+				[...this.webClients.keys()].map((clientId) => this.releaseWebClient(clientId))
+			);
+		} catch (error) {
+			void captureException(error);
+			logger.error('Failed to initiate client release during stop', LOG_CONTEXT, error);
+		}
+
 		// Restore WebContents.prototype.send so the now-defunct BroadcastService
 		// isn't called the next time main pushes a renderer event.
 		try {
@@ -2424,9 +1405,7 @@ export class WebServer {
 		}
 
 		try {
-			await Promise.all(
-				[...this.webClients.keys()].map((clientId) => this.releaseWebClient(clientId))
-			);
+			if (clientReleasePromise) await clientReleasePromise;
 			await this.server.close();
 			this.isRunning = false;
 			logger.info('Server stopped', LOG_CONTEXT);

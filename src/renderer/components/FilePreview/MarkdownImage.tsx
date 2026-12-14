@@ -5,13 +5,14 @@ import { imageCache } from './filePreviewUtils';
 import { safeDecodeURIComponent } from '../../../shared/stringUtils';
 import { getBasename } from '../../../shared/formatters';
 import { getFileExtension, IMAGE_FILE_EXTENSIONS } from '../../../shared/fileCategories';
-import { getMediaKind } from '../../../shared/mediaTypes';
+import { getMediaKind, isMediaStreamUrl } from '../../../shared/mediaTypes';
 import {
 	findFirstExistingPath,
 	parseEmbedAltSize,
 	resolveEmbedCandidates,
 	type FileTreeIndices,
 } from '../../utils/fileLinks';
+import { formatUserFacingBridgeError, withBridgeReadRecovery } from '../../../shared/bridgeError';
 
 interface MarkdownImageProps {
 	src?: string;
@@ -60,7 +61,7 @@ export const MarkdownImage = React.memo(function MarkdownImage(props: MarkdownIm
 	// they must NOT carry the cache-key prefix.
 	const candidatePaths = useMemo(() => {
 		if (!src) return [];
-		if (src.startsWith('data:') || isRemoteUrl) return [src];
+		if (src.startsWith('data:') || isMediaStreamUrl(src) || isRemoteUrl) return [src];
 		// mdast-util-to-hast percent-encodes every destination, so a path with a
 		// space arrives as `%20` and must be decoded before it reaches disk.
 		return resolveEmbedCandidates(safeDecodeURIComponent(src), {
@@ -72,7 +73,7 @@ export const MarkdownImage = React.memo(function MarkdownImage(props: MarkdownIm
 	}, [src, isRemoteUrl, markdownFilePath, projectRoot, homeDir, fileTreeIndices]);
 
 	const kind: EmbedKind =
-		!src || src.startsWith('data:') || isRemoteUrl
+		!src || src.startsWith('data:') || isMediaStreamUrl(src) || isRemoteUrl
 			? 'image'
 			: embedKind(safeDecodeURIComponent(src));
 
@@ -131,11 +132,13 @@ function EmbeddedImage({
 			return;
 		}
 
-		// If it's already a data URL, use it directly and cache
-		if (src.startsWith('data:')) {
+		// If it's already a data URL or media stream URL, use it directly
+		if (src.startsWith('data:') || isMediaStreamUrl(src)) {
 			setDataUrl(src);
 			setLoading(false);
-			imageCache.set(cacheKey, { dataUrl: src, loadedAt: Date.now() });
+			if (src.startsWith('data:')) {
+				imageCache.set(cacheKey, { dataUrl: src, loadedAt: Date.now() });
+			}
 			return;
 		}
 
@@ -153,27 +156,35 @@ function EmbeddedImage({
 
 		// Local files load via IPC (supports SSH remote). readFile returns null for
 		// a missing file, so the walk moves on to the next reading of the path.
-		let cancelled = false;
+		const controller = new AbortController();
 		const missingLabel = safeDecodeURIComponent(src);
 		setLoading(true);
-		findFirstExistingPath(candidatePaths, (path) => window.maestro.fs.readFile(path, sshRemoteId))
+		withBridgeReadRecovery(
+			() =>
+				findFirstExistingPath(candidatePaths, (path) =>
+					window.maestro.fs.readFile(path, sshRemoteId)
+				),
+			{ signal: controller.signal }
+		)
 			.then((hit) => {
-				if (cancelled) return;
-				if (hit?.value.startsWith('data:')) {
+				if (controller.signal.aborted) return;
+				if (hit && (hit.value.startsWith('data:') || isMediaStreamUrl(hit.value))) {
 					setDataUrl(hit.value);
-					imageCache.set(cacheKey, { dataUrl: hit.value, loadedAt: Date.now() });
+					if (!isMediaStreamUrl(hit.value)) {
+						imageCache.set(cacheKey, { dataUrl: hit.value, loadedAt: Date.now() });
+					}
 				} else {
 					setError(hit ? 'Invalid image data' : `Image not found: ${missingLabel}`);
 				}
 				setLoading(false);
 			})
 			.catch((err) => {
-				if (cancelled) return;
-				setError(`Failed to load image: ${err.message || 'Unknown error'}`);
+				if (controller.signal.aborted) return;
+				setError(`Failed to load image: ${formatUserFacingBridgeError(err, 'Unknown error')}`);
 				setLoading(false);
 			});
 		return () => {
-			cancelled = true;
+			controller.abort();
 		};
 	}, [src, cacheKey, candidatePaths, showRemoteImages, isRemoteUrl, sshRemoteId]);
 

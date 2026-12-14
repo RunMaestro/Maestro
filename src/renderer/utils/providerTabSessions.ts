@@ -54,12 +54,13 @@ export function codifyQueuedTurnSettings(
 	item: Pick<QueuedItem, 'turnSettings'> & Partial<Pick<QueuedItem, 'id'>>,
 	tab: AITab | undefined,
 	session: Session
-): Pick<AITab, 'turnProvider' | 'turnModel' | 'turnEffort'> {
+): Pick<AITab, 'turnProvider' | 'turnModel' | 'turnEffort' | 'lastReportedModel'> {
 	const live = codifyTurnSettings(tab, session);
 	if (!item.turnSettings || queuedSettingsFromOtherProvider(item, session)) return live;
 	return {
 		turnProvider: live.turnProvider,
 		turnModel: item.turnSettings.model,
 		turnEffort: item.turnSettings.effort,
+		lastReportedModel: undefined,
 	};
 }

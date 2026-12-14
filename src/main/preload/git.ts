@@ -9,7 +9,7 @@
  * - SSH remote support for all operations
  */
 
-import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	GitCommandOutputChunk,
 	GitRunCommandResult,
@@ -162,443 +162,212 @@ export interface GitWorktreeCheckoutResult {
 	error?: string;
 }
 
+export interface GitStatusSummaryRequest {
+	cwd: string;
+	sshRemoteId?: string;
+	remoteCwd?: string;
+}
+
+export interface GitStatusSummaryItem {
+	branch?: string;
+	fileCount: number;
+	notARepo?: boolean;
+	timedOut?: boolean;
+}
+
+const invoke = bindInvoke('git');
+
+type GitRemoteArgs = [cwd: string, sshRemoteId?: string, remoteCwd?: string];
+type GitResult = { success: boolean; error?: string };
+
 /**
  * Creates the git API object for preload exposure
  */
 export function createGitApi() {
 	return {
-		/**
-		 * Get git status for a repository
-		 */
-		status: (cwd: string, sshRemoteId?: string, remoteCwd?: string): Promise<string> =>
-			ipcRenderer.invoke('git:status', cwd, sshRemoteId, remoteCwd),
+		status: invoke<GitRemoteArgs, { stdout: string; stderr: string; timedOut?: boolean }>('status'),
+		statusSummaryBatch: invoke<[requests: GitStatusSummaryRequest[]], GitStatusSummaryItem[]>(
+			'statusSummaryBatch'
+		),
+		diff: invoke<
+			[cwd: string, file?: string, sshRemoteId?: string, remoteCwd?: string],
+			{ stdout: string; stderr: string }
+		>('diff'),
+		isRepo: invoke<GitRemoteArgs, boolean>('isRepo'),
+		init: invoke<GitRemoteArgs, GitResult>('init'),
+		commitAll: invoke<
+			[cwd: string, message: string, sshRemoteId?: string, remoteCwd?: string],
+			{ success: boolean; committed: boolean; commitHash?: string; error?: string }
+		>('commitAll'),
+		stage: invoke<
+			[cwd: string, paths: string[], sshRemoteId?: string, remoteCwd?: string],
+			GitResult
+		>('stage'),
+		unstage: invoke<
+			[cwd: string, paths: string[], sshRemoteId?: string, remoteCwd?: string],
+			GitResult
+		>('unstage'),
+		revert: invoke<
+			[cwd: string, paths: string[], sshRemoteId?: string, remoteCwd?: string],
+			GitResult
+		>('revert'),
+		reviewDiff: invoke<GitRemoteArgs, { stdout: string; error?: string }>('reviewDiff'),
+		numstat: invoke<GitRemoteArgs, { stdout: string; stderr: string; timedOut?: boolean }>(
+			'numstat'
+		),
+		branch: invoke<GitRemoteArgs, { stdout: string; stderr: string; timedOut?: boolean }>('branch'),
+		branches: invoke<GitRemoteArgs, { branches: string[]; stderr?: string }>('branches'),
+		tags: invoke<GitRemoteArgs, { tags: string[]; stderr?: string }>('tags'),
+		remote: invoke<GitRemoteArgs, { stdout: string; stderr: string }>('remote'),
+		info: invoke<
+			[
+				cwd: string,
+				sshRemoteId?: string,
+				remoteCwd?: string,
+				options?: { includeNumstat?: boolean },
+			],
+			{
+				branch: string;
+				remote: string;
+				behind: number;
+				ahead: number;
+				uncommittedChanges: number;
+				statusStdout?: string;
+				numstatStdout?: string;
+				notARepo?: boolean;
+				timedOut?: boolean;
+			}
+		>('info'),
+		log: invoke<
+			[cwd: string, options?: { limit?: number; search?: string }, sshRemoteId?: string],
+			{ entries: GitLogEntry[]; error: string | null }
+		>('log'),
+		graph: invoke<
+			[cwd: string, options?: { limit?: number }, sshRemoteId?: string, remoteCwd?: string],
+			{ nodes: GitGraphNode[]; error: string | null }
+		>('graph'),
+		switchBranch: invoke<
+			[cwd: string, branchName: string, sshRemoteId?: string, remoteCwd?: string],
+			{ success: boolean; stdout: string; stderr: string }
+		>('switch'),
+		runCommand: invoke<
+			[
+				options: {
+					runId: string;
+					operation: GitStreamingOperation;
+					cwd: string;
+					sshRemoteId?: string;
+					remoteCwd?: string;
+					setUpstream?: boolean;
+				},
+			],
+			GitRunCommandResult
+		>('runCommand'),
+		cancelCommand: invoke<[runId: string], { success: boolean }>('cancelCommand'),
+		onCommandOutput: (callback: (data: GitCommandOutputChunk) => void): (() => void) =>
+			subscribeIpc('git:commandOutput', callback),
+		checkoutBranch: invoke<
+			[
+				cwd: string,
+				branch: string,
+				createTracking?: boolean,
+				sshRemoteId?: string,
+				remoteCwd?: string,
+			],
+			{ success: boolean; output?: string; error?: string }
+		>('checkoutBranch'),
+		commitCount: invoke<
+			[cwd: string, sshRemoteId?: string],
+			{ count: number; error: string | null }
+		>('commitCount'),
+		show: invoke<
+			[cwd: string, hash: string, sshRemoteId?: string],
+			{ stdout: string; stderr: string }
+		>('show'),
+		showFile: invoke<
+			[cwd: string, ref: string, filePath: string],
+			{ content?: string; error?: string }
+		>('showFile'),
 
-		/**
-		 * Get git diff for a repository or specific file
-		 */
-		diff: (cwd: string, file?: string, sshRemoteId?: string, remoteCwd?: string): Promise<string> =>
-			ipcRenderer.invoke('git:diff', cwd, file, sshRemoteId, remoteCwd),
-
-		/**
-		 * Check if a directory is a git repository
-		 */
-		isRepo: (cwd: string, sshRemoteId?: string, remoteCwd?: string): Promise<boolean> =>
-			ipcRenderer.invoke('git:isRepo', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Initialize a new git repository at the given directory.
-		 */
-		init: (
-			cwd: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ success: boolean; error?: string }> =>
-			ipcRenderer.invoke('git:init', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Stage all changes and commit them. A clean tree returns
-		 * { success: true, committed: false } (not an error).
-		 */
-		commitAll: (
-			cwd: string,
-			message: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{
-			success: boolean;
-			committed: boolean;
-			commitHash?: string;
-			error?: string;
-		}> => ipcRenderer.invoke('git:commitAll', cwd, message, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get git diff numstat
-		 */
-		numstat: (
-			cwd: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ stdout: string; stderr: string; timedOut?: boolean }> =>
-			ipcRenderer.invoke('git:numstat', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get current branch name
-		 */
-		branch: (
-			cwd: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ stdout: string; stderr: string; timedOut?: boolean }> =>
-			ipcRenderer.invoke('git:branch', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get list of all branches
-		 */
-		branches: (
-			cwd: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ stdout: string; stderr: string }> =>
-			ipcRenderer.invoke('git:branches', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get list of tags
-		 */
-		tags: (
-			cwd: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ stdout: string; stderr: string }> =>
-			ipcRenderer.invoke('git:tags', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get remote URL
-		 */
-		remote: (
-			cwd: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ stdout: string; stderr: string }> =>
-			ipcRenderer.invoke('git:remote', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get comprehensive git info (branch, remote, ahead/behind, changes)
-		 */
-		info: (
-			cwd: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{
-			branch: string;
-			remote: string;
-			behind: number;
-			ahead: number;
-			uncommittedChanges: number;
-			/** One of the underlying queries timed out; the zero/empty fields are placeholders. */
-			timedOut?: boolean;
-		}> => ipcRenderer.invoke('git:info', cwd, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get git log with optional limit and search
-		 */
-		log: (
-			cwd: string,
-			options?: { limit?: number; search?: string },
-			sshRemoteId?: string
-		): Promise<{
-			entries: GitLogEntry[];
-			error: string | null;
-		}> => ipcRenderer.invoke('git:log', cwd, options, sshRemoteId),
-
-		/**
-		 * Get topology graph data (commits with parent hashes) for graph rendering
-		 */
-		graph: (
-			cwd: string,
-			options?: { limit?: number },
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ nodes: GitGraphNode[]; error: string | null }> =>
-			ipcRenderer.invoke('git:graph', cwd, options, sshRemoteId, remoteCwd),
-
-		/**
-		 * Switch the current working tree to an existing branch.
-		 * Returns success=false on dirty working tree (stderr contains git's message).
-		 */
-		switchBranch: (
-			cwd: string,
-			branchName: string,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ success: boolean; stdout: string; stderr: string }> =>
-			ipcRenderer.invoke('git:switch', cwd, branchName, sshRemoteId, remoteCwd),
-
-		/**
-		 * Run a network git operation (pull/push/fetch), streaming its output.
-		 *
-		 * Subscribe with `onCommandOutput` BEFORE calling this: chunks start
-		 * arriving as soon as the child process writes them.
-		 */
-		runCommand: (options: {
-			runId: string;
-			operation: GitStreamingOperation;
-			cwd: string;
-			sshRemoteId?: string;
-			remoteCwd?: string;
-			setUpstream?: boolean;
-		}): Promise<GitRunCommandResult> => ipcRenderer.invoke('git:runCommand', options),
-
-		/**
-		 * Terminate an in-flight `runCommand`.
-		 */
-		cancelCommand: (runId: string): Promise<{ success: boolean }> =>
-			ipcRenderer.invoke('git:cancelCommand', runId),
-
-		/**
-		 * Subscribe to streamed output from `runCommand`. Returns an unsubscribe.
-		 */
-		onCommandOutput: (callback: (data: GitCommandOutputChunk) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, data: GitCommandOutputChunk) =>
-				callback(data);
-			ipcRenderer.on('git:commandOutput', handler);
-			return () => ipcRenderer.removeListener('git:commandOutput', handler);
-		},
-
-		/**
-		 * Check out a branch in the session's working tree.
-		 * Pass `createTracking` for a branch that only exists on origin.
-		 */
-		checkoutBranch: (
-			cwd: string,
-			branch: string,
-			createTracking?: boolean,
-			sshRemoteId?: string,
-			remoteCwd?: string
-		): Promise<{ success: boolean; output?: string; error?: string }> =>
-			ipcRenderer.invoke('git:checkoutBranch', cwd, branch, createTracking, sshRemoteId, remoteCwd),
-
-		/**
-		 * Get commit count
-		 */
-		commitCount: (
-			cwd: string,
-			sshRemoteId?: string
-		): Promise<{ count: number; error: string | null }> =>
-			ipcRenderer.invoke('git:commitCount', cwd, sshRemoteId),
-
-		/**
-		 * Show a specific commit
-		 */
-		show: (
-			cwd: string,
-			hash: string,
-			sshRemoteId?: string
-		): Promise<{ stdout: string; stderr: string }> =>
-			ipcRenderer.invoke('git:show', cwd, hash, sshRemoteId),
-
-		/**
-		 * Show file content at a specific ref
-		 */
-		showFile: (
-			cwd: string,
-			ref: string,
-			filePath: string
-		): Promise<{ content?: string; error?: string }> =>
-			ipcRenderer.invoke('git:showFile', cwd, ref, filePath),
-
-		// Git worktree operations for Auto Run parallelization
-		// All worktree operations support SSH remote execution via optional sshRemoteId parameter
-
-		/**
-		 * Get worktree information
-		 */
-		worktreeInfo: (worktreePath: string, sshRemoteId?: string): Promise<WorktreeInfo> =>
-			ipcRenderer.invoke('git:worktreeInfo', worktreePath, sshRemoteId),
-
-		/**
-		 * Get the root of a git repository
-		 */
-		getRepoRoot: (
-			cwd: string,
-			sshRemoteId?: string
-		): Promise<{ success: boolean; root?: string; error?: string }> =>
-			ipcRenderer.invoke('git:getRepoRoot', cwd, sshRemoteId),
-
-		/**
-		 * Setup a worktree (create if needed).
-		 *
-		 * `baseBranch` is honored only when the named branch does not already exist;
-		 * it is forwarded as the third positional arg to `git worktree add -b`.
-		 * Omitting it preserves the historical behavior of branching from the main
-		 * repo's current HEAD.
-		 */
-		worktreeSetup: (
-			mainRepoCwd: string,
-			worktreePath: string,
-			branchName: string,
-			sshRemoteId?: string,
-			baseBranch?: string
-		): Promise<GitWorktreeSetupResult> =>
-			ipcRenderer.invoke(
-				'git:worktreeSetup',
-				mainRepoCwd,
-				worktreePath,
-				branchName,
-				sshRemoteId,
-				baseBranch
-			),
-
-		/**
-		 * Run the configured post-create setup script inside a new worktree.
-		 * A blank script resolves to `{ success: true, ran: false }`.
-		 */
-		worktreeRunSetup: (
-			script: string,
-			context: WorktreeSetupScriptContext,
-			sshRemoteId?: string
-		): Promise<GitWorktreeRunSetupResult> =>
-			ipcRenderer.invoke('git:worktreeRunSetup', script, context, sshRemoteId),
-
-		/**
-		 * Checkout a branch in a worktree
-		 */
-		worktreeCheckout: (
-			worktreePath: string,
-			branchName: string,
-			createIfMissing: boolean,
-			sshRemoteId?: string
-		): Promise<GitWorktreeCheckoutResult> =>
-			ipcRenderer.invoke(
-				'git:worktreeCheckout',
-				worktreePath,
-				branchName,
-				createIfMissing,
-				sshRemoteId
-			),
-
-		/**
-		 * Create a GitHub PR
-		 */
-		createPR: (
-			worktreePath: string,
-			baseBranch: string,
-			title: string,
-			body: string,
-			ghPath?: string,
-			sshRemoteId?: string
-		): Promise<{
-			success: boolean;
-			prUrl?: string;
-			error?: string;
-		}> =>
-			ipcRenderer.invoke(
-				'git:createPR',
-				worktreePath,
-				baseBranch,
-				title,
-				body,
-				ghPath,
-				sshRemoteId
-			),
-
-		/**
-		 * Get the default branch of a repository
-		 */
-		getDefaultBranch: (
-			cwd: string,
-			sshRemoteId?: string
-		): Promise<{ success: boolean; branch?: string; error?: string }> =>
-			ipcRenderer.invoke('git:getDefaultBranch', cwd, sshRemoteId),
-
-		/**
-		 * Check if GitHub CLI is installed and authenticated
-		 */
-		checkGhCli: (
-			ghPath?: string,
-			sshRemoteId?: string
-		): Promise<{ installed: boolean; authenticated: boolean }> =>
-			ipcRenderer.invoke('git:checkGhCli', ghPath, sshRemoteId),
-
-		/**
-		 * Create a GitHub Gist from file content
-		 */
-		createGist: (
-			filename: string,
-			content: string,
-			description: string,
-			isPublic: boolean,
-			ghPath?: string
-		): Promise<{
-			success: boolean;
-			gistUrl?: string;
-			error?: string;
-		}> => ipcRenderer.invoke('git:createGist', filename, content, description, isPublic, ghPath),
-
-		/**
-		 * List all worktrees for a git repository
-		 * Supports SSH remote execution via optional sshRemoteId parameter
-		 * Passing basePath resolves SSH directory aliases for safe reconciliation.
-		 */
-		listWorktrees: (
-			cwd: string,
-			sshRemoteId?: string,
-			basePath?: string,
-			sessionPaths?: string[]
-		): Promise<{
-			worktrees: WorktreeEntry[];
-			resolvedCwd?: string;
-			resolvedBasePath?: string;
-			resolvedSessionPaths?: Record<string, string>;
-			// Missing candidates are safe to reconcile only after a successful registry read.
-			missingSessionPaths?: string[];
-			/** Individual aliases that could not be resolved; keep their existing sessions. */
-			unresolvedSessionPaths?: string[];
-		}> => ipcRenderer.invoke('git:listWorktrees', cwd, sshRemoteId, basePath, sessionPaths),
-
-		/**
-		 * Scan a directory for subdirectories that are git repositories or worktrees
-		 * Supports SSH remote execution via optional sshRemoteId parameter
-		 */
-		scanWorktreeDirectory: (
-			parentPath: string,
-			sshRemoteId?: string
-		): Promise<{
-			gitSubdirs: GitSubdirEntry[];
-			scanFailed?: boolean;
-			/** Uncertain candidate or group roots whose existing sessions must be preserved. */
-			unresolvedPaths?: string[];
-		}> => ipcRenderer.invoke('git:scanWorktreeDirectory', parentPath, sshRemoteId),
-
-		/**
-		 * Watch a worktree directory for new worktrees
-		 * Note: File watching is not available for SSH remote sessions.
-		 * For remote sessions, returns isRemote: true indicating polling should be used instead.
-		 */
-		watchWorktreeDirectory: (
-			sessionId: string,
-			worktreePath: string,
-			sshRemoteId?: string
-		): Promise<{
-			success: boolean;
-			error?: string;
-			isRemote?: boolean;
-			message?: string;
-		}> => ipcRenderer.invoke('git:watchWorktreeDirectory', sessionId, worktreePath, sshRemoteId),
-
-		/**
-		 * Stop watching a worktree directory
-		 */
-		unwatchWorktreeDirectory: (sessionId: string): Promise<{ success: boolean }> =>
-			ipcRenderer.invoke('git:unwatchWorktreeDirectory', sessionId),
-
-		/**
-		 * Remove a worktree directory from disk
-		 */
-		removeWorktree: (
-			worktreePath: string,
-			force?: boolean
-		): Promise<{
-			success: boolean;
-			error?: string;
-			hasUncommittedChanges?: boolean;
-		}> => ipcRenderer.invoke('git:removeWorktree', worktreePath, force),
-
-		/**
-		 * Subscribe to discovered worktrees
-		 */
-		onWorktreeDiscovered: (callback: (data: WorktreeDiscoveredData) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, data: WorktreeDiscoveredData) =>
-				callback(data);
-			ipcRenderer.on('worktree:discovered', handler);
-			return () => ipcRenderer.removeListener('worktree:discovered', handler);
-		},
-
-		onWorktreeRemoved: (callback: (data: WorktreeRemovedData) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, data: WorktreeRemovedData) =>
-				callback(data);
-			ipcRenderer.on('worktree:removed', handler);
-			return () => ipcRenderer.removeListener('worktree:removed', handler);
-		},
+		// Git worktree operations
+		worktreeInfo: invoke<[worktreePath: string, sshRemoteId?: string], WorktreeInfo>(
+			'worktreeInfo'
+		),
+		getRepoRoot: invoke<
+			[cwd: string, sshRemoteId?: string],
+			{ success: boolean; root?: string; error?: string }
+		>('getRepoRoot'),
+		worktreeSetup: invoke<
+			[
+				mainRepoCwd: string,
+				worktreePath: string,
+				branchName: string,
+				sshRemoteId?: string,
+				baseBranch?: string,
+			],
+			GitWorktreeSetupResult
+		>('worktreeSetup'),
+		worktreeRunSetup: invoke<
+			[script: string, context: WorktreeSetupScriptContext, sshRemoteId?: string],
+			GitWorktreeRunSetupResult
+		>('worktreeRunSetup'),
+		worktreeCheckout: invoke<
+			[worktreePath: string, branchName: string, createIfMissing: boolean, sshRemoteId?: string],
+			GitWorktreeCheckoutResult
+		>('worktreeCheckout'),
+		createPR: invoke<
+			[
+				worktreePath: string,
+				baseBranch: string,
+				title: string,
+				body: string,
+				ghPath?: string,
+				sshRemoteId?: string,
+			],
+			{ success: boolean; prUrl?: string; error?: string }
+		>('createPR'),
+		getDefaultBranch: invoke<
+			[cwd: string, sshRemoteId?: string],
+			{ success: boolean; branch?: string; error?: string }
+		>('getDefaultBranch'),
+		checkGhCli: invoke<
+			[ghPath?: string, sshRemoteId?: string],
+			{ installed: boolean; authenticated: boolean }
+		>('checkGhCli'),
+		createGist: invoke<
+			[filename: string, content: string, description: string, isPublic: boolean, ghPath?: string],
+			{ success: boolean; gistUrl?: string; error?: string }
+		>('createGist'),
+		listWorktrees: invoke<
+			[cwd: string, sshRemoteId?: string, basePath?: string, sessionPaths?: string[]],
+			{
+				worktrees: WorktreeEntry[];
+				resolvedCwd?: string;
+				resolvedBasePath?: string;
+				resolvedSessionPaths?: Record<string, string>;
+				missingSessionPaths?: string[];
+				unresolvedSessionPaths?: string[];
+			}
+		>('listWorktrees'),
+		scanWorktreeDirectory: invoke<
+			[parentPath: string, sshRemoteId?: string],
+			{ gitSubdirs: GitSubdirEntry[]; scanFailed?: boolean; unresolvedPaths?: string[] }
+		>('scanWorktreeDirectory'),
+		watchWorktreeDirectory: invoke<
+			[sessionId: string, worktreePath: string, sshRemoteId?: string],
+			{ success: boolean; error?: string; isRemote?: boolean; message?: string }
+		>('watchWorktreeDirectory'),
+		unwatchWorktreeDirectory: invoke<[sessionId: string], { success: boolean }>(
+			'unwatchWorktreeDirectory'
+		),
+		removeWorktree: invoke<
+			[worktreePath: string, force?: boolean],
+			{ success: boolean; error?: string; hasUncommittedChanges?: boolean }
+		>('removeWorktree'),
+		onWorktreeDiscovered: (callback: (data: WorktreeDiscoveredData) => void): (() => void) =>
+			subscribeIpc('worktree:discovered', callback),
+		onWorktreeRemoved: (callback: (data: WorktreeRemovedData) => void): (() => void) =>
+			subscribeIpc('worktree:removed', callback),
 	};
 }
 

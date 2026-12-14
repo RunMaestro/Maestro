@@ -1,5 +1,6 @@
 import type { AutoRunPendingDelegation } from './autoRunDelegation';
 import type { GoalLoopStats } from './goalDriven/types';
+import { isRecord } from './typeGuards';
 
 /**
  * The Auto Run state that crosses a process boundary.
@@ -125,10 +126,6 @@ export interface OrphanedAutoRun<State = Partial<AutoRunBroadcastState>, Config 
 	folderPath: string;
 	/** The last state the dead loop published, if it published any. */
 	state?: State;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 const wireNumber = (value: unknown): number | undefined =>

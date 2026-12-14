@@ -176,4 +176,27 @@ describe('NdJsonConnection', () => {
 			cancelled: true,
 		});
 	});
+
+	it('frames a multi-line burst with a split trailing line across chunks using cursor slicing', async () => {
+		const { child, stdout } = childFixture();
+		const notifications: NdJsonRecord[] = [];
+		const connection = new NdJsonConnection(child, {
+			protocol: 'jsonrpc',
+			onNotification: (record) => notifications.push(record),
+			onServerRequest: async () => ({ kind: 'ignore' }),
+		});
+
+		const burst =
+			Array.from({ length: 50 }, (_, i) => JSON.stringify({ type: 'tick', i })).join('\n') +
+			'\n{"type":"tail","part":';
+		stdout.write(burst);
+		expect(notifications).toHaveLength(50);
+		expect(notifications[0]).toEqual({ type: 'tick', i: 0 });
+		expect(notifications[49]).toEqual({ type: 'tick', i: 49 });
+
+		stdout.write('"done"}\n');
+		expect(notifications).toHaveLength(51);
+		expect(notifications[50]).toEqual({ type: 'tail', part: 'done' });
+		connection.close();
+	});
 });

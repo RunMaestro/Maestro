@@ -5,7 +5,7 @@ import path from 'path';
 import { logger } from '../../../utils/logger';
 import { SafeSendFn } from '../../../utils/safe-send';
 import type { SessionsData, MaestroSettings } from '../../../stores/types';
-import { CreateHandlerOptions } from '../../../utils/ipcHandler';
+import { createHandlerOpts } from '../../../utils/ipcHandler';
 import { execFileNoThrow } from '../../../utils/execFile';
 import { getExpandedEnv } from '../../../agents/path-prober';
 import { resolveGhPath } from '../../../utils/cliDetection';
@@ -15,7 +15,12 @@ import {
 	SYMPHONY_REPOS_DIR,
 	DEFAULT_CONTRIBUTOR_STATS,
 } from '../../../../shared/symphony-constants';
-import type { SymphonyCache, SymphonyState } from '../../../../shared/symphony-types';
+import type {
+	CompletedContribution,
+	DocumentReference,
+	SymphonyCache,
+	SymphonyState,
+} from '../../../../shared/symphony-types';
 
 export const LOG_CONTEXT = '[Symphony]';
 
@@ -49,10 +54,7 @@ function requireSymphony(): void {
 	if (!isSymphonyEnabled()) throw new Error('SymphonyDisabled');
 }
 
-export const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
+export const handlerOpts = createHandlerOpts(LOG_CONTEXT, true, {
 	precondition: requireSymphony,
 });
 
@@ -401,6 +403,152 @@ export async function createDraftPR(
 	const prNumber = prNumberMatch ? parseInt(prNumberMatch[1], 10) : undefined;
 
 	return { success: true, prUrl, prNumber };
+}
+
+const SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS = [
+	'github.com',
+	'www.github.com',
+	'raw.githubusercontent.com',
+	'user-images.githubusercontent.com',
+	'camo.githubusercontent.com',
+] as const;
+
+/**
+ * Validate external GitHub document URLs and repo-relative document paths.
+ */
+export function validateDocumentPaths(documentPaths: DocumentReference[]): {
+	valid: boolean;
+	error?: string;
+} {
+	for (const doc of documentPaths) {
+		if (doc.isExternal) {
+			try {
+				const parsed = new URL(doc.path);
+				if (parsed.protocol !== 'https:') {
+					return { valid: false, error: `External document URL must use HTTPS: ${doc.path}` };
+				}
+				if (
+					!SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS.includes(
+						parsed.hostname as (typeof SYMPHONY_ALLOWED_EXTERNAL_DOC_HOSTS)[number]
+					)
+				) {
+					return { valid: false, error: `External document URL must be from GitHub: ${doc.path}` };
+				}
+			} catch {
+				return { valid: false, error: `Invalid external document URL: ${doc.path}` };
+			}
+		} else if (doc.path.includes('..') || doc.path.startsWith('/')) {
+			return { valid: false, error: `Invalid document path: ${doc.path}` };
+		}
+	}
+	return { valid: true };
+}
+
+/**
+ * Build the standard Symphony WIP draft PR title/body and create the draft PR
+ * (with cross-fork logging when applicable).
+ */
+export async function createSymphonyWipDraftPR(params: {
+	localPath: string;
+	baseBranch: string;
+	issueNumber: number;
+	issueTitle: string;
+	branchName: string;
+	isFork?: boolean;
+	forkSlug?: string;
+	upstreamSlug?: string;
+}): Promise<{ success: boolean; prUrl?: string; prNumber?: number; error?: string }> {
+	const prTitle = `[WIP] Symphony: ${params.issueTitle} (#${params.issueNumber})`;
+	const prBody = `## Maestro Symphony Contribution
+
+Closes #${params.issueNumber}
+
+Contributed via [Maestro Symphony](https://runmaestro.ai).
+
+**Status:** In Progress
+**Started:** ${new Date().toISOString()}
+
+---
+
+This PR will be updated automatically when the Auto Run completes.`;
+
+	const forkOwner = params.isFork ? params.forkSlug?.split('/')[0] : undefined;
+	if (params.isFork || params.upstreamSlug) {
+		logger.info('Creating cross-fork draft PR', LOG_CONTEXT, {
+			upstreamSlug: params.upstreamSlug,
+			forkSlug: params.forkSlug,
+			branchName: params.branchName,
+		});
+	}
+	return createDraftPR(
+		params.localPath,
+		params.baseBranch,
+		prTitle,
+		prBody,
+		params.upstreamSlug,
+		forkOwner
+	);
+}
+
+function getIsoWeekKey(date: Date): string {
+	const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+	const dayNum = d.getUTCDay() || 7;
+	d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+	const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+	const weekNo = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+	return `${d.getUTCFullYear()}-W${weekNo}`;
+}
+
+/**
+ * Append a completed contribution to `state.history` and update aggregate
+ * contributor stats and weekly streak counters.
+ */
+export function recordCompletedContributionStats(
+	state: SymphonyState,
+	completed: CompletedContribution
+): void {
+	state.history.push(completed);
+
+	state.stats.totalContributions += 1;
+	state.stats.totalDocumentsProcessed += completed.documentsProcessed;
+	state.stats.totalTasksCompleted += completed.tasksCompleted;
+	state.stats.totalTokensUsed +=
+		completed.tokenUsage.inputTokens + completed.tokenUsage.outputTokens;
+	state.stats.totalTimeSpent += completed.timeSpent;
+	state.stats.estimatedCostDonated += completed.tokenUsage.totalCost;
+
+	if (!state.stats.repositoriesContributed.includes(completed.repoSlug)) {
+		state.stats.repositoriesContributed.push(completed.repoSlug);
+	}
+
+	if (completed.wasMerged) {
+		state.stats.totalMerged = (state.stats.totalMerged || 0) + 1;
+		state.stats.totalIssuesResolved = (state.stats.totalIssuesResolved || 0) + 1;
+	}
+
+	state.stats.lastContributionAt = completed.completedAt;
+	if (!state.stats.firstContributionAt) {
+		state.stats.firstContributionAt = completed.completedAt;
+	}
+
+	const currentWeek = getIsoWeekKey(new Date());
+	const lastWeek = state.stats.lastContributionDate;
+	if (lastWeek) {
+		const previousWeek = getIsoWeekKey(new Date(Date.now() - 7 * 24 * 60 * 60 * 1000));
+		if (lastWeek === previousWeek || lastWeek === currentWeek) {
+			if (lastWeek !== currentWeek) {
+				state.stats.currentStreak += 1;
+			}
+		} else {
+			state.stats.currentStreak = 1;
+		}
+	} else {
+		state.stats.currentStreak = 1;
+	}
+	state.stats.lastContributionDate = currentWeek;
+	if (state.stats.currentStreak > state.stats.longestStreak) {
+		state.stats.longestStreak = state.stats.currentStreak;
+	}
 }
 
 /**

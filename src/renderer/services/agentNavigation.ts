@@ -22,6 +22,8 @@ import { useUIStore } from '../stores/uiStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useGroupChatStore } from '../stores/groupChatStore';
 import { useModalStore } from '../stores/modalStore';
+import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { isPinnedSectionCollapsed } from '../utils/pinnedGroup';
 import { aiTabFocusFields } from '../utils/tabFocusFields';
 import { requestSidebarReveal } from '../utils/sidebarReveal';
 import { findLeafByTabRef, focusPaneInSession } from '../utils/panelLayout';
@@ -54,7 +56,9 @@ export function revealAgentInSidebar(session: Session): void {
 		? !groups.find((g) => g.id === session.groupId)?.collapsed
 		: false;
 	const { bookmarksCollapsed, setBookmarksCollapsed } = useUIStore.getState();
-	if (bookmarksCollapsed && !groupOpen) {
+	// Studio's Pinned group always shows the bookmark row, so there is nothing to open.
+	const studio = selectStudioEnabled(useSettingsStore.getState());
+	if (isPinnedSectionCollapsed(bookmarksCollapsed, studio) && !groupOpen) {
 		setBookmarksCollapsed(false);
 	}
 }

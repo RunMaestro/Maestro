@@ -12,6 +12,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Theme } from '../../types';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type { MindMapNode } from './MindMap';
 
 /** Minimap box dimensions in CSS px */
@@ -194,17 +195,15 @@ export function GraphMiniMap({
 
 	// While dragging, track the pointer on the window so it keeps recentering
 	// even if the cursor leaves the minimap box.
-	useEffect(() => {
-		if (!isDragging) return;
-		const onMove = (e: MouseEvent) => recenterFromEvent(e.clientX, e.clientY);
-		const onUp = () => setIsDragging(false);
-		window.addEventListener('mousemove', onMove);
-		window.addEventListener('mouseup', onUp);
-		return () => {
-			window.removeEventListener('mousemove', onMove);
-			window.removeEventListener('mouseup', onUp);
-		};
-	}, [isDragging, recenterFromEvent]);
+	useEventListener(
+		'mousemove',
+		(e) => {
+			const me = e as MouseEvent;
+			recenterFromEvent(me.clientX, me.clientY);
+		},
+		{ enabled: isDragging }
+	);
+	useEventListener('mouseup', () => setIsDragging(false), { enabled: isDragging });
 
 	// Nothing worth navigating with a single (or zero) node.
 	if (!nodeBounds || nodes.length < 2) return null;

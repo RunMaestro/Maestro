@@ -46,8 +46,10 @@ vi.mock('electron', () => ({
 import {
 	broadcastBridgeEvent,
 	broadcastBridgeEventToSessionSubscribers,
+	hasBridgeSubscribers,
 	isBridgeSessionOwner,
 	handleBridgeInvoke,
+	handleBridgeSend,
 	installWebContentsBridgeHook,
 	uninstallWebContentsBridgeHook,
 } from '../../../../main/web-server/handlers/bridgeHandlers';
@@ -64,6 +66,7 @@ import {
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 import { createWebApi } from '../../../../main/preload/web';
 import { setRemoteSpawnSessionsProvider } from '../../../../main/web-server/handlers/remoteSpawnEnv';
+import { BroadcastService } from '../../../../main/web-server/services/broadcastService';
 import type { StoredSession } from '../../../../main/stores/types';
 
 const storedSessions: StoredSession[] = [];
@@ -490,6 +493,65 @@ describe('broadcastBridgeEvent', () => {
 		expect(typeof payload.timestamp).toBe('number');
 
 		uninstallWebContentsBridgeHook();
+	});
+
+	it('delivers and replays the right lifecycle projection for each client', () => {
+		const service = new BroadcastService();
+		const legacyBrowser = makeClient();
+		const sparseBrowser = { ...makeClient(), bridgeClient: true, sparseLifecycle: true };
+		const cli = { ...makeClient(), cliAuthenticated: true };
+		service.setGetWebClientsCallback(
+			() =>
+				new Map([
+					['legacy', legacyBrowser],
+					['sparse', sparseBrowser],
+					['cli', cli],
+				])
+		);
+		installWebContentsBridgeHook(service);
+		try {
+			const channel = 'sessions:lifecycleSync';
+			const hostArgs = [{ updated: [{ id: 'local', name: 'Local', toolType: 'codex' }] }];
+			const browserArgs = [
+				{
+					updated: [...hostArgs[0].updated, { id: 'station', name: 'Station', toolType: 'codex' }],
+				},
+			];
+			const sparseArgs = [
+				{
+					updated: [
+						{ id: 'local', name: 'Local' },
+						{ id: 'station', name: 'Station' },
+					],
+				},
+			];
+			broadcastBridgeEvent(channel, browserArgs, sparseArgs, 'browser');
+			broadcastBridgeEvent(channel, hostArgs, undefined, 'cli');
+
+			expect(legacyBrowser.socket.send).toHaveBeenCalledOnce();
+			expect(sparseBrowser.socket.send).toHaveBeenCalledOnce();
+			expect(cli.socket.send).toHaveBeenCalledOnce();
+			const epoch = service.bridgeEpoch;
+			for (const { client, args, replay } of [
+				{ client: legacyBrowser, args: browserArgs, replay: service.resumeBridgeClient(epoch, 0) },
+				{
+					client: sparseBrowser,
+					args: sparseArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, false, false, true, true),
+				},
+				{
+					client: cli,
+					args: hostArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, true),
+				},
+			]) {
+				const frame = lastSend(client);
+				expect(frame).toMatchObject({ channel, args });
+				expect(replay?.map((message) => JSON.parse(message))).toEqual([frame]);
+			}
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
 	});
 
 	it('targets private interactions to session subscribers and checks the same owner scope', () => {
@@ -1108,5 +1170,81 @@ describe('Pianola memory over the bridge', () => {
 		]) {
 			expect(isRemoteMethodAllowed(channel)).toBe(true);
 		}
+	});
+
+	it('restores interior undefined arguments indicated by undefinedArgIndices', async () => {
+		const receivedArgs: unknown[] = [];
+		invokeHandlers.set('agentSessions:read', (_event, ...args) => {
+			receivedArgs.push(...args);
+			return { messages: [], total: 0, hasMore: false };
+		});
+		const send = vi.fn();
+		await handleBridgeInvoke(
+			makeClient(),
+			{
+				type: 'bridge.invoke',
+				requestId: 'undef-1',
+				channel: 'agentSessions:read',
+				args: ['antigravity', null, 'session-1', null],
+				undefinedArgIndices: [1, 3],
+			},
+			send
+		);
+		expect(receivedArgs).toEqual(['antigravity', undefined, 'session-1', undefined]);
+		expect(send.mock.calls[0][1]).toMatchObject({ requestId: 'undef-1', ok: true });
+	});
+
+	it('reports hasBridgeSubscribers accurately and bypasses lifecycle sanitization with 0 clients', () => {
+		uninstallWebContentsBridgeHook();
+		expect(hasBridgeSubscribers()).toBe(false);
+
+		const service = new BroadcastService();
+		const clients = new Map();
+		service.setGetWebClientsCallback(() => clients);
+		installWebContentsBridgeHook(service);
+		try {
+			expect(hasBridgeSubscribers()).toBe(false);
+			// A throwing getter inside the payload proves sanitizeRemoteConfiguration was skipped.
+			const guardedPayload = [
+				{
+					get secret() {
+						throw new Error('should not be visited with 0 subscribers');
+					},
+				},
+			];
+			expect(() => broadcastBridgeEvent('sessions:lifecycleSync', guardedPayload)).not.toThrow();
+			expect(service.getBridgeSeq()).toBe(1);
+
+			clients.set('c1', makeClient());
+			expect(hasBridgeSubscribers()).toBe(true);
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
+		expect(hasBridgeSubscribers()).toBe(false);
+	});
+
+	it('dispatches one-way bridge.send through ipcMain.on and enforces allowlist without replying', async () => {
+		const received: unknown[][] = [];
+		sendListeners.set('logger:log', (_event, ...args) => {
+			received.push(args);
+		});
+		const denied = vi.fn();
+		sendListeners.set('updates:rollback', denied);
+
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'logger:log',
+			args: ['info', 'hello', 'Ctx', null],
+			undefinedArgIndices: [3],
+		});
+		expect(received).toEqual([['info', 'hello', 'Ctx', undefined]]);
+
+		// Denied channel must never reach ipcMain.
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'updates:rollback',
+			args: [],
+		});
+		expect(denied).not.toHaveBeenCalled();
 	});
 });

@@ -1,0 +1,160 @@
+import { createRef } from 'react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { mockTheme } from './_fixtures';
+import { BadgeProgressionBar } from '../../../../renderer/components/AchievementCard/components/BadgeProgressionBar';
+import { BadgeHero } from '../../../../renderer/components/AchievementCard/components/BadgeHero';
+import { CONDUCTOR_BADGES } from '../../../../renderer/constants/conductorBadges';
+import type { AchievementCardVariant } from '../../../../renderer/components/AchievementCard/types';
+
+// The mock paints only Level 6, so the other levels exercise the silhouette fallback.
+vi.mock('../../../../renderer/utils/conductorPortraits', () => ({
+	getConductorPortraitSrc: (id: string | null | undefined) =>
+		id === 'chief-conductor' ? '/portraits/chief-conductor.webp' : null,
+}));
+
+function renderBar(
+	selectedBadge: number | null = null,
+	currentLevel = 6,
+	variant: AchievementCardVariant = 'standard'
+) {
+	const onToggleBadge = vi.fn();
+	render(
+		<BadgeProgressionBar
+			theme={mockTheme}
+			allBadges={CONDUCTOR_BADGES}
+			currentLevel={currentLevel}
+			selectedBadge={selectedBadge}
+			badgeContainerRef={createRef<HTMLDivElement>()}
+			onToggleBadge={onToggleBadge}
+			variant={variant}
+		/>
+	);
+	return { onToggleBadge };
+}
+
+const shownLevel = () => screen.queryByTestId('badge-tooltip')?.getAttribute('data-level') ?? null;
+
+describe('BadgeProgressionBar level card', () => {
+	it('previews a level on hover and drops the preview on leave', () => {
+		renderBar();
+		expect(shownLevel()).toBeNull();
+
+		fireEvent.mouseEnter(screen.getByTestId('badge-segment-3'));
+		expect(shownLevel()).toBe('3');
+
+		fireEvent.mouseLeave(screen.getByTestId('badge-segment-3'));
+		expect(shownLevel()).toBeNull();
+	});
+
+	it('lets a hover show over the pinned level, then returns to the pin', () => {
+		const { onToggleBadge } = renderBar(2);
+		expect(shownLevel()).toBe('2');
+
+		fireEvent.mouseEnter(screen.getByTestId('badge-segment-9'));
+		expect(shownLevel()).toBe('9');
+		fireEvent.mouseLeave(screen.getByTestId('badge-segment-9'));
+		expect(shownLevel()).toBe('2');
+
+		fireEvent.click(screen.getByTestId('badge-segment-9'));
+		expect(onToggleBadge).toHaveBeenCalledWith(9);
+	});
+
+	it("shows a reached level's painting in full color", () => {
+		renderBar(6);
+		const portrait = within(screen.getByTestId('badge-tooltip')).getByTestId('conductor-portrait');
+
+		expect(portrait).toHaveAttribute('data-portrait', 'painting');
+		expect(portrait).not.toHaveAttribute('data-locked');
+		expect(within(portrait).getByRole('img')).toHaveAttribute(
+			'src',
+			'/portraits/chief-conductor.webp'
+		);
+	});
+
+	it('dims a locked level and falls back to the silhouette while it has no painting', () => {
+		renderBar(11);
+		const card = screen.getByTestId('badge-tooltip');
+		const portrait = within(card).getByTestId('conductor-portrait');
+
+		expect(portrait).toHaveAttribute('data-locked', 'true');
+		expect(portrait).toHaveAttribute('data-portrait', 'silhouette');
+		expect(portrait.style.filter).toContain('grayscale');
+		expect(within(card).getByText('Locked')).toBeInTheDocument();
+	});
+
+	it('falls back to the silhouette when a painting fails to load', () => {
+		renderBar(6);
+		const portrait = within(screen.getByTestId('badge-tooltip')).getByTestId('conductor-portrait');
+
+		fireEvent.error(within(portrait).getByRole('img'));
+
+		expect(portrait).toHaveAttribute('data-portrait', 'silhouette');
+	});
+});
+
+describe('BadgeHero portrait', () => {
+	it("fills the circle with the current level's painting", () => {
+		render(<BadgeHero currentBadge={CONDUCTOR_BADGES[5]} currentLevel={6} theme={mockTheme} />);
+
+		expect(screen.getByTestId('conductor-portrait')).toHaveAttribute('data-portrait', 'painting');
+		expect(screen.getByTestId('badge-hero-level')).toHaveTextContent('6');
+	});
+
+	it('keeps the faded silhouette at level 0', () => {
+		render(<BadgeHero currentBadge={null} currentLevel={0} theme={mockTheme} />);
+
+		const portrait = screen.getByTestId('conductor-portrait');
+		expect(portrait).toHaveAttribute('data-portrait', 'silhouette');
+		expect(within(portrait).getByRole('img')).toHaveStyle({ opacity: '0.3' });
+		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
+	});
+});
+
+describe('BadgeProgressionBar theatre variant', () => {
+	it('draws one bulb per level, lit up to the current level', () => {
+		renderBar(null, 4, 'theatre');
+
+		const lit = CONDUCTOR_BADGES.map((badge) =>
+			screen.getByTestId(`badge-segment-${badge.level}`).getAttribute('data-lit')
+		);
+		expect(lit).toEqual(CONDUCTOR_BADGES.map((badge) => String(badge.level <= 4)));
+	});
+
+	it('keeps the hover preview and the click toggle on a bulb', () => {
+		const { onToggleBadge } = renderBar(null, 4, 'theatre');
+
+		fireEvent.mouseEnter(screen.getByTestId('badge-segment-8'));
+		expect(shownLevel()).toBe('8');
+		fireEvent.mouseLeave(screen.getByTestId('badge-segment-8'));
+		expect(shownLevel()).toBeNull();
+
+		fireEvent.click(screen.getByTestId('badge-segment-8'));
+		expect(onToggleBadge).toHaveBeenCalledWith(8);
+	});
+});
+
+describe('BadgeHero theatre variant', () => {
+	it('names the level being conducted beside the painting', () => {
+		render(
+			<BadgeHero
+				currentBadge={CONDUCTOR_BADGES[5]}
+				currentLevel={6}
+				theme={mockTheme}
+				variant="theatre"
+			/>
+		);
+
+		expect(screen.getByTestId('conductor-portrait')).toHaveAttribute('data-portrait', 'painting');
+		expect(screen.getByTestId('badge-hero-level')).toHaveTextContent('Level 6 of 11');
+		expect(screen.getByText(CONDUCTOR_BADGES[5].name)).toBeInTheDocument();
+	});
+
+	it('shows No Badge Yet at level 0', () => {
+		render(<BadgeHero currentBadge={null} currentLevel={0} theme={mockTheme} variant="theatre" />);
+
+		expect(screen.getByText('No Badge Yet')).toBeInTheDocument();
+		expect(screen.getByText('Level 0 of 11')).toBeInTheDocument();
+		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
+	});
+});

@@ -30,9 +30,6 @@ afterEach(() => {
 });
 
 // Keep Sentry inert; constructing a WebServer should never reach it.
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 
 // The LAN address probe touches the real network; pin it. The address watcher
 // still needs the module's other exports.

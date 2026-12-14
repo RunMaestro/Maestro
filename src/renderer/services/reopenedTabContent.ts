@@ -27,7 +27,11 @@ import { readFilePreviewContent } from '../hooks/tabs/internal/filePreviewTabHel
 import { collectLeafTabRefs, resolveActiveTabRef } from '../utils/panelLayout';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
-import { loadResumableSession } from './resumableSession';
+import {
+	loadResumableSession,
+	matchesNativeSessionBinding,
+	resumeSelectionKey,
+} from './resumableSession';
 
 export type ReopenedTabContentResult = 'loaded' | 'skipped' | 'unavailable' | 'failed';
 
@@ -51,7 +55,12 @@ export function needsReopenedTabContent(session: Session, ref: UnifiedTabRef): b
 	if (ref.type === 'file') {
 		const tab = session.filePreviewTabs?.find((item) => item.id === ref.id);
 		return (
-			!!tab && tab.content === '' && tab.editContent === undefined && !tab.isLoading && !!tab.path
+			!!tab &&
+			tab.content === '' &&
+			tab.editContent === undefined &&
+			!tab.isLoading &&
+			!tab.loadError &&
+			!!tab.path
 		);
 	}
 	return false;
@@ -71,7 +80,10 @@ async function loadAiTranscript(
 	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
 	if (!projectPathForSessions) return 'skipped';
 
+	const binding = tab.nativeSessionBinding;
+	const selectionKey = binding === undefined ? undefined : resumeSelectionKey(session);
 	const resumable = await loadResumableSession({
+		...(binding !== undefined ? { ownerAgentId: sessionId, nativeSessionBinding: binding } : {}),
 		toolType: tab.turnProvider ?? session.toolType,
 		projectRoot: projectPathForSessions,
 		sshRemoteId,
@@ -79,6 +91,17 @@ async function loadAiTranscript(
 		starred: tab.starred,
 		usageStats: tab.usageStats,
 	});
+	const current = findSession(sessionId);
+	if (
+		selectionKey !== undefined &&
+		(!current ||
+			resumeSelectionKey(current) !== selectionKey ||
+			!matchesNativeSessionBinding(
+				current.aiTabs.find((item) => item.id === tabId)?.nativeSessionBinding,
+				binding
+			))
+	)
+		return 'skipped';
 	const messages: LogEntry[] = resumable
 		? resumable.messages
 		: [
@@ -112,7 +135,14 @@ async function loadFileContent(
 	updateFileTab(sessionId, tabId, (current) =>
 		current.content !== '' || current.editContent !== undefined
 			? current
-			: { ...current, content: disk.content, lastModified: disk.lastModified }
+			: {
+					...current,
+					content: disk.content,
+					lastModified: disk.lastModified,
+					contentEvicted: false,
+					isLoading: false,
+					loadError: undefined,
+				}
 	);
 	return 'loaded';
 }

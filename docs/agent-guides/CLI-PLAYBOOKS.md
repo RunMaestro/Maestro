@@ -475,7 +475,6 @@ readGroups(): Group[]
 readSettings(): SettingsStore
 readAgentConfigs(): Record<string, Record<string, unknown>>
 readHistory(projectPath?, sessionId?): HistoryEntry[]
-readHistoryPaginated(options?): PaginatedResult<HistoryEntry>
 addHistoryEntry(entry: HistoryEntry): void
 
 resolveAgentId(partialId: string): string   // throws on ambiguous/not found

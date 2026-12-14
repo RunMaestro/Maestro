@@ -1,61 +1,13 @@
+import './setup-renderer-common';
 import { afterEach, vi } from 'vitest';
-import { CALLER_AUTORUN_ID_ENV_VAR } from '../shared/agentDelegation';
 import { createMockMaestro } from './setup-maestro-mock';
 
 // Lightweight setup for pure-logic renderer tests running in Vitest's `node`
 // environment (no jsdom, no React, no @testing-library/jest-dom). Provides only
 // the minimal browser/Electron bridge shims (`window.maestro`, in-memory
 // `localStorage`/`sessionStorage`, `EventTarget`-backed window events, and
-// platform-independent shortcut formatting / Sentry mocks) that renderer stores,
-// services, and utils read without needing a DOM.
-delete process.env[CALLER_AUTORUN_ID_ENV_VAR];
-
-vi.mock('@sentry/electron/renderer', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-	init: vi.fn(),
-	setTag: vi.fn(),
-	setUser: vi.fn(),
-}));
-
-const SHORTCUT_KEY_MAP: Record<string, string> = {
-	Meta: 'Ctrl',
-	Alt: 'Alt',
-	Shift: 'Shift',
-	Control: 'Ctrl',
-	Ctrl: 'Ctrl',
-	ArrowUp: '↑',
-	ArrowDown: '↓',
-	ArrowLeft: '←',
-	ArrowRight: '→',
-	Backspace: 'Backspace',
-	Delete: 'Delete',
-	Enter: 'Enter',
-	Return: 'Enter',
-	Escape: 'Esc',
-	Tab: 'Tab',
-	Space: 'Space',
-};
-const mockFormatKey = (key: string): string => {
-	if (SHORTCUT_KEY_MAP[key]) return SHORTCUT_KEY_MAP[key];
-	if (key.length === 1) return key.toUpperCase();
-	return key;
-};
-vi.mock('../renderer/utils/shortcutFormatter', () => ({
-	formatKey: vi.fn((key: string) => mockFormatKey(key)),
-	formatShortcutKeys: vi.fn((keys: string[], separator?: string) => {
-		const sep = separator ?? '+';
-		return keys.map(mockFormatKey).join(sep);
-	}),
-	formatMetaKey: vi.fn(() => 'Ctrl'),
-	formatMetaKeyName: vi.fn(() => 'Ctrl'),
-	formatAltKeyName: vi.fn(() => 'Alt'),
-	formatEnterToSend: vi.fn((enterToSend: boolean) => (enterToSend ? 'Enter' : 'Ctrl + Enter')),
-	formatEnterToSendTooltip: vi.fn((enterToSend: boolean) =>
-		enterToSend ? 'Switch to Ctrl+Enter to send' : 'Switch to Enter to send'
-	),
-	isMacOS: vi.fn(() => false),
-}));
+// platform-independent shortcut formatting / Sentry mocks via setup-renderer-common)
+// that renderer stores, services, and utils read without needing a DOM.
 
 class MemoryStorage implements Storage {
 	private store = new Map<string, string>();

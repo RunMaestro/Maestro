@@ -7,14 +7,10 @@
  * lands where `--resume` will look for it.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import path from 'path';
-
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() },
-}));
 
 import {
 	carryProviderSession,

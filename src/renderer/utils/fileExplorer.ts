@@ -945,25 +945,13 @@ export async function loadFileTreeRemoteBatched(
 
 	if (signal?.aborted) throw new FileTreeAbortError();
 
-	let effectiveIgnorePatterns = ignorePatterns;
-	if (honorGitignore) {
-		try {
-			const gitignorePatterns = await fetchRemoteGitignorePatterns(rootPath, sshRemoteId);
-			effectiveIgnorePatterns = [...effectiveIgnorePatterns, ...gitignorePatterns];
-		} catch (error) {
-			if (isExpectedBridgeError(error)) throw error;
-			// .gitignore may not exist or be readable - not an error
-		}
-	}
-
-	if (signal?.aborted) throw new FileTreeAbortError();
-
 	const partial: { maestro?: FileTreeNode[]; rest?: FileTreeNode[] } = {};
 
-	// Phase 1: .maestro subtree (unlimited budget). May fail benignly if the
-	// directory doesn't exist (most projects without Maestro state). The whole
-	// phase is best-effort: a missing or unreadable `.maestro` should not block
-	// the rest of the tree from loading.
+	// Overlap `.maestro` listing with `.gitignore` (and with `rest` immediately
+	// when `!honorGitignore` or as soon as `.gitignore` settles). `.maestro`
+	// always runs with `ignorePatterns: []`, so it never depends on `.gitignore`
+	// and can paint progressively via `onPhase('maestro', partial)` as soon as
+	// it settles.
 	if (onProgress) {
 		onProgress({
 			directoriesScanned: 0,
@@ -971,103 +959,208 @@ export async function loadFileTreeRemoteBatched(
 			currentDirectory: `${rootPath}/.maestro`,
 		});
 	}
+
 	let maestroChildren: FileTreeNode[] = [];
 	let maestroDirsScanned = 0;
 	let maestroFilesFound = 0;
 	let maestroTruncated = false;
-	try {
-		const maestroResult = await window.maestro.fs.listTreeRemote(
-			`${rootPath}/.maestro`,
-			sshRemoteId,
-			{
-				maxDepth,
-				ignorePatterns: [],
-				// Exempt from the user's entry cap, but bounded by default so a `.maestro`
-				// holding thousands of Auto Run documents does not stall automatic scans.
-				// Explicit Load more / Load all overrides lift this ceiling.
-				maxFiles: alwaysVisibleMaxFiles,
+
+	const maestroPromise = (async () => {
+		try {
+			const maestroResult = await window.maestro.fs.listTreeRemote(
+				`${rootPath}/.maestro`,
+				sshRemoteId,
+				{
+					maxDepth,
+					ignorePatterns: [],
+					// Exempt from the user's entry cap, but bounded by default so a `.maestro`
+					// holding thousands of Auto Run documents does not stall automatic scans.
+					// Explicit Load more / Load all overrides lift this ceiling.
+					maxFiles: alwaysVisibleMaxFiles,
+				}
+			);
+			if (signal?.aborted) throw new FileTreeAbortError();
+			maestroChildren = buildTreeFromPaths(maestroResult.directories, maestroResult.files);
+			maestroDirsScanned = maestroResult.directories.length;
+			maestroFilesFound = maestroResult.files.length;
+			maestroTruncated = maestroResult.truncated;
+			partial.maestro = maestroChildren;
+			onPhase?.('maestro', { ...partial });
+		} catch (err) {
+			if (err instanceof FileTreeAbortError || isExpectedBridgeError(err)) throw err;
+			// .maestro missing/unreadable - log and continue with empty subtree
+			logger.debug('[loadFileTreeRemoteBatched] .maestro phase failed:', undefined, err);
+		}
+	})();
+
+	let effectiveIgnorePatterns = ignorePatterns;
+	const restPromise = (async () => {
+		if (honorGitignore) {
+			try {
+				const gitignorePatterns = await fetchRemoteGitignorePatterns(rootPath, sshRemoteId);
+				effectiveIgnorePatterns = [...effectiveIgnorePatterns, ...gitignorePatterns];
+			} catch (error) {
+				if (isExpectedBridgeError(error)) throw error;
+				// .gitignore may not exist or be readable - not an error
 			}
-		);
-		if (signal?.aborted) throw new FileTreeAbortError();
-		maestroChildren = buildTreeFromPaths(maestroResult.directories, maestroResult.files);
-		maestroDirsScanned = maestroResult.directories.length;
-		maestroFilesFound = maestroResult.files.length;
-		maestroTruncated = maestroResult.truncated;
-		partial.maestro = maestroChildren;
-		onPhase?.('maestro', partial);
-	} catch (err) {
-		if (err instanceof FileTreeAbortError || isExpectedBridgeError(err)) throw err;
-		// .maestro missing/unreadable - log and continue with empty subtree
-		logger.debug('[loadFileTreeRemoteBatched] .maestro phase failed:', undefined, err);
-	}
+			if (signal?.aborted) throw new FileTreeAbortError();
+		}
 
-	// Phase 2: rest of tree with .maestro pruned and file cap applied.
-	if (onProgress) {
-		onProgress({
-			directoriesScanned: maestroDirsScanned,
-			filesFound: maestroFilesFound,
-			currentDirectory: rootPath,
+		if (onProgress) {
+			onProgress({
+				directoriesScanned: maestroDirsScanned,
+				filesFound: maestroFilesFound,
+				currentDirectory: rootPath,
+			});
+		}
+
+		const restResult = await window.maestro.fs.listTreeRemote(rootPath, sshRemoteId, {
+			maxDepth,
+			ignorePatterns: effectiveIgnorePatterns,
+			excludePaths: ['.maestro'],
+			maxFiles: maxEntries > 0 && Number.isFinite(maxEntries) ? maxEntries : undefined,
 		});
-	}
-	const restResult = await window.maestro.fs.listTreeRemote(rootPath, sshRemoteId, {
-		maxDepth,
-		ignorePatterns: effectiveIgnorePatterns,
-		excludePaths: ['.maestro'],
-		maxFiles: maxEntries > 0 && Number.isFinite(maxEntries) ? maxEntries : undefined,
-	});
-	if (signal?.aborted) throw new FileTreeAbortError();
+		if (signal?.aborted) throw new FileTreeAbortError();
 
-	const restTree = buildTreeFromPaths(restResult.directories, restResult.files);
-	partial.rest = restTree;
-	onPhase?.('rest', partial);
+		const restTree = buildTreeFromPaths(restResult.directories, restResult.files);
+		partial.rest = restTree;
+		onPhase?.('rest', { ...partial });
+		return { restResult, restTree };
+	})();
+
+	// Await both concurrently; preserve bridge/abort errors cleanly without
+	// leaving an unhandled rejection if one settles after the other rejects.
+	const [maestroSettled, restSettled] = await Promise.allSettled([maestroPromise, restPromise]);
+	if (maestroSettled.status === 'rejected') throw maestroSettled.reason;
+	if (restSettled.status === 'rejected') throw restSettled.reason;
+	const { restResult, restTree } = restSettled.value;
+	if (signal?.aborted) throw new FileTreeAbortError();
 
 	let finalTree = spliceMaestroIntoTree(restTree, maestroChildren);
 
 	// Phase 3: folders the user expanded past the depth cap. `find -maxdepth`
-	// lists such a folder but not its contents, so each gets a one-level listing
-	// of its own. Shallowest first, so a nested expanded folder finds its parent
-	// already filled in.
-	const deepFolders = [...(expandedPaths ?? [])].sort(
-		(a, b) => a.split('/').length - b.split('/').length
-	);
+	// lists such a folder but not its contents, so we restore them one depth
+	// level at a time (shallowest first, so a nested expanded folder finds its
+	// parent already filled in). Multiple folders at the same depth level are
+	// fetched in a single batched SSH call via `listTreeBatchRemote`, with
+	// automatic fallback to per-folder `listTreeRemote` if batching is
+	// unavailable or fails.
+	const deepFoldersByDepth = new Map<number, string[]>();
+	const seenDeep = new Set<string>();
+	for (const relPath of expandedPaths ?? []) {
+		if (!relPath || seenDeep.has(relPath)) continue;
+		seenDeep.add(relPath);
+		const depth = relPath.split('/').length;
+		let bucket = deepFoldersByDepth.get(depth);
+		if (!bucket) {
+			bucket = [];
+			deepFoldersByDepth.set(depth, bucket);
+		}
+		bucket.push(relPath);
+	}
+	const sortedDepths = [...deepFoldersByDepth.keys()].sort((a, b) => a - b);
+
 	let deepListings = 0;
 	let deepDirsScanned = 0;
 	let deepFilesFound = 0;
 	let deepMaestroTruncated = false;
 	let deepRestTruncated = false;
-	for (const relPath of deepFolders) {
-		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
-		if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
-		deepListings++;
-		const inMaestro = relPath === '.maestro' || relPath.startsWith('.maestro/');
+
+	const applyDeepListing = (
+		relPath: string,
+		inMaestro: boolean,
+		listing: { directories: string[]; files: string[]; truncated: boolean }
+	): void => {
+		if (listing.truncated) {
+			if (inMaestro) deepMaestroTruncated = true;
+			else deepRestTruncated = true;
+		}
+		finalTree = withFolderChildren(
+			finalTree,
+			relPath.split('/'),
+			buildTreeFromPaths(listing.directories, listing.files)
+		);
+		deepDirsScanned += listing.directories.length;
+		deepFilesFound += listing.files.length;
+	};
+
+	const buildDeepOptions = (inMaestro: boolean) => ({
+		maxDepth: 1,
+		// `.maestro` is never subject to ignore patterns, at any depth,
+		// and shares the same ceiling as its top-level listing.
+		ignorePatterns: inMaestro ? [] : effectiveIgnorePatterns,
+		maxFiles: inMaestro ? alwaysVisibleMaxFiles : undefined,
+	});
+
+	const listDeepSingle = async (relPath: string, inMaestro: boolean): Promise<void> => {
 		try {
 			const listing = await window.maestro.fs.listTreeRemote(
 				`${rootPath}/${relPath}`,
 				sshRemoteId,
-				{
-					maxDepth: 1,
-					// `.maestro` is never subject to ignore patterns, at any depth,
-					// and shares the same ceiling as its top-level listing.
-					ignorePatterns: inMaestro ? [] : effectiveIgnorePatterns,
-					maxFiles: inMaestro ? alwaysVisibleMaxFiles : undefined,
-				}
+				buildDeepOptions(inMaestro)
 			);
 			if (signal?.aborted) throw new FileTreeAbortError();
-			if (listing.truncated) {
-				if (inMaestro) deepMaestroTruncated = true;
-				else deepRestTruncated = true;
-			}
-			finalTree = withFolderChildren(
-				finalTree,
-				relPath.split('/'),
-				buildTreeFromPaths(listing.directories, listing.files)
-			);
-			deepDirsScanned += listing.directories.length;
-			deepFilesFound += listing.files.length;
+			applyDeepListing(relPath, inMaestro, listing);
 		} catch (err) {
 			if (err instanceof FileTreeAbortError || isExpectedBridgeError(err)) throw err;
 			// Unreadable or since-deleted folder: leave it empty, keep the tree.
 			logger.debug('[loadFileTreeRemoteBatched] expanded folder listing failed:', undefined, err);
+		}
+	};
+
+	for (const depth of sortedDepths) {
+		if (deepListings >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
+		const levelFolders = deepFoldersByDepth.get(depth)!;
+		const eligible: Array<{ relPath: string; inMaestro: boolean }> = [];
+		for (const relPath of levelFolders) {
+			if (deepListings + eligible.length >= MAX_REMOTE_DEEP_FOLDER_LISTINGS) break;
+			if (!isDepthCappedFolder(finalTree, relPath, maxDepth)) continue;
+			eligible.push({
+				relPath,
+				inMaestro: relPath === '.maestro' || relPath.startsWith('.maestro/'),
+			});
+		}
+		if (eligible.length === 0) continue;
+		deepListings += eligible.length;
+
+		const listTreeBatchFn = window.maestro.fs.listTreeBatchRemote;
+		if (eligible.length > 1 && typeof listTreeBatchFn === 'function') {
+			let batchHandled = false;
+			try {
+				const batchEntries = eligible.map(({ relPath, inMaestro }) => ({
+					rootPath: `${rootPath}/${relPath}`,
+					options: buildDeepOptions(inMaestro),
+				}));
+				const batchResults = await listTreeBatchFn(batchEntries, sshRemoteId);
+				if (signal?.aborted) throw new FileTreeAbortError();
+				if (Array.isArray(batchResults) && batchResults.length === eligible.length) {
+					batchHandled = true;
+					for (let i = 0; i < eligible.length; i++) {
+						const item = batchResults[i];
+						if (item?.success && item.data) {
+							applyDeepListing(eligible[i].relPath, eligible[i].inMaestro, item.data);
+						} else {
+							logger.debug(
+								'[loadFileTreeRemoteBatched] batched expanded folder listing failed:',
+								undefined,
+								item?.error
+							);
+						}
+					}
+				}
+			} catch (err) {
+				if (err instanceof FileTreeAbortError || isExpectedBridgeError(err)) throw err;
+				logger.debug(
+					'[loadFileTreeRemoteBatched] batched listing failed, falling back to per-folder:',
+					undefined,
+					err
+				);
+			}
+			if (batchHandled) continue;
+		}
+
+		for (const { relPath, inMaestro } of eligible) {
+			await listDeepSingle(relPath, inMaestro);
 		}
 	}
 

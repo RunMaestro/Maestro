@@ -1257,3 +1257,38 @@ describe('cue-db webhook delivery dedupe', () => {
 		expect(WEBHOOK_DELIVERY_RETENTION_MS).toBe(24 * 60 * 60 * 1000);
 	});
 });
+
+describe('CueDB pragmas, indexes, and prepared statement cache', () => {
+	it('configures WAL tuning pragmas and composite/partial event indexes on init', () => {
+		closeCueDb();
+		vi.clearAllMocks();
+		prepareCalls.length = 0;
+
+		initCueDb(undefined, '/tmp/cue-perf-test.db');
+
+		expect(mockDb.pragma).toHaveBeenCalledWith('journal_mode = WAL');
+		expect(mockDb.pragma).toHaveBeenCalledWith('synchronous = NORMAL');
+		expect(mockDb.pragma).toHaveBeenCalledWith('busy_timeout = 5000');
+		expect(mockDb.pragma).toHaveBeenCalledWith('temp_store = MEMORY');
+		expect(mockDb.pragma).toHaveBeenCalledWith('cache_size = -16000');
+
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_session_created'))).toBe(true);
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_visible_session_created'))).toBe(
+			true
+		);
+		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_running'))).toBe(true);
+	});
+
+	it('reuses cached prepared statements across repeated hot queries on the same DB handle', () => {
+		closeCueDb();
+		initCueDb(undefined, '/tmp/cue-stmt-cache-test.db');
+		prepareCalls.length = 0;
+
+		updateHeartbeat();
+		updateHeartbeat();
+		updateHeartbeat();
+
+		const heartbeatPrepares = prepareCalls.filter((sql) => sql.includes('cue_heartbeat'));
+		expect(heartbeatPrepares).toHaveLength(1);
+	});
+});

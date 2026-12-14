@@ -59,6 +59,8 @@ export interface UseFileReviewOptions {
 	editMode: boolean;
 	setEditMode?: (editMode: boolean) => void;
 	editorRef: React.RefObject<MarkdownEditorHandle | null>;
+	/** Increments when the lazy editor finishes mounting so pending reveals run on cold open. */
+	editorMountCount?: number;
 }
 
 export interface FileReview {
@@ -90,6 +92,7 @@ export function useFileReview({
 	editMode,
 	setEditMode,
 	editorRef,
+	editorMountCount,
 }: UseFileReviewOptions): FileReview {
 	const session = useSessionStore((s) =>
 		sessionId ? s.sessions.find((x) => x.id === sessionId) : undefined
@@ -165,7 +168,7 @@ export function useFileReview({
 	}, [editorRef]);
 	useEffect(() => {
 		if (editMode) revealPendingLine();
-	}, [editMode, editing, revealPendingLine]);
+	}, [editMode, editing, editorMountCount, revealPendingLine]);
 
 	const showInEditor = useCallback(
 		(line: number) => {

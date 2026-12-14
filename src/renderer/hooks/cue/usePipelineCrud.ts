@@ -10,7 +10,7 @@
 import { useCallback } from 'react';
 import type { CuePipelineState, CuePipeline } from '../../../shared/cue-pipeline-types';
 import { getNextPipelineColor } from '../../components/CuePipelineEditor/pipelineColors';
-import { getModalActions } from '../../stores/modalStore';
+import { openConfirmModal } from '../../stores/modalStore';
 
 export interface UsePipelineCrudParams {
 	state: { pipelineState: CuePipelineState };
@@ -89,10 +89,7 @@ export function usePipelineCrud({
 			};
 
 			if (pipeline.nodes.length > 0) {
-				getModalActions().showConfirmation(
-					`Delete pipeline "${pipeline.name}" and its nodes?`,
-					doDelete
-				);
+				openConfirmModal(`Delete pipeline "${pipeline.name}" and its nodes?`, doDelete);
 			} else {
 				doDelete();
 			}

@@ -41,40 +41,52 @@ export function registerLiteConnectionRoutes(
 ): void {
 	const token = CONNECT_PATH.slice(1);
 	const resolveHost = (request: FastifyRequest) => options.getHost(request);
-	const resolveDevice = (request: FastifyRequest) =>
-		resolveHost(request)?.resolveDevice(
-			request.headers[ADMISSION_HEADER],
-			request.headers.host,
-			request.ip,
-			request.raw.socket.localAddress
-		);
-	const admissionStatus = (request: FastifyRequest): 'admitted' | 'unavailable' | 'revoked' => {
+	const toActingUser = (device: { id: string; name: string }) => ({
+		id: 'paired-device:' + device.id,
+		username: 'paired-device',
+		displayName: device.name,
+	});
+	const resolveAdmission = (request: FastifyRequest) => {
 		const host = resolveHost(request);
 		if (!host) {
-			return options.isHostTemporarilyUnavailable?.() ? 'unavailable' : 'revoked';
+			return {
+				status: options.isHostTemporarilyUnavailable?.()
+					? ('unavailable' as const)
+					: ('revoked' as const),
+				device: undefined,
+			};
 		}
-		return host.admissionStatus(
+		return host.resolveAdmission(
 			request.headers[ADMISSION_HEADER],
 			request.headers.host,
 			request.ip,
 			request.raw.socket.localAddress
 		);
 	};
+	const wsAdmission = (request: FastifyRequest) => {
+		const resolved = resolveAdmission(request);
+		return resolved.status === 'admitted' && resolved.device
+			? { status: 'admitted' as const, user: toActingUser(resolved.device) }
+			: resolved.status;
+	};
 	server.register(async (scope) => {
 		scope.addHook('onRequest', async (request, reply) => {
-			bindPairedDeviceAuth(request, () => {
-				const device = resolveDevice(request);
-				return device
-					? {
-							id: 'paired-device:' + device.id,
-							username: 'paired-device',
-							displayName: device.name,
-						}
-					: undefined;
-			});
 			reply.header('cache-control', 'no-store');
-			const status = admissionStatus(request);
-			if (status === 'unavailable') {
+			const resolved = resolveAdmission(request);
+			const initialUser =
+				resolved.status === 'admitted' && resolved.device
+					? toActingUser(resolved.device)
+					: undefined;
+			let initialConsumed = false;
+			bindPairedDeviceAuth(request, () => {
+				if (!initialConsumed) {
+					initialConsumed = true;
+					return initialUser;
+				}
+				const live = resolveAdmission(request);
+				return live.status === 'admitted' && live.device ? toActingUser(live.device) : undefined;
+			});
+			if (resolved.status === 'unavailable') {
 				const isPairedWsUpgrade =
 					request.headers.upgrade?.toLowerCase() === 'websocket' &&
 					request.routeOptions.url === `${CONNECT_PATH}/ws`;
@@ -84,7 +96,7 @@ export function registerLiteConnectionRoutes(
 					message: 'Host private transport is temporarily refreshing. Reconnecting automatically.',
 				});
 			}
-			if (status !== 'admitted')
+			if (resolved.status !== 'admitted')
 				return reply.code(403).send({
 					error: 'device-pairing-required',
 					message:
@@ -125,6 +137,7 @@ export function registerLiteConnectionRoutes(
 				root: iconsDir,
 				prefix: CONNECT_PATH + '/icons/',
 				decorateReply: false,
+				cacheControl: false,
 			});
 		}
 		new StaticRoutes(token, options.webAssetsPath, options.webDesktopPath, token).registerRoutes(
@@ -138,6 +151,6 @@ export function registerLiteConnectionRoutes(
 		new MediaRoutes(token).registerRoutes(scope);
 		new ImageRoutes(token).registerRoutes(scope);
 		new ConcertoRoutes(token).registerRoutes(scope);
-		options.wsRoute.registerRoute(scope, token, admissionStatus);
+		options.wsRoute.registerRoute(scope, token, wsAdmission);
 	});
 }

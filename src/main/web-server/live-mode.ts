@@ -29,6 +29,7 @@ import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { createKeyedWriteQueue } from '../utils/atomic-json-store';
 import { deleteCliServerInfo } from '../../shared/cli-server-discovery';
+import { errorText } from '../../shared/serializeError';
 import type { WebServer } from './WebServer';
 import type { WebServerOptions } from './WebServer';
 import type { SettingsStoreInterface } from '../stores/types';
@@ -89,7 +90,7 @@ function rememberLiveMode(settingsStore: SettingsStoreInterface, port: number): 
 		settingsStore.set(LIVE_MODE_WAS_ON_KEY, true);
 		if (isBindablePort(port)) settingsStore.set(LIVE_LAST_PORT_KEY, port);
 	} catch (err) {
-		logger.warn(`Failed to remember Live Mode state: ${errorMessage(err)}`, 'WebServer');
+		logger.warn(`Failed to remember Live Mode state: ${errorText(err)}`, 'WebServer');
 	}
 }
 
@@ -98,7 +99,7 @@ function forgetLiveMode(settingsStore: SettingsStoreInterface): void {
 	try {
 		settingsStore.set(LIVE_MODE_WAS_ON_KEY, false);
 	} catch (err) {
-		logger.warn(`Failed to clear Live Mode state: ${errorMessage(err)}`, 'WebServer');
+		logger.warn(`Failed to clear Live Mode state: ${errorText(err)}`, 'WebServer');
 	}
 }
 
@@ -147,10 +148,6 @@ export interface LiveModeController {
 	 * the renderer makes that start.
 	 */
 	restorePersistent(): Promise<{ restored: boolean; error?: string }>;
-}
-
-function errorMessage(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 export function createLiveModeController(deps: LiveModeControllerDeps): LiveModeController {
@@ -223,7 +220,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		} catch (error) {
 			// The bodies handle the failures they expect; anything else is a bug.
 			void captureException(error);
-			result = { success: false, error: errorMessage(error) } as T;
+			result = { success: false, error: errorText(error) } as T;
 		}
 		revision += 1;
 		lastError = result.success ? undefined : (result.error ?? 'Live mode switch failed');
@@ -237,7 +234,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				...(status.remoteControlError ? { remoteControlError: status.remoteControlError } : {}),
 			});
 		} catch (error) {
-			logger.warn(`Failed to broadcast Live state: ${errorMessage(error)}`, LOG_CONTEXT);
+			logger.warn(`Failed to broadcast Live state: ${errorText(error)}`, LOG_CONTEXT);
 		}
 		return result;
 	}
@@ -270,10 +267,10 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				// start() would either collide on a custom port or run a second
 				// server in parallel on a random one.
 				logger.error(
-					`Failed to stop existing server before token rotation: ${errorMessage(err)}`,
+					`Failed to stop existing server before token rotation: ${errorText(err)}`,
 					'WebServer'
 				);
-				return { success: false, error: errorMessage(err) };
+				return { success: false, error: errorText(err) };
 			}
 			setWebServer(null);
 			webServer = null;
@@ -321,7 +318,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				try {
 					deps.publishCliDiscovery(port, token);
 				} catch (err) {
-					logger.error(`Failed to write CLI discovery file: ${errorMessage(err)}`, 'WebServer');
+					logger.error(`Failed to write CLI discovery file: ${errorText(err)}`, 'WebServer');
 				}
 				return { success: true, url };
 			}
@@ -331,11 +328,11 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			try {
 				deps.publishCliDiscovery(webServer.getPort(), webServer.getSecurityToken());
 			} catch (err) {
-				logger.error(`Failed to refresh CLI discovery file: ${errorMessage(err)}`, 'WebServer');
+				logger.error(`Failed to refresh CLI discovery file: ${errorText(err)}`, 'WebServer');
 			}
 			return { success: true, url: webServer.getSecureUrl() };
 		} catch (error) {
-			logger.error(`Failed to start web server: ${errorMessage(error)}`, 'WebServer');
+			logger.error(`Failed to start web server: ${errorText(error)}`, 'WebServer');
 			// Never leave a failed, inactive WebServer stored (it blocks the CLI discovery watchdog
 			// and kills direct Lite pairing until app restart). Tear it down and restore loopback CLI.
 			if (webServer && !webServer.isActive()) {
@@ -343,7 +340,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 					await webServer.stop();
 				} catch (cleanupErr) {
 					logger.warn(
-						`Failed to clean up unstarted web server: ${errorMessage(cleanupErr)}`,
+						`Failed to clean up unstarted web server: ${errorText(cleanupErr)}`,
 						LOG_CONTEXT
 					);
 					captureException(cleanupErr, { operation: 'live-mode:cleanup-failed-start' });
@@ -352,14 +349,11 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 					setWebServer(null);
 				}
 				await deps.ensureCliServer().catch((cliErr) => {
-					logger.warn(
-						`Failed to restore loopback CLI server: ${errorMessage(cliErr)}`,
-						LOG_CONTEXT
-					);
+					logger.warn(`Failed to restore loopback CLI server: ${errorText(cliErr)}`, LOG_CONTEXT);
 					captureException(cliErr, { operation: 'live-mode:restore-cli-after-start-failure' });
 				});
 			}
-			return { success: false, error: errorMessage(error) };
+			return { success: false, error: errorText(error) };
 		}
 	}
 
@@ -374,8 +368,8 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 				deleteCliServerInfo();
 				logger.info('Web server stopped and cleaned up', 'WebServer');
 			} catch (error) {
-				logger.error(`Failed to stop web server: ${errorMessage(error)}`, 'WebServer');
-				return { success: false, error: errorMessage(error) };
+				logger.error(`Failed to stop web server: ${errorText(error)}`, 'WebServer');
+				return { success: false, error: errorText(error) };
 			}
 		}
 
@@ -407,11 +401,8 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			setWebServer(null);
 			deleteCliServerInfo();
 		} catch (error) {
-			logger.error(
-				`Failed to stop web server during disableAll: ${errorMessage(error)}`,
-				'WebServer'
-			);
-			return { success: false, count, error: errorMessage(error) };
+			logger.error(`Failed to stop web server during disableAll: ${errorText(error)}`, 'WebServer');
+			return { success: false, count, error: errorText(error) };
 		}
 
 		// Bring the CLI server back up on a fresh port + token, bound to
@@ -433,7 +424,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 					await deps.tunnel.stop();
 				} catch (error) {
 					logger.error(
-						`Failed to stop the tunnel before Live off: ${errorMessage(error)}`,
+						`Failed to stop the tunnel before Live off: ${errorText(error)}`,
 						LOG_CONTEXT
 					);
 				}

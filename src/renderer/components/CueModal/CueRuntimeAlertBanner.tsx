@@ -10,6 +10,8 @@
  * - Tier 2/3 runtime hits open `CueEscalationDrawer` for full blast-radius review.
  * - `role="status"` (`aria-live="polite"`) escalates to `role="alert"`
  *   (`aria-live="assertive"`) when a Tier 3 hit or SusFactor fail-open is active.
+ * - `onDismiss` adds a close control. The owner decides what a dismissal hides
+ *   (see `utils/cueSafetyAttention.ts`); the open items stay on the Safety tab.
  */
 
 import { memo, useMemo, useState } from 'react';
@@ -20,6 +22,7 @@ import {
 	ShieldAlert,
 	SlidersHorizontal,
 	Square,
+	X,
 } from 'lucide-react';
 import type { CuePendingEscalationSummary } from '../../../shared/cue/policy-contracts';
 import type { CueEscalationResolveResult } from '../../../main/cue/policy/cue-policy-runtime';
@@ -30,6 +33,7 @@ import type {
 import type { Theme } from '../../types';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { isCoarsePointer } from '../../utils/touch';
+import { pendingCueEscalations } from '../../utils/cueSafetyAttention';
 
 const CHAIN_RUNS_STEP = 25;
 const MAX_CHAIN_RUNS_OVERRIDE = 250;
@@ -56,6 +60,8 @@ export interface CueRuntimeAlertBannerProps {
 	) => Promise<CueEscalationResolveResult>;
 	onAbortEscalation: (input: CuePolicyAbortEscalationInput) => Promise<CueEscalationResolveResult>;
 	onSwitchFailClosed?: () => void | Promise<void>;
+	/** Hide the banner. Omit to render it without a close control. */
+	onDismiss?: () => void;
 	/** Test/caller override for `isWebDesktop()`. */
 	webDesktopOverride?: boolean;
 }
@@ -68,6 +74,7 @@ function CueRuntimeAlertBannerInner({
 	onApproveEscalation,
 	onAbortEscalation,
 	onSwitchFailClosed,
+	onDismiss,
 	webDesktopOverride,
 }: CueRuntimeAlertBannerProps) {
 	const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -76,14 +83,7 @@ function CueRuntimeAlertBannerInner({
 	const webDesktop = webDesktopOverride ?? isWebDesktop();
 	const coarse = isCoarsePointer();
 
-	const pending = useMemo(() => {
-		return [...escalations]
-			.filter((e) => e.status === 'pending')
-			.sort((a, b) => {
-				if (b.tier !== a.tier) return b.tier - a.tier;
-				return b.createdAt - a.createdAt;
-			});
-	}, [escalations]);
+	const pending = useMemo(() => pendingCueEscalations(escalations), [escalations]);
 
 	if (pending.length === 0 && !susFactorFailOpen) {
 		return null;
@@ -188,189 +188,205 @@ function CueRuntimeAlertBannerInner({
 		<div
 			role={isAssertive ? 'alert' : 'status'}
 			aria-live={isAssertive ? 'assertive' : 'polite'}
-			className="shrink-0 border-b px-5 py-2.5 space-y-2"
+			className="shrink-0 border-b px-5 py-2.5 flex items-start gap-3"
 			style={{
 				backgroundColor: `${accentColor}12`,
 				borderColor: `${accentColor}50`,
 			}}
 			data-testid="cue-runtime-alert-banner"
 		>
-			{primary && (
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div className="flex items-start gap-2 min-w-0 flex-1">
-						{primary.tier === 3 ? (
-							<AlertOctagon
-								className="w-4 h-4 shrink-0 mt-0.5"
-								style={{ color: theme.colors.error }}
-								aria-hidden="true"
-							/>
-						) : primary.tier === 2 ? (
-							<ShieldAlert
-								className="w-4 h-4 shrink-0 mt-0.5"
-								style={{ color: theme.colors.warning }}
-								aria-hidden="true"
-							/>
-						) : (
-							<SlidersHorizontal
-								className="w-4 h-4 shrink-0 mt-0.5"
-								style={{ color: theme.colors.warning }}
-								aria-hidden="true"
-							/>
-						)}
-						<div className="min-w-0 text-xs">
-							<div className="flex flex-wrap items-center gap-1.5">
-								<span
-									className="font-bold uppercase tracking-wide text-2xs px-1.5 py-0.5 rounded"
-									style={{
-										backgroundColor: `${accentColor}20`,
-										color: accentColor,
-									}}
-								>
-									BOUNDARY HIT
-								</span>
-								<span className="font-semibold" style={{ color: theme.colors.textMain }}>
-									&ldquo;{primary.subscriptionName}&rdquo; paused:
-								</span>
-								<span className="truncate" style={{ color: theme.colors.textMain }}>
-									{primary.violation.message}
-								</span>
-							</div>
-							{secondary && (
-								<div className="mt-0.5 text-2xs" style={{ color: theme.colors.textDim }}>
-									+{remainingCount} more: &ldquo;{secondary.subscriptionName}&rdquo; (
-									{secondary.policyId})
-								</div>
+			<div className="min-w-0 flex-1 space-y-2">
+				{primary && (
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="flex items-start gap-2 min-w-0 flex-1">
+							{primary.tier === 3 ? (
+								<AlertOctagon
+									className="w-4 h-4 shrink-0 mt-0.5"
+									style={{ color: theme.colors.error }}
+									aria-hidden="true"
+								/>
+							) : primary.tier === 2 ? (
+								<ShieldAlert
+									className="w-4 h-4 shrink-0 mt-0.5"
+									style={{ color: theme.colors.warning }}
+									aria-hidden="true"
+								/>
+							) : (
+								<SlidersHorizontal
+									className="w-4 h-4 shrink-0 mt-0.5"
+									style={{ color: theme.colors.warning }}
+									aria-hidden="true"
+								/>
 							)}
-						</div>
-					</div>
-
-					<div className="flex flex-wrap items-center gap-1.5 shrink-0">
-						{/* Single-click Tier 1 chain flex (zero modal) */}
-						{firstTier1Chain && (
-							<button
-								type="button"
-								disabled={busyKey !== null}
-								onClick={() => void handleAllowChainPlus25(firstTier1Chain)}
-								aria-label={`Allow +${CHAIN_RUNS_STEP} runs for ${firstTier1Chain.subscriptionName}`}
-								title={`Allow +${CHAIN_RUNS_STEP} more chain runs for "${firstTier1Chain.subscriptionName}"`}
-								className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer`}
-								style={{
-									backgroundColor: theme.colors.accent,
-									borderColor: theme.colors.accent,
-									color: theme.colors.accentForeground,
-									fontVariantNumeric: 'tabular-nums',
-								}}
-								data-testid="banner-allow-plus-25"
-							>
-								{busyKey === `allow:${firstTier1Chain.escalationId}` && (
-									<Loader2 className="w-3 h-3 animate-spin" />
+							<div className="min-w-0 text-xs">
+								<div className="flex flex-wrap items-center gap-1.5">
+									<span
+										className="font-bold uppercase tracking-wide text-2xs px-1.5 py-0.5 rounded"
+										style={{
+											backgroundColor: `${accentColor}20`,
+											color: accentColor,
+										}}
+									>
+										BOUNDARY HIT
+									</span>
+									<span className="font-semibold" style={{ color: theme.colors.textMain }}>
+										&ldquo;{primary.subscriptionName}&rdquo; paused:
+									</span>
+									<span className="truncate" style={{ color: theme.colors.textMain }}>
+										{primary.violation.message}
+									</span>
+								</div>
+								{secondary && (
+									<div className="mt-0.5 text-2xs" style={{ color: theme.colors.textDim }}>
+										+{remainingCount} more: &ldquo;{secondary.subscriptionName}&rdquo; (
+										{secondary.policyId})
+									</div>
 								)}
-								{firstTier1Chain.escalationId === primary.escalationId
-									? `Allow +${CHAIN_RUNS_STEP}`
-									: `Allow +${CHAIN_RUNS_STEP} (${firstTier1Chain.subscriptionName})`}
-							</button>
-						)}
+							</div>
+						</div>
 
-						{/* Single Tier 1 stop OR multi-escalation inspect + stop all */}
-						{pending.length === 1 && primary.tier === 1 ? (
-							<button
-								type="button"
-								disabled={busyKey !== null}
-								onClick={() => void handleAbortOne(primary)}
-								className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer`}
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-								data-testid="banner-stop-chain"
-							>
-								<Square className="w-3 h-3" aria-hidden="true" />
-								Stop Chain
-							</button>
-						) : (
-							<>
+						<div className="flex flex-wrap items-center gap-1.5 shrink-0">
+							{/* Single-click Tier 1 chain flex (zero modal) */}
+							{firstTier1Chain && (
 								<button
 									type="button"
 									disabled={busyKey !== null}
-									onClick={() => onInspectEscalations(primary.escalationId)}
+									onClick={() => void handleAllowChainPlus25(firstTier1Chain)}
+									aria-label={`Allow +${CHAIN_RUNS_STEP} runs for ${firstTier1Chain.subscriptionName}`}
+									title={`Allow +${CHAIN_RUNS_STEP} more chain runs for "${firstTier1Chain.subscriptionName}"`}
 									className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer`}
 									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: accentColor,
-										color: accentColor,
+										backgroundColor: theme.colors.accent,
+										borderColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+										fontVariantNumeric: 'tabular-nums',
 									}}
-									data-testid="banner-inspect-escalations"
+									data-testid="banner-allow-plus-25"
 								>
-									Inspect &amp; Decide ({pending.length})
+									{busyKey === `allow:${firstTier1Chain.escalationId}` && (
+										<Loader2 className="w-3 h-3 animate-spin" />
+									)}
+									{firstTier1Chain.escalationId === primary.escalationId
+										? `Allow +${CHAIN_RUNS_STEP}`
+										: `Allow +${CHAIN_RUNS_STEP} (${firstTier1Chain.subscriptionName})`}
 								</button>
+							)}
+
+							{/* Single Tier 1 stop OR multi-escalation inspect + stop all */}
+							{pending.length === 1 && primary.tier === 1 ? (
 								<button
 									type="button"
 									disabled={busyKey !== null}
-									onClick={() => void handleStopAll()}
+									onClick={() => void handleAbortOne(primary)}
 									className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer`}
 									style={{
 										backgroundColor: theme.colors.bgMain,
 										borderColor: theme.colors.border,
-										color: theme.colors.textDim,
+										color: theme.colors.textMain,
 									}}
-									data-testid="banner-stop-all-paused"
+									data-testid="banner-stop-chain"
 								>
-									Stop All Paused
+									<Square className="w-3 h-3" aria-hidden="true" />
+									Stop Chain
 								</button>
-							</>
+							) : (
+								<>
+									<button
+										type="button"
+										disabled={busyKey !== null}
+										onClick={() => onInspectEscalations(primary.escalationId)}
+										className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer`}
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: accentColor,
+											color: accentColor,
+										}}
+										data-testid="banner-inspect-escalations"
+									>
+										Inspect &amp; Decide ({pending.length})
+									</button>
+									<button
+										type="button"
+										disabled={busyKey !== null}
+										onClick={() => void handleStopAll()}
+										className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer`}
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: theme.colors.border,
+											color: theme.colors.textDim,
+										}}
+										data-testid="banner-stop-all-paused"
+									>
+										Stop All Paused
+									</button>
+								</>
+							)}
+						</div>
+					</div>
+				)}
+
+				{susFactorFailOpen && (
+					<div
+						className="flex flex-wrap items-center justify-between gap-2 text-xs"
+						data-testid="banner-susfactor-fail-open"
+					>
+						<div className="flex items-center gap-2 min-w-0">
+							<AlertTriangle
+								className="w-4 h-4 shrink-0"
+								style={{ color: theme.colors.error }}
+								aria-hidden="true"
+							/>
+							<span className="font-semibold" style={{ color: theme.colors.error }}>
+								SusFactor Fail-Open Active:
+							</span>
+							<span style={{ color: theme.colors.textMain }}>
+								External triggers proceed unscreened when the prompt-injection detector gives no
+								verdict.
+							</span>
+						</div>
+						{onSwitchFailClosed && (
+							<button
+								type="button"
+								disabled={busyKey !== null || webDesktop}
+								onClick={() => void handleSwitchFailClosed()}
+								className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0`}
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: `${theme.colors.error}60`,
+									color: theme.colors.error,
+								}}
+								title={
+									webDesktop
+										? 'Grant on Desktop or via local maestro-cli'
+										: 'Switch preset to Balanced (escalate/fail-closed)'
+								}
+								data-testid="banner-switch-fail-closed"
+							>
+								{busyKey === 'fail-closed' && <Loader2 className="w-3 h-3 animate-spin" />}
+								Switch to Fail-Closed
+							</button>
 						)}
 					</div>
-				</div>
-			)}
+				)}
 
-			{susFactorFailOpen && (
-				<div
-					className="flex flex-wrap items-center justify-between gap-2 text-xs"
-					data-testid="banner-susfactor-fail-open"
-				>
-					<div className="flex items-center gap-2 min-w-0">
-						<AlertTriangle
-							className="w-4 h-4 shrink-0"
-							style={{ color: theme.colors.error }}
-							aria-hidden="true"
-						/>
-						<span className="font-semibold" style={{ color: theme.colors.error }}>
-							SusFactor Fail-Open Active:
-						</span>
-						<span style={{ color: theme.colors.textMain }}>
-							External triggers proceed unscreened if the prompt-injection detector is unreachable.
-						</span>
+				{actionError && (
+					<div className="text-xs font-medium" style={{ color: theme.colors.error }} role="alert">
+						{actionError}
 					</div>
-					{onSwitchFailClosed && (
-						<button
-							type="button"
-							disabled={busyKey !== null || webDesktop}
-							onClick={() => void handleSwitchFailClosed()}
-							className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer shrink-0`}
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: `${theme.colors.error}60`,
-								color: theme.colors.error,
-							}}
-							title={
-								webDesktop
-									? 'Grant on Desktop or via local maestro-cli'
-									: 'Switch preset to Balanced (escalate/fail-closed)'
-							}
-							data-testid="banner-switch-fail-closed"
-						>
-							{busyKey === 'fail-closed' && <Loader2 className="w-3 h-3 animate-spin" />}
-							Switch to Fail-Closed
-						</button>
-					)}
-				</div>
-			)}
-
-			{actionError && (
-				<div className="text-xs font-medium" style={{ color: theme.colors.error }} role="alert">
-					{actionError}
-				</div>
+				)}
+			</div>
+			{onDismiss && (
+				<button
+					type="button"
+					onClick={onDismiss}
+					className={`shrink-0 rounded p-1 transition-colors hover:bg-white/10 cursor-pointer ${coarse ? 'min-h-[44px] min-w-[44px] flex items-center justify-center' : ''}`}
+					style={{ color: theme.colors.textDim }}
+					aria-label="Dismiss safety banner"
+					title="Dismiss. Open items stay on the Safety tab."
+					data-testid="banner-dismiss"
+				>
+					<X className="w-3.5 h-3.5" aria-hidden="true" />
+				</button>
 			)}
 		</div>
 	);

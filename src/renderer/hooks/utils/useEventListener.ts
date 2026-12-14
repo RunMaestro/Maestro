@@ -14,12 +14,10 @@ import { useEffect, useRef } from 'react';
 export interface UseEventListenerOptions {
 	/**
 	 * The EventTarget to attach the listener to. Defaults to `window`.
-	 * Pass `document` for click-outside / global keyboard handlers, or an
-	 * `HTMLElement` (typically from a ref) for element-scoped listeners.
-	 * Pass `null` to skip subscription (useful for ref-based targets that
-	 * may be initially null).
+	 * Pass `document`, an `HTMLElement`, `window.visualViewport`, `MediaQueryList`,
+	 * or any `EventTarget`. Pass `null` to skip subscription.
 	 */
-	target?: Window | Document | HTMLElement | null;
+	target?: EventTarget | null;
 	/**
 	 * When `false`, the listener is not attached. Toggling between `true` and
 	 * `false` re-attaches / detaches the listener cleanly. Defaults to `true`.

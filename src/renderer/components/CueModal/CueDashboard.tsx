@@ -17,6 +17,7 @@ import { isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { SessionsTable } from './SessionsTable';
 import { ActiveRunsList } from './ActiveRunsList';
 import { CueDashboardStats } from './CueDashboardStats';
+import { CueStatusBanner } from './shared';
 
 export interface CueDashboardProps {
 	theme: Theme;
@@ -148,24 +149,22 @@ export function CueDashboard({
 	return (
 		<>
 			{(error || graphError) && (
-				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						border: `1px solid ${theme.colors.error}40`,
-						color: theme.colors.error,
-					}}
+				<CueStatusBanner
+					theme={theme}
+					tone="error"
+					icon={<AlertTriangle className="w-3.5 h-3.5" />}
+					action={
+						<button
+							onClick={onRetry}
+							className="px-2 py-0.5 rounded text-xs hover:opacity-80"
+							style={{ color: theme.colors.textMain }}
+						>
+							Retry
+						</button>
+					}
 				>
-					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-					<span className="flex-1">{error || graphError}</span>
-					<button
-						onClick={onRetry}
-						className="px-2 py-0.5 rounded text-xs hover:opacity-80"
-						style={{ color: theme.colors.textMain }}
-					>
-						Retry
-					</button>
-				</div>
+					{error || graphError}
+				</CueStatusBanner>
 			)}
 
 			{/* Cue is on, but another Maestro process owns the engine. Without this
@@ -173,22 +172,16 @@ export function CueDashboard({
 			    reason given. Not an error - this app takes over on its own once the
 			    other one quits, so it reads as a warning. */}
 			{leaseBlockedReason && (
-				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs"
-					style={{
-						backgroundColor: `${theme.colors.warning}15`,
-						border: `1px solid ${theme.colors.warning}40`,
-						color: theme.colors.warning,
-					}}
-					data-testid="cue-lease-blocked-notice"
+				<CueStatusBanner
+					theme={theme}
+					tone="warning"
+					icon={<AlertTriangle className="w-3.5 h-3.5" />}
+					testId="cue-lease-blocked-notice"
 				>
-					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-					<span className="flex-1">
-						{isUnreadableLeaseReason(leaseBlockedReason)
-							? leaseBlockedReason
-							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
-					</span>
-				</div>
+					{isUnreadableLeaseReason(leaseBlockedReason)
+						? leaseBlockedReason
+						: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
+				</CueStatusBanner>
 			)}
 
 			{/* Top-row stats */}

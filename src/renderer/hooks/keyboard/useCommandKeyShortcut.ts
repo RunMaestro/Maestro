@@ -1,4 +1,5 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import type { RefObject } from 'react';
+import { useEventListener } from '../utils/useEventListener';
 
 export interface CommandKeyShortcutOptions {
 	/** Optional container ref; when set, the shortcut only fires while focus/target is inside it. */
@@ -34,24 +35,19 @@ export function useCommandKeyShortcut(
 	enabled: boolean,
 	options?: CommandKeyShortcutOptions
 ): void {
-	const handlerRef = useRef(handler);
-	handlerRef.current = handler;
+	const target = key.toLowerCase();
 	const scopeRef = options?.scopeRef;
-	const scopeRefRef = useRef(scopeRef);
-	scopeRefRef.current = scopeRef;
 
-	useEffect(() => {
-		if (!enabled) return;
-
-		const target = key.toLowerCase();
-		const onKeyDown = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			const modifier = e.metaKey || e.ctrlKey;
 			if (!modifier || e.shiftKey || e.altKey) return;
 			if (e.key.toLowerCase() !== target) return;
 
-			const activeScopeRef = scopeRefRef.current;
-			if (activeScopeRef) {
-				const scopeEl = activeScopeRef.current;
+			if (scopeRef) {
+				const scopeEl = scopeRef.current;
 				if (!scopeEl) return;
 				const focusTarget = e.target instanceof Element ? e.target : document.activeElement;
 				if (!(focusTarget instanceof Node) || !scopeEl.contains(focusTarget)) return;
@@ -59,10 +55,8 @@ export function useCommandKeyShortcut(
 
 			e.preventDefault();
 			e.stopPropagation();
-			handlerRef.current();
-		};
-
-		window.addEventListener('keydown', onKeyDown, true);
-		return () => window.removeEventListener('keydown', onKeyDown, true);
-	}, [key, enabled]);
+			handler();
+		},
+		{ enabled, capture: true }
+	);
 }

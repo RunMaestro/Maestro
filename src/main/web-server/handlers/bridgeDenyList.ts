@@ -19,16 +19,17 @@ const METHODS: Record<string, string> = {
 	browser: 'clearSessionData createTab relayAction relayClose relayFrame relayInput relayOpen',
 	campaign: 'list record show',
 	claude:
-		'deleteMessagePair getAllNamedSessions getCommands getGlobalStats getProjectStats getSessionOrigins getSessionTimestamps getSkills listSessions listSessionsPaginated readSessionMessages registerSessionOrigin searchSessions updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
+		'getCommands getProjectStats getSessionOrigins getSkills registerSessionOrigin updateSessionContextUsage updateSessionName updateSessionStarred usage:refresh-all',
 	cli: 'getActivity',
 	codex: 'usage:refresh-all',
 	'concerto-html': 'release restore',
-	context:
-		'cancelGrooming cleanupGroomingSession createGroomingSession getStoredSession groomContext sendGroomingPrompt',
+	context: 'cancelGrooming getStoredSession groomContext',
 	contextTimeline: 'clearCaptures getCaptures',
 	coworking: 'getInstallStatus removeSession',
 	'cross-agent': 'cancel send',
 	'cue-stats': 'get-aggregation get-historical-conductor-credit',
+	// A browser client closes and raises the curtains with every other window.
+	curtains: 'getState setClosed toggle',
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a
 	// browser reporting its own visibility paused the host's scanners on every
 	// phone lock.
@@ -49,8 +50,8 @@ const METHODS: Record<string, string> = {
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
-	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
-	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree runCommand scanWorktreeDirectory show showFile status switch tags unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
+	fs: 'cancelReadFile compressFolder copyPath countItems delete deleteMany directoryInfo directorySize downloadRemoteFile fetchImageAsBase64 homeDir listTreeBatchRemote listTreeRemote mkdir readDir readDirTree readFile rename stat writeFile writeImageFile',
+	git: 'branch branches cancelCommand checkGhCli checkoutBranch commitAll commitCount createGist createPR diff getDefaultBranch getRepoRoot graph info init isRepo listWorktrees log numstat remote removeWorktree revert reviewDiff runCommand scanWorktreeDirectory show showFile stage status statusSummaryBatch switch tags unstage unwatchWorktreeDirectory watchWorktreeDirectory worktreeCheckout worktreeInfo worktreeRunSetup worktreeSetup',
 	groupChat:
 		'addHistoryEntry addParticipant appendMessage archive clearHistory create delete deleteHistoryEntry getHistory getHistoryFilePath getImages getMessages getModeratorSessionId getQueue list load queueAdd queueEdit queueRemove queueReorder queueResume queueSteer removeParticipant rename reportAutoRunComplete resetParticipantContext saveImage sendToModerator sendToParticipant startModerator steerNew stopAll stopModerator submitMessage update',
 	groups: 'getAll setAll',
@@ -61,7 +62,6 @@ const METHODS: Record<string, string> = {
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',
 	leaderboard: 'get getInstallationId getLongestRuns',
-	live: 'getLiveSessions getStatus',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
@@ -69,6 +69,8 @@ const METHODS: Record<string, string> = {
 	memory: 'create delete getPath list orphans read search write',
 	// Main owns the inbox; a browser marks read or clears through the same delta.
 	notification: 'changeHistory',
+	ompWorkbench:
+		'cancelJob cancelSubagent checkDeletePath closeWarmSession getBranchPr getConfig getSessionSyncState getSessionTree getSnapshot listRecentSessions listScratchpadFolders preloadCommands readRecentTranscript refreshExternalSession sendRpc',
 	openspec: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	parquet: 'close export open query',
 	permission: 'respond',
@@ -111,10 +113,11 @@ const EVENTS: Record<string, string> = {
 	agents: 'snapshot-updated',
 	app: 'systemResume',
 	autorun: 'delegation fileChanged statusChanged',
-	claude: 'globalStatsUpdate projectStatsUpdate',
+	claude: 'projectStatsUpdate',
 	cli: 'activityChange',
 	'cross-agent': 'chunk',
 	cue: 'activityUpdate',
+	curtains: 'changed',
 	cuePolicy: 'escalationOpened escalationResolved',
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
@@ -123,12 +126,14 @@ const EVENTS: Record<string, string> = {
 	groupChat:
 		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',
 	history: 'entryAdded externalChange',
+	logger: 'levelChanged',
 	marketplace: 'manifestChanged',
 	notification: 'commandCompleted historyChanged',
+	'omp-workbench': 'event',
 	parquet: 'fetchProgress',
 	plugins: 'changed groupings-changed',
 	process:
-		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity permission-request session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
+		'call-usage claude-mode-resolved command-exit data exit harness-interaction-request harness-interaction-settled headlessActivity model-reported permission-request session-id slash-commands ssh-remote stderr thinking-chunk tool-execution usage user-input',
 	// Display-only remote pushes, not owner command/reply listeners. Movement
 	// is mirrored intentionally so host-created Concerto panels remain visible.
 	remote:
@@ -191,16 +196,54 @@ export function isRemoteSettingWritable(key: unknown): key is string {
 }
 
 export function sanitizeRemoteConfiguration(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(sanitizeRemoteConfiguration);
+	if (Array.isArray(value)) {
+		let copy: unknown[] | undefined;
+		for (let i = 0; i < value.length; i++) {
+			const item = value[i];
+			const sanitized = sanitizeRemoteConfiguration(item);
+			if (copy) {
+				copy[i] = sanitized;
+			} else if (!Object.is(sanitized, item)) {
+				copy = value.slice(0, i);
+				copy.push(sanitized);
+			}
+		}
+		return copy ?? value;
+	}
 	if (!value || typeof value !== 'object') return value;
-	return Object.fromEntries(
-		Object.entries(value)
-			.filter(([key]) => !isRemoteSecretField(key))
-			.map(([key, child]) => [key, sanitizeRemoteConfiguration(child)])
-	);
+	const record = value as Record<string, unknown>;
+	const keys = Object.keys(record);
+	let copy: Record<string, unknown> | undefined;
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		if (isRemoteSecretField(key)) {
+			if (!copy) {
+				copy = {};
+				for (let j = 0; j < i; j++) {
+					const prevKey = keys[j];
+					copy[prevKey] = record[prevKey];
+				}
+			}
+			continue;
+		}
+		const child = record[key];
+		const sanitized = sanitizeRemoteConfiguration(child);
+		if (copy) {
+			copy[key] = sanitized;
+		} else if (!Object.is(sanitized, child)) {
+			copy = {};
+			for (let j = 0; j < i; j++) {
+				const prevKey = keys[j];
+				copy[prevKey] = record[prevKey];
+			}
+			copy[key] = sanitized;
+		}
+	}
+	return copy ?? value;
 }
 
 export function sanitizeRemoteResult(channel: string, result: unknown): unknown {
+	if (channel === 'sessions:getDeferredContent') return result;
 	if (channel === 'agents:getCustomEnvVars') return null;
 	if (channel === 'agents:getAllCustomEnvVars') return {};
 	if (channel === 'settings:getAll' && result && typeof result === 'object') {

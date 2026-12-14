@@ -268,19 +268,16 @@ class AcceptanceFixture {
 		};
 		boundary.request = (message, resultType) => this.request(message, resultType);
 		// Capture real session callbacks; never recreate their census/cursors.
-		const server = new Proxy(
-			{},
-			{
-				get: (_target, key: string) => (callback: unknown) => {
-					if (key === 'setListDesktopSessionsCallback')
-						this.callbacks.listDesktopSessions =
-							callback as MessageHandlerCallbacks['listDesktopSessions'];
-					if (key === 'setGetSessionHistoryCallback')
-						this.callbacks.getSessionHistory =
-							callback as MessageHandlerCallbacks['getSessionHistory'];
-				},
-			}
-		) as WebServer;
+		const server = {
+			registerCallbacks: (partial: Record<string, unknown>) => {
+				if (partial.listDesktopSessions)
+					this.callbacks.listDesktopSessions =
+						partial.listDesktopSessions as MessageHandlerCallbacks['listDesktopSessions'];
+				if (partial.getSessionHistory)
+					this.callbacks.getSessionHistory =
+						partial.getSessionHistory as MessageHandlerCallbacks['getSessionHistory'];
+			},
+		} as unknown as WebServer;
 		registerSessionCallbacks(server, {
 			settingsStore: this.settingsStore,
 			sessionsStore: this.sessionsStore,

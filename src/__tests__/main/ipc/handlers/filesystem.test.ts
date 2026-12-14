@@ -1,27 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	isParquetPreviewMarker,
 	parseParquetPreviewMarker,
 } from '../../../../shared/parquet/preview';
 import { isSqlitePreviewMarker, parseSqlitePreviewMarker } from '../../../../shared/sqlite/preview';
 
-// Track registered handlers
-const registeredHandlers = new Map<string, Function>();
-// Track fire-and-forget `ipcMain.on` listeners (e.g. fs:startDragOut)
-const registeredListeners = new Map<string, Function>();
-
-// Mock ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: Function) => {
-			registeredHandlers.set(channel, handler);
-		}),
-		on: vi.fn((channel: string, handler: Function) => {
-			registeredListeners.set(channel, handler);
-		}),
-	},
-}));
+// Mock electron
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // The write-back watcher of a remote copy: each test fires its events by hand.
 const chokidarWatchers: Array<{ path: string; handlers: Map<string, Function>; close: Function }> =
@@ -92,15 +81,20 @@ vi.mock('../../../../main/utils/directory-size', async (importOriginal) => {
 	};
 });
 
-// Mock archiver - the compress handler only needs pipe/directory/finalize.
+// Mock zip-archive so local compress tests don't depend on archiver stream internals
 const archiveMock = {
 	on: vi.fn(),
 	pipe: vi.fn(),
 	directory: vi.fn(),
 	finalize: vi.fn().mockResolvedValue(undefined),
 };
-vi.mock('archiver', () => ({
-	default: vi.fn(() => archiveMock),
+vi.mock('../../../../main/utils/zip-archive', () => ({
+	writeZipArchive: vi.fn(
+		async (_destPath: string, populate: (archive: typeof archiveMock) => void) => {
+			populate(archiveMock);
+			return { sizeBytes: 128 };
+		}
+	),
 }));
 
 // Mock os module
@@ -126,16 +120,6 @@ vi.mock('fs/promises', () => ({
 	},
 }));
 
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		warn: vi.fn(),
-		error: vi.fn(),
-		info: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock remote-fs utilities
 vi.mock('../../../../main/utils/remote-fs', () => ({
 	readDirRemote: vi.fn(),
@@ -148,13 +132,17 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	deleteManyRemote: vi.fn(),
 	countItemsRemote: vi.fn(),
 	compressFolderRemote: vi.fn(),
+	compressFolderUniqueRemote: vi.fn(),
 	writeFileRemote: vi.fn(),
 	replaceFileRemoteIfUnchanged: vi.fn(),
 	sha256FileRemote: vi.fn(),
 	existsRemote: vi.fn(),
 	readBinaryFileRemoteAsBase64: vi.fn(),
 	listTreeRemote: vi.fn(),
+	listTreeBatchRemote: vi.fn(),
 	treeTotalsRemote: vi.fn(),
+	uploadDirTarRemote: vi.fn(),
+	downloadDirTarRemote: vi.fn(),
 }));
 
 // The header sniff reads real bytes off disk; each test decides the verdict.
@@ -183,8 +171,11 @@ import fs from 'fs/promises';
 import { getSshRemoteById } from '../../../../main/stores';
 import {
 	listTreeRemote,
+	listTreeBatchRemote,
 	readBinaryFileRemoteAsBase64,
 	treeTotalsRemote,
+	uploadDirTarRemote,
+	downloadDirTarRemote,
 } from '../../../../main/utils/remote-fs';
 import { isSqliteDatabaseFile } from '../../../../main/sqlite/sqlite-detect';
 import {
@@ -201,7 +192,7 @@ import {
 	replaceFileRemoteIfUnchanged,
 	sha256FileRemote,
 	existsRemote,
-	compressFolderRemote,
+	compressFolderUniqueRemote,
 } from '../../../../main/utils/remote-fs';
 import mockFsSync, { existsSync } from 'fs';
 import path from 'path';
@@ -220,10 +211,15 @@ function expectTempDownloadPath(actual: string, name: string): void {
 }
 
 describe('filesystem handlers', () => {
+	const ipc = createIpcMainHarness(ipcMain);
+	const registeredHandlers = ipc.handlers;
+	const registeredListeners = ipc.listeners;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
-		registeredListeners.clear();
+		ipc.clear();
+		vi.mocked(downloadDirTarRemote).mockResolvedValue({ success: false, fallback: true });
+		vi.mocked(uploadDirTarRemote).mockResolvedValue({ success: false, fallback: true });
 		registerFilesystemHandlers();
 	});
 
@@ -490,6 +486,13 @@ describe('filesystem handlers', () => {
 				success: true,
 				data: Buffer.from(`bytes of ${remotePath}`).toString('base64'),
 			}));
+			// Default existing per-file download tests to the fallback path; dedicated
+			// tests below exercise the streaming tar fast path and security refusals.
+			vi.mocked(downloadDirTarRemote).mockResolvedValue({
+				success: false,
+				fallback: true,
+				error: 'tar unavailable in per-file test',
+			});
 		});
 
 		afterEach(() => {
@@ -844,6 +847,189 @@ describe('filesystem handlers', () => {
 			expect(fs.mkdir).not.toHaveBeenCalled();
 			expect(fs.writeFile).not.toHaveBeenCalled();
 		});
+
+		it('uses streaming tar fast path in one SSH pipe without per-file base64 reads and passes expectedFiles manifest', async () => {
+			vi.mocked(listTreeRemote).mockResolvedValue({
+				success: true,
+				data: { directories: ['lib'], files: ['a.ts', 'lib/b.ts'], truncated: false },
+			});
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
+				success: true,
+				fileCount: 2,
+				extractedFiles: ['a.ts', 'lib/b.ts'],
+			});
+
+			const handler = registeredHandlers.get('fs:downloadRemoteFolder')!;
+			const result = await handler({}, '/work/src', 'r1');
+
+			expect(result.fileCount).toBe(2);
+			expect(downloadDirTarRemote).toHaveBeenCalledTimes(1);
+			expect(downloadDirTarRemote).toHaveBeenCalledWith(
+				'/work/src',
+				expect.any(String),
+				{ id: 'r1' },
+				expect.objectContaining({
+					expectedFiles: new Set(['a.ts', 'lib/b.ts']),
+				})
+			);
+			expect(readBinaryFileRemoteAsBase64).not.toHaveBeenCalled();
+		});
+
+		it('does not replace the existing local directory when the tar archive is missing a listed file or has an unexpected file', async () => {
+			vi.mocked(listTreeRemote).mockResolvedValue({
+				success: true,
+				data: { directories: ['lib'], files: ['a.ts', 'lib/b.ts'], truncated: false },
+			});
+			const handler = registeredHandlers.get('fs:downloadRemoteFolder')!;
+
+			// Case 1: tar extractor detects missing/unexpected file and returns fallback: false
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
+				success: false,
+				fallback: false,
+				partialWrite: true,
+				error: 'Remote archive is missing expected file: lib/b.ts',
+			});
+			await expect(handler({}, '/work/src', 'r1')).rejects.toThrow(/missing expected file/);
+			expect(fs.rename).not.toHaveBeenCalled();
+			expect(readBinaryFileRemoteAsBase64).not.toHaveBeenCalled();
+			expect(fs.rm).toHaveBeenCalledWith(expect.stringContaining('.maestro-part-'), {
+				recursive: true,
+				force: true,
+			});
+
+			// Case 2: tar returned success but extractedFiles is missing a file or has an extra file
+			vi.mocked(fs.rm).mockClear();
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
+				success: true,
+				fileCount: 1,
+				extractedFiles: ['a.ts'],
+			});
+			await expect(handler({}, '/work/src', 'r1')).rejects.toThrow(/incomplete/);
+			expect(fs.rename).not.toHaveBeenCalled();
+			expect(fs.rm).toHaveBeenCalledWith(expect.stringContaining('.maestro-part-'), {
+				recursive: true,
+				force: true,
+			});
+
+			vi.mocked(fs.rm).mockClear();
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
+				success: true,
+				fileCount: 2,
+				extractedFiles: ['a.ts', 'unexpected.ts'],
+			});
+			await expect(handler({}, '/work/src', 'r1')).rejects.toThrow(/unexpected or duplicate/);
+			expect(fs.rename).not.toHaveBeenCalled();
+			expect(fs.rm).toHaveBeenCalledWith(expect.stringContaining('.maestro-part-'), {
+				recursive: true,
+				force: true,
+			});
+		});
+
+		it('cleans up partial staging and falls back to per-file copy when tar signals fallback (e.g., hard links)', async () => {
+			vi.mocked(listTreeRemote).mockResolvedValue({
+				success: true,
+				data: { directories: ['lib'], files: ['a.ts', 'lib/b.ts'], truncated: false },
+			});
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
+				success: false,
+				fallback: true,
+				partialWrite: true,
+				error: 'Hard-link entry in remote archive requires per-file fallback',
+			});
+
+			const handler = registeredHandlers.get('fs:downloadRemoteFolder')!;
+			const result = await handler({}, '/work/src', 'r1');
+
+			expect(result.fileCount).toBe(2);
+			expect(readBinaryFileRemoteAsBase64).toHaveBeenCalledTimes(2);
+			expect(fs.rm).toHaveBeenCalledWith(expect.stringContaining('.maestro-part-'), {
+				recursive: true,
+				force: true,
+			});
+		});
+
+		it('refuses without falling back when streaming tar rejects a hostile archive', async () => {
+			vi.mocked(listTreeRemote).mockResolvedValue({
+				success: true,
+				data: { directories: [], files: ['a.ts'], truncated: false },
+			});
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
+				success: false,
+				fallback: false,
+				error: 'Refusing unsafe link entry in remote archive',
+			});
+
+			const handler = registeredHandlers.get('fs:downloadRemoteFolder')!;
+			await expect(handler({}, '/work/src', 'r1')).rejects.toThrow('unsafe link entry');
+			expect(readBinaryFileRemoteAsBase64).not.toHaveBeenCalled();
+			expect(fs.rename).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('fs:listTreeBatchRemote', () => {
+		it('rejects non-integer or string maxDepth at the IPC boundary without calling SSH helpers', async () => {
+			vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1' } as any);
+			const batchHandler = registeredHandlers.get('fs:listTreeBatchRemote')!;
+			const singleHandler = registeredHandlers.get('fs:listTreeRemote')!;
+
+			for (const badDepth of ['1; id', -1, 2.5, Number.NaN, 101]) {
+				await expect(
+					batchHandler({}, [{ rootPath: '/work/a', options: { maxDepth: badDepth } }], 'r1')
+				).rejects.toThrow(RangeError);
+				await expect(singleHandler({}, '/work/a', 'r1', { maxDepth: badDepth })).rejects.toThrow(
+					RangeError
+				);
+			}
+
+			expect(listTreeBatchRemote).not.toHaveBeenCalled();
+			expect(listTreeRemote).not.toHaveBeenCalled();
+		});
+
+		it('batch-lists multiple remote directories and normalizes names to NFC', async () => {
+			vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1' } as any);
+			vi.mocked(listTreeBatchRemote).mockResolvedValue({
+				success: true,
+				data: [
+					{
+						success: true,
+						data: {
+							directories: ['cafe\u0301'],
+							files: ['note\u0301.md'],
+							truncated: false,
+						},
+					},
+					{
+						success: false,
+						error: 'Directory not found or not accessible: /work/gone',
+					},
+				],
+			});
+
+			const handler = registeredHandlers.get('fs:listTreeBatchRemote')!;
+			const results = await handler(
+				{},
+				[
+					{ rootPath: '/work/a', options: { maxDepth: 1 } },
+					{ rootPath: '/work/gone', options: { maxDepth: 1 } },
+				],
+				'r1'
+			);
+
+			expect(results).toEqual([
+				{
+					success: true,
+					data: {
+						directories: ['caf\u00e9'],
+						files: ['not\u00e9.md'],
+						truncated: false,
+					},
+				},
+				{
+					success: false,
+					error: 'Directory not found or not accessible: /work/gone',
+				},
+			]);
+		});
 	});
 
 	// The remote names the file or folder; this machine decides where the copy
@@ -1131,6 +1317,74 @@ describe('filesystem handlers', () => {
 			expect(result[0].name).toBe(nfcName);
 			expect(result[0].name.normalize('NFC')).toBe(result[0].name);
 		});
+
+		it('resolves remote symlink targets directly from readDirRemote without calling statRemote', async () => {
+			const mockSshConfig = { id: 'remote-1', host: 'server.com', username: 'user' };
+			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
+			vi.mocked(readDirRemote).mockResolvedValue({
+				success: true,
+				data: [
+					{ name: 'dir-link', isDirectory: true, isSymlink: true, symlinkTarget: 'directory' },
+					{ name: 'file-link', isDirectory: false, isSymlink: true, symlinkTarget: 'file' },
+					{ name: 'broken-link', isDirectory: false, isSymlink: true, symlinkTarget: 'broken' },
+				],
+			});
+
+			const handler = registeredHandlers.get('fs:readDir');
+			const result = await handler!({}, '/remote/path', 'remote-1');
+
+			expect(statRemote).not.toHaveBeenCalled();
+			expect(result).toEqual([
+				{
+					name: 'dir-link',
+					isDirectory: true,
+					isFile: false,
+					isSymlink: true,
+					path: '/remote/path/dir-link',
+				},
+				{
+					name: 'file-link',
+					isDirectory: false,
+					isFile: true,
+					isSymlink: true,
+					path: '/remote/path/file-link',
+				},
+				{
+					name: 'broken-link',
+					isDirectory: false,
+					isFile: false,
+					isSymlink: true,
+					path: '/remote/path/broken-link',
+				},
+			]);
+		});
+
+		it('falls back to statRemote only for unclassified remote symlinks', async () => {
+			const mockSshConfig = { id: 'remote-1', host: 'server.com', username: 'user' };
+			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
+			vi.mocked(readDirRemote).mockResolvedValue({
+				success: true,
+				data: [{ name: 'mystery-link', isDirectory: false, isSymlink: true }],
+			});
+			vi.mocked(statRemote).mockResolvedValue({
+				success: true,
+				data: { size: 12, isDirectory: false, mtime: 1000 },
+			});
+
+			const handler = registeredHandlers.get('fs:readDir');
+			const result = await handler!({}, '/remote/path', 'remote-1');
+
+			expect(statRemote).toHaveBeenCalledWith('/remote/path/mystery-link', mockSshConfig);
+			expect(result).toEqual([
+				{
+					name: 'mystery-link',
+					isDirectory: false,
+					isFile: true,
+					isSymlink: true,
+					path: '/remote/path/mystery-link',
+				},
+			]);
+		});
 	});
 
 	describe('fs:readFile', () => {
@@ -1144,12 +1398,55 @@ describe('filesystem handlers', () => {
 			expect(result).toBe('file content');
 		});
 
-		it('should read image files as base64 data URL', async () => {
+		it('should return a maestro-media:// stream URL for local desktop raster images', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				size: 4096,
+				mtimeMs: 1700000000123.7,
+				isDirectory: () => false,
+				isFile: () => true,
+			} as any);
+
+			const handler = registeredHandlers.get('fs:readFile');
+			const result = await handler!({}, '/test/image.png');
+
+			expect(fs.readFile).not.toHaveBeenCalled();
+			expect(result).toMatch(/^maestro-media:\/\/stream\/[^/]+\/[0-9a-f]+\?v=1700000000123-4096$/);
+
+			// Rewriting the image updates stat -> produces a new revision query param so ImageViewer reloads.
+			vi.mocked(fs.stat).mockResolvedValueOnce({
+				size: 5120,
+				mtimeMs: 1700000005000,
+				isDirectory: () => false,
+				isFile: () => true,
+			} as any);
+			const reloaded = await handler!({}, '/test/image.png');
+			expect(reloaded).toMatch(
+				/^maestro-media:\/\/stream\/[^/]+\/[0-9a-f]+\?v=1700000005000-5120$/
+			);
+			expect(reloaded).not.toBe(result);
+		});
+
+		it('should stream local desktop .avif images over maestro-media://', async () => {
+			vi.mocked(fs.stat).mockResolvedValueOnce({
+				size: 2048,
+				mtimeMs: 1700000001000,
+				isDirectory: () => false,
+				isFile: () => true,
+			} as any);
+
+			const handler = registeredHandlers.get('fs:readFile');
+			const result = await handler!({}, '/test/photo.avif');
+
+			expect(fs.readFile).not.toHaveBeenCalled();
+			expect(result).toMatch(/^maestro-media:\/\/stream\/[^/]+\/[0-9a-f]+\?v=1700000001000-2048$/);
+		});
+
+		it('should return base64 data URL for raster images over web-desktop bridge', async () => {
 			const mockBuffer = Buffer.from('fake-image-data');
 			vi.mocked(fs.readFile).mockResolvedValue(mockBuffer as any);
 
 			const handler = registeredHandlers.get('fs:readFile');
-			const result = await handler!({}, '/test/image.png');
+			const result = await handler!({ type: 'bridge' }, '/test/image.png');
 
 			expect(fs.readFile).toHaveBeenCalledWith('/test/image.png');
 			expect(result).toMatch(/^data:image\/png;base64,/);
@@ -1576,20 +1873,19 @@ describe('filesystem handlers', () => {
 			});
 		});
 
-		it('compresses over SSH when sshRemoteId is set', async () => {
+		it('compresses over SSH in a single batched call when sshRemoteId is set', async () => {
 			const sshConfig = { id: 'remote-1', host: 'example.com' };
 			vi.mocked(getSshRemoteById).mockReturnValue(sshConfig as any);
-			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
-			vi.mocked(compressFolderRemote).mockResolvedValue({ success: true });
+			vi.mocked(compressFolderUniqueRemote).mockResolvedValue({
+				success: true,
+				data: { path: '/remote/project/docs.zip', name: 'docs.zip' },
+			});
 
 			const handler = registeredHandlers.get('fs:compressFolder');
 			const result = await handler!({}, '/remote/project/docs', { sshRemoteId: 'remote-1' });
 
-			expect(compressFolderRemote).toHaveBeenCalledWith(
-				'/remote/project/docs',
-				'/remote/project/docs.zip',
-				sshConfig
-			);
+			expect(compressFolderUniqueRemote).toHaveBeenCalledWith('/remote/project/docs', sshConfig);
+			expect(existsRemote).not.toHaveBeenCalled();
 			expect(result).toEqual({
 				success: true,
 				path: '/remote/project/docs.zip',
@@ -1599,8 +1895,7 @@ describe('filesystem handlers', () => {
 
 		it('throws when the remote compress fails', async () => {
 			vi.mocked(getSshRemoteById).mockReturnValue({ id: 'remote-1' } as any);
-			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
-			vi.mocked(compressFolderRemote).mockResolvedValue({
+			vi.mocked(compressFolderUniqueRemote).mockResolvedValue({
 				success: false,
 				error: 'zip not installed',
 			});
@@ -1715,6 +2010,64 @@ describe('filesystem handlers', () => {
 			await expect(
 				handler!({}, '/external/x', '/remote/x', { sshRemoteId: 'missing' })
 			).rejects.toThrow('SSH remote not found');
+		});
+
+		it('should upload a local directory over one streaming tar pipe when available', async () => {
+			const mockSshConfig = { id: 'remote-1', host: 'server.com', username: 'user' };
+			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
+			vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as any);
+			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
+			vi.mocked(uploadDirTarRemote).mockResolvedValueOnce({ success: true });
+
+			const handler = registeredHandlers.get('fs:copyPath')!;
+			const result = await handler({}, '/external/folder', '/remote/project/folder', {
+				sshRemoteId: 'remote-1',
+			});
+
+			expect(result).toEqual({ success: true });
+			expect(uploadDirTarRemote).toHaveBeenCalledWith(
+				'/external/folder',
+				'/remote/project/folder',
+				mockSshConfig
+			);
+			expect(mkdirRemote).not.toHaveBeenCalled();
+			expect(writeFileRemote).not.toHaveBeenCalled();
+		});
+
+		it('should fall back to per-file SSH upload when streaming tar is unavailable', async () => {
+			const mockSshConfig = { id: 'remote-1', host: 'server.com', username: 'user' };
+			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
+			vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as any);
+			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
+			vi.mocked(uploadDirTarRemote).mockResolvedValueOnce({
+				success: false,
+				fallback: true,
+				error: 'tar unavailable',
+			});
+			vi.mocked(mkdirRemote).mockResolvedValue({ success: true });
+			vi.mocked(fs.readdir).mockResolvedValue([
+				{
+					name: 'a.txt',
+					isDirectory: () => false,
+					isFile: () => true,
+					isSymbolicLink: () => false,
+				},
+			] as any);
+			vi.mocked(fs.readFile).mockResolvedValue(Buffer.from('hello') as any);
+			vi.mocked(writeFileRemote).mockResolvedValue({ success: true });
+
+			const handler = registeredHandlers.get('fs:copyPath')!;
+			const result = await handler({}, '/external/folder', '/remote/project/folder', {
+				sshRemoteId: 'remote-1',
+			});
+
+			expect(result).toEqual({ success: true });
+			expect(mkdirRemote).toHaveBeenCalledWith('/remote/project/folder', mockSshConfig, true);
+			expect(writeFileRemote).toHaveBeenCalledWith(
+				'/remote/project/folder/a.txt',
+				Buffer.from('hello'),
+				mockSshConfig
+			);
 		});
 	});
 
@@ -2584,6 +2937,26 @@ describe('filesystem handlers', () => {
 					expect.objectContaining({ signal: expect.any(AbortSignal) })
 				);
 				expect(result).toMatch(/^data:image\/png;base64,/);
+			});
+
+			it('rejects images exceeding the 25 MB size cap via Content-Length or stream', async () => {
+				const cancel = vi.fn();
+				global.fetch = vi.fn().mockResolvedValueOnce({
+					ok: true,
+					headers: {
+						get: (name: string) =>
+							name === 'content-type'
+								? 'image/png'
+								: name === 'content-length'
+									? String(26 * 1024 * 1024)
+									: null,
+					},
+					body: { cancel },
+				});
+
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+				expect(await handler!({}, 'https://cdn.example.com/huge.png')).toBeNull();
+				expect(cancel).toHaveBeenCalledTimes(1);
 			});
 		});
 	});

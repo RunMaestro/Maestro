@@ -13,6 +13,7 @@ import {
 	sessionsStorePath,
 	writeSessionsStoreFile,
 } from '../../../main/stores/sessions-store-file';
+import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 
 let dataDir: string;
 
@@ -57,6 +58,20 @@ describe('readSessionsStoreFile', () => {
 });
 
 describe('writeSessionsStoreFile', () => {
+	it('round-trips the station origin alongside a legacy hosted pointer', async () => {
+		const pointer = { peer: 'build-box', agentId: 'host-1', at: 1 };
+		const station = { ...pointer, stationRemoteId: 'remote-1' };
+		const defaults = { toolType: 'codex' as const, cwd: '/p', projectRoot: '/p' };
+		await writeSessionsStoreFile(dataDir, {
+			sessions: [
+				{ ...defaults, id: 'legacy', name: 'Legacy', liftedTo: pointer },
+				{ ...defaults, id: 'station', name: 'Station', liftedTo: station },
+			],
+		});
+		expect(
+			readSessionsStoreFile(dataDir).sessions.map((session) => readLiftedTo(session.liftedTo))
+		).toEqual([pointer, station]);
+	});
 	it('keeps the top-level keys it was given and leaves no temp file', async () => {
 		fs.writeFileSync(
 			sessionsStorePath(dataDir),

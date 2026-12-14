@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import {
 	performNotificationInboxAction,
 	activateNotification,
+	hasNotificationLink,
 } from '../../../renderer/services/notificationInbox';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { createMockSession } from '../../helpers/mockSession';
@@ -18,6 +20,12 @@ vi.mock('../../../renderer/utils/openUrl', () => ({
 	openUrl: (...args: unknown[]) => openUrl(...args),
 }));
 
+const dispatchToastClickAction = vi.fn((..._args: unknown[]) => true);
+vi.mock('../../../renderer/services/toastClickActions', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/toastClickActions')>()),
+	dispatchToastClickAction: (...args: unknown[]) => dispatchToastClickAction(...args),
+}));
+
 describe('notification inbox operations', () => {
 	beforeEach(async () => {
 		vi.clearAllMocks();
@@ -32,13 +40,7 @@ describe('notification inbox operations', () => {
 			notificationCenterDetails: false,
 			notificationCenterEnabled: true,
 		});
-		useNotificationStore.setState({ notificationCenterExpandedId: null });
-		useNotificationStore.setState({
-			history: [],
-			toasts: [],
-			notificationCenterOpen: false,
-			historyPersistenceFailed: false,
-		});
+		resetStore(useNotificationStore);
 		useNotificationStore.getState().setDefaultDuration(-1);
 		useNotificationStore.getState().setOsNotifications(false);
 		useNotificationStore.getState().setHistoryEnabled(true);
@@ -98,6 +100,23 @@ describe('notification inbox operations', () => {
 		await performNotificationInboxAction({ action: 'activate', id });
 		expect(onClick).toHaveBeenCalledOnce();
 	});
+	it('runs an action link (View programme) instead of opening a URL, and keeps it on the wire', async () => {
+		const actionClick = { kind: 'open-autorun-programme', sessionId: 's1', entryId: 'e1' } as const;
+		const id = notifyToast({
+			title: 'Auto Run Complete',
+			message: '',
+			actionLabel: 'View programme',
+			actionClick,
+		});
+		const listed = (await performNotificationInboxAction({ action: 'list' })).notifications?.[0];
+		expect(listed?.actionClick).toEqual(actionClick);
+		await performNotificationInboxAction({ action: 'link', id });
+		expect(dispatchToastClickAction).toHaveBeenCalledWith(actionClick);
+		expect(openUrl).not.toHaveBeenCalled();
+		expect(hasNotificationLink({ actionClick })).toBe(false);
+		expect(hasNotificationLink({ actionClick, actionLabel: 'View programme' })).toBe(true);
+	});
+
 	it('reports a persistence failure to CLI callers while retaining the resulting snapshot', async () => {
 		notifyToast({ title: 'Stored', message: '' });
 		const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {

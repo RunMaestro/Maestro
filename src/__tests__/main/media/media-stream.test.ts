@@ -1,5 +1,14 @@
+import fs from 'fs/promises';
+import os from 'os';
+import path from 'path';
 import { describe, it, expect } from 'vitest';
-import { parseRangeHeader } from '../../../main/media/media-stream';
+import {
+	buildLocalMediaStreamUrl,
+	getStreamableImageMimeType,
+	handleMediaStreamRequest,
+	isStreamableImageFile,
+	parseRangeHeader,
+} from '../../../main/media/media-stream';
 
 const SIZE = 1000;
 
@@ -60,5 +69,55 @@ describe('parseRangeHeader', () => {
 		expect(parseRangeHeader('items=0-99', SIZE)).toBeNull();
 		expect(parseRangeHeader('bytes=-', SIZE)).toBeNull();
 		expect(parseRangeHeader('garbage', SIZE)).toBeNull();
+	});
+});
+
+describe('raster image streaming on maestro-media://', () => {
+	it('allows raster image extensions and explicitly rejects .svg for XSS safety', () => {
+		expect(getStreamableImageMimeType('/tmp/photo.png')).toBe('image/png');
+		expect(getStreamableImageMimeType('/tmp/photo.jpg')).toBe('image/jpeg');
+		expect(getStreamableImageMimeType('/tmp/photo.jpeg')).toBe('image/jpeg');
+		expect(getStreamableImageMimeType('/tmp/anim.gif')).toBe('image/gif');
+		expect(getStreamableImageMimeType('/tmp/pic.webp')).toBe('image/webp');
+		expect(getStreamableImageMimeType('/tmp/pic.avif')).toBe('image/avif');
+		expect(getStreamableImageMimeType('/tmp/pic.bmp')).toBe('image/bmp');
+		expect(getStreamableImageMimeType('/tmp/favicon.ico')).toBe('image/x-icon');
+		expect(isStreamableImageFile('/tmp/vector.svg')).toBe(false);
+		expect(isStreamableImageFile('/tmp/notes.txt')).toBe(false);
+	});
+
+	it('serves local raster images with Cache-Control: no-store and blocks .svg with 400', async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-img-stream-'));
+		try {
+			const pngPath = path.join(dir, 'sample.png');
+			const svgPath = path.join(dir, 'vector.svg');
+			const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+			await fs.writeFile(pngPath, bytes);
+			await fs.writeFile(svgPath, '<svg></svg>');
+
+			const pngResp = await handleMediaStreamRequest(
+				new Request(buildLocalMediaStreamUrl(pngPath))
+			);
+			expect(pngResp.status).toBe(200);
+			expect(pngResp.headers.get('content-type')).toBe('image/png');
+			expect(pngResp.headers.get('cache-control')).toBe('no-store');
+			const body = Buffer.from(await pngResp.arrayBuffer());
+			expect(body).toEqual(bytes);
+
+			const svgResp = await handleMediaStreamRequest(
+				new Request(buildLocalMediaStreamUrl(svgPath))
+			);
+			expect(svgResp.status).toBe(400);
+
+			// Revision query params change the URL for cache-busting reloads while
+			// still resolving cleanly via pathname in the protocol handler.
+			const versionedUrl = buildLocalMediaStreamUrl(pngPath, '1700000000000-8');
+			expect(versionedUrl).toContain('?v=1700000000000-8');
+			const versionedResp = await handleMediaStreamRequest(new Request(versionedUrl));
+			expect(versionedResp.status).toBe(200);
+			expect(Buffer.from(await versionedResp.arrayBuffer())).toEqual(bytes);
+		} finally {
+			await fs.rm(dir, { recursive: true, force: true });
+		}
 	});
 });

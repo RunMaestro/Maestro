@@ -6,6 +6,7 @@ import {
 	countHiddenGroups,
 	resolveHiddenGroupIds,
 	passesHiddenGroupFilter,
+	starredSectionPassesUnreadFilter,
 } from '../../../renderer/utils/sidebarMembership';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Group, Session } from '../../../renderer/types';
@@ -228,4 +229,20 @@ describe('passesHiddenGroupFilter', () => {
 		expect(passesHiddenGroupFilter(agent({ groupId: 'a' }), new Set(['a']))).toBe(false);
 		expect(passesHiddenGroupFilter(agent({ groupId: 'b' }), new Set(['a']))).toBe(true);
 	});
+});
+
+describe('starredSectionPassesUnreadFilter', () => {
+	it.each([
+		[false, false, true],
+		[false, true, true],
+		[true, false, false],
+		[true, true, true],
+	])(
+		'filter on: %s, keep starred: %s -> drawn: %s',
+		(showUnreadAgentsOnly, showStarredInUnreadFilter, drawn) => {
+			expect(
+				starredSectionPassesUnreadFilter({ showUnreadAgentsOnly, showStarredInUnreadFilter })
+			).toBe(drawn);
+		}
+	);
 });

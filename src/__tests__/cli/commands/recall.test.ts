@@ -5,22 +5,20 @@
  * and that a refusal or an absent app exits non-zero.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies, mockMaestroClientReply } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
 	CommandTimeoutError: class CommandTimeoutError extends Error {},
 	UnsupportedCommandError: class UnsupportedCommandError extends Error {},
 }));
-vi.mock('../../../cli/services/storage', () => ({
-	resolveAgentId: vi.fn((id: string) => id),
-	readActiveAgentId: vi.fn(() => null),
-	readLiveSessions: vi.fn(() => []),
-}));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage()
+);
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import {
 	RECALL_CLI_REPLY_MS,
@@ -53,31 +51,13 @@ function hit(over: Partial<RecallWireHit> = {}): RecallWireHit {
 	};
 }
 
-/** Answer every bridge call with `reply`, and capture the payload and timeout. */
-function mockBridge(reply: unknown) {
-	const sendCommand = vi.fn().mockResolvedValue(reply);
-	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-		action({ sendCommand } as never)
-	);
-	return sendCommand;
-}
+const mockBridge = (reply: unknown) => mockMaestroClientReply(withMaestroClient, reply).sendCommand;
 
 describe('recall commands', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	const printed = () => logSpy.mock.calls.map((call) => String(call[0])).join('\n');
-
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' }, () => {
 		vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
 	});
+	const printed = () => spies.getLogOutput();
 
 	describe('recall search', () => {
 		it('sends the joined query with the default limit and the CLI deadline', async () => {
@@ -151,7 +131,7 @@ describe('recall commands', () => {
 			});
 			await recallSearch(['x'], {});
 
-			const lines = logSpy.mock.calls.map((call) => String(call[0]));
+			const lines = spies.consoleSpy.mock.calls.map((call) => String(call[0]));
 			expect(lines[0]).toContain('newer');
 			expect(lines[0]).toContain('Deploy (closed)');
 			expect(lines[0]).toContain('[agent-1 tab-1 new]');
@@ -190,8 +170,8 @@ describe('recall commands', () => {
 		it("reports the desktop's own refusal and exits 1", async () => {
 			mockBridge({ success: false, error: 'Recall is off.' });
 			await expect(recallSearch(['x'], {})).rejects.toThrow('__exit__');
-			expect(errorSpy).toHaveBeenCalledWith('Error: Recall is off.');
-			expect(exitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Recall is off.');
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('reports a generic error frame instead of reading it as no hits', async () => {
@@ -205,7 +185,7 @@ describe('recall commands', () => {
 				new MaestroNotRunningError('no-discovery-file')
 			);
 			await expect(recallSearch(['x'], { json: true })).rejects.toThrow('__exit__');
-			expect(exitSpy).toHaveBeenCalledWith(3);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(3);
 			expect(JSON.parse(printed())).toMatchObject({ success: false, code: 'MAESTRO_NOT_RUNNING' });
 		});
 	});
@@ -249,7 +229,7 @@ describe('recall commands', () => {
 		it('reports a message the desktop could not find', async () => {
 			mockBridge({ success: false, error: 'That message is gone' });
 			await expect(recallOpen('agent-1', 'tab-1', 'log-1', {})).rejects.toThrow('__exit__');
-			expect(errorSpy).toHaveBeenCalledWith('Error: That message is gone');
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: That message is gone');
 		});
 	});
 

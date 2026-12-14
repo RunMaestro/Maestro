@@ -10,8 +10,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 import { EXPRESSION, PageIndex, type SandboxIndexSnapshot } from '../../../shared/dataview';
 import { createLocalVaultFs } from '../../../main/dataview/vault-fs';
 import { VaultIndex } from '../../../main/dataview/vault-index';

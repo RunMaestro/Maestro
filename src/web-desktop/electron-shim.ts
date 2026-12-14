@@ -58,6 +58,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'git:branches',
 	'git:commitCount',
 	'git:diff',
+	'git:reviewDiff',
 	'git:graph',
 	'git:info',
 	'git:log',
@@ -67,6 +68,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'git:show',
 	'git:showFile',
 	'git:status',
+	'git:statusSummaryBatch',
 	'git:tags',
 	'git:worktreeInfo',
 	'groupChat:load',
@@ -86,6 +88,27 @@ const READ_ONLY_CHANNELS = new Set([
 	'cue:loadPipelineLayout',
 	'dataview:status',
 	'maestroRun:readyPath',
+	'ompWorkbench:refreshExternalSession',
+]);
+
+/**
+ * Pure, side-effect-free read channels whose concurrent identical in-flight
+ * calls can be coalesced into one WebSocket round-trip across Web and Lite.
+ */
+const COALESCABLE_READ_CHANNELS = new Set([
+	'agentSessions:getAllNamedSessions',
+	'prompts:get',
+	'git:status',
+	'git:statusSummaryBatch',
+	'git:branch',
+	'git:branches',
+	'git:tags',
+	'git:info',
+	'git:numstat',
+	'git:isRepo',
+	'git:checkGhCli',
+	'fs:directorySize',
+	'ompWorkbench:getBranchPr',
 ]);
 
 /**
@@ -126,6 +149,9 @@ const BACKGROUND_CHANNELS = new Set([
 	'stats:record-shortcut-usage',
 	'stats:record-task',
 	'stats:record-wizard-run',
+	'ompWorkbench:preloadCommands',
+	'ompWorkbench:getSessionSyncState',
+	'fs:cancelReadFile',
 ]);
 
 /**
@@ -139,6 +165,7 @@ const UNPROMPTED_SUBMISSION_CHANNELS = new Set([
 	'claude:registerSessionOrigin',
 	'stats:start-autorun',
 	'stats:end-autorun',
+	'ompWorkbench:closeWarmSession',
 ]);
 
 /**
@@ -309,6 +336,9 @@ interface PendingInvoke {
 
 const CHUNK_PROGRESS_REFRESH_INTERVAL_MS = 2_000;
 const MAX_CHUNKED_TRANSFER_LIFETIME_MS = 10 * 60_000;
+const CHUNK_ACK_COALESCE_BYTES = 256 * 1024;
+const CHUNK_ACK_COALESCE_CHUNKS = 4;
+const CHUNK_ACK_COALESCE_TIMER_MS = 50;
 /** Only authoritative state-restoration reads may renew the recovery deadline during chunked transfers. */
 const RECOVERY_READ_CHANNELS = new Set([
 	'sessions:getBootstrap',
@@ -362,6 +392,7 @@ class BridgeClient {
 	private ready: Promise<void>;
 	private resolveReady!: () => void;
 	private pending = new Map<string | number, PendingInvoke>();
+	private inflightReadOnly = new Map<string, Promise<unknown>>();
 	private listeners = new Map<string, Set<Listener>>();
 	// The server replays live Auto Runs as soon as the socket connects, before
 	// React effects have necessarily subscribed. Retain only frames that have no
@@ -403,10 +434,14 @@ class BridgeClient {
 				parts: string[];
 				offset: number;
 				total: number;
+				unackedBytes: number;
+				unackedChunks: number;
+				lastAckedOffset: number;
 				requestId?: string | number;
 				requestIdResolved?: boolean;
 		  }
 		| undefined;
+	private chunkAckTimer: ReturnType<typeof setTimeout> | undefined;
 	constructor(private readonly config: BridgeConfig) {
 		this.ready = new Promise((r) => (this.resolveReady = r));
 		setConnectionState('connecting');
@@ -433,13 +468,23 @@ class BridgeClient {
 			this.recoverConnection();
 		});
 		window.addEventListener('online', () => this.recoverConnection(true));
+		window.addEventListener('offline', () => {
+			if (this.terminalDisconnect) return;
+			setConnectionState('reconnecting');
+			this.probeHeartbeat();
+		});
 	}
 
 	private recoverConnection(fromOnline = false): void {
 		if (this.terminalDisconnect) return;
 		const socket = this.ws;
 		if (socket?.readyState === WebSocket.OPEN) {
-			this.probeHeartbeat();
+			this.probeHeartbeat(true);
+			if (this.invalidState && !this.recoveryController && this.recoveryTimer !== undefined) {
+				clearTimeout(this.recoveryTimer);
+				this.recoveryTimer = undefined;
+				this.recoverState();
+			}
 			return;
 		}
 		// Coalesce burst wake events (online + visibilitychange + pageshow) onto an active
@@ -503,6 +548,26 @@ class BridgeClient {
 		if (!reconciled) window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT));
 	}
 
+	private flushChunkAck(socket: WebSocket): void {
+		if (this.chunkAckTimer !== undefined) {
+			clearTimeout(this.chunkAckTimer);
+			this.chunkAckTimer = undefined;
+		}
+		const chunks = this.messageChunks;
+		if (
+			!chunks ||
+			chunks.offset <= chunks.lastAckedOffset ||
+			this.ws !== socket ||
+			socket.readyState !== WebSocket.OPEN
+		) {
+			return;
+		}
+		chunks.lastAckedOffset = chunks.offset;
+		chunks.unackedBytes = 0;
+		chunks.unackedChunks = 0;
+		socket.send(JSON.stringify({ type: 'bridge.chunkAck', offset: chunks.offset }));
+	}
+
 	private connect(url: string): void {
 		let socket: WebSocket;
 		try {
@@ -555,6 +620,9 @@ class BridgeClient {
 		socket.addEventListener('message', (ev: MessageEvent) => {
 			if (this.ws !== socket) return;
 			this.notePong();
+			if (this.connected && !this.resumePending && !this.invalidState && !this.recoveryController) {
+				setConnectionState('connected');
+			}
 			const rawData = typeof ev.data === 'string' ? ev.data : String(ev.data);
 			let messageLength = rawData.length;
 			let msg: { type?: string; [key: string]: unknown };
@@ -575,12 +643,30 @@ class BridgeClient {
 						final !== ((offset as number) + data.length === total)
 					)
 						throw new Error('Invalid bridge chunk');
-					this.messageChunks ??= { parts: [], offset: 0, total: total as number };
+					this.messageChunks ??= {
+						parts: [],
+						offset: 0,
+						total: total as number,
+						unackedBytes: 0,
+						unackedChunks: 0,
+						lastAckedOffset: 0,
+					};
 					this.messageChunks.parts.push(data);
 					this.messageChunks.offset += data.length;
-					socket.send(
-						JSON.stringify({ type: 'bridge.chunkAck', offset: this.messageChunks.offset })
-					);
+					this.messageChunks.unackedBytes += data.length;
+					this.messageChunks.unackedChunks += 1;
+					if (
+						final ||
+						this.messageChunks.unackedBytes >= CHUNK_ACK_COALESCE_BYTES ||
+						this.messageChunks.unackedChunks >= CHUNK_ACK_COALESCE_CHUNKS
+					) {
+						this.flushChunkAck(socket);
+					} else if (this.chunkAckTimer === undefined) {
+						this.chunkAckTimer = setTimeout(() => {
+							this.chunkAckTimer = undefined;
+							this.flushChunkAck(socket);
+						}, CHUNK_ACK_COALESCE_TIMER_MS);
+					}
 					this.noteChunkProgress(this.resolveChunkRequestId(this.messageChunks));
 					if (!final) return;
 					const assembled = this.messageChunks.parts.join('');
@@ -704,6 +790,10 @@ class BridgeClient {
 		// Retire locally. A dead peer can leave close() hanging for many seconds;
 		// neither that handshake nor late events may hold the next socket hostage.
 		this.ws = null;
+		if (this.chunkAckTimer !== undefined) {
+			clearTimeout(this.chunkAckTimer);
+			this.chunkAckTimer = undefined;
+		}
 		this.messageChunks = undefined;
 		this.connected = false;
 		this.resumePending = false;
@@ -946,9 +1036,18 @@ class BridgeClient {
 		this.heartbeatTimer = setInterval(() => this.probeHeartbeat(), BRIDGE_HEARTBEAT_INTERVAL_MS);
 	}
 
-	private probeHeartbeat(): void {
+	private probeHeartbeat(force = false): void {
 		const socket = this.ws;
-		if (!socket || socket.readyState !== WebSocket.OPEN || this.pongDeadline !== undefined) return;
+		if (!socket || socket.readyState !== WebSocket.OPEN) return;
+		if (this.pongDeadline !== undefined) {
+			if (!force) return;
+			// On wake/online events, re-ping immediately and tighten the deadline so a
+			// half-open socket dropped while offline fails over promptly instead of
+			// stalling for the full 8s heartbeat window.
+			clearTimeout(this.pongDeadline);
+			this.pongDeadline = undefined;
+		}
+		const timeoutMs = force ? Math.min(BRIDGE_PONG_TIMEOUT_MS, 3000) : BRIDGE_PONG_TIMEOUT_MS;
 		const started = Date.now();
 		this.pongDeadline = setTimeout(() => {
 			this.pongDeadline = undefined;
@@ -957,10 +1056,7 @@ class BridgeClient {
 			// probe when a timer was heavily throttled, but do not defer forever if no server
 			// frame arrives across consecutive throttled probes.
 			const elapsed = Date.now() - started;
-			if (
-				(elapsed < 0 || elapsed > BRIDGE_PONG_TIMEOUT_MS + 1000) &&
-				++this.consecutiveThrottledProbes <= 1
-			) {
+			if ((elapsed < 0 || elapsed > timeoutMs + 1000) && ++this.consecutiveThrottledProbes <= 1) {
 				this.probeHeartbeat();
 				return;
 			}
@@ -972,7 +1068,7 @@ class BridgeClient {
 			} catch {
 				/* Already retired locally. */
 			}
-		}, BRIDGE_PONG_TIMEOUT_MS);
+		}, timeoutMs);
 		try {
 			socket.send(JSON.stringify({ type: 'ping' }));
 		} catch {
@@ -1088,6 +1184,30 @@ class BridgeClient {
 
 	async invoke(channel: string, ...args: unknown[]): Promise<unknown> {
 		const submission = isSubmissionChannel(channel);
+		if (!submission && !this.invalidState && COALESCABLE_READ_CHANNELS.has(channel)) {
+			let coalesceKey: string | null = null;
+			try {
+				coalesceKey = `${channel}::${JSON.stringify(args)}`;
+			} catch {
+				coalesceKey = null;
+			}
+			if (coalesceKey) {
+				const existing = this.inflightReadOnly.get(coalesceKey);
+				if (existing) return existing;
+				const promise = this.invokeDirect(channel, args).finally(() => {
+					if (this.inflightReadOnly.get(coalesceKey!) === promise) {
+						this.inflightReadOnly.delete(coalesceKey!);
+					}
+				});
+				this.inflightReadOnly.set(coalesceKey, promise);
+				return promise;
+			}
+		}
+		return this.invokeDirect(channel, args);
+	}
+
+	private async invokeDirect(channel: string, args: unknown[]): Promise<unknown> {
+		const submission = isSubmissionChannel(channel);
 		if (submission && this.invalidState) {
 			throw new BridgeTransportError(
 				'Not submitted: restoring authoritative host state. Your current work is retained.',
@@ -1183,7 +1303,16 @@ class BridgeClient {
 				recoveryController: this.invalidState ? this.recoveryController : undefined,
 			});
 			try {
-				this.ws!.send(JSON.stringify({ type: 'bridge.invoke', requestId, channel, args }));
+				const { wireArgs, undefinedArgIndices } = this.encodeWireArgs(args);
+				this.ws!.send(
+					JSON.stringify({
+						type: 'bridge.invoke',
+						requestId,
+						channel,
+						args: wireArgs,
+						...(undefinedArgIndices.length > 0 ? { undefinedArgIndices } : {}),
+					})
+				);
 			} catch (error) {
 				this.pending.delete(requestId);
 				clearTimeout(timer);
@@ -1204,6 +1333,51 @@ class BridgeClient {
 				);
 				if (isPersistenceChannel(channel)) this.invalidateState('persistence send failed');
 			}
+		});
+	}
+
+	private encodeWireArgs(args: unknown[]): { wireArgs: unknown[]; undefinedArgIndices: number[] } {
+		// JSON.stringify turns array `undefined` entries into `null`, which breaks
+		// main-process IPC handlers that distinguish omitted optional args from
+		// explicit `null` (for example `agentSessions:read`'s `sshRemoteId`).
+		// Trim trailing `undefined` values so older hosts see omitted args, and
+		// record any interior `undefined` slots for host-side restoration.
+		const wireArgs = args.slice();
+		while (wireArgs.length > 0 && wireArgs[wireArgs.length - 1] === undefined) {
+			wireArgs.pop();
+		}
+		const undefinedArgIndices: number[] = [];
+		for (let i = 0; i < wireArgs.length; i++) {
+			if (wireArgs[i] === undefined) undefinedArgIndices.push(i);
+		}
+		return { wireArgs, undefinedArgIndices };
+	}
+
+	/** Fire-and-forget one-way frame (`bridge.send`): no requestId, no timer, no reply frame. */
+	send(channel: string, ...args: unknown[]): boolean {
+		if (!this.canLogToHost()) return false;
+		try {
+			const { wireArgs, undefinedArgIndices } = this.encodeWireArgs(args);
+			this.ws!.send(
+				JSON.stringify({
+					type: 'bridge.send',
+					channel,
+					args: wireArgs,
+					...(undefinedArgIndices.length > 0 ? { undefinedArgIndices } : {}),
+				})
+			);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/** Queue a fire-and-forget `bridge.send` until the initial handshake finishes, if not yet connected. */
+	sendWhenReady(channel: string, ...args: unknown[]): void {
+		if (this.send(channel, ...args)) return;
+		if (this.hadOpenConnection || this.invalidState || this.terminalDisconnect) return;
+		void this.ready.then(() => {
+			this.send(channel, ...args);
 		});
 	}
 
@@ -1278,17 +1452,17 @@ function recordLocalDiagnostic(args: unknown[]): void {
 	console[level]('[bridge:local]', message, context, data);
 }
 
+/** Route renderer `logger:log` traffic through one-way `bridge.send` when healthy, falling back to local diagnostics otherwise. */
+function forwardLoggerLog(args: unknown[]): Promise<unknown> {
+	if (args.some(isExpectedBridgeError) || !bridge.send('logger:log', ...args)) {
+		recordLocalDiagnostic(args);
+	}
+	return Promise.resolve();
+}
+
 export const ipcRenderer = {
 	invoke: (channel: string, ...args: unknown[]) => {
-		if (channel === 'logger:log') {
-			if (!bridge.canLogToHost() || args.some(isExpectedBridgeError)) {
-				recordLocalDiagnostic(args);
-				return Promise.resolve();
-			}
-			return bridge.invoke(channel, ...args).catch(() => {
-				recordLocalDiagnostic(args);
-			});
-		}
+		if (channel === 'logger:log') return forwardLoggerLog(args);
 		if (channel === 'dialog:selectFolder')
 			return selectHostFolder((name, ...values) => bridge.invoke(name, ...values));
 		if (channel === 'dialog:saveFile')
@@ -1299,14 +1473,13 @@ export const ipcRenderer = {
 		return bridge.invoke(channel, ...args);
 	},
 	send: (channel: string, ...args: unknown[]) => {
-		// ipcRenderer.send is fire-and-forget by contract, but on the WS bridge
-		// we still get a rejection if the channel is unknown or the server-side
-		// handler throws. Log it so the failure is debuggable - don't rethrow,
-		// callers don't expect a Promise here.
-		void bridge.invoke(channel, ...args).catch((err) => {
-			if (isExpectedBridgeError(err)) return;
-			console.error(`[bridge] send(${channel}) failed`, err);
-		});
+		if (channel === 'logger:log') {
+			void forwardLoggerLog(args);
+			return;
+		}
+		// Fire-and-forget one-way `bridge.send` - avoids allocating a PendingInvoke
+		// entry, timeout timer, and server `bridge.response` reply frame.
+		bridge.sendWhenReady(channel, ...args);
 	},
 	on: (channel: string, listener: Listener) => {
 		bridge.on(channel, listener);

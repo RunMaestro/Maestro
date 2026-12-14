@@ -14,19 +14,16 @@ import { validateCueConfig } from '../../main/cue/cue-yaml-loader';
 import type { CueSubscriptionPolicyInput } from '../../main/cue/policy/cue-policy-service';
 import { ExitCode } from '../exit-codes';
 import { applyDataDirOption, requireDataDirOrExit } from '../services/data-dir-option';
-import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
 import { failCommand, resolveAgentOrFail } from '../services/session-command';
 import { getSessionById, readSessions } from '../services/storage';
 import { resolveCliPath } from '../utils/parse';
 import {
+	callCueBridgeOrOffline,
 	evaluateConfigReadOnlyInMemory,
-	reportPolicyErrorAndExit,
 	resolvePolicyDataDir,
-	shouldUseDesktopPolicyBridge,
+	runCueAction,
 	withOfflineCuePolicyService,
 } from '../services/cue-policy-cli';
-
-const WS_TIMEOUT_MS = 15_000;
 
 export interface CueConfigShowOptions {
 	agent?: string;
@@ -72,10 +69,11 @@ function resolveAgentProjectRoot(
 	return { agentId, projectRoot };
 }
 
-function resolveShowTarget(
+function resolveConfigTarget(
 	target: string | undefined,
-	options: CueConfigShowOptions
-): { agentId?: string; projectRoot: string } {
+	options: CueConfigShowOptions,
+	opts: { includeFilePath: boolean; rejectMissingPathLike: boolean }
+): { agentId?: string; projectRoot: string; filePath?: string } {
 	if (options.agent) {
 		return resolveAgentProjectRoot(options.agent, options.json);
 	}
@@ -83,67 +81,27 @@ function resolveShowTarget(
 		const candidatePath = resolveCliPath(target);
 		if (fs.existsSync(candidatePath)) {
 			const stat = fs.statSync(candidatePath);
-			if (stat.isDirectory()) {
-				return { projectRoot: candidatePath };
-			}
-			const dir = path.dirname(candidatePath);
-			return { projectRoot: path.basename(dir) === '.maestro' ? path.dirname(dir) : dir };
-		}
-		return resolveAgentProjectRoot(target, options.json);
-	}
-	return { projectRoot: process.cwd() };
-}
-
-function resolveValidateTarget(
-	target: string | undefined,
-	options: CueConfigValidateOptions
-): { agentId?: string; projectRoot?: string; filePath?: string } {
-	if (options.agent) {
-		return resolveAgentProjectRoot(options.agent, options.json);
-	}
-	if (target) {
-		const candidatePath = resolveCliPath(target);
-		if (fs.existsSync(candidatePath)) {
-			const stat = fs.statSync(candidatePath);
-			if (stat.isFile()) {
+			if (stat.isDirectory()) return { projectRoot: candidatePath };
+			if (!opts.rejectMissingPathLike || stat.isFile()) {
 				const dir = path.dirname(candidatePath);
 				const projectRoot = path.basename(dir) === '.maestro' ? path.dirname(dir) : dir;
-				return { filePath: candidatePath, projectRoot };
-			}
-			if (stat.isDirectory()) {
-				return { projectRoot: candidatePath };
+				return opts.includeFilePath && stat.isFile()
+					? { filePath: candidatePath, projectRoot }
+					: { projectRoot };
 			}
 		}
-		// Treat explicit path-like strings that do not exist as missing files rather than agent names.
 		if (
-			target.includes('/') ||
-			target.includes('\\') ||
-			target.endsWith('.yaml') ||
-			target.endsWith('.yml')
+			opts.rejectMissingPathLike &&
+			(target.includes('/') ||
+				target.includes('\\') ||
+				target.endsWith('.yaml') ||
+				target.endsWith('.yml'))
 		) {
 			failCommand(`Cue config path not found: ${candidatePath}`, options.json);
 		}
 		return resolveAgentProjectRoot(target, options.json);
 	}
 	return { projectRoot: process.cwd() };
-}
-
-async function callConfigWs<T>(
-	action: 'cue_config_show' | 'cue_config_validate',
-	payload: Record<string, unknown>
-): Promise<T> {
-	const response = await withMaestroClient((client) =>
-		client.sendCommand<{
-			type: string;
-			ok: boolean;
-			data?: T;
-			error?: string;
-		}>({ type: action, ...payload }, `${action}_result`, WS_TIMEOUT_MS)
-	);
-	if (!response.ok) {
-		throw new Error(response.error || `Cue config action "${action}" failed`);
-	}
-	return response.data as T;
 }
 
 async function validateOffline(
@@ -238,48 +196,45 @@ export async function cueConfigShow(
 		applyDataDirOption(options.dataDir);
 		requireDataDirOrExit({ json: options.json });
 	}
-	const resolved = resolveShowTarget(target, options);
+	const resolved = resolveConfigTarget(target, options, {
+		includeFilePath: false,
+		rejectMissingPathLike: false,
+	});
 
-	let data: ConfigShowPayload;
-	let via: 'app' | 'offline' = 'offline';
-	try {
-		if (shouldUseDesktopPolicyBridge({ dataDir: options.dataDir, json: options.json })) {
-			try {
-				data = await callConfigWs<ConfigShowPayload>('cue_config_show', resolved);
-				via = 'app';
-			} catch (error) {
-				if (!(error instanceof MaestroNotRunningError)) throw error;
-				const file = readCueConfigFile(resolved.projectRoot);
-				data = {
-					projectRoot: resolved.projectRoot,
-					configPath: file ? file.filePath : null,
-					exists: file !== null,
-					raw: file ? file.raw : null,
-				};
-			}
-		} else {
-			const file = readCueConfigFile(resolved.projectRoot);
-			data = {
-				projectRoot: resolved.projectRoot,
-				configPath: file ? file.filePath : null,
-				exists: file !== null,
-				raw: file ? file.raw : null,
-			};
+	await runCueAction(
+		options,
+		() =>
+			callCueBridgeOrOffline<ConfigShowPayload>(
+				'cue_config_show',
+				resolved,
+				() => {
+					const file = readCueConfigFile(resolved.projectRoot);
+					return {
+						projectRoot: resolved.projectRoot,
+						configPath: file ? file.filePath : null,
+						exists: file !== null,
+						raw: file ? file.raw : null,
+					};
+				},
+				{
+					dataDir: options.dataDir,
+					json: options.json,
+					fallbackError: 'Cue config action "cue_config_show" failed',
+				}
+			),
+		{
+			json: (data, via) => ({ ok: data.exists, via, ...data }),
+			text: (data) => {
+				if (!data.exists || data.raw === null) {
+					console.error(`Error: No .maestro/cue.yaml found in ${data.projectRoot}.`);
+					return;
+				}
+				process.stdout.write(data.raw.endsWith('\n') ? data.raw : `${data.raw}\n`);
+			},
+			exitCode: (data) =>
+				!data.exists || (!options.json && data.raw === null) ? ExitCode.GeneralError : undefined,
 		}
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
-
-	if (options.json) {
-		console.log(JSON.stringify({ ok: data.exists, via, ...data }, null, 2));
-		if (!data.exists) process.exit(ExitCode.GeneralError);
-		return;
-	}
-	if (!data.exists || data.raw === null) {
-		console.error(`Error: No .maestro/cue.yaml found in ${data.projectRoot}.`);
-		process.exit(ExitCode.GeneralError);
-	}
-	process.stdout.write(data.raw.endsWith('\n') ? data.raw : `${data.raw}\n`);
+	);
 }
 
 /** `maestro-cli cue config validate [path-or-agent] [--agent <id>] [--data-dir <path>] [--json]` */
@@ -291,78 +246,69 @@ export async function cueConfigValidate(
 		applyDataDirOption(options.dataDir);
 		requireDataDirOrExit({ json: options.json });
 	}
-	const resolved = resolveValidateTarget(target, options);
+	const resolved = resolveConfigTarget(target, options, {
+		includeFilePath: true,
+		rejectMissingPathLike: true,
+	});
 
-	let data: ConfigValidatePayload;
-	let via: 'app' | 'offline' = 'offline';
-	try {
-		if (shouldUseDesktopPolicyBridge({ dataDir: options.dataDir, json: options.json })) {
-			try {
-				data = await callConfigWs<ConfigValidatePayload>('cue_config_validate', resolved);
-				via = 'app';
-			} catch (error) {
-				if (!(error instanceof MaestroNotRunningError)) throw error;
-				data = await validateOffline(resolved, options);
-			}
-		} else {
-			data = await validateOffline(resolved, options);
-		}
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
-
-	const blockingViolations =
-		data.policyEvaluation?.violations.filter((v) => v.outcome !== 'warn') ?? [];
-	const warnings = data.policyEvaluation?.violations.filter((v) => v.outcome === 'warn') ?? [];
-	const schemaValid = data.schemaValid ?? data.errors.length === 0;
-
-	if (options.json) {
-		console.log(
-			JSON.stringify(
+	await runCueAction(
+		options,
+		() =>
+			callCueBridgeOrOffline<ConfigValidatePayload>(
+				'cue_config_validate',
+				resolved,
+				() => validateOffline(resolved, options),
 				{
-					ok: data.valid,
-					via,
-					valid: data.valid,
-					schemaValid,
-					configPath: data.configPath,
-					projectRoot: data.projectRoot,
-					errors: data.errors,
-					policyEvaluation: data.policyEvaluation,
-				},
-				null,
-				2
-			)
-		);
-		if (!schemaValid) process.exit(ExitCode.GeneralError);
-		if (blockingViolations.length > 0) process.exit(ExitCode.PolicyBlocked);
-		return;
-	}
-
-	if (data.valid) {
-		console.log(`Valid Cue config: ${data.configPath ?? data.projectRoot ?? 'inline'}`);
-		for (const warn of warnings) {
-			console.log(`  warning [${warn.policyId}] Tier ${warn.tier}: ${warn.message}`);
+					dataDir: options.dataDir,
+					json: options.json,
+					fallbackError: 'Cue config action "cue_config_validate" failed',
+				}
+			),
+		{
+			json: (data, via) => ({
+				ok: data.valid,
+				via,
+				valid: data.valid,
+				schemaValid: data.schemaValid ?? data.errors.length === 0,
+				configPath: data.configPath,
+				projectRoot: data.projectRoot,
+				errors: data.errors,
+				policyEvaluation: data.policyEvaluation,
+			}),
+			text: (data) => {
+				const blockingViolations =
+					data.policyEvaluation?.violations.filter((v) => v.outcome !== 'warn') ?? [];
+				const warnings =
+					data.policyEvaluation?.violations.filter((v) => v.outcome === 'warn') ?? [];
+				const schemaValid = data.schemaValid ?? data.errors.length === 0;
+				if (data.valid) {
+					console.log(`Valid Cue config: ${data.configPath ?? data.projectRoot ?? 'inline'}`);
+					for (const warn of warnings) {
+						console.log(`  warning [${warn.policyId}] Tier ${warn.tier}: ${warn.message}`);
+					}
+					return;
+				}
+				if (!schemaValid) {
+					console.error(`Invalid Cue config (${data.configPath ?? data.projectRoot ?? 'inline'}):`);
+					for (const err of data.errors) console.error(`  - ${err}`);
+				}
+				if (blockingViolations.length > 0) {
+					console.error(`Policy violations (${blockingViolations.length}):`);
+					for (const v of blockingViolations) {
+						console.error(`  - [${v.policyId}] Tier ${v.tier} (${v.code}): ${v.message}`);
+						if (v.safeFix) console.error(`    Safe fix: ${v.safeFix.label}`);
+						if (v.remediation?.cliCommand) console.error(`    CLI: ${v.remediation.cliCommand}`);
+					}
+				}
+			},
+			exitCode: (data) => {
+				const schemaValid = data.schemaValid ?? data.errors.length === 0;
+				const blocking =
+					data.policyEvaluation?.violations.filter((v) => v.outcome !== 'warn') ?? [];
+				if (!schemaValid) return ExitCode.GeneralError;
+				if (blocking.length > 0) return ExitCode.PolicyBlocked;
+				return undefined;
+			},
 		}
-		return;
-	}
-
-	if (!schemaValid) {
-		console.error(`Invalid Cue config (${data.configPath ?? data.projectRoot ?? 'inline'}):`);
-		for (const err of data.errors) {
-			console.error(`  - ${err}`);
-		}
-	}
-	if (blockingViolations.length > 0) {
-		console.error(`Policy violations (${blockingViolations.length}):`);
-		for (const v of blockingViolations) {
-			console.error(`  - [${v.policyId}] Tier ${v.tier} (${v.code}): ${v.message}`);
-			if (v.safeFix) {
-				console.error(`    Safe fix: ${v.safeFix.label}`);
-			}
-			if (v.remediation?.cliCommand) {
-				console.error(`    CLI: ${v.remediation.cliCommand}`);
-			}
-		}
-	}
-	process.exit(!schemaValid ? ExitCode.GeneralError : ExitCode.PolicyBlocked);
+	);
 }

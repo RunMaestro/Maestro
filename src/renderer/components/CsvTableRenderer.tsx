@@ -1,10 +1,16 @@
 import { useMemo, useState, useEffect } from 'react';
-import { ChevronUp, ChevronDown } from 'lucide-react';
 import type { Theme } from '../types';
 import { highlightMatches } from '../utils/highlightMatches';
 import { CsvRowDetailModal } from './CsvRowDetailModal';
 import { isCoarsePointer } from '../utils/touch';
 import { PREVIEW_SCROLLER_ATTR } from './FilePreview/filePreviewUtils';
+import {
+	SimpleDataTable,
+	toggleSimpleTableSort,
+	type SimpleTableColumn,
+	type SimpleTableSort,
+	type SimpleTableSortDirection,
+} from './FilePreview/shared/SimpleDataTable';
 
 /**
  * Typography note: this viewer sets no font-family and sizes everything in
@@ -27,12 +33,8 @@ interface CsvTableRendererProps {
 
 const MAX_DISPLAY_ROWS = 500;
 
-type SortDirection = 'asc' | 'desc';
-
-interface SortState {
-	column: number;
-	direction: SortDirection;
-}
+type SortDirection = SimpleTableSortDirection;
+type SortState = SimpleTableSort<number>;
 
 /**
  * Parse delimited content into rows of cells, handling quoted fields.
@@ -209,14 +211,19 @@ export function CsvTableRenderer({
 		onMatchCount?.(query ? filteredRows.length : 0);
 	}, [filteredRows.length, query, onMatchCount]);
 
-	const handleHeaderClick = (colIndex: number) => {
-		setSort((prev) => {
-			if (prev?.column === colIndex) {
-				return prev.direction === 'asc' ? { column: colIndex, direction: 'desc' } : null; // Third click clears sort
-			}
-			return { column: colIndex, direction: 'asc' };
-		});
+	const handleHeaderClick = (_key: string, colIndex: number) => {
+		setSort((prev) => toggleSimpleTableSort(prev, colIndex));
 	};
+
+	const tableColumns = useMemo<SimpleTableColumn[]>(
+		() =>
+			Array.from({ length: columnCount }, (_, i) => ({
+				key: String(i),
+				label: headerRow[i] ?? '',
+				align: alignments[i] ?? 'left',
+			})),
+		[columnCount, headerRow, alignments]
+	);
 
 	if (allRows.length === 0) {
 		return (
@@ -253,133 +260,27 @@ export function CsvTableRenderer({
 				{...{ [PREVIEW_SCROLLER_ATTR]: true }}
 				style={{ border: `1px solid ${theme.colors.border}` }}
 			>
-				<table
-					className="w-full"
-					style={{
-						borderCollapse: 'collapse',
-						fontSize: '1em',
+				<SimpleDataTable
+					theme={theme}
+					columns={tableColumns}
+					rows={sortedRows}
+					getRowKey={(_row, rowIdx) => rowIdx}
+					sort={sort ? { columnKey: String(sort.column), direction: sort.direction } : null}
+					onSortClick={handleHeaderClick}
+					onRowMouseDown={(e) => {
+						if (e.detail > 1) e.preventDefault();
 					}}
-				>
-					<thead>
-						<tr>
-							{/* Row number column */}
-							<th
-								style={{
-									padding: '8px 12px',
-									textAlign: 'right',
-									backgroundColor: theme.colors.bgActivity,
-									borderBottom: `2px solid ${theme.colors.border}`,
-									borderRight: `1px solid ${theme.colors.border}`,
-									color: theme.colors.textDim,
-									fontWeight: 'normal',
-									fontSize: '0.85em',
-									position: 'sticky',
-									top: 0,
-									userSelect: 'none',
-									minWidth: '48px',
-								}}
-							>
-								#
-							</th>
-							{headerRow.map((header, i) => (
-								<th
-									key={i}
-									onClick={() => handleHeaderClick(i)}
-									style={{
-										padding: '8px 12px',
-										textAlign: alignments[i] ?? 'left',
-										backgroundColor:
-											sort?.column === i ? theme.colors.accent + '20' : theme.colors.bgActivity,
-										borderBottom: `2px solid ${theme.colors.border}`,
-										borderRight:
-											i < headerRow.length - 1 ? `1px solid ${theme.colors.border}` : undefined,
-										color: theme.colors.textMain,
-										fontWeight: 600,
-										cursor: 'pointer',
-										position: 'sticky',
-										top: 0,
-										userSelect: 'none',
-										whiteSpace: 'nowrap',
-									}}
-								>
-									<span className="inline-flex items-center gap-1">
-										{header}
-										{sort?.column === i &&
-											(sort.direction === 'asc' ? (
-												<ChevronUp
-													className="w-3 h-3 inline-block"
-													style={{ color: theme.colors.accent }}
-												/>
-											) : (
-												<ChevronDown
-													className="w-3 h-3 inline-block"
-													style={{ color: theme.colors.accent }}
-												/>
-											))}
-									</span>
-								</th>
-							))}
-						</tr>
-					</thead>
-					<tbody>
-						{sortedRows.map((row, rowIdx) => (
-							<tr
-								key={rowIdx}
-								style={{
-									backgroundColor:
-										rowIdx % 2 === 0 ? 'transparent' : theme.colors.bgActivity + '60',
-								}}
-								className="hover:brightness-110 transition-[filter] duration-75 cursor-default"
-								// Suppress the browser's double-click word selection so the
-								// row flips to the detail view without flashing selected text.
-								onMouseDown={(e) => {
-									if (e.detail > 1) e.preventDefault();
-								}}
-								// One tap opens the row on a coarse pointer: a finger cannot
-								// double-tap, and a phone has no keyboard to fall back on.
-								onClick={() => {
-									if (isCoarsePointer()) setDetailRowIndex(rowIdx);
-								}}
-								onDoubleClick={() => setDetailRowIndex(rowIdx)}
-							>
-								{/* Row number */}
-								<td
-									style={{
-										padding: '6px 12px',
-										textAlign: 'right',
-										borderRight: `1px solid ${theme.colors.border}`,
-										color: theme.colors.textDim,
-										fontSize: '0.85em',
-										userSelect: 'none',
-									}}
-								>
-									{rowIdx + 1}
-								</td>
-								{Array.from({ length: columnCount }, (_, colIdx) => (
-									<td
-										key={colIdx}
-										style={{
-											padding: '6px 12px',
-											textAlign: alignments[colIdx] ?? 'left',
-											borderRight:
-												colIdx < columnCount - 1 ? `1px solid ${theme.colors.border}` : undefined,
-											color: theme.colors.textMain,
-											whiteSpace: 'nowrap',
-											maxWidth: '400px',
-											overflow: 'hidden',
-											textOverflow: 'ellipsis',
-										}}
-										title={row[colIdx] ?? ''}
-									>
-										{query
-											? highlightMatches(row[colIdx] ?? '', query, theme.colors.accent)
-											: (row[colIdx] ?? '')}
-									</td>
-								))}
-							</tr>
-						))}
-					</tbody>
-				</table>
+					onRowClick={(_row, rowIdx) => {
+						if (isCoarsePointer()) setDetailRowIndex(rowIdx);
+					}}
+					onRowDoubleClick={(_row, rowIdx) => setDetailRowIndex(rowIdx)}
+					getCellTitle={(row, _col, colIdx) => row[colIdx] ?? ''}
+					renderCell={(row, _col, colIdx) =>
+						query
+							? highlightMatches(row[colIdx] ?? '', query, theme.colors.accent)
+							: (row[colIdx] ?? '')
+					}
+				/>
 			</div>
 			<div className="mt-2 text-xs flex items-center gap-2" style={{ color: theme.colors.textDim }}>
 				<span>

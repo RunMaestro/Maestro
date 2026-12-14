@@ -21,8 +21,16 @@ export interface PluginCueHost {
 	finish?(event: CueEvent, runId: string, started: boolean): Promise<void>;
 }
 let host: PluginCueHost | undefined;
+const pendingRegistrations = new Set<() => void>();
+
 export function configurePluginCueHost(value: PluginCueHost | undefined): void {
 	host = value;
+	if (!value) return;
+	for (const registerPending of [...pendingRegistrations]) {
+		if (host !== value) break;
+		if (!pendingRegistrations.has(registerPending)) continue;
+		registerPending();
+	}
 }
 export function authorizePluginCueEvent(
 	event: CueEvent,
@@ -74,21 +82,32 @@ export function createCuePluginTriggerSource(
 		return null;
 	}
 	let unregister: (() => void) | undefined;
+	const registerWithHost = (): void => {
+		if (unregister) return;
+		if (!host) {
+			pendingRegistrations.add(registerWithHost);
+			return;
+		}
+		pendingRegistrations.delete(registerWithHost);
+		try {
+			unregister = host.register(ctx, source);
+		} catch (error) {
+			const code = error instanceof PluginAuthorityError ? error.code : 'PLUGIN_UNAVAILABLE';
+			ctx.onLog('warn', `[CUE] Plugin source was not registered: ${code}`);
+		}
+	};
 	return {
 		start() {
-			if (unregister) return;
+			if (unregister || pendingRegistrations.has(registerWithHost)) return;
 			if (!host) {
 				ctx.onLog('warn', '[CUE] Plugin source was not registered: PLUGIN_UNAVAILABLE');
+				pendingRegistrations.add(registerWithHost);
 				return;
 			}
-			try {
-				unregister = host.register(ctx, source);
-			} catch (error) {
-				const code = error instanceof PluginAuthorityError ? error.code : 'PLUGIN_UNAVAILABLE';
-				ctx.onLog('warn', `[CUE] Plugin source was not registered: ${code}`);
-			}
+			registerWithHost();
 		},
 		stop() {
+			pendingRegistrations.delete(registerWithHost);
 			unregister?.();
 			unregister = undefined;
 		},

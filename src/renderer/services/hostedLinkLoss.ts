@@ -65,11 +65,17 @@ import { sameImages } from '../utils/hostedSession';
 import { generateId } from '../utils/ids';
 import { settleTabThinkingState } from '../utils/tabHelpers';
 import { keepTurnForHost } from './hostedQueuedTurn';
-import { MIRROR_TRANSCRIPT_TAIL, readMirrorTranscript, requestPeerReport } from './peerMirror';
+import {
+	askForHostReport,
+	clearHostReportRequests,
+	MIRROR_TRANSCRIPT_TAIL,
+	readMirrorTranscript,
+} from './peerMirror';
 
 /** How the mirror stands with the host a hosted record runs on. */
 export interface HostLink {
 	peerId: string;
+	address?: { remoteId: string };
 	agentId: string;
 	remoteId: string;
 	/** The remote's name, for the words. */
@@ -376,7 +382,10 @@ export function noteHostedTurnsCut(session: Session, link: HostLink, lost?: Agen
 				: {}),
 		};
 		cutTurns.set(key, entry);
-		if (lost && entry.message && !entry.stopped) keepCutMessage(entry, lost.message);
+		// The linked station owns any retry of a turn it already accepted.
+		if (lost && entry.message && !entry.stopped && !link.address) {
+			keepCutMessage(entry, lost.message);
+		}
 		cut = true;
 	}
 	if (cut && useSshOutageStore.getState().outages[link.remoteId]) {
@@ -448,55 +457,18 @@ function sameAsCut(item: Pick<QueuedItem, 'text' | 'images'>, cut: CutTurn): boo
 }
 
 /** Where a hosted record runs: the peer and the host's id for the agent. */
-type HostAgentRef = Pick<HostLink, 'peerId' | 'agentId'>;
+type HostAgentRef = Pick<HostLink, 'peerId' | 'agentId' | 'address'>;
 
 /**
  * Whether the mirror holds the host's report as it is now (`hostReportIsCurrent()`): a tab's state
  * and the agent list decide a cut turn's fate only then, never the report from before the link was
  * lost, which the mirror keeps through a disconnect and a window reload.
  */
-function hostReportCurrent(peerId: string): boolean {
+function hostReportCurrent(peerId: string, remoteId?: string): boolean {
 	const peer = usePeerMirrorStore.getState().peers[peerId];
-	return !!peer && hostReportIsCurrent(peer);
-}
-
-/** How long after the link is back a decision waits for the host's report before asking for it. */
-export const HOST_REPORT_REQUEST_MS = 3_000;
-
-/** At most one ask per peer in this long, so a host that cannot answer is not asked in a loop. */
-const HOST_REPORT_REQUEST_EVERY_MS = 30_000;
-
-/** Per peer: the ask timer waiting to fire, and when the last ask went. */
-const reportRequests = new Map<
-	string,
-	{ timer?: ReturnType<typeof setTimeout>; askedAt?: number }
->();
-
-/**
- * A decision waits for the host's report since the link came back (`hostReportCurrent()`). One
- * normally lands at once (a restarted host's snapshot); a link that resumed without one sends
- * none, and the decision would wait for ever. So when none came within `HOST_REPORT_REQUEST_MS`,
- * ask the host for its agent list (`requestPeerReport()`), at most once per
- * `HOST_REPORT_REQUEST_EVERY_MS` per peer.
- */
-function askForHostReport(peerId: string): void {
-	if (hostReportCurrent(peerId)) return;
-	const request = reportRequests.get(peerId) ?? {};
-	if (request.timer) return;
-	if (
-		request.askedAt !== undefined &&
-		Date.now() - request.askedAt < HOST_REPORT_REQUEST_EVERY_MS
-	) {
-		return;
-	}
-	request.timer = setTimeout(() => {
-		request.timer = undefined;
-		const peer = usePeerMirrorStore.getState().peers[peerId];
-		if (!peer || peer.connection !== 'connected' || hostReportIsCurrent(peer)) return;
-		request.askedAt = Date.now();
-		void requestPeerReport(peerId);
-	}, HOST_REPORT_REQUEST_MS);
-	reportRequests.set(peerId, request);
+	return (
+		!!peer && (remoteId === undefined || peer.remoteId === remoteId) && hostReportIsCurrent(peer)
+	);
 }
 
 /**
@@ -514,17 +486,20 @@ function transcriptHostKind(peerId: string): TranscriptHostKind {
  * Wait, at most `timeoutMs`, for the host's report as it is now. False when none came: the caller
  * keeps the message for the next try, never deciding from the old report.
  */
-function awaitCurrentHostReport(peerId: string, timeoutMs: number): Promise<boolean> {
-	if (hostReportCurrent(peerId)) return Promise.resolve(true);
+function awaitCurrentHostReport(
+	peerId: string,
+	timeoutMs: number,
+	remoteId?: string
+): Promise<boolean> {
+	if (hostReportCurrent(peerId, remoteId)) return Promise.resolve(true);
 	return new Promise((resolve) => {
 		const finish = (current: boolean) => {
 			clearTimeout(timer);
 			unsubscribe();
 			resolve(current);
 		};
-		const unsubscribe = usePeerMirrorStore.subscribe((state) => {
-			const peer = state.peers[peerId];
-			if (peer && hostReportIsCurrent(peer)) finish(true);
+		const unsubscribe = usePeerMirrorStore.subscribe(() => {
+			if (hostReportCurrent(peerId, remoteId)) finish(true);
 		});
 		const timer = setTimeout(() => finish(false), timeoutMs);
 	});
@@ -556,7 +531,7 @@ export function cutTurnFate(
 	// The retry of a turn that ended on its own error there (`routeErroredTurn()`): sent now, while
 	// that retry still holds this copy. A retry stopped or settled since leaves the record behind:
 	// it is dropped, and the host's transcript decides (CodeRabbit on #2167).
-	if (erroredResends.get(key) === item.hostEntryId) {
+	if (!host.address && erroredResends.get(key) === item.hostEntryId) {
 		erroredResends.delete(key);
 		const held = getRetryEntry(sessionId, item.tabId)?.heldItemId;
 		if (held === item.id) return null;
@@ -583,7 +558,7 @@ export function cutTurnFate(
 	if (cut.awaitingRead && !cut.reading) {
 		cut.awaitingRead = false;
 		cut.reading = true;
-		void readMirrorTranscript(host.peerId, host.agentId, cut.tabId).then(() =>
+		void readMirrorTranscript(host.peerId, host.agentId, cut.tabId, host.address).then(() =>
 			decideCutTurn(key, host)
 		);
 	}
@@ -608,10 +583,11 @@ async function readKeptEntryFate(
 	// After a reload the mirror can say connected while it still holds the host's report from
 	// before a crash (the tab busy, or no agents yet): decided only from a report since the link.
 	askForHostReport(host.peerId);
-	if (!(await awaitCurrentHostReport(host.peerId, CUT_TURN_FATE_WAIT_MS))) return 'unknown';
-	await readMirrorTranscript(host.peerId, host.agentId, item.tabId);
+	if (!(await awaitCurrentHostReport(host.peerId, CUT_TURN_FATE_WAIT_MS, host.address?.remoteId)))
+		return 'unknown';
+	await readMirrorTranscript(host.peerId, host.agentId, item.tabId, host.address);
 	// The link may have dropped while the read was out: the tab state held now is from before.
-	if (!hostReportCurrent(host.peerId)) return 'unknown';
+	if (!hostReportCurrent(host.peerId, host.address?.remoteId)) return 'unknown';
 	const mirror = usePeerMirrorStore.getState();
 	const hostTab = mirror.peers[host.peerId]?.agents
 		.find((agent) => agent.id === host.agentId)
@@ -633,6 +609,7 @@ async function readKeptEntryFate(
 	if (!isSameUserEntry(slot.entries[at], entry)) return 'send';
 	// The host's own retry holds it (a desktop host's Agent Resilience): the host sends it.
 	if (hostRetriesTurn(slot.entries, at, hostTab.retryPending)) return 'host-retries';
+	if (host.address) return 'answered';
 	// The host's retry card is the turn's last word but no retry runs behind it (stopped there, or
 	// lost to a restart): the host's queue holds the message. Never retried from here on its own;
 	// the user's Force Send still goes (CodeRabbit on #2171).
@@ -776,7 +753,7 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
 	// Not yet the host's report since the link was down: a busy tab is the turn as it was before,
 	// and a missing one may be a list not in yet. The decision waits for that report, which starts
 	// one read (`settleCutHostedTurns()`).
-	if (!hostReportCurrent(link.peerId)) {
+	if (!hostReportCurrent(link.peerId, link.address?.remoteId)) {
 		cut.awaitingReport = true;
 		askForHostReport(link.peerId);
 		return;
@@ -842,7 +819,7 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
 	}
 	const fate = turnFateAfter(slot.entries, at, transcriptHostKind(link.peerId));
 	// Ended on its own error: retried by that error's rule, as a local turn that ends on it is.
-	if (fate === 'errored') {
+	if (fate === 'errored' && !link.address) {
 		const error = turnErrorAfter(cut.sessionId, slot.entries, at);
 		const kept = cut.keptItemId
 			? selectSessionById(cut.sessionId)(useSessionStore.getState())?.executionQueue?.find(
@@ -862,7 +839,7 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
 		settleKeptCut(cut, held);
 		return;
 	}
-	if (fate !== 'unended') {
+	if (fate !== 'unended' || link.address) {
 		if (fate === 'answered') dropCutReplies(cut);
 		settleKeptCut(cut);
 		return;
@@ -893,7 +870,7 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
  * read once, and the host's report after it decides (`decideCutTurn()`).
  */
 export function settleCutHostedTurns(sessionId: string, link: HostLink): void {
-	const current = hostReportCurrent(link.peerId);
+	const current = hostReportCurrent(link.peerId, link.address?.remoteId);
 	// A stopped turn the host reports idle (or no longer lists) is over: its stop is settled. Only
 	// the host's report since the link was down says so.
 	for (const key of current ? [...stoppedTurns.keys()] : []) {
@@ -923,7 +900,7 @@ export function settleCutHostedTurns(sessionId: string, link: HostLink): void {
 			continue;
 		}
 		cut.reading = true;
-		void readMirrorTranscript(link.peerId, link.agentId, cut.tabId).then(() =>
+		void readMirrorTranscript(link.peerId, link.agentId, cut.tabId, link.address).then(() =>
 			decideCutTurn(key, link)
 		);
 	}
@@ -1024,10 +1001,6 @@ export function pruneHostedLinkLoss(hostedIds: ReadonlySet<string>): void {
 	for (const key of [...erroredResends.keys()]) if (gone(key)) erroredResends.delete(key);
 	for (const id of [...linkErrors.keys()]) if (!hostedIds.has(id)) linkErrors.delete(id);
 	for (const id of [...endedHere.keys()]) if (!hostedIds.has(id)) endedHere.delete(id);
-	if (hostedIds.size === 0) {
-		for (const request of reportRequests.values()) clearTimeout(request.timer);
-		reportRequests.clear();
-	}
 }
 
 /** Test-only: forget every cut turn and local stop. */
@@ -1037,7 +1010,6 @@ export function __resetHostedLinkLossForTests(): void {
 	cutTurns.clear();
 	stoppedTurns.clear();
 	erroredResends.clear();
-	for (const request of reportRequests.values()) clearTimeout(request.timer);
-	reportRequests.clear();
+	clearHostReportRequests();
 	endedHere.clear();
 }

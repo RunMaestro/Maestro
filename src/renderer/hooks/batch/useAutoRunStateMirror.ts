@@ -36,16 +36,28 @@ export const MIRRORED_RUN_CONTROL_TITLE =
  * carry it, so the mirror keeps one from the frames: it counts from `startTime` (machine sleep
  * excluded) until the owner pauses the run (`errorPaused`, an agent error or a gate), holds still
  * while it is paused, and counts on from the resume. Neither field set means "never paused".
+ *
+ * `hostClock`: the run is on a Federation host, another machine, which runs on while this one
+ * sleeps. Its clock is wall clock from `startTime`, so this machine's sleep is never taken out:
+ * a run that went on for an hour with the lid closed reads an hour more when the lid opens.
  */
 function mirroredClock(
 	incoming: AutoRunBroadcastState,
 	previous: BatchRunState | undefined,
-	now: number
+	now: number,
+	hostClock = false
 ): Pick<BatchRunState, 'accumulatedElapsedMs' | 'lastActiveTimestamp'> {
 	const paused = incoming.errorPaused === true;
 	const startTime = incoming.startTime ?? previous?.startTime;
 	const neverPaused =
 		previous?.accumulatedElapsedMs === undefined && previous?.lastActiveTimestamp === undefined;
+	if (neverPaused && hostClock) {
+		// One live span from the start, read as plain wall clock (`autoRunActiveElapsedMs()`).
+		const elapsedMs = startTime ? Math.max(0, now - startTime) : 0;
+		return paused
+			? { accumulatedElapsedMs: elapsedMs, lastActiveTimestamp: undefined }
+			: { accumulatedElapsedMs: 0, lastActiveTimestamp: startTime ?? now };
+	}
 	if (neverPaused) {
 		if (!paused) return { accumulatedElapsedMs: undefined, lastActiveTimestamp: undefined };
 		return {
@@ -64,18 +76,24 @@ function mirroredClock(
 			};
 }
 
+/** Whether the agent's run is on its Federation host, which runs on while this machine sleeps. */
+function isHostedRun(sessionId: string): boolean {
+	return hostedTargetOf(selectSessionById(sessionId)(useSessionStore.getState())) !== undefined;
+}
+
 /**
  * Build the mirrored `BatchRunState` for one broadcast frame.
  *
  * `shown` is the entry already on screen (also a mirror) so fields that only
  * ride along on some frames - and the mirror's own active-time clock
  * (`mirroredClock()`) - survive a frame of the same run that omits them.
- * Exported for tests.
+ * `hostClock`: the run is on a Federation host (see `mirroredClock()`). Exported for tests.
  */
 export function buildMirroredBatchState(
 	incoming: AutoRunBroadcastState,
 	shown?: BatchRunState,
-	now: number = Date.now()
+	now: number = Date.now(),
+	hostClock = false
 ): BatchRunState {
 	// A frame with another start time is another run: nothing of the one on screen carries over,
 	// its clock least of all.
@@ -119,7 +137,7 @@ export function buildMirroredBatchState(
 		// back to the previous mirror's value rather than to `Date.now()`.
 		startTime: incoming.startTime ?? base.startTime,
 		// Never the default's `accumulatedElapsedMs: 0`, which froze the ELAPSED readout at 0s.
-		...mirroredClock(incoming, previous, now),
+		...mirroredClock(incoming, previous, now, hostClock),
 
 		errorPaused: incoming.errorPaused ?? false,
 		errorDocumentIndex: incoming.errorDocumentIndex,
@@ -189,7 +207,12 @@ export function applyAutoRunMirrorFrame(
 
 	// Carry forward only a previous MIRROR. A finished local run's reset entry
 	// is not this run's history and must not seed it.
-	const mirrored = buildMirroredBatchState(incoming, isMirror ? existing : undefined);
+	const mirrored = buildMirroredBatchState(
+		incoming,
+		isMirror ? existing : undefined,
+		Date.now(),
+		isHostedRun(sessionId)
+	);
 	setBatchRunStates((prev) => ({ ...prev, [sessionId]: mirrored }));
 	noteMirrorFrame(sessionId);
 }
@@ -351,6 +374,8 @@ export function skipSleepInMirroredClocks(sleptMs: number, now: number = Date.no
 	for (const [sessionId, state] of Object.entries(batchRunStates)) {
 		const since = state.lastActiveTimestamp;
 		if (state.mirrored !== true || !state.isRunning || since === undefined) continue;
+		// A Federation host ran on while this machine slept: its run keeps that time.
+		if (isHostedRun(sessionId)) continue;
 		const skipMs = Math.min(sleptMs, Math.max(0, now - since));
 		if (skipMs > 0) shifted[sessionId] = { ...state, lastActiveTimestamp: since + skipMs };
 	}

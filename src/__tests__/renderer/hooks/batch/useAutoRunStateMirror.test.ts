@@ -11,6 +11,13 @@ import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReduc
 import type { AutoRunBroadcastState } from '../../../../shared/autoRunBroadcast';
 import type { BatchRunState } from '../../../../renderer/types';
 import { autoRunActiveElapsedMs } from '../../../../renderer/hooks/batch/useTimeTracking';
+import {
+	recordSystemSleep,
+	resetSystemSleepTracking,
+} from '../../../../renderer/services/systemSleep';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { createModeSession } from '../../../helpers';
 
 const mkFrame = (over: Partial<AutoRunBroadcastState> = {}): AutoRunBroadcastState => ({
 	isRunning: true,
@@ -170,6 +177,71 @@ describe('buildMirroredBatchState', () => {
 			skipSleepInMirroredClocks(10 * min, start + 13 * min);
 			const after = useBatchStore.getState().batchRunStates.row!;
 			expect(autoRunActiveElapsedMs(after, start + 14 * min)).toBe(3 * min);
+		});
+
+		// A hosted agent's run is on another machine, which ran on while this one slept: the lid
+		// closed for an hour reads an hour more of the run when it opens.
+		describe('a run on a Federation host', () => {
+			afterEach(() => {
+				resetSystemSleepTracking();
+				useSettingsStore.setState({ federationHostedAgents: false });
+				useSessionStore.setState({ sessions: [] });
+			});
+
+			it('keeps the time this machine slept in the clock', () => {
+				vi.setSystemTime(start + 10 * min);
+				const state = buildMirroredBatchState(
+					mkFrame({ startTime: start }),
+					undefined,
+					start + 10 * min,
+					true
+				);
+				recordSystemSleep(60 * min);
+				vi.setSystemTime(start + 70 * min);
+				expect(autoRunActiveElapsedMs(state, start + 70 * min)).toBe(70 * min);
+			});
+
+			it('still holds still while the host has the run paused', () => {
+				vi.setSystemTime(start + 5 * min);
+				const paused = buildMirroredBatchState(
+					mkFrame({ startTime: start, errorPaused: true }),
+					undefined,
+					start + 5 * min,
+					true
+				);
+				expect(autoRunActiveElapsedMs(paused, start + 30 * min)).toBe(5 * min);
+				const resumed = buildMirroredBatchState(
+					mkFrame({ startTime: start }),
+					paused,
+					start + 30 * min,
+					true
+				);
+				expect(autoRunActiveElapsedMs(resumed, start + 32 * min)).toBe(7 * min);
+			});
+
+			it('a sleep of this machine leaves a hosted run alone, and still shifts a local mirror', () => {
+				useSettingsStore.setState({ federationHostedAgents: true });
+				useSessionStore.setState({
+					sessions: [
+						createModeSession('hosted', { id: 'hosted' }),
+						createModeSession('local', { id: 'local' }),
+					],
+				});
+				const running = buildMirroredBatchState(
+					mkFrame({ startTime: start }),
+					undefined,
+					start,
+					true
+				);
+				const mirror = { ...running, lastActiveTimestamp: start };
+				useBatchStore.setState({ batchRunStates: { hosted: running, local: mirror } });
+
+				skipSleepInMirroredClocks(10 * min, start + 13 * min);
+
+				const states = useBatchStore.getState().batchRunStates;
+				expect(autoRunActiveElapsedMs(states.hosted!, start + 14 * min)).toBe(14 * min);
+				expect(autoRunActiveElapsedMs(states.local!, start + 14 * min)).toBe(4 * min);
+			});
 		});
 	});
 });

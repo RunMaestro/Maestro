@@ -174,6 +174,52 @@ Close Maestro Lite only; host work continues
 | `--json` | Output JSON                                                    | -       |
 | `--yes`  | Explicitly confirm closing this client without a native dialog | -       |
 
+## `maestro-cli git`
+
+Review and change an agent repository (local or SSH)
+
+## `maestro-cli git stage <agent> <paths>`
+
+Stage repository-relative paths
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git unstage <agent> <paths>`
+
+Unstage repository-relative paths
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git revert <agent> <paths>`
+
+Discard selected changes and delete selected new files (requires --yes)
+
+| Option   | Description                                       | Default |
+| -------- | ------------------------------------------------- | ------- |
+| `--json` | Output as JSON (for scripting)                    | -       |
+| `--yes`  | Confirm discarding changes and deleting new files | -       |
+
+## `maestro-cli git commit <agent>`
+
+Stage and commit all pending changes, including new files
+
+| Option                    | Description                    | Default |
+| ------------------------- | ------------------------------ | ------- |
+| `-m, --message <message>` | Commit message                 | -       |
+| `--json`                  | Output as JSON (for scripting) | -       |
+
+## `maestro-cli git status <agent>`
+
+Read staged, working-tree, and untracked file status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 ## `maestro-cli agent-run`
 
 Record and inspect agent runs
@@ -443,6 +489,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--wait`                          | Alias for --queue                                                                                                                                                                                                                                                                                                                                                                              | -       |
 | `--routing <mode>`                | How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`. | -       |
 | `--held`                          | Queue the prompt PAUSED, even when the agent is idle, like the Send menu's Queue Held. It keeps its place until `queue resume <item-id>`. Implies --queue; returns the item id.                                                                                                                                                                                                                | -       |
+| `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                                                                                                     | -       |
 | `--notify-on-complete <agent-id>` | Wake this agent with a real turn in its live tab when THIS dispatch finishes. Correlated to the dispatched tab, fires exactly once, and waits for a multi-task Auto Run to finish rather than firing per task. Requires --new-tab or --tab.                                                                                                                                                    | -       |
 | `--callback-tab <id>`             | Specific tab of the --notify-on-complete agent to wake (default: the calling tab when an agent notifies itself, else a new tab)                                                                                                                                                                                                                                                                | -       |
 | `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted.                                                                                 | -       |
@@ -466,6 +513,31 @@ Ask another agent a question and print its answer (background consult - never to
 ```bash
 maestro-cli ask "Substrate PedTome" "How does your authentication gate work?" --from "$MY_AGENT_ID"
 ```
+
+## `maestro-cli shell`
+
+Read or stop a shell command run in an AI chat (start one with dispatch --shell)
+
+## `maestro-cli shell read <agent-id> [run-id]`
+
+Print a chat shell command's output (default: the newest in the tab, whoever ran it)
+
+| Option                | Description                                                                              | Default |
+| --------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <id>`      | AI tab to read (default: the agent's active AI tab)                                      | -       |
+| `--tail <n>`          | Return only the last N lines (default: 200)                                              | -       |
+| `--wait`              | Wait for the command to finish before printing                                           | -       |
+| `--timeout <seconds>` | With --wait: give up and exit 1 after this long (default 120); the command keeps running | -       |
+| `--json`              | Output as JSON: status, exit code, duration, and output                                  | -       |
+
+## `maestro-cli shell stop <agent-id> [run-id]`
+
+Stop a running chat shell command, as the card's Stop button does
+
+| Option           | Description                                           | Default |
+| ---------------- | ----------------------------------------------------- | ------- |
+| `-t, --tab <id>` | AI tab to act on (default: the agent's active AI tab) | -       |
+| `--json`         | Output as JSON                                        | -       |
 
 ## `maestro-cli queue`
 
@@ -643,6 +715,48 @@ Snoozes that have already resolved - woken, unsnoozed, or dismissed
 | `--limit <n>` | Only show the newest &lt;n> entries | -       |
 | `--json`      | Output as JSON                      | -       |
 
+## `maestro-cli drafts`
+
+List, edit, send or delete unsent draft messages across agents
+
+## `maestro-cli drafts list`
+
+List every unsent draft, agent by agent
+
+| Option             | Description                    | Default |
+| ------------------ | ------------------------------ | ------- |
+| `-a, --agent <id>` | Only list drafts in this agent | -       |
+| `--json`           | Output as JSON                 | -       |
+
+## `maestro-cli drafts edit <tab-id> <text>`
+
+Replace a draft's text (accepts a unique tab id prefix; images and picks stay)
+
+| Option             | Description                     | Default |
+| ------------------ | ------------------------------- | ------- |
+| `-a, --agent <id>` | Agent that owns the tab         | -       |
+| `--json`           | Output the edited draft as JSON | -       |
+
+## `maestro-cli drafts send [tab-ids...]`
+
+Send drafts to their own tabs, queued behind any work the agent has
+
+| Option             | Description                               | Default |
+| ------------------ | ----------------------------------------- | ------- |
+| `--all`            | Send every draft (of --agent, when given) | -       |
+| `-a, --agent <id>` | Only act on drafts in this agent          | -       |
+| `--json`           | Output as JSON                            | -       |
+
+## `maestro-cli drafts delete [tab-ids...]`
+
+Discard drafts: their text, staged images and Design Mode picks
+
+| Option             | Description                                 | Default |
+| ------------------ | ------------------------------------------- | ------- |
+| `--all`            | Delete every draft (of --agent, when given) | -       |
+| `-a, --agent <id>` | Only act on drafts in this agent            | -       |
+| `--json`           | Output as JSON                              | -       |
+
 ## `maestro-cli unsnooze <snooze-id>`
 
 Bring a snoozed tab back right now (alias for "snooze wake")
@@ -709,6 +823,34 @@ Read visibility, settings, live rates, and peaks
 | Option   | Description                                                        | Default |
 | -------- | ------------------------------------------------------------------ | ------- |
 | `--json` | Output as JSON (enabled, visible, settings, rates, peak, windowMs) | -       |
+
+## `maestro-cli curtains`
+
+Close, raise, or read the theatre curtain over every Maestro window (a visual screen, not a lock)
+
+## `maestro-cli curtains close`
+
+Bring the curtains across every window
+
+| Option   | Description                      | Default |
+| -------- | -------------------------------- | ------- |
+| `--json` | Output the curtain state as JSON | -       |
+
+## `maestro-cli curtains open`
+
+Raise the curtains in every window
+
+| Option   | Description                      | Default |
+| -------- | -------------------------------- | ------- |
+| `--json` | Output the curtain state as JSON | -       |
+
+## `maestro-cli curtains status`
+
+Read whether the curtains are closed
+
+| Option   | Description                        | Default |
+| -------- | ---------------------------------- | ------- |
+| `--json` | Output as JSON (closed, changedAt) | -       |
 
 ## `maestro-cli session`
 
@@ -1093,24 +1235,28 @@ Refresh Auto Run documents in the Maestro desktop app
 
 Configure and optionally launch an auto-run with documents
 
-| Option                        | Description                                                                                                             | Default |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`            | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                          | -       |
-| `-p, --prompt <text>`         | Custom prompt for the auto-run                                                                                          | -       |
-| `--loop`                      | Enable looping                                                                                                          | -       |
-| `--max-loops <n>`             | Maximum loop count (implies --loop)                                                                                     | -       |
-| `--save-as <name>`            | Save as a playbook with this name (don't launch)                                                                        | -       |
-| `--launch`                    | Start the auto-run immediately (default: just configure)                                                                | -       |
-| `--reset-on-completion`       | Enable reset-on-completion for all documents                                                                            | -       |
-| `--worktree`                  | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                   | -       |
-| `--branch <name>`             | Branch name for the worktree (created if it does not exist)                                                             | -       |
-| `--base-branch <name>`        | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD. | -       |
-| `--worktree-path <path>`      | Filesystem path for the worktree (must be a sibling of the repo)                                                        | -       |
-| `--create-pr`                 | Open a GitHub PR when the auto-run completes successfully                                                               | -       |
-| `--pr-target-branch <branch>` | Target branch for the PR (defaults to the repo default branch)                                                          | -       |
-| `--model <model>`             | Model to use for this run only, overriding the agent's configured default                                               | -       |
-| `--effort <effort>`           | Reasoning effort for this run only, overriding the agent's configured default                                           | -       |
-| `--ignore-model-hints`        | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)             | -       |
+| Option                          | Description                                                                                                             | Default |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`              | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                          | -       |
+| `-p, --prompt <text>`           | Custom prompt for the auto-run                                                                                          | -       |
+| `--loop`                        | Enable looping                                                                                                          | -       |
+| `--max-loops <n>`               | Maximum loop count (implies --loop)                                                                                     | -       |
+| `--save-as <name>`              | Save as a playbook with this name (don't launch)                                                                        | -       |
+| `--launch`                      | Start the auto-run immediately (default: just configure)                                                                | -       |
+| `--reset-on-completion`         | Enable reset-on-completion for all documents                                                                            | -       |
+| `--worktree`                    | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                   | -       |
+| `--branch <name>`               | Branch name for the worktree (created if it does not exist)                                                             | -       |
+| `--base-branch <name>`          | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD. | -       |
+| `--worktree-path <path>`        | Filesystem path for the worktree (must be a sibling of the repo)                                                        | -       |
+| `--create-pr`                   | Open a GitHub PR when the auto-run completes successfully                                                               | -       |
+| `--pr-target-branch <branch>`   | Target branch for the PR (defaults to the repo default branch)                                                          | -       |
+| `--per-document`                | One agent turn per document instead of one per task                                                                     | -       |
+| `--no-auto-resume`              | Stay paused after an agent error                                                                                        | -       |
+| `--auto-resume-after <minutes>` | Minutes between auto-resume attempts                                                                                    | -       |
+| `--max-auto-resumes <n>`        | Auto-resume attempt ceiling                                                                                             | -       |
+| `--model <model>`               | Model to use for this run only, overriding the agent's configured default                                               | -       |
+| `--effort <effort>`             | Reasoning effort for this run only, overriding the agent's configured default                                           | -       |
+| `--ignore-model-hints`          | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)             | -       |
 
 ## `maestro-cli stop-auto-run`
 
@@ -1174,6 +1320,20 @@ Point an agent at a different Auto Run folder (relative paths resolve against th
 | ------------------ | ------------------------------ | ------- |
 | `-a, --agent <id>` | Target agent ID                | -       |
 | `--json`           | Output as JSON (for scripting) | -       |
+
+## `maestro-cli autorun`
+
+Read finished Auto Runs
+
+## `maestro-cli autorun programme [run]`
+
+Show a finished Auto Run as a theatre programme (the newest run when no id is given)
+
+| Option               | Description                                                                         | Default |
+| -------------------- | ----------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`   | Only runs of this agent (default: every agent)                                      | -       |
+| `-o, --output <png>` | Also draw the programme image and write it to this PNG path (needs Maestro running) | -       |
+| `--json`             | Output the programme as JSON                                                        | -       |
 
 ## `maestro-cli steer-auto-run`
 
@@ -1946,6 +2106,50 @@ List the peers the desktop mirrors, with connection state and agent count
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation station`
+
+Manage the desktop's linked station groups
+
+## `maestro-cli federation station list`
+
+List linked stations with their SSH remote IDs and connection and collapse state
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation station link <remote-id>`
+
+Show a reachable host's agents in a station group
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station unlink <remote-id>`
+
+Remove a station group and its automatically added rows from this desktop
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station collapse <remote-id>`
+
+Collapse a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station expand <remote-id>`
+
+Expand a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
 ## `maestro-cli federation auto`
 
 Show what automatic Federation did, waits on, or needs from you, per SSH remote and SSH agent (exit 1 when something needs you)
@@ -1964,7 +2168,7 @@ Run an automatic Federation pass now: start stopped hosts, install where SSH age
 
 ## `maestro-cli federation agents`
 
-List every agent the mirrored hosts run, and which ones the Left Bar shows (a host agent shows only once added)
+List every agent the mirrored hosts run, and which ones the Left Bar shows
 
 | Option          | Description                                    | Default |
 | --------------- | ---------------------------------------------- | ------- |
@@ -2047,6 +2251,7 @@ Create a new agent in the Maestro desktop app
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | `-d, --cwd <path>`                | Working directory for the agent                                                                                                          | -               |
 | `-t, --type <type>`               | Agent type (claude-code, codex, gemini-cli, antigravity, qwen3-coder, opencode, kilo, factory-droid, hermes, pi, copilot-cli, omp, grok) | `"claude-code"` |
+| `--kind <kind>`                   | Session kind: agent (default) \| conversation (Studio quick thread)                                                                      | -               |
 | `-g, --group <id>`                | Group ID to assign the agent to                                                                                                          | -               |
 | `--nudge <message>`               | Nudge message appended to every user message                                                                                             | -               |
 | `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                                        | -               |
@@ -2176,6 +2381,9 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--maestro-p-path <path>`          | Override the maestro-p binary path (empty string clears)                                                                            | -       |
 | `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                  | -       |
 | `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                     | -       |
+| `--kind <kind>`                    | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                       | -       |
+| `--archive`                        | Archive a Studio thread (stops running work, keeps history restorable)                                                              | -       |
+| `--unarchive`                      | Restore an archived Studio thread                                                                                                   | -       |
 | `--provider <type>`                | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                         | -       |
 | `--convert`                        | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below) | -       |
 | `--force`                          | Alias for --accept-translation-limitations                                                                                          | -       |
@@ -2305,6 +2513,15 @@ Close a tab (owning agent is resolved automatically)
 ## `maestro-cli tab rename <tab-id> <new-name>`
 
 Rename a tab
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
+## `maestro-cli tab delete-message <tab-id> <message-id>`
+
+Delete a message you sent and the reply after it, from the tab and the agent's context (a hosted agent's on its host, for every client)
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |
@@ -3896,7 +4113,7 @@ Show the window state, the agent, the mode, and the current conversation
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
-## `maestro-cli quick-chat send [message...]`
+## `maestro-cli quick-chat send [message]`
 
 Send a message in the current Quick Chat (starts a chat if none is open); --image attaches images
 
@@ -4286,6 +4503,14 @@ Show token usage, cost, and tokens per second (average and peak) per provider an
 | `-r, --range <range>` | Time range: day, week, month, quarter, year, all (default: week) | -       |
 | `--refresh`           | Re-read changed transcripts instead of the app's cached result   | -       |
 | `--json`              | Output the full token usage object as JSON                       | -       |
+
+## `maestro-cli stats-lifetime`
+
+Show lifetime usage (About's Global Statistics): cost, tokens and sessions per provider and source, and the first-use date
+
+| Option   | Description                                   | Default |
+| -------- | --------------------------------------------- | ------- |
+| `--json` | Output the full lifetime usage object as JSON | -       |
 
 ## `maestro-cli stats-project-tokens`
 

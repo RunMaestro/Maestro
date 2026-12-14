@@ -17,24 +17,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-	BrowserWindow: {
-		fromWebContents: vi.fn(),
-	},
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/ipcHandler', () => ({
 	withIpcErrorLogging:
@@ -101,7 +88,8 @@ function makeBridgeEvent() {
 
 describe('Windows IPC Handlers', () => {
 	let registry: WindowRegistry;
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let createSecondaryWindow: ReturnType<typeof vi.fn>;
 
 	function register(opts: { withRegistry?: boolean; withManager?: boolean } = {}) {
@@ -115,12 +103,8 @@ describe('Windows IPC Handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		registry = new WindowRegistry();
-		handlers = new Map();
+		ipc.clear();
 		createSecondaryWindow = vi.fn();
-
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
 
 		register();
 	});
@@ -133,6 +117,7 @@ describe('Windows IPC Handlers', () => {
 				'windows:list',
 				'windows:getForSession',
 				'windows:moveSession',
+				'windows:moveSessions',
 				'windows:focusWindow',
 				'windows:getState',
 				'windows:registerSession',
@@ -317,6 +302,79 @@ describe('Windows IPC Handlers', () => {
 
 			expect(result.moved).toBe(false);
 			expect(result.error).toBeDefined();
+		});
+	});
+
+	describe('windows:moveSessions', () => {
+		it('atomically moves multiple sessions from multiple sources in one broadcast and auto-closes emptied secondary', async () => {
+			const primaryWin = makeFakeWindow();
+			const secondaryWin = makeFakeWindow();
+			const targetWin = makeFakeWindow();
+			const primary = registry.create({
+				browserWindow: primaryWin,
+				sessionIds: ['a', 'b', 'keep'],
+				isMain: true,
+			});
+			const secondary = registry.create({
+				browserWindow: secondaryWin,
+				sessionIds: ['c'],
+				isMain: false,
+			});
+			const target = registry.create({
+				browserWindow: targetWin,
+				sessionIds: ['existing'],
+				isMain: false,
+			});
+
+			wireWindowRegistryBroadcast(registry);
+			wireEmptySecondaryWindowAutoClose(registry);
+
+			const result = (await handlers.get('windows:moveSessions')!(
+				{},
+				[
+					{ sessionId: 'a', fromWindowId: primary },
+					{ sessionId: 'b', fromWindowId: primary },
+					{ sessionId: 'c', fromWindowId: secondary },
+				],
+				target
+			)) as { moved: boolean; movedIds: string[] };
+
+			expect(result).toEqual({ moved: true, movedIds: ['a', 'b', 'c'] });
+			expect(registry.get(primary)?.sessionIds).toEqual(['keep']);
+			expect(registry.get(secondary)?.sessionIds).toEqual([]);
+			expect(registry.get(target)?.sessionIds).toEqual(['existing', 'a', 'b', 'c']);
+			// Exactly ONE broadcast per window instead of 3.
+			expect(sendOf(primaryWin)).toHaveBeenCalledTimes(1);
+			expect(sendOf(targetWin)).toHaveBeenCalledTimes(1);
+			// Emptied secondary window is auto-closed once after the atomic move.
+			expect(secondaryWin.close).toHaveBeenCalledTimes(1);
+		});
+
+		it('rejects unknown destination or empty/invalid moves without broadcasting', async () => {
+			const primaryWin = makeFakeWindow();
+			const primary = registry.create({
+				browserWindow: primaryWin,
+				sessionIds: ['a'],
+				isMain: true,
+			});
+			wireWindowRegistryBroadcast(registry);
+
+			const badDest = (await handlers.get('windows:moveSessions')!(
+				{},
+				[{ sessionId: 'a', fromWindowId: primary }],
+				'missing'
+			)) as { moved: boolean; movedIds: string[]; error?: string };
+			expect(badDest.moved).toBe(false);
+			expect(badDest.movedIds).toEqual([]);
+			expect(badDest.error).toBeDefined();
+
+			const badSource = (await handlers.get('windows:moveSessions')!(
+				{},
+				[{ sessionId: 'a', fromWindowId: 'missing' }],
+				primary
+			)) as { moved: boolean; movedIds: string[]; error?: string };
+			expect(badSource.moved).toBe(false);
+			expect(sendOf(primaryWin)).not.toHaveBeenCalled();
 		});
 	});
 

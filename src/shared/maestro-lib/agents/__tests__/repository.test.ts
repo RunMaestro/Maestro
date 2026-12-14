@@ -703,6 +703,33 @@ describe('agent repository', () => {
 			expect(repo.listTabs('nope')).toBeUndefined();
 		});
 
+		it('deletes transcript entries and names them on the tab, so a client that drew them drops them', async () => {
+			const logs = [
+				{ id: 'u1', timestamp: 1, source: 'user', text: 'delete me' },
+				{ id: 'r1', timestamp: 2, source: 'stdout', text: 'and my reply' },
+				{ id: 'u2', timestamp: 3, source: 'user', text: 'keep me' },
+			];
+			const repo = await setup({
+				sessions: {
+					sessions: [
+						seedAgent('a1', 'Alpha', {
+							aiTabs: [tab('t1', { logs, deletedEntryIds: ['old'] })],
+							activeTabId: 't1',
+							unifiedTabOrder: [{ type: 'ai', id: 't1' }],
+						}),
+					],
+				},
+			});
+			value(await repo.deleteTranscriptEntries('a1', 't1', ['u1', 'r1']));
+			const stored = readSessions().sessions[0].aiTabs[0];
+			expect(stored.logs.map((entry: { id: string }) => entry.id)).toEqual(['u2']);
+			expect(stored.deletedEntryIds).toEqual(['old', 'u1', 'r1']);
+			expect(events.map((event) => event.type)).toContain('tab.updated');
+			expect(errorOf(await repo.deleteTranscriptEntries('a1', 'nope', ['u2'])).code).toBe(
+				'not-found'
+			);
+		});
+
 		it('renames a tab, and an empty name clears it', async () => {
 			const repo = await setup({ sessions: twoAgents() });
 			value(await repo.renameTab('a1', 'a1-t1', ' Plan '));
@@ -1159,6 +1186,43 @@ describe('agent repository', () => {
 	});
 
 	// -----------------------------------------------------------------------
+
+	it('checks the current native binding before taking a scoped closed tab on the headless host', async () => {
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'claude-code',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'local', identity: 'fixture-host' },
+			cwd: '/host/work',
+		} as const;
+		const repo = await setup({ sessions: { sessions: [seedAgent('a1', 'A')] } });
+		await archiveClosedTab(paths.syncDir, 'a1', {
+			tab: { id: 'closed', agentSessionId: 'native', nativeSessionBinding: binding },
+			index: 1,
+			closedAt: 1,
+		});
+		expect(value(await repo.listClosedTabs('a1'))[0].nativeSessionBinding).toEqual(binding);
+		expect(
+			errorOf(
+				await repo.reopenClosedTab('a1', {
+					tabId: 'closed',
+					expectedNativeSessionBinding: { ...binding, accountRef: 'other' },
+				})
+			).code
+		).toBe('rejected');
+		expect(value(await repo.listClosedTabs('a1'))).toHaveLength(1);
+		expect(
+			value(
+				await repo.reopenClosedTab('a1', {
+					tabId: 'closed',
+					expectedNativeSessionBinding: binding,
+				})
+			)
+		).toMatchObject({ tabId: 'closed' });
+		expect(value(await repo.listClosedTabs('a1'))).toEqual([]);
+	});
 
 	describe('the fence (RT11)', () => {
 		it('answers host-lost and writes nothing when the fence says another process took over', async () => {

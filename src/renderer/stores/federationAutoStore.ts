@@ -18,6 +18,7 @@ import {
 	type ComeHomeReport,
 } from '../../shared/federationComeHome';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { movedToHostToastText } from '../utils/movedToHost';
 import { notifyToast } from './notificationStore';
 
 interface FederationAutoState {
@@ -30,20 +31,30 @@ interface FederationAutoState {
 	setComeHomeReport: (report: ComeHomeReport | null) => void;
 }
 
+interface FederationAnnouncement {
+	color: 'green' | 'yellow';
+	title: string;
+	message: string;
+	flashWhenToastsOff?: boolean;
+}
+
 /** The toasts a new snapshot earns against the previous one. Pure, for the tests. */
 export function autoFederationAnnouncements(
 	previous: AutoFederationSnapshot,
 	next: AutoFederationSnapshot
-): Array<{ color: 'green' | 'yellow'; title: string; message: string }> {
-	const out: Array<{ color: 'green' | 'yellow'; title: string; message: string }> = [];
+): FederationAnnouncement[] {
+	const out: FederationAnnouncement[] = [];
 	const before = new Map(previous.agents.map((agent) => [agent.agentId, agent]));
 	for (const agent of next.agents) {
 		const was = before.get(agent.agentId);
 		if (agent.state === 'moved' && was?.state !== 'moved') {
+			const remote = next.remotes.find((candidate) => candidate.remoteId === agent.remoteId);
 			out.push({
 				color: 'green',
 				title: `Moved "${agent.agentName}" to its host`,
-				message: `${agent.reason ?? 'It keeps working while this machine sleeps.'}${agent.target ? ` Send to ${agent.target} from here on.` : ''}`,
+				// A host that needs a person to stay up gets its own toast below, and no promise here.
+				message: movedToHostToastText(remote?.name ?? 'its host', !remote?.needsYou),
+				flashWhenToastsOff: true,
 			});
 		} else if (
 			agent.state === 'blocked' &&

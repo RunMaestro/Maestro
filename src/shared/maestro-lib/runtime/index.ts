@@ -32,6 +32,7 @@ import type { BinaryDetectionResult } from '../launch/path-prober';
 import { assertUserDataDirExists, type UserDataDirOptions } from '../paths/userDataDir';
 import { resolveMaestroPaths, type MaestroPaths } from '../paths/resolve';
 import { readAgentConfigsStore } from '../store/read-stores';
+import { errorText } from '../../serializeError';
 import { createSessionImageStore, type SessionImageStore } from '../store/session-images';
 import { createRuntimeClient, type RuntimePhase } from './client';
 import {
@@ -48,6 +49,7 @@ import { createRuntimeHistory, type SharedHistoryIdentity } from './history';
 import { createProcessRegistry } from './processes';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
+import { createRuntimeMessageDelete } from './message-delete';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
 import { createRuntimeTurns, type RuntimeTurnDeps, type RuntimeTurnOptions } from './turns';
 
@@ -140,10 +142,6 @@ function hostLabel(mode: RuntimeLockMode, pid: number): string {
 		case 'desktop':
 			return `this desktop (pid ${pid})`;
 	}
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** The refusal for a directory that is not there (or not a directory), with the message the CLI gives. */
@@ -497,6 +495,14 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		label: hostLabel(options.mode, lock.info.pid),
 	};
 
+	// A message's Delete (`delete_message`): clients read the tab again once it left.
+	const deleteMessage = createRuntimeMessageDelete({
+		paths,
+		repository,
+		transcriptChanged: (agentId, tabId) =>
+			bus.emit({ type: 'turn', agentId, tabId, event: { kind: 'gap', at: Date.now() } }),
+	});
+
 	const client = createRuntimeClient({
 		paths,
 		repository,
@@ -515,6 +521,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			cancelForRemoteAsker: consults.cancelForRemoteAsker,
 		},
 		history: history.api,
+		deleteMessage,
 	});
 
 	return {

@@ -1,4 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { useEventListener } from '../utils/useEventListener';
 
 /**
  * Detects if the device is a mobile phone (not tablet/iPad) in landscape orientation.
@@ -28,39 +30,34 @@ function isDeviceLandscape(): boolean {
 }
 
 export function useMobileLandscape(): boolean {
+	const studio = useSettingsStore(selectStudioEnabled);
 	const [isMobileLandscape, setIsMobileLandscape] = useState(false);
 
-	useEffect(() => {
-		const checkMobileLandscape = () => {
-			const height = window.innerHeight;
-
-			// Check if it's a touch device
-			const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
-
-			// Mobile phone in landscape: narrow height (<=500px), wider than tall, touch device
-			// This excludes iPads (which have height > 500px even in landscape)
-			// and desktops (which typically don't have touch)
-			const isLandscape = isDeviceLandscape();
-			const isMobileHeight = height <= 500;
-
-			setIsMobileLandscape(isTouchDevice && isLandscape && isMobileHeight);
-		};
-
-		// Check on mount
-		checkMobileLandscape();
-
-		// Listen for resize and orientation changes
-		window.addEventListener('resize', checkMobileLandscape);
-		window.addEventListener('orientationchange', checkMobileLandscape);
-		const screenOrientation = window.screen?.orientation;
-		screenOrientation?.addEventListener?.('change', checkMobileLandscape);
-
-		return () => {
-			window.removeEventListener('resize', checkMobileLandscape);
-			window.removeEventListener('orientationchange', checkMobileLandscape);
-			screenOrientation?.removeEventListener?.('change', checkMobileLandscape);
-		};
+	const checkMobileLandscape = useCallback(() => {
+		const isTouchDevice = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+		setIsMobileLandscape(isTouchDevice && isDeviceLandscape() && window.innerHeight <= 500);
 	}, []);
 
-	return isMobileLandscape;
+	useEffect(() => {
+		if (studio) {
+			// Studio keeps a compact collapsible composer pill and overlay drawers,
+			// so hiding all chrome in phone landscape would strand users in a dead end.
+			setIsMobileLandscape(false);
+			return;
+		}
+		checkMobileLandscape();
+	}, [studio, checkMobileLandscape]);
+
+	const screenOrientation =
+		typeof window !== 'undefined' ? (window.screen?.orientation ?? null) : null;
+	const hasOrientationEvents =
+		screenOrientation !== null && typeof screenOrientation.addEventListener === 'function';
+	useEventListener('resize', checkMobileLandscape, { enabled: !studio });
+	useEventListener('orientationchange', checkMobileLandscape, { enabled: !studio });
+	useEventListener('change', checkMobileLandscape, {
+		target: hasOrientationEvents ? screenOrientation : null,
+		enabled: !studio,
+	});
+
+	return studio ? false : isMobileLandscape;
 }

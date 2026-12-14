@@ -21,6 +21,10 @@ vi.mock('../../../../main/agents', () => ({ getSessionStorage: vi.fn() }));
 vi.mock('../../../../main/agents/provider-account-dirs', () => ({
 	getProviderAccountDirs: vi.fn(),
 }));
+// No first use recorded: ranges start where they ask to.
+vi.mock('../../../../main/stats/lifetime-usage/first-used', () => ({
+	loadFirstUsedMs: vi.fn().mockResolvedValue(undefined),
+}));
 
 import {
 	_internal,
@@ -1157,5 +1161,28 @@ describe('Grok usage aggregation', () => {
 			].sort()
 		);
 		expect(JSON.stringify(result)).not.toMatch(/quota|balance|unlimited|reset/i);
+	});
+});
+
+// A range never reaches before the first use of Maestro here, where lifetime
+// totals start, so no range can hold more than the lifetime total.
+describe('startAtFirstUse', () => {
+	const { startAtFirstUse } = _internal;
+	const firstUsedMs = Date.UTC(2025, 10, 22);
+
+	it('moves an all-time or earlier start up to the first use', () => {
+		expect(startAtFirstUse({ granularity: 'day' } as never, firstUsedMs)).toMatchObject({
+			sinceMs: firstUsedMs,
+		});
+		expect(startAtFirstUse({ sinceMs: 0 } as never, firstUsedMs)).toMatchObject({
+			sinceMs: firstUsedMs,
+		});
+	});
+
+	it('leaves a later start, or an unknown first use, as asked', () => {
+		const later = { sinceMs: firstUsedMs + 1 } as never;
+		expect(startAtFirstUse(later, firstUsedMs)).toBe(later);
+		const all = {} as never;
+		expect(startAtFirstUse(all, undefined)).toBe(all);
 	});
 });

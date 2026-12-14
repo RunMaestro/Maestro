@@ -170,7 +170,14 @@ export async function ask(agentId: string, question: string, options: AskOptions
 		return;
 	}
 	// A hosted agent answers on its host, so the question goes there, as it does for `peer:agent`.
-	const hostRoute = liftedPeerTarget(getSessionById(targetSessionId));
+	let hostRoute: PeerTarget | undefined;
+	try {
+		hostRoute = liftedPeerTarget(getSessionById(targetSessionId));
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		fail(error.message, { code: peerErrorCode(error.code) }, error.exitCode);
+		return;
+	}
 	if (hostRoute) return askOnPeer(hostRoute);
 
 	const caller = readCallerIdentity(process.env);

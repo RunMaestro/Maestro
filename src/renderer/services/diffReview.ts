@@ -11,11 +11,11 @@
  */
 
 import type { Session } from '../types';
-import { useSessionStore } from '../stores/sessionStore';
+import { getSessionById } from '../stores/sessionStore';
 import { diffReviewKey, useDiffReviewStore } from '../stores/diffReviewStore';
 import {
-	canReceiveReview,
 	deliverPendingReview,
+	runRemoteReviewCommand,
 	type ReviewDeliveryMode,
 	type ReviewDeliveryResult,
 } from './reviewDelivery';
@@ -69,7 +69,7 @@ export function deliverDiffReview({
 	// The diff is taken where the agent's git view points (its terminal's cwd in
 	// terminal mode); the agent itself runs in its own cwd. Name the repo when
 	// those differ, so relative paths cannot land in the wrong one.
-	const agentCwd = useSessionStore.getState().sessions.find((s) => s.id === sessionId)?.cwd;
+	const agentCwd = getSessionById(sessionId)?.cwd;
 	const repoDir = agentCwd !== undefined && !isSameDirectory(cwd, agentCwd) ? cwd : undefined;
 	return deliverPendingReview({
 		sessionId,
@@ -117,105 +117,44 @@ function summarize(comment: DiffComment, outdated: boolean): DiffReviewCommentSu
 export async function runRemoteDiffReviewCommand(
 	request: DiffReviewCommandRequest
 ): Promise<DiffReviewCommandResult> {
-	const session = useSessionStore.getState().sessions.find((s) => s.id === request.sessionId);
-	if (!session) return { success: false, error: `Agent not found: ${request.sessionId}` };
-	if (!canReceiveReview(session)) {
+	return runRemoteReviewCommand<DiffComment, ParsedFileDiff[]>(request, (session) => {
+		const repo = resolveReviewRepo(session);
 		return {
-			success: false,
-			error: `${session.name} is a terminal agent and cannot take a review`,
-		};
-	}
-	const repo = resolveReviewRepo(session);
-	const store = useDiffReviewStore.getState();
-	const loadFiles = async () =>
-		parseGitDiff((await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId)).diff);
-	const listAgainst = (files: readonly ParsedFileDiff[]) => {
-		const comments = useDiffReviewStore.getState().commentsByKey[repo.key] ?? [];
-		const outdated = findOutdatedComments(comments, files);
-		return comments.map((c) => summarize(c, outdated.has(c.id)));
-	};
-
-	switch (request.action) {
-		case 'list':
-			return { success: true, cwd: repo.cwd, comments: listAgainst(await loadFiles()) };
-
-		case 'add': {
-			const files = await loadFiles();
-			const resolved = anchorForLines(
-				files,
-				request.path!,
-				request.side ?? 'new',
-				request.startLine!,
-				request.endLine ?? request.startLine!
-			);
-			if (!resolved.ok) return { success: false, error: resolved.error };
-			const comment: DiffComment = { ...resolved.anchor, id: generateId(), body: request.body! };
-			store.addComment(repo.key, comment);
-			return { success: true, cwd: repo.cwd, comment: summarize(comment, false) };
-		}
-
-		case 'edit': {
-			const pending = () =>
-				(useDiffReviewStore.getState().commentsByKey[repo.key] ?? []).find(
-					(c) => c.id === request.commentId
+			key: repo.key,
+			resultMeta: { cwd: repo.cwd },
+			getStore: () => useDiffReviewStore.getState(),
+			loadSnapshot: async () => ({
+				ok: true,
+				snapshot: parseGitDiff(
+					(await gitService.getDiff(repo.cwd, undefined, repo.sshRemoteId)).diff
+				),
+			}),
+			createComment: (files) => {
+				const resolved = anchorForLines(
+					files,
+					request.path!,
+					request.side ?? 'new',
+					request.startLine!,
+					request.endLine ?? request.startLine!
 				);
-			const missing = { success: false, error: `No pending comment ${request.commentId}` };
-			if (!pending()) return missing;
-			const files = await loadFiles();
-			// Read it again: the viewer may have sent or removed it while git diff
-			// ran, and an edit to a comment that is gone must not report success.
-			const existing = pending();
-			if (!existing) return missing;
-			// The tray does not edit an outdated comment either: its lines are gone,
-			// so there is nothing to re-word it against.
-			if (findOutdatedComments([existing], files).size > 0) {
+				if (!resolved.ok) return { ok: false, error: resolved.error };
 				return {
-					success: false,
-					error: `${formatCommentLocation(existing)} is outdated (its lines changed); remove it and add a new comment`,
+					ok: true,
+					comment: { ...resolved.anchor, id: generateId(), body: request.body! },
 				};
-			}
-			store.updateComment(repo.key, existing.id, request.body!);
-			return {
-				success: true,
-				cwd: repo.cwd,
-				comment: summarize({ ...existing, body: request.body! }, false),
-			};
-		}
-
-		case 'remove': {
-			const existing = (store.commentsByKey[repo.key] ?? []).find(
-				(c) => c.id === request.commentId
-			);
-			if (!existing) return { success: false, error: `No pending comment ${request.commentId}` };
-			store.removeComment(repo.key, existing.id);
-			return { success: true, cwd: repo.cwd, comment: summarize(existing, false) };
-		}
-
-		case 'clear': {
-			const count = (store.commentsByKey[repo.key] ?? []).length;
-			store.clearComments(repo.key);
-			return { success: true, cwd: repo.cwd, cleared: count };
-		}
-
-		case 'send': {
-			const files = await loadFiles();
-			const result = deliverDiffReview({
-				sessionId: session.id,
-				key: repo.key,
-				cwd: repo.cwd,
-				files,
-				mode: request.compose ? 'compose' : 'send',
-				background: request.background,
-			});
-			const outdated = result.outdated.map((c) => summarize(c, true));
-			if (!result.ok) return { success: false, error: result.error, outdated };
-			return {
-				success: true,
-				cwd: repo.cwd,
-				delivered: result.delivered.map((c) => summarize(c, false)),
-				outdated,
-				prompt: result.prompt,
-			};
-		}
-	}
+			},
+			findOutdated: findOutdatedComments,
+			formatLocation: formatCommentLocation,
+			summarize,
+			deliver: (files, mode, background) =>
+				deliverDiffReview({
+					sessionId: session.id,
+					key: repo.key,
+					cwd: repo.cwd,
+					files,
+					mode,
+					background,
+				}),
+		};
+	});
 }

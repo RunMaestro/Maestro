@@ -11,6 +11,7 @@ import { ENCORE_FEATURE_DEFAULTS } from './encoreFeatureDefaults';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from './cue/retention';
 import { DEFAULT_QUICK_CHAT_SETTINGS } from './quickChat';
 import { DEFAULT_THROUGHPUT_GAUGE_SETTINGS } from './throughputGauge';
+import { DEFAULT_OMP_WORKBENCH_SETTINGS } from './ompWorkbench';
 
 export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	// --- Integrations ---
@@ -122,6 +123,13 @@ export const FEATURES_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 			'Throughput Gauge settings: scope (all agents or the active agent), metric (combined, in, out), layout (one gauge or all three), style (dial, vu, lcd, sparkline), and the rolling-average window in ms (5000, 10000, 30000, 60000).',
 		type: 'object',
 		default: { ...DEFAULT_THROUGHPUT_GAUGE_SETTINGS },
+		category: 'advanced',
+	},
+	ompWorkbenchSettings: {
+		description:
+			'Native Workbench settings: persistent warm RPC/ACP sessions, auto-native harness routing, lean interactive wrapper, live status indicators, editable live todos, working-directory delete path guards, and >100 MB transcript streaming.',
+		type: 'object',
+		default: { ...DEFAULT_OMP_WORKBENCH_SETTINGS },
 		category: 'advanced',
 	},
 	cueHistoryRetentionDays: {

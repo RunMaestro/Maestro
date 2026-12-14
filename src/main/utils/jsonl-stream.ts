@@ -11,11 +11,100 @@
  *
  * Blank lines are skipped, matching the `split('\n').filter((l) => l.trim())`
  * idiom this replaces. A missing or unreadable file rejects, as `readFile` did.
+ *
+ * A transcript a provider compressed (`<name>.jsonl.zst`: Codex compresses old
+ * rollouts in place) is read through zstd, so every reader sees the same lines
+ * it would have read before the compression. zstd is in Node from 22.15/23.8
+ * (Electron 42 has it); a plain-Node host without it cannot read such a file,
+ * so discovery asks {@link supportsZstdTranscripts} and leaves those files out.
  */
 
 import fsp from 'fs/promises';
 import readline from 'readline';
+import zlib from 'zlib';
 import { once } from 'events';
+import type { Readable } from 'stream';
+
+/** The suffix a provider gives a transcript it compressed with zstd. */
+export const ZSTD_TRANSCRIPT_SUFFIX = '.jsonl.zst';
+
+/** The suffix of a plain JSONL transcript. */
+export const JSONL_TRANSCRIPT_SUFFIX = '.jsonl';
+
+/** zstd in this runtime, or null when it has none (an older plain-Node host). */
+function zstd(): {
+	createZstdDecompress: () => NodeJS.ReadWriteStream;
+	zstdDecompress: (buffer: Buffer, callback: (error: Error | null, result: Buffer) => void) => void;
+} | null {
+	const lib = zlib as unknown as Record<string, unknown>;
+	return typeof lib.createZstdDecompress === 'function' && typeof lib.zstdDecompress === 'function'
+		? (lib as unknown as ReturnType<typeof zstd>)
+		: null;
+}
+
+/** Whether this runtime can read a `.jsonl.zst` transcript. */
+export function supportsZstdTranscripts(): boolean {
+	return zstd() !== null;
+}
+
+/** Whether a path names a zstd-compressed transcript. */
+export function isZstdTranscript(filePath: string): boolean {
+	return filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX);
+}
+
+/**
+ * The name of a transcript file without its transcript suffix (`.jsonl` or
+ * `.jsonl.zst`), or null when the name is not a transcript this runtime can
+ * read. A rollout keeps ONE stem across its compression, so a cache keyed on
+ * the stem keeps one entry for it, never two.
+ */
+export function transcriptFileStem(fileName: string): string | null {
+	if (fileName.endsWith(ZSTD_TRANSCRIPT_SUFFIX)) {
+		return supportsZstdTranscripts() ? fileName.slice(0, -ZSTD_TRANSCRIPT_SUFFIX.length) : null;
+	}
+	if (fileName.endsWith(JSONL_TRANSCRIPT_SUFFIX)) {
+		return fileName.slice(0, -JSONL_TRANSCRIPT_SUFFIX.length);
+	}
+	return null;
+}
+
+/**
+ * The transcript files of one folder listing, one per stem: while a provider
+ * compresses a rollout both forms can exist for a moment, and the plain one
+ * (the one still being written) wins.
+ */
+export function uniqueTranscriptFiles(fileNames: readonly string[]): string[] {
+	const byStem = new Map<string, string>();
+	for (const name of fileNames) {
+		const stem = transcriptFileStem(name);
+		if (stem === null) continue;
+		const existing = byStem.get(stem);
+		if (!existing || existing.endsWith(ZSTD_TRANSCRIPT_SUFFIX)) byStem.set(stem, name);
+	}
+	return [...byStem.values()];
+}
+
+/** Whole-file read of a transcript as text, decompressing a `.jsonl.zst` one. */
+export async function readTranscriptText(filePath: string): Promise<string> {
+	if (!isZstdTranscript(filePath)) return fsp.readFile(filePath, 'utf8');
+	const lib = zstd();
+	if (!lib) throw zstdUnavailableError(filePath);
+	const compressed = await fsp.readFile(filePath);
+	return new Promise((resolve, reject) => {
+		lib.zstdDecompress(compressed, (error, result) =>
+			error ? reject(error) : resolve(result.toString('utf8'))
+		);
+	});
+}
+
+/** The error a read of a compressed transcript raises where zstd is missing. */
+function zstdUnavailableError(filePath: string): NodeJS.ErrnoException {
+	const error: NodeJS.ErrnoException = new Error(
+		`Cannot read ${filePath}: this runtime has no zstd decompression`
+	);
+	error.code = 'ERR_ZSTD_UNAVAILABLE';
+	return error;
+}
 
 /**
  * The non-blank lines of a file, in order. The file handle is closed before
@@ -23,22 +112,41 @@ import { once } from 'events';
  * on Windows an open handle blocks the delete or rename a caller may do next.
  */
 async function* jsonlLines(filePath: string): AsyncGenerator<string> {
+	const compressed = isZstdTranscript(filePath);
+	const lib = compressed ? zstd() : null;
+	if (compressed && !lib) throw zstdUnavailableError(filePath);
 	// Open first so a missing file rejects here, before any stream exists.
 	const handle = await fsp.open(filePath, 'r');
-	const input = handle.createReadStream({ encoding: 'utf8' });
-	const lines = readline.createInterface({ input, crlfDelay: Infinity });
+	const raw = handle.createReadStream(lib ? {} : { encoding: 'utf8' });
+	let decoded: Readable = raw;
+	if (lib) {
+		const inflate = lib.createZstdDecompress() as unknown as Readable & NodeJS.WritableStream;
+		// A read error on the file must end the line loop, not hang it.
+		raw.on('error', (error) => inflate.destroy(error));
+		decoded = raw.pipe(inflate);
+		decoded.setEncoding('utf8');
+	}
+	const lines = readline.createInterface({ input: decoded, crlfDelay: Infinity });
+	// readline does not forward a stream error: surface it through the loop.
+	let streamError: unknown;
+	decoded.on('error', (error) => {
+		streamError = error;
+		lines.close();
+	});
 	try {
 		for await (const line of lines) {
 			if (line.trim()) yield line;
 		}
+		if (streamError) throw streamError;
 	} finally {
 		lines.close();
+		if (decoded !== raw) decoded.destroy();
 		// autoClose: destroying the stream also closes the file handle, but
 		// destroy() only starts the close, so wait for it to finish. A failure
 		// here must not replace the error that brought us here.
-		if (!input.closed) {
-			const closed = once(input, 'close').catch(() => undefined);
-			input.destroy();
+		if (!raw.closed) {
+			const closed = once(raw, 'close').catch(() => undefined);
+			raw.destroy();
 			await closed;
 		}
 	}
@@ -60,7 +168,17 @@ export async function readFirstJsonlLine(
 	filePath: string,
 	options: { maxBytes?: number } = {}
 ): Promise<string | null> {
-	if (options.maxBytes !== undefined) return readFirstLineWithin(filePath, options.maxBytes);
+	if (options.maxBytes !== undefined && !isZstdTranscript(filePath)) {
+		return readFirstLineWithin(filePath, options.maxBytes);
+	}
+	// A compressed file has no byte span to read raw: stream it, and keep the
+	// same bound on the decompressed first line.
+	if (options.maxBytes !== undefined) {
+		for await (const line of jsonlLines(filePath)) {
+			return Buffer.byteLength(line, 'utf8') <= options.maxBytes ? line : null;
+		}
+		return null;
+	}
 	for await (const line of jsonlLines(filePath)) return line;
 	return null;
 }

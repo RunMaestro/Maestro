@@ -62,18 +62,10 @@ export const ALLOWLIST: Record<string, string> = {
 		'Confirmation dialog buttons: Enter activates Cancel, Keep, or Delete button',
 	'components/ProcessMonitor/KillConfirmDialog.tsx':
 		'Confirmation dialog button: Enter confirms kill process',
-	'components/InlineWizard/WizardExitConfirmDialog.tsx':
-		'Confirmation dialog button: Enter confirms wizard exit',
-	'components/Wizard/ExistingAutoRunDocsModal.tsx':
-		'Modal confirmation button: Enter confirms auto run docs choice',
 	'components/Wizard/WizardResumeModal.tsx':
 		'Modal resume button: Enter confirms wizard resume choice',
 	'components/Wizard/screens/PhaseReviewScreen/hooks/usePhaseReviewKeyboard.ts':
 		'Wizard phase review navigation: Enter advances review step (no text input)',
-	'components/FirstRunCelebration.tsx':
-		'Celebration overlay: Enter or Escape dismisses celebration',
-	'components/KeyboardMasteryCelebration.tsx':
-		'Celebration overlay: Enter or Escape dismisses celebration',
 	'components/ContextWarningSash.tsx':
 		'Warning banner buttons: Enter activates summarize or dismiss button',
 	'components/HistoryDetailModal.tsx':

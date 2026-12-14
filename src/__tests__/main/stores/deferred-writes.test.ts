@@ -30,11 +30,6 @@ import {
 } from '../../../main/stores/deferred-writes';
 import { encodeWithMemoizedArray } from '../../../shared/memoizedJsonSerialize';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 /** How conf itself serializes a store document. */
 const confSerialize = (value: unknown): string => JSON.stringify(value, undefined, '\t');
 
@@ -527,5 +522,17 @@ describe('deferStoreWrites', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('seeds document from initialDocument without triggering a second store.store read', () => {
+		const store = makeStore({ sessions: [{ id: 'boot-1' }] });
+		const readSpy = vi.spyOn(fs, 'readFileSync');
+
+		const writer = deferStoreWrites(store, 'sessions', {
+			sessions: [{ id: 'boot-1' }],
+		});
+
+		expect(readSpy).not.toHaveBeenCalled();
+		expect(writer.store.get('sessions')).toEqual([{ id: 'boot-1' }]);
 	});
 });

@@ -8,6 +8,7 @@ import {
 } from '../../utils/shiki/highlighterManager';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { isImeComposing } from '../../utils/ime';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 
 let cachedEntries: LanguageEntry[] | null = null;
 let cachedEntriesPromise: Promise<LanguageEntry[]> | null = null;
@@ -73,16 +74,15 @@ export const LanguagePicker = memo(function LanguagePicker({
 		};
 	}, [open]);
 
-	useEffect(() => {
-		if (!open) return;
-		const onMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (buttonRef.current?.contains(e.target as Node)) return;
 			if (popoverRef.current?.contains(e.target as Node)) return;
 			setOpen(false);
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		return () => document.removeEventListener('mousedown', onMouseDown);
-	}, [open]);
+		},
+		{ target: document, enabled: open }
+	);
 
 	useEffect(() => {
 		if (open) {

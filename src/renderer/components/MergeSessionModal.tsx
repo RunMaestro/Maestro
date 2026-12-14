@@ -16,12 +16,12 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react';
 import { Search, ChevronRight, ChevronDown, GitMerge, Clipboard, Check, X } from 'lucide-react';
-import { GhostIconButton } from './ui/GhostIconButton';
+import { Modal } from './ui/Modal';
+import { FilterInput } from './ui/FilterInput';
+import { ContextTransferFooter } from './shared/ContextTransferFooter';
 import type { Theme, Session } from '../types';
 import type { MergeResult } from '../types/contextMerge';
 import { fuzzyMatchWithScore } from '../utils/search';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { formatTokensCompact } from '../utils/formatters';
@@ -29,7 +29,6 @@ import { estimateTokensFromLogs } from '../../shared/formatters';
 import { ScreenReaderAnnouncement, useAnnouncement } from './Wizard/ScreenReaderAnnouncement';
 import { getTabDisplayName, visibleAiTabs } from '../utils/tabHelpers';
 import { logger } from '../utils/logger';
-import { ResizeHandles } from './ui/ResizeHandles';
 import { isImeComposing } from '../utils/ime';
 
 /**
@@ -170,30 +169,8 @@ export function MergeSessionModal({
 
 	// Refs
 	const inputRef = useRef<HTMLInputElement>(null);
-	const onCloseRef = useRef(onClose);
 	const scrollContainerRef = useRef<HTMLDivElement>(null);
 	const selectedItemRef = useRef<HTMLButtonElement>(null);
-
-	// Keep onClose ref up to date
-	useEffect(() => {
-		onCloseRef.current = onClose;
-	});
-
-	// Register layer on mount
-	useModalLayer(
-		MODAL_PRIORITIES.MERGE_SESSION,
-		'Merge Session Contexts',
-		() => onCloseRef.current(),
-		{ enabled: isOpen }
-	);
-
-	// Focus input on mount
-	useEffect(() => {
-		if (isOpen) {
-			const timer = setTimeout(() => inputRef.current?.focus(), 50);
-			return () => clearTimeout(timer);
-		}
-	}, [isOpen]);
 
 	// Get source tab info
 	const sourceTab = useMemo(() => {
@@ -438,6 +415,7 @@ export function MergeSessionModal({
 			// Tab to switch view modes
 			if (e.key === 'Tab' && !e.shiftKey) {
 				e.preventDefault();
+				e.stopPropagation();
 				const modes: ViewMode[] = ['paste', 'search'];
 				const currentIndex = modes.indexOf(viewMode);
 				handleViewModeChange(modes[(currentIndex + 1) % modes.length]);
@@ -447,6 +425,7 @@ export function MergeSessionModal({
 			// Shift+Tab to switch view modes backwards
 			if (e.key === 'Tab' && e.shiftKey) {
 				e.preventDefault();
+				e.stopPropagation();
 				const modes: ViewMode[] = ['paste', 'search'];
 				const currentIndex = modes.indexOf(viewMode);
 				handleViewModeChange(modes[(currentIndex - 1 + modes.length) % modes.length]);
@@ -536,71 +515,30 @@ export function MergeSessionModal({
 		if (viewMode === 'paste') return pastedIdValid && pastedIdMatch !== null;
 		return selectedTarget !== null;
 	}, [viewMode, pastedIdValid, pastedIdMatch, selectedTarget, isMerging]);
-	const resizableModal = useResizableModal({
-		resizeKey: 'merge-session',
-		defaultSize: { width: 680, height: 720 },
-		minSize: { width: 500, height: 360 },
-		enabled: isOpen,
-	});
 
 	if (!isOpen) return null;
 
+	const activeTarget = viewMode === 'paste' ? pastedIdMatch : selectedTarget;
+
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center p-8 z-[9999] animate-in"
-			role="dialog"
-			aria-modal="true"
-			aria-labelledby="merge-modal-title"
-			aria-describedby="merge-modal-description"
-			tabIndex={-1}
-			onKeyDown={handleKeyDown}
+		<Modal
+			theme={theme}
+			title={`Merge "${sourceTab ? getTabDisplayName(sourceTab) : 'Context'}" Into`}
+			headerIcon={
+				<GitMerge className="w-5 h-5" style={{ color: theme.colors.accent }} aria-hidden="true" />
+			}
+			priority={MODAL_PRIORITIES.MERGE_SESSION}
+			onClose={onClose}
+			resizeKey="merge-session"
+			defaultSize={{ width: 680, height: 720 }}
+			minSize={{ width: 500, height: 360 }}
+			initialFocusRef={inputRef}
+			ariaDescribedBy="merge-modal-description"
+			contentClassName="flex-1 overflow-hidden flex flex-col min-h-0 select-none"
 		>
-			{/* Screen reader announcements */}
-			<ScreenReaderAnnouncement {...announcementProps} />
-
-			<div
-				ref={resizableModal.modalRef}
-				className="relative rounded-xl shadow-2xl border outline-none flex flex-col animate-slide-up select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="merge-session"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Header */}
-				<div
-					className="p-4 border-b flex items-center justify-between shrink-0"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<div className="flex items-center gap-2">
-						<GitMerge
-							className="w-5 h-5"
-							style={{ color: theme.colors.accent }}
-							aria-hidden="true"
-						/>
-						<h2
-							id="merge-modal-title"
-							className="text-sm font-bold"
-							style={{ color: theme.colors.textMain }}
-						>
-							Merge "{sourceTab ? getTabDisplayName(sourceTab) : 'Context'}" Into
-						</h2>
-					</div>
-					<GhostIconButton
-						onClick={onClose}
-						ariaLabel="Close merge dialog"
-						color={theme.colors.textDim}
-					>
-						<X className="w-4 h-4" aria-hidden="true" />
-					</GhostIconButton>
-				</div>
+			<div className="flex-1 overflow-hidden flex flex-col min-h-0" onKeyDown={handleKeyDown}>
+				{/* Screen reader announcements */}
+				<ScreenReaderAnnouncement {...announcementProps} />
 
 				{/* Description for screen readers */}
 				<p id="merge-modal-description" className="sr-only">
@@ -610,7 +548,7 @@ export function MergeSessionModal({
 
 				{/* View Mode Tabs */}
 				<div
-					className="px-4 pt-3 pb-2 border-b flex gap-1"
+					className="px-4 pt-3 pb-2 border-b flex gap-1 shrink-0"
 					style={{ borderColor: theme.colors.border }}
 					role="tablist"
 					aria-label="Selection mode"
@@ -737,35 +675,19 @@ export function MergeSessionModal({
 							id="merge-tabpanel-search"
 							role="tabpanel"
 							aria-labelledby="merge-tab-search"
-							className="flex flex-col min-h-0"
+							className="flex-1 flex flex-col min-h-0"
 						>
 							{/* Search Input */}
 							<div className="p-4 pb-2">
-								<div className="relative">
-									<Search
-										className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4"
-										style={{ color: theme.colors.textDim }}
-										aria-hidden="true"
-									/>
-									<label htmlFor="search-sessions-input" className="sr-only">
-										Search sessions and tabs
-									</label>
-									<input
-										id="search-sessions-input"
-										ref={inputRef}
-										type="text"
-										placeholder="Search open tabs across all agents..."
-										value={searchQuery}
-										onChange={(e) => handleSearchChange(e.target.value)}
-										aria-controls="session-list"
-										className="w-full pl-9 pr-3 py-2 rounded-lg border text-sm outline-none"
-										style={{
-											backgroundColor: theme.colors.bgMain,
-											borderColor: theme.colors.border,
-											color: theme.colors.textMain,
-										}}
-									/>
-								</div>
+								<FilterInput
+									ref={inputRef}
+									theme={theme}
+									value={searchQuery}
+									onChange={handleSearchChange}
+									placeholder="Search open tabs across all agents..."
+									ariaLabel="Search sessions and tabs"
+									width="100%"
+								/>
 							</div>
 
 							{/* Session/Tab List */}
@@ -913,45 +835,23 @@ export function MergeSessionModal({
 					)}
 				</div>
 
-				{/* Merge Preview & Options */}
-				<div
-					className="p-4 border-t space-y-3"
-					style={{ borderColor: theme.colors.border }}
-					role="region"
-					aria-label="Merge preview and options"
-				>
-					{/* Token Preview */}
-					<div
-						className="p-3 rounded-lg text-xs space-y-1"
-						style={{ backgroundColor: theme.colors.bgMain }}
-						role="status"
-						aria-live="polite"
-						aria-label="Token estimate"
-					>
-						<div className="flex justify-between">
-							<span style={{ color: theme.colors.textDim }}>
-								Source: {sourceTab?.name || getTabDisplayName(sourceTab!)}
-							</span>
-							<span style={{ color: theme.colors.textMain }}>
-								~{formatTokensCompact(sourceTokens)} tokens
-							</span>
-						</div>
-
-						{(selectedTarget || (viewMode === 'paste' && pastedIdMatch)) && (
+				<ContextTransferFooter
+					theme={theme}
+					regionLabel="Merge preview and options"
+					optionsLegend="Merge options"
+					sourceLabel={sourceTab?.name || (sourceTab ? getTabDisplayName(sourceTab) : 'Context')}
+					sourceTokens={sourceTokens}
+					targetPreview={
+						activeTarget ? (
 							<>
 								<div className="flex justify-between">
 									<span style={{ color: theme.colors.textDim }}>
-										Target: {(viewMode === 'paste' ? pastedIdMatch : selectedTarget)?.tabName}
+										Target: {activeTarget.tabName}
 									</span>
 									<span style={{ color: theme.colors.textMain }}>
-										~
-										{formatTokensCompact(
-											(viewMode === 'paste' ? pastedIdMatch : selectedTarget)?.estimatedTokens || 0
-										)}{' '}
-										tokens
+										~{formatTokensCompact(activeTarget.estimatedTokens || 0)} tokens
 									</span>
 								</div>
-
 								<div
 									className="border-t pt-1 mt-1 flex justify-between"
 									style={{ borderColor: theme.colors.border }}
@@ -964,73 +864,25 @@ export function MergeSessionModal({
 										textColor={theme.colors.textMain}
 									/>
 								</div>
-
-								{options.groomContext && (
-									<div className="flex justify-between">
-										<span style={{ color: theme.colors.success }}>After cleaning:</span>
-										<span style={{ color: theme.colors.success }}>
-											~{formatTokensCompact(estimatedGroomedTokens)} tokens (estimated)
-										</span>
-									</div>
-								)}
 							</>
-						)}
-					</div>
-
-					{/* Options */}
-					<fieldset className="space-y-2">
-						<legend className="sr-only">Merge options</legend>
-						<label
-							className="flex items-center gap-2 cursor-pointer"
-							style={{ color: theme.colors.textMain }}
-						>
-							<input
-								type="checkbox"
-								checked={options.groomContext}
-								onChange={(e) =>
-									setOptions((prev) => ({ ...prev, groomContext: e.target.checked }))
-								}
-								className="rounded"
-								aria-describedby="groom-context-desc"
-							/>
-							<span className="text-xs" id="groom-context-desc">
-								Clean context (remove duplicates, reduce size)
-							</span>
-						</label>
-					</fieldset>
-				</div>
-
-				{/* Footer */}
-				<div
-					className="p-4 border-t flex justify-end gap-2"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<button
-						type="button"
-						onClick={onClose}
-						className="px-4 py-2 rounded text-sm border hover:bg-white/5 transition-colors"
-						style={{
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
-					>
-						Cancel
-					</button>
-					<button
-						type="button"
-						onClick={handleMerge}
-						disabled={!canMerge}
-						className="px-4 py-2 rounded text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.accentForeground,
-						}}
-					>
-						{isMerging ? 'Merging...' : 'Merge Into'}
-					</button>
-				</div>
+						) : undefined
+					}
+					groomContext={options.groomContext}
+					onGroomContextChange={(checked) =>
+						setOptions((prev) => ({ ...prev, groomContext: checked }))
+					}
+					groomDescriptionId="groom-context-desc"
+					showGroomedEstimate={Boolean(activeTarget) && options.groomContext}
+					estimatedGroomedTokens={estimatedGroomedTokens}
+					onCancel={onClose}
+					onConfirm={handleMerge}
+					confirmDisabled={!canMerge}
+					isSubmitting={isMerging}
+					confirmLabel="Merge Into"
+					submittingLabel="Merging..."
+				/>
 			</div>
-		</div>
+		</Modal>
 	);
 }
 
