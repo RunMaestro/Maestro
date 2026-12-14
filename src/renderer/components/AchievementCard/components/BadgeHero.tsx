@@ -48,7 +48,7 @@ function TheatreBadgeHero({ currentBadge, currentLevel, theme, children }: Badge
 						: `0 0 0 5px ${THEATRE_COLORS.goldBright}22`,
 				}}
 			>
-				{/* The current level's painting fills the ring; level 0 keeps the faded silhouette. */}
+				{/* The current level's painting fills the ring; level 0 paints the empty orchestra at full strength (the faded silhouette is only its load-error fallback). */}
 				<ConductorPortrait
 					badge={hasBadge ? currentBadge : null}
 					size={inner}
@@ -107,7 +107,7 @@ export function BadgeHero(props: BadgeHeroProps) {
 						border: `${PORTRAIT_BORDER}px solid ${hasBadge ? GOLD_COLOR : theme.colors.border}`,
 					}}
 				>
-					{/* The current level's painting fills the circle; level 0 keeps the faded silhouette. */}
+					{/* The current level's painting fills the circle; level 0 paints the empty orchestra at full strength (the faded silhouette is only its load-error fallback). */}
 					<ConductorPortrait
 						badge={hasBadge ? currentBadge : null}
 						size={PORTRAIT_SIZE - PORTRAIT_BORDER * 2}
