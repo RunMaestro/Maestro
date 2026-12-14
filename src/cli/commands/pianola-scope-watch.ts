@@ -446,15 +446,6 @@ export async function pianolaWatchScope(
 				if (options.json) console.log(JSON.stringify({ scopeId, ...result }));
 				else for (const issue of result.issues) console.error(`[pianola] ${scopeId}: ${issue}`);
 			} catch (error) {
-				if (error instanceof CallerRunUnavailableError) {
-					if (options.json) {
-						console.log(JSON.stringify({ success: false, error: error.message, code: error.code }));
-					} else {
-						console.error(`Error: ${error.message}`);
-					}
-					console.error(error.hint);
-					return exitWith(ExitCode.GeneralError);
-				}
 				if (!(error instanceof PianolaCensusError) || options.once) throw error;
 				console.error(`[pianola] ${scopeId}: ${error.message}`);
 			}
@@ -462,6 +453,17 @@ export async function pianolaWatchScope(
 			if (!moreWork) sweep.clear();
 			await wakeups.wait(moreWork ? Date.now() + 50 : nextDueAt);
 		}
+	} catch (error) {
+		if (error instanceof CallerRunUnavailableError) {
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: error.message, code: error.code }));
+			} else {
+				console.error(`Error: ${error.message}`);
+			}
+			console.error(error.hint);
+			return exitWith(ExitCode.GeneralError);
+		}
+		throw error;
 	} finally {
 		process.off('SIGINT', onSignal);
 		process.off('SIGTERM', onSignal);

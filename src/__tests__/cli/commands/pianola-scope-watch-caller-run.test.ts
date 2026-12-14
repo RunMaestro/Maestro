@@ -104,4 +104,30 @@ describe('pianolaWatchScope CallerRunUnavailable handling', () => {
 		});
 		expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
 	});
+
+	it('exits 1 with single-line JSON and stderr hint when initial client.connect() rejects with CallerRunUnavailableError', async () => {
+		const { pianolaWatchScope } = await import('../../../cli/commands/pianola-scope-watch');
+		const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
+			throw new ExitSignal(code as number | undefined);
+		});
+		connectMock.mockRejectedValue(new CallerRunUnavailableError());
+
+		await expect(
+			pianolaWatchScope('11111111-1111-1111-1111-111111111111', { json: true })
+		).rejects.toBeInstanceOf(ExitSignal);
+
+		expect(connectMock).toHaveBeenCalledTimes(1);
+		expect(sendCommandMock).not.toHaveBeenCalled();
+		expect(exitSpy).toHaveBeenCalledWith(1);
+		const stdoutLine = String(logSpy.mock.calls[0][0]);
+		expect(stdoutLine).not.toContain('\n');
+		expect(JSON.parse(stdoutLine)).toEqual({
+			success: false,
+			error: 'CallerRunUnavailable',
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+	});
 });
