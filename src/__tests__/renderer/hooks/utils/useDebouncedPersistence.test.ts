@@ -2818,4 +2818,50 @@ describe('bridge persistence recovery', () => {
 		expect(persistedTab.loadRequestId).toBeUndefined();
 		expect(persistedTab.loadError).toBeUndefined();
 	});
+
+	it('preserves unsaved editContent on oversized snoozed file tabs while stripping cached content and transient load flags', () => {
+		const bigContent = 'x'.repeat(300 * 1024);
+		const snoozedFileTab: FilePreviewTab = {
+			id: 'snoozed-file-1',
+			path: '/repo/huge.md',
+			name: 'huge',
+			extension: '.md',
+			content: bigContent,
+			editContent: 'unsaved user draft',
+			editContentPath: '/repo/huge.md',
+			isLoading: true,
+			loadRequestId: 'req-7',
+			loadError: 'transient error',
+			scrollTop: 0,
+			searchQuery: '',
+			editMode: true,
+			lastModified: 1,
+			createdAt: 1,
+		};
+		const session = makeSession({
+			id: 'snoozed-draft-session',
+			snoozedTabs: [
+				{
+					type: 'file',
+					id: 'snooze-1',
+					tab: snoozedFileTab,
+					unifiedIndex: 0,
+					snoozedAt: 100,
+					wakeAt: 200,
+				},
+			],
+		});
+
+		const prepared = prepareSessionForPersistence(session);
+		const persistedSnooze = prepared.snoozedTabs?.[0];
+		expect(persistedSnooze?.type).toBe('file');
+		if (persistedSnooze?.type === 'file') {
+			expect(persistedSnooze.tab.content).toBe('');
+			expect(persistedSnooze.tab.contentEvicted).toBe(true);
+			expect(persistedSnooze.tab.editContent).toBe('unsaved user draft');
+			expect(persistedSnooze.tab.isLoading).toBeUndefined();
+			expect(persistedSnooze.tab.loadRequestId).toBeUndefined();
+			expect(persistedSnooze.tab.loadError).toBeUndefined();
+		}
+	});
 });

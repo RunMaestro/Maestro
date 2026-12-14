@@ -234,8 +234,12 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	// bytes is pure bloat (a 363MB .jsonl OOM'd startup). Transient `isLoading`,
 	// `loadRequestId`, and `loadError` must never survive a restart, or an
 	// evicted tab caught mid-reload would reopen stuck in loading forever.
+	// Snoozed file tabs preserve unsaved `editContent` without prompting on
+	// snooze, so callers can opt into keeping `editContent` while still dropping
+	// oversized cached `content`.
 	const sanitizeFileTabForPersistence = <T extends Session['filePreviewTabs'][number]>(
-		tab: T
+		tab: T,
+		options?: { preserveEditContent?: boolean }
 	): T => {
 		const isOversized = Boolean(tab.content && tab.content.length > MAX_PERSISTED_PREVIEW_CONTENT);
 		const hasTransientLoadState =
@@ -247,29 +251,41 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 			loadError: _loadError,
 			...cleanTab
 		} = tab;
-		return (
-			isOversized
-				? {
-						...cleanTab,
-						content: '',
-						editContent: undefined,
-						...(cleanTab.path ? { contentEvicted: true } : {}),
-					}
-				: cleanTab
-		) as T;
+		if (!isOversized) return cleanTab as T;
+		const keepDraft = options?.preserveEditContent === true && cleanTab.editContent !== undefined;
+		return {
+			...cleanTab,
+			content: '',
+			...(keepDraft ? {} : { editContent: undefined }),
+			...(cleanTab.path ? { contentEvicted: true } : {}),
+		} as T;
 	};
-	const cleanedFilePreviewTabs = (session.filePreviewTabs || []).map(sanitizeFileTabForPersistence);
+	const cleanedFilePreviewTabs = (session.filePreviewTabs || []).map((tab) =>
+		sanitizeFileTabForPersistence(tab)
+	);
 
 	// Snoozed tabs each hold a full conversation and DO persist (a snooze has to
 	// survive a quit), so they get the same log budget and runtime-state reset as
 	// live tabs - otherwise a pile of snoozes reintroduces the session-file bloat
 	// the aiTabs truncation above exists to prevent.
-	// Snoozed file tabs also strip transient loading/error state; browser and
-	// terminal snoozes are already small and inert.
+	// Snoozed file tabs (standalone or inside a snoozed group) strip transient
+	// loading/error state and oversized cached file bytes while keeping unsaved
+	// `editContent` intact.
 	const cleanedSnoozedTabs = (session.snoozedTabs || []).map((entry) => {
 		if (entry.type === 'file') {
-			const cleanTab = sanitizeFileTabForPersistence(entry.tab);
+			const cleanTab = sanitizeFileTabForPersistence(entry.tab, { preserveEditContent: true });
 			return cleanTab === entry.tab ? entry : { ...entry, tab: cleanTab };
+		}
+		if (entry.type === 'group') {
+			let changed = false;
+			const cleanedMembers = entry.members.map((member) => {
+				if (member.type !== 'file') return member;
+				const cleanTab = sanitizeFileTabForPersistence(member.tab, { preserveEditContent: true });
+				if (cleanTab === member.tab) return member;
+				changed = true;
+				return { ...member, tab: cleanTab };
+			});
+			return changed ? { ...entry, members: cleanedMembers } : entry;
 		}
 		if (entry.type !== 'ai') return entry;
 		return {
