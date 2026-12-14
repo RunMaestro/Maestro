@@ -903,8 +903,21 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 // before sessionStore finishes initializing its export.
 let sessionStorePruneSubscribed = false;
 
+/**
+ * Whether sessionStore's export is initialized. Reading an import binding that
+ * is still in its temporal dead zone THROWS (`typeof` guards only an undeclared
+ * name), so the check has to catch it.
+ */
+function sessionStoreReady(): boolean {
+	try {
+		return typeof useSessionStore.subscribe === 'function';
+	} catch {
+		return false;
+	}
+}
+
 function ensureSessionStorePruneSubscription(): void {
-	if (sessionStorePruneSubscribed || typeof useSessionStore?.subscribe !== 'function') return;
+	if (sessionStorePruneSubscribed || !sessionStoreReady()) return;
 	sessionStorePruneSubscribed = true;
 	useSessionStore.subscribe((state, prevState) => {
 		if (state.sessions === prevState.sessions) return;
@@ -971,7 +984,7 @@ function ensureSessionStorePruneSubscription(): void {
 	});
 }
 
-if (typeof useSessionStore?.subscribe === 'function') {
+if (sessionStoreReady()) {
 	ensureSessionStorePruneSubscription();
 } else {
 	queueMicrotask(ensureSessionStorePruneSubscription);
