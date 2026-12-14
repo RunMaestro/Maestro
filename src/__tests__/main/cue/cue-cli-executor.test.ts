@@ -737,4 +737,29 @@ describe('PR-0A CLI executor hardening (F-09, F-11, PM-07)', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('strips inherited caller identity env vars before spawning a CLI action', async () => {
+		vi.stubEnv('MAESTRO_CALLER_AGENT_ID', 'agent-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_TAB_ID', 'tab-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_AUTORUN_ID', 'autorun-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_RUN_PROOF_FILE', '/private/proof-from-parent');
+		try {
+			const promise = executeCueCli(createConfig());
+			await Promise.resolve();
+			expect(mockSpawn).toHaveBeenCalledTimes(1);
+			const spawnOptions = mockSpawn.mock.calls[0][2] as { env: Record<string, string> };
+			// executeCueCli intentionally sets MAESTRO_CALLER_AGENT_ID to its own session.id
+			// via extraEnv after sanitizing; the inherited parent value and all other caller
+			// identity vars must be stripped.
+			expect(spawnOptions.env.MAESTRO_CALLER_AGENT_ID).toBe('session-1');
+			expect(spawnOptions.env.MAESTRO_CALLER_TAB_ID).toBeUndefined();
+			expect(spawnOptions.env.MAESTRO_CALLER_AUTORUN_ID).toBeUndefined();
+			expect(spawnOptions.env.MAESTRO_CALLER_RUN_PROOF_FILE).toBeUndefined();
+			mockChild.emit('close', 0);
+			const res = await promise;
+			expect(res.status).toBe('completed');
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 });

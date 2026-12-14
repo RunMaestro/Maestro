@@ -1450,4 +1450,28 @@ describe('cue-shell-executor with a Grok owner', () => {
 		mockChild.emit('close', null, 'SIGTERM');
 		expect((await running).status).not.toBe('completed');
 	});
+
+	it('strips inherited caller identity env vars before spawning a shell action', async () => {
+		vi.stubEnv('MAESTRO_CALLER_AGENT_ID', 'agent-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_TAB_ID', 'tab-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_AUTORUN_ID', 'autorun-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_RUN_PROOF_FILE', '/private/proof-from-parent');
+
+		const promise = executeCueShell(grokConfig() as any);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(mockSpawn).toHaveBeenCalledTimes(1);
+		const [, , opts] = mockSpawn.mock.calls[0] as [
+			string,
+			string[],
+			{ env: Record<string, string> },
+		];
+		expect(opts.env.MAESTRO_CALLER_AGENT_ID).toBeUndefined();
+		expect(opts.env.MAESTRO_CALLER_TAB_ID).toBeUndefined();
+		expect(opts.env.MAESTRO_CALLER_AUTORUN_ID).toBeUndefined();
+		expect(opts.env.MAESTRO_CALLER_RUN_PROOF_FILE).toBeUndefined();
+
+		mockChild.emit('close', 0);
+		await promise;
+	});
 });

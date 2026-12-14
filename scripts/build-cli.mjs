@@ -63,6 +63,10 @@ export const SHARED_MODULES = new Map([
 		'notRunning',
 	],
 	[
+		normalizeFsKey(path.join(rootDir, 'src/shared/maestro-lib/client/caller-run-unavailable.ts')),
+		'callerRunUnavailable',
+	],
+	[
 		normalizeFsKey(path.join(rootDir, 'src/shared/maestro-lib/client/bridge-connection.ts')),
 		'bridgeConnection',
 	],

@@ -14,7 +14,11 @@
 // silently get back stale data.
 
 import { withMaestroClient } from '../services/maestro-client';
-import { emitCodedError, exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	emitCodedError,
+	exitIfCallerRunUnavailable,
+	exitIfMaestroNotRunning,
+} from '../services/session-command';
 import { parseCliTimestamp } from '../utils/parse';
 import { formatRelativeTime } from '../../shared/formatters';
 import { errorText } from '../../shared/serializeError';
@@ -202,6 +206,7 @@ export async function sessionList(options: SessionListOptions): Promise<void> {
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
+		exitIfCallerRunUnavailable(error, { json: true, indent: 2 });
 		return emitCodedError(`Failed to list sessions: ${errorText(error)}`, 'COMMAND_FAILED');
 	}
 }
@@ -297,6 +302,7 @@ export async function sessionShow(tabId: string, options: SessionShowOptions): P
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: true, indent: 2 });
+		exitIfCallerRunUnavailable(error, { json: true, indent: 2 });
 		return emitCodedError(`Failed to show session: ${errorText(error)}`, 'COMMAND_FAILED');
 	}
 }

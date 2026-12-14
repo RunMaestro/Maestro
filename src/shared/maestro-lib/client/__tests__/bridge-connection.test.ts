@@ -53,6 +53,9 @@ vi.mock('../discovery', async (importOriginal) => ({
 
 import {
 	BridgeConnection,
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CallerRunUnavailableError,
 	CommandTimeoutError,
 	ConnectionClosedError,
 	UnsupportedCommandError,
@@ -180,8 +183,35 @@ describe('BridgeConnection', () => {
 				() => 'secret-invalid',
 			]) {
 				vi.mocked(readFileSync).mockImplementation(read as never);
-				await expect(new BridgeConnection().connect()).rejects.toThrow(/^CallerRunUnavailable$/);
+				const error = await new BridgeConnection().connect().catch((e: unknown) => e);
+				expect(error).toBeInstanceOf(CallerRunUnavailableError);
+				expect((error as CallerRunUnavailableError).message).toBe('CallerRunUnavailable');
+				expect((error as CallerRunUnavailableError).code).toBe(CALLER_RUN_UNAVAILABLE_CODE);
+				expect((error as CallerRunUnavailableError).hint).toBe(CALLER_RUN_UNAVAILABLE_HINT);
+				expect((error as CallerRunUnavailableError).hint).not.toContain('/private/proof');
+				expect((error as CallerRunUnavailableError).hint).not.toContain('secret');
 			}
+		});
+
+		it('rejects pending commands with CallerRunUnavailableError when the host closes with 1008', async () => {
+			mockRunningServer({ ...RUNNING_SERVER, cliSecret: 'host-secret' });
+			vi.stubEnv(CALLER_RUN_PROOF_FILE_ENV_VAR, '/private/proof');
+			vi.mocked(readFileSync).mockReturnValue('a'.repeat(64));
+			const client = new BridgeConnection();
+			const connected = client.connect();
+			mockWsInstance.emit('open');
+			await connected;
+
+			const pending = client.sendCommand({ type: 'list_sessions' }, 'sessions_list');
+			mockWsInstance.emit('close', 1008, Buffer.from('CallerRunUnavailable'));
+
+			const error = await pending.catch((e: unknown) => e);
+			expect(error).toBeInstanceOf(CallerRunUnavailableError);
+			expect((error as CallerRunUnavailableError).code).toBe(CALLER_RUN_UNAVAILABLE_CODE);
+			expect((error as CallerRunUnavailableError).closeCode).toBe(1008);
+			expect((error as CallerRunUnavailableError).message).toBe('CallerRunUnavailable');
+			expect((error as CallerRunUnavailableError).hint).not.toContain('/private/proof');
+			expect((error as CallerRunUnavailableError).hint).not.toContain('a'.repeat(64));
 		});
 		it('should throw when no discovery file exists', async () => {
 			vi.mocked(readCliServerInfo).mockReturnValue(null);
