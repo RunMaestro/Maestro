@@ -18,6 +18,7 @@ import { requestOpenStagedImagesOrganizer } from '../../services/stagedImagesOrg
 import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
 import { toggleAllUnreadFilters } from '../../services/unreadFilters';
 import { toggleInAppToasts } from '../../services/inAppToasts';
+import { toggleCurtains } from '../../services/curtains';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { getGitShortcutActions } from '../../services/gitShortcutActions';
 import { useNotificationStore } from '../../stores/notificationStore';
@@ -442,6 +443,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// traps the user: Cmd+O / Cmd+K go dead and there's no keyboard path
 				// back to the find input. Scoped to the find bar via uiStore so other
 				// overlays (file preview, log viewer) keep their stricter behavior.
+				// The Curtains hotkey closes the curtains over whatever is open: a
+				// modal or an overlay must not eat it. Raising them is the curtains'
+				// own key guard (services/curtains.ts), which runs before this handler.
+				const isCurtainsShortcut = ctx.isShortcut(e, 'curtains');
 				const isOutputSearchOpen = isActiveOutputSearchOpen();
 				const isOutputSearchGlobalShortcut =
 					isOutputSearchOpen &&
@@ -476,7 +481,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isMarkdownToggleShortcut &&
 						!isFontSizeShortcut &&
 						!isConcertoToggleShortcut &&
-						!isPromptComposerCycleShortcut
+						!isPromptComposerCycleShortcut &&
+						!isCurtainsShortcut
 					) {
 						return;
 					}
@@ -509,7 +515,8 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isOutputSearchGlobalShortcut &&
 						!isOutputSearchRefocusShortcut &&
 						!isConcertoToggleShortcut &&
-						!isFontSizeShortcut
+						!isFontSizeShortcut &&
+						!isCurtainsShortcut
 					) {
 						return;
 					}
@@ -788,6 +795,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				toggleInAppToasts();
 				trackShortcut('toggleInAppToasts');
+			} else if (ctx.isShortcut(e, 'curtains')) {
+				e.preventDefault();
+				void toggleCurtains();
+				trackShortcut('curtains');
 			} else if (ctx.isShortcut(e, 'didYouKnow')) {
 				e.preventDefault();
 				openRandomDidYouKnowTip();

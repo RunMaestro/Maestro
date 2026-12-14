@@ -33,6 +33,7 @@ import { ContextTimelinePanel } from './ContextTimelinePanel';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
+import { CurtainsHost } from './Curtains/CurtainsHost';
 const CadenzaLayer = lazy(() => import('./Cadenza').then((m) => ({ default: m.CadenzaLayer })));
 const ConcertoStageModal = lazy(() =>
 	import('./Concerto/ConcertoStageModal').then((m) => ({ default: m.ConcertoStageModal }))
@@ -424,6 +425,10 @@ export function AppShell({
 			    A version upgrade re-reads all session history once; this shows it
 			    as a modal, then a corner card, instead of a silent stall. */}
 			<StatsIndexingHost theme={theme} />
+			{/* --- CURTAINS ---
+			    The theatre curtain over the whole window (Cmd+K "Curtains", its
+			    hotkey, or maestro-cli curtains). Renders nothing while open. */}
+			<CurtainsHost theme={theme} />
 			{/* --- CONCERTO ---
 			    Cadenzas float over the app; the movement stage lives in its own
 			    resizable window (Alt+C / command palette / hamburger menu). Both stay

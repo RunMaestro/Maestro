@@ -16,6 +16,7 @@ import {
 	PanelTop,
 	Sparkles,
 	Tags,
+	Theater,
 	WrapText,
 	ZoomIn,
 } from 'lucide-react';
@@ -163,6 +164,24 @@ const WINDOW_CHROME_SPEC: SettingsSectionSpec = {
 			getValue: (s) => s.autoHideMenuBar,
 			setValue: (s, v) => s.setAutoHideMenuBar(v),
 			borderTop: true,
+		},
+	],
+};
+
+const CURTAINS_SPEC: SettingsSectionSpec = {
+	kind: 'card',
+	icon: Theater,
+	heading: 'Curtains',
+	rows: [
+		{
+			kind: 'toggle',
+			key: 'curtainUpAtLaunch',
+			title: 'Curtain up at launch',
+			description:
+				'The curtains hang closed while Maestro loads and open once it is ready. The app is usable the moment it is ready; the opening never delays it.',
+			getValue: (s) => s.curtainUpAtLaunch,
+			setValue: (s, v) => s.setCurtainUpAtLaunch(v),
+			ariaLabel: 'Curtain up at launch',
 		},
 	],
 };
@@ -484,6 +503,13 @@ const WindowChrome = ({ theme }: SettingsSectionProps) => (
 		spec={WINDOW_CHROME_SPEC}
 	/>
 );
+const Curtains = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="display-curtains"
+		theme={theme}
+		spec={CURTAINS_SPEC}
+	/>
+);
 const MainHeaderPanel = ({ theme }: SettingsSectionProps) => (
 	<DeclarativeSettingsSection
 		data-setting-id="display-main-header-panel"
@@ -540,6 +566,7 @@ export const DISPLAY_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{ key: 'iconTheme', settingIds: ['display-icon-theme'], Component: IconTheme },
 	{ key: 'windowChrome', settingIds: ['display-window-chrome'], Component: WindowChrome },
+	{ key: 'curtains', settingIds: ['display-curtains'], Component: Curtains },
 	{ key: 'mainHeaderPanel', settingIds: ['display-main-header-panel'], Component: MainHeaderPanel },
 	{
 		key: 'leftSidePanel',

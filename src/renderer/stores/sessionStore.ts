@@ -19,6 +19,7 @@ import type { BrowserTab } from '../../shared/browserPage';
 import { generateId } from '../utils/ids';
 import { getActiveTab } from '../utils/tabHelpers';
 import { hasRunnableQueueItem } from '../utils/executionQueue';
+import { isAgentWorking } from '../utils/sendMenu';
 import { logger } from '../utils/logger';
 import { persistActiveSessionId } from '../utils/activeSessionPersistence';
 import { useUIStore } from './uiStore';
@@ -510,6 +511,13 @@ export const selectNeedsInputCount = (state: SessionStore): number =>
 	state.sessions.filter(
 		(session) => !session.isPianola && !session.parentSessionId && session.state === 'waiting_input'
 	).length;
+
+/**
+ * Agents with a turn in flight right now (any tab), by the same test as the
+ * Send menu. A switched-off Pianola is dormant, never working.
+ */
+export const selectWorkingAgentCount = (state: SessionStore): number =>
+	state.sessions.filter((session) => !session.isPianola && isAgentWorking(session)).length;
 
 export const selectIsAnySessionBusy = (state: SessionStore): boolean =>
 	state.sessions.some((s) => s.state === 'busy');

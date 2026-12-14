@@ -31,6 +31,7 @@ export * as snoozeCmd from './snooze';
 export { accountList, accountSwitch } from './account';
 export * as windowCmd from './window';
 export * as gaugeCmd from './throughput-gauge';
+export * as curtainsCmd from './curtains';
 export { sessionList, sessionShow } from './session';
 export { journey } from './journey';
 export { timeline, timelineShow } from './timeline';

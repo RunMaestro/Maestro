@@ -28,6 +28,8 @@ const METHODS: Record<string, string> = {
 	coworking: 'getInstallStatus removeSession',
 	'cross-agent': 'cancel send',
 	'cue-stats': 'get-aggregation get-historical-conductor-credit',
+	// A browser client closes and raises the curtains with every other window.
+	curtains: 'getState setClosed toggle',
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a
 	// browser reporting its own visibility paused the host's scanners on every
 	// phone lock.
@@ -115,6 +117,7 @@ const EVENTS: Record<string, string> = {
 	cli: 'activityChange',
 	'cross-agent': 'chunk',
 	cue: 'activityUpdate',
+	curtains: 'changed',
 	cuePolicy: 'escalationOpened escalationResolved',
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
