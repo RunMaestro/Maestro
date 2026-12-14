@@ -124,7 +124,12 @@ describe('who reaches the context footprint audit', () => {
 			[COMMAND, COLLECTOR, SERVICE].sort()
 		);
 		expect(filesWhere(naming('auditContextFootprint'))).toEqual([COLLECTOR, SHARED]);
-		expect(filesWhere(naming('agentFootprint'))).toEqual([COMMAND, 'cli/index.ts']);
+		// The entry registers the verb and loads it through the lazy command runtime.
+		expect(filesWhere(naming('agentFootprint'))).toEqual([
+			COMMAND,
+			'cli/commands/lazy-runtime.ts',
+			'cli/index.ts',
+		]);
 	});
 
 	it('is not reached from a prompt, a spawn, an automation or a turn', () => {

@@ -62,6 +62,7 @@ vi.mock('../../../../main/utils/sentry', () => ({
 
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 	broadcastBridgeEvent: vi.fn(),
+	onBridgeConnectedClientsChanged: vi.fn(() => () => {}),
 }));
 
 import {
