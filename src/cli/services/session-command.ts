@@ -7,6 +7,7 @@
 
 import { UnsupportedCommandError, withMaestroClient } from './maestro-client';
 import { MaestroNotRunningError } from './maestro-not-running';
+import { CallerRunUnavailableError } from './caller-run-unavailable';
 import { ExitCode, exitCodeForError, exitWith } from '../exit-codes';
 import { resolveAgentId, readActiveAgentId } from './storage';
 import { errorText } from '../../shared/serializeError';
@@ -162,6 +163,27 @@ export function exitIfMaestroNotRunning(
 }
 
 /**
+ * If `error` says the caller run proof is missing, malformed, or rejected by
+ * the host (close code 1008), report it uniformly with code
+ * `CALLER_RUN_UNAVAILABLE`, an actionable stderr hint (in both JSON and text
+ * modes), and exit `ExitCode.GeneralError`. Never exposes the proof path,
+ * file contents, or OS error.
+ */
+export function exitIfCallerRunUnavailable(
+	error: unknown,
+	options: NotRunningReportOptions = {}
+): void {
+	if (!(error instanceof CallerRunUnavailableError)) return;
+	return emitCodedError(error.message, error.code, {
+		json: options.json ?? false,
+		indent: options.indent,
+		extra: options.jsonExtra,
+		stderrNote: error.hint,
+		exitCode: ExitCode.GeneralError,
+	});
+}
+
+/**
  * Which peer, if any, left a bridge READ for the caller to answer from disk:
  * `'app-not-running'` when nothing is serving the data directory, and
  * `'headless-host'` when a `maestro-cli host` serves it but did not answer this
@@ -188,6 +210,7 @@ export function diskFallbackPeer(error: unknown): DiskFallbackPeer | null {
  */
 export function failFromError(error: unknown, json?: boolean): never {
 	exitIfMaestroNotRunning(error, { json });
+	exitIfCallerRunUnavailable(error, { json });
 	const message = errorText(error);
 	if (json) console.log(JSON.stringify({ success: false, error: message }));
 	else console.error(`Error: ${message}`);
@@ -409,6 +432,7 @@ export async function runDesktopCommand<
 		result = await sendSimpleCommand<T>(spec.payload, spec.responseType, spec.timeoutMs);
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: spec.json });
+		exitIfCallerRunUnavailable(error, { json: spec.json });
 		return fail(errorText(error), spec.json);
 	}
 	if (spec.checkSuccess !== false && !result.success) {
@@ -445,6 +469,7 @@ export async function runAgentCommand(
 		reportResult(result, { json: options.json, successMessage, jsonExtra: { sessionId } });
 	} catch (error) {
 		exitIfMaestroNotRunning(error, options);
+		exitIfCallerRunUnavailable(error, options);
 		failCommand(errorText(error), options.json);
 	}
 }

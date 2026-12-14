@@ -12,6 +12,7 @@ import * as harnessHandoffMod from '../../../shared/harness-rules/handoff';
 import * as storageMod from '../../services/storage';
 import * as maestroClientMod from '../../services/maestro-client';
 import * as notRunningMod from '../../../shared/maestro-lib/client/not-running';
+import * as callerRunUnavailableMod from '../../../shared/maestro-lib/client/caller-run-unavailable';
 import * as bridgeConnectionMod from '../../../shared/maestro-lib/client/bridge-connection';
 import * as maestroLibHostMod from '../../../shared/maestro-lib/host';
 import * as storeIoMod from '../../../shared/maestro-lib/store/io';
@@ -28,6 +29,7 @@ export const __sharedModules = {
 	storage: storageMod,
 	maestroClient: maestroClientMod,
 	notRunning: notRunningMod,
+	callerRunUnavailable: callerRunUnavailableMod,
 	bridgeConnection: bridgeConnectionMod,
 	maestroLibHost: maestroLibHostMod,
 	storeIo: storeIoMod,

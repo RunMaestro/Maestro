@@ -92,6 +92,8 @@ This covers a missing or stale discovery file, a connection that never opens, an
 
 A few verbs do not follow this yet: `steer-auto-run`, `quick-chat`, `window`, `maestro-run` and `plugin list|update` print the same message but exit `1` with no `code`, and the `computer-history` writes exit `1` with the message wrapped in `Could not reach the Maestro app (...)`. In a script, treat exit `1` from these as possibly meaning the app is not running.
 
+When `MAESTRO_CALLER_RUN_PROOF_FILE` is set but the proof file is missing or invalid, or when the host rejects the proof with WebSocket close code `1008` (`CallerRunUnavailable`), the shared CLI error path (`failFromError`, `runDesktopCommand`, `runAgentCommand`, and `session list|show`) exits `1` with JSON code `CALLER_RUN_UNAVAILABLE` and writes an actionable hint to stderr naming `MAESTRO_CALLER_RUN_PROOF_FILE` (never the proof path, file contents, or OS error).
+
 ### Who Moves the View (`--background` / `--focus`)
 
 Focus belongs to whoever is at the keyboard. An agent may create a surface; it should not decide you ought to be looking at it. Every verb that can move the Maestro view or raise a notice therefore accepts `--background`, which means exactly two things: the active agent does not change, and the active tab inside any agent does not change. The surface is still created and still addressable - it lands in the tab bar the way a browser opens a background tab.
