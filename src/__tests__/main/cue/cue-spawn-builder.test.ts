@@ -880,6 +880,10 @@ describe('cue-spawn-builder', () => {
 		});
 
 		describe("the agent's model source", () => {
+			// The spec env spreads process.env, and an agent shell behind the
+			// Maestro token proxy exports ANTHROPIC_BASE_URL, so "nothing set"
+			// would read the runner's shell instead of what the builder injects.
+			isolateAgentEnv(['ANTHROPIC_BASE_URL']);
 			const OLLAMA = {
 				id: 'ep-ollama',
 				name: 'Ollama',
