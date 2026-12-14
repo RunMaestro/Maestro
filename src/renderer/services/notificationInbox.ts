@@ -196,6 +196,7 @@ export async function performNotificationInboxAction(
 					group,
 					tabName,
 					actionUrl,
+					actionClick,
 					actionLabel,
 				}) => ({
 					id,
@@ -207,6 +208,7 @@ export async function performNotificationInboxAction(
 					group,
 					tabName,
 					actionUrl,
+					actionClick,
 					actionLabel,
 				})
 			),

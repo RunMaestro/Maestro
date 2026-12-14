@@ -21,7 +21,8 @@ vi.mock('../../../renderer/utils/openUrl', () => ({
 }));
 
 const dispatchToastClickAction = vi.fn((..._args: unknown[]) => true);
-vi.mock('../../../renderer/services/toastClickActions', () => ({
+vi.mock('../../../renderer/services/toastClickActions', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/toastClickActions')>()),
 	dispatchToastClickAction: (...args: unknown[]) => dispatchToastClickAction(...args),
 }));
 
