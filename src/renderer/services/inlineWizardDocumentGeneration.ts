@@ -67,6 +67,7 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../shared/claudeTokenMode';
+import { buildCrewPlaybookGenerationAddendum } from '../../shared/crew/crewPlaybookPrompt';
 
 /**
  * Extract displayable text from streaming JSON chunks.
@@ -194,6 +195,8 @@ export interface DocumentGenerationConfig {
 	signal?: AbortSignal;
 	/** The agent's Claude token source, so a TUI agent's wizard runs through maestro-p */
 	sessionClaudeTokenSource?: ClaudeTokenSourceFields;
+	/** Whether to generate a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 /**
@@ -409,6 +412,10 @@ export function generateDocumentPrompt(
 
 	// Substitute any remaining template variables
 	prompt = substituteTemplateVariables(prompt, templateContext);
+
+	if (config.crewCompatible) {
+		prompt = `${prompt}\n\n${buildCrewPlaybookGenerationAddendum()}`;
+	}
 
 	return prompt;
 }

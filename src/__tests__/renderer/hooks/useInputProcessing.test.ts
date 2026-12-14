@@ -98,6 +98,11 @@ import {
 	takeNextRunnableQueueItem,
 } from '../../../renderer/utils/executionQueue';
 import { useAutoRunSteeringStore } from '../../../renderer/stores/autoRunSteeringStore';
+import { useCrewStore } from '../../../renderer/stores/crewStore';
+import {
+	clearCrewWorkspaceHashCache,
+	computeCrewWorkspaceHashSync,
+} from '../../../renderer/utils/crewWorkspaceHash';
 import type {
 	Session,
 	AITab,
@@ -4216,6 +4221,255 @@ describe('useInputProcessing', () => {
 			);
 
 			cancelRetry(session.id, tab.id);
+		});
+	});
+
+	describe('Crew draft preamble on custom slash commands vs native Grok commands', () => {
+		const crewPreamble =
+			'Use installed Crew persona skills lazily on demand for: neckbeard, edgelord.';
+		const customCommands: CustomAICommand[] = [
+			{
+				id: 'cmd-review',
+				command: '/review',
+				description: 'Review active changes',
+				prompt: 'Review the staged diff carefully.',
+			},
+		];
+		const originalEncore = useSettingsStore.getState().encoreFeatures;
+
+		beforeEach(() => {
+			useSettingsStore.setState({
+				encoreFeatures: { ...originalEncore, crew: true },
+			});
+			useCrewStore.setState({
+				activeDraft: {
+					preamble: crewPreamble,
+				} as never,
+			});
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+			useSettingsStore.setState({ encoreFeatures: originalEncore });
+			useCrewStore.setState({ activeDraft: null });
+		});
+
+		it('attaches Crew agentContext to prompt-backed custom slash commands on idle sends', async () => {
+			vi.useFakeTimers();
+
+			const deps = createDeps({
+				inputValue: '/review src/app.ts',
+				customAICommands: customCommands,
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await act(async () => {
+				vi.advanceTimersByTime(100);
+			});
+
+			expect(mockProcessQueuedItemRef.current).toHaveBeenCalledTimes(1);
+			const queuedItem = mockProcessQueuedItemRef.current.mock.calls[0][1] as QueuedItem;
+			expect(queuedItem.command).toBe('/review');
+			expect(queuedItem.agentContext).toBe(crewPreamble);
+		});
+
+		it('attaches Crew agentContext to prompt-backed custom slash commands on busy sends', async () => {
+			const busySession = createMockSession({
+				state: 'busy',
+				aiTabs: [createMockTab({ state: 'busy' })],
+			});
+			const deps = createDeps({
+				activeSession: busySession,
+				inputValue: '/review src/app.ts',
+				customAICommands: customCommands,
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(mockSetSessions).toHaveBeenCalled();
+			const updater = mockSetSessions.mock.calls[0][0];
+			const updatedSessions = updater([busySession]);
+			expect(updatedSessions[0].executionQueue).toHaveLength(1);
+			expect(updatedSessions[0].executionQueue[0].command).toBe('/review');
+			expect(updatedSessions[0].executionQueue[0].agentContext).toBe(crewPreamble);
+		});
+
+		it('does not attach Crew agentContext to native Grok slash commands', async () => {
+			vi.useFakeTimers();
+			vi.setSystemTime(new Date('2026-10-31T12:00:00Z'));
+
+			const grokTab = createMockTab({
+				agentSessionId: 'native-grok',
+				inputValue: '/review src/app.ts',
+				stagedImages: [],
+				customModel: 'grok-4.5',
+				customEffort: 'high',
+			});
+			const grokSession = createMockSession({
+				toolType: 'grok',
+				state: 'idle',
+				aiTabs: [grokTab],
+				activeTabId: grokTab.id,
+			});
+			const receipt: GrokCommandDiscoveryResult = {
+				status: 'discovered',
+				commands: [
+					{
+						name: 'review',
+						description: 'Review',
+						kind: 'skill',
+						argumentHint: 'path',
+						entryDigest: 'a'.repeat(64),
+					},
+				],
+				binding: {
+					route: 'grok-acp',
+					sessionId: 'native-grok',
+					processGeneration: 'process-1',
+					configGeneration: 'config-1',
+					catalogRevision: 1,
+					agentVersion: '1.0.70',
+					observedAt: Date.now(),
+					account: 'account-ref',
+					host: 'host-ref',
+					model: 'grok-4.5',
+					effort: 'high',
+				},
+			};
+			window.maestro.agents.discoverSlashCommands = vi.fn().mockResolvedValue(receipt);
+
+			const deps = createDeps({
+				activeSession: grokSession,
+				sessionsRef: { current: [grokSession] },
+				inputValue: '/review src/app.ts',
+				customAICommands: [],
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+			await act(async () => {
+				vi.advanceTimersByTime(100);
+			});
+
+			expect(mockProcessQueuedItemRef.current).toHaveBeenCalledTimes(1);
+			const queuedItem = mockProcessQueuedItemRef.current.mock.calls[0][1] as QueuedItem;
+			expect(queuedItem.command).toBe('/review');
+			expect(queuedItem.agentContext).toBeUndefined();
+		});
+
+		it('does not leak workspace A active Crew draft into a background recovery turn for workspace B', async () => {
+			clearCrewWorkspaceHashCache();
+			const tabA = createMockTab({ id: 'tab-a', state: 'idle' });
+			const tabB = createMockTab({ id: 'tab-b', state: 'busy' });
+			const sessionA = createMockSession({
+				id: 'session-ws-a',
+				cwd: '/tmp/workspace-a',
+				projectRoot: '/tmp/workspace-a',
+				state: 'idle',
+				aiTabs: [tabA],
+				activeTabId: tabA.id,
+			});
+			const sessionB = createMockSession({
+				id: 'session-ws-b',
+				cwd: '/tmp/workspace-b',
+				projectRoot: '/tmp/workspace-b',
+				state: 'busy',
+				aiTabs: [tabB],
+				activeTabId: tabB.id,
+			});
+
+			const hashA = computeCrewWorkspaceHashSync('/tmp/workspace-a')!;
+			useCrewStore.setState({
+				activeDraft: {
+					preamble: '[CREW-DRAFT preset=core-build personas=neckbeard]\nWorkspace A squad.',
+					workspaceHash: hashA,
+				} as never,
+			});
+
+			const deps = createDeps({
+				activeSession: undefined,
+				activeSessionId: sessionA.id,
+				sessionsRef: { current: [sessionA, sessionB] },
+				inputValue: 'Draft in workspace A',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			// Background recovery sends override text pinned to workspace B
+			await act(async () => {
+				await result.current.processInput('Recover workspace B turn', {
+					sessionId: sessionB.id,
+					tabId: tabB.id,
+				});
+			});
+
+			expect(mockSetSessions).toHaveBeenCalled();
+			const updater = mockSetSessions.mock.calls[0][0];
+			const updatedSessions = updater([sessionA, sessionB]);
+			const updatedB = updatedSessions.find((s: Session) => s.id === sessionB.id);
+			expect(updatedB?.executionQueue).toHaveLength(1);
+			expect(updatedB?.executionQueue[0].agentContext).toBeUndefined();
+		});
+
+		it('uses explicit options.crewContext for non-composer sends without reading activeDraft and rejects mismatched workspace drafts on composer submits', async () => {
+			clearCrewWorkspaceHashCache();
+			const tabB = createMockTab({ id: 'tab-b-explicit', state: 'busy' });
+			const sessionB = createMockSession({
+				id: 'session-ws-b-explicit',
+				cwd: '/tmp/workspace-b-explicit',
+				projectRoot: '/tmp/workspace-b-explicit',
+				state: 'busy',
+				aiTabs: [tabB],
+				activeTabId: tabB.id,
+			});
+
+			const hashA = computeCrewWorkspaceHashSync('/tmp/workspace-a-other')!;
+			useCrewStore.setState({
+				activeDraft: {
+					preamble: '[CREW-DRAFT preset=core-build personas=neckbeard]\nWrong workspace draft.',
+					workspaceHash: hashA,
+				} as never,
+			});
+
+			const deps = createDeps({
+				activeSession: sessionB,
+				activeSessionId: sessionB.id,
+				sessionsRef: { current: [sessionB] },
+				inputValue: 'Composer send in workspace B',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			// Composer submit in workspace B must reject activeDraft belonging to workspace A
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(mockSetSessions).toHaveBeenCalled();
+			const composerUpdater = mockSetSessions.mock.calls[0][0];
+			const afterComposer = composerUpdater([sessionB]);
+			expect(afterComposer[0].executionQueue[0].agentContext).toBeUndefined();
+
+			// Explicit options.crewContext is honored for recovery/replay
+			mockSetSessions.mockClear();
+			await act(async () => {
+				await result.current.processInput('Replay prompt', {
+					sessionId: sessionB.id,
+					tabId: tabB.id,
+					crewContext: '[CREW-DRAFT explicit=true]\nExplicit context.',
+				});
+			});
+			const explicitUpdater = mockSetSessions.mock.calls[0][0];
+			const afterExplicit = explicitUpdater([sessionB]);
+			expect(afterExplicit[0].executionQueue[0].agentContext).toBe(
+				'[CREW-DRAFT explicit=true]\nExplicit context.'
+			);
 		});
 	});
 });

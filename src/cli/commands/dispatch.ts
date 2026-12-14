@@ -18,6 +18,11 @@ import { emitCodedError, resolveDesktopAgentId } from '../services/session-comma
 import { ExitCode } from '../exit-codes';
 import { errorText } from '../../shared/serializeError';
 import { MaestroNotRunningError, MAESTRO_NOT_RUNNING_CODE } from '../services/maestro-not-running';
+import {
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CallerRunUnavailableError,
+} from '../services/caller-run-unavailable';
 import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
@@ -391,6 +396,9 @@ interface DispatchedPrompt {
 
 function mapDispatchError(error: unknown, agentId: string): DispatchResponse {
 	if (error instanceof MaestroNotRunningError) {
+		return { success: false, error: error.message, code: error.code };
+	}
+	if (error instanceof CallerRunUnavailableError) {
 		return { success: false, error: error.message, code: error.code };
 	}
 	if (error instanceof UnsupportedCommandError) {
@@ -831,6 +839,7 @@ async function deliverDispatch(
 	} catch (error) {
 		// A peer that could not be attached is reported by the peer path, with its code.
 		if (error instanceof PeerResolveError) throw error;
+		if (error instanceof CallerRunUnavailableError) return mapDispatchError(error, agentId);
 		if (awaitingDispatchAck)
 			return {
 				success: false,
@@ -957,6 +966,7 @@ async function runQueueDispatch(
 		};
 	} catch (error) {
 		if (error instanceof PeerResolveError) throw error;
+		if (error instanceof CallerRunUnavailableError) return mapDispatchError(error, agentId);
 		if (awaitingQueueAck)
 			return {
 				success: false,
@@ -1145,6 +1155,9 @@ export async function dispatch(
 		}
 		return emitCodedError(printed.error ?? 'Unknown error', printed.code ?? 'UNKNOWN', {
 			...(printed.peer ? { extra: { peer: printed.peer } } : {}),
+			...(printed.code === CALLER_RUN_UNAVAILABLE_CODE
+				? { stderrNote: CALLER_RUN_UNAVAILABLE_HINT }
+				: {}),
 			exitCode: finalExit,
 		});
 	}

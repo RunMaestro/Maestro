@@ -33,6 +33,8 @@ export const ENCORE_FEATURE_DEFAULTS = {
 	// Off by default on purpose: a link that runs a prompt is a code-execution
 	// path, so nobody gets one without asking for it.
 	promptLinks: false,
+	// Off by default: Maestro Crew stays zero-footprint until enabled in Settings > Plugins.
+	crew: false,
 	// Recall reads every agent's conversations at once, so it stays off until asked for.
 	recall: false,
 	studio: false,

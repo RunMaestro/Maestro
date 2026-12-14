@@ -155,6 +155,9 @@ const PianolaModal = createRetryableLazy(async () => ({
 const ComputerHistoryViewer = createRetryableLazy(async () => ({
 	default: (await import('./ComputerHistory')).ComputerHistoryViewer,
 }));
+const CrewModal = createRetryableLazy(async () => ({
+	default: (await import('./Crew/CrewModal')).CrewModal,
+}));
 
 function LazyModalErrorDialog({
 	theme,
@@ -431,6 +434,7 @@ function AppStandaloneModalsInner({
 	const tourFromWizard = useModalStore(selectModalData('tour'))?.fromWizard ?? false;
 	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
+	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
 	const autoRunProgramme = useModalStore(selectModalData('autoRunProgramme'))?.programme;
 	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
 	const widgetGalleryOpen = useModalStore(selectModalOpen('widgetGallery'));
@@ -899,6 +903,19 @@ function AppStandaloneModalsInner({
 					<ComputerHistoryViewer theme={theme} onClose={modalCloser('computerHistory')} />
 				)}
 			</LazyBoundary>
+
+			{/* --- MAESTRO CREW HQ (parked while Encore crew is enabled, outside MainPanel isolation) --- */}
+			{encoreFeatures.crew && (
+				<LazyBoundary
+					errorFallback={
+						crewHqOpen
+							? renderLazyModalErrorFallback(theme, 'Maestro Crew HQ', modalCloser('crewHq'))
+							: null
+					}
+				>
+					<CrewModal theme={theme} isOpen={crewHqOpen} onClose={modalCloser('crewHq')} />
+				</LazyBoundary>
+			)}
 
 			{/* --- MAESTRO CUE YAML EDITOR (standalone, lazy-loaded) --- */}
 			<LazyBoundary

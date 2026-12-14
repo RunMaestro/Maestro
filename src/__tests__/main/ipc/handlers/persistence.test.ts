@@ -7679,6 +7679,7 @@ describe('persistence IPC handlers', () => {
 
 		it('omits log-only updated sessions and baselines from bridge payload even when another session is added', async () => {
 			const existing = makeSession({
+				createdAt: 1,
 				id: 'existing-agent',
 				aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'before' }] }],
 			});
@@ -7707,6 +7708,7 @@ describe('persistence IPC handlers', () => {
 
 		it('ships full projected records to standard bridge clients and sparse field-only deltas to sparse-capable bridge clients', async () => {
 			const existing = makeSession({
+				createdAt: 1,
 				id: 'sparse-agent',
 				name: 'Before',
 				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'saved' }] }],

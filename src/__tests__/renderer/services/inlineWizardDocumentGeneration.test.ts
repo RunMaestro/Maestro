@@ -602,6 +602,35 @@ CONTENT:
 			// Write access should reference autorun path
 			expect(prompt).toContain('/external/autorun');
 		});
+
+		it('omits Crew playbook addendum by default and when crewCompatible is false', () => {
+			const defaultPrompt = generateDocumentPrompt(createTestConfig());
+			const falsePrompt = generateDocumentPrompt(createTestConfig({ crewCompatible: false }));
+
+			expect(defaultPrompt).not.toContain('Crew-Compatible Auto Run Playbook Requirements');
+			expect(defaultPrompt).not.toContain('CrewFlashMob v0.8.10');
+			expect(falsePrompt).toBe(defaultPrompt);
+		});
+
+		it('appends Crew playbook generation addendum when crewCompatible is true (new and iterate)', () => {
+			const newPrompt = generateDocumentPrompt(
+				createTestConfig({ mode: 'new', crewCompatible: true })
+			);
+			expect(newPrompt).toContain('Crew-Compatible Auto Run Playbook Requirements');
+			expect(newPrompt).toContain('RainMaker');
+			expect(newPrompt).toContain('CrewFlashMob v0.8.10');
+			expect(newPrompt).toContain('crew-flashmob board audit');
+
+			const iteratePrompt = generateDocumentPrompt(
+				createTestConfig({
+					mode: 'iterate',
+					goal: 'Add rate limiting',
+					crewCompatible: true,
+				})
+			);
+			expect(iteratePrompt).toContain('Add rate limiting');
+			expect(iteratePrompt).toContain('Crew-Compatible Auto Run Playbook Requirements');
+		});
 	});
 
 	describe('createPlaybookDocumentEmitter', () => {

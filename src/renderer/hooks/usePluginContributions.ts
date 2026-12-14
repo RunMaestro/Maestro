@@ -18,6 +18,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 const EMPTY: AggregatedContributions = {
 	themes: [],
 	iconPacks: [],
+	crewPersonaPacks: [],
 	prompts: [],
 	settings: [],
 	commandMacros: [],
@@ -133,6 +134,7 @@ function isEmptyContributions(state: ContributionsState): boolean {
 		!state.isLoading &&
 		state.themes.length === 0 &&
 		state.iconPacks.length === 0 &&
+		state.crewPersonaPacks.length === 0 &&
 		state.prompts.length === 0 &&
 		state.settings.length === 0 &&
 		state.commandMacros.length === 0 &&

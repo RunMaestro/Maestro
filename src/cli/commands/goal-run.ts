@@ -2,8 +2,8 @@
 // Launches a Goal-Driven Auto Run for an agent and streams events to stdout.
 
 import { getSessionById } from '../services/storage';
-import { emitJsonl } from '../output/jsonl';
-import { formatInfo, formatSuccess } from '../output/formatter';
+import { emitError, emitJsonl } from '../output/jsonl';
+import { formatError, formatInfo, formatSuccess } from '../output/formatter';
 import { checkAgentBusy, waitForAgentAvailable } from '../services/agent-busy';
 import { runGoal } from '../services/goal-runner';
 import {
@@ -19,6 +19,7 @@ import {
 } from '../services/maestro-client';
 import { ExitCode } from '../exit-codes';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import type { GoalRunConfig } from '../../shared/goalDriven/types';
 
 interface GoalRunOptions {
@@ -162,6 +163,15 @@ async function runVisibleGoalRun(
 			)
 		);
 	} catch (error) {
+		if (error instanceof CallerRunUnavailableError) {
+			if (useJson) {
+				emitError(error.message, error.code);
+			} else {
+				console.error(formatError(error.message));
+			}
+			console.error(error.hint);
+			return process.exit(ExitCode.GeneralError);
+		}
 		// Fail closed. Never fall back to a headless run: the caller asked for a
 		// run they could watch, and a silent headless substitute is invisible in
 		// exactly the surface they were pointing at.

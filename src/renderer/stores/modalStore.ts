@@ -541,7 +541,9 @@ export type ModalId =
 	// Computer History viewer
 	| 'computerHistory'
 	// Concerto (agent-composed views)
-	| 'concertoStage';
+	| 'concertoStage'
+	// Maestro Crew HQ (live stage, dossiers & watercooler)
+	| 'crewHq';
 
 // ============================================================================
 // Destination surfaces (mutually exclusive)

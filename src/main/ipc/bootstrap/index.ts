@@ -187,6 +187,14 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/dataview') as typeof import('../handlers/dataview');
 	registerDataviewHandlers({ safeSend: deps.safeSend });
 
+	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
+	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.
+	const { registerCrewHandlers } = require('../handlers/crew') as typeof import('../handlers/crew');
+	registerCrewHandlers({
+		settingsStore: deps.settingsStore,
+		safeSend: deps.safeSend,
+	});
+
 	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses
 	// every `promptLinks:*` channel. See src/main/ipc/handlers/promptLinks.ts.
 	const { registerPromptLinkHandlers } =

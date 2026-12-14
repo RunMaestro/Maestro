@@ -2310,7 +2310,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			),
 			...(proc ? IPC_EVENT_BRIDGES.map((bind) => bind(proc)) : []),
 			proc?.onRemoteNotificationInbox?.(performNotificationInboxAction),
-			proc?.onRemoteOpenModal?.((params) => openUiSurface(params.surface, params.tab)),
+			proc?.onRemoteOpenModal?.((payload) =>
+				openUiSurface(payload.surface, payload.tab, payload.params)
+			),
 			proc?.onRemoteRefreshFileTree?.((sessionId: string) => requestFileTreeRefresh(sessionId)),
 			proc?.onRemoteNotifyCenterFlash?.((params) =>
 				notifyCenterFlash({

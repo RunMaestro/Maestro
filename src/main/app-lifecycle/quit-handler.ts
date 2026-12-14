@@ -22,6 +22,7 @@ import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
+import { shutdownCrewIfLoaded } from '../crew/lifecycle';
 
 /**
  * Safety timeout for quit confirmation from the renderer.
@@ -29,6 +30,16 @@ import { flushCotConfigStoreSync } from '../cot-export/config-store';
  * renderer crashed), force-quit to prevent the app from lingering in the background.
  */
 const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
+
+/**
+ * Deadline for a renderer that is saving sessions before confirming a quit.
+ * Intentionally 5 s longer than the renderer's `QUIT_SAVE_MAX_MS` (30 s) in
+ * `src/renderer/services/confirmQuit.ts` because `app:quitSavePending` arms this
+ * timer before the renderer starts its own cap: the renderer must expire first
+ * so it can report a stuck save, while a crashed or frozen renderer still lets
+ * main complete the quit.
+ */
+export const QUIT_SAVE_TIMEOUT_MS = 35_000;
 
 /**
  * Grace window between running cleanup and hard-exiting on a normal user quit.
@@ -160,6 +171,8 @@ interface QuitHandlerState {
 	quitConfirmed: boolean;
 	/** Whether we're currently waiting for quit confirmation from renderer */
 	isRequestingConfirmation: boolean;
+	/** Whether the renderer has entered the pre-quit save phase (prevents duplicate deadline resets) */
+	isSavingForQuit: boolean;
 	/** Safety timeout for quit confirmation - forces quit if renderer never responds */
 	confirmationTimeout: ReturnType<typeof setTimeout> | null;
 	/**
@@ -294,6 +307,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 	const state: QuitHandlerState = {
 		quitConfirmed: false,
 		isRequestingConfirmation: false,
+		isSavingForQuit: false,
 		confirmationTimeout: null,
 		installingUpdate: false,
 		cleanupStarted: false,
@@ -308,15 +322,21 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				logger.info('Quit confirmed by renderer', 'Window');
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
 				state.quitConfirmed = true;
 				app.quit();
 			});
 
 			// Handle quit cancellation (user declined)
 			ipcMain.on('app:quitCancelled', () => {
+				if (state.isSavingForQuit) {
+					logger.info('Ignoring quit cancellation during active save phase', 'Window');
+					return;
+				}
 				logger.info('Quit cancelled by renderer', 'Window');
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
 				// Nothing to do - app stays running
 			});
 
@@ -326,8 +346,29 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// repeat quit attempts stay suppressed; the eventual confirm/cancel from
 			// the modal clears it.
 			ipcMain.on('app:quitConfirmationPending', () => {
+				if (state.isSavingForQuit) return;
 				logger.info('Quit confirmation pending - user deciding, disarming timeout', 'Window');
 				clearConfirmationTimeout();
+			});
+
+			// Renderer is flushing session state before sending app:quitConfirmed.
+			// Re-arm (or start, for Quit when idle after cancelQuit()) the safety timeout
+			// to the longer save deadline instead of disarming it so a renderer crash or
+			// freeze during the save still lets the app quit.
+			ipcMain.on('app:quitSavePending', () => {
+				if (state.quitConfirmed || state.cleanupStarted || state.isSavingForQuit) return;
+				logger.info(
+					state.isRequestingConfirmation
+						? 'Quit save pending - extending confirmation timeout'
+						: 'Quit save pending - starting save deadline timeout',
+					'Window'
+				);
+				state.isRequestingConfirmation = true;
+				state.isSavingForQuit = true;
+				armConfirmationTimeout(
+					QUIT_SAVE_TIMEOUT_MS,
+					'Quit save timed out - renderer did not confirm, forcing quit'
+				);
 			});
 
 			// IMPORTANT: This handler must be synchronous for event.preventDefault() to work!
@@ -356,17 +397,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 						// send() throws (e.g., renderer disposed between the availability
 						// check and the actual IPC call). Prevents the app from lingering
 						// in the background with no window (issue #623).
-						state.confirmationTimeout = setTimeout(() => {
-							if (state.isRequestingConfirmation) {
-								logger.warn(
-									'Quit confirmation timed out - renderer did not respond, forcing quit',
-									'Window'
-								);
-								state.isRequestingConfirmation = false;
-								state.quitConfirmed = true;
-								app.quit();
-							}
-						}, QUIT_CONFIRMATION_TIMEOUT_MS);
+						armConfirmationTimeout(
+							QUIT_CONFIRMATION_TIMEOUT_MS,
+							'Quit confirmation timed out - renderer did not respond, forcing quit'
+						);
 
 						logger.info('Requesting quit confirmation from renderer', 'Window');
 						mainWindow.webContents.send('app:requestQuitConfirmation');
@@ -477,6 +511,20 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		}
 	}
 
+	/** Replaces the quit confirmation safety timeout with a new deadline. */
+	function armConfirmationTimeout(timeoutMs: number, message: string): void {
+		clearConfirmationTimeout();
+		state.confirmationTimeout = setTimeout(() => {
+			if (state.isRequestingConfirmation) {
+				logger.warn(message, 'Window');
+				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
+				state.quitConfirmed = true;
+				app.quit();
+			}
+		}, timeoutMs);
+	}
+
 	/**
 	 * Performs cleanup operations before app quits.
 	 * Called synchronously from before-quit, so async operations are fire-and-forget.
@@ -550,6 +598,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				.then((m) => m.shutdownDataviewService())
 				.catch(() => {});
 		}
+
+		// Synchronously tear down Crew watchers, timers, SQLite read handles, live taps,
+		// active setup installs, and cache DB ONLY if Crew was actually loaded in this session.
+		shutdownCrewIfLoaded();
 
 		// Close any pooled POSIX OpenSSH ControlMaster sockets if the pool was loaded.
 		const sshPoolMod = getLoadedModule<typeof import('../../shared/sshControlPool')>(

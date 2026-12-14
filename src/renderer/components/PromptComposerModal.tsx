@@ -18,6 +18,11 @@ import {
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, ThinkingMode, Session, Group } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import { CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
+import { useCrewStore } from '../stores/crewStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import { computeCrewWorkspaceHash, useResolvedCrewWorkspaceHash } from '../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../utils/sessionHelpers';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getReadOnlyModeLabel, getReadOnlyModeTooltip } from '../../shared/agentMetadata';
 import {
@@ -128,6 +133,48 @@ export function PromptComposerModal({
 	const mentionListRef = useRef<HTMLDivElement>(null);
 	const selectedMentionRef = useRef<HTMLButtonElement>(null);
 	const hasAgentMentions = sessions != null && sessions.length > 0;
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const composerWorkspacePath = activeSession?.cwd || activeSession?.projectRoot || null;
+	const composerWorkspaceScopeKey = activeSession
+		? `${activeSession.id}::${composerWorkspacePath ?? ''}`
+		: '';
+	const composerSessionIsRemote = isSessionRemote(activeSession);
+	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
+		path: composerWorkspacePath,
+		isRemote: composerSessionIsRemote,
+		enabled: crewEnabled && isOpen && Boolean(activeSession),
+	});
+	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
+	const mountedRef = useRef(true);
+	const isOpenRef = useRef(isOpen);
+	isOpenRef.current = isOpen;
+	const composerScopeKeyRef = useRef(composerWorkspaceScopeKey);
+	composerScopeKeyRef.current = composerWorkspaceScopeKey;
+	const pendingSendRef = useRef(false);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+			pendingSendRef.current = false;
+		};
+	}, []);
+
+	useEffect(() => {
+		if (!isOpen) {
+			pendingSendRef.current = false;
+		}
+	}, [isOpen]);
+
+	// Invalidate any stale or in-flight shared squad draft when the recipient session/workspace changes.
+	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
+	useEffect(() => {
+		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
+		prevComposerScopeRef.current = composerWorkspaceScopeKey;
+		if (crewEnabled && isOpen && activeSession) {
+			useCrewStore.getState().clearActiveDraft();
+		}
+	}, [crewEnabled, isOpen, activeSession, composerWorkspaceScopeKey]);
 
 	// File @mention completion (same as InputArea)
 	const { getSuggestions: getFileSuggestions } = useAtMentionCompletion(activeSession ?? null);
@@ -321,9 +368,55 @@ export function PromptComposerModal({
 	if (!isOpen) return null;
 
 	const handleSend = () => {
-		if (!value.trim()) return;
-		onSend(value);
-		onClose();
+		if (!value.trim() || pendingSendRef.current) return;
+
+		const finishSend = (resolvedHash: string | null, hadWorkspacePath: boolean) => {
+			// Verify shared Crew draft ownership before direct send consumes activeDraft.
+			if (crewEnabled && activeSession) {
+				const crewState = useCrewStore.getState();
+				const draft = crewState.activeDraft;
+				if (draft?.workspaceHash) {
+					if (hadWorkspacePath && !resolvedHash) {
+						// Ownership could not be verified: keep the modal open and preserve the draft
+						// rather than silently discarding the squad selection and sending without Crew.
+						return;
+					}
+					if (!resolvedHash || draft.workspaceHash !== resolvedHash) {
+						crewState.clearActiveDraft();
+					}
+				}
+			}
+			onSendRef.current(valueRef.current);
+			onCloseRef.current();
+		};
+
+		// If a workspace-bound draft is present while the expanded composer's canonical
+		// workspace hash is still resolving, await resolution before deciding ownership
+		// instead of silently clearing a valid matching draft.
+		if (crewEnabled && activeSession) {
+			const draft = useCrewStore.getState().activeDraft;
+			if (draft?.workspaceHash && !composerWorkspaceHash && composerWorkspacePath) {
+				const sendScopeKey = composerWorkspaceScopeKey;
+				pendingSendRef.current = true;
+				void computeCrewWorkspaceHash(composerWorkspacePath, undefined, {
+					resolveOnHost: !composerSessionIsRemote,
+				})
+					.then((resolved) => {
+						if (!mountedRef.current || !isOpenRef.current) return;
+						if (composerScopeKeyRef.current !== sendScopeKey) return;
+						finishSend(resolved ?? null, true);
+					})
+					.catch(() => {
+						// Preserve draft and keep modal open on resolution failure.
+					})
+					.finally(() => {
+						pendingSendRef.current = false;
+					});
+				return;
+			}
+		}
+
+		finishSend(composerWorkspaceHash, Boolean(composerWorkspacePath));
 	};
 
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -794,6 +887,19 @@ export function PromptComposerModal({
 							{tabShowThinking === 'sticky' && <Pin className="w-2.5 h-2.5" />}
 						</button>
 					)}
+
+					{/* Crew Squad Draft Picker (hidden unless encoreFeatures.crew is enabled; attached seamlessly on send) */}
+					<CrewSquadDraftPicker
+						theme={theme}
+						surface="prompt-modal"
+						{...(activeSession
+							? {
+									workspaceHash: composerWorkspaceHash,
+									workspacePath: composerWorkspacePath,
+									workspaceScopeKey: composerWorkspaceScopeKey,
+								}
+							: {})}
+					/>
 
 					{/* Enter to send toggle */}
 					{onToggleEnterToSend && (

@@ -18,6 +18,7 @@ import {
 } from '../../../../shared/additionalDirectories';
 import { resolveHomeDir } from '../../../utils/homeDir';
 import { getPrompt, loadPromptIds } from '../../../services/promptCache';
+import { buildCrewPlaybookDiscoveryAddendum } from '../../../../shared/crew/crewPlaybookPrompt';
 
 const WIZARD_PROMPT_IDS = ['wizard-system', 'wizard-system-continuation'] as const;
 
@@ -94,6 +95,8 @@ export interface SystemPromptConfig {
 	conductorProfile?: string;
 	/** Extra folders granted on the Directory screen ("Add Different Folder") */
 	additionalDirectories?: AdditionalDirectory[];
+	/** Whether to tailor discovery for a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 /**
@@ -215,6 +218,10 @@ export function generateSystemPrompt(config: SystemPromptConfig): string {
 	);
 	if (additionalDirsSection) {
 		prompt += `\n\n${additionalDirsSection}\n`;
+	}
+
+	if (config.crewCompatible) {
+		prompt += `\n\n${buildCrewPlaybookDiscoveryAddendum()}`;
 	}
 
 	return prompt + existingDocsSection;

@@ -34,6 +34,12 @@ import { CONTEXT_OPS_HANDLERS } from './contextOps';
 import { CUE_HANDLERS } from './cue';
 import { CURTAINS_HANDLERS } from './curtains';
 import { handleDataviewCommand } from './dataview';
+import { handleCrewCommand } from './crew';
+import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../../../shared/crew/types';
+import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
+import { getCrewMirrorSnapshot } from '../../../../shared/maestro-lib/host';
+import { answerCrewMirrorMessage } from '../../../crew/federation-crew-mirror';
+import { getSettingsStore } from '../../../stores';
 import { DOMAIN_COMMAND_HANDLERS } from './domainCommands';
 import { handleFederationCommand } from './federation';
 import { FEEDBACK_HANDLERS } from './feedback';
@@ -64,6 +70,30 @@ import { newTabAdmission, TABS_HANDLERS } from './tabs';
 import { TERMINAL_HANDLERS } from './terminal';
 import { UPDATES_HANDLERS } from './updates';
 import { USAGE_DASHBOARD_HANDLERS } from './usageDashboard';
+
+const handleCrewMirrorRequest: MessageHandlerFn = async (ctx, client, message) => {
+	if (!isEncoreFeatureEnabled(getSettingsStore(), 'crew')) {
+		ctx.send(client, {
+			type: CREW_MIRROR_RESULT_TYPE,
+			success: false,
+			supported: false,
+			error: 'Crew is disabled on this host.',
+			requestId: message.requestId,
+		});
+		return;
+	}
+
+	const frame = await answerCrewMirrorMessage(
+		message as unknown as Record<string, unknown>,
+		getCrewMirrorSnapshot
+	);
+	if (frame) {
+		ctx.send(client, {
+			...frame,
+			requestId: message.requestId,
+		});
+	}
+};
 
 const HANDLERS: Record<string, MessageHandlerFn> = {
 	ping: (ctx, client) => {
@@ -152,6 +182,8 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	federation_command: handleFederationCommand,
 	maestro_run_command: handleMaestroRunCommand,
 	dataview_command: handleDataviewCommand,
+	crew_command: handleCrewCommand,
+	[CREW_MIRROR_REQUEST_TYPE]: handleCrewMirrorRequest,
 	prompt_link_command: handlePromptLinkCommand,
 };
 

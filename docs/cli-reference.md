@@ -1083,6 +1083,7 @@ Open a Maestro modal or dashboard (use --list to see every surface)
 | Option            | Description                                             | Default |
 | ----------------- | ------------------------------------------------------- | ------- |
 | `-t, --tab <tab>` | Deep-link to a tab within the surface                   | -       |
+| `--persona <id>`  | Deep-link to a persona dossier (crew surface only)      | -       |
 | `--list`          | List every openable surface, its tabs, and its shortcut | -       |
 | `--json`          | Output as JSON (for scripting)                          | -       |
 
@@ -3900,6 +3901,655 @@ List the vault roots whose DataviewJS blocks run without asking
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew`
+
+Maestro Crew: live FlashMob UML diagrams, audited persona dossiers, spotlights, banter, and One-Click Setup
+
+## `maestro-cli crew status`
+
+Show Crew plugin status, setup readiness, and VV totals
+
+| Option               | Description                                                   | Default |
+| -------------------- | ------------------------------------------------------------- | ------- |
+| `--remote <peer-id>` | Inspect read-only hosted Crew mirror status for a remote peer | -       |
+| `--workspace <id>`   | Scope to a specific workspace ID, agent name, or local path   | -       |
+| `--all-workspaces`   | Include telemetry across all workspaces                       | -       |
+| `--sanitized`        | Redact workspace names/codenames with DLP verification stamp  | -       |
+| `--json`             | Output as JSON (for scripting)                                | -       |
+
+## `maestro-cli crew roster`
+
+List Crew personas with hired/benched and live engagement status
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--installed-only` | Show only locally installed personas                         | -       |
+| `--squad <squad>`  | Filter by squad name                                         | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew dossier [persona]`
+
+Inspect an audited persona dossier with 5-horizon contribution spotlights
+
+| Option                | Description                                                        | Default |
+| --------------------- | ------------------------------------------------------------------ | ------- |
+| `--horizon <horizon>` | Focus horizon: day\|week\|month\|quarter\|year\|1d\|1w\|1m\|1q\|1y | -       |
+| `--mode <mode>`       | Window mode: rolling \| calendar                                   | -       |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path        | -       |
+| `--all-workspaces`    | Include telemetry across all workspaces                            | -       |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp       | -       |
+| `--json`              | Output as JSON (for scripting)                                     | -       |
+
+## `maestro-cli crew dossier export <persona>`
+
+Export a persona dossier to Markdown or JSON without UI dialogs
+
+| Option                | Description                                                        | Default |
+| --------------------- | ------------------------------------------------------------------ | ------- |
+| `-o, --output <path>` | Output file path (resolved against shell cwd)                      | -       |
+| `--format <format>`   | Output format: md \| json                                          | -       |
+| `--horizon <horizon>` | Focus horizon: day\|week\|month\|quarter\|year\|1d\|1w\|1m\|1q\|1y | -       |
+| `--mode <mode>`       | Window mode: rolling \| calendar                                   | -       |
+| `--include-banter`    | Append non-audited banter/kudos section (INV-CREW-FUN-01)          | -       |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path        | -       |
+| `--all-workspaces`    | Include telemetry across all workspaces                            | -       |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp       | -       |
+| `--json`              | Output as JSON (for scripting)                                     | -       |
+
+## `maestro-cli crew highlight <persona>`
+
+Show or refresh 5-horizon CIS contribution spotlights for a persona
+
+| Option                | Description                                                    | Default |
+| --------------------- | -------------------------------------------------------------- | ------- |
+| `--horizon <horizon>` | Horizon: day\|week\|month\|quarter\|year\|1d\|1w\|1m\|1q\|1y   | -       |
+| `--mode <mode>`       | Window mode: rolling \| calendar                               | -       |
+| `--refresh`           | Force recomputation of the selected horizon                    | -       |
+| `--ai`                | Request opt-in fail-closed zero-tool AI polish when refreshing | -       |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path    | -       |
+| `--all-workspaces`    | Include telemetry across all workspaces                        | -       |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp   | -       |
+| `--json`              | Output as JSON (for scripting)                                 | -       |
+
+## `maestro-cli crew pin-highlight <persona> <horizon> <candidate-id>`
+
+Pin a spotlight candidate ID (or "clear" to unpin; never alters VV)
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--mode <mode>`    | Window mode: rolling \| calendar                             | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew tasks`
+
+List discovered Crew / FlashMob task sessions
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--active-only`    | Show only non-completed tasks                                | -       |
+| `--limit <n>`      | Maximum tasks to return (1..200)                             | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew diagram <task-id>`
+
+Project or export a task UML diagram (sequence or activity view)
+
+| Option                | Description                                                  | Default |
+| --------------------- | ------------------------------------------------------------ | ------- |
+| `--view <view>`       | Diagram view: sequence \| activity (default: activity)       | -       |
+| `--at-step <n>`       | Replay diagram state at step index &lt;n>                    | -       |
+| `--format <format>`   | Output format: json \| mermaid \| svg (default: mermaid)     | -       |
+| `-o, --output <path>` | Write diagram output to a file path (no dialogs)             | -       |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces`    | Include telemetry across all workspaces                      | -       |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`              | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew hire <persona>`
+
+Hire a Crew persona onto the active roster
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew bench <persona>`
+
+Bench a Crew persona on the active roster
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew alter-ego <persona> <variant>`
+
+Switch a persona to one of its registered alter-egos
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew nickname <persona> <name>`
+
+Set a persona nickname (or "clear" to remove it)
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew kudos <persona> <note>`
+
+Record non-VV manager kudos and optional stamp for a persona
+
+| Option                 | Description                                                   | Default |
+| ---------------------- | ------------------------------------------------------------- | ------- |
+| `--stamp <stamp>`      | Optional manager stamp: mvp\|needs-coffee\|on-watch\|promoted | -       |
+| `--task <id>`          | Optional task ID to link kudos for reward reinforcement       | -       |
+| `--task-title <title>` | Optional human-readable title of the rewarded task            | -       |
+| `--workspace <id>`     | Scope to a specific workspace ID, agent name, or local path   | -       |
+| `--all-workspaces`     | Include telemetry across all workspaces                       | -       |
+| `--sanitized`          | Redact workspace names/codenames with DLP verification stamp  | -       |
+| `--json`               | Output as JSON (for scripting)                                | -       |
+
+## `maestro-cli crew banter <persona>`
+
+Trigger an in-character playful banter interaction (INV-CREW-FUN-01)
+
+| Option               | Description                                                                                             | Default |
+| -------------------- | ------------------------------------------------------------------------------------------------------- | ------- |
+| `--kind <kind>`      | Banter kind: poke \| roast \| hype \| pip \| watercooler (default: poke, or watercooler with --message) | -       |
+| `--target <persona>` | Optional second persona for cross-banter                                                                | -       |
+| `--message <text>`   | Optional user message for interactive Watercooler banter chat                                           | -       |
+| `--ai`               | Request opt-in fail-closed AI-spiced banter when enabled                                                | -       |
+| `--workspace <id>`   | Scope to a specific workspace ID, agent name, or local path                                             | -       |
+| `--all-workspaces`   | Include telemetry across all workspaces                                                                 | -       |
+| `--sanitized`        | Redact workspace names/codenames with DLP verification stamp                                            | -       |
+| `--json`             | Output as JSON (for scripting)                                                                          | -       |
+
+## `maestro-cli crew watercooler`
+
+Show recent Crew watercooler banter history
+
+| Option                | Description                                                  | Default |
+| --------------------- | ------------------------------------------------------------ | ------- |
+| `--persona <persona>` | Filter history to one persona                                | -       |
+| `--limit <n>`         | Maximum banter entries to display                            | -       |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces`    | Include telemetry across all workspaces                      | -       |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`              | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew banter-level [level]`
+
+Get or set banter level: off | playful | unhinged-lite
+
+| Option                | Description                                                  | Default |
+| --------------------- | ------------------------------------------------------------ | ------- |
+| `--persona <persona>` | Target a single persona instead of the global default        | -       |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces`    | Include telemetry across all workspaces                      | -       |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`              | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew settings`
+
+Read or update Maestro Crew plugin settings
+
+## `maestro-cli crew settings get`
+
+Read current Crew plugin settings
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew settings set <key> <value>`
+
+Update one mutable Crew plugin setting
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew setup`
+
+Check readiness, install, update, and validate local Crew & harnesses
+
+## `maestro-cli crew setup status`
+
+Run a fast read-only readiness probe listing any missing Crew components
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew setup install`
+
+Install CrewFlashMob, personas, and harness sync (use --dry-run to preview)
+
+| Option                      | Description                                                            | Default    |
+| --------------------------- | ---------------------------------------------------------------------- | ---------- |
+| `--preset <preset>`         | Persona preset: all\|founding-5\|executive\|build\|ops\|growth\|custom | `"all"`    |
+| `--persona <csv>`           | Comma-separated persona IDs to install                                 | -          |
+| `--harness <csv>`           | Comma-separated harness IDs to sync                                    | -          |
+| `--all-harnesses`           | Sync all supported local harnesses                                     | -          |
+| `--antigravity-mode <mode>` | Antigravity mode: skills (1x) \| agents (4x)                           | `"skills"` |
+| `--repos-dir <path>`        | Target directory for CrewFlashMob checkout                             | -          |
+| `--dry-run`                 | Preview target repos, personas, and paths without mutating disk        | -          |
+| `--json`                    | Output as JSON (for scripting)                                         | -          |
+
+## `maestro-cli crew setup update`
+
+Fast-forward update local CrewFlashMob checkout and re-sync harnesses
+
+| Option                      | Description                                  | Default |
+| --------------------------- | -------------------------------------------- | ------- |
+| `--harness <csv>`           | Comma-separated harness IDs to re-sync       | -       |
+| `--all-harnesses`           | Re-sync all supported local harnesses        | -       |
+| `--antigravity-mode <mode>` | Antigravity mode: skills (1x) \| agents (4x) | -       |
+| `--repos-dir <path>`        | Target directory for CrewFlashMob checkout   | -       |
+| `--dry-run`                 | Preview update without mutating disk         | -       |
+| `--json`                    | Output as JSON (for scripting)               | -       |
+
+## `maestro-cli crew setup validate`
+
+Run doctor, status, plan smoke check, and Maestro chaos-drill
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew setup cancel`
+
+Cancel an in-flight Crew setup installation or update
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew chaos-drill`
+
+Run the ephemeral adversarial security self-test against the Crew pipeline
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew refresh`
+
+Force a fresh Crew snapshot across ledger, workspaces, and Maestro stats
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew draft`
+
+Compute a pre-flight squad draft, relative token weight, and [CREW-DRAFT] preamble
+
+| Option               | Description                                                                                         | Default      |
+| -------------------- | --------------------------------------------------------------------------------------------------- | ------------ |
+| `--preset <id>`      | Squad preset: auto\|founding-5\|core-build\|fast-spike\|security-red-team\|ops\|growth\|all\|custom | -            |
+| `--personas <csv>`   | Comma-separated persona slugs (1..8)                                                                | -            |
+| `--verify <mode>`    | Verification mode: none\|single_verifier\|cross_family_verifier\|full_3_gate_flashmob               | -            |
+| `--waves <n>`        | Expected wave count (1..5)                                                                          | -            |
+| `--autonomy <level>` | Autonomy level: autopilot\|critical-only\|strategic\|boardroom                                      | -            |
+| `--mode <mode>`      | Target mode: composer \| autorun                                                                    | `"composer"` |
+| `--workspace <id>`   | Scope to a specific workspace ID, agent name, or local path                                         | -            |
+| `--all-workspaces`   | Include telemetry across all workspaces                                                             | -            |
+| `--sanitized`        | Redact workspace names/codenames with DLP verification stamp                                        | -            |
+| `--json`             | Output as JSON (for scripting)                                                                      | -            |
+
+## `maestro-cli crew pushback`
+
+List and resolve [CREW-PUSHBACK] decision cards (SafeGate hard-blocks locked)
+
+## `maestro-cli crew pushback list`
+
+List open (or all) Crew pushback decision cards
+
+| Option               | Description                                                  | Default |
+| -------------------- | ------------------------------------------------------------ | ------- |
+| `--include-resolved` | Include previously resolved pushbacks                        | -       |
+| `--workspace <id>`   | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces`   | Include telemetry across all workspaces                      | -       |
+| `--sanitized`        | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`             | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew pushback approve <id>`
+
+Approve a Crew pushback decision card
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--persona <slug>` | Persona slug that raised the pushback                        | -       |
+| `--reason <text>`  | Optional approval note (&lt;= 500 chars)                     | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew pushback override <id>`
+
+Override a non-SafeGate pushback decision card (requires --reason)
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--reason <text>`  | Mandatory override rationale (&lt;= 500 chars)               | -       |
+| `--persona <slug>` | Persona slug that raised the pushback                        | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew pushback guidance <id>`
+
+Provide human guidance for a Crew pushback decision card (requires --reason)
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--reason <text>`  | Mandatory guidance text (&lt;= 500 chars)                    | -       |
+| `--persona <slug>` | Persona slug that raised the pushback                        | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew posture`
+
+Inspect or update editable Crew Rigor & Autonomy posture overrides
+
+## `maestro-cli crew posture get`
+
+Read effective workspace Rigor & Autonomy posture
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--persona <slug>` | Inspect overrides including a specific persona               | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew posture set`
+
+Persist workspace or per-persona Rigor/Autonomy overrides in Maestro cache
+
+| Option               | Description                                                          | Default |
+| -------------------- | -------------------------------------------------------------------- | ------- |
+| `--rigor <level>`    | Rigor level: off \| lite \| full \| paranoid                         | -       |
+| `--autonomy <level>` | Autonomy level: autopilot \| critical-only \| strategic \| boardroom | -       |
+| `--persona <slug>`   | Scope rigor override to one persona                                  | -       |
+| `--clear`            | Clear override and inherit default posture                           | -       |
+| `--workspace <id>`   | Scope to a specific workspace ID, agent name, or local path          | -       |
+| `--all-workspaces`   | Include telemetry across all workspaces                              | -       |
+| `--sanitized`        | Redact workspace names/codenames with DLP verification stamp         | -       |
+| `--json`             | Output as JSON (for scripting)                                       | -       |
+
+## `maestro-cli crew meter`
+
+Show live [crew-meter] token burn projections and Watchdog alerts
+
+| Option                   | Description                                                  | Default |
+| ------------------------ | ------------------------------------------------------------ | ------- |
+| `--watch`                | Stream periodic meter snapshots until interrupted            | -       |
+| `--interval <ms>`        | Polling interval in ms when --watch is set (default: 2000)   | -       |
+| `--persona <slug>`       | Filter meters and alerts to one persona                      | -       |
+| `--include-acknowledged` | Include acknowledged Watchdog alerts                         | -       |
+| `--workspace <id>`       | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces`       | Include telemetry across all workspaces                      | -       |
+| `--sanitized`            | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`                 | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew watchdog`
+
+Manage Crew anomaly Watchdog alerts
+
+## `maestro-cli crew watchdog ack <alert-id>`
+
+Acknowledge/snooze a Watchdog alert for the rest of its active run
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--persona <slug>` | Optional persona slug associated with the alert              | -       |
+| `--run <key>`      | Optional run or slice key associated with the alert          | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew federation`
+
+Inspect read-only hosted Crew mirrors across federated SSH peers
+
+## `maestro-cli crew federation peers`
+
+List federated remote peers with hosted Crew mirror status
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli crew diff-attribution`
+
+Resolve per-file Crew attribution for a git diff (&lt;= 200 files)
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--ref <rev>`      | Git ref or commit range to inspect                           | -       |
+| `--files <csv>`    | Comma-separated repo-relative file paths to attribute        | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew analytics`
+
+$0 local Crew analytics (Cost-to-VV Quadrant & Team Chemistry Matrix)
+
+## `maestro-cli crew analytics quadrant`
+
+Compute the Cost-to-VV Efficiency Quadrant scatter report
+
+| Option                | Description                                                  | Default     |
+| --------------------- | ------------------------------------------------------------ | ----------- |
+| `--horizon <horizon>` | Horizon: 1w \| 1m \| 1q \| 1y \| all                         | `"1m"`      |
+| `--mode <mode>`       | Window mode: rolling \| calendar                             | `"rolling"` |
+| `--enclave <id>`      | Restrict query to a specific regulated enclave compartment   | -           |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path  | -           |
+| `--all-workspaces`    | Include telemetry across all workspaces                      | -           |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp | -           |
+| `--json`              | Output as JSON (for scripting)                               | -           |
+
+## `maestro-cli crew analytics chemistry`
+
+Compute the Writer x Verifier Team Chemistry & Friction Matrix
+
+| Option                | Description                                                  | Default     |
+| --------------------- | ------------------------------------------------------------ | ----------- |
+| `--horizon <horizon>` | Horizon: 1w \| 1m \| 1q \| 1y \| all                         | `"1m"`      |
+| `--mode <mode>`       | Window mode: rolling \| calendar                             | `"rolling"` |
+| `--enclave <id>`      | Restrict query to a specific regulated enclave compartment   | -           |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path  | -           |
+| `--all-workspaces`    | Include telemetry across all workspaces                      | -           |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp | -           |
+| `--json`              | Output as JSON (for scripting)                               | -           |
+
+## `maestro-cli crew trophies <persona>`
+
+Show the 5 canonical receipt-backed personal milestones for a persona
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--enclave <id>`   | Restrict query to a specific regulated enclave compartment   | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew standup`
+
+Generate a $0 deterministic Shift Handoff / Crew Standup digest
+
+| Option             | Description                                                   | Default |
+| ------------------ | ------------------------------------------------------------- | ------- |
+| `--days <n>`       | Lookback window in days (1-30, default: 7)                    | -       |
+| `--ai-polish`      | Opt-in fail-closed zero-tool AI polish (requires noToolsArgs) | -       |
+| `--enclave <id>`   | Restrict query to a specific regulated enclave compartment    | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path   | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                       | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp  | -       |
+| `--json`           | Output as JSON (for scripting)                                | -       |
+
+## `maestro-cli crew export-playbook <task-id>`
+
+Export a completed passing Crew DAG as a Draft Auto Run Markdown playbook (never auto-runs)
+
+| Option             | Description                                                  | Default |
+| ------------------ | ------------------------------------------------------------ | ------- |
+| `--output <path>`  | Output file path (resolved via resolveCliPath)               | -       |
+| `--name <name>`    | Optional Draft playbook display name                         | -       |
+| `--dry-run`        | Preview generated playbook files without writing to disk     | -       |
+| `--workspace <id>` | Scope to a specific workspace ID, agent name, or local path  | -       |
+| `--all-workspaces` | Include telemetry across all workspaces                      | -       |
+| `--sanitized`      | Redact workspace names/codenames with DLP verification stamp | -       |
+| `--json`           | Output as JSON (for scripting)                               | -       |
+
+## `maestro-cli crew export`
+
+Export sanitized Crew Executive Impact Reviews and Yearbook Cards
+
+## `maestro-cli crew export review`
+
+Export a strictly audited Executive Impact Review (md or json)
+
+| Option                | Description                                                  | Default     |
+| --------------------- | ------------------------------------------------------------ | ----------- |
+| `--horizon <horizon>` | Horizon: 1w \| 1m \| 1q \| 1y                                | `"1q"`      |
+| `--format <format>`   | Output format: md \| json                                    | `"md"`      |
+| `--mode <mode>`       | Window mode: rolling \| calendar                             | `"rolling"` |
+| `--output <path>`     | Output file path (resolved via resolveCliPath)               | -           |
+| `--enclave <id>`      | Restrict query to a specific regulated enclave compartment   | -           |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path  | -           |
+| `--all-workspaces`    | Include telemetry across all workspaces                      | -           |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp | -           |
+| `--json`              | Output as JSON (for scripting)                               | -           |
+
+## `maestro-cli crew export yearbook`
+
+Export a Crew Yearbook Card (md, svg, or json; defaults to --sanitized)
+
+| Option                | Description                                                              | Default     |
+| --------------------- | ------------------------------------------------------------------------ | ----------- |
+| `--horizon <horizon>` | Horizon: 1w \| 1m \| 1q \| 1y                                            | `"1q"`      |
+| `--format <format>`   | Output format: md \| svg \| json                                         | `"md"`      |
+| `--mode <mode>`       | Window mode: rolling \| calendar                                         | `"rolling"` |
+| `--output <path>`     | Output file path (resolved via resolveCliPath)                           | -           |
+| `--sanitized`         | Redact project names, IDs, and secrets with REDACTION VERIFIED (default) | -           |
+| `--unsanitized`       | Include raw workspace/effort names for internal local review             | -           |
+| `--no-blooper`        | Omit the Watercooler Non-VV Blooper Award section                        | -           |
+| `--theme <polarity>`  | SVG theme polarity: dark \| light                                        | `"dark"`    |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path              | -           |
+| `--all-workspaces`    | Include telemetry across all workspaces                                  | -           |
+| `--enclave <id>`      | Restrict query to a specific regulated enclave compartment               | -           |
+| `--json`              | Output structured JSON receipt to stdout                                 | -           |
+
+## `maestro-cli crew packs`
+
+List and manage explicit opt-in for Tier-0 Crew persona flavor packs
+
+## `maestro-cli crew packs list`
+
+List installed Tier-0 Crew persona flavor packs with provenance and opt-in status
+
+| Option   | Description            | Default |
+| -------- | ---------------------- | ------- |
+| `--json` | Output structured JSON | -       |
+
+## `maestro-cli crew packs opt-in <pack-id>`
+
+Explicitly opt in a Tier-0 community Crew persona flavor pack
+
+| Option   | Description            | Default |
+| -------- | ---------------------- | ------- |
+| `--json` | Output structured JSON | -       |
+
+## `maestro-cli crew packs opt-out <pack-id>`
+
+Opt out a Tier-0 community Crew persona flavor pack
+
+| Option   | Description            | Default |
+| -------- | ---------------------- | ------- |
+| `--json` | Output structured JSON | -       |
+
+## `maestro-cli crew models`
+
+Inspect $0 local Model Efficacy analytics and manage harness profile overrides
+
+## `maestro-cli crew models summary`
+
+Show per-model Strengths, Weaknesses, Verified Pass %, Median Speed, Cost/Pass & Tuning
+
+| Option                | Description                                                  | Default    |
+| --------------------- | ------------------------------------------------------------ | ---------- |
+| `--lens <lens>`       | Grouping lens: domain \| taskShape                           | `"domain"` |
+| `--horizon <horizon>` | Horizon: 1w \| 1m \| 1q \| 1y \| all                         | `"all"`    |
+| `--split-versions`    | Split rows by model version instead of grouping versions     | -          |
+| `--enclave <id>`      | Restrict query to a specific regulated enclave compartment   | -          |
+| `--workspace <id>`    | Scope to a specific workspace ID, agent name, or local path  | -          |
+| `--all-workspaces`    | Include telemetry across all workspaces                      | -          |
+| `--sanitized`         | Redact workspace names/codenames with DLP verification stamp | -          |
+| `--json`              | Output as JSON (for scripting)                               | -          |
+
+## `maestro-cli crew models profile-set <model-key>`
+
+Atomically update a harness tuning override in $CREW_CONFIG_DIR/model-profiles.json
+
+| Option                            | Description                                                                       | Default |
+| --------------------------------- | --------------------------------------------------------------------------------- | ------- |
+| `--prompt-weight <weight>`        | Prompt weight: auto \| lean \| guided \| strict                                   | -       |
+| `--prefer-single-below <n>`       | Prefer single-agent below slice count (integer 0..12)                             | -       |
+| `--board-ceremony <mode>`         | Board ceremony mode: full \| minimal \| off                                       | -       |
+| `--mcp-tools <mode>`              | MCP tool mode: off \| minimal \| default                                          | -       |
+| `--verifier-ratio <n>`            | Verifier-to-worker ratio (integer 1..8)                                           | -       |
+| `--preferred-verifier <provider>` | Preferred verifier provider: anthropic \| openai \| google \| xai \| cross-family | -       |
+| `--max-slices <n>`                | Max slices per wave (integer 1..16)                                               | -       |
+| `--effort <level>`                | Reasoning effort: low \| medium \| high \| max \| none                            | -       |
+| `--custom-guidance <text>`        | Optional custom guidance note (&lt;= 240 chars)                                   | -       |
+| `--json`                          | Output structured JSON                                                            | -       |
+
+## `maestro-cli crew models profile-reset <model-key>`
+
+Atomically remove a custom harness tuning override from $CREW_CONFIG_DIR/model-profiles.json
+
+| Option   | Description            | Default |
+| -------- | ---------------------- | ------- |
+| `--json` | Output structured JSON | -       |
 
 ## `maestro-cli sqlite`
 

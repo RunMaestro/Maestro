@@ -12,6 +12,8 @@ import {
 } from '../TerminalView';
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
+import type { WizardConversationViewProps } from '../InlineWizard/WizardConversationView';
+import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
 const WizardConversationView = React.lazy(() =>
 	import('../InlineWizard/WizardConversationView').then((m) => ({
 		default: m.WizardConversationView,
@@ -83,6 +85,31 @@ import type {
 	MergeResult,
 } from '../../types/contextMerge';
 import type { ForceSendEligibility, SteerEligibility } from '../../utils/executionQueue';
+
+/**
+ * Bridges per-tab Crew Playbook state from InlineWizardContext into WizardConversationView
+ * without subscribing normal terminal renders to inline wizard context updates.
+ */
+function InlineWizardConversationHost({
+	tabId,
+	...props
+}: Omit<WizardConversationViewProps, 'crewCompatible' | 'onToggleCrewCompatible'> & {
+	tabId?: string;
+}) {
+	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
+	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
+	const handleToggleCrewCompatible = React.useCallback(() => {
+		setCrewCompatible(!crewCompatible, tabId);
+	}, [crewCompatible, setCrewCompatible, tabId]);
+
+	return (
+		<WizardConversationView
+			{...props}
+			crewCompatible={crewCompatible}
+			onToggleCrewCompatible={handleToggleCrewCompatible}
+		/>
+	);
+}
 
 // Lazy-loaded: FilePreview is the single aggregation point that pulls mermaid,
 // react-syntax-highlighter, and the full react-markdown/remark/rehype stack into
@@ -1119,8 +1146,9 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							</React.Suspense>
 						) : activeSession.inputMode === 'ai' && activeTab?.wizardState?.isActive ? (
 							<React.Suspense fallback={null}>
-								<WizardConversationView
+								<InlineWizardConversationHost
 									key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
+									tabId={activeSession.activeTabId}
 									theme={theme}
 									conversationHistory={activeTab.wizardState.conversationHistory}
 									isLoading={activeTab.wizardState.isWaiting ?? false}

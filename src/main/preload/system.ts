@@ -206,6 +206,14 @@ export function createAppApi() {
 			ipcRenderer.send('app:quitConfirmationPending');
 		},
 		/**
+		 * Tell the main process the renderer is saving sessions before confirming quit.
+		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish
+		 * while a crashed renderer still lets the app quit.
+		 */
+		quitSavePending: () => {
+			ipcRenderer.send('app:quitSavePending');
+		},
+		/**
 		 * Listen for system resume event (after sleep/suspend)
 		 * Used to refresh settings that may have been reset during sleep, and to
 		 * subtract the measured sleep gap from Auto Run durations. `sleptMs` is the

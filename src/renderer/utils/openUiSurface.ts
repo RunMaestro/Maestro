@@ -17,6 +17,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useThroughputGaugeStore } from '../stores/throughputGaugeStore';
+import { useCrewStore, type CrewModalTab } from '../stores/crewStore';
 import { useOmpWorkbenchStore } from '../stores/ompWorkbenchStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { resolveUiSurface, resolveUiSurfaceTab, uiSurfaceRefusal } from '../../shared/uiSurfaces';
@@ -40,7 +41,11 @@ export interface OpenUiSurfaceResult {
  * a setting the user never touched. (`maestro-cli open` gets the same refusal
  * from the main process, which checks before the renderer is asked.)
  */
-export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceResult {
+export function openUiSurface(
+	surfaceId: string,
+	tabId?: string,
+	params?: Record<string, string>
+): OpenUiSurfaceResult {
 	const surface = resolveUiSurface(surfaceId);
 	if (!surface) return { ok: false, error: `Unknown surface "${surfaceId}"` };
 
@@ -76,6 +81,40 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 		case 'settings':
 			openModal('settings', { tab: tab ? (tab.id as SettingsTab) : undefined });
 			return { ok: true };
+		case 'crew': {
+			const crewStore = useCrewStore.getState();
+			const rawPersona = params?.persona;
+			const persona =
+				typeof rawPersona === 'string' && rawPersona.trim().length > 0
+					? rawPersona.trim().toLowerCase()
+					: undefined;
+			const targetTab: CrewModalTab | null = tab
+				? (tab.id as CrewModalTab)
+				: persona
+					? 'roster'
+					: null;
+			if (targetTab) {
+				crewStore.setActiveTab(targetTab);
+			}
+			if (persona) {
+				// CodeRabbit I33: explicit local persona deep-link clears hosted-peer mode
+				// before loading the local dossier (preserve peer selection when no persona is given).
+				if (crewStore.selectedPeerId !== null) {
+					void crewStore.selectFederationPeer(null);
+				}
+				// CodeRabbit I34: update selectedPersonaId and dossierModalPersonaId atomically
+				// and trigger a single loadDossier() fetch so opening over a non-roster tab
+				// (e.g. `--tab stage --persona rainmaker`) never launches two competing fetches.
+				const openFloatingDossier = Boolean(targetTab && targetTab !== 'roster');
+				useCrewStore.setState({
+					selectedPersonaId: persona,
+					dossierModalPersonaId: openFloatingDossier ? persona : null,
+				});
+				void useCrewStore.getState().loadDossier(persona);
+			}
+			openModal('crewHq');
+			return { ok: true };
+		}
 		case 'cue':
 			if (tab)
 				openModal('cueModal', { initialTab: tab.id as NonNullable<CueModalData['initialTab']> });

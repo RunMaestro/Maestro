@@ -12,7 +12,9 @@
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
+import { Users } from 'lucide-react';
 import type { Theme } from '../../types';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { getNextFillerPhrase } from '../Wizard/services/fillerPhrases';
 import { TypingIndicator } from '../Wizard/shared/TypingIndicator';
 import { ThinkingDisplay } from '../Wizard/shared/ThinkingDisplay';
@@ -66,6 +68,10 @@ export interface WizardConversationViewProps {
 	toolExecutions?: Array<{ toolName: string; state?: unknown; timestamp: number }>;
 	/** Whether document generation has started (to hide Let's Go button once generation begins) */
 	hasStartedGenerating?: boolean;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled */
+	crewCompatible?: boolean;
+	/** Callback to toggle Crew-compatible Auto Run Playbook mode */
+	onToggleCrewCompatible?: () => void;
 	/** Callback to open the lightbox for an image */
 	setLightboxImage?: (
 		image: string | null,
@@ -269,8 +275,10 @@ export function WizardConversationView({
 	thinkingContent = '',
 	toolExecutions = [],
 	hasStartedGenerating = false,
+	crewCompatible = false,
 	setLightboxImage,
 }: WizardConversationViewProps): JSX.Element {
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const messagesEndRef = useRef<HTMLDivElement>(null);
 	const [fillerPhrase, setFillerPhrase] = useState(() => getNextFillerPhrase());
@@ -510,6 +518,22 @@ export function WizardConversationView({
 						theme={theme}
 						onLetsGo={onLetsGo}
 						buttonLabel="Let's create your Playbook! 🚀"
+						badge={
+							crewEnabled && crewCompatible ? (
+								<div
+									className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full mb-3"
+									style={{
+										backgroundColor: `${theme.colors.accent}20`,
+										color: theme.colors.accent,
+										border: `1px solid ${theme.colors.accent}40`,
+									}}
+									data-testid="inline-wizard-crew-playbook-status"
+								>
+									<Users className="w-3.5 h-3.5" />
+									<span>Crew-compatible Auto Run Playbook</span>
+								</div>
+							) : undefined
+						}
 					/>
 				)}
 

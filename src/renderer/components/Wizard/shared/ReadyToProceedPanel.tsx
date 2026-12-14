@@ -1,16 +1,18 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import type { Theme } from '../../../types';
 
 export interface ReadyToProceedPanelProps {
 	theme: Theme;
 	onLetsGo: () => void;
 	buttonLabel?: string;
+	badge?: ReactNode;
 }
 
 export function ReadyToProceedPanel({
 	theme,
 	onLetsGo,
 	buttonLabel = "Let's Get Started!",
+	badge,
 }: ReadyToProceedPanelProps): JSX.Element {
 	return (
 		<div
@@ -24,6 +26,7 @@ export function ReadyToProceedPanel({
 			<p className="text-sm font-medium mb-3" style={{ color: theme.colors.success }}>
 				I think I have a good understanding of your project. Ready to create your Playbook?
 			</p>
+			{badge}
 			<button
 				onClick={onLetsGo}
 				className="px-6 py-2.5 rounded-lg text-sm font-bold transition-all hover:scale-105 focus:outline-none focus:ring-2 focus:ring-offset-2"

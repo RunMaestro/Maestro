@@ -44,6 +44,14 @@ export const CALLER_AUTORUN_ID_ENV_VAR = 'MAESTRO_CALLER_AUTORUN_ID';
 export const CALLER_RUN_PROOF_FILE_ENV_VAR = 'MAESTRO_CALLER_RUN_PROOF_FILE';
 export const CALLER_RUN_PROOF_HEADER = 'x-maestro-caller-run-proof';
 
+/** All per-turn caller identity env vars that must not leak into unrelated spawns. */
+export const CALLER_IDENTITY_ENV_VARS = [
+	CALLER_AGENT_ID_ENV_VAR,
+	CALLER_TAB_ID_ENV_VAR,
+	CALLER_AUTORUN_ID_ENV_VAR,
+	CALLER_RUN_PROOF_FILE_ENV_VAR,
+] as const;
+
 /** Public correlation data. These fields alone never establish caller authority. */
 export interface CallerRunIdentity {
 	agentId: string;
@@ -101,10 +109,9 @@ export function withoutCallerIdentityEnv(
 ): Record<string, string> | undefined {
 	if (!env) return undefined;
 	const rest = { ...env };
-	delete rest[CALLER_AGENT_ID_ENV_VAR];
-	delete rest[CALLER_TAB_ID_ENV_VAR];
-	delete rest[CALLER_AUTORUN_ID_ENV_VAR];
-	delete rest[CALLER_RUN_PROOF_FILE_ENV_VAR];
+	for (const key of CALLER_IDENTITY_ENV_VARS) {
+		delete rest[key];
+	}
 	return Object.keys(rest).length > 0 ? rest : undefined;
 }
 

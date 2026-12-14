@@ -17,6 +17,8 @@ import { captureException } from '../../utils/sentry';
 import { modalOpener, selectModalOpen, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas, useCadenzaStore } from '../../stores/cadenzaStore';
 import { buildConcertoCommands } from './commands/concertoCommands';
+import { buildCrewCommands } from './commands/crewCommands';
+import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
 import { buildThroughputGaugeCommands } from './commands/throughputGaugeCommands';
 import { buildOmpWorkbenchCommands } from './commands/ompWorkbenchCommands';
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
@@ -309,6 +311,40 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// Concerto's two surfaces are store-owned toggles, so read their live state
 	// here: the palette entries name what the keypress will actually do.
 	const concertoEnabled = useSettingsStore((s) => s.encoreFeatures.concerto === true);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const crewFloating = useCrewStore((s) => s.floating);
+	const openCrewHq = useCallback((tab?: CrewModalTab) => {
+		if (tab) {
+			useCrewStore.getState().setActiveTab(tab);
+		}
+		useModalStore.getState().openModal('crewHq');
+	}, []);
+	const openCrewStandup = useCallback(() => {
+		useModalStore.getState().openModal('crewHq');
+		useCrewStore.getState().setStandupModalOpen(true);
+	}, []);
+	const openCrewYearbook = useCallback(() => {
+		useModalStore.getState().openModal('crewHq');
+		useCrewStore.getState().setYearbookModalOpen(true);
+	}, []);
+	const toggleCrewFloating = useCallback(() => {
+		const crewState = useCrewStore.getState();
+		crewState.setFloating(!crewState.floating);
+		useModalStore.getState().openModal('crewHq');
+	}, []);
+	const runCrewChaosDrill = useCallback(() => {
+		void useCrewStore
+			.getState()
+			.runChaosDrill()
+			.then((report) => {
+				if (!report) return;
+				notifyToast({
+					color: report.passed ? 'green' : 'red',
+					title: `Crew Chaos Drill: ${report.passed ? 'BULLETPROOF' : 'FAULT'}`,
+					message: report.summary,
+				});
+			});
+	}, []);
 	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
 	const ompWorkbenchEnabled = useSettingsStore((s) => s.encoreFeatures.ompWorkbench === true);
 	// Quick Chat is on by default, and only the Electron app has its window.
@@ -800,6 +836,21 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				setQuickActionOpen,
 				toggleShortcut: shortcuts.toggleThroughputGauge,
 			}),
+			...buildCrewCommands({
+				crewEnabled,
+				crewFloating,
+				openCrewHq,
+				openCrewStandup,
+				openCrewYearbook,
+				toggleCrewFloating,
+				runCrewChaosDrill,
+				setQuickActionOpen,
+				shortcuts: {
+					openCrew: shortcuts.openCrew,
+					openCrewDossiers: shortcuts.openCrewDossiers,
+					toggleCrewFloating: shortcuts.toggleCrewFloating,
+				},
+			}),
 			...buildNotificationCommands({
 				visibleToastCount,
 				clearToasts,
@@ -878,6 +929,13 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		concertoStageFloating,
 		toggleConcertoStage,
 		toggleConcertoStageFloating,
+		crewEnabled,
+		crewFloating,
+		openCrewHq,
+		openCrewStandup,
+		openCrewYearbook,
+		toggleCrewFloating,
+		runCrewChaosDrill,
 		throughputGaugeEnabled,
 		throughputGaugeVisible,
 		throughputGaugeSettings,
