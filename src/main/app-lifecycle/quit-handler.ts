@@ -341,6 +341,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// repeat quit attempts stay suppressed; the eventual confirm/cancel from
 			// the modal clears it.
 			ipcMain.on('app:quitConfirmationPending', () => {
+				if (state.isSavingForQuit) return;
 				logger.info('Quit confirmation pending - user deciding, disarming timeout', 'Window');
 				clearConfirmationTimeout();
 			});

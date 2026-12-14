@@ -38,10 +38,10 @@ describe('useQuitWhenIdle', () => {
 		useQuitWhenIdleStore.getState().arm();
 		renderHook(() => useQuitWhenIdle());
 
-		await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1), { interval: 5 });
 		expect(confirmQuit).not.toHaveBeenCalled();
 
 		finishSave();
-		await vi.waitFor(() => expect(confirmQuit).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(confirmQuit).toHaveBeenCalledTimes(1), { interval: 5 });
 	});
 });

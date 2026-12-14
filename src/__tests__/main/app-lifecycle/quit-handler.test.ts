@@ -807,6 +807,31 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
+		it('should keep the save deadline when a stale app:quitConfirmationPending arrives during save', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			const modalPendingHandler = ipcHandlers.get('app:quitConfirmationPending')!;
+			savePendingHandler();
+			modalPendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
 		it('should clear safety timeout when renderer cancels quit', async () => {
 			vi.useFakeTimers();
 

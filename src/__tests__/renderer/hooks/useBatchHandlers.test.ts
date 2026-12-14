@@ -723,7 +723,7 @@ describe('useBatchHandlers', () => {
 				renderHook(() => useBatchHandlers(createDeps()));
 
 				const quitting = quitCallback();
-				await vi.waitFor(() => expect(save).toHaveBeenCalledWith([session]));
+				await vi.waitFor(() => expect(save).toHaveBeenCalledWith([session]), { interval: 5 });
 				expect(window.maestro.app.confirmQuit).not.toHaveBeenCalled();
 
 				finishSave();
