@@ -49,7 +49,7 @@ The 100-turn smoke test covers repeated lease/release and shutdown with a fake S
 
 ## CLI-native scope
 
-`spawnAgent` resolves `harnessControlMode` against provider support before routing. Stale or imported native values on unsupported providers use the current transport, matching desktop behavior. Native SSH fails explicitly before spawn. One supervisor applies `timeoutMs` and external cancellation through startup, provider settlement, and teardown.
+An agent's mode is set with `maestro-cli create-agent` / `update-agent --control-mode current|native` (Control Mode in New Agent and Edit Agent) and read back by `show-agent --json` as `harnessControlMode`. `spawnAgent` resolves `harnessControlMode` against provider support before routing. Stale or imported native values on unsupported providers use the current transport, matching desktop behavior. Native SSH fails explicitly before spawn. One supervisor applies `timeoutMs` and external cancellation through startup, provider settlement, and teardown.
 
 Useful API fields on `SpawnAgentOptions`:
 

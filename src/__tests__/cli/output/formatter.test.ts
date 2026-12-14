@@ -1104,6 +1104,19 @@ describe('formatter', () => {
 			expect(claude).not.toContain('Codex transport:');
 		});
 
+		it('should show the Control Mode only when it is native', () => {
+			const native = formatAgentDetail({ ...baseAgent, harnessControlMode: 'native' });
+			expect(native).toContain('Control mode:');
+			expect(native).toContain('native');
+
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: 'current' })).not.toContain(
+				'Control mode:'
+			);
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: null })).not.toContain(
+				'Control mode:'
+			);
+		});
+
 		it('should show auto run folder when provided', () => {
 			const agent: AgentDetailDisplay = {
 				...baseAgent,

@@ -117,6 +117,17 @@ describe('duplicate-agent command', () => {
 		);
 	});
 
+	it("keeps the source's native Control Mode, as the dialog's Duplicate does", async () => {
+		sessions[0] = { ...source, harnessControlMode: 'native' };
+		await duplicateAgent('agent-1', {});
+		expect(sent?.harnessControlMode).toBe('native');
+	});
+
+	it('sends no Control Mode for a source on the default', async () => {
+		await duplicateAgent('agent-1', {});
+		expect(sent?.harnessControlMode).toBeUndefined();
+	});
+
 	it('takes --name', async () => {
 		await duplicateAgent('agent-1', { name: 'Beta' });
 		expect(sent?.name).toBe('Beta');

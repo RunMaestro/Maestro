@@ -914,6 +914,15 @@ describe('useAppRemoteEventListeners - Session and worktree creation', () => {
 			const defaults = await create('codex', {});
 			expect('codexTransport' in defaults).toBe(false);
 		});
+
+		it('stores native Control Mode, and leaves current unset, like createNewSession()', async () => {
+			const native = await create('hermes', { harnessControlMode: 'native' });
+			expect(native.harnessControlMode).toBe('native');
+
+			ack.mockClear();
+			const current = await create('hermes', { harnessControlMode: 'current' });
+			expect('harnessControlMode' in current).toBe(false);
+		});
 	});
 });
 
@@ -1384,6 +1393,50 @@ describe('useAppRemoteEventListeners - Session config allowlist', () => {
 			expect(ack).toHaveBeenCalledWith('ch', {
 				success: false,
 				error: "Invalid value for field 'codexTransport'",
+			});
+		});
+	});
+
+	describe('maestro:remoteUpdateSessionConfig harnessControlMode', () => {
+		it('writes native and flushes it before acking', async () => {
+			const sessions = [createMockSession({ id: 'session-1', toolType: 'hermes' })];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { harnessControlMode: 'native' });
+			await flush();
+
+			expect(applyUpdate(setSessions, sessions)[0].harnessControlMode).toBe('native');
+			expect(setMany).toHaveBeenCalledWith(
+				[expect.objectContaining({ id: 'session-1', harnessControlMode: 'native' })],
+				[]
+			);
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it.each(['current', null])('stores %s as an unset field, as Edit Agent does', async (value) => {
+			const sessions = [
+				createMockSession({ id: 'session-1', toolType: 'hermes', harnessControlMode: 'native' }),
+			];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { harnessControlMode: value });
+			await flush();
+
+			expect(applyUpdate(setSessions, sessions)[0].harnessControlMode).toBeUndefined();
+			expect(ack).toHaveBeenCalledWith('ch', { success: true });
+		});
+
+		it('rejects an unknown mode by name instead of persisting it', async () => {
+			const sessions = [createMockSession({ id: 'session-1', toolType: 'hermes' })];
+			const { setSessions } = setup(sessions);
+
+			dispatchPatch('session-1', { harnessControlMode: 'sdk', customModel: 'x' });
+			await flush();
+
+			expect(setSessions).not.toHaveBeenCalled();
+			expect(ack).toHaveBeenCalledWith('ch', {
+				success: false,
+				error: "Invalid value for field 'harnessControlMode'",
 			});
 		});
 	});

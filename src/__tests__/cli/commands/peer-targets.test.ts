@@ -827,6 +827,28 @@ describe('peer:agent targets', () => {
 			expect(peer.client.agents.update).not.toHaveBeenCalled();
 		});
 
+		it("sends --control-mode as the host's harnessControlMode", async () => {
+			const peer = fakePeer(agentWith(tabs, { toolType: 'hermes' }));
+			await updateAgent(`${PEER}:docs`, { controlMode: 'native', json: true });
+			expect(peer.client.agents.update).toHaveBeenCalledWith(AGENT_ID, {
+				harnessControlMode: 'native',
+			});
+		});
+
+		it('refuses --control-mode for a host agent without native control, and sends nothing', async () => {
+			const peer = fakePeer(agentWith(tabs, { toolType: 'codex' }));
+			await expect(
+				updateAgent(`${PEER}:docs`, { controlMode: 'native', json: true })
+			).rejects.toThrow('process.exit(1)');
+			expect(printedJson(logSpy)[0]).toMatchObject({
+				success: false,
+				code: 'PEER_HOST_FAILED',
+				peer: PEER,
+				error: expect.stringContaining('--control-mode only applies to agents with native control'),
+			});
+			expect(peer.client.agents.update).not.toHaveBeenCalled();
+		});
+
 		it('reports a host refusal and a dropped connection with their codes and exit codes', async () => {
 			const peer = fakePeer(agentWith(tabs));
 			peer.client.agents.update.mockResolvedValueOnce({

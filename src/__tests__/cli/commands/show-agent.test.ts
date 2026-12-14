@@ -446,6 +446,22 @@ describe('show-agent command', () => {
 			expect(parsed.codexTransport).toBeNull();
 		});
 
+		it.each([
+			[{ toolType: 'hermes', harnessControlMode: 'native' }, 'native'],
+			[{ toolType: 'claude-code' }, 'current'],
+			// A provider without native control reads null, even with a stale stored value.
+			[{ toolType: 'codex', harnessControlMode: 'native' }, null],
+		])('should report the Control Mode %o as %s', (fields, expected) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession(fields as never));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+
+			showAgent('agent-123', { json: true });
+
+			const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(parsed.harnessControlMode).toBe(expected);
+		});
+
 		it('should report worktreeBasePath as null when no worktree directory is configured', () => {
 			vi.mocked(getSessionById).mockReturnValue(mockSession({ worktreeConfig: undefined }));
 			vi.mocked(readGroups).mockReturnValue([]);

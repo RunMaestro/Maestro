@@ -31,6 +31,7 @@ import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/clau
 import { AGENT_IDS } from '../../shared/agentIds';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
+import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
 import {
 	errorFrameMessage,
 	exitIfMaestroNotRunning,
@@ -86,6 +87,7 @@ interface UpdateAgentOptions {
 	tokenSource?: string;
 	maestroPPath?: string;
 	codexTransport?: string;
+	controlMode?: string;
 	bookmark?: string;
 	kind?: string;
 	archive?: boolean;
@@ -186,6 +188,12 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 		patch.codexTransport = transport;
 	}
 
+	// Sent as given; the app and a host both store `current` as an unset field,
+	// as Edit Agent does.
+	if (options.controlMode !== undefined) {
+		patch.harnessControlMode = parseControlMode(options.controlMode);
+	}
+
 	return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
@@ -244,6 +252,7 @@ const CONFIG_TO_AGENT_PATCH: Record<string, AgentPatchField> = {
 	enableMaestroP: 'enableMaestroP',
 	maestroPMode: 'maestroPMode',
 	codexTransport: 'codexTransport',
+	harnessControlMode: 'harnessControlMode',
 	bookmarked: 'bookmarked',
 };
 
@@ -313,7 +322,7 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 
 	if (configPatch === undefined && cwd === undefined && provider === undefined) {
 		return failCommand(
-			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --cwd, --nudge, --model, --effort, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -340,6 +349,13 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 			}
 			if (options.codexTransport !== undefined && agent.toolType !== 'codex') {
 				throw wrongProvider('--codex-transport', 'Codex');
+			}
+			const controlModeRefused =
+				options.controlMode !== undefined
+					? controlModeRefusal(agent.toolType, peerAgentRef(peer, agent.id))
+					: undefined;
+			if (controlModeRefused) {
+				throw new PeerResolveError('host-failed', controlModeRefused, ExitCode.GeneralError, peer);
 			}
 			const ran = await runPeerAgentAction(client, agent, { kind: 'update-agent', patch });
 			if (!ran.ok) throw hostCallError(peer, ran.error);
@@ -408,6 +424,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		maestroPPath: 'maestro-p path',
 		codexTransport: 'Codex transport',
 		archived: 'Archived',
+		harnessControlMode: 'Control mode',
 	};
 	for (const [key, value] of Object.entries(config)) {
 		// Derived marker, not something the caller typed - it is implied by
@@ -457,7 +474,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration === undefined
 	) {
 		return failCommand(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -498,6 +515,13 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 			`--codex-transport only applies to Codex agents; "${sessionId}" is a ${currentToolType} agent.`,
 			options.json
 		);
+	}
+
+	// Guard: --control-mode only for a provider with native control, the ones
+	// Edit Agent shows Control Mode for.
+	if (options.controlMode !== undefined && currentToolType !== undefined) {
+		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
+		if (refused) return failCommand(refused, options.json);
 	}
 
 	let providerType: string | undefined;
@@ -593,6 +617,15 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	}
 
 	const resolvedCwd = options.cwd !== undefined ? resolveAgentCwdArg(options.cwd) : undefined;
+
+	// Native control over SSH is saved, as Edit Agent saves it, and said: every
+	// turn over SSH would be refused at spawn.
+	const runsOverSsh =
+		sshPatch !== undefined && 'enabled' in sshPatch
+			? sshPatch.enabled === true
+			: session?.sessionSshRemoteConfig?.enabled === true;
+	const notices =
+		configPatch?.harnessControlMode === 'native' && runsOverSsh ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	const applied: {
 		group?: string | null;
@@ -775,6 +808,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 				success: true,
 				agentId: sessionId,
 				...applied,
+				...(notices.length > 0 ? { notices } : {}),
 			})
 		);
 		return;
@@ -804,4 +838,5 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		}
 	}
 	if (applied.config !== undefined) printConfigLines(applied.config);
+	for (const notice of notices) console.log(`  ${notice}`);
 }

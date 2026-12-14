@@ -2504,6 +2504,8 @@ registerSubcommands(
 				'--provider-path <path>': 'Custom provider path',
 				'--codex-transport <transport>':
 					'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)',
+				'--control-mode <mode>':
+					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--ssh-remote <id-or-name>': 'SSH remote (ID or name) for remote execution',
 				'--ssh-cwd <path>':
 					'Working directory on the SSH remote (the agent runs there; defaults to --cwd)',
@@ -2634,6 +2636,8 @@ registerSubcommands(
 				'--maestro-p-path <path>': 'Override the maestro-p binary path (empty string clears)',
 				'--codex-transport <transport>':
 					'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)',
+				'--control-mode <mode>':
+					"Control Mode: current (default) | native (the provider's native protocol; local only)",
 				'--bookmark <bool>': 'Bookmark the agent in the Left Bar (true/false)',
 				'--kind <kind>':
 					'Session kind: agent | conversation (use "agent" to promote a thread to a long-lasting agent)',
