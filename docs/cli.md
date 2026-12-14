@@ -1160,6 +1160,29 @@ maestro-cli list playbooks --agent <agent-id>
 maestro-cli show playbook <playbook-id>
 ```
 
+### Checking Which Provider CLIs Are Detected (`list providers`)
+
+`list providers` reports the provider CLIs Maestro detects, the same list the New Agent dialog shows: whether each was found, where, its version and readiness when known, and any error. Detection runs in the desktop, so the app must be running.
+
+```bash
+# Every provider, from the app's detection cache
+maestro-cli list providers
+
+# Detect again past the cache, like the refresh beside a provider in New Agent
+maestro-cli list providers --recheck
+
+# One provider: after installing its CLI, check that Maestro now finds it
+maestro-cli list providers codex --recheck
+
+# On an SSH remote instead of this machine
+maestro-cli list providers --ssh-remote <remote-id>
+
+# For scripts: one JSON object with a row per provider
+maestro-cli list providers codex --recheck --json
+```
+
+`--recheck` clears the detection cache before it looks, so a CLI installed after Maestro started is found, and the status pills in the app update too. When a named provider is still missing, the output says why: the binary it looked for, the lookup command, its result, and the PATH it searched, plus the `install-command` to run. In `--json` that is the `debugInfo` object (`null` when there is nothing to explain), and each row in `providers` carries `id`, `name`, `binaryName`, `available`, `path`, `customPath`, `status`, `version`, and `error`. The command exits 0 whether or not a provider is found; read `available` to check.
+
 ### Running Playbooks
 
 ```bash

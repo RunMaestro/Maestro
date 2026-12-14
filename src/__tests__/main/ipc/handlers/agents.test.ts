@@ -13,8 +13,8 @@ import {
 	registerAgentsHandlers,
 	clearRemoteCodexCommandCache,
 	AgentsHandlerDependencies,
-	REMOTE_WHICH_COMMAND,
 } from '../../../../main/ipc/handlers/agents';
+import { REMOTE_WHICH_COMMAND } from '../../../../main/agents/provider-detection';
 import { clearClaudeSlashCommandCache } from '../../../../main/agents/claude-slash-command-probe';
 import { AGENT_MODES, type AgentMode } from '../../../helpers/mockSession';
 import * as agentCapabilities from '../../../../main/agents';

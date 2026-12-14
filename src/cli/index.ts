@@ -218,6 +218,7 @@ const removeAgent = lazyFn('peer', 'removeAgent');
 const updateAgent = lazyFn('peer', 'updateAgent');
 const listSshRemotes = lazyFn('core', 'listSshRemotes');
 const listModels = lazyFn('core', 'listModels');
+const listProviders = lazyFn('core', 'listProviders');
 const rollback = lazyFn('extra', 'rollback');
 const listTerminals = lazyFn('core', 'listTerminals');
 const sendTerminal = lazyFn('extra', 'sendTerminal');
@@ -462,6 +463,15 @@ registerGroup(
 				'--ssh-remote <id>': 'Discover on this SSH remote instead of this machine',
 			},
 			listModels,
+		],
+		'providers [provider]': [
+			'List the provider CLIs Maestro detects (e.g. claude-code, codex), as New Agent lists them',
+			{
+				'--recheck':
+					'Detect again past the cache, like the refresh beside a provider in New Agent (finds a CLI installed after Maestro started, and says why a named one is still missing)',
+				'--ssh-remote <id>': 'Detect on this SSH remote instead of this machine',
+			},
+			listProviders,
 		],
 		terminals: [
 			'List open terminal tabs in the desktop app (all agents unless --agent is given)',

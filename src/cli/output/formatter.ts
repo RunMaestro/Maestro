@@ -2,6 +2,7 @@
 // Provides beautiful, colored terminal output
 
 import { formatDurationDecimal } from '../../shared/formatters';
+import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 
 // ANSI color codes
 const colors = {
@@ -931,6 +932,54 @@ export function formatSshRemotes(remotes: SshRemoteDisplay[]): string {
 		lines.push(`  ${name} ${status}${defaultTag}${sshConfig}`);
 		lines.push(`      ${dim(hostInfo + portInfo)}`);
 		lines.push(`      ${id}`);
+	}
+
+	return lines.join('\n');
+}
+
+// Detected provider CLIs (`list providers`)
+export function formatDetectedProviders(
+	providers: DetectedProviderRow[],
+	debugInfo?: ProviderRefreshDebugInfo | null
+): string {
+	if (providers.length === 0) {
+		return dim('No providers.');
+	}
+
+	const found = providers.filter((provider) => provider.available).length;
+	const lines: string[] = [];
+	lines.push(bold(c('cyan', 'PROVIDERS')) + dim(` (${found} of ${providers.length} found)`));
+	lines.push('');
+
+	for (const provider of providers) {
+		const state = provider.available ? c('green', 'found') : c('red', 'not found');
+		const version = provider.version ? dim(` ${provider.version}`) : '';
+		// `ok` and `not_installed` repeat what found / not found already say.
+		const status =
+			provider.status && provider.status !== 'ok' && provider.status !== 'not_installed'
+				? c('yellow', ` [${provider.status.replace(/_/g, ' ')}]`)
+				: '';
+		lines.push(
+			`  ${c('white', provider.name)} ${dim(`(${provider.id})`)} ${state}${version}${status}`
+		);
+		const where = provider.available
+			? (provider.path ?? '')
+			: `looks for ${provider.binaryName ?? provider.id}`;
+		if (where) lines.push(`      ${dim(where)}`);
+		if (provider.error) lines.push(`      ${c('red', provider.error)}`);
+	}
+
+	if (debugInfo && !debugInfo.available) {
+		lines.push('');
+		lines.push(bold(`Why ${debugInfo.agentId} was not found`));
+		lines.push(
+			`  ${dim('Looked for:')} ${debugInfo.binaryName} with ${debugInfo.whichCommand} (${debugInfo.platform})`
+		);
+		// The lookup's own error text ends in a newline; drop it so no blank line follows.
+		const result = debugInfo.error?.trim();
+		if (result) lines.push(`  ${dim('Result:')} ${result}`);
+		if (debugInfo.envPath) lines.push(`  ${dim('PATH:')} ${debugInfo.envPath}`);
+		lines.push(`  ${dim('Install command:')} maestro-cli install-command ${debugInfo.agentId}`);
 	}
 
 	return lines.join('\n');

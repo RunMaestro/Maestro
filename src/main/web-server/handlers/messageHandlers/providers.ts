@@ -1,0 +1,67 @@
+/**
+ * Provider detection over the WebSocket bridge: `list_providers`.
+ *
+ * The CLI half of the provider list in New Agent and the refresh beside each
+ * provider (`maestro-cli list providers [provider] [--recheck]`). It runs the
+ * same `detectProviders()` and `refreshProviders()` the `agents:detect` and
+ * `agents:refresh` IPC handlers do, so a `--recheck` here clears the same
+ * detection cache and updates the same status pills the app shows.
+ */
+
+import { detectProviders, refreshProviders } from '../../../agents/provider-detection';
+import { getSshRemoteById } from '../../../stores/getters';
+import { toDetectedProviderRows } from '../../../../shared/detectedProviders';
+import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
+import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
+
+export async function handleListProviders(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): Promise<void> {
+	const type = 'list_providers_result';
+	try {
+		const agentId = typeof message.agentId === 'string' ? message.agentId.trim() : '';
+		// The providers New Agent offers, in its order.
+		const listed: readonly string[] = PICKABLE_AGENT_IDS;
+		if (agentId && !listed.includes(agentId)) {
+			throw new Error(`Unknown provider "${agentId}". Providers: ${listed.join(', ')}.`);
+		}
+		const sshRemoteId =
+			typeof message.sshRemoteId === 'string' && message.sshRemoteId.trim()
+				? message.sshRemoteId.trim()
+				: undefined;
+		// The app answers an unknown remote with every provider "not found"; a caller
+		// that named one is told the remote is wrong instead.
+		if (sshRemoteId && !getSshRemoteById(sshRemoteId)) {
+			throw new Error(`No SSH remote with id "${sshRemoteId}" (see maestro-cli list ssh-remotes).`);
+		}
+
+		const deps = {
+			getAgentDetector: () => ctx.callbacks.getDebugPackageDeps?.()?.getAgentDetector() ?? null,
+			getSshRemote: getSshRemoteById,
+		};
+		const recheck = message.recheck === true;
+		const { agents, debugInfo } = recheck
+			? await refreshProviders(deps, { agentId: agentId || undefined, sshRemoteId })
+			: { agents: await detectProviders(deps, { sshRemoteId }), debugInfo: null };
+
+		const rows = toDetectedProviderRows(agents);
+		ctx.send(client, {
+			type,
+			success: true,
+			sshRemoteId: sshRemoteId ?? null,
+			recheck,
+			providers: agentId ? rows.filter((row) => row.id === agentId) : rows,
+			debugInfo,
+			requestId: message.requestId,
+		});
+	} catch (error) {
+		ctx.send(client, {
+			type,
+			success: false,
+			error: error instanceof Error ? error.message : String(error),
+			requestId: message.requestId,
+		});
+	}
+}
