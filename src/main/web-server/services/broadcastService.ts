@@ -23,6 +23,7 @@
 import { randomUUID } from 'crypto';
 import { WebSocket } from 'ws';
 import { logger } from '../../utils/logger';
+import { isSparseRow, isSparseRowArray } from '../../../shared/sessionPersistenceMerge';
 import { sendBounded } from './socket-send';
 import type { WebLoginPolicyContext } from '../auth/web-login-policy';
 import type { CliAudience } from '../queue-change-broadcast';
@@ -107,21 +108,21 @@ function isBridgeEventMessage(message: object): boolean {
 	return (message as { type?: unknown }).type === 'bridge.event';
 }
 
-interface LifecycleCoalesceInfo {
-	coalesceKey: string;
-	sparseCoalesceKeys?: ReadonlySet<string> | null;
-}
-
 /**
- * Extract a coalescing key for single-session update-only `sessions:lifecycleSync`
- * bridge events so repeated consecutive updates for the same session collapse to
- * the latest entry in `bridgeReplay` instead of filling mobile resume buffers.
+ * Extract a coalescing key for single-session, baseline-free full snapshot
+ * `sessions:lifecycleSync` bridge events so repeated consecutive snapshots for
+ * the same session collapse to the latest entry in `bridgeReplay`.
+ *
+ * Returns `undefined` for sparse deltas or any payload carrying `baselines`:
+ * replacing queued delta A->B with B->C would leave a resuming client at state
+ * A receiving a delta whose baseline is B, causing three-way merge to reject it.
  */
-function extractLifecycleCoalesceInfo(
+function extractLifecycleCoalesceKey(
 	sourceMessage: object,
 	scope: BridgeScope,
 	sparseMessage?: object
-): LifecycleCoalesceInfo | undefined {
+): string | undefined {
+	if (sparseMessage) return undefined;
 	const candidate = sourceMessage as { type?: unknown; channel?: unknown; args?: unknown };
 	if (candidate.type !== 'bridge.event' || candidate.channel !== 'sessions:lifecycleSync') {
 		return undefined;
@@ -131,69 +132,29 @@ function extractLifecycleCoalesceInfo(
 		added?: unknown;
 		removedIds?: unknown;
 		updated?: unknown;
+		baselines?: unknown;
 	} | null;
 	if (!payload || typeof payload !== 'object') return undefined;
 	if (Array.isArray(payload.added) && payload.added.length > 0) return undefined;
 	if (Array.isArray(payload.removedIds) && payload.removedIds.length > 0) return undefined;
+	if (Array.isArray(payload.baselines) && payload.baselines.length > 0) return undefined;
 	if (!Array.isArray(payload.updated) || payload.updated.length !== 1) return undefined;
-	const firstUpdated = payload.updated[0] as { id?: unknown } | null;
+	const firstUpdated = payload.updated[0] as Record<string, unknown> | null;
 	if (!firstUpdated || typeof firstUpdated !== 'object' || typeof firstUpdated.id !== 'string') {
 		return undefined;
 	}
-
-	const coalesceKey = `${scope.kind}:sessions:lifecycleSync:${firstUpdated.id}`;
-	if (!sparseMessage) {
-		return { coalesceKey };
+	const sessionId = firstUpdated.id;
+	if (isSparseRow(firstUpdated)) return undefined;
+	for (const value of Object.values(firstUpdated)) {
+		if (isSparseRowArray(value)) return undefined;
 	}
 
-	// For sparse deltas, only coalesce consecutive frames when every field updated
-	// by the earlier frame is also updated by the later frame (and no nested array
-	// row deltas are involved), preventing dropped field-level diffs.
-	const sparseCandidate = sparseMessage as { args?: unknown };
-	const sparsePayload =
-		Array.isArray(sparseCandidate.args) && sparseCandidate.args.length === 1
-			? (sparseCandidate.args[0] as {
-					added?: unknown;
-					removedIds?: unknown;
-					updated?: unknown;
-				} | null)
-			: null;
-	if (
-		!sparsePayload ||
-		typeof sparsePayload !== 'object' ||
-		(Array.isArray(sparsePayload.added) && sparsePayload.added.length > 0) ||
-		(Array.isArray(sparsePayload.removedIds) && sparsePayload.removedIds.length > 0) ||
-		!Array.isArray(sparsePayload.updated) ||
-		sparsePayload.updated.length !== 1
-	) {
-		return { coalesceKey, sparseCoalesceKeys: null };
-	}
-	const sparseUpdated = sparsePayload.updated[0] as Record<string, unknown> | null;
-	if (!sparseUpdated || typeof sparseUpdated !== 'object' || sparseUpdated.id !== firstUpdated.id) {
-		return { coalesceKey, sparseCoalesceKeys: null };
-	}
-	const keys = new Set<string>();
-	for (const [k, v] of Object.entries(sparseUpdated)) {
-		if (Array.isArray(v)) {
-			return { coalesceKey, sparseCoalesceKeys: null };
-		}
-		keys.add(k);
-	}
-	return { coalesceKey, sparseCoalesceKeys: keys };
+	return `${scope.kind}:sessions:lifecycleSync:${sessionId}`;
 }
 
 function canCoalesceReplayFrame(prev: ReplayFrame, next: ReplayFrame): boolean {
 	if (!next.coalesceKey || prev.coalesceKey !== next.coalesceKey) return false;
-	if (prev.sparseData === undefined && next.sparseData === undefined) {
-		return true;
-	}
-	if (!prev.sparseCoalesceKeys || !next.sparseCoalesceKeys) {
-		return false;
-	}
-	for (const key of prev.sparseCoalesceKeys) {
-		if (!next.sparseCoalesceKeys.has(key)) return false;
-	}
-	return true;
+	return prev.sparseData === undefined && next.sparseData === undefined;
 }
 
 interface ReplayFrame {
@@ -209,10 +170,8 @@ interface ReplayFrame {
 	bridgeConsumed: boolean;
 	/** True when `message.type === 'bridge.event'` (Electron IPC mirror frame). */
 	isBridgeEvent: boolean;
-	/** Optional coalescing key for consecutive same-session `sessions:lifecycleSync` frames. */
+	/** Optional coalescing key for consecutive baseline-free full-snapshot `sessions:lifecycleSync` frames. */
 	coalesceKey?: string;
-	/** Top-level changed keys for sparse lifecycle coalescing (`null` = not safely coalescable). */
-	sparseCoalesceKeys?: ReadonlySet<string> | null;
 }
 
 function frameReaches(
@@ -595,8 +554,8 @@ export class BroadcastService {
 			!sparseData || activity.nonSparseActiveOrResumable || scope.kind === 'cli';
 		const data = needsFullData ? JSON.stringify({ ...message, seq }) : '';
 		const bytes = needsFullData ? Buffer.byteLength(data) : 0;
-		const coalesceInfo = isBridgeEvent
-			? extractLifecycleCoalesceInfo(
+		const coalesceKey = isBridgeEvent
+			? extractLifecycleCoalesceKey(
 					needsFullData ? message : (sparseMessage ?? message),
 					scope,
 					sparseData !== undefined ? sparseMessage : undefined
@@ -610,7 +569,7 @@ export class BroadcastService {
 			scope,
 			bridgeConsumed,
 			isBridgeEvent,
-			...(coalesceInfo ? coalesceInfo : {}),
+			...(coalesceKey !== undefined ? { coalesceKey } : {}),
 		};
 		if (scope.kind === 'cli') {
 			this.cliReplay.push(frame);

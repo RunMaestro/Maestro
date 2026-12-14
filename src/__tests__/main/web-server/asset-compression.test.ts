@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import {
 	clearSharedCompressedCache,
@@ -213,6 +214,77 @@ describe('registerAssetCompression', () => {
 
 			clearSharedCompressedCache();
 			expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });
+		} finally {
+			clearSharedCompressedCache();
+			await app.close();
+		}
+	});
+
+	it('does not repopulate sharedCompressedCache when an in-flight stream settles after clearSharedCompressedCache', async () => {
+		clearSharedCompressedCache();
+		const app = Fastify({ logger: false });
+		let releaseTail: (() => void) | null = null;
+		let streamPiped!: () => void;
+		const resetStreamBarrier = () =>
+			new Promise<void>((resolve) => {
+				streamPiped = resolve;
+			});
+		let streamPipedPromise = resetStreamBarrier();
+
+		await app.register(async (scope) => {
+			registerAssetCompression(scope);
+			scope.get('/assets/inflight-AbCd1234.js', async (_req, reply) => {
+				reply.header('Content-Type', 'application/javascript; charset=utf-8');
+				reply.header('ETag', '"inflight-1"');
+				let sentHead = false;
+				const stream = new Readable({
+					read() {
+						if (!sentHead) {
+							sentHead = true;
+							// read() runs only after onSend has captured cacheGeneration and piped
+							// the source into the compressor.
+							this.push(largeJs.slice(0, 2000));
+							releaseTail = () => {
+								this.push(largeJs.slice(2000));
+								this.push(null);
+							};
+							streamPiped();
+						}
+					},
+				});
+				return stream;
+			});
+		});
+
+		try {
+			const pendingResponse = app.inject({
+				url: '/assets/inflight-AbCd1234.js',
+				headers: { 'accept-encoding': 'br' },
+			});
+
+			await streamPipedPromise;
+			// Clear the cache while compression is genuinely in flight (simulating WebServer.stop()).
+			clearSharedCompressedCache();
+
+			releaseTail!();
+			const res = await pendingResponse;
+
+			expect(res.statusCode).toBe(200);
+			expect(res.headers['content-encoding']).toBe('br');
+			expect(brotliDecompressSync(res.rawPayload).toString('utf8')).toBe(largeJs);
+			expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });
+
+			// A new request started after the clear still populates the cache normally.
+			streamPipedPromise = resetStreamBarrier();
+			const nextResponse = app.inject({
+				url: '/assets/inflight-AbCd1234.js',
+				headers: { 'accept-encoding': 'br' },
+			});
+			await streamPipedPromise;
+			releaseTail!();
+			const res2 = await nextResponse;
+			expect(res2.statusCode).toBe(200);
+			expect(getSharedCompressedCacheStats().entries).toBe(1);
 		} finally {
 			clearSharedCompressedCache();
 			await app.close();

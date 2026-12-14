@@ -26,17 +26,8 @@ const isQuickChat = searchParams.has('quickChat');
 // the media player), loaded with `?floatingWidget=<id>`. Renders only that
 // widget's card; FloatingWidgetRoot refuses an id it does not know.
 const isFloatingWidget = searchParams.has(FLOATING_WIDGET_QUERY_PARAM);
-const isPrimaryAppWindow = !isFloatingWidget && !isQuickChat && !isCadenzaHud;
 
-// Kick off MainAppRoot chunk loading immediately for primary app windows so it
-// downloads in parallel with Sentry init, global listeners, and React root
-// initialization. Secondary window modes never fetch MainAppRoot.
-const mainAppRootPromise = isPrimaryAppWindow
-	? import('./MainAppRoot').then((m) => ({ default: m.MainAppRoot }))
-	: null;
-const MainAppRoot = lazy(
-	() => mainAppRootPromise ?? import('./MainAppRoot').then((m) => ({ default: m.MainAppRoot }))
-);
+const MainAppRoot = lazy(() => import('./MainAppRoot').then((m) => ({ default: m.MainAppRoot })));
 const CadenzaHudRoot = lazy(() =>
 	import('./cadenzaHud').then((m) => ({ default: m.CadenzaHudRoot }))
 );

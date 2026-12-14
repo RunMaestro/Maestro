@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, waitFor } from '@testing-library/react';
 
-describe('renderer main.tsx parallel MainAppRoot kickoff', () => {
+describe('renderer main.tsx window mode bootstrapping', () => {
 	const originalSearch = window.location.search;
 	const originalHref = window.location.href;
 
@@ -21,7 +21,7 @@ describe('renderer main.tsx parallel MainAppRoot kickoff', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('kicks off MainAppRoot import eagerly before React renders on primary app windows', async () => {
+	it('defers MainAppRoot import to React.lazy instead of eagerly loading during module eval', async () => {
 		const mainAppFactory = vi.fn(() => ({
 			MainAppRoot: () => <div data-testid="main-app-root" />,
 		}));
@@ -43,16 +43,16 @@ describe('renderer main.tsx parallel MainAppRoot kickoff', () => {
 
 		window.history.replaceState({}, '', '/');
 		await import('../../renderer/main');
+		await Promise.resolve();
 
-		// Even with React render stubbed out so React.lazy never runs, the eager
-		// parallel import in main.tsx must have already kicked off MainAppRoot.
-		await waitFor(() => {
-			expect(mainAppFactory).toHaveBeenCalledTimes(1);
-		});
+		// With React render stubbed out so React.lazy never runs, main.tsx must not
+		// eagerly fetch MainAppRoot during initial module evaluation (which delays
+		// DOMContentLoaded and first paint).
 		expect(renderSpy).toHaveBeenCalledTimes(1);
+		expect(mainAppFactory).not.toHaveBeenCalled();
 	});
 
-	it('reuses the preloaded MainAppRoot promise when mounting the primary app window', async () => {
+	it('lazily loads and mounts MainAppRoot on primary app windows', async () => {
 		const mainAppFactory = vi.fn(() => ({
 			MainAppRoot: () => <div data-testid="main-app-root" />,
 		}));
@@ -89,7 +89,7 @@ describe('renderer main.tsx parallel MainAppRoot kickoff', () => {
 			'FloatingWidgetRoot',
 		],
 	])(
-		'does not preload MainAppRoot for secondary window mode %s',
+		'does not load MainAppRoot for secondary window mode %s',
 		async (query, expectedClass, targetModule, exportName) => {
 			const mainAppFactory = vi.fn(() => ({
 				MainAppRoot: () => <div data-testid="main-app-root" />,

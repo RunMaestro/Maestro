@@ -36,9 +36,13 @@ const CONTENT_HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.(?:js|css|svg|wasm|json)$/i;
 // scopes so identical immutable hashed assets are compressed once per process.
 const sharedCompressedCache = new Map<string, Buffer>();
 let sharedCachedBytes = 0;
+// Monotonic generation bumped on every clear so in-flight async compression
+// streams that started before clear/stop cannot repopulate the cleared cache.
+let sharedCacheGeneration = 0;
 
 /** Drop all cached compressed static asset buffers to reclaim external memory. */
 export function clearSharedCompressedCache(): void {
+	sharedCacheGeneration += 1;
 	sharedCompressedCache.clear();
 	sharedCachedBytes = 0;
 }
@@ -58,7 +62,8 @@ export function getSharedCompressedCacheStats(): {
 	};
 }
 
-function putSharedCompressedCache(key: string, buf: Buffer): void {
+function putSharedCompressedCache(key: string, buf: Buffer, expectedGeneration?: number): void {
+	if (expectedGeneration !== undefined && expectedGeneration !== sharedCacheGeneration) return;
 	if (buf.length > MAX_CACHEABLE_ASSET_BYTES || buf.length > MAX_CACHE_BYTES) return;
 	const existing = sharedCompressedCache.get(key);
 	if (existing) {
@@ -227,6 +232,10 @@ export function registerAssetCompression(scope: FastifyInstance): void {
 		const stream = source.pipe(compressor);
 		if (!cacheKey) return stream;
 
+		// Capture cache generation before async streaming compression begins so an
+		// in-flight response settling after clear/stop never repopulates the cache.
+		const cacheGeneration = sharedCacheGeneration;
+
 		// Tee compressed chunks into the LRU cache as they stream out without buffering TTFB.
 		// Destroy the upstream compressor & release chunks immediately if the client aborts.
 		const tee = new PassThrough();
@@ -242,6 +251,11 @@ export function registerAssetCompression(scope: FastifyInstance): void {
 		});
 		stream.on('data', (chunk: Buffer) => {
 			if (!aborted) {
+				if (cacheGeneration !== sharedCacheGeneration) {
+					aborted = true;
+					chunks.length = 0;
+					return;
+				}
 				total += chunk.length;
 				if (total <= MAX_CACHEABLE_ASSET_BYTES && total <= MAX_CACHE_BYTES) {
 					chunks.push(chunk);
@@ -252,10 +266,10 @@ export function registerAssetCompression(scope: FastifyInstance): void {
 			}
 		});
 		stream.on('end', () => {
-			if (!aborted && chunks.length > 0) {
+			if (!aborted && cacheGeneration === sharedCacheGeneration && chunks.length > 0) {
 				const merged = Buffer.concat(chunks, total);
 				chunks.length = 0;
-				putSharedCompressedCache(cacheKey, merged);
+				putSharedCompressedCache(cacheKey, merged, cacheGeneration);
 			} else {
 				chunks.length = 0;
 			}

@@ -120,9 +120,13 @@ const ogImageCache = new Map<string, CachedBinaryAsset>();
 let ogImageCacheBytes = 0;
 const indexTemplateCache = new Map<string, CachedIndexTemplate>();
 let indexTemplateCacheBytes = 0;
+// Monotonic generation bumped on every cache clear so in-flight async reads
+// that started before clear/stop cannot repopulate cleared caches when they settle.
+let staticCacheGeneration = 0;
 
 /** Clear all in-memory static route caches (invoked on `WebServer.stop()`). */
 export function clearStaticRouteCaches(): void {
+	staticCacheGeneration += 1;
 	fileCache.clear();
 	fileCacheBytes = 0;
 	ogImageCache.clear();
@@ -196,78 +200,92 @@ function putIndexTemplateCache(cacheKey: string, entry: CachedIndexTemplate): vo
 }
 
 async function readMtimeCachedBuffer(filePath: string): Promise<Buffer | null> {
+	const cacheGeneration = staticCacheGeneration;
 	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
 	try {
 		stat = await fsPromises.stat(filePath, { bigint: true });
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-			const existing = ogImageCache.get(filePath);
-			if (existing) {
-				ogImageCacheBytes -= existing.data.length;
-				ogImageCache.delete(filePath);
+			if (cacheGeneration === staticCacheGeneration) {
+				const existing = ogImageCache.get(filePath);
+				if (existing) {
+					ogImageCacheBytes -= existing.data.length;
+					ogImageCache.delete(filePath);
+				}
 			}
 			return null;
 		}
 		throw err;
 	}
-	const cached = ogImageCache.get(filePath);
-	if (
-		cached &&
-		cached.mtimeNs === stat.mtimeNs &&
-		cached.ctimeNs === stat.ctimeNs &&
-		cached.size === stat.size
-	) {
-		ogImageCache.delete(filePath);
-		ogImageCache.set(filePath, cached);
-		return cached.data;
+	if (cacheGeneration === staticCacheGeneration) {
+		const cached = ogImageCache.get(filePath);
+		if (
+			cached &&
+			cached.mtimeNs === stat.mtimeNs &&
+			cached.ctimeNs === stat.ctimeNs &&
+			cached.size === stat.size
+		) {
+			ogImageCache.delete(filePath);
+			ogImageCache.set(filePath, cached);
+			return cached.data;
+		}
 	}
 	const data = await fsPromises.readFile(filePath);
-	putOgImageCache(filePath, {
-		data,
-		mtimeNs: stat.mtimeNs,
-		ctimeNs: stat.ctimeNs,
-		size: stat.size,
-	});
+	if (cacheGeneration === staticCacheGeneration) {
+		putOgImageCache(filePath, {
+			data,
+			mtimeNs: stat.mtimeNs,
+			ctimeNs: stat.ctimeNs,
+			size: stat.size,
+		});
+	}
 	return data;
 }
 
 async function readMtimeCachedIndexHtml(indexPath: string, token: string): Promise<string | null> {
+	const cacheGeneration = staticCacheGeneration;
 	let stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint };
 	const cacheKey = `${token}\0${indexPath}`;
 	try {
 		stat = await fsPromises.stat(indexPath, { bigint: true });
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-			const existing = indexTemplateCache.get(cacheKey);
-			if (existing) {
-				indexTemplateCacheBytes -= existing.bytes;
-				indexTemplateCache.delete(cacheKey);
+			if (cacheGeneration === staticCacheGeneration) {
+				const existing = indexTemplateCache.get(cacheKey);
+				if (existing) {
+					indexTemplateCacheBytes -= existing.bytes;
+					indexTemplateCache.delete(cacheKey);
+				}
 			}
 			return null;
 		}
 		throw err;
 	}
-	const cached = indexTemplateCache.get(cacheKey);
-	if (
-		cached &&
-		cached.mtimeNs === stat.mtimeNs &&
-		cached.ctimeNs === stat.ctimeNs &&
-		cached.size === stat.size
-	) {
-		indexTemplateCache.delete(cacheKey);
-		indexTemplateCache.set(cacheKey, cached);
-		return cached.html;
+	if (cacheGeneration === staticCacheGeneration) {
+		const cached = indexTemplateCache.get(cacheKey);
+		if (
+			cached &&
+			cached.mtimeNs === stat.mtimeNs &&
+			cached.ctimeNs === stat.ctimeNs &&
+			cached.size === stat.size
+		) {
+			indexTemplateCache.delete(cacheKey);
+			indexTemplateCache.set(cacheKey, cached);
+			return cached.html;
+		}
 	}
 	let html = await fsPromises.readFile(indexPath, 'utf-8');
 	html = html.replace(/\.\/assets\//g, `/${token}/desktop/assets/`);
 	html = html.replace(/="\/assets\//g, `="/${token}/desktop/assets/`);
-	putIndexTemplateCache(cacheKey, {
-		html,
-		bytes: Buffer.byteLength(html, 'utf8'),
-		mtimeNs: stat.mtimeNs,
-		ctimeNs: stat.ctimeNs,
-		size: stat.size,
-	});
+	if (cacheGeneration === staticCacheGeneration) {
+		putIndexTemplateCache(cacheKey, {
+			html,
+			bytes: Buffer.byteLength(html, 'utf8'),
+			mtimeNs: stat.mtimeNs,
+			ctimeNs: stat.ctimeNs,
+			size: stat.size,
+		});
+	}
 	return html;
 }
 

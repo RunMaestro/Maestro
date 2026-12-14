@@ -96,6 +96,7 @@ import { isAllowedRequestOrigin } from './originPolicy';
 // Import shared types from canonical location
 import type {
 	Theme,
+	SessionData,
 	LiveSessionInfo,
 	RateLimitConfig,
 	AITabData,
@@ -221,6 +222,9 @@ export class WebServer {
 	// Fast revision tracking for `/api/sessions` conditional ETag short-circuiting.
 	private liveStateRevision = 0;
 	private sessionsRevisionProvider: (() => string | null) | null = null;
+	private sessionsSnapshotProvider:
+		| (() => { sessions: SessionData[]; revision: string | null })
+		| null = null;
 	private sessionsRevisionCleanup: (() => void) | null = null;
 
 	// Route instances
@@ -417,9 +421,14 @@ export class WebServer {
 	}
 
 	/** Register a fast revision provider for `/api/sessions` ETag 304 short-circuiting. */
-	setSessionsRevisionProvider(provider: (() => string | null) | null, cleanup?: () => void): void {
+	setSessionsRevisionProvider(
+		provider: (() => string | null) | null,
+		cleanup?: () => void,
+		snapshotProvider?: (() => { sessions: SessionData[]; revision: string | null }) | null
+	): void {
 		this.sessionsRevisionCleanup?.();
 		this.sessionsRevisionProvider = provider;
+		this.sessionsSnapshotProvider = snapshotProvider ?? null;
 		this.sessionsRevisionCleanup = cleanup ?? null;
 	}
 
@@ -773,6 +782,21 @@ export class WebServer {
 				const base = this.sessionsRevisionProvider?.();
 				if (!base) return null;
 				return `${base}-l${this.liveStateRevision}`;
+			},
+			getSessionsWithRevision: () => {
+				if (this.sessionsSnapshotProvider) {
+					const snapshot = this.sessionsSnapshotProvider();
+					return {
+						sessions: snapshot.sessions,
+						revision: snapshot.revision ? `${snapshot.revision}-l${this.liveStateRevision}` : null,
+					};
+				}
+				const preBase = this.sessionsRevisionProvider?.() ?? null;
+				const preRev = preBase ? `${preBase}-l${this.liveStateRevision}` : null;
+				return {
+					sessions: this.callbackRegistry.call('getSessions'),
+					revision: preRev,
+				};
 			},
 		});
 		this.apiRoutes.registerRoutes(this.server);
@@ -1413,6 +1437,7 @@ export class WebServer {
 		this.sessionsRevisionCleanup?.();
 		this.sessionsRevisionCleanup = null;
 		this.sessionsRevisionProvider = null;
+		this.sessionsSnapshotProvider = null;
 		clearSharedCompressedCache();
 		clearStaticRouteCaches();
 		if (!this.isRunning) {
@@ -1453,6 +1478,12 @@ export class WebServer {
 		} catch (error) {
 			void captureException(error);
 			logger.error('Failed to stop server', LOG_CONTEXT, error);
+		} finally {
+			// Clear again after Fastify drains connections and bump cache generations
+			// so any request accepted between stop() entry and server.close() cannot
+			// leave behind or repopulate cached buffers.
+			clearSharedCompressedCache();
+			clearStaticRouteCaches();
 		}
 	}
 

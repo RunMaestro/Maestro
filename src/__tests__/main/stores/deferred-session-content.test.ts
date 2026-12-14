@@ -1,13 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import {
+	keepHostFileTabBaseline,
 	keepHostFileTabContent,
 	keepHostTabLogs,
 	mergeDeferredSessionContent,
 	projectDesktopSession,
 	projectWebSession,
+	projectWebSessionForBroadcast,
 	readDeferredContent,
 	readDeferredFileTabContent,
 } from '../../../main/stores/deferred-session-content';
+import {
+	buildSparseSessionDeltaPair,
+	mergeSessionPersistenceChanges,
+} from '../../../shared/sessionPersistenceMerge';
 import type { StoredSession } from '../../../main/stores/types';
 
 function storedAgent(overrides: Partial<StoredSession> = {}): StoredSession {
@@ -329,6 +335,133 @@ describe('keepHostFileTabContent', () => {
 			scrollTop: 99,
 			__sparseRow: true,
 		});
+	});
+});
+
+describe('keepHostFileTabBaseline', () => {
+	it('prevents delayed client hydration A from overwriting newer peer body B while preserving both-projected and explicit-edit saves', () => {
+		const hostInitial = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-1',
+					path: '/p/doc.md',
+					content: 'content-A',
+					lastModified: 1000,
+					scrollTop: 0,
+				},
+			],
+		});
+		const projected = projectDesktopSession(hostInitial);
+		expect(projected.filePreviewTabs[0].projectedContentHash).toEqual(expect.any(String));
+
+		// Peer saves newer content B to host store.
+		const hostUpdatedByPeer = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-1',
+					path: '/p/doc.md',
+					content: 'content-B',
+					lastModified: 2000,
+					scrollTop: 0,
+				},
+			],
+		});
+
+		// 1. Delayed hydration A from projected baseline must NOT overwrite peer body B (full save).
+		const hydratedFullIncoming: StoredSession = {
+			...projected,
+			filePreviewTabs: [
+				{
+					...projected.filePreviewTabs[0],
+					content: 'content-A',
+					contentEvicted: false,
+				},
+			],
+		};
+		const mergedFullRace = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(hydratedFullIncoming, hostUpdatedByPeer),
+			hostUpdatedByPeer,
+			keepHostFileTabBaseline(projected, hostUpdatedByPeer, hydratedFullIncoming)
+		);
+		expect(mergedFullRace.filePreviewTabs[0].content).toBe('content-B');
+		expect(mergedFullRace.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 2. Sparse delta hydration A also must NOT overwrite peer body B.
+		const { projectedContentHash: _droppedHash, ...hydratedTabNoHash } =
+			projected.filePreviewTabs[0];
+		const hydratedNext: StoredSession = {
+			...projected,
+			filePreviewTabs: [{ ...hydratedTabNoHash, content: 'content-A', contentEvicted: false }],
+		};
+		const sparsePair = buildSparseSessionDeltaPair(hydratedNext, projected)!;
+		const mergedSparseRace = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(sparsePair.update, hostUpdatedByPeer),
+			hostUpdatedByPeer,
+			keepHostFileTabBaseline(sparsePair.baseline, hostUpdatedByPeer, sparsePair.update)
+		);
+		expect(mergedSparseRace.filePreviewTabs[0].content).toBe('content-B');
+		expect(mergedSparseRace.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 3. Peer explicitly clearing the file to '' is also protected against delayed hydration A.
+		const hostClearedByPeer = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-1',
+					path: '/p/doc.md',
+					content: '',
+					contentEvicted: false,
+					lastModified: 2500,
+					scrollTop: 0,
+				},
+			],
+		});
+		const mergedClearRace = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(hydratedFullIncoming, hostClearedByPeer),
+			hostClearedByPeer,
+			keepHostFileTabBaseline(projected, hostClearedByPeer, hydratedFullIncoming)
+		);
+		expect(mergedClearRace.filePreviewTabs[0].content).toBe('');
+		expect(mergedClearRace.filePreviewTabs[0].contentEvicted).toBe(false);
+
+		// 4. Both-projected save still preserves host B and merges non-content edits (scrollTop).
+		const stillProjectedIncoming: StoredSession = {
+			...projected,
+			filePreviewTabs: [{ ...projected.filePreviewTabs[0], scrollTop: 77 }],
+		};
+		const mergedBothProjected = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(stillProjectedIncoming, hostUpdatedByPeer),
+			hostUpdatedByPeer,
+			keepHostFileTabBaseline(projected, hostUpdatedByPeer, stillProjectedIncoming)
+		);
+		expect(mergedBothProjected.filePreviewTabs[0].content).toBe('content-B');
+		expect(mergedBothProjected.filePreviewTabs[0].scrollTop).toBe(77);
+		expect(mergedBothProjected.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 5. Explicit edit against an unchanged host (matching projection hash) saves cleanly.
+		const explicitEditIncoming: StoredSession = {
+			...projected,
+			filePreviewTabs: [
+				{
+					...projected.filePreviewTabs[0],
+					content: 'explicit-edit-by-user',
+					contentEvicted: false,
+				},
+			],
+		};
+		const mergedExplicitEdit = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(explicitEditIncoming, hostInitial),
+			hostInitial,
+			keepHostFileTabBaseline(projected, hostInitial, explicitEditIncoming)
+		);
+		expect(mergedExplicitEdit.filePreviewTabs[0].content).toBe('explicit-edit-by-user');
+		expect(mergedExplicitEdit.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+		// 6. Broadcast projection omits projectedContentHash so browsers never adopt a hash
+		// for newer host content they did not actually load.
+		const broadcast = projectWebSessionForBroadcast(hostUpdatedByPeer);
+		expect(broadcast.filePreviewTabs[0].content).toBe('');
+		expect(broadcast.filePreviewTabs[0].contentEvicted).toBe(true);
+		expect(broadcast.filePreviewTabs[0].projectedContentHash).toBeUndefined();
 	});
 });
 

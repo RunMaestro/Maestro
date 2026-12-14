@@ -22,6 +22,16 @@ export interface LocalGitConfigStat {
 	size: number;
 }
 
+export interface LocalGitSignatureWithRoot {
+	signature: string;
+	workTreeRoot: string | null;
+}
+
+interface WorkTreeCacheEntry {
+	expiresAt: number;
+	realRoot: string | null;
+}
+
 const NOT_A_WORK_TREE: LocalGitDirInfo = {
 	isWorkTree: false,
 	gitDir: null,
@@ -30,7 +40,7 @@ const NOT_A_WORK_TREE: LocalGitDirInfo = {
 };
 
 /** Positive-only short-TTL cache for `isLocalGitWorkTree(cwd)`. Negative results are never cached. */
-const workTreeCache = new Map<string, number>();
+const workTreeCache = new Map<string, WorkTreeCacheEntry>();
 
 /** Listeners notified whenever `invalidateLocalGitCache` is called (e.g. branch/tag caches). */
 const cacheInvalidationListeners = new Set<(cwd?: string) => void>();
@@ -50,16 +60,29 @@ function isDotGitBasename(name: string): boolean {
 	return isCaseInsensitivePlatform() ? name.toLowerCase() === '.git' : name === '.git';
 }
 
-function normalizeCachePath(p: string): string {
+export function normalizeLocalGitCachePath(p: string): string {
 	const resolved = path.resolve(p);
 	return isCaseInsensitivePlatform() ? resolved.toLowerCase() : resolved;
 }
 
-function pathsOverlap(a: string, b: string): boolean {
+export function localGitPathsOverlap(a: string, b: string): boolean {
 	if (a === b) return true;
 	const aWithSep = a.endsWith(path.sep) ? a : `${a}${path.sep}`;
 	const bWithSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
 	return a.startsWith(bWithSep) || b.startsWith(aWithSep);
+}
+
+async function canonicalizeStartDir(cwd: string): Promise<string> {
+	const resolved = path.resolve(cwd);
+	if (typeof fs.realpath !== 'function') {
+		return resolved;
+	}
+	try {
+		const real = await fs.realpath(resolved);
+		return typeof real === 'string' && real.length > 0 ? path.resolve(real) : resolved;
+	} catch {
+		return resolved;
+	}
 }
 
 function isStatDirectory(st: unknown): boolean {
@@ -114,7 +137,9 @@ export async function resolveLocalGitDir(cwd: string): Promise<LocalGitDirInfo> 
 		return NOT_A_WORK_TREE;
 	}
 
-	let dir = path.resolve(cwd);
+	// Canonicalize symlinks before walking parents so symlinked working directories
+	// resolve against their physical repository ancestors, matching git's own discovery.
+	let dir = await canonicalizeStartDir(cwd);
 	for (let depth = 0; depth < MAX_PARENT_WALK_DEPTH; depth++) {
 		// Inside a `.git` directory (e.g. `<repo>/.git` or `<repo>/.git/objects`):
 		// git considers this NOT inside a working tree.
@@ -214,11 +239,11 @@ export async function resolveLocalGitDir(cwd: string): Promise<LocalGitDirInfo> 
  */
 export async function isLocalGitWorkTree(cwd: string): Promise<boolean> {
 	if (!cwd || typeof cwd !== 'string') return false;
-	const key = normalizeCachePath(cwd);
+	const key = normalizeLocalGitCachePath(cwd);
 	const now = Date.now();
-	const cachedExpiresAt = workTreeCache.get(key);
-	if (cachedExpiresAt !== undefined) {
-		if (cachedExpiresAt > now) {
+	const cached = workTreeCache.get(key);
+	if (cached !== undefined) {
+		if (cached.expiresAt > now) {
 			return true;
 		}
 		workTreeCache.delete(key);
@@ -227,11 +252,14 @@ export async function isLocalGitWorkTree(cwd: string): Promise<boolean> {
 	try {
 		const info = await resolveLocalGitDir(cwd);
 		if (info.isWorkTree) {
-			workTreeCache.set(key, Date.now() + WORKTREE_CACHE_TTL_MS);
+			workTreeCache.set(key, {
+				expiresAt: Date.now() + WORKTREE_CACHE_TTL_MS,
+				realRoot: info.workTreeRoot ? normalizeLocalGitCachePath(info.workTreeRoot) : null,
+			});
 			if (workTreeCache.size > MAX_WORKTREE_CACHE_ENTRIES) {
 				const cutoff = Date.now();
-				for (const [k, expiresAt] of workTreeCache) {
-					if (expiresAt <= cutoff) workTreeCache.delete(k);
+				for (const [k, entry] of workTreeCache) {
+					if (entry.expiresAt <= cutoff) workTreeCache.delete(k);
 				}
 				while (workTreeCache.size > MAX_WORKTREE_CACHE_ENTRIES) {
 					const oldest = workTreeCache.keys().next().value;
@@ -249,7 +277,7 @@ export async function isLocalGitWorkTree(cwd: string): Promise<boolean> {
 }
 
 /**
- * Invalidate local git discovery caches (and registered branch/tag caches).
+ * Invalidate local git discovery caches (and registered branch/tag/log caches).
  * Call with no arguments to clear all entries, or with `cwd` to clear matching
  * and overlapping repo paths.
  */
@@ -257,9 +285,12 @@ export function invalidateLocalGitCache(cwd?: string): void {
 	if (!cwd) {
 		workTreeCache.clear();
 	} else {
-		const target = normalizeCachePath(cwd);
-		for (const key of [...workTreeCache.keys()]) {
-			if (pathsOverlap(key, target)) {
+		const target = normalizeLocalGitCachePath(cwd);
+		for (const [key, entry] of [...workTreeCache.entries()]) {
+			if (
+				localGitPathsOverlap(key, target) ||
+				(entry.realRoot !== null && localGitPathsOverlap(entry.realRoot, target))
+			) {
 				workTreeCache.delete(key);
 			}
 		}
@@ -356,17 +387,7 @@ async function statRefTreeSignature(rootDir: string, depth = 0): Promise<string>
 	return `${rootSig}(${childSigs.join(',')})`;
 }
 
-/**
- * Fast parallel `stat` signature across `HEAD`, `FETCH_HEAD`, `packed-refs`,
- * and the `refs/heads`, `refs/tags`, and `refs/remotes` directory trees
- * (including nested namespaces like `refs/heads/feature/*`, covering both
- * `gitDir` and `commonDir` for linked worktrees).
- *
- * Returns `null` when `cwd` is not a local git worktree or no metadata can be
- * stat'd, signaling callers to bypass cross-call ref caching.
- */
-export async function statLocalGitRefsSignature(cwd: string): Promise<string | null> {
-	const info = await resolveLocalGitDir(cwd);
+async function statLocalGitRefsSignatureForInfo(info: LocalGitDirInfo): Promise<string | null> {
 	if (!info.isWorkTree || !info.gitDir || !info.commonDir) {
 		return null;
 	}
@@ -408,6 +429,119 @@ export async function statLocalGitRefsSignature(cwd: string): Promise<string | n
 
 	if (!foundAny) return null;
 	return `${info.gitDir}|${info.commonDir}|${parts.join('|')}`;
+}
+
+/**
+ * Fast parallel `stat` signature across `HEAD`, `FETCH_HEAD`, `packed-refs`,
+ * and the `refs/heads`, `refs/tags`, and `refs/remotes` directory trees,
+ * returning both the signature and canonical `workTreeRoot`.
+ */
+export async function statLocalGitRefsSignatureWithRoot(
+	cwd: string
+): Promise<LocalGitSignatureWithRoot | null> {
+	const info = await resolveLocalGitDir(cwd);
+	const signature = await statLocalGitRefsSignatureForInfo(info);
+	if (signature === null) return null;
+	return { signature, workTreeRoot: info.workTreeRoot };
+}
+
+/**
+ * Fast parallel `stat` signature across `HEAD`, `FETCH_HEAD`, `packed-refs`,
+ * and the `refs/heads`, `refs/tags`, and `refs/remotes` directory trees
+ * (including nested namespaces like `refs/heads/feature/*`, covering both
+ * `gitDir` and `commonDir` for linked worktrees).
+ *
+ * Returns `null` when `cwd` is not a local git worktree or no metadata can be
+ * stat'd, signaling callers to bypass cross-call ref caching.
+ */
+export async function statLocalGitRefsSignature(cwd: string): Promise<string | null> {
+	const info = await resolveLocalGitDir(cwd);
+	return statLocalGitRefsSignatureForInfo(info);
+}
+
+async function safeReadTrimmedFile(target: string): Promise<string | null> {
+	if (typeof fs.readFile !== 'function') return null;
+	try {
+		const raw = await fs.readFile(target, 'utf-8');
+		return typeof raw === 'string' ? raw.trim() : null;
+	} catch {
+		return null;
+	}
+}
+
+function isSafeRelativeRefPath(refPath: string): boolean {
+	if (!refPath || path.isAbsolute(refPath) || refPath.includes('\0') || refPath.includes('\\')) {
+		return false;
+	}
+	if (/^[a-zA-Z]:/.test(refPath)) return false;
+	const segments = refPath.split('/');
+	return segments.every((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+}
+
+/**
+ * Revalidation signature for local `git:log` caching.
+ *
+ * Combines `statLocalGitRefsSignature` with `.git/HEAD` content, the resolved
+ * symbolic HEAD target ref's commit hash + stat, and `.git/logs/HEAD` stat so
+ * commits, amends, resets, checkouts, rebases, and any ref updates invalidate
+ * immediately even within the same filesystem timestamp tick.
+ *
+ * Returns `null` for non-worktrees, un-stat'able repos, or reftable repos
+ * (`ref: refs/heads/.invalid`), signaling callers to bypass cross-call caching.
+ */
+export async function statLocalGitLogSignature(
+	cwd: string
+): Promise<LocalGitSignatureWithRoot | null> {
+	const info = await resolveLocalGitDir(cwd);
+	if (!info.isWorkTree || !info.gitDir || !info.commonDir) {
+		return null;
+	}
+
+	const headPath = path.join(info.gitDir, 'HEAD');
+	const headLogPath = path.join(info.gitDir, 'logs', 'HEAD');
+
+	const [refsSig, headContent, headLogSig] = await Promise.all([
+		statLocalGitRefsSignatureForInfo(info),
+		safeReadTrimmedFile(headPath),
+		statEntrySignature(headLogPath),
+	]);
+
+	if (refsSig === null) {
+		return null;
+	}
+
+	// Bypass cross-call log caching on reftable repositories.
+	if (headContent === 'ref: refs/heads/.invalid') {
+		return null;
+	}
+
+	let headRefPart = '-';
+	if (headContent) {
+		const symRefMatch = /^ref:\s+([^\r\n]+)$/.exec(headContent);
+		if (symRefMatch) {
+			const refRel = symRefMatch[1].trim();
+			if (isSafeRelativeRefPath(refRel)) {
+				const refBaseDir =
+					info.commonDir !== info.gitDir &&
+					(refRel.startsWith('refs/bisect/') ||
+						refRel.startsWith('refs/rewritten/') ||
+						refRel.startsWith('refs/worktree/'))
+						? info.gitDir
+						: info.commonDir;
+				const refFilePath = path.join(refBaseDir, ...refRel.split('/'));
+				const [refContent, refStat] = await Promise.all([
+					safeReadTrimmedFile(refFilePath),
+					statEntrySignature(refFilePath),
+				]);
+				headRefPart = `${refContent ?? '-'}@${refStat ?? '-'}`;
+			}
+		}
+	}
+
+	return {
+		signature: `${refsSig}|head=${headContent ?? '-'}|headRef=${headRefPart}|headLog=${headLogSig ?? '-'}`,
+		workTreeRoot: info.workTreeRoot,
+	};
 }
 
 /**

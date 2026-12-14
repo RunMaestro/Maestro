@@ -33,6 +33,10 @@ import type { Theme } from '../../../../shared/theme-types';
 
 import { createMockTheme } from '../../../helpers/mockTheme';
 import { WEB_CLIENT_MAX_BUFFERED_BYTES } from '../../../../main/web-server/services/socket-send';
+import {
+	buildSparseSessionDeltaPair,
+	mergeSessionPersistenceChanges,
+} from '../../../../shared/sessionPersistenceMerge';
 
 /**
  * Create a mock WebSocket client
@@ -1173,5 +1177,171 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(
 			service.resumeBridgeClient(service.bridgeEpoch, seqBeforeBig, undefined, false, false, true)
 		).toBeNull();
+	});
+
+	it('preserves A->B->C sparse lifecycle baseline chains without coalescing so a resuming client at state A merges cleanly to state C', () => {
+		const sparseBridge: WebClientInfo = {
+			...createMockClient('sparse-bridge'),
+			bridgeClient: true,
+			sparseLifecycle: true,
+		};
+		const fullBridge: WebClientInfo = {
+			...createMockClient('full-bridge'),
+			bridgeClient: true,
+		};
+		clients.set('sparse-bridge', sparseBridge);
+		clients.set('full-bridge', fullBridge);
+		service.noteClientConnected(sparseBridge);
+		service.noteClientConnected(fullBridge);
+
+		const stateA = {
+			id: 's1',
+			name: 'Alpha',
+			cwd: '/repo',
+			aiTabs: [{ id: 'tab-1', name: 'Tab A', starred: false }],
+		};
+		const stateB = {
+			...stateA,
+			name: 'Beta',
+			aiTabs: [{ id: 'tab-1', name: 'Tab B', starred: false }],
+		};
+		const stateC = {
+			...stateB,
+			name: 'Gamma',
+			aiTabs: [{ id: 'tab-1', name: 'Tab C', starred: true }],
+		};
+
+		const seqAtStateA = service.getBridgeSeq();
+		const deltaAB = buildSparseSessionDeltaPair(stateB, stateA)!;
+		const deltaBC = buildSparseSessionDeltaPair(stateC, stateB)!;
+		expect(deltaAB).not.toBeNull();
+		expect(deltaBC).not.toBeNull();
+
+		// Disconnect clients at state A while A->B and B->C are broadcast.
+		clients.delete('sparse-bridge');
+		clients.delete('full-bridge');
+		service.noteClientDisconnected(sparseBridge);
+		service.noteClientDisconnected(fullBridge);
+
+		service.broadcastToAll(
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [], updated: [stateB], baselines: [stateA] }],
+			},
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [
+					{
+						added: [],
+						removedIds: [],
+						updated: [deltaAB.update],
+						baselines: [deltaAB.baseline],
+					},
+				],
+			}
+		);
+		const seqAtStateB = service.getBridgeSeq();
+
+		service.broadcastToAll(
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [], updated: [stateC], baselines: [stateB] }],
+			},
+			{
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [
+					{
+						added: [],
+						removedIds: [],
+						updated: [deltaBC.update],
+						baselines: [deltaBC.baseline],
+					},
+				],
+			}
+		);
+
+		// Resuming sparse client at state A receives BOTH A->B and B->C in order.
+		const sparseResumedFromA = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			seqAtStateA,
+			undefined,
+			false,
+			false,
+			true,
+			true
+		);
+		expect(sparseResumedFromA).toHaveLength(2);
+
+		let sparseClientState: Record<string, unknown> = stateA;
+		for (const raw of sparseResumedFromA!) {
+			const payload = JSON.parse(raw).args[0] as {
+				updated: Array<Record<string, unknown>>;
+				baselines: Array<Record<string, unknown>>;
+			};
+			sparseClientState = mergeSessionPersistenceChanges(
+				payload.updated[0],
+				sparseClientState,
+				payload.baselines[0],
+				true,
+				true
+			);
+		}
+		expect(sparseClientState).toEqual(stateC);
+
+		// Resuming sparse client that already observed state B receives only B->C and merges to state C.
+		const sparseResumedFromB = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			seqAtStateB,
+			undefined,
+			false,
+			false,
+			true,
+			true
+		);
+		expect(sparseResumedFromB).toHaveLength(1);
+		const payloadBC = JSON.parse(sparseResumedFromB![0]).args[0] as {
+			updated: Array<Record<string, unknown>>;
+			baselines: Array<Record<string, unknown>>;
+		};
+		expect(
+			mergeSessionPersistenceChanges(
+				payloadBC.updated[0],
+				stateB,
+				payloadBC.baselines[0],
+				true,
+				true
+			)
+		).toEqual(stateC);
+
+		// Non-sparse bridge client at state A also keeps the intact baseline chain and merges to state C.
+		const fullResumedFromA = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			seqAtStateA,
+			undefined,
+			false,
+			false,
+			true,
+			false
+		);
+		expect(fullResumedFromA).toHaveLength(2);
+		let fullClientState: Record<string, unknown> = stateA;
+		for (const raw of fullResumedFromA!) {
+			const payload = JSON.parse(raw).args[0] as {
+				updated: Array<Record<string, unknown>>;
+				baselines: Array<Record<string, unknown>>;
+			};
+			fullClientState = mergeSessionPersistenceChanges(
+				payload.updated[0],
+				fullClientState,
+				payload.baselines[0],
+				true,
+				true
+			);
+		}
+		expect(fullClientState).toEqual(stateC);
 	});
 });

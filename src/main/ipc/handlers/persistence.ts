@@ -55,11 +55,13 @@ import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import { holdsFileTreeCache, withoutFileTreeCache } from '../../../shared/fileTreeCache';
 import { normalizeStoredClosedTabs } from '../../../shared/closedTabHistory';
 import {
+	keepHostFileTabBaseline,
 	keepHostFileTabContent,
 	keepHostTabLogs,
 	mergeDeferredSessionContent,
 	projectDesktopSession,
 	projectWebSession,
+	projectWebSessionForBroadcast,
 	readDeferredContent,
 	readDeferredFileTabContent,
 } from '../../stores/deferred-session-content';
@@ -321,14 +323,17 @@ export function broadcastSessionLifecycle(
 			(payload.baselines ?? []).map((session) => [session.id, session])
 		);
 		const baselineById = new Map(
-			(payload.baselines ?? []).map((session) => [session.id, projectWebSession(session)])
+			(payload.baselines ?? []).map((session) => [
+				session.id,
+				projectWebSessionForBroadcast(session),
+			])
 		);
 		const changedFullUpdated: StoredSession[] = [];
 		const changedFullBaselines: StoredSession[] = [];
 		const changedSparseUpdated: StoredSession[] = [];
 		const changedSparseBaselines: StoredSession[] = [];
 		for (const session of payload.updated) {
-			const next = projectWebSession(session);
+			const next = projectWebSessionForBroadcast(session);
 			const prev = baselineById.get(session.id);
 			if (prev) {
 				// Avoid a spurious `createdAt` diff if `Date.now()` ticked 1ms between
@@ -1843,7 +1848,7 @@ export function registerPersistenceHandlers(
 							? hydrateRemoteSessionLogs(baselineMap.get(prev.id), prev)
 							: baselineMap.get(prev.id);
 						const hydratedBaseline = baseBaseline
-							? keepHostFileTabContent(baseBaseline, prev)
+							? keepHostFileTabBaseline(baseBaseline, prev, baseUpdate)
 							: baseBaseline;
 						merged.push(
 							mergeSessionPersistenceChanges(
@@ -1867,9 +1872,10 @@ export function registerPersistenceHandlers(
 				}
 				for (const newSession of updateMap.values()) {
 					if (removeSet.has(newSession.id)) continue;
-					const sanitizedNew = remote
-						? (hydrateRemoteSessionLogs(newSession, undefined) ?? newSession)
-						: newSession;
+					const sanitizedNew = keepHostFileTabContent(
+						remote ? (hydrateRemoteSessionLogs(newSession, undefined) ?? newSession) : newSession,
+						undefined
+					);
 					merged.push(
 						mergeSessionPersistenceChanges(
 							mergeDeferredSessionContent(sanitizedNew, undefined),
@@ -2125,7 +2131,7 @@ export function registerPersistenceHandlers(
 					? hydrateRemoteSessionLogs(baselineMap.get(session.id), prev)
 					: baselineMap.get(session.id);
 				const hydratedBaseline = baseBaseline
-					? keepHostFileTabContent(baseBaseline, prev)
+					? keepHostFileTabBaseline(baseBaseline, prev, baseSession)
 					: baseBaseline;
 				return withoutFileTreeCache(
 					compactSessionToolOutputs(

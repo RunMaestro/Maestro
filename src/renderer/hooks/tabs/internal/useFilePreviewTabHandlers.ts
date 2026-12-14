@@ -23,6 +23,8 @@ import { useUIStore } from '../../../stores/uiStore';
 import { getOpenedMediaKind } from '../../../utils/mediaItems';
 import { recordJourney } from '../../../services/userJourney';
 import { getBasename } from '../../../../shared/formatters';
+import { MEDIA_SCHEME } from '../../../../shared/mediaTypes';
+import { isWebDesktop } from '../../../utils/runtimeContext';
 import {
 	buildReplacementNavigationHistory,
 	createUntitledFileTab,
@@ -97,6 +99,13 @@ function isProtocolOrDataUrl(content: string): boolean {
 		content.startsWith('http://') ||
 		content.startsWith('https://')
 	);
+}
+
+function withoutProjectedContentHash<T extends FilePreviewTab>(tab: T): T {
+	if (!Object.prototype.hasOwnProperty.call(tab, 'projectedContentHash')) return tab;
+	const copy = { ...tab } as T & { projectedContentHash?: string };
+	delete copy.projectedContentHash;
+	return copy;
 }
 
 function collectFileTabIdsFromPane(node: TabGroup['layout'], out: Set<string>): void {
@@ -377,14 +386,19 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 					try {
 						const persisted = await window.maestro.sessions.getFileTabContent(sessionId, tabId);
 						if (rehydrateReqIdsRef.current.get(tabId) !== reqId) return;
+						const persistedContent =
+							persisted && typeof persisted.content === 'string' ? persisted.content : '';
+						const isUnusableBrowserMediaUrl =
+							isWebDesktop() &&
+							persistedContent.trim().toLowerCase().startsWith(`${MEDIA_SCHEME}://`);
 						if (
 							persisted &&
-							typeof persisted.content === 'string' &&
-							persisted.content.length > 0 &&
+							persistedContent.length > 0 &&
+							!isUnusableBrowserMediaUrl &&
 							(!persisted.path || persisted.path === expectedPath)
 						) {
 							disk = {
-								content: persisted.content,
+								content: persistedContent,
 								lastModified: persisted.lastModified ?? Date.now(),
 							};
 						}
@@ -409,7 +423,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 							return s;
 						}
 						const hydratedTabs = mapSessionTab(s.filePreviewTabs, tabId, (tab) => ({
-							...tab,
+							...withoutProjectedContentHash(tab),
 							content: disk.content,
 							lastModified: disk.lastModified,
 							isLoading: false,
@@ -633,7 +647,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 					bumpRehydrateRequestId(existingTab.id);
 					if (activate) touchFileTabLru(existingTab.id);
 					const updatedTabsRaw = mapSessionTab(s.filePreviewTabs, existingTab.id, (tab) => ({
-						...tab,
+						...withoutProjectedContentHash(tab),
 						content: file.content,
 						contentEvicted: false,
 						loadError: undefined,
@@ -712,7 +726,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 						);
 
 						return {
-							...tab,
+							...withoutProjectedContentHash(tab),
 							path: file.path,
 							name: nameWithoutExtension,
 							extension,
@@ -908,16 +922,20 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 					editContent !== undefined || savedContent !== undefined
 						? { contentEvicted: false, loadError: undefined }
 						: {};
+				const baseTab =
+					editContent !== undefined || savedContent !== undefined
+						? withoutProjectedContentHash(tab)
+						: tab;
 				return savedContent !== undefined
 					? {
-							...tab,
+							...baseTab,
 							...clearEvicted,
 							editContent,
 							editContentPath,
 							content: savedContent,
 							lastModified: savedMtime ?? tab.lastModified,
 						}
-					: { ...tab, ...clearEvicted, editContent, editContentPath };
+					: { ...baseTab, ...clearEvicted, editContent, editContentPath };
 			});
 		},
 		[bumpRehydrateRequestId]
@@ -1019,7 +1037,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 						return s;
 					}
 					const reloadedTabs = mapSessionTab(s.filePreviewTabs, tabId, (tab) => ({
-						...tab,
+						...withoutProjectedContentHash(tab),
 						content: disk.content,
 						lastModified: disk.lastModified,
 						editContent: undefined,
@@ -1148,7 +1166,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 								return s;
 							}
 							const refreshedTabs = mapSessionTab(s.filePreviewTabs, tabId, (tab) => ({
-								...tab,
+								...withoutProjectedContentHash(tab),
 								content,
 								lastModified: currentMtime,
 								contentEvicted: false,
@@ -1272,7 +1290,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 							return s;
 						}
 						const navigatedTabs = mapSessionTab(s.filePreviewTabs, currentTab.id, (tab) => ({
-							...tab,
+							...withoutProjectedContentHash(tab),
 							path: historyEntry.path,
 							name: historyEntry.name,
 							content,

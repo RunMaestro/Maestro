@@ -7,9 +7,17 @@ import { once } from 'node:events';
 import WebSocket from 'ws';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { WebServer } from '../../../main/web-server/WebServer';
-import { getSharedCompressedCacheStats } from '../../../main/web-server/asset-compression';
+import {
+	clearSharedCompressedCache,
+	getSharedCompressedCacheStats,
+} from '../../../main/web-server/asset-compression';
 import { registerSessionCallbacks } from '../../../main/web-server/callbacks/sessionCallbacks';
-import { getStaticRouteCacheStats } from '../../../main/web-server/routes/staticRoutes';
+import {
+	clearStaticRouteCaches,
+	getStaticRouteCacheStats,
+} from '../../../main/web-server/routes/staticRoutes';
+import { deferStoreWrites } from '../../../main/stores/deferred-writes';
+import * as cliActivity from '../../../shared/cli-activity';
 import { MEDIA_PATH_PARAM_MAX_LENGTH } from '../../../main/web-server/routes/mediaRoutes';
 import {
 	WebUserStore,
@@ -605,5 +613,223 @@ describe('WebServer Perf Round 4: compression, fast ETag 304, and cache cleanup 
 			ogImageEntries: 0,
 			indexTemplateEntries: 0,
 		});
+	});
+
+	it('advances /api/sessions ETag on deferred store set() writes without onDidChange', async () => {
+		const initialSessions = [
+			{
+				id: 'deferred-1',
+				name: 'Deferred Session 1',
+				toolType: 'claude-code',
+				state: 'idle',
+				inputMode: 'ai',
+				cwd: '/workspace/deferred-1',
+				aiTabs: [{ id: 'tab-1', state: 'idle', logs: [] }],
+				activeTabId: 'tab-1',
+			},
+		];
+		const storeFile = path.join(tempRoot, 'maestro-sessions.json');
+		writeFileSync(storeFile, JSON.stringify({ sessions: initialSessions }), 'utf8');
+		const backingStore = {
+			path: storeFile,
+			store: { sessions: initialSessions },
+			get: vi.fn((key: string, fallback?: unknown) =>
+				key === 'sessions' ? initialSessions : fallback
+			),
+			set: vi.fn(),
+			delete: vi.fn(),
+			clear: vi.fn(),
+			has: vi.fn(() => true),
+			// Intentionally never called when deferStoreWrites patches set/delete/clear.
+			onDidChange: vi.fn(() => () => {}),
+		};
+		const deferred = deferStoreWrites(backingStore as never, 'sessions', {
+			sessions: initialSessions,
+		});
+		const groupsStore = {
+			get: vi.fn(() => []),
+			onDidChange: vi.fn(() => () => {}),
+		};
+
+		const users = new WebUserStore(path.join(isolated.directory, 'web-users.json'));
+		setWebUserStoreForTests(users);
+		const server = new WebServer(0);
+		registerSessionCallbacks(server, {
+			sessionsStore: deferred.store as never,
+			groupsStore: groupsStore as never,
+			getProcessManager: () => null,
+		});
+
+		try {
+			const started = await server.start();
+			const fastify = server.getServer();
+			const token = started.token;
+
+			const res1 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+			});
+			expect(res1.statusCode).toBe(200);
+			const etag1 = String(res1.headers.etag);
+			expect(JSON.parse(res1.body).count).toBe(1);
+
+			// Unchanged poll returns 304.
+			const res304 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'if-none-match': etag1 },
+			});
+			expect(res304.statusCode).toBe(304);
+
+			// Mutate through the deferred store's patched set(): conf onDidChange does NOT fire,
+			// yet the revision / ETag must advance immediately so clients receive 200 (never stale 304).
+			deferred.store.set('sessions', [
+				...initialSessions,
+				{
+					...initialSessions[0],
+					id: 'deferred-2',
+					name: 'Deferred Session 2',
+					aiTabs: [{ id: 'tab-2', state: 'idle', logs: [] }],
+					activeTabId: 'tab-2',
+				},
+			] as never);
+
+			const res2 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'if-none-match': etag1 },
+			});
+			expect(res2.statusCode).toBe(200);
+			const etag2 = String(res2.headers.etag);
+			expect(etag2).not.toBe(etag1);
+			expect(JSON.parse(res2.body).count).toBe(2);
+
+			const res3 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'if-none-match': etag2 },
+			});
+			expect(res3.statusCode).toBe(304);
+		} finally {
+			deferred.flushSync();
+			await server.stop();
+			await users.flush();
+			setWebUserStoreForTests(null);
+		}
+	});
+
+	it('captures CLI busy state and ETag atomically so a mid-request CLI change never tags idle body with busy ETag', async () => {
+		const storedSessions = [
+			{
+				id: 's-cli',
+				name: 'CLI Agent',
+				toolType: 'claude-code',
+				state: 'idle',
+				inputMode: 'ai',
+				cwd: '/workspace/cli',
+				aiTabs: [{ id: 't-cli', state: 'idle', logs: [] }],
+				activeTabId: 't-cli',
+			},
+		];
+		const sessionsStore = {
+			get: vi.fn(() => storedSessions),
+			onDidChange: vi.fn(() => () => {}),
+		};
+		const groupsStore = {
+			get: vi.fn(() => []),
+			onDidChange: vi.fn(() => () => {}),
+		};
+
+		let cliBusy = false;
+		vi.spyOn(cliActivity, 'getCliBusyFingerprint').mockImplementation(() =>
+			cliBusy ? 's-cli' : '0'
+		);
+		vi.spyOn(cliActivity, 'getSessionIdsBusyWithCli').mockImplementation(() => {
+			// Return idle for this snapshot, then flip CLI busy immediately after reading
+			// (simulating an external CLI process writing cli-activity.json right after body capture).
+			const observed = cliBusy ? new Set(['s-cli']) : new Set<string>();
+			cliBusy = true;
+			return observed;
+		});
+
+		const users = new WebUserStore(path.join(isolated.directory, 'web-users.json'));
+		setWebUserStoreForTests(users);
+		const server = new WebServer(0);
+		registerSessionCallbacks(server, {
+			sessionsStore: sessionsStore as never,
+			groupsStore: groupsStore as never,
+			getProcessManager: () => null,
+		});
+
+		try {
+			const started = await server.start();
+			const fastify = server.getServer();
+			const token = started.token;
+
+			const res1 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+			});
+			expect(res1.statusCode).toBe(200);
+			const body1 = JSON.parse(res1.body);
+			expect(body1.sessions[0].state).toBe('idle');
+			const etag1 = String(res1.headers.etag);
+
+			// Because etag1 came from the same idle observation as body1 (not the post-read busy state),
+			// the very next poll sees cliBusy=true and returns 200 with state='busy', never a stuck 304.
+			const res2 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'if-none-match': etag1 },
+			});
+			expect(res2.statusCode).toBe(200);
+			const body2 = JSON.parse(res2.body);
+			expect(body2.sessions[0].state).toBe('busy');
+			expect(String(res2.headers.etag)).not.toBe(etag1);
+		} finally {
+			await server.stop();
+			await users.flush();
+			setWebUserStoreForTests(null);
+		}
+	});
+
+	it('clears shared compression and static route caches when stop() is called on a server that was never started', async () => {
+		clearSharedCompressedCache();
+		clearStaticRouteCaches();
+		const startedServer = new WebServer(0);
+		const neverStartedServer = new WebServer(0);
+		const users = new WebUserStore(path.join(isolated.directory, 'web-users.json'));
+		setWebUserStoreForTests(users);
+
+		try {
+			const started = await startedServer.start();
+			const fastify = startedServer.getServer();
+			const token = started.token;
+
+			await fastify.inject({
+				method: 'GET',
+				url: `/${token}/desktop/`,
+			});
+			await fastify.inject({
+				method: 'GET',
+				url: `/${token}/desktop/assets/main-AbCd1234.js`,
+				headers: { 'accept-encoding': 'br' },
+			});
+			expect(getStaticRouteCacheStats().indexTemplateEntries).toBeGreaterThan(0);
+			expect(getSharedCompressedCacheStats().entries).toBeGreaterThan(0);
+
+			// Stopping a server that was never started must still clear both shared caches.
+			await neverStartedServer.stop();
+			expect(getStaticRouteCacheStats()).toMatchObject({
+				fileEntries: 0,
+				ogImageEntries: 0,
+				indexTemplateEntries: 0,
+			});
+			expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });
+		} finally {
+			await startedServer.stop();
+			await users.flush();
+			setWebUserStoreForTests(null);
+		}
 	});
 });

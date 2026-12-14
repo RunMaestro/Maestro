@@ -1,4 +1,4 @@
-import { execFileNoThrow, execFileBufferNoThrow } from '../../../utils/execFile';
+import { execFileNoThrow, execFileBufferNoThrow, type ExecResult } from '../../../utils/execFile';
 import {
 	execGit,
 	execGitReadOnly,
@@ -9,7 +9,11 @@ import {
 import {
 	invalidateLocalGitCache,
 	isLocalGitWorkTree,
+	localGitPathsOverlap,
+	normalizeLocalGitCachePath,
+	onLocalGitCacheInvalidate,
 	statLocalGitConfig,
+	statLocalGitLogSignature,
 	type LocalGitConfigStat,
 } from '../../../utils/git-local';
 import { logger } from '../../../utils/logger';
@@ -121,6 +125,104 @@ export function invalidateGitRemoteCache(
 	}
 }
 
+interface GitLogEntry {
+	hash: string;
+	shortHash: string;
+	author: string;
+	date: string;
+	refs: string[];
+	subject: string;
+	additions: number;
+	deletions: number;
+}
+
+interface CachedLocalGitLogEntry {
+	entries: GitLogEntry[];
+	signature: string;
+	workTreeRoot: string | null;
+	expiresAt: number;
+}
+
+const LOCAL_LOG_CACHE_TTL_MS = 15_000;
+const MAX_LOCAL_LOG_CACHE_ENTRIES = 128;
+const localGitLogCache = new Map<string, CachedLocalGitLogEntry>();
+
+function localGitLogCacheKey(cwd: string, args: readonly string[]): string {
+	return `${normalizeLocalGitCachePath(cwd)}\0${args.join('\0')}`;
+}
+
+function cloneGitLogEntries(entries: readonly GitLogEntry[]): GitLogEntry[] {
+	return entries.map((entry) => ({
+		...entry,
+		refs: [...entry.refs],
+	}));
+}
+
+function pruneLocalGitLogCache(): void {
+	if (localGitLogCache.size <= MAX_LOCAL_LOG_CACHE_ENTRIES) return;
+	const now = Date.now();
+	for (const [k, entry] of localGitLogCache) {
+		if (entry.expiresAt <= now) localGitLogCache.delete(k);
+	}
+	while (localGitLogCache.size > MAX_LOCAL_LOG_CACHE_ENTRIES) {
+		const oldest = localGitLogCache.keys().next().value;
+		if (oldest === undefined) break;
+		localGitLogCache.delete(oldest);
+	}
+}
+
+/** Clear local `git:log` HEAD+refs-revalidated LRU cache. */
+export function invalidateLocalGitLogCache(cwd?: string): void {
+	if (!cwd) {
+		localGitLogCache.clear();
+		return;
+	}
+	const target = normalizeLocalGitCachePath(cwd);
+	for (const [key, entry] of [...localGitLogCache.entries()]) {
+		const sepIdx = key.indexOf('\0');
+		const entryCwd = sepIdx >= 0 ? key.slice(0, sepIdx) : key;
+		if (
+			localGitPathsOverlap(entryCwd, target) ||
+			(entry.workTreeRoot !== null && localGitPathsOverlap(entry.workTreeRoot, target))
+		) {
+			localGitLogCache.delete(key);
+		}
+	}
+}
+
+onLocalGitCacheInvalidate((cwd) => {
+	invalidateLocalGitLogCache(cwd);
+});
+
+interface InFlightLocalStatus {
+	promise: Promise<ExecResult>;
+	hasBranchHeader: boolean;
+}
+
+/**
+ * In-flight coalescing map for live local `git status` queries keyed by normalized `cwd`.
+ * Entries are deleted as soon as the underlying git process settles, so working-tree
+ * status is never cached across calls or served stale.
+ */
+const inFlightLocalStatus = new Map<string, InFlightLocalStatus>();
+
+function trackInFlightLocalStatus(
+	key: string,
+	promise: Promise<ExecResult>,
+	hasBranchHeader: boolean
+): void {
+	if (inFlightLocalStatus.has(key)) return;
+	const entry: InFlightLocalStatus = { promise, hasBranchHeader };
+	inFlightLocalStatus.set(key, entry);
+	promise
+		.finally(() => {
+			if (inFlightLocalStatus.get(key) === entry) {
+				inFlightLocalStatus.delete(key);
+			}
+		})
+		.catch(() => {});
+}
+
 /**
  * Parse `git status --porcelain=v1 -b` output into branch, ahead/behind counts,
  * and the plain porcelain status body (without the `## ` header line).
@@ -206,6 +308,26 @@ export function registerReadHandlers(): void {
 	// --- FIX: Always pass cwd as remoteCwd for remote git operations ---
 	registerGitHandler('status', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
 		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
+		if (!sshRemote) {
+			const key = normalizeLocalGitCachePath(cwd);
+			const existing = inFlightLocalStatus.get(key);
+			if (existing) {
+				const result = await existing.promise;
+				if (existing.hasBranchHeader && result.exitCode === 0) {
+					const { statusStdout } = parseGitStatusPorcelainV1Branch(result.stdout);
+					return readOnlyGitReply({ ...result, stdout: statusStdout });
+				}
+				return readOnlyGitReply(result);
+			}
+			const statusPromise = execGitReadOnly(
+				['status', '--porcelain'],
+				cwd,
+				sshRemote,
+				effectiveRemoteCwd
+			);
+			trackInFlightLocalStatus(key, statusPromise, false);
+			return readOnlyGitReply(await statusPromise);
+		}
 		const result = await execGitReadOnly(
 			['status', '--porcelain'],
 			cwd,
@@ -247,12 +369,16 @@ export function registerReadHandlers(): void {
 					req.sshRemoteId,
 					req.remoteCwd
 				);
-				const result = await execGitReadOnly(
+				const statusPromise = execGitReadOnly(
 					['status', '--porcelain=v1', '-b', '--no-ahead-behind'],
 					req.cwd,
 					sshRemote,
 					effectiveRemoteCwd
 				);
+				if (!sshRemote) {
+					trackInFlightLocalStatus(normalizeLocalGitCachePath(req.cwd), statusPromise, true);
+				}
+				const result = await statusPromise;
 				if (isGitTimeout(result)) {
 					resultsByKey.set(key, { fileCount: 0, timedOut: true });
 					return;
@@ -384,6 +510,7 @@ export function registerReadHandlers(): void {
 			// `git status --porcelain=v1 -b` spawn extracts branch, ahead/behind, and
 			// porcelain status lines.
 			const statusPromise = execGitReadOnly(['status', '--porcelain=v1', '-b'], cwd);
+			trackInFlightLocalStatus(normalizeLocalGitCachePath(cwd), statusPromise, true);
 			const remotePromise = hasFreshRemote
 				? null
 				: execGitReadOnly(['remote', 'get-url', 'origin'], cwd);
@@ -464,15 +591,41 @@ export function registerReadHandlers(): void {
 				args.push('--all', `--grep=${options.search}`, '-i');
 			}
 
-			const result = await execGit(args, cwd, sshRemote, effectiveRemoteCwd);
+			const cacheKey = !sshRemote ? localGitLogCacheKey(cwd, args) : null;
+			let preCallSignature: string | null = null;
+			let preCallWorkTreeRoot: string | null = null;
+			if (cacheKey) {
+				const sigInfo = await statLocalGitLogSignature(cwd);
+				preCallSignature = sigInfo?.signature ?? null;
+				preCallWorkTreeRoot = sigInfo?.workTreeRoot
+					? normalizeLocalGitCachePath(sigInfo.workTreeRoot)
+					: null;
+				const cached = localGitLogCache.get(cacheKey);
+				if (
+					cached &&
+					preCallSignature !== null &&
+					cached.expiresAt > Date.now() &&
+					cached.signature === preCallSignature
+				) {
+					localGitLogCache.delete(cacheKey);
+					localGitLogCache.set(cacheKey, cached);
+					return { entries: cloneGitLogEntries(cached.entries), error: null };
+				}
+				if (cached) {
+					localGitLogCache.delete(cacheKey);
+				}
+			}
+
+			const result = await execGitReadOnly(args, cwd, sshRemote, effectiveRemoteCwd);
 
 			if (result.exitCode !== 0) {
+				if (cacheKey) localGitLogCache.delete(cacheKey);
 				return { entries: [], error: result.stderr };
 			}
 
 			// Split by COMMIT_START marker and parse each commit
 			const commits = result.stdout.split('COMMIT_START').filter((c) => c.trim());
-			const entries = commits.map((commitBlock) => {
+			const entries: GitLogEntry[] = commits.map((commitBlock) => {
 				const lines = commitBlock.split('\n').filter((l) => l.trim());
 				const mainLine = lines[0];
 				const [hash, author, date, refs, ...subjectParts] = mainLine.split('|');
@@ -500,7 +653,18 @@ export function registerReadHandlers(): void {
 				};
 			});
 
-			return { entries, error: null };
+			if (cacheKey && preCallSignature !== null) {
+				localGitLogCache.delete(cacheKey);
+				localGitLogCache.set(cacheKey, {
+					entries,
+					signature: preCallSignature,
+					workTreeRoot: preCallWorkTreeRoot,
+					expiresAt: Date.now() + LOCAL_LOG_CACHE_TTL_MS,
+				});
+				pruneLocalGitLogCache();
+			}
+
+			return { entries: cloneGitLogEntries(entries), error: null };
 		}
 	);
 

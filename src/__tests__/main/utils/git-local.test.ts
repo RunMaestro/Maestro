@@ -8,6 +8,7 @@ import {
 	readLocalGitBranch,
 	resolveLocalGitDir,
 	statLocalGitConfig,
+	statLocalGitLogSignature,
 	statLocalGitRefsSignature,
 } from '../../../main/utils/git-local';
 
@@ -28,7 +29,7 @@ describe('git-local', () => {
 
 	beforeEach(() => {
 		invalidateLocalGitCache();
-		tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-git-local-')));
+		tempRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-git-local-')));
 	});
 
 	afterEach(() => {
@@ -183,6 +184,54 @@ describe('git-local', () => {
 			await expect(resolveLocalGitDir(rootDir)).resolves.toBeDefined();
 		});
 
+		it('resolves symlinked working directories via their physical repository ancestors', async () => {
+			const repoDir = path.join(tempRoot, 'physical-repo');
+			const nestedDir = path.join(repoDir, 'packages', 'app');
+			const dotGitDir = path.join(repoDir, '.git');
+			fs.mkdirSync(nestedDir, { recursive: true });
+			createGitDir(dotGitDir, 'ref: refs/heads/feat/symlink\n');
+
+			const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+			const aliasDir = path.join(tempRoot, 'symlink-to-app');
+			fs.symlinkSync(nestedDir, aliasDir, linkType);
+
+			// Resolving through the symlink walks the physical parents and finds `.git`.
+			const info = await resolveLocalGitDir(aliasDir);
+			expect(info).toEqual({
+				isWorkTree: true,
+				gitDir: dotGitDir,
+				commonDir: dotGitDir,
+				workTreeRoot: repoDir,
+			});
+			expect(await isLocalGitWorkTree(aliasDir)).toBe(true);
+			expect(await readLocalGitBranch(aliasDir)).toBe('feat/symlink');
+
+			const cfg = await statLocalGitConfig(aliasDir);
+			expect(cfg).not.toBeNull();
+			expect(cfg!.configPath).toBe(path.join(dotGitDir, 'config'));
+
+			// Signatures match between the symlink alias and the physical repo path.
+			expect(await statLocalGitRefsSignature(aliasDir)).toBe(
+				await statLocalGitRefsSignature(repoDir)
+			);
+			expect(await statLocalGitLogSignature(aliasDir)).toEqual(
+				await statLocalGitLogSignature(repoDir)
+			);
+
+			// Invalidating the physical repo path clears the cached symlink worktree entry.
+			fs.rmSync(dotGitDir, { recursive: true, force: true });
+			expect(await isLocalGitWorkTree(aliasDir)).toBe(true);
+			invalidateLocalGitCache(repoDir);
+			expect(await isLocalGitWorkTree(aliasDir)).toBe(false);
+
+			// Recreate `.git` and verify a symlink pointing directly into `.git` is NOT a worktree.
+			createGitDir(dotGitDir, 'ref: refs/heads/main\n');
+			const dotGitAlias = path.join(tempRoot, 'symlink-to-dotgit');
+			fs.symlinkSync(dotGitDir, dotGitAlias, linkType);
+			expect((await resolveLocalGitDir(dotGitAlias)).isWorkTree).toBe(false);
+			expect(await isLocalGitWorkTree(dotGitAlias)).toBe(false);
+		});
+
 		it('caches positive results for 5s, never caches false, and respects invalidation', async () => {
 			vi.useFakeTimers();
 			vi.setSystemTime(new Date('2026-12-14T12:00:00Z'));
@@ -321,6 +370,38 @@ describe('git-local', () => {
 			fs.writeFileSync(path.join(mainGitDir, 'packed-refs'), '# packed\n', 'utf-8');
 			const sigAfter = await statLocalGitRefsSignature(wtDir);
 			expect(sigAfter).not.toBe(sigBefore);
+		});
+
+		it('statLocalGitLogSignature invalidates on loose ref commit SHA updates, HEAD switches, and bypasses reftable', async () => {
+			const repoDir = path.join(tempRoot, 'log-sig-repo');
+			const gitDir = path.join(repoDir, '.git');
+			const mainRefPath = path.join(gitDir, 'refs', 'heads', 'main');
+			createGitDir(gitDir, 'ref: refs/heads/main\n');
+			fs.writeFileSync(mainRefPath, '1111111111111111111111111111111111111111\n', 'utf-8');
+
+			const sig1 = await statLocalGitLogSignature(repoDir);
+			expect(sig1).not.toBeNull();
+			expect(sig1!.workTreeRoot).toBe(repoDir);
+
+			// Same-size overwrite of refs/heads/main (simulates commit/amend/reset in same tick)
+			fs.writeFileSync(mainRefPath, '2222222222222222222222222222222222222222\n', 'utf-8');
+			const sig2 = await statLocalGitLogSignature(repoDir);
+			expect(sig2).not.toBeNull();
+			expect(sig2!.signature).not.toBe(sig1!.signature);
+
+			// Detached HEAD commit hash change
+			fs.writeFileSync(
+				path.join(gitDir, 'HEAD'),
+				'3333333333333333333333333333333333333333\n',
+				'utf-8'
+			);
+			const sig3 = await statLocalGitLogSignature(repoDir);
+			expect(sig3).not.toBeNull();
+			expect(sig3!.signature).not.toBe(sig2!.signature);
+
+			// Reftable sentinel bypasses cross-call log caching
+			fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/.invalid\n', 'utf-8');
+			expect(await statLocalGitLogSignature(repoDir)).toBeNull();
 		});
 	});
 });

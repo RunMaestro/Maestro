@@ -28,13 +28,25 @@ import { WEB_LOGIN_PATHS } from '../../../../shared/webLogin';
 // Web Login. The policy itself is exercised in its own suite; here it is a
 // switch, so every pre-existing test keeps running with the gate off and the
 // gate tests below can turn it on without a users store or an Encore flag.
-const { webLogin } = vi.hoisted(() => ({
+const { webLogin, fsHooks } = vi.hoisted(() => ({
 	webLogin: {
 		required: false,
 		cli: false,
 		user: undefined as { id: string; username: string; displayName: string } | undefined,
 	},
+	fsHooks: {
+		readFile: null as ((targetPath: unknown, ...rest: unknown[]) => unknown) | null,
+	},
 }));
+
+vi.mock('fs/promises', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs/promises')>();
+	return {
+		...actual,
+		readFile: (...args: Parameters<typeof actual.readFile>) =>
+			fsHooks.readFile ? fsHooks.readFile(...args) : actual.readFile(...args),
+	};
+});
 
 vi.mock('../../../../main/web-server/auth/web-login-policy', () => ({
 	resolveWebRequestAuth: () => ({
@@ -641,6 +653,87 @@ describe('StaticRoutes', () => {
 				});
 			} finally {
 				await server?.close();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		});
+
+		it('does not repopulate static route caches when in-flight async reads settle after clearStaticRouteCaches', async () => {
+			clearStaticRouteCaches();
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-static-inflight-'));
+			const indexPath = path.join(tempRoot, 'index.html');
+			const ogPath = path.join(tempRoot, 'og-image.png');
+			const htmlBody =
+				'<!doctype html><html><head><title>Maestro</title></head><body>ok</body></html>';
+			const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+			writeFileSync(indexPath, htmlBody, 'utf8');
+			writeFileSync(ogPath, pngBytes);
+
+			let releaseIndexRead!: () => void;
+			let indexReadStarted!: () => void;
+			const indexReadStartedPromise = new Promise<void>((resolve) => {
+				indexReadStarted = resolve;
+			});
+			let releaseOgRead!: () => void;
+			let ogReadStarted!: () => void;
+			const ogReadStartedPromise = new Promise<void>((resolve) => {
+				ogReadStarted = resolve;
+			});
+
+			fsHooks.readFile = (targetPath: unknown) => {
+				if (targetPath === indexPath) {
+					indexReadStarted();
+					return new Promise<string>((resolve) => {
+						releaseIndexRead = () => resolve(htmlBody);
+					});
+				}
+				if (targetPath === ogPath) {
+					ogReadStarted();
+					return new Promise<Buffer>((resolve) => {
+						releaseOgRead = () => resolve(pngBytes);
+					});
+				}
+				throw new Error(`Unexpected readFile path: ${String(targetPath)}`);
+			};
+
+			try {
+				const routes = new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken);
+				const fastify = createMockFastify();
+				routes.registerRoutes(fastify as any);
+
+				const indexReply = createMockReply();
+				const ogReply = createMockReply();
+				const pendingIndex = fastify.getRoute('GET', `/${securityToken}`)!.handler({}, indexReply);
+				const pendingOg = fastify.getRoute('GET', '/og.png')!.handler({}, ogReply);
+
+				await Promise.all([indexReadStartedPromise, ogReadStartedPromise]);
+
+				// Clear caches while both async reads are still in flight (simulating WebServer.stop()).
+				clearStaticRouteCaches();
+
+				releaseIndexRead();
+				releaseOgRead();
+				await Promise.all([pendingIndex, pendingOg]);
+
+				// Both in-flight requests still complete normally, without repopulating the cleared caches.
+				expect(indexReply.type).toHaveBeenCalledWith('text/html');
+				expect(ogReply.type).toHaveBeenCalledWith('image/png');
+				expect(getStaticRouteCacheStats()).toEqual({
+					fileEntries: 0,
+					fileBytes: 0,
+					ogImageEntries: 0,
+					ogImageBytes: 0,
+					indexTemplateEntries: 0,
+					indexTemplateBytes: 0,
+				});
+
+				// Subsequent requests after clear repopulate caches normally.
+				fsHooks.readFile = null;
+				const freshReply = createMockReply();
+				await fastify.getRoute('GET', `/${securityToken}`)!.handler({}, freshReply);
+				expect(getStaticRouteCacheStats().indexTemplateEntries).toBe(1);
+			} finally {
+				fsHooks.readFile = null;
+				clearStaticRouteCaches();
 				rmSync(tempRoot, { recursive: true, force: true });
 			}
 		});

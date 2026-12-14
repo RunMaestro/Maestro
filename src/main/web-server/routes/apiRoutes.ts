@@ -15,14 +15,65 @@
 
 import { createHash } from 'node:crypto';
 import { FastifyInstance } from 'fastify';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { HistoryEntry } from '../../../shared/types';
 import { logger } from '../../utils/logger';
 import { enrichSessionWithLiveInfo } from '../handlers/messageHandlers/shared';
 import type { InterruptTurnResult } from '../../../shared/turnInterrupt';
 import type { Theme, SessionData, SessionDetail, LiveSessionInfo, RateLimitConfig } from '../types';
 
+function normalizeForCanonicalJson(value: unknown, ancestors = new Set<object>()): unknown {
+	if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+	if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return null;
+	if (typeof value === 'bigint') return value.toString();
+	if (typeof value !== 'object') return null;
+
+	if (ancestors.has(value)) return '[Circular]';
+	const maybeToJson = (value as { toJSON?: unknown }).toJSON;
+	if (typeof maybeToJson === 'function') {
+		ancestors.add(value);
+		try {
+			return normalizeForCanonicalJson(maybeToJson.call(value), ancestors);
+		} finally {
+			ancestors.delete(value);
+		}
+	}
+
+	ancestors.add(value);
+	try {
+		if (Array.isArray(value)) {
+			const out: unknown[] = new Array(value.length);
+			for (let i = 0; i < value.length; i++) {
+				const el = value[i];
+				out[i] =
+					el === undefined || typeof el === 'function' || typeof el === 'symbol'
+						? null
+						: normalizeForCanonicalJson(el, ancestors);
+			}
+			return out;
+		}
+		const out: Record<string, unknown> = {};
+		for (const key of Object.keys(value)) {
+			const member = (value as Record<string, unknown>)[key];
+			if (member === undefined || typeof member === 'function' || typeof member === 'symbol') {
+				continue;
+			}
+			out[key] = normalizeForCanonicalJson(member, ancestors);
+		}
+		return out;
+	} finally {
+		ancestors.delete(value);
+	}
+}
+
 function computeFastWeakEtag(payload: unknown): string {
-	const serialized = JSON.stringify(payload) ?? 'null';
+	let serialized: string;
+	try {
+		serialized = canonicalJson(payload);
+	} catch {
+		serialized = canonicalJson(normalizeForCanonicalJson(payload));
+	}
 	const digest = createHash('sha256').update(serialized).digest('base64url').slice(0, 16);
 	return `W/"${digest}"`;
 }
@@ -100,6 +151,12 @@ export interface ApiRouteCallbacks {
 	 * to short-circuit to `304 Not Modified` before invoking `getSessions()`.
 	 */
 	getSessionsRevision?: () => string | null;
+	/**
+	 * Optional atomic snapshot callback returning both the session list and its
+	 * matching revision token from a single observation so body and ETag always
+	 * come from the same CLI-activity / store / process state.
+	 */
+	getSessionsWithRevision?: () => { sessions: SessionData[]; revision: string | null };
 }
 
 /**
@@ -158,7 +215,16 @@ export class ApiRoutes {
 					}
 				}
 
-				const sessions = this.callbacks.getSessions ? this.callbacks.getSessions() : [];
+				let sessions: SessionData[];
+				let snapshotRevision: string | null = null;
+				if (this.callbacks.getSessionsWithRevision) {
+					const snapshot = this.callbacks.getSessionsWithRevision();
+					sessions = snapshot.sessions;
+					snapshotRevision = snapshot.revision;
+				} else {
+					sessions = this.callbacks.getSessions ? this.callbacks.getSessions() : [];
+					snapshotRevision = preRevision;
+				}
 
 				// Enrich all sessions with live info if available
 				const sessionData = sessions.map((s) =>
@@ -170,10 +236,14 @@ export class ApiRoutes {
 				);
 
 				if (canSetHeaders) {
-					const postRevision = this.callbacks.getSessionsRevision?.() ?? null;
-					const etag = postRevision ? `W/"${postRevision}"` : computeFastWeakEtag(sessionData);
+					const etag = snapshotRevision
+						? `W/"${snapshotRevision}"`
+						: computeFastWeakEtag(sessionData);
 					setConditionalHeaders(reply, etag);
-					if (!preRevision && matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+					if (
+						(!preRevision || snapshotRevision !== preRevision) &&
+						matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)
+					) {
 						return reply.code(304).send();
 					}
 				}

@@ -144,6 +144,7 @@ import { logger } from '../../utils/logger';
 import { useEventListener } from '../../hooks/utils/useEventListener';
 import { HEADING_PALETTE_EVENT } from '../../services/headingPalette';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { DEFAULT_LINES_PER_PAGE } from './textFast/pagination';
 import { ContextMenu, ContextMenuItem } from '../ui/ContextMenu';
 
 /**
@@ -153,6 +154,32 @@ import { ContextMenu, ContextMenuItem } from '../ui/ContextMenu';
  * clamped to whatever the height is at that instant. This is the hard stop, so
  * a file that never reaches its saved offset cannot leave an observer running.
  */
+/**
+ * Map a vertical offset within a `TextPreviewFast` page element to a 1-based
+ * source line number. Every virtual page is given the full `linesPerPage`
+ * height even on a short final page, so per-line height is derived from
+ * `pageHeightPx / linesPerPage` rather than `pageHeightPx / lineSpan`, then
+ * clamped to `[pageStartLine, pageEndLine]`.
+ */
+export function resolveTextFastGutterLine(
+	pageStartLine: number,
+	pageEndLine: number,
+	offsetY: number,
+	pageHeightPx: number,
+	linesPerPage: number = DEFAULT_LINES_PER_PAGE
+): number {
+	const lineSpan =
+		Number.isInteger(pageEndLine) && pageEndLine >= pageStartLine
+			? pageEndLine - pageStartLine + 1
+			: 1;
+	if (pageHeightPx <= 0 || linesPerPage <= 0 || lineSpan <= 1) {
+		return pageStartLine;
+	}
+	const lineHeightPx = pageHeightPx / linesPerPage;
+	const lineIdx = Math.max(0, Math.min(lineSpan - 1, Math.floor(offsetY / lineHeightPx)));
+	return pageStartLine + lineIdx;
+}
+
 const SCROLL_RESTORE_SETTLE_MS = 2000;
 
 // Lazy-loaded large-file markdown renderer. Keeping it out of the main bundle
@@ -1599,18 +1626,18 @@ export const FilePreview = React.memo(
 								return;
 							}
 							const rect = pageEl.getBoundingClientRect();
-							const lineSpan =
-								Number.isInteger(pageEndLine) && pageEndLine >= pageStartLine
-									? pageEndLine - pageStartLine + 1
-									: 1;
-							const lineIdx =
-								rect.height > 0 && lineSpan > 1
-									? Math.min(
-											lineSpan - 1,
-											Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * lineSpan))
-										)
-									: 0;
-							const lineNumber = pageStartLine + lineIdx;
+							const parsedLinesPerPage = Number(pageEl.getAttribute('data-lines-per-page'));
+							const linesPerPage =
+								Number.isInteger(parsedLinesPerPage) && parsedLinesPerPage > 0
+									? parsedLinesPerPage
+									: DEFAULT_LINES_PER_PAGE;
+							const lineNumber = resolveTextFastGutterLine(
+								pageStartLine,
+								pageEndLine,
+								e.clientY - rect.top,
+								rect.height,
+								linesPerPage
+							);
 							e.preventDefault();
 							setLineCtxMenu({
 								lineNumber,

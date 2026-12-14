@@ -1,11 +1,12 @@
-import * as path from 'path';
 import { execFileNoThrow } from '../../../utils/execFile';
 import { execGit, execGitReadOnly, execShellRemote } from '../../../utils/remote-git';
 import {
 	invalidateLocalGitCache,
+	localGitPathsOverlap,
+	normalizeLocalGitCachePath,
 	onLocalGitCacheInvalidate,
 	readLocalGitBranch,
-	statLocalGitRefsSignature,
+	statLocalGitRefsSignatureWithRoot,
 } from '../../../utils/git-local';
 import { gitRefArgProblem, parseGitBranches, parseGitTags } from '../../../../shared/gitUtils';
 import { branchSwitchBlocker } from '../../../utils/branch-switch-guard';
@@ -28,25 +29,12 @@ const MAX_LOCAL_REFS_CACHE_ENTRIES = 256;
 interface CachedLocalRefsEntry<T> {
 	items: T[];
 	signature: string;
+	workTreeRoot: string | null;
 	expiresAt: number;
 }
 
 const localBranchesCache = new Map<string, CachedLocalRefsEntry<string>>();
 const localTagsCache = new Map<string, CachedLocalRefsEntry<string>>();
-
-function normalizeLocalRefsKey(cwd: string): string {
-	const resolved = path.resolve(cwd);
-	return process.platform === 'win32' || process.platform === 'darwin'
-		? resolved.toLowerCase()
-		: resolved;
-}
-
-function localPathsOverlap(a: string, b: string): boolean {
-	if (a === b) return true;
-	const aWithSep = a.endsWith(path.sep) ? a : `${a}${path.sep}`;
-	const bWithSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
-	return a.startsWith(bWithSep) || b.startsWith(aWithSep);
-}
 
 function pruneLocalRefsCache<T>(cache: Map<string, CachedLocalRefsEntry<T>>): void {
 	if (cache.size <= MAX_LOCAL_REFS_CACHE_ENTRIES) return;
@@ -68,12 +56,22 @@ export function invalidateLocalGitRefsCache(cwd?: string): void {
 		localTagsCache.clear();
 		return;
 	}
-	const target = normalizeLocalRefsKey(cwd);
-	for (const key of [...localBranchesCache.keys()]) {
-		if (localPathsOverlap(key, target)) localBranchesCache.delete(key);
+	const target = normalizeLocalGitCachePath(cwd);
+	for (const [key, entry] of [...localBranchesCache.entries()]) {
+		if (
+			localGitPathsOverlap(key, target) ||
+			(entry.workTreeRoot !== null && localGitPathsOverlap(entry.workTreeRoot, target))
+		) {
+			localBranchesCache.delete(key);
+		}
 	}
-	for (const key of [...localTagsCache.keys()]) {
-		if (localPathsOverlap(key, target)) localTagsCache.delete(key);
+	for (const [key, entry] of [...localTagsCache.entries()]) {
+		if (
+			localGitPathsOverlap(key, target) ||
+			(entry.workTreeRoot !== null && localGitPathsOverlap(entry.workTreeRoot, target))
+		) {
+			localTagsCache.delete(key);
+		}
 	}
 }
 
@@ -189,10 +187,15 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 
 	registerGitHandler('branches', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
 		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
-		const cacheKey = !sshRemote ? normalizeLocalRefsKey(cwd) : null;
+		const cacheKey = !sshRemote ? normalizeLocalGitCachePath(cwd) : null;
 		let preCallSignature: string | null = null;
+		let preCallWorkTreeRoot: string | null = null;
 		if (cacheKey) {
-			preCallSignature = await statLocalGitRefsSignature(cwd);
+			const sigInfo = await statLocalGitRefsSignatureWithRoot(cwd);
+			preCallSignature = sigInfo?.signature ?? null;
+			preCallWorkTreeRoot = sigInfo?.workTreeRoot
+				? normalizeLocalGitCachePath(sigInfo.workTreeRoot)
+				: null;
 			const cached = localBranchesCache.get(cacheKey);
 			if (
 				cached &&
@@ -221,6 +224,7 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			localBranchesCache.set(cacheKey, {
 				items: branches,
 				signature: preCallSignature,
+				workTreeRoot: preCallWorkTreeRoot,
 				expiresAt: Date.now() + LOCAL_REFS_CACHE_TTL_MS,
 			});
 			pruneLocalRefsCache(localBranchesCache);
@@ -230,10 +234,15 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 
 	registerGitHandler('tags', async (cwd: string, sshRemoteId?: string, remoteCwd?: string) => {
 		const { sshRemote, effectiveRemoteCwd } = resolveGitContext(cwd, sshRemoteId, remoteCwd);
-		const cacheKey = !sshRemote ? normalizeLocalRefsKey(cwd) : null;
+		const cacheKey = !sshRemote ? normalizeLocalGitCachePath(cwd) : null;
 		let preCallSignature: string | null = null;
+		let preCallWorkTreeRoot: string | null = null;
 		if (cacheKey) {
-			preCallSignature = await statLocalGitRefsSignature(cwd);
+			const sigInfo = await statLocalGitRefsSignatureWithRoot(cwd);
+			preCallSignature = sigInfo?.signature ?? null;
+			preCallWorkTreeRoot = sigInfo?.workTreeRoot
+				? normalizeLocalGitCachePath(sigInfo.workTreeRoot)
+				: null;
 			const cached = localTagsCache.get(cacheKey);
 			if (
 				cached &&
@@ -257,6 +266,7 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 			localTagsCache.set(cacheKey, {
 				items: tags,
 				signature: preCallSignature,
+				workTreeRoot: preCallWorkTreeRoot,
 				expiresAt: Date.now() + LOCAL_REFS_CACHE_TTL_MS,
 			});
 			pruneLocalRefsCache(localTagsCache);

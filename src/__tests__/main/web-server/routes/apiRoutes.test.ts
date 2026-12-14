@@ -320,6 +320,176 @@ describe('ApiRoutes', () => {
 			expect(result.count).toBe(1);
 			expect(reply.header).toHaveBeenCalledWith('ETag', expect.stringMatching(/^W\/"/));
 		});
+
+		it('computes deterministic canonicalJson weak ETags regardless of object key order', async () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/theme`)!;
+			(callbacks.getTheme as any).mockReturnValue({
+				name: 'dark',
+				background: '#1a1a1a',
+				foreground: '#ffffff',
+			});
+			const headers1 = new Map<string, string>();
+			const reply1: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn((k: string, v: string) => {
+					headers1.set(k.toLowerCase(), v);
+					return reply1;
+				}),
+			};
+			await route.handler({ headers: {} }, reply1);
+			const etag1 = headers1.get('etag');
+			expect(etag1).toMatch(/^W\/"[A-Za-z0-9_-]+"$/);
+
+			// Same theme data with reversed key insertion order must yield the exact same ETag
+			// and satisfy If-None-Match with 304.
+			(callbacks.getTheme as any).mockReturnValue({
+				foreground: '#ffffff',
+				background: '#1a1a1a',
+				name: 'dark',
+			});
+			const headers2 = new Map<string, string>();
+			const reply2: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn((k: string, v: string) => {
+					headers2.set(k.toLowerCase(), v);
+					return reply2;
+				}),
+			};
+			await route.handler({ headers: { 'if-none-match': etag1 } }, reply2);
+			expect(headers2.get('etag')).toBe(etag1);
+			expect(reply2.code).toHaveBeenCalledWith(304);
+		});
+
+		it('tags /api/sessions with the atomic snapshot revision instead of re-reading after body capture', async () => {
+			let currentRev = 'rev-idle';
+			const getSessionsRevision = vi.fn(() => currentRev);
+			const getSessionsWithRevision = vi.fn(() => {
+				// Snapshot observes idle state + rev-idle, then an external CLI process flips
+				// currentRev to rev-busy before the handler writes response headers.
+				const snapshot = {
+					sessions: [
+						{
+							id: 'session-1',
+							name: 'Session 1',
+							toolType: 'claude-code',
+							state: 'idle',
+							inputMode: 'ai',
+							cwd: '/test/project',
+							groupId: null,
+							groupName: null,
+							groupEmoji: null,
+						},
+					],
+					revision: currentRev,
+				};
+				currentRev = 'rev-busy';
+				return snapshot;
+			});
+
+			apiRoutes.setCallbacks({
+				...callbacks,
+				getSessionsRevision,
+				getSessionsWithRevision,
+			});
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/sessions`)!;
+
+			const headers1 = new Map<string, string>();
+			const reply1: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				getHeader: (k: string) => headers1.get(k.toLowerCase()),
+				header: vi.fn((k: string, v: string) => {
+					headers1.set(k.toLowerCase(), v);
+					return reply1;
+				}),
+			};
+			const res1 = await route.handler({ headers: {} }, reply1);
+			expect(res1.sessions[0].state).toBe('idle');
+			// Must carry rev-idle (matching the idle body), NOT rev-busy!
+			expect(headers1.get('etag')).toBe('W/"rev-idle"');
+			expect(getSessionsRevision).toHaveBeenCalledTimes(1);
+			expect(getSessionsWithRevision).toHaveBeenCalledTimes(1);
+
+			// Next poll sending the idle ETag sees rev-busy and does NOT falsely 304.
+			getSessionsWithRevision.mockReturnValueOnce({
+				sessions: [
+					{
+						id: 'session-1',
+						name: 'Session 1',
+						toolType: 'claude-code',
+						state: 'busy',
+						inputMode: 'ai',
+						cwd: '/test/project',
+						groupId: null,
+						groupName: null,
+						groupEmoji: null,
+					},
+				],
+				revision: 'rev-busy',
+			});
+			const headers2 = new Map<string, string>();
+			const reply2: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				getHeader: (k: string) => headers2.get(k.toLowerCase()),
+				header: vi.fn((k: string, v: string) => {
+					headers2.set(k.toLowerCase(), v);
+					return reply2;
+				}),
+			};
+			const res2 = await route.handler(
+				{ headers: { 'if-none-match': headers1.get('etag') } },
+				reply2
+			);
+			expect(reply2.code).not.toHaveBeenCalledWith(304);
+			expect(res2.sessions[0].state).toBe('busy');
+			expect(headers2.get('etag')).toBe('W/"rev-busy"');
+		});
+
+		it('does not re-read getSessionsRevision after getSessions when no snapshot callback is provided', async () => {
+			let currentRev = 'rev-before';
+			const getSessionsRevision = vi.fn(() => currentRev);
+			const getSessions = vi.fn(() => {
+				// Simulate revision advancing during getSessions()
+				currentRev = 'rev-after';
+				return [
+					{
+						id: 'session-1',
+						name: 'Session 1',
+						toolType: 'claude-code',
+						state: 'idle',
+						inputMode: 'ai',
+						cwd: '/test/project',
+						groupId: null,
+						groupName: null,
+						groupEmoji: null,
+					},
+				];
+			});
+
+			apiRoutes.setCallbacks({
+				...callbacks,
+				getSessions,
+				getSessionsRevision,
+			});
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/sessions`)!;
+
+			const headers = new Map<string, string>();
+			const reply: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				getHeader: (k: string) => headers.get(k.toLowerCase()),
+				header: vi.fn((k: string, v: string) => {
+					headers.set(k.toLowerCase(), v);
+					return reply;
+				}),
+			};
+			await route.handler({ headers: {} }, reply);
+			expect(getSessionsRevision).toHaveBeenCalledTimes(1);
+			expect(headers.get('etag')).toBe('W/"rev-before"');
+		});
 	});
 
 	describe('GET /api/session/:id', () => {

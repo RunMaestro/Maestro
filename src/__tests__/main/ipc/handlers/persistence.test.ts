@@ -5574,6 +5574,146 @@ describe('persistence IPC handlers', () => {
 				[{ ...projected, name: 'Renamed' }]
 			);
 			expect(store.get()[0].filePreviewTabs[0].content).toBe('updated by user');
+			expect(store.get()[0].filePreviewTabs[0].projectedContentHash).toBeUndefined();
+		});
+
+		it('does not let a delayed hydration save overwrite a newer peer preview body in sessions:setMany or sessions:setAll', async () => {
+			const storedSession = {
+				...BASE_SESSION,
+				id: 'proj-race-1',
+				name: 'Doc Agent',
+				filePreviewTabs: [
+					{
+						id: 'f-race',
+						path: '/repo/race.md',
+						name: 'race',
+						extension: '.md',
+						content: 'body-A',
+						scrollTop: 0,
+						searchQuery: '',
+						editMode: false,
+						lastModified: 1000,
+						createdAt: 1000,
+					},
+				],
+			};
+			const store = backSessionsStore([storedSession], 'proj-race-1');
+
+			// Client 1 receives projected tab while host holds body-A.
+			const [projectedForClient1] = (await invoke('sessions:getAll')) as any[];
+			expect(projectedForClient1.filePreviewTabs[0]).toMatchObject({
+				id: 'f-race',
+				content: '',
+				contentEvicted: true,
+			});
+
+			// Peer updates host store to newer body-B.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						...storedSession,
+						filePreviewTabs: [
+							{
+								...storedSession.filePreviewTabs[0],
+								content: 'body-B',
+								lastModified: 2000,
+							},
+						],
+					},
+				],
+				[],
+				[storedSession]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			// Client 1 finishes hydrating stale body-A and saves via sessions:setMany (full and sparse).
+			const client1HydratedA = {
+				...projectedForClient1,
+				filePreviewTabs: [
+					{
+						...projectedForClient1.filePreviewTabs[0],
+						content: 'body-A',
+						contentEvicted: false,
+					},
+				],
+			};
+			await invoke('sessions:setMany', [client1HydratedA], [], [projectedForClient1]);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						id: 'proj-race-1',
+						filePreviewTabs: [
+							{
+								id: 'f-race',
+								content: 'body-A',
+								contentEvicted: false,
+								__sparseRow: true,
+							},
+						],
+					},
+				],
+				[],
+				[
+					{
+						id: 'proj-race-1',
+						filePreviewTabs: [
+							{
+								id: 'f-race',
+								content: '',
+								contentEvicted: true,
+								projectedContentHash: projectedForClient1.filePreviewTabs[0].projectedContentHash,
+								__sparseRow: true,
+							},
+						],
+					},
+				]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			// Same race through sessions:setAll must also retain peer body-B.
+			await invoke('sessions:setAll', [client1HydratedA], [projectedForClient1]);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+
+			// Both-projected save from Client 1 still preserves host body-B while saving scrollTop.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						...projectedForClient1,
+						filePreviewTabs: [{ ...projectedForClient1.filePreviewTabs[0], scrollTop: 64 }],
+					},
+				],
+				[],
+				[projectedForClient1]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-B');
+			expect(store.get()[0].filePreviewTabs[0].scrollTop).toBe(64);
+			expect(store.get()[0].filePreviewTabs[0].projectedContentHash).toBeUndefined();
+
+			// Explicit edit after observing body-B saves cleanly.
+			const [freshProjected] = (await invoke('sessions:getAll')) as any[];
+			await invoke(
+				'sessions:setAll',
+				[
+					{
+						...freshProjected,
+						filePreviewTabs: [
+							{
+								...freshProjected.filePreviewTabs[0],
+								content: 'body-C-explicit',
+								contentEvicted: false,
+							},
+						],
+					},
+				],
+				[freshProjected]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-C-explicit');
+			expect(store.get()[0].filePreviewTabs[0].projectedContentHash).toBeUndefined();
 		});
 	});
 

@@ -13,6 +13,7 @@ import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { getHeadlessAgentActivity } from '../../utils/headless-agent-activity';
 import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-store';
 import { findStoredAiTab } from '../../stores/deferred-session-content';
+import { getDeferredStoreWriteRevision, onDeferredStoreWrite } from '../../stores/deferred-writes';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { getAutoRunStateTracker } from '../../autorun/autorun-state-tracker';
@@ -46,163 +47,154 @@ export function registerSessionCallbacks(
 	let storeRevision = 1;
 	let cachedTabPairs: Array<[string, string]> | null = null;
 	const unsubscribers: Array<() => void> = [];
-	const sessionsOnChange = (
-		sessionsStore as { onDidChange?: (key: string, cb: () => void) => () => void }
-	).onDidChange;
-	const groupsOnChange = (
-		groupsStore as { onDidChange?: (key: string, cb: () => void) => () => void }
-	).onDidChange;
-	const settingsOnChange = (
-		settingsStore as { onDidChange?: (key: string, cb: () => void) => () => void } | undefined
-	)?.onDidChange;
-	const canTrackStoreRevisions =
-		typeof sessionsOnChange === 'function' &&
-		typeof groupsOnChange === 'function' &&
-		(!settingsStore || typeof settingsOnChange === 'function');
-
-	if (canTrackStoreRevisions && typeof server.setSessionsRevisionProvider === 'function') {
-		unsubscribers.push(
-			sessionsOnChange.call(sessionsStore, 'sessions', () => {
-				storeRevision++;
-				cachedTabPairs = null;
-			})
-		);
-		unsubscribers.push(
-			groupsOnChange.call(groupsStore, 'groups', () => {
-				storeRevision++;
-			})
-		);
-		if (settingsStore && typeof settingsOnChange === 'function') {
-			unsubscribers.push(
-				settingsOnChange.call(settingsStore, 'encoreFeatures', () => {
-					storeRevision++;
-					cachedTabPairs = null;
-				})
-			);
+	const isStoreTrackable = (store: unknown): boolean =>
+		getDeferredStoreWriteRevision(store) !== null ||
+		typeof (store as { onDidChange?: unknown } | undefined)?.onDidChange === 'function';
+	const subscribeStoreChanges = (store: unknown, key: string, onMutation: () => void): void => {
+		const deferredUnsub = onDeferredStoreWrite(store, onMutation);
+		if (deferredUnsub) {
+			unsubscribers.push(deferredUnsub);
 		}
-		server.setSessionsRevisionProvider(
-			() => {
-				const cliFp = getCliBusyFingerprint();
-				const headlessRev = getHeadlessAgentActivity().revision;
-				const processManager = getProcessManager() as {
-					getAll?: () => Array<{ sessionId: string; isTerminal?: boolean }>;
-				} | null;
-				let procIds: string[] | null = null;
-				if (processManager && typeof processManager.getAll === 'function') {
-					const allProcs = processManager.getAll();
-					for (let i = 0; i < allProcs.length; i++) {
-						const p = allProcs[i];
-						if (!p.isTerminal) {
-							procIds ??= [];
-							procIds.push(p.sessionId);
+		const onDidChange = (store as { onDidChange?: (k: string, cb: () => void) => () => void })
+			?.onDidChange;
+		if (typeof onDidChange === 'function') {
+			unsubscribers.push(onDidChange.call(store, key, onMutation));
+		}
+	};
+	const canTrackStoreRevisions =
+		isStoreTrackable(sessionsStore) &&
+		isStoreTrackable(groupsStore) &&
+		(!settingsStore || isStoreTrackable(settingsStore));
+
+	const computeSessionsRevisionFromObserved = (
+		cliFp: string,
+		processManager: unknown,
+		retryIds: string[] | null
+	): string => {
+		const deferredRev = getDeferredStoreWriteRevision(sessionsStore) ?? 0;
+		const effectiveStoreRevision = storeRevision + deferredRev;
+		const headlessRev = getHeadlessAgentActivity().revision;
+		const pm = processManager as {
+			getAll?: () => Array<{ sessionId: string; isTerminal?: boolean }>;
+		} | null;
+		let procIds: string[] | null = null;
+		if (pm && typeof pm.getAll === 'function') {
+			const allProcs = pm.getAll();
+			for (let i = 0; i < allProcs.length; i++) {
+				const p = allProcs[i];
+				if (!p.isTerminal) {
+					procIds ??= [];
+					procIds.push(p.sessionId);
+				}
+			}
+		}
+		if (cliFp === '0' && !procIds && !retryIds) {
+			return `${revisionEpoch}-s${effectiveStoreRevision}-h${headlessRev}-d0`;
+		}
+		const procPart = procIds ? procIds.sort().join(',') : '';
+		const retryPart = retryIds ? retryIds.join(',') : '';
+		const digest = createHash('sha256')
+			.update(`${cliFp}|${procPart}|${retryPart}`)
+			.digest('base64url')
+			.slice(0, 12);
+		return `${revisionEpoch}-s${effectiveStoreRevision}-h${headlessRev}-d${digest}`;
+	};
+
+	const computeCurrentRevision = (): string => {
+		const cliFp = getCliBusyFingerprint();
+		const processManager = getProcessManager();
+		let retryIds: string[] | null = null;
+		if (cachedTabPairs) {
+			for (let i = 0; i < cachedTabPairs.length; i++) {
+				const [sid, tid] = cachedTabPairs[i];
+				if (isAiTabRetryPending(sid, tid)) {
+					retryIds ??= [];
+					retryIds.push(`${sid}:${tid}`);
+				}
+			}
+		}
+		return computeSessionsRevisionFromObserved(cliFp, processManager, retryIds);
+	};
+
+	const buildSessionsSnapshot = (hostRoster?: boolean) => {
+		const live = readLiveSessions();
+		const shouldTrackRevision = !hostRoster && canTrackStoreRevisions;
+		let retryIds: string[] | null = null;
+		if (shouldTrackRevision) {
+			const pairs: Array<[string, string]> = [];
+			for (const s of live) {
+				if (Array.isArray(s.aiTabs)) {
+					for (const tab of s.aiTabs as Array<{ id?: unknown }>) {
+						if (tab && typeof tab.id === 'string') {
+							pairs.push([s.id, tab.id]);
 						}
-					}
-				}
-				let retryIds: string[] | null = null;
-				if (cachedTabPairs) {
-					for (let i = 0; i < cachedTabPairs.length; i++) {
-						const [sid, tid] = cachedTabPairs[i];
-						if (isAiTabRetryPending(sid, tid)) {
-							retryIds ??= [];
-							retryIds.push(`${sid}:${tid}`);
-						}
-					}
-				}
-				if (cliFp === '0' && !procIds && !retryIds) {
-					return `${revisionEpoch}-s${storeRevision}-h${headlessRev}-d0`;
-				}
-				const procPart = procIds ? procIds.sort().join(',') : '';
-				const retryPart = retryIds ? retryIds.join(',') : '';
-				const digest = createHash('sha256')
-					.update(`${cliFp}|${procPart}|${retryPart}`)
-					.digest('base64url')
-					.slice(0, 12);
-				return `${revisionEpoch}-s${storeRevision}-h${headlessRev}-d${digest}`;
-			},
-			() => {
-				for (const unsub of unsubscribers.splice(0)) {
-					try {
-						unsub();
-					} catch {
-						// Ignore cleanup errors during shutdown
 					}
 				}
 			}
-		);
-	}
+			cachedTabPairs = pairs;
+		}
+		const sessions = hostRoster ? live.filter((s) => !isStationPointer(s.liftedTo)) : live;
+		const groups = groupsStore.get<Group[]>('groups', []);
+		const groupById = new Map<string, Group>();
+		for (const g of groups) groupById.set(g.id, g);
+		const cliBusySessionIds = getSessionIdsBusyWithCli();
+		const processManager = getProcessManager();
+		const mapped = sessions.map((s) => {
+			// Find the group for this session in O(1)
+			const group = s.groupId ? (groupById.get(s.groupId) ?? null) : null;
 
-	server.registerCallbacks({
-		getSessions: (hostRoster) => {
-			const live = readLiveSessions();
-			if (!hostRoster && canTrackStoreRevisions) {
-				const pairs: Array<[string, string]> = [];
-				for (const s of live) {
-					if (Array.isArray(s.aiTabs)) {
-						for (const tab of s.aiTabs as Array<{ id?: unknown }>) {
-							if (tab && typeof tab.id === 'string') {
-								pairs.push([s.id, tab.id]);
-							}
-						}
+			// Extract last AI response for mobile preview (first 3 lines, max 500 chars)
+			// Use active tab's logs as the source of truth
+			let lastResponse = null;
+			const activeTab = s.aiTabs?.find((t: any) => t.id === s.activeTabId) || s.aiTabs?.[0];
+			const tabLogs = activeTab?.logs || [];
+			if (tabLogs.length > 0) {
+				// Find the last stdout/stderr entry from the AI (not user messages)
+				// Note: 'thinking' logs are already excluded since they have a distinct source type
+				let lastAiLog: any = undefined;
+				for (let i = tabLogs.length - 1; i >= 0; i--) {
+					const candidate = tabLogs[i];
+					if (candidate.source === 'stdout' || candidate.source === 'stderr') {
+						lastAiLog = candidate;
+						break;
 					}
 				}
-				cachedTabPairs = pairs;
+				if (lastAiLog && lastAiLog.text) {
+					const fullText: string = lastAiLog.text;
+					// Get first 3 lines or 500 chars, whichever is shorter, without splitting the whole text
+					let cut = fullText.length;
+					let nlPos = -1;
+					for (let line = 0; line < 3; line++) {
+						nlPos = fullText.indexOf('\n', nlPos + 1);
+						if (nlPos === -1 || nlPos >= 501) break;
+						if (line === 2) cut = nlPos;
+					}
+					let previewText: string;
+					if (cut > 500) {
+						previewText = fullText.slice(0, 497) + '...';
+					} else if (cut < fullText.length) {
+						previewText = fullText.slice(0, cut) + '...';
+					} else {
+						previewText = fullText;
+					}
+					lastResponse = {
+						text: previewText,
+						timestamp: lastAiLog.timestamp,
+						source: lastAiLog.source,
+						fullLength: fullText.length,
+					};
+				}
 			}
-			const sessions = hostRoster ? live.filter((s) => !isStationPointer(s.liftedTo)) : live;
-			const groups = groupsStore.get<Group[]>('groups', []);
-			const groupById = new Map<string, Group>();
-			for (const g of groups) groupById.set(g.id, g);
-			const cliBusySessionIds = getSessionIdsBusyWithCli();
-			const processManager = getProcessManager();
-			return sessions.map((s) => {
-				// Find the group for this session in O(1)
-				const group = s.groupId ? (groupById.get(s.groupId) ?? null) : null;
 
-				// Extract last AI response for mobile preview (first 3 lines, max 500 chars)
-				// Use active tab's logs as the source of truth
-				let lastResponse = null;
-				const activeTab = s.aiTabs?.find((t: any) => t.id === s.activeTabId) || s.aiTabs?.[0];
-				const tabLogs = activeTab?.logs || [];
-				if (tabLogs.length > 0) {
-					// Find the last stdout/stderr entry from the AI (not user messages)
-					// Note: 'thinking' logs are already excluded since they have a distinct source type
-					let lastAiLog: any = undefined;
-					for (let i = tabLogs.length - 1; i >= 0; i--) {
-						const candidate = tabLogs[i];
-						if (candidate.source === 'stdout' || candidate.source === 'stderr') {
-							lastAiLog = candidate;
-							break;
-						}
+			// Map aiTabs to web-safe format (strip logs to reduce payload)
+			const aiTabs =
+				s.aiTabs?.map((tab: any) => {
+					const retryPending = isAiTabRetryPending(s.id, tab.id);
+					if (shouldTrackRevision && retryPending && typeof tab.id === 'string') {
+						retryIds ??= [];
+						retryIds.push(`${s.id}:${tab.id}`);
 					}
-					if (lastAiLog && lastAiLog.text) {
-						const fullText: string = lastAiLog.text;
-						// Get first 3 lines or 500 chars, whichever is shorter, without splitting the whole text
-						let cut = fullText.length;
-						let nlPos = -1;
-						for (let line = 0; line < 3; line++) {
-							nlPos = fullText.indexOf('\n', nlPos + 1);
-							if (nlPos === -1 || nlPos >= 501) break;
-							if (line === 2) cut = nlPos;
-						}
-						let previewText: string;
-						if (cut > 500) {
-							previewText = fullText.slice(0, 497) + '...';
-						} else if (cut < fullText.length) {
-							previewText = fullText.slice(0, cut) + '...';
-						} else {
-							previewText = fullText;
-						}
-						lastResponse = {
-							text: previewText,
-							timestamp: lastAiLog.timestamp,
-							source: lastAiLog.source,
-							fullLength: fullText.length,
-						};
-					}
-				}
-
-				// Map aiTabs to web-safe format (strip logs to reduce payload)
-				const aiTabs =
-					s.aiTabs?.map((tab: any) => ({
+					return {
 						id: tab.id,
 						agentSessionId: tab.agentSessionId || null,
 						name: tab.name || null,
@@ -216,49 +208,92 @@ export function registerSessionCallbacks(
 						// Whether this desktop's own retry holds the tab's failed turn: a Federation client
 						// reads it, not the transcript's retry card alone, which outlives a retry lost to a
 						// restart (R56).
-						retryPending: isAiTabRetryPending(s.id, tab.id),
+						retryPending,
 						// What a delete removed from the tab: a Federation client drops these entries from the
 						// copy it drew, which a transcript read (a bounded tail) cannot tell it.
 						...(Array.isArray(tab.deletedEntryIds) && tab.deletedEntryIds.length > 0
 							? { deletedEntryIds: tab.deletedEntryIds }
 							: {}),
 						hasUnread: tab.hasUnread ?? false,
-					})) || [];
+					};
+				}) || [];
 
-				return {
-					id: s.id,
-					name: s.name,
-					toolType: s.toolType,
-					state: isAgentBusy(s, processManager, cliBusySessionIds) ? 'busy' : s.state,
-					inputMode: s.inputMode,
-					cwd: s.cwd,
-					// Claude token-source selection, so web-initiated group chat
-					// participants honor the maestro-p TUI / API / dynamic choice.
-					enableMaestroP: s.enableMaestroP,
-					maestroPMode: s.maestroPMode,
-					maestroPPath: s.maestroPPath,
-					groupId: s.groupId || null,
-					groupName: group?.name || null,
-					groupEmoji: group?.emoji || null,
-					usageStats: s.usageStats || null,
-					lastResponse,
-					agentSessionId: s.agentSessionId || null,
-					thinkingStartTime: s.thinkingStartTime || null,
-					aiTabs,
-					activeTabId: s.activeTabId || (aiTabs.length > 0 ? aiTabs[0].id : undefined),
-					bookmarked: s.bookmarked || false,
-					// Worktree subagent support
-					parentSessionId: s.parentSessionId || null,
-					worktreeBranch: s.worktreeBranch || null,
-					isGitRepo: s.isGitRepo ?? false,
-					worktreeBasePath: s.worktreeConfig?.basePath || null,
-					// Auto Run folder - exposes the session's configured `.maestro/`
-					// playbook folder to web clients so the folder picker can show
-					// the current selection.
-					autoRunFolderPath: s.autoRunFolderPath || null,
-				};
+			return {
+				id: s.id,
+				name: s.name,
+				toolType: s.toolType,
+				state: isAgentBusy(s, processManager, cliBusySessionIds) ? 'busy' : s.state,
+				inputMode: s.inputMode,
+				cwd: s.cwd,
+				// Claude token-source selection, so web-initiated group chat
+				// participants honor the maestro-p TUI / API / dynamic choice.
+				enableMaestroP: s.enableMaestroP,
+				maestroPMode: s.maestroPMode,
+				maestroPPath: s.maestroPPath,
+				groupId: s.groupId || null,
+				groupName: group?.name || null,
+				groupEmoji: group?.emoji || null,
+				usageStats: s.usageStats || null,
+				lastResponse,
+				agentSessionId: s.agentSessionId || null,
+				thinkingStartTime: s.thinkingStartTime || null,
+				aiTabs,
+				activeTabId: s.activeTabId || (aiTabs.length > 0 ? aiTabs[0].id : undefined),
+				bookmarked: s.bookmarked || false,
+				// Worktree subagent support
+				parentSessionId: s.parentSessionId || null,
+				worktreeBranch: s.worktreeBranch || null,
+				isGitRepo: s.isGitRepo ?? false,
+				worktreeBasePath: s.worktreeConfig?.basePath || null,
+				// Auto Run folder - exposes the session's configured `.maestro/`
+				// playbook folder to web clients so the folder picker can show
+				// the current selection.
+				autoRunFolderPath: s.autoRunFolderPath || null,
+			};
+		});
+
+		const revision = shouldTrackRevision
+			? computeSessionsRevisionFromObserved(
+					cliBusySessionIds.size === 0 ? '0' : [...cliBusySessionIds].sort().join(','),
+					processManager,
+					retryIds
+				)
+			: null;
+
+		return { sessions: mapped, revision };
+	};
+
+	if (canTrackStoreRevisions && typeof server.setSessionsRevisionProvider === 'function') {
+		subscribeStoreChanges(sessionsStore, 'sessions', () => {
+			storeRevision++;
+			cachedTabPairs = null;
+		});
+		subscribeStoreChanges(groupsStore, 'groups', () => {
+			storeRevision++;
+		});
+		if (settingsStore) {
+			subscribeStoreChanges(settingsStore, 'encoreFeatures', () => {
+				storeRevision++;
+				cachedTabPairs = null;
 			});
-		},
+		}
+		server.setSessionsRevisionProvider(
+			computeCurrentRevision,
+			() => {
+				for (const unsub of unsubscribers.splice(0)) {
+					try {
+						unsub();
+					} catch {
+						// Ignore cleanup errors during shutdown
+					}
+				}
+			},
+			() => buildSessionsSnapshot(false)
+		);
+	}
+
+	server.registerCallbacks({
+		getSessions: (hostRoster) => buildSessionsSnapshot(hostRoster).sessions,
 
 		// `maestro-cli session list` - flatten all open AI tabs into addressable
 		// entries. Reads straight from the persisted session store, then reconciles

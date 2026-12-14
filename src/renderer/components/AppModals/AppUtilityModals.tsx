@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useMemo } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
 import { createRetryableLazy, LazyBoundary } from '../LazyBoundary';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import type React from 'react';
 import type {
 	Theme,
@@ -758,25 +759,40 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		[]
 	);
 
+	const shouldPrefetchModals =
+		typeof window !== 'undefined' &&
+		!(typeof process !== 'undefined' && Boolean(process.env?.VITEST));
+	const quickActionsPrefetchedRef = useRef(false);
+	const modifierPrefetchTriggeredRef = useRef(false);
+	const prefetchQuickActions = useCallback(() => {
+		if (quickActionsPrefetchedRef.current) return;
+		quickActionsPrefetchedRef.current = true;
+		void import('../QuickActionsModal').catch(() => {
+			quickActionsPrefetchedRef.current = false;
+		});
+	}, []);
+
+	useEventListener(
+		'keydown',
+		(event) => {
+			if (modifierPrefetchTriggeredRef.current || quickActionsPrefetchedRef.current) return;
+			const e = event as KeyboardEvent;
+			if (e.metaKey || e.ctrlKey || e.key === 'Meta' || e.key === 'Control') {
+				modifierPrefetchTriggeredRef.current = true;
+				prefetchQuickActions();
+			}
+		},
+		{ enabled: shouldPrefetchModals, capture: true }
+	);
+
 	// Prefetch QuickActionsModal right after first paint (and on Ctrl/Meta
 	// keydown intent), then idle-prefetch the remaining keyboard-first utility
 	// modals after cold start settles so Cmd+K / Cmd+P / Cmd+Shift+F open
 	// immediately on first keypress without dynamic chunk fetch latency.
 	useEffect(() => {
-		if (
-			typeof window === 'undefined' ||
-			(typeof process !== 'undefined' && Boolean(process.env?.VITEST))
-		) {
+		if (!shouldPrefetchModals) {
 			return;
 		}
-		let quickActionsPrefetched = false;
-		const prefetchQuickActions = () => {
-			if (quickActionsPrefetched) return;
-			quickActionsPrefetched = true;
-			void import('../QuickActionsModal').catch(() => {
-				quickActionsPrefetched = false;
-			});
-		};
 
 		let idleHandle: number | null = null;
 		let fallbackTimer: number | null = null;
@@ -787,14 +803,6 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 				fallbackTimer = window.setTimeout(prefetchQuickActions, 50);
 			}
 		});
-
-		const onModifierKeyDown = (e: KeyboardEvent) => {
-			if (e.metaKey || e.ctrlKey || e.key === 'Meta' || e.key === 'Control') {
-				prefetchQuickActions();
-				window.removeEventListener('keydown', onModifierKeyDown, true);
-			}
-		};
-		window.addEventListener('keydown', onModifierKeyDown, true);
 
 		const timer = window.setTimeout(() => {
 			prefetchQuickActions();
@@ -812,10 +820,9 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			if (fallbackTimer !== null) {
 				window.clearTimeout(fallbackTimer);
 			}
-			window.removeEventListener('keydown', onModifierKeyDown, true);
 			window.clearTimeout(timer);
 		};
-	}, []);
+	}, [shouldPrefetchModals, prefetchQuickActions]);
 
 	return (
 		<>
