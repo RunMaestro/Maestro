@@ -296,11 +296,12 @@ function confirmDiscardEdits(
 }
 
 export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
-	// Monotonic counter per file tab so an older in-flight history `readFile`
-	// cannot overwrite a newer history selection that already completed.
+	// Monotonic global counters (not per-tab) paired with per-tab maps so
+	// pruning a tab ID on snooze/close can never reuse an earlier request ID
+	// when the same tab wakes or reopens while an older read is still in flight.
+	const nextHistoryNavReqIdRef = useRef(0);
 	const historyNavRequestRef = useRef<Map<string, number>>(new Map());
-	// Monotonic counter per file tab so a late rehydration/reload read cannot
-	// overwrite a newer preview, clear its `isLoading`, or clear `contentEvicted`.
+	const nextRehydrateReqIdRef = useRef(0);
 	const rehydrateReqIdsRef = useRef<Map<string, number>>(new Map());
 
 	// Keep module-level LRU tracking and per-tab request maps bounded to live
@@ -349,7 +350,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 	}, []);
 
 	const bumpRehydrateRequestId = useCallback((tabId: string): number => {
-		const next = (rehydrateReqIdsRef.current.get(tabId) ?? 0) + 1;
+		const next = ++nextRehydrateReqIdRef.current;
 		rehydrateReqIdsRef.current.set(tabId, next);
 		return next;
 	}, []);
@@ -1217,7 +1218,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 			const expectedEditContent = currentTab.editContent;
 
 			const moveToEntry = async () => {
-				const requestId = (historyNavRequestRef.current.get(currentTab.id) ?? 0) + 1;
+				const requestId = ++nextHistoryNavReqIdRef.current;
 				historyNavRequestRef.current.set(currentTab.id, requestId);
 				bumpRehydrateRequestId(currentTab.id);
 				try {

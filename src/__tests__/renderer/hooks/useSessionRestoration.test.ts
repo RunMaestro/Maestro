@@ -2946,4 +2946,79 @@ describe('session recovery and persistence together', () => {
 		expect(restoredTab?.loadRequestId).toBeUndefined();
 		expect(restoredTab?.loadError).toBeUndefined();
 	});
+
+	it('refreshes expired maestro-media:// image URLs inside snoozed file tabs and snoozed groups on restore', async () => {
+		const readFileMock = vi
+			.fn()
+			.mockResolvedValueOnce('maestro-media://stream/fresh1/2f66696c65732f612e706e67')
+			.mockResolvedValueOnce('maestro-media://stream/fresh2/2f66696c65732f622e706e67');
+		(window as any).maestro = {
+			...(window as any).maestro,
+			fs: { ...((window as any).maestro?.fs ?? {}), readFile: readFileMock },
+		};
+
+		const snoozedStandaloneImage = makeFile({
+			id: 'snoozed-img-1',
+			path: '/files/a.png',
+			name: 'a',
+			extension: '.png',
+			content: 'maestro-media://stream/stale1/2f66696c65732f612e706e67',
+		});
+		const snoozedGroupImage = makeFile({
+			id: 'snoozed-img-2',
+			path: '/files/b.png',
+			name: 'b',
+			extension: '.png',
+			content: 'maestro-media://stream/stale2/2f66696c65732f622e706e67',
+		});
+
+		const restored = await runRestore({
+			id: 'restore-snoozed-images',
+			snoozedTabs: [
+				{
+					type: 'file',
+					id: 'snz-1',
+					tab: snoozedStandaloneImage,
+					unifiedIndex: 0,
+					snoozedAt: 10,
+					wakeAt: 20,
+				},
+				{
+					type: 'group',
+					id: 'snz-grp-1',
+					group: {
+						id: 'grp-1',
+						name: 'Images',
+						layout: {
+							kind: 'leaf',
+							id: 'leaf-1',
+							tab: { type: 'file', id: 'snoozed-img-2' },
+						},
+						focusedPaneId: 'leaf-1',
+						createdAt: 1,
+					},
+					members: [{ type: 'file', tab: snoozedGroupImage }],
+					unifiedIndex: 1,
+					snoozedAt: 10,
+					wakeAt: 20,
+				},
+			],
+		});
+
+		const first = restored.snoozedTabs?.[0];
+		expect(first?.type).toBe('file');
+		if (first?.type === 'file') {
+			expect(first.tab.content).toBe('maestro-media://stream/fresh1/2f66696c65732f612e706e67');
+		}
+		const second = restored.snoozedTabs?.[1];
+		expect(second?.type).toBe('group');
+		if (second?.type === 'group') {
+			expect(second.members[0].type).toBe('file');
+			if (second.members[0].type === 'file') {
+				expect(second.members[0].tab.content).toBe(
+					'maestro-media://stream/fresh2/2f66696c65732f622e706e67'
+				);
+			}
+		}
+	});
 });

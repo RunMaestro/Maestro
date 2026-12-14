@@ -9,6 +9,7 @@ import {
 	MAX_RESIDENT_FILE_TAB_CONTENT_BYTES,
 } from '../../../../../renderer/hooks/tabs/internal/useFilePreviewTabHandlers';
 import { applyUnifiedTabClosures } from '../../../../../renderer/hooks/tabs/internal/unifiedCloseHelpers';
+import { snoozeTab, wakeSnoozedTab } from '../../../../../renderer/utils/snoozeHelpers';
 import { isFileTabLoadBlocked } from '../../../../../renderer/components/MainPanel/FileTabLoadStateView';
 import type { FilePreviewTab } from '../../../../../renderer/types';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
@@ -1853,6 +1854,86 @@ describe('useFilePreviewTabHandlers', () => {
 				useSessionStore.setState({ sessions: [] });
 			});
 			expect(getFilePreviewTabLruSize()).toBe(0);
+		});
+
+		it('does not reuse request IDs after snooze/wake so an older in-flight read cannot overwrite fresh content', async () => {
+			const evictedTab = createMockFileTab({
+				id: 'file-snooze-race',
+				path: '/repo/doc.ts',
+				name: 'doc',
+				content: '',
+				contentEvicted: true,
+			});
+			setupSession({
+				aiTabs: [createMockAITab({ id: 'ai-1' })],
+				filePreviewTabs: [evictedTab],
+				unifiedTabOrder: [
+					{ type: 'ai', id: 'ai-1' },
+					{ type: 'file', id: 'file-snooze-race' },
+				],
+				activeFileTabId: null,
+			});
+
+			let resolveReadA!: (value: string) => void;
+			let resolveReadB!: (value: string) => void;
+			vi.mocked(window.maestro.fs.readFile)
+				.mockImplementationOnce(
+					() =>
+						new Promise<string>((resolve) => {
+							resolveReadA = resolve;
+						})
+				)
+				.mockImplementationOnce(
+					() =>
+						new Promise<string>((resolve) => {
+							resolveReadB = resolve;
+						})
+				);
+			vi.mocked(window.maestro.fs.stat).mockResolvedValue({
+				modifiedAt: new Date(50_000).toISOString(),
+			} as never);
+
+			const { result } = renderHook(() => useFilePreviewTabHandlers());
+
+			// Start Read A (gets global reqId 1).
+			let promiseA!: Promise<void>;
+			act(() => {
+				promiseA = result.current.handleSelectFileTab('file-snooze-race');
+			});
+			expect(getSession().filePreviewTabs[0].isLoading).toBe(true);
+
+			// Snooze the tab (prunes `file-snooze-race` from rehydrateReqIdsRef and clears isLoading).
+			let snoozeId = '';
+			act(() => {
+				const snoozed = snoozeTab(getSession(), 'file-snooze-race', Date.now() + 60_000)!;
+				snoozeId = snoozed.entry.id;
+				useSessionStore.setState({ sessions: [snoozed.session] });
+			});
+
+			// Wake and focus the tab; auto-rehydration starts Read B (must get reqId 2, NOT 1).
+			act(() => {
+				const woken = wakeSnoozedTab(getSession(), snoozeId, 'unsnoozed')!;
+				useSessionStore.setState({
+					sessions: [{ ...woken.session, activeFileTabId: 'file-snooze-race', inputMode: 'ai' }],
+				});
+			});
+			await waitFor(() => {
+				expect(vi.mocked(window.maestro.fs.readFile)).toHaveBeenCalledTimes(2);
+			});
+
+			// Read B finishes first with fresh content.
+			await act(async () => {
+				resolveReadB('fresh-after-wake');
+				await new Promise((r) => setTimeout(r, 0));
+			});
+			expect(getSession().filePreviewTabs[0].content).toBe('fresh-after-wake');
+
+			// Older Read A finally settles later with stale content; it must be ignored.
+			await act(async () => {
+				resolveReadA('stale-before-snooze');
+				await promiseA;
+			});
+			expect(getSession().filePreviewTabs[0].content).toBe('fresh-after-wake');
 		});
 	});
 });
