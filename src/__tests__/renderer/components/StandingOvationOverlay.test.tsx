@@ -716,6 +716,41 @@ describe('StandingOvationOverlay', () => {
 
 			expect(mockOpenExternal).toHaveBeenCalledWith(badge.exampleConductor.wikipediaUrl);
 		});
+
+		it('opens the swag shop from the Swag shop button', () => {
+			render(
+				<StandingOvationOverlay
+					theme={createTheme()}
+					themeMode="dark"
+					badge={createBadge()}
+					cumulativeTimeMs={3600000}
+					onClose={mockOnClose}
+				/>
+			);
+
+			fireEvent.click(screen.getByLabelText('Swag shop'));
+
+			expect(mockOpenExternal).toHaveBeenCalledWith(
+				expect.stringContaining('https://runmaestro.ai/swag/')
+			);
+			expect(mockOnClose).not.toHaveBeenCalled();
+		});
+
+		it('explains the Swag shop button in a hover tooltip', () => {
+			render(
+				<StandingOvationOverlay
+					theme={createTheme()}
+					themeMode="dark"
+					badge={createBadge()}
+					cumulativeTimeMs={3600000}
+					onClose={mockOnClose}
+				/>
+			);
+
+			expect(screen.queryByText('Swag shop: Maestro gear, sold at cost')).not.toBeInTheDocument();
+			fireEvent.mouseEnter(screen.getByLabelText('Swag shop').parentElement!);
+			expect(screen.getByText('Swag shop: Maestro gear, sold at cost')).toBeInTheDocument();
+		});
 	});
 
 	describe('Share Menu', () => {

@@ -14,8 +14,14 @@ import {
 } from '../constants/conductorBadges';
 import { safeClipboardWriteBlob } from '../utils/clipboard';
 import { openUrl } from '../utils/openUrl';
+import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { logger } from '../utils/logger';
 import { Z_LAYERS } from '../constants/zLayers';
+import { MAESTRO_LINKS } from './ui/MaestroLinks';
+import { HoverTooltip } from './ui/HoverTooltip';
+
+/** The swag shop entry of the shared Maestro links, so icon and copy match the About modal. */
+const SWAG_LINK = MAESTRO_LINKS.find((link) => link.id === 'swag')!;
 
 interface StandingOvationOverlayProps {
 	theme: Theme;
@@ -647,6 +653,22 @@ export function StandingOvationOverlay({
 									Join Global Leaderboard
 								</button>
 							)}
+
+							{/* Swag shop: icon only, same link, icon and hover text as the About modal */}
+							<HoverTooltip label={SWAG_LINK.description} theme={theme}>
+								<button
+									onClick={() => openUrl(buildMaestroUrl(SWAG_LINK.url))}
+									aria-label={SWAG_LINK.title}
+									className="h-full px-3 py-2 rounded-lg transition-all flex items-center justify-center hover:opacity-90"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										color: goldColor,
+										border: `1px solid ${theme.colors.border}`,
+									}}
+								>
+									<SWAG_LINK.Icon className="w-4 h-4" />
+								</button>
+							</HoverTooltip>
 						</div>
 					</div>
 				</div>
