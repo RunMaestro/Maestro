@@ -170,6 +170,8 @@ interface QuitHandlerState {
 	quitConfirmed: boolean;
 	/** Whether we're currently waiting for quit confirmation from renderer */
 	isRequestingConfirmation: boolean;
+	/** Whether the renderer has entered the pre-quit save phase (prevents duplicate deadline resets) */
+	isSavingForQuit: boolean;
 	/** Safety timeout for quit confirmation - forces quit if renderer never responds */
 	confirmationTimeout: ReturnType<typeof setTimeout> | null;
 	/**
@@ -304,6 +306,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 	const state: QuitHandlerState = {
 		quitConfirmed: false,
 		isRequestingConfirmation: false,
+		isSavingForQuit: false,
 		confirmationTimeout: null,
 		installingUpdate: false,
 		cleanupStarted: false,
@@ -318,6 +321,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				logger.info('Quit confirmed by renderer', 'Window');
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
 				state.quitConfirmed = true;
 				app.quit();
 			});
@@ -327,6 +331,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				logger.info('Quit cancelled by renderer', 'Window');
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
 				// Nothing to do - app stays running
 			});
 
@@ -341,11 +346,19 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			});
 
 			// Renderer is flushing session state before sending app:quitConfirmed.
-			// Re-arm the safety timeout to the longer save deadline instead of
-			// disarming it so a renderer crash during the save still lets the app quit.
+			// Re-arm (or start, for Quit when idle after cancelQuit()) the safety timeout
+			// to the longer save deadline instead of disarming it so a renderer crash or
+			// freeze during the save still lets the app quit.
 			ipcMain.on('app:quitSavePending', () => {
-				if (!state.isRequestingConfirmation) return;
-				logger.info('Quit save pending - extending confirmation timeout', 'Window');
+				if (state.quitConfirmed || state.cleanupStarted || state.isSavingForQuit) return;
+				logger.info(
+					state.isRequestingConfirmation
+						? 'Quit save pending - extending confirmation timeout'
+						: 'Quit save pending - starting save deadline timeout',
+					'Window'
+				);
+				state.isRequestingConfirmation = true;
+				state.isSavingForQuit = true;
 				armConfirmationTimeout(
 					QUIT_SAVE_TIMEOUT_MS,
 					'Quit save timed out - renderer did not confirm, forcing quit'
@@ -499,6 +512,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			if (state.isRequestingConfirmation) {
 				logger.warn(message, 'Window');
 				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
 				state.quitConfirmed = true;
 				app.quit();
 			}

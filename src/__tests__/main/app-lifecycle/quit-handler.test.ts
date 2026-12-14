@@ -735,7 +735,38 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
-		it('should ignore app:quitSavePending when no quit confirmation is in progress', async () => {
+		it('should start the save deadline after cancelQuit (Quit when idle) and quit if renderer never confirms', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const mockEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(mockEvent);
+
+			// User picked "Quit when idle": modal closes and sends cancelQuit().
+			const cancelHandler = ipcHandlers.get('app:quitCancelled')!;
+			cancelHandler();
+
+			// Later, the idle watcher invokes saveSessionsAndConfirmQuit().
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
+		it('should not extend the save deadline on duplicate app:quitSavePending signals', async () => {
 			vi.useFakeTimers();
 
 			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
@@ -747,9 +778,31 @@ describe('app-lifecycle/quit-handler', () => {
 			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
 			savePendingHandler();
 
+			vi.advanceTimersByTime(10_000);
+			savePendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 10_000);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
+		it('should ignore app:quitSavePending after quit is already confirmed', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			quitHandler.confirmQuit();
+
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
 			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS);
 			expect(mockQuit).not.toHaveBeenCalled();
-			expect(quitHandler.isQuitConfirmed()).toBe(false);
 
 			vi.useRealTimers();
 		});
