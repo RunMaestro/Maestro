@@ -1636,7 +1636,11 @@ html.motion-paused
 		svg.wand-sparkle-active,
 		svg.wand-profiling-active,
 		.wand-glint,
-		.profiling-progress-indeterminate
+		.profiling-progress-indeterminate,
+		.marquee-sign,
+		.marquee-sign-title,
+		.marquee-bulbs--a,
+		.marquee-bulbs--b
 	),
 html.motion-paused .animate-status-glow::after,
 html.motion-paused .search-highlight::after,
