@@ -587,11 +587,27 @@ export async function startLiveServer(
 	}
 }
 
+/**
+ * Stop the tunnel before anything else on every Live-off path. Stopping it also
+ * cancels a launch restore still waiting on cloudflared, so that restore cannot
+ * connect after Live is off and save Remote Control as on again. A failure is
+ * logged: the server still has to go down.
+ */
+async function stopTunnelForLiveOff(tunnel: TunnelManagerLike): Promise<void> {
+	try {
+		await tunnel.stop();
+	} catch (error) {
+		logger.error(`Failed to stop tunnel while turning Live off: ${String(error)}`, 'Live');
+	}
+}
+
 /** Stop the web server and bring the loopback CLI server back. */
 export async function stopLiveServer(
-	deps: LiveModeDependencies
+	deps: LiveModeDependencies,
+	tunnel: TunnelManagerLike = defaultTunnelManager
 ): Promise<{ success: boolean; error?: string }> {
 	const { getWebServer, setWebServer, settingsStore } = deps;
+	await stopTunnelForLiveOff(tunnel);
 	forgetLiveMode(settingsStore);
 	const webServer = getWebServer();
 	if (!webServer) {
@@ -622,9 +638,11 @@ export async function stopLiveServer(
 
 /** Mark every live session offline, stop the server, restore the CLI server. */
 export async function disableAllLive(
-	deps: LiveModeDependencies
+	deps: LiveModeDependencies,
+	tunnel: TunnelManagerLike = defaultTunnelManager
 ): Promise<{ success: boolean; count: number; error?: string }> {
 	const { getWebServer, setWebServer, settingsStore } = deps;
+	await stopTunnelForLiveOff(tunnel);
 	forgetLiveMode(settingsStore);
 	const webServer = getWebServer();
 	if (!webServer) {
@@ -659,20 +677,15 @@ export async function disableAllLive(
 }
 
 /**
- * Turn Live Mode off the way the LIVE panel's toggle does: stop the tunnel
- * first (it points at the server about to go away), then disable everything.
+ * Turn Live Mode off the way the LIVE panel's toggle does. Every Live-off path
+ * stops the tunnel first (it points at the server about to go away), so this is
+ * disableAllLive with the tunnel passed through.
  */
 export async function turnLiveModeOff(
 	deps: LiveModeDependencies,
 	tunnel: TunnelManagerLike = defaultTunnelManager
 ): Promise<{ success: boolean; count: number; error?: string }> {
-	try {
-		await tunnel.stop();
-	} catch (error) {
-		// Continue anyway - the server still has to go down.
-		logger.error(`Failed to stop tunnel while turning Live off: ${String(error)}`, 'Live');
-	}
-	return disableAllLive(deps);
+	return disableAllLive(deps, tunnel);
 }
 
 // ============================================================================

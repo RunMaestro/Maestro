@@ -144,6 +144,38 @@ describe('Live Mode service', () => {
 		});
 	});
 
+	it('stopLiveServer stops the tunnel before the server', async () => {
+		const order: string[] = [];
+		const server = makeServer({
+			stop: vi.fn(async () => {
+				order.push('server');
+			}),
+		});
+		const tunnel = makeTunnel();
+		tunnel.stop.mockImplementation(async () => {
+			order.push('tunnel');
+		});
+		let current: unknown = server;
+		const deps = {
+			getWebServer: vi.fn(() => current),
+			setWebServer: vi.fn((s: unknown) => {
+				current = s;
+			}),
+			createWebServer: vi.fn(() => {
+				throw new Error('no cli server in this test');
+			}),
+			settingsStore: { get: vi.fn(), set: vi.fn() },
+		} as unknown as LiveModeDependencies;
+
+		vi.useFakeTimers();
+		const pending = stopLiveServer(deps, tunnel);
+		await vi.runAllTimersAsync();
+		await pending;
+		vi.useRealTimers();
+
+		expect(order).toEqual(['tunnel', 'server']);
+	});
+
 	describe('startTunnel', () => {
 		it('refuses the loopback CLI server', async () => {
 			const server = makeServer({ isLanAccessible: vi.fn(() => false) });

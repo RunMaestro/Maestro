@@ -254,7 +254,17 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 			?.getStatus?.()
 			.then((status) => {
 				if (cancelled || tunnelPushSeqRef.current !== seqAtRead) return;
-				if (!status.isRunning || !status.url || tunnelStatusRef.current === 'starting') return;
+				if (tunnelStatusRef.current === 'starting') return;
+				if (!status.isRunning || !status.url) {
+					// A failed restore reports its error here; show it, so the polling
+					// above (which runs while the state is 'error') can see a later reconnect.
+					if (status.error) {
+						setTunnelStatus('error');
+						setTunnelError(status.error);
+						setTunnelUrl(null);
+					}
+					return;
+				}
 				setTunnelStatus('connected');
 				setTunnelUrl(status.url);
 				setTunnelError(null);
