@@ -80,9 +80,6 @@ function readCommand(args: string[], signal: AbortSignal): Promise<string> {
 				timeout: 5000,
 				maxBuffer: TAILSCALE_MAX_BYTES,
 				windowsHide: true,
-				// The macOS app binary only runs as a CLI when it sees a shell environment (TERM,
-				// TERM_PROGRAM or SHLVL). Launched from the Dock, Maestro has none, and the binary
-				// prints "The Tailscale GUI failed to start" on stdout with exit code 0.
 				env: { ...process.env, TERM: process.env.TERM || 'dumb' },
 			},
 			(error, stdout, stderr) => {
