@@ -328,6 +328,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 
 			// Handle quit cancellation (user declined)
 			ipcMain.on('app:quitCancelled', () => {
+				if (state.isSavingForQuit) {
+					logger.info('Ignoring quit cancellation during active save phase', 'Window');
+					return;
+				}
 				logger.info('Quit cancelled by renderer', 'Window');
 				clearConfirmationTimeout();
 				state.isRequestingConfirmation = false;
