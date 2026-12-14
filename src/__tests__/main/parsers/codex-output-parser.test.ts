@@ -254,7 +254,7 @@ describe('CodexOutputParser', () => {
 				expect(event?.usage?.cacheReadTokens).toBe(3072);
 			});
 
-			it('should include reasoning_output_tokens in output total', () => {
+			it('should not add reasoning_output_tokens to output (it is a subset)', () => {
 				const line = JSON.stringify({
 					type: 'turn.completed',
 					usage: {
@@ -265,7 +265,8 @@ describe('CodexOutputParser', () => {
 				});
 
 				const event = parser.parseJsonLine(line);
-				expect(event?.usage?.outputTokens).toBe(150); // 100 + 50
+				expect(event?.usage?.outputTokens).toBe(100); // reasoning is inside the 100
+				expect(event?.usage?.reasoningTokens).toBe(50);
 			});
 
 			it('should handle turn.completed without usage stats', () => {
@@ -1131,7 +1132,7 @@ describe('CodexOutputParser', () => {
 								output_tokens: 1000,
 								cached_input_tokens: 3000,
 								reasoning_output_tokens: 200,
-								total_tokens: 6200,
+								total_tokens: 6000,
 							},
 							model_context_window: 400000,
 						},
@@ -1142,7 +1143,7 @@ describe('CodexOutputParser', () => {
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('usage');
 				expect(event?.usage?.inputTokens).toBe(5000);
-				expect(event?.usage?.outputTokens).toBe(1200); // 1000 + 200 reasoning
+				expect(event?.usage?.outputTokens).toBe(1000); // 200 reasoning is inside the 1000
 				expect(event?.usage?.cacheReadTokens).toBe(3000);
 				expect(event?.usage?.cacheCreationTokens).toBe(0);
 				expect(event?.usage?.contextWindow).toBe(400000);
