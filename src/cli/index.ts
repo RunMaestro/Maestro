@@ -7,6 +7,10 @@ import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
 import {
+	DEFAULT_CHAT_SHELL_TAIL_LINES,
+	DEFAULT_CHAT_SHELL_WAIT_SECONDS,
+} from '../shared/chatShellCommands';
+import {
 	agentOpt,
 	applyOptions,
 	collect,
@@ -135,6 +139,12 @@ function lazyNs<C extends keyof ChunkMap, K extends keyof ChunkMap[C]>(
 }
 
 const listGroups = lazyFn('core', 'listGroups');
+const shellRead = lazyFn('extra', 'shellRead');
+const shellStop = lazyFn('extra', 'shellStop');
+const draftsList = lazyFn('extra', 'draftsList');
+const draftsEdit = lazyFn('extra', 'draftsEdit');
+const draftsSend = lazyFn('extra', 'draftsSend');
+const draftsDelete = lazyFn('extra', 'draftsDelete');
 const listAgents = lazyFn('core', 'listAgents');
 const listPlaybooks = lazyFn('core', 'listPlaybooks');
 const showPlaybook = lazyFn('extra', 'showPlaybook');
@@ -605,6 +615,8 @@ registerSubcommands(program, {
 				'Override the callback prompt body. {{DISPATCH_STATUS}}, {{DISPATCH_TAB_ID}}, {{DISPATCH_TARGET_ID}}, {{DISPATCH_OUTPUT}}, {{DISPATCH_DURATION}}, {{DISPATCH_TASKS_COMPLETED}}, {{DISPATCH_TASKS_TOTAL}}, {{DISPATCH_PROMPT}} and {{DISPATCH_CALLBACK_ID}} are substituted.',
 			'--callback-timeout <seconds>':
 				'Give up and fire a timeout callback after this long (default 3600, max 86400). Inside an Auto Run task it also bounds how long the run waits for this dispatch',
+			'--shell':
+				"Run <message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.",
 		},
 		dispatch,
 	],
@@ -734,6 +746,35 @@ registerGroup(
 		],
 	},
 	{ json: 'Output as JSON' }
+);
+// Shell commands - the read and stop halves of `dispatch --shell`. They address a
+// command-mode card in an AI chat, not a terminal tab (that is `send-terminal`
+// and `read-terminal`).
+registerGroup(
+	program,
+	'shell',
+	'Read or stop a shell command run in an AI chat (start one with dispatch --shell)',
+	{
+		'read <agent-id> [run-id]': [
+			"Print a chat shell command's output (default: the newest in the tab, whoever ran it)",
+			{
+				'-t, --tab <id>': "AI tab to read (default: the agent's active AI tab)",
+				'--tail <n>': `Return only the last N lines (default: ${DEFAULT_CHAT_SHELL_TAIL_LINES})`,
+				'--wait': 'Wait for the command to finish before printing',
+				'--timeout <seconds>': `With --wait: give up and exit 1 after this long (default ${DEFAULT_CHAT_SHELL_WAIT_SECONDS}); the command keeps running`,
+				'--json': 'Output as JSON: status, exit code, duration, and output',
+			},
+			shellRead,
+		],
+		'stop <agent-id> [run-id]': [
+			"Stop a running chat shell command, as the card's Stop button does",
+			{
+				'-t, --tab <id>': "AI tab to act on (default: the agent's active AI tab)",
+				'--json': 'Output as JSON',
+			},
+			shellStop,
+		],
+	}
 );
 
 const SNOOZE_WAKE_QUIET_DESC = 'Accepted and ignored: a wake restores the tab without focusing it';
@@ -941,6 +982,39 @@ registerSubcommands(
 	},
 	{ json: true }
 );
+// Draft commands - the CLI half of the Draft Messages review (Cmd+K -> "Send All
+// Draft Messages"): the unsent text, images and Design Mode picks waiting in AI
+// tab composers. Shell-mode drafts are never listed or sent.
+registerGroup(program, 'drafts', 'List, edit, send or delete unsent draft messages across agents', {
+	list: [
+		'List every unsent draft, agent by agent',
+		{ '-a, --agent <id>': 'Only list drafts in this agent', '--json': 'Output as JSON' },
+		draftsList,
+	],
+	'edit <tab-id> <text>': [
+		"Replace a draft's text (accepts a unique tab id prefix; images and picks stay)",
+		{ '-a, --agent <id>': 'Agent that owns the tab', '--json': 'Output the edited draft as JSON' },
+		draftsEdit,
+	],
+	'send [tab-ids...]': [
+		'Send drafts to their own tabs, queued behind any work the agent has',
+		{
+			'--all': 'Send every draft (of --agent, when given)',
+			'-a, --agent <id>': 'Only act on drafts in this agent',
+			'--json': 'Output as JSON',
+		},
+		draftsSend,
+	],
+	'delete [tab-ids...]': [
+		'Discard drafts: their text, staged images and Design Mode picks',
+		{
+			'--all': 'Delete every draft (of --agent, when given)',
+			'-a, --agent <id>': 'Only act on drafts in this agent',
+			'--json': 'Output as JSON',
+		},
+		draftsDelete,
+	],
+});
 
 // Group chat commands - start and drive multi-agent group chats in the desktop app.
 registerGroup(

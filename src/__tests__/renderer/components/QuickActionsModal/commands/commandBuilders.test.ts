@@ -919,6 +919,7 @@ describe('QuickActions command builders', () => {
 		expect(supportIds).toContain('leaderboard');
 		expect(supportIds).toContain('privacy');
 		expect(supportIds[supportIds.indexOf('about') + 1]).toBe('didYouKnow');
+		expect(supportIds).toContain('swag');
 
 		const debugCommandIds = buildDebugCommands({
 			activeSession: createMockSession({

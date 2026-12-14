@@ -33,6 +33,7 @@ import {
 	Terminal,
 	Layers,
 	Ticket,
+	PencilLine,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
@@ -267,6 +268,24 @@ export function HamburgerMenuContent({
 					<ShortcutHint theme={theme} keys={shortcuts.autoRunProgramme?.keys ?? []} />
 				</button>
 			)}
+			<button
+				onClick={() => {
+					openUiSurface('draft-messages');
+					setMenuOpen(false);
+				}}
+				className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+			>
+				<PencilLine className="w-5 h-5" style={{ color: theme.colors.accent }} />
+				<div className="flex-1">
+					<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+						Draft Messages
+					</div>
+					<div className="text-xs" style={{ color: theme.colors.textDim }}>
+						Review and send unsent drafts
+					</div>
+				</div>
+				<ShortcutHint keys={shortcuts.sendAllDrafts?.keys ?? []} theme={theme} />
+			</button>
 			{startTour && !phone && (
 				<button
 					onClick={() => {

@@ -1005,6 +1005,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openMemoryViewer: shortcuts.openMemoryViewer,
 				switchAccount: shortcuts.switchAccount,
 				executionQueue: shortcuts.executionQueue,
+				sendAllDrafts: shortcuts.sendAllDrafts,
 				editLastQueuedMessage: shortcuts.editLastQueuedMessage,
 				steerSend: shortcuts.steerSend,
 				openSymphony: shortcuts.openSymphony,

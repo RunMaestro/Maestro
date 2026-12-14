@@ -69,12 +69,14 @@ import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
+import { runRemoteDraftCommand } from '../../services/draftMessages';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
 import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../services/tabContextOps';
 import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
+import { runRemoteChatShellCommand } from '../../services/remoteShellCommand';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
 import { setTabStarred } from '../../services/tabStar';
@@ -1785,6 +1787,21 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			proc.onRemoteTransferContext(forwardTabContextOp(proc.sendRemoteTransferContextResponse)),
 			bindRemoteRpc(proc.onRemoteAccountCommand, proc.sendRemoteAccountCommandResponse, (request) =>
 				runRemoteAccountCommand(request)
+			),
+			// `maestro-cli drafts`, through the same service the Draft Messages review calls.
+			bindRemoteRpc(
+				proc.onRemoteDraftCommand,
+				proc.sendRemoteDraftCommandResponse,
+				(request) => runRemoteDraftCommand(request),
+				logRpcFailure('Draft command failed')
+			),
+			// `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. `run`
+			// answers as soon as the card exists; the output is read back separately.
+			bindRemoteRpc(
+				proc.onRemoteChatShellCommand,
+				proc.sendRemoteChatShellCommandResponse,
+				(request) => runRemoteChatShellCommand(request),
+				logRpcFailure('Chat shell command failed')
 			),
 		];
 

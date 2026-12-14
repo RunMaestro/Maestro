@@ -178,6 +178,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteThroughputGaugeCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteDraftCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteAutoRunSteeringCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -312,6 +315,7 @@ describe('useRemoteIntegration', () => {
 		'onRemoteUpdatePlaybook',
 		'onRemoteDeletePlaybook',
 		'onRemoteNotifyCenterFlash',
+		'onRemoteChatShellCommand',
 	] as const;
 
 	const noopProcessResponses = [
@@ -320,6 +324,8 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteReopenTabResponse',
 		'sendRemoteRenameTabResponse',
 		'sendRemoteSnoozeCommandResponse',
+		'sendRemoteDraftCommandResponse',
+		'sendRemoteChatShellCommandResponse',
 		'sendRemoteClosedTabCommandResponse',
 		'sendRemoteRecallCommandResponse',
 		'sendRemoteMessagePinCommandResponse',
@@ -435,6 +441,9 @@ describe('useRemoteIntegration', () => {
 		onRemoteMovement: captureSub((h) => (onRemoteMovementHandler = h)),
 		onRequestMovementDesignerInspection: captureSub(
 			(h) => (onRequestMovementDesignerInspectionHandler = h)
+		),
+		onRemoteDraftCommand: captureSub<NonNullable<typeof onRemoteDraftCommandHandler>>(
+			(h) => (onRemoteDraftCommandHandler = h)
 		),
 	};
 
@@ -3883,6 +3892,40 @@ describe('useRemoteIntegration', () => {
 			} finally {
 				useSettingsStore.setState({ encoreFeatures, setThroughputGaugeSettings });
 			}
+		});
+	});
+
+	describe('remote draft command', () => {
+		// Same contract as snooze: the CLI blocks on the reply, so every outcome
+		// is answered on the response channel.
+		it('answers a draft verb on its response channel', () => {
+			const session = createMockSession({ id: 'session-1', aiTabs: [createMockTab()] });
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [session] })));
+
+			act(() => {
+				onRemoteDraftCommandHandler?.({ action: 'list' }, 'draft-response');
+			});
+
+			expect(window.maestro.process.sendRemoteDraftCommandResponse).toHaveBeenCalledWith(
+				'draft-response',
+				expect.objectContaining({ success: true })
+			);
+		});
+
+		it('reports a miss rather than leaving the caller waiting', () => {
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [] })));
+
+			act(() => {
+				onRemoteDraftCommandHandler?.(
+					{ action: 'edit', tabIds: ['nope'], text: 'x' },
+					'draft-response'
+				);
+			});
+
+			expect(window.maestro.process.sendRemoteDraftCommandResponse).toHaveBeenCalledWith(
+				'draft-response',
+				expect.objectContaining({ success: false })
+			);
 		});
 	});
 

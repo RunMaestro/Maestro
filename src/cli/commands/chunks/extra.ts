@@ -23,6 +23,8 @@ export { renameGroup } from '../rename-group';
 export { updateGroup } from '../update-group';
 export { sendTerminal } from '../send-terminal';
 export { readTerminal } from '../read-terminal';
+export { shellRead, shellStop } from '../shell';
+export { draftsDelete, draftsEdit, draftsList, draftsSend } from '../drafts';
 export { createSshRemote } from '../create-ssh-remote';
 export { removeSshRemote } from '../remove-ssh-remote';
 export { testSshRemote } from '../test-ssh-remote';

@@ -65,6 +65,7 @@ interface BuildFeatureCommandsArgs {
 		openMemoryViewer?: QuickAction['shortcut'];
 		switchAccount?: QuickAction['shortcut'];
 		executionQueue?: QuickAction['shortcut'];
+		sendAllDrafts?: QuickAction['shortcut'];
 		editLastQueuedMessage?: QuickAction['shortcut'];
 		steerSend?: QuickAction['shortcut'];
 		openSymphony?: QuickAction['shortcut'];
@@ -210,6 +211,19 @@ export function buildFeatureCommands({
 			},
 		});
 	}
+
+	// Listed even with no drafts, for the reason the queue editor below gives: a
+	// command hunted for by name has to be findable. The review says when it is empty.
+	commands.push({
+		id: 'sendAllDrafts',
+		label: 'Send All Draft Messages',
+		shortcut: shortcuts.sendAllDrafts,
+		subtext: 'Review, edit, send or delete unsent drafts across agents',
+		action: () => {
+			setQuickActionOpen(false);
+			useModalStore.getState().openModal('draftMessages');
+		},
+	});
 
 	if (activeGroupChatId) {
 		// The room's own queue, drawn above its composer. Same two entries and the same

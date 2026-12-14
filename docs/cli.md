@@ -269,6 +269,43 @@ Output is always JSON. `sessionId` and `tabId` are the same value, duplicated so
 
 Error codes: `INVALID_OPTIONS`, `AGENT_NOT_FOUND`, `FORCE_NOT_ALLOWED`, `MAESTRO_NOT_RUNNING`, `SESSION_NOT_FOUND`, `DISPATCH_REFUSED`, `NEW_TAB_NO_ID`, `COMMAND_FAILED`. `DISPATCH_REFUSED` fires when the desktop declines the prompt, most often because the target tab is mid-turn (use `--queue` to wait for it). `NEW_TAB_NO_ID` fires when the desktop app acknowledges `--new-tab` without returning a tab id, leaving callers nothing to chain follow-up dispatches against. Requires the Maestro desktop app to be running.
 
+### Run a Shell Command in an AI Chat (`dispatch --shell`)
+
+`dispatch --shell` runs the message as a shell command in the chat instead of sending it to the agent. It is [command mode](./general-usage#command-mode-) (the composer's `!`) from the command line: the same live card in the transcript, the same working directory (on the agent's SSH remote, if it has one), and the same up-arrow history. The agent never sees the command or its output.
+
+```bash
+# Run in the agent's active AI tab, or in a named one
+maestro-cli dispatch <agent-id> --shell "git status"
+maestro-cli dispatch <agent-id> --shell --tab <tab-id> "npm test"
+
+# Read the output back. With no run id: the newest command in the tab.
+maestro-cli shell read <agent-id>
+
+# Wait for it to finish, and get the exit code
+maestro-cli shell read <agent-id> <run-id> --wait --timeout 300 --json
+
+# Press the card's Stop button
+maestro-cli shell stop <agent-id> <run-id>
+```
+
+`dispatch --shell` returns as soon as the card exists, so it does not wait for the command. The reply adds two fields to the usual ones: `runId`, which names the run for `shell read` and `shell stop`, and `cwd`, where it runs.
+
+- **It runs now**, even while the agent is mid-turn. There is no turn to queue behind or be called back about, so `--new-tab`, `--force`, `--queue`, and the `--notify-on-complete` family are refused with `INVALID_OPTIONS`.
+- **Your view and scroll position stay put** unless you pass `--focus`.
+- **Typing `!` in the message does not do this.** `dispatch <agent-id> "!ls"` sends the text `!ls` to the agent.
+- **There is no keyboard.** A command that prompts (a password, `[y/N]`, an editor) hangs until stopped. Use a [terminal tab](#run-a-command-in-an-existing-terminal-tab) for those.
+
+`shell read` prints the output alone on stdout, with escape codes removed, and the status on stderr. `--json` returns a `run` object: `status`, `exitCode`, `durationMs`, `output`, `totalLines`, and `truncated` when the card hit its output cap. It reads commands you typed in the app too.
+
+| `status`      | Meaning                                                   |
+| ------------- | --------------------------------------------------------- |
+| `running`     | Still going; `output` is what it has printed so far       |
+| `finished`    | Exited on its own; see `exitCode`                         |
+| `cancelled`   | Stopped with `shell stop` or the card's Stop button       |
+| `interrupted` | Maestro quit while it was running, so it has no exit code |
+
+With `--wait`, `shell read` exits 1 if the command is still running at the timeout (default 120 seconds). It prints the output so far, and the command keeps running.
+
 ### Dispatch with Callback (`--notify-on-complete`)
 
 `dispatch` is fire-and-forget: it returns a tab id and exits, and nothing tells the caller when that delegated run finished. `--notify-on-complete` closes that loop. When the dispatch finishes, Maestro starts a **real turn in the calling agent's live tab** carrying the result plus a handle to the full output, so an orchestrator can run build -> review -> fix -> verify without a human relaying "it's done, carry on".

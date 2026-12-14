@@ -23,6 +23,7 @@ import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
 import type { GroupChatQueueEditOutcome } from '../../shared/groupChatQueueModel';
 import type { DesktopTabEntry, DesktopSessionsSnapshot } from '../../shared/desktopTabs';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
+import type { DraftCommandRequest, DraftCommandResult } from '../../shared/draftCommands';
 import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
@@ -38,6 +39,10 @@ import type {
 	AccountCommandRequest,
 	AccountCommandResult,
 } from '../../shared/agentAccountCommands';
+import type {
+	ChatShellCommandRequest,
+	ChatShellCommandResult,
+} from '../../shared/chatShellCommands';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -515,10 +520,20 @@ export type StarTabCallback = (
  * thrown error there reads as a broken command instead of "no such snooze".
  */
 export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<SnoozeCommandResult>;
+/**
+ * One draft verb (`maestro-cli drafts`), forwarded to the renderer that owns
+ * the drafts. Resolves rather than rejects on a miss, for the same reason
+ * `SnoozeCommandCallback` does.
+ */
+export type DraftCommandCallback = (request: DraftCommandRequest) => Promise<DraftCommandResult>;
 /** `maestro-cli account` - list an agent's provider accounts, or switch it to one. Resolves on a miss. */
 export type AccountCommandCallback = (
 	request: AccountCommandRequest
 ) => Promise<AccountCommandResult>;
+/** `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. Resolves on a miss. */
+export type ChatShellCommandCallback = (
+	request: ChatShellCommandRequest
+) => Promise<ChatShellCommandResult>;
 /**
  * One closed-tab verb (`maestro-cli tab closed` / `tab reopen`), forwarded to
  * the renderer that owns the agent - it holds the live closed-tab stack - and

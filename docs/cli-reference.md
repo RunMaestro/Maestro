@@ -489,6 +489,7 @@ Dispatch a prompt to an agent in the Maestro desktop app and return its tab/sess
 | `--wait`                          | Alias for --queue                                                                                                                                                                                                                                                                                                                                                                              | -       |
 | `--routing <mode>`                | How the message's @mentions run, like the composer's routing strip: parallel (both answer, this agent waits for the reply), consult-first (the mentioned agent answers first), handoff (this agent's answer is sent on), or only (just the mentioned agents answer). Overrides what the wording implies. Requires an @mention of another agent in the message; read it back with `queue list`. | -       |
 | `--held`                          | Queue the prompt PAUSED, even when the agent is idle, like the Send menu's Queue Held. It keeps its place until `queue resume <item-id>`. Implies --queue; returns the item id.                                                                                                                                                                                                                | -       |
+| `--shell`                         | Run &lt;message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only.                                                                                                     | -       |
 | `--notify-on-complete <agent-id>` | Wake this agent with a real turn in its live tab when THIS dispatch finishes. Correlated to the dispatched tab, fires exactly once, and waits for a multi-task Auto Run to finish rather than firing per task. Requires --new-tab or --tab.                                                                                                                                                    | -       |
 | `--callback-tab <id>`             | Specific tab of the --notify-on-complete agent to wake (default: the calling tab when an agent notifies itself, else a new tab)                                                                                                                                                                                                                                                                | -       |
 | `--callback-prompt <text>`        | Override the callback prompt body. \{\{DISPATCH_STATUS\}\}, \{\{DISPATCH_TAB_ID\}\}, \{\{DISPATCH_TARGET_ID\}\}, \{\{DISPATCH_OUTPUT\}\}, \{\{DISPATCH_DURATION\}\}, \{\{DISPATCH_TASKS_COMPLETED\}\}, \{\{DISPATCH_TASKS_TOTAL\}\}, \{\{DISPATCH_PROMPT\}\} and \{\{DISPATCH_CALLBACK_ID\}\} are substituted.                                                                                 | -       |
@@ -512,6 +513,31 @@ Ask another agent a question and print its answer (background consult - never to
 ```bash
 maestro-cli ask "Substrate PedTome" "How does your authentication gate work?" --from "$MY_AGENT_ID"
 ```
+
+## `maestro-cli shell`
+
+Read or stop a shell command run in an AI chat (start one with dispatch --shell)
+
+## `maestro-cli shell read <agent-id> [run-id]`
+
+Print a chat shell command's output (default: the newest in the tab, whoever ran it)
+
+| Option                | Description                                                                              | Default |
+| --------------------- | ---------------------------------------------------------------------------------------- | ------- |
+| `-t, --tab <id>`      | AI tab to read (default: the agent's active AI tab)                                      | -       |
+| `--tail <n>`          | Return only the last N lines (default: 200)                                              | -       |
+| `--wait`              | Wait for the command to finish before printing                                           | -       |
+| `--timeout <seconds>` | With --wait: give up and exit 1 after this long (default 120); the command keeps running | -       |
+| `--json`              | Output as JSON: status, exit code, duration, and output                                  | -       |
+
+## `maestro-cli shell stop <agent-id> [run-id]`
+
+Stop a running chat shell command, as the card's Stop button does
+
+| Option           | Description                                           | Default |
+| ---------------- | ----------------------------------------------------- | ------- |
+| `-t, --tab <id>` | AI tab to act on (default: the agent's active AI tab) | -       |
+| `--json`         | Output as JSON                                        | -       |
 
 ## `maestro-cli queue`
 
@@ -688,6 +714,48 @@ Snoozes that have already resolved - woken, unsnoozed, or dismissed
 | ------------- | ----------------------------------- | ------- |
 | `--limit <n>` | Only show the newest &lt;n> entries | -       |
 | `--json`      | Output as JSON                      | -       |
+
+## `maestro-cli drafts`
+
+List, edit, send or delete unsent draft messages across agents
+
+## `maestro-cli drafts list`
+
+List every unsent draft, agent by agent
+
+| Option             | Description                    | Default |
+| ------------------ | ------------------------------ | ------- |
+| `-a, --agent <id>` | Only list drafts in this agent | -       |
+| `--json`           | Output as JSON                 | -       |
+
+## `maestro-cli drafts edit <tab-id> <text>`
+
+Replace a draft's text (accepts a unique tab id prefix; images and picks stay)
+
+| Option             | Description                     | Default |
+| ------------------ | ------------------------------- | ------- |
+| `-a, --agent <id>` | Agent that owns the tab         | -       |
+| `--json`           | Output the edited draft as JSON | -       |
+
+## `maestro-cli drafts send [tab-ids...]`
+
+Send drafts to their own tabs, queued behind any work the agent has
+
+| Option             | Description                               | Default |
+| ------------------ | ----------------------------------------- | ------- |
+| `--all`            | Send every draft (of --agent, when given) | -       |
+| `-a, --agent <id>` | Only act on drafts in this agent          | -       |
+| `--json`           | Output as JSON                            | -       |
+
+## `maestro-cli drafts delete [tab-ids...]`
+
+Discard drafts: their text, staged images and Design Mode picks
+
+| Option             | Description                                 | Default |
+| ------------------ | ------------------------------------------- | ------- |
+| `--all`            | Delete every draft (of --agent, when given) | -       |
+| `-a, --agent <id>` | Only act on drafts in this agent            | -       |
+| `--json`           | Output as JSON                              | -       |
 
 ## `maestro-cli unsnooze <snooze-id>`
 

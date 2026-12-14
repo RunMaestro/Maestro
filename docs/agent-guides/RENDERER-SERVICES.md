@@ -297,7 +297,7 @@ The wire path is `cross_agent_ask` (WS) -> `handleCrossAgentAsk` -> the `consult
 
 Everything that asks an agent a question without a user typing it - the CLI's `dispatch --queue`, a snooze's wake prompt - builds its queue item here.
 
-- `buildQueuedMessageItem({ session, tab, text, images?, planMentions? })` - the `QueuedItem` a message becomes, exactly as the composer builds it.
+- `buildQueuedMessageItem({ session, tab, text, images?, planMentions?, designPickPageText? })` - the `QueuedItem` a message becomes, exactly as the composer builds it. Pass `designPickPageText` (from `expandDesignPicks().pageText`) when `text` has Design Mode chips expanded into it: it is stamped on the item and kept out of `@mention` planning.
 - `enqueuePromptForTab({ sessionId, tabId, text, images?, planMentions? })` - resolve both from the store and append to the tail of `session.executionQueue`. Returns the item, or `null` when the agent is gone or has no AI tab.
 
 **Queue it, do not spawn it.** The queue solves the timing problem for free: `useQueueProcessing` drains an idle agent on its next render and a busy one when its turn finishes, so no caller re-implements "is the agent free?", and nothing has to reach for the spawn config. It also re-resolves the target at DRAIN time through `resolveQueuedItemTarget`, which is what makes this safe to call in the same tick as the store write that created the tab. The alternative - dispatching the `maestro:remoteCommand` event - reads a render-time `sessionsRef`, so a prompt fired before React re-rendered finds a stale session and is dropped.
@@ -316,6 +316,17 @@ The one Stop. The desktop Stop pill (`useInterruptHandler`), the REST route `POS
 - A failed signal on the primary target: `confirmForceKill` (desktop only) escalates to a kill; without it the result is `SIGNAL_FAILED` and the store is not touched.
 
 `cancelPendingSynopsis` and the side-effect-gated `processQueuedItem` live in hooks, so `useInterruptHandler` registers them with `registerTurnInterruptDeps()`. Unregistered (tests, first render), a stop skips the synopsis cancel and leaves the queue alone; the exit listener drains it.
+
+### draftMessages.ts - the unsent drafts across agents
+
+The Draft Messages review (Cmd+K -> "Send All Draft Messages") and `maestro-cli drafts` both call this module.
+
+- `collectDraftMessages(sessions, sessionId?)` - every sendable draft, agent order then tab order, as `DraftMessageSummary` (`src/shared/draftCommands.ts`).
+- `sendDraftMessages(tabIds, sessionId?)` / `deleteDraftMessages(tabIds, sessionId?)` - act on the named tabs, read from the live store at call time; tabs with no sendable draft come back in `missing`.
+- `editDraftMessage(tabId, text, sessionId?)` - replace the text, keep the images and chips.
+- `runRemoteDraftCommand(request)` - the CLI's far end, through the same four.
+
+A draft is `hasDraft()` minus shell and AI-command drafts, wizard tabs, hidden tabs, and Maestro's own commands (`parseMaestroBuiltinCommand()`). Sending builds the item the composer would (`buildQueuedMessageItem()`: chips expanded, a slash command queued as that command) and appends it to the agent's queue, handing it to the host when the agent is hosted (`handQueuedItemToHost()`), per `queuedPrompt.ts` above: queue it, do not spawn it. The tab the composer drafts for is read and written through `composerInputStore`, or the textarea would show (and later flush back) the old text.
 
 ### snoozeWakePrompt.ts - run a snooze's prompt when its tab returns
 

@@ -2331,11 +2331,8 @@ html[data-runtime='web-desktop'][data-bp='xs'] .header-git-pill:empty {
 /*
  * The model and effort pills leave every card on a phone. They are readouts of
  * what a turn ran under (or what a queued message will run under), and on a
- * 390px screen they share a footer row with controls that cannot yield: the
- * queued card's footer is a three-column grid whose outer tracks hold a
- * `whitespace-nowrap` Force Send button and a cluster of four icon buttons, so
- * once the row runs out of width the tracks overflow into the centered pills
- * and the three groups paint on top of each other.
+ * 390px screen they share a footer row with controls that cannot yield (Force
+ * Send and a cluster of icon buttons), so there is little or no room for them.
  *
  * Dropping the readout is what the other crowded phone rows do (the header's
  * cost, context and LOCAL badges above). Nothing is lost that the phone can

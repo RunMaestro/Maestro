@@ -8,6 +8,7 @@ import {
 	selectModalOpen,
 	selectModalData,
 } from '../stores/modalStore';
+import { DraftMessagesModalHost } from './DraftMessagesModal';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
 import { useTabStore } from '../stores/tabStore';
 import { useMessageGistStore } from '../stores/messageGistStore';
@@ -539,6 +540,7 @@ function AppStandaloneModalsInner({
 			{notificationCenterEnabled && notificationCenterOpen && (
 				<NotificationCenterHost theme={theme} />
 			)}
+			<DraftMessagesModalHost theme={theme} />
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<LazyBoundary
 				errorFallback={

@@ -31,7 +31,9 @@ import type {
 	RecallCommandCallback,
 	MessagePinCommandCallback,
 	MessageDeleteCallback,
+	DraftCommandCallback,
 	AccountCommandCallback,
+	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
 	AutoRunProgrammeCommandCallback,
 	DiffReviewCommandCallback,
@@ -194,7 +196,9 @@ export interface WebServerCallbacks {
 	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
 	deleteMessage: MessageDeleteCallback | null;
+	draftCommand: DraftCommandCallback | null;
 	accountCommand: AccountCommandCallback | null;
+	chatShellCommand: ChatShellCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	autoRunProgrammeCommand: AutoRunProgrammeCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
@@ -427,6 +431,8 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	closedTabCommand: () => notConfigured('Reopening closed tabs is not configured'),
 	recallCommand: () => notConfigured('Recall is not configured'),
 	messagePinCommand: () => notConfigured('Message pins are not configured'),
+	draftCommand: () => notConfigured('Drafts are not configured'),
+	chatShellCommand: () => notConfigured('Chat shell commands are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
 	autoRunProgrammeCommand: () => notConfigured('Auto Run programmes are not configured'),

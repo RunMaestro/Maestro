@@ -43,6 +43,7 @@ import {
 
 /** Runs one bridge call: on the local desktop, or on a peer's host (`withBridge`). */
 type BridgeRunner = typeof withMaestroClient;
+import type { ChatShellCommandResult } from '../../shared/chatShellCommands';
 
 export interface DispatchOptions {
 	dispatchId?: string;
@@ -104,6 +105,11 @@ export interface DispatchOptions {
 	 * wording decides, exactly as for a typed message.
 	 */
 	routing?: string;
+	/**
+	 * Run the message as a shell command in the chat (command mode, `!`) instead
+	 * of sending it to the agent. Read the output back with `shell read`.
+	 */
+	shell?: boolean;
 }
 
 /** Hard cap mirrored from the main-process registry (24h). */
@@ -147,6 +153,10 @@ export interface DispatchResponse {
 	peer?: string;
 	/** Federation: the exit code a peer failure carries. Not printed. */
 	exitCode?: ExitCode;
+	/** Id of the started command (only with --shell); usable with `shell read`. */
+	runId?: string;
+	/** Directory the command runs in (only with --shell). */
+	cwd?: string;
 }
 
 /**
@@ -440,6 +450,8 @@ export async function runDispatch(
 	message: string,
 	typedOptions: DispatchOptions
 ): Promise<DispatchResponse> {
+	// Before the Auto Run defaults: they add a turn's callback, which a shell command has no use for.
+	if (typedOptions.shell) return runShellDispatch(agentIdArg, message, typedOptions);
 	const options = applyAutoRunDispatchDefaults(agentIdArg, typedOptions, process.env);
 	if (options.dispatchId && !isPianolaScopeId(options.dispatchId))
 		return {
@@ -1042,6 +1054,78 @@ async function runPeerDispatch(
  * Print the dispatch receipt and exit with the CLI error code on failure. Preserve admission
  * and unknown outcomes in JSON so callers can reconcile without resending.
  */
+/**
+ * Flags that only mean something for a turn. A shell command starts no turn, so
+ * there is no busy tab to wait for or bypass and no turn end to call back on.
+ */
+const TURN_ONLY_FLAGS: ReadonlyArray<[keyof DispatchOptions, string]> = [
+	['newTab', '--new-tab'],
+	['visible', '--visible'],
+	['force', '--force'],
+	['queue', '--queue'],
+	['wait', '--wait'],
+	['held', '--held'],
+	['routing', '--routing'],
+	['dispatchId', '--dispatch-id'],
+	['notifyOnComplete', '--notify-on-complete'],
+	['callbackTab', '--callback-tab'],
+	['callbackPrompt', '--callback-prompt'],
+	['callbackTimeout', '--callback-timeout'],
+];
+
+/**
+ * `dispatch --shell` path: command mode (`!`) from the CLI. Runs now, even while
+ * the tab is mid-turn, and returns as soon as the card exists.
+ */
+async function runShellDispatch(
+	agentIdArg: string,
+	command: string,
+	options: DispatchOptions
+): Promise<DispatchResponse> {
+	const conflict = TURN_ONLY_FLAGS.find(([key]) => options[key] !== undefined);
+	if (conflict) {
+		return {
+			success: false,
+			error: `--shell cannot be combined with ${conflict[1]} (a shell command is not an agent turn; it runs now in an existing tab)`,
+			code: 'INVALID_OPTIONS',
+		};
+	}
+	if (!command.trim()) {
+		return { success: false, error: '--shell requires a command', code: 'INVALID_OPTIONS' };
+	}
+
+	let agentId: string;
+	try {
+		agentId = resolveAgentId(agentIdArg);
+	} catch (error) {
+		const msg = error instanceof Error ? error.message : 'Unknown error';
+		return { success: false, error: msg, code: 'AGENT_NOT_FOUND' };
+	}
+
+	try {
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<ChatShellCommandResult>(
+				{
+					type: 'chat_shell_command',
+					action: 'run',
+					sessionId: agentId,
+					command,
+					...(options.tab ? { tabId: options.tab } : {}),
+					...(resolveBackgroundFlag(options, 'dispatch-new-tab') ? { background: true } : {}),
+				},
+				'chat_shell_command_result'
+			)
+		);
+		if (!result.success) {
+			return { success: false, error: result.error, code: result.code ?? 'COMMAND_FAILED' };
+		}
+		const { runId, tabId, cwd } = result.run;
+		return { success: true, agentId, sessionId: tabId, tabId, runId, cwd };
+	} catch (error) {
+		return mapDispatchError(error, agentId);
+	}
+}
+
 export async function dispatch(
 	agentIdArg: string,
 	message: string,
@@ -1084,6 +1168,7 @@ export async function dispatch(
 				...(result.notifyOnComplete ? { notifyOnComplete: result.notifyOnComplete } : {}),
 				...(result.autoRunTracked !== undefined ? { autoRunTracked: result.autoRunTracked } : {}),
 				...(result.peer ? { peer: result.peer } : {}),
+				...(result.runId ? { runId: result.runId, cwd: result.cwd } : {}),
 			},
 			null,
 			2

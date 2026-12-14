@@ -477,6 +477,7 @@ export type ModalId =
 	// Batch & Auto Run
 	| 'memoryViewer'
 	| 'queueBrowser'
+	| 'draftMessages'
 	| 'batchRunner'
 	| 'autoRunSetup'
 	| 'marketplace'

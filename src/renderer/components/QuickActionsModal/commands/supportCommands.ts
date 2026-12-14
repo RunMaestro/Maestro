@@ -1,4 +1,11 @@
-import { buildMaestroUrl, MAESTRO_PRIVACY_URL } from '../../../utils/buildMaestroUrl';
+import {
+	buildMaestroUrl,
+	MAESTRO_DISCORD_URL,
+	MAESTRO_DOCS_URL,
+	MAESTRO_PRIVACY_URL,
+	MAESTRO_SWAG_URL,
+	MAESTRO_WEBSITE_URL,
+} from '../../../utils/buildMaestroUrl';
 import type { NotifyToastInput } from '../../../stores/notificationStore';
 import { captureException } from '../../../utils/sentry';
 import type { SettingsTab } from '../../../types';
@@ -175,7 +182,7 @@ export function buildSupportCommands({
 			label: 'Maestro Website',
 			subtext: 'Open the Maestro website',
 			action: () => {
-				openUrl(buildMaestroUrl('https://runmaestro.ai/'));
+				openUrl(buildMaestroUrl(MAESTRO_WEBSITE_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -184,7 +191,7 @@ export function buildSupportCommands({
 			label: 'Documentation and User Guide',
 			subtext: 'Open the Maestro documentation',
 			action: () => {
-				openUrl(buildMaestroUrl('https://docs.runmaestro.ai/'));
+				openUrl(buildMaestroUrl(MAESTRO_DOCS_URL));
 				setQuickActionOpen(false);
 			},
 		},
@@ -193,7 +200,16 @@ export function buildSupportCommands({
 			label: 'Join Discord',
 			subtext: 'Join the Maestro community',
 			action: () => {
-				openUrl(buildMaestroUrl('https://runmaestro.ai/discord'));
+				openUrl(buildMaestroUrl(MAESTRO_DISCORD_URL));
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'swag',
+			label: 'Swag Shop',
+			subtext: 'Maestro gear, sold at cost',
+			action: () => {
+				openUrl(buildMaestroUrl(MAESTRO_SWAG_URL));
 				setQuickActionOpen(false);
 			},
 		},
