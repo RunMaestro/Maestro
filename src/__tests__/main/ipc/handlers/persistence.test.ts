@@ -2198,6 +2198,7 @@ describe('persistence IPC handlers', () => {
 				try {
 					const { useAgentStore } = await import('../../../../renderer/stores/agentStore');
 					const { useSessionStore } = await import('../../../../renderer/stores/sessionStore');
+					await import('../../../../renderer/services/crossAgentHandoff');
 					const { settleManagedQueue } =
 						await import('../../../../renderer/services/crossAgentConsultHold');
 					const { createMockSession } = await import('../../../helpers/mockSession');

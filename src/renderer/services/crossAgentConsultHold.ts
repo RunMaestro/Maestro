@@ -65,7 +65,7 @@ import type {
 } from '../types';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useAgentStore } from '../stores/agentStore';
-import { releaseMentionHandoff } from './crossAgentHandoff';
+import { getManagedQueueHandoffReleaser } from './managedQueueHandoffRegistry';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import {
 	captureQueuedTurnSettings,
@@ -392,7 +392,7 @@ export async function settleManagedQueue(
 	}
 ): Promise<void> {
 	if (result.handoff) {
-		await releaseMentionHandoff(result.sourceSessionId, result.sourceTabId, {
+		await getManagedQueueHandoffReleaser()?.(result.sourceSessionId, result.sourceTabId, {
 			failed: result.failed,
 			managedQueue: { dispatchId: result.dispatchId, ...result.handoff },
 		});
