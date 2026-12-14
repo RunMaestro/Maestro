@@ -48,6 +48,22 @@ describe('read-only existing Tailscale CLI readers', () => {
 		expect((error as Error).message).not.toContain('secret');
 	});
 
+	it('runs the CLI with a terminal type so the macOS app binary does not start its GUI', async () => {
+		const previous = process.env.TERM;
+		try {
+			execFile.mockImplementation((_file, _args, _options, callback) => callback(null, '{}', ''));
+			delete process.env.TERM;
+			await readTailscaleStatus(new AbortController().signal);
+			expect(execFile.mock.calls[0][2].env).toMatchObject({ TERM: 'dumb' });
+			process.env.TERM = 'xterm-256color';
+			await readTailscaleStatus(new AbortController().signal);
+			expect(execFile.mock.calls[1][2].env).toMatchObject({ TERM: 'xterm-256color' });
+		} finally {
+			if (previous === undefined) delete process.env.TERM;
+			else process.env.TERM = previous;
+		}
+	});
+
 	it('handles synchronous launch failure and aborted successful callbacks', async () => {
 		execFile.mockImplementation(() => {
 			throw Object.assign(new Error('private path'), { code: 'ENOENT' });
