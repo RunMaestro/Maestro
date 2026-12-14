@@ -313,15 +313,19 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **REMOVE:** 6 local copies across the stores listed above
 - **Estimated savings:** ~24 lines
 
-### 41. Inline "is the caret in a text field" Guards (RESOLVED 2026-12-14)
+### 41. Inline "is the caret in a text field" Guards (PARTIAL: 6 original resolved, 4 newer open)
 
 Numbered out of document order: this came from a targeted 2026-09-14 grep, not the original scan, and inserting it here keeps it under P2 without renumbering #28-40.
 
 - **Evidence:** grep-verified 2026-12-14 on `51f5092cef` for `tagName === 'INPUT'` / `isContentEditable` across `src/renderer/`
-- **RESOLVED 2026-12-14:** All 6 original redundant sites (`DocumentGraphView.tsx`, `useKeyboardNavigation.ts` x2, `AnnotatorCanvas.tsx`, `useMainKeyboardHandler.ts`, `useTextEditorUndo.ts`) now use the shared helpers on `51f5092cef` (superseding closed PR #2313).
+- **PARTIAL 2026-12-14:** All 6 original redundant sites (`DocumentGraphView.tsx`, `useKeyboardNavigation.ts` x2, `AnnotatorCanvas.tsx`, `useMainKeyboardHandler.ts`, `useTextEditorUndo.ts`) now use the shared helpers on `51f5092cef` (superseding closed PR #2313). 4 newer inline sites added after the original scan remain open below.
 - **KEEP:** `isTextInputTarget()` / `isTextEntryTarget()` in `renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()` / `isEditingTextFocused()` in `renderer/utils/editableTarget.ts`. See [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) for which to pick.
-- **DO NOT TOUCH (3 sites that differ on purpose):** `usePipelineKeyboard.ts:86`, `GitDiffViewer.tsx:93`, `MediaViewer.tsx:561`.
-- **NOTE (new sites spotted 2026-12-14, for follow-up):** `Crew/CrewModal.tsx:362`, `Crew/CrewUmlDiagram.tsx:241`, `OmpWorkbench/OmpBackgroundJobsModal.tsx:121`, and `hooks/usePluginKeybindings.ts:107` contain inline tagName guards added after the original scan.
+- **OPEN (4 newer sites found 2026-12-14 on `51f5092cef`):**
+  - `src/renderer/components/Crew/CrewUmlDiagram.tsx:241` (arrow-key guard checking `INPUT`/`TEXTAREA`/`isContentEditable`): use `isTextInputTarget()`.
+  - `src/renderer/components/OmpWorkbench/OmpBackgroundJobsModal.tsx:121` (arrow-key and `x`/`X` guard checking `INPUT`/`TEXTAREA` only, missing `isContentEditable`): use `isTextInputTarget()`.
+  - `src/renderer/components/Crew/CrewModal.tsx:362` (Escape handler checking `activeEl.tagName === 'INPUT'` plus `boardFilterInputRef.current` or `aria-label` containing `'filter'` to blur a focused filter input): may differ on purpose because it blurs a specific filter `<input>` rather than guarding a generic text-entry surface.
+  - `src/renderer/hooks/usePluginKeybindings.ts:107` (`isEditableTarget` checking `INPUT`/`TEXTAREA`/`SELECT`/`isContentEditable`): may differ on purpose because it also excludes `SELECT` (neither `isTextInputTarget()` nor `isEditingTextTarget()` checks `SELECT`); can compose `isTextInputTarget(el) || el.tagName === 'SELECT'` if consolidated.
+- **DO NOT TOUCH (3 original sites that differ on purpose):** `usePipelineKeyboard.ts:86`, `GitDiffViewer.tsx:93`, `MediaViewer.tsx:561`.
 
 ### 42. Per-character Text Width Estimates (3 inline copies, 3 different constants)
 
@@ -428,17 +432,17 @@ Numbered out of document order like #41: found while back-merging main into rc o
 - **CONSOLIDATE:** Extract compound className strings (5+ tokens) into shared constants or components. Icon size classes (`w-4 h-4`, `w-3 h-3`, etc.) account for 1,062 occurrences but are standard Tailwind usage
 - **Estimated savings:** ~100 lines for compound patterns only
 
-### 39. Oversized Files (358 files over 800-line limit)
+### 39. Oversized Files (341 files over 800-line limit)
 
 - **Evidence:** SCAN-OVERSIZED.md, "Source Files Over 800 Lines"
-- **Count (2026-12-14):** 358 non-test `.ts`/`.tsx` files in `src/` exceed 800 lines on `51f5092cef` (up from 82 in April).
+- **Count (2026-12-14):** 341 non-test `.ts`/`.tsx` files under `src/` (excluding every `__tests__/` directory and every `*.test.*` / `*.spec.*` file) exceed 800 lines on `51f5092cef` (up from 82 in April).
 - **Action:** Decompose top offenders as part of dedup work (many contain the duplicated patterns listed above). Prioritize `App.tsx` (worst offender, growing), `SymphonyModal.tsx`, `useTabHandlers.ts`, `useInputProcessing.ts`
 - **Estimated savings:** No direct line savings, but improved maintainability
 
-### 40. Oversized Test Files (69 files over 2,000 lines)
+### 40. Oversized Test Files (71 files over 2,000 lines)
 
 - **Evidence:** SCAN-OVERSIZED.md, "Test Files Over 2000 Lines"
-- **Count (2026-12-14):** 69 test files in `src/__tests__/` exceed 2,000 lines on `51f5092cef` (up from 28 in April).
+- **Count (2026-12-14):** 71 test `.ts`/`.tsx` files under `src/` (in any `__tests__/` directory or matching `*.test.*` / `*.spec.*`; 69 of them in `src/__tests__/`) exceed 2,000 lines on `51f5092cef` (up from 28 in April).
 - **Action:** Split into focused test modules; shared mock consolidation (#9, #10, #11) will reduce many of these
 - **Estimated savings:** Indirect via mock consolidation
 
@@ -467,13 +471,13 @@ _Last validated: 2026-12-14 against origin/rc (51f5092cef). All 44 headings chec
 - Port generation duplication: 5 -> 6 locations
 - keydown listeners: 38 -> 43
 
-| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                               |
-| --------- | ------ | -------- | --------------------- | ---------------------------------------------------------------------------------------- |
-| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 not re-verified)                          |
-| P1        | 8      | 2        | ~1,800                | State management, test mocks (#10 down to 1), #13 IPC/services done, #14 not re-verified |
-| P2        | 9      | 7        | ~1,000                | #16, #21, #22, #23, #24, #26, #41 (P2) resolved; #42/#43 and hooks/UI remain             |
-| P3        | 8      | 5        | ~350                  | #28, #29, #31, #32, #33 resolved; #30 down to 3, #34-#40 remain                          |
-| **Total** | **26** | **18**   | **~3,190+**           | 44 headings total; refreshed 2026-12-14 against `51f5092cef` (post #2319, #2320, #2323)  |
+| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                                          |
+| --------- | ------ | -------- | --------------------- | --------------------------------------------------------------------------------------------------- |
+| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 not re-verified)                                     |
+| P1        | 8      | 2        | ~1,800                | State management, test mocks (#10 down to 1), #13 IPC/services done, #14 not re-verified            |
+| P2        | 10     | 6        | ~1,000                | #16, #21, #22, #23, #24, #26 resolved; #41 (P2) partial (4 newer open); #42/#43 and hooks/UI remain |
+| P3        | 8      | 5        | ~350                  | #28, #29, #31, #32, #33 resolved; #30 down to 3, #34-#40 remain                                     |
+| **Total** | **27** | **17**   | **~3,190+**           | 44 headings total; refreshed 2026-12-14 against `51f5092cef` (post #2319, #2320, #2323)             |
 
 ---
 
