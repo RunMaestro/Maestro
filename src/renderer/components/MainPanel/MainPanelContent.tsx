@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { Spinner } from '../ui/Spinner';
+import { FileTabLoadStateView, isFileTabLoadBlocked } from './FileTabLoadStateView';
 import { TerminalOutput } from '../TerminalOutput';
 import {
 	TerminalView,
@@ -1005,24 +1005,13 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			) : /* Browser tabs render through the persistent keep-alive overlay block below (not
 			    inline) so their <webview> never remounts when switching tabs. Skip rendering
 			    inline content when loading a remote file - loading state takes over the area. */
-			activeSession.inputMode === 'ai' && activeFileTab?.isLoading ? (
-				<div
-					className="flex-1 flex items-center justify-center"
-					style={{ backgroundColor: theme.colors.bgMain }}
-				>
-					<div className="flex flex-col items-center gap-3">
-						<Spinner size={32} color={theme.colors.accent} />
-						<div className="text-center">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								Loading {activeFileTab.name}
-								{activeFileTab.extension}
-							</div>
-							<div className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-								Fetching from remote server...
-							</div>
-						</div>
-					</div>
-				</div>
+			activeSession.inputMode === 'ai' && activeFileTab && isFileTabLoadBlocked(activeFileTab) ? (
+				<FileTabLoadStateView
+					tab={activeFileTab}
+					theme={theme}
+					onRetry={handleFilePreviewReload}
+					onClose={handleFilePreviewClose}
+				/>
 			) : activeSession.inputMode === 'ai' &&
 			  activeFileTabId &&
 			  activeFileTab &&

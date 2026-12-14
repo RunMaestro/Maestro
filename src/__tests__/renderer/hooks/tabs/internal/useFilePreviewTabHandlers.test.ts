@@ -4,9 +4,12 @@ import {
 	useFilePreviewTabHandlers,
 	isFilePreviewTabDehydrated,
 	resetFilePreviewTabCacheState,
+	getFilePreviewTabLruSize,
 	MAX_RESIDENT_INACTIVE_FILE_TABS,
 	MAX_RESIDENT_FILE_TAB_CONTENT_BYTES,
 } from '../../../../../renderer/hooks/tabs/internal/useFilePreviewTabHandlers';
+import { applyUnifiedTabClosures } from '../../../../../renderer/hooks/tabs/internal/unifiedCloseHelpers';
+import { isFileTabLoadBlocked } from '../../../../../renderer/components/MainPanel/FileTabLoadStateView';
 import type { FilePreviewTab } from '../../../../../renderer/types';
 import { useModalStore } from '../../../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
@@ -1773,6 +1776,83 @@ describe('useFilePreviewTabHandlers', () => {
 			expect(tabsAfterRehydrate[1].content).toBe('');
 			expect(tabsAfterRehydrate[1].contentEvicted).toBe(true);
 			expect(tabsAfterRehydrate[2].content.length).toBe(sixMbString.length);
+		});
+
+		it('blocks edit mode, draft attachment, and preview mount on failed reads until retry succeeds', async () => {
+			const evictedTab = createMockFileTab({
+				id: 'file-err',
+				path: '/repo/missing.ts',
+				name: 'missing',
+				content: '',
+				contentEvicted: true,
+			});
+			setupSession({
+				aiTabs: [createMockAITab({ id: 'ai-1' })],
+				filePreviewTabs: [evictedTab],
+				activeFileTabId: null,
+			});
+			vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('EACCES'));
+
+			const { result } = renderHook(() => useFilePreviewTabHandlers());
+			await act(async () => {
+				await result.current.handleSelectFileTab('file-err');
+			});
+
+			const errored = getSession().filePreviewTabs[0];
+			expect(errored.loadError).toContain('EACCES');
+			expect(isFileTabLoadBlocked(errored)).toBe(true);
+
+			// Attempt to enable edit mode or attach a draft while loadError is active: both must be ignored.
+			act(() => {
+				result.current.handleFileTabEditModeChange('file-err', true);
+				result.current.handleFileTabEditContentChange('file-err', 'should-not-overwrite');
+			});
+			expect(getSession().filePreviewTabs[0].editMode).toBe(false);
+			expect(getSession().filePreviewTabs[0].editContent).toBeUndefined();
+
+			// Explicit retry via handleReloadFileTab recovers content and unblocks preview/editing.
+			vi.mocked(window.maestro.fs.readFile).mockResolvedValueOnce('restored-content');
+			vi.mocked(window.maestro.fs.stat).mockResolvedValueOnce({
+				modifiedAt: new Date(20_000).toISOString(),
+			} as never);
+			await act(async () => {
+				await result.current.handleReloadFileTab('file-err');
+			});
+
+			const recovered = getSession().filePreviewTabs[0];
+			expect(recovered.content).toBe('restored-content');
+			expect(recovered.loadError).toBeUndefined();
+			expect(recovered.contentEvicted).toBe(false);
+			expect(isFileTabLoadBlocked(recovered)).toBe(false);
+		});
+
+		it('prunes closed file tab IDs from LRU tracking on bulk close and agent removal', () => {
+			setupSession({ aiTabs: [createMockAITab({ id: 'ai-1' })] });
+			const { result } = renderHook(() => useFilePreviewTabHandlers());
+
+			act(() => {
+				result.current.handleOpenFileTab({ path: '/repo/a.ts', name: 'a.ts', content: 'a' });
+				result.current.handleOpenFileTab({ path: '/repo/b.ts', name: 'b.ts', content: 'b' });
+				result.current.handleOpenFileTab({ path: '/repo/c.ts', name: 'c.ts', content: 'c' });
+			});
+			expect(getFilePreviewTabLruSize()).toBe(3);
+
+			// Bulk-close two tabs via applyUnifiedTabClosures (bypassing forceCloseFileTab).
+			act(() => {
+				const session = getSession();
+				const refsToClose = session.filePreviewTabs
+					.slice(0, 2)
+					.map((t) => ({ type: 'file' as const, id: t.id }));
+				const updated = applyUnifiedTabClosures(session, refsToClose);
+				useSessionStore.setState({ sessions: [updated] });
+			});
+			expect(getFilePreviewTabLruSize()).toBe(1);
+
+			// Remove the agent entirely: LRU tracking must drop the remaining ID.
+			act(() => {
+				useSessionStore.setState({ sessions: [] });
+			});
+			expect(getFilePreviewTabLruSize()).toBe(0);
 		});
 	});
 });

@@ -794,11 +794,13 @@ describe.skipIf(!canLoadNodeSqlite())('OpenCodeSessionStorage (SQLite, macOS lay
 			try {
 				const db = createDb(path.join(dataDir, 'opencode.db'));
 				addProject(db, 'global', '/');
-				const targetDir = 'C:\\Users\\Alice\\Proj_100%\\App';
+				const targetDir = path.resolve(dataDir, 'Proj_100%', 'App');
+				const forwardTarget = targetDir.replace(/\\/g, '/');
+				const backwardTarget = forwardTarget.replace(/\//g, '\\');
 				addSession(db, {
 					id: 'ses_win_exact',
 					projectId: 'global',
-					directory: 'c:/users/alice/proj_100%/app',
+					directory: forwardTarget.toLowerCase(),
 					title: 'Exact case/sep diff',
 					created: 1_000,
 					updated: 3_000,
@@ -806,7 +808,7 @@ describe.skipIf(!canLoadNodeSqlite())('OpenCodeSessionStorage (SQLite, macOS lay
 				addSession(db, {
 					id: 'ses_win_sub',
 					projectId: 'global',
-					directory: 'C:\\Users\\Alice/Proj_100%\\App\\SubDir',
+					directory: `${backwardTarget.toUpperCase()}/SubDir\\Leaf`,
 					title: 'Subdir mixed seps',
 					created: 1_000,
 					updated: 2_000,
@@ -814,7 +816,7 @@ describe.skipIf(!canLoadNodeSqlite())('OpenCodeSessionStorage (SQLite, macOS lay
 				addSession(db, {
 					id: 'ses_win_sibling',
 					projectId: 'global',
-					directory: 'C:\\Users\\Alice\\Proj_100%\\App-other',
+					directory: `${backwardTarget}-other`,
 					title: 'Sibling must not match',
 					created: 1_000,
 					updated: 4_000,
@@ -822,7 +824,7 @@ describe.skipIf(!canLoadNodeSqlite())('OpenCodeSessionStorage (SQLite, macOS lay
 				addSession(db, {
 					id: 'ses_win_wildcard',
 					projectId: 'global',
-					directory: 'C:\\Users\\Alice\\ProjX100ZZZ\\App',
+					directory: backwardTarget.replace('Proj_100%', 'ProjX100ZZZ'),
 					title: 'Wildcard spoof must not match',
 					created: 1_000,
 					updated: 5_000,

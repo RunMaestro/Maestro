@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
 	useDebouncedPersistence,
+	prepareSessionForPersistence,
 	DEFAULT_DEBOUNCE_DELAY,
 	SESSION_PERSISTENCE_BASELINE_EVENT,
 	SESSION_PERSISTENCE_DEHYDRATE_EVENT,
@@ -2785,5 +2786,36 @@ describe('bridge persistence recovery', () => {
 		} finally {
 			view.unmount();
 		}
+	});
+
+	it('strips transient file tab isLoading, loadRequestId, and loadError before persisting', () => {
+		const session = makeSession({
+			id: 'evicted-mid-reload',
+			filePreviewTabs: [
+				{
+					id: 'file-1',
+					path: '/repo/large.md',
+					name: 'large',
+					extension: '.md',
+					content: '',
+					contentEvicted: true,
+					isLoading: true,
+					loadRequestId: 'req-42',
+					loadError: 'Transient network error',
+					scrollTop: 0,
+					searchQuery: '',
+					editMode: false,
+					lastModified: 0,
+					createdAt: 1,
+				},
+			],
+		});
+
+		const prepared = prepareSessionForPersistence(session);
+		const persistedTab = prepared.filePreviewTabs[0];
+		expect(persistedTab.contentEvicted).toBe(true);
+		expect(persistedTab.isLoading).toBeUndefined();
+		expect(persistedTab.loadRequestId).toBeUndefined();
+		expect(persistedTab.loadError).toBeUndefined();
 	});
 });

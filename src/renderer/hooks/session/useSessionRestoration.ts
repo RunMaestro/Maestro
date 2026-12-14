@@ -1187,25 +1187,43 @@ export function useSessionRestoration(): SessionRestorationReturn {
 						return isImageFile(filename);
 					})
 					.map(async (tab) => {
-						if (isMediaStreamUrl(tab.content)) {
-							if (!tab.path) {
-								return { ...tab, content: '', lastModified: 0 };
+						// Never resurrect transient loading or error state from an earlier
+						// session snapshot (e.g. quitting mid-reload), or evicted tabs stay
+						// stuck loading forever because reloaders skip `isLoading: true`.
+						const {
+							isLoading: _isLoading,
+							loadRequestId: _loadRequestId,
+							loadError: _loadError,
+							...cleanTab
+						} = tab;
+						const normalizedTab =
+							tab.isLoading !== undefined ||
+							tab.loadRequestId !== undefined ||
+							tab.loadError !== undefined
+								? cleanTab
+								: tab;
+						if (isMediaStreamUrl(normalizedTab.content)) {
+							if (!normalizedTab.path) {
+								return { ...normalizedTab, content: '', lastModified: 0 };
 							}
 							try {
-								const refreshed = await window.maestro?.fs?.readFile?.(tab.path, tab.sshRemoteId);
+								const refreshed = await window.maestro?.fs?.readFile?.(
+									normalizedTab.path,
+									normalizedTab.sshRemoteId
+								);
 								if (refreshed && (!isWebDesktop() || !isMediaStreamUrl(refreshed))) {
 									return {
-										...tab,
+										...normalizedTab,
 										content: refreshed,
-										lastModified: tab.lastModified,
+										lastModified: normalizedTab.lastModified,
 									};
 								}
-								return { ...tab, content: '', lastModified: 0 };
+								return { ...normalizedTab, content: '', lastModified: 0 };
 							} catch {
-								return { ...tab, content: '', lastModified: 0 };
+								return { ...normalizedTab, content: '', lastModified: 0 };
 							}
 						}
-						return tab;
+						return normalizedTab;
 					})
 			);
 			const restoredSession = {

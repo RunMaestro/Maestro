@@ -59,6 +59,34 @@ function clearFileTabCacheTracking(tabId: string): void {
 	fileTabLruOrder.delete(tabId);
 }
 
+function collectAllLiveFileTabIds(
+	sessions: readonly Session[],
+	extraTabs?: readonly FilePreviewTab[]
+): Set<string> {
+	const liveIds = new Set<string>();
+	for (let i = 0; i < sessions.length; i++) {
+		const tabs = sessions[i].filePreviewTabs;
+		if (!tabs) continue;
+		for (let j = 0; j < tabs.length; j++) {
+			liveIds.add(tabs[j].id);
+		}
+	}
+	if (extraTabs) {
+		for (let i = 0; i < extraTabs.length; i++) {
+			liveIds.add(extraTabs[i].id);
+		}
+	}
+	return liveIds;
+}
+
+function pruneFileTabLruOrder(liveIds: ReadonlySet<string>): void {
+	for (const id of fileTabLruOrder) {
+		if (!liveIds.has(id)) {
+			fileTabLruOrder.delete(id);
+		}
+	}
+}
+
 function isProtocolOrDataUrl(content: string): boolean {
 	return (
 		content.startsWith('maestro-file://') ||
@@ -162,6 +190,13 @@ function dehydrateInactiveFileTabs(
 		}
 	}
 
+	// Prune dead tab IDs (e.g. from bulk close or agent removal) before building
+	// LRU ranks so `fileTabLruOrder` stays strictly bounded to live file tabs.
+	if (fileTabLruOrder.size > 0) {
+		const liveIds = collectAllLiveFileTabIds(useSessionStore.getState().sessions, tabs);
+		pruneFileTabLruOrder(liveIds);
+	}
+
 	// Build recency rank map from the LRU Set (higher rank = more recent).
 	const lruRanks = new Map<string, number>();
 	let rank = 1;
@@ -240,6 +275,11 @@ export function resetFilePreviewTabCacheState(): void {
 	fileTabLruOrder.clear();
 }
 
+/** Current size of the module-level LRU set (for unit tests). */
+export function getFilePreviewTabLruSize(): number {
+	return fileTabLruOrder.size;
+}
+
 /**
  * Ask before a file tab throws its unsaved edits away. Closing the tab and moving
  * it to another file both do, so both ask here, in the same words.
@@ -262,6 +302,51 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 	// Monotonic counter per file tab so a late rehydration/reload read cannot
 	// overwrite a newer preview, clear its `isLoading`, or clear `contentEvicted`.
 	const rehydrateReqIdsRef = useRef<Map<string, number>>(new Map());
+
+	// Keep module-level LRU tracking and per-tab request maps bounded to live
+	// file tabs across all close paths (bulk close via `applyUnifiedTabClosures`,
+	// agent deletion, single close, etc.).
+	useEffect(() => {
+		const countLiveFileTabs = (sessions: readonly Session[]): number => {
+			let total = 0;
+			for (let i = 0; i < sessions.length; i++) {
+				total += sessions[i].filePreviewTabs?.length ?? 0;
+			}
+			return total;
+		};
+		let prevSessions = useSessionStore.getState().sessions;
+		let prevCount = countLiveFileTabs(prevSessions);
+
+		return useSessionStore.subscribe((state) => {
+			if (state.sessions === prevSessions) return;
+			const nextCount = countLiveFileTabs(state.sessions);
+			const shrank = state.sessions.length < prevSessions.length || nextCount < prevCount;
+			prevSessions = state.sessions;
+			prevCount = nextCount;
+
+			const hasTracking =
+				fileTabLruOrder.size > 0 ||
+				rehydrateReqIdsRef.current.size > 0 ||
+				historyNavRequestRef.current.size > 0;
+			if (!hasTracking) return;
+
+			if (
+				shrank ||
+				fileTabLruOrder.size > nextCount ||
+				rehydrateReqIdsRef.current.size > nextCount ||
+				historyNavRequestRef.current.size > nextCount
+			) {
+				const liveIds = collectAllLiveFileTabIds(state.sessions);
+				pruneFileTabLruOrder(liveIds);
+				for (const id of rehydrateReqIdsRef.current.keys()) {
+					if (!liveIds.has(id)) rehydrateReqIdsRef.current.delete(id);
+				}
+				for (const id of historyNavRequestRef.current.keys()) {
+					if (!liveIds.has(id)) historyNavRequestRef.current.delete(id);
+				}
+			}
+		});
+	}, []);
 
 	const bumpRehydrateRequestId = useCallback((tabId: string): number => {
 		const next = (rehydrateReqIdsRef.current.get(tabId) ?? 0) + 1;
@@ -736,7 +821,16 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 
 	const handleFileTabEditModeChange = useCallback((tabId: string, editMode: boolean) => {
 		const { activeSessionId } = useSessionStore.getState();
-		updateFileTab(activeSessionId, tabId, (tab) => ({ ...tab, editMode }));
+		updateFileTab(activeSessionId, tabId, (tab) => {
+			if (
+				editMode &&
+				(tab.loadError || tab.contentEvicted === true) &&
+				tab.editContent === undefined
+			) {
+				return tab;
+			}
+			return { ...tab, editMode };
+		});
 	}, []);
 
 	// `savedMtime` travels with `savedContent`: the tab's lastModified must track
@@ -753,11 +847,32 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 			savedContent?: string,
 			savedMtime?: number
 		) => {
+			const { activeSessionId } = useSessionStore.getState();
+			const currentTab = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === activeSessionId)
+				?.filePreviewTabs.find((t) => t.id === tabId);
+			if (
+				currentTab &&
+				savedContent === undefined &&
+				editContent !== undefined &&
+				currentTab.editContent === undefined &&
+				(currentTab.loadError || currentTab.contentEvicted === true)
+			) {
+				return;
+			}
 			if (editContent !== undefined || savedContent !== undefined) {
 				bumpRehydrateRequestId(tabId);
 			}
-			const { activeSessionId } = useSessionStore.getState();
 			updateFileTab(activeSessionId, tabId, (tab) => {
+				if (
+					savedContent === undefined &&
+					editContent !== undefined &&
+					tab.editContent === undefined &&
+					(tab.loadError || tab.contentEvicted === true)
+				) {
+					return tab;
+				}
 				const editContentPath = nextEditContentPath(tab, editContent);
 				const clearEvicted =
 					editContent !== undefined || savedContent !== undefined
@@ -810,7 +925,30 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 			const sessionId = currentSession.id;
 			const expectedPath = fileTab.path;
 			const expectedSshRemoteId = fileTab.sshRemoteId;
+			const wasEvictedOrErrored = fileTab.contentEvicted === true || Boolean(fileTab.loadError);
 			const reqId = bumpRehydrateRequestId(tabId);
+
+			if (wasEvictedOrErrored) {
+				updateSessionWith(sessionId, (s) => {
+					if (rehydrateReqIdsRef.current.get(tabId) !== reqId) return s;
+					const current = s.filePreviewTabs.find((t) => t.id === tabId);
+					if (
+						!current ||
+						current.path !== expectedPath ||
+						current.sshRemoteId !== expectedSshRemoteId
+					) {
+						return s;
+					}
+					return {
+						...s,
+						filePreviewTabs: mapSessionTab(s.filePreviewTabs, tabId, (tab) => ({
+							...tab,
+							isLoading: true,
+							loadError: undefined,
+						})),
+					};
+				});
+			}
 
 			try {
 				const disk = await readFilePreviewContent(expectedPath, expectedSshRemoteId);
@@ -823,7 +961,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 							!current ||
 							current.path !== expectedPath ||
 							current.sshRemoteId !== expectedSshRemoteId ||
-							!current.contentEvicted
+							(!current.contentEvicted && !wasEvictedOrErrored)
 						) {
 							return s;
 						}
@@ -882,7 +1020,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 						!current ||
 						current.path !== expectedPath ||
 						current.sshRemoteId !== expectedSshRemoteId ||
-						!current.contentEvicted
+						(!current.contentEvicted && !wasEvictedOrErrored)
 					) {
 						return s;
 					}

@@ -2916,4 +2916,34 @@ describe('session recovery and persistence together', () => {
 			view.unmount();
 		}
 	});
+
+	it('clears persisted filePreviewTab isLoading, loadRequestId, and loadError on restore so evicted tabs can reload', async () => {
+		const stuckEvictedTab = {
+			id: 'file-stuck',
+			path: '/repo/doc.md',
+			name: 'doc',
+			extension: '.md',
+			content: '',
+			contentEvicted: true,
+			isLoading: true,
+			loadRequestId: 'req-stale',
+			loadError: 'Previous crash error',
+			scrollTop: 0,
+			searchQuery: '',
+			editMode: false,
+			lastModified: 0,
+			createdAt: 1,
+		};
+		const restored = await runRestore({
+			id: 'restore-evicted-file',
+			filePreviewTabs: [stuckEvictedTab],
+			activeFileTabId: 'file-stuck',
+		});
+		const restoredTab = restored.filePreviewTabs.find((t) => t.id === 'file-stuck');
+		expect(restoredTab).toBeDefined();
+		expect(restoredTab?.contentEvicted).toBe(true);
+		expect(restoredTab?.isLoading).toBeUndefined();
+		expect(restoredTab?.loadRequestId).toBeUndefined();
+		expect(restoredTab?.loadError).toBeUndefined();
+	});
 });

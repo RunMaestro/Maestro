@@ -228,39 +228,62 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	);
 	const newActiveBrowserTabId = activeBrowserTabExists ? session.activeBrowserTabId : null;
 
-	// Strip oversized file-preview content. Preview tabs hold the full file in
-	// `content`, which the viewer truncates at render time and re-reads from disk
-	// on activation, so persisting megabytes of file bytes is pure bloat (a 363MB
-	// .jsonl OOM'd startup). Keep the tab so it reopens; just drop the heavy
-	// content (and stale editContent) for tabs over the cap.
-	const cleanedFilePreviewTabs = (session.filePreviewTabs || []).map((tab) =>
-		tab.content && tab.content.length > MAX_PERSISTED_PREVIEW_CONTENT
-			? { ...tab, content: '', editContent: undefined }
-			: tab
-	);
+	// Strip oversized file-preview content and transient reload flags. Preview
+	// tabs hold the full file in `content`, which the viewer truncates at render
+	// time and re-reads from disk on activation, so persisting megabytes of file
+	// bytes is pure bloat (a 363MB .jsonl OOM'd startup). Transient `isLoading`,
+	// `loadRequestId`, and `loadError` must never survive a restart, or an
+	// evicted tab caught mid-reload would reopen stuck in loading forever.
+	const sanitizeFileTabForPersistence = <T extends Session['filePreviewTabs'][number]>(
+		tab: T
+	): T => {
+		const isOversized = Boolean(tab.content && tab.content.length > MAX_PERSISTED_PREVIEW_CONTENT);
+		const hasTransientLoadState =
+			tab.isLoading !== undefined || tab.loadRequestId !== undefined || tab.loadError !== undefined;
+		if (!isOversized && !hasTransientLoadState) return tab;
+		const {
+			isLoading: _isLoading,
+			loadRequestId: _loadRequestId,
+			loadError: _loadError,
+			...cleanTab
+		} = tab;
+		return (
+			isOversized
+				? {
+						...cleanTab,
+						content: '',
+						editContent: undefined,
+						...(cleanTab.path ? { contentEvicted: true } : {}),
+					}
+				: cleanTab
+		) as T;
+	};
+	const cleanedFilePreviewTabs = (session.filePreviewTabs || []).map(sanitizeFileTabForPersistence);
 
 	// Snoozed tabs each hold a full conversation and DO persist (a snooze has to
 	// survive a quit), so they get the same log budget and runtime-state reset as
 	// live tabs - otherwise a pile of snoozes reintroduces the session-file bloat
 	// the aiTabs truncation above exists to prevent.
-	// Only an AI snooze carries a transcript to trim or live state to reset; a
-	// snoozed file, browser, or terminal tab is already small and inert, so it
-	// persists verbatim.
-	const cleanedSnoozedTabs = (session.snoozedTabs || []).map((entry) =>
-		entry.type !== 'ai'
-			? entry
-			: {
-					...entry,
-					tab: {
-						...entry.tab,
-						logs: trimPersistedLogs(entry.tab.logs),
-						state: 'idle' as const,
-						thinkingStartTime: undefined,
-						agentError: undefined,
-						wizardState: undefined,
-					},
-				}
-	);
+	// Snoozed file tabs also strip transient loading/error state; browser and
+	// terminal snoozes are already small and inert.
+	const cleanedSnoozedTabs = (session.snoozedTabs || []).map((entry) => {
+		if (entry.type === 'file') {
+			const cleanTab = sanitizeFileTabForPersistence(entry.tab);
+			return cleanTab === entry.tab ? entry : { ...entry, tab: cleanTab };
+		}
+		if (entry.type !== 'ai') return entry;
+		return {
+			...entry,
+			tab: {
+				...entry.tab,
+				logs: trimPersistedLogs(entry.tab.logs),
+				state: 'idle' as const,
+				thinkingStartTime: undefined,
+				agentError: undefined,
+				wizardState: undefined,
+			},
+		};
+	});
 
 	// The closed-tab stack persists as pointers (see src/shared/closedTabHistory.ts):
 	// main applies the same projection at load and at every write, so the stored
