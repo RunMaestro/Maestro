@@ -163,6 +163,27 @@ describe('handleListProviders', () => {
 		]);
 	});
 
+	it('reports no path when Settings no longer holds one', async () => {
+		// The path was cleared while detection ran; the detector still reports the old one.
+		vi.mocked(detectProviders).mockResolvedValue([
+			{
+				id: 'codex',
+				name: 'Codex',
+				binaryName: 'codex',
+				available: true,
+				path: '/usr/bin/codex',
+				customPath: '/opt/old/codex',
+			},
+		]);
+		const ctx = makeCtx();
+
+		await handleListProviders(ctx as never, client, { type: 'list_providers' });
+
+		expect(ctx.send.mock.calls[0][1].providers).toEqual([
+			{ ...CODEX_ROW, available: true, path: '/usr/bin/codex', customPath: null },
+		]);
+	});
+
 	it("does not put this machine's Settings paths on a remote's rows", async () => {
 		detector.getCustomPaths.mockReturnValue({ codex: '/opt/local/codex' });
 		vi.mocked(getSshRemoteById).mockReturnValue({ id: 'remote-1' } as never);
