@@ -44,6 +44,13 @@ import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import type { ModelTokenUsage } from '../../shared/tokenUsage';
 
 const LOG_CONTEXT = '[OpenCodeSessionStorage]';
+/** SQLite bind-parameter chunk size (well under SQLITE_MAX_VARIABLE_NUMBER = 999). */
+const SQLITE_IN_CHUNK_SIZE = 500;
+/** Max preview text characters pulled per candidate text part during session listing. */
+const PREVIEW_TEXT_SQL_LIMIT = 512;
+/** Initial assistant/user messages checked per session before falling back to deeper scans. */
+const INITIAL_ASSISTANT_PREVIEW_CANDIDATES = 3;
+const INITIAL_USER_PREVIEW_CANDIDATES = 2;
 
 /**
  * On-disk brand of an OpenCode-compatible CLI.
@@ -511,18 +518,42 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	/**
 	 * The SQL form of project directory matching.
 	 *
-	 * The store keeps a session's working directory with forward slashes while
-	 * `path.resolve` on Windows produces backslashes, so an exact or LIKE
-	 * comparison between the two silently matches nothing. The comparison is
-	 * therefore made separator-agnostic: both sides are compared with forward
-	 * slashes, and the subdirectory case matches on a slash boundary so that
-	 * `/project` does not also match `/project-other`.
+	 * On POSIX, uses index-friendly equality and binary-collation prefix ranges
+	 * instead of wrapping `directory` in `REPLACE(...)` so SQLite can satisfy the
+	 * predicate via an index on `directory` while treating `%` and `_` literally
+	 * and matching on separator boundaries (so `/project` never matches
+	 * `/project-other`).
+	 *
+	 * On Windows (`process.platform === 'win32'`), stored paths may vary in ASCII
+	 * drive/path casing or mix `\` and `/`, so normalize with
+	 * `LOWER(REPLACE(directory, '\\', '/'))` while keeping exact equality and
+	 * slash-boundary range matching that treats `%` and `_` literally.
 	 */
 	private directoryMatchClause(normalizedPath: string): { sql: string; params: string[] } {
 		const forward = normalizedPath.replace(/\\/g, '/').replace(/\/+$/, '');
+		if (process.platform === 'win32') {
+			const lowerForward = forward.toLowerCase();
+			// ASCII '/' (47) -> '0' (48): exact match or slash-boundary subtree match
+			// without LIKE wildcard interpretation for '%' or '_'.
+			const normalizedCol = "LOWER(REPLACE(directory, '\\', '/'))";
+			return {
+				sql: `${normalizedCol} = ? OR (${normalizedCol} >= ? AND ${normalizedCol} < ?)`,
+				params: [lowerForward, `${lowerForward}/`, `${lowerForward}0`],
+			};
+		}
+		const backward = forward.replace(/\//g, '\\');
+		// ASCII '/' (47) -> '0' (48); ASCII '\\' (92) -> ']' (93)
+		const clauses = ['directory = ? OR (directory >= ? AND directory < ?)'];
+		const params = [forward, `${forward}/`, `${forward}0`];
+		if (backward !== forward) {
+			clauses.push(
+				'directory = ? OR (directory >= ? AND directory < ?) OR (directory >= ? AND directory < ?)'
+			);
+			params.push(backward, `${backward}\\`, `${backward}]`, `${backward}/`, `${backward}0`);
+		}
 		return {
-			sql: "REPLACE(directory, '\\', '/') = ? OR REPLACE(directory, '\\', '/') LIKE ? ESCAPE '\\'",
-			params: [forward, forward.replace(/[%_]/g, '\\$&') + '/%'],
+			sql: clauses.join(' OR '),
+			params,
 		};
 	}
 
@@ -659,15 +690,19 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				}
 			}
 
-			// Collect sessions from matching dedicated projects
-			let sessions: SqliteSessionRow[] = [];
-			if (matchingProjectIds.length > 0) {
-				const placeholders = matchingProjectIds.map(() => '?').join(',');
-				sessions = db
+			// Collect sessions from matching dedicated projects (chunked for SQLite variable limit)
+			const sessions: SqliteSessionRow[] = [];
+			for (let i = 0; i < matchingProjectIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+				const chunk = matchingProjectIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+				const placeholders = chunk.map(() => '?').join(',');
+				const chunkRows = db
 					.prepare(
 						`SELECT id, project_id, directory, title, version, time_created, time_updated, summary_additions, summary_deletions, summary_files FROM session WHERE project_id IN (${placeholders}) ORDER BY time_updated DESC`
 					)
-					.all(...matchingProjectIds) as SqliteSessionRow[];
+					.all(...chunk) as SqliteSessionRow[];
+				for (const row of chunkRows) {
+					sessions.push(row);
+				}
 			}
 
 			// Also include global project sessions that match by directory field
@@ -718,8 +753,41 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
+	 * Fetch only the first non-empty text preview (capped to 512 chars in SQL)
+	 * for the given candidate message IDs, skipping all tool/reasoning blobs.
+	 */
+	private fetchMessagePreviewText(
+		db: Database.Database,
+		messageIds: string[],
+		previewByMessageId: Map<string, string>
+	): void {
+		for (let i = 0; i < messageIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+			const chunk = messageIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+			const placeholders = chunk.map(() => '?').join(',');
+			const partRows = db
+				.prepare(
+					`SELECT message_id, SUBSTR(json_extract(CASE WHEN json_valid(data) THEN data END, '$.text'), 1, ${PREVIEW_TEXT_SQL_LIMIT}) AS preview_text
+					 FROM part
+					 WHERE message_id IN (${placeholders})
+					   AND json_extract(CASE WHEN json_valid(data) THEN data END, '$.type') = 'text'
+					   AND json_type(CASE WHEN json_valid(data) THEN data END, '$.text') = 'text'
+					   AND TRIM(COALESCE(json_extract(CASE WHEN json_valid(data) THEN data END, '$.text'), '')) != ''
+					 ORDER BY time_created ASC`
+				)
+				.all(...chunk) as Array<{ message_id: string; preview_text: string | null }>;
+			for (const part of partRows) {
+				if (previewByMessageId.has(part.message_id)) continue;
+				if (typeof part.preview_text === 'string' && part.preview_text.trim()) {
+					previewByMessageId.set(part.message_id, part.preview_text);
+				}
+			}
+		}
+	}
+
+	/**
 	 * Convert SQLite session rows to AgentSessionInfo array, loading message stats.
-	 * Uses batch queries (2 total) instead of per-session/per-message queries.
+	 * Chunks all `IN (...)` queries by 500 and fetches only minimal text previews
+	 * for candidate messages instead of reading every part blob in the database.
 	 */
 	private convertSqliteSessionRows(
 		rows: SqliteSessionRow[],
@@ -733,62 +801,53 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			return rows.map((row) => this.sqliteRowToSessionInfo(row, projectPath));
 		}
 
-		const sessionIds = rows.map((r) => r.id);
-		const placeholders = sessionIds.map(() => '?').join(',');
-
-		// Batch query 1: all messages for all sessions
-		const allMessages = db
-			.prepare(
-				`SELECT id, session_id, data, time_created FROM message WHERE session_id IN (${placeholders}) ORDER BY time_created ASC`
-			)
-			.all(...sessionIds) as Array<{
-			id: string;
-			session_id: string;
-			data: string;
-			time_created: number;
-		}>;
-
-		// Group messages by session
+		// Batch query 1: all messages for all sessions, chunked to stay under SQLite's variable limit
 		const messagesBySession = new Map<
 			string,
 			Array<{ id: string; data: string; time_created: number }>
 		>();
-		const allMessageIds: string[] = [];
-		for (const msg of allMessages) {
-			let list = messagesBySession.get(msg.session_id);
-			if (!list) {
-				list = [];
-				messagesBySession.set(msg.session_id, list);
-			}
-			list.push(msg);
-			allMessageIds.push(msg.id);
-		}
-
-		// Batch query 2: all parts for all messages (for preview text extraction)
-		const partsByMessageId = new Map<string, Array<{ data: string }>>();
-		if (hasPartTable && allMessageIds.length > 0) {
-			// SQLite has a variable limit; batch in chunks of 500
-			const CHUNK_SIZE = 500;
-			for (let i = 0; i < allMessageIds.length; i += CHUNK_SIZE) {
-				const chunk = allMessageIds.slice(i, i + CHUNK_SIZE);
-				const partPlaceholders = chunk.map(() => '?').join(',');
-				const partRows = db
-					.prepare(
-						`SELECT message_id, data FROM part WHERE message_id IN (${partPlaceholders}) ORDER BY time_created ASC`
-					)
-					.all(...chunk) as Array<{ message_id: string; data: string }>;
-				for (const part of partRows) {
-					let list = partsByMessageId.get(part.message_id);
-					if (!list) {
-						list = [];
-						partsByMessageId.set(part.message_id, list);
-					}
-					list.push({ data: part.data });
+		const sessionIds = rows.map((r) => r.id);
+		for (let i = 0; i < sessionIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+			const chunk = sessionIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+			const placeholders = chunk.map(() => '?').join(',');
+			const chunkMessages = db
+				.prepare(
+					`SELECT id, session_id, data, time_created FROM message WHERE session_id IN (${placeholders}) ORDER BY time_created ASC`
+				)
+				.all(...chunk) as Array<{
+				id: string;
+				session_id: string;
+				data: string;
+				time_created: number;
+			}>;
+			for (const msg of chunkMessages) {
+				let list = messagesBySession.get(msg.session_id);
+				if (!list) {
+					list = [];
+					messagesBySession.set(msg.session_id, list);
 				}
+				list.push(msg);
 			}
 		}
 
-		const sessions: AgentSessionInfo[] = [];
+		interface SessionAggregate {
+			row: SqliteSessionRow;
+			messageCount: number;
+			totalInputTokens: number;
+			totalOutputTokens: number;
+			totalCacheReadTokens: number;
+			totalCacheWriteTokens: number;
+			totalCost: number;
+			durationSeconds: number;
+			byModel: ModelTokenUsage[] | undefined;
+			assistantMsgIds: string[];
+			userMsgIds: string[];
+		}
+
+		// Pass 1: compute message aggregates and collect ordered preview candidates per session
+		const aggregates: SessionAggregate[] = [];
+		const initialCandidateIds: string[] = [];
+
 		for (const row of rows) {
 			const messages = messagesBySession.get(row.id) || [];
 			let totalInputTokens = 0;
@@ -796,9 +855,10 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			let totalCacheReadTokens = 0;
 			let totalCacheWriteTokens = 0;
 			let totalCost = 0;
-			let firstMessage = row.title || '';
 			let durationSeconds = 0;
 			const modelAcc = new ModelUsageAccumulator();
+			const assistantMsgIds: string[] = [];
+			const userMsgIds: string[] = [];
 
 			if (messages.length >= 2) {
 				const first = messages[0].time_created;
@@ -808,8 +868,6 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				}
 			}
 
-			let foundPreview = false;
-			let candidateUserPreview: string | undefined;
 			for (const msg of messages) {
 				const data = safeJsonParse<SqliteMessageData>(msg.data);
 				if (!data) continue;
@@ -836,54 +894,120 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					);
 				}
 
-				if (!foundPreview && data.role === 'assistant') {
-					const parts = partsByMessageId.get(msg.id) || [];
-					for (const part of parts) {
-						const partData = safeJsonParse<SqlitePartData>(part.data);
-						if (partData?.type === 'text' && partData.text?.trim()) {
-							firstMessage = partData.text;
-							foundPreview = true;
-							break;
-						}
+				if (data.role === 'assistant') {
+					assistantMsgIds.push(msg.id);
+				} else if (data.role === 'user') {
+					userMsgIds.push(msg.id);
+				}
+			}
+
+			if (hasPartTable) {
+				for (
+					let k = 0;
+					k < Math.min(assistantMsgIds.length, INITIAL_ASSISTANT_PREVIEW_CANDIDATES);
+					k++
+				) {
+					initialCandidateIds.push(assistantMsgIds[k]);
+				}
+				for (let k = 0; k < Math.min(userMsgIds.length, INITIAL_USER_PREVIEW_CANDIDATES); k++) {
+					initialCandidateIds.push(userMsgIds[k]);
+				}
+			}
+
+			aggregates.push({
+				row,
+				messageCount: messages.length,
+				totalInputTokens,
+				totalOutputTokens,
+				totalCacheReadTokens,
+				totalCacheWriteTokens,
+				totalCost,
+				durationSeconds,
+				byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
+				assistantMsgIds,
+				userMsgIds,
+			});
+		}
+
+		// Pass 2: query ONLY text preview snippets for initial candidate messages
+		const previewByMessageId = new Map<string, string>();
+		if (hasPartTable && initialCandidateIds.length > 0) {
+			this.fetchMessagePreviewText(db, initialCandidateIds, previewByMessageId);
+
+			// Fallback pass only for sessions whose first few assistant/user messages had no text parts
+			const overflowCandidateIds: string[] = [];
+			for (const agg of aggregates) {
+				const foundAssistant = agg.assistantMsgIds
+					.slice(0, INITIAL_ASSISTANT_PREVIEW_CANDIDATES)
+					.some((id) => previewByMessageId.has(id));
+				if (!foundAssistant && agg.assistantMsgIds.length > INITIAL_ASSISTANT_PREVIEW_CANDIDATES) {
+					for (let k = INITIAL_ASSISTANT_PREVIEW_CANDIDATES; k < agg.assistantMsgIds.length; k++) {
+						overflowCandidateIds.push(agg.assistantMsgIds[k]);
 					}
 				}
+				const foundUser = agg.userMsgIds
+					.slice(0, INITIAL_USER_PREVIEW_CANDIDATES)
+					.some((id) => previewByMessageId.has(id));
+				if (
+					!foundAssistant &&
+					!foundUser &&
+					agg.userMsgIds.length > INITIAL_USER_PREVIEW_CANDIDATES
+				) {
+					for (let k = INITIAL_USER_PREVIEW_CANDIDATES; k < agg.userMsgIds.length; k++) {
+						overflowCandidateIds.push(agg.userMsgIds[k]);
+					}
+				}
+			}
+			if (overflowCandidateIds.length > 0) {
+				this.fetchMessagePreviewText(db, overflowCandidateIds, previewByMessageId);
+			}
+		}
 
-				if (!candidateUserPreview && data.role === 'user') {
-					const parts = partsByMessageId.get(msg.id) || [];
-					for (const part of parts) {
-						const partData = safeJsonParse<SqlitePartData>(part.data);
-						if (partData?.type === 'text' && partData.text?.trim()) {
-							candidateUserPreview = partData.text;
-							break;
-						}
+		const sessions: AgentSessionInfo[] = [];
+		for (const agg of aggregates) {
+			let firstMessage = agg.row.title || '';
+			let foundPreview = false;
+
+			for (const msgId of agg.assistantMsgIds) {
+				const text = previewByMessageId.get(msgId);
+				if (text) {
+					firstMessage = text;
+					foundPreview = true;
+					break;
+				}
+			}
+			if (!foundPreview) {
+				for (const msgId of agg.userMsgIds) {
+					const text = previewByMessageId.get(msgId);
+					if (text) {
+						firstMessage = text;
+						break;
 					}
 				}
 			}
 
-			if (!foundPreview && candidateUserPreview) {
-				firstMessage = candidateUserPreview;
-			}
-
-			const createdAt = row.time_created
-				? new Date(row.time_created).toISOString()
+			const createdAt = agg.row.time_created
+				? new Date(agg.row.time_created).toISOString()
 				: new Date().toISOString();
-			const updatedAt = row.time_updated ? new Date(row.time_updated).toISOString() : createdAt;
+			const updatedAt = agg.row.time_updated
+				? new Date(agg.row.time_updated).toISOString()
+				: createdAt;
 
 			sessions.push({
-				sessionId: row.id,
+				sessionId: agg.row.id,
 				projectPath,
 				timestamp: createdAt,
 				modifiedAt: updatedAt,
 				firstMessage: firstMessage.slice(0, 200),
-				messageCount: messages.length,
+				messageCount: agg.messageCount,
 				sizeBytes: 0,
-				costUsd: totalCost,
-				inputTokens: totalInputTokens,
-				outputTokens: totalOutputTokens,
-				cacheReadTokens: totalCacheReadTokens,
-				cacheCreationTokens: totalCacheWriteTokens,
-				durationSeconds,
-				byModel: modelAcc.isEmpty ? undefined : modelAcc.finalize(),
+				costUsd: agg.totalCost,
+				inputTokens: agg.totalInputTokens,
+				outputTokens: agg.totalOutputTokens,
+				cacheReadTokens: agg.totalCacheReadTokens,
+				cacheCreationTokens: agg.totalCacheWriteTokens,
+				durationSeconds: agg.durationSeconds,
+				byModel: agg.byModel,
 			});
 		}
 
@@ -984,6 +1108,7 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 			const hasPartTable = tableExists(db, 'part');
 			const messages: OpenCodeMessage[] = [];
 			const parts = new Map<string, OpenCodePart[]>();
+			const messageIds: string[] = [];
 			let totalInputTokens = 0;
 			let totalOutputTokens = 0;
 			let totalCacheReadTokens = 0;
@@ -1003,6 +1128,10 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 					cost: data.cost,
 				};
 				messages.push(msg);
+				messageIds.push(row.id);
+				if (hasPartTable) {
+					parts.set(row.id, []);
+				}
 
 				if (data.tokens) {
 					totalInputTokens += data.tokens.input || 0;
@@ -1013,20 +1142,27 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 				if (data.cost) {
 					totalCost += data.cost;
 				}
+			}
 
-				// Load parts from SQLite
-				if (hasPartTable) {
+			// Batch-load parts for all selected messages in chunks of 500 (instead of N queries)
+			if (hasPartTable && messageIds.length > 0) {
+				for (let i = 0; i < messageIds.length; i += SQLITE_IN_CHUNK_SIZE) {
+					const chunk = messageIds.slice(i, i + SQLITE_IN_CHUNK_SIZE);
+					const placeholders = chunk.map(() => '?').join(',');
 					const partRows = db
-						.prepare('SELECT id, data FROM part WHERE message_id = ? ORDER BY time_created ASC')
-						.all(row.id) as Array<{ id: string; data: string }>;
+						.prepare(
+							`SELECT id, message_id, data FROM part WHERE message_id IN (${placeholders}) ORDER BY time_created ASC`
+						)
+						.all(...chunk) as Array<{ id: string; message_id: string; data: string }>;
 
-					const messageParts: OpenCodePart[] = [];
 					for (const partRow of partRows) {
 						const partData = safeJsonParse<SqlitePartData>(partRow.data);
-						if (partData) {
-							messageParts.push({
+						if (!partData) continue;
+						const list = parts.get(partRow.message_id);
+						if (list) {
+							list.push({
 								id: partRow.id,
-								messageID: row.id,
+								messageID: partRow.message_id,
 								type: partData.type || 'text',
 								text: partData.text,
 								tool: partData.tool,
@@ -1034,7 +1170,6 @@ export class OpenCodeSessionStorage extends BaseSessionStorage {
 							});
 						}
 					}
-					parts.set(row.id, messageParts);
 				}
 			}
 

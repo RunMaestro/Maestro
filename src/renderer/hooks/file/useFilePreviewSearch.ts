@@ -276,6 +276,8 @@ export interface UseFilePreviewSearchParams {
 	contentRef: RefObject<HTMLDivElement | null>;
 	/** Imperative handle for the CM6-based edit editor. Drives match decorations and selection. */
 	editorRef: RefObject<MarkdownEditorHandle | null>;
+	/** Increments when the lazy editor attaches so active Find decorations run on cold open. */
+	editorMountCount?: number;
 	isMarkdown: boolean;
 	/** Readable-text previews (plain prose files like .txt) share the markdown search path. */
 	isReadableText?: boolean;
@@ -351,6 +353,7 @@ export function useFilePreviewSearch({
 	markdownContainerRef,
 	contentRef,
 	editorRef,
+	editorMountCount,
 	isMarkdown,
 	isReadableText = false,
 	isImage,
@@ -894,6 +897,7 @@ export function useFilePreviewSearch({
 		markdownEditMode,
 		editorSearchContent,
 		editorRef,
+		editorMountCount,
 	]);
 
 	// Line-number search: parse the query as a 1-based line and jump the active
@@ -939,6 +943,7 @@ export function useFilePreviewSearch({
 		isEditableText,
 		markdownEditMode,
 		editorRef,
+		editorMountCount,
 		searchAdapter,
 		codeContainerRef,
 		contentRef,

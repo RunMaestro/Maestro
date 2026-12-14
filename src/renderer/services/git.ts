@@ -75,6 +75,19 @@ export interface GitGraphNode {
 	subject: string;
 }
 
+export interface GitStatusSummaryRequest {
+	cwd: string;
+	sshRemoteId?: string;
+	remoteCwd?: string;
+}
+
+export interface GitStatusSummaryItem {
+	branch?: string;
+	fileCount: number;
+	notARepo?: boolean;
+	timedOut?: boolean;
+}
+
 export interface GitSwitchResult {
 	success: boolean;
 	stderr: string;
@@ -192,6 +205,49 @@ export const gitService = {
 			errorContext: 'Git status',
 			defaultValue: { files: [], branch: undefined },
 		});
+	},
+
+	/**
+	 * Batch lightweight `(branch, fileCount)` status summaries for background
+	 * sessions into ONE IPC round trip, computing counts in main without shipping
+	 * `statusStdout`. Falls back to `getStatus` when running against an older
+	 * preload/test mock that does not expose `statusSummaryBatch`.
+	 */
+	async getStatusSummaryBatch(
+		requests: GitStatusSummaryRequest[]
+	): Promise<GitStatusSummaryItem[]> {
+		if (requests.length === 0) return [];
+		const batchFn = window.maestro?.git?.statusSummaryBatch;
+		if (typeof batchFn === 'function') {
+			return createIpcMethod({
+				call: async () => {
+					const result = await batchFn(requests);
+					if (!Array.isArray(result) || result.length !== requests.length) {
+						return requests.map(() => ({ fileCount: 0, timedOut: true }));
+					}
+					return result;
+				},
+				errorContext: 'Git statusSummaryBatch',
+				defaultValue: requests.map(() => ({ fileCount: 0, timedOut: true })),
+			});
+		}
+		const byKey = new Map<string, Promise<GitStatusSummaryItem>>();
+		return Promise.all(
+			requests.map((req) => {
+				const key = `${req.sshRemoteId ?? ''}\0${req.cwd}`;
+				let pending = byKey.get(key);
+				if (!pending) {
+					pending = gitService.getStatus(req.cwd, req.sshRemoteId).then((status) => ({
+						branch: status.branch,
+						fileCount: status.files.length,
+						...(status.notARepo ? { notARepo: true } : {}),
+						...(status.timedOut ? { timedOut: true } : {}),
+					}));
+					byKey.set(key, pending);
+				}
+				return pending;
+			})
+		);
 	},
 
 	/**

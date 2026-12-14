@@ -69,7 +69,7 @@ describe('stale WAL/SHM sidecar cleanup', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		mockFsExistsSync.mockReturnValue(true);
-		mockDb.pragma.mockReturnValue([{ integrity_check: 'ok' }] as never);
+		mockDb.pragma.mockReturnValue([{ quick_check: 'ok' }] as never);
 	});
 
 	it.each(['EBUSY', 'EPERM', 'EACCES', 'EROFS', 'ENOENT'])(

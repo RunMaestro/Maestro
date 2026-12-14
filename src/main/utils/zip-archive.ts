@@ -21,10 +21,30 @@
 
 import fs from 'fs';
 import * as path from 'path';
-import archiver from 'archiver';
-import { unzipSync, type UnzipFileInfo } from 'fflate';
+import type archiver from 'archiver';
+import type { UnzipFileInfo } from 'fflate';
 
 export type { UnzipFileInfo };
+
+type FflateModule = typeof import('fflate');
+type ArchiverFn = typeof import('archiver');
+
+let fflateModule: FflateModule | null = null;
+function getFflate(): FflateModule {
+	if (!fflateModule) {
+		fflateModule = require('fflate') as FflateModule;
+	}
+	return fflateModule;
+}
+
+let archiverFn: ArchiverFn | null = null;
+function getArchiver(): ArchiverFn {
+	if (!archiverFn) {
+		const loaded = require('archiver') as ArchiverFn & { default?: ArchiverFn };
+		archiverFn = (loaded.default ?? loaded) as ArchiverFn;
+	}
+	return archiverFn;
+}
 
 /** Default cap on how many entries a read will inflate. */
 export const DEFAULT_ZIP_MAX_ENTRIES = 10_000;
@@ -133,7 +153,7 @@ export function readZipArchiveBuffer(
 	let refuse: Error | undefined;
 
 	const view = raw instanceof Uint8Array && !Buffer.isBuffer(raw) ? raw : new Uint8Array(raw);
-	const unzipped = unzipSync(view, {
+	const unzipped = getFflate().unzipSync(view, {
 		filter(file) {
 			if (refuse) return false;
 			if (!selectedForRead(file, allowedNames, options?.filter)) return false;
@@ -349,7 +369,7 @@ export function writeZipArchive(
 			outputPath,
 			options?.flags ? { flags: options.flags } : undefined
 		);
-		const archive = archiver('zip', { zlib: { level: options?.level ?? 9 } });
+		const archive = getArchiver()('zip', { zlib: { level: options?.level ?? 9 } });
 		const fail = (err: unknown) => {
 			if (settled) return;
 			settled = true;

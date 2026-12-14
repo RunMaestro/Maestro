@@ -179,12 +179,21 @@ export class ApiRoutes {
 					});
 				}
 
+				const enriched = enrichSessionWithLiveInfo(
+					session,
+					this.callbacks.getLiveSessionInfo,
+					this.callbacks.isSessionLive
+				);
+				if (reply && typeof reply.header === 'function') {
+					const etag = computeWeakEtag(enriched);
+					reply.header('ETag', etag);
+					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+						return reply.code(304).send();
+					}
+				}
+
 				return {
-					session: enrichSessionWithLiveInfo(
-						session,
-						this.callbacks.getLiveSessionInfo,
-						this.callbacks.isSessionLive
-					),
+					session: enriched,
 					timestamp: Date.now(),
 				};
 			}
@@ -377,6 +386,13 @@ export class ApiRoutes {
 
 				try {
 					const entries = await this.callbacks.getHistory(projectPath, sessionId);
+					if (reply && typeof reply.header === 'function') {
+						const etag = computeWeakEtag(entries);
+						reply.header('ETag', etag);
+						if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+							return reply.code(304).send();
+						}
+					}
 					return {
 						entries,
 						count: entries.length,

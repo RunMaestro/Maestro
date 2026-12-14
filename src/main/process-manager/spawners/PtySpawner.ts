@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import * as pty from 'node-pty';
+import type * as PtyModule from 'node-pty';
 import { stripControlSequences } from '../../utils/terminalFilter';
 import { logger } from '../../utils/logger';
 import { needsWindowsShell } from '../../utils/execFile';
@@ -15,6 +15,31 @@ import { resolveShellPath } from '../utils/pathResolver';
 import { escapeArgsForShell } from '../utils/shellEscape';
 import { isWindows } from '../../../shared/platformDetection';
 import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
+
+let cachedPtyModule: typeof PtyModule | null = null;
+
+// Under Vitest ESM, `vi.mock('node-pty', ...)` only intercepts ES `import()`,
+// not raw CJS `require()`. Pre-bind the test module in Vitest while keeping
+// production startup completely lazy (zero `node-pty` load until first PTY spawn).
+if (process.env.VITEST) {
+	void import('node-pty')
+		.then((mod) => {
+			cachedPtyModule = mod;
+		})
+		.catch(() => {});
+}
+
+/**
+ * Lazily load the native `node-pty` addon on first PTY spawn instead of at
+ * module import time during main-process startup. Shared with
+ * `LocalCommandRunner` so neither module loads `node-pty` eagerly.
+ */
+export function getNodePty(): typeof PtyModule {
+	if (!cachedPtyModule) {
+		cachedPtyModule = require('node-pty') as typeof PtyModule;
+	}
+	return cachedPtyModule;
+}
 
 /**
  * Handles spawning of PTY (pseudo-terminal) processes.
@@ -127,7 +152,7 @@ export class PtySpawner {
 				);
 			}
 
-			const ptyProcess = pty.spawn(ptyCommand, ptyArgs, {
+			const ptyProcess = getNodePty().spawn(ptyCommand, ptyArgs, {
 				name: 'xterm-256color',
 				cols: config.cols || 100,
 				rows: config.rows || 30,

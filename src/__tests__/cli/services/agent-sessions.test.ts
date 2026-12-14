@@ -614,4 +614,78 @@ describe('listClaudeSessions', () => {
 		);
 		expect(session.inputTokens).toBe(4000);
 	});
+
+	it('excludes unreadable files from skip offsets and keeps pagination totals stable across pages', () => {
+		vi.mocked(fs.existsSync).mockImplementation((p) => p === sessionsDir);
+		// Sorted newest-first: 6 (unreadable), 5, 4 (unreadable), 3, 2, 1 (unreadable)
+		// Readable sessions in order: [5, 3, 2] -> totalCount = 3 on EVERY page.
+		vi.mocked(fs.readdirSync).mockReturnValue([
+			'session-1.jsonl',
+			'session-2.jsonl',
+			'session-3.jsonl',
+			'session-4.jsonl',
+			'session-5.jsonl',
+			'session-6.jsonl',
+		] as unknown as fs.Dirent[]);
+		vi.mocked(fs.statSync).mockImplementation((p) => {
+			const idx = Number(/session-(\d+)\.jsonl$/.exec(String(p))?.[1] ?? 0);
+			return { size: 500, mtimeMs: idx * 1000 } as fs.Stats;
+		});
+		const unreadable = new Set(['session-6.jsonl', 'session-4.jsonl', 'session-1.jsonl']);
+		vi.mocked(fs.readFileSync).mockImplementation((p) => {
+			const pStr = String(p);
+			if ([...unreadable].some((name) => pStr.includes(name))) {
+				throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+			}
+			if (pStr.endsWith('.jsonl')) {
+				return makeJsonlContent({ userMessage: 'Task', assistantMessage: 'Done' });
+			}
+			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+		});
+
+		const page1 = listClaudeSessions(projectPath, { skip: 0, limit: 2 });
+		expect(page1.totalCount).toBe(3);
+		expect(page1.filteredCount).toBe(3);
+		expect(page1.sessions.map((s) => s.sessionId)).toEqual(['session-5', 'session-3']);
+
+		const page2 = listClaudeSessions(projectPath, { skip: 2, limit: 2 });
+		expect(page2.totalCount).toBe(3);
+		expect(page2.filteredCount).toBe(3);
+		expect(page2.sessions.map((s) => s.sessionId)).toEqual(['session-2']);
+
+		const page3 = listClaudeSessions(projectPath, { skip: 3, limit: 2 });
+		expect(page3.totalCount).toBe(3);
+		expect(page3.filteredCount).toBe(3);
+		expect(page3.sessions).toEqual([]);
+	});
+
+	it('skips unreadable files inside the page and fills up to limit', () => {
+		vi.mocked(fs.existsSync).mockImplementation((p) => p === sessionsDir);
+		vi.mocked(fs.readdirSync).mockReturnValue([
+			'session-1.jsonl',
+			'session-2.jsonl',
+			'session-3.jsonl',
+			'session-4.jsonl',
+		] as unknown as fs.Dirent[]);
+		vi.mocked(fs.statSync).mockImplementation((p) => {
+			const idx = Number(/session-(\d+)\.jsonl$/.exec(String(p))?.[1] ?? 0);
+			return { size: 500, mtimeMs: idx * 1000 } as fs.Stats;
+		});
+		vi.mocked(fs.readFileSync).mockImplementation((p) => {
+			const pStr = String(p);
+			if (pStr.includes('session-3.jsonl')) {
+				throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+			}
+			if (pStr.endsWith('.jsonl')) {
+				return makeJsonlContent({ userMessage: 'Task', assistantMessage: 'Done' });
+			}
+			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+		});
+
+		const result = listClaudeSessions(projectPath, { limit: 2 });
+
+		expect(result.totalCount).toBe(3);
+		expect(result.filteredCount).toBe(3);
+		expect(result.sessions.map((s) => s.sessionId)).toEqual(['session-4', 'session-2']);
+	});
 });

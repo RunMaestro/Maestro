@@ -1322,4 +1322,61 @@ describe('live tab state and the host queue', () => {
 		});
 		expect(setPausedCalls).toEqual([]);
 	});
+
+	it('returns raw projected sessions on get_sessions and delegates versioning/ifNoneMatchVersion to server transport', async () => {
+		const { client } = hostClient();
+		const handle = createRequestHandler(client);
+		const first = (await handle({ type: 'get_sessions' })) as {
+			type: string;
+			sessions?: unknown[];
+			version?: string;
+			unchanged?: boolean;
+		};
+		expect(first.type).toBe('sessions_list');
+		expect(Array.isArray(first.sessions)).toBe(true);
+		expect(first.version).toBeUndefined();
+		expect(first.unchanged).toBeUndefined();
+
+		const second = (await handle({
+			type: 'get_sessions',
+			ifNoneMatchVersion: 'some-version',
+		})) as {
+			type: string;
+			sessions?: unknown[];
+			version?: string;
+			unchanged?: boolean;
+		};
+		expect(second.type).toBe('sessions_list');
+		expect(second.sessions).toEqual(first.sessions);
+		expect(second.version).toBeUndefined();
+		expect(second.unchanged).toBeUndefined();
+	});
+
+	it('returns all non-empty agent queues in one list_queue call when sessionId is omitted', async () => {
+		const { client } = hostClient();
+		(client.turns.queue as any).list = async (agentId: string) =>
+			agentId === 'a1'
+				? ok([
+						{
+							itemId: 'q1',
+							tabId: 't1',
+							queuedAt: 1000,
+							kind: 'message',
+							text: 'queued prompt',
+							paused: false,
+						},
+					])
+				: ok([]);
+		const handle = createRequestHandler(client);
+		const reply = (await handle({ type: 'list_queue', inlineImages: true })) as {
+			type: string;
+			success: boolean;
+			queues: Array<{ sessionId: string; items: unknown[] }>;
+		};
+		expect(reply.type).toBe('list_queue_result');
+		expect(reply.success).toBe(true);
+		expect(reply.queues).toHaveLength(1);
+		expect(reply.queues[0].sessionId).toBe('a1');
+		expect(reply.queues[0].items.length).toBeGreaterThan(0);
+	});
 });

@@ -68,6 +68,7 @@ const READ_ONLY_CHANNELS = new Set([
 	'git:show',
 	'git:showFile',
 	'git:status',
+	'git:statusSummaryBatch',
 	'git:tags',
 	'git:worktreeInfo',
 	'groupChat:load',
@@ -98,6 +99,7 @@ const COALESCABLE_READ_CHANNELS = new Set([
 	'agentSessions:getAllNamedSessions',
 	'prompts:get',
 	'git:status',
+	'git:statusSummaryBatch',
 	'git:branch',
 	'git:branches',
 	'git:tags',
@@ -1301,19 +1303,7 @@ class BridgeClient {
 				recoveryController: this.invalidState ? this.recoveryController : undefined,
 			});
 			try {
-				// JSON.stringify turns array `undefined` entries into `null`, which breaks
-				// main-process IPC handlers that distinguish omitted optional args from
-				// explicit `null` (for example `agentSessions:read`'s `sshRemoteId`).
-				// Trim trailing `undefined` values so older hosts see omitted args, and
-				// record any interior `undefined` slots for host-side restoration.
-				const wireArgs = args.slice();
-				while (wireArgs.length > 0 && wireArgs[wireArgs.length - 1] === undefined) {
-					wireArgs.pop();
-				}
-				const undefinedArgIndices: number[] = [];
-				for (let i = 0; i < wireArgs.length; i++) {
-					if (wireArgs[i] === undefined) undefinedArgIndices.push(i);
-				}
+				const { wireArgs, undefinedArgIndices } = this.encodeWireArgs(args);
 				this.ws!.send(
 					JSON.stringify({
 						type: 'bridge.invoke',
@@ -1343,6 +1333,51 @@ class BridgeClient {
 				);
 				if (isPersistenceChannel(channel)) this.invalidateState('persistence send failed');
 			}
+		});
+	}
+
+	private encodeWireArgs(args: unknown[]): { wireArgs: unknown[]; undefinedArgIndices: number[] } {
+		// JSON.stringify turns array `undefined` entries into `null`, which breaks
+		// main-process IPC handlers that distinguish omitted optional args from
+		// explicit `null` (for example `agentSessions:read`'s `sshRemoteId`).
+		// Trim trailing `undefined` values so older hosts see omitted args, and
+		// record any interior `undefined` slots for host-side restoration.
+		const wireArgs = args.slice();
+		while (wireArgs.length > 0 && wireArgs[wireArgs.length - 1] === undefined) {
+			wireArgs.pop();
+		}
+		const undefinedArgIndices: number[] = [];
+		for (let i = 0; i < wireArgs.length; i++) {
+			if (wireArgs[i] === undefined) undefinedArgIndices.push(i);
+		}
+		return { wireArgs, undefinedArgIndices };
+	}
+
+	/** Fire-and-forget one-way frame (`bridge.send`): no requestId, no timer, no reply frame. */
+	send(channel: string, ...args: unknown[]): boolean {
+		if (!this.canLogToHost()) return false;
+		try {
+			const { wireArgs, undefinedArgIndices } = this.encodeWireArgs(args);
+			this.ws!.send(
+				JSON.stringify({
+					type: 'bridge.send',
+					channel,
+					args: wireArgs,
+					...(undefinedArgIndices.length > 0 ? { undefinedArgIndices } : {}),
+				})
+			);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/** Queue a fire-and-forget `bridge.send` until the initial handshake finishes, if not yet connected. */
+	sendWhenReady(channel: string, ...args: unknown[]): void {
+		if (this.send(channel, ...args)) return;
+		if (this.hadOpenConnection || this.invalidState || this.terminalDisconnect) return;
+		void this.ready.then(() => {
+			this.send(channel, ...args);
 		});
 	}
 
@@ -1417,15 +1452,12 @@ function recordLocalDiagnostic(args: unknown[]): void {
 	console[level]('[bridge:local]', message, context, data);
 }
 
-/** Route renderer `logger:log` traffic through host logging when healthy, falling back to local diagnostics otherwise. */
+/** Route renderer `logger:log` traffic through one-way `bridge.send` when healthy, falling back to local diagnostics otherwise. */
 function forwardLoggerLog(args: unknown[]): Promise<unknown> {
-	if (!bridge.canLogToHost() || args.some(isExpectedBridgeError)) {
+	if (args.some(isExpectedBridgeError) || !bridge.send('logger:log', ...args)) {
 		recordLocalDiagnostic(args);
-		return Promise.resolve();
 	}
-	return bridge.invoke('logger:log', ...args).catch(() => {
-		recordLocalDiagnostic(args);
-	});
+	return Promise.resolve();
 }
 
 export const ipcRenderer = {
@@ -1445,14 +1477,9 @@ export const ipcRenderer = {
 			void forwardLoggerLog(args);
 			return;
 		}
-		// ipcRenderer.send is fire-and-forget by contract, but on the WS bridge
-		// we still get a rejection if the channel is unknown or the server-side
-		// handler throws. Log it so the failure is debuggable - don't rethrow,
-		// callers don't expect a Promise here.
-		void bridge.invoke(channel, ...args).catch((err) => {
-			if (isExpectedBridgeError(err)) return;
-			console.error(`[bridge] send(${channel}) failed`, err);
-		});
+		// Fire-and-forget one-way `bridge.send` - avoids allocating a PendingInvoke
+		// entry, timeout timer, and server `bridge.response` reply frame.
+		bridge.sendWhenReady(channel, ...args);
 	},
 	on: (channel: string, listener: Listener) => {
 		bridge.on(channel, listener);

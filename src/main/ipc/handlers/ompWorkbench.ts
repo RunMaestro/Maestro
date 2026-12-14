@@ -54,7 +54,7 @@ import {
 import { logger } from '../../utils/logger';
 import { resolveAgentAccountDir } from '../../agents/provider-account-dirs';
 import { readOwnedAgentSessionMessages } from './agentSessions';
-import { broadcastBridgeEvent } from '../../web-server/handlers/bridgeHandlers';
+import { createSafeSend } from '../../utils/safe-send';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { mergeExternalTailLogs } from '../../../shared/externalTranscriptMerge';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
@@ -182,15 +182,38 @@ function directoryContainsNestedRepos(dirPath: string): boolean {
 }
 
 const PR_CACHE_TTL_MS = 60_000;
+const PR_CACHE_MAX_ENTRIES = 128;
 const prCache = new Map<string, { value: OmpBranchPrInfo | null; expiresAt: number }>();
 const prInflight = new Map<string, Promise<OmpBranchPrInfo | null>>();
 
+function getPrCacheEntry(cacheKey: string, now: number): OmpBranchPrInfo | null | undefined {
+	const cached = prCache.get(cacheKey);
+	if (!cached) return undefined;
+	if (cached.expiresAt <= now) {
+		prCache.delete(cacheKey);
+		return undefined;
+	}
+	// Refresh LRU recency
+	prCache.delete(cacheKey);
+	prCache.set(cacheKey, cached);
+	return cached.value;
+}
+
+function setPrCacheEntry(cacheKey: string, value: OmpBranchPrInfo | null): void {
+	prCache.delete(cacheKey);
+	prCache.set(cacheKey, { value, expiresAt: Date.now() + PR_CACHE_TTL_MS });
+	while (prCache.size > PR_CACHE_MAX_ENTRIES) {
+		const oldestKey = prCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		prCache.delete(oldestKey);
+	}
+}
+
 function lookupBranchPr(cwd: string, branch: string): Promise<OmpBranchPrInfo | null> {
 	const cacheKey = `${cwd}::${branch}`;
-	const now = Date.now();
-	const cached = prCache.get(cacheKey);
-	if (cached && cached.expiresAt > now) {
-		return Promise.resolve(cached.value);
+	const cached = getPrCacheEntry(cacheKey, Date.now());
+	if (cached !== undefined) {
+		return Promise.resolve(cached);
 	}
 	const pending = prInflight.get(cacheKey);
 	if (pending) return pending;
@@ -202,7 +225,7 @@ function lookupBranchPr(cwd: string, branch: string): Promise<OmpBranchPrInfo | 
 			{ cwd, timeout: 4_000, windowsHide: true, maxBuffer: 64 * 1024 },
 			(error, stdout) => {
 				if (error || !stdout) {
-					prCache.set(cacheKey, { value: null, expiresAt: Date.now() + PR_CACHE_TTL_MS });
+					setPrCacheEntry(cacheKey, null);
 					resolve(null);
 					return;
 				}
@@ -220,14 +243,14 @@ function lookupBranchPr(cwd: string, branch: string): Promise<OmpBranchPrInfo | 
 							state: typeof parsed.state === 'string' ? parsed.state : 'OPEN',
 							isDraft: parsed.isDraft === true,
 						};
-						prCache.set(cacheKey, { value: info, expiresAt: Date.now() + PR_CACHE_TTL_MS });
+						setPrCacheEntry(cacheKey, info);
 						resolve(info);
 						return;
 					}
 				} catch {
 					// Ignore malformed gh output
 				}
-				prCache.set(cacheKey, { value: null, expiresAt: Date.now() + PR_CACHE_TTL_MS });
+				setPrCacheEntry(cacheKey, null);
 				resolve(null);
 			}
 		);
@@ -241,18 +264,30 @@ function lookupBranchPr(cwd: string, branch: string): Promise<OmpBranchPrInfo | 
 
 export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependencies): void {
 	const { settingsStore, sessionsStore, getAgentDetector } = deps;
+	const safeSend = createSafeSend(() => BrowserWindow.getAllWindows());
+	const isWorkbenchEnabled = (): boolean => isEncoreFeatureEnabled(settingsStore, 'ompWorkbench');
 
 	// Wire Electron-side callbacks into Electron-free worker-shared modules.
 	setLargeTranscriptStreamingPredicate(
 		() =>
-			isEncoreFeatureEnabled(settingsStore, 'ompWorkbench') &&
+			isWorkbenchEnabled() &&
 			resolveOmpWorkbenchSettings(settingsStore.get(OMP_WORKBENCH_SETTINGS_KEY))
 				.largeTranscriptStreaming
 	);
 	setUniversalWorkbenchObserver({
+		isEnabled: isWorkbenchEnabled,
 		isWarmAcpSession: (sessionId, tabId) =>
 			Boolean(warmAcpSessionManager.getLeaseBySessionOrTab(sessionId, tabId)),
-		emit: (event) => ompWorkbenchRuntime.emit(event),
+		emit: (event) => {
+			if (!isWorkbenchEnabled()) return;
+			ompWorkbenchRuntime.emit(event);
+		},
+	});
+	// Clear accumulated workbench runtime state when the feature is toggled off.
+	settingsStore.onDidChange?.('encoreFeatures', () => {
+		if (!isWorkbenchEnabled()) {
+			ompWorkbenchRuntime.clearAll();
+		}
 	});
 
 	const resolveProviderCommand = async (provider: string): Promise<string | null> => {
@@ -774,12 +809,7 @@ export function registerOmpWorkbenchHandlers(deps: OmpWorkbenchHandlerDependenci
 					upserts: mergeResult.merged as unknown as SessionTranscriptPatch['upserts'],
 					removedIds: [],
 				};
-				for (const win of BrowserWindow.getAllWindows()) {
-					if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
-						win.webContents.send('sessions:transcriptSync', patch);
-					}
-				}
-				broadcastBridgeEvent('sessions:transcriptSync', [patch]);
+				safeSend('sessions:transcriptSync', patch);
 			}
 
 			return {

@@ -1221,4 +1221,75 @@ describe('useFilePreviewSearch - Shiki code fence re-indexing in Rich Markdown',
 		expect(freshAll[1]?.toString()).toBe('const answer');
 		expect(freshAll[1]?.startContainer.isConnected).toBe(true);
 	});
+
+	it('applies active Find match decorations when lazy editor mounts late (editorMountCount ticks)', async () => {
+		const setSearchMatches = vi.fn();
+		const scrollToLine = vi.fn();
+		let attachEditor!: () => void;
+		let getTotalMatches!: () => number;
+
+		function LazyEditorFindHost() {
+			const containerRef = useRef<HTMLDivElement>(null);
+			const codeRef = useRef<HTMLDivElement>(null);
+			const contentRef = useRef<HTMLDivElement>(null);
+			const editorRef = useRef<MarkdownEditorHandle | null>(null);
+			const [editorMountCount, setEditorMountCount] = React.useState(0);
+
+			const hook = useFilePreviewSearch({
+				codeContainerRef: codeRef,
+				markdownContainerRef: containerRef,
+				contentRef,
+				editorRef,
+				editorMountCount,
+				isMarkdown: true,
+				isImage: false,
+				isCsv: false,
+				isJsonl: false,
+				isJson: false,
+				isEditableText: true,
+				markdownEditMode: true,
+				editContent: 'alpha beta\nalpha gamma',
+				fileContent: 'alpha beta\nalpha gamma',
+				searchMode: 'text',
+				supportsLineSearch: true,
+				initialSearchQuery: 'alpha',
+			});
+
+			attachEditor = () => {
+				editorRef.current = {
+					setSearchMatches,
+					scrollToLine,
+				} as unknown as MarkdownEditorHandle;
+				setEditorMountCount((c) => c + 1);
+			};
+			getTotalMatches = () => hook.totalMatches;
+
+			return (
+				<div>
+					<div ref={contentRef} />
+					<div ref={codeRef} />
+					<div ref={containerRef} />
+				</div>
+			);
+		}
+
+		render(<LazyEditorFindHost />);
+		// Before lazy editor mounts, no decorations can be applied yet.
+		expect(getTotalMatches()).toBe(0);
+		expect(setSearchMatches).not.toHaveBeenCalled();
+
+		// Simulate lazy MarkdownEditor finishing mount and bumping editorMountCount.
+		await act(async () => {
+			attachEditor();
+		});
+
+		expect(getTotalMatches()).toBe(2);
+		expect(setSearchMatches).toHaveBeenCalledWith(
+			[
+				{ from: 0, to: 5 },
+				{ from: 11, to: 16 },
+			],
+			0
+		);
+	});
 });

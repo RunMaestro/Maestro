@@ -111,6 +111,95 @@ describe('cacheStoreReads', () => {
 		expect(store.get('nested.count')).toBe(2);
 	});
 
+	it('serves store.store from the warm cache as isolated clones without re-parsing', () => {
+		const first = store.store as Doc;
+		const second = store.store as Doc;
+		expect(first).toEqual({ theme: 'dark', nested: { count: 1 }, list: ['a'] });
+		expect(second).toEqual(first);
+		expect(second).not.toBe(first);
+		expect(deserialize).toHaveBeenCalledTimes(1);
+
+		// Mutating the returned store snapshot must not leak into subsequent reads.
+		(first.nested as { count: number }).count = 999;
+		(first.list as string[]).push('leaked');
+		expect(store.get('nested.count')).toBe(1);
+		expect(store.get('list')).toEqual(['a']);
+		expect(deserialize).toHaveBeenCalledTimes(1);
+	});
+
+	it('invalidates cache on _write before onDidChange subscribers run so one safe re-read serves all subscribers', () => {
+		// Warm the cache once.
+		expect(store.get('theme')).toBe('dark');
+		expect(deserialize).toHaveBeenCalledTimes(1);
+		deserialize.mockClear();
+
+		const seenThemes: unknown[] = [];
+		const seenNested: unknown[] = [];
+		store.onDidChange('theme', (val) => {
+			seenThemes.push(val);
+			// Subscribers commonly read sibling keys inside the change handler.
+			expect(store.get('nested.count')).toBe(1);
+		});
+		store.onDidChange('theme', () => {
+			expect(store.get('theme')).toBe('light');
+		});
+		store.onDidChange('nested', (val) => seenNested.push(val));
+
+		store.set('theme', 'light');
+		// Multiple subscribers + reads after set() share a single safe stamp-before-read parse.
+		expect(deserialize).toHaveBeenCalledTimes(1);
+		deserialize.mockClear();
+
+		store.set('nested', { count: 42, ignored: undefined });
+		expect(deserialize).toHaveBeenCalledTimes(1);
+		deserialize.mockClear();
+
+		store.delete('list');
+		expect(deserialize).toHaveBeenCalledTimes(1);
+		deserialize.mockClear();
+
+		expect(seenThemes).toEqual(['light']);
+		expect(seenNested).toEqual([{ count: 42 }]);
+		expect(store.get('theme')).toBe('light');
+		expect(store.get('nested')).toEqual({ count: 42 });
+		expect(store.get('list')).toBeUndefined();
+		expect(store.store).toEqual({ theme: 'light', nested: { count: 42 } });
+		expect(deserialize).toHaveBeenCalledTimes(0);
+
+		// Verify the backing file on disk actually persisted the writes.
+		expect(JSON.parse(fs.readFileSync(filePath(), 'utf8'))).toEqual({
+			theme: 'light',
+			nested: { count: 42 },
+		});
+	});
+
+	it('never masks a racing external writer with a post-write stamp', () => {
+		// Warm the cache, then hook _write to simulate an external writer landing
+		// immediately after our atomic rename before any subscriber reads.
+		expect(store.get('theme')).toBe('dark');
+		const target = store as unknown as { _write: (value: unknown) => unknown };
+		const wrappedWrite = target._write;
+		target._write = function (value: unknown) {
+			const result = wrappedWrite.call(this, value);
+			writeExternally({ theme: 'from-cli', nested: { count: 77 }, list: ['cli'] });
+			return result;
+		};
+
+		const seenInSubscriber: unknown[] = [];
+		store.onDidChange('theme', () => {
+			seenInSubscriber.push(store.get('theme'));
+		});
+
+		store.set('theme', 'from-desktop');
+
+		// Because cache was invalidated instead of write-through stamped, the
+		// subscriber and subsequent reads see the external writer's update instead
+		// of stale cached desktop data pinned under the external writer's stamp.
+		expect(seenInSubscriber).toEqual(['from-cli']);
+		expect(store.get('theme')).toBe('from-cli');
+		expect(store.get('nested.count')).toBe(77);
+	});
+
 	describe('getStoreReadOnly and createReadOnlyStoreView', () => {
 		it('returns the exact same deeply-frozen object reference without cloning on repeat reads', () => {
 			const first = getStoreReadOnly<{ count: number }>(store, 'nested');

@@ -77,4 +77,32 @@ describe('useThinkingItems', () => {
 		// The row is idle until the host sync marks its tab busy.
 		expect(result.current).toEqual([]);
 	});
+
+	it('does not re-emit when only currentCycleTokens ticks during streaming', () => {
+		const session = createMockSession({
+			id: 'stream-1',
+			state: 'busy',
+			busySource: 'ai',
+			currentCycleTokens: 100,
+			aiTabs: [createMockAITab({ id: 't1', state: 'busy' })],
+		});
+		useSessionStore.setState({ sessions: [session] });
+
+		let renderCount = 0;
+		const { result } = renderHook(() => {
+			renderCount++;
+			return useThinkingItems();
+		});
+		const initialItems = result.current;
+		expect(renderCount).toBe(1);
+
+		act(() => {
+			useSessionStore.setState({
+				sessions: [{ ...session, currentCycleTokens: 2500 }],
+			});
+		});
+
+		expect(renderCount).toBe(1);
+		expect(result.current).toBe(initialItems);
+	});
 });

@@ -1,6 +1,8 @@
 import React, { useRef } from 'react';
 import type { Theme } from '../types';
-import { Modal, ModalFooter, FormInput, GroupAppearancePicker } from './ui';
+import { Modal, ModalFooter } from './ui/Modal';
+import { FormInput } from './ui/FormInput';
+import { GroupAppearancePicker } from './ui/EmojiPickerField';
 import { usePluginContributions } from '../hooks/usePluginContributions';
 import { selectGroupsPlusEnabled, useSettingsStore } from '../stores/settingsStore';
 

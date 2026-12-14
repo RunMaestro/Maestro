@@ -540,6 +540,8 @@ export interface RemoteDirEntryWithStats {
 	size: number;
 	/** Modification time as Unix timestamp (milliseconds) */
 	mtime: number;
+	/** True when entry is a regular file after following symlinks, when explicitly provided */
+	isFile?: boolean;
 }
 
 /**
@@ -571,18 +573,22 @@ export async function listDirWithStatsRemote(
 	// match every non-hidden file in the directory.
 	const glob = options?.nameSuffix ? `*${options.nameSuffix}` : '*';
 
-	// Portable bulk stat: GNU (`stat --printf`) falls back to BSD (`stat -f`).
+	// Portable bulk stat of regular files (following symlinks via `-f` and `stat -L`):
+	// GNU (`stat --printf`) falls back to BSD (`stat -f`).
 	// Output format: <size>|<mtime-seconds>|<name>\n
 	// Using `|` as a separator - both UUID-style session names and common
 	// filenames never contain it, and neither does whitespace in tab form.
 	// The leading `cd` scopes `*.jsonl` expansion to the target dir so file
-	// names come back as basenames rather than full paths.
+	// names come back as basenames rather than full paths. Checking `[ -f "$__f" ]`
+	// excludes directories (such as a directory named `*.jsonl`) and broken symlinks.
 	const remoteCommand =
 		`cd ${escapedPath} 2>/dev/null || exit 0; ` +
 		`if stat --version >/dev/null 2>&1; then ` +
-		`stat --printf='%s|%Y|%n\\n' ${glob} 2>/dev/null || true; ` +
+		`for __f in ${glob} ; do [ -f "$__f" ] && printf '%s\\0' "$__f"; done | ` +
+		`xargs -0 sh -c '[ $# -gt 0 ] && stat -L --printf="%s|%Y|%n\\n" -- "$@"' _ 2>/dev/null || true; ` +
 		`else ` +
-		`stat -f '%z|%m|%N' ${glob} 2>/dev/null || true; ` +
+		`for __f in ${glob} ; do [ -f "$__f" ] && printf '%s\\0' "$__f"; done | ` +
+		`xargs -0 sh -c '[ $# -gt 0 ] && stat -L -f "%z|%m|%N" -- "$@"' _ 2>/dev/null || true; ` +
 		`fi`;
 
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps, undefined, {
@@ -931,6 +937,42 @@ export async function observePathRemote(
  * const content = await readFileRemote('/home/user/project/README.md', sshConfig);
  * // => '# My Project\n...'
  */
+/**
+ * Read the first line of a remote file, bounded to at most `maxBytes` bytes.
+ *
+ * Unlike `readFileRemote({ maxBytes })` (which rejects the entire file if its
+ * total size exceeds `maxBytes`), this succeeds on arbitrarily large files and
+ * returns only the first line (up to `maxBytes` bytes). Used for metadata header
+ * inspection on legacy transcripts (e.g., Codex rollouts >64 KiB).
+ */
+export async function readFileFirstLineRemote(
+	filePath: string,
+	sshRemote: SshRemoteConfig,
+	maxBytes = 64 * 1024,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<string>> {
+	if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes >= 100 * 1024 * 1024) {
+		throw new RangeError('Remote read maxBytes must be a positive integer below 100 MiB');
+	}
+	const escapedPath = shellEscapeRemotePath(filePath);
+	const remoteCommand =
+		`[ -f ${escapedPath} ] && [ -r ${escapedPath} ] && ` +
+		`dd if=${escapedPath} bs=${maxBytes} count=1 2>/dev/null | head -n 1`;
+	const result = await execRemoteCommand(sshRemote, remoteCommand, deps, undefined, {
+		retryOnStale: true,
+	});
+	if (result.exitCode !== 0) {
+		return {
+			success: false,
+			error: result.stderr?.trim() || `Failed to read header of: ${filePath}`,
+		};
+	}
+	const raw = result.stdout;
+	const nl = raw.indexOf('\n');
+	const firstLine = (nl >= 0 ? raw.slice(0, nl) : raw).replace(/\r$/, '');
+	return { success: true, data: firstLine };
+}
+
 export async function readFileRemote(
 	filePath: string,
 	sshRemote: SshRemoteConfig,
@@ -2235,6 +2277,85 @@ export async function compressFolderRemote(
 	}
 
 	return { success: true };
+}
+
+const COMPRESS_DEST_MARKER = '__MAESTRO_ZIP_DEST__';
+
+/**
+ * Pick the next free `<parent>/<name>[-N].zip` path and compress `folderPath`
+ * into it in a **single** SSH invocation, collapsing the N+1 `existsRemote`
+ * suffix loop + `compressFolderRemote` round trips into 1 call.
+ */
+export async function compressFolderUniqueRemote(
+	folderPath: string,
+	sshRemote: SshRemoteConfig,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<{ path: string; name: string }>> {
+	const trimmed = folderPath.replace(/\/+$/, '');
+	const lastSlash = trimmed.lastIndexOf('/');
+	const parentPath = lastSlash > 0 ? trimmed.slice(0, lastSlash) : lastSlash === 0 ? '/' : '.';
+	const folderName = trimmed.slice(lastSlash + 1);
+	const destBase = parentPath === '/' ? `/${folderName}` : `${parentPath}/${folderName}`;
+
+	const escapedParent = shellEscapeRemotePath(parentPath);
+	const escapedName = shellEscape(folderName);
+
+	const remoteCommand = [
+		`parent_abs=$(cd -- ${escapedParent} && pwd) || exit $?`,
+		`name=${escapedName}`,
+		'if [ "$parent_abs" = "/" ]; then base="/${name}"; else base="${parent_abs}/${name}"; fi',
+		'dest="${base}.zip"',
+		'suffix=0',
+		'while [ -e "$dest" ] || [ -L "$dest" ]; do',
+		'  suffix=$((suffix + 1))',
+		'  if [ "$suffix" -gt 9999 ]; then',
+		'    printf "Could not find an unused archive name for %s.zip\\n" "$base" >&2',
+		'    exit 2',
+		'  fi',
+		'  dest="${base}-${suffix}.zip"',
+		'done',
+		'{ cd -- "$parent_abs" && zip -r -q -y "$dest" "$name" >/dev/null; } || exit $?',
+		`printf '${COMPRESS_DEST_MARKER}\\n%s\\n' "$dest"`,
+	].join('\n');
+
+	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
+
+	if (result.exitCode !== 0) {
+		const error = result.stderr || `Failed to compress: ${folderPath}`;
+		if (result.exitCode === 127 || /zip: (command )?not found/i.test(error)) {
+			return {
+				success: false,
+				error: 'The remote host does not have the `zip` command installed',
+			};
+		}
+		if (error.includes('Could not find an unused archive name')) {
+			return { success: false, error: error.trim() };
+		}
+		return remoteFsFailure(
+			result.stderr,
+			`${destBase}.zip`,
+			`Failed to compress: ${folderPath}`,
+			'permission-only'
+		);
+	}
+
+	const lines = result.stdout.replace(/\r/g, '').split('\n');
+	const markerIdx = lines.lastIndexOf(COMPRESS_DEST_MARKER);
+	const destPath = markerIdx >= 0 && markerIdx + 1 < lines.length ? lines[markerIdx + 1] : '';
+	if (!destPath) {
+		return {
+			success: false,
+			error: `Failed to resolve created archive path for: ${folderPath}`,
+		};
+	}
+
+	return {
+		success: true,
+		data: {
+			path: destPath,
+			name: path.posix.basename(destPath),
+		},
+	};
 }
 
 /**

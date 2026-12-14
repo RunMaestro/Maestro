@@ -64,6 +64,8 @@ import type {
 	Session,
 } from '../types';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { useAgentStore } from '../stores/agentStore';
+import { getManagedQueueHandoffReleaser } from './managedQueueHandoffRegistry';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import {
 	captureQueuedTurnSettings,
@@ -390,8 +392,7 @@ export async function settleManagedQueue(
 	}
 ): Promise<void> {
 	if (result.handoff) {
-		const { releaseMentionHandoff } = await import('./crossAgentHandoff');
-		await releaseMentionHandoff(result.sourceSessionId, result.sourceTabId, {
+		await getManagedQueueHandoffReleaser()?.(result.sourceSessionId, result.sourceTabId, {
 			failed: result.failed,
 			managedQueue: { dispatchId: result.dispatchId, ...result.handoff },
 		});
@@ -408,7 +409,6 @@ export async function settleManagedQueue(
 					row.tabId === result.sourceTabId
 			);
 		if (!item) return;
-		const { useAgentStore } = await import('../stores/agentStore');
 		await useAgentStore.getState().processQueuedItem(result.sourceSessionId, item, {
 			conductorProfile: '',
 			customAICommands: [],

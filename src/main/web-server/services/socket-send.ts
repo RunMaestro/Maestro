@@ -26,9 +26,27 @@ function* chunkSocketText(text: string, maxChars = WEB_CLIENT_CHUNK_SIZE): Gener
 	}
 }
 
-/** Skip per-message zlib deflation on already-compressed JPEG frames. */
-function shouldSkipCompression(data: string): boolean {
-	return data.includes('data:image/jpeg;base64,');
+export interface SendBoundedOptions {
+	priority?: boolean;
+	/** Optional explicit permessage-deflate hint (`false` skips zlib; `true` skips prefix sniffing). */
+	compress?: boolean;
+}
+
+const COMPRESSION_SNIFF_MIN_BYTES = 1024;
+const COMPRESSION_SNIFF_PREFIX_CHARS = 512;
+const COMPRESSED_IMAGE_DATA_URL_PREFIX_RE = /data:image\/(?:jpeg|jpg|png|webp|gif|avif);base64,/i;
+
+/**
+ * Skip per-message zlib deflation on already-compressed image frames using an O(1)
+ * bounded prefix check gated on the permessage-deflate size threshold.
+ */
+function shouldSkipCompression(data: string, bytes: number): boolean {
+	if (bytes < COMPRESSION_SNIFF_MIN_BYTES) return false;
+	const prefix =
+		data.length > COMPRESSION_SNIFF_PREFIX_CHARS
+			? data.slice(0, COMPRESSION_SNIFF_PREFIX_CHARS)
+			: data;
+	return COMPRESSED_IMAGE_DATA_URL_PREFIX_RE.test(prefix);
 }
 
 interface PendingMessage {
@@ -210,11 +228,24 @@ export function sendBounded(
 	socket: WebSocket,
 	data: string,
 	bytes = Buffer.byteLength(data),
-	priority = false
+	priorityOrOptions: boolean | SendBoundedOptions = false
 ): boolean {
 	if (socket.readyState !== WebSocket.OPEN || closing.has(socket)) return false;
+	const priority =
+		typeof priorityOrOptions === 'boolean'
+			? priorityOrOptions
+			: priorityOrOptions.priority === true;
+	const compressHint =
+		typeof priorityOrOptions === 'boolean' ? undefined : priorityOrOptions.compress;
 	let output = fragmented.get(socket);
-	const compress = shouldSkipCompression(data) ? false : undefined;
+	const compress =
+		compressHint !== undefined
+			? compressHint
+				? undefined
+				: false
+			: shouldSkipCompression(data, bytes)
+				? false
+				: undefined;
 	// Only small replies/control packets may pass a chunked transfer. Events
 	// retain their original order and sequence; legacy native fragments cannot
 	// be interleaved with another data message at all.

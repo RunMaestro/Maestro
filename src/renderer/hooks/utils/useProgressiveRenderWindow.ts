@@ -41,8 +41,15 @@ export const DEFAULT_INITIAL_RENDER_COUNT = 12;
 export const DEFAULT_BACKFILL_CHUNK = 6;
 
 export interface UseProgressiveRenderWindowOptions {
-	/** Entries rendered immediately. Default {@link DEFAULT_INITIAL_RENDER_COUNT}. */
+	/** Steady-state initial / minimum entries rendered. Default {@link DEFAULT_INITIAL_RENDER_COUNT}. */
 	initial?: number;
+	/**
+	 * Optional one-time initial window size for mount / `resetKey` changes (e.g.
+	 * restoring a saved scrolled-up transcript). Unlike `initial`, this does NOT
+	 * raise the steady-state minimum or block `recollapseTailCount` from shedding
+	 * restored rows once the user returns to the bottom.
+	 */
+	restoreInitial?: number;
 	/** Entries added per expansion step. Default {@link DEFAULT_BACKFILL_CHUNK}. */
 	chunk?: number;
 	/** Called synchronously before each expansion (snapshot scroll position here). */
@@ -53,6 +60,17 @@ export interface UseProgressiveRenderWindowOptions {
 	 * (e.g. on scroll-near-top) or `revealTo(index)` (e.g. on search/jump).
 	 */
 	autoExpand?: boolean;
+	/**
+	 * Opt-in: when true alongside `recollapseTailCount`, schedules a re-collapse
+	 * back to the last `recollapseTailCount` items after `recollapseDelayMs` ms
+	 * so scrolling up once in a long transcript does not permanently pin hundreds
+	 * of off-screen rows in DOM/React memory. Default false.
+	 */
+	canRecollapse?: boolean;
+	/** Tail window size to collapse back to when `canRecollapse` is enabled. */
+	recollapseTailCount?: number;
+	/** Idle delay in ms before re-collapsing back to the tail window. Default 2000ms. */
+	recollapseDelayMs?: number;
 }
 
 type IdleHandle = { kind: 'idle' | 'timeout'; id: number };
@@ -104,6 +122,11 @@ export interface ProgressiveRenderWindow {
 	 * update that grew the list so both land in one React commit.
 	 */
 	absorbPrepend: (count: number) => void;
+	/**
+	 * Opt-in escape hatch to shed off-screen head items and collapse back to the
+	 * newest `tailCount` items (defaults to `recollapseTailCount ?? initial`).
+	 */
+	collapseToTail: (tailCount?: number) => void;
 }
 
 /**
@@ -118,12 +141,25 @@ export function useProgressiveRenderWindow(
 ): ProgressiveRenderWindow {
 	const {
 		initial = DEFAULT_INITIAL_RENDER_COUNT,
+		restoreInitial,
 		chunk = DEFAULT_BACKFILL_CHUNK,
 		onBeforeExpand,
 		autoExpand = true,
+		canRecollapse = false,
+		recollapseTailCount,
+		recollapseDelayMs = 2000,
 	} = options;
 
-	const [startIndex, setStartIndex] = useState(() => Math.max(0, totalCount - initial));
+	// Separate the one-time restore window from the steady-state minimum /
+	// re-collapse floor so a restored scrolled-up transcript can later release
+	// rows back down to `recollapseTailCount` when the user returns to bottom.
+	const steadyMinCount =
+		recollapseTailCount !== undefined
+			? Math.min(initial, Math.max(1, recollapseTailCount))
+			: initial;
+	const initialWindowCount = Math.max(initial, restoreInitial ?? initial);
+
+	const [startIndex, setStartIndex] = useState(() => Math.max(0, totalCount - initialWindowCount));
 
 	// Adjusting state during render when a prop changes - the React-documented
 	// alternative to a reset useEffect, which would render one wasted full-list
@@ -133,10 +169,14 @@ export function useProgressiveRenderWindow(
 	if (prevResetKeyRef.current !== resetKey) {
 		prevResetKeyRef.current = resetKey;
 		prevTotalCountRef.current = totalCount;
-		setStartIndex(Math.max(0, totalCount - initial));
-	} else if (prevTotalCountRef.current === 0 && totalCount > initial && startIndex === 0) {
+		setStartIndex(Math.max(0, totalCount - initialWindowCount));
+	} else if (
+		prevTotalCountRef.current === 0 &&
+		totalCount > initialWindowCount &&
+		startIndex === 0
+	) {
 		prevTotalCountRef.current = totalCount;
-		setStartIndex(Math.max(0, totalCount - initial));
+		setStartIndex(Math.max(0, totalCount - initialWindowCount));
 	} else {
 		prevTotalCountRef.current = totalCount;
 	}
@@ -146,8 +186,10 @@ export function useProgressiveRenderWindow(
 	// rows hidden) without re-creating the callback or resetting idle ticks.
 	const onBeforeExpandRef = useRef(onBeforeExpand);
 	onBeforeExpandRef.current = onBeforeExpand;
-	const maxStartIndexRef = useRef(Math.max(0, totalCount - initial));
-	maxStartIndexRef.current = Math.max(0, totalCount - initial);
+	const maxStartIndexRef = useRef(Math.max(0, totalCount - steadyMinCount));
+	maxStartIndexRef.current = Math.max(0, totalCount - steadyMinCount);
+	const totalCountRef = useRef(totalCount);
+	totalCountRef.current = totalCount;
 
 	const expand = useCallback(() => {
 		onBeforeExpandRef.current?.();
@@ -164,6 +206,18 @@ export function useProgressiveRenderWindow(
 		setStartIndex((prev) => prev + count);
 	}, []);
 
+	const collapseToTail = useCallback(
+		(tailCount?: number) => {
+			const targetTail = Math.max(
+				steadyMinCount,
+				tailCount ?? recollapseTailCount ?? steadyMinCount
+			);
+			const targetStart = Math.max(0, totalCountRef.current - targetTail);
+			setStartIndex((prev) => (targetStart > prev ? targetStart : prev));
+		},
+		[steadyMinCount, recollapseTailCount]
+	);
+
 	useEffect(() => {
 		if (!autoExpand || startIndex <= 0) return;
 		const handle = scheduleIdle(expand);
@@ -171,11 +225,35 @@ export function useProgressiveRenderWindow(
 	}, [autoExpand, startIndex, expand]);
 
 	// Clamp downward only: never re-hide an entry that has already been rendered,
-	// but do reveal more when the list shrinks below the current window.
+	// but do reveal more when the list shrinks below the steady-state minimum.
+	const effectiveStartIndex = Math.min(startIndex, Math.max(0, totalCount - steadyMinCount));
+	const effectiveTailLimit =
+		recollapseTailCount !== undefined ? Math.max(steadyMinCount, recollapseTailCount) : undefined;
+	const isWindowOverRecollapseTail =
+		effectiveTailLimit !== undefined && totalCount - effectiveStartIndex > effectiveTailLimit;
+
+	useEffect(() => {
+		if (!canRecollapse || autoExpand || !isWindowOverRecollapseTail || !effectiveTailLimit) {
+			return;
+		}
+		const timer = window.setTimeout(() => {
+			collapseToTail(effectiveTailLimit);
+		}, recollapseDelayMs);
+		return () => window.clearTimeout(timer);
+	}, [
+		canRecollapse,
+		autoExpand,
+		isWindowOverRecollapseTail,
+		effectiveTailLimit,
+		recollapseDelayMs,
+		collapseToTail,
+	]);
+
 	return {
-		startIndex: Math.min(startIndex, Math.max(0, totalCount - initial)),
+		startIndex: effectiveStartIndex,
 		expand,
 		revealTo,
 		absorbPrepend,
+		collapseToTail,
 	};
 }

@@ -118,7 +118,9 @@ describe('ProcessManager Codex transport routing', () => {
 		pm = new ProcessManager(undefined, { appVersion: '9.9.9' });
 	});
 
-	it('hands the app version to the app-server spawner', () => {
+	it('lazily instantiates the app-server spawner on first Codex turn and hands it the app version', () => {
+		expect(captured.appServerOptions).toEqual([]);
+		pm.spawn(codexTurn());
 		expect(captured.appServerOptions).toEqual([{ clientVersion: '9.9.9' }]);
 	});
 
@@ -232,6 +234,7 @@ describe('ProcessManager Codex transport routing', () => {
 
 describe('ProcessManager.steer on Codex', () => {
 	let pm: ProcessManager;
+	const processesOf = () => (pm as unknown as { processes: Map<string, ManagedProcess> }).processes;
 
 	beforeEach(() => {
 		captured.socketSteers.length = 0;
@@ -254,7 +257,7 @@ describe('ProcessManager.steer on Codex', () => {
 			},
 			onTurnEnd: () => () => {},
 		};
-		captured.appServerProcesses!.set(sessionId, {
+		processesOf().set(sessionId, {
 			sessionId,
 			toolType: 'codex',
 			codexAppServer: handle,
@@ -296,7 +299,7 @@ describe('ProcessManager.steer on Codex', () => {
 	});
 
 	it('sends a process without a codexAppServer handle (exec) to the socket client', async () => {
-		captured.appServerProcesses!.set('codex-exec-ai-tab', {
+		processesOf().set('codex-exec-ai-tab', {
 			sessionId: 'codex-exec-ai-tab',
 			toolType: 'codex',
 		} as unknown as ManagedProcess);
@@ -310,6 +313,7 @@ describe('ProcessManager.steer on Codex', () => {
 
 describe('ProcessManager.steer on a turn whose spawn knew it has no channel', () => {
 	let pm: ProcessManager;
+	const processesOf = () => (pm as unknown as { processes: Map<string, ManagedProcess> }).processes;
 
 	beforeEach(() => {
 		captured.socketSteers.length = 0;
@@ -328,7 +332,7 @@ describe('ProcessManager.steer on a turn whose spawn knew it has no channel', ()
 			prompt: 'hi',
 			...extra,
 		});
-		captured.appServerProcesses!.set(sessionId, {
+		processesOf().set(sessionId, {
 			sessionId,
 			toolType: 'opencode',
 		} as unknown as ManagedProcess);
@@ -361,9 +365,9 @@ describe('ProcessManager.steer on a turn whose spawn knew it has no channel', ()
 
 	it('forgets the reason once the turn exits', async () => {
 		spawnTurn('group-chat-c-moderator-2', { steeringUnavailable: 'no transport' });
-		captured.appServerProcesses!.delete('group-chat-c-moderator-2');
+		processesOf().delete('group-chat-c-moderator-2');
 		pm.emit('exit', 'group-chat-c-moderator-2', 0);
-		captured.appServerProcesses!.set('group-chat-c-moderator-2', {
+		processesOf().set('group-chat-c-moderator-2', {
 			sessionId: 'group-chat-c-moderator-2',
 			toolType: 'opencode',
 		} as unknown as ManagedProcess);
@@ -384,7 +388,7 @@ describe('ProcessManager.steer on a turn whose spawn knew it has no channel', ()
 			harnessControlMode: 'native',
 		} as ProcessConfig;
 		(pm as unknown as { fallbackToCli(c: ProcessConfig): SpawnResult }).fallbackToCli(config);
-		captured.appServerProcesses!.set(config.sessionId, {
+		processesOf().set(config.sessionId, {
 			sessionId: config.sessionId,
 			toolType: 'claude-code',
 		} as unknown as ManagedProcess);

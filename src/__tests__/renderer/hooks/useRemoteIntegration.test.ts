@@ -5672,6 +5672,103 @@ describe('useRemoteIntegration', () => {
 				};
 			}
 		});
+
+		it('starts broadcasting live session states when first legacy/CLI client joins a bridge-only host', async () => {
+			let clientCount = 1;
+			let nonBridge = false;
+			let notifySubscribers: ((active: boolean) => void) | undefined;
+			const getConnectedClients = vi.fn(async () => clientCount);
+			const hasNonBridgeClients = vi.fn(async () => nonBridge);
+			const prevWebserver = window.maestro.webserver;
+			const prevSessions = window.maestro.sessions;
+			mockWeb.broadcastSessionState.mockResolvedValue(true);
+			mockWeb.broadcastTabsChange.mockResolvedValue(true);
+			window.maestro = {
+				...window.maestro,
+				webserver: {
+					...prevWebserver,
+					getConnectedClients,
+					hasNonBridgeClients,
+				} as typeof window.maestro.webserver,
+				sessions: {
+					...prevSessions,
+					onTranscriptSubscribersChanged: (handler) => {
+						notifySubscribers = handler;
+						return () => {
+							notifySubscribers = undefined;
+						};
+					},
+				} as typeof window.maestro.sessions,
+			};
+			try {
+				const tab = createMockTab({ id: 'tab-1', name: 'Initial' });
+				const session = createMockSession({
+					id: 'bridge-to-cli-session',
+					state: 'idle',
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+				});
+				const { unmount } = mountRemote({ sessions: [session], isLiveMode: true });
+				await act(async () => {
+					await Promise.resolve();
+					await Promise.resolve();
+				});
+
+				// Bridge-only host: tab inventory broadcasts, legacy session state broadcasts stay gated off.
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+				expect(mockWeb.broadcastSessionState).not.toHaveBeenCalled();
+
+				// Desktop state change while bridge-only does not broadcast session state.
+				await act(async () => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'busy' }],
+					});
+					vi.advanceTimersByTime(250);
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastSessionState).not.toHaveBeenCalled();
+
+				// First CLI/legacy client joins (total clients 1 -> 2, hasNonBridgeClients false -> true).
+				clientCount = 2;
+				nonBridge = true;
+				await act(async () => {
+					notifySubscribers?.(true);
+					await Promise.resolve();
+					await Promise.resolve();
+					vi.advanceTimersByTime(250);
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(1);
+				expect(mockWeb.broadcastSessionState).toHaveBeenLastCalledWith(
+					'bridge-to-cli-session',
+					'busy',
+					expect.objectContaining({ name: session.name })
+				);
+
+				// Subsequent desktop state transitions broadcast immediately on the debounce tick.
+				await act(async () => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'idle' }],
+					});
+					vi.advanceTimersByTime(250);
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(2);
+				expect(mockWeb.broadcastSessionState).toHaveBeenLastCalledWith(
+					'bridge-to-cli-session',
+					'idle',
+					expect.objectContaining({ name: session.name })
+				);
+
+				unmount();
+			} finally {
+				window.maestro = {
+					...window.maestro,
+					webserver: prevWebserver,
+					sessions: prevSessions,
+				};
+			}
+		});
 	});
 
 	describe('group chat bridge', () => {

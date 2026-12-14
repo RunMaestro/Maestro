@@ -55,7 +55,12 @@ export function needsReopenedTabContent(session: Session, ref: UnifiedTabRef): b
 	if (ref.type === 'file') {
 		const tab = session.filePreviewTabs?.find((item) => item.id === ref.id);
 		return (
-			!!tab && tab.content === '' && tab.editContent === undefined && !tab.isLoading && !!tab.path
+			!!tab &&
+			tab.content === '' &&
+			tab.editContent === undefined &&
+			!tab.isLoading &&
+			!tab.loadError &&
+			!!tab.path
 		);
 	}
 	return false;
@@ -130,7 +135,14 @@ async function loadFileContent(
 	updateFileTab(sessionId, tabId, (current) =>
 		current.content !== '' || current.editContent !== undefined
 			? current
-			: { ...current, content: disk.content, lastModified: disk.lastModified }
+			: {
+					...current,
+					content: disk.content,
+					lastModified: disk.lastModified,
+					contentEvicted: false,
+					isLoading: false,
+					loadError: undefined,
+				}
 	);
 	return 'loaded';
 }

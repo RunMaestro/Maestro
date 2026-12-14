@@ -652,4 +652,191 @@ describe.skipIf(!canLoadNodeSqlite())('OpenCodeSessionStorage (SQLite, macOS lay
 			expect(sessions[0].firstMessage).toBe('sqlite');
 		});
 	});
+
+	describe('batched & bounded SQLite queries', () => {
+		it('falls back past initial tool-only assistant messages to find the first text preview', async () => {
+			const db = createDb(path.join(dataDir, 'opencode.db'));
+			addProject(db, 'proj1', PROJECT);
+			addSession(db, {
+				id: 'ses_tools',
+				projectId: 'proj1',
+				directory: PROJECT,
+				title: 'fallback title',
+				created: 1_000,
+				updated: 10_000,
+			});
+			// 4 assistant messages with only tool parts before the 5th assistant text message
+			for (let i = 0; i < 4; i++) {
+				const msgId = `m-tool-${i}`;
+				db.prepare(
+					'INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)'
+				).run(
+					msgId,
+					'ses_tools',
+					1_000 + i * 100,
+					1_000 + i * 100,
+					JSON.stringify({ role: 'assistant' })
+				);
+				db.prepare('INSERT INTO part (id, message_id, time_created, data) VALUES (?, ?, ?, ?)').run(
+					`p-tool-${i}`,
+					msgId,
+					1_000 + i * 100,
+					JSON.stringify({ type: 'tool', tool: 'bash', state: { output: 'x'.repeat(20_000) } })
+				);
+			}
+			addTurns(db, 'ses_tools', [
+				{ id: 'm-text-5', role: 'assistant', text: 'Found after tool turns', at: 5_000 },
+			]);
+			db.close();
+
+			const storage = await loadStorage();
+			const [info] = await storage.listSessions(PROJECT);
+			expect(info.firstMessage).toBe('Found after tool turns');
+			expect(info.messageCount).toBe(5);
+		});
+
+		it('handles >500 sessions and >500 messages via chunked IN (...) batches', async () => {
+			const db = createDb(path.join(dataDir, 'opencode.db'));
+			addProject(db, 'proj1', PROJECT);
+			db.exec('BEGIN');
+			const insertSession = db.prepare(
+				'INSERT INTO session (id, project_id, directory, title, version, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?, ?)'
+			);
+			const insertMsg = db.prepare(
+				'INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)'
+			);
+			const insertPart = db.prepare(
+				'INSERT INTO part (id, message_id, time_created, data) VALUES (?, ?, ?, ?)'
+			);
+			for (let i = 0; i < 520; i++) {
+				insertSession.run(`ses_${i}`, 'proj1', PROJECT, `Title ${i}`, '1.2.0', i, i);
+			}
+			for (let m = 0; m < 520; m++) {
+				const id = `msg_${m}`;
+				insertMsg.run(
+					id,
+					'ses_0',
+					m,
+					m,
+					JSON.stringify({ role: m % 2 === 0 ? 'user' : 'assistant' })
+				);
+				insertPart.run(`part_${m}`, id, m, JSON.stringify({ type: 'text', text: `msg ${m}` }));
+			}
+			db.exec('COMMIT');
+			db.close();
+
+			const storage = await loadStorage();
+			const sessions = await storage.listSessions(PROJECT);
+			expect(sessions).toHaveLength(520);
+			const ses0 = sessions.find((s) => s.sessionId === 'ses_0');
+			expect(ses0?.messageCount).toBe(520);
+			expect(ses0?.firstMessage).toBe('msg 1');
+
+			const { messages } = await storage.readSessionMessages(PROJECT, 'ses_0', {
+				offset: 0,
+				limit: 600,
+			});
+			expect(messages).toHaveLength(520);
+			expect(messages[0].content).toBe('msg 0');
+			expect(messages[519].content).toBe('msg 519');
+		});
+
+		it('skips malformed part JSON and non-string text fields without aborting session listing', async () => {
+			const db = createDb(path.join(dataDir, 'opencode.db'));
+			addProject(db, 'proj1', PROJECT);
+			addSession(db, {
+				id: 'ses_corrupt_part',
+				projectId: 'proj1',
+				directory: PROJECT,
+				title: 'Title fallback',
+				created: 1_000,
+				updated: 2_000,
+			});
+			addSession(db, {
+				id: 'ses_healthy',
+				projectId: 'proj1',
+				directory: PROJECT,
+				title: 'Healthy title',
+				created: 3_000,
+				updated: 4_000,
+			});
+
+			db.prepare(
+				'INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)'
+			).run('m_bad', 'ses_corrupt_part', 1_000, 1_000, JSON.stringify({ role: 'assistant' }));
+			// Malformed JSON part and non-string text part in the same batch.
+			db.prepare('INSERT INTO part (id, message_id, time_created, data) VALUES (?, ?, ?, ?)').run(
+				'p_malformed',
+				'm_bad',
+				1_000,
+				'{not valid json'
+			);
+			db.prepare('INSERT INTO part (id, message_id, time_created, data) VALUES (?, ?, ?, ?)').run(
+				'p_non_string',
+				'm_bad',
+				1_001,
+				JSON.stringify({ type: 'text', text: 12345 })
+			);
+			addTurns(db, 'ses_healthy', [
+				{ id: 'm_good', role: 'assistant', text: 'Valid preview', at: 3_500 },
+			]);
+			db.close();
+
+			const storage = await loadStorage();
+			const sessions = await storage.listSessions(PROJECT);
+			expect(sessions.map((s) => s.sessionId)).toEqual(['ses_healthy', 'ses_corrupt_part']);
+			expect(sessions[0].firstMessage).toBe('Valid preview');
+			expect(sessions[1].firstMessage).toBe('Title fallback');
+		});
+
+		it('matches global sessions on Windows case-insensitively with mixed separators and literal %/_', async () => {
+			const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+			try {
+				const db = createDb(path.join(dataDir, 'opencode.db'));
+				addProject(db, 'global', '/');
+				const targetDir = path.resolve(dataDir, 'Proj_100%', 'App');
+				const forwardTarget = targetDir.replace(/\\/g, '/');
+				const backwardTarget = forwardTarget.replace(/\//g, '\\');
+				addSession(db, {
+					id: 'ses_win_exact',
+					projectId: 'global',
+					directory: forwardTarget.toLowerCase(),
+					title: 'Exact case/sep diff',
+					created: 1_000,
+					updated: 3_000,
+				});
+				addSession(db, {
+					id: 'ses_win_sub',
+					projectId: 'global',
+					directory: `${backwardTarget.toUpperCase()}/SubDir\\Leaf`,
+					title: 'Subdir mixed seps',
+					created: 1_000,
+					updated: 2_000,
+				});
+				addSession(db, {
+					id: 'ses_win_sibling',
+					projectId: 'global',
+					directory: `${backwardTarget}-other`,
+					title: 'Sibling must not match',
+					created: 1_000,
+					updated: 4_000,
+				});
+				addSession(db, {
+					id: 'ses_win_wildcard',
+					projectId: 'global',
+					directory: backwardTarget.replace('Proj_100%', 'ProjX100ZZZ'),
+					title: 'Wildcard spoof must not match',
+					created: 1_000,
+					updated: 5_000,
+				});
+				db.close();
+
+				const storage = await loadStorage();
+				const sessions = await storage.listSessions(targetDir);
+				expect(sessions.map((s) => s.sessionId)).toEqual(['ses_win_exact', 'ses_win_sub']);
+			} finally {
+				platformSpy.mockRestore();
+			}
+		});
+	});
 });

@@ -61,6 +61,56 @@ function deserializeStoreJson<T = Record<string, unknown>>(
 	return createStoreDeserializer<T>(path.resolve(cwd, `${name}.json`));
 }
 
+/**
+ * Construct an `electron-store` instance while capturing the parsed document
+ * from conf's constructor `deserialize` pass so the single-writer deferred
+ * sessions store can seed its in-memory document without reading and
+ * JSON-parsing the file a second time on cold boot.
+ */
+function createCapturedStore<T extends Record<string, any>>(
+	options: {
+		name: string;
+		cwd?: string;
+		defaults: T;
+	},
+	storeDir: string
+): { store: Store<T>; initialDocument: Record<string, unknown> } {
+	const baseDeserialize = deserializeStoreJson<T>(options.name, storeDir);
+	let capturedParsed: Record<string, unknown> | null = null;
+	let captureActive = true;
+	const deserialize = (value: string): T => {
+		const parsed = baseDeserialize(value);
+		if (captureActive) {
+			capturedParsed = parsed as Record<string, unknown>;
+		}
+		return parsed;
+	};
+	const store = new Store<T>({
+		...options,
+		deserialize,
+	});
+	captureActive = false;
+
+	// Mirror conf's constructor merge (`Object.assign(plain, defaults, fileStore)`),
+	// cloning nested default values so read-only deepFreeze never freezes shared
+	// defaults constants, and skipping `undefined` defaults (which JSON.stringify drops).
+	const initialDocument: Record<string, unknown> = {};
+	for (const [key, defaultValue] of Object.entries(options.defaults)) {
+		if (defaultValue === undefined) continue;
+		if (!capturedParsed || !(key in capturedParsed)) {
+			initialDocument[key] =
+				defaultValue !== null && typeof defaultValue === 'object'
+					? structuredClone(defaultValue)
+					: defaultValue;
+		}
+	}
+	if (capturedParsed) {
+		Object.assign(initialDocument, capturedParsed);
+	}
+
+	return { store, initialDocument };
+}
+
 // ============================================================================
 // Store Instance Variables
 // ============================================================================
@@ -122,8 +172,9 @@ export function initializeStores(options: StoreInitOptions): {
 	// 3. Initialize all other stores
 	// Instrumented so the settings file watcher can tell our own writes from an
 	// external edit (maestro-cli, an editor) - see stores/write-tracker.ts. Reads
-	// are served from a stat-validated parse: conf re-reads and re-parses the
-	// whole file on every get() otherwise - see stores/cached-reads.ts.
+	// are served from a stat-validated parse filled via the safe stamp-before-read
+	// path: conf re-reads and re-parses the whole file on every get() otherwise -
+	// see stores/cached-reads.ts.
 	_settingsStore = cacheStoreReads(
 		trackStoreWrites(
 			new Store<MaestroSettings>({
@@ -148,14 +199,18 @@ export function initializeStores(options: StoreInitOptions): {
 	// can't block the UI thread that dispatches keyboard input (issue #1501).
 	// Safe to cache: single-instance lock, no file watcher, and maestro-cli only
 	// reads this file. See stores/deferred-writes.ts.
-	const sessionsWriter = deferStoreWrites(
-		new Store<SessionsData>({
+	const sessionsInit = createCapturedStore<SessionsData>(
+		{
 			name: 'maestro-sessions',
 			cwd: _syncPath,
 			defaults: SESSIONS_DEFAULTS,
-			deserialize: deserializeStoreJson('maestro-sessions', _syncPath),
-		}),
-		'sessions'
+		},
+		_syncPath
+	);
+	const sessionsWriter = deferStoreWrites(
+		sessionsInit.store,
+		'sessions',
+		sessionsInit.initialDocument
 	);
 	_sessionsWriter = sessionsWriter;
 	_sessionsStore = sessionsWriter.store;
@@ -199,8 +254,8 @@ export function initializeStores(options: StoreInitOptions): {
 	_windowStateStore = cacheStoreReads(
 		new Store<WindowState>({
 			name: 'maestro-window-state',
-			defaults: WINDOW_STATE_DEFAULTS,
 			// No `cwd` - electron-store defaults it to userData.
+			defaults: WINDOW_STATE_DEFAULTS,
 			deserialize: deserializeStoreJson('maestro-window-state', userDataPath),
 		})
 	);

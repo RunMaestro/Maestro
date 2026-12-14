@@ -312,7 +312,10 @@ describe('SQLite IPC handlers', () => {
 		expect(statementLog.clearSqliteStatementLog).toHaveBeenCalledWith('h1');
 	});
 
-	it('pushes each change to a statement log to every window, with the database path', () => {
+	it('pushes each change to a statement log to every window, with the database path', async () => {
+		// Statement-log module is lazy-loaded on first open/log IPC call.
+		expect(statementLog.listeners).toHaveLength(0);
+		await invoke('sqlite:open', '/data/app.db');
 		expect(statementLog.listeners).toHaveLength(1);
 		statementLog.listeners[0]('/data/app.db');
 		expect(sent).toEqual([['sqlite:statementLogged', '/data/app.db']]);

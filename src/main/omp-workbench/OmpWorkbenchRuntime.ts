@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import { broadcastBridgeEvent } from '../web-server/handlers/bridgeHandlers';
+import { createSafeSend } from '../utils/safe-send';
 import type {
 	OmpBackgroundJob,
 	OmpLiveSessionState,
@@ -66,6 +66,7 @@ class OmpWorkbenchRuntime {
 	private readonly subagentCancelHandlers = new Set<
 		(sessionId: string, subagentId: string) => Promise<boolean>
 	>();
+	private readonly safeSend = createSafeSend(() => BrowserWindow.getAllWindows());
 
 	setJobCancelHandler(handler: (sessionId: string, jobId: string) => Promise<boolean>): void {
 		this.jobCancelHandlers.add(handler);
@@ -452,12 +453,7 @@ class OmpWorkbenchRuntime {
 
 	private broadcast(event: OmpWorkbenchRuntimeEvent): void {
 		try {
-			for (const win of BrowserWindow.getAllWindows()) {
-				if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
-					win.webContents.send('omp-workbench:event', event);
-				}
-			}
-			broadcastBridgeEvent('omp-workbench:event', [event]);
+			this.safeSend('omp-workbench:event', event);
 		} catch (error) {
 			logger.debug('[OmpWorkbenchRuntime] broadcast failed', LOG_CONTEXT, {
 				error: String(error),

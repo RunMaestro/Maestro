@@ -72,10 +72,22 @@ vi.mock('../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(async (command: string, args: string[]) => {
 		expect(command).toBe('ssh-fixture');
 		const remoteCommand = args.at(-1)!;
-		if (remoteCommand.startsWith('ls -1AF --color=never ')) {
-			return { stdout: '__SYMDIR__\n', stderr: '', exitCode: 0 };
+		if (
+			remoteCommand.startsWith('ls -1AF --color=never ') ||
+			remoteCommand.includes('find -L . -mindepth 1 -type f') ||
+			remoteCommand.includes('stat -L --printf=')
+		) {
+			return {
+				stdout: remoteCommand.startsWith('ls -1AF') ? '__SYMDIR__\n' : '',
+				stderr: '',
+				exitCode: 0,
+			};
 		}
-		if (remoteCommand.startsWith('cat ') || remoteCommand.startsWith('stat --printf=')) {
+		if (
+			remoteCommand.startsWith('cat ') ||
+			remoteCommand.startsWith('stat --printf=') ||
+			remoteCommand.includes('dd if=')
+		) {
 			return { stdout: '', stderr: 'No such file or directory', exitCode: 1 };
 		}
 		throw new Error(`Unexpected fixture SSH command: ${remoteCommand}`);
@@ -841,7 +853,7 @@ describe('CodexSessionStorage SSH Remote Support', () => {
 					'-p',
 					'22',
 					'testuser@test-server.example.com',
-					expect.stringContaining('ls -1AF --color=never "$HOME/.codex/sessions" '),
+					expect.stringContaining('cd "$HOME/.codex/sessions"'),
 				],
 				undefined,
 				expect.objectContaining({ timeout: 30000 })
@@ -1448,7 +1460,7 @@ describe('FactoryDroidSessionStorage SSH Remote Support', () => {
 					'-p',
 					'22',
 					'testuser@test-server.example.com',
-					expect.stringContaining('ls -1AF --color=never "$HOME/.factory/sessions/-test-path" '),
+					expect.stringContaining('cd "$HOME/.factory/sessions/-test-path"'),
 				],
 				undefined,
 				expect.objectContaining({ timeout: 30000 })

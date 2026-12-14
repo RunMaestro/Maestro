@@ -46,13 +46,32 @@ import { nativeCurrentTurns } from './pianola/current-turn';
 import type { PianolaSupervisor } from './pianola/pianola-supervisor';
 import type { PianolaRelearnScheduler } from './pianola/pianola-relearn-scheduler';
 import type { PianolaMemoryHost } from './pianola/memory-host';
-import {
-	getComputerHistoryService,
-	createComputerHistorySupervisorHooks,
-} from './computer-history';
-import { createComputerHistoryForApp } from './computer-history/bootstrap';
-import { getMaestroRunService } from './maestro-run';
-import { createMaestroRunForApp } from './maestro-run/bootstrap';
+// Computer History and MaestroRun are lazy-loaded (MaestroRun is macOS-only
+// and skipped entirely on non-darwin platforms).
+type ComputerHistoryModule = typeof import('./computer-history');
+let computerHistoryModule: ComputerHistoryModule | null = null;
+function loadComputerHistory(): ComputerHistoryModule {
+	if (!computerHistoryModule) {
+		computerHistoryModule = require('./computer-history') as ComputerHistoryModule;
+	}
+	return computerHistoryModule;
+}
+function getLoadedComputerHistoryService() {
+	return computerHistoryModule?.getComputerHistoryService() ?? null;
+}
+
+type MaestroRunModule = typeof import('./maestro-run');
+let maestroRunModule: MaestroRunModule | null = null;
+function loadMaestroRun(): MaestroRunModule | null {
+	if (process.platform !== 'darwin') return null;
+	if (!maestroRunModule) {
+		maestroRunModule = require('./maestro-run') as MaestroRunModule;
+	}
+	return maestroRunModule;
+}
+function getLoadedMaestroRunService() {
+	return maestroRunModule?.getMaestroRunService() ?? null;
+}
 // Dataview and Federation are lazy-loaded only when needed (both are off by
 // default, avoiding ~200ms of synchronous require() during startup).
 type FederationModule = typeof import('./federation');
@@ -231,16 +250,14 @@ import {
 	createInteractiveReplayController,
 	type InteractiveReplayController,
 } from './agents/claude-interactive-replay';
-import { sampleUsage as sampleClaudeUsage } from './agents/claude-usage-sampler';
 import {
 	getStoredExplicitConfigDir,
 	setSnapshot as setClaudeUsageSnapshot,
 } from './stores/claudeUsageStore';
 import { rememberQuotaAccounts } from './stores/quotaAccountsStore';
-import { getMaestroPBinPath, runStartupUsageSampling } from './agents/claude-usage-startup';
-import { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
-import { ClaudeTuiCanary, readClaudeVersion, setClaudeTuiCanary } from './agents/claude-tui-canary';
-import { HarnessRulesService, setHarnessRulesService } from './harness-rules/harness-rules-service';
+import type { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
+import type { ClaudeTuiCanary } from './agents/claude-tui-canary';
+import type { HarnessRulesService } from './harness-rules/harness-rules-service';
 import { setHarnessRulesDir } from '../shared/harness-rules/handoff';
 import { HARNESS_RULES_DIR_NAME } from '../shared/harness-rules/contract';
 import {
@@ -248,6 +265,9 @@ import {
 	HARNESS_RULE_UPDATES_SETTING,
 	type HarnessRulesAgentFields,
 } from '../shared/harness-rules/status';
+import { setComputerHistoryServiceFactory } from './ipc/handlers/computerHistory';
+import { setMaestroRunServiceFactory } from './ipc/handlers/maestroRun';
+import { setHarnessRulesServiceFactory } from './ipc/handlers/harnessRules';
 import type { ProcessConfig as ProcessSpawnConfig } from './process-manager/types';
 
 // ============================================================================
@@ -1384,6 +1404,10 @@ app
 			sampleUsage: async (configDirKey) => {
 				// Re-run sampleUsage for the relevant config dir so the renderer's
 				// dashboard reflects the post-fallback quota state.
+				const [{ getMaestroPBinPath }, { sampleUsage: sampleClaudeUsage }] = await Promise.all([
+					import('./agents/claude-usage-startup'),
+					import('./agents/claude-usage-sampler'),
+				]);
 				const binPath = getMaestroPBinPath();
 				if (!binPath) return;
 				const explicitConfigDir = getStoredExplicitConfigDir(configDirKey);
@@ -1575,50 +1599,81 @@ app
 			logger.info(`Loaded custom agent paths: ${JSON.stringify(customPaths)}`, 'Startup');
 		}
 
-		// Background quota refresh, canary, and harness rules: construct handles now
-		// so IPC/settings callbacks work immediately, but defer spawning external
-		// provider CLIs (maestro-p / claude / codex) until after the window is up
-		// and interactive so startup does not burn hundreds of MB of RAM and CPU.
-		usageRefreshScheduler = new UsageRefreshScheduler({
-			sessionsStore,
-			agentConfigsStore,
-			settingsStore: store,
-			agentDetector,
-		});
-		claudeTuiCanary = new ClaudeTuiCanary({
-			agentDetector,
-			maestroVersion: app.getVersion(),
-			notifyToast: (toast) => safeSend('remote:notifyToast', toast),
-			onFailure: () => void harnessRulesService?.check('canary'),
-		});
-		setClaudeTuiCanary(claudeTuiCanary);
-
+		// Background quota refresh, canary, and harness rules: lazy-load and
+		// defer spawning external provider CLIs (maestro-p / claude / codex)
+		// until after the window is up and interactive so startup does not pay
+		// their require() cost or burn hundreds of MB of RAM and CPU.
 		const harnessRulesDir = path.join(app.getPath('userData'), HARNESS_RULES_DIR_NAME);
 		setHarnessRulesDir(harnessRulesDir);
-		harnessRulesService = new HarnessRulesService({
-			dir: harnessRulesDir,
-			isSettingEnabled: () =>
-				store.get(HARNESS_RULE_UPDATES_SETTING, HARNESS_RULE_UPDATES_DEFAULT) !== false,
-			getAgents: () => getLiveSessions() as HarnessRulesAgentFields[],
-			maestroVersion: app.getVersion(),
-			readClaudeVersion: async () => {
-				const claude = await agentDetector?.getAgent('claude-code');
-				return claude?.available ? readClaudeVersion(claude.path || claude.command) : null;
-			},
-		});
-		setHarnessRulesService(harnessRulesService);
-		store.onDidChange(HARNESS_RULE_UPDATES_SETTING, () => harnessRulesService?.applySetting());
+
+		const ensureUsageRefreshScheduler = (): UsageRefreshScheduler => {
+			if (!usageRefreshScheduler) {
+				const { UsageRefreshScheduler: Scheduler } =
+					require('./agents/usage-refresh-scheduler') as typeof import('./agents/usage-refresh-scheduler');
+				usageRefreshScheduler = new Scheduler({
+					sessionsStore,
+					agentConfigsStore,
+					settingsStore: store,
+					agentDetector: agentDetector!,
+				});
+			}
+			return usageRefreshScheduler;
+		};
+
+		const ensureHarnessRulesService = (): HarnessRulesService => {
+			if (!harnessRulesService) {
+				const { HarnessRulesService: RulesService, setHarnessRulesService } =
+					require('./harness-rules/harness-rules-service') as typeof import('./harness-rules/harness-rules-service');
+				harnessRulesService = new RulesService({
+					dir: harnessRulesDir,
+					isSettingEnabled: () =>
+						store.get(HARNESS_RULE_UPDATES_SETTING, HARNESS_RULE_UPDATES_DEFAULT) !== false,
+					getAgents: () => getLiveSessions() as HarnessRulesAgentFields[],
+					maestroVersion: app.getVersion(),
+					readClaudeVersion: async () => {
+						const { readClaudeVersion } =
+							require('./agents/claude-tui-canary') as typeof import('./agents/claude-tui-canary');
+						const claude = await agentDetector?.getAgent('claude-code');
+						return claude?.available ? readClaudeVersion(claude.path || claude.command) : null;
+					},
+				});
+				setHarnessRulesService(harnessRulesService);
+			}
+			return harnessRulesService;
+		};
+		setHarnessRulesServiceFactory(ensureHarnessRulesService);
+
+		const ensureClaudeTuiCanary = (): ClaudeTuiCanary => {
+			if (!claudeTuiCanary) {
+				const { ClaudeTuiCanary: Canary, setClaudeTuiCanary } =
+					require('./agents/claude-tui-canary') as typeof import('./agents/claude-tui-canary');
+				claudeTuiCanary = new Canary({
+					agentDetector: agentDetector!,
+					maestroVersion: app.getVersion(),
+					notifyToast: (toast) => safeSend('remote:notifyToast', toast),
+					onFailure: () => void ensureHarnessRulesService().check('canary'),
+				});
+				setClaudeTuiCanary(claudeTuiCanary);
+			}
+			return claudeTuiCanary;
+		};
+
+		store.onDidChange(HARNESS_RULE_UPDATES_SETTING, () =>
+			ensureHarnessRulesService().applySetting()
+		);
 		sessionsStore.onDidChange('sessions', () => harnessRulesService?.noteAgentsChanged());
 
 		const startDeferredProviderProbes = () => {
 			deferredProbeTimer = null;
 			if (quitHandler?.isQuitConfirmed()) return;
 			if (isEncoreFeatureEnabled(store, 'usageStats')) {
-				usageRefreshScheduler?.start();
+				ensureUsageRefreshScheduler().start();
 			}
-			claudeTuiCanary?.start();
-			harnessRulesService?.start();
+			ensureClaudeTuiCanary().start();
+			ensureHarnessRulesService().start();
 
+			const { runStartupUsageSampling } =
+				require('./agents/claude-usage-startup') as typeof import('./agents/claude-usage-startup');
 			const startupUsageSampling = runStartupUsageSampling({
 				sessionsStore,
 				agentConfigsStore,
@@ -1633,7 +1688,8 @@ app
 			void startupUsageSampling
 				.then(() => {
 					if (quitHandler?.isQuitConfirmed()) return;
-					if (isEncoreFeatureEnabled(store, 'usageStats')) return usageRefreshScheduler?.warmUp();
+					if (isEncoreFeatureEnabled(store, 'usageStats'))
+						return ensureUsageRefreshScheduler().warmUp();
 				})
 				.catch((err: unknown) => {
 					logger.warn('Provider quota warm-up failed', 'Startup', {
@@ -1951,21 +2007,38 @@ app
 				.catch((error) => logger.error(`Pianola memory failed to resume: ${error}`, 'Startup'));
 		}
 
-		// Computer History: construct the one service (IPC, the CLI's WS writes,
-		// and the first-party hooks all reach it). Started below at boot when its
-		// Encore flag is on; see src/main/computer-history/.
-		createComputerHistoryForApp({
-			settingsStore: store as unknown as { get: (key: string) => unknown },
-			safeSend,
-			getWindowForSession,
-		});
+		// Computer History: lazily construct the one service when enabled or on
+		// first IPC status/read/clear request so cold boot skips loading while off.
+		const ensureComputerHistoryService = () => {
+			const existing = getLoadedComputerHistoryService();
+			if (existing) return existing;
+			const { createComputerHistoryForApp } =
+				require('./computer-history/bootstrap') as typeof import('./computer-history/bootstrap');
+			loadComputerHistory();
+			return createComputerHistoryForApp({
+				settingsStore: store as unknown as { get: (key: string) => unknown },
+				safeSend,
+				getWindowForSession,
+			});
+		};
+		setComputerHistoryServiceFactory(ensureComputerHistoryService);
 
-		// MaestroRun: construct the one service (IPC, the CLI's WS verbs, and the
-		// system-prompt builder all reach it). macOS only; inert elsewhere.
-		createMaestroRunForApp({
-			settingsStore: store as unknown as { get: (key: string) => unknown },
-			safeSend,
-		});
+		// MaestroRun: macOS only; skip loading completely on non-darwin platforms.
+		// On macOS, status/refresh lazily construct the service even when disabled
+		// without starting the access-grant watcher.
+		const ensureMaestroRunService = () => {
+			if (process.platform !== 'darwin') return null;
+			const existing = getLoadedMaestroRunService();
+			if (existing) return existing;
+			const { createMaestroRunForApp } =
+				require('./maestro-run/bootstrap') as typeof import('./maestro-run/bootstrap');
+			loadMaestroRun();
+			return createMaestroRunForApp({
+				settingsStore: store as unknown as { get: (key: string) => unknown },
+				safeSend,
+			});
+		};
+		setMaestroRunServiceFactory(ensureMaestroRunService);
 
 		// First-party and community-plugin Encore feature lifecycle hooks.
 		// Community plugins and the sealed authorization ledger are lazy-loaded:
@@ -2074,11 +2147,28 @@ app
 			})(),
 			// L5 usage-stats: background provider-quota sampling loop.
 			usageStats: {
-				reconcile: () => usageRefreshScheduler?.start(),
+				reconcile: () => ensureUsageRefreshScheduler().start(),
 				stopAll: () => usageRefreshScheduler?.stop(),
 			},
 			// Computer History: accessibility helper plus segment writer.
-			computerHistory: createComputerHistorySupervisorHooks(() => getComputerHistoryService()),
+			computerHistory: (() => {
+				let hooks: ReturnType<
+					typeof import('./computer-history').createComputerHistorySupervisorHooks
+				> | null = null;
+				const ensure = () => {
+					if (!hooks) {
+						ensureComputerHistoryService();
+						hooks = loadComputerHistory().createComputerHistorySupervisorHooks(() =>
+							getLoadedComputerHistoryService()
+						);
+					}
+					return hooks;
+				};
+				return {
+					reconcile: () => ensure().reconcile(),
+					stopAll: () => hooks?.stopAll(),
+				};
+			})(),
 			// Dataview: every open vault index with its watcher or poller and idle timer.
 			dataview: (() => {
 				let hooks: ReturnType<
@@ -2097,14 +2187,15 @@ app
 					stopAll: () => hooks?.stopAll(),
 				};
 			})(),
-			// MaestroRun: bounded poll watching for Full Disk Access grant.
+			// MaestroRun: bounded poll watching for Full Disk Access grant (macOS only).
 			maestroRun: {
 				reconcile: () => {
-					void getMaestroRunService()
+					if (process.platform !== 'darwin') return;
+					void ensureMaestroRunService()
 						?.reconcile()
 						.catch((err) => void captureException(err, { operation: 'maestroRun:reconcile' }));
 				},
-				stopAll: () => getMaestroRunService()?.stopWatching(),
+				stopAll: () => getLoadedMaestroRunService()?.stopWatching(),
 			},
 			// Coworking: bundled MCP-server script and bridge socket.
 			coworking: {
@@ -2621,21 +2712,25 @@ app
 
 			// Start Computer History when its Encore flag is on. start() re-checks the
 			// flag itself; a missing helper binary is reported in status, not thrown.
-			void getComputerHistoryService()
-				?.start()
-				.catch((err) => {
-					void captureException(err, { operation: 'computerHistory:boot' });
-					logger.error(`Computer History failed to start at boot: ${err}`, 'Startup');
-				});
+			if (isEncoreFeatureEnabled(readOnlyStore, 'computerHistory')) {
+				void ensureComputerHistoryService()
+					?.start()
+					.catch((err) => {
+						void captureException(err, { operation: 'computerHistory:boot' });
+						logger.error(`Computer History failed to start at boot: ${err}`, 'Startup');
+					});
+			}
 
-			// Inspect MaestroRun when its Encore flag is on, so the first agent
-			// spawned after launch already knows whether the launcher is ready.
-			void getMaestroRunService()
-				?.reconcile()
-				.catch((err) => {
-					void captureException(err, { operation: 'maestroRun:boot' });
-					logger.error(`MaestroRun check failed at boot: ${err}`, 'Startup');
-				});
+			// Inspect MaestroRun when its Encore flag is on (macOS only), so the first
+			// agent spawned after launch already knows whether the launcher is ready.
+			if (process.platform === 'darwin' && isEncoreFeatureEnabled(readOnlyStore, 'maestroRun')) {
+				void ensureMaestroRunService()
+					?.reconcile()
+					.catch((err) => {
+						void captureException(err, { operation: 'maestroRun:boot' });
+						logger.error(`MaestroRun check failed at boot: ${err}`, 'Startup');
+					});
+			}
 
 			// Start Pianola (the supervisor's store-file watch + relaunch of enabled
 			// targets, and the scheduled re-learn cadence) and the community-plugin
@@ -2650,6 +2745,10 @@ app
 
 			// Start CLI web server + discovery watchdog in the background after the
 			// window has loaded so Fastify/WebServer init is off the critical path.
+			// Initialize HarnessRulesService (without starting its background timer)
+			// before the CLI server accepts commands so early CLI harness-rules calls
+			// succeed during the 8s deferred-probe window.
+			ensureHarnessRulesService();
 			const cliServerDepsWithQuit = {
 				...cliServerDeps,
 				isShuttingDown: () => Boolean(quitHandler?.isQuitConfirmed()),
@@ -2961,13 +3060,13 @@ quitHandler = createQuitHandler({
 		});
 		// Stop the Computer History helper (it also exits on stdin EOF) and close
 		// the open segment. If quit outruns the close, the next start indexes it.
-		void getComputerHistoryService()
+		void getLoadedComputerHistoryService()
 			?.stop()
 			.catch((error) => {
 				void captureException(error, { operation: 'shutdown:computerHistory' });
 			});
-		// Stop polling for the MaestroRun grant.
-		getMaestroRunService()?.dispose();
+		// Stop polling for the MaestroRun grant (only if loaded on macOS).
+		getLoadedMaestroRunService()?.dispose();
 		// Tear down plugin hot-reload watching, sandboxes, supervision, and
 		// scheduler ONLY if the lazy plugin subsystem was actually initialized.
 		pluginsShuttingDown = true;

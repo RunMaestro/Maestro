@@ -1,5 +1,5 @@
 import { execFileNoThrow } from '../../../utils/execFile';
-import { execGit, execGitReadOnly } from '../../../utils/remote-git';
+import { execGit, execGitReadOnly, execShellRemote } from '../../../utils/remote-git';
 import { gitRefArgProblem, parseGitBranches, parseGitTags } from '../../../../shared/gitUtils';
 import { branchSwitchBlocker } from '../../../utils/branch-switch-guard';
 import {
@@ -11,6 +11,23 @@ import {
 } from './shared';
 import { commitGitAll, getGitReviewDiff, runGitPathAction } from '../../../services/gitActions';
 import { invalidateGitRemoteCache } from './read';
+
+const DEFAULT_BRANCH_CACHE_TTL_MS = 60_000;
+const defaultBranchCache = new Map<string, { branch: string; expiresAt: number }>();
+
+/** Clear the default-branch TTL cache (for tests or after branch mutations). */
+export function invalidateDefaultBranchCache(cwd?: string, sshRemoteId?: string): void {
+	if (!cwd) {
+		defaultBranchCache.clear();
+		return;
+	}
+	defaultBranchCache.delete(`${sshRemoteId ?? 'local'}\0${cwd}`);
+}
+
+function parseLsRemoteSymrefHead(stdout: string): string | null {
+	const match = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(stdout.replace(/\r/g, ''));
+	return match?.[1] ?? null;
+}
 
 /**
  * Register branch/tag/repo-mutation Git IPC handlers: init, commitAll, branch,
@@ -182,24 +199,85 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 	// Get the default branch name (main or master)
 	registerGitHandler(
 		'getDefaultBranch',
-		async (cwd: string, sshRemoteId?: string) => {
+		async (cwd: string, sshRemoteId?: string, options?: { bypassCache?: boolean }) => {
 			const sshRemote = sshRemoteId ? requireSshRemote(sshRemoteId) : undefined;
-			const git = (args: string[]) =>
-				sshRemote ? execGit(args, cwd, sshRemote, cwd) : execFileNoThrow('git', args, cwd);
+			const cacheKey = `${sshRemoteId ?? 'local'}\0${cwd}`;
+			const bypassCache = Boolean(options?.bypassCache);
+			const now = Date.now();
+			const cached = defaultBranchCache.get(cacheKey);
+			if (!bypassCache && cached && cached.expiresAt > now) {
+				return { branch: cached.branch };
+			}
+			if (cached && (bypassCache || cached.expiresAt <= now)) {
+				defaultBranchCache.delete(cacheKey);
+			}
 
-			// First query remote HEAD branch so default-branch renames on origin
-			// are picked up immediately (preventing Auto Run PRs from targeting a
-			// stale local origin/HEAD).
-			const remoteResult = await git(['remote', 'show', 'origin']);
-			if (remoteResult.exitCode === 0) {
-				// Parse "HEAD branch: main" from the output
-				const match = remoteResult.stdout.match(/HEAD branch:\s*(\S+)/);
-				if (match) {
-					return { branch: match[1] };
+			const cacheAndReturn = (branch: string) => {
+				defaultBranchCache.set(cacheKey, {
+					branch,
+					expiresAt: Date.now() + DEFAULT_BRANCH_CACHE_TTL_MS,
+				});
+				if (defaultBranchCache.size > 128) {
+					const cutoff = Date.now();
+					for (const [k, entry] of defaultBranchCache) {
+						if (entry.expiresAt <= cutoff) defaultBranchCache.delete(k);
+					}
+				}
+				return { branch };
+			};
+
+			const git = (args: string[]) =>
+				sshRemote
+					? execGit(args, cwd, sshRemote, cwd, { retryOnStale: true })
+					: execFileNoThrow('git', args, cwd);
+
+			// Fast remote HEAD lookup: `git ls-remote --symref origin HEAD` queries
+			// only HEAD (instead of `git remote show origin`, which fetches all
+			// branches/tracking info). Picks up default-branch renames on origin.
+			// Only authoritative answers from origin are cached; offline guesses
+			// below are returned uncached so reconnecting picks up the true remote
+			// HEAD immediately.
+			const symrefRemoteResult = await git(['ls-remote', '--symref', 'origin', 'HEAD']);
+			if (symrefRemoteResult.exitCode === 0) {
+				const remoteBranch = parseLsRemoteSymrefHead(symrefRemoteResult.stdout);
+				if (remoteBranch) {
+					return cacheAndReturn(remoteBranch);
 				}
 			}
 
-			// Fallback when offline or remote query fails: check local symbolic ref
+			// Remote SSH offline fallback: collapse symbolic-ref + main + master into 1 SSH call.
+			// Never cache offline fallback guesses so reconnecting immediately queries origin again.
+			if (sshRemote) {
+				const fallbackScript = [
+					'ref=$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null || true)',
+					'if [ -n "$ref" ]; then printf "SYM:%s\\n" "$ref"; exit 0; fi',
+					'if git rev-parse --verify main >/dev/null 2>&1; then printf "MAIN\\n"; exit 0; fi',
+					'if git rev-parse --verify master >/dev/null 2>&1; then printf "MASTER\\n"; exit 0; fi',
+					'exit 1',
+				].join('\n');
+				const fallbackResult = await execShellRemote(fallbackScript, sshRemote, {
+					cwd,
+					includeNodeVersionManagers: false,
+					retryOnStale: true,
+				});
+				if (fallbackResult.exitCode === 0) {
+					const line = fallbackResult.stdout.trim();
+					if (line.startsWith('SYM:')) {
+						const branch = line
+							.slice(4)
+							.trim()
+							.replace(/^origin\//, '');
+						if (branch) return { branch };
+					} else if (line === 'MAIN') {
+						return { branch: 'main' };
+					} else if (line === 'MASTER') {
+						return { branch: 'master' };
+					}
+				}
+				throw new Error('Could not determine default branch');
+			}
+
+			// Local offline fallback: check local symbolic ref, then main, then master (uncached).
 			const symRefResult = await git(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']);
 			if (symRefResult.exitCode === 0) {
 				const rawRef = symRefResult.stdout.trim();
@@ -209,7 +287,6 @@ export function registerBranchHandlers(deps: GitHandlerDependencies): void {
 				}
 			}
 
-			// Fallback: check if main or master exists locally
 			const mainResult = await git(['rev-parse', '--verify', 'main']);
 			if (mainResult.exitCode === 0) {
 				return { branch: 'main' };

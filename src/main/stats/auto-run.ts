@@ -87,7 +87,7 @@ export function updateAutoRunSession(
 
 	params.push(id);
 	const sql = `UPDATE auto_run_sessions SET ${setClauses.join(', ')} WHERE id = ?`;
-	const stmt = db.prepare(sql);
+	const stmt = getStmt(db, sql);
 	const result = stmt.run(...params);
 
 	logger.debug(`Updated Auto Run session ${id}`, LOG_CONTEXT);

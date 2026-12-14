@@ -105,6 +105,137 @@ export async function runGitPathAction(
 	return { success: true };
 }
 
+const COMMIT_ALL_MARKER = '__MAESTRO_COMMIT_ALL__';
+
+function hasChangesOutsidePrefix(porcelainZ: string, prefix: string): boolean {
+	const entries = porcelainZ.split('\0');
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		if (!entry) continue;
+		const filePath = entry.slice(3);
+		const isRenameOrCopy = entry[0] === 'R' || entry[0] === 'C';
+		const origPath = isRenameOrCopy ? entries[++i] : undefined;
+		if (!filePath.startsWith(prefix) || (origPath && !origPath.startsWith(prefix))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Batch `commitGitAll` over SSH into 1 shell invocation for repo-root commits
+ * (down from 5-6 sequential SSH round trips). For subdirectory commits where
+ * `--show-prefix` is non-empty, streams the NUL-delimited status back for exact
+ * out-of-scope verification before executing the batched add+commit+hash step.
+ */
+async function commitGitAllRemote(
+	target: GitActionTarget & { sshRemote: SshRemoteConfig },
+	message: string
+): Promise<
+	GitActionResult & {
+		committed: boolean;
+		commitHash?: string;
+	}
+> {
+	const remoteCwd = target.remoteCwd || target.cwd;
+	const escapedMsg = shellEscape(message);
+
+	const runCommitBatch = async (checkPrefix: boolean) => {
+		const script = [
+			'__err=$(mktemp "${TMPDIR:-/tmp}/maestro-ca.XXXXXX" 2>/dev/null || mktemp) || { printf "' +
+				COMMIT_ALL_MARKER +
+				'\\nERR:rev-parse\\nFailed to allocate temp file\\n"; exit 0; }',
+			'__zout=""',
+			'trap \'rm -f "$__err" ${__zout:+"$__zout"}\' EXIT',
+			...(checkPrefix
+				? [
+						'__prefix=$(git rev-parse --show-prefix 2>"$__err") || { printf "' +
+							COMMIT_ALL_MARKER +
+							'\\nERR:rev-parse\\n"; cat "$__err"; exit 0; }',
+						'if [ -n "$__prefix" ]; then',
+						'  __zout=$(mktemp "${TMPDIR:-/tmp}/maestro-ca-z.XXXXXX" 2>/dev/null || mktemp) || { printf "' +
+							COMMIT_ALL_MARKER +
+							'\\nERR:status\\nFailed to allocate temp file\\n"; exit 0; }',
+						'  git status --porcelain -z --untracked-files=all >"$__zout" 2>"$__err" || { printf "' +
+							COMMIT_ALL_MARKER +
+							'\\nERR:status\\n"; cat "$__err"; exit 0; }',
+						`  printf '${COMMIT_ALL_MARKER}\\nSUBDIR\\n%s\\n${COMMIT_ALL_MARKER}:Z\\n' "$__prefix"`,
+						'  cat "$__zout" || exit 1',
+						'  exit 0',
+						'fi',
+					]
+				: []),
+			'git add -A >/dev/null 2>"$__err" || { printf "' +
+				COMMIT_ALL_MARKER +
+				'\\nERR:add\\n"; cat "$__err"; exit 0; }',
+			'__status=$(git status --porcelain 2>"$__err") || { printf "' +
+				COMMIT_ALL_MARKER +
+				'\\nERR:status\\n"; cat "$__err"; exit 0; }',
+			'if [ -z "$__status" ]; then printf "' + COMMIT_ALL_MARKER + '\\nCLEAN\\n"; exit 0; fi',
+			`__cout=$(git commit -m ${escapedMsg} 2>"$__err") || { printf '${COMMIT_ALL_MARKER}\\nERR:commit\\n'; cat "$__err"; printf '%s' "$__cout"; exit 0; }`,
+			'__hash=$(git rev-parse --short HEAD 2>/dev/null || true)',
+			`printf '${COMMIT_ALL_MARKER}\\nCOMMITTED\\n%s\\n' "$__hash"`,
+		].join('\n');
+
+		const res = await execShellRemote(script, target.sshRemote, {
+			cwd: remoteCwd,
+			includeNodeVersionManagers: false,
+			retryOnStale: false,
+		});
+		if (res.exitCode !== 0) {
+			return { ...failure(res, 'commit'), committed: false as const };
+		}
+		const marker = `${COMMIT_ALL_MARKER}\n`;
+		const markerIdx = res.stdout.indexOf(marker);
+		if (markerIdx < 0) {
+			return { ...failure(res, 'commit'), committed: false as const };
+		}
+		const body = res.stdout.slice(markerIdx + marker.length);
+		const nl = body.indexOf('\n');
+		const statusLine = (nl >= 0 ? body.slice(0, nl) : body).trim();
+		const rest = nl >= 0 ? body.slice(nl + 1) : '';
+
+		if (statusLine === 'CLEAN') {
+			return { success: true, committed: false as const };
+		}
+		if (statusLine === 'COMMITTED') {
+			const commitHash = rest.trim() || undefined;
+			return { success: true, committed: true as const, commitHash };
+		}
+		if (statusLine.startsWith('ERR:')) {
+			const op = statusLine.slice(4) || 'commit';
+			return {
+				success: false,
+				committed: false as const,
+				error: rest.trim() || `git ${op} failed`,
+			};
+		}
+		if (statusLine === 'SUBDIR') {
+			const zMarker = `\n${COMMIT_ALL_MARKER}:Z\n`;
+			const zIdx = rest.indexOf(zMarker);
+			if (zIdx < 0) {
+				return { success: false, committed: false as const, error: 'git status failed' };
+			}
+			const prefix = rest.slice(0, zIdx).trim();
+			const porcelainZ = rest.slice(zIdx + zMarker.length);
+			if (hasChangesOutsidePrefix(porcelainZ, prefix)) {
+				return {
+					success: false,
+					committed: false as const,
+					error: `Repository has pending changes outside ${target.cwd}. Review and commit from the repository root.`,
+				};
+			}
+			return null; // Caller proceeds with add + commit + hash batch
+		}
+		return { ...failure(res, 'commit'), committed: false as const };
+	};
+
+	const firstPass = await runCommitBatch(true);
+	if (firstPass !== null) return firstPass;
+	const secondPass = await runCommitBatch(false);
+	return secondPass ?? { success: false, committed: false, error: 'git commit failed' };
+}
+
 export async function commitGitAll(
 	target: GitActionTarget,
 	message: string
@@ -117,13 +248,10 @@ export async function commitGitAll(
 	if (typeof message !== 'string' || !message.trim()) {
 		return { success: false, committed: false, error: 'A commit message is required' };
 	}
-	const execute = (args: string[]) =>
-		execGit(
-			args,
-			target.cwd,
-			target.sshRemote,
-			target.sshRemote ? target.remoteCwd || target.cwd : undefined
-		);
+	if (target.sshRemote) {
+		return commitGitAllRemote({ ...target, sshRemote: target.sshRemote }, message);
+	}
+	const execute = (args: string[]) => execGit(args, target.cwd, undefined, undefined);
 	// When running inside a repository subdirectory, refuse whole-repo commit-all
 	// if pending changes exist outside `target.cwd` (which Studio's review diff
 	// scoped to `.` did not display).
@@ -137,20 +265,12 @@ export async function commitGitAll(
 		if (allStatus.exitCode !== 0) {
 			return { ...failure(allStatus, 'status'), committed: false };
 		}
-		const entries = allStatus.stdout.split('\0');
-		for (let i = 0; i < entries.length; i++) {
-			const entry = entries[i];
-			if (!entry) continue;
-			const filePath = entry.slice(3);
-			const isRenameOrCopy = entry[0] === 'R' || entry[0] === 'C';
-			const origPath = isRenameOrCopy ? entries[++i] : undefined;
-			if (!filePath.startsWith(prefix) || (origPath && !origPath.startsWith(prefix))) {
-				return {
-					success: false,
-					committed: false,
-					error: `Repository has pending changes outside ${target.cwd}. Review and commit from the repository root.`,
-				};
-			}
+		if (hasChangesOutsidePrefix(allStatus.stdout, prefix)) {
+			return {
+				success: false,
+				committed: false,
+				error: `Repository has pending changes outside ${target.cwd}. Review and commit from the repository root.`,
+			};
 		}
 	}
 	const add = await execute(['add', '-A']);

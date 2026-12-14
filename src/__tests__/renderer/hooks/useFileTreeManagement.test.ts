@@ -1075,6 +1075,61 @@ describe('useFileTreeManagement', () => {
 		}
 	});
 
+	it('does not let a late shallow file-tree result overwrite the fuller rest phase tree', async () => {
+		let resolveShallow!: (value: ReturnType<typeof asResult>) => void;
+		const shallowPromise = new Promise<ReturnType<typeof asResult>>((resolve) => {
+			resolveShallow = resolve;
+		});
+		let resolveFull!: (value: ReturnType<typeof asResult>) => void;
+		const fullPromise = new Promise<ReturnType<typeof asResult>>((resolve) => {
+			resolveFull = resolve;
+		});
+
+		const shallowTree: FileNode[] = [{ name: 'src', type: 'folder', children: [] }];
+		const restTree: FileNode[] = [
+			{
+				name: 'src',
+				type: 'folder',
+				children: [{ name: 'deep.ts', type: 'file' }],
+			},
+		];
+
+		vi.mocked(loadFileTree).mockReturnValueOnce(shallowPromise);
+		vi.mocked(loadFileTreeRemoteBatched).mockImplementationOnce((_root, opts) => {
+			// Publish `rest` phase BEFORE the shallow load settles.
+			opts.onPhase?.('rest', { rest: restTree });
+			return fullPromise;
+		});
+
+		const sshSession = createMockSession({
+			fileTree: [],
+			sshRemoteId: 'my-ssh-remote',
+			remoteCwd: '/remote/project',
+		});
+		const state = createSessionsState([sshSession]);
+		const deps = createDeps(state);
+
+		renderHook(() => useFileTreeManagement(deps));
+
+		await waitFor(() => {
+			expect(state.getSessions()[0].fileTree).toEqual(restTree);
+		});
+
+		// Now resolve the late shallow load while full load is still finishing (e.g., deep folders).
+		await act(async () => {
+			resolveShallow(asResult(shallowTree));
+			await Promise.resolve();
+		});
+
+		// The fuller `rest` tree must NOT be overwritten by the late depth-1 shallow tree.
+		expect(state.getSessions()[0].fileTree).toEqual(restTree);
+
+		await act(async () => {
+			resolveFull(asResult(restTree));
+			await Promise.resolve();
+		});
+	});
+
 	it('does not fire shallow load for local sessions on initial mount', async () => {
 		const fullTree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
 		vi.mocked(loadFileTree).mockResolvedValue(asResult(fullTree));

@@ -2600,6 +2600,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		const previousHashed = prevHashedSessionsRef.current;
 		let disposed = false;
 		let hasWebClients = false;
+		let hasNonBridgeClients = false;
 		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 		let unsubscribeStore: (() => void) | null = null;
 		let stopSelectionSync: (() => void) | null = null;
@@ -2609,6 +2610,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		let presenceEpoch = 0;
 
 		const getConnectedClients = window.maestro.webserver?.getConnectedClients;
+		const getHasNonBridgeClients = window.maestro.webserver?.hasNonBridgeClients;
 
 		const clearDebounceTimer = () => {
 			if (debounceTimer !== null) {
@@ -2623,10 +2625,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			previousHashed.clear();
 		};
 
-		const handleBroadcastUndelivered = (broadcastEpoch: number) => {
+		const handleBroadcastUndelivered = (broadcastEpoch: number, nonBridgeOnly = false) => {
 			if (disposed || broadcastEpoch !== presenceEpoch) return;
 			if (typeof getConnectedClients === 'function') {
-				refreshWebClientPresence(true);
+				refreshWebClientPresence(!nonBridgeOnly);
+			} else if (nonBridgeOnly) {
+				hasNonBridgeClients = false;
 			} else {
 				setWebClientsActive(false);
 			}
@@ -2645,38 +2649,41 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			pruneDesktopAiTabSelections(sessionIds);
 
 			sessions.forEach((session) => {
-				// Broadcast session state changes (busy/idle) to web clients
-				// This bypasses the debounced persistence which resets state to 'idle' before saving
-				const prevState = prevSessionStatesRef.current.get(session.id);
-				if (prevState !== session.state) {
-					const sentState = session.state;
-					prevSessionStatesRef.current.set(session.id, sentState);
-					void Promise.resolve(
-						window.maestro.web.broadcastSessionState(session.id, sentState, {
-							name: session.name,
-							toolType: session.toolType,
-							inputMode: session.inputMode,
-							cwd: session.cwd,
-						})
-					)
-						.then((delivered) => {
-							if (delivered === false && !disposed) {
+				// Broadcast session state changes (busy/idle) only when legacy/CLI
+				// (non-bridge) web clients are connected; bridge clients receive
+				// state transitions through `bridge.event` / lifecycle sync.
+				if (hasNonBridgeClients) {
+					const prevState = prevSessionStatesRef.current.get(session.id);
+					if (prevState !== session.state) {
+						const sentState = session.state;
+						prevSessionStatesRef.current.set(session.id, sentState);
+						void Promise.resolve(
+							window.maestro.web.broadcastSessionState(session.id, sentState, {
+								name: session.name,
+								toolType: session.toolType,
+								inputMode: session.inputMode,
+								cwd: session.cwd,
+							})
+						)
+							.then((delivered) => {
+								if (delivered === false && !disposed) {
+									if (prevSessionStatesRef.current.get(session.id) === sentState) {
+										prevSessionStatesRef.current.delete(session.id);
+									}
+									handleBroadcastUndelivered(broadcastEpoch, true);
+								}
+							})
+							.catch((error) => {
 								if (prevSessionStatesRef.current.get(session.id) === sentState) {
 									prevSessionStatesRef.current.delete(session.id);
 								}
-								handleBroadcastUndelivered(broadcastEpoch);
-							}
-						})
-						.catch((error) => {
-							if (prevSessionStatesRef.current.get(session.id) === sentState) {
-								prevSessionStatesRef.current.delete(session.id);
-							}
-							if (!isExpectedBridgeError(error)) {
-								captureException(error, {
-									extra: { operation: 'web:broadcastSessionState', sessionId: session.id },
-								});
-							}
-						});
+								if (!isExpectedBridgeError(error)) {
+									captureException(error, {
+										extra: { operation: 'web:broadcastSessionState', sessionId: session.id },
+									});
+								}
+							});
+					}
 				}
 
 				const activeTabChanged = consumeDesktopAiTabSelection(
@@ -2750,6 +2757,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					scheduleSync();
 				}
 			} else {
+				hasNonBridgeClients = false;
 				clearDebounceTimer();
 				unsubscribeStore?.();
 				unsubscribeStore = null;
@@ -2770,10 +2778,20 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			presenceCheckInFlight = true;
 			const checkEpoch = ++presenceEpoch;
 			void Promise.resolve(getConnectedClients())
-				.then((count) => {
+				.then(async (count) => {
 					if (disposed || checkEpoch !== presenceEpoch) return;
 					const active = typeof count === 'number' && count > 0;
-					if (active && hasWebClients && resyncIfActive) {
+					let nonBridge = active;
+					if (active && typeof getHasNonBridgeClients === 'function') {
+						nonBridge = (await Promise.resolve(getHasNonBridgeClients())) === true;
+						if (disposed || checkEpoch !== presenceEpoch) return;
+					}
+					const nonBridgeActivated = nonBridge && !hasNonBridgeClients;
+					if (nonBridge !== hasNonBridgeClients) {
+						hasNonBridgeClients = nonBridge;
+						previousStates.clear();
+					}
+					if (active && hasWebClients && (resyncIfActive || nonBridgeActivated)) {
 						scheduleSync();
 					} else {
 						setWebClientsActive(active, true);
@@ -2805,13 +2823,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					refreshWebClientPresence();
 				} else {
 					presenceEpoch++;
+					hasNonBridgeClients = true;
 					setWebClientsActive(true, true);
 				}
 			}
 		);
 
 		notifyRemoteWebActivityRef.current = () => {
-			if (!hasWebClients) refreshWebClientPresence();
+			if (!hasWebClients || !hasNonBridgeClients) refreshWebClientPresence();
 		};
 
 		if (typeof getConnectedClients === 'function') {
@@ -2819,6 +2838,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		} else {
 			// When webserver.getConnectedClients is omitted (e.g. unit test mocks),
 			// stay active in live mode and schedule the initial sync via debounce timer.
+			hasNonBridgeClients = true;
 			setWebClientsActive(true, false);
 		}
 
