@@ -327,4 +327,19 @@ describe('goal-run --visible', () => {
 		});
 		expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
 	});
+
+	it('prints the error line before the stderr hint in --visible text mode when caller proof is gone', async () => {
+		const { CALLER_RUN_UNAVAILABLE_HINT, CallerRunUnavailableError } =
+			await import('../../../cli/services/caller-run-unavailable');
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.mocked(withMaestroClient).mockRejectedValue(new CallerRunUnavailableError());
+
+		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: false }));
+
+		const lines = errorSpy.mock.calls.map((call) => String(call[0]));
+		const errorIdx = lines.findIndex((line) => line.includes('CallerRunUnavailable'));
+		const hintIdx = lines.indexOf(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(errorIdx).toBeGreaterThanOrEqual(0);
+		expect(hintIdx).toBe(errorIdx + 1);
+	});
 });

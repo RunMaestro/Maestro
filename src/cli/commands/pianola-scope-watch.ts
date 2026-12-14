@@ -6,6 +6,8 @@ import { PIANOLA_DECISIONS_FILENAME } from '../../shared/pianola/storage';
 import { PianolaScopeFiles } from './pianola-scope-files';
 import { ConnectionClosedError } from '../../shared/maestro-lib/client/bridge-connection';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
+import { ExitCode, exitWith } from '../exit-codes';
 import {
 	readPianolaSupervisorTargets,
 	readPianolaScopeCheckpoint,
@@ -444,6 +446,15 @@ export async function pianolaWatchScope(
 				if (options.json) console.log(JSON.stringify({ scopeId, ...result }));
 				else for (const issue of result.issues) console.error(`[pianola] ${scopeId}: ${issue}`);
 			} catch (error) {
+				if (error instanceof CallerRunUnavailableError) {
+					if (options.json) {
+						console.log(JSON.stringify({ success: false, error: error.message, code: error.code }));
+					} else {
+						console.error(`Error: ${error.message}`);
+					}
+					console.error(error.hint);
+					return exitWith(ExitCode.GeneralError);
+				}
 				if (!(error instanceof PianolaCensusError) || options.once) throw error;
 				console.error(`[pianola] ${scopeId}: ${error.message}`);
 			}
