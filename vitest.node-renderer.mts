@@ -105,6 +105,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/useBatchedSessionUpdates.commandCard.test.ts',
 	'src/__tests__/renderer/hooks/useBatchedSessionUpdates.turnSettings.test.ts',
 	'src/__tests__/renderer/hooks/useCue.test.ts',
+	'src/__tests__/renderer/hooks/useCueAutoDiscovery.test.ts',
 	'src/__tests__/renderer/hooks/useEditorTemplateAutocomplete.test.ts',
 	'src/__tests__/renderer/hooks/useFileTreeManagement.test.ts',
 	'src/__tests__/renderer/hooks/useForkConversation.test.ts',
