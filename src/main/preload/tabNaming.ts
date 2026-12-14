@@ -31,6 +31,8 @@ export interface TabNamingConfig {
 	sessionCustomPath?: string;
 	/** The model the chat turns run on, used when the provider has no cheap tier. */
 	sessionCustomModel?: string;
+	/** The agent's own custom arguments, which go with `sessionCustomModel`. */
+	sessionCustomArgs?: string;
 	/** Claude token-source selection, forwarded so tab naming honors TUI/Dynamic/API. */
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';

@@ -1471,6 +1471,57 @@ describe('Tab Naming IPC Handlers', () => {
 			);
 		});
 
+		it("takes the chat's own arguments with the chat's model", async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+			const turn = await h.startTurn({
+				agentType: 'codex',
+				sessionCustomModel: 'gpt-5.5-mini',
+				sessionCustomArgs: '-c foo=1',
+			});
+			expect((applyAgentConfigOverrides as Mock).mock.calls[0][2]).toMatchObject({
+				sessionCustomModel: 'gpt-5.5-mini',
+				sessionCustomArgs: '-c foo=1',
+			});
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+		});
+
+		it.each([
+			['the cheap tier decides the model', { sessionCustomModel: 'opus' }],
+			['the chat has no model', { agentType: 'codex', sessionCustomModel: undefined }],
+		])("keeps the provider's arguments when %s", async (_label, request) => {
+			if (request.agentType === 'codex')
+				h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+			const turn = await h.startTurn({ ...request, sessionCustomArgs: '-c foo=1' });
+			expect((applyAgentConfigOverrides as Mock).mock.calls[0][2]).not.toHaveProperty(
+				'sessionCustomArgs'
+			);
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+		});
+
+		it("names a Grok tab when the provider's arguments pick another model", async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({
+				...getAgentDefinition('grok')!,
+				path: path.resolve('synthetic-bin/grok'),
+				capabilities: getAgentCapabilities('grok'),
+			});
+			h.mockAgentConfigsStore.get.mockReturnValue({ grok: { customArgs: '-m grok-a' } });
+
+			const turn = await h.startTurn({
+				agentType: 'grok',
+				sessionCustomModel: 'grok-b',
+				sessionCustomArgs: '',
+			});
+			const args = h.mockProcessManager.spawn.mock.calls[0][0].args as string[];
+			expect(args).toEqual(expect.arrayContaining(['-m', 'grok-b']));
+			expect(args).not.toContain('grok-a');
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+		});
+
 		it('leaves a chosen utility model in charge', async () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
 			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });

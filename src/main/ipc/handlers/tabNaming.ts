@@ -127,6 +127,13 @@ export interface TabNamingConfig {
 	 * naming turn would otherwise run on the provider's own default model.
 	 */
 	sessionCustomModel?: string;
+	/**
+	 * The agent's own custom arguments (`Session.customArgs`). They travel with
+	 * `sessionCustomModel`: when the naming turn runs on the chat's model it also
+	 * takes the chat's arguments, so a model flag in the provider's arguments
+	 * cannot contradict the agent's model (Grok refuses two selections).
+	 */
+	sessionCustomArgs?: string;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -312,13 +319,17 @@ export async function generateTabName(
 		// this one, the retry below runs again with the effort left to the
 		// agent - a tab named at the wrong effort beats a tab with no name.
 		const cheapNaming = skipCheapEffort ? { ...cheapSettings, effort: undefined } : cheapSettings;
+		// On the chat's model, the turn takes the chat's arguments with it, as the
+		// chat turn and a side question do.
+		const chatModel = cheapNaming.model === undefined ? sessionCustomModel : undefined;
 		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
 			agentConfigValues,
 			readOnlyMode,
 			sessionCustomModel:
-				agent.promptFile && utilityModelId
-					? utilityModelId
-					: (cheapNaming.model ?? sessionCustomModel),
+				agent.promptFile && utilityModelId ? utilityModelId : (cheapNaming.model ?? chatModel),
+			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
+				? { sessionCustomArgs: config.sessionCustomArgs }
+				: {}),
 			sessionCustomEffort: cheapNaming.effort,
 		});
 		finalArgs = configResolution.args;

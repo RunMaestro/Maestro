@@ -227,6 +227,8 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 			// And the model the chat runs on (tab, then agent), which the main
 			// process uses when the provider has no cheap model of its own.
 			sessionCustomModel: codifyTurnSettings(tab, session).turnModel,
+			// And its own arguments, which go with that model.
+			sessionCustomArgs: session.customArgs,
 			// Honor the agent's Claude token source for the naming spawn. Shared
 			// extractor guarantees the SAME complete triple the chat spawn forwards -
 			// no partial/drifting forward possible.

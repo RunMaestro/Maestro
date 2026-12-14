@@ -175,6 +175,7 @@ describe('requestTabAutoName model', () => {
 		const session = createMockSession({
 			toolType: 'codex',
 			customModel: 'gpt-5.5',
+			customArgs: '-c foo=1',
 			aiTabs: [tab],
 			activeTabId: tab.id,
 		});
@@ -184,7 +185,11 @@ describe('requestTabAutoName model', () => {
 		await flush();
 
 		expect(generateTabName).toHaveBeenCalledWith(
-			expect.objectContaining({ agentType: 'codex', sessionCustomModel: expected })
+			expect.objectContaining({
+				agentType: 'codex',
+				sessionCustomModel: expected,
+				sessionCustomArgs: '-c foo=1',
+			})
 		);
 	});
 });
