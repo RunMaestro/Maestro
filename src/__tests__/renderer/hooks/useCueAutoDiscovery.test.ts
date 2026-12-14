@@ -166,11 +166,11 @@ describe('useCueAutoDiscovery', () => {
 	});
 
 	it('skips a moved agent whose root changed while the startup scan waited for the save', async () => {
-		let finishSave: () => void = () => {};
+		const finishSaves: Array<() => void> = [];
 		registerSessionPersistenceFlush((latest) => {
 			savedAgents = latest ?? useSessionStore.getState().sessions;
 			return new Promise<boolean>((resolve) => {
-				finishSave = () => resolve(true);
+				finishSaves.push(() => resolve(true));
 			});
 		});
 		const moved = agent('moved', '/work/old');
@@ -184,11 +184,12 @@ describe('useCueAutoDiscovery', () => {
 		// Move `moved` to a new root while the startup save is in flight.
 		await changeAgents([agent('moved', '/work/new')]);
 		await act(async () => {
-			finishSave();
+			for (const finish of finishSaves) finish();
 			await vi.advanceTimersByTimeAsync(0);
 		});
 
 		// The startup worker must not refresh the stale `/work/old` root.
+		expect(window.maestro.cue.refreshSession).not.toHaveBeenCalledWith('moved', '/work/old');
 		expect(registered).not.toContain('moved /work/old');
 		expect(registered).toContain('moved /work/new');
 	});
@@ -220,6 +221,7 @@ describe('useCueAutoDiscovery', () => {
 			await vi.advanceTimersByTimeAsync(0);
 		});
 
+		expect(window.maestro.cue.refreshSession).not.toHaveBeenCalledWith('moved', '/work/old');
 		expect(registered).not.toContain('gone /work/gone');
 		expect(registered).not.toContain('moved /work/old');
 		expect(registered).toContain('kept /work/kept');
