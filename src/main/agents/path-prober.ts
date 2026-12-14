@@ -788,12 +788,14 @@ export async function checkBinaryExists(binaryName: string): Promise<BinaryDetec
 				return {
 					exists: true,
 					path: bestMatch,
+					lookup,
 				};
 			}
 
 			return {
 				exists: true,
 				path: matches[0], // First match for Unix
+				lookup,
 			};
 		}
 

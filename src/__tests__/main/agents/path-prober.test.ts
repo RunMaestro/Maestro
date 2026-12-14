@@ -783,6 +783,37 @@ describe('path-prober', () => {
 			}
 		});
 
+		it('should report the lookup on a successful which, including the PATH it searched', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const loginShellDir = '/Users/testuser/.login-shell-only/bin';
+
+			try {
+				accessMock.mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(getShellPath).mockResolvedValueOnce(loginShellDir);
+				execMock.mockResolvedValue({
+					exitCode: 0,
+					stdout: `${loginShellDir}/non-existent\n`,
+					stderr: '',
+				});
+
+				const result = await checkBinaryExists('non-existent');
+
+				expect(result.exists).toBe(true);
+				expect(result.path).toBe(`${loginShellDir}/non-existent`);
+				const searchedPath = result.lookup?.searchedPath ?? '';
+				expect(searchedPath.split(path.delimiter)[0]).toBe(loginShellDir);
+				expect(result.lookup).toEqual({
+					command: 'which',
+					searchedPath,
+					exitCode: 0,
+					stderr: '',
+				});
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
 		it('should report no lookup when a direct probe finds the binary', async () => {
 			const originalPlatform = process.platform;
 			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
