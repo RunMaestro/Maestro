@@ -34,6 +34,7 @@ import { useWindowOwnsSession } from '../../contexts/WindowContext';
 import { useDragAutoScroll } from '../../hooks/ui/useDragAutoScroll';
 import type { TabBarProps } from './types';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
+import { ScrollPositionRail } from '../ui/ScrollPositionRail';
 import { logger } from '../../utils/logger';
 
 /** Approximate width of the sticky right "+" button area (px) */
@@ -157,6 +158,7 @@ function TabBarInner({
 
 	const tabBarRef = useRef<HTMLDivElement>(null);
 	const stickyLeftRef = useRef<HTMLDivElement>(null);
+	const stickyRightRef = useRef<HTMLDivElement>(null);
 	const tabRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 	const [isOverflowing, setIsOverflowing] = useState(false);
 
@@ -1022,6 +1024,18 @@ function TabBarInner({
 				browserTabKeys={tabShortcuts.newBrowserTab?.keys ?? ['Meta', 'b']}
 				terminalKeys={shortcuts.toggleMode?.keys ?? ['Meta', 'j']}
 				isOverflowing={isOverflowing}
+				stickyRef={stickyRightRef}
+			/>
+
+			{/* Shows where the view sits in an overflowing strip, so tabs hidden past
+			    either edge are not a secret. -ml-0.5 cancels the bar's gap-0.5, which
+			    would otherwise hand the rail's zero-width anchor a gap of its own. */}
+			<ScrollPositionRail
+				scrollRef={tabBarRef}
+				insetStartRef={stickyLeftRef}
+				insetEndRef={stickyRightRef}
+				color={theme.colors.accent}
+				className="-ml-0.5"
 			/>
 		</div>
 	);

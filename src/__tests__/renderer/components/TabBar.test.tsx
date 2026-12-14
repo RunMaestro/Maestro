@@ -2574,6 +2574,56 @@ describe('TabBar', () => {
 		});
 	});
 
+	describe('position rail', () => {
+		afterEach(() => {
+			vi.restoreAllMocks();
+		});
+
+		// jsdom lays nothing out, so hand every element the metrics of the strip
+		// under test; only the tab bar's own are read. The shared setup reports
+		// 1000px for each pinned control, so the strip has to be wider than both.
+		const mockStripMetrics = (scrollWidth: number, clientWidth: number) => {
+			vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockReturnValue(scrollWidth);
+			vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(clientWidth);
+		};
+
+		const renderStrip = () =>
+			render(
+				<TabBar
+					tabs={Array.from({ length: 20 }, (_, i) =>
+						createTab({ id: `tab-${i}`, name: `Tab ${i + 1}` })
+					)}
+					activeTabId="tab-0"
+					theme={mockTheme}
+					onTabSelect={mockOnTabSelect}
+					onTabClose={mockOnTabClose}
+					onNewTab={mockOnNewTab}
+				/>
+			);
+
+		it('shows where the view sits when tabs are hidden past an edge', () => {
+			mockStripMetrics(5000, 3000);
+
+			const { container } = renderStrip();
+
+			const rail = container.querySelector('[data-scroll-rail]');
+			expect(rail).toHaveAttribute('data-scroll-rail', 'shown');
+			// It is the strip's last child, pinned to its trailing edge, so it rides
+			// along as the tabs scroll underneath.
+			const tabBar = container.firstChild as HTMLElement;
+			expect(tabBar.lastElementChild).toBe(rail?.parentElement);
+			expect(tabBar.lastElementChild).toHaveClass('sticky', 'right-0');
+		});
+
+		it('draws no rail when every tab fits', () => {
+			mockStripMetrics(3000, 3000);
+
+			const { container } = renderStrip();
+
+			expect(container.querySelector('[data-scroll-rail]')).toBeNull();
+		});
+	});
+
 	describe('tab hover overlay menu (tab move operations)', () => {
 		it('shows "Move to First Position" for non-first tabs', () => {
 			const tabs = [
