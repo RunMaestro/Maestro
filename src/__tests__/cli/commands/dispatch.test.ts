@@ -17,6 +17,11 @@ import {
 	MaestroNotRunningError,
 	MAESTRO_NOT_RUNNING_MESSAGE,
 } from '../../../cli/services/maestro-not-running';
+import {
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CallerRunUnavailableError,
+} from '../../../cli/services/caller-run-unavailable';
 import type * as MaestroClientModule from '../../../cli/services/maestro-client';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => {
@@ -1335,5 +1340,29 @@ describe('dispatch command', () => {
 			}
 			expect(resolvePeerAgent).not.toHaveBeenCalled();
 		});
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE with stderr hint, non-zero exit, and no proof path when caller proof is gone', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		vi.stubEnv('MAESTRO_CALLER_RUN_PROOF_FILE', '/private/secret/proof-file');
+		vi.mocked(withMaestroClient).mockRejectedValue(new CallerRunUnavailableError());
+
+		try {
+			await dispatch('agent-abc', 'hello', {});
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			const printed = spies.getJsonOutput();
+			expect(printed).toEqual({
+				success: false,
+				error: 'CallerRunUnavailable',
+				code: CALLER_RUN_UNAVAILABLE_CODE,
+			});
+			expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+			const combinedOutput =
+				JSON.stringify(printed) + errorSpy.mock.calls.map((c) => c.join(' ')).join('\n');
+			expect(combinedOutput).not.toContain('/private/secret/proof-file');
+		} finally {
+			vi.unstubAllEnvs();
+			errorSpy.mockRestore();
+		}
 	});
 });
