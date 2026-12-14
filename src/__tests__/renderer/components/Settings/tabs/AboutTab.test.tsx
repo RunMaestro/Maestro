@@ -68,6 +68,7 @@ describe('AboutTab', () => {
 		['Website', 'https://runmaestro.ai/'],
 		['Discord', 'https://runmaestro.ai/discord'],
 		['Docs', 'https://docs.runmaestro.ai/'],
+		['Swag', 'https://runmaestro.ai/swag/'],
 	])('closes Settings and opens %s when its pill is clicked', (label, url) => {
 		render(<AboutTab theme={theme} />);
 		fireEvent.click(screen.getByRole('button', { name: label }));
@@ -77,7 +78,7 @@ describe('AboutTab', () => {
 
 	it('renders the link pills in a fixed order with written labels', () => {
 		render(<AboutTab theme={theme} />);
-		const labels = ['Website', 'Discord', 'Docs', 'Privacy'];
+		const labels = ['Website', 'Discord', 'Docs', 'Swag', 'Privacy'];
 		const buttons = labels.map((name) => screen.getByRole('button', { name }));
 		expect(buttons.map((b) => b.textContent)).toEqual(labels);
 		for (let i = 1; i < buttons.length; i++) {

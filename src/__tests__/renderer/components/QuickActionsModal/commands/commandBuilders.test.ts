@@ -804,6 +804,7 @@ describe('QuickActions command builders', () => {
 		expect(supportIds).toContain('createDebugPackage');
 		expect(supportIds).toContain('leaderboard');
 		expect(supportIds).toContain('privacy');
+		expect(supportIds).toContain('swag');
 
 		const debugCommandIds = buildDebugCommands({
 			activeSession: createMockSession({

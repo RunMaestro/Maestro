@@ -3,6 +3,7 @@ import {
 	MAESTRO_DISCORD_URL,
 	MAESTRO_DOCS_URL,
 	MAESTRO_PRIVACY_URL,
+	MAESTRO_SWAG_URL,
 	MAESTRO_WEBSITE_URL,
 } from '../../../utils/buildMaestroUrl';
 import type { NotifyToastInput } from '../../../stores/notificationStore';
@@ -187,6 +188,15 @@ export function buildSupportCommands({
 			subtext: 'Join the Maestro community',
 			action: () => {
 				openUrl(buildMaestroUrl(MAESTRO_DISCORD_URL));
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'swag',
+			label: 'Swag Shop',
+			subtext: 'Maestro gear, sold at cost',
+			action: () => {
+				openUrl(buildMaestroUrl(MAESTRO_SWAG_URL));
 				setQuickActionOpen(false);
 			},
 		},

@@ -1,18 +1,20 @@
 /**
  * MaestroLinks - the one list of Maestro's outward links (website, Discord,
- * docs, privacy) with their icons and labels.
+ * docs, swag shop, privacy) with their icons, labels and hover text.
  *
  * The About modal header draws them as icon buttons and Settings -> About
- * draws them as labeled pills; both read this list so the set, order, icons,
- * and copy never drift apart.
+ * draws them as labeled pills, each with a hover tooltip that says where the
+ * link goes; both read this list so the set, order, icons, and copy never
+ * drift apart.
  */
 
 import type { ComponentType, CSSProperties } from 'react';
-import { BookOpen, Globe, ShieldCheck } from 'lucide-react';
+import { BookOpen, Globe, ShieldCheck, Shirt } from 'lucide-react';
 import {
 	MAESTRO_DISCORD_URL,
 	MAESTRO_DOCS_URL,
 	MAESTRO_PRIVACY_URL,
+	MAESTRO_SWAG_URL,
 	MAESTRO_WEBSITE_URL,
 } from '../../utils/buildMaestroUrl';
 
@@ -31,11 +33,13 @@ export function DiscordIcon({ className, style }: IconProps) {
 }
 
 export interface MaestroLink {
-	id: 'website' | 'discord' | 'docs' | 'privacy';
+	id: 'website' | 'discord' | 'docs' | 'swag' | 'privacy';
 	/** Short visible label (pill text). */
 	label: string;
-	/** Tooltip and accessible name for an icon-only rendering. */
+	/** Accessible name for an icon-only rendering. */
 	title: string;
+	/** Hover tooltip: one line that says what is behind the link. */
+	description: string;
 	/** Base URL; pass through `buildMaestroUrl()` when opening. */
 	url: string;
 	Icon: ComponentType<IconProps>;
@@ -46,6 +50,7 @@ export const MAESTRO_LINKS: readonly MaestroLink[] = [
 		id: 'website',
 		label: 'Website',
 		title: 'Visit runmaestro.ai',
+		description: 'Website: news, downloads, and the leaderboard',
 		url: MAESTRO_WEBSITE_URL,
 		Icon: Globe,
 	},
@@ -53,6 +58,7 @@ export const MAESTRO_LINKS: readonly MaestroLink[] = [
 		id: 'discord',
 		label: 'Discord',
 		title: 'Join our Discord',
+		description: 'Discord: ask questions and meet other Maestro users',
 		url: MAESTRO_DISCORD_URL,
 		Icon: DiscordIcon,
 	},
@@ -60,13 +66,23 @@ export const MAESTRO_LINKS: readonly MaestroLink[] = [
 		id: 'docs',
 		label: 'Docs',
 		title: 'Documentation',
+		description: 'Docs: guides and reference for every feature',
 		url: MAESTRO_DOCS_URL,
 		Icon: BookOpen,
+	},
+	{
+		id: 'swag',
+		label: 'Swag',
+		title: 'Swag shop',
+		description: 'Swag shop: Maestro gear, sold at cost',
+		url: MAESTRO_SWAG_URL,
+		Icon: Shirt,
 	},
 	{
 		id: 'privacy',
 		label: 'Privacy',
 		title: 'Privacy',
+		description: 'Privacy: what Maestro sends off your machine, and how to turn it off',
 		url: MAESTRO_PRIVACY_URL,
 		Icon: ShieldCheck,
 	},

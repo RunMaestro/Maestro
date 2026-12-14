@@ -80,6 +80,11 @@ vi.mock('lucide-react', () => ({
 			🛡
 		</span>
 	),
+	Shirt: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<span data-testid="shirt-icon" className={className} style={style}>
+			👕
+		</span>
+	),
 }));
 
 // Mock layer stack context
@@ -340,6 +345,41 @@ describe('AboutModal', () => {
 			expect(window.maestro.shell.openExternal).toHaveBeenCalledWith(
 				expect.stringContaining('https://runmaestro.ai/privacy/')
 			);
+		});
+
+		it('should open the swag shop on the Swag shop header button click', () => {
+			useSettingsStore.setState({ useSystemBrowser: true });
+			render(
+				<AboutModal
+					theme={theme}
+					handsOnTimeMs={0}
+					autoRunStats={createAutoRunStats()}
+					onClose={onClose}
+				/>
+			);
+
+			fireEvent.click(screen.getByLabelText('Swag shop'));
+
+			expect(window.maestro.shell.openExternal).toHaveBeenCalledWith(
+				expect.stringContaining('https://runmaestro.ai/swag/')
+			);
+		});
+
+		it('should explain each header link in a hover tooltip', () => {
+			render(
+				<AboutModal
+					theme={theme}
+					handsOnTimeMs={0}
+					autoRunStats={createAutoRunStats()}
+					onClose={onClose}
+				/>
+			);
+
+			expect(screen.queryByText('Swag shop: Maestro gear, sold at cost')).not.toBeInTheDocument();
+			fireEvent.mouseEnter(screen.getByLabelText('Swag shop').parentElement!);
+			expect(screen.getByText('Swag shop: Maestro gear, sold at cost')).toBeInTheDocument();
+			// The native title is gone, so the old slow tooltip cannot appear on top.
+			expect(screen.getByLabelText('Swag shop')).not.toHaveAttribute('title');
 		});
 
 		it('should open San Jac Saloon on Texas flag click', async () => {

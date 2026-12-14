@@ -11,6 +11,7 @@ import { formatDurationHuman } from '../../shared/formatters';
 import { Modal } from './ui/Modal';
 import { buildMaestroUrl } from '../utils/buildMaestroUrl';
 import { MAESTRO_LINKS } from './ui/MaestroLinks';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { openUrl } from '../utils/openUrl';
 import { useGlobalAgentStats } from '../hooks/stats/useGlobalAgentStats';
 import { MaestroFlags } from './ui/MaestroFlags';
@@ -70,16 +71,16 @@ export function AboutModal({
 				<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
 					About Maestro
 				</h2>
-				{MAESTRO_LINKS.map(({ id, title, url, Icon }) => (
-					<GhostIconButton
-						key={id}
-						onClick={() => openUrl(buildMaestroUrl(url))}
-						title={title}
-						ariaLabel={title}
-						color={theme.colors.accent}
-					>
-						<Icon className="w-4 h-4" />
-					</GhostIconButton>
+				{MAESTRO_LINKS.map(({ id, title, description, url, Icon }) => (
+					<HoverTooltip key={id} label={description} theme={theme}>
+						<GhostIconButton
+							onClick={() => openUrl(buildMaestroUrl(url))}
+							ariaLabel={title}
+							color={theme.colors.accent}
+						>
+							<Icon className="w-4 h-4" />
+						</GhostIconButton>
+					</HoverTooltip>
 				))}
 			</div>
 			<GhostIconButton onClick={onClose} color={theme.colors.textDim} ariaLabel="Close modal">

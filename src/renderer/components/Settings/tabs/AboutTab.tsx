@@ -3,7 +3,7 @@
  *
  * Informational (no toggles): a large Maestro glyph + wordmark, the
  * tagline, the version, a row of link pills (website, Discord, docs,
- * privacy), and the origin flags. The
+ * swag shop, privacy), and the origin flags. The
  * interactive stats-and-achievements surface lives in the separate About
  * modal.
  */
@@ -13,6 +13,7 @@ import { Wordmark } from '../../ui/Wordmark';
 import type { Theme } from '../../../types';
 import { MaestroFlags } from '../../ui/MaestroFlags';
 import { MAESTRO_LINKS } from '../../ui/MaestroLinks';
+import { HoverTooltip } from '../../ui/HoverTooltip';
 import { buildMaestroUrl } from '../../../utils/buildMaestroUrl';
 import { openUrl } from '../../../utils/openUrl';
 import { launchFromSettings } from '../../../utils/launchFromSettings';
@@ -49,22 +50,22 @@ export function AboutTab({ theme }: AboutTabProps) {
 
 			{/* Links: each closes Settings first, or a Maestro browser tab would open behind it */}
 			<div className="mt-6 flex flex-wrap items-center justify-center gap-3">
-				{MAESTRO_LINKS.map(({ id, label, title, url, Icon }) => (
-					<button
-						key={id}
-						type="button"
-						title={title}
-						onClick={() => launchFromSettings(() => openUrl(buildMaestroUrl(url)))}
-						className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border text-sm transition-opacity hover:opacity-80"
-						style={{
-							borderColor: theme.colors.accent,
-							color: theme.colors.textMain,
-							backgroundColor: transparentize(theme.colors.accent, theme.colors.bgMain, 0.1),
-						}}
-					>
-						<Icon className="w-4 h-4" style={{ color: theme.colors.accent }} />
-						{label}
-					</button>
+				{MAESTRO_LINKS.map(({ id, label, description, url, Icon }) => (
+					<HoverTooltip key={id} label={description} theme={theme}>
+						<button
+							type="button"
+							onClick={() => launchFromSettings(() => openUrl(buildMaestroUrl(url)))}
+							className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full border text-sm transition-opacity hover:opacity-80"
+							style={{
+								borderColor: theme.colors.accent,
+								color: theme.colors.textMain,
+								backgroundColor: transparentize(theme.colors.accent, theme.colors.bgMain, 0.1),
+							}}
+						>
+							<Icon className="w-4 h-4" style={{ color: theme.colors.accent }} />
+							{label}
+						</button>
+					</HoverTooltip>
 				))}
 			</div>
 
