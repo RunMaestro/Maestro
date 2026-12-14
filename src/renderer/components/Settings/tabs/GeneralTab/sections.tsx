@@ -20,6 +20,7 @@ import {
 	SpellCheck as SpellCheckIcon,
 	Tag,
 	Timer,
+	Volume2,
 } from 'lucide-react';
 import { useSettingsValues } from '../../../../hooks/settings/useSettings';
 import { notifyToast } from '../../../../stores/notificationStore';
@@ -130,6 +131,20 @@ const RENDERING_SPEC: SettingsSectionSpec = {
 	],
 };
 
+/** The credit the recording's licence (CC BY-SA 4.0) asks for, shown where it is switched on. */
+export const APPLAUSE_CREDIT =
+	'Applause: "2023-06-03 Ronacher Wien Schlussaplaus Publikum-Musical" by DrTrumpet, Wikimedia Commons, CC BY-SA 4.0.';
+
+const APPLAUSE_SPEC: SettingsSectionSpec = {
+	kind: 'checkbox',
+	icon: Volume2,
+	sectionLabel: 'Applause',
+	title: 'Applause on level-up',
+	description: `Play a short recording of real applause, once, when the Standing Ovation celebrates a new conductor level. Off by default. ${APPLAUSE_CREDIT}`,
+	getValue: (s) => s.applauseOnLevelUp,
+	setValue: (s, v) => s.setApplauseOnLevelUp(v),
+};
+
 const CRASH_REPORTING_SPEC: SettingsSectionSpec = {
 	kind: 'checkbox',
 	icon: Bug,
@@ -225,6 +240,14 @@ const Rendering = ({ theme }: SettingsSectionProps) => (
 		data-setting-id="general-rendering"
 		theme={theme}
 		spec={RENDERING_SPEC}
+	/>
+);
+
+const Applause = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-applause"
+		theme={theme}
+		spec={APPLAUSE_SPEC}
 	/>
 );
 
@@ -633,6 +656,7 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	{ key: 'spellCheck', settingIds: ['general-spell-check'], Component: SpellCheck },
 	{ key: 'power', settingIds: ['general-power', 'general-display-sleep'], Component: PowerSection },
 	{ key: 'rendering', settingIds: ['general-rendering'], Component: Rendering },
+	{ key: 'applause', settingIds: ['general-applause'], Component: Applause },
 	{
 		key: 'discovery',
 		settingIds: ['general-did-you-know', 'general-did-you-know-reset'],

@@ -582,6 +582,7 @@ const corePersistedSettings = createPersistedSettings({
 	}),
 	disableGpuAcceleration: false,
 	disableConfetti: false,
+	applauseOnLevelUp: false,
 	suppressWindowsWarning: false,
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
 	utilityAgentId: persistedSetting<string | null>(null),

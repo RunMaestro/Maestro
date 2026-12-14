@@ -396,6 +396,8 @@ describe('searchableSettings', () => {
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
 			['typo', 'general-spell-check'],
+			['applause', 'general-applause'],
+			['standing ovation', 'general-applause'],
 			['user journey', 'general-user-journey'],
 			['record the files', 'general-user-journey'],
 			// Theme tab

@@ -28,6 +28,11 @@ declare module '*.webp' {
 	export default src;
 }
 
+declare module '*.mp3' {
+	const src: string;
+	export default src;
+}
+
 // Vite-injected build-time constants
 declare const __APP_VERSION__: string;
 declare const __COMMIT_HASH__: string;
