@@ -10,6 +10,7 @@
 
 import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
 import { openRandomDidYouKnowTip } from '../services/didYouKnow';
+import { openLastAutoRunProgramme } from '../services/autoRunProgramme';
 import type { CueModalData, ModalId } from '../stores/modalStore';
 import { useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -54,6 +55,11 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 	switch (surface.id) {
 		case 'did-you-know':
 			openRandomDidYouKnowTip();
+			return { ok: true };
+		case 'auto-run-programme':
+			// The modal needs a run; the service finds the newest one, or says
+			// there is none.
+			void openLastAutoRunProgramme();
 			return { ok: true };
 		case 'notification-center': {
 			// Switched off, there is no inbox to open. Say so rather than opening

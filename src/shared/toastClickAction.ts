@@ -28,6 +28,7 @@ import { CUE_MODAL_TABS, type CueSurfaceTabId } from './uiSurfaces';
  *   open-browser  - focus an existing in-app browser tab, or open `url` in a new one
  *   open-url      - open a URL in the system browser (no agent involved)
  *   open-surface  - open an in-app surface (e.g. Cue modal on a specific tab / escalation)
+ *   open-autorun-programme - open a finished Auto Run's printed programme (History entry id)
  */
 export type ToastClickAction =
 	| { kind: 'jump-session'; sessionId: string; tabId?: string }
@@ -54,7 +55,8 @@ export type ToastClickAction =
 			url?: string;
 	  }
 	| { kind: 'open-url'; url: string }
-	| { kind: 'open-surface'; surface: 'cue'; tab?: CueSurfaceTabId; escalationId?: string };
+	| { kind: 'open-surface'; surface: 'cue'; tab?: CueSurfaceTabId; escalationId?: string }
+	| { kind: 'open-autorun-programme'; sessionId: string; entryId: string };
 
 /** Every valid `kind`, for validation messages and CLI help. */
 export const TOAST_CLICK_ACTION_KINDS = [
@@ -64,6 +66,7 @@ export const TOAST_CLICK_ACTION_KINDS = [
 	'open-browser',
 	'open-url',
 	'open-surface',
+	'open-autorun-programme',
 ] as const;
 
 const VALID_CUE_TABS = new Set<string>(CUE_MODAL_TABS.map((t) => t.id));
@@ -149,6 +152,16 @@ export function parseToastClickAction(raw: unknown): {
 					escalationId: str(obj, 'escalationId'),
 				},
 			};
+		}
+		case 'open-autorun-programme': {
+			const sessionId = str(obj, 'sessionId');
+			const entryId = str(obj, 'entryId');
+			if (!sessionId || !entryId) {
+				return {
+					error: "clickAction kind 'open-autorun-programme' requires sessionId and entryId",
+				};
+			}
+			return { action: { kind, sessionId, entryId } };
 		}
 		default:
 			return {

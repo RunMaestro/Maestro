@@ -23,6 +23,7 @@ import maestroWandIcon from '../assets/icon-wand.png';
 import { safeClipboardWriteImage } from '../utils/clipboard';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { saveImageDataUrlToDisk } from '../utils/imageExport';
+import { wrapCanvasText } from '../utils/canvasText';
 import { notifyToast } from '../stores/notificationStore';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
@@ -78,28 +79,6 @@ const GOLD_COLOR = '#FFD700';
  * used to bake "-" into Sessions and Total Tokens. Past this, the image is
  * drawn with whatever has arrived. */
 const GLOBAL_STATS_WAIT_MS = 20_000;
-
-/**
- * Word-wrap a string to a max pixel width using the canvas's current font.
- * Used by the share image to fit flavor text in a fixed column.
- */
-function wrapText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
-	const words = text.split(' ');
-	const lines: string[] = [];
-	let currentLine = '';
-	words.forEach((word) => {
-		const testLine = currentLine ? `${currentLine} ${word}` : word;
-		const metrics = ctx.measureText(testLine);
-		if (metrics.width > maxWidth && currentLine) {
-			lines.push(currentLine);
-			currentLine = word;
-		} else {
-			currentLine = testLine;
-		}
-	});
-	if (currentLine) lines.push(currentLine);
-	return lines;
-}
 
 /**
  * Fetch a remote image as a base64 data URL via the main process (CORS-safe)
@@ -381,7 +360,7 @@ export function AchievementShareButton({
 
 			ctx.font = 'italic 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 			ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
-			const flavorLines = wrapText(ctx, `"${currentBadge.flavorText}"`, width - 100);
+			const flavorLines = wrapCanvasText(ctx, `"${currentBadge.flavorText}"`, width - 100);
 			let yOffset = badgeNameY + 30;
 			flavorLines.forEach((line) => {
 				ctx.fillText(line, width / 2, yOffset);

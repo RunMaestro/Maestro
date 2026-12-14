@@ -109,6 +109,27 @@ describe('useBatchKillAction', () => {
 		expect(entry.success).toBe(false);
 	});
 
+	it('carries the run programme on the killed entry and names that entry to onComplete', async () => {
+		const programme = {
+			kind: 'spec-driven' as const,
+			title: 'Ship it',
+			agentType: 'claude-code',
+			acts: [{ name: 'Plan', elapsedMs: 1000, tasksCompleted: 1, tasksTotal: 3 }],
+		};
+		const { hook, onAddHistoryEntry, onComplete } = setupHook({
+			flushAtStart: mkFlush({ getProgramme: () => programme }),
+		});
+
+		await act(async () => {
+			await hook.result.current.killBatchRun('sess');
+		});
+
+		const entry = onAddHistoryEntry.mock.calls[0][0];
+		expect(entry.autoRunProgramme).toEqual(programme);
+		expect(typeof entry.id).toBe('string');
+		expect(onComplete.mock.calls[0][0].programmeEntryId).toBe(entry.id);
+	});
+
 	it('calls stats.endAutoRun with the captured elapsed time before stopTracking', async () => {
 		const { hook, timeTracking } = setupHook();
 

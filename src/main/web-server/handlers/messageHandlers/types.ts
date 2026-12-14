@@ -67,6 +67,7 @@ import type {
 	TabContextOpCallback,
 	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
+	AutoRunProgrammeCommandCallback,
 	DiffReviewCommandCallback,
 	DesignPickCommandCallback,
 	WindowCommandCallback,
@@ -194,6 +195,8 @@ export interface MessageHandlerCallbacks {
 	accountCommand: AccountCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback;
+	/** `maestro-cli autorun programme --output` - draw a run's programme as a PNG. */
+	autoRunProgrammeCommand: AutoRunProgrammeCommandCallback;
 	/** `maestro-cli diff-review` - list, add, remove, clear, send Git Diff review comments. */
 	diffReviewCommand: DiffReviewCommandCallback;
 	/** `maestro-cli window` - list windows, move an agent or a group between them. */

@@ -124,6 +124,7 @@ export { renameGroup } from './rename-group';
 export { updateGroup } from './update-group';
 export * as autoRunCtrlCmd from './auto-run-control';
 export * as steerAutoRunCmd from './steer-auto-run';
+export { autoRunProgramme } from './autorun-programme';
 export * as reviewCmd from './diff-review';
 export * as promptLinkCmd from './prompt-link';
 export { recallOpen, recallSearch } from './recall';

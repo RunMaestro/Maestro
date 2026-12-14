@@ -206,6 +206,7 @@ const renameGroup = lazyFn('renameGroup');
 const updateGroup = lazyFn('updateGroup');
 const autoRunCtrlCmd = lazyNs('autoRunCtrlCmd');
 const steerAutoRunCmd = lazyNs('steerAutoRunCmd');
+const autoRunProgramme = lazyFn('autoRunProgramme');
 const reviewCmd = lazyNs('reviewCmd');
 const promptLinkCmd = lazyNs('promptLinkCmd');
 const recallOpen = lazyFn('recallOpen');
@@ -1225,6 +1226,20 @@ registerSubcommands(
 		json: true,
 	}
 );
+
+// A finished Auto Run as a printed programme - the CLI half of the programme modal.
+registerGroup(program, 'autorun', 'Read finished Auto Runs', {
+	'programme [run]': [
+		'Show a finished Auto Run as a theatre programme (the newest run when no id is given)',
+		{
+			...agentOpt('Only runs of this agent (default: every agent)'),
+			'-o, --output <png>':
+				'Also draw the programme image and write it to this PNG path (needs Maestro running)',
+		},
+		autoRunProgramme,
+		{ json: 'Output the programme as JSON' },
+	],
+});
 
 // Steering commands - the CLI half of the Thought Stream's Steer Auto Run bar.
 registerGroup(program, 'steer-auto-run', 'Course-correct a running Auto Run without stopping it', {

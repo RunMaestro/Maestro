@@ -7,7 +7,7 @@ import {
 	type ToastColor,
 } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import { openUrl } from '../utils/openUrl';
+import { hasNotificationLink, openNotificationLink } from '../services/notificationInbox';
 import { runToastClick } from '../services/toastClickActions';
 import { formatDurationParts as formatDuration, formatTimestamp } from '../../shared/formatters';
 import { getToastWidthDimensions, TOAST_VIEWPORT_GUTTER } from '../../shared/toastWidth';
@@ -300,15 +300,14 @@ const ToastItem = memo(function ToastItem({
 					</div>
 
 					{/* Action link */}
-					{toast.actionUrl && (
+					{hasNotificationLink(toast) && (
 						<button
 							type="button"
 							className="flex items-center gap-1 text-xs mt-2 hover:underline"
 							style={{ color: theme.colors.accent }}
 							onClick={(e) => {
 								e.stopPropagation();
-								useNotificationStore.getState().markNotificationRead(toast.id);
-								openUrl(toast.actionUrl!);
+								openNotificationLink(toast);
 							}}
 						>
 							<svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">

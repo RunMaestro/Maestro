@@ -68,6 +68,7 @@ import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
+import { runRemoteAutoRunProgrammeCommand } from '../../services/autoRunProgramme';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
 import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
@@ -2331,6 +2332,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc?.sendRemoteAutoRunSteeringCommandResponse,
 				(request) => answerSteeringCommand(request),
 				logRpcFailure('Steering command failed')
+			),
+			bindRemoteRpc(
+				proc?.onRemoteAutoRunProgrammeCommand,
+				proc?.sendRemoteAutoRunProgrammeCommandResponse,
+				(request) => runRemoteAutoRunProgrammeCommand(request),
+				logRpcFailure('Programme command failed')
 			),
 			bindRemoteRpc(
 				proc?.onRemoteSetSetting,

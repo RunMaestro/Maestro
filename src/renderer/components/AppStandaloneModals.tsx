@@ -55,6 +55,9 @@ const WizardResumeModal = lazy(() =>
 	import('./Wizard').then((m) => ({ default: m.WizardResumeModal }))
 );
 const TourOverlay = lazy(() => import('./Wizard/tour').then((m) => ({ default: m.TourOverlay })));
+const AutoRunProgrammeModal = lazy(() =>
+	import('./AutoRunProgramme').then((m) => ({ default: m.AutoRunProgrammeModal }))
+);
 import type { SymphonyContributionData } from './SymphonyModal';
 import type { MindMapLayoutType } from './DocumentGraph/mindMapLayouts';
 import { HostFolderPicker } from './HostFolderPicker';
@@ -301,6 +304,8 @@ function AppStandaloneModalsInner({
 	const tourFromWizard = useModalStore(selectModalData('tour'))?.fromWizard ?? false;
 	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
+	const autoRunProgramme = useModalStore(selectModalData('autoRunProgramme'))?.programme;
+	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
 
 	// Self-source file explorer state
 	const isGraphViewOpen = useFileExplorerStore((s) => s.isGraphViewOpen);
@@ -376,6 +381,17 @@ function AppStandaloneModalsInner({
 						isOpen={didYouKnowOpen}
 						startTipId={didYouKnowData?.startTipId}
 						onClose={modalCloser('didYouKnow')}
+					/>
+				</Suspense>
+			)}
+
+			{/* --- AUTO RUN PROGRAMME (opened on request only) --- */}
+			{autoRunProgrammeOpen && autoRunProgramme && (
+				<Suspense fallback={null}>
+					<AutoRunProgrammeModal
+						theme={theme}
+						programme={autoRunProgramme}
+						onClose={modalCloser('autoRunProgramme')}
 					/>
 				</Suspense>
 			)}
