@@ -32,6 +32,7 @@ import { AGENT_IDS } from '../../shared/agentIds';
 import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport';
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
 import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
+import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import {
 	errorFrameMessage,
 	exitIfMaestroNotRunning,
@@ -619,13 +620,21 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	const resolvedCwd = options.cwd !== undefined ? resolveAgentCwdArg(options.cwd) : undefined;
 
 	// Native control over SSH is saved, as Edit Agent saves it, and said: every
-	// turn over SSH would be refused at spawn.
+	// turn over SSH would be refused at spawn. Both sides are read as they will
+	// be after this update, so turning SSH on for an agent already saved as
+	// native warns too. An update that changes neither stays quiet.
 	const runsOverSsh =
 		sshPatch !== undefined && 'enabled' in sshPatch
 			? sshPatch.enabled === true
 			: session?.sessionSshRemoteConfig?.enabled === true;
-	const notices =
-		configPatch?.harnessControlMode === 'native' && runsOverSsh ? [NATIVE_OVER_SSH_NOTICE] : [];
+	const modeAfter = configPatch?.harnessControlMode ?? session?.harnessControlMode;
+	const nativeAfter =
+		currentToolType === undefined
+			? modeAfter === 'native'
+			: resolveHarnessControlMode({ toolType: currentToolType, harnessControlMode: modeAfter }) ===
+				'native';
+	const changesModeOrSsh = configPatch?.harnessControlMode !== undefined || sshPatch !== undefined;
+	const notices = changesModeOrSsh && nativeAfter && runsOverSsh ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	const applied: {
 		group?: string | null;

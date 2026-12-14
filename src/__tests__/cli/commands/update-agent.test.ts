@@ -443,10 +443,11 @@ describe('update-agent command', () => {
 	});
 
 	describe('--control-mode', () => {
-		const agentOf = (toolType: string, sshEnabled = false) =>
+		const agentOf = (toolType: string, sshEnabled = false, savedMode?: string) =>
 			vi.mocked(getSessionById).mockReturnValue({
 				id: 'full-session-id',
 				toolType,
+				...(savedMode ? { harnessControlMode: savedMode } : {}),
 				...(sshEnabled
 					? {
 							sessionSshRemoteConfig: {
@@ -570,6 +571,52 @@ describe('update-agent command', () => {
 			expect(consoleSpy).toHaveBeenCalledWith(
 				expect.stringContaining('Native control is local-only')
 			);
+		});
+
+		it('says it when SSH is turned on for an agent already saved as native', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', false, 'native');
+			connect();
+
+			await updateAgent('agent-1', { sshRemote: 'box', json: true });
+
+			expect(lastJson()).toMatchObject({
+				success: true,
+				notices: [expect.stringContaining('Native control is local-only')],
+			});
+		});
+
+		it('says nothing on an update that changes neither the mode nor SSH', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', true, 'native');
+			connect();
+
+			await updateAgent('agent-1', { model: 'nous/welcome', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('says nothing when a native SSH agent is switched to current', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('hermes', true, 'native');
+			connect();
+
+			await updateAgent('agent-1', { controlMode: 'current', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
+		});
+
+		it('ignores a stale native value on a provider without native control', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			agentOf('codex', false, 'native');
+			connect();
+
+			await updateAgent('agent-1', { sshRemote: 'box', json: true });
+
+			expect(lastJson().success).toBe(true);
+			expect(lastJson()).not.toHaveProperty('notices');
 		});
 	});
 
