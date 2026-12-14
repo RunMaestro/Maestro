@@ -149,6 +149,7 @@ const accountList = lazyFn('extra', 'accountList');
 const accountSwitch = lazyFn('extra', 'accountSwitch');
 const windowCmd = lazyNs('core', 'windowCmd');
 const gaugeCmd = lazyNs('extra', 'gaugeCmd');
+const curtainsCmd = lazyNs('core', 'curtainsCmd');
 const sessionList = lazyFn('extra', 'sessionList');
 const sessionShow = lazyFn('extra', 'sessionShow');
 const journey = lazyFn('extra', 'journey');
@@ -841,6 +842,24 @@ registerSubcommands(
 		],
 	},
 	{ json: 'Output the gauge status as JSON' }
+);
+
+// Curtains: a visual screen over every window, not a lock
+registerGroup(
+	program,
+	'curtains',
+	'Close, raise, or read the theatre curtain over every Maestro window (a visual screen, not a lock)',
+	{
+		close: ['Bring the curtains across every window', curtainsCmd.curtainsClose],
+		open: ['Raise the curtains in every window', curtainsCmd.curtainsOpen],
+		status: [
+			'Read whether the curtains are closed',
+			undefined,
+			curtainsCmd.curtainsStatus,
+			{ json: 'Output as JSON (closed, changedAt)' },
+		],
+	},
+	{ json: 'Output the curtain state as JSON' }
 );
 
 // Session, timeline, and journey commands

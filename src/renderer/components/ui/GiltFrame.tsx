@@ -14,8 +14,8 @@ import './GiltFrame.css';
  * no seam.
  *
  * `thickness` is the TOP rail in CSS pixels. The bottom rail matches it and
- * the side rails come out 4/3 of it. At 24 every piece is drawn 1:1 on a 2x
- * screen, the size the pieces are cut for.
+ * the side rails come out 4/3 of it. At 48 every piece is drawn 1:1 on a 2x
+ * screen, the size the pieces are cut for; thinner rails draw them smaller.
  */
 export const GILT_FRAME_DEFAULT_THICKNESS = 22;
 
@@ -45,6 +45,14 @@ interface GiltFrameBorderProps {
 	 * 4/3 of `thickness`.
 	 */
 	placement?: 'inside' | 'outside';
+	/**
+	 * With `outside`: treat `thickness` as the largest rail, and shrink the
+	 * frame to the room the viewport leaves around the parent (centred), down
+	 * to `minThickness`, so a heavy frame never hangs off a small window.
+	 */
+	fitToViewport?: boolean;
+	/** The thinnest rail `fitToViewport` shrinks to, px. */
+	minThickness?: number;
 	className?: string;
 }
 
@@ -52,12 +60,22 @@ interface GiltFrameBorderProps {
 export function GiltFrameBorder({
 	thickness = GILT_FRAME_DEFAULT_THICKNESS,
 	placement = 'inside',
+	fitToViewport = false,
+	minThickness = 12,
 	className = '',
 }: GiltFrameBorderProps) {
-	return (
+	const fits = fitToViewport && placement === 'outside';
+	const frame = (
 		<div
 			className={`gilt-frame ${placement === 'outside' ? 'gilt-frame--outside' : ''} ${className}`.trim()}
-			style={{ '--gilt-fr': `${thickness}px` } as CSSProperties}
+			style={
+				fits
+					? ({
+							'--gilt-fr-max': `${thickness}px`,
+							'--gilt-fr-min': `${minThickness}px`,
+						} as CSSProperties)
+					: ({ '--gilt-fr': `${thickness}px` } as CSSProperties)
+			}
 			aria-hidden="true"
 			data-testid="gilt-frame"
 		>
@@ -70,6 +88,13 @@ export function GiltFrameBorder({
 			<i className="gilt-corner gilt-corner--bl" />
 			<i className="gilt-corner gilt-corner--br" />
 		</div>
+	);
+	return fits ? (
+		<div className="gilt-fit" aria-hidden="true">
+			{frame}
+		</div>
+	) : (
+		frame
 	);
 }
 

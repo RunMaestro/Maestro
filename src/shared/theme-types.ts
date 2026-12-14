@@ -30,6 +30,7 @@ export type ThemeId =
 	| 'ayu-light'
 	| 'pedurple'
 	| 'maestros-choice'
+	| 'maestro-hall'
 	| 'dre-synth'
 	| 'winamp'
 	| 'custom';
@@ -180,6 +181,7 @@ export function isValidThemeId(id: string): id is ThemeId {
 		'ayu-light',
 		'pedurple',
 		'maestros-choice',
+		'maestro-hall',
 		'dre-synth',
 		'winamp',
 		'custom',

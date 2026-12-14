@@ -1,0 +1,161 @@
+/* ---- The marquee sign ----------------------------------------------------
+ * Ported from runmaestro.ai (`.v3-marquee*` and `.v3-bulbs*` in v3.css).
+ * Sizes are in em, so a caller scales the whole sign with font-size; the
+ * bulbs are px, laid out by MarqueeSign.tsx from the board's measured size.
+ * Colours are fixed: the sign is stage dressing, the same in every theme.
+ */
+
+@font-face {
+	font-family: 'Maestro Marquee';
+	src: url('../../assets/theatre/maestro-marquee.woff2') format('woff2');
+	font-display: block;
+}
+
+.marquee-sign {
+	position: relative;
+	display: inline-block;
+	transform-origin: 50% -16em;
+	animation: marquee-sign-hang 9s ease-in-out infinite alternate;
+}
+
+@keyframes marquee-sign-hang {
+	from {
+		transform: rotate(-0.6deg);
+	}
+	to {
+		transform: rotate(0.6deg);
+	}
+}
+
+/* The scrollwork crest over the board. */
+.marquee-sign-crest {
+	display: block;
+	width: 84%;
+	height: 3.25em;
+	margin: 0 auto -0.5em;
+	position: relative;
+	z-index: 1;
+	filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.45));
+}
+
+.marquee-sign-board {
+	position: relative;
+	padding: 0.75em 2.2em 0.85em;
+	border: 7px solid transparent;
+	border-radius: 16px;
+	text-align: center;
+	background:
+		radial-gradient(ellipse 70% 90% at 50% 40%, #2c1850, #130a22 92%) padding-box,
+		linear-gradient(140deg, #8a6516, #f4c430 30%, #7c5a12 52%, #d4a017 74%, #9c7418) border-box;
+	box-shadow:
+		inset 0 0 0 2px #0f0819,
+		0 18px 40px rgba(0, 0, 0, 0.6),
+		0 0 60px rgba(255, 200, 100, 0.2);
+}
+
+/* Bulbs: one layer of unlit sockets, and two layers of lit bulbs (alternate
+   bulbs round the rim) that take turns, so the light chases round. */
+.marquee-bulbs {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+}
+
+.marquee-bulbs > i {
+	position: absolute;
+	width: 18px;
+	height: 18px;
+	margin: -9px 0 0 -9px;
+}
+
+.marquee-bulbs--off > i {
+	background: radial-gradient(
+		circle,
+		#5a3d10 0 2.4px,
+		rgba(70, 45, 10, 0.55) 3px,
+		transparent 4.2px
+	);
+}
+
+.marquee-bulbs--a > i,
+.marquee-bulbs--b > i {
+	background: radial-gradient(
+		circle,
+		#fff8e0 0 2.4px,
+		#ffd86e 3.4px,
+		rgba(255, 200, 90, 0.4) 5.5px,
+		transparent 8px
+	);
+}
+
+.marquee-bulbs--a {
+	animation: marquee-chase-a 1s steps(1, end) infinite;
+}
+
+.marquee-bulbs--b {
+	animation: marquee-chase-b 1s steps(1, end) infinite;
+}
+
+@keyframes marquee-chase-a {
+	0% {
+		opacity: 1;
+	}
+	50%,
+	100% {
+		opacity: 0;
+	}
+}
+
+@keyframes marquee-chase-b {
+	0% {
+		opacity: 0;
+	}
+	50%,
+	100% {
+		opacity: 1;
+	}
+}
+
+.marquee-sign-title {
+	position: relative;
+	display: block;
+	margin: 0;
+	font-family: 'Maestro Marquee', 'Cinzel Decorative', Georgia, serif;
+	font-weight: 400;
+	font-size: 3.1em;
+	line-height: 1.08;
+	letter-spacing: 0.05em;
+	color: #f4c430;
+	background: linear-gradient(180deg, #fff3c2 0%, #f6c93a 36%, #d9a520 62%, #fff0c0 100%);
+	-webkit-background-clip: text;
+	background-clip: text;
+	-webkit-text-fill-color: transparent;
+	animation: marquee-sign-glow 3.2s ease-in-out infinite alternate;
+	user-select: none;
+}
+
+@keyframes marquee-sign-glow {
+	from {
+		filter: drop-shadow(0 2px 0 #6e4f0e) drop-shadow(0 0 14px rgba(255, 205, 90, 0.35));
+	}
+	to {
+		filter: drop-shadow(0 2px 0 #6e4f0e) drop-shadow(0 0 30px rgba(255, 215, 110, 0.7));
+	}
+}
+
+/* No sway, no chase, no glow: every bulb lit and still. */
+@media (prefers-reduced-motion: reduce) {
+	.marquee-sign,
+	.marquee-sign-title,
+	.marquee-bulbs--a,
+	.marquee-bulbs--b {
+		animation: none;
+	}
+	.marquee-bulbs--a,
+	.marquee-bulbs--b {
+		opacity: 1;
+	}
+	.marquee-sign-title {
+		filter: drop-shadow(0 2px 0 #6e4f0e) drop-shadow(0 0 20px rgba(255, 210, 100, 0.5));
+	}
+}

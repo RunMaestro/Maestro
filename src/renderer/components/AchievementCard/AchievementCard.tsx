@@ -1,4 +1,5 @@
 import type { AchievementCardShellProps } from './types';
+import { THEATRE_COLORS } from '../../utils/theatrePalette';
 import { useBadgeTooltipState } from './hooks/useBadgeTooltipState';
 import { createAchievementCardViewModel } from './utils/achievementCardViewModel';
 import {
@@ -19,20 +20,44 @@ export function AchievementCard({
 	handsOnTimeMs,
 	leaderboardRegistration,
 	onEscapeWithBadgeOpen,
+	variant = 'standard',
 }: AchievementCardShellProps) {
 	const viewModel = createAchievementCardViewModel(autoRunStats);
 	const { selectedBadge, badgeContainerRef, toggleBadge } =
 		useBadgeTooltipState(onEscapeWithBadgeOpen);
+	const theatre = variant === 'theatre';
+	const progression = (
+		<BadgeProgressionBar
+			theme={theme}
+			allBadges={viewModel.allBadges}
+			currentLevel={viewModel.currentLevel}
+			selectedBadge={selectedBadge}
+			badgeContainerRef={badgeContainerRef}
+			onToggleBadge={toggleBadge}
+			variant={variant}
+		/>
+	);
 
 	return (
 		<div
-			className="p-3 rounded border"
-			style={{
-				borderColor: theme.colors.border,
-				backgroundColor: theme.colors.bgActivity,
-			}}
+			className={theatre ? 'relative p-3.5 rounded-lg border' : 'p-3 rounded border'}
+			style={
+				theatre
+					? {
+							// The gilt hairline and a velvet glow behind the portrait; the
+							// card itself stays the theme's.
+							borderColor: `${THEATRE_COLORS.gold}88`,
+							background: `radial-gradient(ellipse at 14% 35%, ${THEATRE_COLORS.velvetTop}55, transparent 60%), ${theme.colors.bgActivity}`,
+						}
+					: {
+							borderColor: theme.colors.border,
+							backgroundColor: theme.colors.bgActivity,
+						}
+			}
+			data-variant={variant}
 		>
 			<AchievementCardHeader
+				variant={variant}
 				theme={theme}
 				autoRunStats={autoRunStats}
 				globalStats={globalStats}
@@ -45,6 +70,7 @@ export function AchievementCard({
 				currentBadge={viewModel.currentBadge}
 				currentLevel={viewModel.currentLevel}
 				theme={theme}
+				variant={variant}
 			>
 				<BadgeProgressToNext
 					theme={theme}
@@ -57,8 +83,13 @@ export function AchievementCard({
 				{viewModel.hasMaxLevel && <MaxLevelCelebration theme={theme} />}
 			</BadgeHero>
 
+			{/* In the theatre the level pips (marquee bulbs) sit under the portrait,
+			    ahead of the tiles. */}
+			{theatre && progression}
+
 			<BadgeStatsGrid
 				theme={theme}
+				variant={variant}
 				cumulativeTimeFormatted={viewModel.cumulativeTimeFormatted}
 				cueTimeFormatted={viewModel.cueTimeFormatted}
 				autoRunTimeFormatted={viewModel.autoRunTimeFormatted}
@@ -68,14 +99,7 @@ export function AchievementCard({
 				totalRuns={viewModel.totalRuns}
 			/>
 
-			<BadgeProgressionBar
-				theme={theme}
-				allBadges={viewModel.allBadges}
-				currentLevel={viewModel.currentLevel}
-				selectedBadge={selectedBadge}
-				badgeContainerRef={badgeContainerRef}
-				onToggleBadge={toggleBadge}
-			/>
+			{!theatre && progression}
 
 			<BadgeHistoryTimeline theme={theme} badgeHistory={autoRunStats.badgeHistory} />
 		</div>

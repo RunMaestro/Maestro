@@ -45,6 +45,7 @@ import {
 	registerFederationHandlers,
 	registerMaestroRunHandlers,
 	registerHarnessRulesHandlers,
+	registerCurtainsHandlers,
 	registerDataviewHandlers,
 	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
@@ -233,6 +234,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Harness rules - signed Claude TUI dialog fixes from runmaestro.ai. See
 	// src/main/harness-rules/harness-rules-service.ts.
 	registerHarnessRulesHandlers();
+	// Curtains - the one closed/open flag every window draws. See src/main/curtains.ts.
+	registerCurtainsHandlers();
 
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.

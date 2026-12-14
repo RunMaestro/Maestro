@@ -484,6 +484,9 @@ const corePersistedSettings = createPersistedSettings({
 	markdownEditMode: false,
 	chatRawTextMode: false,
 	groupChatAutoScroll: true,
+	// Curtains open on the primary window at a cold start. Mirrored to
+	// localStorage by CurtainsHost so index.html can read it before boot.
+	curtainUpAtLaunch: true,
 	bionifyReadingMode: false,
 	bionifyIntensity: persistedSetting(1, {
 		sanitize: (value) => {
