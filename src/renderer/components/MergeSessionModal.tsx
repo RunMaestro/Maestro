@@ -81,8 +81,6 @@ export interface MergeSessionModalProps {
 	) => Promise<MergeResult>;
 }
 
-const estimateTokens = estimateTokensFromLogs;
-
 /**
  * Animated token display component that highlights when value changes
  */
@@ -179,7 +177,7 @@ export function MergeSessionModal({
 
 	const sourceTokens = useMemo(() => {
 		if (!sourceTab) return 0;
-		return estimateTokens(sourceTab.logs);
+		return estimateTokensFromLogs(sourceTab.logs);
 	}, [sourceTab]);
 
 	// Build flat list of sessions and tabs for navigation
@@ -220,7 +218,7 @@ export function MergeSessionModal({
 						sessionName: displayName,
 						tabName: getTabDisplayName(tab),
 						agentSessionId: tab.agentSessionId || undefined,
-						estimatedTokens: estimateTokens(tab.logs),
+						estimatedTokens: estimateTokensFromLogs(tab.logs),
 						lastActivity:
 							tab.logs.length > 0 ? Math.max(...tab.logs.map((l) => l.timestamp)) : tab.createdAt,
 					});
