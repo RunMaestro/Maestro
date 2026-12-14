@@ -21,7 +21,7 @@ import {
 } from '../../../shared/ompWorkbench';
 import { logger } from '../../utils/logger';
 import { withIpcErrorLogging, requireDependency, createHandlerOpts } from '../../utils/ipcHandler';
-import { buildAgentArgs, applyAgentConfigOverrides } from '../../utils/agent-args';
+import { buildAgentArgs, applyAgentConfigOverrides, filterYoloArgs } from '../../utils/agent-args';
 import { createOutputParser } from '../../parsers/parser-factory';
 import {
 	resolveClaudeSpawnMode,
@@ -333,6 +333,15 @@ export async function generateTabName(
 			sessionCustomEffort: cheapNaming.effort,
 		});
 		finalArgs = configResolution.args;
+		// A naming turn reads an untrusted message, so a read-only one keeps no permission bypass
+		// from the chat's arguments or the provider's (Codex's would undo `--sandbox read-only`).
+		// The agent's own read-only flags stay: Gemini CLI's is `-y`, which the bypass list names too.
+		if (readOnlyMode) {
+			const readOnlyFlags = new Set(agent.readOnlyArgs ?? []);
+			finalArgs = finalArgs.filter(
+				(arg) => readOnlyFlags.has(arg) || filterYoloArgs([arg], agent).length > 0
+			);
+		}
 
 		// Disable all tools for tab naming. A tab name is a pure text transform
 		// of the user's first message - the agent must NOT investigate the

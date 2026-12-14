@@ -1522,6 +1522,61 @@ describe('Tab Naming IPC Handlers', () => {
 			await turn.resultPromise;
 		});
 
+		describe('permission bypass in the forwarded arguments', () => {
+			async function spawnedArgs(
+				agentId: 'codex' | 'gemini-cli',
+				request: Partial<TabNamingRequest>,
+				providerArgs?: string
+			): Promise<string[]> {
+				// The real builders, so the read-only flags and the overrides are the ones a turn gets.
+				const actual = await vi.importActual<
+					typeof import('../../../../shared/maestro-lib/launch/agent-args')
+				>('../../../../shared/maestro-lib/launch/agent-args');
+				vi.mocked(buildAgentArgs).mockImplementationOnce(actual.buildAgentArgs);
+				vi.mocked(applyAgentConfigOverrides).mockImplementationOnce(
+					actual.applyAgentConfigOverrides
+				);
+				h.mockAgentDetector.getAgent.mockResolvedValue({
+					...getAgentDefinition(agentId)!,
+					path: path.resolve(`synthetic-bin/${agentId}`),
+					capabilities: getAgentCapabilities(agentId),
+				});
+				if (providerArgs) {
+					h.mockAgentConfigsStore.get.mockReturnValue({ [agentId]: { customArgs: providerArgs } });
+				}
+				const turn = await h.startTurn({ agentType: agentId, ...request });
+				const args = h.mockProcessManager.spawn.mock.calls[0][0].args as string[];
+				turn.finish('Login Form', 0);
+				await turn.resultPromise;
+				return args;
+			}
+
+			it("drops a bypass in the chat's arguments and keeps Codex sandboxed", async () => {
+				const args = await spawnedArgs('codex', {
+					sessionCustomModel: 'gpt-5.5-mini',
+					sessionCustomArgs: '--dangerously-bypass-approvals-and-sandbox',
+				});
+				expect(args).toEqual(expect.arrayContaining(['--sandbox', 'read-only']));
+				expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+			});
+
+			it("drops a bypass in the provider's arguments too", async () => {
+				const args = await spawnedArgs(
+					'codex',
+					{ sessionCustomModel: undefined },
+					'--dangerously-bypass-approvals-and-sandbox'
+				);
+				expect(args).toEqual(expect.arrayContaining(['--sandbox', 'read-only']));
+				expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox');
+			});
+
+			it("keeps an agent's own read-only flag that the bypass list also names", async () => {
+				// Gemini CLI's read-only flag is `-y`; without it the turn waits for input.
+				const args = await spawnedArgs('gemini-cli', {});
+				expect(args).toContain('-y');
+			});
+		});
+
 		it('leaves a chosen utility model in charge', async () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
 			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
