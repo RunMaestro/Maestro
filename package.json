@@ -138,6 +138,7 @@
 			"node_modules/bindings/**/*",
 			"node_modules/file-uri-to-path/**/*",
 			"node_modules/@github/copilot-sdk-*/**/*",
+			"node_modules/@img/sharp-libvips-*/**/*",
 			"dist/web-desktop/**/*"
 		],
 		"mac": {
