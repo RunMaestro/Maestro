@@ -12,6 +12,9 @@
  *  - Per-root write errors are isolated (one bad root doesn't block others)
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { CueConfig } from '../../../main/cue/cue-types';
 import * as yaml from 'js-yaml';
@@ -122,7 +125,8 @@ const mockWithCueYamlLocks = vi.fn(
 		return acquireAt(0);
 	}
 );
-vi.mock('../../../main/cue/config/cue-yaml-lock', () => ({
+vi.mock('../../../main/cue/config/cue-yaml-lock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../main/cue/config/cue-yaml-lock')>()),
 	withCueYamlLock: <T>(root: string, work: () => T | Promise<T>) => mockWithCueYamlLock(root, work),
 	withCueYamlLocks: <T>(roots: readonly string[], work: () => T | Promise<T>) =>
 		mockWithCueYamlLocks(roots, work),
@@ -542,6 +546,75 @@ describe('CueEngine.saveSettings', () => {
 			);
 			expect(mockWriteCueConfigFile).not.toHaveBeenCalled();
 			expect(mockCaptureException).not.toHaveBeenCalled();
+		});
+
+		it('deduplicates symlink-aliased config roots and updates live state for all aliases', async () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-save-symlink-'));
+			const realRoot = path.join(tmpDir, 'real-repo');
+			const symlinkRoot = path.join(tmpDir, 'link-repo');
+			fs.mkdirSync(realRoot, { recursive: true });
+			fs.symlinkSync(realRoot, symlinkRoot, process.platform === 'win32' ? 'junction' : 'dir');
+			try {
+				const engine = await startEngineWithSessions([
+					{ id: 's-real', projectRoot: realRoot, config: createMockConfig() },
+					{ id: 's-link', projectRoot: symlinkRoot, config: createMockConfig() },
+				]);
+				mockReadCueConfigFile.mockReturnValue({
+					filePath: path.join(realRoot, '.maestro', 'cue.yaml'),
+					raw: yaml.dump({ settings: { ...base, queue_size: 5 }, subscriptions: [] }),
+				});
+
+				const result = await engine.saveSettings({ ...base, queue_size: 77 });
+				expect(result.failedRoots).toEqual([]);
+				expect(result.writtenRoots).toHaveLength(1);
+				expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+
+				const registry = (
+					engine as unknown as {
+						registry: { get: (id: string) => { config: CueConfig } | undefined };
+					}
+				).registry;
+				expect(registry.get('s-real')?.config.settings.queue_size).toBe(77);
+				expect(registry.get('s-link')?.config.settings.queue_size).toBe(77);
+			} finally {
+				fs.rmSync(tmpDir, { recursive: true, force: true });
+			}
+		});
+
+		it('mirrors validated per-root on-disk settings into live state after clearing overrides', async () => {
+			const engine = await startEngineWithSessions([
+				{
+					id: 's1',
+					projectRoot: '/root-a',
+					config: createMockConfig({ settings: { ...base } }),
+				},
+				{
+					id: 's2',
+					projectRoot: '/root-b',
+					config: createMockConfig({
+						settings: { ...base, max_chain_depth: 12, max_chain_runs: 50 },
+					}),
+				},
+			]);
+			// On disk, root-b was edited to max_chain_depth: 5 before the watcher reloaded.
+			mockReadCueConfigFile.mockImplementation((root: string) => ({
+				filePath: `${root}/.maestro/cue.yaml`,
+				raw: yaml.dump({
+					settings:
+						root === '/root-a' ? { ...base } : { ...base, max_chain_depth: 5, max_chain_runs: 50 },
+					subscriptions: [],
+				}),
+			}));
+
+			const result = await engine.saveSettings({ ...base }, ['max_chain_runs']);
+			expect(result.failedRoots).toEqual([]);
+			const registry = (
+				engine as unknown as {
+					registry: { get: (id: string) => { config: CueConfig } | undefined };
+				}
+			).registry;
+			expect(registry.get('s2')?.config.settings.max_chain_depth).toBe(5);
+			expect('max_chain_runs' in (registry.get('s2')?.config.settings ?? {})).toBe(false);
 		});
 	});
 

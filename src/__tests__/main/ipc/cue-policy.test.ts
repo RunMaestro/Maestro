@@ -138,11 +138,14 @@ describe('Cue Policy split IPC handlers & callingLocalEffectActor (PM-04)', () =
 	);
 
 	it('allows desktop actor on Desktop/CLI-only channels and preserves actorSurface=desktop-ui', async () => {
-		registerCuePolicyHandlers({ getPolicyService: () => policyService });
+		const onPresetChanged = vi.fn();
+		registerCuePolicyHandlers({ getPolicyService: () => policyService, onPresetChanged });
 
 		const setPreset = invokeHandlers.get('cuePolicy:setPreset')!;
 		const presetState = (await setPreset({}, { preset: 'strict' })) as { preset: string };
 		expect(presetState.preset).toBe('strict');
+		expect(onPresetChanged).toHaveBeenCalledTimes(1);
+		expect(onPresetChanged).toHaveBeenCalledWith(expect.objectContaining({ preset: 'strict' }));
 
 		const grantWaiver = invokeHandlers.get('cuePolicy:grantWaiver')!;
 		const waiver = (await grantWaiver(

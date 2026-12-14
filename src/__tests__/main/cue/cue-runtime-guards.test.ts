@@ -2464,4 +2464,213 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 			fs.rmSync(userDataDir, { recursive: true, force: true });
 		}
 	});
+
+	it('warns and loads legacy cue.yaml with cooldown > 1440, susfactor_max_chars: 0, or unknown susfactor_fail_mode while strict validateSettings still rejects them', () => {
+		expect(validateSettings({ circuit_breaker_cooldown_minutes: 1441 })).toHaveLength(1);
+		expect(validateSettings({ susfactor_max_chars: 0 })).toHaveLength(1);
+		expect(validateSettings({ susfactor_fail_mode: 'legacy-unknown' })).toHaveLength(1);
+
+		const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-legacy-yaml-load-'));
+		try {
+			const maestroDir = path.join(tmpRoot, '.maestro');
+			fs.mkdirSync(maestroDir, { recursive: true });
+			fs.writeFileSync(
+				path.join(maestroDir, 'cue.yaml'),
+				[
+					'settings:',
+					'  circuit_breaker_cooldown_minutes: 1441',
+					'  susfactor_max_chars: 0',
+					'  susfactor_fail_mode: legacy-unknown',
+					'subscriptions:',
+					'  - name: heartbeat-ok',
+					'    event: time.heartbeat',
+					'    interval_minutes: 15',
+					'    prompt: check health',
+				].join('\n'),
+				'utf8'
+			);
+
+			const loaded = yamlLoader.loadCueConfigDetailed(tmpRoot);
+			expect(loaded.ok).toBe(true);
+			if (!loaded.ok) return;
+			expect(loaded.config.subscriptions).toHaveLength(1);
+			expect(loaded.config.subscriptions[0]?.name).toBe('heartbeat-ok');
+			// Cooldown is clamped into the 1-1440 range; invalid SusFactor values fall back to defaults.
+			expect(loaded.config.settings.circuit_breaker_cooldown_minutes).toBe(1440);
+			expect(loaded.config.settings.susfactor_max_chars).toBeUndefined();
+			expect(loaded.config.settings.susfactor_fail_mode).toBeUndefined();
+			expect(loaded.warnings.some((w) => w.includes('circuit_breaker_cooldown_minutes'))).toBe(
+				true
+			);
+			expect(loaded.warnings.some((w) => w.includes('susfactor_max_chars'))).toBe(true);
+			expect(loaded.warnings.some((w) => w.includes('susfactor_fail_mode'))).toBe(true);
+		} finally {
+			fs.rmSync(tmpRoot, { recursive: true, force: true });
+		}
+	});
+
+	it('counts only unpriced tokens against preset max_tokens_per_day fallback while explicit max_tokens_per_day counts all tokens', () => {
+		vi.useFakeTimers();
+		try {
+			const guards = new CueRuntimeGuards();
+			const baseNow = new Date('2026-06-01T12:00:00Z').getTime();
+			vi.setSystemTime(baseNow);
+			// 700,000 priced tokens costing $2 (well under Strict's $10/day cap) + 1 unpriced token.
+			guards.recordUsage(
+				{ costUsd: 2.0, totalTokens: 700_000, timestamp: baseNow - 10_000 },
+				baseNow
+			);
+			guards.recordUsage({ costUsd: null, totalTokens: 1, timestamp: baseNow - 5_000 }, baseNow);
+
+			let liveSettings: CueSettings = { max_concurrent: 1, queue_size: 5 };
+			const onCueRun = vi.fn(async (req) => makeRunResult({ runId: req.runId }));
+			const onRuntimeGuardHit = vi.fn();
+
+			const mgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => liveSettings,
+				getBoundaryPresetConfig: () => getCueBoundaryPresetConfig('strict'),
+				runtimeGuards: guards,
+				onCueRun,
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+				onRuntimeGuardHit,
+			});
+
+			const ev = createCueEvent('time.heartbeat', 'mixed-budget', {});
+			// Strict preset fallback (500,000) only compares against unpricedTokens (1 < 500,000) -> allowed!
+			expect(mgr.execute('s1', 'p', ev, 'mixed-budget')).toBe(true);
+			expect(onRuntimeGuardHit).not.toHaveBeenCalled();
+
+			// Retry time for preset unpriced token fallback uses the oldest UNPRICED sample, not the older priced sample.
+			guards.recordUsage(
+				{ costUsd: null, totalTokens: 500_000, timestamp: baseNow - 2_000 },
+				baseNow
+			);
+			const unpricedDecision = guards.checkDailyBudget({
+				maxCostUsdPerDay: 10,
+				maxUnpricedTokensPerDay: 500_000,
+				now: baseNow,
+			});
+			expect(unpricedDecision.allowed).toBe(false);
+			expect(unpricedDecision.code).toBe('DAILY_TOKEN_CAP_EXCEEDED');
+			expect(unpricedDecision.cooldownUntil).toBe(baseNow - 5_000 + 24 * 60 * 60 * 1000);
+
+			// Explicit user max_tokens_per_day still compares against ALL tokens (priced + unpriced).
+			liveSettings = { max_concurrent: 1, queue_size: 5, max_tokens_per_day: 600_000 };
+			const explicitGuards = new CueRuntimeGuards();
+			explicitGuards.recordUsage(
+				{ costUsd: 2.0, totalTokens: 700_000, timestamp: baseNow },
+				baseNow
+			);
+			const explicitHit = vi.fn();
+			const explicitMgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => liveSettings,
+				getBoundaryPresetConfig: () => getCueBoundaryPresetConfig('strict'),
+				runtimeGuards: explicitGuards,
+				onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+				onRuntimeGuardHit: explicitHit,
+			});
+			expect(explicitMgr.execute('s1', 'p', ev, 'explicit-budget')).toBe(false);
+			expect(explicitHit).toHaveBeenCalledWith(
+				expect.objectContaining({
+					guardKind: 'cost_cap',
+					reason: expect.stringContaining('700,000 / 600,000 tokens'),
+				})
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('enforces live max_chain_depth before launching queued descendants and direct fan-in dispatches', async () => {
+		let preset = getCueBoundaryPresetConfig('power-user'); // max_chain_depth = 12
+		let liveSettings: CueSettings = { max_concurrent: 1, queue_size: 10 };
+		let finishFirst!: () => void;
+		const started: string[] = [];
+		const onLog = vi.fn();
+
+		const mgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => liveSettings,
+			getBoundaryPresetConfig: () => preset,
+			maxChainDepth: 10,
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.subscriptionName);
+				if (req.subscriptionName === 'root-run') {
+					await new Promise<void>((resolve) => {
+						finishFirst = resolve;
+					});
+				}
+				return makeRunResult({ runId: req.runId, subscriptionName: req.subscriptionName });
+			}),
+			onLog,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+
+		// Start a root run and queue two descendants under Power User: depth 2 (still valid under Strict) and depth 5 (blocked under Strict).
+		expect(
+			mgr.execute('s1', 'p', createCueEvent('time.heartbeat', 'root-run', {}), 'root-run')
+		).toBe(true);
+		expect(
+			mgr.execute(
+				's1',
+				'p',
+				createCueEvent('agent.completed', 'hop-depth-2', {}),
+				'hop-depth-2',
+				undefined,
+				2
+			)
+		).toBe(true);
+		expect(
+			mgr.execute(
+				's1',
+				'p',
+				createCueEvent('agent.completed', 'hop-depth-5', {}),
+				'hop-depth-5',
+				undefined,
+				5
+			)
+		).toBe(true);
+
+		// Tighten preset to Strict (max_chain_depth = 5) before draining the queue.
+		preset = getCueBoundaryPresetConfig('strict');
+		finishFirst();
+		await mgr.whenIdle();
+
+		expect(started).toEqual(['root-run', 'hop-depth-2']);
+		expect(onLog).toHaveBeenCalledWith('error', expect.stringContaining('Max chain depth (5)'));
+
+		// Direct fan-in dispatch at depth 5 under Strict is also blocked, unless owner explicitly overrides max_chain_depth.
+		expect(
+			mgr.execute(
+				's1',
+				'p',
+				createCueEvent('agent.completed', 'fan-in-depth-5', {}),
+				'fan-in-depth-5',
+				undefined,
+				5
+			)
+		).toBe(false);
+
+		liveSettings = { max_concurrent: 1, queue_size: 10, max_chain_depth: 8 };
+		expect(
+			mgr.execute(
+				's1',
+				'p',
+				createCueEvent('agent.completed', 'fan-in-override', {}),
+				'fan-in-override',
+				undefined,
+				5
+			)
+		).toBe(true);
+		await mgr.whenIdle();
+		expect(started).toEqual(['root-run', 'hop-depth-2', 'fan-in-override']);
+	});
 });

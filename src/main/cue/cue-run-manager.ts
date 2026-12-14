@@ -61,6 +61,8 @@ import {
 	type CuePermissionMode,
 } from '../../shared/cue/policy-contracts';
 
+const DEFAULT_MAX_CHAIN_DEPTH = 10;
+
 const PERMISSION_MODE_RANK: Record<CuePermissionMode, number> = {
 	readonly: 0,
 	standard: 1,
@@ -386,6 +388,8 @@ export interface CueRunManagerDeps {
 	getDailyBudgetLimits?: () => CueDailyBudgetLimits | undefined;
 	/** Optional host boundary preset config used as fallback when settings omit/clear limits. */
 	getBoundaryPresetConfig?: () => CueBoundaryPresetConfig;
+	/** Fallback maximum chain depth when neither settings nor boundary preset sets one. */
+	maxChainDepth?: number;
 	/** Optional verifier confirming whether an escalation-approved guard bypass is still backed by an active waiver. */
 	isGuardBypassValid?: (info: {
 		escalationId?: string;
@@ -692,23 +696,41 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			usdCandidates.length > 0
 				? Math.min(...usdCandidates)
 				: asPositiveFinite(presetConfig?.max_cost_usd_per_day);
-		// Explicit user-configured `max_tokens_per_day` always applies.
-		// The boundary preset's `max_tokens_per_day` is a fallback for unpriced
-		// usage (when providers omit USD cost) so fully priced usage under the
-		// active USD cap is never blocked prematurely by the preset token cap.
-		const hasUnpricedUsage = (deps.runtimeGuards?.getDailyUsageTotals().samplesWithoutUsd ?? 0) > 0;
-		const applyPresetTokenFallback = maxCostUsdPerDay === undefined || hasUnpricedUsage;
+		// Explicit user-configured `max_tokens_per_day` applies to ALL tokens.
+		// When only the boundary preset supplies `max_tokens_per_day` alongside a
+		// USD cap, enforce it strictly against unpriced tokens (`costUsd === null`)
+		// so priced runs under the USD cap do not trigger the token fallback when a
+		// separate run records unpriced tokens.
+		const presetTokenCap = asPositiveFinite(presetConfig?.max_tokens_per_day);
+		const explicitTokensPerDay =
+			tokenCandidates.length > 0 ? Math.min(...tokenCandidates) : undefined;
 		const maxTokensPerDay =
-			tokenCandidates.length > 0
-				? Math.min(...tokenCandidates)
-				: applyPresetTokenFallback
-					? asPositiveFinite(presetConfig?.max_tokens_per_day)
-					: undefined;
-		if (maxCostUsdPerDay === undefined && maxTokensPerDay === undefined) return undefined;
+			explicitTokensPerDay ?? (maxCostUsdPerDay === undefined ? presetTokenCap : undefined);
+		const maxUnpricedTokensPerDay =
+			explicitTokensPerDay === undefined && maxCostUsdPerDay !== undefined
+				? presetTokenCap
+				: undefined;
+		if (
+			maxCostUsdPerDay === undefined &&
+			maxTokensPerDay === undefined &&
+			maxUnpricedTokensPerDay === undefined
+		) {
+			return undefined;
+		}
 		return {
 			...(maxCostUsdPerDay !== undefined ? { maxCostUsdPerDay } : {}),
 			...(maxTokensPerDay !== undefined ? { maxTokensPerDay } : {}),
+			...(maxUnpricedTokensPerDay !== undefined ? { maxUnpricedTokensPerDay } : {}),
 		};
+	}
+
+	function getEffectiveMaxChainDepth(settings?: CueSettings): number {
+		return (
+			asAtLeastOneFinite(settings?.max_chain_depth) ??
+			asAtLeastOneFinite(deps.getBoundaryPresetConfig?.().max_chain_depth) ??
+			asAtLeastOneFinite(deps.maxChainDepth) ??
+			DEFAULT_MAX_CHAIN_DEPTH
+		);
 	}
 
 	function getEffectiveMaxChainRuns(settings?: CueSettings): number {
@@ -1089,6 +1111,21 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				releaseQueuedChainSlot(entry);
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
 				continue;
+			}
+			// Re-enforce live `max_chain_depth` before launching a queued descendant so
+			// tightening the preset or owner depth limit after enqueueing takes effect
+			// before the queued run starts.
+			if ((entry.chainDepth ?? 0) > 0) {
+				const maxChainDepth = getEffectiveMaxChainDepth(settings);
+				if ((entry.chainDepth ?? 0) >= maxChainDepth) {
+					releaseQueuedChainSlot(entry);
+					if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
+					deps.onLog(
+						'error',
+						`[CUE] Max chain depth (${maxChainDepth}) exceeded - aborting queued run for "${entry.subscriptionName}" to prevent infinite loop`
+					);
+					continue;
+				}
 			}
 			// Re-enforce `max_chain_runs` against the live cap before launch for both
 			// reserved and unreserved queued descendants. A preset downgrade or lower
@@ -2044,6 +2081,16 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		): void | boolean {
 			if (!authorizePluginCueEvent(event, sessionId, subscriptionName)) return false;
 			const settings = deps.getSessionSettings(sessionId);
+			if (!draining && (chainDepth ?? 0) > 0) {
+				const maxChainDepth = getEffectiveMaxChainDepth(settings);
+				if ((chainDepth ?? 0) >= maxChainDepth) {
+					deps.onLog(
+						'error',
+						`[CUE] Max chain depth (${maxChainDepth}) exceeded - aborting to prevent infinite loop`
+					);
+					return false;
+				}
+			}
 			const lane = laneFor(settings, action);
 			const maxConcurrent = laneCap(settings, lane);
 			const maxGlobalConcurrent = getEffectiveGlobalMaxConcurrent(settings);

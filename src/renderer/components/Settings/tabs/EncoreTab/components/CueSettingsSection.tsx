@@ -78,11 +78,16 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 		() => effectivePreset === 'custom' || customBoundaryCount > 0
 	);
 
-	const susFactorEnabled = cueState.cueSettings.susfactor_enabled !== false;
+	const susFactorFailClosedEnforced = cueState.presetState?.requireSusFactorFailClosed === true;
+	const requestedSusFactorEnabled = cueState.cueSettings.susfactor_enabled !== false;
+	const effectiveSusFactorEnabled = susFactorFailClosedEnforced ? true : requestedSusFactorEnabled;
 	const selectedFailMode: CueSusFactorFailMode | 'preset' =
 		cueState.cueSettings.susfactor_fail_mode ?? 'preset';
-	const effectiveFailMode: CueSusFactorFailMode =
+	const requestedFailMode: CueSusFactorFailMode =
 		selectedFailMode === 'preset' ? presetConfig.susfactor_fail_mode_desktop : selectedFailMode;
+	const effectiveFailMode: CueSusFactorFailMode = susFactorFailClosedEnforced
+		? 'closed'
+		: requestedFailMode;
 
 	const boundaryFields: Array<{
 		key: CueBoundaryNumberKey;
@@ -283,26 +288,47 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 							<ToggleSettingRow
 								theme={theme}
 								title="Screen external triggers with SusFactor"
+								ariaLabel="Screen external triggers with SusFactor"
 								description={
-									susFactorEnabled
-										? 'GitHub issue and PR bodies and comments are checked for prompt injection before an agent sees them.'
-										: 'External trigger content is not screened by SusFactor.'
+									susFactorFailClosedEnforced
+										? requestedSusFactorEnabled
+											? 'Enforced by organization policy: external triggers are always screened and this setting cannot be turned off.'
+											: 'Enforced by organization policy: screening stays on even though your saved config disables it.'
+										: effectiveSusFactorEnabled
+											? 'GitHub issue and PR bodies and comments are checked for prompt injection before an agent sees them.'
+											: 'External trigger content is not screened by SusFactor.'
 								}
-								checked={susFactorEnabled}
+								checked={effectiveSusFactorEnabled}
+								disabled={susFactorFailClosedEnforced}
 								onChange={(checked) => cueState.handleSusFactorEnabledChange?.(checked)}
 								clickableRow
 							/>
 
-							{susFactorEnabled && (
+							{effectiveSusFactorEnabled && (
 								<div>
 									<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
 										When SusFactor is unavailable
 									</div>
 									<p className="text-xs opacity-70 mt-0.5 mb-2">
-										Choose what happens if the detector is offline or unconfigured. Currently:{' '}
-										{failModeLabel(effectiveFailMode)}.
+										{susFactorFailClosedEnforced
+											? requestedFailMode !== 'closed'
+												? `Organization policy requires blocking when SusFactor is unavailable. Enforced: ${failModeLabel(effectiveFailMode)} (saved setting: ${failModeLabel(requestedFailMode)}).`
+												: `Organization policy requires blocking when SusFactor is unavailable. Enforced: ${failModeLabel(effectiveFailMode)}.`
+											: `Choose what happens if the detector is offline or unconfigured. Currently: ${failModeLabel(effectiveFailMode)}.`}
 									</p>
-									{effectiveFailMode === 'open' && (
+									{susFactorFailClosedEnforced && (
+										<div
+											className="flex items-start gap-1.5 text-xs mb-2"
+											style={{ color: theme.colors.accent }}
+										>
+											<Lock className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+											<span>
+												Managed policy locks SusFactor to fail closed; this control cannot change
+												runtime execution.
+											</span>
+										</div>
+									)}
+									{!susFactorFailClosedEnforced && effectiveFailMode === 'open' && (
 										<div
 											className="flex items-start gap-1.5 text-xs mb-2"
 											style={{ color: theme.colors.warning }}
@@ -313,9 +339,10 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 									)}
 									<ToggleButtonGroup<CueSusFactorFailMode | 'preset'>
 										options={FAIL_MODE_OPTIONS}
-										value={selectedFailMode}
+										value={susFactorFailClosedEnforced ? 'closed' : selectedFailMode}
 										onChange={(value) => cueState.handleSusFactorFailModeChange?.(value)}
 										theme={theme}
+										disabled={susFactorFailClosedEnforced}
 									/>
 								</div>
 							)}

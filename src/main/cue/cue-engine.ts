@@ -43,7 +43,7 @@ import {
 	type CueSubscription,
 } from './cue-types';
 import { getCueRunLiveOutput } from './cue-executor';
-import { withCueYamlLocks } from './config/cue-yaml-lock';
+import { normalizeCueYamlRootKey, withCueYamlLocks } from './config/cue-yaml-lock';
 import {
 	scanTaskFilesNow,
 	scanTaskFilesNowDetailed,
@@ -146,7 +146,9 @@ import {
 	settleWebhookAsyncScores,
 } from './cue-webhook-server';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
+import { normalizeSettings } from './config/cue-config-normalizer';
 import { validateSettings } from './config/cue-config-validator';
+import { foldPathCase } from '../utils/real-path-containment';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
 import { CueYamlConflictError, guardedCueYamlWriteSync, updateCueYaml } from './cue-yaml-write';
 import { partitionForeignSubscriptions } from '../../shared/cue/foreign-subscriptions';
@@ -689,6 +691,7 @@ export class CueEngine {
 				return { maxCostUsdPerDay, maxTokensPerDay };
 			},
 			getBoundaryPresetConfig,
+			maxChainDepth: MAX_CHAIN_DEPTH,
 			onRunStarted: (info) => {
 				const session = deps.getSessions().find((s) => s.id === info.sessionId);
 				if (session?.projectRoot) {
@@ -2269,16 +2272,22 @@ export class CueEngine {
 				delete globalRecord[key];
 			}
 		}
-		// Dedupe by config root so two sessions sharing the same cue.yaml don't
-		// cause a double-write race. Prefer `configRoot` (config-from-ancestor
-		// case) over the session's own projectRoot.
+		// Dedupe by canonical physical config root (matching `withCueYamlLocks`) so
+		// two sessions reaching the same cue.yaml via real path and symlink do not
+		// plan two conflicting writes against the same file. Prefer `configRoot`
+		// (config-from-ancestor case) over the session's own projectRoot.
+		const canonicalRootKey = (root: string): string => foldPathCase(normalizeCueYamlRootKey(root));
 		const initialStates = this.registry.snapshot();
 		const initialSessions = this.deps.getSessions();
 		const initialProjectRootById = new Map(initialSessions.map((s) => [s.id, s.projectRoot]));
-		const roots = new Set<string>();
+		const rootsByCanonicalKey = new Map<string, string>();
 		for (const [sessionId, state] of initialStates) {
 			const root = state.configRoot ?? initialProjectRootById.get(sessionId);
-			if (root) roots.add(root);
+			if (!root) continue;
+			const key = canonicalRootKey(root);
+			if (!rootsByCanonicalKey.has(key)) {
+				rootsByCanonicalKey.set(key, root);
+			}
 		}
 
 		// A file holding only another install's subscriptions is not this
@@ -2286,14 +2295,24 @@ export class CueEngine {
 		// those subscriptions, and the file must stay byte-for-byte.
 		const writtenRoots: string[] = [];
 		const failedRoots: string[] = [];
-		const targetRoots = [...roots];
+		const targetEntries = [...rootsByCanonicalKey.entries()].map(([canonicalKey, root]) => ({
+			canonicalKey,
+			root,
+		}));
+		const targetRoots = targetEntries.map((entry) => entry.root);
 		if (targetRoots.length > 0) {
 			try {
 				await withCueYamlLocks(targetRoots, () => {
 					// Phase 1: read, partition, merge, apply clearKeys, and validate every
 					// root before writing any file or mutating live state.
-					const plannedWrites: Array<{ root: string; raw: string; dumped: string }> = [];
-					for (const root of targetRoots) {
+					const plannedWrites: Array<{
+						canonicalKey: string;
+						root: string;
+						raw: string;
+						dumped: string;
+						normalizedSettings: CueConfig['settings'];
+					}> = [];
+					for (const { canonicalKey, root } of targetEntries) {
 						try {
 							const file = readCueConfigFile(root);
 							if (!file) continue;
@@ -2320,6 +2339,7 @@ export class CueEngine {
 									`Invalid Cue settings for "${root}": ${validationErrors.join('; ')}`
 								);
 							}
+							const normalizedSettings = normalizeSettings(mergedSettings);
 							parsed.settings = mergedSettings;
 							const dumped = yaml.dump(parsed, {
 								indent: 2,
@@ -2328,7 +2348,13 @@ export class CueEngine {
 								quotingType: "'",
 								forceQuotes: false,
 							});
-							plannedWrites.push({ root, raw: file.raw, dumped });
+							plannedWrites.push({
+								canonicalKey,
+								root,
+								raw: file.raw,
+								dumped,
+								normalizedSettings,
+							});
 						} catch (err) {
 							if (err instanceof CueSettingsValidationError) {
 								throw err;
@@ -2342,8 +2368,8 @@ export class CueEngine {
 					}
 
 					// Phase 2: write all validated YAML files under the cross-process guard
-					// and mirror live settings only for roots whose write succeeded.
-					for (const { root, raw, dumped } of plannedWrites) {
+					// and mirror validated live settings only for roots whose write succeeded.
+					for (const { canonicalKey, root, raw, dumped, normalizedSettings } of plannedWrites) {
 						try {
 							guardedCueYamlWriteSync(root, raw, () => writeCueConfigFile(root, dumped));
 							writtenRoots.push(root);
@@ -2353,10 +2379,8 @@ export class CueEngine {
 							const liveProjectRootById = new Map(liveSessions.map((s) => [s.id, s.projectRoot]));
 							for (const [sessionId, state] of liveStates) {
 								const stateRoot = state.configRoot ?? liveProjectRootById.get(sessionId);
-								if (stateRoot !== root) continue;
-								state.config.settings = { ...state.config.settings, ...globalSettings };
-								const stateSettings = state.config.settings as unknown as Record<string, unknown>;
-								for (const key of keysToClear) delete stateSettings[key];
+								if (!stateRoot || canonicalRootKey(stateRoot) !== canonicalKey) continue;
+								state.config.settings = { ...normalizedSettings };
 							}
 						} catch (err) {
 							failedRoots.push(root);
@@ -2391,6 +2415,14 @@ export class CueEngine {
 		this.runManager.drainAllQueues();
 
 		return { writtenRoots, failedRoots };
+	}
+
+	/**
+	 * Re-evaluate queued runs across all sessions after an external policy or
+	 * host boundary preset change frees capacity (e.g. Strict -> Balanced).
+	 */
+	drainAllQueues(): void {
+		this.runManager.drainAllQueues();
 	}
 
 	/** Returns all sessions with their parsed subscriptions (for graph visualization) */
