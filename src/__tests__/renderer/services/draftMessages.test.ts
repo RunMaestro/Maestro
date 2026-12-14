@@ -271,6 +271,24 @@ describe('sendDraftMessages', () => {
 		expect(liveTab('s1', 'a').inputValue).toBe('/history');
 	});
 
+	it('adds what was typed to up-arrow recall, never the expanded picks', () => {
+		seed(
+			agent(
+				's1',
+				[
+					tab('a', { inputValue: ' fix it ', stagedDesignPicks: [chip] }),
+					tab('b', { inputValue: 'fix it' }),
+					tab('c', { stagedImages: ['data:image/png;base64,A'] }),
+				],
+				{ aiCommandHistory: ['older'] }
+			)
+		);
+
+		sendDraftMessages(['a', 'b', 'c']);
+
+		expect(liveSession('s1').aiCommandHistory).toEqual(['older', 'fix it']);
+	});
+
 	it('unwraps the composer escape for a literal leading !', () => {
 		seed(agent('s1', [tab('a', { inputValue: '\\!important' })]));
 

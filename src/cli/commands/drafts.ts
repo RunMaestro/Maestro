@@ -207,7 +207,8 @@ async function draftsBulk(
 				2
 			)
 		);
-		if (failed.length > 0) process.exit(1);
+		// Not `process.exit`: that can cut a long report short when stdout is a pipe.
+		if (failed.length > 0) process.exitCode = 1;
 		return;
 	}
 	if (!isQuiet()) reportBulk(action, done, missing, failed.length > 0);

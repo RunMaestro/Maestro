@@ -128,7 +128,10 @@ describe('maestro-cli drafts', () => {
 
 	it('reports what was sent when another agent fails, and exits 1', async () => {
 		failingAgents = ['agent-1'];
-		await expectExit(draftsSend([], { all: true, json: true }));
+		await draftsSend([], { all: true, json: true });
+		const { exitCode } = process;
+		process.exitCode = undefined;
+		expect(exitCode).toBe(1);
 
 		const output = JSON.parse(logSpy.mock.calls.at(-1)?.[0] as string);
 		expect(output).toMatchObject({

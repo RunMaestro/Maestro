@@ -373,16 +373,16 @@ export function registerTabCallbacks(
 		}
 
 		const sessionIds = sessionsStore.get<{ id: string }[]>('sessions', []).map((s) => s.id);
-		const windows = new Set([getMainWindow(), ...sessionIds.map(resolveSessionWindow)]);
-		const drafts: NonNullable<DraftCommandResult['drafts']> = [];
-		for (const targetWindow of windows) {
-			const result = await askWindow(targetWindow);
-			if (!result.success) return result;
-			drafts.push(
-				...(result.drafts ?? []).filter((d) => resolveSessionWindow(d.agentId) === targetWindow)
-			);
-		}
-		return { success: true, drafts };
+		const windows = [...new Set([getMainWindow(), ...sessionIds.map(resolveSessionWindow)])];
+		const results = await Promise.all(windows.map(askWindow));
+		const failure = results.find((result) => !result.success);
+		if (failure) return failure;
+		return {
+			success: true,
+			drafts: results.flatMap((result, i) =>
+				(result.drafts ?? []).filter((d) => resolveSessionWindow(d.agentId) === windows[i])
+			),
+		};
 	});
 
 	server.setReorderTabCallback(async (sessionId: string, fromIndex: number, toIndex: number) => {

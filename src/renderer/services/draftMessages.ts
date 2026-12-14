@@ -30,6 +30,7 @@ import type {
 	DraftMessageSummary,
 } from '../../shared/draftCommands';
 import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
+import { hasPendingRetry } from '../stores/retryStore';
 import { useComposerInputStore } from '../stores/composerInputStore';
 import { clearLiveDraft, setLiveDraft } from '../utils/liveDraftStore';
 import { getDraftText, getTabDisplayName, hasActiveWizard, hasDraft } from '../utils/tabHelpers';
@@ -90,7 +91,10 @@ function toDraftSummary(session: Session, tab: AITab): DraftMessageSummary {
 		imageCount: tab.stagedImages?.length ?? 0,
 		designPickCount: tab.stagedDesignPicks?.length ?? 0,
 		waits:
-			session.state === 'busy' || tab.state === 'busy' || (session.executionQueue?.length ?? 0) > 0,
+			session.state === 'busy' ||
+			tab.state === 'busy' ||
+			(session.executionQueue?.length ?? 0) > 0 ||
+			hasPendingRetry(session.id, tab.id),
 	};
 }
 
@@ -185,6 +189,15 @@ function buildDraftQueueItem(session: Session, tab: AITab): QueuedItem {
 	return buildQueuedMessageItem({ session, tab, text: typedText, images: stagedImages });
 }
 
+/** Up-arrow recall with `texts` added, by the composer's rules: trimmed, no blanks, no immediate repeat. */
+function withRecall(history: readonly string[] | undefined, texts: readonly string[]): string[] {
+	const next = [...(history ?? [])];
+	for (const text of texts.map((t) => t.trim())) {
+		if (text && next[next.length - 1] !== text) next.push(text);
+	}
+	return next.slice(-50);
+}
+
 /**
  * Resolve tab ids to live drafts, reading the store at action time rather than
  * from whatever snapshot the caller rendered. `sessionId` scopes the lookup.
@@ -214,6 +227,7 @@ export function sendDraftMessages(
 ): DraftActionOutcome {
 	const { found, missing } = resolveDrafts(tabIds, sessionId);
 	const itemsBySession = new Map<string, QueuedItem[]>();
+	const typedBySession = new Map<string, string[]>();
 	const commandTabIds = new Set<string>();
 	for (const { session, tab } of found) {
 		const items = itemsBySession.get(session.id) ?? [];
@@ -221,11 +235,16 @@ export function sendDraftMessages(
 		if (item.type === 'command') commandTabIds.add(tab.id);
 		items.push(item);
 		itemsBySession.set(session.id, items);
+		typedBySession.set(session.id, [
+			...(typedBySession.get(session.id) ?? []),
+			draftMessageText(tab),
+		]);
 	}
 	for (const [id, items] of itemsBySession) {
 		updateSessionWith(id, (s) => ({
 			...s,
 			executionQueue: [...(s.executionQueue ?? []), ...items],
+			aiCommandHistory: withRecall(s.aiCommandHistory, typedBySession.get(id) ?? []),
 		}));
 	}
 	const drafts = found.map(({ session, tab }) => toDraftSummary(session, tab));

@@ -383,7 +383,9 @@ export function ExecutionQueueBrowser({
 					onScopeChange={setViewMode}
 					currentCount={currentSessionItems}
 					globalCount={totalQueuedItems}
-					cycleShortcutEnabled={!editing}
+					cycleShortcutEnabled={
+						!actionMenuOpen && !editing && !forceSendConfirm && !showForcedParallelRequired
+					}
 				/>
 
 				{/* Queue List */}
