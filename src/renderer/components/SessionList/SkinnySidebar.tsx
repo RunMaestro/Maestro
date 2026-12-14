@@ -4,11 +4,8 @@ import { getStatusColor } from '../../utils/theme';
 import { hasNoClaudeProviderSession } from '../SessionItem';
 import { SessionTooltipContent } from './SessionTooltipContent';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
-import {
-	sessionNeedsAttention,
-	outageIdsFromSignature,
-	type AttentionContext,
-} from '../../utils/sessionAttention';
+import { outageIdsFromSignature } from '../../utils/sessionAttention';
+import { passesUnreadFilter } from '../../utils/sidebarMembership';
 import { CornerDot } from '../ui/CornerDot';
 import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
 import { useConsultedSessionIds } from '../../stores/crossAgentInFlightStore';
@@ -40,7 +37,11 @@ interface SkinnySidebarProps {
 	stuckOutageSignature: string;
 	/** Draw each agent as a two-letter badge instead of a bare status dot. */
 	showInitials: boolean;
+	/** Every parent's worktree children, including those folded out of `sortedSessions`. */
+	worktreeChildrenByParentId?: ReadonlyMap<string, Session[]>;
 }
+
+const NO_CHILDREN: ReadonlyMap<string, Session[]> = new Map();
 
 export const SkinnySidebar = memo(function SkinnySidebar({
 	theme,
@@ -56,22 +57,36 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 	showUnreadAgentsOnly,
 	stuckOutageSignature,
 	showInitials,
+	worktreeChildrenByParentId = NO_CHILDREN,
 }: SkinnySidebarProps) {
 	const consultedSessionIds = useConsultedSessionIds();
-	const attentionCtx: AttentionContext = {
-		batchSessionIds: new Set(activeBatchSessionIds),
-		stuckOutageIds: outageIdsFromSignature(stuckOutageSignature),
-	};
+	// `sortedSessions` leaves out the children of a folded parent. The unread filter
+	// unfolds every parent, so it has to see those children too.
+	const allSessions = useMemo(
+		() =>
+			sortedSessions.flatMap((s) =>
+				s.worktreesExpanded === false ? [s, ...(worktreeChildrenByParentId.get(s.id) ?? [])] : [s]
+			),
+		[sortedSessions, worktreeChildrenByParentId]
+	);
+	const batchSessionIds = new Set(activeBatchSessionIds);
+	const stuckOutageIds = outageIdsFromSignature(stuckOutageSignature);
 	const visibleSessions = showUnreadAgentsOnly
-		? sortedSessions.filter(
-				(s) => s.id === activeSessionId || sessionNeedsAttention(s, attentionCtx)
+		? allSessions.filter((s) =>
+				passesUnreadFilter(s, {
+					showUnreadAgentsOnly,
+					activeSessionId,
+					worktreeChildren: worktreeChildrenByParentId.get(s.id),
+					batchSessionIds,
+					stuckOutageIds,
+				})
 			)
 		: sortedSessions;
 	// Labels come from the WHOLE list, not the filtered one, so toggling the
 	// unread filter cannot rename an agent the user has already learned.
 	const initialsById = useMemo(
-		() => (showInitials ? buildAgentInitials(sortedSessions) : null),
-		[showInitials, sortedSessions]
+		() => (showInitials ? buildAgentInitials(allSessions) : null),
+		[showInitials, allSessions]
 	);
 
 	return (

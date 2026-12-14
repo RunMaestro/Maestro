@@ -39,6 +39,7 @@ import {
 	focusAiTabInSession,
 	groupFocusFields,
 } from '../../utils/tabHelpers';
+import { useStuckTabSignature } from '../../stores/retryStore';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
 import { useModalStore } from '../../stores/modalStore';
 import { useSshRemoteName } from '../../hooks/mainPanel/useSshRemoteName';
@@ -950,9 +951,12 @@ export const MainPanel = React.memo(
 		// Group ids that survive the unread filter (any collapsed member is unread), so
 		// the TabBar can gate group chips the same way it gates AI tabs. Only computed
 		// while the filter is active (undefined otherwise -> all groups shown).
+		const stuckTabSignature = useStuckTabSignature(activeSession?.id ?? '');
+		const showStarredInUnreadFilter = useSettingsStore((s) => s.showStarredInUnreadFilter);
 		const unreadGroupIds = useMemo(
 			() => (showUnreadOnly && activeSession ? computeUnreadGroupIds(activeSession) : undefined),
-			[showUnreadOnly, activeSession]
+			// computeUnreadGroupIds reads the last two from their stores.
+			[showUnreadOnly, activeSession, stuckTabSignature, showStarredInUnreadFilter]
 		);
 
 		// Ids of AI tabs with queued execution items, so the TabBar keeps them visible under

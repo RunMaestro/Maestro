@@ -45,6 +45,8 @@ if (allSettings['mySetting'] !== undefined) patch.mySetting = allSettings['mySet
 
 Skipping step 3 is the classic "setting resets on restart" bug. Full checklist, including metadata and `defaults.ts`: [[CLAUDE-SETTINGS.md]] §9.
 
+**A setting that changes what is shown gets ONE predicate.** Write the rule as one exported function, then make every surface that draws, counts, or navigates those items call it: the Left Bar, the collapsed rail, the tab strip, arrow keys, `Cmd+[` / `Cmd+]`, jump slots, and whatever picks the next item on close or snooze. Never repeat the condition at a call site. "Show starred tabs when filtering by unread" shipped obeyed by the tab strip and ignored by the Left Bar because each surface had its own copy. Pair the predicate with a parity test that compares the surfaces; `src/__tests__/renderer/unreadFilterParity.test.tsx` is the reference.
+
 **MANDATORY: Register the setting with Settings Search.** Every user-facing setting must be findable from the Settings modal search bar (Cmd+F). Two steps, both required:
 
 1. Wrap the rendered control in `<div data-setting-id="<tab>-<slug>">…</div>` inside its section component, and register the section in the tab's `sections.tsx` (e.g., `src/renderer/components/Settings/tabs/GeneralTab/sections.tsx`) with the id in its `settingIds`. The id must be unique and kebab-case. See [[CLAUDE-SETTINGS.md]] §9.

@@ -2511,6 +2511,7 @@ function SessionListInner(props: SessionListProps) {
 					showUnreadAgentsOnly={showUnreadAgentsOnly}
 					stuckOutageSignature={stuckOutageSignature}
 					showInitials={showLeftPanelCollapsedInitials}
+					worktreeChildrenByParentId={sortedWorktreeChildrenByParentId}
 				/>
 			)}
 

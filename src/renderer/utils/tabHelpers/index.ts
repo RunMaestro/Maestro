@@ -38,6 +38,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { isWindowsPlatform } from '../platformUtils';
 import { DEFAULT_BROWSER_TAB_URL, getBrowserTabTitle } from '../browserTabPersistence';
 import { getLiveDraft } from '../liveDraftStore';
+import { getStuckTabIds } from '../stuckTabs';
 import { codifyQueuedTurnSettings } from '../providerTabSessions';
 import {
 	aiTabFocusFields,
@@ -654,13 +655,10 @@ export function flattenWizardIntoTab(tab: AITab, options?: { summary?: LogEntry 
 
 /**
  * Filter a unified tab order down to the refs that TabBar actually displays when the
- * "unread only" tab filter is active. Matches TabBar.tsx's displayedUnifiedTabs logic so
+ * "unread only" tab filter is active. Applies the same two predicates TabBar.tsx does, so
  * keyboard jump shortcuts (Cmd+1..9, Cmd+0) stay aligned with the rendered tab strip.
  *
- * AI tabs pass if they're unread, busy, the active AI tab (in AI mode), have a draft, or
- * are starred (when that setting is on). File, browser and terminal tabs have no unread
- * semantics, so each kind passes only when its opt-in setting is enabled OR when it's the
- * currently active tab of that kind (the active tab is never hidden).
+ * See {@link aiTabPassesUnreadFilter} and {@link nonAiTabPassesUnreadFilter} for the rules.
  *
  * @param session - The Maestro session supplying activeTabId / inputMode / aiTabs
  * @param order   - Unified tab order to filter (typically getRepairedUnifiedTabOrder(session))
@@ -672,25 +670,24 @@ export function filterUnifiedTabOrderForUnread(
 ): UnifiedTabRef[] {
 	const settings = useSettingsStore.getState();
 	const showStarred = settings.showStarredInUnreadFilter;
-	const showFilePreviews = settings.showFilePreviewsInUnreadFilter;
-	const showTerminalTabs = settings.showTerminalTabsInUnreadFilter;
-	const showBrowserTabs = settings.showBrowserTabsInUnreadFilter;
 	const inputMode = session.inputMode ?? 'ai';
 	const activeTabId = session.activeTabId ?? null;
-	const activeFileTabId = session.activeFileTabId ?? null;
 	const queuedTabIds = computeQueuedTabIds(session.executionQueue);
-	const activeBrowserTabId = session.activeBrowserTabId ?? null;
-	const activeTerminalTabId = session.activeTerminalTabId ?? null;
+	const stuckTabIds = getStuckTabIds(session.id);
 
 	return order.filter((ref) => {
 		if (ref.type === 'ai') {
 			const tab = session.aiTabs.find((t) => t.id === ref.id);
 			if (!tab) return false;
-			return aiTabPassesUnreadFilter(tab, inputMode, activeTabId, showStarred, queuedTabIds);
+			return aiTabPassesUnreadFilter(
+				tab,
+				inputMode,
+				activeTabId,
+				showStarred,
+				queuedTabIds,
+				stuckTabIds
+			);
 		}
-		// The active tab of each non-AI kind is always visible so the user never loses
-		// sight of what they're looking at, even when that kind's filter is off.
-		if (ref.type === 'file') return showFilePreviews || ref.id === activeFileTabId;
 		// A group is shown iff ANY of its member tabs passes the unread filter (the
 		// group chip stands in for its collapsed members, so it inherits their unread
 		// state). Otherwise the whole group hides, like any other filtered-out tab.
@@ -698,16 +695,45 @@ export function filterUnifiedTabOrderForUnread(
 			const group = session.tabGroups?.find((g) => g.id === ref.id);
 			return group ? groupHasUnreadTabs(session, group) : false;
 		}
-		if (ref.type === 'browser') return showBrowserTabs || ref.id === activeBrowserTabId;
-		return showTerminalTabs || ref.id === activeTerminalTabId;
+		return nonAiTabPassesUnreadFilter(ref.type, ref.id, session, settings);
 	});
+}
+
+/**
+ * Shared predicate: does this file, browser or terminal tab pass the "unread"
+ * filter? They have no unread state, so each kind passes only when its opt-in
+ * setting is on, or when it is the active tab of its kind (never hide what the
+ * user is looking at). TabBar and the keyboard filter both ask here.
+ */
+export function nonAiTabPassesUnreadFilter(
+	kind: 'file' | 'browser' | 'terminal',
+	tabId: string,
+	active: {
+		activeFileTabId?: string | null;
+		activeBrowserTabId?: string | null;
+		activeTerminalTabId?: string | null;
+	},
+	settings: {
+		showFilePreviewsInUnreadFilter: boolean;
+		showBrowserTabsInUnreadFilter: boolean;
+		showTerminalTabsInUnreadFilter: boolean;
+	}
+): boolean {
+	switch (kind) {
+		case 'file':
+			return settings.showFilePreviewsInUnreadFilter || tabId === active.activeFileTabId;
+		case 'browser':
+			return settings.showBrowserTabsInUnreadFilter || tabId === active.activeBrowserTabId;
+		case 'terminal':
+			return settings.showTerminalTabsInUnreadFilter || tabId === active.activeTerminalTabId;
+	}
 }
 
 /**
  * Shared predicate: does this AI tab pass the "unread" filter? An AI tab is kept
  * when it has unread messages, is busy (thinking), is the active tab in AI mode,
- * holds an unsent draft, has pending queued work, or (when the setting is on) is
- * starred. Centralized so the TabBar display filter, navigation filter, and
+ * holds an unsent draft, has pending queued work, is stuck retrying a provider
+ * outage, or (when the setting is on) is starred. Centralized so the TabBar display filter, navigation filter, and
  * group-unread rollup can never drift.
  */
 export function aiTabPassesUnreadFilter(
@@ -715,7 +741,8 @@ export function aiTabPassesUnreadFilter(
 	inputMode: 'ai' | 'terminal' | undefined,
 	activeTabId: string | null,
 	showStarred: boolean,
-	queuedTabIds?: Set<string>
+	queuedTabIds?: ReadonlySet<string>,
+	stuckTabIds?: ReadonlySet<string>
 ): boolean {
 	return (
 		tab.hasUnread ||
@@ -723,7 +750,8 @@ export function aiTabPassesUnreadFilter(
 		(inputMode === 'ai' && tab.id === activeTabId) ||
 		hasDraft(tab) ||
 		(showStarred && !!tab.starred) ||
-		(queuedTabIds?.has(tab.id) ?? false)
+		(queuedTabIds?.has(tab.id) ?? false) ||
+		(stuckTabIds?.has(tab.id) ?? false)
 	);
 }
 
@@ -740,10 +768,14 @@ export function groupHasUnreadTabs(session: Session, group: TabGroup): boolean {
 	const inputMode = session.inputMode ?? 'ai';
 	const activeTabId = session.activeTabId ?? null;
 	const queuedTabIds = computeQueuedTabIds(session.executionQueue);
+	const stuckTabIds = getStuckTabIds(session.id);
 	for (const ref of collectGroupLeafRefs(group)) {
 		if (ref.type !== 'ai') continue;
 		const tab = session.aiTabs.find((t) => t.id === ref.id);
-		if (tab && aiTabPassesUnreadFilter(tab, inputMode, activeTabId, showStarred, queuedTabIds))
+		if (
+			tab &&
+			aiTabPassesUnreadFilter(tab, inputMode, activeTabId, showStarred, queuedTabIds, stuckTabIds)
+		)
 			return true;
 	}
 	return false;
@@ -808,13 +840,11 @@ export function getNavigableTabs(session: Session, showUnreadOnly = false): AITa
 	if (showUnreadOnly) {
 		const showStarred = useSettingsStore.getState().showStarredInUnreadFilter;
 		const queuedTabIds = computeQueuedTabIds(session.executionQueue);
-		return visible.filter(
-			(tab) =>
-				tab.hasUnread ||
-				tab.state === 'busy' ||
-				hasDraft(tab) ||
-				(showStarred && tab.starred) ||
-				queuedTabIds.has(tab.id)
+		const stuckTabIds = getStuckTabIds(session.id);
+		// No active tab passed: this list is where to go NEXT, so being active is
+		// not a reason to be in it.
+		return visible.filter((tab) =>
+			aiTabPassesUnreadFilter(tab, undefined, null, showStarred, queuedTabIds, stuckTabIds)
 		);
 	}
 

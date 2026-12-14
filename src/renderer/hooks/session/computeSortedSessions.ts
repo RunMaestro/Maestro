@@ -1,9 +1,8 @@
 import type { Session, Group } from '../../types';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
-import {
-	sessionOrChildrenNeedAttention,
-	type AttentionContext,
-} from '../../utils/sessionAttention';
+import type { AttentionContext } from '../../utils/sessionAttention';
+import { passesUnreadFilter } from '../../utils/sidebarMembership';
+import { sidebarWorktreesExpanded } from '../../utils/sidebarRowOrder';
 
 /**
  * Inputs for {@link computeSortedSessions}. Pure - safe to call from a Zustand
@@ -45,7 +44,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		sessions,
 		groups,
 		bookmarksCollapsed,
-		showUnreadAgentsOnly,
+		showUnreadAgentsOnly = false,
 		activeSessionId,
 		activeBatchSessionIds,
 		stuckOutageSessionIds,
@@ -108,7 +107,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		if (session.parentSessionId) return;
 		navSessions.push(session);
 		navIndexMap.set(`${keyPrefix}:${session.id}`, idx++);
-		if (session.worktreesExpanded !== false) {
+		if (sidebarWorktreesExpanded(session, showUnreadAgentsOnly)) {
 			const children = worktreeChildrenByParent.get(session.id);
 			if (children) {
 				for (const child of children) {
@@ -143,31 +142,27 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		addWithWorktrees(session, 'ungrouped');
 	}
 
-	const passesUnreadFilter = (session: Session): boolean => {
-		if (!showUnreadAgentsOnly) return true;
-		const isActiveOrParentOfActive =
-			session.id === activeSessionId ||
-			worktreeChildrenByParent.get(session.id)?.some((child) => child.id === activeSessionId) ||
-			false;
-		if (isActiveOrParentOfActive) return true;
-		return sessionOrChildrenNeedAttention(
-			session,
-			worktreeChildrenByParent.get(session.id),
-			attentionCtx
-		);
-	};
+	const isDrawn = (session: Session): boolean =>
+		passesUnreadFilter(session, {
+			showUnreadAgentsOnly,
+			activeSessionId,
+			worktreeChildren: worktreeChildrenByParent.get(session.id),
+			batchSessionIds: attentionCtx.batchSessionIds,
+			stuckOutageIds: attentionCtx.stuckOutageIds,
+		});
 
 	const visibleSessions: Session[] = [];
-	if (!bookmarksCollapsed) {
+	// The unread filter hides the Bookmarks section, so it takes no jump slots.
+	if (!bookmarksCollapsed && !showUnreadAgentsOnly) {
 		const bookmarkedSessions = sessions
-			.filter((s) => s.bookmarked && !s.parentSessionId && passesUnreadFilter(s))
+			.filter((s) => s.bookmarked && !s.parentSessionId)
 			.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 		visibleSessions.push(...bookmarkedSessions);
 	}
 
 	const groupAndUngrouped = sortedSessions.filter((session) => {
 		if (session.parentSessionId) return false;
-		if (!passesUnreadFilter(session)) return false;
+		if (!isDrawn(session)) return false;
 		if (!session.groupId) return true;
 		const group = groupsById.get(session.groupId);
 		return group && !group.collapsed;

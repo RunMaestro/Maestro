@@ -230,6 +230,25 @@ describe('SkinnySidebar', () => {
 		expect(container.querySelectorAll('[aria-label^="Switch to "]').length).toBe(1);
 	});
 
+	it('keeps a folded parent and its busy worktree child under the unread filter', () => {
+		// The Left Bar unfolds every parent while the filter is on. A folded parent's
+		// children are missing from sortedSessions, so the rail used to hide both.
+		const parent = createMockSession({ id: 'parent', worktreesExpanded: false });
+		const busy = createMockSession({ id: 'busy', parentSessionId: 'parent', state: 'busy' });
+		const idle = createMockSession({ id: 'idle', parentSessionId: 'parent' });
+		const props = createProps({
+			sortedSessions: [parent],
+			activeSessionId: 'other',
+			worktreeChildrenByParentId: new Map([['parent', [busy, idle]]]),
+		});
+		const { container, rerender } = render(<SkinnySidebar {...props} showUnreadAgentsOnly />);
+		const rows = () => container.querySelectorAll('[aria-label^="Switch to "]').length;
+
+		expect(rows()).toBe(2);
+		rerender(<SkinnySidebar {...props} showUnreadAgentsOnly={false} />);
+		expect(rows()).toBe(1);
+	});
+
 	it('hides idle agents under the unread filter', () => {
 		const idle1 = createMockSession({ id: 'idle-1' });
 		const idle2 = createMockSession({ id: 'idle-2' });

@@ -530,8 +530,7 @@ export const useTabStore = create<TabStore>()((set) => ({
 	closeTab: (tabId, options?) => {
 		const session = getActiveSession();
 		if (!session) return null;
-		const showUnreadOnly = false; // Caller can pass showUnreadOnly via closeTab options if needed
-		const result = closeTabHelper(session, tabId, showUnreadOnly, options);
+		const result = closeTabHelper(session, tabId, undefined, options);
 		if (!result) return null;
 		updateActiveSession(result.session);
 		return result;
