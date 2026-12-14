@@ -88,16 +88,18 @@ export interface TranscriptDerivationResult {
 	childrenByParentId: Map<string, LogEntry[]>;
 }
 
+interface TranscriptEntrySnapshot {
+	ref: LogEntry;
+	id: string;
+	textLen: number;
+	timestamp: number;
+	toolStatus: string;
+	delivered: boolean | undefined;
+}
+
 interface TranscriptDerivationLruEntry {
 	logsRef: LogEntry[];
-	logsLength: number;
-	firstLogRef: LogEntry | undefined;
-	firstLogId: string;
-	lastLogRef: LogEntry | undefined;
-	lastLogId: string;
-	lastLogTextLen: number;
-	lastLogTimestamp: number;
-	lastLogToolStatus: string;
+	entrySnapshots: TranscriptEntrySnapshot[];
 	toolsVisible: boolean;
 	result: TranscriptDerivationResult;
 	collapseCache: CollapseAiLogsCache;
@@ -117,10 +119,37 @@ const transcriptDerivationLru = new Map<string, TranscriptDerivationLruEntry>();
 let transcriptDerivationHits = 0;
 let transcriptDerivationMisses = 0;
 
-function logsAreShallowEqual(a: LogEntry[], b: LogEntry[]): boolean {
-	if (a.length !== b.length) return false;
-	for (let i = 1; i < a.length - 1; i++) {
-		if (a[i] !== b[i]) return false;
+function snapshotTranscriptEntries(logs: LogEntry[]): TranscriptEntrySnapshot[] {
+	const snapshots = new Array<TranscriptEntrySnapshot>(logs.length);
+	for (let i = 0; i < logs.length; i++) {
+		const entry = logs[i];
+		snapshots[i] = {
+			ref: entry,
+			id: entry.id,
+			textLen: entry.text.length,
+			timestamp: entry.timestamp,
+			toolStatus: entry.metadata?.toolState?.status ?? '',
+			delivered: entry.delivered,
+		};
+	}
+	return snapshots;
+}
+
+function entriesMatchSnapshots(logs: LogEntry[], snapshots: TranscriptEntrySnapshot[]): boolean {
+	if (logs.length !== snapshots.length) return false;
+	for (let i = 0; i < logs.length; i++) {
+		const entry = logs[i];
+		const snap = snapshots[i];
+		if (
+			entry !== snap.ref ||
+			entry.id !== snap.id ||
+			entry.text.length !== snap.textLen ||
+			entry.timestamp !== snap.timestamp ||
+			(entry.metadata?.toolState?.status ?? '') !== snap.toolStatus ||
+			entry.delivered !== snap.delivered
+		) {
+			return false;
+		}
 	}
 	return true;
 }
@@ -156,29 +185,9 @@ export function resolveTranscriptDerivation(
 		return EMPTY_TRANSCRIPT_DERIVATION;
 	}
 
-	const firstLog = effectiveLogs[0];
-	const lastLog = effectiveLogs[len - 1];
-	const firstLogId = firstLog.id;
-	const lastLogId = lastLog.id;
-	const lastLogTextLen = lastLog.text.length;
-	const lastLogTimestamp = lastLog.timestamp;
-	const lastLogToolStatus = lastLog.metadata?.toolState?.status ?? '';
-
 	const existing = transcriptDerivationLru.get(lruKey);
-	const tailAndHeadMatch =
-		existing !== undefined &&
-		existing.logsLength === len &&
-		existing.firstLogRef === firstLog &&
-		existing.lastLogRef === lastLog &&
-		existing.firstLogId === firstLogId &&
-		existing.lastLogId === lastLogId &&
-		existing.lastLogTextLen === lastLogTextLen &&
-		existing.lastLogTimestamp === lastLogTimestamp &&
-		existing.lastLogToolStatus === lastLogToolStatus;
-
 	const logsUnchanged =
-		tailAndHeadMatch &&
-		(effectiveLogs === existing.logsRef || logsAreShallowEqual(effectiveLogs, existing.logsRef));
+		existing !== undefined && entriesMatchSnapshots(effectiveLogs, existing.entrySnapshots);
 
 	if (logsUnchanged && existing.toolsVisible === toolsVisible) {
 		transcriptDerivationHits++;
@@ -233,14 +242,9 @@ export function resolveTranscriptDerivation(
 
 	const entry: TranscriptDerivationLruEntry = {
 		logsRef: effectiveLogs,
-		logsLength: len,
-		firstLogRef: firstLog,
-		firstLogId,
-		lastLogRef: lastLog,
-		lastLogId,
-		lastLogTextLen,
-		lastLogTimestamp,
-		lastLogToolStatus,
+		entrySnapshots: logsUnchanged
+			? existing.entrySnapshots
+			: snapshotTranscriptEntries(effectiveLogs),
 		toolsVisible,
 		result,
 		collapseCache,

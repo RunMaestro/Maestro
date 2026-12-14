@@ -247,6 +247,9 @@ describe('registerResponseCompression (UF-7)', () => {
 		app.get('/tok/auth/login', async (_req, reply) => {
 			return reply.type('text/html; charset=utf-8').send(bigHtml);
 		});
+		app.get('/tok/login', async (_req, reply) => {
+			return reply.type('text/html; charset=utf-8').send(bigHtml);
+		});
 		app.get('/tok/api/error', async (_req, reply) => {
 			return reply.code(500).send({ error: 'boom', detail: 'x'.repeat(2000) });
 		});
@@ -289,6 +292,13 @@ describe('registerResponseCompression (UF-7)', () => {
 			});
 			expect(authRes.statusCode).toBe(200);
 			expect(authRes.headers['content-encoding']).toBeUndefined();
+
+			const loginPageRes = await app.inject({
+				url: '/tok/login',
+				headers: { 'accept-encoding': 'br, gzip' },
+			});
+			expect(loginPageRes.statusCode).toBe(200);
+			expect(loginPageRes.headers['content-encoding']).toBeUndefined();
 
 			const errRes = await app.inject({
 				url: '/tok/api/error',

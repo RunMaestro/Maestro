@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { sameCurrentTurnCursor } from '../../../shared/currentTurn';
 import { getPendingQuestionsSnapshot } from '../../permission-relay/registry';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
@@ -40,7 +40,9 @@ export function registerSessionCallbacks(
 
 	// Track store revisions + cached (sessionId, tabId) pairs so `/api/sessions`
 	// can validate `If-None-Match` and return `304 Not Modified` without rebuilding
-	// or hashing the full session list on every poll.
+	// or hashing the full session list on every poll. Mix a per-process random
+	// epoch so persistent-token clients never receive a stale 304 across restarts.
+	const revisionEpoch = randomBytes(4).toString('hex');
 	let storeRevision = 1;
 	let cachedTabPairs: Array<[string, string]> | null = null;
 	const unsubscribers: Array<() => void> = [];
@@ -107,7 +109,7 @@ export function registerSessionCallbacks(
 					}
 				}
 				if (cliFp === '0' && !procIds && !retryIds) {
-					return `s${storeRevision}-h${headlessRev}-d0`;
+					return `${revisionEpoch}-s${storeRevision}-h${headlessRev}-d0`;
 				}
 				const procPart = procIds ? procIds.sort().join(',') : '';
 				const retryPart = retryIds ? retryIds.join(',') : '';
@@ -115,7 +117,7 @@ export function registerSessionCallbacks(
 					.update(`${cliFp}|${procPart}|${retryPart}`)
 					.digest('base64url')
 					.slice(0, 12);
-				return `s${storeRevision}-h${headlessRev}-d${digest}`;
+				return `${revisionEpoch}-s${storeRevision}-h${headlessRev}-d${digest}`;
 			},
 			() => {
 				for (const unsub of unsubscribers.splice(0)) {

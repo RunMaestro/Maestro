@@ -1,6 +1,6 @@
 import type { ConfirmQueueItem, ReleaseQueueItem } from './stores/queue-item-receipt';
-import { createReadStream, existsSync } from 'fs';
-import { readFile, stat } from 'fs/promises';
+import { existsSync } from 'fs';
+import { open as openFile, readFile, stat } from 'fs/promises';
 import { Readable } from 'stream';
 import {
 	app,
@@ -219,6 +219,9 @@ async function createFileProtocolResponse(
 	headers: Record<string, string>,
 	signal?: AbortSignal
 ): Promise<Response> {
+	if (signal?.aborted) {
+		return new Response(null, { status: 499, statusText: 'Client Closed Request' });
+	}
 	const fileStat = await stat(filePath);
 	if (!fileStat.isFile()) {
 		const err = Object.assign(
@@ -228,28 +231,48 @@ async function createFileProtocolResponse(
 		throw err;
 	}
 	if (fileStat.size > PROTOCOL_STREAM_THRESHOLD_BYTES) {
-		const nodeStream = createReadStream(filePath, {
+		// Open the file descriptor first so ENOENT / EACCES / EISDIR errors propagate
+		// synchronously into the caller's catch block (404/error mapping) before we
+		// construct the 200 Response, and stat the live fd for an exact content-length.
+		const fh = await openFile(filePath, 'r');
+		let fdSize = fileStat.size;
+		try {
+			if (signal?.aborted) {
+				await fh.close();
+				return new Response(null, { status: 499, statusText: 'Client Closed Request' });
+			}
+			const fdStat = await fh.stat();
+			if (!fdStat.isFile()) {
+				const err = Object.assign(
+					new Error(`EISDIR: illegal operation on a directory, read '${filePath}'`),
+					{ code: 'EISDIR' }
+				);
+				throw err;
+			}
+			fdSize = fdStat.size;
+		} catch (openErr) {
+			await fh.close().catch(() => {});
+			throw openErr;
+		}
+		const nodeStream = fh.createReadStream({
 			highWaterMark: PROTOCOL_STREAM_HIGH_WATER_MARK,
+			autoClose: true,
 		});
 		if (signal) {
-			if (signal.aborted) {
+			const onAbort = () => {
 				nodeStream.destroy();
-			} else {
-				const onAbort = () => {
-					nodeStream.destroy();
-				};
-				signal.addEventListener('abort', onAbort, { once: true });
-				nodeStream.once('close', () => {
-					signal.removeEventListener('abort', onAbort);
-				});
-			}
+			};
+			signal.addEventListener('abort', onAbort, { once: true });
+			nodeStream.once('close', () => {
+				signal.removeEventListener('abort', onAbort);
+			});
 		}
 		const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
 		return new Response(webStream, {
 			status: 200,
 			headers: {
 				...headers,
-				'content-length': String(fileStat.size),
+				'content-length': String(fdSize),
 			},
 		});
 	}

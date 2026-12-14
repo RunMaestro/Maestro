@@ -321,10 +321,46 @@ async function statEntrySignature(target: string): Promise<string | null> {
 	return `${st.mtimeMs}${ctimePart}:${st.size}`;
 }
 
+const MAX_REF_SUBDIR_DEPTH = 6;
+
+async function statRefTreeSignature(rootDir: string, depth = 0): Promise<string> {
+	const rootSig = await statEntrySignature(rootDir);
+	if (rootSig === null) return '-';
+	if (depth >= MAX_REF_SUBDIR_DEPTH) return rootSig;
+	let entries: unknown;
+	try {
+		entries = await fs.readdir(rootDir, { withFileTypes: true });
+	} catch {
+		return rootSig;
+	}
+	if (!Array.isArray(entries)) return rootSig;
+	const subdirs: string[] = [];
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i] as { name?: unknown; isDirectory?: () => boolean } | null;
+		if (
+			entry &&
+			typeof entry.name === 'string' &&
+			typeof entry.isDirectory === 'function' &&
+			entry.isDirectory()
+		) {
+			subdirs.push(entry.name);
+		}
+	}
+	if (subdirs.length === 0) return rootSig;
+	subdirs.sort();
+	const childSigs = await Promise.all(
+		subdirs.map(
+			async (name) => `${name}=${await statRefTreeSignature(path.join(rootDir, name), depth + 1)}`
+		)
+	);
+	return `${rootSig}(${childSigs.join(',')})`;
+}
+
 /**
  * Fast parallel `stat` signature across `HEAD`, `FETCH_HEAD`, `packed-refs`,
- * `refs/heads`, `refs/tags`, and `refs/remotes` (covering both `gitDir` and
- * `commonDir` for linked worktrees).
+ * and the `refs/heads`, `refs/tags`, and `refs/remotes` directory trees
+ * (including nested namespaces like `refs/heads/feature/*`, covering both
+ * `gitDir` and `commonDir` for linked worktrees).
  *
  * Returns `null` when `cwd` is not a local git worktree or no metadata can be
  * stat'd, signaling callers to bypass cross-call ref caching.
@@ -335,26 +371,40 @@ export async function statLocalGitRefsSignature(cwd: string): Promise<string | n
 		return null;
 	}
 
-	const targets: string[] = [path.join(info.gitDir, 'HEAD'), path.join(info.gitDir, 'FETCH_HEAD')];
+	const fileTargets: string[] = [
+		path.join(info.gitDir, 'HEAD'),
+		path.join(info.gitDir, 'FETCH_HEAD'),
+	];
 	if (info.commonDir !== info.gitDir) {
-		targets.push(path.join(info.commonDir, 'HEAD'));
+		fileTargets.push(path.join(info.commonDir, 'HEAD'));
 	}
-	targets.push(
-		path.join(info.commonDir, 'packed-refs'),
+	fileTargets.push(path.join(info.commonDir, 'packed-refs'));
+
+	const refRoots = [
 		path.join(info.commonDir, 'refs', 'heads'),
 		path.join(info.commonDir, 'refs', 'tags'),
-		path.join(info.commonDir, 'refs', 'remotes')
-	);
+		path.join(info.commonDir, 'refs', 'remotes'),
+	];
 
-	const results = await Promise.all(targets.map(statEntrySignature));
+	const [fileResults, refResults] = await Promise.all([
+		Promise.all(fileTargets.map(statEntrySignature)),
+		Promise.all(refRoots.map((root) => statRefTreeSignature(root))),
+	]);
+
 	let foundAny = false;
-	const parts = results.map((sig) => {
+	const parts: string[] = [];
+	for (const sig of fileResults) {
 		if (sig !== null) {
 			foundAny = true;
-			return sig;
+			parts.push(sig);
+		} else {
+			parts.push('-');
 		}
-		return '-';
-	});
+	}
+	for (const sig of refResults) {
+		if (sig !== '-') foundAny = true;
+		parts.push(sig);
+	}
 
 	if (!foundAny) return null;
 	return `${info.gitDir}|${info.commonDir}|${parts.join('|')}`;

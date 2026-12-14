@@ -61,15 +61,22 @@ async function lookupCachedLocalRemoteUrl(cwd: string): Promise<{
 	const now = Date.now();
 	const cached = remoteUrlCache.get(cacheKey);
 	if (cached && cached.expiresAt > now) {
-		const currentStat = await statLocalGitConfig(cwd, cached.configPath);
-		if (currentStat && currentStat.mtimeMs === cached.mtimeMs && currentStat.size === cached.size) {
+		// Re-resolve the active git config path for `cwd` so an externally
+		// initialized nested `.git` repo cannot reuse a parent repo's cached origin.
+		const currentStat = await statLocalGitConfig(cwd);
+		if (
+			currentStat &&
+			currentStat.configPath === cached.configPath &&
+			currentStat.mtimeMs === cached.mtimeMs &&
+			currentStat.size === cached.size
+		) {
 			return { hit: true, value: cached.value, preCallConfigStat: null };
 		}
 		remoteUrlCache.delete(cacheKey);
 		return {
 			hit: false,
 			value: '',
-			preCallConfigStat: currentStat ?? (await statLocalGitConfig(cwd)),
+			preCallConfigStat: currentStat,
 		};
 	}
 	if (cached) remoteUrlCache.delete(cacheKey);

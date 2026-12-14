@@ -28,7 +28,7 @@ const COMPRESSIBLE_CONTENT_TYPE =
 	/^(?:text\/|application\/(?:javascript|ecmascript|json|wasm|xml)|image\/svg\+xml)/i;
 const DYNAMIC_COMPRESSIBLE_CONTENT_TYPE =
 	/^(?:text\/(?:html|css|javascript)|application\/(?:json|javascript|ecmascript|xml)|image\/svg\+xml)/i;
-const AUTH_ROUTE_PATH = /(?:^|\/)auth(?:\/|$)/i;
+const AUTH_ROUTE_PATH = /(?:^|\/)(?:auth|login)(?:\/|$)/i;
 const STATIC_ASSET_SCOPE_PATH = /(?:^|\/)desktop\/assets\//i;
 const CONTENT_HASHED_ASSET = /-[A-Za-z0-9_-]{8}\.(?:js|css|svg|wasm|json)$/i;
 

@@ -107,10 +107,11 @@ describe('TerminalOutput transcript derivation LRU cache', () => {
 		expect(r5).not.toBe(r4);
 		expect(r5.filteredLogs[1].text).toBe('Edited middle reply');
 
-		// 5. Tool status mutation in place on last entry
+		// 5. Tool status mutation in place on last AND middle entries
 		const toolLogs = [
 			makeLog('u1', 'user', 'Run', 1000),
 			makeLog('t1', 'tool', 'Bash', 1100, { toolState: { status: 'running' } }),
+			makeLog('a2', 'stdout', 'Done', 1200),
 		];
 		const t1 = resolveTranscriptDerivation('sess-2:tab-1', toolLogs, true);
 		toolLogs[1].metadata!.toolState!.status = 'completed';

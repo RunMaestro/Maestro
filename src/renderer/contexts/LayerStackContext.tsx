@@ -187,3 +187,17 @@ export function useLayerSnapshot(): readonly Layer[] {
 
 	return layers;
 }
+
+/**
+ * useHasOpenModal - Reactive boolean matching `useLayerStack().hasOpenModal()`.
+ *
+ * Subscribes only consumers that render conditionally on modal visibility without
+ * re-rendering stable `useLayerStack()` callers across the rest of the app tree.
+ */
+export function useHasOpenModal(): boolean {
+	const layers = useLayerSnapshot();
+	return layers.some(
+		(layer) =>
+			layer.type === 'modal' && layer.blocksLowerLayers && layer.blocksAppShortcuts !== false
+	);
+}
