@@ -28,6 +28,11 @@ import { filterLiveAgents } from '../../shared/agentVisibility';
  * sessions array) so streaming log/token updates do not re-render App.
  * Session objects are read via getState() inside effects at event time.
  */
+/** True when the session still exists at the exact projectRoot captured before an awaited save. */
+function isSessionStillAtRoot(sessionId: string, root: string): boolean {
+	return selectSessionById(sessionId)(useSessionStore.getState())?.projectRoot === root;
+}
+
 export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecycleOwner = true) {
 	const sessionsLoaded = useSessionStore((s) => s.sessionsLoaded);
 	const cueDiscoverySignature = useSessionStore(selectCueDiscoverySignature);
@@ -100,6 +105,8 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 							return;
 						}
 						const target = targets[cursor++];
+						// Closed, or moved to another root, while waiting on the save.
+						if (!isSessionStillAtRoot(target.id, target.projectRoot)) continue;
 						try {
 							await window.maestro.cue.refreshSession(target.id, target.projectRoot);
 						} catch (err) {
@@ -122,13 +129,12 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 		// Main reads an agent's root from its saved copy, and saves are debounced. Asked any
 		// sooner, it does not know a new agent yet (so its cue.yaml stayed unloaded until a
 		// restart) and reads a moved one's old directory. One save covers the whole pass.
-		let saved: Promise<void> | null = null;
+		let saved: Promise<boolean> | null = null;
 		const refreshOnceSaved = async (sessionId: string, root: string) => {
 			saved ??= flushSessionPersistenceNow(useSessionStore.getState().sessions);
 			await saved;
 			// Closed, or moved again, while the save ran: that change has its own pass.
-			const current = selectSessionById(sessionId)(useSessionStore.getState());
-			if (current?.projectRoot !== root) return;
+			if (!isSessionStillAtRoot(sessionId, root)) return;
 			await window.maestro.cue.refreshSession(sessionId, root);
 		};
 		for (const session of sessions) {
@@ -209,7 +215,7 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 					if (!canRun()) return;
 					await Promise.all(
 						sessionsSnapshot.map((session) =>
-							canRun()
+							canRun() && isSessionStillAtRoot(session.id, session.projectRoot!)
 								? window.maestro.cue
 										.refreshSession(session.id, session.projectRoot)
 										.catch((err) =>

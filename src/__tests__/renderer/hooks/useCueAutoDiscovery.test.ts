@@ -133,4 +133,95 @@ describe('useCueAutoDiscovery', () => {
 
 		expect(registered).toEqual([]);
 	});
+
+	it('skips an agent that closed while the startup scan waited for the save', async () => {
+		let finishSave: () => void = () => {};
+		registerSessionPersistenceFlush((latest) => {
+			savedAgents = latest ?? useSessionStore.getState().sessions;
+			return new Promise<boolean>((resolve) => {
+				finishSave = () => resolve(true);
+			});
+		});
+		const kept = agent('kept', '/work/kept');
+		const gone = agent('gone', '/work/gone');
+		savedAgents = [kept, gone];
+		useSessionStore.setState({ sessions: [kept, gone], sessionsLoaded: true });
+		renderHook(() => useCueAutoDiscovery(FLAGS));
+
+		// Start the startup scan so it awaits the flush.
+		await act(() => vi.advanceTimersByTimeAsync(1200));
+		expect(registered).toEqual([]);
+
+		// Close `gone` while the startup save is still in flight.
+		await changeAgents([kept]);
+		expect(removeSession).toHaveBeenCalledWith('gone');
+
+		// Once the save finishes, only `kept` should be refreshed.
+		await act(async () => {
+			finishSave();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		expect(registered).toEqual(['kept /work/kept']);
+	});
+
+	it('skips a moved agent whose root changed while the startup scan waited for the save', async () => {
+		let finishSave: () => void = () => {};
+		registerSessionPersistenceFlush((latest) => {
+			savedAgents = latest ?? useSessionStore.getState().sessions;
+			return new Promise<boolean>((resolve) => {
+				finishSave = () => resolve(true);
+			});
+		});
+		const moved = agent('moved', '/work/old');
+		savedAgents = [moved];
+		useSessionStore.setState({ sessions: [moved], sessionsLoaded: true });
+		renderHook(() => useCueAutoDiscovery(FLAGS));
+
+		await act(() => vi.advanceTimersByTimeAsync(1200));
+		expect(registered).toEqual([]);
+
+		// Move `moved` to a new root while the startup save is in flight.
+		await changeAgents([agent('moved', '/work/new')]);
+		await act(async () => {
+			finishSave();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		// The startup worker must not refresh the stale `/work/old` root.
+		expect(registered).not.toContain('moved /work/old');
+		expect(registered).toContain('moved /work/new');
+	});
+
+	it('skips closed or moved agents when Cue is switched on during a save', async () => {
+		const finishSaves: Array<() => void> = [];
+		registerSessionPersistenceFlush((latest) => {
+			savedAgents = latest ?? useSessionStore.getState().sessions;
+			return new Promise<boolean>((resolve) => {
+				finishSaves.push(() => resolve(true));
+			});
+		});
+		const kept = agent('kept', '/work/kept');
+		const gone = agent('gone', '/work/gone');
+		const moved = agent('moved', '/work/old');
+		savedAgents = [kept, gone, moved];
+		useSessionStore.setState({ sessions: [kept, gone, moved], sessionsLoaded: true });
+		const { rerender } = renderHook(({ flags }) => useCueAutoDiscovery(flags), {
+			initialProps: { flags: { maestroCue: false } as EncoreFeatureFlags },
+		});
+
+		rerender({ flags: FLAGS });
+		await act(() => vi.advanceTimersByTimeAsync(0));
+		expect(registered).toEqual([]);
+
+		await changeAgents([kept, agent('moved', '/work/new')]);
+		await act(async () => {
+			for (const finish of finishSaves) finish();
+			await vi.advanceTimersByTimeAsync(0);
+		});
+
+		expect(registered).not.toContain('gone /work/gone');
+		expect(registered).not.toContain('moved /work/old');
+		expect(registered).toContain('kept /work/kept');
+	});
 });
