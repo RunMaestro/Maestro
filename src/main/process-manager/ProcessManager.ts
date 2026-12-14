@@ -3,7 +3,7 @@
 import { EventEmitter } from 'events';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { currentSpawnGeneration } from './generation';
-import { grokLaunchArgsProblem } from './types';
+import { grokLaunchArgsProblem, runsOnGrokAcpRoute } from './types';
 import { randomUUID } from 'crypto';
 import type {
 	ProcessConfig,
@@ -27,11 +27,7 @@ import { ompRpcSessionManager } from './spawners/OmpRpcSessionManager';
 import { warmAcpSessionManager } from './spawners/WarmAcpSessionManager';
 import { ompWorkbenchRuntime } from '../omp-workbench/OmpWorkbenchRuntime';
 import { AntigravitySdkSpawner } from './spawners/AntigravitySdkSpawner';
-import {
-	GrokAcpSpawner,
-	wantsGrokAcp,
-	type GrokCommandObservationSelection,
-} from './spawners/GrokAcpSpawner';
+import { GrokAcpSpawner, type GrokCommandObservationSelection } from './spawners/GrokAcpSpawner';
 import type { GrokCommandObservation } from '../agents/grok-skills';
 import { codexAppServerConfigBlocker, wantsCodexAppServer } from '../codex-app-server/invocation';
 import { DataBufferManager } from './handlers/DataBufferManager';
@@ -92,19 +88,20 @@ export class ProcessManager extends EventEmitter {
 	private processes: Map<string, ManagedProcess> = new Map();
 	private readonly nativeSessionLaunches = new Map<string, NativeSessionLaunch>();
 	private bufferManager: DataBufferManager;
-	private ptySpawner: PtySpawner;
-	private childProcessSpawner: ChildProcessSpawner;
-	private opencodeServerSpawner: OpencodeServerSpawner;
-	private codexAppServerSpawner: CodexAppServerSpawner;
-	private grokAcpSpawner: GrokAcpSpawner;
-	private acpServerSpawner: AcpServerSpawner;
-	private rpcServerSpawner: RpcServerSpawner;
-	private hermesApiSpawner: HermesApiSpawner;
-	private claudeSdkSpawner: ClaudeSdkSpawner;
-	private copilotSdkSpawner: CopilotSdkSpawner;
-	private antigravitySdkSpawner: AntigravitySdkSpawner;
-	private localCommandRunner: LocalCommandRunner;
-	private sshCommandRunner: SshCommandRunner;
+	private _ptySpawner: PtySpawner | undefined;
+	private _childProcessSpawner: ChildProcessSpawner | undefined;
+	private _opencodeServerSpawner: OpencodeServerSpawner | undefined;
+	private _codexAppServerSpawner: CodexAppServerSpawner | undefined;
+	private _grokAcpSpawner: GrokAcpSpawner | undefined;
+	private _acpServerSpawner: AcpServerSpawner | undefined;
+	private _rpcServerSpawner: RpcServerSpawner | undefined;
+	private _hermesApiSpawner: HermesApiSpawner | undefined;
+	private _claudeSdkSpawner: ClaudeSdkSpawner | undefined;
+	private _copilotSdkSpawner: CopilotSdkSpawner | undefined;
+	private _antigravitySdkSpawner: AntigravitySdkSpawner | undefined;
+	private _localCommandRunner: LocalCommandRunner | undefined;
+	private _sshCommandRunner: SshCommandRunner | undefined;
+	private readonly appVersion: string | undefined;
 	private readonly harnessControls = new HarnessControlRegistry();
 	/** Why a running turn takes no steer, by session id, when its spawn knew (see `steer`). */
 	private readonly steeringUnavailable = new Map<string, string>();
@@ -134,70 +131,191 @@ export class ProcessManager extends EventEmitter {
 				this.nativeSessionLaunches.delete(sessionId);
 			}
 		});
+		this.appVersion = options.appVersion;
 		this.isCoworkingEnabled = options.isCoworkingEnabled ?? (() => true);
 		this.bufferManager = new DataBufferManager(this.processes, this);
-		this.ptySpawner = new PtySpawner(this.processes, this, this.bufferManager);
-		this.childProcessSpawner = new ChildProcessSpawner(this.processes, this, this.bufferManager);
-		// The OpenCode SDK path falls back to the CLI spawner when the shared
-		// server can't start, so local OpenCode never regresses to "broken".
-		this.opencodeServerSpawner = new OpencodeServerSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config)
-		);
-		// Same contract for Codex: a turn the app-server transport cannot carry,
-		// or whose server will not start, runs on `codex exec` instead.
-		this.codexAppServerSpawner = new CodexAppServerSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config),
-			{ clientVersion: options.appVersion }
-		);
-		this.acpServerSpawner = new AcpServerSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config),
-			{ clientVersion: options.appVersion }
-		);
-		this.rpcServerSpawner = new RpcServerSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config)
-		);
-		this.hermesApiSpawner = new HermesApiSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config)
-		);
-		this.claudeSdkSpawner = new ClaudeSdkSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config)
-		);
-		this.copilotSdkSpawner = new CopilotSdkSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config)
-		);
-		this.antigravitySdkSpawner = new AntigravitySdkSpawner(
-			this.processes,
-			this,
-			this.bufferManager,
-			(config) => this.fallbackToCli(config)
-		);
-		// A Grok turn that asked for the provider's own prompting runs on the shared
-		// ACP driver or is refused by the route selector; it never falls back to the
-		// output-only headless CLI, which answers permission prompts by itself.
-		this.grokAcpSpawner = new GrokAcpSpawner(this.processes, this, this.bufferManager);
-		this.localCommandRunner = new LocalCommandRunner(this);
-		this.sshCommandRunner = new SshCommandRunner(this);
+	}
+
+	// Lazily instantiate each spawner/runner on first use so cold boot does not
+	// allocate unused provider spawners/handlers and teardown skips unused ones.
+	// Setters preserve compatibility with tests that inject fake spawners.
+	private get ptySpawner(): PtySpawner {
+		if (!this._ptySpawner) {
+			this._ptySpawner = new PtySpawner(this.processes, this, this.bufferManager);
+		}
+		return this._ptySpawner;
+	}
+	private set ptySpawner(value: PtySpawner) {
+		this._ptySpawner = value;
+	}
+
+	private get childProcessSpawner(): ChildProcessSpawner {
+		if (!this._childProcessSpawner) {
+			this._childProcessSpawner = new ChildProcessSpawner(this.processes, this, this.bufferManager);
+		}
+		return this._childProcessSpawner;
+	}
+	private set childProcessSpawner(value: ChildProcessSpawner) {
+		this._childProcessSpawner = value;
+	}
+
+	private get opencodeServerSpawner(): OpencodeServerSpawner {
+		if (!this._opencodeServerSpawner) {
+			// The OpenCode SDK path falls back to the CLI spawner when the shared
+			// server can't start, so local OpenCode never regresses to "broken".
+			this._opencodeServerSpawner = new OpencodeServerSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config)
+			);
+		}
+		return this._opencodeServerSpawner;
+	}
+	private set opencodeServerSpawner(value: OpencodeServerSpawner) {
+		this._opencodeServerSpawner = value;
+	}
+
+	private get codexAppServerSpawner(): CodexAppServerSpawner {
+		if (!this._codexAppServerSpawner) {
+			// Same contract for Codex: a turn the app-server transport cannot carry,
+			// or whose server will not start, runs on `codex exec` instead.
+			this._codexAppServerSpawner = new CodexAppServerSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config),
+				{ clientVersion: this.appVersion }
+			);
+		}
+		return this._codexAppServerSpawner;
+	}
+	private set codexAppServerSpawner(value: CodexAppServerSpawner) {
+		this._codexAppServerSpawner = value;
+	}
+
+	private get acpServerSpawner(): AcpServerSpawner {
+		if (!this._acpServerSpawner) {
+			this._acpServerSpawner = new AcpServerSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config),
+				{ clientVersion: this.appVersion }
+			);
+		}
+		return this._acpServerSpawner;
+	}
+	private set acpServerSpawner(value: AcpServerSpawner) {
+		this._acpServerSpawner = value;
+	}
+
+	private get rpcServerSpawner(): RpcServerSpawner {
+		if (!this._rpcServerSpawner) {
+			this._rpcServerSpawner = new RpcServerSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config)
+			);
+		}
+		return this._rpcServerSpawner;
+	}
+	private set rpcServerSpawner(value: RpcServerSpawner) {
+		this._rpcServerSpawner = value;
+	}
+
+	private get hermesApiSpawner(): HermesApiSpawner {
+		if (!this._hermesApiSpawner) {
+			this._hermesApiSpawner = new HermesApiSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config)
+			);
+		}
+		return this._hermesApiSpawner;
+	}
+	private set hermesApiSpawner(value: HermesApiSpawner) {
+		this._hermesApiSpawner = value;
+	}
+
+	private get claudeSdkSpawner(): ClaudeSdkSpawner {
+		if (!this._claudeSdkSpawner) {
+			this._claudeSdkSpawner = new ClaudeSdkSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config)
+			);
+		}
+		return this._claudeSdkSpawner;
+	}
+	private set claudeSdkSpawner(value: ClaudeSdkSpawner) {
+		this._claudeSdkSpawner = value;
+	}
+
+	private get copilotSdkSpawner(): CopilotSdkSpawner {
+		if (!this._copilotSdkSpawner) {
+			this._copilotSdkSpawner = new CopilotSdkSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config)
+			);
+		}
+		return this._copilotSdkSpawner;
+	}
+	private set copilotSdkSpawner(value: CopilotSdkSpawner) {
+		this._copilotSdkSpawner = value;
+	}
+
+	private get antigravitySdkSpawner(): AntigravitySdkSpawner {
+		if (!this._antigravitySdkSpawner) {
+			this._antigravitySdkSpawner = new AntigravitySdkSpawner(
+				this.processes,
+				this,
+				this.bufferManager,
+				(config) => this.fallbackToCli(config)
+			);
+		}
+		return this._antigravitySdkSpawner;
+	}
+	private set antigravitySdkSpawner(value: AntigravitySdkSpawner) {
+		this._antigravitySdkSpawner = value;
+	}
+
+	private get grokAcpSpawner(): GrokAcpSpawner {
+		if (!this._grokAcpSpawner) {
+			// A Grok turn that asked for the provider's own prompting runs on the shared
+			// ACP driver or is refused by the route selector; it never falls back to the
+			// output-only headless CLI, which answers permission prompts by itself.
+			this._grokAcpSpawner = new GrokAcpSpawner(this.processes, this, this.bufferManager);
+		}
+		return this._grokAcpSpawner;
+	}
+	private set grokAcpSpawner(value: GrokAcpSpawner) {
+		this._grokAcpSpawner = value;
+	}
+
+	private get localCommandRunner(): LocalCommandRunner {
+		if (!this._localCommandRunner) {
+			this._localCommandRunner = new LocalCommandRunner(this);
+		}
+		return this._localCommandRunner;
+	}
+	private set localCommandRunner(value: LocalCommandRunner) {
+		this._localCommandRunner = value;
+	}
+
+	private get sshCommandRunner(): SshCommandRunner {
+		if (!this._sshCommandRunner) {
+			this._sshCommandRunner = new SshCommandRunner(this);
+		}
+		return this._sshCommandRunner;
+	}
+	private set sshCommandRunner(value: SshCommandRunner) {
+		this._sshCommandRunner = value;
 	}
 
 	/**
@@ -475,7 +593,7 @@ export class ProcessManager extends EventEmitter {
 		if (config.steeringUnavailable)
 			this.steeringUnavailable.set(config.sessionId, config.steeringUnavailable);
 		else this.steeringUnavailable.delete(config.sessionId);
-		if (wantsGrokAcp(configWithCoworkingSession)) {
+		if (runsOnGrokAcpRoute(configWithCoworkingSession)) {
 			result = this.grokAcpSpawner.spawn(configWithCoworkingSession);
 		} else if (configWithCoworkingSession.harnessControlMode === 'native') {
 			if (configWithCoworkingSession.toolType === 'hermes') {
@@ -926,7 +1044,8 @@ export class ProcessManager extends EventEmitter {
 		{ sync = false, shutdown = false }: { sync?: boolean; shutdown?: boolean } = {}
 	): boolean {
 		const proc = this.processes.get(sessionId);
-		if (!proc) return this.copilotSdkSpawner.closeSession(sessionId);
+		if (!proc)
+			return this._copilotSdkSpawner ? this._copilotSdkSpawner.closeSession(sessionId) : false;
 
 		// A Stop the user pressed before this kill: a quit must not keep that turn.
 		const stoppedBefore = proc.interrupted === true;
@@ -1103,11 +1222,13 @@ export class ProcessManager extends EventEmitter {
 		}
 		// Tear down the shared OpenCode server(s) that back the SDK path.
 		opencodeServerManager.shutdown();
-		void this.copilotSdkSpawner.closeAll().catch((error) => {
-			captureException(error instanceof Error ? error : new Error(String(error)), {
-				context: 'Copilot native connection shutdown',
+		if (this._copilotSdkSpawner) {
+			void this._copilotSdkSpawner.closeAll().catch((error) => {
+				captureException(error instanceof Error ? error : new Error(String(error)), {
+					context: 'Copilot native connection shutdown',
+				});
 			});
-		});
+		}
 		void ompRpcSessionManager.closeAll({ sync: true, shutdown }).catch((error) => {
 			captureException(error instanceof Error ? error : new Error(String(error)), {
 				context: 'OMP warm RPC shutdown',
@@ -1138,7 +1259,7 @@ export class ProcessManager extends EventEmitter {
 		for (const proc of [...this.processes.values()]) {
 			if (proc.sessionId.replace(/-ai(?:-.+)?$/, '') === agentId) this.kill(proc.sessionId);
 		}
-		this.copilotSdkSpawner.closeAgent(agentId);
+		this._copilotSdkSpawner?.closeAgent(agentId);
 		void ompRpcSessionManager.closeAgent(agentId).catch(() => undefined);
 		void warmAcpSessionManager.closeAgent(agentId).catch(() => undefined);
 		ompWorkbenchRuntime.clearAgent(agentId);
@@ -1167,7 +1288,7 @@ export class ProcessManager extends EventEmitter {
 	grokCommandObservation(
 		selection: GrokCommandObservationSelection
 	): GrokCommandObservation | undefined {
-		return this.grokAcpSpawner.observeCommands(selection);
+		return this._grokAcpSpawner?.observeCommands(selection);
 	}
 
 	/** Get a specific live process. */
@@ -1285,6 +1406,9 @@ export class ProcessManager extends EventEmitter {
 	 * Returns false when nothing is running under that id.
 	 */
 	cancelCommand(sessionId: string): boolean {
-		return this.localCommandRunner.cancel(sessionId) || this.sshCommandRunner.cancel(sessionId);
+		return (
+			(this._localCommandRunner?.cancel(sessionId) ?? false) ||
+			(this._sshCommandRunner?.cancel(sessionId) ?? false)
+		);
 	}
 }

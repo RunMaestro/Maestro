@@ -20,6 +20,7 @@ import {
 	isGistPublishableFile,
 	resolvePreviewScroller,
 	PREVIEW_SCROLLER_ATTR,
+	imageCache,
 	type FontScaleTargetView,
 } from '../../../../renderer/components/FilePreview/filePreviewUtils';
 import { isBinaryExtension } from '../../../../shared/fileKinds';
@@ -27,6 +28,24 @@ import { buildParquetPreviewMarker } from '../../../../shared/parquet/preview';
 import { buildSqlitePreviewMarker } from '../../../../shared/sqlite/preview';
 
 describe('filePreviewUtils', () => {
+	describe('imageCache', () => {
+		it('skips storing maestro-media:// URLs while still caching base64 data URLs', () => {
+			imageCache.clear();
+			imageCache.set('/tmp/a.png', {
+				dataUrl: 'maestro-media://stream/tok3n/2f746d702f612e706e67',
+				loadedAt: Date.now(),
+			});
+			expect(imageCache.has('/tmp/a.png')).toBe(false);
+
+			imageCache.set('/tmp/b.svg', {
+				dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+				loadedAt: Date.now(),
+			});
+			expect(imageCache.has('/tmp/b.svg')).toBe(true);
+			imageCache.clear();
+		});
+	});
+
 	describe('getLanguageFromFilename', () => {
 		it('returns typescript for .ts files', () => {
 			expect(getLanguageFromFilename('index.ts')).toBe('typescript');

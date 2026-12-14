@@ -7,7 +7,15 @@ import { getAgentDisplayName } from '../../shared/agentMetadata';
  *
  * When AutoRun is active, shows a special AutoRun pill with total elapsed time instead.
  */
-import { memo, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+	memo,
+	useState,
+	useEffect,
+	useRef,
+	useMemo,
+	useCallback,
+	useSyncExternalStore,
+} from 'react';
 import { ChevronUp, GitBranch, Compass } from 'lucide-react';
 import type {
 	Theme,
@@ -29,6 +37,7 @@ import { useIsMirroredBatchRun } from '../hooks/batch/useAutoRunStateMirror';
 import { useWindowContextOptional } from '../contexts/WindowContext';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
 import { interruptTurnFromUI } from '../services/turnInterrupt';
 import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
@@ -55,6 +64,72 @@ interface ThinkingStatusPillProps {
 	onInterrupt?: () => void;
 }
 
+// Module-level shared 1s tick store, paused while document.hidden.
+// Replaces per-instance setInterval timers when multiple ElapsedTimeDisplay
+// components are mounted simultaneously (pill + expanded dropdown rows).
+const secondTickListeners = new Set<() => void>();
+let secondTickCounter = 0;
+let secondTickInterval: ReturnType<typeof setInterval> | null = null;
+let secondTickVisibilityAttached = false;
+
+function emitSecondTick(): void {
+	secondTickCounter++;
+	secondTickListeners.forEach((listener) => listener());
+}
+
+function startSharedSecondTimer(): void {
+	if (secondTickInterval !== null) return;
+	if (typeof document !== 'undefined' && document.hidden) return;
+	secondTickInterval = setInterval(emitSecondTick, 1000);
+}
+
+function stopSharedSecondTimer(): void {
+	if (secondTickInterval !== null) {
+		clearInterval(secondTickInterval);
+		secondTickInterval = null;
+	}
+}
+
+function handleSharedVisibilityChange(): void {
+	if (typeof document === 'undefined') return;
+	if (document.hidden) {
+		stopSharedSecondTimer();
+	} else if (secondTickListeners.size > 0) {
+		// Catch up immediately on visibility wake, then resume 1s ticks.
+		emitSecondTick();
+		startSharedSecondTimer();
+	}
+}
+
+function subscribeSecondTick(listener: () => void): () => void {
+	secondTickListeners.add(listener);
+	if (secondTickListeners.size === 1) {
+		startSharedSecondTimer();
+		if (typeof document !== 'undefined' && !secondTickVisibilityAttached) {
+			document.addEventListener('visibilitychange', handleSharedVisibilityChange);
+			secondTickVisibilityAttached = true;
+		}
+	}
+	return () => {
+		secondTickListeners.delete(listener);
+		if (secondTickListeners.size === 0) {
+			stopSharedSecondTimer();
+			if (typeof document !== 'undefined' && secondTickVisibilityAttached) {
+				document.removeEventListener('visibilitychange', handleSharedVisibilityChange);
+				secondTickVisibilityAttached = false;
+			}
+		}
+	};
+}
+
+function getSecondTickSnapshot(): number {
+	return secondTickCounter;
+}
+
+function useSharedSecondTick(): number {
+	return useSyncExternalStore(subscribeSecondTick, getSecondTickSnapshot, getSecondTickSnapshot);
+}
+
 // ElapsedTimeDisplay - shows time since thinking (or the Auto Run) started.
 // Machine sleep is subtracted: the agent was suspended along with the app, so
 // counting the sleep would report an overnight wake as hours of work. For an
@@ -71,22 +146,10 @@ export const ElapsedTimeDisplay = memo(
 		lastActiveTimestamp?: number;
 		textColor: string;
 	}) => {
-		const measureSeconds = useCallback(
-			() =>
-				Math.floor(
-					autoRunActiveElapsedMs({ startTime, accumulatedElapsedMs, lastActiveTimestamp }) / 1000
-				),
-			[startTime, accumulatedElapsedMs, lastActiveTimestamp]
+		useSharedSecondTick();
+		const elapsedSeconds = Math.floor(
+			autoRunActiveElapsedMs({ startTime, accumulatedElapsedMs, lastActiveTimestamp }) / 1000
 		);
-		const [elapsedSeconds, setElapsedSeconds] = useState(measureSeconds);
-
-		useEffect(() => {
-			setElapsedSeconds(measureSeconds());
-			const interval = setInterval(() => {
-				setElapsedSeconds(measureSeconds());
-			}, 1000);
-			return () => clearInterval(interval);
-		}, [measureSeconds]);
 
 		return (
 			// Monospace on purpose, unlike the name slots around it: this counts up
@@ -100,6 +163,57 @@ export const ElapsedTimeDisplay = memo(
 );
 
 ElapsedTimeDisplay.displayName = 'ElapsedTimeDisplay';
+
+/**
+ * Narrow token-cycle readout for the primary thinking pill. Subscribes directly
+ * to the primary session's `currentCycleTokens` so token ticks during streaming
+ * re-render only this tiny leaf, not `useThinkingItems` or `ThinkingStatusPill`.
+ * Falls back to `fallbackTokens` for standalone tests without sessionStore.
+ * `connecting` (the tab is translating its context to another provider) shows
+ * in place of the count.
+ */
+const PrimaryCycleTokens = memo(function PrimaryCycleTokens({
+	sessionId,
+	fallbackTokens,
+	connecting,
+	theme,
+}: {
+	sessionId: string;
+	fallbackTokens: number | undefined;
+	connecting?: boolean;
+	theme: Theme;
+}) {
+	const liveTokens = useSessionStore(
+		useCallback(
+			(s) => s.sessions.find((ses) => ses.id === sessionId)?.currentCycleTokens,
+			[sessionId]
+		)
+	);
+	const tokens = liveTokens ?? fallbackTokens ?? 0;
+
+	return (
+		<div
+			className="pill-seg-tokens flex items-center gap-2 shrink-0 text-xs"
+			style={{ color: theme.colors.textDim }}
+		>
+			<div className="w-px h-4" style={{ backgroundColor: theme.colors.border }} />
+			{connecting ? (
+				<span>Connecting...</span>
+			) : tokens > 0 ? (
+				<div className="flex items-center gap-1">
+					<span>Tokens:</span>
+					<span className="font-medium" style={{ color: theme.colors.textMain }}>
+						{formatTokensCompact(tokens)}
+					</span>
+				</div>
+			) : (
+				<span>Thinking...</span>
+			)}
+		</div>
+	);
+});
+
+PrimaryCycleTokens.displayName = 'PrimaryCycleTokens';
 
 // Helper to get display name for a thinking item (used in pill and dropdown)
 // Priority: 1. namedSessions lookup, 2. tab name, 3. UUID octet
@@ -158,7 +272,14 @@ const ThinkingItemRow = memo(
 		const { session, tab } = item;
 		const tabDisplayName = getItemDisplayName(session, tab, namedSessions);
 		const maestroName = session.name; // The name from the left sidebar
-		const tokens = session.currentCycleTokens || 0;
+		// Narrow live subscription: only mounted rows observe cycle token ticks.
+		const liveTokens = useSessionStore(
+			useCallback(
+				(s) => s.sessions.find((ses) => ses.id === session.id)?.currentCycleTokens,
+				[session.id]
+			)
+		);
+		const tokens = liveTokens ?? session.currentCycleTokens ?? 0;
 		const thinkingStartTime = tab?.thinkingStartTime || session.thinkingStartTime;
 
 		return (
@@ -796,9 +917,6 @@ function ThinkingStatusPillInner({
 				? () => void interruptTurnFromUI(primarySession.id, primaryTab?.id)
 				: onInterrupt;
 
-	// Get tokens for current thinking cycle only (not cumulative context)
-	const primaryTokens = primarySession.currentCycleTokens || 0;
-
 	// Get display components
 	const maestroSessionName = primarySession.name;
 
@@ -928,24 +1046,12 @@ function ThinkingStatusPillInner({
 
 						{/* Token info / Thinking placeholder - carries its own divider so hiding the
 				    segment on narrow widths (pill-seg-tokens) takes the divider with it */}
-						<div
-							className="pill-seg-tokens flex items-center gap-2 shrink-0 text-xs"
-							style={{ color: theme.colors.textDim }}
-						>
-							<div className="w-px h-4" style={{ backgroundColor: theme.colors.border }} />
-							{primaryTab?.translatingFrom ? (
-								<span>Connecting...</span>
-							) : primaryTokens > 0 ? (
-								<div className="flex items-center gap-1">
-									<span>Tokens:</span>
-									<span className="font-medium" style={{ color: theme.colors.textMain }}>
-										{formatTokensCompact(primaryTokens)}
-									</span>
-								</div>
-							) : (
-								<span>Thinking...</span>
-							)}
-						</div>
+						<PrimaryCycleTokens
+							sessionId={primarySession.id}
+							fallbackTokens={primarySession.currentCycleTokens}
+							connecting={!!primaryTab?.translatingFrom}
+							theme={theme}
+						/>
 
 						{/* Elapsed time - prefer tab's time for accurate parallel tracking.
 				    The "Elapsed:" label word drops on very narrow widths (pill-label). */}

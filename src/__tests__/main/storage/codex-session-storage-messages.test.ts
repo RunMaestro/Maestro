@@ -16,8 +16,10 @@ vi.mock('../../../main/utils/app-user-data', () => ({ getAppUserDataDir: () => '
 // Mock remote-fs
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
+	readFileFirstLineRemote: vi.fn(),
 	readDirRemote: vi.fn(),
 	statRemote: vi.fn(),
+	listFilesWithStatsRemote: vi.fn(),
 }));
 
 // Mock fs (both default and named exports so SessionInfoCache & atomicWriteFile share the same mocks)
@@ -44,7 +46,13 @@ import {
 	fileFingerprint,
 	setSessionInfoCacheForTest,
 } from '../../../main/storage/session-info-cache';
-import { readDirRemote, readFileRemote, statRemote } from '../../../main/utils/remote-fs';
+import {
+	listFilesWithStatsRemote,
+	readDirRemote,
+	readFileFirstLineRemote,
+	readFileRemote,
+	statRemote,
+} from '../../../main/utils/remote-fs';
 import { readFirstJsonlLine } from '../../../main/utils/jsonl-stream';
 import type { SshRemoteConfig } from '../../../shared/types';
 import type Store from 'electron-store';
@@ -175,23 +183,34 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		};
 		const sessionId = '019ccb6c-c0fd-7b70-92b7-558f514099c6';
 		const filename = `rollout-2026-03-08T03-10-28-${sessionId}.jsonl`;
-		vi.mocked(readDirRemote)
-			.mockResolvedValueOnce({ success: true, data: [{ name: '2026', isDirectory: true }] })
-			.mockResolvedValueOnce({ success: true, data: [{ name: '03', isDirectory: true }] })
-			.mockResolvedValueOnce({ success: true, data: [{ name: '08', isDirectory: true }] })
-			.mockResolvedValueOnce({ success: true, data: [{ name: filename, isDirectory: false }] });
-		vi.mocked(statRemote).mockResolvedValue({
+		setSessionInfoCacheForTest('codex', null);
+		vi.mocked(listFilesWithStatsRemote).mockResolvedValue({
 			success: true,
-			data: { size: 200, mtime: Date.now(), isDirectory: false },
+			data: [
+				{
+					path: `2026/03/08/${filename}`,
+					size: 200,
+					mtime: 1_776_000_000_000,
+					birthtime: 0,
+					ctime: 1_776_000_000_000,
+				},
+			],
 		});
 		vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: createSessionContent() });
 
 		const [listed] = await storage.listSessions('C:\\Users\\test\\project', sshConfig, accountDir);
 		expect(listed?.sessionId).toBe(sessionId);
-		expect(readDirRemote).toHaveBeenCalledWith(sessionsDir, sshConfig);
-		expect(readDirRemote).toHaveBeenCalledWith(`${sessionsDir}/2026/03/08`, sshConfig);
+		expect(listFilesWithStatsRemote).toHaveBeenCalledWith(sessionsDir, [], sshConfig);
+		expect(readDirRemote).not.toHaveBeenCalled();
+		expect(statRemote).not.toHaveBeenCalled();
 		expect(readFileRemote).toHaveBeenCalledWith(`${sessionsDir}/2026/03/08/${filename}`, sshConfig);
 		expect(fs.readdir).not.toHaveBeenCalled();
+
+		// Second call with unchanged (size, mtime) hits SessionInfoCache with 0 remote file reads.
+		vi.mocked(readFileRemote).mockClear();
+		const [cached] = await storage.listSessions('C:\\Users\\test\\project', sshConfig, accountDir);
+		expect(cached?.sessionId).toBe(sessionId);
+		expect(readFileRemote).not.toHaveBeenCalled();
 	});
 
 	it.each([false, true])(
@@ -871,7 +890,7 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		);
 
 		expect(result.total).toBeGreaterThan(0);
-		expect(readFirstJsonlLine).toHaveBeenCalledWith(other);
+		expect(readFirstJsonlLine).toHaveBeenCalledWith(other, { maxBytes: 64 * 1024 });
 		// The only whole read is the transcript stream of the match.
 		expect(vi.mocked(fs.readFile).mock.calls.map(([p]) => p)).toEqual([target]);
 	});
@@ -909,5 +928,40 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		legacyHeaderId = 'header-session-new';
 		expect(await storage.findSessionFile('header-session-old')).toBeNull();
 		expect(await storage.findSessionFile('header-session-new')).toBe(legacyFile);
+	});
+
+	it('checks all filename IDs before reading any headers and uses bounded first-line read for remote legacy files >64 KiB', async () => {
+		const sshConfig: SshRemoteConfig = {
+			id: 'ssh-codex',
+			name: 'dev',
+			host: 'dev.example.com',
+			port: 22,
+			username: 'alice',
+			enabled: true,
+		};
+		const legacyBig = '~/.codex/sessions/2026/01/01/legacy-big.jsonl';
+		const filenameMatch = '~/.codex/sessions/2026/01/02/rollout-20260102_010203-aaaa-bbbb.jsonl';
+		vi.spyOn(storage as any, 'findAllRemoteSessionFilesWithStats').mockResolvedValue([
+			{ filePath: legacyBig, filename: 'legacy-big.jsonl', size: 512 * 1024, mtime: 1000 },
+			{
+				filePath: filenameMatch,
+				filename: 'rollout-20260102_010203-aaaa-bbbb.jsonl',
+				size: 1024,
+				mtime: 2000,
+			},
+		]);
+
+		// Filename match later in the list must resolve with ZERO header reads.
+		expect(await storage.findSessionFile('aaaa-bbbb', undefined, sshConfig)).toBe(filenameMatch);
+		expect(readFileFirstLineRemote).not.toHaveBeenCalled();
+
+		// Legacy remote file >64 KiB resolves via bounded first-line read (not readFileRemote maxBytes).
+		vi.mocked(readFileFirstLineRemote).mockResolvedValueOnce({
+			success: true,
+			data: JSON.stringify({ type: 'session_meta', payload: { id: 'legacy-over-64k' } }),
+		});
+		expect(await storage.findSessionFile('legacy-over-64k', undefined, sshConfig)).toBe(legacyBig);
+		expect(readFileFirstLineRemote).toHaveBeenCalledWith(legacyBig, sshConfig, 64 * 1024);
+		expect(readFileRemote).not.toHaveBeenCalled();
 	});
 });

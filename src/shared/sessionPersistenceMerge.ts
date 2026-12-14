@@ -82,6 +82,8 @@ export function samePersistedValue(a: unknown, b: unknown): boolean {
 
 const same = (a: unknown, b: unknown): boolean => deepEqualJson(a, b);
 
+export const SPARSE_ROW_MARKER = '__sparseRow' as const;
+
 const TAB_COLLECTION_KEYS = new Set([
 	'aiTabs',
 	'terminalTabs',
@@ -89,6 +91,26 @@ const TAB_COLLECTION_KEYS = new Set([
 	'browserTabs',
 	'snoozedTabs',
 ]);
+
+function isPlainRecord(value: unknown): value is RecordData {
+	if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === Object.prototype || proto === null;
+}
+
+function rowKey(row: RecordData, queueRows = false): string {
+	return queueRows ? row.id : row.type ? `${row.type}:${row.id}` : row.id;
+}
+
+/** True when `row` is a sparse row delta emitted by `buildSparseSessionDeltaPair`. */
+export function isSparseRow(row: unknown): row is RecordData {
+	return row !== null && typeof row === 'object' && (row as RecordData)[SPARSE_ROW_MARKER] === true;
+}
+
+/** True when `rowsValue` is a non-empty array of sparse row deltas. */
+export function isSparseRowArray(rowsValue: unknown): rowsValue is RecordData[] {
+	return Array.isArray(rowsValue) && rowsValue.length > 0 && rowsValue.every(isSparseRow);
+}
 
 function recordHasRemotePersistedDiff(
 	incoming: RecordData,
@@ -102,6 +124,7 @@ function recordHasRemotePersistedDiff(
 		if (
 			field === 'deferredContent' ||
 			field === 'admissionRelease' ||
+			field === SPARSE_ROW_MARKER ||
 			clientFields[field] ||
 			liveFields[field]
 		) {
@@ -118,6 +141,7 @@ function recordHasRemotePersistedDiff(
 		if (
 			field === 'deferredContent' ||
 			field === 'admissionRelease' ||
+			field === SPARSE_ROW_MARKER ||
 			clientFields[field] ||
 			liveFields[field]
 		) {
@@ -166,12 +190,118 @@ export function hasRemotePersistedDiff(
 	return recordHasRemotePersistedDiff(incoming, baseline);
 }
 
+function buildSparseRecordFields(
+	next: RecordData,
+	prev: RecordData,
+	preserveKeys: readonly string[],
+	markSparseRow = false
+): { update: RecordData; baseline: RecordData } | null {
+	if (next === prev) return null;
+	const update: RecordData = {};
+	const baseline: RecordData = {};
+	const seen = new Set<string>(['deferredContent', SPARSE_ROW_MARKER]);
+	for (const k of preserveKeys) {
+		seen.add(k);
+		if (next[k] !== undefined) update[k] = next[k];
+		if (prev[k] !== undefined) baseline[k] = prev[k];
+	}
+	let hasDiff = false;
+	const visitField = (field: string) => {
+		const nextVal = next[field];
+		const prevVal = prev[field];
+		if (nextVal === prevVal) return;
+		if (
+			field === 'tab' &&
+			isPlainRecord(nextVal) &&
+			isPlainRecord(prevVal) &&
+			nextVal.id === prevVal.id
+		) {
+			const nested = buildSparseRecordFields(
+				nextVal,
+				prevVal,
+				nextVal.id !== undefined ? ['id'] : [],
+				false
+			);
+			if (!nested) return;
+			hasDiff = true;
+			update[field] = nested.update;
+			baseline[field] = nested.baseline;
+			return;
+		}
+		if (deepEqualJson(nextVal, prevVal)) return;
+		hasDiff = true;
+		if (nextVal !== undefined) update[field] = nextVal;
+		if (prevVal !== undefined) baseline[field] = prevVal;
+	};
+	for (const field of Object.keys(next)) {
+		if (seen.has(field)) continue;
+		seen.add(field);
+		visitField(field);
+	}
+	for (const field of Object.keys(prev)) {
+		if (seen.has(field)) continue;
+		visitField(field);
+	}
+	if (!hasDiff) return null;
+	if (markSparseRow) {
+		update[SPARSE_ROW_MARKER] = true;
+		baseline[SPARSE_ROW_MARKER] = true;
+	}
+	return { update, baseline };
+}
+
+/**
+ * When a row collection keeps the exact same count, ordered keys, and unique
+ * identities between `next` and `prev`, emit only the rows that changed with
+ * only their changed fields (tagged with `SPARSE_ROW_MARKER`). Returns `null`
+ * when row membership or order changed so callers fall back to full arrays.
+ */
+function buildSparseRowCollectionDelta(
+	nextArr: unknown,
+	prevArr: unknown
+): { update: RecordData[]; baseline: RecordData[] } | null {
+	if (!Array.isArray(nextArr) || !Array.isArray(prevArr)) return null;
+	const len = nextArr.length;
+	if (len === 0 || len !== prevArr.length) return null;
+	const seenKeys = new Set<string>();
+	for (let i = 0; i < len; i++) {
+		const nextRow = nextArr[i];
+		const prevRow = prevArr[i];
+		if (
+			!isPlainRecord(nextRow) ||
+			!isPlainRecord(prevRow) ||
+			typeof nextRow.id !== 'string' ||
+			typeof prevRow.id !== 'string'
+		) {
+			return null;
+		}
+		const kNext = rowKey(nextRow);
+		const kPrev = rowKey(prevRow);
+		if (kNext !== kPrev || seenKeys.has(kNext)) return null;
+		seenKeys.add(kNext);
+	}
+	const sparseUpdate: RecordData[] = [];
+	const sparseBaseline: RecordData[] = [];
+	for (let i = 0; i < len; i++) {
+		const nextRow = nextArr[i] as RecordData;
+		const prevRow = prevArr[i] as RecordData;
+		if (nextRow === prevRow) continue;
+		const preserve = nextRow.type !== undefined ? ['id', 'type'] : ['id'];
+		const rowDelta = buildSparseRecordFields(nextRow, prevRow, preserve, true);
+		if (!rowDelta) continue;
+		sparseUpdate.push(rowDelta.update);
+		sparseBaseline.push(rowDelta.baseline);
+	}
+	return { update: sparseUpdate, baseline: sparseBaseline };
+}
+
 /**
  * Build a minimal sparse `{ update, baseline }` pair containing only `id` and fields that
- * actually changed between two projected session records (`next` vs `prev`). Returns `null`
- * when no field differs. Safe for `mergeSessionPersistenceChanges(..., stored, baseline, true, true)`
- * because `mergeRecord` iterates `Object.keys(incoming) U Object.keys(baseline)` and leaves
- * every omitted field untouched on `stored`.
+ * actually changed between two projected session records (`next` vs `prev`). For tab row
+ * collections (`aiTabs`, `filePreviewTabs`, `browserTabs`, `terminalTabs`, `snoozedTabs`)
+ * whose row count and ordered identities are unchanged, emits only changed rows with only
+ * their changed fields (tagged with `SPARSE_ROW_MARKER`) so unchanged rows and heavy
+ * unchanged fields like `tab.logs` stay off the wire. Returns `null` when no field differs.
  */
 export function buildSparseSessionDeltaPair<T extends RecordData & { id: string }>(
 	next: T,
@@ -181,21 +311,34 @@ export function buildSparseSessionDeltaPair<T extends RecordData & { id: string 
 	const update: RecordData = { id: next.id };
 	const baseline: RecordData = { id: prev.id };
 	let hasDiff = false;
-	const seen = new Set<string>(['id', 'deferredContent']);
+	const seen = new Set<string>(['id', 'deferredContent', SPARSE_ROW_MARKER]);
+	const visitField = (field: string) => {
+		const nextVal = next[field];
+		const prevVal = prev[field];
+		if (nextVal === prevVal) return;
+		if (TAB_COLLECTION_KEYS.has(field)) {
+			const sparseRows = buildSparseRowCollectionDelta(nextVal, prevVal);
+			if (sparseRows !== null) {
+				if (sparseRows.update.length === 0) return;
+				hasDiff = true;
+				update[field] = sparseRows.update;
+				baseline[field] = sparseRows.baseline;
+				return;
+			}
+		}
+		if (deepEqualJson(nextVal, prevVal)) return;
+		hasDiff = true;
+		if (nextVal !== undefined) update[field] = nextVal;
+		if (prevVal !== undefined) baseline[field] = prevVal;
+	};
 	for (const field of Object.keys(next)) {
 		if (seen.has(field)) continue;
 		seen.add(field);
-		if (deepEqualJson(next[field], prev[field])) continue;
-		hasDiff = true;
-		if (next[field] !== undefined) update[field] = next[field];
-		if (prev[field] !== undefined) baseline[field] = prev[field];
+		visitField(field);
 	}
 	for (const field of Object.keys(prev)) {
 		if (seen.has(field)) continue;
-		if (deepEqualJson(next[field], prev[field])) continue;
-		hasDiff = true;
-		if (next[field] !== undefined) update[field] = next[field];
-		if (prev[field] !== undefined) baseline[field] = prev[field];
+		visitField(field);
 	}
 	return hasDiff ? { update: update as T, baseline: baseline as T } : null;
 }
@@ -295,14 +438,16 @@ function mergeRows(
 	 * Key queue operations by ID even when their editable type changes. Other typed collections
 	 * retain type-qualified identity to avoid collisions.
 	 */
-	const key = (row: RecordData): string =>
-		queueRows ? row.id : row.type ? `${row.type}:${row.id}` : row.id;
+	const key = (row: RecordData): string => rowKey(row, queueRows);
 	if ([...incoming, ...stored, ...baseline].some((row) => !row || typeof row.id !== 'string')) {
 		return same(stored, baseline) ? incoming : stored;
 	}
+	const isSparseRowSet =
+		!queueRows && incoming.length > 0 && incoming.every(isSparseRow) && baseline.every(isSparseRow);
 	const before = new Map(baseline.map((row) => [key(row), row]));
 	const next = new Map(incoming.map((row) => [key(row), row]));
 	const result: RecordData[] = [];
+	let anyRowChanged = false;
 	for (const current of stored) {
 		const id = key(current);
 		const change = next.get(id);
@@ -323,7 +468,11 @@ function mergeRows(
 				if ('paused' in merged) restored.paused = merged.paused;
 				else delete restored.paused;
 				result.push(restored);
-			} else result.push(merged);
+				anyRowChanged = true;
+			} else {
+				if (merged !== current) anyRowChanged = true;
+				result.push(merged);
+			}
 			next.delete(id);
 		} else if (
 			!base ||
@@ -337,16 +486,20 @@ function mergeRows(
 			// discard that recovery. Tab collections let the removal win (see
 			// `tabRows`); other collections retain edit-wins behavior.
 			result.push(current);
+		} else {
+			anyRowChanged = true;
 		}
 	}
 	for (const [id, change] of next) {
 		// A row missing from stored but present in baseline was removed by a peer.
 		if (before.has(id)) continue;
+		anyRowChanged = true;
 		if (
 			preserveClient &&
 			('inputValue' in change || (!preserveLive && 'ptyInitialized' in change))
 		) {
 			const addition = { ...change };
+			delete addition[SPARSE_ROW_MARKER];
 			if ('inputValue' in change) {
 				addition.inputValue = '';
 				addition.commandMode = undefined;
@@ -355,7 +508,14 @@ function mergeRows(
 			// A persisted client-created terminal is not proof of a host PTY.
 			if (!preserveLive) delete addition.ptyInitialized;
 			result.push(addition);
+		} else if (SPARSE_ROW_MARKER in change) {
+			const addition = { ...change };
+			delete addition[SPARSE_ROW_MARKER];
+			result.push(addition);
 		} else result.push(change);
+	}
+	if (isSparseRowSet) {
+		return anyRowChanged || result.length !== stored.length ? result : stored;
 	}
 	// Respect this client's drag order/insertion positions only if the host has
 	// not independently reordered the observed rows. Peer-only rows keep their
@@ -411,17 +571,26 @@ function mergeRecord(
 ): RecordData {
 	let result: RecordData | undefined;
 	const ensureResult = () => (result ??= { ...stored });
+	// A sparse row carries only the fields that changed: a slot field absent from
+	// both sides was not touched by this client, so it reads as the stored value
+	// (not as a value another client changed, nor as one this client cleared).
+	const sparse = aiTab && incoming[SPARSE_ROW_MARKER] === true;
+	const untouched = (field: string) => sparse && !(field in incoming) && !(field in baseline);
+	const incomingOf = (field: string) => (untouched(field) ? stored[field] : incoming[field]);
+	const baselineOf = (field: string) => (untouched(field) ? stored[field] : baseline[field]);
 	const slotChanged =
 		aiTab &&
 		tabIdentityFields.some(
-			(field) => !same(incoming[field], baseline[field]) || !same(stored[field], baseline[field])
+			(field) =>
+				!same(incomingOf(field), baselineOf(field)) || !same(stored[field], baselineOf(field))
 		);
-	if (slotChanged && tabProviderFields.every((field) => same(stored[field], baseline[field]))) {
+	if (slotChanged && tabProviderFields.every((field) => same(stored[field], baselineOf(field)))) {
 		for (const field of tabProviderFields) {
-			if (incoming[field] === undefined) {
+			const change = incomingOf(field);
+			if (change === undefined) {
 				if (field in stored) delete ensureResult()[field];
-			} else if (incoming[field] !== stored[field]) {
-				ensureResult()[field] = incoming[field];
+			} else if (change !== stored[field]) {
+				ensureResult()[field] = change;
 			}
 		}
 	}
@@ -430,6 +599,7 @@ function mergeRecord(
 			field === 'deferredContent' ||
 			(slotChanged && (tabProviderFields as readonly string[]).includes(field)) ||
 			field === 'admissionRelease' ||
+			field === SPARSE_ROW_MARKER ||
 			(preserveClient && clientFields[field]) ||
 			(preserveLive && liveFields[field])
 		)

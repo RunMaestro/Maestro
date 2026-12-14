@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { activeStatusHalo } from '../../utils/theme';
+import { FileTabLoadStateView, isFileTabLoadBlocked } from './FileTabLoadStateView';
 
 import { TerminalOutput, type TerminalOutputProps } from '../TerminalOutput';
 import { WizardIndicator } from '../SessionList/WizardIndicator';
@@ -367,6 +368,19 @@ function TiledFilePane({
 	);
 
 	if (!fileTab || !memoizedFilePreviewFile) return <PaneMissingTab theme={theme} />;
+
+	if (isFileTabLoadBlocked(fileTab)) {
+		return (
+			<div className="flex-1 flex overflow-hidden" {...filePaneAttrs(fileTabId)}>
+				<FileTabLoadStateView
+					tab={fileTab}
+					theme={theme}
+					onRetry={handleFilePreviewReload}
+					onClose={() => actions?.onFileTabClose?.(fileTabId)}
+				/>
+			</div>
+		);
+	}
 
 	return (
 		// Tagged with the tab id so the pane focus router can land the caret in THIS

@@ -68,6 +68,10 @@ import {
 
 const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
 const EMPTY_LOGS: LogEntry[] = [];
+const EMPTY_SHORTCUT_KEYS: string[] = [];
+/** Tail window kept mounted after being idle at bottom for >= 2s. */
+const RECOLLAPSE_TAIL_LOG_COUNT = 50;
+const RECOLLAPSE_IDLE_MS = 2000;
 
 /**
  * Equality comparator for TerminalOutput's narrow subscription to the live
@@ -279,6 +283,10 @@ export const TerminalOutput = memo(
 		const globalBionifyIntensity = useSettingsStore((s) => s.bionifyIntensity);
 		const publishedGists = useMessageGistStore((s) => s.published);
 		const globalBionifyAlgorithm = useSettingsStore((s) => s.bionifyAlgorithm);
+		// Lift toggleChatRawText shortcut subscription once here instead of subscribing
+		// inside every mounted LogItem row.
+		const chatRawTextKeys =
+			useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys) ?? EMPTY_SHORTCUT_KEYS;
 
 		// Use the forwarded ref if provided, otherwise create a local one
 		const localRef = useRef<HTMLDivElement>(null);
@@ -681,16 +689,22 @@ export const TerminalOutput = memo(
 		// in the current view so persisted scrollTop converges to startIndex 0 while
 		// bottom-following tabs stay on the lightweight newest slice.
 		const [expandOnScrolledUp, setExpandOnScrolledUp] = useState(false);
+		const [atBottomForRecollapse, setAtBottomForRecollapse] = useState(
+			() => effectiveInitialIsAtBottom !== false
+		);
 		const prevExpandKeyRef = useRef(conversationKey);
 		if (prevExpandKeyRef.current !== conversationKey) {
 			prevExpandKeyRef.current = conversationKey;
 			if (expandOnScrolledUp) {
 				setExpandOnScrolledUp(false);
 			}
+			const nextAtBottom = effectiveInitialIsAtBottom !== false;
+			if (atBottomForRecollapse !== nextAtBottom) {
+				setAtBottomForRecollapse(nextAtBottom);
+			}
 		}
 
-		const initialRenderCount =
-			restoreWindowTargetRef.current.initialCount ?? INITIAL_VISIBLE_LOG_COUNT;
+		const restoreInitialCount = restoreWindowTargetRef.current.initialCount ?? undefined;
 
 		// Include preview/live phase in the progressive render window key so the
 		// transition from the 60-entry IndexedDB preview to full authoritative host
@@ -704,13 +718,19 @@ export const TerminalOutput = memo(
 			revealTo: revealLogIndex,
 			absorbPrepend: absorbLogPrepend,
 		} = useProgressiveRenderWindow(filteredLogs.length, renderWindowKey, {
-			initial: initialRenderCount,
+			initial: INITIAL_VISIBLE_LOG_COUNT,
+			restoreInitial: restoreInitialCount,
 			chunk: 12,
 			// Keep only the newest slice mounted on switch (~2.5 viewports of rich
 			// messages) when following the bottom; expand seamlessly on scroll-up,
 			// "Load earlier messages", Find / cross-tab Jump, or saved scroll restore.
 			autoExpand: expandOnScrolledUp,
 			onBeforeExpand: handleBeforeBackfill,
+			// Re-collapse back to the newest 50 items after sitting idle at bottom
+			// with search closed for >= 2s so scrolling up once doesn't pin 1,000 rows.
+			canRecollapse: atBottomForRecollapse && !expandOnScrolledUp && !outputSearchOpen,
+			recollapseTailCount: RECOLLAPSE_TAIL_LOG_COUNT,
+			recollapseDelayMs: RECOLLAPSE_IDLE_MS,
 		});
 
 		const logStartIndexRef = useRef(logStartIndex);
@@ -953,6 +973,7 @@ export const TerminalOutput = memo(
 
 		const handleAtBottomChangeWithWindow = useCallback(
 			(atBottom: boolean) => {
+				setAtBottomForRecollapse(atBottom);
 				if (atBottom) {
 					clearSavedScrollWindow(conversationKey);
 					setExpandOnScrolledUp(false);
@@ -1452,6 +1473,7 @@ export const TerminalOutput = memo(
 											isClaudeCode={log.turnProvider === 'claude-code'}
 											isAdaptiveMode={claudeTokenMode === 'dynamic'}
 											showProviderModePill={showProviderModePill}
+											chatRawTextKeys={chatRawTextKeys}
 											isStreamingThinking={
 												log.source === 'thinking' &&
 												activeTab?.state === 'busy' &&

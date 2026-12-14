@@ -124,10 +124,10 @@ describe('who reaches the context footprint audit', () => {
 			[COMMAND, COLLECTOR, SERVICE].sort()
 		);
 		expect(filesWhere(naming('auditContextFootprint'))).toEqual([COLLECTOR, SHARED]);
-		// The entry registers the verb and loads it through the lazy command runtime.
+		// The entry registers the verb and loads it from its domain chunk.
 		expect(filesWhere(naming('agentFootprint'))).toEqual([
 			COMMAND,
-			'cli/commands/lazy-runtime.ts',
+			'cli/commands/chunks/extra.ts',
 			'cli/index.ts',
 		]);
 	});

@@ -29,12 +29,7 @@ import {
 	resolveModelEffort,
 } from '../../hooks/agent/useAgentModelEffortOptions';
 import { useUIStore } from '../../stores/uiStore';
-import {
-	selectNeedsInputCount,
-	useSessionStore,
-	selectActiveSession,
-	updateSessionWith,
-} from '../../stores/sessionStore';
+import { useSessionStore, selectActiveSession, updateSessionWith } from '../../stores/sessionStore';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { mainPanelChromeEquality } from '../../stores/sessionEquality';
 import { useTabStore } from '../../stores/tabStore';
@@ -63,7 +58,6 @@ import {
 } from '../../utils/tabHelpers';
 import { resolveSnoozeTarget } from '../../utils/snoozeHelpers';
 import { getModalActions, selectModalData, useModalStore } from '../../stores/modalStore';
-import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
 import { useFilePreviewHandlers } from '../../hooks/mainPanel/useFilePreviewHandlers';
 import { useGitInfo } from '../../hooks/mainPanel/useGitInfo';
 import { useChatFileDropZone } from '../../hooks/ui/useChatFileDropZone';
@@ -71,9 +65,15 @@ import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useStudioHeaderFit } from '../../hooks/ui/useStudioHeaderFit';
 import { isConversationSession } from '../../utils/studioThreads';
 import { MainPanelHeader } from './MainPanelHeader';
-import { OmpPowerStatusBar } from '../OmpWorkbench/OmpPowerStatusBar';
-import { OmpFleetRail } from '../OmpWorkbench/OmpFleetRail';
-import { OmpMobileStudioNav } from '../OmpWorkbench/OmpMobileStudioNav';
+const OmpPowerStatusBar = lazy(() =>
+	import('../OmpWorkbench/OmpPowerStatusBar').then((m) => ({ default: m.OmpPowerStatusBar }))
+);
+const OmpFleetRail = lazy(() =>
+	import('../OmpWorkbench/OmpFleetRail').then((m) => ({ default: m.OmpFleetRail }))
+);
+const OmpMobileStudioNav = lazy(() =>
+	import('../OmpWorkbench/OmpMobileStudioNav').then((m) => ({ default: m.OmpMobileStudioNav }))
+);
 import { MainPanelContent } from './MainPanelContent';
 import { AgentErrorBanner } from './AgentErrorBanner';
 const PianolaDashboard = lazy(() =>
@@ -265,7 +265,6 @@ export const MainPanel = React.memo(
 		// of agents waiting on the user (badged on the Dashboard tab).
 		const pianolaView = useUIStore((s) => s.pianolaView);
 		const setPianolaView = useUIStore((s) => s.setPianolaView);
-		const pianolaNeedsInputCount = useSessionStore(selectNeedsInputCount);
 		// Pianola's manager chrome is Encore-gated, and RENDER has to ask the same
 		// question the navigable lists do. The agent persists in the session store
 		// after the flag is switched off (so re-enabling restores the same chat) and
@@ -276,7 +275,28 @@ export const MainPanel = React.memo(
 		// off, with no Left Bar row to click back from. Gated here it falls through to
 		// the ordinary claude-code agent render.
 		const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
+		const ompWorkbenchEnabled = useSettingsStore((s) => Boolean(s.encoreFeatures?.ompWorkbench));
 		const showPianolaWorkspace = Boolean(activeSession?.isPianola) && Boolean(pianolaEnabled);
+		const pianolaNeedsInputCount = useSessionStore(
+			useCallback(
+				(s) => {
+					if (!showPianolaWorkspace) return 0;
+					let count = 0;
+					for (let i = 0; i < s.sessions.length; i++) {
+						const session = s.sessions[i];
+						if (
+							!session.isPianola &&
+							!session.parentSessionId &&
+							session.state === 'waiting_input'
+						) {
+							count++;
+						}
+					}
+					return count;
+				},
+				[showPianolaWorkspace]
+			)
+		);
 
 		// isCurrentSessionAutoMode: THIS session has active batch run (for all UI indicators)
 		const isCurrentSessionAutoMode = currentSessionBatchState?.isRunning || false;
@@ -441,10 +461,6 @@ export const MainPanel = React.memo(
 				activeSession?.browserTabs,
 			]
 		);
-
-		// Context window metrics (loading + calculation)
-		const { activeTabContextWindow, activeTabContextTokens, activeTabContextUsage } =
-			useContextWindow(activeSession, activeTab);
 
 		// Git info (branch, status, ahead/behind)
 		const { gitInfo, refreshGitStatus } = useGitInfo(activeSession);
@@ -1463,9 +1479,6 @@ export const MainPanel = React.memo(
 									activeTab={activeTab}
 									theme={theme}
 									gitInfo={gitInfo}
-									activeTabContextWindow={activeTabContextWindow}
-									activeTabContextTokens={activeTabContextTokens}
-									activeTabContextUsage={activeTabContextUsage}
 									isCurrentSessionAutoMode={isCurrentSessionAutoMode}
 									isCurrentSessionStopping={isCurrentSessionStopping}
 									currentSessionBatchState={currentSessionBatchState}
@@ -1484,18 +1497,22 @@ export const MainPanel = React.memo(
 									onSummarizeAndContinue={handleHeaderSummarizeAndContinue}
 									tabStrip={unifyHeader ? tabStrip : undefined}
 								/>
-								<OmpPowerStatusBar
-									theme={theme}
-									session={activeSession}
-									activeTab={activeTab ?? undefined}
-									gitBranch={gitInfo?.branch}
-								/>
-								{!studio && (
-									<OmpFleetRail
-										theme={theme}
-										session={activeSession}
-										activeTab={activeTab ?? undefined}
-									/>
+								{ompWorkbenchEnabled && (
+									<Suspense fallback={null}>
+										<OmpPowerStatusBar
+											theme={theme}
+											session={activeSession}
+											activeTab={activeTab ?? undefined}
+											gitBranch={gitInfo?.branch}
+										/>
+										{!studio && (
+											<OmpFleetRail
+												theme={theme}
+												session={activeSession}
+												activeTab={activeTab ?? undefined}
+											/>
+										)}
+									</Suspense>
 								)}
 							</>
 						)}
@@ -1569,7 +1586,6 @@ export const MainPanel = React.memo(
 									}
 									onFileSendSelectionToAgent={props.onSendTextToAgent}
 									isMobileLandscape={isMobileLandscape}
-									activeTabContextUsage={activeTabContextUsage}
 									contextWarningsEnabled={contextWarningsEnabled}
 									contextWarningYellowThreshold={contextWarningYellowThreshold}
 									contextWarningRedThreshold={contextWarningRedThreshold}
@@ -1736,13 +1752,17 @@ export const MainPanel = React.memo(
 											{' Edit model and effort.'}
 										</button>
 									)}
-								<OmpMobileStudioNav
-									theme={theme}
-									session={activeSession}
-									activeTab={activeTab ?? null}
-									isMobileLandscape={isMobileLandscape}
-									onInterrupt={handleInterrupt}
-								/>
+								{ompWorkbenchEnabled && studio && phone && !isMobileLandscape && (
+									<Suspense fallback={null}>
+										<OmpMobileStudioNav
+											theme={theme}
+											session={activeSession}
+											activeTab={activeTab ?? null}
+											isMobileLandscape={isMobileLandscape}
+											onInterrupt={handleInterrupt}
+										/>
+									</Suspense>
+								)}
 							</>
 						)}
 					</div>

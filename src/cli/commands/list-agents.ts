@@ -27,14 +27,10 @@ import {
 	resolveAgentId,
 	resolveGroupId,
 } from '../services/storage';
-import {
-	PeerResolveError,
-	connectPeer,
-	listFederationPeers,
-	listHostAgents,
-} from '../services/peer-resolver';
 import { formatAgents, formatError, AgentDisplay } from '../output/formatter';
 import { failCommand } from '../services/session-command';
+
+type PeerResolverModule = typeof import('../services/peer-resolver');
 
 interface ListAgentsOptions {
 	group?: string;
@@ -309,8 +305,8 @@ interface PeerFailure {
 	exitCode: ExitCode;
 }
 
-function toFailure(error: unknown, peer?: string): PeerFailure {
-	if (error instanceof PeerResolveError) {
+function toFailure(error: unknown, peerResolver: PeerResolverModule, peer?: string): PeerFailure {
+	if (error instanceof peerResolver.PeerResolveError) {
 		return {
 			peer: error.peer ?? peer,
 			code: error.code,
@@ -341,10 +337,13 @@ function reportFailure(failure: PeerFailure, json?: boolean): void {
 }
 
 /** Open the peer, read its agents, and always drop the connection. */
-async function readPeerRows(peerRef: string): Promise<{ peer: string; rows: AgentJsonRow[] }> {
-	const connection = await connectPeer(peerRef);
+async function readPeerRows(
+	peerRef: string,
+	peerResolver: PeerResolverModule
+): Promise<{ peer: string; rows: AgentJsonRow[] }> {
+	const connection = await peerResolver.connectPeer(peerRef);
 	try {
-		const agents = await listHostAgents(connection);
+		const agents = await peerResolver.listHostAgents(connection);
 		// Group names and hidden state are labels: a host that cannot list its groups still lists
 		// its agents, with `groupName` and `groupHidden` null.
 		const groups = await connection.client.groups.list();
@@ -387,12 +386,16 @@ async function listAgentsWithPeers(options: ListAgentsOptions): Promise<void> {
 		);
 	}
 
+	// Load the Federation peer resolver (which pulls in ws-client) only when
+	// --peer or --all-peers is actually requested, keeping local `list agents` fast.
+	const peerResolver = await import('../services/peer-resolver');
+
 	if (options.peer !== undefined) {
 		let listed: { peer: string; rows: AgentJsonRow[] };
 		try {
-			listed = await readPeerRows(options.peer);
+			listed = await readPeerRows(options.peer, peerResolver);
 		} catch (error) {
-			const failure = toFailure(error, options.peer);
+			const failure = toFailure(error, peerResolver, options.peer);
 			reportFailure(failure, options.json);
 			process.exit(failure.exitCode);
 		}
@@ -412,7 +415,7 @@ async function listAgentsWithPeers(options: ListAgentsOptions): Promise<void> {
 			peer: null,
 		}));
 	} catch (error) {
-		const failure = toFailure(error);
+		const failure = toFailure(error, peerResolver);
 		reportFailure(
 			{ ...failure, message: `Failed to list agents: ${failure.message}` },
 			options.json
@@ -420,11 +423,11 @@ async function listAgentsWithPeers(options: ListAgentsOptions): Promise<void> {
 		process.exit(ExitCode.GeneralError);
 	}
 	const failures: PeerFailure[] = [];
-	for (const { peer } of listFederationPeers()) {
+	for (const { peer } of peerResolver.listFederationPeers()) {
 		try {
-			rows.push(...(await readPeerRows(peer)).rows);
+			rows.push(...(await readPeerRows(peer, peerResolver)).rows);
 		} catch (error) {
-			failures.push(toFailure(error, peer));
+			failures.push(toFailure(error, peerResolver, peer));
 		}
 	}
 	printRows(rows, options);

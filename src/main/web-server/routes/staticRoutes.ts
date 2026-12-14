@@ -17,6 +17,8 @@
  * - /:token - Invalid token catch-all, redirect to GitHub
  */
 
+import { createHash } from 'node:crypto';
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib';
 import { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import path from 'path';
 import { existsSync, readFileSync } from 'fs';
@@ -25,6 +27,7 @@ import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { OG_IMAGE_ROUTE, buildSocialPreviewTags, resolveRequestOrigin } from '../social-preview';
 import { isWebRequestAuthorized, resolveWebRequestAuth } from '../auth/web-login-policy';
+import { negotiateAssetEncoding } from '../asset-compression';
 import { WEB_LOGIN_PATHS } from '../../../shared/webLogin';
 
 // Logger context for all static route logs
@@ -37,12 +40,29 @@ const REDIRECT_URL = 'https://runmaestro.ai';
  * File cache for static assets that don't change at runtime.
  * Prevents blocking file reads on every request.
  */
+const MIN_STATIC_COMPRESS_BYTES = 1024;
+
 interface CachedFile {
 	content: string;
+	buf: Buffer;
+	etag: string;
+	br?: Buffer;
+	gzip?: Buffer;
 	exists: boolean;
 }
 
 const fileCache = new Map<string, CachedFile>();
+
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+	if (!header) return false;
+	const raw = Array.isArray(header) ? header.join(',') : header;
+	const bare = etag.startsWith('W/') ? etag.slice(2) : etag;
+	for (const part of raw.split(',')) {
+		const token = part.trim();
+		if (token === '*' || token === etag || token === bare || token === `W/${bare}`) return true;
+	}
+	return false;
+}
 
 interface CachedBinaryAsset {
 	data: Buffer;
@@ -125,29 +145,80 @@ async function readMtimeCachedIndexHtml(indexPath: string, token: string): Promi
 }
 
 /**
- * Read a file with caching - only reads from disk once per path.
+ * Read a token-free static PWA file with caching - only reads from disk once per path.
  * Returns null if file doesn't exist.
  */
-function getCachedFile(filePath: string): string | null {
+function getCachedStaticFile(filePath: string): CachedFile | null {
 	const cached = fileCache.get(filePath);
 	if (cached !== undefined) {
-		return cached.exists ? cached.content : null;
+		return cached.exists ? cached : null;
 	}
 
 	// First access - read from disk and cache
 	if (!existsSync(filePath)) {
-		fileCache.set(filePath, { content: '', exists: false });
+		fileCache.set(filePath, { content: '', buf: Buffer.alloc(0), etag: '', exists: false });
 		return null;
 	}
 
 	try {
 		const content = readFileSync(filePath, 'utf-8');
-		fileCache.set(filePath, { content, exists: true });
-		return content;
+		const buf = Buffer.from(content, 'utf8');
+		const digest = createHash('sha256').update(buf).digest('base64url').slice(0, 16);
+		const entry: CachedFile = {
+			content,
+			buf,
+			etag: `W/"${digest}"`,
+			exists: true,
+		};
+		fileCache.set(filePath, entry);
+		return entry;
 	} catch {
-		fileCache.set(filePath, { content: '', exists: false });
+		fileCache.set(filePath, { content: '', buf: Buffer.alloc(0), etag: '', exists: false });
 		return null;
 	}
+}
+
+/**
+ * Serve a token-free cached PWA static asset (`manifest.json`, `sw.js`) with ETag/304
+ * and BREACH-safe Brotli/Gzip compression. Never used for token-injected HTML.
+ */
+function sendCachedPwaAsset(
+	request: FastifyRequest,
+	reply: FastifyReply,
+	entry: CachedFile,
+	contentType: string
+) {
+	if (typeof reply.header === 'function') {
+		reply.header('Vary', 'Accept-Encoding');
+		reply.header('ETag', entry.etag);
+	}
+	if (matchesIfNoneMatch(request?.headers?.['if-none-match'], entry.etag)) {
+		return reply.code(304).send();
+	}
+	const encoding =
+		entry.buf.length >= MIN_STATIC_COMPRESS_BYTES
+			? negotiateAssetEncoding(request?.headers?.['accept-encoding'])
+			: null;
+	if (encoding === 'br') {
+		entry.br ??= brotliCompressSync(entry.buf, {
+			params: {
+				[zlibConstants.BROTLI_PARAM_QUALITY]: 4,
+				[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
+			},
+		});
+		if (typeof reply.header === 'function') {
+			reply.header('Content-Encoding', 'br');
+		}
+		return reply.type(contentType).send(entry.br);
+	}
+	if (encoding === 'gzip') {
+		entry.gzip ??= gzipSync(entry.buf, { level: 6 });
+		if (typeof reply.header === 'function') {
+			reply.header('Content-Encoding', 'gzip');
+		}
+		return reply.type(contentType).send(entry.gzip);
+	}
+	return reply.type(contentType).send(entry.content);
 }
 
 /**
@@ -378,30 +449,30 @@ export class StaticRoutes {
 				return reply.type('image/png').header('Cache-Control', 'public, max-age=86400').send(bytes);
 			});
 		}
-		// PWA manifest.json (cached)
-		server.get(`/${token}/manifest.json`, async (_request, reply) => {
+		// PWA manifest.json (cached, token-free: safe for ETag + br/gzip)
+		server.get(`/${token}/manifest.json`, async (request, reply) => {
 			if (!this.webAssetsPath) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
 			const manifestPath = path.join(this.webAssetsPath, 'manifest.json');
-			const content = getCachedFile(manifestPath);
-			if (content === null) {
+			const entry = getCachedStaticFile(manifestPath);
+			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return reply.type('application/json').send(content);
+			return sendCachedPwaAsset(request, reply, entry, 'application/json');
 		});
 
-		// PWA service worker (cached)
-		server.get(`/${token}/sw.js`, async (_request, reply) => {
+		// PWA service worker (cached, token-free: safe for ETag + br/gzip)
+		server.get(`/${token}/sw.js`, async (request, reply) => {
 			if (!this.webAssetsPath) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
 			const swPath = path.join(this.webAssetsPath, 'sw.js');
-			const content = getCachedFile(swPath);
-			if (content === null) {
+			const entry = getCachedStaticFile(swPath);
+			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return reply.type('application/javascript').send(content);
+			return sendCachedPwaAsset(request, reply, entry, 'application/javascript');
 		});
 
 		// Web-desktop interface - the default UI at the token root.

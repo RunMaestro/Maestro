@@ -3,6 +3,7 @@ import { Image, X, Search, PenLine } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { imageCache } from '../../hooks/batch/useAutoRunImageHandling';
 import { safeDecodeURIComponent } from '../../../shared/stringUtils';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import type { Theme } from '../../types';
 
 // Helper to compute initial image state synchronously from cache
@@ -26,8 +27,8 @@ export function getInitialImageState(src: string | undefined, folderPath: string
 		}
 	}
 
-	// Data URLs are ready immediately
-	if (src.startsWith('data:')) {
+	// Data URLs and media stream URLs are ready immediately
+	if (src.startsWith('data:') || isMediaStreamUrl(src)) {
 		return { dataUrl: src, loading: false, filename: null };
 	}
 
@@ -129,8 +130,10 @@ export const AttachmentImage = memo(function AttachmentImage({
 				.readFile(absolutePath, sshRemoteId)
 				.then((result) => {
 					if (isStale) return;
-					if (result && result.startsWith('data:')) {
-						imageCache.set(cacheKey, result);
+					if (result && (result.startsWith('data:') || isMediaStreamUrl(result))) {
+						if (!isMediaStreamUrl(result)) {
+							imageCache.set(cacheKey, result);
+						}
 						setDataUrl(result);
 					} else {
 						setError('Invalid image data');
@@ -149,7 +152,7 @@ export const AttachmentImage = memo(function AttachmentImage({
 				.readFile(src, sshRemoteId)
 				.then((result) => {
 					if (isStale) return;
-					if (result && result.startsWith('data:')) {
+					if (result && (result.startsWith('data:') || isMediaStreamUrl(result))) {
 						setDataUrl(result);
 					} else {
 						setError('Invalid image data');
@@ -178,8 +181,8 @@ export const AttachmentImage = memo(function AttachmentImage({
 				.readFile(pathToLoad, sshRemoteId)
 				.then((result) => {
 					if (isStale) return;
-					if (result && result.startsWith('data:')) {
-						if (folderPath) {
+					if (result && (result.startsWith('data:') || isMediaStreamUrl(result))) {
+						if (folderPath && !isMediaStreamUrl(result)) {
 							imageCache.set(cacheKey, result);
 						}
 						setDataUrl(result);

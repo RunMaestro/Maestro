@@ -10,6 +10,7 @@ import { ipcMain } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerGitHandlers } from '../../../../main/ipc/handlers/git';
 import { invalidateGitRemoteCache } from '../../../../main/ipc/handlers/git/read';
+import { invalidateDefaultBranchCache } from '../../../../main/ipc/handlers/git/branch';
 import * as execFile from '../../../../main/utils/execFile';
 import * as remoteGit from '../../../../main/utils/remote-git';
 import * as remoteFs from '../../../../main/utils/remote-fs';
@@ -117,9 +118,12 @@ vi.mock('../../../../main/utils/remote-git', () => ({
 	execGitRemote: vi.fn(),
 	execGit: vi.fn(),
 	execGitReadOnly: vi.fn(),
+	execShellRemote: vi.fn(),
 	pollGitStatusRemote: vi.fn(),
 	isGitTimeout: (result: { exitCode: number | string }) => result.exitCode === 'ETIMEDOUT',
 	listWorktreesRemote: vi.fn(),
+	listWorktreesWithPathsRemote: vi.fn(),
+	scanWorktreeDirectoryRemote: vi.fn(),
 	resolveWorktreePathsRemote: vi.fn(),
 	resolveWorktreeAliasesRemote: vi.fn(),
 }));
@@ -306,6 +310,7 @@ describe('Git IPC handlers', () => {
 		// state; a mark left by one test would suppress another's discovery event.
 		clearWorktreeCreationMarks();
 		invalidateGitRemoteCache();
+		invalidateDefaultBranchCache();
 
 		// Reset hoisted settings store mock to a clean state for each test
 		mockSettingsStore.get.mockReturnValue([]);
@@ -346,6 +351,7 @@ describe('Git IPC handlers', () => {
 		it('should register all git handlers', () => {
 			const expectedChannels = [
 				'git:status',
+				'git:statusSummaryBatch',
 				'git:diff',
 				'git:isRepo',
 				'git:init',
@@ -1815,13 +1821,7 @@ describe('Git IPC handlers', () => {
 			{
 				label: 'should return worktree info when path is a worktree',
 				target: '/worktree/path',
-				responses: [
-					ok('true\n'),
-					ok('.git\n'),
-					ok('/main/repo/.git\n'),
-					ok('feature/my-branch\n'),
-					ok('/worktree/path\n'),
-				],
+				responses: [ok('true\n.git\n/main/repo/.git\n/worktree/path\nfeature/my-branch\n')],
 				expected: {
 					success: true,
 					exists: true,
@@ -1833,7 +1833,7 @@ describe('Git IPC handlers', () => {
 			{
 				label: 'should return isWorktree: false when path is a main git repo',
 				target: '/main/repo',
-				responses: [ok('true\n'), ok('.git\n'), ok('.git\n'), ok('main\n'), ok('/main/repo\n')],
+				responses: [ok('true\n.git\n.git\n/main/repo\nmain\n')],
 				expected: {
 					success: true,
 					exists: true,
@@ -1845,13 +1845,7 @@ describe('Git IPC handlers', () => {
 			{
 				label: 'should handle detached HEAD state in worktree',
 				target: '/worktree/path',
-				responses: [
-					ok('true\n'),
-					ok('.git\n'),
-					ok('/main/repo/.git\n'),
-					ok('HEAD\n'),
-					ok('/worktree/path\n'),
-				],
+				responses: [ok('true\n.git\n/main/repo/.git\n/worktree/path\nHEAD\n')],
 				expected: {
 					success: true,
 					exists: true,
@@ -1864,11 +1858,7 @@ describe('Git IPC handlers', () => {
 				label: 'should handle branch command failure gracefully',
 				target: '/main/repo',
 				responses: [
-					ok('true\n'),
-					ok('.git\n'),
-					ok('.git\n'),
-					fail("fatal: bad revision 'HEAD'"),
-					ok('/main/repo\n'),
+					fail("fatal: ambiguous argument 'HEAD'", 128, 'true\n.git\n.git\n/main/repo\n'),
 				],
 				expected: {
 					success: true,
@@ -2901,7 +2891,7 @@ describe('Git IPC handlers', () => {
 	});
 
 	describe('git:getDefaultBranch', () => {
-		it('should detect the default branch on the SSH remote by querying remote show origin first', async () => {
+		it('should detect the default branch on the SSH remote by querying ls-remote --symref origin HEAD first', async () => {
 			mockSettingsStore.get.mockReturnValue([
 				{
 					id: 'ssh-remote-123',
@@ -2912,41 +2902,73 @@ describe('Git IPC handlers', () => {
 				},
 			]);
 			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(
-				ok('* remote origin\n  HEAD branch: master\n')
+				ok('ref: refs/heads/master\tHEAD\nabc123\tHEAD\n')
 			);
 
 			const result = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
 
-			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(['remote', 'show', 'origin'], {
-				sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
-				remoteCwd: '/home/dev/repo',
-			});
+			expect(remoteGit.execGitRemote).toHaveBeenCalledWith(
+				['ls-remote', '--symref', 'origin', 'HEAD'],
+				{
+					sshRemote: expect.objectContaining({ id: 'ssh-remote-123' }),
+					remoteCwd: '/home/dev/repo',
+				}
+			);
 			expect(execFile.execFileNoThrow).not.toHaveBeenCalled();
 			expect(result).toEqual({ success: true, branch: 'master' });
+
+			// Second call within 60s TTL returns cached branch without another SSH call.
+			const cachedResult = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
+			expect(cachedResult).toEqual({ success: true, branch: 'master' });
+			expect(remoteGit.execGitRemote).toHaveBeenCalledTimes(1);
+		});
+
+		it('falls back in 1 batched SSH shell call when remote ls-remote fails without caching the offline guess', async () => {
+			mockSettingsStore.get.mockReturnValue([
+				{
+					id: 'ssh-remote-123',
+					name: 'devbox',
+					enabled: true,
+					host: 'devbox.example.com',
+					port: 22,
+				},
+			]);
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(fail('fatal: unable to access'));
+			vi.mocked(remoteGit.execShellRemote).mockResolvedValueOnce(ok('SYM:origin/main\n'));
+
+			const result = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
+			expect(result).toEqual({ success: true, branch: 'main' });
+			expect(remoteGit.execShellRemote).toHaveBeenCalledTimes(1);
+
+			// Next call after reconnect must query origin live rather than returning cached fallback.
+			vi.mocked(remoteGit.execGitRemote).mockResolvedValueOnce(
+				ok('ref: refs/heads/trunk\tHEAD\nabc123\tHEAD\n')
+			);
+			const reconnected = await invoke('git:getDefaultBranch', '/home/dev/repo', 'ssh-remote-123');
+			expect(reconnected).toEqual({ success: true, branch: 'trunk' });
 		});
 
 		it.each([
 			{
-				label: 'should query remote show origin first so renamed default branches are picked up',
-				responses: [
-					ok('* remote origin\n  HEAD branch: main\n  Remote branches:\n    main tracked'),
-				],
-				expectedCalls: [['remote', 'show', 'origin']],
+				label:
+					'should query ls-remote --symref origin HEAD first so renamed default branches are picked up',
+				responses: [ok('ref: refs/heads/main\tHEAD\nabc123\tHEAD\n')],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
 				expected: { success: true, branch: 'main' },
 			},
 			{
-				label: 'should fall back to local symbolic-ref when remote show origin fails (offline)',
+				label: 'should fall back to local symbolic-ref when ls-remote fails (offline)',
 				responses: [fail('fatal: unable to access remote'), ok('origin/main\n')],
 				expectedCalls: [
-					['remote', 'show', 'origin'],
+					['ls-remote', '--symref', 'origin', 'HEAD'],
 					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 				],
 				expected: { success: true, branch: 'main' },
 			},
 			{
 				label: 'should return master when remote reports master as HEAD branch',
-				responses: [ok('* remote origin\n  HEAD branch: master\n')],
-				expectedCalls: [['remote', 'show', 'origin']],
+				responses: [ok('ref: refs/heads/master\tHEAD\nabc123\tHEAD\n')],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
 				expected: { success: true, branch: 'master' },
 			},
 			{
@@ -2958,7 +2980,7 @@ describe('Git IPC handlers', () => {
 					ok('abc123def456\n'),
 				],
 				expectedCalls: [
-					['remote', 'show', 'origin'],
+					['ls-remote', '--symref', 'origin', 'HEAD'],
 					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 					['rev-parse', '--verify', 'main'],
 				],
@@ -2973,7 +2995,7 @@ describe('Git IPC handlers', () => {
 					ok('abc123def456\n'),
 				],
 				expectedCalls: [
-					['remote', 'show', 'origin'],
+					['ls-remote', '--symref', 'origin', 'HEAD'],
 					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 					['rev-parse', '--verify', 'master'],
 				],
@@ -2988,24 +3010,20 @@ describe('Git IPC handlers', () => {
 					fail('fatal: Needed a single revision'),
 					fail('fatal: Needed a single revision'),
 				],
-				expectedCalls: [['remote', 'show', 'origin']],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
 				expected: { success: false, error: 'Error: Could not determine default branch' },
 			},
 			{
 				label: 'should handle custom default branch names from remote',
-				responses: [ok('* remote origin\n  HEAD branch: develop\n')],
-				expectedCalls: [['remote', 'show', 'origin']],
+				responses: [ok('ref: refs/heads/develop\tHEAD\nabc123\tHEAD\n')],
+				expectedCalls: [['ls-remote', '--symref', 'origin', 'HEAD']],
 				expected: { success: true, branch: 'develop' },
 			},
 			{
-				label: 'should fallback when remote output does not contain HEAD branch line',
-				responses: [
-					ok('* remote origin\n  Remote branches:\n    main tracked'),
-					fail('fatal: not a symbolic ref'),
-					ok('abc123\n'),
-				],
+				label: 'should fallback when remote output does not contain symref HEAD line',
+				responses: [ok('abc123\tHEAD\n'), fail('fatal: not a symbolic ref'), ok('abc123\n')],
 				expectedCalls: [
-					['remote', 'show', 'origin'],
+					['ls-remote', '--symref', 'origin', 'HEAD'],
 					['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
 					['rev-parse', '--verify', 'main'],
 				],
@@ -3018,6 +3036,40 @@ describe('Git IPC handlers', () => {
 				expect(execFile.execFileNoThrow).toHaveBeenCalledWith('git', args, '/test/repo');
 			}
 			expect(result).toEqual(expected);
+		});
+
+		it('does not cache local offline fallback guesses so reconnecting immediately picks up origin HEAD', async () => {
+			mockGitOnce(
+				fail('fatal: unable to access remote'),
+				fail('fatal: not a symbolic ref'),
+				ok('abc123\n')
+			);
+			expect(await invoke('git:getDefaultBranch', '/test/offline-repo')).toEqual({
+				success: true,
+				branch: 'main',
+			});
+
+			mockGitOnce(ok('ref: refs/heads/trunk\tHEAD\nabc123\tHEAD\n'));
+			expect(await invoke('git:getDefaultBranch', '/test/offline-repo')).toEqual({
+				success: true,
+				branch: 'trunk',
+			});
+		});
+
+		it('allows bypassing the TTL cache with bypassCache: true for live PR creation checks', async () => {
+			mockGitOnce(ok('ref: refs/heads/main\tHEAD\nabc123\tHEAD\n'));
+			expect(await invoke('git:getDefaultBranch', '/test/pr-repo')).toEqual({
+				success: true,
+				branch: 'main',
+			});
+
+			mockGitOnce(ok('ref: refs/heads/release\tHEAD\ndef456\tHEAD\n'));
+			expect(
+				await invoke('git:getDefaultBranch', '/test/pr-repo', undefined, { bypassCache: true })
+			).toEqual({
+				success: true,
+				branch: 'release',
+			});
 		});
 	});
 
@@ -3037,7 +3089,7 @@ describe('Git IPC handlers', () => {
 		});
 
 		it.each([false, true])(
-			'resolves migrated registry aliases together with saved paths and filters child metadata (prunable: %s)',
+			'batches SSH path resolution, worktree list, and alias probing into 1 call (prunable: %s)',
 			async (isPrunable) => {
 				mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
 				const saved = '/old-alias/review';
@@ -3047,35 +3099,38 @@ describe('Git IPC handlers', () => {
 				const unsafe = '/data/trees/line\nfeed';
 				const worktrees = [
 					{ path: '/data/repo.git', head: '', branch: null, isBare: true },
-					{ path: alias, head: 'abc', branch: 'review', isBare: false },
+					{
+						path: alias,
+						head: 'abc',
+						branch: 'review',
+						isBare: false,
+						resolvedPath: '/migrated-group/review',
+					},
 					{
 						path: missing,
 						head: 'def',
 						branch: 'removed',
 						isBare: false,
 						...(isPrunable ? { isPrunable: true } : {}),
+						resolvedPath: '/migrated-group/removed',
+						pathMissing: true,
 					},
-					{ path: unresolved, head: 'ghi', branch: 'unreadable', isBare: false },
-					{ path: unsafe, head: 'jkl', branch: 'unsafe', isBare: false },
+					{
+						path: unresolved,
+						head: 'ghi',
+						branch: 'unreadable',
+						isBare: false,
+						pathUnresolved: true,
+					},
+					{ path: unsafe, head: 'jkl', branch: 'unsafe', isBare: false, pathUnresolved: true },
 				];
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
-					success: true,
-					data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
-				});
-				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-					success: true,
-					data: worktrees,
-				});
-				vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+				vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 					success: true,
 					data: {
-						resolvedSessionPaths: {
-							[saved]: '/migrated-group/review',
-							[alias]: '/migrated-group/review',
-							[missing]: '/migrated-group/removed',
-						},
-						missingSessionPaths: [missing],
-						unresolvedSessionPaths: [unresolved, unsafe],
+						resolvedCwd: '/data/repo',
+						resolvedBasePath: '/data/trees',
+						resolvedSessionPaths: { [saved]: '/migrated-group/review' },
+						worktrees,
 					},
 				});
 
@@ -3084,15 +3139,10 @@ describe('Git IPC handlers', () => {
 					saved,
 				]);
 
-				expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+				expect(remoteGit.listWorktreesWithPathsRemote).toHaveBeenCalledWith(
 					'~/repo',
 					'~/trees',
-					SSH_CONFIG,
-					[]
-				);
-				expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', SSH_CONFIG);
-				expect(remoteGit.resolveWorktreeAliasesRemote).toHaveBeenCalledWith(
-					[saved, alias, missing, unresolved, unsafe],
+					[saved, saved],
 					SSH_CONFIG
 				);
 				expect(result).toEqual({
@@ -3100,28 +3150,14 @@ describe('Git IPC handlers', () => {
 					resolvedCwd: '/data/repo',
 					resolvedBasePath: '/data/trees',
 					resolvedSessionPaths: { [saved]: '/migrated-group/review' },
-					worktrees: [
-						worktrees[0],
-						{ ...worktrees[1], resolvedPath: '/migrated-group/review' },
-						{ ...worktrees[2], resolvedPath: '/migrated-group/removed', pathMissing: true },
-						{ ...worktrees[3], pathUnresolved: true },
-						{ ...worktrees[4], pathUnresolved: true },
-					],
+					worktrees,
 				});
 			}
 		);
 
-		it('withholds reconciliation metadata when the combined alias probe fails after a healthy registry read', async () => {
+		it('withholds reconciliation metadata when the batched SSH probe fails', async () => {
 			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
-				success: true,
-				data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
-			});
-			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-				success: true,
-				data: [{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false }],
-			});
-			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 				success: false,
 				error: 'SSH connection timed out during alias probe',
 			});
@@ -3130,7 +3166,6 @@ describe('Git IPC handlers', () => {
 				'/old-alias/deleted',
 			]);
 
-			expect(remoteGit.listWorktreesRemote).toHaveBeenCalled();
 			expect(result).toMatchObject({
 				success: false,
 				error: expect.stringContaining('SSH connection timed out during alias probe'),
@@ -3141,44 +3176,38 @@ describe('Git IPC handlers', () => {
 
 		it('forwards unresolved SSH aliases without withholding the healthy registry', async () => {
 			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
-			const metadata = {
+			const worktrees = [
+				{
+					path: '/data/repo',
+					head: 'abc',
+					branch: 'main',
+					isBare: false,
+					resolvedPath: '/data/repo',
+				},
+				{
+					path: '/data/trees/live',
+					head: 'def',
+					branch: 'live',
+					isBare: false,
+					resolvedPath: '/data/trees/live',
+				},
+			];
+			const payload = {
 				resolvedCwd: '/data/repo',
 				resolvedBasePath: '/data/trees',
 				unresolvedSessionPaths: ['/old-alias/unreadable'],
+				worktrees,
 			};
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 				success: true,
-				data: metadata,
-			});
-			const worktrees = [
-				{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false },
-				{ path: '/data/trees/live', head: 'def', branch: 'live', isBare: false },
-			];
-			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-				success: true,
-				data: worktrees,
-			});
-			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
-				success: true,
-				data: {
-					resolvedSessionPaths: {
-						'/data/repo': '/data/repo',
-						'/data/trees/live': '/data/trees/live',
-					},
-					unresolvedSessionPaths: metadata.unresolvedSessionPaths,
-				},
+				data: payload,
 			});
 
 			const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees', [
 				'/old-alias/unreadable',
 			]);
 
-			expect(result).toEqual({
-				success: true,
-				worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
-				...metadata,
-			});
-			expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', SSH_CONFIG);
+			expect(result).toEqual({ success: true, ...payload });
 		});
 
 		it.each([false, true])(
@@ -3186,7 +3215,27 @@ describe('Git IPC handlers', () => {
 			async (hasLiveChild) => {
 				mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
 				const sessionPaths = ['/old-alias/deleted', '/old-alias/live'];
-				const resolvedPaths = {
+				const worktrees = [
+					{
+						path: '/data/repo',
+						head: 'abc',
+						branch: 'main',
+						isBare: false,
+						resolvedPath: '/data/repo',
+					},
+					...(hasLiveChild
+						? [
+								{
+									path: '/data/trees/live',
+									head: 'def',
+									branch: 'live',
+									isBare: false,
+									resolvedPath: '/data/trees/live',
+								},
+							]
+						: []),
+				];
+				const payload = {
 					resolvedCwd: '/data/repo',
 					resolvedBasePath: '/data/trees',
 					resolvedSessionPaths: {
@@ -3194,30 +3243,11 @@ describe('Git IPC handlers', () => {
 						'/old-alias/live': '/data/trees/live',
 					},
 					missingSessionPaths: ['/old-alias/deleted'],
+					worktrees,
 				};
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 					success: true,
-					data: resolvedPaths,
-				});
-				const worktrees = [
-					{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false },
-					...(hasLiveChild
-						? [{ path: '/data/trees/live', head: 'def', branch: 'live', isBare: false }]
-						: []),
-				];
-				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-					success: true,
-					data: worktrees,
-				});
-				vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
-					success: true,
-					data: {
-						resolvedSessionPaths: {
-							...resolvedPaths.resolvedSessionPaths,
-							...Object.fromEntries(worktrees.map((entry) => [entry.path, entry.path])),
-						},
-						missingSessionPaths: resolvedPaths.missingSessionPaths,
-					},
+					data: payload,
 				});
 
 				const result = await invoke(
@@ -3228,26 +3258,21 @@ describe('Git IPC handlers', () => {
 					sessionPaths
 				);
 
-				expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+				expect(remoteGit.listWorktreesWithPathsRemote).toHaveBeenCalledWith(
 					'~/repo',
 					'~/trees',
-					SSH_CONFIG,
-					[]
+					sessionPaths,
+					SSH_CONFIG
 				);
-				expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', SSH_CONFIG);
-				expect(result).toEqual({
-					success: true,
-					worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
-					...resolvedPaths,
-				});
+				expect(result).toEqual({ success: true, ...payload });
 			}
 		);
 
 		it.each(['SSH connection timed out', 'Permission denied', 'Malformed remote path output'])(
-			'does not list the SSH registry after unsafe alias resolution: %s',
+			'fails SSH discovery cleanly on batched probe error: %s',
 			async (error) => {
 				mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+				vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 					success: false,
 					error,
 				});
@@ -3264,60 +3289,37 @@ describe('Git IPC handlers', () => {
 			}
 		);
 
-		it.each(['Empty remote worktree registry', 'Invalid remote worktree registry'])(
-			'does not expose missing aliases as safe removals after a failed registry read: %s',
-			async (error) => {
-				mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
-				vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
-					success: true,
-					data: {
-						resolvedCwd: '/data/repo',
-						resolvedBasePath: '/data/trees',
-						resolvedSessionPaths: { '/old-alias/deleted': '/data/trees/deleted' },
-						missingSessionPaths: ['/old-alias/deleted'],
-					},
-				});
-				vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({ success: false, error });
-
-				const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees', [
-					'/old-alias/deleted',
-				]);
-
-				expect(result).toMatchObject({ success: false, error: expect.stringContaining(error) });
-				expect(result).not.toHaveProperty('worktrees');
-				expect(result).not.toHaveProperty('missingSessionPaths');
-				expect(remoteGit.resolveWorktreeAliasesRemote).not.toHaveBeenCalled();
-			}
-		);
-
 		it('resolves SSH directories before listing and returns canonical paths', async () => {
 			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+			const worktrees = [
+				{
+					path: '/data/repo',
+					head: 'abc',
+					branch: 'main',
+					isBare: false,
+					resolvedPath: '/data/repo',
+				},
+			];
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 				success: true,
-				data: { resolvedCwd: '/data/repo', resolvedBasePath: '/data/trees' },
-			});
-			const worktrees = [{ path: '/data/repo', head: 'abc', branch: 'main', isBare: false }];
-			vi.mocked(remoteGit.listWorktreesRemote).mockResolvedValueOnce({
-				success: true,
-				data: worktrees,
-			});
-			vi.mocked(remoteGit.resolveWorktreeAliasesRemote).mockResolvedValueOnce({
-				success: true,
-				data: { resolvedSessionPaths: { '/data/repo': '/data/repo' } },
+				data: {
+					worktrees,
+					resolvedCwd: '/data/repo',
+					resolvedBasePath: '/data/trees',
+				},
 			});
 
 			const result = await invoke('git:listWorktrees', '~/repo', 'ssh-1', '~/trees');
 
-			expect(remoteGit.resolveWorktreePathsRemote).toHaveBeenCalledWith(
+			expect(remoteGit.listWorktreesWithPathsRemote).toHaveBeenCalledWith(
 				'~/repo',
 				'~/trees',
-				SSH_CONFIG,
-				[]
+				[],
+				SSH_CONFIG
 			);
-			expect(remoteGit.listWorktreesRemote).toHaveBeenCalledWith('/data/repo', SSH_CONFIG);
 			expect(result).toEqual({
 				success: true,
-				worktrees: worktrees.map((entry) => ({ ...entry, resolvedPath: entry.path })),
+				worktrees,
 				resolvedCwd: '/data/repo',
 				resolvedBasePath: '/data/trees',
 			});
@@ -3325,7 +3327,7 @@ describe('Git IPC handlers', () => {
 
 		it('fails SSH discovery when the base directory cannot be resolved', async () => {
 			mockSettingsStore.get.mockReturnValue([SSH_CONFIG]);
-			vi.mocked(remoteGit.resolveWorktreePathsRemote).mockResolvedValueOnce({
+			vi.mocked(remoteGit.listWorktreesWithPathsRemote).mockResolvedValueOnce({
 				success: false,
 				error: 'Permission denied',
 			});
@@ -3575,17 +3577,25 @@ describe('Git IPC handlers', () => {
 		it('isolates a malformed SSH directory entry without withholding its healthy siblings', async () => {
 			const parent = '/remote/trees';
 			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'example.com', enabled: true }]);
-			vi.mocked(remoteFs.readDirRemote).mockResolvedValueOnce({
-				success: true,
-				data: [
-					{ name: 'before', isDirectory: true },
-					{ name: 123, isDirectory: true },
-					{ name: 'after', isDirectory: true },
-				] as any,
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
+				gitSubdirs: [
+					{
+						path: '/remote/trees/before',
+						name: 'before',
+						isWorktree: true,
+						branch: 'before',
+						repoRoot: '/remote/repo',
+					},
+					{
+						path: '/remote/trees/after',
+						name: 'after',
+						isWorktree: true,
+						branch: 'after',
+						repoRoot: '/remote/repo',
+					},
+				],
+				unresolvedPaths: [parent],
 			});
-			vi.mocked(remoteGit.execGit).mockImplementation(async (args, cwd) =>
-				respondAsWorktreeAt(args, cwd, { branch: cwd.split('/').pop() || '' })
-			);
 
 			const result = (await invoke('git:scanWorktreeDirectory', parent, 'ssh-1')) as any;
 
@@ -3795,13 +3805,17 @@ describe('Git IPC handlers', () => {
 
 		it('does not stat the host filesystem for a remote scan', async () => {
 			mockSettingsStore.get.mockReturnValue([{ id: 'ssh-1', host: 'box', user: 'me' }]);
-			vi.mocked(remoteFs.readDirRemote).mockResolvedValue({
-				success: true,
-				data: [{ name: 'checkout', isDirectory: true }],
-			} as any);
-			vi.mocked(remoteGit.execGitRemote).mockImplementation(async (args) =>
-				respondAsWorktreeAt(args, '/remote/checkout')
-			);
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
+				gitSubdirs: [
+					{
+						path: '/remote/checkout',
+						name: 'checkout',
+						isWorktree: true,
+						branch: 'main',
+						repoRoot: '/remote/repo',
+					},
+				],
+			});
 			const result = (await invoke('git:scanWorktreeDirectory', '/remote', 'ssh-1')) as any;
 			expect(result.gitSubdirs).toHaveLength(1);
 			expect(fsPromises.stat).not.toHaveBeenCalled();
@@ -4052,14 +4066,14 @@ describe('Git IPC handlers', () => {
 			expect(result.scanFailed).toBeFalsy();
 		});
 
-		it('should set scanFailed when SSH readDirRemote fails at the top level', async () => {
+		it('should set scanFailed when batched SSH scan fails at the top level', async () => {
 			mockSettingsStore.get.mockReturnValue([
 				{ id: 'ssh-1', host: 'remote.example.com', user: 'me' },
 			]);
-			vi.mocked(remoteFs.readDirRemote).mockResolvedValue({
-				success: false,
-				error: 'connection timed out',
-			} as any);
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
+				gitSubdirs: [],
+				scanFailed: true,
+			});
 
 			const result = (await invoke(
 				'git:scanWorktreeDirectory',
@@ -4071,29 +4085,22 @@ describe('Git IPC handlers', () => {
 			expect(result.scanFailed).toBe(true);
 		});
 
-		it('should run each SSH git probe in the discovered worktree directory', async () => {
+		it('delegates SSH scan to scanWorktreeDirectoryRemote in 1 batched call', async () => {
 			const remotePath = '/remote/worktrees/feature';
 			mockSettingsStore.get.mockReturnValue([
 				{ id: 'ssh-1', host: 'remote.example.com', user: 'me' },
 			]);
-			vi.mocked(remoteFs.readDirRemote).mockImplementation(
-				async (dir) =>
-					({
-						success: true,
-						data:
-							String(dir) === '/remote/worktrees' ? [{ name: 'feature', isDirectory: true }] : [],
-					}) as any
-			);
-			vi.mocked(remoteGit.execGit).mockImplementation(
-				async (args, _localCwd, _sshRemote, remoteCwd) => {
-					if (remoteCwd !== remotePath) return fail('fatal: not a git repository');
-					return respondAsWorktreeAt(args, remotePath, {
+			vi.mocked(remoteGit.scanWorktreeDirectoryRemote).mockResolvedValueOnce({
+				gitSubdirs: [
+					{
+						path: remotePath,
+						name: 'feature',
+						isWorktree: true,
 						branch: 'feature',
-						gitDir: '/remote/repo/.git/worktrees/feature\n',
-						gitCommonDir: '/remote/repo/.git\n',
-					});
-				}
-			);
+						repoRoot: '/remote/repo',
+					},
+				],
+			});
 
 			const result = (await invoke(
 				'git:scanWorktreeDirectory',
@@ -4110,10 +4117,10 @@ describe('Git IPC handlers', () => {
 					repoRoot: '/remote/repo',
 				},
 			]);
-			expect(remoteGit.execGit).toHaveBeenCalledTimes(1);
-			for (const call of vi.mocked(remoteGit.execGit).mock.calls) {
-				expect(call[3]).toBe(remotePath);
-			}
+			expect(remoteGit.scanWorktreeDirectoryRemote).toHaveBeenCalledWith(
+				'/remote/worktrees',
+				expect.objectContaining({ id: 'ssh-1' })
+			);
 		});
 
 		it('should swallow read errors on nested group directories', async () => {
@@ -4602,6 +4609,39 @@ describe('Git IPC handlers', () => {
 				await invoke('git:watchWorktreeDirectory', 'session-cycle', `/path/${i + 1}`);
 				await invoke('git:unwatchWorktreeDirectory', 'session-cycle');
 				expect(mockWatchers[i].close).toHaveBeenCalled();
+			}
+		});
+	});
+
+	describe('git:statusSummaryBatch', () => {
+		it('deduplicates targets and computes (branch, fileCount) in main without shipping statusStdout', async () => {
+			vi.mocked(execFile.execFileNoThrow).mockImplementation(async (_cmd, args, cwd) => {
+				expect(args).toEqual(['status', '--porcelain=v1', '-b', '--no-ahead-behind']);
+				if (cwd === '/repo-a') {
+					return ok('## main...origin/main\n M a.ts\n?? b.ts\n');
+				}
+				if (cwd === '/repo-not-git') {
+					return fail('fatal: not a git repository (or any of the parent directories): .git');
+				}
+				return fail('ETIMEDOUT: process timed out after 20000ms', 'ETIMEDOUT');
+			});
+
+			const results = (await invoke('git:statusSummaryBatch', [
+				{ cwd: '/repo-a' },
+				{ cwd: '/repo-a' },
+				{ cwd: '/repo-not-git' },
+				{ cwd: '/repo-slow' },
+			])) as Array<Record<string, unknown>>;
+
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+			expect(results).toEqual([
+				{ branch: 'main', fileCount: 2 },
+				{ branch: 'main', fileCount: 2 },
+				{ fileCount: 0, notARepo: true },
+				{ fileCount: 0, timedOut: true },
+			]);
+			for (const item of results) {
+				expect(item).not.toHaveProperty('statusStdout');
 			}
 		});
 	});

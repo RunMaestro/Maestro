@@ -1267,7 +1267,7 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 			expect(warnSpy).toHaveBeenCalledWith('[bridge:local]', 'offline send', 'Ctx', undefined);
 			expect(errorSpy).not.toHaveBeenCalled();
 
-			// Once connected, both invoke and send forward logger:log to the host.
+			// Once connected, both invoke('logger:log') and send('logger:log') use one-way bridge.send.
 			socket.readyState = InertWebSocket.OPEN;
 			socket.emit('open');
 			socket.emit('message', {
@@ -1276,38 +1276,26 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 			const before = socket.sent.length;
 			const p = ipcRenderer.invoke('logger:log', 'info', 'online invoke', 'Ctx');
 			ipcRenderer.send('logger:log', 'info', 'online send', 'Ctx');
+			ipcRenderer.send('tabs:aiTabClosed', 'agent-1', 'tab-1');
 			const frames = socket.sent.slice(before).map((raw) => JSON.parse(raw));
-			expect(frames).toHaveLength(2);
-			expect(frames[0]).toMatchObject({
-				type: 'bridge.invoke',
+			expect(frames).toHaveLength(3);
+			expect(frames[0]).toEqual({
+				type: 'bridge.send',
 				channel: 'logger:log',
 				args: ['info', 'online invoke', 'Ctx'],
 			});
-			expect(frames[1]).toMatchObject({
-				type: 'bridge.invoke',
+			expect(frames[1]).toEqual({
+				type: 'bridge.send',
 				channel: 'logger:log',
 				args: ['info', 'online send', 'Ctx'],
 			});
-
-			// Rejecting a logger:log send falls back to recordLocalDiagnostic without console.error('[bridge] send(...) failed').
-			socket.emit('message', {
-				data: JSON.stringify({
-					type: 'bridge.response',
-					requestId: frames[0].requestId,
-					ok: true,
-					result: undefined,
-				}),
+			expect(frames[2]).toEqual({
+				type: 'bridge.send',
+				channel: 'tabs:aiTabClosed',
+				args: ['agent-1', 'tab-1'],
 			});
-			socket.emit('message', {
-				data: JSON.stringify({
-					type: 'bridge.response',
-					requestId: frames[1].requestId,
-					ok: false,
-					error: 'logger busy',
-				}),
-			});
+			// Resolves immediately with no bridge.response round trip.
 			await p;
-			await Promise.resolve();
 			expect(errorSpy).not.toHaveBeenCalled();
 		} finally {
 			warnSpy.mockRestore();

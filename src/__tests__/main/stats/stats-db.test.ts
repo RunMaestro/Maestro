@@ -469,7 +469,7 @@ describe('StatsDB class (mocked)', () => {
 		});
 
 		it('reports a damaged database that was replaced by a fresh one, once', async () => {
-			// The default pragma mock fails the integrity check, and there are no
+			// The pragma mock fails full integrity_check, and there are no
 			// daily backups, so initialize() moves the file aside and starts over.
 			mockDb.pragma.mockImplementation(((name: string) =>
 				name === 'integrity_check'
@@ -781,8 +781,9 @@ describe('Daily backup system', () => {
 	beforeEach(() => {
 		vi.resetModules();
 		resetStatsDbMocks(mocks);
-		// Return integrity_check: 'ok' so initialize() doesn't trigger corruption recovery
+		// Return quick_check/integrity_check: 'ok' so initialize() doesn't trigger corruption recovery
 		mockDb.pragma.mockImplementation((pragmaStr: string) => {
+			if (pragmaStr === 'quick_check(1)') return [{ quick_check: 'ok' }];
 			if (pragmaStr === 'integrity_check') return [{ integrity_check: 'ok' }];
 			return [{ user_version: 3 }];
 		});
@@ -1151,6 +1152,7 @@ describe('Daily backup system', () => {
 				if (pragmaStr === 'wal_checkpoint(TRUNCATE)') {
 					callOrder.push('checkpoint');
 				}
+				if (pragmaStr === 'quick_check(1)') return [{ quick_check: 'ok' }];
 				if (pragmaStr === 'integrity_check') return [{ integrity_check: 'ok' }];
 				return [{ user_version: 3 }];
 			});
@@ -1171,24 +1173,41 @@ describe('Daily backup system', () => {
 			expect(callOrder).toEqual(['checkpoint', 'copy']);
 		});
 
-		it('requires full PRAGMA integrity_check on startup instead of bypassing with quick_check(1)', async () => {
-			mockDb.pragma.mockImplementation((pragmaStr: string) => {
-				if (pragmaStr === 'integrity_check') return [{ integrity_check: 'ok' }];
-				if (pragmaStr === 'quick_check(1)') return [{ quick_check: 'ok' }];
-				return [{ user_version: 16 }];
-			});
+		it('runs full PRAGMA integrity_check on open and defers upgraded-profile idx_query_source_time build', async () => {
+			vi.useFakeTimers();
+			try {
+				mockDb.pragma.mockImplementation((pragmaStr: string) => {
+					if (pragmaStr === 'integrity_check') return [{ integrity_check: 'ok' }];
+					return [{ user_version: 16 }];
+				});
 
-			const { StatsDB } = await import('../../../main/stats');
-			const db = new StatsDB();
-			db.initialize();
+				const { StatsDB } = await import('../../../main/stats');
+				const db = new StatsDB();
+				db.initialize();
 
-			expect(mockDb.pragma).toHaveBeenCalledWith('integrity_check');
-			expect(mockDb.pragma).not.toHaveBeenCalledWith('quick_check(1)');
-			expect(mockDb.pragma).toHaveBeenCalledWith('synchronous = NORMAL');
-			expect(mockDb.pragma).toHaveBeenCalledWith('busy_timeout = 5000');
-			expect(mockDb.pragma).toHaveBeenCalledWith('temp_store = MEMORY');
-			expect(mockDb.pragma).toHaveBeenCalledWith('cache_size = -16000');
-			db.close();
+				// Full integrity_check runs on open (not quick_check(1)) so corruption
+				// that quick_check misses is recovered during openWithCorruptionHandling.
+				expect(mockDb.pragma).toHaveBeenCalledWith('integrity_check');
+				expect(mockDb.pragma).not.toHaveBeenCalledWith('quick_check(1)');
+				expect(mockDb.pragma).toHaveBeenCalledWith('synchronous = NORMAL');
+				expect(mockDb.pragma).toHaveBeenCalledWith('busy_timeout = 5000');
+				expect(mockDb.pragma).toHaveBeenCalledWith('temp_store = MEMORY');
+				expect(mockDb.pragma).toHaveBeenCalledWith('cache_size = -16000');
+
+				// Upgraded profiles must NOT build idx_query_source_time synchronously during initialize().
+				expect(mockDb.prepare).not.toHaveBeenCalledWith(
+					expect.stringContaining('idx_query_source_time')
+				);
+
+				// Deferred maintenance builds idx_query_source_time off the boot path.
+				await vi.advanceTimersByTimeAsync(10_000);
+				expect(mockDb.prepare).toHaveBeenCalledWith(
+					expect.stringContaining('idx_query_source_time')
+				);
+				db.close();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 	});
 });

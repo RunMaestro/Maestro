@@ -56,7 +56,7 @@ export function getQueryEvents(
 
 	sql += ' ORDER BY start_time DESC';
 
-	const stmt = db.prepare(sql);
+	const stmt = getStmt(db, sql);
 	const rows = stmt.all(...params) as QueryEventRow[];
 
 	return rows.map(mapQueryEventRow);

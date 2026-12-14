@@ -201,4 +201,42 @@ describe('shared git actions in a real repository', () => {
 			execShellSpy.mockRestore();
 		}
 	});
+
+	it('captures remote subdir git status once into a temp file and aborts on ERR:status without committing', async () => {
+		const sshRemote = {
+			id: 'ssh-1',
+			name: 'devbox',
+			host: 'devbox.example.com',
+			port: 22,
+			username: 'dev',
+			enabled: true,
+		};
+		const execShellSpy = vi.spyOn(remoteGit, 'execShellRemote').mockResolvedValueOnce({
+			exitCode: 0,
+			stdout: '__MAESTRO_COMMIT_ALL__\nERR:status\nfatal: index.lock exists\n',
+			stderr: '',
+		});
+		try {
+			const res = await commitGitAll(
+				{ cwd: '/local/sub', sshRemote, remoteCwd: '/remote/repo/sub' },
+				'commit msg'
+			);
+			expect(res).toEqual({
+				success: false,
+				committed: false,
+				error: 'fatal: index.lock exists',
+			});
+			expect(execShellSpy).toHaveBeenCalledTimes(1);
+			const [script] = execShellSpy.mock.calls[0];
+			// Runs `git status --porcelain -z` exactly once into `$__zout`, before emitting SUBDIR.
+			const statusMatches = script.match(/git status --porcelain -z --untracked-files=all/g) ?? [];
+			expect(statusMatches).toHaveLength(1);
+			expect(script).toContain('>"$__zout" 2>"$__err"');
+			expect(script).toContain('trap \'rm -f "$__err" ${__zout:+"$__zout"}\' EXIT');
+			expect(script.indexOf('>"$__zout"')).toBeLessThan(script.indexOf('SUBDIR'));
+			expect(script).toContain('cat "$__zout" || exit 1');
+		} finally {
+			execShellSpy.mockRestore();
+		}
+	});
 });

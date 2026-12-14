@@ -1,5 +1,7 @@
 import { useHeadlessActivityStore } from '../../stores/headlessActivityStore';
 import React, {
+	Suspense,
+	lazy,
 	useState,
 	useEffect,
 	useLayoutEffect,
@@ -55,7 +57,7 @@ import { orderLeftBarGroups } from '../../utils/leftBarOrder';
 import { resolveGroupAppearance } from '../ui/groupAppearanceOptions';
 import { SafeSvgIcon } from '../ui/SafeSvgIcon';
 import { getBadgeForTime } from '../../constants/conductorBadges';
-import { SessionItem } from '../SessionItem';
+import { SessionItem, selectSessionItemDisplayPrefs } from '../SessionItem';
 import { LongPressable, longPressMouseEvent } from '../shared/LongPressable';
 import { GroupChatList } from '../GroupChatList';
 import { useLiveOverlay } from '../../hooks/remote/useLiveOverlay';
@@ -65,13 +67,10 @@ import { useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { useGitFileStatus } from '../../contexts/GitStatusContext';
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore } from '../../stores/sessionStore';
-import {
-	selectGroupsPlusEnabled,
-	selectStudioEnabled,
-	useSettingsStore,
-} from '../../stores/settingsStore';
+import { selectGroupsPlusEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
 import { useActiveOutageSessionSignature } from '../../stores/retryStore';
+import { shallow } from 'zustand/shallow';
 import { useShallow } from 'zustand/react/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { sidebarSessionEquality } from '../../stores/sessionEquality';
@@ -108,7 +107,9 @@ import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
 import { StudioSidebarTopActions } from './StudioSidebarTopActions';
 import { ArchivedThreadsDrawer, StudioProjectThreadsSection } from './StudioProjectThreadsSection';
-import { OmpStudioSidebarDock } from '../OmpWorkbench/OmpStudioSidebarDock';
+const OmpStudioSidebarDock = lazy(() =>
+	import('../OmpWorkbench/OmpStudioSidebarDock').then((m) => ({ default: m.OmpStudioSidebarDock }))
+);
 import {
 	groupConversationsByProject,
 	isArchivedConversation,
@@ -121,7 +122,9 @@ import {
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
-import { LiveOverlayPanel } from './LiveOverlayPanel';
+const LiveOverlayPanel = lazy(() =>
+	import('./LiveOverlayPanel').then((m) => ({ default: m.LiveOverlayPanel }))
+);
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
 import {
@@ -303,6 +306,29 @@ interface SessionListProps {
 // Real group ids are prefixed `group-`, so this can never collide with one.
 const UNGROUPED_DROP_TARGET = '__ungrouped__';
 
+/**
+ * Isolated achievements trophy pill in the sidebar header. Owns the full
+ * `autoRunStats` subscription so periodic cumulativeTimeMs ticks during Auto Run
+ * re-render only this tiny button instead of the entire SessionList tree.
+ */
+const AchievementBadgeButton = memo(function AchievementBadgeButton({ theme }: { theme: Theme }) {
+	const autoRunStats = useSettingsStore((s) => s.autoRunStats);
+	if (!autoRunStats || autoRunStats.currentBadgeLevel <= 0) return null;
+	return (
+		<button
+			onClick={modalOpener('about')}
+			className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold transition-colors hover:bg-white/10"
+			title={`${getBadgeForTime(autoRunStats.cumulativeTimeMs)?.name || 'Apprentice'} - Click to view achievements`}
+			style={{
+				color: autoRunStats.currentBadgeLevel >= 8 ? '#FFD700' : theme.colors.accent,
+			}}
+		>
+			<Trophy className="w-3 h-3" />
+			<span>{autoRunStats.currentBadgeLevel}</span>
+		</button>
+	);
+});
+
 function SessionListInner(props: SessionListProps) {
 	const pluginContributions = usePluginContributions();
 	// Store subscriptions
@@ -348,7 +374,14 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
-	const studio = useSettingsStore(selectStudioEnabled);
+	// Read shared SessionItem display settings once here and pass down as a prop
+	// so N sidebar rows share 1 settings subscription instead of ~13*N.
+	const sessionItemDisplayPrefs = useStoreWithEqualityFn(
+		useSettingsStore,
+		selectSessionItemDisplayPrefs,
+		shallow
+	);
+	const studio = sessionItemDisplayPrefs.studio;
 	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const activeFocus = useUIStore((s) => s.activeFocus);
 	const selectedSidebarIndex = useUIStore((s) => s.selectedSidebarIndex);
@@ -391,7 +424,9 @@ function SessionListInner(props: SessionListProps) {
 	const showLeftPanelGroupMemberCount = useSettingsStore((s) => s.showLeftPanelGroupMemberCount);
 	const showLeftPanelCollapsedInitials = useSettingsStore((s) => s.showLeftPanelCollapsedInitials);
 	const leftPanelCollapsedPillsPerRow = useSettingsStore((s) => s.leftPanelCollapsedPillsPerRow);
-	const autoRunStats = useSettingsStore((s) => s.autoRunStats);
+	// Only subscribe to whether the badge slot is occupied (boolean) so periodic
+	// Auto Run cumulativeTimeMs updates never re-render SessionList.
+	const hasAchievementBadge = useSettingsStore((s) => (s.autoRunStats?.currentBadgeLevel ?? 0) > 0);
 	// How much wider the header's own labels render in the current interface font
 	// than in the one the thresholds below were measured against. Zero when the
 	// user is on the original monospace face.
@@ -400,8 +435,7 @@ function SessionListInner(props: SessionListProps) {
 	// band, so both label thresholds below shift by the same amount when either
 	// is showing. Their boxes are rem-built, so they grow with the root size.
 	const headerBadgeWidth =
-		(autoRunStats && autoRunStats.currentBadgeLevel > 0 ? HEADER_BADGE_WIDTH : 0) *
-			headerTextDelta.remScale +
+		(hasAchievementBadge ? HEADER_BADGE_WIDTH : 0) * headerTextDelta.remScale +
 		(notificationCenterEnabled ? HEADER_BELL_WIDTH * headerTextDelta.remScale : 0);
 	// Whether the now-playing pill is on screen, and in which form. Read from the
 	// store's own selector rather than re-derived here, so the reserve below
@@ -494,7 +528,7 @@ function SessionListInner(props: SessionListProps) {
 	// Fetched only while the Cue Encore Feature is on. A disabled feature has no
 	// footprint: no status poll, no activity subscription, and no row indicator,
 	// so the map is emptied the moment the flag goes off.
-	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
+	const maestroCueEnabled = sessionItemDisplayPrefs.maestroCueEnabled;
 	const [cueSessionMap, setCueSessionMap] = useState<
 		Map<string, { count: number; active: boolean; failing: number }>
 	>(new Map());
@@ -1633,6 +1667,7 @@ function SessionListInner(props: SessionListProps) {
 							session={child}
 							variant="worktree"
 							theme={theme}
+							displayPrefs={sessionItemDisplayPrefs}
 							navDomKey={childGlobalIdx >= 0 ? `idx:${childGlobalIdx}` : undefined}
 							isActive={
 								activeSessionId === child.id &&
@@ -1695,6 +1730,7 @@ function SessionListInner(props: SessionListProps) {
 		const sharedItemProps = (target: Session, rowIdx: number, renameKey: string) => ({
 			session: target,
 			theme,
+			displayPrefs: sessionItemDisplayPrefs,
 			navDomKey: rowIdx >= 0 ? `idx:${rowIdx}` : undefined,
 			isActive:
 				activeSessionId === target.id &&
@@ -2010,19 +2046,7 @@ function SessionListInner(props: SessionListProps) {
 							className="flex flex-1 items-center justify-center gap-2 min-w-0"
 						>
 							{/* Badge Level Indicator */}
-							{autoRunStats && autoRunStats.currentBadgeLevel > 0 && (
-								<button
-									onClick={modalOpener('about')}
-									className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-bold transition-colors hover:bg-white/10"
-									title={`${getBadgeForTime(autoRunStats.cumulativeTimeMs)?.name || 'Apprentice'} - Click to view achievements`}
-									style={{
-										color: autoRunStats.currentBadgeLevel >= 8 ? '#FFD700' : theme.colors.accent,
-									}}
-								>
-									<Trophy className="w-3 h-3" />
-									<span>{autoRunStats.currentBadgeLevel}</span>
-								</button>
-							)}
+							<AchievementBadgeButton theme={theme} />
 							{/* Now playing - only while the floating player is hidden, so the
 							    user can always see that audio is coming from Maestro and get
 							    the widget back with one click. Sheds its label on a narrow
@@ -2080,30 +2104,32 @@ function SessionListInner(props: SessionListProps) {
 
 									{/* LIVE Overlay with URL and QR Code */}
 									{isLiveMode && liveOverlayOpen && webInterfaceUrl && (
-										<LiveOverlayPanel
-											theme={theme}
-											webInterfaceUrl={webInterfaceUrl}
-											tunnelStatus={tunnelStatus}
-											tunnelUrl={tunnelUrl}
-											tunnelError={tunnelError}
-											cloudflaredInstalled={cloudflaredInstalled}
-											activeUrlTab={activeUrlTab}
-											setActiveUrlTab={setActiveUrlTab}
-											copyFlash={copyFlash}
-											setCopyFlash={setCopyFlash}
-											handleTunnelToggle={handleTunnelToggle}
-											persistentWebLink={persistentWebLink}
-											setPersistentWebLink={setPersistentWebLink}
-											webInterfaceUseCustomPort={webInterfaceUseCustomPort}
-											webInterfaceCustomPort={webInterfaceCustomPort}
-											setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
-											setWebInterfaceCustomPort={setWebInterfaceCustomPort}
-											isLiveMode={isLiveMode}
-											toggleGlobalLive={toggleGlobalLive}
-											setLiveOverlayOpen={setLiveOverlayOpen}
-											restartWebServer={restartWebServer}
-											restartTunnel={restartTunnel}
-										/>
+										<Suspense fallback={null}>
+											<LiveOverlayPanel
+												theme={theme}
+												webInterfaceUrl={webInterfaceUrl}
+												tunnelStatus={tunnelStatus}
+												tunnelUrl={tunnelUrl}
+												tunnelError={tunnelError}
+												cloudflaredInstalled={cloudflaredInstalled}
+												activeUrlTab={activeUrlTab}
+												setActiveUrlTab={setActiveUrlTab}
+												copyFlash={copyFlash}
+												setCopyFlash={setCopyFlash}
+												handleTunnelToggle={handleTunnelToggle}
+												persistentWebLink={persistentWebLink}
+												setPersistentWebLink={setPersistentWebLink}
+												webInterfaceUseCustomPort={webInterfaceUseCustomPort}
+												webInterfaceCustomPort={webInterfaceCustomPort}
+												setWebInterfaceUseCustomPort={setWebInterfaceUseCustomPort}
+												setWebInterfaceCustomPort={setWebInterfaceCustomPort}
+												isLiveMode={isLiveMode}
+												toggleGlobalLive={toggleGlobalLive}
+												setLiveOverlayOpen={setLiveOverlayOpen}
+												restartWebServer={restartWebServer}
+												restartTunnel={restartTunnel}
+											/>
+										</Suspense>
 									)}
 								</div>
 							)}
@@ -3074,7 +3100,11 @@ function SessionListInner(props: SessionListProps) {
 			)}
 
 			<div data-sidebar-bottom className="contents">
-				{studio && !isSecondaryWindow && leftSidebarOpen && <OmpStudioSidebarDock theme={theme} />}
+				{studio && ompWorkbenchEnabled && !isSecondaryWindow && leftSidebarOpen && (
+					<Suspense fallback={null}>
+						<OmpStudioSidebarDock theme={theme} />
+					</Suspense>
+				)}
 
 				<SidebarActions
 					theme={theme}

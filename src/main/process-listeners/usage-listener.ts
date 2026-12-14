@@ -31,14 +31,14 @@ export function setupUsageListener(
 		// same one). Fast path: skip the engine for non-group-chat sessions.
 		if (sessionId.startsWith(GROUP_CHAT_PREFIX)) {
 			groupChatEngine.usageReported(sessionId, usageStats);
+		} else {
+			// Record the RAW capture before it goes out, and stamp the assigned seq
+			// onto the very payload renderers receive. A renderer hydrating from the
+			// main-side log can then dedup live events against hydrated ones by seq
+			// instead of guessing (finding S1). Group-chat sessions never match an
+			// agent base session on retrieval, so skip recording them.
+			usageStats.captureSeq = appendUsageCapture(sessionId, usageStats);
 		}
-
-		// Record the RAW capture before it goes out, and stamp the assigned seq
-		// onto the very payload renderers receive. A renderer hydrating from the
-		// main-side log can then dedup live events against hydrated ones by seq
-		// instead of guessing (finding S1). Group-chat sessions flow through here
-		// too; they simply never match an agent base session on retrieval.
-		usageStats.captureSeq = appendUsageCapture(sessionId, usageStats);
 
 		safeSend('process:usage', sessionId, usageStats);
 	});

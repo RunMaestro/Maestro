@@ -47,6 +47,8 @@ import {
 } from '../../stores/contextTimelineStore';
 import type { Session, Theme, BatchRunState, AITab } from '../../types';
 import type { AgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
+import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
+import { useLiveTabUsage } from '../../hooks/mainPanel/useLiveTabUsage';
 import { calculateDisplayInputTokens } from '../../utils/contextUsage';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { safeClipboardWrite } from '../../utils/clipboard';
@@ -120,9 +122,9 @@ export interface MainPanelHeaderProps {
 		behind: number;
 		uncommittedChanges: number;
 	} | null;
-	activeTabContextWindow: number;
-	activeTabContextTokens: number;
-	activeTabContextUsage: number;
+	activeTabContextWindow?: number;
+	activeTabContextTokens?: number;
+	activeTabContextUsage?: number;
 	isCurrentSessionAutoMode: boolean;
 	isCurrentSessionStopping: boolean;
 	currentSessionBatchState: BatchRunState | null | undefined;
@@ -152,9 +154,9 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	activeTab,
 	theme,
 	gitInfo,
-	activeTabContextWindow,
-	activeTabContextTokens,
-	activeTabContextUsage,
+	activeTabContextWindow: activeTabContextWindowProp,
+	activeTabContextTokens: activeTabContextTokensProp,
+	activeTabContextUsage: activeTabContextUsageProp,
 	isCurrentSessionAutoMode,
 	isCurrentSessionStopping,
 	currentSessionBatchState,
@@ -187,6 +189,41 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			? Boolean(selectOmpRuntimeForTab(s.sessions, activeSession.id, activeTab?.id)?.warm)
 			: false
 	);
+	// Narrowly subscribe to live tab usageStats & session contextUsage so
+	// streaming usage ticks update the header cost/context widgets without
+	// re-rendering MainPanel, TabBar, or InputArea. Falls back cleanly to props
+	// when rendered standalone in unit tests without sessionStore.
+	const activeTabId = activeTab?.id;
+	const liveUsageSlice = useLiveTabUsage(activeSession.id, activeTabId);
+	const liveSessionForContext = useMemo(
+		() =>
+			liveUsageSlice
+				? {
+						...activeSession,
+						contextUsage: liveUsageSlice.sessionContextUsage,
+						usageStats: liveUsageSlice.sessionUsageStats,
+					}
+				: null,
+		[activeSession, liveUsageSlice]
+	);
+	const liveTabForContext = useMemo(
+		() =>
+			liveUsageSlice && activeTab
+				? { ...activeTab, usageStats: liveUsageSlice.tabUsageStats }
+				: null,
+		[activeTab, liveUsageSlice]
+	);
+	const liveContextMetrics = useContextWindow(liveSessionForContext, liveTabForContext);
+	const activeTabUsageStats = liveUsageSlice ? liveUsageSlice.tabUsageStats : activeTab?.usageStats;
+	const activeTabContextWindow = liveUsageSlice
+		? liveContextMetrics.activeTabContextWindow || (activeTabContextWindowProp ?? 0)
+		: (activeTabContextWindowProp ?? 0);
+	const activeTabContextTokens = liveUsageSlice
+		? liveContextMetrics.activeTabContextTokens
+		: (activeTabContextTokensProp ?? 0);
+	const activeTabContextUsage = liveUsageSlice
+		? liveContextMetrics.activeTabContextUsage
+		: (activeTabContextUsageProp ?? 0);
 	// Studio quiets the context readout until it crosses the user's own warning
 	// thresholds (the same ones App binds into getContextColor), so a mostly
 	// empty window does not read as a status signal in the title row.
@@ -302,7 +339,6 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// Subscribe narrowly to the live active tab's logs ONLY while the popover is
 	// open (returning null when closed for 0 re-renders), with prop fallback for
 	// standalone tests without sessionStore.
-	const activeTabId = activeTab?.id;
 	const liveActiveTabLogs = useSessionStore((s) => {
 		if (!contextDetailsVisible || !activeTabId) return null;
 		const storeSession = s.sessions.find((item) => item.id === activeSession.id);
@@ -810,10 +846,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				{showSessionCostPill &&
 					activeSession.inputMode === 'ai' &&
 					!activeFileTabId &&
-					(activeTab?.usageStats?.totalCostUsd ?? 0) > 0 &&
+					(activeTabUsageStats?.totalCostUsd ?? 0) > 0 &&
 					hasCapability('supportsCostTracking') && (
 						<span className="header-cost-widget text-xs font-mono font-bold px-2 py-0.5 rounded-full border border-green-500/30 text-green-500 bg-green-500/10">
-							{formatCost(activeTab?.usageStats?.totalCostUsd ?? 0)}
+							{formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}
 						</span>
 					)}
 
@@ -839,7 +875,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				{!isPhone &&
 					activeSession.inputMode === 'ai' &&
 					!activeFileTabId &&
-					(activeTab?.agentSessionId || activeTab?.usageStats) &&
+					(activeTab?.agentSessionId || activeTabUsageStats) &&
 					hasCapability('supportsUsageStats') &&
 					activeTabContextWindow > 0 && (
 						<div
@@ -989,7 +1025,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														style={{ color: theme.colors.textMain }}
 													>
 														{calculateDisplayInputTokens(
-															activeTab?.usageStats ?? {},
+															activeTabUsageStats ?? {},
 															providerSession.toolType
 														).toLocaleString('en-US')}
 													</span>
@@ -1002,11 +1038,11 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														className="text-xs font-mono"
 														style={{ color: theme.colors.textMain }}
 													>
-														{(activeTab?.usageStats?.outputTokens ?? 0).toLocaleString('en-US')}
+														{(activeTabUsageStats?.outputTokens ?? 0).toLocaleString('en-US')}
 													</span>
 												</div>
 												{/* Reasoning tokens - only shown for agents that report them (e.g., Codex o3/o4-mini) */}
-												{(activeTab?.usageStats?.reasoningTokens ?? 0) > 0 && (
+												{(activeTabUsageStats?.reasoningTokens ?? 0) > 0 && (
 													<div className="flex justify-between items-center">
 														<span className="text-xs" style={{ color: theme.colors.textDim }}>
 															Reasoning Tokens
@@ -1016,9 +1052,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 															className="text-xs font-mono"
 															style={{ color: theme.colors.textMain }}
 														>
-															{(activeTab?.usageStats?.reasoningTokens ?? 0).toLocaleString(
-																'en-US'
-															)}
+															{(activeTabUsageStats?.reasoningTokens ?? 0).toLocaleString('en-US')}
 														</span>
 													</div>
 												)}
@@ -1030,7 +1064,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														className="text-xs font-mono"
 														style={{ color: theme.colors.textMain }}
 													>
-														{(activeTab?.usageStats?.cacheReadInputTokens ?? 0).toLocaleString(
+														{(activeTabUsageStats?.cacheReadInputTokens ?? 0).toLocaleString(
 															'en-US'
 														)}
 													</span>
@@ -1043,7 +1077,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 														className="text-xs font-mono"
 														style={{ color: theme.colors.textMain }}
 													>
-														{(activeTab?.usageStats?.cacheCreationInputTokens ?? 0).toLocaleString(
+														{(activeTabUsageStats?.cacheCreationInputTokens ?? 0).toLocaleString(
 															'en-US'
 														)}
 													</span>
@@ -1265,7 +1299,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					activeSession.inputMode === 'ai' &&
 					!activeFileTabId &&
 					activeTabContextWindow > 0 &&
-					(activeTabContextUsage > 0 || Boolean(activeTab?.usageStats)) &&
+					(activeTabContextUsage > 0 || Boolean(activeTabUsageStats)) &&
 					hasCapability('supportsUsageStats') && (
 						<>
 							<button
@@ -1282,7 +1316,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 												: theme.colors.textDim,
 									backgroundColor: `${theme.colors.textMain}08`,
 								}}
-								title={`Context ${activeTabContextUsage}%${(activeTab?.usageStats?.totalCostUsd ?? 0) > 0 ? ` · ${formatCost(activeTab?.usageStats?.totalCostUsd ?? 0)}` : ''}`}
+								title={`Context ${activeTabContextUsage}%${(activeTabUsageStats?.totalCostUsd ?? 0) > 0 ? ` · ${formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}` : ''}`}
 								aria-label={`Context usage ${activeTabContextUsage} percent`}
 							>
 								<svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36" fill="none">
@@ -1350,7 +1384,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 										</div>
 									</div>
 
-									{(activeTab?.usageStats?.totalCostUsd ?? 0) > 0 && (
+									{(activeTabUsageStats?.totalCostUsd ?? 0) > 0 && (
 										<div
 											className="flex items-center justify-between pt-2 border-t"
 											style={{ borderColor: theme.colors.border }}
@@ -1360,12 +1394,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 												className="font-mono font-medium tabular-nums"
 												style={{ color: theme.colors.textMain }}
 											>
-												{formatCost(activeTab?.usageStats?.totalCostUsd ?? 0)}
+												{formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}
 											</span>
 										</div>
 									)}
 
-									{activeTab?.usageStats && (
+									{activeTabUsageStats && (
 										<div
 											className="grid grid-cols-2 gap-2 pt-2 border-t text-2xs"
 											style={{ borderColor: theme.colors.border }}
@@ -1376,7 +1410,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 													className="font-mono tabular-nums"
 													style={{ color: theme.colors.textMain }}
 												>
-													{(activeTab.usageStats.inputTokens ?? 0).toLocaleString()}
+													{(activeTabUsageStats.inputTokens ?? 0).toLocaleString()}
 												</div>
 											</div>
 											<div>
@@ -1385,7 +1419,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 													className="font-mono tabular-nums"
 													style={{ color: theme.colors.textMain }}
 												>
-													{(activeTab.usageStats.outputTokens ?? 0).toLocaleString()}
+													{(activeTabUsageStats.outputTokens ?? 0).toLocaleString()}
 												</div>
 											</div>
 										</div>

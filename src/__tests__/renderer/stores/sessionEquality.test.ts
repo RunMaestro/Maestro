@@ -599,7 +599,6 @@ describe('mainPanelChromeEquality', () => {
 		expect(mainPanelChromeEquality(base, { ...base, cwd: '/repo2' })).toBe(false);
 		expect(mainPanelChromeEquality(base, { ...base, isGitRepo: false })).toBe(false);
 		expect(mainPanelChromeEquality(base, { ...base, bookmarked: true })).toBe(false);
-		expect(mainPanelChromeEquality(base, { ...base, contextUsage: 55 })).toBe(false);
 		expect(
 			mainPanelChromeEquality(base, {
 				...base,
@@ -609,6 +608,23 @@ describe('mainPanelChromeEquality', () => {
 			})
 		).toBe(false);
 		expect(mainPanelChromeEquality(base, { ...base, ...agentModeFields('hosted') })).toBe(false);
+
+		// Usage/context ticks are subscribed narrowly by MainPanelHeader and
+		// LiveContextWarningSash, so MainPanel chrome ignores them.
+		expect(mainPanelChromeEquality(base, { ...base, contextUsage: 55 })).toBe(true);
+		expect(
+			mainPanelChromeEquality(base, {
+				...base,
+				usageStats: {
+					inputTokens: 1000,
+					outputTokens: 200,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0.05,
+					contextWindow: 200_000,
+				},
+			})
+		).toBe(true);
 
 		// Tab chrome mutations
 		expect(
@@ -635,12 +651,28 @@ describe('mainPanelChromeEquality', () => {
 				aiTabs: [{ ...base.aiTabs[0], isGeneratingName: true }],
 			})
 		).toBe(false);
+		// Draft empty <-> non-empty flips the TabBar draft pencil indicator...
+		const withDraft: Session = {
+			...base,
+			aiTabs: [{ ...base.aiTabs[0], inputValue: 'draft' }],
+		};
+		expect(mainPanelChromeEquality(base, withDraft)).toBe(false);
+		// ...but editing an already non-empty draft (300ms draft flushes) does NOT
+		// re-render MainPanel chrome!
+		expect(
+			mainPanelChromeEquality(withDraft, {
+				...withDraft,
+				aiTabs: [{ ...withDraft.aiTabs[0], inputValue: 'draft with more text' }],
+			})
+		).toBe(true);
+		// Whitespace-only draft is still empty.
 		expect(
 			mainPanelChromeEquality(base, {
 				...base,
-				aiTabs: [{ ...base.aiTabs[0], inputValue: 'draft' }],
+				aiTabs: [{ ...base.aiTabs[0], inputValue: '   \t\n ' }],
 			})
-		).toBe(false);
+		).toBe(true);
+		// Per-tab usageStats ticks are subscribed narrowly by leaf widgets.
 		expect(
 			mainPanelChromeEquality(base, {
 				...base,
@@ -658,7 +690,7 @@ describe('mainPanelChromeEquality', () => {
 					},
 				],
 			})
-		).toBe(false);
+		).toBe(true);
 
 		// Clearing logs and checklist tool updates stay invisible to MainPanel chrome
 		// (AgentTaskListBar subscribes narrowly to useSessionStore directly).

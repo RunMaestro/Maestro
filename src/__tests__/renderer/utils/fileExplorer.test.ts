@@ -832,17 +832,25 @@ describe('fileExplorer utils', () => {
 			const error = new Error(
 				'Not submitted: restoring authoritative host state. Your current work is retained.'
 			);
-			vi.mocked(window.maestro.fs.listTreeRemote).mockRejectedValueOnce(error);
+			vi.mocked(window.maestro.fs.listTreeRemote).mockRejectedValue(error);
 			await expect(
 				loadFileTreeRemoteBatched('/project', {
-					maxDepth: 5,
+					maxDepth: 1,
 					maxEntries: 1000,
 					ignorePatterns: [],
 					honorGitignore: false,
 					sshRemoteId: 'remote-1',
+					expandedPaths: ['deep/a/b'],
 				})
 			).rejects.toBe(error);
-			expect(window.maestro.fs.listTreeRemote).toHaveBeenCalledOnce();
+			// Phase 1 (.maestro) and Phase 2 (rest) overlap in parallel; Phase 3
+			// (deep expanded folders) must never be started after transport disconnect.
+			expect(window.maestro.fs.listTreeRemote).toHaveBeenCalledTimes(2);
+			expect(window.maestro.fs.listTreeRemote).not.toHaveBeenCalledWith(
+				'/project/deep/a/b',
+				expect.anything(),
+				expect.anything()
+			);
 		});
 
 		it('issues separate find calls for .maestro (hard ceiling) and the rest of the tree (user cap)', async () => {

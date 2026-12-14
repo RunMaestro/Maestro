@@ -2198,6 +2198,7 @@ describe('persistence IPC handlers', () => {
 				try {
 					const { useAgentStore } = await import('../../../../renderer/stores/agentStore');
 					const { useSessionStore } = await import('../../../../renderer/stores/sessionStore');
+					await import('../../../../renderer/services/crossAgentHandoff');
 					const { settleManagedQueue } =
 						await import('../../../../renderer/services/crossAgentConsultHold');
 					const { createMockSession } = await import('../../../helpers/mockSession');
@@ -7763,6 +7764,53 @@ describe('persistence IPC handlers', () => {
 			}
 		});
 
+		it('notifies renderers when hasNonBridgeClients flips while overall connected web clients stay > 0', async () => {
+			vi.useFakeTimers();
+			const appWindow = makeWindow(12);
+			(appWindow.webContents as any).once = vi.fn();
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+			mockSettingsStore.get.mockReturnValue(undefined);
+			vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+			let nonBridge = false;
+			(mockWebServer as any).hasNonBridgeClients = vi.fn(() => nonBridge);
+			mockWebServer.getWebClientCount.mockReturnValue(1);
+
+			try {
+				// Register renderer while only a bridge client is connected (hasNonBridgeClients === false).
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(true);
+
+				// First legacy/CLI client joins (total clients 1 -> 2, hasNonBridgeClients false -> true).
+				appWindow.webContents.send.mockClear();
+				nonBridge = true;
+				mockWebServer.getWebClientCount.mockReturnValue(2);
+				vi.advanceTimersByTime(5_000);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				// Steady state (still true) does not re-emit.
+				appWindow.webContents.send.mockClear();
+				vi.advanceTimersByTime(5_000);
+				expect(appWindow.webContents.send).not.toHaveBeenCalled();
+
+				// Last legacy/CLI client disconnects while bridge client stays connected (true -> false).
+				nonBridge = false;
+				mockWebServer.getWebClientCount.mockReturnValue(1);
+				vi.advanceTimersByTime(5_000);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+			} finally {
+				delete (mockWebServer as any).hasNonBridgeClients;
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+				vi.useRealTimers();
+			}
+		});
+
 		it('tells peers about an agent another client just closed', async () => {
 			mockSessionsStore.get.mockReturnValue([makeSession()]);
 			await invoke('sessions:setMany', [], ['s1']);
@@ -8336,6 +8384,130 @@ describe('persistence IPC handlers', () => {
 			await invoke('sessions:setActiveSessionId', 'host-agent');
 			await invokeWith('sessions:setActiveSessionId', { type: 'bridge' }, 'remote-agent');
 			expect(await invoke('sessions:getActiveSessionId')).toBe('host-agent');
+		});
+
+		it('handles sparse remote save rescheduling a snoozed AI tab alongside a log update on another tab', async () => {
+			const stored = {
+				id: 'shared-snooze',
+				name: 'Agent',
+				toolType: 'claude-code',
+				cwd: '/host',
+				aiTabs: [
+					{
+						id: 'tab-open',
+						logs: [{ id: 'h1', timestamp: 100, source: 'ai', text: 'hello' }],
+					},
+				],
+				snoozedTabs: [
+					{
+						id: 'snz-1',
+						type: 'ai',
+						wakeAt: 1000,
+						tab: {
+							id: 'tab-snoozed',
+							name: 'Snoozed Tab',
+							logs: [{ id: 's1', timestamp: 50, source: 'ai', text: 'kept' }],
+						},
+					},
+				],
+			};
+			const store = backSessionsStore([stored]);
+			const sparseUpdate = {
+				id: 'shared-snooze',
+				aiTabs: [
+					{
+						id: 'tab-open',
+						logs: [
+							{ id: 'h1', timestamp: 100, source: 'ai', text: 'hello' },
+							{ id: 'cmd-1', timestamp: 200, source: 'user', shellCommand: '!ls' },
+						],
+						__sparseRow: true,
+					},
+				],
+				snoozedTabs: [
+					{
+						id: 'snz-1',
+						type: 'ai',
+						wakeAt: 5000,
+						__sparseRow: true,
+					},
+				],
+			};
+			const sparseBaseline = {
+				id: 'shared-snooze',
+				aiTabs: [
+					{
+						id: 'tab-open',
+						logs: [{ id: 'h1', timestamp: 100, source: 'ai', text: 'hello' }],
+						__sparseRow: true,
+					},
+				],
+				snoozedTabs: [
+					{
+						id: 'snz-1',
+						type: 'ai',
+						wakeAt: 1000,
+						__sparseRow: true,
+					},
+				],
+			};
+
+			await invokeWith(
+				'sessions:setMany',
+				{ type: 'bridge' },
+				[sparseUpdate],
+				[],
+				[sparseBaseline]
+			);
+
+			const persisted = store.get()[0];
+			expect(persisted.snoozedTabs).toEqual([
+				{
+					id: 'snz-1',
+					type: 'ai',
+					wakeAt: 5000,
+					tab: {
+						id: 'tab-snoozed',
+						name: 'Snoozed Tab',
+						logs: [{ id: 's1', timestamp: 50, source: 'ai', text: 'kept' }],
+					},
+				},
+			]);
+			expect(persisted.aiTabs[0].logs.map((l: { id: string }) => l.id)).toEqual(['h1', 'cmd-1']);
+		});
+
+		it('preserves first imported transcript in a sparse remote save when agentSessionId is already bound on host', async () => {
+			const stored = {
+				id: 'bound-import',
+				name: 'Agent',
+				toolType: 'claude-code',
+				cwd: '/host',
+				aiTabs: [{ id: 'tab-1', agentSessionId: 'ext-cli-99', logs: [] }],
+			};
+			const store = backSessionsStore([stored]);
+			const importedLogs = [
+				{ id: 'imp-1', timestamp: 100, source: 'user', text: 'imported prompt' },
+				{ id: 'imp-2', timestamp: 200, source: 'ai', text: 'imported reply' },
+			];
+			const sparseUpdate = {
+				id: 'bound-import',
+				aiTabs: [{ id: 'tab-1', logs: importedLogs, __sparseRow: true }],
+			};
+			const sparseBaseline = {
+				id: 'bound-import',
+				aiTabs: [{ id: 'tab-1', logs: [], __sparseRow: true }],
+			};
+
+			await invokeWith(
+				'sessions:setMany',
+				{ type: 'bridge' },
+				[sparseUpdate],
+				[],
+				[sparseBaseline]
+			);
+
+			expect(store.get()[0].aiTabs[0].logs).toEqual(importedLogs);
+			expect(store.get()[0].aiTabs[0].agentSessionId).toBe('ext-cli-99');
 		});
 	});
 });

@@ -36,7 +36,8 @@ import { updateAiTab, updateSessionWith, useSessionStore } from '../stores/sessi
 import { sendCrossAgentRequest } from '../hooks/agent/useCrossAgentDispatch';
 import { isSelfContainedCard } from '../utils/logEntries';
 import { generateId } from '../utils/ids';
-import { formatConsultedAgentNames } from './crossAgentConsultHold';
+import { formatConsultedAgentNames } from '../../shared/crossAgentContext';
+import { registerManagedQueueHandoffReleaser } from './managedQueueHandoffRegistry';
 
 /** The turn's answer, and the transcript that led up to it. */
 export interface HandoffTurn {
@@ -722,3 +723,5 @@ export function followHostedHandoffs(
 	// A hand-off that waited behind one released (or dropped) on this sync arms now.
 	armDeferredHostedHandoffs(session.id);
 }
+
+registerManagedQueueHandoffReleaser(releaseMentionHandoff);

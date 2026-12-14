@@ -104,13 +104,6 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 	const canEdit = ompWorkbenchEnabled && editableTodosEnabled;
 	const enabled = showBarSetting || canEdit;
 
-	const todoOverride = useOmpWorkbenchStore((s) => s.todoOverridesByTab[tabKey]);
-	const setTodoOverride = useOmpWorkbenchStore((s) => s.setTodoOverride);
-	const syncTodosToOmp = useOmpWorkbenchStore((s) => s.syncTodosToOmp);
-	const ompSessions = useOmpWorkbenchStore((s) => s.sessions);
-	const [syncing, setSyncing] = useState(false);
-	const isPhone = usePhoneLayout();
-
 	const [resolvedSessionId, resolvedTabId] = useMemo(() => {
 		const sep = tabKey.indexOf(':');
 		if (sep > 0) {
@@ -119,11 +112,20 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 		return [tabKey !== 'default' ? tabKey : undefined, undefined];
 	}, [tabKey]);
 
-	const ompRuntime = useMemo(
-		() =>
-			canEdit ? selectOmpRuntimeForTab(ompSessions, resolvedSessionId, resolvedTabId) : undefined,
-		[canEdit, ompSessions, resolvedSessionId, resolvedTabId]
+	const todoOverride = useOmpWorkbenchStore(
+		useCallback((s) => (canEdit ? s.todoOverridesByTab[tabKey] : undefined), [canEdit, tabKey])
 	);
+	const ompRuntime = useOmpWorkbenchStore(
+		useCallback(
+			(s) =>
+				canEdit && resolvedSessionId
+					? selectOmpRuntimeForTab(s.sessions, resolvedSessionId, resolvedTabId)
+					: undefined,
+			[canEdit, resolvedSessionId, resolvedTabId]
+		)
+	);
+	const [syncing, setSyncing] = useState(false);
+	const isPhone = usePhoneLayout();
 
 	const liveOmpTodos = useMemo(() => {
 		const phases = ompRuntime?.liveState?.todoPhases;
@@ -218,7 +220,7 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 	};
 
 	const mutateItems = (updater: (prev: EditableTodoDraftItem[]) => EditableTodoDraftItem[]) => {
-		setTodoOverride(tabKey, updater(activeItems));
+		useOmpWorkbenchStore.getState().setTodoOverride(tabKey, updater(activeItems));
 	};
 
 	const handleAddTask = () => {
@@ -240,9 +242,11 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 		if (!ompRuntime?.warm) return;
 		setSyncing(true);
 		try {
-			const ok = await syncTodosToOmp(ompRuntime.sessionId, resolvedTabId, activeItems);
+			const ok = await useOmpWorkbenchStore
+				.getState()
+				.syncTodosToOmp(ompRuntime.sessionId, resolvedTabId, activeItems);
 			if (ok) {
-				setTodoOverride(tabKey, null);
+				useOmpWorkbenchStore.getState().setTodoOverride(tabKey, null);
 				notifyToast({
 					type: 'info',
 					title: 'OMP Todos Synced',
@@ -358,7 +362,7 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 					type="button"
 					onClick={() => {
 						setDismissedEntryId(entryKey);
-						if (todoOverride) setTodoOverride(tabKey, null);
+						if (todoOverride) useOmpWorkbenchStore.getState().setTodoOverride(tabKey, null);
 					}}
 					data-task-list-dismiss
 					className="flex-shrink-0 rounded p-0.5 opacity-50 transition-opacity hover:opacity-100"
@@ -492,7 +496,7 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 							{todoOverride && (
 								<button
 									type="button"
-									onClick={() => setTodoOverride(tabKey, null)}
+									onClick={() => useOmpWorkbenchStore.getState().setTodoOverride(tabKey, null)}
 									className="px-1.5 py-1 rounded text-xs-plus hover:bg-white/10"
 									style={{ color: theme.colors.textDim }}
 									title="Discard local edits and revert to agent's latest checklist"

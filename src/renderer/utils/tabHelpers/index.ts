@@ -2299,6 +2299,11 @@ export function reopenUnifiedClosedTab(
 			// Clear any unsaved edit content since we're restoring from history
 			editContent: undefined,
 			editMode: false,
+			// Preserve contentEvicted so auto-rehydration reloads disk content on reopen,
+			// while clearing transient in-flight/error markers from before close.
+			isLoading: false,
+			loadError: undefined,
+			...(tabToRestore.contentEvicted ? { contentEvicted: true } : {}),
 			// Reset breadcrumb history - start fresh with just the current file
 			navigationHistory: [
 				{ path: tabToRestore.path, name: tabToRestore.name, scrollTop: tabToRestore.scrollTop },

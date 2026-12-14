@@ -3303,4 +3303,75 @@ describe('StdoutHandler.handleParsedJsonEvent and RingStringBuffer', () => {
 		expect(boundedProc.stdoutBuffer!.length).toBe(64);
 		expect(boundedProc.stdoutBuffer!.endsWith('}\n')).toBe(true);
 	});
+
+	it('skips universal workbench observation when observer isEnabled returns false', async () => {
+		const { setUniversalWorkbenchObserver } =
+			await import('../../../../main/process-manager/handlers/StdoutHandler');
+		const emit = vi.fn();
+		let enabled = false;
+		setUniversalWorkbenchObserver({
+			isEnabled: () => enabled,
+			isWarmAcpSession: () => false,
+			emit,
+		});
+		try {
+			const { handler, sessionId } = createStreamContext({
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+				cwd: '/tmp/project',
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				message: {
+					content: [
+						{
+							type: 'tool_use',
+							id: 'tu-1',
+							name: 'Bash',
+							input: { command: 'echo hi' },
+						},
+					],
+				},
+			});
+			expect(emit).not.toHaveBeenCalled();
+
+			enabled = true;
+			sendJsonLine(handler, sessionId, {
+				type: 'assistant',
+				message: {
+					content: [
+						{
+							type: 'tool_use',
+							id: 'tu-2',
+							name: 'Bash',
+							input: { command: 'echo hi 2' },
+						},
+					],
+				},
+			});
+			expect(emit).toHaveBeenCalledTimes(1);
+		} finally {
+			setUniversalWorkbenchObserver(null);
+		}
+	});
+
+	it('bounds isBatchMode jsonBuffer at 32 MB, sets jsonBufferOverflow, and joins chunks lazily on read', () => {
+		const { handler, sessionId, proc } = createStreamContext({
+			isStreamJsonMode: false,
+			isBatchMode: true,
+			jsonBuffer: '',
+		});
+		const fourMb = 'a'.repeat(4 * 1024 * 1024);
+		for (let i = 0; i < 10; i++) {
+			handler.handleData(sessionId, fourMb);
+		}
+		const joined = proc.jsonBuffer!;
+		expect(joined.length).toBe(32 * 1024 * 1024);
+		const overflow = proc as ManagedProcess & {
+			jsonBufferOverflow?: boolean;
+			jsonBufferOverflowLimit?: number;
+		};
+		expect(overflow.jsonBufferOverflow).toBe(true);
+		expect(overflow.jsonBufferOverflowLimit).toBe(32 * 1024 * 1024);
+	});
 });

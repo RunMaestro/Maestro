@@ -1,5 +1,6 @@
 import { isBinaryContent, isBinaryExtension } from '../../../shared/fileKinds';
 import { isImageFile } from '../../../shared/gitUtils';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
 import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
@@ -31,6 +32,9 @@ class BoundedImageCache extends Map<string, ImageCacheEntry> {
 	}
 
 	override set(key: string, value: ImageCacheEntry): this {
+		// Local desktop raster images stream over `maestro-media://`; let Chromium's
+		// native image cache own them instead of duplicating entries in V8 memory.
+		if (isMediaStreamUrl(value.dataUrl)) return this;
 		if (this.has(key)) {
 			this.delete(key);
 		}

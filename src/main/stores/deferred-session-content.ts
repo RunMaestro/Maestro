@@ -18,6 +18,7 @@ import type { StoredSession } from './types';
 import type { SessionRuntimeSnapshot } from '../../shared/sessionTranscript';
 import { unloadedFileTreeState } from '../../shared/fileTreeCache';
 import { canonicalJson } from '../../shared/canonicalJson';
+import { isSparseRow } from '../../shared/sessionPersistenceMerge';
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
 	mergeDeferredItems,
@@ -49,25 +50,32 @@ export interface DeferredContentPayload {
  */
 function mapStoredAiTabs(
 	session: StoredSession,
-	mapTab: (tab: StoredAiTab) => StoredAiTab | undefined
+	mapTab: (tab: StoredAiTab, isSparse: boolean) => StoredAiTab | undefined
 ): StoredSession {
 	return {
 		...session,
 		aiTabs: session.aiTabs?.flatMap((tab: StoredAiTab) => {
-			const mapped = mapTab(tab);
+			const mapped = mapTab(tab, isSparseRow(tab));
 			return mapped ? [mapped] : [];
 		}),
 		snoozedTabs: session.snoozedTabs?.flatMap((entry: StoredSession) => {
+			const entrySparse = Boolean(isSparseRow(entry));
 			if (entry.type === 'group') {
+				if (entrySparse && entry.members === undefined) return [entry];
 				const members = entry.members?.flatMap((member: StoredSession) => {
 					if (member.type !== 'ai') return [member];
-					const tab = mapTab(member.tab);
+					const memberSparse = Boolean(isSparseRow(member));
+					if ((entrySparse || memberSparse) && member.tab === undefined) return [member];
+					const tabSparse = Boolean(isSparseRow(member.tab));
+					const tab = mapTab(member.tab, entrySparse || memberSparse || tabSparse);
 					return tab ? [{ ...member, tab }] : [];
 				});
 				return members?.length || !entry.members?.length ? [{ ...entry, members }] : [];
 			}
 			if (entry.type !== 'ai') return [entry];
-			const tab = mapTab(entry.tab);
+			if (entrySparse && entry.tab === undefined) return [entry];
+			const tabSparse = Boolean(isSparseRow(entry.tab));
+			const tab = mapTab(entry.tab, entrySparse || tabSparse);
 			return tab ? [{ ...entry, tab }] : [];
 		}),
 	};
@@ -196,20 +204,26 @@ export function keepHostTabLogs(
 	baseline: StoredSession | undefined
 ): StoredSession {
 	if (!stored) return incoming;
-	return mapStoredAiTabs(incoming, (tab) => {
-		const hostLogs = findStoredAiTab(stored, tab.id)?.logs;
+	return mapStoredAiTabs(incoming, (tab, isSparse) => {
+		const hostTab = findStoredAiTab(stored, tab.id);
+		const hostLogs = hostTab?.logs;
 		if (!hostLogs) return tab;
 		const sent = new Set((tab.logs ?? []).map((log) => log.id));
 		const seen = new Map(
 			((baseline && findStoredAiTab(baseline, tab.id)?.logs) ?? []).map((log) => [log.id, log])
 		);
+		const hasIncomingAgentSessionId = Object.prototype.hasOwnProperty.call(tab, 'agentSessionId');
+		const effectiveAgentSessionId =
+			hasIncomingAgentSessionId || !isSparse
+				? (tab as { agentSessionId?: string | null }).agentSessionId
+				: (hostTab as { agentSessionId?: string | null }).agentSessionId;
 		// Allow a browser to persist initial transcript hydration for a bound
 		// external CLI session whose host copy is still empty (e.g. imported before
 		// history hydration or refreshed on mobile).
 		if (
 			hostLogs.length === 0 &&
 			seen.size === 0 &&
-			Boolean((tab as { agentSessionId?: string | null }).agentSessionId) &&
+			Boolean(effectiveAgentSessionId) &&
 			(tab.logs?.length ?? 0) > 0
 		) {
 			return tab;

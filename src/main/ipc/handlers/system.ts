@@ -100,6 +100,7 @@ function decodeClipboardImage(dataUrl: string): Electron.NativeImage {
  */
 export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 	const { getMainWindow, app, settingsStore, sessionsStore } = deps;
+	const broadcastToAllWindows = createSafeSend(() => BrowserWindow.getAllWindows?.() ?? []);
 
 	// ============ Dialog Handlers ============
 
@@ -664,11 +665,7 @@ export function registerSystemHandlers(deps: SystemHandlerDependencies): void {
 		const logLevel = level as 'debug' | 'info' | 'warn' | 'error';
 		logger.setLogLevel(logLevel);
 		settingsStore.set('logLevel', logLevel);
-		for (const win of BrowserWindow.getAllWindows?.() ?? []) {
-			if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
-				win.webContents.send('logger:levelChanged', logLevel);
-			}
-		}
+		broadcastToAllWindows('logger:levelChanged', logLevel);
 	});
 
 	ipcMain.handle('logger:getLogLevel', async () => {

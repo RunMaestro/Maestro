@@ -1832,7 +1832,7 @@ export function useBatchRunner({
 				totalInputTokens: finalTotals.totalInputTokens,
 				totalOutputTokens: finalTotals.totalOutputTokens,
 				totalCost: finalTotals.totalCost,
-				autoRunStats,
+				autoRunStats: autoRunStats ?? useSettingsStore.getState().autoRunStats,
 			});
 
 			// Claim the flush state: if killBatchRun already flushed, skip the history + stats

@@ -202,6 +202,20 @@ export interface LatestAgentTaskList {
 }
 
 /**
+ * Per-array memoization cache for `findLatestAgentTaskList`.
+ *
+ * Zustand store updates replace `tab.logs` immutably when new entries land,
+ * while unrelated store writes (tokens, other sessions, UI fields) leave the
+ * array reference untouched. Keying on `logs` via a WeakMap makes unchanged
+ * reads O(1) without strongly retaining closed tabs, while checking length and
+ * tail entry identity defends against any in-place array mutation.
+ */
+const latestTaskListCache = new WeakMap<
+	readonly LogEntry[],
+	{ length: number; lastEntry: LogEntry | undefined; result: LatestAgentTaskList | null }
+>();
+
+/**
  * Newest checklist in a tab's conversation, or null when the agent has not
  * written one. Agents rewrite the whole list on every update, so the last
  * checklist-shaped tool call in the log IS the current state - there is nothing
@@ -215,7 +229,14 @@ export interface LatestAgentTaskList {
 export function findLatestAgentTaskList(
 	logs: readonly LogEntry[] | undefined
 ): LatestAgentTaskList | null {
-	if (!logs) return null;
+	if (!logs || logs.length === 0) return null;
+	const lastEntry = logs[logs.length - 1];
+	const cached = latestTaskListCache.get(logs);
+	if (cached && cached.length === logs.length && cached.lastEntry === lastEntry) {
+		return cached.result;
+	}
+
+	let result: LatestAgentTaskList | null = null;
 	for (let i = logs.length - 1; i >= 0; i--) {
 		const entry = logs[i];
 		if (entry.metadata?.parentToolUseId) continue;
@@ -227,10 +248,18 @@ export function findLatestAgentTaskList(
 			(toolLabel === 'todo' || toolLabel === 'todo_write' || toolLabel === 'eval'
 				? extractAgentTaskListFromText(toolState.output)
 				: null);
-		if (list) return { entryId: entry.id, list };
+		if (list) {
+			result = { entryId: entry.id, list };
+			break;
+		}
 		// A snapshot plan (Grok ACP) replaces the whole list, and an empty snapshot is the
 		// agent clearing it: an older checklist further back is not the current plan.
-		if (isEmptyPlanSnapshot(toolState)) return null;
+		if (isEmptyPlanSnapshot(toolState)) {
+			result = null;
+			break;
+		}
 	}
-	return null;
+
+	latestTaskListCache.set(logs, { length: logs.length, lastEntry, result });
+	return result;
 }

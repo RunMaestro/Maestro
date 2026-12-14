@@ -62,6 +62,7 @@ import {
 import {
 	buildSparseSessionDeltaPair,
 	hasRemotePersistedDiff,
+	isSparseRow,
 	mergeSessionPersistenceChanges,
 	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
@@ -231,39 +232,78 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	);
 	const newActiveBrowserTabId = activeBrowserTabExists ? session.activeBrowserTabId : null;
 
-	// Strip oversized file-preview content. Preview tabs hold the full file in
-	// `content`, which the viewer truncates at render time and re-reads from disk
-	// on activation, so persisting megabytes of file bytes is pure bloat (a 363MB
-	// .jsonl OOM'd startup). Keep the tab so it reopens; just drop the heavy
-	// content (and stale editContent) for tabs over the cap.
+	// Strip oversized file-preview content and transient reload flags. Preview
+	// tabs hold the full file in `content`, which the viewer truncates at render
+	// time and re-reads from disk on activation, so persisting megabytes of file
+	// bytes is pure bloat (a 363MB .jsonl OOM'd startup). Transient `isLoading`,
+	// `loadRequestId`, and `loadError` must never survive a restart, or an
+	// evicted tab caught mid-reload would reopen stuck in loading forever.
+	// Snoozed file tabs preserve unsaved `editContent` without prompting on
+	// snooze, so callers can opt into keeping `editContent` while still dropping
+	// oversized cached `content`.
+	const sanitizeFileTabForPersistence = <T extends Session['filePreviewTabs'][number]>(
+		tab: T,
+		options?: { preserveEditContent?: boolean }
+	): T => {
+		const isOversized = Boolean(tab.content && tab.content.length > MAX_PERSISTED_PREVIEW_CONTENT);
+		const hasTransientLoadState =
+			tab.isLoading !== undefined || tab.loadRequestId !== undefined || tab.loadError !== undefined;
+		if (!isOversized && !hasTransientLoadState) return tab;
+		const {
+			isLoading: _isLoading,
+			loadRequestId: _loadRequestId,
+			loadError: _loadError,
+			...cleanTab
+		} = tab;
+		if (!isOversized) return cleanTab as T;
+		const keepDraft = options?.preserveEditContent === true && cleanTab.editContent !== undefined;
+		return {
+			...cleanTab,
+			content: '',
+			...(keepDraft ? {} : { editContent: undefined }),
+			...(cleanTab.path ? { contentEvicted: true } : {}),
+		} as T;
+	};
 	const cleanedFilePreviewTabs = (session.filePreviewTabs || []).map((tab) =>
-		tab.content && tab.content.length > MAX_PERSISTED_PREVIEW_CONTENT
-			? { ...tab, content: '', editContent: undefined }
-			: tab
+		sanitizeFileTabForPersistence(tab)
 	);
 
 	// Snoozed tabs each hold a full conversation and DO persist (a snooze has to
 	// survive a quit), so they get the same log budget and runtime-state reset as
 	// live tabs - otherwise a pile of snoozes reintroduces the session-file bloat
 	// the aiTabs truncation above exists to prevent.
-	// Only an AI snooze carries a transcript to trim or live state to reset; a
-	// snoozed file, browser, or terminal tab is already small and inert, so it
-	// persists verbatim.
-	const cleanedSnoozedTabs = (session.snoozedTabs || []).map((entry) =>
-		entry.type !== 'ai'
-			? entry
-			: {
-					...entry,
-					tab: {
-						...entry.tab,
-						logs: trimPersistedTabLogs(entry.tab, entry.tab.logs),
-						state: 'idle' as const,
-						thinkingStartTime: undefined,
-						agentError: undefined,
-						wizardState: undefined,
-					},
-				}
-	);
+	// Snoozed file tabs (standalone or inside a snoozed group) strip transient
+	// loading/error state and oversized cached file bytes while keeping unsaved
+	// `editContent` intact.
+	const cleanedSnoozedTabs = (session.snoozedTabs || []).map((entry) => {
+		if (entry.type === 'file') {
+			const cleanTab = sanitizeFileTabForPersistence(entry.tab, { preserveEditContent: true });
+			return cleanTab === entry.tab ? entry : { ...entry, tab: cleanTab };
+		}
+		if (entry.type === 'group') {
+			let changed = false;
+			const cleanedMembers = entry.members.map((member) => {
+				if (member.type !== 'file') return member;
+				const cleanTab = sanitizeFileTabForPersistence(member.tab, { preserveEditContent: true });
+				if (cleanTab === member.tab) return member;
+				changed = true;
+				return { ...member, tab: cleanTab };
+			});
+			return changed ? { ...entry, members: cleanedMembers } : entry;
+		}
+		if (entry.type !== 'ai') return entry;
+		return {
+			...entry,
+			tab: {
+				...entry.tab,
+				logs: trimPersistedTabLogs(entry.tab, entry.tab.logs),
+				state: 'idle' as const,
+				thinkingStartTime: undefined,
+				agentError: undefined,
+				wizardState: undefined,
+			},
+		};
+	});
 
 	// The closed-tab stack persists as pointers (see src/shared/closedTabHistory.ts):
 	// main applies the same projection at load and at every write, so the stored
@@ -767,18 +807,85 @@ export function useDebouncedPersistence(
 						typeof compactRemoteSessionPairForWire
 					>[1]
 				);
-				// Skip sessions whose host-persisted fields are identical to their observed baseline
-				// (for example when only client-local view fields or non-persisted runtime state changed).
-				if (
-					compacted.baseline &&
-					!startupBaselineNeedsFullFlushRef.current &&
-					!hasRemotePersistedDiff(compacted.incoming, compacted.baseline)
-				) {
-					continue;
-				}
-				wireUpdates.push(compacted.incoming as unknown as Session);
-				if (compacted.baseline) {
-					wireBaselines.push(compacted.baseline as unknown as Session);
+				if (compacted.baseline && !startupBaselineNeedsFullFlushRef.current) {
+					// Skip sessions whose host-persisted fields are identical to their observed baseline
+					// (for example when only client-local view fields or non-persisted runtime state changed).
+					if (!hasRemotePersistedDiff(compacted.incoming, compacted.baseline)) {
+						continue;
+					}
+					const sparse = buildSparseSessionDeltaPair(compacted.incoming, compacted.baseline);
+					if (!sparse) continue;
+					const update = sparse.update as unknown as Record<string, unknown>;
+					const baseline = sparse.baseline as unknown as Record<string, unknown>;
+					const deferred = session.deferredContent;
+					if (deferred) {
+						const emittedTabIdsWithLogs = new Set<string>();
+						const collectEmittedTabs = (tabs: unknown) => {
+							if (!Array.isArray(tabs)) return;
+							for (const tab of tabs) {
+								if (!tab || typeof tab !== 'object') continue;
+								const record = tab as Record<string, unknown>;
+								if (typeof record.id === 'string' && (!isSparseRow(record) || 'logs' in record)) {
+									emittedTabIdsWithLogs.add(record.id);
+								}
+							}
+						};
+						collectEmittedTabs(update.aiTabs);
+						if (Array.isArray(update.snoozedTabs)) {
+							for (const entry of update.snoozedTabs) {
+								if (!entry || typeof entry !== 'object') continue;
+								const rec = entry as Record<string, unknown>;
+								if (rec.type === 'ai' && rec.tab && typeof rec.tab === 'object') {
+									const tabRec = rec.tab as Record<string, unknown>;
+									if (typeof tabRec.id === 'string' && (!isSparseRow(rec) || 'logs' in tabRec)) {
+										emittedTabIdsWithLogs.add(tabRec.id);
+									}
+								} else if (rec.type === 'group' && Array.isArray(rec.members)) {
+									for (const member of rec.members) {
+										if (
+											member &&
+											typeof member === 'object' &&
+											(member as Record<string, unknown>).type === 'ai'
+										) {
+											const tabRec = (member as Record<string, unknown>).tab as
+												| Record<string, unknown>
+												| undefined;
+											if (tabRec && typeof tabRec.id === 'string' && 'logs' in tabRec) {
+												emittedTabIdsWithLogs.add(tabRec.id);
+											}
+										}
+									}
+								}
+							}
+						}
+						const neededTabIds = (deferred.tabIds ?? []).filter((id) =>
+							emittedTabIdsWithLogs.has(id)
+						);
+						const needsCommands =
+							deferred.commands === true &&
+							('aiLogs' in update ||
+								'aiLogs' in baseline ||
+								'shellLogs' in update ||
+								'shellLogs' in baseline ||
+								'agentCommands' in update ||
+								'agentCommands' in baseline ||
+								'aiCommandHistory' in update ||
+								'aiCommandHistory' in baseline);
+						if (neededTabIds.length > 0 || needsCommands) {
+							update.deferredContent = {
+								tabIds: neededTabIds,
+								...(needsCommands ? { commands: true as const } : {}),
+								...(deferred.ownerUnavailable ? { ownerUnavailable: true as const } : {}),
+							};
+						}
+					}
+					wireUpdates.push(update as unknown as Session);
+					wireBaselines.push(baseline as unknown as Session);
+				} else {
+					wireUpdates.push(compacted.incoming as unknown as Session);
+					if (compacted.baseline) {
+						wireBaselines.push(compacted.baseline as unknown as Session);
+					}
 				}
 			}
 			if (wireUpdates.length === 0 && tombstones.length === 0) {

@@ -680,8 +680,8 @@ function MaestroConsoleInner() {
 	// Live agents only: a dormant Pianola (flag off) does not count, so the
 	// empty state still shows when it is the only stored agent.
 	const pianolaEnabled = encoreFeatures.pianola;
-	const hasSessions = useSessionStore(
-		(s) => filterLiveAgents(s.sessions, { pianola: pianolaEnabled }).length > 0
+	const hasSessions = useSessionStore((s) =>
+		s.sessions.some((ses) => pianolaEnabled || !ses.isPianola)
 	);
 	const hasNoAgents = !hasSessions;
 	const groups = useSessionStore((s) => s.groups);

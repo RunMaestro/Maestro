@@ -11220,4 +11220,37 @@ describe('Grok through the web message routes', () => {
 			error: 'refused',
 		});
 	});
+
+	it('returns version and unchanged: true on desktop get_sessions when ifNoneMatchVersion matches', () => {
+		const getSessions = vi.fn(() => [
+			{ id: 's1', name: 'Agent 1', toolType: 'claude-code', state: 'idle', cwd: '/tmp' },
+		]);
+		handler.setCallbacks({
+			...callbacks,
+			getSessions: getSessions as any,
+			getLiveSessionInfo: vi.fn(() => undefined),
+			isSessionLive: vi.fn(() => false),
+		});
+
+		handler.handleMessage(client, { type: 'get_sessions', requestId: 'gs-1' });
+		const first = replies().at(-1)!;
+		expect(first.type).toBe('sessions_list');
+		expect(first.requestId).toBe('gs-1');
+		expect(typeof first.version).toBe('string');
+		expect(Array.isArray(first.sessions)).toBe(true);
+
+		handler.handleMessage(client, {
+			type: 'get_sessions',
+			requestId: 'gs-2',
+			ifNoneMatchVersion: first.version,
+		});
+		const second = replies().at(-1)!;
+		expect(second).toMatchObject({
+			type: 'sessions_list',
+			unchanged: true,
+			version: first.version,
+			requestId: 'gs-2',
+		});
+		expect(second.sessions).toBeUndefined();
+	});
 });

@@ -21,6 +21,7 @@ import {
 	isRemoteSecretField,
 	isRemoteSettingWritable,
 	remoteDeniedChannelError,
+	sanitizeRemoteConfiguration,
 	sanitizeRemoteResult,
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 
@@ -129,6 +130,40 @@ describe('remote method inventory', () => {
 
 		it('prevents remote clients from mutating cueBoundaryPreset via settings:set', () => {
 			expect(isRemoteSettingWritable('cueBoundaryPreset')).toBe(false);
+		});
+	});
+
+	describe('Round 3 allowlist and CoW sanitizer fast paths', () => {
+		it('allowlists git:statusSummaryBatch and logger:levelChanged', () => {
+			expect(isRemoteMethodAllowed('git:statusSummaryBatch')).toBe(true);
+			expect(isRemoteEventAllowed('logger:levelChanged')).toBe(true);
+		});
+
+		it('returns the exact same reference from sanitizeRemoteConfiguration when no secret keys exist (CoW)', () => {
+			const clean = { id: 's1', nested: { name: 'Tab', items: [{ id: 1, count: 2 }] } };
+			const out = sanitizeRemoteConfiguration(clean);
+			expect(out).toBe(clean);
+			expect((out as typeof clean).nested).toBe(clean.nested);
+			expect((out as typeof clean).nested.items).toBe(clean.nested.items);
+		});
+
+		it('copies only the path containing stripped secret keys and preserves clean sibling refs', () => {
+			const cleanSibling = { id: 'clean', value: 42 };
+			const dirty = {
+				cleanSibling,
+				auth: { name: 'ok', apiKey: 'secret-123' },
+			};
+			const out = sanitizeRemoteConfiguration(dirty) as Record<string, unknown>;
+			expect(out).not.toBe(dirty);
+			expect(out.cleanSibling).toBe(cleanSibling);
+			expect(out.auth).toEqual({ name: 'ok' });
+		});
+
+		it('bypasses sanitizeRemoteResult for sessions:getDeferredContent', () => {
+			const payload = {
+				logs: [{ id: 'l1', token: 'content-field-untouched' }],
+			};
+			expect(sanitizeRemoteResult('sessions:getDeferredContent', payload)).toBe(payload);
 		});
 	});
 });

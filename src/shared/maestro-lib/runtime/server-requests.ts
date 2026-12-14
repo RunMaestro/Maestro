@@ -900,6 +900,18 @@ export function createRequestHandler(
 				};
 			case 'list_queue': {
 				const agentId = sessionId(message);
+				if (!agentId) {
+					const listed = await client.agents.list();
+					if (!listed.ok) return refusal('list_queue_result', errorText(listed), { queues: [] });
+					const queues: Frame[] = [];
+					for (const agent of listed.value) {
+						const result = await client.turns.queue.list(agent.id);
+						if (result.ok && result.value.length > 0) {
+							queues.push({ sessionId: agent.id, items: queuedTurnsToWire(result.value) });
+						}
+					}
+					return { type: 'list_queue_result', success: true, queues };
+				}
 				const result = await client.turns.queue.list(agentId);
 				return outcome('list_queue_result', result, (items) => ({
 					queues: [{ sessionId: agentId, items: queuedTurnsToWire(items) }],

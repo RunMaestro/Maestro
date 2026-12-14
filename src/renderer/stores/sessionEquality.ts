@@ -1,4 +1,4 @@
-import type { AITab, PeerAccess, PeerAgent, Session, UsageStats } from '../types';
+import type { AITab, PeerAccess, PeerAgent, Session } from '../types';
 import { PEER_GRANT_FIELDS } from '../../shared/peerAgents';
 
 // Parked token streaming does not change chrome. Compare the identity and
@@ -508,25 +508,6 @@ export function rightPanelSessionEquality(a: Session | null, b: Session | null):
 	return true;
 }
 
-function usageStatsEqual(a: UsageStats | undefined, b: UsageStats | undefined): boolean {
-	if (a === b) return true;
-	if (!a || !b) return false;
-	return (
-		a.inputTokens === b.inputTokens &&
-		a.outputTokens === b.outputTokens &&
-		a.cacheReadInputTokens === b.cacheReadInputTokens &&
-		a.cacheCreationInputTokens === b.cacheCreationInputTokens &&
-		a.totalCostUsd === b.totalCostUsd &&
-		a.reasoningTokens === b.reasoningTokens &&
-		a.contextWindow === b.contextWindow &&
-		a.contextWindowResolved === b.contextWindowResolved &&
-		a.contextWindowModel === b.contextWindowModel &&
-		a.absoluteUsage?.inputTokens === b.absoluteUsage?.inputTokens &&
-		a.absoluteUsage?.cacheReadInputTokens === b.absoluteUsage?.cacheReadInputTokens &&
-		a.absoluteUsage?.cacheCreationInputTokens === b.absoluteUsage?.cacheCreationInputTokens
-	);
-}
-
 function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
 	if (a === b) return true;
 	return (
@@ -537,11 +518,10 @@ function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
 		a.pinnedMessages === b.pinnedMessages &&
 		a.agentError?.timestamp === b.agentError?.timestamp &&
 		a.agentError?.message === b.agentError?.message &&
-		a.inputValue === b.inputValue &&
+		Boolean(a.inputValue?.trim()) === Boolean(b.inputValue?.trim()) &&
 		a.commandMode === b.commandMode &&
 		a.stagedImages === b.stagedImages &&
 		a.stagedDesignPicks === b.stagedDesignPicks &&
-		usageStatsEqual(a.usageStats, b.usageStats) &&
 		a.state === b.state &&
 		a.readOnlyMode === b.readOnlyMode &&
 		a.permissionMode === b.permissionMode &&
@@ -571,12 +551,15 @@ function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
  * Equality for the active session subscribed by `MainPanel` (Header, TabBar,
  * InputArea, MainPanelContent, TiledLayout, OMP status bars).
  *
- * Explicitly excludes per-chunk streaming and background churn (`aiLogs`,
- * `shellLogs`, `tab.logs`, `tab.scrollTop`, `tab.isAtBottom`, `workLog`,
+ * Explicitly excludes per-chunk streaming, usage/context ticks, and background
+ * churn (`aiLogs`, `shellLogs`, `tab.logs`, `tab.scrollTop`, `tab.isAtBottom`,
+ * `tab.usageStats`, `usageStats`, `contextUsage`, `workLog`,
  * `currentCycleBytes`, `currentCycleTokens`, `activeTimeMs`, `fileTree*`,
- * `fileExplorer*`, `changedFiles`, `autoRun*`, etc.) so streaming stdout and
- * thinking chunks re-render ONLY `TerminalOutput` (which subscribes narrowly
- * to the live active tab) while `MainPanel` chrome does 0 renders per chunk.
+ * `fileExplorer*`, `changedFiles`, `autoRun*`, raw `tab.inputValue` text, etc.)
+ * so streaming stdout, thinking chunks, 300ms draft flushes, and token/cost
+ * ticks re-render ONLY their narrow leaf subscribers (`TerminalOutput`,
+ * `MainPanelHeader`, `LiveContextWarningSash`) while `MainPanel` chrome does
+ * 0 renders.
  */
 export function mainPanelChromeEquality(a: Session | null, b: Session | null): boolean {
 	if (a === b) return true;
@@ -597,8 +580,6 @@ export function mainPanelChromeEquality(a: Session | null, b: Session | null): b
 		a.shellCwd !== b.shellCwd ||
 		a.remoteCwd !== b.remoteCwd ||
 		a.additionalDirectories !== b.additionalDirectories ||
-		a.contextUsage !== b.contextUsage ||
-		!usageStatsEqual(a.usageStats, b.usageStats) ||
 		a.inputMode !== b.inputMode ||
 		a.isLive !== b.isLive ||
 		a.isGitRepo !== b.isGitRepo ||
