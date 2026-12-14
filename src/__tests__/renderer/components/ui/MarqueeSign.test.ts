@@ -1,11 +1,16 @@
 /**
  * The marquee's bulbs are laid out from the board's measured size: every
  * side holds whole, evenly spaced bulbs inside the board, and the count is
- * even so the two chase phases alternate all the way round.
+ * even so the two chase phases alternate all the way round. No bulb reaches
+ * into the box the board's padding leaves for the lettering.
  */
 
 import { describe, expect, it } from 'vitest';
-import { layoutMarqueeBulbs } from '../../../../renderer/components/ui/MarqueeSign';
+import {
+	layoutMarqueeBulbs,
+	MARQUEE_BULB_RADIUS,
+	MARQUEE_RING_DEPTH,
+} from '../../../../renderer/components/ui/MarqueeSign';
 
 describe('layoutMarqueeBulbs', () => {
 	it.each([
@@ -43,6 +48,30 @@ describe('layoutMarqueeBulbs', () => {
 		});
 
 		for (const step of steps) expect(step).toBeLessThan(40);
+	});
+
+	it.each([
+		[420, 120],
+		[294, 114],
+		[640, 180],
+	])('keeps every bulb out of the text box a %ix%i board pads in', (width, height) => {
+		// The board's padding starts MARQUEE_RING_DEPTH in from each inner edge
+		// (MarqueeSign.css), so that rectangle is the most the lettering can take.
+		const text = {
+			left: MARQUEE_RING_DEPTH,
+			top: MARQUEE_RING_DEPTH,
+			right: width - MARQUEE_RING_DEPTH,
+			bottom: height - MARQUEE_RING_DEPTH,
+		};
+
+		for (const { x, y } of layoutMarqueeBulbs(width, height)) {
+			const overlaps =
+				x + MARQUEE_BULB_RADIUS > text.left &&
+				x - MARQUEE_BULB_RADIUS < text.right &&
+				y + MARQUEE_BULB_RADIUS > text.top &&
+				y - MARQUEE_BULB_RADIUS < text.bottom;
+			expect(overlaps).toBe(false);
+		}
 	});
 
 	it('lays out no bulbs on a board too small to hold a corner', () => {

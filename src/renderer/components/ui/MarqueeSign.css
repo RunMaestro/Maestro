@@ -38,9 +38,13 @@
 	filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.45));
 }
 
+/* The padding starts past the bulb ring (--marquee-ring, px, set from
+   MARQUEE_RING_DEPTH in MarqueeSign.tsx) and adds em on top, so the lettering
+   clears every bulb at any font size: the ring is px, the text is em. */
 .marquee-sign-board {
 	position: relative;
-	padding: 0.75em 2.2em 0.85em;
+	padding: calc(var(--marquee-ring, 27px) + 0.1em) calc(var(--marquee-ring, 27px) + 0.6em)
+		calc(var(--marquee-ring, 27px) + 0.15em);
 	border: 7px solid transparent;
 	border-radius: 16px;
 	text-align: center;

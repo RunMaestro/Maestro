@@ -1,4 +1,4 @@
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, useState } from 'react';
 import { X, ExternalLink, Github, Trophy, Globe, Check, BookOpen, ShieldCheck } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import type { Theme, AutoRunStats, MaestroUsageStats, LeaderboardRegistration } from '../types';
@@ -13,21 +13,10 @@ import { GiltFrameBorder } from './ui/GiltFrame';
 import { THEATRE_COLORS } from '../utils/theatrePalette';
 import { AboutHero } from './About/AboutHero';
 import { AboutStatsTicket } from './About/AboutStatsTicket';
+import { ABOUT_FRAME_THICKNESS, ABOUT_WIDTH, aboutDefaultSize } from './About/aboutSize';
+import { getViewportSize } from '../utils/modalSizing';
+import { useEventListener } from '../hooks/utils/useEventListener';
 import './About/AboutTheatre.css';
-
-/**
- * The About card's size when nothing is saved: tall enough for every section
- * (the bar, the hero, achievements with the timeline collapsed, the ticket
- * with the cache rows, the buttons, the origin line) with no scrollbar at the
- * default font, and short enough that a 900px-tall window leaves room for the
- * full-weight frame above and below it.
- */
-const ABOUT_DEFAULT_SIZE = { width: 680, height: 768 };
-
-/** Top rail of the gold frame at its heaviest, px: the size the pieces are cut
-    for (1:1 on a 2x screen). The side rails come out 4/3 of this, and the
-    frame thins down on a window too small to hang it at full weight. */
-const ABOUT_FRAME_THICKNESS = 48;
 
 interface AboutModalProps {
 	theme: Theme;
@@ -69,6 +58,16 @@ export function AboutModal({
 		// Otherwise close the modal
 		onCloseRef.current();
 	}, []);
+
+	// The default height follows the window, so the card keeps filling the
+	// screen as the window is resized. A size the user dragged to still wins.
+	const [defaultSize, setDefaultSize] = useState(() => aboutDefaultSize(getViewportSize()));
+	useEventListener('resize', () => {
+		const next = aboutDefaultSize(getViewportSize());
+		setDefaultSize((current) =>
+			current.width === next.width && current.height === next.height ? current : next
+		);
+	});
 
 	const gold = THEATRE_COLORS.goldBright;
 
@@ -124,10 +123,8 @@ export function AboutModal({
 			title="About Maestro"
 			priority={MODAL_PRIORITIES.ABOUT}
 			onClose={handleEscape}
-			// 680px keeps the four stat tiles and the two-column ticket on one
-			// line each; the default height shows every section at once.
-			width={ABOUT_DEFAULT_SIZE.width}
-			defaultSize={ABOUT_DEFAULT_SIZE}
+			width={ABOUT_WIDTH}
+			defaultSize={defaultSize}
 			customHeader={customHeader}
 			showHeader={true}
 			// A new key for the theatre layout: a size saved for the earlier,
