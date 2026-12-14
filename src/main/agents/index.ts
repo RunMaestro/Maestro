@@ -40,6 +40,7 @@ export { AgentDetector } from './detector';
 // ============ Path Prober ============
 export {
 	type BinaryDetectionResult,
+	type BinaryLookupAttempt,
 	getExpandedEnv,
 	checkCustomPath,
 	probeWindowsPaths,

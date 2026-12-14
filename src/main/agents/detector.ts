@@ -26,6 +26,8 @@ import {
 	checkCustomPath,
 	findAllBinaryPaths,
 	getExpandedEnv,
+	type BinaryDetectionResult,
+	type BinaryLookupAttempt,
 } from './path-prober';
 import { AGENT_DEFINITIONS, type AgentConfig } from './definitions';
 import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
@@ -327,6 +329,10 @@ export class AgentDetector {
 	private cachedAgents: AgentConfig[] | null = null;
 	private detectionInProgress: Promise<AgentConfig[]> | null = null;
 	private customPaths: Record<string, string> = {};
+	// The which/where lookup each agent's last detection ran, keyed by agent id.
+	// Lets a refresh diagnostic report what detection searched instead of
+	// re-running a second lookup against a different PATH.
+	private lookupAttempts: Map<string, BinaryLookupAttempt> = new Map();
 	// Cache for model discovery results: agentId -> { models, timestamp }
 	private modelCache: Map<string, { models: string[]; timestamp: number }> = new Map();
 	// Cache for config option discovery: "agentId:optionKey" -> { options, timestamp }
@@ -387,12 +393,13 @@ export class AgentDetector {
 	private async doDetectAgents(): Promise<AgentConfig[]> {
 		const agents: AgentConfig[] = [];
 		const expandedEnv = getExpandedEnv();
+		const lookupAttempts = new Map<string, BinaryLookupAttempt>();
 
 		logger.info(`Agent detection starting. PATH: ${expandedEnv.PATH}`, LOG_CONTEXT);
 
 		for (const agentDef of AGENT_DEFINITIONS) {
 			const customPath = this.customPaths[agentDef.id];
-			let detection: { exists: boolean; path?: string };
+			let detection: BinaryDetectionResult;
 			let resolvedCustomPath: string | undefined;
 
 			// If user has specified a custom path, check that first
@@ -424,10 +431,14 @@ export class AgentDetector {
 					// Don't log bash as missing since it's always present, log others as warnings
 					logger.warn(
 						`Agent "${agentDef.name}" (binary: ${agentDef.binaryName}) not found. ` +
-							`Searched in PATH: ${expandedEnv.PATH}`,
+							`Searched in PATH: ${detection.lookup?.searchedPath ?? expandedEnv.PATH}`,
 						LOG_CONTEXT
 					);
 				}
+			}
+
+			if (detection.lookup) {
+				lookupAttempts.set(agentDef.id, detection.lookup);
 			}
 
 			// Enumerate every detected installation so the renderer can offer a
@@ -547,7 +558,17 @@ export class AgentDetector {
 		}
 
 		this.cachedAgents = agents;
+		this.lookupAttempts = lookupAttempts;
 		return agents;
+	}
+
+	/**
+	 * The `which` / `where` lookup the last detection ran for an agent, or
+	 * undefined when detection did not need one (found by direct probe or at a
+	 * valid custom path). Its `searchedPath` includes login-shell additions.
+	 */
+	getLookupAttempt(agentId: string): BinaryLookupAttempt | undefined {
+		return this.lookupAttempts.get(agentId);
 	}
 
 	/**
@@ -563,6 +584,7 @@ export class AgentDetector {
 	 */
 	clearCache(): void {
 		this.cachedAgents = null;
+		this.lookupAttempts = new Map();
 	}
 
 	/**
