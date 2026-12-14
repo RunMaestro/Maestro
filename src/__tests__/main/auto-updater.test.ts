@@ -320,13 +320,19 @@ describe('main/auto-updater', () => {
 		const DEB = '/home/user/.cache/maestro-updater/pending/maestro_1.1.4-RC_amd64.deb';
 		const RESOURCES = '/opt/Maestro/resources';
 		const originalResourcesPath = process.resourcesPath;
+		const originalGetuid = Object.getOwnPropertyDescriptor(process, 'getuid');
 
 		beforeEach(() => {
 			mockIsLinux = true;
 			vi.stubEnv('APPIMAGE', '');
 			Object.defineProperty(process, 'resourcesPath', { value: RESOURCES, configurable: true });
 			fakeFiles.set(path.join(RESOURCES, 'package-type'), 'deb\n');
-			vi.spyOn(process, 'getuid').mockReturnValue(1000);
+			// process.getuid is undefined on Windows, so define it even when absent.
+			Object.defineProperty(process, 'getuid', {
+				value: vi.fn(() => 1000),
+				configurable: true,
+				writable: true,
+			});
 		});
 
 		afterEach(() => {
@@ -334,6 +340,11 @@ describe('main/auto-updater', () => {
 				value: originalResourcesPath,
 				configurable: true,
 			});
+			if (originalGetuid) {
+				Object.defineProperty(process, 'getuid', originalGetuid);
+			} else {
+				Reflect.deleteProperty(process, 'getuid');
+			}
 		});
 
 		/** Init the updater, report a downloaded .deb, and return the IPC handlers. */
