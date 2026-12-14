@@ -704,7 +704,10 @@ async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 					}
 				} else if (!probeError && existing?.status !== 'not_installed') {
 					capabilitySnapshots.markNotInstalled(agentDef.id, sshRemote.id);
-				} else if (probeError && existing?.status !== 'failed') {
+				} else if (
+					probeError &&
+					(existing?.status !== 'failed' || existing.lastError !== probeError)
+				) {
 					// In-band probe failure (a connection error in stderr, or an exit
 					// other than 0/1) without throwing, so the catch below never runs.
 					// Resolve a pending `probing` snapshot (from an `agents:reprobe`) to
