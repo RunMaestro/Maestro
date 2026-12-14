@@ -46,6 +46,7 @@ import {
 import { createEventBus } from './event-bus';
 import { getAgentDisplayName } from '../../agentMetadata';
 import {
+	autoResumeFields,
 	validateAutoRunLaunch,
 	validateGoalRunLaunch,
 	type AutoRunLaunchInput,
@@ -2785,8 +2786,17 @@ class WsMaestroClient implements MaestroClient {
 		if (refused) return refused;
 		const checked = validateAutoRunLaunch(input);
 		if (!checked.ok) return this.fail(method, 'invalid', checked.reason);
-		const { documents, loop, maxLoops, model, effort, prompt, ignoreModelHints, runOn } =
-			checked.value;
+		const {
+			documents,
+			loop,
+			maxLoops,
+			model,
+			effort,
+			prompt,
+			ignoreModelHints,
+			taskSelectionMode,
+			runOn,
+		} = checked.value;
 		return this.sendCheckedVoid(
 			method,
 			{
@@ -2806,6 +2816,8 @@ class WsMaestroClient implements MaestroClient {
 				...(prompt ? { prompt } : {}),
 				...(ignoreModelHints ? { ignoreModelHints: true } : {}),
 				...(runOn ? { runOn } : {}),
+				...(taskSelectionMode ? { taskSelectionMode } : {}),
+				...autoResumeFields(checked.value),
 			},
 			'configure_auto_run_result',
 			undefined,

@@ -33,7 +33,7 @@ import {
 	parseMessageDeleteRequest,
 } from '../../messageDeletion';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
-import type { ThinkingMode, UsageStats } from '../../types';
+import type { TaskSelectionMode, ThinkingMode, UsageStats } from '../../types';
 import type { RunOnTarget } from '../../local-models/run-on';
 import type {
 	AgentCreateInput,
@@ -1036,6 +1036,17 @@ export function createRequestHandler(
 						// Checked by `validateAutoRunLaunch` in the runtime: a malformed
 						// target is refused there, never dropped.
 						...(message.runOn !== undefined ? { runOn: message.runOn as RunOnTarget } : {}),
+						// Passed as sent: the launch check refuses a mode or a count it does not know.
+						...(message.taskSelectionMode !== undefined
+							? { taskSelectionMode: message.taskSelectionMode as TaskSelectionMode }
+							: {}),
+						...(message.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+						...(message.autoResumeAfterMin !== undefined
+							? { autoResumeAfterMin: message.autoResumeAfterMin as number }
+							: {}),
+						...(message.maxAutoResumes !== undefined
+							? { maxAutoResumes: message.maxAutoResumes as number }
+							: {}),
 					})
 				);
 			}

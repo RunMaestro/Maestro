@@ -67,7 +67,7 @@ import type {
 } from '../../shared/designPickCommands';
 import type { BrowserPickTarget } from '../../shared/coworkingBrowser';
 import type { BrowserViewportPreset } from '../../shared/browserViewport';
-import type { AdditionalDirectory, UsageStats } from '../../shared/types';
+import type { AdditionalDirectory, TaskSelectionMode, UsageStats } from '../../shared/types';
 import type { CodexTransport } from '../../shared/codexTransport';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { RemoteGroupChatMessage, RemoteGroupChatState } from '../../shared/groupChatRemote';
@@ -1219,6 +1219,13 @@ export type ConfigureAutoRunCallback = (
 		 */
 		model?: string;
 		effort?: string;
+		ignoreModelHints?: boolean;
+		/** `document` works a whole document per turn (`--per-document`). */
+		taskSelectionMode?: TaskSelectionMode;
+		/** Auto-resume after an error, this run only (`AutoResumeConfigFields`). */
+		autoResumeOnError?: boolean;
+		autoResumeAfterMin?: number;
+		maxAutoResumes?: number;
 		worktree?: {
 			enabled: boolean;
 			path: string;

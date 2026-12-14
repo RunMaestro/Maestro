@@ -35,12 +35,13 @@ import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands'
 import { parseNativeSessionBinding } from '../agents/providerSwap';
 import { isCodexTransport } from '../../codexTransport';
 import {
+	autoResumeFields,
 	validateAutoRunLaunch,
 	validateGoalRunLaunch,
 	type AutoRunLaunchInput,
 	type GoalRunLaunchInput,
 } from '../autorun/launch';
-import { asThinkingMode } from '../../types';
+import { asThinkingMode, type TaskSelectionMode } from '../../types';
 import { isHarnessControlMode } from '../providers/native-control';
 import { parsePeerAgentRows, parsePeerGrantValue } from '../../peerAgents';
 import type { AgentRecord } from '../store/records';
@@ -838,6 +839,9 @@ function parseAutoRunLaunch(raw: unknown): AutoRunLaunchInput {
 	const model = optionalString(record, 'model');
 	const effort = optionalString(record, 'effort');
 	const prompt = optionalString(record, 'prompt');
+	const taskSelectionMode = optionalString(record, 'taskSelectionMode');
+	const autoResumeAfterMin = optionalCount(record, 'autoResumeAfterMin') ?? undefined;
+	const maxAutoResumes = optionalCount(record, 'maxAutoResumes') ?? undefined;
 	const checked = validateAutoRunLaunch({
 		documents,
 		...(record.loop === true ? { loop: true } : {}),
@@ -846,6 +850,15 @@ function parseAutoRunLaunch(raw: unknown): AutoRunLaunchInput {
 		...(effort !== undefined ? { effort } : {}),
 		...(prompt !== undefined ? { prompt } : {}),
 		...(record.ignoreModelHints === true ? { ignoreModelHints: true } : {}),
+		// The launch check refuses a mode it does not know.
+		...(taskSelectionMode !== undefined
+			? { taskSelectionMode: taskSelectionMode as TaskSelectionMode }
+			: {}),
+		...autoResumeFields({
+			...(record.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+			autoResumeAfterMin,
+			maxAutoResumes,
+		}),
 	});
 	if (!checked.ok) throw new Error(checked.reason);
 	return checked.value;

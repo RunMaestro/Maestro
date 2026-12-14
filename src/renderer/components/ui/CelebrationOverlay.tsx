@@ -3,7 +3,7 @@
  *
  * Encapsulates the common scaffolding used by Maestro's celebration overlays
  * (StandingOvationOverlay, FirstRunCelebration, KeyboardMasteryCelebration):
- * - Dark backdrop with fade-in and click-to-dismiss
+ * - Dark backdrop with fade-in and click-to-dismiss, optionally painted with a scene
  * - LayerStack registration via useModalLayer
  * - Confetti launcher honoring `disableConfetti` and `prefers-reduced-motion`,
  *   with unmount-safe cleanup of all delayed bursts and the delayed close timer
@@ -54,6 +54,12 @@ export interface CelebrationOverlayProps {
 	boxShadow?: string;
 	maxWidthClass?: string;
 	backdropOpacity?: number;
+	/**
+	 * A scene painted over the dark backdrop, behind the card (the Standing
+	 * Ovation's house). Decorative: it should not take clicks, so a click on it
+	 * still reaches the backdrop and closes the overlay.
+	 */
+	backdrop?: ReactNode;
 	transitionDurationClass?: string;
 	cardClassName?: string;
 	cardStyle?: CSSProperties;
@@ -74,6 +80,7 @@ export function CelebrationOverlay({
 	boxShadow,
 	maxWidthClass = 'max-w-lg',
 	backdropOpacity = 0.85,
+	backdrop,
 	transitionDurationClass = 'duration-500',
 	cardClassName = '',
 	cardStyle,
@@ -170,7 +177,9 @@ export function CelebrationOverlay({
 				style={{
 					backgroundColor: `rgba(0, 0, 0, ${backdropOpacity})`,
 				}}
-			/>
+			>
+				{backdrop}
+			</div>
 
 			<div
 				ref={containerRef}

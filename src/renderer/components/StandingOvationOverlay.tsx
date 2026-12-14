@@ -1,16 +1,20 @@
-import { useState, useCallback } from 'react';
-import { ExternalLink, Trophy, Clock, Star, Share2, Copy, Download, Check } from 'lucide-react';
+import { useState, useCallback, useEffect } from 'react';
+import { ExternalLink, Trophy, Share2, Copy, Download, Check } from 'lucide-react';
 import type { Theme, ThemeMode } from '../types';
 import type { ConductorBadge } from '../constants/conductorBadges';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { AnimatedMaestro } from './MaestroSilhouette';
+import { ConductorPortrait } from './ConductorPortrait';
+import { StandingOvationScene } from './StandingOvation/StandingOvationScene';
 import { EscCloseButton } from './ui/EscCloseButton';
+import { THEATRE_COLORS, theatreGoldOn } from '../utils/theatrePalette';
+import { playLevelUpApplause } from '../services/levelUpApplause';
 import {
 	CelebrationOverlay,
 	CELEBRATION_CONFETTI_COLORS,
 	type ConfettiLauncher,
 } from './ui/CelebrationOverlay';
 import {
+	CONDUCTOR_BADGES,
 	formatCumulativeTime,
 	formatTimeRemaining,
 	getNextBadge,
@@ -31,18 +35,26 @@ interface StandingOvationOverlayProps {
 	isLeaderboardRegistered?: boolean;
 	/** Whether confetti animations are disabled by user preference */
 	disableConfetti?: boolean;
+	/** Play the applause recording once as the overlay opens (setting `applauseOnLevelUp`). */
+	playApplause?: boolean;
 }
 
-/** Silhouette height in px. Sized so the whole card fits a 720px-tall window. */
-const MAESTRO_SIZE = 96;
+/** Portrait edge in px. Sized so the whole card fits a 1440x900 window without scrolling. */
+const PORTRAIT_SIZE = 124;
+/** Width of the gilt ring around the portrait, px. */
+const PORTRAIT_RING = 4;
+
+/** Letterspaced mono small caps, the theatre's label style. */
+const MONO_CAPS = 'font-mono uppercase tracking-[0.28em]';
 
 /**
- * Full-screen celebration overlay for badge unlocks and new records
- * Features animated maestro, confetti-like effects, and badge information
+ * Full-screen celebration for badge unlocks and new records: the new level's
+ * conductor portrait in a gilt ring on a card, in front of a house on its feet
+ * (StandingOvationScene), with confetti and, if the user turned it on,
+ * applause.
  */
 export function StandingOvationOverlay({
 	theme,
-	themeMode,
 	badge,
 	isNewRecord = false,
 	recordTimeMs,
@@ -51,17 +63,25 @@ export function StandingOvationOverlay({
 	onOpenLeaderboardRegistration,
 	isLeaderboardRegistered,
 	disableConfetti = false,
+	playApplause = false,
 }: StandingOvationOverlayProps) {
 	// State
 	const nextBadge = getNextBadge(badge);
-	const isDark = themeMode === 'dark';
-	const maestroVariant = isDark ? 'light' : 'dark';
 	const [shareMenuOpen, setShareMenuOpen] = useState(false);
 	const [copySuccess, setCopySuccess] = useState(false);
 
-	// Accent colors
+	// Accent colors. The gilt is fixed stage dressing; text in gold goes
+	// through theatreGoldOn so it stays legible on a light card.
 	const goldColor = '#FFD700';
 	const purpleAccent = theme.colors.accent;
+	const giltText = theatreGoldOn(theme.colors.bgSidebar);
+
+	// The applause plays once from the top, and fades out if the overlay
+	// closes before the recording ends.
+	useEffect(() => {
+		if (!playApplause) return;
+		return playLevelUpApplause();
+	}, [playApplause]);
 
 	const handleFireConfetti = useCallback((launch: ConfettiLauncher) => {
 		const defaults = {
@@ -277,8 +297,10 @@ export function StandingOvationOverlay({
 			theme={theme}
 			priority={MODAL_PRIORITIES.STANDING_OVATION}
 			layerName="Standing Ovation Achievement"
-			borderColor={goldColor}
-			boxShadow="0 0 40px rgba(0, 0, 0, 0.5)"
+			borderColor={THEATRE_COLORS.gold}
+			boxShadow={`0 0 0 1px ${THEATRE_COLORS.goldBright}40, 0 24px 80px rgba(0, 0, 0, 0.75), 0 0 60px ${THEATRE_COLORS.gold}30`}
+			backdropOpacity={1}
+			backdrop={<StandingOvationScene />}
 			cardClassName="flex flex-col"
 			cardStyle={{ maxHeight: 'calc(100vh - 2rem)' }}
 			closeDelayMs={1500}
@@ -296,104 +318,88 @@ export function StandingOvationOverlay({
 						testId="standing-ovation-close"
 					/>
 
-					{/* Scrolling body */}
+					{/* Scrolling body: fits a 1440x900 window whole; scrolls only in a smaller one */}
 					<div
 						className="flex-1 min-h-0 overflow-y-auto scrollbar-thin"
 						data-testid="standing-ovation-body"
 					>
-						{/* Header with glow */}
+						{/* Header */}
 						<div
-							className="relative px-6 pt-5 pb-2 text-center"
+							className="relative px-6 pt-5 pb-1 text-center"
 							style={{
 								background: `linear-gradient(180deg, ${purpleAccent}20 0%, transparent 100%)`,
 							}}
 						>
-							{/* Trophy icon */}
-							<div className="flex justify-center mb-2">
-								<div
-									className="relative p-2.5 rounded-full animate-bounce"
-									style={{
-										background: `linear-gradient(135deg, ${goldColor} 0%, #FFA500 100%)`,
-										boxShadow: `0 0 30px ${goldColor}60`,
-									}}
-								>
-									<Trophy className="w-6 h-6 text-white" />
-								</div>
-							</div>
-
-							{/* Title */}
-							<h1
-								className="text-2xl font-bold tracking-wider mb-1"
-								style={{
-									color: goldColor,
-									textShadow: `0 0 20px ${goldColor}60`,
-								}}
-							>
-								STANDING OVATION
+							<h1 className={`text-xs font-bold ${MONO_CAPS}`} style={{ color: giltText }}>
+								Standing Ovation
 							</h1>
-
-							<p className="text-sm" style={{ color: theme.colors.textMain }}>
+							<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
 								{isNewRecord ? 'New Personal Record!' : 'Achievement Unlocked!'}
 							</p>
 						</div>
 
-						{/* Maestro silhouette */}
-						<div className="flex justify-center py-2">
+						{/* The new level's conductor, in a gilt ring */}
+						<div className="flex justify-center pt-2 pb-3">
 							<div
-								className="relative"
+								className="rounded-full"
+								data-testid="standing-ovation-portrait"
 								style={{
-									filter: `drop-shadow(0 0 20px ${purpleAccent}60)`,
+									padding: PORTRAIT_RING,
+									background: `linear-gradient(140deg, #8a6516, ${THEATRE_COLORS.goldBright} 30%, #7c5a12 52%, ${THEATRE_COLORS.gold} 74%, #9c7418)`,
+									boxShadow: `0 0 0 1px #0f0819, 0 0 32px ${THEATRE_COLORS.goldBright}55`,
 								}}
 							>
-								<AnimatedMaestro variant={maestroVariant} size={MAESTRO_SIZE} />
+								<ConductorPortrait badge={badge} size={PORTRAIT_SIZE} className="rounded-full" />
 							</div>
 						</div>
 
 						{/* Badge info */}
 						<div className="px-6 pb-4 text-center">
-							{/* Badge name */}
-							<div className="flex items-center justify-center gap-2 mb-1">
-								<Star className="w-4 h-4" style={{ color: goldColor }} />
-								<span className="text-base font-bold" style={{ color: theme.colors.textMain }}>
-									Level {badge.level}
-								</span>
-								<Star className="w-4 h-4" style={{ color: goldColor }} />
+							<div
+								className={`text-xs mb-1 ${MONO_CAPS}`}
+								style={{ color: theme.colors.textDim }}
+								data-testid="standing-ovation-level"
+							>
+								Level {badge.level} of {CONDUCTOR_BADGES.length}
 							</div>
 
-							<h2 className="text-xl font-bold mb-2" style={{ color: purpleAccent }}>
+							<h2
+								className="text-3xl font-bold leading-tight mb-2"
+								style={{ color: giltText, fontFamily: 'Georgia, "Times New Roman", serif' }}
+								data-testid="standing-ovation-badge-name"
+							>
 								{badge.name}
 							</h2>
 
-							<p className="text-sm mb-2" style={{ color: theme.colors.textDim }}>
+							<p className="text-sm mb-1.5" style={{ color: theme.colors.textMain }}>
 								{badge.description}
 							</p>
 
 							{/* Flavor text */}
-							<p
-								className="text-xs italic mb-3"
-								style={{ color: theme.colors.textMain, opacity: 0.8 }}
-							>
+							<p className="text-xs italic mb-3" style={{ color: theme.colors.textDim }}>
 								"{badge.flavorText}"
 							</p>
 
 							{/* Example conductor */}
 							<div
-								className="p-2.5 rounded-lg mb-3"
+								className="px-3 py-2 rounded-lg mb-3 text-left"
 								style={{
 									backgroundColor: theme.colors.bgActivity,
 									border: `1px solid ${theme.colors.border}`,
 								}}
 							>
-								<p className="text-xs mb-1" style={{ color: theme.colors.textDim }}>
-									Example Maestro
-								</p>
-								<p className="font-medium" style={{ color: theme.colors.textMain }}>
+								<div className="flex items-baseline justify-between gap-2">
+									<p className="text-xs" style={{ color: theme.colors.textDim }}>
+										Example Maestro
+									</p>
+									<p className="text-xs" style={{ color: theme.colors.textDim }}>
+										{badge.exampleConductor.era}
+									</p>
+								</div>
+								<p className="font-medium text-sm" style={{ color: theme.colors.textMain }}>
 									{badge.exampleConductor.name}
 								</p>
-								<p className="text-xs" style={{ color: theme.colors.textDim }}>
-									{badge.exampleConductor.era}
-								</p>
-								<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
+								<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
 									{badge.exampleConductor.achievement}
 								</p>
 								<button
@@ -408,38 +414,31 @@ export function StandingOvationOverlay({
 
 							{/* Stats */}
 							<div
-								className="grid grid-cols-2 gap-4 p-2.5 rounded-lg mb-3"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									border: `1px solid ${theme.colors.border}`,
-								}}
+								className={`grid ${recordTimeMs ? 'grid-cols-3' : 'grid-cols-2'} gap-2 mb-2`}
+								data-testid="standing-ovation-stats"
 							>
-								<div>
-									<div className="flex items-center justify-center gap-1 mb-1">
-										<Clock className="w-3 h-3" style={{ color: theme.colors.textDim }} />
-										<span className="text-xs" style={{ color: theme.colors.textDim }}>
-											Total AutoRun
-										</span>
-									</div>
-									<span className="font-mono font-bold" style={{ color: theme.colors.textMain }}>
-										{formatCumulativeTime(cumulativeTimeMs)}
-									</span>
-								</div>
-								{recordTimeMs && (
-									<div>
-										<div className="flex items-center justify-center gap-1 mb-1">
-											<Trophy className="w-3 h-3" style={{ color: goldColor }} />
-											<span className="text-xs" style={{ color: theme.colors.textDim }}>
-												{isNewRecord ? 'New Record' : 'Longest Run'}
-											</span>
-										</div>
-										<span
-											className="font-mono font-bold"
-											style={{ color: isNewRecord ? goldColor : theme.colors.textMain }}
-										>
-											{formatCumulativeTime(recordTimeMs)}
-										</span>
-									</div>
+								<StatTile
+									theme={theme}
+									value={formatCumulativeTime(cumulativeTimeMs)}
+									label="Total AutoRun"
+								/>
+								{recordTimeMs ? (
+									<StatTile
+										theme={theme}
+										value={formatCumulativeTime(recordTimeMs)}
+										label={isNewRecord ? 'New Record' : 'Longest Run'}
+										valueColor={isNewRecord ? giltText : undefined}
+									/>
+								) : null}
+								{nextBadge ? (
+									<StatTile theme={theme} value={nextBadge.name} label="Next level" />
+								) : (
+									<StatTile
+										theme={theme}
+										value="Top rank"
+										label="Next level"
+										valueColor={giltText}
+									/>
 								)}
 							</div>
 
@@ -453,7 +452,7 @@ export function StandingOvationOverlay({
 							)}
 
 							{!nextBadge && (
-								<div className="text-xs" style={{ color: goldColor }}>
+								<div className="text-xs" style={{ color: giltText }}>
 									You have achieved the highest rank! A true Titan of the Baton.
 								</div>
 							)}
@@ -557,6 +556,39 @@ export function StandingOvationOverlay({
 				</>
 			)}
 		</CelebrationOverlay>
+	);
+}
+
+/** One figure under the card's portrait: a value over its label. */
+function StatTile({
+	theme,
+	value,
+	label,
+	valueColor,
+}: {
+	theme: Theme;
+	value: string;
+	label: string;
+	valueColor?: string;
+}) {
+	return (
+		<div
+			className="px-2 py-1.5 rounded-lg min-w-0"
+			style={{
+				backgroundColor: theme.colors.bgActivity,
+				border: `1px solid ${theme.colors.border}`,
+			}}
+		>
+			<div
+				className="font-bold text-sm leading-tight"
+				style={{ color: valueColor ?? theme.colors.textMain }}
+			>
+				{value}
+			</div>
+			<div className="text-xs-plus truncate" style={{ color: theme.colors.textDim }}>
+				{label}
+			</div>
+		</div>
 	);
 }
 

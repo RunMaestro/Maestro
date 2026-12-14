@@ -1008,6 +1008,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						loopEnabled: config.loopEnabled || false,
 						maxLoops: config.maxLoops,
 						prompt: config.prompt || '',
+						...(config.taskSelectionMode === 'document' && {
+							taskSelectionMode: 'document' as const,
+						}),
 					});
 					reply.send({
 						success: result.success,

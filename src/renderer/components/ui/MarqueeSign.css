@@ -147,6 +147,14 @@
 	}
 }
 
+/* A sign with nothing new on the bill (`chase={false}`): every bulb lit and
+   still. The sway and the glow stay. */
+.marquee-sign--still .marquee-bulbs--a,
+.marquee-sign--still .marquee-bulbs--b {
+	animation: none;
+	opacity: 1;
+}
+
 /* No sway, no chase, no glow: every bulb lit and still. */
 @media (prefers-reduced-motion: reduce) {
 	.marquee-sign,

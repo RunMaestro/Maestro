@@ -664,6 +664,7 @@ const corePersistedSettings = createPersistedSettings({
 	}),
 	disableGpuAcceleration: false,
 	disableConfetti: false,
+	applauseOnLevelUp: false,
 	suppressWindowsWarning: false,
 	userMessageAlignment: persistedSetting<'left' | 'right'>('right'),
 	/** Model Map: the Agent and Housekeeping models System Two tasks point at. */

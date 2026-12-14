@@ -468,7 +468,7 @@ describe('runPeerAgentAction', () => {
 
 	it('names the asker to the host by (this machine, asking agent, asking tab), for its own consult tab', async () => {
 		const { client, asClient } = fakeClient();
-		client.consults.ask.mockResolvedValue({ ok: true, value: { answer: 'a' } });
+		client.consults.ask.mockResolvedValue({ ok: true, value: { answer: 'a', agentName: 'Docs' } });
 		await runPeerAgentAction(
 			asClient,
 			agent,

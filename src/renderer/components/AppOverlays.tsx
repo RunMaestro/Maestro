@@ -80,6 +80,7 @@ export function AppOverlays({
 	const pendingKeyboardMasteryLevel = keyboardMasteryData?.level ?? null;
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const disableConfetti = useSettingsStore((s) => s.disableConfetti);
+	const applauseOnLevelUp = useSettingsStore((s) => s.applauseOnLevelUp);
 	return (
 		<>
 			{/* --- FIRST RUN CELEBRATION OVERLAY --- */}
@@ -120,6 +121,7 @@ export function AppOverlays({
 					onOpenLeaderboardRegistration={onOpenLeaderboardRegistration}
 					isLeaderboardRegistered={isLeaderboardRegistered}
 					disableConfetti={disableConfetti}
+					playApplause={applauseOnLevelUp}
 				/>
 			)}
 		</>

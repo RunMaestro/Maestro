@@ -154,17 +154,34 @@ interface MarqueeSignProps {
 	children?: ReactNode;
 	/** The scrollwork crest with the rosette over the board. */
 	crest?: boolean;
+	/**
+	 * The bulbs chase round the rim. `false` lights every bulb and holds them
+	 * still (a house with nothing new on the bill); the sign still sways.
+	 */
+	chase?: boolean;
 	className?: string;
 	style?: CSSProperties;
 }
 
-export function MarqueeSign({ children, crest = true, className = '', style }: MarqueeSignProps) {
+export function MarqueeSign({
+	children,
+	crest = true,
+	chase = true,
+	className = '',
+	style,
+}: MarqueeSignProps) {
 	const boardRef = useRef<HTMLDivElement>(null);
 	// The padding box (inside the gilt rim), which is where the bulbs sit.
 	const { width, height } = useElementSize(boardRef);
 	const bulbs = useMemo(() => layoutMarqueeBulbs(width, height), [width, height]);
 	return (
-		<div className={`marquee-sign ${className}`.trim()} style={style}>
+		<div
+			className={['marquee-sign', !chase && 'marquee-sign--still', className]
+				.filter(Boolean)
+				.join(' ')}
+			style={style}
+			data-chase={chase ? 'on' : 'off'}
+		>
 			{crest && <Crest />}
 			<div
 				ref={boardRef}

@@ -453,6 +453,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'appearance',
 	},
+	applauseOnLevelUp: {
+		description:
+			'Play a short recording of real applause when the Standing Ovation celebrates a new conductor level. Off by default.',
+		type: 'boolean',
+		default: false,
+		category: 'appearance',
+	},
 	annotatorPenColor: {
 		description:
 			'Default pen color (hex string) for the image annotator. Seeds from theme accent on first run; user-selected color persists thereafter.',

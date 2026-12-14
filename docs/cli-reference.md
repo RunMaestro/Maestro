@@ -1607,6 +1607,10 @@ Configure and optionally launch an auto-run with documents
 | `--worktree-path <path>`          | Filesystem path for the worktree (must be a sibling of the repo)                                                                                           | -       |
 | `--create-pr`                     | Open a GitHub PR when the auto-run completes successfully                                                                                                  | -       |
 | `--pr-target-branch <branch>`     | Target branch for the PR (defaults to the repo default branch)                                                                                             | -       |
+| `--per-document`                  | One agent turn per document instead of one per task                                                                                                        | -       |
+| `--no-auto-resume`                | Stay paused after an agent error                                                                                                                           | -       |
+| `--auto-resume-after <minutes>`   | Minutes between auto-resume attempts                                                                                                                       | -       |
+| `--max-auto-resumes <n>`          | Auto-resume attempt ceiling                                                                                                                                | -       |
 | `--model <model>`                 | Model to use for this run only, overriding the agent's configured default                                                                                  | -       |
 | `--effort <effort>`               | Reasoning effort for this run only, overriding the agent's configured default                                                                              | -       |
 | `--ignore-model-hints`            | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)                                                | -       |
