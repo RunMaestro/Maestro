@@ -20,6 +20,7 @@ import { useSettingsStore } from '../../../stores/settingsStore';
 import { useMediaPlaybackStore } from '../../../stores/mediaPlaybackStore';
 import { useUIStore } from '../../../stores/uiStore';
 import { getOpenedMediaKind } from '../../../utils/mediaItems';
+import { getBasename } from '../../../../shared/formatters';
 import {
 	buildReplacementNavigationHistory,
 	createUntitledFileTab,
@@ -458,10 +459,15 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 			const content = await window.maestro.fs.readFile(historyEntry.path, currentTab.sshRemoteId);
 			if (content === null) return;
 
+			// The extension decides the renderer (markdown vs plain text), so it must
+			// follow the entry. History stores only the bare name, so derive it from
+			// the path; keeping the old one renders a `.md` page as the `.txt` it left.
+			const { extension } = getFileNameParts(getBasename(historyEntry.path));
 			updateFileTab(currentSession.id, currentTab.id, (tab) => ({
 				...tab,
 				path: historyEntry.path,
 				name: historyEntry.name,
+				extension,
 				content,
 				scrollTop: historyEntry.scrollTop ?? 0,
 				navigationIndex: index,

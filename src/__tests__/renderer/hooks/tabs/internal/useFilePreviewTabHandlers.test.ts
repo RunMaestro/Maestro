@@ -618,6 +618,36 @@ describe('useFilePreviewTabHandlers', () => {
 		});
 	});
 
+	// The extension picks the renderer. Following a link from a markdown page to a
+	// text file and going back must render the markdown again, not as plain text.
+	it('restores the entry extension when navigating back to a different file type', async () => {
+		const fileTab = createMockFileTab({
+			id: 'file-1',
+			path: '/repo/notes.txt',
+			name: 'notes',
+			extension: '.txt',
+			navigationHistory: [
+				{ path: '/repo/README.md', name: 'README', scrollTop: 0 },
+				{ path: '/repo/notes.txt', name: 'notes', scrollTop: 0 },
+			],
+			navigationIndex: 1,
+		});
+		setupSession({ filePreviewTabs: [fileTab], activeFileTabId: 'file-1' });
+		vi.mocked(window.maestro.fs.readFile).mockResolvedValue('# Readme');
+		const { result } = renderHook(() => useFilePreviewTabHandlers());
+
+		await act(async () => {
+			await result.current.handleFileTabNavigateBack();
+		});
+
+		expect(getSession().filePreviewTabs[0]).toMatchObject({
+			path: '/repo/README.md',
+			name: 'README',
+			extension: '.md',
+			navigationIndex: 0,
+		});
+	});
+
 	// A tiled file pane is not the active file tab (focusing a pane does not set
 	// activeFileTabId), so back / forward / breadcrumb-jump all take an explicit tab
 	// id. Without it a pane would navigate whichever other file tab was active.
