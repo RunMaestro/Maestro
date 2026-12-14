@@ -649,4 +649,34 @@ invalid_line`;
 			expect(mockGit.info).toHaveBeenCalledWith('/local/repo', undefined);
 		});
 	});
+
+	describe('getStatusSummaryBatch', () => {
+		test('marks items as timedOut on transport rejection instead of synthesizing 0-file clean repos', async () => {
+			(window as any).maestro.git.statusSummaryBatch = vi
+				.fn()
+				.mockRejectedValueOnce(new Error('bridge timeout'));
+			try {
+				const result = await gitService.getStatusSummaryBatch([
+					{ cwd: '/repo-1' },
+					{ cwd: '/repo-2' },
+				]);
+				expect(result).toEqual([
+					{ fileCount: 0, timedOut: true },
+					{ fileCount: 0, timedOut: true },
+				]);
+			} finally {
+				delete (window as any).maestro.git.statusSummaryBatch;
+			}
+		});
+
+		test('marks items as timedOut when batch response length does not match request count', async () => {
+			(window as any).maestro.git.statusSummaryBatch = vi.fn().mockResolvedValueOnce([]);
+			try {
+				const result = await gitService.getStatusSummaryBatch([{ cwd: '/repo-1' }]);
+				expect(result).toEqual([{ fileCount: 0, timedOut: true }]);
+			} finally {
+				delete (window as any).maestro.git.statusSummaryBatch;
+			}
+		});
+	});
 });

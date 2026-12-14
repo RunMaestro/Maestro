@@ -109,4 +109,25 @@ describe('shared document graph watcher ownership', () => {
 		await invoke('unwatchFolder', remote('a'));
 		expect(state.watchers[0].closed).toBe(true);
 	});
+
+	it('deduplicates concurrent watchFolder calls racing across async chokidar import', async () => {
+		const [resA, resB] = await Promise.all([
+			invoke('watchFolder', remote('a')),
+			invoke('watchFolder', remote('b')),
+		]);
+		expect(resA.success).toBe(true);
+		expect(resB.success).toBe(true);
+		expect(state.watchers).toHaveLength(1);
+		await invoke('unwatchFolder', remote('a'));
+		expect(state.watchers[0].closed).toBe(false);
+		await invoke('unwatchFolder', remote('b'));
+		expect(state.watchers[0].closed).toBe(true);
+	});
+
+	it('does not leak a watcher if unwatched while chokidar import is in flight', async () => {
+		const watchPromise = invoke('watchFolder', remote('ephemeral'));
+		const unwatchPromise = invoke('unwatchFolder', remote('ephemeral'));
+		await Promise.all([watchPromise, unwatchPromise]);
+		expect(state.watchers).toHaveLength(0);
+	});
 });

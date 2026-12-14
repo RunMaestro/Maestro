@@ -29,6 +29,17 @@ const BULB_PITCH = 20;
 const BULB_INSET = 12;
 /** A side's bulbs start this far in from the corner, px. */
 const BULB_CORNER = 24;
+/** Half a bulb's box (`.marquee-bulbs > i` is 18px), which holds its glow, px. */
+export const MARQUEE_BULB_RADIUS = 9;
+/** Air between the outer edge of a bulb's glow and the lettering, px. */
+const BULB_TEXT_GAP = 6;
+/**
+ * How deep the bulb ring reaches into the board from its inner edge, px: the
+ * inset of the bulb centres, plus a bulb, plus air. The board's padding starts
+ * at this depth (`--marquee-ring` in MarqueeSign.css), so the text box sits
+ * inside the ring at any font size and no bulb lands on a letter.
+ */
+export const MARQUEE_RING_DEPTH = BULB_INSET + MARQUEE_BULB_RADIUS + BULB_TEXT_GAP;
 
 interface Bulb {
 	x: number;
@@ -155,7 +166,11 @@ export function MarqueeSign({ children, crest = true, className = '', style }: M
 	return (
 		<div className={`marquee-sign ${className}`.trim()} style={style}>
 			{crest && <Crest />}
-			<div ref={boardRef} className="marquee-sign-board">
+			<div
+				ref={boardRef}
+				className="marquee-sign-board"
+				style={{ '--marquee-ring': `${MARQUEE_RING_DEPTH}px` } as CSSProperties}
+			>
 				<BulbLayer bulbs={bulbs} className="marquee-bulbs--off" />
 				<BulbLayer bulbs={bulbs.filter((_, i) => i % 2 === 0)} className="marquee-bulbs--a" />
 				<BulbLayer bulbs={bulbs.filter((_, i) => i % 2 === 1)} className="marquee-bulbs--b" />

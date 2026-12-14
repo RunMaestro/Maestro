@@ -203,6 +203,12 @@ export default defineConfig(({ mode }) => ({
 				codeSplitting: {
 					groups: [
 						{
+							name: 'vendor-katex',
+							test: /node_modules[\\/](rehype-katex|katex)([\\/]|$)/,
+							priority: 45,
+							includeDependenciesRecursively: false,
+						},
+						{
 							name: 'vendor-react',
 							test: /node_modules[\\/](react-dom|react[\\/]|react-is|scheduler)/,
 							priority: 40,
@@ -214,7 +220,7 @@ export default defineConfig(({ mode }) => ({
 						},
 						{
 							name: 'vendor-markdown',
-							test: /node_modules[\\/](react-markdown|remark-|rehype-|unified|unist-|mdast-|hast-|micromark)/,
+							test: /node_modules[\\/](react-markdown|remark-|rehype-(?!katex)|unified|unist-|mdast-|hast-|micromark)/,
 							priority: 40,
 						},
 						{
@@ -235,17 +241,18 @@ export default defineConfig(({ mode }) => ({
 							priority: 30,
 						},
 						// Collapse tiny shared helper/store/hook micro-chunks into 4 coarse
-						// chunks while minShareCount: 2 keeps single-modal utilities/hooks
-						// lazy inside their own modal chunks.
+						// chunks while excluding lazy-only subtrees (Dataview vendor, markdown
+						// pipeline, Shiki, Sentry, exports, viewers, lazy modal hooks) so they
+						// are never hoisted into eager boot chunks.
 						{
 							name: 'app-shared',
-							test: /[\\/]src[\\/]shared[\\/]/,
+							test: /[\\/]src[\\/]shared[\\/](?!(dataview[\\/]|sqlite[\\/]|parquet[\\/]|computer-history[\\/]|markdownPlugins|remark|mermaid|convertBracketMath|normalizeChatDisplayMath))/,
 							minShareCount: 2,
 							priority: 20,
 						},
 						{
 							name: 'app-utils',
-							test: /[\\/]src[\\/]renderer[\\/](utils|constants)[\\/]/,
+							test: /[\\/]src[\\/]renderer[\\/](utils|constants)[\\/](?!(shiki[\\/]|tabExport|htmlConversationExport|groupChatExport|remark|markdownConfig|markdownPlugins|sentry|jqFilter|gitDiffParser|diffReviewComments|gitGraphLayout|gitLogSearch|recallSearch|imageExport|svgViewBox|diagramLabelContrast|xyChartAxisLabels|dataviewSyntax))/,
 							minShareCount: 2,
 							priority: 20,
 						},
@@ -257,7 +264,7 @@ export default defineConfig(({ mode }) => ({
 						},
 						{
 							name: 'app-hooks',
-							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/]/,
+							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/](?!(symphony[\\/]|batch[\\/](useAutoRunMarkdown|inlineWizard[\\/]|useGoalDrivenConfig|useSpecDrivenConfig|usePlaybookManagement|usePromptComposerState|useTaskSelectionRecommendation|useWorktreeRunTarget|useWorktreeValidation|useMarketplace|useInlineWizard)|file[\\/](useLiveDataviewResult|useDataviewJsRunPolicy)|cue[\\/](usePipeline|useCueAiChat|useCueGraphData)|agent[\\/](useSessionViewer|useSessionPagination|useAgentSessionManagement)))/,
 							minShareCount: 2,
 							priority: 15,
 						},

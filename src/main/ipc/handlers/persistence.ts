@@ -1,4 +1,3 @@
-import * as pianolaStore from '../../pianola/pianola-store-main';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
 /**
  * Persistence IPC Handlers
@@ -20,6 +19,7 @@ import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
 import { noteSentryAgentInventory } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
+import { removeSessionCaptures } from '../../process-listeners/context-timeline-log';
 import {
 	broadcastBridgeEvent,
 	hasBridgeSubscribers,
@@ -65,6 +65,7 @@ import { nativeCurrentTurns } from '../../pianola/current-turn';
 import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
 import {
 	buildSparseSessionDeltaPair,
+	isSparseRow,
 	mergeSessionPersistenceChanges,
 	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
@@ -549,6 +550,7 @@ export function registerPersistenceHandlers(
 	let cancelPianolaQueueItemFn:
 		| typeof import('../../pianola/pianola-new-tab-dispatch').cancelPianolaQueueItem
 		| null = null;
+	let pianolaStoreMod: typeof import('../../pianola/pianola-store-main') | null = null;
 	const hasPendingAdmissions = (sessions: StoredSession[]): boolean =>
 		sessions.some((agent) =>
 			agent.executionQueue?.some((item: { pendingAdmissionId?: string }) =>
@@ -556,9 +558,18 @@ export function registerPersistenceHandlers(
 			)
 		);
 	const ensureCancelPianolaQueueItem = async (sessions: StoredSession[]): Promise<void> => {
-		if (deps.cancelQueueItem || cancelPianolaQueueItemFn || !hasPendingAdmissions(sessions)) return;
-		cancelPianolaQueueItemFn = (await import('../../pianola/pianola-new-tab-dispatch'))
-			.cancelPianolaQueueItem;
+		if (
+			deps.cancelQueueItem ||
+			(cancelPianolaQueueItemFn && pianolaStoreMod) ||
+			!hasPendingAdmissions(sessions)
+		)
+			return;
+		const [dispatchMod, storeMod] = await Promise.all([
+			import('../../pianola/pianola-new-tab-dispatch'),
+			import('../../pianola/pianola-store-main'),
+		]);
+		cancelPianolaQueueItemFn = dispatchMod.cancelPianolaQueueItem;
+		pianolaStoreMod = storeMod;
 	};
 	/**
 	 * Cancel pending admissions when their queue row or owning tab disappears. Returns the rows
@@ -579,9 +590,9 @@ export function registerPersistenceHandlers(
 					cancelled.add(`${agent.id}/${item.id}`);
 					if (deps.cancelQueueItem) {
 						deps.cancelQueueItem(agent.id, item.tabId, item.pendingAdmissionId);
-					} else if (cancelPianolaQueueItemFn) {
+					} else if (cancelPianolaQueueItemFn && pianolaStoreMod) {
 						cancelPianolaQueueItemFn(
-							pianolaStore,
+							pianolaStoreMod,
 							getDispatchCallbackRegistry(),
 							agent.id,
 							item.tabId,
@@ -708,16 +719,106 @@ export function registerPersistenceHandlers(
 	 */
 	const dropResurrections = (
 		sessions: StoredSession[],
-		storedIds: Set<string>
+		storedIds: Set<string>,
+		remoteBaselineIds?: ReadonlySet<string>
 	): StoredSession[] => {
 		return sessions.filter((session) => {
 			if (storedIds.has(session.id)) return true;
-			if (!removedSessionTombstones.has(session.id) && !session.deferredContent) return true;
+			if (
+				!removedSessionTombstones.has(session.id) &&
+				!session.deferredContent &&
+				!remoteBaselineIds?.has(session.id)
+			) {
+				return true;
+			}
 			logger.debug('Ignored resurrection of a closed session', 'Sessions', {
 				sessionId: session.id,
 			});
 			return false;
 		});
+	};
+
+	const hasNonBridgeWebClients = (webServer: WebServer | null): boolean =>
+		Boolean(
+			webServer &&
+			(typeof webServer.hasNonBridgeClients === 'function'
+				? webServer.hasNonBridgeClients()
+				: webServer.getWebClientCount() > 0)
+		);
+
+	/**
+	 * Apply `keepHostTabLogs` only to tabs that actually carry `logs` in the incoming
+	 * record. For sparse remote deltas that omit `aiTabs`/`snoozedTabs` or emit sparse
+	 * tab rows without `logs` (e.g. a tab rename or star toggle), skip synthesizing
+	 * `logs` so `mergeRecord` leaves stored host transcripts completely untouched.
+	 */
+	const keepHostTabLogsForDelta = (
+		incoming: StoredSession,
+		stored: StoredSession | undefined,
+		baseline: StoredSession | undefined
+	): StoredSession => {
+		if (!stored) return incoming;
+		const hasAiTabs = Array.isArray(incoming.aiTabs);
+		const hasSnoozedTabs = Array.isArray(incoming.snoozedTabs);
+		if (!hasAiTabs && !hasSnoozedTabs) return incoming;
+		let anyLogsPresent = false;
+		const omittedAiTabIds = new Set<string>();
+		if (hasAiTabs) {
+			for (const tab of incoming.aiTabs as Array<Record<string, unknown>>) {
+				if (isSparseRow(tab) && !('logs' in tab)) {
+					if (typeof tab.id === 'string') omittedAiTabIds.add(tab.id);
+				} else {
+					anyLogsPresent = true;
+				}
+			}
+		}
+		const omittedSnoozedAiIds = new Set<string>();
+		if (hasSnoozedTabs) {
+			for (const entry of incoming.snoozedTabs as Array<Record<string, unknown>>) {
+				if (entry?.type === 'ai') {
+					const nestedTab = entry.tab as Record<string, unknown> | undefined;
+					if (isSparseRow(entry) && (!nestedTab || !('logs' in nestedTab))) {
+						if (typeof entry.id === 'string') omittedSnoozedAiIds.add(entry.id);
+					} else {
+						anyLogsPresent = true;
+					}
+				} else if (entry?.type === 'group') {
+					anyLogsPresent = true;
+				}
+			}
+		}
+		if (!anyLogsPresent) return incoming;
+		const kept = keepHostTabLogs(incoming, stored, baseline);
+		const patched: StoredSession = { ...kept };
+		if (!hasAiTabs) {
+			delete patched.aiTabs;
+		} else if (omittedAiTabIds.size > 0 && Array.isArray(patched.aiTabs)) {
+			patched.aiTabs = (patched.aiTabs as Array<Record<string, unknown>>).map((tab) => {
+				if (typeof tab?.id === 'string' && omittedAiTabIds.has(tab.id)) {
+					const { logs: _logs, ...rest } = tab;
+					return rest;
+				}
+				return tab;
+			});
+		}
+		if (!hasSnoozedTabs) {
+			delete patched.snoozedTabs;
+		} else if (omittedSnoozedAiIds.size > 0 && Array.isArray(patched.snoozedTabs)) {
+			patched.snoozedTabs = (patched.snoozedTabs as Array<Record<string, unknown>>).map((entry) => {
+				if (
+					entry?.type === 'ai' &&
+					typeof entry.id === 'string' &&
+					omittedSnoozedAiIds.has(entry.id) &&
+					entry.tab &&
+					typeof entry.tab === 'object'
+				) {
+					const { logs: _logs, ...restTab } = entry.tab as Record<string, unknown>;
+					return { ...entry, tab: restTab };
+				}
+				return entry;
+			});
+		}
+		return patched;
 	};
 
 	/**
@@ -783,6 +884,7 @@ export function registerPersistenceHandlers(
 	const watchedTranscriptSenders = new WeakSet<object>();
 	let lastHadWebOrBridge = false;
 	let lastHadConnectedWebClients = false;
+	let lastHadNonBridgeClients = false;
 	let webClientDisconnectPoll: ReturnType<typeof setInterval> | null = null;
 	const stopWebClientDisconnectPoll = (): void => {
 		if (webClientDisconnectPoll) {
@@ -816,10 +918,12 @@ export function registerPersistenceHandlers(
 		const hasWebOrBridge = hasBridgeOrWebSubscribers();
 		const hasConnectedWeb =
 			bridgeConnectedHint !== undefined ? bridgeConnectedHint : hasConnectedWebClients();
+		const hasNonBridge = hasNonBridgeWebClients(getWebServer());
 		if (transcriptSubscriberWindows.size === 0) {
 			stopWebClientDisconnectPoll();
 			lastHadWebOrBridge = hasWebOrBridge;
 			lastHadConnectedWebClients = hasConnectedWeb;
+			lastHadNonBridgeClients = hasNonBridge;
 			return;
 		}
 		const liveById = new Map<number, BrowserWindow>();
@@ -828,8 +932,10 @@ export function registerPersistenceHandlers(
 		}
 		const webOrBridgeChanged = hasWebOrBridge !== lastHadWebOrBridge;
 		const connectedWebChanged = hasConnectedWeb !== lastHadConnectedWebClients;
+		const nonBridgeChanged = hasNonBridge !== lastHadNonBridgeClients;
 		lastHadWebOrBridge = hasWebOrBridge;
 		lastHadConnectedWebClients = hasConnectedWeb;
+		lastHadNonBridgeClients = hasNonBridge;
 		for (const [id, lastState] of [...transcriptSubscriberWindows]) {
 			const win = liveById.get(id);
 			if (!win) {
@@ -837,12 +943,15 @@ export function registerPersistenceHandlers(
 				continue;
 			}
 			const active = hasTranscriptSubscribersFor(id);
-			if (active !== lastState || webOrBridgeChanged || connectedWebChanged) {
+			if (active !== lastState || webOrBridgeChanged || connectedWebChanged || nonBridgeChanged) {
 				transcriptSubscriberWindows.set(id, active);
 				win.webContents.send('sessions:transcriptSubscribersChanged', active);
 			}
 		}
-		if ((hasWebOrBridge || hasConnectedWeb) && transcriptSubscriberWindows.size > 0) {
+		if (
+			(hasWebOrBridge || hasConnectedWeb || hasNonBridge) &&
+			transcriptSubscriberWindows.size > 0
+		) {
 			if (!webClientDisconnectPoll) {
 				webClientDisconnectPoll = setInterval(() => syncTranscriptSubscribers(), 5_000);
 				webClientDisconnectPoll.unref?.();
@@ -1020,39 +1129,39 @@ export function registerPersistenceHandlers(
 		}
 
 		const webServer = getWebServer();
-		// Broadcast theme changes to connected web clients
-		if (key === 'activeThemeId' && webServer && webServer.getWebClientCount() > 0) {
+		// Broadcast theme changes to connected non-bridge web clients
+		if (key === 'activeThemeId' && hasNonBridgeWebClients(webServer)) {
 			const theme = getThemeById(value);
 			if (theme) {
-				webServer.broadcastThemeChange(theme);
+				webServer!.broadcastThemeChange(theme);
 				logger.info(`Broadcasted theme change to web clients: ${value}`, 'WebServer');
 			}
 		}
 
-		// Broadcast Bionify reading-mode changes to connected web clients
-		if (key === 'bionifyReadingMode' && webServer && webServer.getWebClientCount() > 0) {
-			webServer.broadcastBionifyReadingModeChange(Boolean(value));
+		// Broadcast Bionify reading-mode changes to connected non-bridge web clients
+		if (key === 'bionifyReadingMode' && hasNonBridgeWebClients(webServer)) {
+			webServer!.broadcastBionifyReadingModeChange(Boolean(value));
 			logger.info(
 				`Broadcasted Bionify reading mode change to web clients: ${Boolean(value)}`,
 				'WebServer'
 			);
 		}
 
-		// Broadcast custom commands changes to connected web clients
-		if (key === 'customAICommands' && webServer && webServer.getWebClientCount() > 0) {
-			webServer.broadcastCustomCommands(value);
+		// Broadcast custom commands changes to connected non-bridge web clients
+		if (key === 'customAICommands' && hasNonBridgeWebClients(webServer)) {
+			webServer!.broadcastCustomCommands(value);
 			logger.info(
 				`Broadcasted custom commands change to web clients: ${value.length} commands`,
 				'WebServer'
 			);
 		}
 
-		// Broadcast generic web-relevant settings to connected web clients so
+		// Broadcast generic web-relevant settings to connected non-bridge web clients so
 		// desktop-originated edits land live (no reload required). The matching
 		// web→desktop write path also calls broadcastSettingsChanged via the
 		// same snapshot helper.
-		if (WEB_SETTINGS_BROADCAST_KEYS.has(key) && webServer && webServer.getWebClientCount() > 0) {
-			webServer.broadcastSettingsChanged(buildWebSettingsSnapshot(settingsStore));
+		if (WEB_SETTINGS_BROADCAST_KEYS.has(key) && hasNonBridgeWebClients(webServer)) {
+			webServer!.broadcastSettingsChanged(buildWebSettingsSnapshot(settingsStore));
 		}
 
 		return true;
@@ -1071,8 +1180,51 @@ export function registerPersistenceHandlers(
 	// bootstrap) races renderers that are mid-write, where dropping a record is
 	// never safe.
 	let orphanRepairDone = false;
+	let sessionsHealed = false;
+	let lastHealedSessionRefs: StoredSession[] | null = null;
+	let internalSessionsStoreWrite = false;
+	const sameSessionRefs = (a: StoredSession[], b: StoredSession[]): boolean => {
+		if (a.length !== b.length) return false;
+		for (let i = 0; i < a.length; i++) {
+			if (a[i] !== b[i]) return false;
+		}
+		return true;
+	};
+	const writeSessionsToStore = (next: StoredSession[]): void => {
+		internalSessionsStoreWrite = true;
+		try {
+			sessionsStore.set('sessions', next);
+			if (sessionsHealed) {
+				lastHealedSessionRefs = next.slice();
+			}
+		} finally {
+			internalSessionsStoreWrite = false;
+		}
+	};
+	const unsubscribeSessionsExternalChange =
+		typeof sessionsStore.onDidChange === 'function'
+			? sessionsStore.onDidChange('sessions', () => {
+					if (!internalSessionsStoreWrite) {
+						sessionsHealed = false;
+						lastHealedSessionRefs = null;
+					}
+				})
+			: undefined;
+	if (typeof unsubscribeSessionsExternalChange === 'function') {
+		app.on('before-quit', () => {
+			unsubscribeSessionsExternalChange();
+		});
+	}
 	const loadStoredSessions = async (): Promise<StoredSession[]> => {
 		const sessions = sessionsStore.get('sessions', []);
+		if (
+			sessionsHealed &&
+			lastHealedSessionRefs &&
+			sameSessionRefs(sessions, lastHealedSessionRefs)
+		) {
+			logger.debug(`Loaded ${sessions.length} sessions from store`, 'Sessions');
+			return sessions;
+		}
 		// Heal legacy sessions files: relocate any images still stored inline as
 		// base64 data URLs into the content-addressed image store, returning
 		// lightweight refs. Before this existed, pasted screenshots ballooned
@@ -1115,7 +1267,8 @@ export function registerPersistenceHandlers(
 				orphanedTabCount > 0 ||
 				fileTreeCount > 0
 			) {
-				sessionsStore.set('sessions', compacted);
+				sessionsHealed = true;
+				writeSessionsToStore(compacted);
 				if (imageCount > 0) {
 					logger.info(
 						`Relocated ${imageCount} inline session image(s) out of maestro-sessions.json`,
@@ -1149,6 +1302,8 @@ export function registerPersistenceHandlers(
 				logger.debug(`Loaded ${compacted.length} sessions from store`, 'Sessions');
 				return compacted;
 			}
+			sessionsHealed = true;
+			lastHealedSessionRefs = sessions.slice();
 		} catch (err) {
 			// Never let migration block loading sessions. Fall through and return
 			// the sessions as-is; the write boundary will retry on the next save.
@@ -1617,7 +1772,11 @@ export function registerPersistenceHandlers(
 				const previousMap = new Map(previousSessions.map((s) => [s.id, s]));
 				// Drop any agent this write would resurrect: another client closed it
 				// moments ago and this flush was already in flight with a stale copy.
-				const updates = dropResurrections(relocatedUpdates, new Set(previousMap.keys()));
+				const updates = dropResurrections(
+					relocatedUpdates,
+					new Set(previousMap.keys()),
+					remote ? new Set(baselineMap.keys()) : undefined
+				);
 				const removeSet = new Set(removeIds);
 				const updateMap = new Map(updates.map((s) => [s.id, s]));
 				const touchedIds = new Set(updateMap.keys());
@@ -1643,7 +1802,9 @@ export function registerPersistenceHandlers(
 						merged.push(
 							mergeSessionPersistenceChanges(
 								mergeDeferredSessionContent(
-									remote ? keepHostTabLogs(hydratedUpdate, prev, hydratedBaseline) : hydratedUpdate,
+									remote
+										? keepHostTabLogsForDelta(hydratedUpdate, prev, hydratedBaseline)
+										: hydratedUpdate,
 									prev
 								),
 								prev,
@@ -1707,7 +1868,7 @@ export function registerPersistenceHandlers(
 				}
 
 				const webServer = getWebServer();
-				if (webServer && webServer.getWebClientCount() > 0) {
+				if (hasNonBridgeWebClients(webServer)) {
 					for (const session of sessionsToPersist) {
 						if (!touchedIds.has(session.id)) continue;
 						const prev = previousMap.get(session.id);
@@ -1719,7 +1880,7 @@ export function registerPersistenceHandlers(
 								prev.cwd !== session.cwd ||
 								cliActivityChanged(prev.cliActivity, session.cliActivity)
 							) {
-								webServer.broadcastSessionStateChange(session.id, session.state, {
+								webServer!.broadcastSessionStateChange(session.id, session.state, {
 									name: session.name,
 									toolType: session.toolType,
 									inputMode: session.inputMode,
@@ -1728,7 +1889,7 @@ export function registerPersistenceHandlers(
 								});
 							}
 						} else {
-							webServer.broadcastSessionAdded({
+							webServer!.broadcastSessionAdded({
 								id: session.id,
 								name: session.name,
 								toolType: session.toolType,
@@ -1745,7 +1906,7 @@ export function registerPersistenceHandlers(
 					}
 					for (const id of removeIds) {
 						if (previousMap.has(id)) {
-							webServer.broadcastSessionRemoved(id);
+							webServer!.broadcastSessionRemoved(id);
 						}
 					}
 				}
@@ -1760,7 +1921,7 @@ export function registerPersistenceHandlers(
 					await ensureCancelPianolaQueueItem(sessionsStore.get('sessions', []));
 					const persistedBefore = sessionsStore.get('sessions', []);
 					cancelledRows = noteQueueRemovals(persistedBefore, sessionsToPersist);
-					sessionsStore.set('sessions', sessionsToPersist);
+					writeSessionsToStore(sessionsToPersist);
 					storeChanged = true;
 					broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
 					// Preserve the renderer acknowledgement contract: true means this
@@ -1792,7 +1953,7 @@ export function registerPersistenceHandlers(
 									}
 								: session
 						);
-						sessionsStore.set('sessions', restored);
+						writeSessionsToStore(restored);
 						// The queue frames this save sent are taken back too.
 						broadcastDesktopQueueChanges(getWebServer(), refused, restored);
 					}
@@ -1830,8 +1991,19 @@ export function registerPersistenceHandlers(
 				);
 				rememberRemovedSessions(removedIds);
 				// A closed agent can never produce another turn, so drop whatever the
-				// spawn path noted about who was driving its tabs.
-				for (const id of removedIds) forgetAgentActors(id);
+				// spawn path noted about who was driving its tabs, along with its
+				// timeline captures and any OMP Workbench runtime entries.
+				for (const id of removedIds) {
+					forgetAgentActors(id);
+					removeSessionCaptures(id);
+				}
+				if (removedIds.length > 0) {
+					void import('../../omp-workbench/OmpWorkbenchRuntime')
+						.then(({ ompWorkbenchRuntime }) => {
+							for (const id of removedIds) ompWorkbenchRuntime.clearAgent(id);
+						})
+						.catch(() => {});
+				}
 				// The User Journey log belongs to the agent; it goes with it.
 				// Fire-and-forget: deleteJourney reports its own failures.
 				for (const id of removedIds) void deleteJourney(id);
@@ -1942,8 +2114,8 @@ export function registerPersistenceHandlers(
 				}
 			}
 			const webServer = getWebServer();
-			// Detect and broadcast changes to web clients
-			if (webServer && webServer.getWebClientCount() > 0) {
+			// Detect and broadcast changes to non-bridge web clients
+			if (hasNonBridgeWebClients(webServer)) {
 				// Check for state changes in existing sessions
 				for (const session of sessionsToPersist) {
 					const prevSession = previousSessionMap.get(session.id);
@@ -1956,7 +2128,7 @@ export function registerPersistenceHandlers(
 							prevSession.cwd !== session.cwd ||
 							cliActivityChanged(prevSession.cliActivity, session.cliActivity)
 						) {
-							webServer.broadcastSessionStateChange(session.id, session.state, {
+							webServer!.broadcastSessionStateChange(session.id, session.state, {
 								name: session.name,
 								toolType: session.toolType,
 								inputMode: session.inputMode,
@@ -1966,7 +2138,7 @@ export function registerPersistenceHandlers(
 						}
 					} else {
 						// New session added
-						webServer.broadcastSessionAdded({
+						webServer!.broadcastSessionAdded({
 							id: session.id,
 							name: session.name,
 							toolType: session.toolType,
@@ -1988,7 +2160,7 @@ export function registerPersistenceHandlers(
 				await ensureCancelPianolaQueueItem(sessionsStore.get('sessions', []));
 				const persistedBefore = sessionsStore.get('sessions', []);
 				noteQueueRemovals(persistedBefore, sessionsToPersist);
-				sessionsStore.set('sessions', sessionsToPersist);
+				writeSessionsToStore(sessionsToPersist);
 				broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
 				await flushSessionWrites();
 			} catch (err) {

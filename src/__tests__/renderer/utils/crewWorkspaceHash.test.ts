@@ -132,6 +132,7 @@ describe('crewWorkspaceHash', () => {
 	it('revalidates a retargeted local symlink via IPC on workspace switch and reopen without leaking stale hash or duplicating in-flight calls', async () => {
 		let currentTargetHash = 'aaaaaaaaaaaaaaaa';
 		let resolvePendingRevalidation: ((res: { workspaceHash: string }) => void) | null = null;
+		let resolveRetiredInFlight: ((res: { workspaceHash: string }) => void) | null = null;
 		const resolveWorkspaceHash = vi
 			.mocked(window.maestro.crew.resolveWorkspaceHash)
 			.mockImplementation((req) => {
@@ -141,6 +142,11 @@ describe('crewWorkspaceHash', () => {
 				if (currentTargetHash === 'bbbbbbbbbbbbbbbb') {
 					return new Promise((resolve) => {
 						resolvePendingRevalidation = resolve;
+					});
+				}
+				if (currentTargetHash === 'dddddddddddddddd') {
+					return new Promise((resolve) => {
+						resolveRetiredInFlight = resolve;
 					});
 				}
 				return Promise.resolve({ workspaceHash: currentTargetHash });
@@ -222,5 +228,36 @@ describe('crewWorkspaceHash', () => {
 		);
 		expect(resolveWorkspaceHash).toHaveBeenCalledTimes(4);
 		expect(useCrewStore.getState().workspaceHash).toBe('cccccccccccccccc');
+
+		// 4. Close while an in-flight lookup for D is still pending, retarget -> E, reopen, and
+		//    deliver D's stale reply AFTER reopen: new activation must not join D and stays on E.
+		rerender({ path: '/work/current', enabled: false });
+		currentTargetHash = 'dddddddddddddddd';
+		rerender({ path: '/work/current', enabled: true });
+		expect(resolveWorkspaceHash).toHaveBeenCalledTimes(5);
+		expect(result.current.resolved.pending).toBe(true);
+
+		// Close while D's IPC promise is still unresolved, retarget to E, then reopen
+		rerender({ path: '/work/current', enabled: false });
+		currentTargetHash = 'eeeeeeeeeeeeeeee';
+		rerender({ path: '/work/current', enabled: true });
+		expect(resolveWorkspaceHash).toHaveBeenCalledTimes(6);
+
+		// Deliver retired D reply after reopen, then verify E wins and D never poisons cache/store
+		act(() => {
+			resolveRetiredInFlight?.({ workspaceHash: 'dddddddddddddddd' });
+		});
+		await waitFor(
+			() => {
+				expect(result.current.resolved.hash).toBe('eeeeeeeeeeeeeeee');
+				expect(result.current.sibling.hash).toBe('eeeeeeeeeeeeeeee');
+				expect(result.current.synced).toBe('eeeeeeeeeeeeeeee');
+			},
+			{ interval: 5 }
+		);
+		expect(useCrewStore.getState().workspaceHash).toBe('eeeeeeeeeeeeeeee');
+		expect(getCachedCrewWorkspaceHash('/work/current', { isRemote: false })).toBe(
+			'eeeeeeeeeeeeeeee'
+		);
 	});
 });

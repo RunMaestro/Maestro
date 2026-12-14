@@ -49,6 +49,7 @@ import {
 	hasBridgeSubscribers,
 	isBridgeSessionOwner,
 	handleBridgeInvoke,
+	handleBridgeSend,
 	installWebContentsBridgeHook,
 	uninstallWebContentsBridgeHook,
 } from '../../../../main/web-server/handlers/bridgeHandlers';
@@ -1220,5 +1221,30 @@ describe('Pianola memory over the bridge', () => {
 			uninstallWebContentsBridgeHook();
 		}
 		expect(hasBridgeSubscribers()).toBe(false);
+	});
+
+	it('dispatches one-way bridge.send through ipcMain.on and enforces allowlist without replying', async () => {
+		const received: unknown[][] = [];
+		sendListeners.set('logger:log', (_event, ...args) => {
+			received.push(args);
+		});
+		const denied = vi.fn();
+		sendListeners.set('updates:rollback', denied);
+
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'logger:log',
+			args: ['info', 'hello', 'Ctx', null],
+			undefinedArgIndices: [3],
+		});
+		expect(received).toEqual([['info', 'hello', 'Ctx', undefined]]);
+
+		// Denied channel must never reach ipcMain.
+		await handleBridgeSend(makeClient(), {
+			type: 'bridge.send',
+			channel: 'updates:rollback',
+			args: [],
+		});
+		expect(denied).not.toHaveBeenCalled();
 	});
 });

@@ -296,10 +296,17 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 							currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession)
 						: getActiveTab(currentSession);
 					const logs = completedTab?.logs || [];
-					const lastUserLog = logs.filter((log) => log.source === 'user').pop();
-					const lastAiLog = logs
-						.filter((log) => log.source === 'stdout' || log.source === 'ai')
-						.pop();
+					let lastUserLog: LogEntry | undefined;
+					let lastAiLog: LogEntry | undefined;
+					for (let i = logs.length - 1; i >= 0; i--) {
+						const entry = logs[i];
+						if (!lastUserLog && entry.source === 'user') {
+							lastUserLog = entry;
+						} else if (!lastAiLog && (entry.source === 'stdout' || entry.source === 'ai')) {
+							lastAiLog = entry;
+						}
+						if (lastUserLog && lastAiLog) break;
+					}
 					const completedTabData =
 						currentSession.aiTabs?.find((tab) => tab.id === tabIdFromSession) ||
 						currentSession.orphanedThinkingTabs?.find((tab) => tab.id === tabIdFromSession);

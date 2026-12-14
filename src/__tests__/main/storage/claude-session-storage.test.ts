@@ -951,5 +951,39 @@ describe('ClaudeSessionStorage', () => {
 			await expect(storage.listSessionsPaginated('/project/path')).rejects.toThrow();
 			expect(vi.mocked(captureException)).toHaveBeenCalledTimes(1);
 		});
+
+		it('serves unchanged remote sessions from SessionInfoCache without re-reading over SSH', async () => {
+			const sshConfig: SshRemoteConfig = {
+				id: 'remote-cache-test',
+				name: 'Remote',
+				host: 'example.test',
+				port: 22,
+				username: 'test',
+				privateKeyPath: '',
+				enabled: true,
+				useSshConfig: false,
+			};
+			vi.mocked(listDirWithStatsRemote).mockResolvedValue({
+				success: true,
+				data: [{ name: 'sess-1.jsonl', size: 512, mtime: 1_776_000_000_000 }],
+			} as never);
+			const sampleLine = JSON.stringify({
+				type: 'user',
+				uuid: 'u1',
+				timestamp: '2026-04-01T00:00:00.000Z',
+				message: { role: 'user', content: 'hello remote' },
+			});
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: `${sampleLine}\n` });
+
+			const first = await storage.listSessions('/remote/cached-proj', sshConfig);
+			expect(first).toHaveLength(1);
+			expect(readFileRemote).toHaveBeenCalledTimes(1);
+
+			vi.mocked(readFileRemote).mockClear();
+			const second = await storage.listSessions('/remote/cached-proj', sshConfig);
+			expect(second).toHaveLength(1);
+			expect(second[0].sessionId).toBe('sess-1');
+			expect(readFileRemote).not.toHaveBeenCalled();
+		});
 	});
 });

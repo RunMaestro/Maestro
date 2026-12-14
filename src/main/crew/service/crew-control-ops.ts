@@ -346,7 +346,6 @@ export function mirrorPushbackNotificationOp(
 	if (!ctx.pushNotification) return;
 	const dedupKey = `pushback:${item.pushbackId}`;
 	if (ctx.notifiedEntities.has(dedupKey)) return;
-	ctx.notifiedEntities.add(dedupKey);
 
 	const isHardBlock = item.safeGateHardBlock || item.severity === 'hard-block';
 	const title = redactCrewText(`Crew Pushback: ${item.personaId}`).text;
@@ -363,6 +362,7 @@ export function mirrorPushbackNotificationOp(
 		actionLabel: 'Review Pushback',
 		actionUrl: `maestro://crew/stage?pushback=${encodeURIComponent(item.pushbackId)}`,
 	});
+	ctx.notifiedEntities.add(dedupKey);
 }
 
 export function mirrorWatchdogNotificationOp(
@@ -372,7 +372,6 @@ export function mirrorWatchdogNotificationOp(
 	if (!ctx.pushNotification) return;
 	const dedupKey = `watchdog:${alert.alertId}`;
 	if (ctx.notifiedEntities.has(dedupKey)) return;
-	ctx.notifiedEntities.add(dedupKey);
 
 	const isCritical = alert.severity === 'critical';
 	const reasonText =
@@ -390,6 +389,7 @@ export function mirrorWatchdogNotificationOp(
 		actionLabel: 'Inspect Meter',
 		actionUrl: `maestro://crew/stage?watchdog=${encodeURIComponent(alert.alertId)}`,
 	});
+	ctx.notifiedEntities.add(dedupKey);
 }
 
 export function listPushbacksOp(

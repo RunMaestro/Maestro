@@ -18,6 +18,7 @@ vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).create
 // ============================================================================
 
 import { CopilotSessionStorage } from '../../../main/storage/copilot-session-storage';
+import { setSessionInfoCacheForTest } from '../../../main/storage/session-info-cache';
 import * as remoteFs from '../../../main/utils/remote-fs';
 import fs from 'fs/promises';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -72,6 +73,7 @@ function eventsJsonl(): string {
 describe('CopilotSessionStorage - remote SSH listing', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		setSessionInfoCacheForTest('copilot-cli', null);
 	});
 
 	it('returns every session when the remote dir has hundreds of session subdirectories', async () => {
@@ -108,8 +110,18 @@ describe('CopilotSessionStorage - remote SSH listing', () => {
 		const sessions = await storage.listSessions(projectPath, sshConfig);
 
 		expect(sessions).toHaveLength(239);
-		// Bulk stat must be a single SSH round-trip, not one-per-session.
-		expect(vi.mocked(remoteFs.bulkStatFileInSubdirsRemote)).toHaveBeenCalledTimes(1);
+		// Bulk stat must be 2 parallel SSH round-trips (events.jsonl + workspace.yaml), not one-per-session.
+		expect(vi.mocked(remoteFs.bulkStatFileInSubdirsRemote)).toHaveBeenCalledTimes(2);
+		expect(vi.mocked(remoteFs.bulkStatFileInSubdirsRemote)).toHaveBeenCalledWith(
+			'~/.copilot/session-state',
+			'events.jsonl',
+			sshConfig
+		);
+		expect(vi.mocked(remoteFs.bulkStatFileInSubdirsRemote)).toHaveBeenCalledWith(
+			'~/.copilot/session-state',
+			'workspace.yaml',
+			sshConfig
+		);
 	});
 
 	it('skips sessions whose events.jsonl exceeds the 100MB read budget', async () => {
@@ -275,6 +287,7 @@ describe('CopilotSessionStorage - remote SSH listing', () => {
 describe('CopilotSessionStorage - paginated listing', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		setSessionInfoCacheForTest('copilot-cli', null);
 	});
 
 	/** Wire up the SSH read mocks to serve workspace.yaml for the given owner map and events.jsonl for everyone. */
@@ -444,5 +457,105 @@ describe('CopilotSessionStorage - paginated listing', () => {
 		expect(page.hasMore).toBe(false);
 		expect(page.nextCursor).toBeNull();
 		expect(page.totalCount).toBe(3);
+	});
+
+	it('serves unchanged remote Copilot sessions from SessionInfoCache with 0 SSH file reads on repeat list', async () => {
+		const projectPath = '/remote/cached-copilot';
+		setSessionInfoCacheForTest('copilot-cli', null);
+		vi.mocked(remoteFs.readDirRemote).mockResolvedValue({
+			success: true,
+			data: [{ name: 'sess-1', isDirectory: true, isSymlink: false }],
+		});
+		vi.mocked(remoteFs.bulkStatFileInSubdirsRemote).mockResolvedValue({
+			success: true,
+			data: [{ name: 'sess-1', size: 2048, mtime: 1_776_000_000_000 }],
+		});
+		vi.mocked(remoteFs.readFileRemote).mockImplementation(async (filePath: string) =>
+			filePath.endsWith('/workspace.yaml')
+				? { success: true, data: workspaceYaml('sess-1', projectPath) }
+				: { success: true, data: eventsJsonl() }
+		);
+
+		const storage = new CopilotSessionStorage();
+		const first = await storage.listSessions(projectPath, sshConfig);
+		expect(first).toHaveLength(1);
+		expect(remoteFs.readFileRemote).toHaveBeenCalledTimes(2);
+
+		vi.mocked(remoteFs.readFileRemote).mockClear();
+		const second = await storage.listSessions(projectPath, sshConfig);
+		expect(second).toHaveLength(1);
+		expect(second[0].sessionId).toBe('sess-1');
+		expect(remoteFs.readFileRemote).not.toHaveBeenCalled();
+
+		// Modifying workspace.yaml (even while events.jsonl is unchanged) invalidates the cache.
+		vi.mocked(remoteFs.bulkStatFileInSubdirsRemote).mockImplementation(async (_dir, fileName) => ({
+			success: true,
+			data: [
+				{
+					name: 'sess-1',
+					size: fileName === 'workspace.yaml' ? 256 : 2048,
+					mtime: fileName === 'workspace.yaml' ? 1_776_000_099_000 : 1_776_000_000_000,
+				},
+			],
+		}));
+		const third = await storage.listSessions(projectPath, sshConfig);
+		expect(third).toHaveLength(1);
+		expect(remoteFs.readFileRemote).toHaveBeenCalledTimes(2);
+	});
+
+	it('preserves paginated remote sessions whose workspace.yaml id differs from the directory name across cold and cached reads', async () => {
+		const projectPath = '/remote/mismatched-copilot';
+		setSessionInfoCacheForTest('copilot-cli', null);
+		vi.mocked(remoteFs.readDirRemote).mockResolvedValue({
+			success: true,
+			data: [
+				{ name: 'dir-alpha', isDirectory: true, isSymlink: false },
+				{ name: 'dir-beta', isDirectory: true, isSymlink: false },
+			],
+		});
+		vi.mocked(remoteFs.bulkStatFileInSubdirsRemote).mockImplementation(async (_dir, fileName) => ({
+			success: true,
+			data:
+				fileName === 'events.jsonl'
+					? [
+							{ name: 'dir-alpha', size: 2048, mtime: 1_776_000_002_000 },
+							{ name: 'dir-beta', size: 1024, mtime: 1_776_000_001_000 },
+						]
+					: [
+							{ name: 'dir-alpha', size: 128, mtime: 1_776_000_002_000 },
+							{ name: 'dir-beta', size: 128, mtime: 1_776_000_001_000 },
+						],
+		}));
+		vi.mocked(remoteFs.readFileRemote).mockImplementation(async (filePath: string) => {
+			if (filePath.includes('/dir-alpha/workspace.yaml')) {
+				return { success: true, data: workspaceYaml('yaml-id-alpha', projectPath) };
+			}
+			if (filePath.includes('/dir-beta/workspace.yaml')) {
+				return { success: true, data: workspaceYaml('yaml-id-beta', projectPath) };
+			}
+			return { success: true, data: eventsJsonl() };
+		});
+
+		const storage = new CopilotSessionStorage();
+		const coldPage = await storage.listSessionsPaginated(projectPath, { limit: 1 }, sshConfig);
+		expect(coldPage.sessions.map((s) => s.sessionId)).toEqual(['yaml-id-alpha']);
+		expect(coldPage.nextCursor).toBe('dir-alpha');
+		expect(coldPage.hasMore).toBe(true);
+
+		// Repeat page 1 from warm cache: still returns yaml-id-alpha keyed by dir-alpha without SSH file reads.
+		vi.mocked(remoteFs.readFileRemote).mockClear();
+		const warmPage = await storage.listSessionsPaginated(projectPath, { limit: 1 }, sshConfig);
+		expect(warmPage.sessions.map((s) => s.sessionId)).toEqual(['yaml-id-alpha']);
+		expect(warmPage.nextCursor).toBe('dir-alpha');
+		expect(remoteFs.readFileRemote).not.toHaveBeenCalled();
+
+		// Page 2 resumes after dir-alpha and returns yaml-id-beta.
+		const page2 = await storage.listSessionsPaginated(
+			projectPath,
+			{ limit: 1, cursor: coldPage.nextCursor ?? undefined },
+			sshConfig
+		);
+		expect(page2.sessions.map((s) => s.sessionId)).toEqual(['yaml-id-beta']);
+		expect(page2.hasMore).toBe(false);
 	});
 });

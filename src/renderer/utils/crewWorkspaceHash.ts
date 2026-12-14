@@ -14,11 +14,31 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isSessionRemote } from './sessionHelpers';
 
+interface InFlightEntry {
+	generation: number;
+	promise: Promise<string | undefined>;
+}
+
 const MAX_CACHE_ENTRIES = 128;
 const localCache = new Map<string, string>();
 const remoteCache = new Map<string, string>();
-const localInFlight = new Map<string, Promise<string | undefined>>();
-const remoteInFlight = new Map<string, Promise<string | undefined>>();
+const localInFlight = new Map<string, InFlightEntry>();
+const remoteInFlight = new Map<string, InFlightEntry>();
+const localPathGeneration = new Map<string, number>();
+
+function getLocalGeneration(normalized: string): number {
+	return localPathGeneration.get(normalized) ?? 0;
+}
+
+function retireLocalPath(normalized: string): void {
+	localCache.delete(normalized);
+	const nextGen = getLocalGeneration(normalized) + 1;
+	localPathGeneration.set(normalized, nextGen);
+	const existing = localInFlight.get(normalized);
+	if (existing && existing.generation < nextGen) {
+		localInFlight.delete(normalized);
+	}
+}
 
 function setBoundedCache(map: Map<string, string>, key: string, value: string): void {
 	if (map.size >= MAX_CACHE_ENTRIES && !map.has(key)) {
@@ -121,6 +141,7 @@ export async function resolveCrewWorkspaceHash(
 	const shouldRevalidate = options?.revalidate === true && !isRemote;
 	const cache = isRemote ? remoteCache : localCache;
 	const inFlight = isRemote ? remoteInFlight : localInFlight;
+	const generation = isRemote ? 0 : getLocalGeneration(normalized);
 
 	if (!shouldRevalidate) {
 		const cached = cache.get(normalized);
@@ -128,11 +149,16 @@ export async function resolveCrewWorkspaceHash(
 	}
 
 	const pending = inFlight.get(normalized);
-	if (pending) return pending;
+	if (pending && (isRemote || pending.generation === generation)) {
+		return pending.promise;
+	}
 
 	if (shouldRevalidate) {
 		cache.delete(normalized);
 	}
+
+	const isCurrentGeneration = (): boolean =>
+		isRemote || getLocalGeneration(normalized) === generation;
 
 	const resolver = (async (): Promise<string | undefined> => {
 		const ipcFn =
@@ -146,7 +172,9 @@ export async function resolveCrewWorkspaceHash(
 			if (!hash) {
 				throw new Error('Host returned an empty workspace hash');
 			}
-			setBoundedCache(cache, normalized, hash);
+			if (isCurrentGeneration()) {
+				setBoundedCache(cache, normalized, hash);
+			}
 			return hash;
 		}
 
@@ -158,16 +186,20 @@ export async function resolveCrewWorkspaceHash(
 			for (let i = 0; i < 8; i++) {
 				hex += digest[i].toString(16).padStart(2, '0');
 			}
-			setBoundedCache(cache, normalized, hex);
+			if (isCurrentGeneration()) {
+				setBoundedCache(cache, normalized, hex);
+			}
 			return hex;
 		}
 
 		throw new Error('Workspace hash resolution is unavailable');
 	})().finally(() => {
-		inFlight.delete(normalized);
+		if (inFlight.get(normalized)?.promise === resolver) {
+			inFlight.delete(normalized);
+		}
 	});
 
-	inFlight.set(normalized, resolver);
+	inFlight.set(normalized, { generation, promise: resolver });
 	return resolver;
 }
 
@@ -211,6 +243,7 @@ export function clearCrewWorkspaceHashCache(): void {
 	remoteCache.clear();
 	localInFlight.clear();
 	remoteInFlight.clear();
+	localPathGeneration.clear();
 }
 
 export interface UseCrewWorkspaceHashOptions {
@@ -373,7 +406,7 @@ export function useCrewWorkspaceHash(
 			// Evict local alias cache on deactivation (workspace switch, close, or unmount)
 			// so re-activating a retargeted local symlink never hydrates a stale prior hash.
 			if (!effectiveIsRemote) {
-				localCache.delete(normalizedPath);
+				retireLocalPath(normalizedPath);
 			}
 		};
 	}, [

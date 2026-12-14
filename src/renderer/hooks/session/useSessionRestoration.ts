@@ -52,6 +52,7 @@ import { migrateLegacySnoozedTabs } from '../../utils/snoozeHelpers';
 import { unloadedFileTreeState } from '../../utils/fileExplorer';
 import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
+import { isImageFile } from '../../../shared/gitUtils';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -1175,15 +1176,94 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// Media no longer gets a file preview tab - it opens in the floating
 			// player instead - so drop any left behind by an older build. Without
 			// this they come back as a permanent "Binary File" card the user has to
-			// close by hand. The stream URL's per-boot token is already stale, but
-			// the check is a prefix test, so they are still recognizable.
-			const restoredFilePreviewTabs = (correctedSession.filePreviewTabs || []).filter(
-				(tab) => !isMediaStreamUrl(tab.content)
+			// close by hand. Local raster image tabs also use per-boot
+			// `maestro-media://` URLs: keep them across restarts and refresh their
+			// stale token URL so reopening the tab loads cleanly.
+			const restorePersistedFileTab = async <
+				T extends NonNullable<Session['filePreviewTabs']>[number],
+			>(
+				tab: T
+			): Promise<T> => {
+				// Never resurrect transient loading or error state from an earlier
+				// session snapshot (e.g. quitting mid-reload), or evicted tabs stay
+				// stuck loading forever because reloaders skip `isLoading: true`.
+				const {
+					isLoading: _isLoading,
+					loadRequestId: _loadRequestId,
+					loadError: _loadError,
+					...cleanTab
+				} = tab;
+				const normalizedTab = (
+					tab.isLoading !== undefined ||
+					tab.loadRequestId !== undefined ||
+					tab.loadError !== undefined
+						? cleanTab
+						: tab
+				) as T;
+				if (isMediaStreamUrl(normalizedTab.content)) {
+					if (!normalizedTab.path) {
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					}
+					try {
+						const refreshed = await window.maestro?.fs?.readFile?.(
+							normalizedTab.path,
+							normalizedTab.sshRemoteId
+						);
+						if (refreshed && (!isWebDesktop() || !isMediaStreamUrl(refreshed))) {
+							return {
+								...normalizedTab,
+								content: refreshed,
+								lastModified: normalizedTab.lastModified,
+							};
+						}
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					} catch {
+						return { ...normalizedTab, content: '', lastModified: 0 };
+					}
+				}
+				return normalizedTab;
+			};
+			const restoredFilePreviewTabs = await Promise.all(
+				(correctedSession.filePreviewTabs || [])
+					.filter((tab) => {
+						if (!isMediaStreamUrl(tab.content)) return true;
+						const filename = tab.path || `${tab.name}${tab.extension}`;
+						return isImageFile(filename);
+					})
+					.map(restorePersistedFileTab)
 			);
+			// Refresh expired per-boot `maestro-media://` URLs and strip stale
+			// loading/error state inside snoozed file tabs and snoozed groups too,
+			// so waking a snoozed image after restart loads cleanly.
+			const restoredSnoozedTabs = correctedSession.snoozedTabs
+				? await Promise.all(
+						correctedSession.snoozedTabs.map(async (entry) => {
+							if (entry.type === 'file') {
+								const refreshedTab = await restorePersistedFileTab(entry.tab);
+								return refreshedTab === entry.tab ? entry : { ...entry, tab: refreshedTab };
+							}
+							if (entry.type === 'group') {
+								let changed = false;
+								const refreshedMembers = await Promise.all(
+									entry.members.map(async (member) => {
+										if (member.type !== 'file') return member;
+										const refreshedTab = await restorePersistedFileTab(member.tab);
+										if (refreshedTab === member.tab) return member;
+										changed = true;
+										return { ...member, tab: refreshedTab };
+									})
+								);
+								return changed ? { ...entry, members: refreshedMembers } : entry;
+							}
+							return entry;
+						})
+					)
+				: correctedSession.snoozedTabs;
 			const restoredSession = {
 				...correctedSession,
 				aiTabs: resetAiTabs,
 				filePreviewTabs: restoredFilePreviewTabs,
+				...(restoredSnoozedTabs !== undefined ? { snoozedTabs: restoredSnoozedTabs } : {}),
 				browserTabs: resetBrowserTabs,
 				terminalTabs: resetTerminalTabs,
 			};
@@ -1397,11 +1477,20 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								// A preview over the persistence limit is saved without its bytes, and
 								// nothing reloads it here until the file changes. Keep the bytes this
 								// client already loaded for the same file, with the modification time
-								// they were read at, so a newer file still reloads.
+								// they were read at, so a newer file still reloads. Also never retain
+								// a desktop-only `maestro-media://` URL on web desktop.
 								const mine = loaded.get(tab.id);
-								return mine && mine.path === tab.path && tab.content === '' && mine.content !== ''
-									? { ...tab, content: mine.content, lastModified: mine.lastModified }
-									: tab;
+								const unusableStreamUrl = isWebDesktop() && isMediaStreamUrl(tab.content);
+								if (
+									mine &&
+									mine.path === tab.path &&
+									(tab.content === '' || unusableStreamUrl) &&
+									mine.content !== '' &&
+									(!isWebDesktop() || !isMediaStreamUrl(mine.content))
+								) {
+									return { ...tab, content: mine.content, lastModified: mine.lastModified };
+								}
+								return unusableStreamUrl ? { ...tab, content: '', lastModified: 0 } : tab;
 							});
 							const updated = {
 								...merged,

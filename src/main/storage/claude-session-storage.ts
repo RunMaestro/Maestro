@@ -602,11 +602,71 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
+	 * Parse remote session files via `SessionInfoCache` keyed on the `(size, mtime)`
+	 * already returned by `listDirWithStatsRemote`, so unchanged remote transcripts
+	 * are never re-fetched over SSH. Origin/starred/name are layered on afterwards.
+	 */
+	private async parseRemoteSessionFilesCached(
+		projectPath: string,
+		projectDir: string,
+		files: {
+			sessionId: string;
+			filename: string;
+			filePath: string;
+			sizeBytes: number;
+			mtimeMs: number;
+		}[],
+		sshConfig: SshRemoteConfig,
+		prune: boolean
+	): Promise<AgentSessionInfo[]> {
+		const scopeKey = `ssh:${sshConfig.id}:${projectDir}`;
+		const byPath = new Map(files.map((file) => [file.filePath, file]));
+		const refs: SessionFileRef[] = files.map((file) => ({
+			key: file.filePath,
+			fingerprint: fileFingerprint(file.sizeBytes, file.mtimeMs),
+			sizeBytes: file.sizeBytes,
+		}));
+
+		const sessions = await getSessionInfoCache(this.agentId).resolve(
+			scopeKey,
+			refs,
+			async (ref) => {
+				const file = byPath.get(ref.key);
+				if (!file) return null;
+				try {
+					return await parseSessionFileRemote(
+						file.filePath,
+						file.sessionId,
+						projectPath,
+						{ size: file.sizeBytes, mtimeMs: file.mtimeMs },
+						sshConfig
+					);
+				} catch (error) {
+					logger.error(
+						`Error processing remote session file: ${file.filename}`,
+						LOG_CONTEXT,
+						error
+					);
+					captureException(error, {
+						operation: 'claudeStorage:processRemoteSessionFile',
+						filename: file.filename,
+					});
+					return null;
+				}
+			},
+			{ prune, concurrency: REMOTE_SESSION_READ_CONCURRENCY }
+		);
+
+		const projectOrigins = this.getProjectOrigins(projectPath);
+		return sessions.map((session) => this.attachOriginInfo(session, projectOrigins));
+	}
+
+	/**
 	 * List sessions from remote host via SSH.
 	 *
 	 * Uses one SSH round-trip to enumerate and stat every `.jsonl` in the
-	 * project's session directory, then reads per-session content with bounded
-	 * concurrency to stay under sshd's MaxStartups limit.
+	 * project's session directory, then resolves unchanged transcripts from
+	 * `SessionInfoCache` and reads only cache misses with bounded concurrency.
 	 */
 	private async listSessionsRemote(
 		projectPath: string,
@@ -625,49 +685,42 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 			return [];
 		}
 
-		const sessionFiles = (dirResult.data || []).filter((entry) => entry.size > 0);
-		for (const entry of sessionFiles) {
-			if (entry.size > MAX_SESSION_FILE_SIZE) {
-				observer?.onSkippedFile?.({ sizeBytes: entry.size, reason: 'too-large' });
+		const sessionFiles = (dirResult.data || [])
+			.filter((entry) => entry.size > 0)
+			.map((entry) => ({
+				sessionId: entry.name.replace('.jsonl', ''),
+				filename: entry.name,
+				filePath: `${projectDir}/${entry.name}`,
+				sizeBytes: entry.size,
+				mtimeMs: entry.mtime,
+			}));
+		for (const file of sessionFiles) {
+			if (file.sizeBytes > MAX_SESSION_FILE_SIZE) {
+				observer?.onSkippedFile?.({ sizeBytes: file.sizeBytes, reason: 'too-large' });
 			}
 		}
 
-		const sessions = await mapWithConcurrency(
-			sessionFiles,
-			REMOTE_SESSION_READ_CONCURRENCY,
-			async (entry) => {
-				const sessionId = entry.name.replace('.jsonl', '');
-				const filePath = `${projectDir}/${entry.name}`;
-				try {
-					return await parseSessionFileRemote(
-						filePath,
-						sessionId,
-						projectPath,
-						{ size: entry.size, mtimeMs: entry.mtime },
-						sshConfig
-					);
-				} catch (error) {
-					logger.error(`Error processing remote session file: ${entry.name}`, LOG_CONTEXT, error);
-					captureException(error, {
-						operation: 'claudeStorage:processRemoteSessionFile',
-						filename: entry.name,
-					});
-					return null;
-				}
-			}
-		);
+		if (sessionFiles.length === 0) {
+			await this.parseRemoteSessionFilesCached(projectPath, projectDir, [], sshConfig, true);
+			logger.info(
+				`Found 0 Claude sessions for project: ${projectPath} (remote via SSH)`,
+				LOG_CONTEXT
+			);
+			return [];
+		}
 
-		const validSessions = BaseSessionStorage.sortSessionsByModifiedDesc(
-			sessions.filter((s): s is NonNullable<typeof s> => s !== null)
-		);
-
-		const projectOrigins = this.getProjectOrigins(projectPath);
-		const sessionsWithOrigins = validSessions.map((session) =>
-			this.attachOriginInfo(session, projectOrigins)
+		const sessionsWithOrigins = BaseSessionStorage.sortSessionsByModifiedDesc(
+			await this.parseRemoteSessionFilesCached(
+				projectPath,
+				projectDir,
+				sessionFiles,
+				sshConfig,
+				true
+			)
 		);
 
 		logger.info(
-			`Found ${validSessions.length} Claude sessions for project: ${projectPath} (remote via SSH)`,
+			`Found ${sessionsWithOrigins.length} Claude sessions for project: ${projectPath} (remote via SSH)`,
 			LOG_CONTEXT
 		);
 		return sessionsWithOrigins;
@@ -768,27 +821,19 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		const hasMore = startIndex + limit < totalCount;
 		const nextCursor = hasMore ? pageFiles[pageFiles.length - 1]?.sessionId : null;
 
-		const projectOrigins = this.getProjectOrigins(projectPath);
-
-		const sessions = await mapWithConcurrency(
-			pageFiles,
-			REMOTE_SESSION_READ_CONCURRENCY,
-			async (fileInfo) => {
-				const session = await parseSessionFileRemote(
-					fileInfo.filePath,
-					fileInfo.sessionId,
-					projectPath,
-					{ size: fileInfo.sizeBytes, mtimeMs: fileInfo.modifiedAt },
-					sshConfig
-				);
-				if (session) {
-					return this.attachOriginInfo(session, projectOrigins);
-				}
-				return null;
-			}
+		const validSessions = await this.parseRemoteSessionFilesCached(
+			projectPath,
+			projectDir,
+			pageFiles.map((fileInfo) => ({
+				sessionId: fileInfo.sessionId,
+				filename: fileInfo.filename,
+				filePath: fileInfo.filePath,
+				sizeBytes: fileInfo.sizeBytes,
+				mtimeMs: fileInfo.modifiedAt,
+			})),
+			sshConfig,
+			false
 		);
-
-		const validSessions = sessions.filter((s): s is NonNullable<typeof s> => s !== null);
 
 		logger.info(
 			`Paginated Claude sessions (remote) - returned ${validSessions.length} of ${totalCount} total (cursor: ${cursor || 'null'}, startIndex: ${startIndex}, hasMore: ${hasMore}, nextCursor: ${nextCursor || 'null'})`,
@@ -1050,49 +1095,57 @@ export class ClaudeSessionStorage extends BaseSessionStorage {
 		}>
 	> {
 		const allOrigins = this.originsStore.get('origins', {});
-		const namedSessions: Array<{
+		const candidates: Array<{
 			agentSessionId: string;
 			projectPath: string;
 			sessionName: string;
 			starred?: boolean;
-			lastActivityAt?: number;
 		}> = [];
 
 		for (const [projectPath, sessions] of Object.entries(allOrigins)) {
 			for (const [agentSessionId, info] of Object.entries(sessions)) {
 				if (typeof info === 'object' && info.sessionName) {
-					let lastActivityAt: number | undefined;
-					try {
-						const sessionFile = this.getSessionPath(projectPath, agentSessionId);
-						if (sessionFile) {
-							const stats = await fs.stat(sessionFile);
-							lastActivityAt = stats.mtime.getTime();
-						} else {
-							logger.debug(
-								`Skipping named session ${agentSessionId}: no session file path for project ${projectPath}`,
-								LOG_CONTEXT
-							);
-							continue;
-						}
-					} catch {
-						logger.debug(
-							`Skipping named session ${agentSessionId}: file not found at expected path for project ${projectPath}`,
-							LOG_CONTEXT
-						);
-						continue;
-					}
-
-					namedSessions.push({
+					candidates.push({
 						agentSessionId,
 						projectPath,
 						sessionName: info.sessionName,
 						starred: info.starred,
-						lastActivityAt,
 					});
 				}
 			}
 		}
 
-		return namedSessions;
+		const resolved = await mapWithConcurrency(
+			candidates,
+			LOCAL_SESSION_READ_CONCURRENCY,
+			async (candidate) => {
+				const sessionFile = this.getSessionPath(candidate.projectPath, candidate.agentSessionId);
+				if (!sessionFile) {
+					logger.debug(
+						`Skipping named session ${candidate.agentSessionId}: no session file path for project ${candidate.projectPath}`,
+						LOG_CONTEXT
+					);
+					return null;
+				}
+				try {
+					const stats = await fs.stat(sessionFile);
+					return {
+						agentSessionId: candidate.agentSessionId,
+						projectPath: candidate.projectPath,
+						sessionName: candidate.sessionName,
+						starred: candidate.starred,
+						lastActivityAt: stats.mtime.getTime(),
+					};
+				} catch {
+					logger.debug(
+						`Skipping named session ${candidate.agentSessionId}: file not found at expected path for project ${candidate.projectPath}`,
+						LOG_CONTEXT
+					);
+					return null;
+				}
+			}
+		);
+
+		return resolved.filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 	}
 }

@@ -9,7 +9,12 @@ import {
 	directorySizeRemote,
 	bulkStatFileInSubdirsRemote,
 } from '../utils/remote-fs';
-import { mapWithConcurrency, REMOTE_SESSION_READ_CONCURRENCY } from '../utils/concurrency';
+import {
+	LOCAL_SESSION_READ_CONCURRENCY,
+	REMOTE_SESSION_READ_CONCURRENCY,
+	mapWithConcurrency,
+} from '../utils/concurrency';
+import { fileFingerprint, getSessionInfoCache, type SessionFileRef } from './session-info-cache';
 import type {
 	AgentSessionInfo,
 	PaginatedSessionsResult,
@@ -424,10 +429,10 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 		}
 
 		const sessionIds = await this.listSessionIds(undefined, accountDir);
-		const sessions = await Promise.all(
-			sessionIds.map((sessionId) =>
-				this.loadSessionInfo(projectPath, sessionId, undefined, undefined, accountDir)
-			)
+		const sessions = await mapWithConcurrency(
+			sessionIds,
+			LOCAL_SESSION_READ_CONCURRENCY,
+			(sessionId) => this.loadSessionInfo(projectPath, sessionId, undefined, undefined, accountDir)
 		);
 
 		return BaseSessionStorage.sortSessionsByModifiedDesc(
@@ -438,49 +443,84 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 	/**
 	 * List sessions on a remote host via SSH.
 	 *
-	 * Three changes from the local path that all come from sshd's `MaxStartups`
-	 * cap: (1) bulk-stat every session's `events.jsonl` in a single round-trip
-	 * so we can drop oversized logs before reading them; (2) cap the per-session
-	 * fan-out to {@link REMOTE_SESSION_READ_CONCURRENCY} so a project with many
-	 * sessions doesn't burst past the connection limit and silently lose
-	 * entries; (3) reuse the bulk-stat size for `sizeBytes` instead of issuing
-	 * an extra `du` call per session.
+	 * Uses `bulkStatEventsRemote` to obtain `(size, mtime)` in one SSH call,
+	 * drops oversized logs before reading, resolves fingerprinted sessions
+	 * through `SessionInfoCache` so unchanged sessions never re-read
+	 * `workspace.yaml` or `events.jsonl` over SSH, and caps cache-miss fan-out
+	 * to {@link REMOTE_SESSION_READ_CONCURRENCY}.
 	 */
 	private async listSessionsRemote(
 		projectPath: string,
 		sshConfig: SshRemoteConfig
 	): Promise<AgentSessionInfo[]> {
 		const sessionIds = await this.listSessionIds(sshConfig);
-		if (sessionIds.length === 0) return [];
+		const scopeKey = `ssh:${sshConfig.id}:${this.getRemoteSessionStateDir()}\0${projectPath}`;
+		if (sessionIds.length === 0) {
+			await getSessionInfoCache(this.agentId).resolve(scopeKey, [], async () => null, {
+				prune: true,
+			});
+			return [];
+		}
 
-		const eventsStats = await this.bulkStatEventsRemote(sshConfig);
+		const [eventsResult, workspaceResult] = await Promise.all([
+			this.bulkStatSubdirFileRemote('events.jsonl', sshConfig),
+			this.bulkStatSubdirFileRemote('workspace.yaml', sshConfig),
+		]);
 
-		// Filter out sessions whose events.jsonl exceeds the read budget. Sessions
-		// without an entry (no events.jsonl yet) are kept and let `loadSessionInfo`
-		// classify them - bulk stat output is best-effort metadata, not gating.
-		const eligibleIds = sessionIds.filter((id) => {
-			const stat = eventsStats.get(id);
-			if (!stat) return true;
-			if (stat.size > MAX_REMOTE_EVENTS_FILE_SIZE) {
+		const cacheableRefs: SessionFileRef[] = [];
+		const cacheableMeta = new Map<string, { sessionId: string; size: number }>();
+		const unstatedIds: string[] = [];
+
+		for (const id of sessionIds) {
+			const eventsStat = eventsResult.stats.get(id);
+			if (eventsStat && eventsStat.size > MAX_REMOTE_EVENTS_FILE_SIZE) {
 				logger.info(
-					`Skipping oversized Copilot session ${id} (${stat.size} bytes > ${MAX_REMOTE_EVENTS_FILE_SIZE})`,
+					`Skipping oversized Copilot session ${id} (${eventsStat.size} bytes > ${MAX_REMOTE_EVENTS_FILE_SIZE})`,
 					LOG_CONTEXT
 				);
-				return false;
+				continue;
 			}
-			return true;
-		});
+			if (!eventsResult.ok || !workspaceResult.ok || !eventsStat) {
+				// Best-effort metadata: sessions without complete bulk-stat fingerprints still get classified.
+				unstatedIds.push(id);
+				continue;
+			}
+			const workspaceStat = workspaceResult.stats.get(id);
+			const fingerprint = `${fileFingerprint(eventsStat.size, eventsStat.mtime)}|${
+				workspaceStat ? fileFingerprint(workspaceStat.size, workspaceStat.mtime) : 'none'
+			}`;
+			cacheableRefs.push({
+				key: id,
+				fingerprint,
+				sizeBytes: eventsStat.size,
+			});
+			cacheableMeta.set(id, { sessionId: id, size: eventsStat.size });
+		}
 
-		const sessions = await mapWithConcurrency(
-			eligibleIds,
-			REMOTE_SESSION_READ_CONCURRENCY,
-			(sessionId) =>
-				this.loadSessionInfo(projectPath, sessionId, sshConfig, eventsStats.get(sessionId)?.size)
-		);
+		const [cachedSessions, unstatedSessions] = await Promise.all([
+			getSessionInfoCache(this.agentId).resolve(
+				scopeKey,
+				cacheableRefs,
+				async (ref) => {
+					const meta = cacheableMeta.get(ref.key);
+					if (!meta) return null;
+					return this.loadSessionInfo(projectPath, meta.sessionId, sshConfig, meta.size);
+				},
+				{ prune: true, concurrency: REMOTE_SESSION_READ_CONCURRENCY }
+			),
+			unstatedIds.length > 0
+				? mapWithConcurrency(unstatedIds, REMOTE_SESSION_READ_CONCURRENCY, (sessionId) =>
+						this.loadSessionInfo(projectPath, sessionId, sshConfig, undefined)
+					)
+				: Promise.resolve([]),
+		]);
 
-		return BaseSessionStorage.sortSessionsByModifiedDesc(
-			sessions.filter((session): session is AgentSessionInfo => session !== null)
-		);
+		const sessions = [
+			...cachedSessions,
+			...unstatedSessions.filter((session): session is AgentSessionInfo => session !== null),
+		];
+
+		return BaseSessionStorage.sortSessionsByModifiedDesc(sessions);
 	}
 
 	/**
@@ -537,13 +577,90 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 		// but waste more reads when the page fills before the batch ends.
 		const batchSize = REMOTE_SESSION_READ_CONCURRENCY * 4;
 
+		const cacheScopeKey = sshConfig
+			? `ssh:${sshConfig.id}:${this.getRemoteSessionStateDir()}\0${projectPath}`
+			: null;
+
 		while (scanIndex < candidates.length && matched.length < limit) {
 			const batchEnd = Math.min(scanIndex + batchSize, candidates.length);
 			const batch = candidates.slice(scanIndex, batchEnd);
 
-			const batchResults = await mapWithConcurrency(batch, REMOTE_SESSION_READ_CONCURRENCY, (c) =>
-				this.loadSessionInfo(projectPath, c.sessionId, sshConfig, c.size)
-			);
+			let batchResults: Array<AgentSessionInfo | null>;
+			if (cacheScopeKey && sshConfig) {
+				const byId = new Map(batch.map((c) => [c.sessionId, c]));
+				const cacheableBatch = batch.filter((c) => c.fingerprint !== null);
+				const unstatedBatch = batch.filter((c) => c.fingerprint === null);
+				const parsedByCandidateId = new Map<string, AgentSessionInfo | null>();
+				const [cachedInfos, unstatedInfos] = await Promise.all([
+					cacheableBatch.length > 0
+						? getSessionInfoCache(this.agentId).resolve(
+								cacheScopeKey,
+								cacheableBatch.map((c) => ({
+									key: c.sessionId,
+									fingerprint: c.fingerprint!,
+									sizeBytes: c.size,
+								})),
+								async (ref) => {
+									const candidate = byId.get(ref.key);
+									if (!candidate) {
+										parsedByCandidateId.set(ref.key, null);
+										return null;
+									}
+									const info = await this.loadSessionInfo(
+										projectPath,
+										candidate.sessionId,
+										sshConfig,
+										candidate.size
+									);
+									parsedByCandidateId.set(ref.key, info);
+									return info;
+								},
+								{ prune: false, concurrency: REMOTE_SESSION_READ_CONCURRENCY }
+							)
+						: Promise.resolve([]),
+					unstatedBatch.length > 0
+						? mapWithConcurrency(unstatedBatch, REMOTE_SESSION_READ_CONCURRENCY, async (c) => ({
+								candidateId: c.sessionId,
+								info: await this.loadSessionInfo(
+									projectPath,
+									c.sessionId,
+									sshConfig,
+									c.hasEventsStat ? c.size : undefined
+								),
+							}))
+						: Promise.resolve([]),
+				]);
+				// Map resolved infos back by the original candidate directory ID so
+				// sessions whose workspace.yaml `id` differs from the directory name
+				// are never dropped (while preserving the parsed YAML `id` in metadata).
+				// `SessionInfoCache.resolve` preserves `refs` order and never caches null,
+				// so walking `cacheableBatch` alongside `parsedByCandidateId` identifies
+				// the exact candidate directory ID for both cache hits and misses.
+				const resolvedByCandidateId = new Map<string, AgentSessionInfo>();
+				let infoCursor = 0;
+				for (const candidate of cacheableBatch) {
+					if (parsedByCandidateId.has(candidate.sessionId)) {
+						const parsed = parsedByCandidateId.get(candidate.sessionId) ?? null;
+						if (parsed) {
+							resolvedByCandidateId.set(candidate.sessionId, parsed);
+							infoCursor += 1;
+						}
+					} else {
+						const hit = cachedInfos[infoCursor++];
+						if (hit) {
+							resolvedByCandidateId.set(candidate.sessionId, hit);
+						}
+					}
+				}
+				for (const { candidateId, info } of unstatedInfos) {
+					if (info) resolvedByCandidateId.set(candidateId, info);
+				}
+				batchResults = batch.map((c) => resolvedByCandidateId.get(c.sessionId) ?? null);
+			} else {
+				batchResults = await mapWithConcurrency(batch, REMOTE_SESSION_READ_CONCURRENCY, (c) =>
+					this.loadSessionInfo(projectPath, c.sessionId, sshConfig, c.size)
+				);
+			}
 
 			for (let i = 0; i < batchResults.length; i++) {
 				const info = batchResults[i];
@@ -582,17 +699,67 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 	 * `loadSessionInfo` will classify them) - matches the existing
 	 * "best-effort metadata, not gating" contract from listSessionsRemote.
 	 */
-	private async collectCandidates(
-		sshConfig?: SshRemoteConfig
-	): Promise<Array<{ sessionId: string; mtime: number; size: number }>> {
+	private async collectCandidates(sshConfig?: SshRemoteConfig): Promise<
+		Array<{
+			sessionId: string;
+			mtime: number;
+			size: number;
+			fingerprint: string | null;
+			hasEventsStat: boolean;
+		}>
+	> {
 		const sessionIds = await this.listSessionIds(sshConfig);
 		if (sessionIds.length === 0) return [];
 
-		const stats = sshConfig
-			? await this.bulkStatEventsRemote(sshConfig)
-			: await this.bulkStatEventsLocal();
+		if (sshConfig) {
+			const [eventsResult, workspaceResult] = await Promise.all([
+				this.bulkStatSubdirFileRemote('events.jsonl', sshConfig),
+				this.bulkStatSubdirFileRemote('workspace.yaml', sshConfig),
+			]);
+			const candidates: Array<{
+				sessionId: string;
+				mtime: number;
+				size: number;
+				fingerprint: string | null;
+				hasEventsStat: boolean;
+			}> = [];
+			for (const sessionId of sessionIds) {
+				const eventsStat = eventsResult.stats.get(sessionId);
+				if (eventsStat && eventsStat.size > MAX_REMOTE_EVENTS_FILE_SIZE) {
+					logger.info(
+						`Skipping oversized Copilot session ${sessionId} (${eventsStat.size} bytes > ${MAX_REMOTE_EVENTS_FILE_SIZE})`,
+						LOG_CONTEXT
+					);
+					continue;
+				}
+				const workspaceStat = workspaceResult.stats.get(sessionId);
+				const fingerprint =
+					eventsResult.ok && workspaceResult.ok && eventsStat
+						? `${fileFingerprint(eventsStat.size, eventsStat.mtime)}|${
+								workspaceStat ? fileFingerprint(workspaceStat.size, workspaceStat.mtime) : 'none'
+							}`
+						: null;
+				candidates.push({
+					sessionId,
+					mtime: eventsStat?.mtime ?? 0,
+					size: eventsStat?.size ?? 0,
+					fingerprint,
+					hasEventsStat: Boolean(eventsStat),
+				});
+			}
+			candidates.sort((a, b) => b.mtime - a.mtime);
+			return candidates;
+		}
 
-		const candidates: Array<{ sessionId: string; mtime: number; size: number }> = [];
+		const stats = await this.bulkStatEventsLocal();
+
+		const candidates: Array<{
+			sessionId: string;
+			mtime: number;
+			size: number;
+			fingerprint: string | null;
+			hasEventsStat: boolean;
+		}> = [];
 		for (const sessionId of sessionIds) {
 			const stat = stats.get(sessionId);
 			if (stat && stat.size > MAX_REMOTE_EVENTS_FILE_SIZE) {
@@ -606,6 +773,8 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 				sessionId,
 				mtime: stat?.mtime ?? 0,
 				size: stat?.size ?? 0,
+				fingerprint: null,
+				hasEventsStat: Boolean(stat),
 			});
 		}
 
@@ -651,32 +820,33 @@ export class CopilotSessionStorage extends BaseSessionStorage {
 	}
 
 	/**
-	 * Bulk-stat every session's `events.jsonl` in one SSH call. Returns a map
-	 * keyed by session id. Empty on failure - the caller falls back to per-
-	 * session reads, so a stat outage degrades gracefully.
+	 * Bulk-stat one fixed file (`events.jsonl` or `workspace.yaml`) across every
+	 * session subdirectory in one SSH call. Returns `{ ok: false, stats: empty }`
+	 * on failure so callers skip caching and degrade gracefully to per-session reads.
 	 */
-	private async bulkStatEventsRemote(
+	private async bulkStatSubdirFileRemote(
+		fileName: 'events.jsonl' | 'workspace.yaml',
 		sshConfig: SshRemoteConfig
-	): Promise<Map<string, { size: number; mtime: number }>> {
+	): Promise<{ ok: boolean; stats: Map<string, { size: number; mtime: number }> }> {
 		const result = await bulkStatFileInSubdirsRemote(
 			this.getRemoteSessionStateDir(),
-			'events.jsonl',
+			fileName,
 			sshConfig
 		);
 		const stats = new Map<string, { size: number; mtime: number }>();
 		if (!result.success || !result.data) {
 			if (result.error && !isExpectedRemoteError(result.error)) {
 				logger.warn(
-					`Unexpected SSH failure bulk-stating Copilot events: ${result.error}`,
+					`Unexpected SSH failure bulk-stating Copilot ${fileName}: ${result.error}`,
 					LOG_CONTEXT
 				);
 			}
-			return stats;
+			return { ok: false, stats };
 		}
 		for (const entry of result.data) {
 			stats.set(entry.name, { size: entry.size, mtime: entry.mtime });
 		}
-		return stats;
+		return { ok: true, stats };
 	}
 
 	/** Read messages from a Copilot session's events.jsonl file. */

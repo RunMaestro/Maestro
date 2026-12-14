@@ -10,8 +10,11 @@ import {
 	filterTextByLinesHelper,
 	stripMarkdown,
 	ANSI_CACHE_MAX_SIZE,
+	ANSI_CACHE_MAX_BYTES,
+	ANSI_CACHE_MAX_ENTRY_BYTES,
 	getCachedAnsiHtml,
 	clearAnsiCache,
+	getAnsiCacheStats,
 } from '../../../renderer/utils/textProcessing';
 
 // ============================================================================
@@ -554,6 +557,51 @@ describe('getCachedAnsiHtml', () => {
 		// "text-499" was the most recently added (before "new-text"), still present
 		getCachedAnsiHtml('text-499', 'dark', mockConverter as never);
 		expect(mockConverter.toHtml).toHaveBeenCalledTimes(ANSI_CACHE_MAX_SIZE + 2);
+	});
+
+	it('refreshes LRU recency on cache hit so hot entries survive eviction', () => {
+		for (let i = 0; i < ANSI_CACHE_MAX_SIZE; i++) {
+			getCachedAnsiHtml(`lru-${i}`, 'dark', mockConverter as never);
+		}
+		// Touch "lru-0" so it becomes most-recently-used; "lru-1" is now oldest.
+		getCachedAnsiHtml('lru-0', 'dark', mockConverter as never);
+		expect(mockConverter.toHtml).toHaveBeenCalledTimes(ANSI_CACHE_MAX_SIZE);
+
+		// Adding one more entry should evict "lru-1", NOT "lru-0".
+		getCachedAnsiHtml('lru-extra', 'dark', mockConverter as never);
+		expect(mockConverter.toHtml).toHaveBeenCalledTimes(ANSI_CACHE_MAX_SIZE + 1);
+
+		getCachedAnsiHtml('lru-0', 'dark', mockConverter as never);
+		expect(mockConverter.toHtml).toHaveBeenCalledTimes(ANSI_CACHE_MAX_SIZE + 1);
+
+		getCachedAnsiHtml('lru-1', 'dark', mockConverter as never);
+		expect(mockConverter.toHtml).toHaveBeenCalledTimes(ANSI_CACHE_MAX_SIZE + 2);
+	});
+
+	it('skips caching individual entries larger than ANSI_CACHE_MAX_ENTRY_BYTES (512 KB)', () => {
+		const huge = 'H'.repeat(ANSI_CACHE_MAX_ENTRY_BYTES / 2 + 1024);
+		getCachedAnsiHtml(huge, 'dark', mockConverter as never);
+		expect(getAnsiCacheStats().entries).toBe(0);
+		expect(getAnsiCacheStats().bytes).toBe(0);
+		// Second call recomputes rather than pinning huge string in cache.
+		getCachedAnsiHtml(huge, 'dark', mockConverter as never);
+		expect(mockConverter.toHtml).toHaveBeenCalledTimes(2);
+	});
+
+	it('enforces the 16 MB byte budget by evicting oldest entries', () => {
+		// Each entry is ~400 KB UTF-16 (200,000 chars * 2 bytes), below the 512 KB single-entry cap.
+		const chunkChars = 200_000;
+		for (let i = 0; i < 50; i++) {
+			const prefix = `entry-${String(i).padStart(3, '0')}-`;
+			const payload = prefix + 'x'.repeat(chunkChars - prefix.length);
+			getCachedAnsiHtml(payload, 'dark', mockConverter as never);
+		}
+		const stats = getAnsiCacheStats();
+		expect(stats.bytes).toBeLessThanOrEqual(ANSI_CACHE_MAX_BYTES);
+		expect(stats.entries).toBeLessThan(50);
+
+		clearAnsiCache();
+		expect(getAnsiCacheStats()).toEqual({ entries: 0, bytes: 0 });
 	});
 });
 

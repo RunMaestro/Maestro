@@ -908,14 +908,14 @@ export class PeerMirrorService {
 	private async refreshQueues(entry: PeerEntry): Promise<void> {
 		const client = entry.connection?.client;
 		if (!client || entry.dropped || this.stopped) return;
-		const reads = entry.state.agents.map(async (agent) => {
-			const version = entry.queueVersions.get(agent.id) ?? 0;
-			const read = await client.turns.queue.list(agent.id);
-			return { agentId: agent.id, version, read };
-		});
-		for (const { agentId, version, read } of await Promise.all(reads)) {
-			if (entry.dropped || this.stopped) return;
-			if (!read.ok) continue;
+		const agents = entry.state.agents;
+		if (agents.length === 0) return;
+
+		const applyRead = (
+			agentId: string,
+			version: number,
+			items: Parameters<typeof setAgentQueue>[2]
+		): void => {
 			if ((entry.queueVersions.get(agentId) ?? 0) !== version) {
 				// A `queue.changed` landed while the read was out: its list is newer than this answer,
 				// so keep it. The read still covered a stretch whose named exits this mirror may have
@@ -926,13 +926,40 @@ export class PeerMirrorService {
 				// The kept list also takes the read's images for an item the change said were unchanged
 				// while this mirror held none (M26).
 				const held = entry.state.queues[agentId] ?? [];
-				const kept = withReadQueueImages(held, read.value);
+				const kept = withReadQueueImages(held, items);
 				if (entry.state.queueExits?.[agentId] || kept !== held) {
 					this.commit(entry, setAgentQueue(entry.state, agentId, [...kept]));
 				}
-				continue;
+				return;
 			}
-			this.commit(entry, setAgentQueue(entry.state, agentId, read.value));
+			this.commit(entry, setAgentQueue(entry.state, agentId, items));
+		};
+
+		if (typeof client.turns.queue.listAll === 'function') {
+			const versions = new Map<string, number>();
+			for (const agent of agents) {
+				versions.set(agent.id, entry.queueVersions.get(agent.id) ?? 0);
+			}
+			const allRead = await client.turns.queue.listAll();
+			if (entry.dropped || this.stopped) return;
+			if (allRead.ok) {
+				for (const agent of agents) {
+					if (entry.dropped || this.stopped) return;
+					applyRead(agent.id, versions.get(agent.id) ?? 0, allRead.value[agent.id] ?? []);
+				}
+				return;
+			}
+		}
+
+		const reads = agents.map(async (agent) => {
+			const version = entry.queueVersions.get(agent.id) ?? 0;
+			const read = await client.turns.queue.list(agent.id);
+			return { agentId: agent.id, version, read };
+		});
+		for (const { agentId, version, read } of await Promise.all(reads)) {
+			if (entry.dropped || this.stopped) return;
+			if (!read.ok) continue;
+			applyRead(agentId, version, read.value);
 		}
 	}
 

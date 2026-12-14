@@ -16,6 +16,7 @@ import type { AITab, Session, Theme } from '../../types';
 import type { OmpBranchPrInfo } from '../../../shared/ompWorkbench';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { useLiveTabUsage } from '../../hooks/mainPanel/useLiveTabUsage';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { formatCost, formatTokensCompact, truncatePath } from '../../../shared/formatters';
 
@@ -58,6 +59,8 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 	const setStackPopoverOpen = useOmpWorkbenchStore((s) => s.setStackPopoverOpen);
 	const compactSession = useOmpWorkbenchStore((s) => s.compactSession);
 	const resetWarmSession = useOmpWorkbenchStore((s) => s.resetWarmSession);
+	const showPowerBar = !studio && ompWorkbenchEnabled && powerStatusBar;
+	const liveUsage = useLiveTabUsage(session.id, activeTab?.id, showPowerBar);
 	const [branchPr, setBranchPr] = useState<OmpBranchPrInfo | null>(null);
 
 	useEffect(() => {
@@ -96,7 +99,10 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 		session.customModel ||
 		session.toolType;
 	const effortLabel = liveState?.thinkingLevel || activeTab?.customEffort || session.customEffort;
-	const usage = activeTab?.usageStats ?? session.usageStats;
+	const usage = liveUsage
+		? (liveUsage.tabUsageStats ?? liveUsage.sessionUsageStats)
+		: (activeTab?.usageStats ?? session.usageStats);
+	const effectiveContextUsage = liveUsage ? liveUsage.sessionContextUsage : session.contextUsage;
 	const inputTokens = usage?.inputTokens ?? 0;
 	const outputTokens = usage?.outputTokens ?? 0;
 	const cacheRead = usage?.cacheReadInputTokens ?? 0;
@@ -104,8 +110,8 @@ export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 	const contextPct =
 		typeof usage?.contextWindow === 'number' && usage.contextWindow > 0
 			? Math.min(100, Math.round(((inputTokens + cacheRead) / usage.contextWindow) * 100))
-			: typeof session.contextUsage === 'number'
-				? Math.round(session.contextUsage)
+			: typeof effectiveContextUsage === 'number'
+				? Math.round(effectiveContextUsage)
 				: null;
 
 	const processKey = activeTab ? `${session.id}-ai-${activeTab.id}` : `${session.id}-ai`;

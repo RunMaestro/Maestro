@@ -1,6 +1,6 @@
 import React from 'react';
 
-import { Spinner } from '../ui/Spinner';
+import { FileTabLoadStateView, isFileTabLoadBlocked } from './FileTabLoadStateView';
 import { TerminalOutput } from '../TerminalOutput';
 import {
 	TerminalView,
@@ -12,22 +12,26 @@ import {
 } from '../TerminalView';
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
-import {
-	WizardConversationView,
-	DocumentGenerationView,
-	type WizardConversationViewProps,
-} from '../InlineWizard';
+import type { WizardConversationViewProps } from '../InlineWizard/WizardConversationView';
 import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
+const WizardConversationView = React.lazy(() =>
+	import('../InlineWizard/WizardConversationView').then((m) => ({
+		default: m.WizardConversationView,
+	}))
+);
+const DocumentGenerationView = React.lazy(() =>
+	import('../InlineWizard/DocumentGenerationView').then((m) => ({
+		default: m.DocumentGenerationView,
+	}))
+);
 import type { BrowserTabViewHandle } from './BrowserTabView';
 const BrowserTabView = React.lazy(() =>
 	import('./BrowserTabView').then((m) => ({ default: m.BrowserTabView }))
 );
-import {
-	TiledLayout,
-	type PaneChatActions,
-	type PaneFileActions,
-	type PaneTabActions,
-} from './TiledLayout';
+import type { PaneChatActions, PaneFileActions, PaneTabActions } from './TiledLayout';
+const TiledLayout = React.lazy(() =>
+	import('./TiledLayout').then((m) => ({ default: m.TiledLayout }))
+);
 import { PaneDropZones } from './PaneDropZones';
 import { PaneDragOverlay } from './PaneDragOverlay';
 import {
@@ -174,7 +178,7 @@ export interface MainPanelContentProps {
 	isMobileLandscape: boolean;
 
 	// Context warnings
-	activeTabContextUsage: number;
+	activeTabContextUsage?: number;
 	contextWarningsEnabled: boolean;
 	contextWarningYellowThreshold: number;
 	contextWarningRedThreshold: number;
@@ -1013,37 +1017,28 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			    below still mount so their guests survive; they stay hidden while a group
 			    is active because no terminal/browser tab is the active single view. */}
 			{activeGroup ? (
-				<TiledLayout
-					group={activeGroup}
-					session={activeSession}
-					theme={theme}
-					zoomedPaneId={zoomedPaneId}
-					onPaneRectsChange={setPaneRects}
-					paneTabActions={paneTabActions}
-					paneChatActions={paneChatActions}
-					paneFileActions={paneFileActions}
-				/>
+				<React.Suspense fallback={null}>
+					<TiledLayout
+						group={activeGroup}
+						session={activeSession}
+						theme={theme}
+						zoomedPaneId={zoomedPaneId}
+						onPaneRectsChange={setPaneRects}
+						paneTabActions={paneTabActions}
+						paneChatActions={paneChatActions}
+						paneFileActions={paneFileActions}
+					/>
+				</React.Suspense>
 			) : /* Browser tabs render through the persistent keep-alive overlay block below (not
 			    inline) so their <webview> never remounts when switching tabs. Skip rendering
 			    inline content when loading a remote file - loading state takes over the area. */
-			activeSession.inputMode === 'ai' && activeFileTab?.isLoading ? (
-				<div
-					className="flex-1 flex items-center justify-center"
-					style={{ backgroundColor: theme.colors.bgMain }}
-				>
-					<div className="flex flex-col items-center gap-3">
-						<Spinner size={32} color={theme.colors.accent} />
-						<div className="text-center">
-							<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-								Loading {activeFileTab.name}
-								{activeFileTab.extension}
-							</div>
-							<div className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
-								Fetching from remote server...
-							</div>
-						</div>
-					</div>
-				</div>
+			activeSession.inputMode === 'ai' && activeFileTab && isFileTabLoadBlocked(activeFileTab) ? (
+				<FileTabLoadStateView
+					tab={activeFileTab}
+					theme={theme}
+					onRetry={handleFilePreviewReload}
+					onClose={handleFilePreviewClose}
+				/>
 			) : activeSession.inputMode === 'ai' &&
 			  activeFileTabId &&
 			  activeFileTab &&
@@ -1130,50 +1125,55 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						{activeSession.inputMode === 'ai' &&
 						(activeTab?.wizardState?.isGeneratingDocs ||
 							(activeTab?.wizardState?.generatedDocuments?.length ?? 0) > 0) ? (
-							<DocumentGenerationView
-								key={`wizard-gen-${activeSession.id}-${activeSession.activeTabId}`}
-								theme={theme}
-								documents={activeTab?.wizardState?.generatedDocuments ?? []}
-								currentDocumentIndex={activeTab?.wizardState?.currentDocumentIndex ?? 0}
-								isGenerating={activeTab?.wizardState?.isGeneratingDocs ?? false}
-								streamingContent={activeTab?.wizardState?.streamingContent}
-								onComplete={onWizardComplete || (() => {})}
-								onCompleteAndStartAutoRun={onWizardCompleteAndStartAutoRun}
-								onDocumentSelect={onWizardDocumentSelect || (() => {})}
-								folderPath={
-									activeTab?.wizardState?.subfolderPath ?? activeTab?.wizardState?.autoRunFolderPath
-								}
-								onContentChange={onWizardContentChange}
-								progressMessage={activeTab?.wizardState?.progressMessage}
-								currentGeneratingIndex={activeTab?.wizardState?.currentGeneratingIndex}
-								totalDocuments={activeTab?.wizardState?.totalDocuments}
-								onCancel={onWizardCancelGeneration}
-								subfolderName={activeTab?.wizardState?.subfolderName}
-								startedAt={activeTab?.wizardState?.docGenerationStartedAt}
-							/>
+							<React.Suspense fallback={null}>
+								<DocumentGenerationView
+									key={`wizard-gen-${activeSession.id}-${activeSession.activeTabId}`}
+									theme={theme}
+									documents={activeTab?.wizardState?.generatedDocuments ?? []}
+									currentDocumentIndex={activeTab?.wizardState?.currentDocumentIndex ?? 0}
+									isGenerating={activeTab?.wizardState?.isGeneratingDocs ?? false}
+									streamingContent={activeTab?.wizardState?.streamingContent}
+									onComplete={onWizardComplete || (() => {})}
+									onCompleteAndStartAutoRun={onWizardCompleteAndStartAutoRun}
+									onDocumentSelect={onWizardDocumentSelect || (() => {})}
+									folderPath={
+										activeTab?.wizardState?.subfolderPath ??
+										activeTab?.wizardState?.autoRunFolderPath
+									}
+									onContentChange={onWizardContentChange}
+									progressMessage={activeTab?.wizardState?.progressMessage}
+									currentGeneratingIndex={activeTab?.wizardState?.currentGeneratingIndex}
+									totalDocuments={activeTab?.wizardState?.totalDocuments}
+									onCancel={onWizardCancelGeneration}
+									subfolderName={activeTab?.wizardState?.subfolderName}
+									startedAt={activeTab?.wizardState?.docGenerationStartedAt}
+								/>
+							</React.Suspense>
 						) : activeSession.inputMode === 'ai' && activeTab?.wizardState?.isActive ? (
-							<InlineWizardConversationHost
-								key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
-								tabId={activeSession.activeTabId}
-								theme={theme}
-								conversationHistory={activeTab.wizardState.conversationHistory}
-								isLoading={activeTab.wizardState.isWaiting ?? false}
-								agentName={activeSession.name}
-								confidence={activeTab.wizardState.confidence}
-								ready={activeTab.wizardState.ready}
-								onLetsGo={onWizardLetsGo}
-								error={activeTab.wizardState.error}
-								onRetry={onWizardRetry}
-								onClearError={onWizardClearError}
-								showThinking={activeTab.wizardState.showWizardThinking ?? false}
-								thinkingContent={activeTab.wizardState.thinkingContent ?? ''}
-								toolExecutions={activeTab.wizardState.toolExecutions ?? []}
-								hasStartedGenerating={
-									activeTab.wizardState.isGeneratingDocs ||
-									(activeTab.wizardState.generatedDocuments?.length ?? 0) > 0
-								}
-								setLightboxImage={setLightboxImage}
-							/>
+							<React.Suspense fallback={null}>
+								<InlineWizardConversationHost
+									key={`wizard-${activeSession.id}-${activeSession.activeTabId}`}
+									tabId={activeSession.activeTabId}
+									theme={theme}
+									conversationHistory={activeTab.wizardState.conversationHistory}
+									isLoading={activeTab.wizardState.isWaiting ?? false}
+									agentName={activeSession.name}
+									confidence={activeTab.wizardState.confidence}
+									ready={activeTab.wizardState.ready}
+									onLetsGo={onWizardLetsGo}
+									error={activeTab.wizardState.error}
+									onRetry={onWizardRetry}
+									onClearError={onWizardClearError}
+									showThinking={activeTab.wizardState.showWizardThinking ?? false}
+									thinkingContent={activeTab.wizardState.thinkingContent ?? ''}
+									toolExecutions={activeTab.wizardState.toolExecutions ?? []}
+									hasStartedGenerating={
+										activeTab.wizardState.isGeneratingDocs ||
+										(activeTab.wizardState.generatedDocuments?.length ?? 0) > 0
+									}
+									setLightboxImage={setLightboxImage}
+								/>
+							</React.Suspense>
 						) : (
 							<TerminalOutput
 								key={`${activeSession.id}-${activeSession.activeTabId}`}

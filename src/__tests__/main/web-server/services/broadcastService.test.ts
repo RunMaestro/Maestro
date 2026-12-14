@@ -976,4 +976,103 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 			unsubscribe();
 		}
 	});
+
+	it('skips non-bridge serialization and full payload serialization when only sparse bridge clients exist', () => {
+		const sparseBridge: WebClientInfo = {
+			...createMockClient('sparse-bridge'),
+			bridgeClient: true,
+			sparseLifecycle: true,
+		};
+		clients.set('sparse-bridge', sparseBridge);
+		service.noteClientConnected(sparseBridge);
+		const stringifySpy = vi.spyOn(JSON, 'stringify');
+		try {
+			// Legacy-only non-bridge frame skips JSON.stringify completely.
+			service.broadcastSessionStateChange('s1', 'busy', { name: 'Agent' });
+			expect(stringifySpy).not.toHaveBeenCalled();
+
+			// Sparse-capable bridge event serializes ONLY sparseMessage (not full message).
+			const fullThrowing = {
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				get args() {
+					throw new Error('full lifecycle payload must not be serialized for sparse-only clients');
+				},
+			};
+			const sparseMsg = {
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [], updated: [{ id: 's1', name: 'Renamed' }] }],
+			};
+			service.broadcastToAll(fullThrowing, sparseMsg);
+			expect(stringifySpy).toHaveBeenCalledTimes(1);
+			expect(sparseBridge.socket.send).toHaveBeenCalledTimes(1);
+			const sent = JSON.parse((sparseBridge.socket.send as any).mock.calls[0][0]);
+			expect(sent.args[0].updated).toEqual([{ id: 's1', name: 'Renamed' }]);
+
+			// A non-sparse client attempting to resume across sparse-only frames gets null (clean reload).
+			expect(
+				service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, false, false, true, false)
+			).toBeNull();
+			// A sparse client resumes cleanly from bridgeReplay.
+			const resumed = service.resumeBridgeClient(
+				service.bridgeEpoch,
+				0,
+				undefined,
+				false,
+				false,
+				true,
+				true
+			);
+			expect(resumed).toHaveLength(1);
+		} finally {
+			stringifySpy.mockRestore();
+		}
+	});
+
+	it('never moves replay evictedThrough backward when evicting older frames past a known skipped gap', () => {
+		vi.useFakeTimers();
+		try {
+			const bridge: WebClientInfo = { ...createMockClient('bridge-only'), bridgeClient: true };
+			const legacy = createMockClient('legacy-client');
+			clients.set('bridge-only', bridge);
+			clients.set('legacy-client', legacy);
+			service.noteClientConnected(bridge);
+			service.noteClientConnected(legacy);
+
+			// Push two early frames (seq 1, 2) into the legacy replay ring.
+			service.broadcastSessionStateChange('s1', 'busy', { name: 'A' });
+			const seqEarly = service.getBridgeSeq();
+			service.broadcastSessionStateChange('s1', 'idle', { name: 'A' });
+
+			// Disconnect legacy client and let its non-bridge resume grace expire while bridge stays open.
+			clients.delete('legacy-client');
+			service.noteClientDisconnected(legacy);
+			vi.advanceTimersByTime(RESUME_GRACE_WINDOW_MS + 1);
+
+			// Bridge-only broadcast skips legacy replay, advancing replay.evictedThrough past seqEarly.
+			service.broadcastToAll({
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [] }],
+			});
+			const seqSkipped = service.getBridgeSeq();
+			expect(seqSkipped).toBeGreaterThan(seqEarly + 1);
+			expect(service.resumeBridgeClient(service.bridgeEpoch, seqEarly)).toBeNull();
+
+			// Legacy client reconnects and fills replay until seq 1 (older than seqSkipped) is evicted.
+			clients.set('legacy-client', legacy);
+			service.noteClientConnected(legacy);
+			const bigPayload = 'x'.repeat(256 * 1024);
+			for (let i = 0; i < 12; i++) {
+				service.broadcastSessionStateChange('s1', 'busy', { name: bigPayload });
+			}
+
+			// Evicting seq 1 must NOT move evictedThrough backward below seqSkipped!
+			expect(service.resumeBridgeClient(service.bridgeEpoch, seqEarly)).toBeNull();
+			expect(service.resumeBridgeClient(service.bridgeEpoch, seqSkipped - 1)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

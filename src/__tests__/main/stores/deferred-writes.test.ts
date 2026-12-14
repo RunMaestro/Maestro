@@ -523,4 +523,16 @@ describe('deferStoreWrites', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('seeds document from initialDocument without triggering a second store.store read', () => {
+		const store = makeStore({ sessions: [{ id: 'boot-1' }] });
+		const readSpy = vi.spyOn(fs, 'readFileSync');
+
+		const writer = deferStoreWrites(store, 'sessions', {
+			sessions: [{ id: 'boot-1' }],
+		});
+
+		expect(readSpy).not.toHaveBeenCalled();
+		expect(writer.store.get('sessions')).toEqual([{ id: 'boot-1' }]);
+	});
 });

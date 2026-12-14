@@ -15,7 +15,7 @@ import * as os from 'os';
 
 const mockOpen = vi.fn();
 const mockDb = {
-	pragma: vi.fn(() => [{ integrity_check: 'ok' }]),
+	pragma: vi.fn(() => [{ quick_check: 'ok' }]),
 	prepare: vi.fn(() => ({ run: vi.fn(), get: vi.fn(), all: vi.fn(() => []) })),
 	close: vi.fn(),
 	transaction: vi.fn((fn: () => void) => () => fn()),
@@ -74,7 +74,7 @@ function movedAside(): boolean {
 describe('StatsDB open failure classification', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
-		mockDb.pragma.mockReturnValue([{ integrity_check: 'ok' }] as never);
+		mockDb.pragma.mockReturnValue([{ quick_check: 'ok' }] as never);
 	});
 
 	it('leaves a healthy stats.db in place when the native addon fails to load', () => {

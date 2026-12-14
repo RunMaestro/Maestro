@@ -170,6 +170,7 @@ export function CrewModal({
 			hydrateStoredPreferences();
 		}
 	}, [hydrateStoredPreferences, isOpen]);
+	const storeWorkspaceHash = useCrewStore((s) => s.workspaceHash);
 	const workspaceHash = useSyncCrewWorkspaceHash({ enabled: isOpen });
 	const {
 		hash: activeSessionWorkspaceHash,
@@ -179,6 +180,13 @@ export function CrewModal({
 	const standupWorkspaceHash = activeSessionWorkspacePath
 		? activeSessionWorkspaceHash
 		: workspaceHash;
+	const needsActiveWorkspaceHash =
+		workspaceScope === 'current' && !selectedPeerId && Boolean(activeSessionWorkspacePath);
+	const workspaceHashReady =
+		!needsActiveWorkspaceHash ||
+		(Boolean(activeSessionWorkspaceHash) &&
+			!activeSessionWorkspaceHashPending &&
+			storeWorkspaceHash === activeSessionWorkspaceHash);
 
 	const boardFilterInputRef = useRef<HTMLInputElement>(null);
 	const [windowBlurred, setWindowBlurred] = useState(false);
@@ -235,15 +243,21 @@ export function CrewModal({
 		}
 	}, [isPaused, isOpen, setVisibility]);
 
-	// Hydrate snapshot, read-only setup readiness, and Phase 6 control-loop state whenever opened.
+	// Unscoped setup readiness & federation peer checks run immediately on open.
 	useEffect(() => {
 		if (!isOpen) return;
-		void loadSnapshot();
 		void loadSetupStatus();
+		void loadFederationPeers();
+	}, [isOpen, loadSetupStatus, loadFederationPeers]);
+
+	// Hydrate workspace-scoped snapshot & Phase 6 control-loop state once the current
+	// workspace hash lookup has settled (never issuing scoped loads with a stale prior hash).
+	useEffect(() => {
+		if (!isOpen || !workspaceHashReady) return;
+		void loadSnapshot();
 		void loadPushbacks();
 		void loadPosture();
 		void loadMeter();
-		void loadFederationPeers();
 		const activeDossierId =
 			useCrewStore.getState().dossierModalPersonaId ?? useCrewStore.getState().selectedPersonaId;
 		if (activeDossierId && !useCrewStore.getState().selectedPeerId) {
@@ -251,21 +265,20 @@ export function CrewModal({
 		}
 	}, [
 		isOpen,
+		workspaceHashReady,
 		loadSnapshot,
-		loadSetupStatus,
 		loadPushbacks,
 		loadPosture,
 		loadMeter,
-		loadFederationPeers,
 		loadDossier,
 	]);
 
 	// Hydrate Model Efficacy telemetry on open or tab-switch to Models (Local host only).
 	// Workspace scope/hash changes are already reloaded by crewStore.setWorkspaceScope/setWorkspaceHash.
 	useEffect(() => {
-		if (!isOpen || activeTab !== 'models' || selectedPeerId) return;
+		if (!isOpen || activeTab !== 'models' || selectedPeerId || !workspaceHashReady) return;
 		void loadModelEfficacy();
-	}, [isOpen, activeTab, selectedPeerId, loadModelEfficacy]);
+	}, [isOpen, activeTab, selectedPeerId, workspaceHashReady, loadModelEfficacy]);
 
 	// Close any local dossier modal immediately if switching to a read-only hosted peer mirror.
 	useEffect(() => {

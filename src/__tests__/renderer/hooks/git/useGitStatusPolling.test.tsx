@@ -112,7 +112,9 @@ describe('useGitStatusPolling perf optimizations', () => {
 		});
 
 		expect(mockGit.info).toHaveBeenCalledTimes(1);
-		expect(mockGit.info).toHaveBeenCalledWith('/repo-2', undefined);
+		expect(mockGit.info).toHaveBeenCalledWith('/repo-2', undefined, undefined, {
+			includeNumstat: true,
+		});
 		expect(mockGit.numstat).toHaveBeenCalledTimes(1);
 		expect(mockGit.numstat).toHaveBeenCalledWith('/repo-2', undefined);
 		// Background sessions s1 and s3 were NOT polled on tab switch.
@@ -348,5 +350,164 @@ describe('useGitStatusPolling perf optimizations', () => {
 			totalAdditions: 4,
 			totalDeletions: 1,
 		});
+	});
+
+	it('batches local active poll into 1 git:info({ includeNumstat: true }) call and background sessions into 1 statusSummaryBatch call', async () => {
+		const statusSummaryBatch = vi.fn().mockResolvedValueOnce([
+			{ branch: 'feat-bg1', fileCount: 3 },
+			{ branch: 'feat-bg2', fileCount: 1 },
+		]);
+		(window as any).maestro.git.statusSummaryBatch = statusSummaryBatch;
+		mockGit.info.mockResolvedValueOnce({
+			branch: 'main',
+			remote: 'git@github.com:org/repo.git',
+			ahead: 1,
+			behind: 0,
+			uncommittedChanges: 1,
+			statusStdout: ' M src/app.ts\n',
+			numstatStdout: '7\t2\tsrc/app.ts\n',
+		});
+
+		const sessions = [
+			makeSession('s-active', '/repo-active'),
+			makeSession('s-bg1', '/repo-bg1'),
+			makeSession('s-bg2', '/repo-bg2'),
+		];
+
+		try {
+			const { result } = renderHook(() =>
+				useGitStatusPolling(sessions, { activeSessionId: 's-active', pollInterval: 30_000 })
+			);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(10);
+			});
+
+			expect(mockGit.info).toHaveBeenCalledTimes(1);
+			expect(mockGit.info).toHaveBeenCalledWith('/repo-active', undefined, undefined, {
+				includeNumstat: true,
+			});
+			expect(mockGit.numstat).not.toHaveBeenCalled();
+			expect(mockGit.status).not.toHaveBeenCalled();
+			expect(mockGit.branch).not.toHaveBeenCalled();
+			expect(statusSummaryBatch).toHaveBeenCalledTimes(1);
+			expect(statusSummaryBatch).toHaveBeenCalledWith([
+				{ cwd: '/repo-bg1', sshRemoteId: undefined },
+				{ cwd: '/repo-bg2', sshRemoteId: undefined },
+			]);
+			expect(result.current.gitStatusMap.get('s-active')).toMatchObject({
+				branch: 'main',
+				totalAdditions: 7,
+				totalDeletions: 2,
+			});
+			expect(result.current.gitStatusMap.get('s-bg1')).toMatchObject({
+				branch: 'feat-bg1',
+				fileCount: 3,
+			});
+			expect(result.current.gitStatusMap.get('s-bg2')).toMatchObject({
+				branch: 'feat-bg2',
+				fileCount: 1,
+			});
+		} finally {
+			delete (window as any).maestro.git.statusSummaryBatch;
+		}
+	});
+
+	it('sends bounded batches of at most 4 unique repos, publishes batches independently, and preserves last-good status on batch timeout', async () => {
+		const statusSummaryBatch = vi
+			.fn()
+			// First poll: batch 1 (4 unique repos) + batch 2 (2 unique repos) succeed
+			.mockResolvedValueOnce([
+				{ branch: 'b1', fileCount: 2 },
+				{ branch: 'b2', fileCount: 3 },
+				{ branch: 'b3', fileCount: 4 },
+				{ branch: 'b4', fileCount: 5 },
+			])
+			.mockResolvedValueOnce([
+				{ branch: 'b5', fileCount: 6 },
+				{ branch: 'b6', fileCount: 7 },
+			])
+			// Second poll: batch 1 fails/times out on bridge transport, batch 2 succeeds with updated count
+			.mockRejectedValueOnce(new Error('bridge timeout'))
+			.mockResolvedValueOnce([
+				{ branch: 'b5', fileCount: 9 },
+				{ branch: 'b6', fileCount: 10 },
+			]);
+		(window as any).maestro.git.statusSummaryBatch = statusSummaryBatch;
+		mockGit.info.mockResolvedValue({
+			branch: 'main',
+			remote: '',
+			ahead: 0,
+			behind: 0,
+			uncommittedChanges: 0,
+			statusStdout: '',
+			numstatStdout: '',
+		});
+
+		const sessions = [
+			makeSession('s-active', '/repo-active'),
+			makeSession('s-bg1', '/repo-1'),
+			makeSession('s-bg1-dup', '/repo-1'),
+			makeSession('s-bg2', '/repo-2'),
+			makeSession('s-bg3', '/repo-3'),
+			makeSession('s-bg4', '/repo-4'),
+			makeSession('s-bg5', '/repo-5'),
+			makeSession('s-bg6', '/repo-6'),
+		];
+
+		try {
+			const { result } = renderHook(() =>
+				useGitStatusPolling(sessions, { activeSessionId: 's-active', pollInterval: 30_000 })
+			);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(10);
+			});
+
+			// 6 unique background repos -> 2 calls of 4 and 2 (deduplicating /repo-1).
+			expect(statusSummaryBatch).toHaveBeenCalledTimes(2);
+			expect(statusSummaryBatch.mock.calls[0][0]).toHaveLength(4);
+			expect(statusSummaryBatch.mock.calls[1][0]).toHaveLength(2);
+			expect(result.current.gitStatusMap.get('s-bg1')).toMatchObject({
+				branch: 'b1',
+				fileCount: 2,
+			});
+			expect(result.current.gitStatusMap.get('s-bg1-dup')).toMatchObject({
+				branch: 'b1',
+				fileCount: 2,
+			});
+			expect(result.current.gitStatusMap.get('s-bg5')).toMatchObject({
+				branch: 'b5',
+				fileCount: 6,
+			});
+
+			// Trigger next poll after background interval elapses; batch 1 rejects, batch 2 updates.
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(BACKGROUND_SESSION_MIN_INTERVAL_MS);
+				await result.current.refreshGitStatus();
+			});
+
+			expect(statusSummaryBatch).toHaveBeenCalledTimes(4);
+			// Batch 1 failure must preserve last-good status instead of wiping to 0 files.
+			expect(result.current.gitStatusMap.get('s-bg1')).toMatchObject({
+				branch: 'b1',
+				fileCount: 2,
+			});
+			expect(result.current.gitStatusMap.get('s-bg4')).toMatchObject({
+				branch: 'b4',
+				fileCount: 5,
+			});
+			// Batch 2 still succeeded independently.
+			expect(result.current.gitStatusMap.get('s-bg5')).toMatchObject({
+				branch: 'b5',
+				fileCount: 9,
+			});
+			expect(result.current.gitStatusMap.get('s-bg6')).toMatchObject({
+				branch: 'b6',
+				fileCount: 10,
+			});
+		} finally {
+			delete (window as any).maestro.git.statusSummaryBatch;
+		}
 	});
 });

@@ -8,6 +8,7 @@
 
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
+import * as fsp from 'fs/promises';
 import * as path from 'path';
 import * as os from 'os';
 import {
@@ -74,6 +75,9 @@ function getLogFilePath(): string {
 	return path.join(getLogsDir(), `maestro-debug-${getTodayDateString()}.log`);
 }
 
+/** Delay before running startup legacy log migration and old-log cleanup off the boot path. */
+const DEFERRED_LOG_MAINTENANCE_DELAY_MS = 5_000;
+
 class Logger extends EventEmitter {
 	private logs: SystemLogEntry[] = [];
 	private maxLogs = DEFAULT_MAX_LOGS;
@@ -85,6 +89,7 @@ class Logger extends EventEmitter {
 	private logFileStream: fs.WriteStream | null = null;
 	private currentLogDate: string = '';
 	private lastRotateCheckMs = 0;
+	private maintenanceTimer: ReturnType<typeof setTimeout> | null = null;
 	private consoleToStderr = false;
 	/** `console.log` as it was before `consoleJson()` took it over. */
 	private stdoutConsoleLog: ((...args: unknown[]) => void) | null = null;
@@ -157,31 +162,6 @@ class Logger extends EventEmitter {
 			this.currentLogDate = getTodayDateString();
 			this.logFilePath = getLogFilePath();
 
-			// Migrate legacy maestro-debug.log if it exists
-			try {
-				const legacyPath = path.join(logsDir, 'maestro-debug.log');
-				if (fs.existsSync(legacyPath)) {
-					const stat = fs.statSync(legacyPath);
-					const mtime = stat.mtime;
-					const year = mtime.getFullYear();
-					const month = String(mtime.getMonth() + 1).padStart(2, '0');
-					const day = String(mtime.getDate()).padStart(2, '0');
-					const mtimeDate = `${year}-${month}-${day}`;
-					const targetPath = path.join(logsDir, `maestro-debug-${mtimeDate}.log`);
-
-					if (!fs.existsSync(targetPath)) {
-						fs.renameSync(legacyPath, targetPath);
-						console.error(`[Logger] Migrated legacy log file to maestro-debug-${mtimeDate}.log`);
-					} else {
-						// Target dated file already exists; remove the legacy file to prevent orphans
-						fs.unlinkSync(legacyPath);
-						console.error(`[Logger] Removed legacy log file (dated file already exists)`);
-					}
-				}
-			} catch (migrationError) {
-				console.error('[Logger] Failed to migrate legacy log file:', migrationError);
-			}
-
 			// Open log file in append mode
 			this.logFileStream = this.createLogFileStream(this.logFilePath);
 			this.fileLogEnabled = true;
@@ -190,8 +170,9 @@ class Logger extends EventEmitter {
 			const startupMsg = `\n${'='.repeat(80)}\n[${new Date().toISOString()}] Maestro started - File logging enabled\nPlatform: ${process.platform}, Node: ${process.version}\nLog file: ${this.logFilePath}\n${'='.repeat(80)}\n`;
 			this.logFileStream.write(startupMsg);
 
-			// Clean up old log files
-			this.cleanOldLogs();
+			// Defer legacy log migration and old-log cleanup off the startup path
+			// using async fs.promises so startup never blocks on directory scans.
+			this.scheduleDeferredLogMaintenance(logsDir);
 
 			console.error(`[Logger] File logging enabled: ${this.logFilePath}`);
 		} catch (error) {
@@ -203,6 +184,10 @@ class Logger extends EventEmitter {
 	 * Disable file logging
 	 */
 	disableFileLogging(): void {
+		if (this.maintenanceTimer) {
+			clearTimeout(this.maintenanceTimer);
+			this.maintenanceTimer = null;
+		}
 		if (!this.fileLogEnabled) return;
 
 		if (this.logFileStream) {
@@ -210,6 +195,88 @@ class Logger extends EventEmitter {
 			this.logFileStream = null;
 		}
 		this.fileLogEnabled = false;
+	}
+
+	/**
+	 * Schedule legacy log migration and old-log cleanup on a deferred, unref'd
+	 * timer so cold startup does not perform synchronous directory scans.
+	 */
+	private scheduleDeferredLogMaintenance(logsDir: string): void {
+		if (this.maintenanceTimer) {
+			clearTimeout(this.maintenanceTimer);
+		}
+		const timer = setTimeout(() => {
+			if (this.maintenanceTimer === timer) {
+				this.maintenanceTimer = null;
+			}
+			void this.runDeferredLogMaintenance(logsDir);
+		}, DEFERRED_LOG_MAINTENANCE_DELAY_MS);
+		timer.unref?.();
+		this.maintenanceTimer = timer;
+	}
+
+	private async runDeferredLogMaintenance(logsDir: string): Promise<void> {
+		await this.migrateLegacyLogFile(logsDir);
+		await this.cleanOldLogs(new Date(), logsDir);
+	}
+
+	/**
+	 * Migrate legacy `maestro-debug.log` to a dated filename asynchronously.
+	 */
+	private async migrateLegacyLogFile(logsDir: string): Promise<void> {
+		try {
+			const legacyPath = path.join(logsDir, 'maestro-debug.log');
+			let stat: fs.Stats;
+			try {
+				stat = await fsp.stat(legacyPath);
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+				throw err;
+			}
+			const mtime = stat.mtime;
+			const year = mtime.getFullYear();
+			const month = String(mtime.getMonth() + 1).padStart(2, '0');
+			const day = String(mtime.getDate()).padStart(2, '0');
+			const mtimeDate = `${year}-${month}-${day}`;
+			const targetPath = path.join(logsDir, `maestro-debug-${mtimeDate}.log`);
+
+			let targetExists = false;
+			try {
+				await fsp.access(targetPath);
+				targetExists = true;
+			} catch {
+				targetExists = false;
+			}
+
+			if (!targetExists) {
+				await fsp.rename(legacyPath, targetPath);
+				console.error(`[Logger] Migrated legacy log file to maestro-debug-${mtimeDate}.log`);
+			} else {
+				// Target dated file already exists (for example on a same-day upgrade
+				// after enableFileLogging() opened today's file). Preserve the legacy
+				// log under a separate non-overwriting dated filename so retention
+				// cleanup still covers it without deleting pre-upgrade logs.
+				let suffix = 'legacy';
+				let counter = 1;
+				let preservedName = `maestro-debug-${mtimeDate}-${suffix}.log`;
+				let preservedPath = path.join(logsDir, preservedName);
+				while (true) {
+					try {
+						await fsp.access(preservedPath);
+						counter += 1;
+						suffix = `legacy-${counter}`;
+						preservedName = `maestro-debug-${mtimeDate}-${suffix}.log`;
+						preservedPath = path.join(logsDir, preservedName);
+					} catch {
+						break;
+					}
+				}
+				await fsp.rename(legacyPath, preservedPath);
+				console.error(`[Logger] Preserved legacy log file as ${preservedName}`);
+			}
+		} catch (migrationError) {
+			console.error('[Logger] Failed to migrate legacy log file:', migrationError);
+		}
 	}
 
 	/**
@@ -245,8 +312,8 @@ class Logger extends EventEmitter {
 			const startupMsg = `\n${'='.repeat(80)}\n[${new Date().toISOString()}] Maestro log rotated - new log file\nPlatform: ${process.platform}, Node: ${process.version}\nLog file: ${this.logFilePath}\n${'='.repeat(80)}\n`;
 			this.logFileStream.write(startupMsg);
 
-			// Clean up old log files
-			this.cleanOldLogs();
+			// Clean up old log files asynchronously using the captured rotation date
+			void this.cleanOldLogs(new Date(), logsDir);
 		} catch (error) {
 			console.error('[Logger] Failed to rotate log file:', error);
 			// Disable file logging so callers know logs are no longer being written to disk
@@ -256,15 +323,16 @@ class Logger extends EventEmitter {
 	}
 
 	/**
-	 * Remove log files older than 7 days.
-	 * Uses console.log for cleanup messages to avoid circular issues during startup.
+	 * Remove log files older than 7 days asynchronously.
+	 * Uses console.error for cleanup messages to avoid circular issues during startup.
 	 */
-	private cleanOldLogs(): void {
+	private async cleanOldLogs(
+		now: Date = new Date(),
+		logsDir: string = getLogsDir()
+	): Promise<void> {
 		try {
-			const logsDir = getLogsDir();
-			const files = fs.readdirSync(logsDir);
-			const logFilePattern = /^maestro-debug-(\d{4}-\d{2}-\d{2})\.log$/;
-			const now = new Date();
+			const files = await fsp.readdir(logsDir);
+			const logFilePattern = /^maestro-debug-(\d{4}-\d{2}-\d{2})(?:-legacy(?:-\d+)?)?\.log$/;
 			// Use UTC calendar-day arithmetic to avoid DST edge cases
 			const todayDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86_400_000;
 
@@ -280,7 +348,7 @@ class Logger extends EventEmitter {
 
 				if (ageInDays > 7) {
 					try {
-						fs.unlinkSync(path.join(logsDir, file));
+						await fsp.unlink(path.join(logsDir, file));
 						console.error(`[Logger] Cleaned up old log file: ${file}`);
 					} catch (deleteError) {
 						console.error(`[Logger] Failed to delete old log file ${file}:`, deleteError);

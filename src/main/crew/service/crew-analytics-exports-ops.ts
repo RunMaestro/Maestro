@@ -728,12 +728,22 @@ export function getModelEfficacyReportOp(
 		report.warnings = [...report.warnings, ...readerWarnings];
 	}
 
+	const hasTransientReadFailure =
+		runsSnap.status === 'busy' ||
+		runsSnap.status === 'error' ||
+		rawSessionsSnap.status === 'busy' ||
+		rawSessionsSnap.status === 'error' ||
+		profilesSnap.status === 'busy' ||
+		profilesSnap.status === 'error';
+
 	const scrubbed = ctx.scrub(report, false);
-	ctx.setCachedModelEfficacy({
-		key: cacheKey,
-		fsStamp,
-		report: scrubbed,
-	});
+	if (!hasTransientReadFailure) {
+		ctx.setCachedModelEfficacy({
+			key: cacheKey,
+			fsStamp,
+			report: scrubbed,
+		});
+	}
 	return scrubbed;
 }
 

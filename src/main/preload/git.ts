@@ -162,6 +162,19 @@ export interface GitWorktreeCheckoutResult {
 	error?: string;
 }
 
+export interface GitStatusSummaryRequest {
+	cwd: string;
+	sshRemoteId?: string;
+	remoteCwd?: string;
+}
+
+export interface GitStatusSummaryItem {
+	branch?: string;
+	fileCount: number;
+	notARepo?: boolean;
+	timedOut?: boolean;
+}
+
 const invoke = bindInvoke('git');
 
 type GitRemoteArgs = [cwd: string, sshRemoteId?: string, remoteCwd?: string];
@@ -173,6 +186,9 @@ type GitResult = { success: boolean; error?: string };
 export function createGitApi() {
 	return {
 		status: invoke<GitRemoteArgs, { stdout: string; stderr: string; timedOut?: boolean }>('status'),
+		statusSummaryBatch: invoke<[requests: GitStatusSummaryRequest[]], GitStatusSummaryItem[]>(
+			'statusSummaryBatch'
+		),
 		diff: invoke<
 			[cwd: string, file?: string, sshRemoteId?: string, remoteCwd?: string],
 			{ stdout: string; stderr: string }

@@ -344,17 +344,25 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 		}
 	);
 
-	// Broadcast user input to web clients (called when desktop sends a message)
+	const hasNonBridgeWebClients = (webServer: WebServer | null): boolean =>
+		Boolean(
+			webServer &&
+			(typeof webServer.hasNonBridgeClients === 'function'
+				? webServer.hasNonBridgeClients()
+				: webServer.getWebClientCount() > 0)
+		);
+
+	// Broadcast user input to non-bridge web clients (called when desktop sends a message)
 	ipcMain.handle(
 		'web:broadcastUserInput',
 		async (_, sessionId: string, command: string, inputMode: 'ai' | 'terminal') => {
 			const webServer = getWebServer();
-			const clientCount = webServer?.getWebClientCount() ?? 0;
+			const nonBridge = hasNonBridgeWebClients(webServer);
 			logger.debug(
-				`web:broadcastUserInput called - webServer: ${webServer ? 'exists' : 'null'}, clientCount: ${clientCount}`,
+				`web:broadcastUserInput called - webServer: ${webServer ? 'exists' : 'null'}, hasNonBridgeClients: ${nonBridge}`,
 				'WebBroadcast'
 			);
-			if (webServer && clientCount > 0) {
+			if (webServer && nonBridge) {
 				webServer.broadcastUserInput(sessionId, command, inputMode);
 				return true;
 			}
@@ -454,7 +462,7 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			}
 		) => {
 			const webServer = getWebServer();
-			if (webServer && webServer.getWebClientCount() > 0) {
+			if (webServer && hasNonBridgeWebClients(webServer)) {
 				webServer.broadcastSessionStateChange(sessionId, state, additionalData);
 				return true;
 			}
@@ -579,5 +587,9 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 
 	ipcMain.handle('webserver:getConnectedClients', async () => {
 		return getWebServer()?.getWebClientCount() || 0;
+	});
+
+	ipcMain.handle('webserver:hasNonBridgeClients', async () => {
+		return hasNonBridgeWebClients(getWebServer());
 	});
 }

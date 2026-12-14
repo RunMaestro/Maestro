@@ -212,6 +212,12 @@ describe('terminalFilter', () => {
 				expect(result).toBe('text');
 			});
 
+			it('should strip charset escapes AFTER bare-marker passes so split text cannot form a spurious bare marker', () => {
+				const input = ']\x1b(B1337;ShellIntegrationVersion=13visible';
+				const result = stripControlSequences(input);
+				expect(result).toBe(']1337;ShellIntegrationVersion=13visible');
+			});
+
 			it('should remove BEL character', () => {
 				const input = 'alert\x07text';
 				const result = stripControlSequences(input);
@@ -401,6 +407,11 @@ describe('terminalFilter', () => {
 				const input = '\x1b[2J\x1b[H\x1b]0;Title\x07';
 				const result = stripControlSequences(input);
 				expect(result).toBe('');
+			});
+
+			it('fast-paths plain text with brackets and newlines identically', () => {
+				const plain = '{"items":[1,2,3],"text":"hello world [ok]"}\nsecond line\tindented';
+				expect(stripControlSequences(plain)).toBe(plain);
 			});
 		});
 	});

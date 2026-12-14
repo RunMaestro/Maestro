@@ -589,12 +589,13 @@ describe('app-lifecycle/window-manager', () => {
 
 			windowCloseHandler?.();
 
-			const setKeys = mockWindowStateStore.set.mock.calls.map((call: unknown[]) => call[0]);
-			expect(setKeys).not.toContain('x');
-			expect(setKeys).not.toContain('y');
-			expect(setKeys).not.toContain('width');
-			expect(setKeys).not.toContain('height');
-			expect(setKeys).toContain('isMaximized');
+			expect(mockWindowStateStore.set).toHaveBeenCalledTimes(1);
+			const savedState = mockWindowStateStore.set.mock.calls[0][0] as Record<string, unknown>;
+			expect(savedState).not.toHaveProperty('x');
+			expect(savedState).not.toHaveProperty('y');
+			expect(savedState).not.toHaveProperty('width');
+			expect(savedState).not.toHaveProperty('height');
+			expect(savedState).toEqual({ isMaximized: false, isFullScreen: false });
 		});
 
 		it('blocks unsafe webview attachments that use disallowed partitions or URLs', async () => {
@@ -1019,18 +1020,21 @@ describe('app-lifecycle/window-manager', () => {
 			expect(mockHandle).toHaveBeenCalled();
 		});
 
-		it('should save window state on close', async () => {
+		it('should save window state on close in a single batched write', async () => {
 			await createManagedWindow();
 
 			expect(windowCloseHandler).not.toBeNull();
 			windowCloseHandler!();
 
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('x', 100);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('y', 100);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('width', 1200);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('height', 800);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('isMaximized', false);
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('isFullScreen', false);
+			expect(mockWindowStateStore.set).toHaveBeenCalledTimes(1);
+			expect(mockWindowStateStore.set).toHaveBeenCalledWith({
+				x: 100,
+				y: 100,
+				width: 1200,
+				height: 800,
+				isMaximized: false,
+				isFullScreen: false,
+			});
 		});
 
 		it('should not save bounds when maximized', async () => {
@@ -1038,9 +1042,11 @@ describe('app-lifecycle/window-manager', () => {
 			await createManagedWindow();
 			windowCloseHandler!();
 
-			expect(mockWindowStateStore.set).toHaveBeenCalledWith('isMaximized', true);
-			expect(mockWindowStateStore.set).not.toHaveBeenCalledWith('x', expect.anything());
-			expect(mockWindowStateStore.set).not.toHaveBeenCalledWith('y', expect.anything());
+			expect(mockWindowStateStore.set).toHaveBeenCalledTimes(1);
+			expect(mockWindowStateStore.set).toHaveBeenCalledWith({
+				isMaximized: true,
+				isFullScreen: false,
+			});
 		});
 
 		it('should log window creation details', async () => {

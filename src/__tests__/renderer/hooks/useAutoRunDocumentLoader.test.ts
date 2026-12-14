@@ -29,6 +29,7 @@ vi.mock('@sentry/electron/renderer', () => ({ captureException: vi.fn() }));
 // ============================================================================
 
 import { useAutoRunDocumentLoader } from '../../../renderer/hooks/batch/useAutoRunDocumentLoader';
+import { setSentrySdk } from '../../../renderer/utils/sentry';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
 
@@ -61,6 +62,7 @@ const mockUnwatchFolder = vi.mocked(window.maestro.autorun.unwatchFolder);
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	setSentrySdk({ captureException, captureMessage: vi.fn() });
 
 	// Reset stores to clean state
 	resetStores(useSessionStore, useBatchStore);
@@ -74,6 +76,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	setSentrySdk(null);
 	cleanup();
 	vi.restoreAllMocks();
 });

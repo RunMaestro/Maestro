@@ -5,6 +5,7 @@ import {
 	type DocumentGenerationCallbacks,
 } from '../../../services/inlineWizardDocumentGeneration';
 import { recordWizardDocuments, setWizardAgentWorking } from '../../../services/wizardStats';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import { logger } from '../../../utils/logger';
 import { resolveAutoRunFolderPath } from './documents';
 import type { GenerationProgress, InlineWizardState, SetInlineWizardTabState } from './types';
@@ -109,7 +110,9 @@ export function useInlineWizardGenerationActions({
 					sessionCustomEffort: currentState.sessionCustomEffort,
 					sessionClaudeTokenSource: currentState.sessionClaudeTokenSource,
 					conductorProfile: currentState.conductorProfile,
-					crewCompatible: Boolean(currentState.crewCompatible),
+					crewCompatible:
+						Boolean(currentState.crewCompatible) &&
+						useSettingsStore.getState().encoreFeatures.crew === true,
 					signal: controller.signal,
 					callbacks: {
 						onStart: () => {

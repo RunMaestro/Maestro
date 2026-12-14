@@ -450,6 +450,7 @@ export function handleListQueue(
 		formatReply: (result) => ({
 			success: result.success,
 			queues: result.queues,
+			...(!sessionId && seqsAtRead.size > 0 ? { queueSeqs: Object.fromEntries(seqsAtRead) } : {}),
 			...(result.error ? { error: result.error } : {}),
 		}),
 		errorMode: 'typed',

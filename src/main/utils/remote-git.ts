@@ -1133,14 +1133,45 @@ export async function worktreeCheckoutRemote(
 	createIfMissing: boolean,
 	sshRemote: SshRemoteConfig
 ): Promise<RemoteGitResult<RemoteWorktreeCheckoutResult>> {
-	// Check for uncommitted changes
-	const statusResult = await execGitRemote(['status', '--porcelain'], {
-		sshRemote,
-		remoteCwd: worktreePath,
-		retryOnStale: true,
-	});
+	// Single batched SSH shell invocation replacing 3 sequential round trips
+	// (`git status --porcelain`, `git rev-parse --verify`, `git checkout`).
+	const escapedPath = shellEscapeRemotePath(worktreePath);
+	const escapedBranch = shellEscape(branchName);
+	const createFlag = createIfMissing ? '1' : '0';
+	const CHECKOUT_MARKER = '__MAESTRO_WT_CHECKOUT__';
 
-	if (statusResult.exitCode !== 0) {
+	const script = [
+		`cd ${escapedPath} 2>/dev/null || { printf '${CHECKOUT_MARKER}\\nSTATUS_ERR\\n'; exit 0; }`,
+		"__status=$(git status --porcelain 2>/dev/null) || { printf '" +
+			CHECKOUT_MARKER +
+			"\\nSTATUS_ERR\\n'; exit 0; }",
+		'if [ -n "$__status" ]; then printf \'' + CHECKOUT_MARKER + "\\nDIRTY\\n'; exit 0; fi",
+		`__branch=${escapedBranch}`,
+		'__err=$(mktemp "${TMPDIR:-/tmp}/maestro-wtco.XXXXXX" 2>/dev/null || mktemp) || { printf \'' +
+			CHECKOUT_MARKER +
+			"\\nCHECKOUT_ERR\\nFailed to allocate temp file\\n'; exit 0; }",
+		'trap \'rm -f "$__err"\' EXIT',
+		'if git rev-parse --verify "$__branch" >/dev/null 2>&1; then',
+		'  if git checkout "$__branch" >/dev/null 2>"$__err"; then',
+		`    printf '${CHECKOUT_MARKER}\\nOK\\n'`,
+		'  else',
+		`    printf '${CHECKOUT_MARKER}\\nCHECKOUT_ERR\\n'`,
+		'    cat "$__err"',
+		'  fi',
+		`elif [ "${createFlag}" = "1" ]; then`,
+		'  if git checkout -b "$__branch" >/dev/null 2>"$__err"; then',
+		`    printf '${CHECKOUT_MARKER}\\nOK\\n'`,
+		'  else',
+		`    printf '${CHECKOUT_MARKER}\\nCHECKOUT_ERR\\n'`,
+		'    cat "$__err"',
+		'  fi',
+		'else',
+		`  printf '${CHECKOUT_MARKER}\\nNO_BRANCH\\n'`,
+		'fi',
+	].join('\n');
+
+	const result = await execRemoteShellCommand(script, sshRemote);
+	if (result.exitCode !== 0) {
 		return {
 			success: true,
 			data: {
@@ -1151,7 +1182,34 @@ export async function worktreeCheckoutRemote(
 		};
 	}
 
-	if (statusResult.stdout.trim().length > 0) {
+	const normalized = result.stdout.replace(/\r\n/g, '\n');
+	const markerIdx = normalized.indexOf(`${CHECKOUT_MARKER}\n`);
+	if (markerIdx < 0) {
+		return {
+			success: true,
+			data: {
+				success: false,
+				hasUncommittedChanges: false,
+				error: 'Failed to check git status',
+			},
+		};
+	}
+
+	const payload = normalized.slice(markerIdx + CHECKOUT_MARKER.length + 1);
+	const firstNl = payload.indexOf('\n');
+	const status = (firstNl >= 0 ? payload.slice(0, firstNl) : payload).trim();
+	const detail = firstNl >= 0 ? payload.slice(firstNl + 1).trim() : '';
+
+	if (status === 'OK') {
+		return {
+			success: true,
+			data: {
+				success: true,
+				hasUncommittedChanges: false,
+			},
+		};
+	}
+	if (status === 'DIRTY') {
 		return {
 			success: true,
 			data: {
@@ -1161,28 +1219,7 @@ export async function worktreeCheckoutRemote(
 			},
 		};
 	}
-
-	// Check if branch exists
-	const branchExistsResult = await execGitRemote(['rev-parse', '--verify', branchName], {
-		sshRemote,
-		remoteCwd: worktreePath,
-		retryOnStale: true,
-	});
-
-	const branchExists = branchExistsResult.exitCode === 0;
-
-	let checkoutResult: ExecResult;
-	if (branchExists) {
-		checkoutResult = await execGitRemote(['checkout', branchName], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
-	} else if (createIfMissing) {
-		checkoutResult = await execGitRemote(['checkout', '-b', branchName], {
-			sshRemote,
-			remoteCwd: worktreePath,
-		});
-	} else {
+	if (status === 'NO_BRANCH') {
 		return {
 			success: true,
 			data: {
@@ -1192,23 +1229,22 @@ export async function worktreeCheckoutRemote(
 			},
 		};
 	}
-
-	if (checkoutResult.exitCode !== 0) {
+	if (status === 'CHECKOUT_ERR') {
 		return {
 			success: true,
 			data: {
 				success: false,
 				hasUncommittedChanges: false,
-				error: checkoutResult.stderr || 'Checkout failed',
+				error: detail || 'Checkout failed',
 			},
 		};
 	}
-
 	return {
 		success: true,
 		data: {
-			success: true,
+			success: false,
 			hasUncommittedChanges: false,
+			error: 'Failed to check git status',
 		},
 	};
 }
@@ -1365,36 +1401,9 @@ done`;
 	};
 }
 
-/**
- * List all worktrees for a git repository on a remote host.
- *
- * @param cwd Path to the repository on the remote
- * @param sshRemote SSH remote configuration
- * @returns Array of worktree entries
- */
-export async function listWorktreesRemote(
-	cwd: string,
-	sshRemote: SshRemoteConfig
-): Promise<RemoteGitResult<RemoteWorktreeEntry[]>> {
-	const result = await execGitRemote(['worktree', 'list', '--porcelain'], {
-		sshRemote,
-		remoteCwd: cwd,
-		retryOnStale: true,
-	});
-
-	if (result.exitCode !== 0) {
-		return {
-			success: false,
-			error: result.stderr?.trim() || `git worktree list failed: ${result.exitCode}`,
-		};
-	}
-	if (!result.stdout.trim()) {
-		return { success: false, error: 'git worktree list returned no worktrees' };
-	}
-
-	// Parse porcelain output
+function parseWorktreeListPorcelain(stdout: string): RemoteWorktreeEntry[] {
 	const worktrees: RemoteWorktreeEntry[] = [];
-	const lines = result.stdout.split('\n');
+	const lines = stdout.split('\n');
 	let current: {
 		path?: string;
 		head?: string;
@@ -1439,6 +1448,37 @@ export async function listWorktreesRemote(
 			...(current.isPrunable ? { isPrunable: true } : {}),
 		});
 	}
+	return worktrees;
+}
+
+/**
+ * List all worktrees for a git repository on a remote host.
+ *
+ * @param cwd Path to the repository on the remote
+ * @param sshRemote SSH remote configuration
+ * @returns Array of worktree entries
+ */
+export async function listWorktreesRemote(
+	cwd: string,
+	sshRemote: SshRemoteConfig
+): Promise<RemoteGitResult<RemoteWorktreeEntry[]>> {
+	const result = await execGitRemote(['worktree', 'list', '--porcelain'], {
+		sshRemote,
+		remoteCwd: cwd,
+		retryOnStale: true,
+	});
+
+	if (result.exitCode !== 0) {
+		return {
+			success: false,
+			error: result.stderr?.trim() || `git worktree list failed: ${result.exitCode}`,
+		};
+	}
+	if (!result.stdout.trim()) {
+		return { success: false, error: 'git worktree list returned no worktrees' };
+	}
+
+	const worktrees = parseWorktreeListPorcelain(result.stdout);
 	if (worktrees.length === 0) {
 		return { success: false, error: 'git worktree list returned no valid worktrees' };
 	}
@@ -1446,6 +1486,394 @@ export async function listWorktreesRemote(
 	return {
 		success: true,
 		data: worktrees,
+	};
+}
+
+/**
+ * Combined result of {@link listWorktreesWithPathsRemote}: resolves `cwd` and
+ * `basePath`, runs `git worktree list --porcelain`, and probes every session
+ * and registry path alias in a **single** batched SSH invocation (replacing 3
+ * sequential SSH calls).
+ */
+export interface RemoteWorktreesWithPathsResult extends Record<string, unknown> {
+	worktrees: Array<
+		RemoteWorktreeEntry & {
+			resolvedPath?: string;
+			pathMissing?: boolean;
+			pathUnresolved?: boolean;
+		}
+	>;
+	resolvedCwd: string;
+	resolvedBasePath: string;
+	resolvedSessionPaths?: Record<string, string>;
+	missingSessionPaths?: string[];
+	unresolvedSessionPaths?: string[];
+}
+
+export async function listWorktreesWithPathsRemote(
+	cwd: string,
+	basePath: string,
+	sessionPaths: string[],
+	sshRemote: SshRemoteConfig
+): Promise<RemoteGitResult<RemoteWorktreesWithPathsResult>> {
+	if (!cwd || !basePath) {
+		return { success: false, error: 'Missing remote worktree directory' };
+	}
+	if ([cwd, basePath].some((p) => /[\r\n\0]/.test(p))) {
+		return { success: false, error: 'Invalid remote worktree path characters' };
+	}
+
+	const uniqueSessionPaths = [...new Set(sessionPaths)];
+	const invalidSessionPaths = new Set(uniqueSessionPaths.filter((p) => !p || /[\r\n\0]/.test(p)));
+	const validSessionPaths = uniqueSessionPaths.filter((p) => !invalidSessionPaths.has(p));
+
+	const escapedSessionArgs = validSessionPaths.map(shellEscapeRemotePath).join(' ');
+	const script = [
+		'__err=$(mktemp "${TMPDIR:-/tmp}/maestro-wtlist.XXXXXX" 2>/dev/null || mktemp) || { printf "ERR_PATHS\\000Could not allocate temp file\\000"; exit 0; }',
+		'trap \'rm -f "$__err"\' EXIT',
+		`__rcwd=$(cd -P -- ${shellEscapeRemotePath(cwd)} 2>"$__err" && pwd -P) || { printf 'ERR_PATHS\\000%s\\000' "$(cat "$__err" 2>/dev/null)"; exit 0; }`,
+		`__rbase=$(cd -P -- ${shellEscapeRemotePath(basePath)} 2>"$__err" && pwd -P) || { printf 'ERR_PATHS\\000%s\\000' "$(cat "$__err" 2>/dev/null)"; exit 0; }`,
+		'__porcelain=$(git -C "$__rcwd" worktree list --porcelain 2>"$__err") || { printf \'ERR_LIST\\000%s\\000\' "$(cat "$__err" 2>/dev/null)"; exit 0; }',
+		'if [ -z "$__porcelain" ]; then printf "ERR_LIST\\000git worktree list returned no worktrees\\000"; exit 0; fi',
+		'printf "HEADER\\000%s\\000%s\\000%s\\000" "$__rcwd" "$__rbase" "$__porcelain"',
+		'probe_alias() {',
+		'  kind=$1',
+		'  key=$2',
+		'  p=$3',
+		'  if physical=$(cd -P -- "$p" >/dev/null 2>&1 && pwd -P && printf "."); then',
+		'    physical=${physical%.}; physical=${physical%?}',
+		'    printf "%s\\000%s\\000resolved\\000%s\\000" "$kind" "$key" "$physical"',
+		'  else',
+		'    trimmed=$p',
+		'    while [ "${trimmed%/}" != "$trimmed" ]; do trimmed=${trimmed%/}; done',
+		'    leaf=${trimmed##*/}',
+		'    case "$leaf" in ""|.|..) printf "%s\\000%s\\000unresolved\\000-\\000" "$kind" "$key"; return ;; esac',
+		'    parent=${trimmed%/*}',
+		'    if [ "$parent" = "$trimmed" ]; then parent=.; fi',
+		'    if [ -z "$parent" ]; then parent=/; fi',
+		'    if physical=$(cd -P -- "$parent" >/dev/null 2>&1 || exit 1',
+		'      if [ -e "./$leaf" ] || [ -L "./$leaf" ]; then exit 1; fi',
+		'      pwd -P && printf "."); then',
+		'      physical=${physical%.}; physical=${physical%?}',
+		'      printf "%s\\000%s\\000missing\\000%s/%s\\000" "$kind" "$key" "${physical%/}" "$leaf"',
+		'    else',
+		'      printf "%s\\000%s\\000unresolved\\000-\\000" "$kind" "$key"',
+		'    fi',
+		'  fi',
+		'}',
+		...(escapedSessionArgs
+			? [
+					'__si=0',
+					`for __sp in ${escapedSessionArgs}; do probe_alias SESSION "$__si" "$__sp"; __si=$((__si + 1)); done`,
+				]
+			: []),
+		'printf "%s\\n" "$__porcelain" | while IFS= read -r __line; do',
+		'  case "$__line" in',
+		'    "worktree "*) probe_alias ALIAS "${__line#worktree }" "${__line#worktree }" ;;',
+		'  esac',
+		'done',
+		'printf "END\\000"',
+	].join('\n');
+
+	const res = await execShellRemote(script, sshRemote, {
+		includeNodeVersionManagers: false,
+		retryOnStale: true,
+	});
+
+	if (res.exitCode !== 0 || !res.stdout.endsWith('\0')) {
+		return {
+			success: false,
+			error: res.stderr?.trim() || 'Could not resolve remote worktree paths',
+		};
+	}
+
+	const tokens = res.stdout.split('\0').slice(0, -1);
+	if (tokens.length === 0) {
+		return { success: false, error: 'Could not resolve remote worktree paths' };
+	}
+
+	if (tokens[0] === 'ERR_PATHS') {
+		return {
+			success: false,
+			error: tokens[1]?.trim() || 'Could not resolve remote worktree paths',
+		};
+	}
+	if (tokens[0] === 'ERR_LIST') {
+		return {
+			success: false,
+			error: tokens[1]?.trim() || 'Remote listWorktrees failed',
+		};
+	}
+	if (tokens[0] !== 'HEADER' || tokens.length < 5 || tokens[tokens.length - 1] !== 'END') {
+		return { success: false, error: 'Invalid resolved remote worktree paths' };
+	}
+
+	const resolvedCwd = tokens[1];
+	const resolvedBasePath = tokens[2];
+	const porcelain = tokens[3];
+	if (
+		!resolvedCwd.startsWith('/') ||
+		!resolvedBasePath.startsWith('/') ||
+		/[\r\n\0]/.test(resolvedCwd) ||
+		/[\r\n\0]/.test(resolvedBasePath)
+	) {
+		return { success: false, error: 'Invalid resolved remote worktree paths' };
+	}
+
+	const rawWorktrees = parseWorktreeListPorcelain(porcelain);
+	if (rawWorktrees.length === 0) {
+		return { success: false, error: 'git worktree list returned no valid worktrees' };
+	}
+
+	const resolvedSessionPaths: Record<string, string> = {};
+	const sessionMissing = new Set<string>();
+	const sessionUnresolved = new Set<string>(invalidSessionPaths);
+
+	const registryPhysicalPaths: Record<string, string> = {};
+	const registryMissingPaths = new Set<string>();
+	const registryUnresolvedPaths = new Set<string>();
+
+	let idx = 4;
+	while (idx < tokens.length - 1) {
+		const kind = tokens[idx];
+		if ((kind !== 'SESSION' && kind !== 'ALIAS') || idx + 3 >= tokens.length - 1) {
+			return { success: false, error: 'Could not resolve remote worktree aliases' };
+		}
+		const key = tokens[idx + 1];
+		const status = tokens[idx + 2];
+		const physical = tokens[idx + 3];
+		idx += 4;
+		if (kind === 'SESSION') {
+			const sessionIdx = /^\d+$/.test(key) ? Number(key) : -1;
+			if (sessionIdx < 0 || sessionIdx >= validSessionPaths.length) {
+				return { success: false, error: 'Could not resolve remote worktree aliases' };
+			}
+			const originalPath = validSessionPaths[sessionIdx];
+			if (!['resolved', 'missing'].includes(status) || !/^\/[^\r\n\0]*$/.test(physical)) {
+				sessionUnresolved.add(originalPath);
+				continue;
+			}
+			if (status === 'missing') sessionMissing.add(originalPath);
+			resolvedSessionPaths[originalPath] = physical;
+			continue;
+		}
+		if (!['resolved', 'missing'].includes(status) || !/^\/[^\r\n\0]*$/.test(physical)) {
+			registryUnresolvedPaths.add(key);
+			continue;
+		}
+		if (status === 'missing') registryMissingPaths.add(key);
+		registryPhysicalPaths[key] = physical;
+	}
+
+	const missingSessionPaths = [...sessionMissing];
+	const unresolvedSessionPaths = [...sessionUnresolved];
+
+	const worktrees = rawWorktrees.map((entry) => {
+		if (entry.isBare) return entry;
+		return {
+			...entry,
+			...(registryPhysicalPaths[entry.path]
+				? { resolvedPath: registryPhysicalPaths[entry.path] }
+				: {}),
+			...(registryMissingPaths.has(entry.path) ? { pathMissing: true } : {}),
+			...(registryUnresolvedPaths.has(entry.path) ? { pathUnresolved: true } : {}),
+		};
+	});
+
+	return {
+		success: true,
+		data: {
+			worktrees,
+			resolvedCwd,
+			resolvedBasePath,
+			...(Object.keys(resolvedSessionPaths).length > 0 ? { resolvedSessionPaths } : {}),
+			...(missingSessionPaths.length > 0 ? { missingSessionPaths } : {}),
+			...(unresolvedSessionPaths.length > 0 ? { unresolvedSessionPaths } : {}),
+		},
+	};
+}
+
+export interface RemoteScannedWorktreeEntry {
+	path: string;
+	name: string;
+	isWorktree: boolean;
+	branch: string | null;
+	repoRoot: string | null;
+}
+
+export interface RemoteWorktreeScanResult extends Record<string, unknown> {
+	gitSubdirs: RemoteScannedWorktreeEntry[];
+	unresolvedPaths?: string[];
+	scanFailed?: boolean;
+}
+
+/**
+ * Scan a remote parent directory (depth 0 + 1 level into non-git group folders)
+ * for git repositories and worktrees in a **single** batched POSIX shell SSH
+ * invocation with NUL framing, replacing 25-80+ sequential/parallel SSH calls.
+ */
+export async function scanWorktreeDirectoryRemote(
+	parentPath: string,
+	sshRemote: SshRemoteConfig
+): Promise<RemoteWorktreeScanResult> {
+	if (!parentPath || /[\r\n\0]/.test(parentPath)) {
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	const escapedBase = shellEscapeRemotePath(parentPath);
+	const script = [
+		`__base=${escapedBase}`,
+		'__base=${__base%/}',
+		'[ -n "$__base" ] || __base=/',
+		'if [ ! -d "$__base" ] || [ ! -r "$__base" ] || [ ! -x "$__base" ]; then printf "ERR_ROOT\\000"; exit 0; fi',
+		'__tmp=$(mktemp -d "${TMPDIR:-/tmp}/maestro-wtscan.XXXXXX" 2>/dev/null || mktemp -d) || { printf "ERR_ROOT\\000"; exit 0; }',
+		'trap \'rm -rf "$__tmp"\' EXIT',
+		'scan_one() {',
+		'  __dir=$1',
+		'  __name=$2',
+		'  __depth=$3',
+		'  if [ -e "$__dir/.git" ]; then',
+		'    __out=$(git -C "$__dir" rev-parse --is-inside-work-tree --show-toplevel --git-dir --git-common-dir --abbrev-ref HEAD 2>"$__tmp/err")',
+		'    __rc=$?',
+		'    __err=$(cat "$__tmp/err" 2>/dev/null)',
+		'    __phys=$(cd -P -- "$__dir" 2>/dev/null && pwd -P || true)',
+		'    printf "PROBE\\000%s\\000%s\\000%s\\000%s\\000%s\\000%s\\000" "$__dir" "$__name" "$__rc" "$__out" "$__err" "$__phys"',
+		'    if [ "$__rc" -eq 0 ]; then return; fi',
+		'    case "$__err" in',
+		'      *"not a git repository"*) ;;',
+		'      *) return ;;',
+		'    esac',
+		'  fi',
+		'  if [ "$__depth" -gt 0 ]; then',
+		'    if [ ! -r "$__dir" ] || [ ! -x "$__dir" ]; then',
+		'      printf "UNRESOLVED\\000%s\\000" "$__dir"',
+		'      return',
+		'    fi',
+		'    for __sub in "$__dir"/*; do',
+		'      [ -d "$__sub" ] || continue',
+		'      __subname=${__sub##*/}',
+		'      case "$__subname" in .*|"") continue ;; esac',
+		'      scan_one "$__sub" "$__subname" $((__depth - 1))',
+		'    done',
+		'  fi',
+		'}',
+		'for __entry in "$__base"/*; do',
+		'  [ -d "$__entry" ] || continue',
+		'  __ename=${__entry##*/}',
+		'  case "$__ename" in .*|"") continue ;; esac',
+		'  scan_one "$__entry" "$__ename" 1',
+		'done',
+		'printf "DONE\\000"',
+	].join('\n');
+
+	const res = await execShellRemote(script, sshRemote, {
+		includeNodeVersionManagers: false,
+		retryOnStale: true,
+	});
+
+	if (res.exitCode !== 0 || !res.stdout.endsWith('\0')) {
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	const tokens = res.stdout.split('\0').slice(0, -1);
+	if (tokens.length === 0 || tokens[0] === 'ERR_ROOT' || tokens[tokens.length - 1] !== 'DONE') {
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	const gitSubdirs: RemoteScannedWorktreeEntry[] = [];
+	const unresolvedPaths = new Set<string>();
+	const notARepoPattern = /not a git repository/i;
+
+	let i = 0;
+	while (i < tokens.length - 1) {
+		const tag = tokens[i];
+		if (tag === 'UNRESOLVED') {
+			if (i + 1 >= tokens.length - 1) return { gitSubdirs: [], scanFailed: true };
+			unresolvedPaths.add(tokens[i + 1]);
+			i += 2;
+			continue;
+		}
+		if (tag === 'PROBE') {
+			if (i + 6 >= tokens.length - 1) return { gitSubdirs: [], scanFailed: true };
+			const subdirPath = tokens[i + 1];
+			const name = tokens[i + 2];
+			const exitCode = Number.parseInt(tokens[i + 3], 10);
+			const stdout = tokens[i + 4];
+			const stderr = tokens[i + 5];
+			const physicalDir = tokens[i + 6];
+			i += 7;
+
+			const rawLines = stdout
+				.replace(/\r/g, '')
+				.split('\n')
+				.map((l) => l.trim())
+				.filter((l) => l.length > 0);
+			const isUnbornHeadOnly =
+				exitCode !== 0 &&
+				rawLines.length >= 4 &&
+				rawLines[0] === 'true' &&
+				/ambiguous argument|unknown revision|HEAD/i.test(stderr);
+
+			if (exitCode !== 0 && !isUnbornHeadOnly) {
+				if (notARepoPattern.test(stderr)) continue;
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const isInside = rawLines[0];
+			if (isInside === 'false') continue;
+			if (isInside !== 'true') {
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const toplevel = rawLines[1];
+			if (!toplevel) {
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const normalizedToplevel = toplevel.replace(/\/+$/, '') || '/';
+			const normalizedSubdir = subdirPath.replace(/\/+$/, '') || '/';
+			const normalizedPhys = physicalDir.replace(/\/+$/, '') || '/';
+			if (normalizedSubdir !== normalizedToplevel && normalizedPhys !== normalizedToplevel) {
+				continue; // Subdirectory inside a repo, not a repo/worktree root
+			}
+
+			const gitDir = rawLines[2];
+			const gitCommonDir = rawLines[3];
+			if (!gitDir || !gitCommonDir) {
+				unresolvedPaths.add(subdirPath);
+				continue;
+			}
+
+			const isWorktree = gitDir !== gitCommonDir;
+			const branch = !isUnbornHeadOnly && rawLines[4] ? rawLines[4] : null;
+			let repoRoot: string | null = null;
+			if (isWorktree && gitCommonDir) {
+				const commonDirAbs = gitCommonDir.startsWith('/')
+					? gitCommonDir
+					: `${subdirPath}/${gitCommonDir}`.replace(/\/+/g, '/');
+				repoRoot = commonDirAbs.split('/').slice(0, -1).join('/') || '/';
+			} else {
+				repoRoot = toplevel;
+			}
+
+			gitSubdirs.push({
+				path: subdirPath,
+				name,
+				isWorktree,
+				branch,
+				repoRoot,
+			});
+			continue;
+		}
+		return { gitSubdirs: [], scanFailed: true };
+	}
+
+	return {
+		gitSubdirs,
+		...(unresolvedPaths.size > 0 ? { unresolvedPaths: [...unresolvedPaths] } : {}),
 	};
 }
 

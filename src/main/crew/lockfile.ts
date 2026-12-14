@@ -451,12 +451,18 @@ export function withFileLock<T>(options: FileLockOptions, fn: () => T): T {
 			if (!fstat.isFile()) {
 				throw new Error(`${options.label} lock descriptor is not a regular file`);
 			}
-			fs.writeSync(
-				fd,
+			const ownerBuf = Buffer.from(
 				JSON.stringify({ pid: process.pid, token, acquiredAtMs: Date.now() }),
-				0,
 				'utf8'
 			);
+			let offset = 0;
+			while (offset < ownerBuf.length) {
+				const written = fs.writeSync(fd, ownerBuf, offset, ownerBuf.length - offset);
+				if (written <= 0) {
+					throw new Error(`${options.label} lock owner record write incomplete`);
+				}
+				offset += written;
+			}
 			fs.closeSync(fd);
 			fd = null;
 			markLockActive(lockPath, token);

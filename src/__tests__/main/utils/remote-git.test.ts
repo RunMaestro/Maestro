@@ -32,6 +32,8 @@ import {
 	execShellRemote,
 	isGitTimeout,
 	listWorktreesRemote,
+	listWorktreesWithPathsRemote,
+	scanWorktreeDirectoryRemote,
 	resolveWorktreePathsRemote,
 	worktreeInfoRemote,
 	worktreeCheckoutRemote,
@@ -1278,56 +1280,47 @@ describe('remote-git.ts', () => {
 	// =========================================================================
 	describe('worktreeCheckoutRemote', () => {
 		const sshRemote = createSshRemote();
+		const CHECKOUT_MARKER = '__MAESTRO_WT_CHECKOUT__';
 
 		it('should return error with hasUncommittedChanges when status shows changes', async () => {
-			// git status --porcelain returns changes
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(' M file.txt\n'));
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(`${CHECKOUT_MARKER}\nDIRTY\n`));
 
 			const result = await worktreeCheckoutRemote('/worktree', 'feature', false, sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(false);
 			expect(result.data!.hasUncommittedChanges).toBe(true);
 			expect(result.data!.error).toContain('uncommitted changes');
 		});
 
-		it('should checkout existing branch', async () => {
-			// git status --porcelain (clean)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
-			// rev-parse --verify branchName (branch exists)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc123\n'));
-			// git checkout branchName
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
+		it('should checkout existing branch in a single batched SSH call', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(`${CHECKOUT_MARKER}\nOK\n`));
 
 			const result = await worktreeCheckoutRemote('/worktree', 'feature', false, sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(true);
 			expect(result.data!.hasUncommittedChanges).toBe(false);
 		});
 
 		it('should create branch when it does not exist and createIfMissing is true', async () => {
-			// git status --porcelain (clean)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
-			// rev-parse --verify branchName (branch does not exist)
-			mockExecFileNoThrow.mockResolvedValueOnce(failResult('', 128));
-			// git checkout -b branchName
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(`${CHECKOUT_MARKER}\nOK\n`));
 
 			const result = await worktreeCheckoutRemote('/worktree', 'new-feature', true, sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(true);
 		});
 
 		it('should return error when branch does not exist and createIfMissing is false', async () => {
-			// git status --porcelain (clean)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
-			// rev-parse --verify branchName (branch does not exist)
-			mockExecFileNoThrow.mockResolvedValueOnce(failResult('', 128));
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(`${CHECKOUT_MARKER}\nNO_BRANCH\n`));
 
 			const result = await worktreeCheckoutRemote('/worktree', 'nonexistent', false, sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(false);
 			expect(result.data!.hasUncommittedChanges).toBe(false);
@@ -1336,7 +1329,6 @@ describe('remote-git.ts', () => {
 		});
 
 		it('should return error when git status check fails', async () => {
-			// git status --porcelain fails
 			mockExecFileNoThrow.mockResolvedValueOnce(failResult('connection error', 255));
 
 			const result = await worktreeCheckoutRemote('/worktree', 'main', false, sshRemote);
@@ -1348,30 +1340,23 @@ describe('remote-git.ts', () => {
 		});
 
 		it('should return error when checkout fails', async () => {
-			// git status --porcelain (clean)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
-			// rev-parse --verify (branch exists)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc123\n'));
-			// git checkout fails
-			mockExecFileNoThrow.mockResolvedValueOnce(failResult('error: pathspec did not match', 1));
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				successResult(`${CHECKOUT_MARKER}\nCHECKOUT_ERR\nerror: pathspec did not match\n`)
+			);
 
 			const result = await worktreeCheckoutRemote('/worktree', 'broken-branch', false, sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(false);
 			expect(result.data!.error).toContain('pathspec');
 		});
 
-		it('should treat empty status output as clean working tree', async () => {
-			// git status --porcelain returns empty (with just whitespace)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('   \n  '));
-			// rev-parse --verify (branch does not exist)
-			mockExecFileNoThrow.mockResolvedValueOnce(failResult('', 128));
+		it('should treat clean working tree without uncommitted changes', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(`${CHECKOUT_MARKER}\nNO_BRANCH\n`));
 
 			const result = await worktreeCheckoutRemote('/worktree', 'new-branch', false, sshRemote);
 
-			// Since stdout.trim().length > 0 is false for whitespace-only, it's clean
-			// Actually '   \n  '.trim() = '' so length is 0 -> clean
 			expect(result.data!.hasUncommittedChanges).toBe(false);
 		});
 	});
@@ -1990,6 +1975,172 @@ describe('remote-git.ts', () => {
 					includeNodeVersionManagers: false,
 				})
 			);
+		});
+	});
+
+	describe('listWorktreesWithPathsRemote', () => {
+		const sshRemote = createSshRemote();
+
+		it('resolves cwd, basePath, porcelain worktrees, and aliases in 1 SSH call', async () => {
+			const porcelain = [
+				'worktree /data/repo',
+				'HEAD aaa111',
+				'branch refs/heads/main',
+				'',
+				'worktree /data/trees/feat',
+				'HEAD bbb222',
+				'branch refs/heads/feat',
+				'',
+			].join('\n');
+			const framed = [
+				'HEADER',
+				'/data/repo',
+				'/data/trees',
+				porcelain,
+				'SESSION',
+				'0',
+				'resolved',
+				'/data/trees/feat',
+				'SESSION',
+				'1',
+				'missing',
+				'/data/trees/gone',
+				'ALIAS',
+				'/data/repo',
+				'resolved',
+				'/data/repo',
+				'ALIAS',
+				'/data/trees/feat',
+				'resolved',
+				'/data/trees/feat',
+				'END',
+				'',
+			].join('\0');
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(framed));
+
+			const result = await listWorktreesWithPathsRemote(
+				'~/repo',
+				'~/trees',
+				['/old-alias/feat', '/old-alias/gone'],
+				sshRemote
+			);
+
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
+			expect(result.success).toBe(true);
+			expect(result.data).toEqual({
+				resolvedCwd: '/data/repo',
+				resolvedBasePath: '/data/trees',
+				resolvedSessionPaths: {
+					'/old-alias/feat': '/data/trees/feat',
+					'/old-alias/gone': '/data/trees/gone',
+				},
+				missingSessionPaths: ['/old-alias/gone'],
+				worktrees: [
+					{
+						path: '/data/repo',
+						head: 'aaa111',
+						branch: 'main',
+						isBare: false,
+						resolvedPath: '/data/repo',
+					},
+					{
+						path: '/data/trees/feat',
+						head: 'bbb222',
+						branch: 'feat',
+						isBare: false,
+						resolvedPath: '/data/trees/feat',
+					},
+				],
+			});
+		});
+
+		it('preserves original ~/... and $HOME/... session path keys via request indices separate from registry aliases', async () => {
+			const porcelain = [
+				'worktree /home/alice/repo',
+				'HEAD aaa111',
+				'branch refs/heads/main',
+				'',
+			].join('\n');
+			const framed = [
+				'HEADER',
+				'/home/alice/repo',
+				'/home/alice/trees',
+				porcelain,
+				'SESSION',
+				'0',
+				'resolved',
+				'/home/alice/trees/wt-tilde',
+				'SESSION',
+				'1',
+				'missing',
+				'/home/alice/trees/wt-home',
+				'ALIAS',
+				'/home/alice/repo',
+				'resolved',
+				'/home/alice/repo',
+				'END',
+				'',
+			].join('\0');
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(framed));
+
+			const result = await listWorktreesWithPathsRemote(
+				'~/repo',
+				'~/trees',
+				['~/trees/wt-tilde', '$HOME/trees/wt-home'],
+				sshRemote
+			);
+
+			expect(result.success).toBe(true);
+			expect(result.data?.resolvedSessionPaths).toEqual({
+				'~/trees/wt-tilde': '/home/alice/trees/wt-tilde',
+				'$HOME/trees/wt-home': '/home/alice/trees/wt-home',
+			});
+			expect(result.data?.missingSessionPaths).toEqual(['$HOME/trees/wt-home']);
+		});
+	});
+
+	describe('scanWorktreeDirectoryRemote', () => {
+		const sshRemote = createSshRemote();
+
+		it('parses NUL-framed probes and unresolvedPaths in 1 SSH call', async () => {
+			const probeStdout =
+				'true\n/remote/trees/feat\n/remote/repo/.git/worktrees/feat\n/remote/repo/.git\nfeat\n';
+			const framed = [
+				'PROBE',
+				'/remote/trees/feat',
+				'feat',
+				'0',
+				probeStdout,
+				'',
+				'/remote/trees/feat',
+				'UNRESOLVED',
+				'/remote/trees/locked-group',
+				'DONE',
+				'',
+			].join('\0');
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult(framed));
+
+			const result = await scanWorktreeDirectoryRemote('/remote/trees', sshRemote);
+
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
+			expect(result).toEqual({
+				gitSubdirs: [
+					{
+						path: '/remote/trees/feat',
+						name: 'feat',
+						isWorktree: true,
+						branch: 'feat',
+						repoRoot: '/remote/repo',
+					},
+				],
+				unresolvedPaths: ['/remote/trees/locked-group'],
+			});
+		});
+
+		it('reports scanFailed on truncated remote scan output without DONE marker', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(successResult('PROBE\0/remote/trees/feat\0'));
+			const result = await scanWorktreeDirectoryRemote('/remote/trees', sshRemote);
+			expect(result).toEqual({ gitSubdirs: [], scanFailed: true });
 		});
 	});
 });
