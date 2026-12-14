@@ -4429,6 +4429,32 @@ describe('WebSocketMessageHandler', () => {
 			});
 		});
 
+		it('should forward the task selection mode and auto-resume fields when set', async () => {
+			(callbacks.configureAutoRun as any).mockResolvedValue({ success: true });
+			handler.handleMessage(client, {
+				type: 'configure_auto_run',
+				sessionId: 'session-1',
+				documents: [{ filename: 'doc1.md' }],
+				launch: true,
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			});
+
+			await vi.waitFor(() => {
+				expect(callbacks.configureAutoRun).toHaveBeenCalledWith(
+					'session-1',
+					expect.objectContaining({
+						taskSelectionMode: 'document',
+						autoResumeOnError: false,
+						autoResumeAfterMin: 5,
+						maxAutoResumes: 2,
+					})
+				);
+			});
+		});
+
 		it.each([
 			['missing sessionId', { documents: [{ filename: 'doc1.md' }] }, 'Missing sessionId'],
 			['missing documents', { sessionId: 'session-1' }, 'documents'],
@@ -4457,6 +4483,26 @@ describe('WebSocketMessageHandler', () => {
 				'a non-boolean ignoreModelHints',
 				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], ignoreModelHints: 'yes' },
 				'ignoreModelHints must be a boolean',
+			],
+			[
+				'an unknown taskSelectionMode',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], taskSelectionMode: 'all' },
+				'taskSelectionMode must be "task" or "document"',
+			],
+			[
+				'a non-boolean autoResumeOnError',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], autoResumeOnError: 'no' },
+				'autoResumeOnError must be a boolean',
+			],
+			[
+				'a zero autoResumeAfterMin',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], autoResumeAfterMin: 0 },
+				'autoResumeAfterMin must be a whole number of 1 or more',
+			],
+			[
+				'a fractional maxAutoResumes',
+				{ sessionId: 'session-1', documents: [{ filename: 'doc1.md' }], maxAutoResumes: 1.5 },
+				'maxAutoResumes must be a whole number of 1 or more',
 			],
 			[
 				'non-string model',

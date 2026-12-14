@@ -30,7 +30,7 @@ import {
 	parseMessageDeleteRequest,
 } from '../../messageDeletion';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
-import type { ThinkingMode, UsageStats } from '../../types';
+import type { TaskSelectionMode, ThinkingMode, UsageStats } from '../../types';
 import type {
 	AgentCreateInput,
 	AgentImportInput,
@@ -1010,6 +1010,17 @@ export function createRequestHandler(
 						...(str(message.model) ? { model: str(message.model) } : {}),
 						...(str(message.effort) ? { effort: str(message.effort) } : {}),
 						...(message.ignoreModelHints === true ? { ignoreModelHints: true } : {}),
+						// Passed as sent: the launch check refuses a mode or a count it does not know.
+						...(message.taskSelectionMode !== undefined
+							? { taskSelectionMode: message.taskSelectionMode as TaskSelectionMode }
+							: {}),
+						...(message.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+						...(message.autoResumeAfterMin !== undefined
+							? { autoResumeAfterMin: message.autoResumeAfterMin as number }
+							: {}),
+						...(message.maxAutoResumes !== undefined
+							? { maxAutoResumes: message.maxAutoResumes as number }
+							: {}),
 					})
 				);
 			}

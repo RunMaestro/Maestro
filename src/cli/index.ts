@@ -1241,6 +1241,10 @@ registerSubcommands(
 				'--create-pr': 'Open a GitHub PR when the auto-run completes successfully',
 				'--pr-target-branch <branch>':
 					'Target branch for the PR (defaults to the repo default branch)',
+				'--per-document': 'One agent turn per document instead of one per task',
+				'--no-auto-resume': 'Stay paused after an agent error',
+				'--auto-resume-after <minutes>': 'Minutes between auto-resume attempts',
+				'--max-auto-resumes <n>': 'Auto-resume attempt ceiling',
 				...RUN_MODEL_OPTS,
 				...IGNORE_HINTS_OPT,
 			},

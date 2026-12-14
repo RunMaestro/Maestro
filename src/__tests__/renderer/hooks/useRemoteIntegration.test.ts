@@ -168,6 +168,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteDeleteMessageHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	const contextOpHandlers: Record<
 		string,
 		((request: Record<string, unknown>, responseChannel: string) => void) | undefined
@@ -320,6 +323,7 @@ describe('useRemoteIntegration', () => {
 		'sendRemoteClosedTabCommandResponse',
 		'sendRemoteRecallCommandResponse',
 		'sendRemoteMessagePinCommandResponse',
+		'sendRemoteDeleteMessageResponse',
 		'sendRemoteSummarizeContextResponse',
 		'sendRemoteMergeContextResponse',
 		'sendRemoteTransferContextResponse',
@@ -406,6 +410,9 @@ describe('useRemoteIntegration', () => {
 		onRemoteClosedTabCommand: captureSub((h) => (onRemoteClosedTabCommandHandler = h)),
 		onRemoteRecallCommand: captureSub((h) => (onRemoteRecallCommandHandler = h)),
 		onRemoteMessagePinCommand: captureSub((h) => (onRemoteMessagePinCommandHandler = h)),
+		onRemoteDeleteMessage: captureSub<NonNullable<typeof onRemoteDeleteMessageHandler>>(
+			(h) => (onRemoteDeleteMessageHandler = h)
+		),
 		onRemoteSummarizeContext: captureSub((h) => (contextOpHandlers.compact = h)),
 		onRemoteMergeContext: captureSub((h) => (contextOpHandlers.merge = h)),
 		onRemoteTransferContext: captureSub((h) => (contextOpHandlers.transfer = h)),
@@ -3741,6 +3748,33 @@ describe('useRemoteIntegration', () => {
 				success: false,
 				error: 'AI tab not found: missing',
 			});
+		});
+	});
+
+	describe('remote message delete', () => {
+		// `maestro-cli tab delete-message` and a host's `delete_message` arrive
+		// here. A refusal must reach the caller as a failure, never as silence.
+		it('answers a delete on an unknown agent with a failure on its own channel', async () => {
+			renderHook(() => useRemoteIntegration(createDeps()));
+
+			act(() => {
+				onRemoteDeleteMessageHandler?.(
+					{ sessionId: 'missing', tabId: 'tab-1', messageId: 'm1' },
+					'delete-response'
+				);
+			});
+
+			const send = window.maestro.process.sendRemoteDeleteMessageResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await vi.waitFor(() => expect(send).toHaveBeenCalled(), { interval: 5 });
+			expect(send).toHaveBeenCalledWith(
+				'delete-response',
+				expect.objectContaining({
+					success: false,
+					error: expect.stringContaining('No agent missing.'),
+				})
+			);
 		});
 	});
 

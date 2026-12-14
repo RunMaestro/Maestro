@@ -2663,6 +2663,10 @@ describe('createWsMaestroClient', () => {
 				'effort',
 				'prompt',
 				'ignoreModelHints',
+				'taskSelectionMode',
+				'autoResumeOnError',
+				'autoResumeAfterMin',
+				'maxAutoResumes',
 			]) {
 				expect(message).not.toHaveProperty(field);
 			}
@@ -2679,6 +2683,25 @@ describe('createWsMaestroClient', () => {
 				expect.objectContaining({
 					prompt: 'Do one task.\n  Then stop.',
 					ignoreModelHints: true,
+				}),
+			]);
+		});
+
+		it('sends the task selection mode and auto-resume fields under the names both hosts read', async () => {
+			setReply('configure_auto_run');
+			await client.autoRun.launch(A1, {
+				documents: [{ file: '/p/a.md' }],
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			});
+			expect(bridge.sent('configure_auto_run')).toEqual([
+				expect.objectContaining({
+					taskSelectionMode: 'document',
+					autoResumeOnError: false,
+					autoResumeAfterMin: 5,
+					maxAutoResumes: 2,
 				}),
 			]);
 		});

@@ -15,6 +15,7 @@ import type { AutoRunState } from '../../types';
 import { invokeCallbackReply, LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
+import { isTaskSelectionMode, type TaskSelectionMode } from '../../../../shared/types';
 
 /**
  * Validate that a filename is safe for Auto Run read/save operations.
@@ -158,6 +159,21 @@ export function handleConfigureAutoRun(
 		ctx.sendError(client, 'ignoreModelHints must be a boolean');
 		return;
 	}
+	if (message.taskSelectionMode !== undefined && !isTaskSelectionMode(message.taskSelectionMode)) {
+		ctx.sendError(client, 'taskSelectionMode must be "task" or "document"');
+		return;
+	}
+	if (message.autoResumeOnError !== undefined && typeof message.autoResumeOnError !== 'boolean') {
+		ctx.sendError(client, 'autoResumeOnError must be a boolean');
+		return;
+	}
+	for (const field of ['autoResumeAfterMin', 'maxAutoResumes'] as const) {
+		const value = message[field];
+		if (value !== undefined && !(Number.isInteger(value) && (value as number) >= 1)) {
+			ctx.sendError(client, `${field} must be a whole number of 1 or more`);
+			return;
+		}
+	}
 
 	// Validate optional worktree config - desktop app uses this to create a
 	// git worktree, checkout the branch, and optionally open a PR on completion.
@@ -221,6 +237,10 @@ export function handleConfigureAutoRun(
 		model: message.model as string | undefined,
 		effort: message.effort as string | undefined,
 		ignoreModelHints: message.ignoreModelHints === true || undefined,
+		taskSelectionMode: message.taskSelectionMode as TaskSelectionMode | undefined,
+		autoResumeOnError: message.autoResumeOnError as boolean | undefined,
+		autoResumeAfterMin: message.autoResumeAfterMin as number | undefined,
+		maxAutoResumes: message.maxAutoResumes as number | undefined,
 		worktree,
 	};
 

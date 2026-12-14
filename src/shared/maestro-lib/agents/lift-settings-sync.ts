@@ -17,8 +17,9 @@
  * cannot express (an unset the host would read as its own default) never overrides it.
  *
  * Shared is the agent's own setting. A tab's model, effort, read-only, save to History, thinking,
- * Enter to send, and star are each conductor's own: they ride along on that conductor's messages
- * (`TurnOverrides`) or stay on screen, so the only tab field that syncs is its name.
+ * and Enter to send are each conductor's own: they ride along on that conductor's messages
+ * (`TurnOverrides`) or stay on screen. The tab fields every conductor shares are its name and its
+ * star (`starHostedTab()` writes the star on the host, which draws the tab for everyone).
  *
  * What crosses follows the lift (`planAgentLift()`): the provider's working directory on the
  * remote (`liftRemoteCwd()`), a playbook folder only inside it (`liftedAutoRunFolder()`), and env

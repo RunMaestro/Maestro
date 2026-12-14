@@ -41,6 +41,7 @@
 
 import * as path from 'path';
 
+import { resolveAutoResumePolicy, type AutoResumePolicy } from '../../autorunAutoResume';
 import { describeUnresolvedHaltMarker } from '../../autorunMarkers';
 import { formatSteeringNotesBlock, joinAutoRunPromptBlocks } from '../../autorunSteering';
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
@@ -605,8 +606,11 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 		})();
 	}
 
-	function newController(): RunController {
-		return createRunController({ clock: { now }, autoResume: DESKTOP_AUTORUN_POLICY.autoResume });
+	/** `autoResume` is the run's own policy when its launch set one (the Auto Run panel's fields). */
+	function newController(
+		autoResume: AutoResumePolicy | null = DESKTOP_AUTORUN_POLICY.autoResume
+	): RunController {
+		return createRunController({ clock: { now }, autoResume });
 	}
 
 	/** The checks every launch shares, before anything starts (AE16). */
@@ -695,6 +699,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			maxLoops: input.maxLoops ?? null,
 			// Empty means the default Auto Run prompt, which the engine loads.
 			prompt: input.prompt ?? '',
+			...(input.taskSelectionMode ? { taskSelectionMode: input.taskSelectionMode } : {}),
 		};
 
 		const scan = await preflightPlaybook(playbook, folder, documents);
@@ -717,7 +722,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			);
 		}
 
-		const controller = newController();
+		const controller = newController(resolveAutoResumePolicy(input));
 		const abort = new AbortController();
 		startRun(
 			{

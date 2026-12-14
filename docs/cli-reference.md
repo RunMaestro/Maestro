@@ -1167,24 +1167,28 @@ Refresh Auto Run documents in the Maestro desktop app
 
 Configure and optionally launch an auto-run with documents
 
-| Option                        | Description                                                                                                             | Default |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
-| `-a, --agent <id>`            | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                          | -       |
-| `-p, --prompt <text>`         | Custom prompt for the auto-run                                                                                          | -       |
-| `--loop`                      | Enable looping                                                                                                          | -       |
-| `--max-loops <n>`             | Maximum loop count (implies --loop)                                                                                     | -       |
-| `--save-as <name>`            | Save as a playbook with this name (don't launch)                                                                        | -       |
-| `--launch`                    | Start the auto-run immediately (default: just configure)                                                                | -       |
-| `--reset-on-completion`       | Enable reset-on-completion for all documents                                                                            | -       |
-| `--worktree`                  | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                   | -       |
-| `--branch <name>`             | Branch name for the worktree (created if it does not exist)                                                             | -       |
-| `--base-branch <name>`        | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD. | -       |
-| `--worktree-path <path>`      | Filesystem path for the worktree (must be a sibling of the repo)                                                        | -       |
-| `--create-pr`                 | Open a GitHub PR when the auto-run completes successfully                                                               | -       |
-| `--pr-target-branch <branch>` | Target branch for the PR (defaults to the repo default branch)                                                          | -       |
-| `--model <model>`             | Model to use for this run only, overriding the agent's configured default                                               | -       |
-| `--effort <effort>`           | Reasoning effort for this run only, overriding the agent's configured default                                           | -       |
-| `--ignore-model-hints`        | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)             | -       |
+| Option                          | Description                                                                                                             | Default |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`              | Target agent by ID (use "maestro-cli list agents" to find IDs)                                                          | -       |
+| `-p, --prompt <text>`           | Custom prompt for the auto-run                                                                                          | -       |
+| `--loop`                        | Enable looping                                                                                                          | -       |
+| `--max-loops <n>`               | Maximum loop count (implies --loop)                                                                                     | -       |
+| `--save-as <name>`              | Save as a playbook with this name (don't launch)                                                                        | -       |
+| `--launch`                      | Start the auto-run immediately (default: just configure)                                                                | -       |
+| `--reset-on-completion`         | Enable reset-on-completion for all documents                                                                            | -       |
+| `--worktree`                    | Run the auto-run inside a git worktree (requires --launch, --branch, --worktree-path)                                   | -       |
+| `--branch <name>`               | Branch name for the worktree (created if it does not exist)                                                             | -       |
+| `--base-branch <name>`          | Ref the new branch should be based on when it does not yet exist (e.g. "rc" or "main"). Defaults to the main repo HEAD. | -       |
+| `--worktree-path <path>`        | Filesystem path for the worktree (must be a sibling of the repo)                                                        | -       |
+| `--create-pr`                   | Open a GitHub PR when the auto-run completes successfully                                                               | -       |
+| `--pr-target-branch <branch>`   | Target branch for the PR (defaults to the repo default branch)                                                          | -       |
+| `--per-document`                | One agent turn per document instead of one per task                                                                     | -       |
+| `--no-auto-resume`              | Stay paused after an agent error                                                                                        | -       |
+| `--auto-resume-after <minutes>` | Minutes between auto-resume attempts                                                                                    | -       |
+| `--max-auto-resumes <n>`        | Auto-resume attempt ceiling                                                                                             | -       |
+| `--model <model>`               | Model to use for this run only, overriding the agent's configured default                                               | -       |
+| `--effort <effort>`             | Reasoning effort for this run only, overriding the agent's configured default                                           | -       |
+| `--ignore-model-hints`          | Ignore MAESTRO:MODEL markers in the documents and run every task at --model/--effort (or the agent default)             | -       |
 
 ## `maestro-cli stop-auto-run`
 

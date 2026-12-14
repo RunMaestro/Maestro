@@ -536,6 +536,51 @@ describe('auto-run command', () => {
 			expect('ignoreModelHints' in getSent()!).toBe(false);
 		});
 
+		it('should send the task selection mode and auto-resume choices the panel offers', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], {
+				agent: 'agent-123',
+				launch: true,
+				perDocument: true,
+				autoResume: false,
+				autoResumeAfter: '5',
+				maxAutoResumes: '2',
+			});
+
+			expect(getSent()).toMatchObject({
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			});
+		});
+
+		it('should send none of them when the flags are absent (Commander sets autoResume true)', async () => {
+			const getSent = captureSentMessage();
+
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', launch: true, autoResume: true });
+
+			for (const field of [
+				'taskSelectionMode',
+				'autoResumeOnError',
+				'autoResumeAfterMin',
+				'maxAutoResumes',
+			]) {
+				expect(field in getSent()!).toBe(false);
+			}
+		});
+
+		it('should error with an invalid --auto-resume-after value', async () => {
+			vi.mocked(existsSync).mockReturnValue(true);
+			await autoRun(['/path/to/doc.md'], { agent: 'agent-123', autoResumeAfter: '0' });
+
+			expect(consoleErrorSpy).toHaveBeenCalledWith(
+				expect.stringContaining('--auto-resume-after must be a positive integer')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
 		it('should treat whitespace-only --model/--effort as unset', async () => {
 			const getSent = captureSentMessage();
 

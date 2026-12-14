@@ -886,6 +886,39 @@ describe('hosted Auto Run', () => {
 		});
 	});
 
+	it("carries the panel's task selection and auto-resume choices, as an SSH run would use them", async () => {
+		act$.mockResolvedValue({ ok: true, result: { kind: 'auto-run' } });
+		await startHostedAutoRun(
+			row(),
+			{
+				...runConfig,
+				taskSelectionMode: 'document',
+				autoResumeOnError: false,
+				autoResumeAfterMin: 5,
+				maxAutoResumes: 2,
+			},
+			''
+		);
+		expect(act$.mock.calls[0][2].launch).toMatchObject({
+			taskSelectionMode: 'document',
+			autoResumeOnError: false,
+			autoResumeAfterMin: 5,
+			maxAutoResumes: 2,
+		});
+	});
+
+	it('leaves the defaults off the wire: one task per turn, and auto-resume on', async () => {
+		act$.mockResolvedValue({ ok: true, result: { kind: 'auto-run' } });
+		await startHostedAutoRun(
+			row(),
+			{ ...runConfig, taskSelectionMode: 'task', autoResumeOnError: true },
+			''
+		);
+		const launch = act$.mock.calls[0][2].launch;
+		expect(launch).not.toHaveProperty('taskSelectionMode');
+		expect(launch).not.toHaveProperty('autoResumeOnError');
+	});
+
 	it('starts a goal run on the host', async () => {
 		act$.mockResolvedValue({ ok: true, result: { kind: 'goal-run', tabId: 't9' } });
 		const goal = {

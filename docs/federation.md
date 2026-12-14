@@ -234,7 +234,7 @@ The Right Bar's History reads the host, where the agent's turns are recorded now
 
 A send while the host is not connected is kept on this machine, as an SSH agent's message is when its link is down. Agent Resilience shows its auto-retry card on the tab and sends the message when the host is back. With Agent Resilience off, the send fails with an error toast and your draft stays in the composer. The `HOSTED` pill turns red, and its hover card says why.
 
-**Run** in the Auto Run panel starts the run on the host, which runs the loop over the same documents. Its progress, Stop, Skip, and Resume work here as for a local run.
+**Run** in the Auto Run panel starts the run on the host, which runs the loop over the same documents with the panel's options: loop, model, effort, prompt, task selection (one task or one document per turn), and auto-resume after an error. Its progress, Stop, Skip, and Resume work here as for a local run.
 
 Not yet routed to the host: resuming a past session from Agent Sessions into a new tab. It still acts on this machine.
 
