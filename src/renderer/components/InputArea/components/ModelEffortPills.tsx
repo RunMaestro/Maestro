@@ -1,4 +1,14 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+	memo,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+	type CSSProperties,
+	type ReactNode,
+	type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type React from 'react';
 import { Check, Gauge, RefreshCw, Search, Sparkles } from 'lucide-react';
@@ -10,6 +20,8 @@ import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsS
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { formatModelDisplayName } from '../../../utils/modelFamily';
 import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+import { useResizableModal } from '../../../hooks/ui/useResizableModal';
+import { ResizeHandles } from '../../ui/ResizeHandles';
 import { isAutoModel } from '../../../../shared/autoModel';
 import { modelChoiceLabel } from '../../../../shared/autoTurn';
 import {
@@ -17,6 +29,20 @@ import {
 	type ModelSourceMenu,
 	type ModelSourceMenuBinding,
 } from '../../shared/ModelSourceDetails';
+
+/** Remembered size of the composer's model menu (Settings > modal sizes). */
+const MODEL_MENU_RESIZE_KEY = 'composer-model-picker';
+const MODEL_MENU_MIN_SIZE = { width: 260, height: 180 };
+const MENU_GAP = 6;
+/** Room kept between a menu and the window edge, as the position clamp keeps. */
+const MENU_VIEWPORT_PADDING = 8;
+
+/** The menu's edges, measured once it is placed, that stay put while it resizes. */
+interface PinnedEdges {
+	bottom: number;
+	left?: number;
+	right?: number;
+}
 
 function AnchoredDropdownPortal({
 	theme,
@@ -26,6 +52,7 @@ function AnchoredDropdownPortal({
 	portalAttr,
 	className,
 	alignOverride,
+	resizableDefaultSize,
 	children,
 }: {
 	theme: Theme;
@@ -36,18 +63,74 @@ function AnchoredDropdownPortal({
 	className?: string;
 	/** Fixed edge to line the menu up with; omit to pick the side with more room. */
 	alignOverride?: 'start' | 'end';
+	/**
+	 * Make the menu resizable by dragging, from this size until the user drags
+	 * it, and remember the size. Only the model menu passes it.
+	 */
+	resizableDefaultSize?: { width: number; height: number };
 	children: ReactNode;
 }) {
 	const menuRef = useRef<HTMLDivElement>(null);
-	const anchorLeft = anchorRef.current?.getBoundingClientRect().left ?? 0;
+	const anchorRect = anchorRef.current?.getBoundingClientRect();
+	const anchorLeft = anchorRect?.left ?? 0;
 	const viewportW = typeof window !== 'undefined' ? window.innerWidth : 1280;
 	const align = alignOverride ?? (anchorLeft < viewportW * 0.45 ? 'start' : 'end');
 	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
 		placement: 'above',
 		align,
-		gap: 6,
+		gap: MENU_GAP,
 		contentKey,
 	});
+	const resizable = resizableDefaultSize !== undefined;
+	// The menu opens above its pill, so a drag grows it up, and right (`start`)
+	// or left (`end`), from the corner beside the pill. Its size is capped at the
+	// room there so a drag never pushes it off screen.
+	const resize = useResizableModal({
+		resizeKey: MODEL_MENU_RESIZE_KEY,
+		defaultSize: resizableDefaultSize ?? MODEL_MENU_MIN_SIZE,
+		minSize: MODEL_MENU_MIN_SIZE,
+		maxSize: anchorRect
+			? {
+					width: Math.max(
+						MODEL_MENU_MIN_SIZE.width,
+						align === 'end'
+							? anchorRect.right - MENU_VIEWPORT_PADDING
+							: viewportW - anchorRect.left - MENU_VIEWPORT_PADDING
+					),
+					height: Math.max(
+						MODEL_MENU_MIN_SIZE.height,
+						anchorRect.top - MENU_GAP - MENU_VIEWPORT_PADDING
+					),
+				}
+			: undefined,
+		anchor: align === 'end' ? 'bottom-right' : 'bottom-left',
+		enabled: resizable,
+		externalRef: menuRef,
+	});
+	// A drag writes the size straight to the element, between renders, so the
+	// placement's `top` cannot follow it. Pin the edges beside the pill instead,
+	// read from where the placement put the menu.
+	const [pinned, setPinned] = useState<PinnedEdges | null>(null);
+	useLayoutEffect(() => {
+		if (!resizable || !ready) return;
+		const el = menuRef.current;
+		if (!el) return;
+		const { width, height } = el.getBoundingClientRect();
+		const next: PinnedEdges =
+			align === 'end'
+				? { bottom: window.innerHeight - (top + height), right: window.innerWidth - (left + width) }
+				: { bottom: window.innerHeight - (top + height), left };
+		setPinned((prev) =>
+			prev && prev.bottom === next.bottom && prev.left === next.left && prev.right === next.right
+				? prev
+				: next
+		);
+	}, [resizable, ready, left, top, align]);
+
+	const placement: CSSProperties =
+		resizable && pinned
+			? { ...resize.style, ...pinned }
+			: { left, top, maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined };
 	return createPortal(
 		<div
 			ref={menuRef}
@@ -58,14 +141,24 @@ function AnchoredDropdownPortal({
 				: { 'data-effort-menu-portal': '' })}
 			className={`fixed rounded-lg z-[100] flex flex-col overflow-hidden ${className ?? ''}`}
 			style={{
-				left,
-				top,
-				maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined,
-				opacity: ready ? 1 : 0,
+				...(resizable && !pinned ? resize.style : null),
+				...placement,
+				opacity: ready && (!resizable || pinned) ? 1 : 0,
 				...elevatedSurfaceStyle(theme),
 			}}
 		>
 			{children}
+			{resizable && (
+				<ResizeHandles
+					contained
+					testIdPrefix="model-menu-resize"
+					onResizeStart={resize.onResizeStart}
+					onResetSize={resize.onResetSize}
+					canReset={resize.canReset}
+					accentColor={theme.colors.accent}
+					directions={align === 'end' ? ['n', 'w', 'nw'] : ['n', 'e', 'ne']}
+				/>
+			)}
 		</div>,
 		document.body
 	);
@@ -337,9 +430,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							contentKey={displayedModels.length}
 							ariaLabel="Choose model"
 							portalAttr="model"
-							className={
-								studio ? 'w-[min(404px,calc(100vw-24px))]' : 'w-[min(340px,calc(100vw-24px))]'
-							}
+							resizableDefaultSize={{ width: studio ? 404 : 340, height: 320 }}
 						>
 							<ShortcutHint
 								theme={theme}
@@ -435,7 +526,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							</div>
 							<div
 								ref={modelListRef}
-								className="max-h-60 overflow-y-auto scrollbar-thin flex flex-col"
+								className="flex-1 min-h-0 overflow-y-auto scrollbar-thin flex flex-col"
 							>
 								{modelSources ? (
 									<ModelMenuRowsWithSources
