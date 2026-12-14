@@ -31,6 +31,13 @@ import { flushCotConfigStoreSync } from '../cot-export/config-store';
 const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
 
 /**
+ * Deadline for a renderer that is saving sessions before confirming a quit.
+ * Longer than the initial confirmation check so a slow disk write can finish,
+ * but still owned by main so a renderer crash or hang cannot block quitting.
+ */
+export const QUIT_SAVE_TIMEOUT_MS = 30_000;
+
+/**
  * Grace window between running cleanup and hard-exiting on a normal user quit.
  *
  * After performCleanup() the only work left is fire-and-forget (telemetry POST,
@@ -330,6 +337,18 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				clearConfirmationTimeout();
 			});
 
+			// Renderer is flushing session state before sending app:quitConfirmed.
+			// Re-arm the safety timeout to the longer save deadline instead of
+			// disarming it so a renderer crash during the save still lets the app quit.
+			ipcMain.on('app:quitSavePending', () => {
+				if (!state.isRequestingConfirmation) return;
+				logger.info('Quit save pending - extending confirmation timeout', 'Window');
+				armConfirmationTimeout(
+					QUIT_SAVE_TIMEOUT_MS,
+					'Quit save timed out - renderer did not confirm, forcing quit'
+				);
+			});
+
 			// IMPORTANT: This handler must be synchronous for event.preventDefault() to work!
 			// Async handlers return a Promise immediately, which breaks preventDefault in Electron.
 			app.on('before-quit', (event) => {
@@ -356,17 +375,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 						// send() throws (e.g., renderer disposed between the availability
 						// check and the actual IPC call). Prevents the app from lingering
 						// in the background with no window (issue #623).
-						state.confirmationTimeout = setTimeout(() => {
-							if (state.isRequestingConfirmation) {
-								logger.warn(
-									'Quit confirmation timed out - renderer did not respond, forcing quit',
-									'Window'
-								);
-								state.isRequestingConfirmation = false;
-								state.quitConfirmed = true;
-								app.quit();
-							}
-						}, QUIT_CONFIRMATION_TIMEOUT_MS);
+						armConfirmationTimeout(
+							QUIT_CONFIRMATION_TIMEOUT_MS,
+							'Quit confirmation timed out - renderer did not respond, forcing quit'
+						);
 
 						logger.info('Requesting quit confirmation from renderer', 'Window');
 						mainWindow.webContents.send('app:requestQuitConfirmation');
@@ -475,6 +487,19 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			clearTimeout(state.confirmationTimeout);
 			state.confirmationTimeout = null;
 		}
+	}
+
+	/** Replaces the quit confirmation safety timeout with a new deadline. */
+	function armConfirmationTimeout(timeoutMs: number, message: string): void {
+		clearConfirmationTimeout();
+		state.confirmationTimeout = setTimeout(() => {
+			if (state.isRequestingConfirmation) {
+				logger.warn(message, 'Window');
+				state.isRequestingConfirmation = false;
+				state.quitConfirmed = true;
+				app.quit();
+			}
+		}, timeoutMs);
 	}
 
 	/**

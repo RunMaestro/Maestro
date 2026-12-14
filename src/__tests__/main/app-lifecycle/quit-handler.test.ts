@@ -697,6 +697,58 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
+		it('should extend the safety timeout for a pending save and still quit after the deadline', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const mockEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(mockEvent);
+
+			// Renderer signals it is saving sessions before confirming quit.
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
+			// Past the initial 5s timeout and just before the save deadline: still waiting.
+			vi.advanceTimersByTime(5000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 5000 - 1);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			// Once the save deadline expires without confirmation, main completes the quit.
+			vi.advanceTimersByTime(1);
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+			expect(quitHandler.isQuitConfirmed()).toBe(true);
+
+			vi.useRealTimers();
+		});
+
+		it('should ignore app:quitSavePending when no quit confirmation is in progress', async () => {
+			vi.useFakeTimers();
+
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
+			savePendingHandler();
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.useRealTimers();
+		});
+
 		it('should clear safety timeout when renderer cancels quit', async () => {
 			vi.useFakeTimers();
 

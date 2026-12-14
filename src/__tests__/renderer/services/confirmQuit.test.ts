@@ -16,7 +16,7 @@ vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }))
 describe('saveSessionsAndConfirmQuit', () => {
 	const steps: string[] = [];
 	const confirmQuit = vi.fn(() => steps.push('confirm'));
-	const quitConfirmationPending = vi.fn(() => steps.push('pending'));
+	const quitSavePending = vi.fn(() => steps.push('save-pending'));
 	const originalMaestro = window.maestro;
 
 	beforeEach(() => {
@@ -24,7 +24,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 		vi.clearAllMocks();
 		window.maestro = {
 			...originalMaestro,
-			app: { ...originalMaestro?.app, confirmQuit, quitConfirmationPending },
+			app: { ...originalMaestro?.app, confirmQuit, quitSavePending },
 		} as typeof window.maestro;
 	});
 
@@ -49,7 +49,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 
 		await saveSessionsAndConfirmQuit();
 
-		expect(steps).toEqual(['pending', 'output', 'save with the reply', 'confirm']);
+		expect(steps).toEqual(['save-pending', 'output', 'save with the reply', 'confirm']);
 	});
 
 	it('still quits when the save fails, and reports it', async () => {
@@ -59,6 +59,18 @@ describe('saveSessionsAndConfirmQuit', () => {
 		await saveSessionsAndConfirmQuit();
 
 		expect(captureException).toHaveBeenCalledWith(failure, expect.anything());
+		expect(confirmQuit).toHaveBeenCalledTimes(1);
+	});
+
+	it('still quits when the save resolves false, and reports it', async () => {
+		registerSessionPersistenceFlush(() => Promise.resolve(false));
+
+		await saveSessionsAndConfirmQuit();
+
+		expect(captureException).toHaveBeenCalledWith(
+			expect.objectContaining({ message: 'Session save failed before quit' }),
+			expect.anything()
+		);
 		expect(confirmQuit).toHaveBeenCalledTimes(1);
 	});
 

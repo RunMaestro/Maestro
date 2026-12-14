@@ -20,13 +20,14 @@ export const QUIT_SAVE_MAX_MS = 30_000;
  * failed or stuck save is reported and the quit still goes ahead.
  */
 export async function saveSessionsAndConfirmQuit(): Promise<void> {
-	// Main force-quits a window that has not answered in 5 s, which would cut off a slow save.
-	window.maestro.app.quitConfirmationPending?.();
+	// Ask main to switch its 5 s safety timer to the longer save deadline so a slow save can
+	// finish, while a renderer crash during the save still lets main complete the quit.
+	window.maestro.app.quitSavePending?.();
 	let giveUp: ReturnType<typeof setTimeout> | undefined;
 	try {
 		// Output still in the batch is not in the store yet, so it has to land before the save.
 		flushBatchedOutputNow();
-		await Promise.race([
+		const saved = await Promise.race([
 			flushSessionPersistenceNow(useSessionStore.getState().sessions),
 			new Promise<never>((_, reject) => {
 				giveUp = setTimeout(
@@ -35,6 +36,9 @@ export async function saveSessionsAndConfirmQuit(): Promise<void> {
 				);
 			}),
 		]);
+		if (!saved) {
+			throw new Error('Session save failed before quit');
+		}
 	} catch (error) {
 		logger.error('[Quit] Could not save sessions before quitting', undefined, {
 			error: String(error),
