@@ -13,7 +13,13 @@
  * - the conversations the Usage Dashboard counts (`token-usage-events.ts`):
  *   agents on other computers, and providers the scan does not read itself;
  * - once, the sessions an older cache version lost, recovered from the
- *   per-project caches (`claude-history-backfill.ts`).
+ *   per-project caches (`claude-history-backfill.ts`);
+ * - Claude Code's own daily usage counters (`claude-usage-counters.ts`), kept as
+ *   read, an ESTIMATE of the Claude usage whose transcripts were pruned, counted
+ *   only above what the conversations hold for the same months.
+ * Claude and Codex entries keep their per-model split, so their cost is derived
+ * at today's rate table; an archived one parsed before the split was kept holds
+ * the price it was parsed at.
  * Totals are summed by `summarizeLifetimeUsage`, which counts a conversation
  * once across accounts and computers and leaves out what predates the first use
  * of Maestro here (`first-used.ts`); the dashboard starts its ranges at that same
@@ -47,6 +53,7 @@ import {
 	finishDerivationUpgrade,
 	GLOBAL_STATS_CACHE_VERSION,
 	GLOBAL_STATS_DERIVATION_VERSIONS,
+	GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS,
 	isDerivationStale,
 	loadGlobalStatsCache,
 	qualifiedGlobalStatsSessionKey,
@@ -82,14 +89,17 @@ import { isExpectedSessionReadError } from '../../utils/session-read-errors';
 import { captureException } from '../../utils/sentry';
 import { logger } from '../../utils/logger';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
+import { CACHE_READ_INSIDE_INPUT_AGENTS, repriceableSplits } from '../../../shared/modelUsage';
 import type { SessionTokenBreakdown } from '../../../shared/tokenUsage';
 import type { GlobalAgentStats, LifetimeUncounted } from '../../../shared/types';
 import {
+	isLegacyCodexEntry,
 	mergeObservedSessions,
 	summarizeLifetimeUsage,
 	upgradeLegacyCodexEntry,
 } from './lifetime-summary';
 import { backfillClaudeHistory } from './claude-history-backfill';
+import { claudeCounterFileDays, mergeClaudeCounterDays } from './claude-usage-counters';
 import { loadFirstUsedMs, recordFirstUsedCandidates } from './first-used';
 
 const LOG_CONTEXT = '[LifetimeUsage]';
@@ -238,6 +248,9 @@ function observedFrom(
 		breakdown.cacheReadTokens +
 		breakdown.cacheCreationTokens;
 	if (tokens <= 0 && breakdown.costUsd <= 0) return null;
+	const byModel = breakdown.accounting
+		? undefined
+		: repriceableSplits(breakdown.byModel, CACHE_READ_INSIDE_INPUT_AGENTS.has(breakdown.agentType));
 	return {
 		provider: breakdown.agentType,
 		sessionId: breakdown.sessionId,
@@ -250,6 +263,7 @@ function observedFrom(
 		cacheReadTokens: breakdown.cacheReadTokens,
 		cacheCreationTokens: breakdown.cacheCreationTokens,
 		costUsd: breakdown.costUsd,
+		...(byModel ? { byModel } : {}),
 		...(breakdown.accounting ? { cost: structuredClone(breakdown.accounting.cost) } : {}),
 		lastActiveMs: breakdown.timestampMs > 0 ? breakdown.timestampMs : 0,
 		observedAt: now,
@@ -431,13 +445,8 @@ async function statSessionFiles(
 	return [...byKey.values()];
 }
 
-/**
- * The transcript roots of every account of a provider (`getProviderAccountDirs`),
- * one per distinct pool: account dirs whose `projects/` or `sessions/` is a
- * symlink to another's are the same files, so they are deduped by real path.
- */
-async function transcriptRoots(provider: 'claude-code' | 'codex'): Promise<string[]> {
-	const sub = provider === 'claude-code' ? 'projects' : 'sessions';
+/** The account dirs of a provider, the default one first (`getProviderAccountDirs`). */
+async function providerAccountDirs(provider: 'claude-code' | 'codex'): Promise<string[]> {
 	let accountDirs: string[] = [];
 	try {
 		accountDirs = await getProviderAccountDirs(provider);
@@ -445,11 +454,41 @@ async function transcriptRoots(provider: 'claude-code' | 'codex'): Promise<strin
 		void captureException(error, { operation: 'lifetimeUsage:accountDirs', provider });
 	}
 	const defaultDir = path.join(os.homedir(), provider === 'claude-code' ? '.claude' : '.codex');
+	return [defaultDir, ...accountDirs];
+}
+
+/**
+ * Whether `name` is a transcript pool folder of an account dir: the pool itself
+ * (`projects`, `sessions`), a copy kept beside it under the same name and a
+ * suffix (`projects-pre`, `sessions-pre-20261011`: what a person sets aside when
+ * moving or pruning the pool), and Codex's own archive (`archived_sessions`,
+ * rollouts flat in one folder).
+ */
+export function isTranscriptPoolFolder(provider: 'claude-code' | 'codex', name: string): boolean {
+	const pool = provider === 'claude-code' ? 'projects' : 'sessions';
+	if (name === pool || name.startsWith(`${pool}-`)) return true;
+	return provider === 'codex' && name === 'archived_sessions';
+}
+
+/**
+ * The transcript roots of every account of a provider, one per distinct pool:
+ * account dirs whose pool is a symlink to another's are the same files, so they
+ * are deduped by real path. A conversation found in two roots (a copy set aside)
+ * is one conversation: discovery keys it the same in both and keeps the newest.
+ */
+async function transcriptRoots(provider: 'claude-code' | 'codex'): Promise<string[]> {
 	const roots = new Map<string, string>();
-	for (const accountDir of [defaultDir, ...accountDirs]) {
-		const root = path.join(accountDir, sub);
-		const real = await fs.realpath(root).catch(() => null);
-		if (real && !roots.has(real)) roots.set(real, root);
+	for (const accountDir of await providerAccountDirs(provider)) {
+		const names = (await readdirOrEmpty(accountDir))
+			.filter((name) => isTranscriptPoolFolder(provider, name))
+			.sort();
+		for (const name of names) {
+			const root = path.join(accountDir, name);
+			const real = await fs.realpath(root).catch(() => null);
+			if (!real || roots.has(real)) continue;
+			const stat = await fs.stat(real).catch(() => null);
+			if (stat?.isDirectory()) roots.set(real, root);
+		}
 	}
 	return [...roots.values()];
 }
@@ -490,8 +529,20 @@ async function discoverCodexSessionFiles(roots: readonly string[]): Promise<Sess
 	// Walk down to the day directories. The year and month levels are small, so
 	// only the day listings and the per-file stats are worth running in parallel.
 	const dayDirs: Array<{ dir: string; prefix: string }> = [];
+	const flat: Array<{ filePath: string; sessionKey: string }> = [];
 	for (const root of roots) {
-		for (const year of await readdirOrEmpty(root)) {
+		const entries = await readdirOrEmpty(root);
+		// Codex's archive keeps rollouts flat; each is keyed by the day its name
+		// starts on, the key it had in the day folders, so it stays one entry.
+		for (const file of uniqueTranscriptFiles(entries)) {
+			const day = /^rollout-(\d{4})-(\d{2})-(\d{2})T/.exec(file);
+			if (!day) continue;
+			flat.push({
+				filePath: path.join(root, file),
+				sessionKey: `${day[1]}/${day[2]}/${day[3]}/${transcriptFileStem(file)}`,
+			});
+		}
+		for (const year of entries) {
 			if (!/^\d{4}$/.test(year)) continue;
 			const yearDir = path.join(root, year);
 			for (const month of await readdirOrEmpty(yearDir)) {
@@ -515,7 +566,7 @@ async function discoverCodexSessionFiles(roots: readonly string[]): Promise<Sess
 			}))
 	);
 
-	return statSessionFiles(listings.flat());
+	return statSessionFiles([...listings.flat(), ...flat]);
 }
 
 /** One native Grok session directory, fingerprinted without opening any file. */
@@ -652,6 +703,39 @@ function withoutParentAttributedUsage(stats: CachedSessionStats): CachedSessionS
 	};
 }
 
+/**
+ * Read Claude Code's own usage counters (`<config dir>/stats-cache.json`) in
+ * every account dir into the cache, per day the larger reading of every copy
+ * (account dirs can hold copies of one history: never summed). What was kept
+ * stays when a file is rewritten or deleted. Never rejects: a file that cannot be
+ * read leaves the kept days as they are.
+ */
+async function refreshClaudeCounters(cache: GlobalStatsCache): Promise<void> {
+	const kept = (cache.claudeCounters ??= {});
+	const seen = new Set<string>();
+	for (const accountDir of await providerAccountDirs('claude-code')) {
+		const real = await fs.realpath(path.join(accountDir, 'stats-cache.json')).catch(() => null);
+		if (!real || seen.has(real)) continue;
+		seen.add(real);
+		try {
+			const { days, undatedModels } = claudeCounterFileDays(
+				JSON.parse(await fs.readFile(real, 'utf-8'))
+			);
+			mergeClaudeCounterDays(kept, days);
+			if (undatedModels.length > 0) {
+				logger.info('Claude Code counters name usage on no day; left out', LOG_CONTEXT, {
+					file: real,
+					models: undatedModels,
+				});
+			}
+		} catch (error) {
+			// Claude Code may be rewriting it; the days kept from an earlier read stand.
+			logger.warn('Could not read Claude Code usage counters', LOG_CONTEXT, { file: real, error });
+		}
+	}
+	if (Object.keys(kept).length === 0) delete cache.claudeCounters;
+}
+
 /** Mark entries whose source is gone as archived (kept for lifetime totals), and back as live. */
 function markArchived(sessions: Record<string, CachedSessionStats>, present: Set<string>): void {
 	for (const [key, session] of Object.entries(sessions)) {
@@ -786,15 +870,22 @@ async function scanInto(cache: GlobalStatsCache): Promise<GlobalAgentStats> {
 	const loadedVersion = cache.version;
 	const claudeTarget = GLOBAL_STATS_DERIVATION_VERSIONS['claude-code'];
 	const codexTarget = GLOBAL_STATS_DERIVATION_VERSIONS.codex;
+	const claudeTokenTarget = GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS['claude-code'];
 	const isClaudeStale = (entry: CachedSessionStats) =>
 		isDerivationStale(entry, loadedVersion, claudeTarget);
+	const isClaudeTokenStale = (entry: CachedSessionStats) =>
+		isDerivationStale(entry, loadedVersion, claudeTokenTarget);
 	const isCodexStale = (entry: CachedSessionStats) =>
 		isDerivationStale(entry, loadedVersion, codexTarget);
+	// Archived Claude sessions are rescaled only across a change to how TOKENS are
+	// counted. A derivation that moved only the cost (v9 keeps the split) leaves
+	// them as they are: a ratio of other sessions' prices would price them by
+	// models they never ran.
 	const upgrade: DerivationUpgrade | undefined =
-		loadedVersion < claudeTarget
-			? cache.upgrade?.toVersion === claudeTarget
+		loadedVersion < claudeTokenTarget
+			? cache.upgrade?.toVersion === claudeTokenTarget
 				? cache.upgrade
-				: { toVersion: claudeTarget, baseline: {} }
+				: { toVersion: claudeTokenTarget, baseline: {} }
 			: undefined;
 	cache.upgrade = upgrade;
 	const upgrading = loadedVersion < GLOBAL_STATS_CACHE_VERSION;
@@ -963,30 +1054,46 @@ async function scanInto(cache: GlobalStatsCache): Promise<GlobalAgentStats> {
 		}
 	}
 
-	if (upgrade) {
-		// Live entries that failed to parse keep their old stamp, so the next
-		// scan retries them rather than treating them as upgraded.
-		for (const entry of Object.values(claudeSessions)) {
-			if (!entry.archived && isClaudeStale(entry)) entry.derivedVersion = loadedVersion;
+	// Live entries that failed to parse keep their old stamp, so the next scan
+	// retries them rather than treating them as upgraded.
+	for (const entry of Object.values(claudeSessions)) {
+		if (!entry.archived && isClaudeStale(entry)) {
+			entry.derivedVersion = Math.min(loadedVersion, entry.derivedVersion ?? loadedVersion);
 		}
+	}
+	if (upgrade) {
 		finishDerivationUpgrade(
 			claudeSessions,
 			loadedVersion,
-			claudeTarget,
+			claudeTokenTarget,
 			upgrade.baseline,
 			GLOBAL_STATS_UPGRADE_FIELDS,
 			['costUsd']
 		);
 		delete cache.upgrade;
 	}
+	// An archived session whose tokens are current but whose split was never kept
+	// (its transcript was gone before v9) keeps the price it was parsed at.
+	for (const entry of Object.values(claudeSessions)) {
+		if (entry.archived && isClaudeStale(entry) && !isClaudeTokenStale(entry)) {
+			entry.derivedVersion = claudeTarget;
+		}
+	}
 
 	// Codex: a rollout that is gone is carried into the current derivation from
 	// its stored numbers; a live one that failed to parse keeps its old stamp so
 	// it is retried, and is read in the old shape until then.
+	// A gone rollout already in the v8 shape has the right tokens and keeps the
+	// price it was parsed at (no split to price it by).
 	for (const [key, entry] of Object.entries(codexSessions)) {
 		if (!isCodexStale(entry)) continue;
-		if (entry.archived) codexSessions[key] = { ...upgradeLegacyCodexEntry(entry), archived: true };
-		else entry.derivedVersion = Math.min(loadedVersion, entry.derivedVersion ?? loadedVersion);
+		if (!entry.archived) {
+			entry.derivedVersion = Math.min(loadedVersion, entry.derivedVersion ?? loadedVersion);
+		} else if (isLegacyCodexEntry(entry, loadedVersion)) {
+			codexSessions[key] = { ...upgradeLegacyCodexEntry(entry), archived: true };
+		} else {
+			entry.derivedVersion = codexTarget;
+		}
 	}
 
 	// Once: the sessions an older cache version lost, from the per-project caches.
@@ -1006,6 +1113,9 @@ async function scanInto(cache: GlobalStatsCache): Promise<GlobalAgentStats> {
 			});
 		}
 	}
+
+	// Claude Code's own counters: the Claude usage whose transcripts are gone.
+	await refreshClaudeCounters(cache);
 
 	// Update cache timestamp and save. The save goes through the write queue,
 	// and the scan lets go of the cache first: a write that arrives meanwhile
@@ -1044,7 +1154,7 @@ async function scanInto(cache: GlobalStatsCache): Promise<GlobalAgentStats> {
 				archived: false,
 				derivedVersion: GLOBAL_STATS_DERIVATION_VERSIONS[provider],
 			};
-			if (provider === 'claude-code' && upgrade && previous && isClaudeStale(previous)) {
+			if (provider === 'claude-code' && upgrade && previous && isClaudeTokenStale(previous)) {
 				accumulateUpgradeBaseline(upgrade.baseline, previous, next, GLOBAL_STATS_UPGRADE_FIELDS);
 			}
 			sessions[file.sessionKey] = next;

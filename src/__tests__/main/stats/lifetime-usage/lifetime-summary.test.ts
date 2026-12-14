@@ -7,18 +7,22 @@
 import { describe, expect, it } from 'vitest';
 import {
 	collectLifetimeConversations,
+	mergeObservedSessions,
 	scannedConversationId,
 	summarizeLifetimeUsage,
 	upgradeLegacyCodexEntry,
 } from '../../../../main/stats/lifetime-usage/lifetime-summary';
 import type {
 	CachedSessionStats,
+	ClaudeCounterDay,
 	GlobalStatsCache,
 	ObservedSessionStats,
 } from '../../../../main/utils/statsCache';
+import type { ModelTokenSplit } from '../../../../shared/modelPricing';
 
 const ID = '0b6a6c7e-1111-4222-8333-944455556666';
 const OTHER = '1c7b7d8f-2222-4333-8444-a55566667777';
+const THIRD = '2d8c8e90-3333-4444-8555-b66677778888';
 
 function entry(over: Partial<CachedSessionStats> = {}): CachedSessionStats {
 	return {
@@ -55,7 +59,23 @@ function observed(over: Partial<ObservedSessionStats> = {}): ObservedSessionStat
 }
 
 function cache(over: Partial<GlobalStatsCache> = {}): GlobalStatsCache {
-	return { version: 8, lastUpdated: 0, providers: {}, ...over };
+	return { version: 9, lastUpdated: 0, providers: {}, ...over };
+}
+
+/** 1M Sonnet 4.6 input: $3 at today's table. */
+function sonnetSplit(inputTokens = 1_000_000): ModelTokenSplit {
+	return {
+		model: 'claude-sonnet-4-6',
+		inputTokens,
+		outputTokens: 0,
+		cacheReadTokens: 0,
+		cacheCreationTokens: 0,
+		cacheCreation1hTokens: 0,
+	};
+}
+
+function counterDay(inputTokens: number, sessions: number): ClaudeCounterDay {
+	return { byModel: [sonnetSplit(inputTokens)], sessions };
 }
 
 describe('scannedConversationId', () => {
@@ -171,6 +191,121 @@ describe('summarizeLifetimeUsage', () => {
 		).toEqual(some);
 	});
 
+	it("prices an entry by its split at today's table, not the cost stored when it was parsed", () => {
+		const stats = summarizeLifetimeUsage(
+			cache({
+				providers: {
+					'claude-code': {
+						sessions: {
+							[`-Users-a/${ID}`]: entry({
+								inputTokens: 1_000_000,
+								costUsd: 5,
+								byModel: [sonnetSplit()],
+							}),
+							// No split: the price it was parsed at stands.
+							[`-Users-a/${OTHER}`]: entry({ costUsd: 4, archived: true }),
+						},
+					},
+				},
+			}),
+			{ isComplete: true }
+		);
+		expect(stats.totalCostUsd).toBeCloseTo(7, 10);
+	});
+
+	it('keeps the larger tokens of two readings and prices them, never a cost an old price made larger', () => {
+		const stats = summarizeLifetimeUsage(
+			cache({
+				providers: {
+					'claude-code': {
+						sessions: {
+							[`-Users-a/${ID}`]: entry({ inputTokens: 1_000_000, byModel: [sonnetSplit()] }),
+						},
+					},
+				},
+				// The same conversation seen by the dashboard, priced by an older table.
+				observed: {
+					seen: observed({ origin: 'local', inputTokens: 1_000_000, outputTokens: 0, costUsd: 9 }),
+				},
+			}),
+			{ isComplete: true }
+		);
+		expect(stats.totalSessions).toBe(1);
+		expect(stats.totalCostUsd).toBeCloseTo(3, 10);
+	});
+
+	it("adds the Claude usage Claude Code's counters hold above the conversations, as an estimate", () => {
+		const firstUsedMs = new Date(2026, 0, 5).getTime();
+		const stats = summarizeLifetimeUsage(
+			cache({
+				providers: {
+					'claude-code': {
+						sessions: {
+							// February: the conversations hold $3 of the counters' $6.
+							[`-Users-a/${ID}`]: entry({
+								inputTokens: 1_000_000,
+								outputTokens: 0,
+								byModel: [sonnetSplit()],
+								fileMtimeMs: new Date(2026, 1, 8).getTime(),
+							}),
+							// After the last day the counters cover: never held against them.
+							[`-Users-a/${OTHER}`]: entry({
+								inputTokens: 0,
+								outputTokens: 0,
+								costUsd: 50,
+								fileMtimeMs: new Date(2026, 1, 20).getTime(),
+							}),
+						},
+					},
+				},
+				// January on another computer: not what this computer's counters count.
+				observed: {
+					seen: observed({
+						sessionId: THIRD,
+						costUsd: 100,
+						lastActiveMs: new Date(2026, 0, 20).getTime(),
+					}),
+				},
+				claudeCounters: {
+					// Before the first use: left out.
+					'2026-01-01': counterDay(10_000_000, 9),
+					'2026-01-10': counterDay(1_000_000, 2),
+					'2026-02-10': counterDay(2_000_000, 3),
+				},
+			}),
+			{ isComplete: true, firstUsedMs }
+		);
+
+		// January: $3 and 2 sessions, nothing held here. February: $6 - $3, 3 - 1 sessions.
+		expect(stats.bySource?.estimated?.costUsd).toBeCloseTo(6, 10);
+		expect(stats.bySource?.estimated?.sessions).toBe(4);
+		expect(stats.byProvider['claude-code'].costUsd).toBeCloseTo(3 + 50 + 100 + 6, 10);
+		expect(stats.totalCostUsd).toBeCloseTo(159, 10);
+		expect(stats.totalInputTokens).toBe(1_000_000 + 100 + 2_000_000);
+	});
+
+	it('counts no estimate when the conversations hold every month the counters cover', () => {
+		const stats = summarizeLifetimeUsage(
+			cache({
+				providers: {
+					'claude-code': {
+						sessions: {
+							[`-Users-a/${ID}`]: entry({
+								inputTokens: 1_000_000,
+								byModel: [sonnetSplit()],
+								fileMtimeMs: new Date(2026, 1, 10, 12).getTime(),
+							}),
+						},
+					},
+				},
+				claudeCounters: { '2026-02-10': counterDay(500_000, 1) },
+			}),
+			{ isComplete: true }
+		);
+		expect(stats.bySource?.estimated).toBeUndefined();
+		expect(stats.totalCostUsd).toBeCloseTo(3, 10);
+	});
+
 	it('marks a recovered session as recovered, and a transcript on disk outranks it', () => {
 		const counted = collectLifetimeConversations(
 			cache({
@@ -187,5 +322,49 @@ describe('summarizeLifetimeUsage', () => {
 		);
 		expect(counted.get(`claude-code\u0000${ID}`)?.source).toBe('local');
 		expect(counted.get(`claude-code\u0000${OTHER}`)?.source).toBe('recovered');
+	});
+});
+
+describe('mergeObservedSessions', () => {
+	it('prices a sighting again from its split, even when an old price stored more', () => {
+		const ledger = cache({
+			observed: {
+				[`claude-code\u0000${ID}`]: observed({
+					inputTokens: 1_000_000,
+					outputTokens: 0,
+					costUsd: 9,
+				}),
+			},
+		});
+
+		const changed = mergeObservedSessions(ledger, [
+			observed({
+				inputTokens: 1_000_000,
+				outputTokens: 0,
+				costUsd: 3,
+				byModel: [sonnetSplit()],
+				observedAt: Date.UTC(2026, 5, 3),
+			}),
+		]);
+
+		expect(changed).toBe(true);
+		const kept = ledger.observed![`claude-code\u0000${ID}`];
+		expect(kept.costUsd).toBeCloseTo(3, 10);
+		expect(kept.byModel).toEqual([sonnetSplit()]);
+	});
+
+	it('keeps the larger cost when no split covers the larger reading', () => {
+		const ledger = cache({
+			observed: {
+				[`claude-code\u0000${ID}`]: observed({ inputTokens: 2_000_000, costUsd: 9 }),
+			},
+		});
+		mergeObservedSessions(ledger, [
+			observed({ inputTokens: 1_000_000, costUsd: 3, byModel: [sonnetSplit()] }),
+		]);
+		const kept = ledger.observed![`claude-code\u0000${ID}`];
+		expect(kept.inputTokens).toBe(2_000_000);
+		expect(kept.costUsd).toBe(9);
+		expect(kept.byModel).toBeUndefined();
 	});
 });

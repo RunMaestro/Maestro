@@ -17,6 +17,7 @@ import { logger } from './logger';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 import { mergeUsageCost, usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { StatsCostCoverage, UsageAccounting, UsageCost } from '../../shared/types';
+import type { ModelTokenSplit } from '../../shared/modelPricing';
 import { captureException } from './sentry';
 import { atomicWriteFile } from './atomic-json-store';
 
@@ -233,8 +234,17 @@ export interface CachedSessionStats {
 	 * Per-model cost (USD) computed at parse time. Optional for backward
 	 * compatibility with cache entries written before per-model pricing; absent
 	 * entries fall back to flat-rate pricing derived from the token counts.
+	 * Ignored when `byModel` is present: it is only what the split cost when parsed.
 	 */
 	costUsd?: number;
+	/**
+	 * Per model, the tokens as the provider reported them (with the 1-hour share of
+	 * cache writes). When present the cost is DERIVED from it at today's rate table
+	 * (`priceModelSplits`), so a price correction reaches the entry without a
+	 * re-parse. Absent on entries derived before it was kept (v9) and on archived
+	 * ones whose transcript was gone by then: those keep the price they were parsed at.
+	 */
+	byModel?: ModelTokenSplit[];
 	/**
 	 * The session's own cost observation, copied from its stored usage ledger
 	 * (`UsageAccounting.cost`, e.g. Grok's `usage.json`). When present it GOVERNS:
@@ -291,7 +301,14 @@ export interface ObservedSessionStats {
 	outputTokens: number;
 	cacheReadTokens: number;
 	cacheCreationTokens: number;
+	/** As the dashboard priced it; with `byModel`, only that split's price when last seen. */
 	costUsd: number;
+	/**
+	 * The dashboard's per-model split, with input as the provider reported it, when
+	 * every bucket's cost was the rate table's and could be derived again: the
+	 * lifetime cost of the record is then derived from it at today's table.
+	 */
+	byModel?: ModelTokenSplit[];
 	/** The session's own cost observation, when its provider keeps one (Grok). */
 	cost?: UsageCost;
 	/** The conversation's last activity (the dashboard's `timestampMs`); 0 when unknown. */
@@ -400,6 +417,25 @@ export interface GlobalStatsCache {
 	 * the Claude sessions this cache had lost (`backfillClaudeHistory`). Absent: not yet.
 	 */
 	projectCachesBackfilledAt?: number;
+	/**
+	 * Claude Code's own daily usage counters (`<config dir>/stats-cache.json`), per
+	 * local calendar day, the larger reading of every copy ever read. Kept here
+	 * because Claude Code rewrites (and may stop writing) that file, while it is the
+	 * only record of usage whose transcripts were pruned. See `claude-usage-counters.ts`.
+	 */
+	claudeCounters?: Record<string, ClaudeCounterDay>;
+}
+
+/**
+ * One day of Claude Code's own usage counters. The file keeps each model's
+ * lifetime token split and, per day, only its input plus output; a day's split is
+ * the model's lifetime split in that day's share of its input plus output.
+ */
+export interface ClaudeCounterDay {
+	/** Per model that day; priced at today's table like every other split. */
+	byModel: ModelTokenSplit[];
+	/** Sessions Claude Code counted that day. */
+	sessions: number;
 }
 
 /**
@@ -410,13 +446,15 @@ export interface GlobalStatsCache {
  * v5: Claude usage counted once per API response instead of once per JSONL line.
  * v6: Claude subagent transcripts priced into their parent session.
  * v7: Claude messages counted as prompts and responses, not transcript lines.
+ * v9: Claude and Codex entries keep their per-model split (`byModel`), so their
+ *     cost is derived at today's rate table. The tokens are counted as before.
  *
  * The optional `cost`, `usageSource`, `usageCompleteness` and `identity` entry
  * fields (and any new provider key such as `grok`) are additive, not a bump: no
  * existing entry's derivation changed, a v4-v7 cache simply has none of them,
  * and a reader that predates them ignores both the fields and the provider.
  */
-export const GLOBAL_STATS_CACHE_VERSION = 8;
+export const GLOBAL_STATS_CACHE_VERSION = 9;
 
 /**
  * The version each provider's entries were last re-derived at. An entry is stale
@@ -427,8 +465,23 @@ export const GLOBAL_STATS_CACHE_VERSION = 8;
  *     Also added, not derivation changes: `observed`, the backfill
  *     from the per-project caches, every account's transcript pool, and Codex
  *     rollouts Codex compressed to `.jsonl.zst`.
+ * v9: Claude and Codex keep their per-model split, priced at read time. Only the
+ *     COST moved: see `GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS`.
  */
 export const GLOBAL_STATS_DERIVATION_VERSIONS = {
+	'claude-code': 9,
+	codex: 9,
+} as const;
+
+/**
+ * The version each provider's TOKEN counting last changed. An entry derived at or
+ * after it has the right tokens and needs no rescale or reshape, only a re-parse
+ * for its split when its transcript still exists: an archived one keeps the cost
+ * it was parsed at (no model is known to price it by), and a derivation upgrade
+ * that moved only prices must never rescale it by a ratio of other sessions'
+ * prices, since those ran other models.
+ */
+export const GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS = {
 	'claude-code': 7,
 	codex: 8,
 } as const;

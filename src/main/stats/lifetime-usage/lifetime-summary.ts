@@ -10,6 +10,11 @@
  * - sessions recovered from the older per-project caches (`backfilled`);
  * - the conversations the Usage Dashboard counted (`observed`): agents on other
  *   computers, and providers the scan does not read itself.
+ * Beside them, Claude Code's own usage counters (`claudeCounters`) estimate the
+ * Claude usage whose transcripts are gone, counted only above what the records
+ * hold for the same months (`claude-usage-counters.ts`).
+ * A record that keeps its per-model split is priced at TODAY's rate table, so a
+ * price correction reaches it; one that does not keeps the price it was parsed at.
  * A conversation is identified by its provider and its own session ID (a Grok
  * one also by where it lives, since its IDs are not unique), so a copy in two
  * account pools, or on this computer and a host, adds up once: the larger
@@ -21,8 +26,9 @@
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
 	calculateModelCost,
-	calculateWithPricing,
-	resolveAgentPricing,
+	priceModelSplits,
+	providerDefaultModel,
+	type ModelTokenSplit,
 } from '../../../shared/modelPricing';
 import { usageCostUsd } from '../../../shared/maestro-lib/streaming/usage-totals';
 import type {
@@ -33,6 +39,7 @@ import type {
 } from '../../../shared/types';
 import {
 	GLOBAL_STATS_DERIVATION_VERSIONS,
+	GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS,
 	isDerivationStale,
 	mergeStatsCostCoverage,
 	summarizeCachedSessionCost,
@@ -40,6 +47,7 @@ import {
 	type GlobalStatsCache,
 	type ObservedSessionStats,
 } from '../../utils/statsCache';
+import { estimateFromClaudeCounters } from './claude-usage-counters';
 
 /** Providers that record no cost and whose tokens are never priced here. */
 const UNPRICED_PROVIDERS = new Set(['antigravity']);
@@ -104,33 +112,37 @@ export function observedSessionKey(observed: ObservedSessionStats): string {
  * input still holds the cached part (`cachedInputTokens`) and it has no cost.
  */
 export function isLegacyCodexEntry(entry: CachedSessionStats, cacheVersion: number): boolean {
-	return isDerivationStale(entry, cacheVersion, GLOBAL_STATS_DERIVATION_VERSIONS.codex);
+	return isDerivationStale(entry, cacheVersion, GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS.codex);
 }
 
 /**
  * A pre-v8 Codex entry in the current derivation, for one whose rollout can no
  * longer be re-parsed. Its model was never stored, so it is priced at Codex's
  * default model, the same rule the dashboard prices a Codex turn with no model
- * by (`resolveAgentPricing`). Input becomes fresh input and the cached part moves
- * to `cacheReadTokens`, as a re-parse gives.
+ * by (`resolveAgentPricing`): its split names that model, so the price follows
+ * the table. Input becomes fresh input and the cached part moves to
+ * `cacheReadTokens`, as a re-parse gives.
  */
 export function upgradeLegacyCodexEntry(entry: CachedSessionStats): CachedSessionStats {
 	const cached = Math.max(0, entry.cachedInputTokens ?? 0);
 	const inclusiveInput = Math.max(entry.inputTokens, cached);
+	const byModel: ModelTokenSplit[] = [
+		{
+			model: providerDefaultModel('codex') ?? '',
+			inputTokens: inclusiveInput,
+			outputTokens: entry.outputTokens,
+			cacheReadTokens: cached,
+			cacheCreationTokens: 0,
+			cacheCreation1hTokens: 0,
+		},
+	];
 	return {
 		...entry,
 		inputTokens: inclusiveInput - cached,
 		cacheReadTokens: cached,
 		cachedInputTokens: 0,
-		costUsd: calculateWithPricing(
-			{
-				inputTokens: inclusiveInput,
-				outputTokens: entry.outputTokens,
-				cacheReadTokens: cached,
-				cacheCreationTokens: 0,
-			},
-			resolveAgentPricing(undefined, 'codex')
-		),
+		byModel,
+		costUsd: priceModelSplits(byModel),
 		derivedVersion: GLOBAL_STATS_DERIVATION_VERSIONS.codex,
 	};
 }
@@ -146,6 +158,7 @@ export function observedAsEntry(observed: ObservedSessionStats): CachedSessionSt
 		cachedInputTokens: 0,
 		sizeBytes: 0,
 		costUsd: observed.costUsd,
+		...(observed.byModel ? { byModel: observed.byModel } : {}),
 		...(observed.cost ? { cost: observed.cost } : {}),
 		fileMtimeMs: observed.lastActiveMs,
 	};
@@ -155,8 +168,9 @@ export function observedAsEntry(observed: ObservedSessionStats): CachedSessionSt
 export function entryCostUsd(provider: string, entry: CachedSessionStats): number {
 	if (entry.cost) return usageCostUsd(entry.cost) ?? 0;
 	if (UNPRICED_PROVIDERS.has(provider)) return 0;
-	// The per-model cost stored at parse time; flat-rate pricing for entries
-	// written before per-model cost was tracked.
+	// Today's price of the per-model split; else the cost stored at parse time;
+	// flat-rate pricing for entries written before per-model cost was tracked.
+	if (entry.byModel) return priceModelSplits(entry.byModel);
 	return (
 		entry.costUsd ??
 		calculateModelCost({
@@ -168,10 +182,66 @@ export function entryCostUsd(provider: string, entry: CachedSessionStats): numbe
 	);
 }
 
+/** The four token fields of a reading. */
+interface TokenReading {
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheCreationTokens: number;
+	byModel?: ModelTokenSplit[];
+}
+
+/** Whether `a` holds at least every token `b` does. */
+function coversTokens(a: TokenReading, b: TokenReading): boolean {
+	return (
+		a.inputTokens >= b.inputTokens &&
+		a.outputTokens >= b.outputTokens &&
+		a.cacheReadTokens >= b.cacheReadTokens &&
+		a.cacheCreationTokens >= b.cacheCreationTokens
+	);
+}
+
 /**
- * Two readings of one conversation, as one: every number at its larger reading,
- * so a lifetime total is never below either. The cost observation of the first
- * (the scan's) is kept.
+ * The split two readings of one conversation are priced by: per model, each
+ * number at its larger reading. A reading without a split is covered by one with
+ * a split only when that one holds every token it does; otherwise there is no
+ * split to price the merged reading by (undefined), and the larger cost stands.
+ */
+export function mergeModelSplits(a: TokenReading, b: TokenReading): ModelTokenSplit[] | undefined {
+	if (a.byModel && b.byModel) {
+		const byModel = new Map<string, ModelTokenSplit>();
+		for (const split of [...a.byModel, ...b.byModel]) {
+			const kept = byModel.get(split.model);
+			byModel.set(
+				split.model,
+				kept
+					? {
+							model: split.model,
+							inputTokens: Math.max(kept.inputTokens, split.inputTokens),
+							outputTokens: Math.max(kept.outputTokens, split.outputTokens),
+							cacheReadTokens: Math.max(kept.cacheReadTokens, split.cacheReadTokens),
+							cacheCreationTokens: Math.max(kept.cacheCreationTokens, split.cacheCreationTokens),
+							cacheCreation1hTokens: Math.max(
+								kept.cacheCreation1hTokens,
+								split.cacheCreation1hTokens
+							),
+						}
+					: { ...split }
+			);
+		}
+		return [...byModel.values()];
+	}
+	if (a.byModel) return coversTokens(a, b) ? a.byModel : undefined;
+	if (b.byModel) return coversTokens(b, a) ? b.byModel : undefined;
+	return undefined;
+}
+
+/**
+ * Two readings of one conversation, as one: every token count at its larger
+ * reading, so a lifetime total is never below either, and the cost derived from
+ * the merged split at today's prices when there is one (the larger TOKENS are
+ * kept and re-priced, never a larger cost that only an old price made larger).
+ * The cost observation of the first (the scan's) is kept.
  */
 export function mergeEntryReadings(
 	a: CachedSessionStats,
@@ -180,8 +250,10 @@ export function mergeEntryReadings(
 ): CachedSessionStats {
 	const costA = entryCostUsd(provider, a);
 	const costB = entryCostUsd(provider, b);
+	const byModel = a.cost || b.cost ? undefined : mergeModelSplits(a, b);
+	const { byModel: _byModel, ...rest } = a;
 	return {
-		...a,
+		...rest,
 		messages: Math.max(a.messages, b.messages),
 		inputTokens: Math.max(a.inputTokens, b.inputTokens),
 		outputTokens: Math.max(a.outputTokens, b.outputTokens),
@@ -190,7 +262,11 @@ export function mergeEntryReadings(
 		cachedInputTokens: Math.max(a.cachedInputTokens ?? 0, b.cachedInputTokens ?? 0),
 		sizeBytes: Math.max(a.sizeBytes, b.sizeBytes),
 		fileMtimeMs: Math.max(a.fileMtimeMs, b.fileMtimeMs),
-		...(a.cost || b.cost ? { cost: a.cost ?? b.cost } : { costUsd: Math.max(costA, costB) }),
+		...(a.cost || b.cost
+			? { cost: a.cost ?? b.cost }
+			: byModel
+				? { byModel, costUsd: priceModelSplits(byModel) }
+				: { costUsd: Math.max(costA, costB) }),
 	};
 }
 
@@ -288,6 +364,8 @@ export function summarizeLifetimeUsage(
 
 	const byProvider = new Map<string, Record<string, CachedSessionStats>>();
 	const bySource: NonNullable<GlobalAgentStats['bySource']> = {};
+	// This computer's Claude conversations: what Claude Code's counters are held against.
+	const claudeHere: Array<{ entry: CachedSessionStats; costUsd: number }> = [];
 	for (const [id, { provider, entry, source }] of collectLifetimeConversations(cache)) {
 		if (predatesFirstUse(entry, options.firstUsedMs)) continue;
 		let sessions = byProvider.get(provider);
@@ -296,10 +374,16 @@ export function summarizeLifetimeUsage(
 			byProvider.set(provider, sessions);
 		}
 		sessions[id] = entry;
+		const costUsd = entryCostUsd(provider, entry);
 		const tally = (bySource[source] ??= { sessions: 0, costUsd: 0 });
 		tally.sessions++;
-		tally.costUsd += entryCostUsd(provider, entry);
+		tally.costUsd += costUsd;
+		if (provider === 'claude-code' && source !== 'remote') claudeHere.push({ entry, costUsd });
 	}
+	const estimate = cache.claudeCounters
+		? estimateFromClaudeCounters(cache.claudeCounters, claudeHere, options.firstUsedMs)
+		: null;
+	if (estimate && !byProvider.has('claude-code')) byProvider.set('claude-code', {});
 
 	const providers = [...byProvider.keys()].sort((a, b) => {
 		const ia = PROVIDER_ORDER.indexOf(a);
@@ -312,6 +396,20 @@ export function summarizeLifetimeUsage(
 	for (const provider of providers) {
 		const sessions = byProvider.get(provider)!;
 		const stats = summarizeProvider(provider, sessions);
+		if (provider === 'claude-code' && estimate) {
+			stats.provider.sessions += estimate.sessions;
+			stats.provider.inputTokens += estimate.inputTokens;
+			stats.provider.outputTokens += estimate.outputTokens;
+			stats.provider.costUsd += estimate.costUsd;
+			stats.provider.hasCostData = true;
+			// Exact ticks no longer sum to an amount with an estimate in it.
+			if (estimate.costUsd > 0) delete stats.provider.costUsdTicks;
+			stats.cacheReadTokens += estimate.cacheReadTokens;
+			stats.cacheCreationTokens += estimate.cacheCreationTokens;
+			if (estimate.costUsd > 0 || estimate.sessions > 0) {
+				bySource.estimated = { sessions: estimate.sessions, costUsd: estimate.costUsd };
+			}
+		}
 		result.byProvider[provider] = stats.provider;
 		result.totalSessions += stats.provider.sessions;
 		result.totalMessages += stats.provider.messages;
@@ -490,25 +588,55 @@ export function mergeObservedSessions(
 			changed = true;
 			continue;
 		}
-		if (
-			holdsNoMore(previous, previous.costUsd, record) &&
-			record.lastActiveMs <= previous.lastActiveMs
-		) {
+		const merged = mergeObservedReadings(previous, record);
+		if (sameObservedReading(previous, merged)) {
 			// Nothing new; still note when it was last seen, without a write.
 			previous.observedAt = Math.max(previous.observedAt, record.observedAt);
 			continue;
 		}
-		observed[key] = {
-			...record,
-			inputTokens: Math.max(previous.inputTokens, record.inputTokens),
-			outputTokens: Math.max(previous.outputTokens, record.outputTokens),
-			cacheReadTokens: Math.max(previous.cacheReadTokens, record.cacheReadTokens),
-			cacheCreationTokens: Math.max(previous.cacheCreationTokens, record.cacheCreationTokens),
-			costUsd: Math.max(previous.costUsd, record.costUsd),
-			...(record.cost || previous.cost ? { cost: record.cost ?? previous.cost } : {}),
-			lastActiveMs: Math.max(previous.lastActiveMs, record.lastActiveMs),
-		};
+		observed[key] = merged;
 		changed = true;
 	}
 	return changed;
+}
+
+/**
+ * Two sightings of one conversation, as one: each token count at its larger
+ * reading and, when a split covers them, the cost of that split at today's table
+ * (a cost an old price made larger is not kept). Without a split the larger cost
+ * stands, as before.
+ */
+function mergeObservedReadings(
+	previous: ObservedSessionStats,
+	record: ObservedSessionStats
+): ObservedSessionStats {
+	const byModel = mergeModelSplits(previous, record);
+	const { byModel: _byModel, ...rest } = record;
+	return {
+		...rest,
+		inputTokens: Math.max(previous.inputTokens, record.inputTokens),
+		outputTokens: Math.max(previous.outputTokens, record.outputTokens),
+		cacheReadTokens: Math.max(previous.cacheReadTokens, record.cacheReadTokens),
+		cacheCreationTokens: Math.max(previous.cacheCreationTokens, record.cacheCreationTokens),
+		...(byModel
+			? { byModel, costUsd: priceModelSplits(byModel) }
+			: { costUsd: Math.max(previous.costUsd, record.costUsd) }),
+		...(record.cost || previous.cost ? { cost: record.cost ?? previous.cost } : {}),
+		lastActiveMs: Math.max(previous.lastActiveMs, record.lastActiveMs),
+	};
+}
+
+/** Whether a merged sighting says nothing the kept one did not. */
+function sameObservedReading(kept: ObservedSessionStats, merged: ObservedSessionStats): boolean {
+	return (
+		merged.inputTokens === kept.inputTokens &&
+		merged.outputTokens === kept.outputTokens &&
+		merged.cacheReadTokens === kept.cacheReadTokens &&
+		merged.cacheCreationTokens === kept.cacheCreationTokens &&
+		// A cent of float noise between two pricings of the same conversation is no news.
+		Math.abs(merged.costUsd - kept.costUsd) <= 0.005 &&
+		merged.lastActiveMs === kept.lastActiveMs &&
+		canonicalJson(merged.byModel ?? null) === canonicalJson(kept.byModel ?? null) &&
+		canonicalJson(merged.cost ?? null) === canonicalJson(kept.cost ?? null)
+	);
 }

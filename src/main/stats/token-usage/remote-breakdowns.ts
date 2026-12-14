@@ -19,6 +19,7 @@ import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import { liftRemoteCwd, liftSshRemoteId } from '../../../shared/maestro-lib/agents/lift-plan';
 import type { SessionTokenBreakdown } from '../../../shared/tokenUsage';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { withCurrentPrices } from '../../../shared/modelUsage';
 import type {
 	ProjectTokenUsage,
 	ProjectTokenUsageProject,
@@ -219,7 +220,8 @@ export async function collectRemoteBreakdowns(
 	}
 	const remoteIds: string[] = [];
 	for (const entry of kept.values()) {
-		breakdowns.push(entry.breakdown);
+		// The host priced each conversation at ITS table, maybe an older one.
+		breakdowns.push(withCurrentPrices(entry.breakdown));
 		remoteIds.push(entry.remoteId);
 	}
 	const projectIdOf = (agent: RemoteTokenAgent): string =>
