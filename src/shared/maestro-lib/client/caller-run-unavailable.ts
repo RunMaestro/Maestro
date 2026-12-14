@@ -1,11 +1,12 @@
 /**
  * The one "caller run proof is unavailable or rejected" outcome: the
- * `MAESTRO_CALLER_RUN_PROOF_FILE` env var is set, but the file is missing or
- * malformed, or the host closed the WebSocket with code 1008
- * `CallerRunUnavailable`. Thrown by the bridge connection
- * (`bridge-connection.ts`) and classified by `maestro-cli` with `instanceof`,
- * never by reading the message. `src/cli/services/caller-run-unavailable.ts`
- * re-exports it for the CLI.
+ * `MAESTRO_CALLER_RUN_PROOF_FILE` env var is set (when a CLI secret is present
+ * in discovery, no `MAESTRO_CLI_HOST` override is set, and no explicit
+ * `endpoint` is passed) and the file is missing or malformed, or the host
+ * closed the WebSocket with code 1008 `CallerRunUnavailable`. Thrown by the
+ * bridge connection (`bridge-connection.ts`) and classified by `maestro-cli`
+ * with `instanceof`, never by reading the message.
+ * `src/cli/services/caller-run-unavailable.ts` re-exports it for the CLI.
  */
 
 /** The error message kept for compatibility with existing callers and tests. */
@@ -27,9 +28,10 @@ export function isCallerRunUnavailableClose(code?: number, reason?: string): boo
 }
 
 /**
- * Thrown when `MAESTRO_CALLER_RUN_PROOF_FILE` is set but cannot be read or
- * validated, or when the host closes the connection with code 1008
- * `CallerRunUnavailable`.
+ * Thrown when `MAESTRO_CALLER_RUN_PROOF_FILE` is set (with a CLI secret in
+ * discovery, no `MAESTRO_CLI_HOST` override, and no explicit `endpoint`) and
+ * cannot be read or validated, or when the host closes the connection with
+ * code 1008 `CallerRunUnavailable`.
  *
  * Intentionally carries no path, file contents, or OS error details.
  */

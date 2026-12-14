@@ -92,7 +92,7 @@ This covers a missing or stale discovery file, a connection that never opens, an
 
 A few verbs do not follow this yet: `steer-auto-run`, `quick-chat`, `window`, `maestro-run` and `plugin list|update` print the same message but exit `1` with no `code`, and the `computer-history` writes exit `1` with the message wrapped in `Could not reach the Maestro app (...)`. In a script, treat exit `1` from these as possibly meaning the app is not running.
 
-When `MAESTRO_CALLER_RUN_PROOF_FILE` is set but the proof file is missing or invalid, or when the host rejects the proof with WebSocket close code `1008` (`CallerRunUnavailable`), the shared CLI error path (`failFromError`, `runDesktopCommand`, `runAgentCommand`, and `session list|show`) exits `1` with JSON code `CALLER_RUN_UNAVAILABLE` and writes an actionable hint to stderr naming `MAESTRO_CALLER_RUN_PROOF_FILE` (never the proof path, file contents, or OS error).
+When `MAESTRO_CALLER_RUN_PROOF_FILE` is set while a CLI secret is present in discovery, no `MAESTRO_CLI_HOST` override is set, and no explicit endpoint is passed, a missing or invalid proof file fails with `CallerRunUnavailable`. The same applies when the host rejects the proof with WebSocket close code `1008` (`CallerRunUnavailable`). Every verb that reports `MAESTRO_NOT_RUNNING` (excluding the exceptions listed above) reports this failure by exiting `1`, emitting JSON code `CALLER_RUN_UNAVAILABLE`, and writing an actionable hint to stderr naming `MAESTRO_CALLER_RUN_PROOF_FILE` (never the proof path, file contents, or OS error).
 
 ### Who Moves the View (`--background` / `--focus`)
 
