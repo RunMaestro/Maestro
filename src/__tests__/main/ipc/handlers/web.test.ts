@@ -877,6 +877,38 @@ describe('web handlers', () => {
 		});
 	});
 
+	describe('webserver:hasNonBridgeClients and legacy broadcast gating', () => {
+		it('delegates to webServer.hasNonBridgeClients() when present and gates userInput/sessionState broadcasts', async () => {
+			const hasNonBridge = vi.fn().mockReturnValue(false);
+			(mockWebServer as any).hasNonBridgeClients = hasNonBridge;
+			mockWebServer.getWebClientCount.mockReturnValue(2);
+
+			const hasNonBridgeHandler = registeredHandlers.get('webserver:hasNonBridgeClients')!;
+			expect(await hasNonBridgeHandler({})).toBe(false);
+
+			const userInputHandler = registeredHandlers.get('web:broadcastUserInput')!;
+			const sessionStateHandler = registeredHandlers.get('web:broadcastSessionState')!;
+			const tabsChangeHandler = registeredHandlers.get('web:broadcastTabsChange')!;
+
+			expect(await userInputHandler({}, 's1', 'hi', 'ai')).toBe(false);
+			expect(await sessionStateHandler({}, 's1', 'busy')).toBe(false);
+			// Bridge clients consume tabs_changed, so tabs broadcasts remain active when web clients exist.
+			expect(await tabsChangeHandler({}, 's1', [], 't1', false)).toBe(true);
+			expect(mockWebServer.broadcastUserInput).not.toHaveBeenCalled();
+			expect(mockWebServer.broadcastSessionStateChange).not.toHaveBeenCalled();
+			expect(mockWebServer.broadcastTabsChange).toHaveBeenCalledTimes(1);
+
+			hasNonBridge.mockReturnValue(true);
+			expect(await hasNonBridgeHandler({})).toBe(true);
+			expect(await userInputHandler({}, 's1', 'hi', 'ai')).toBe(true);
+			expect(await sessionStateHandler({}, 's1', 'busy')).toBe(true);
+			expect(mockWebServer.broadcastUserInput).toHaveBeenCalledTimes(1);
+			expect(mockWebServer.broadcastSessionStateChange).toHaveBeenCalledTimes(1);
+
+			delete (mockWebServer as any).hasNonBridgeClients;
+		});
+	});
+
 	describe('ensureCliServer', () => {
 		// Helper to build the deps object the way main/index.ts does.
 		function buildDeps() {

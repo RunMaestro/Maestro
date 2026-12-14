@@ -34,8 +34,8 @@ import type {
 	MigrationRecord,
 	StatsInitializationResult,
 } from './types';
-import { LOG_CONTEXT, clearDatabaseStatements } from './utils';
-import { CREATE_META_TABLE_SQL } from './schema';
+import { LOG_CONTEXT, clearDatabaseStatements, getStmt } from './utils';
+import { CREATE_META_TABLE_SQL, CREATE_QUERY_SOURCE_TIME_INDEX_SQL } from './schema';
 import {
 	runMigrations,
 	getMigrationHistory,
@@ -65,6 +65,7 @@ import { getAggregatedStats, clearAggregationCache } from './aggregations';
 import {
 	getQuerySourceTotals,
 	getQuerySourceByDay,
+	clearDelegationCache,
 	type QuerySourceTotals,
 	type QuerySourceDay,
 } from './delegation';
@@ -216,8 +217,9 @@ export class StatsDB {
 			this.initialized = true;
 			logger.info(`Stats database initialized at ${this.dbPath}`, LOG_CONTEXT);
 
-			// Defer daily backup (incremental async db.backup) and weekly VACUUM off
-			// synchronous startup so app launch never blocks on full DB copy/vacuum I/O.
+			// Defer upgraded-profile index creation, daily backup (incremental async
+			// db.backup), and weekly VACUUM off synchronous startup so app launch
+			// never blocks on full table index scans, DB copy, or vacuum I/O.
 			this.scheduleDeferredMaintenance();
 		} catch (error) {
 			this.cancelDeferredMaintenance();
@@ -262,15 +264,32 @@ export class StatsDB {
 
 	private async runDeferredMaintenance(): Promise<void> {
 		if (!this.initialized || !this.db) return;
+		this.ensureDeferredIndexes();
+		if (!this.initialized || !this.db) return;
 		await this.createDailyBackupIfNeeded();
 		if (!this.initialized || !this.db) return;
 		this.vacuumIfNeededWeekly();
+	}
+
+	/**
+	 * Build non-blocking performance indexes on upgraded profiles off the
+	 * synchronous boot path (fresh databases already receive them via schema.ts).
+	 */
+	private ensureDeferredIndexes(): void {
+		if (!this.initialized || !this.db) return;
+		try {
+			this.db.prepare(CREATE_QUERY_SOURCE_TIME_INDEX_SQL).run();
+		} catch (error) {
+			void captureException(error);
+			logger.warn(`Failed to create deferred stats indexes: ${error}`, LOG_CONTEXT);
+		}
 	}
 
 	private clearStatementCaches(db?: Database.Database | null): void {
 		clearDatabaseStatements(db);
 		clearTokenSpeedCache();
 		clearAggregationCache();
+		clearDelegationCache();
 	}
 
 	/**
@@ -1141,15 +1160,14 @@ export class StatsDB {
 	 * Auto Run. Null when the database holds none. Indexed MIN reads, so cheap.
 	 */
 	getEarliestActivityMs(): number | null {
-		const row = this.database
-			.prepare(
-				`SELECT MIN(t) AS earliest FROM (
+		const row = getStmt(
+			this.database,
+			`SELECT MIN(t) AS earliest FROM (
 					SELECT MIN(start_time) AS t FROM query_events
 					UNION ALL SELECT MIN(created_at) FROM session_lifecycle
 					UNION ALL SELECT MIN(start_time) FROM auto_run_sessions
 				) WHERE t > 0`
-			)
-			.get() as { earliest: number | null } | undefined;
+		).get() as { earliest: number | null } | undefined;
 		return typeof row?.earliest === 'number' ? row.earliest : null;
 	}
 }

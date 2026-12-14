@@ -201,7 +201,12 @@ function LogHoverActionButton({
 	);
 }
 
-export const LogItem = memo(
+type LogItemComponentProps = LogItemProps & {
+	/** Lifted from TerminalOutput so mounted LogItems don't each subscribe to settingsStore. */
+	chatRawTextKeys?: string[];
+};
+
+const LogItemInner = memo(
 	({
 		log,
 		index,
@@ -256,6 +261,7 @@ export const LogItem = memo(
 		isClaudeCode,
 		isAdaptiveMode,
 		showProviderModePill,
+		chatRawTextKeys,
 		isStreamingThinking,
 		thinkingDurationMs,
 		inlineThinking,
@@ -263,12 +269,9 @@ export const LogItem = memo(
 		onSessionRecover,
 		isRecoveringSession,
 		sessionRecoveryError,
-	}: LogItemProps) => {
+	}: LogItemComponentProps) => {
 		// Ref for the log item container - used for scroll-into-view on expand
 		const logItemRef = useRef<HTMLDivElement>(null);
-		// Live chord for the raw-text toggle; unbound by default, so the
-		// tooltip names no key unless the user bound one.
-		const chatRawTextKeys = useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys);
 		// Turn attribution pills in the footer. They yield to the hover-revealed
 		// footer controls, but only when the two actually overlap: measured on
 		// hover and written straight to the DOM so a hover never re-renders.
@@ -1566,9 +1569,22 @@ export const LogItem = memo(
 			// transcript - leave it out and every message already on screen keeps its
 			// pill until something unrelated re-renders it.
 			prevProps.responseDurationMs === nextProps.responseDurationMs &&
-			prevProps.showProviderModePill === nextProps.showProviderModePill
+			prevProps.showProviderModePill === nextProps.showProviderModePill &&
+			prevProps.chatRawTextKeys === nextProps.chatRawTextKeys
 		);
 	}
 );
+
+const LogItemWithStoreShortcut = memo(function LogItemWithStoreShortcut(props: LogItemProps) {
+	const chatRawTextKeys = useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys);
+	return <LogItemInner {...props} chatRawTextKeys={chatRawTextKeys} />;
+});
+
+export const LogItem = memo(function LogItem(props: LogItemComponentProps) {
+	if (props.chatRawTextKeys !== undefined) {
+		return <LogItemInner {...props} />;
+	}
+	return <LogItemWithStoreShortcut {...props} />;
+});
 
 LogItem.displayName = 'LogItem';

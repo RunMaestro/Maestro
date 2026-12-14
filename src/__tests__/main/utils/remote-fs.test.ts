@@ -9,6 +9,7 @@ import * as path from 'path';
 import {
 	readDirRemote,
 	readFileRemote,
+	readFileFirstLineRemote,
 	readFileInRootRemote,
 	observePathRemote,
 	type RemotePathIdentity,
@@ -25,6 +26,7 @@ import {
 	existsRemote,
 	mkdirRemote,
 	compressFolderRemote,
+	compressFolderUniqueRemote,
 	listDirWithStatsRemote,
 	bulkStatFileInSubdirsRemote,
 	listTreeRemote,
@@ -2349,6 +2351,86 @@ finally:
 			const remoteCommand = lastRemoteCmd(deps);
 			expect(remoteCommand).toContain('cd "$HOME/.claude/projects"');
 			expect(remoteCommand).not.toContain("cd '~/");
+		});
+
+		it('filters to regular files after following symlinks so directories named *.jsonl are excluded', async () => {
+			const deps = depsOk('128|1776000000|real.jsonl\n');
+
+			const result = await listDirWithStatsRemote(
+				'/remote/sessions',
+				baseConfig,
+				{ nameSuffix: '.jsonl' },
+				deps
+			);
+
+			expect(result.success).toBe(true);
+			expect(result.data).toEqual([{ name: 'real.jsonl', size: 128, mtime: 1776000000000 }]);
+			const remoteCommand = lastRemoteCmd(deps);
+			expect(remoteCommand).toContain('[ -f "$__f" ]');
+			expect(remoteCommand).toContain('stat -L');
+		});
+	});
+
+	describe('compressFolderUniqueRemote', () => {
+		it('resolves parent to absolute path before probing and guards cd/zip before printing marker', async () => {
+			const deps = depsOk('__MAESTRO_ZIP_DEST__\n/home/user/sub/folder-1.zip\n');
+
+			const result = await compressFolderUniqueRemote('sub/folder', baseConfig, deps);
+
+			expect(result).toEqual({
+				success: true,
+				data: { path: '/home/user/sub/folder-1.zip', name: 'folder-1.zip' },
+			});
+			const cmd = lastRemoteCmd(deps);
+			expect(cmd).toContain("parent_abs=$(cd -- 'sub' && pwd) || exit $?");
+			expect(cmd).toContain(
+				'{ cd -- "$parent_abs" && zip -r -q -y "$dest" "$name" >/dev/null; } || exit $?'
+			);
+			expect(cmd.indexOf('|| exit $?')).toBeLessThan(cmd.indexOf('__MAESTRO_ZIP_DEST__'));
+		});
+
+		it('reports failure when zip is missing (exit 127) instead of succeeding', async () => {
+			const deps = depsFail('sh: zip: command not found', 127);
+
+			const result = await compressFolderUniqueRemote('/remote/project/docs', baseConfig, deps);
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('zip');
+		});
+	});
+
+	describe('readFileFirstLineRemote', () => {
+		it('reads a bounded first line via dd | head so files >64 KiB succeed', async () => {
+			const deps = depsOk('{"type":"session_meta","payload":{"id":"legacy-1"}}\n');
+
+			const result = await readFileFirstLineRemote(
+				'~/.codex/sessions/2026/01/01/legacy.jsonl',
+				baseConfig,
+				65536,
+				deps
+			);
+
+			expect(result).toEqual({
+				success: true,
+				data: '{"type":"session_meta","payload":{"id":"legacy-1"}}',
+			});
+			const cmd = lastRemoteCmd(deps);
+			expect(cmd).toContain('dd if=');
+			expect(cmd).toContain('bs=65536 count=1');
+			expect(cmd).toContain('head -n 1');
+		});
+
+		it('returns failure when remote file does not exist or is unreadable', async () => {
+			const deps = depsFail('', 1);
+
+			const result = await readFileFirstLineRemote(
+				'/remote/missing.jsonl',
+				baseConfig,
+				65536,
+				deps
+			);
+
+			expect(result.success).toBe(false);
 		});
 	});
 

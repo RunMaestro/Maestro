@@ -6,16 +6,15 @@
  * stay in App.tsx and are passed in as slots.
  */
 
-import React, { lazy, useEffect, useState, type ComponentProps, type ReactNode } from 'react';
+import React, { useEffect, useState, type ComponentProps, type ReactNode } from 'react';
 import { WifiOff, RefreshCw } from 'lucide-react';
-import { LazyBoundary } from './LazyBoundary';
+import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
 import { SessionList } from './SessionList';
 import { RightPanel, type RightPanelHandle } from './RightPanel';
 import { MainPanel, type MainPanelHandle } from './MainPanel';
-import { FederationSettingsConflictsModal } from './HostedAgentSettings';
 import { EmptyStateView } from './EmptyStateView';
 import { AgentsLoadingView } from './AgentsLoadingView';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -24,24 +23,102 @@ import { PluginPanelSlot } from './plugins/PluginPanelSlot';
 import { ToastContainer } from './Toast';
 import { CenterFlash } from './CenterFlash';
 import { ImageContextMenuHost } from './ImageContextMenuHost';
-import { ZoomViewerHost } from './ZoomViewer';
-import { PathPickerHost } from './PathPicker/PathPickerModal';
 import { MediaPlaybackHost } from './MediaPlayback';
 import { ThroughputGaugeHost } from './ThroughputGauge';
-import { ThoughtStreamPanel } from './ThoughtStreamPanel';
-import { ContextTimelinePanel } from './ContextTimelinePanel';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
 import { CurtainsHost } from './Curtains/CurtainsHost';
-const CadenzaLayer = lazy(() => import('./Cadenza').then((m) => ({ default: m.CadenzaLayer })));
-const ConcertoStageModal = lazy(() =>
-	import('./Concerto/ConcertoStageModal').then((m) => ({ default: m.ConcertoStageModal }))
-);
+import { useHostedAgentSettingsStore } from '../stores/hostedAgentSettingsStore';
+import { useZoomViewerStore } from './ZoomViewer/zoomViewerStore';
+import { usePathPickerStore } from '../services/pathPicker';
+import { useThoughtStreamStore } from '../stores/thoughtStreamStore';
+import { useContextTimelineStore } from '../stores/contextTimelineStore';
+const FederationSettingsConflictsModal = createRetryableLazy(async () => ({
+	default: (await import('./HostedAgentSettings')).FederationSettingsConflictsModal,
+}));
+const ZoomViewerHost = createRetryableLazy(async () => ({
+	default: (await import('./ZoomViewer/ZoomViewerOverlay')).ZoomViewerHost,
+}));
+const PathPickerHost = createRetryableLazy(async () => ({
+	default: (await import('./PathPicker/PathPickerModal')).PathPickerHost,
+}));
+const ThoughtStreamPanel = createRetryableLazy(async () => ({
+	default: (await import('./ThoughtStreamPanel')).ThoughtStreamPanel,
+}));
+const ContextTimelinePanel = createRetryableLazy(async () => ({
+	default: (await import('./ContextTimelinePanel')).ContextTimelinePanel,
+}));
+const CadenzaLayer = createRetryableLazy(async () => ({
+	default: (await import('./Cadenza')).CadenzaLayer,
+}));
+const ConcertoStageModal = createRetryableLazy(async () => ({
+	default: (await import('./Concerto/ConcertoStageModal')).ConcertoStageModal,
+}));
 import { useCadenzaStore } from '../stores/cadenzaStore';
 import { useMovementStore } from '../stores/movementStore';
+import { selectModalOpen, useModalStore } from '../stores/modalStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
 import type { Group, GroupChat, Theme } from '../types';
+
+function renderLazyOverlayErrorFallback(theme: Theme, label: string, onDismiss?: () => void) {
+	return (retry: () => void) => (
+		<div
+			role="dialog"
+			aria-label={`Failed to load ${label}`}
+			className="fixed inset-0 z-[150] flex items-center justify-center bg-black/50 p-4"
+			onClick={
+				onDismiss
+					? () => {
+							retry();
+							onDismiss();
+						}
+					: undefined
+			}
+		>
+			<div
+				className="flex flex-col items-center gap-3 rounded-lg border px-5 py-4 text-center text-xs shadow-lg max-w-xs"
+				style={{
+					backgroundColor: theme.colors.bgSidebar,
+					borderColor: theme.colors.border,
+					color: theme.colors.textMain,
+				}}
+				onClick={(e) => e.stopPropagation()}
+			>
+				<span>Could not load {label}.</span>
+				<div className="flex items-center gap-2">
+					<button
+						type="button"
+						onClick={retry}
+						className="px-2.5 py-1 rounded border text-xs font-medium hover:opacity-80 transition-opacity"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+					>
+						Retry
+					</button>
+					{onDismiss && (
+						<button
+							type="button"
+							onClick={() => {
+								retry();
+								onDismiss();
+							}}
+							className="px-2.5 py-1 rounded text-xs font-medium hover:opacity-80 transition-opacity"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								color: theme.colors.textDim,
+							}}
+						>
+							Dismiss
+						</button>
+					)}
+				</div>
+			</div>
+		</div>
+	);
+}
 
 type SessionListProps = ComponentProps<typeof SessionList>;
 type MainPanelProps = ComponentProps<typeof MainPanel>;
@@ -139,6 +216,22 @@ export function AppShell({
 		);
 	});
 	const hasTitleSession = useSessionStore((s) => !!selectActiveSession(s));
+	const federationConflictsOpen = useHostedAgentSettingsStore((s) => s.conflictsOpen);
+	const zoomViewerOpen = useZoomViewerStore((s) => s.request !== null);
+	const pathPickerOpen = usePathPickerStore((s) => s.request !== null);
+	const thoughtStreamOpen = useThoughtStreamStore((s) => s.panelSessionId !== null);
+	// Latch true on first open so ThoughtStreamPanel stays mounted across close
+	// transitions and its close/draft-parking effect still runs.
+	const [hasOpenedThoughtStream, setHasOpenedThoughtStream] = useState(thoughtStreamOpen);
+	useEffect(() => {
+		if (thoughtStreamOpen) {
+			setHasOpenedThoughtStream(true);
+		}
+	}, [thoughtStreamOpen]);
+	const shouldMountThoughtStream = hasOpenedThoughtStream || thoughtStreamOpen;
+	const contextTimelineOpen = useContextTimelineStore((s) => s.panelSessionId !== null);
+	const hasActiveCadenzas = useCadenzaStore((s) => s.cadenzas.length > 0 && !s.hidden);
+	const concertoStageOpen = useModalStore(selectModalOpen('concertoStage'));
 	// Unmounting the Concerto surfaces only hides them; their Zustand stores live
 	// outside React. Clear both stores when the feature is disabled so stale views
 	// do not return if the user enables it again later.
@@ -367,7 +460,17 @@ export function AppShell({
 			)}
 
 			{/* Federation: settings of hosted agents. */}
-			<FederationSettingsConflictsModal theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					federationConflictsOpen
+						? renderLazyOverlayErrorFallback(theme, 'Federation Settings Conflicts', () =>
+								useHostedAgentSettingsStore.getState().setConflictsOpen(false)
+							)
+						: null
+				}
+			>
+				{federationConflictsOpen && <FederationSettingsConflictsModal theme={theme} />}
+			</LazyBoundary>
 
 			<PluginPanelSlot
 				theme={theme}
@@ -399,11 +502,31 @@ export function AppShell({
 			{/* --- ZOOM VIEWER (single, app-wide) ---
 			    Full-screen pan/zoom for any diagram or image. Opened by expand
 			    buttons and the image right-click menu via openZoomViewer(). */}
-			<ZoomViewerHost theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					zoomViewerOpen
+						? renderLazyOverlayErrorFallback(theme, 'Zoom Viewer', () =>
+								useZoomViewerStore.getState().close()
+							)
+						: null
+				}
+			>
+				{zoomViewerOpen && <ZoomViewerHost theme={theme} />}
+			</LazyBoundary>
 			{/* --- PATH PICKER (single, app-wide) ---
 			    Browse for a folder or file on an agent's remote. Opened by
 			    pickDirectory() / pickFile() in services/pathPicker.ts. */}
-			<PathPickerHost theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					pathPickerOpen
+						? renderLazyOverlayErrorFallback(theme, 'Path Picker', () =>
+								usePathPickerStore.getState().settle(null)
+							)
+						: null
+				}
+			>
+				{pathPickerOpen && <PathPickerHost theme={theme} />}
+			</LazyBoundary>
 			{/* --- MEDIA PLAYBACK (single, app-wide, never unmounted) ---
 			    Owns the one <audio>/<video> element so playback survives switching
 			    tabs and agents. Media never gets a tab: it renders only as the
@@ -414,9 +537,30 @@ export function AppShell({
 			    Floating tokens/sec dial. Renders nothing and listens to nothing
 			    while the throughputGauge flag is off. See ThroughputGaugeHost. */}
 			<ThroughputGaugeHost theme={theme} />
-			<ThoughtStreamPanel theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					thoughtStreamOpen
+						? renderLazyOverlayErrorFallback(theme, 'Thought Stream', () => {
+								useThoughtStreamStore.getState().closePanel();
+								setHasOpenedThoughtStream(false);
+							})
+						: null
+				}
+			>
+				{shouldMountThoughtStream && <ThoughtStreamPanel theme={theme} />}
+			</LazyBoundary>
 			{/* --- CONTEXT TIMELINE (single, app-wide; opened from the header gauge) --- */}
-			<ContextTimelinePanel theme={theme} />
+			<LazyBoundary
+				errorFallback={
+					contextTimelineOpen
+						? renderLazyOverlayErrorFallback(theme, 'Context Timeline', () =>
+								useContextTimelineStore.getState().closePanel()
+							)
+						: null
+				}
+			>
+				{contextTimelineOpen && <ContextTimelinePanel theme={theme} />}
+			</LazyBoundary>
 			{/* --- PERMISSION PROMPT (Claude Code standard mode; portal) --- */}
 			<PermissionPrompt theme={theme} />
 			{/* Native protocol interactions are opt-in and independent of the current relay. */}
@@ -433,16 +577,28 @@ export function AppShell({
 			    Cadenzas float over the app; the movement stage lives in its own
 			    resizable window (Alt+C / command palette / hamburger menu). Both stay
 			    MOUNTED while hidden so an interactive panel keeps its state. */}
-			{concertoEnabled && (
-				<>
-					<LazyBoundary>
-						<CadenzaLayer theme={theme} />
-					</LazyBoundary>
-					<LazyBoundary>
-						<ConcertoStageModal theme={theme} />
-					</LazyBoundary>
-				</>
-			)}
+			<LazyBoundary
+				errorFallback={
+					concertoEnabled && hasActiveCadenzas
+						? renderLazyOverlayErrorFallback(theme, 'Cadenza overlay', () =>
+								useCadenzaStore.getState().clearCadenzas()
+							)
+						: null
+				}
+			>
+				{concertoEnabled && <CadenzaLayer theme={theme} />}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					concertoEnabled && concertoStageOpen
+						? renderLazyOverlayErrorFallback(theme, 'Concerto Stage', () =>
+								useModalStore.getState().closeModal('concertoStage')
+							)
+						: null
+				}
+			>
+				{concertoEnabled && <ConcertoStageModal theme={theme} />}
+			</LazyBoundary>
 		</div>
 	);
 }

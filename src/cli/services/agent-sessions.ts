@@ -203,47 +203,75 @@ export function listClaudeSessions(
 	// List all .jsonl files
 	const files = fs.readdirSync(projectDir).filter((f) => f.endsWith('.jsonl'));
 
-	// Read origins store for session names
-	const originsStore = readOriginsStore();
-
-	// Parse each session file
-	const sessions: AgentSessionInfo[] = [];
+	// Pass 1: stat all .jsonl files, drop empty (0-byte) files, and sort by
+	// modified date descending BEFORE reading/parsing any transcript bodies.
+	const candidates: Array<{
+		sessionId: string;
+		filePath: string;
+		size: number;
+		mtimeMs: number;
+	}> = [];
 	for (const filename of files) {
-		const sessionId = filename.replace('.jsonl', '');
+		const sessionId = filename.slice(0, -'.jsonl'.length);
 		const filePath = path.join(projectDir, filename);
 
 		try {
 			const stats = fs.statSync(filePath);
 			if (stats.size === 0) continue; // Skip empty files
-
-			const content = fs.readFileSync(filePath, 'utf-8');
-			const session = parseSessionContent(
-				content,
+			candidates.push({
 				sessionId,
-				projectPath,
-				{ size: stats.size, mtimeMs: stats.mtimeMs },
-				readClaudeSubagentTranscriptsSync(filePath)
-			);
-
-			if (session) {
-				// Attach origin info
-				const originInfo = getSessionOriginInfo(originsStore, projectPath, sessionId);
-				session.sessionName = originInfo.sessionName;
-				session.origin = originInfo.origin;
-				session.starred = originInfo.starred;
-				sessions.push(session);
-			}
+				filePath,
+				size: stats.size,
+				mtimeMs: stats.mtimeMs,
+			});
 		} catch {
-			// Skip files that can't be read
+			// Skip files that can't be stat'd
 		}
 	}
 
 	// Sort by modified date (newest first)
-	sessions.sort((a, b) => new Date(b.modifiedAt).getTime() - new Date(a.modifiedAt).getTime());
+	candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+	// Read origins store for session names
+	const originsStore = readOriginsStore();
+
+	const readCandidate = (candidate: (typeof candidates)[number]): AgentSessionInfo | null => {
+		try {
+			const content = fs.readFileSync(candidate.filePath, 'utf-8');
+			const session = parseSessionContent(
+				content,
+				candidate.sessionId,
+				projectPath,
+				{ size: candidate.size, mtimeMs: candidate.mtimeMs },
+				readClaudeSubagentTranscriptsSync(candidate.filePath)
+			);
+			if (!session) return null;
+			// Attach origin info
+			const originInfo = getSessionOriginInfo(originsStore, projectPath, candidate.sessionId);
+			session.sessionName = originInfo.sessionName;
+			session.origin = originInfo.origin;
+			session.starred = originInfo.starred;
+			return session;
+		} catch {
+			// Skip files that can't be read
+			return null;
+		}
+	};
+
+	// Read all non-empty candidates in newest-first order so `totalCount`,
+	// `filteredCount`, and `--skip`/`--limit` offsets are computed from the exact
+	// readable session set and never shift across pages when unreadable files exist.
+	const sessions: AgentSessionInfo[] = [];
+	for (const candidate of candidates) {
+		const session = readCandidate(candidate);
+		if (session) {
+			sessions.push(session);
+		}
+	}
 
 	const totalCount = sessions.length;
 
-	// Apply keyword search filter
+	// Apply keyword search filter when provided
 	let filtered = sessions;
 	if (search) {
 		const searchLower = search.toLowerCase();

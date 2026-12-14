@@ -1,5 +1,5 @@
 import { ipcMain, BrowserWindow, App } from 'electron';
-import chokidar, { FSWatcher } from 'chokidar';
+import type { FSWatcher } from 'chokidar';
 import { logger } from '../../utils/logger';
 import { createHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { createSafeSend } from '../../utils/safe-send';
@@ -140,6 +140,12 @@ export function registerDocumentGraphHandlers(deps: DocumentGraphHandlerDependen
 			folderLeases.acquire(rootPath, event);
 			if (documentGraphWatchers.has(rootPath)) return {};
 			try {
+				const { default: chokidar } = await import('chokidar');
+				if ((event as { sender?: { isDestroyed?: () => boolean } })?.sender?.isDestroyed?.()) {
+					return {};
+				}
+				if (!folderLeases.has(rootPath, event)) return {};
+				if (documentGraphWatchers.has(rootPath)) return {};
 				const watcher = chokidar.watch(rootPath, {
 					ignored: [
 						ignoreDotfilesUnder(rootPath), // Ignore dotfiles below the root, not above it

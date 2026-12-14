@@ -148,13 +148,60 @@ export function readDotPath(document: unknown, key: string): unknown {
 	return current;
 }
 
+function findPropertyDescriptor(obj: object, prop: PropertyKey): PropertyDescriptor | undefined {
+	let current: object | null = obj;
+	while (current) {
+		const desc = Object.getOwnPropertyDescriptor(current, prop);
+		if (desc) return desc;
+		current = Object.getPrototypeOf(current);
+	}
+	return undefined;
+}
+
 /**
- * Serve `store.get(key)` from a cached parse while the backing file is
- * unchanged. Returns the same instance.
+ * Clone a JSON-serializable value into a fresh plain-JS object graph matching
+ * `JSON.parse(JSON.stringify(value))` semantics (omitting `undefined`,
+ * function, and symbol properties and invoking `.toJSON()` when present).
+ */
+function cloneJsonValue(value: unknown): unknown {
+	if (value === null || typeof value !== 'object') return value;
+	if (typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+		return cloneJsonValue((value as { toJSON: () => unknown }).toJSON());
+	}
+	if (Array.isArray(value)) {
+		const out = new Array<unknown>(value.length);
+		for (let i = 0; i < value.length; i++) {
+			const el = value[i];
+			out[i] =
+				el === undefined || typeof el === 'function' || typeof el === 'symbol'
+					? null
+					: cloneJsonValue(el);
+		}
+		return out;
+	}
+	const out: Record<string, unknown> = {};
+	for (const [key, prop] of Object.entries(value as Record<string, unknown>)) {
+		if (prop === undefined || typeof prop === 'function' || typeof prop === 'symbol') continue;
+		out[key] = cloneJsonValue(prop);
+	}
+	return out;
+}
+
+/**
+ * Serve `store.get(key)` and `store.store` from a cached parse while the
+ * backing file is unchanged, and invalidate the cache on writes before Conf
+ * notifies subscribers so the first reader refills via the safe
+ * stamp-before-read path. Returns the same instance.
  */
 export function cacheStoreReads<T extends Record<string, any>>(store: Store<T>): Store<T> {
 	const target = store as unknown as Record<string | symbol, unknown>;
 	const originalGet = store.get.bind(store) as (key: unknown, defaultValue?: unknown) => unknown;
+	const originalStoreDesc = findPropertyDescriptor(store, 'store');
+	const readBackingStore = (): Record<string, unknown> =>
+		originalStoreDesc?.get
+			? (originalStoreDesc.get.call(store) as Record<string, unknown>)
+			: (store.store as Record<string, unknown>);
+
 	let cached: {
 		stamp: FileStamp;
 		document: Record<string, unknown>;
@@ -169,11 +216,62 @@ export function cacheStoreReads<T extends Record<string, any>>(store: Store<T>):
 		if (stamp && cached && sameStamp(stamp, cached.stamp)) return cached;
 		// conf's full read: keeps its validation and the corrupt-store recovery
 		// installed through the `deserialize` option.
-		const document = store.store as Record<string, unknown>;
+		const document = readBackingStore();
 		const frozen = new WeakSet<object>();
 		cached = stamp ? { stamp, document, frozen } : null;
 		return { document, frozen };
 	};
+
+	const invalidateCache = (): void => {
+		cached = null;
+	};
+
+	// Conf writes through `this._write(value)` immediately before emitting its
+	// synchronous `change` event. Invalidating here (instead of stamping after
+	// the write) prevents a concurrent external writer from being masked by a
+	// post-write stamp: the first `onDidChange` subscriber refills the cache via
+	// the safe stamp-before-read path, and every subsequent subscriber hits it.
+	let writeHooked = false;
+	const originalWrite = target._write;
+	if (typeof originalWrite === 'function') {
+		writeHooked = true;
+		Object.defineProperty(target, '_write', {
+			value: function (this: unknown, value: unknown) {
+				try {
+					return (originalWrite as (this: unknown, v: unknown) => unknown).call(this, value);
+				} finally {
+					invalidateCache();
+				}
+			},
+			writable: true,
+			configurable: true,
+		});
+	}
+
+	// Patch `store` getter/setter when present on the prototype (conf / electron-store)
+	// so `settings:getAll` and conf's internal `set()`/`delete()` reads also serve
+	// from the warm cache instead of calling `readFileSync + JSON.parse`.
+	if (originalStoreDesc?.get) {
+		const originalStoreSet = originalStoreDesc.set;
+		Object.defineProperty(target, 'store', {
+			get() {
+				return cloneJsonValue(currentState().document);
+			},
+			set: originalStoreSet
+				? function (this: unknown, value: unknown) {
+						try {
+							originalStoreSet.call(this, value);
+						} finally {
+							if (!writeHooked) {
+								invalidateCache();
+							}
+						}
+					}
+				: undefined,
+			enumerable: originalStoreDesc.enumerable ?? false,
+			configurable: true,
+		});
+	}
 
 	Object.defineProperty(target, 'get', {
 		value: (key: unknown, defaultValue?: unknown) => {

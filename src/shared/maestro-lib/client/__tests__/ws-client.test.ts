@@ -3470,6 +3470,39 @@ describe('createWsMaestroClient', () => {
 			await client.connection.connect();
 			expect(seen).toEqual([]);
 		});
+
+		it('reads all agent queues in one RPC via turns.queue.listAll and seeds queueSeqs for empty agents', async () => {
+			await client.connection.connect();
+			bridge.typed.set('list_queue', () => ({
+				type: 'list_queue_result',
+				success: true,
+				queues: [
+					{
+						sessionId: A1,
+						queueSeq: 4,
+						items: [
+							{
+								id: 'q-batch-1',
+								type: 'message',
+								tabId: A1_TAB,
+								text: 'batched prompt',
+								timestamp: 1000,
+							},
+						],
+					},
+				],
+				queueSeqs: { [A1]: 4, a2: 7 },
+			}));
+			const res = await client.turns.queue.listAll!();
+			expect(res.ok).toBe(true);
+			if (res.ok) {
+				expect(res.value[A1]).toHaveLength(1);
+				expect(res.value[A1][0].text).toBe('batched prompt');
+			}
+			const sent = bridge.sent('list_queue').at(-1);
+			expect(sent).toMatchObject({ type: 'list_queue', inlineImages: true });
+			expect(sent?.sessionId).toBeUndefined();
+		});
 	});
 });
 

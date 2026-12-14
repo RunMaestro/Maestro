@@ -50,7 +50,19 @@ export function createStatsDbMocks(options: StatsDbMocksOptions = {}) {
 					harness.lastDbPath = dbPath;
 				}
 				pragma = options.healthyIntegrityCheck
-					? withHealthyIntegrityCheck(mockDb.pragma)
+					? (() => {
+							const wrapped = withHealthyIntegrityCheck(mockDb.pragma);
+							return (sql: string, ...rest: unknown[]) => {
+								const result = wrapped(sql, ...rest);
+								if (sql !== 'quick_check(1)') return result;
+								const answered =
+									Array.isArray(result) &&
+									result.some(
+										(row) => typeof row === 'object' && row !== null && 'quick_check' in row
+									);
+								return answered ? result : [{ quick_check: 'ok' }];
+							};
+						})()
 					: mockDb.pragma;
 				prepare = mockDb.prepare;
 				close = mockDb.close;

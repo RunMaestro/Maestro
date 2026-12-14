@@ -1,5 +1,7 @@
 import { useHasHeadlessActivity } from '../stores/headlessActivityStore';
 import React, { memo } from 'react';
+import { shallow } from 'zustand/shallow';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
 	Activity,
 	GitBranch,
@@ -173,10 +175,53 @@ export function getEnhancedStatusColor(
  */
 export type SessionItemVariant = 'bookmark' | 'group' | 'flat' | 'ungrouped' | 'worktree';
 
+/**
+ * Shared sidebar display settings lifted once in `SessionList` and passed down
+ * to each `SessionItem` so N mounted rows share 1 `useSettingsStore` subscription
+ * instead of ~13*N individual subscriptions.
+ */
+export interface SessionItemDisplayPrefs {
+	showWorktreePill: boolean;
+	showWorktreeBranchName: boolean;
+	showWorktreeProvider: boolean;
+	showLeftPanelLocationPills: boolean;
+	showLeftPanelGitIndicator: boolean;
+	showLeftPanelCueIndicator: boolean;
+	showLeftPanelStartupCommandIndicator: boolean;
+	showGroupLabelInBookmarks: boolean;
+	showFullGroupLabelInBookmarks: boolean;
+	maestroCueEnabled: boolean;
+	colorBlindMode: boolean;
+	primaryAgentId: string | null;
+	studio: boolean;
+}
+
+export function selectSessionItemDisplayPrefs(
+	s: ReturnType<typeof useSettingsStore.getState>
+): SessionItemDisplayPrefs {
+	return {
+		showWorktreePill: s.showWorktreePill,
+		showWorktreeBranchName: s.showWorktreeBranchName,
+		showWorktreeProvider: s.showWorktreeProvider,
+		showLeftPanelLocationPills: s.showLeftPanelLocationPills,
+		showLeftPanelGitIndicator: s.showLeftPanelGitIndicator,
+		showLeftPanelCueIndicator: s.showLeftPanelCueIndicator,
+		showLeftPanelStartupCommandIndicator: s.showLeftPanelStartupCommandIndicator,
+		showGroupLabelInBookmarks: s.showGroupLabelInBookmarks,
+		showFullGroupLabelInBookmarks: s.showFullGroupLabelInBookmarks,
+		maestroCueEnabled: Boolean(s.encoreFeatures.maestroCue),
+		colorBlindMode: s.colorBlindMode,
+		primaryAgentId: s.primaryAgentId ?? null,
+		studio: selectStudioEnabled(s),
+	};
+}
+
 export interface SessionItemProps {
 	session: Session;
 	variant: SessionItemVariant;
 	theme: Theme;
+	/** Pre-selected sidebar display preferences from `SessionList` (optional fallback to store for standalone tests). */
+	displayPrefs?: SessionItemDisplayPrefs;
 
 	// State
 	isActive: boolean;
@@ -239,10 +284,15 @@ export interface SessionItemProps {
  * - Group/Flat/Ungrouped variants show bookmark icon on hover (unless bookmarked)
  * - Flat variant has slightly different styling (mx-3 vs ml-4)
  */
-export const SessionItem = memo(function SessionItem({
+type SessionItemInnerProps = SessionItemProps & {
+	displayPrefs: SessionItemDisplayPrefs;
+};
+
+const SessionItemInner = memo(function SessionItemInner({
 	session,
 	variant,
 	theme,
+	displayPrefs,
 	isActive,
 	isKeyboardSelected,
 	isDragging,
@@ -271,21 +321,23 @@ export const SessionItem = memo(function SessionItem({
 	onStartRename,
 	onToggleBookmark,
 	onToggleWorktrees,
-}: SessionItemProps) {
-	const showWorktreePill = useSettingsStore((s) => s.showWorktreePill);
-	const showWorktreeBranchName = useSettingsStore((s) => s.showWorktreeBranchName);
-	const showWorktreeProvider = useSettingsStore((s) => s.showWorktreeProvider);
-	const showLeftPanelLocationPills = useSettingsStore((s) => s.showLeftPanelLocationPills);
-	const showLeftPanelGitIndicator = useSettingsStore((s) => s.showLeftPanelGitIndicator);
-	const showLeftPanelCueIndicator = useSettingsStore((s) => s.showLeftPanelCueIndicator);
-	const showLeftPanelStartupCommandIndicator = useSettingsStore(
-		(s) => s.showLeftPanelStartupCommandIndicator
-	);
-	const showGroupLabelInBookmarks = useSettingsStore((s) => s.showGroupLabelInBookmarks);
-	const showFullGroupLabelInBookmarks = useSettingsStore((s) => s.showFullGroupLabelInBookmarks);
-	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
-	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
-	const isPrimaryAgent = useSettingsStore((s) => s.primaryAgentId === session.id);
+}: SessionItemInnerProps) {
+	const {
+		showWorktreePill,
+		showWorktreeBranchName,
+		showWorktreeProvider,
+		showLeftPanelLocationPills,
+		showLeftPanelGitIndicator,
+		showLeftPanelCueIndicator,
+		showLeftPanelStartupCommandIndicator,
+		showGroupLabelInBookmarks,
+		showFullGroupLabelInBookmarks,
+		maestroCueEnabled,
+		colorBlindMode,
+		primaryAgentId,
+		studio,
+	} = displayPrefs;
+	const isPrimaryAgent = primaryAgentId === session.id;
 	// Phone: the row is the name and the status dot. The provider line, location
 	// pills, git count, bookmark toggle, and the Cue / startup-command glyphs all
 	// come off - on a 390px drawer they crowded the name down to a few characters,
@@ -333,7 +385,6 @@ export const SessionItem = memo(function SessionItem({
 		session.isGitRepo;
 
 	// Studio: the active tab and last-activity line under the name.
-	const studio = useSettingsStore(selectStudioEnabled);
 	const recent = studio ? studioRecent(session) : null;
 
 	// Status indicator: enhanced color/animation/label, plus hollow signal for
@@ -773,6 +824,22 @@ export const SessionItem = memo(function SessionItem({
 			</div>
 		</LongPressable>
 	);
+});
+
+const SessionItemWithStorePrefs = memo(function SessionItemWithStorePrefs(props: SessionItemProps) {
+	const displayPrefs = useStoreWithEqualityFn(
+		useSettingsStore,
+		selectSessionItemDisplayPrefs,
+		shallow
+	);
+	return <SessionItemInner {...props} displayPrefs={displayPrefs} />;
+});
+
+export const SessionItem = memo(function SessionItem(props: SessionItemProps) {
+	if (props.displayPrefs) {
+		return <SessionItemInner {...props} displayPrefs={props.displayPrefs} />;
+	}
+	return <SessionItemWithStorePrefs {...props} />;
 });
 
 export default SessionItem;

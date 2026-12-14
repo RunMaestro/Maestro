@@ -21,6 +21,11 @@ import {
 	isAiTabRetryPending,
 	resetAiTabRetryStateForTests,
 } from '../../../../main/utils/ai-tab-retry-state';
+import {
+	appendUsageCapture,
+	getUsageCaptures,
+	__resetUsageCaptureLogForTests,
+} from '../../../../main/process-listeners/context-timeline-log';
 
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
@@ -77,6 +82,26 @@ describe('tabs IPC handlers', () => {
 	it('is a no-op when dispatch callbacks are not wired', () => {
 		vi.mocked(getDispatchCallbackRegistry).mockReturnValue(null);
 		expect(() => listener({}, 'agent-1', 'tab-7')).not.toThrow();
+	});
+
+	it('retains context-timeline captures for closed AI tabs so new windows see the same agent history', () => {
+		__resetUsageCaptureLogForTests();
+		const sampleUsage = {
+			inputTokens: 10,
+			outputTokens: 5,
+			cacheReadInputTokens: 0,
+			cacheCreationInputTokens: 0,
+			totalCostUsd: 0,
+			contextWindow: 200000,
+		};
+		appendUsageCapture('agent-1-ai-tab-7', { ...sampleUsage, inputTokens: 10 });
+		appendUsageCapture('agent-1-ai-tab-8', { ...sampleUsage, inputTokens: 20 });
+
+		listener({}, 'agent-1', 'tab-7');
+
+		expect(getUsageCaptures('agent-1').captures.map((c) => c.usageStats.inputTokens)).toEqual([
+			10, 20,
+		]);
 	});
 });
 

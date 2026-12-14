@@ -12,8 +12,7 @@ import {
 	worktreeSetupRemote,
 	worktreeCheckoutRemote,
 	listWorktreesRemote,
-	resolveWorktreePathsRemote,
-	resolveWorktreeAliasesRemote,
+	listWorktreesWithPathsRemote,
 } from '../../../utils/remote-git';
 import { markStaleForDeletedWorktreeUsingStore } from '../../../agent-run/worktree-stale';
 import { runWorktreeSetupScript } from '../../../utils/worktree-setup-script';
@@ -122,35 +121,48 @@ export function registerWorktreeHandlers(deps: GitHandlerDependencies): void {
 				return { exists: false, isWorktree: false };
 			}
 
-			// Check if it's a git directory (could be main repo or worktree)
-			const isInsideWorkTree = await execFileNoThrow(
+			// Single combined `git rev-parse` replaces 5 spawns
+			// (--is-inside-work-tree, --git-dir, --git-common-dir, --show-toplevel, --abbrev-ref HEAD).
+			// On an unborn HEAD (no commits yet), git still prints the first 4 lines
+			// before exiting 128 on HEAD.
+			const probe = await execFileNoThrow(
 				'git',
-				['rev-parse', '--is-inside-work-tree'],
+				[
+					'rev-parse',
+					'--is-inside-work-tree',
+					'--git-dir',
+					'--git-common-dir',
+					'--show-toplevel',
+					'--abbrev-ref',
+					'HEAD',
+				],
 				worktreePath
 			);
-			if (isInsideWorkTree.exitCode !== 0) {
+			const lines = probe.stdout
+				.replace(/\r/g, '')
+				.split('\n')
+				.map((l) => l.trim())
+				.filter((l) => l.length > 0);
+			const isUnbornHeadOnly =
+				probe.exitCode !== 0 &&
+				lines.length >= 4 &&
+				lines[0] === 'true' &&
+				/ambiguous argument|unknown revision|HEAD/i.test(probe.stderr);
+
+			if ((probe.exitCode !== 0 && !isUnbornHeadOnly) || lines[0] !== 'true') {
 				return { exists: true, isWorktree: false };
 			}
 
-			// Run git queries in parallel to reduce latency
-			const [gitDirResult, gitCommonDirResult, branchResult, repoRootResult] = await Promise.all([
-				execFileNoThrow('git', ['rev-parse', '--git-dir'], worktreePath),
-				execFileNoThrow('git', ['rev-parse', '--git-common-dir'], worktreePath),
-				execFileNoThrow('git', ['rev-parse', '--abbrev-ref', 'HEAD'], worktreePath),
-				execFileNoThrow('git', ['rev-parse', '--show-toplevel'], worktreePath),
-			]);
-			if (gitDirResult.exitCode !== 0) {
+			const gitDir = lines[1];
+			if (!gitDir) {
 				throw new Error('Failed to get git directory');
 			}
-			const gitDir = gitDirResult.stdout.trim();
-
-			const gitCommonDir =
-				gitCommonDirResult.exitCode === 0 ? gitCommonDirResult.stdout.trim() : gitDir;
+			const gitCommonDir = lines[2] || gitDir;
 
 			// If git-dir and git-common-dir are different, this is a worktree
 			const isWorktree = gitDir !== gitCommonDir;
 
-			const currentBranch = branchResult.exitCode === 0 ? branchResult.stdout.trim() : undefined;
+			const currentBranch = !isUnbornHeadOnly && lines[4] ? lines[4] : undefined;
 
 			let repoRoot: string | undefined;
 
@@ -162,8 +174,8 @@ export function registerWorktreeHandlers(deps: GitHandlerDependencies): void {
 					? gitCommonDir
 					: path.resolve(worktreePath, gitCommonDir);
 				repoRoot = path.dirname(commonDirAbs);
-			} else if (repoRootResult.exitCode === 0) {
-				repoRoot = repoRootResult.stdout.trim();
+			} else if (lines[3]) {
+				repoRoot = lines[3];
 			}
 
 			return {
@@ -533,69 +545,25 @@ export function registerWorktreeHandlers(deps: GitHandlerDependencies): void {
 			if (sshRemoteId) {
 				const sshConfig = requireSshRemote(sshRemoteId);
 				logger.debug(`${LOG_CONTEXT} listWorktrees via SSH: ${cwd}`, LOG_CONTEXT);
-				let resolvedPaths:
-					| {
-							resolvedCwd: string;
-							resolvedBasePath: string;
-					  }
-					| undefined;
 				if (basePath !== undefined) {
-					const resolved = await resolveWorktreePathsRemote(cwd, basePath, sshConfig, []);
-					if (!resolved.success || !resolved.data) {
-						throw new Error(resolved.error || 'Could not resolve remote worktree paths');
+					// Single batched SSH invocation replacing resolveWorktreePathsRemote +
+					// listWorktreesRemote + resolveWorktreeAliasesRemote (3 SSH calls -> 1).
+					const combined = await listWorktreesWithPathsRemote(
+						cwd,
+						basePath,
+						sessionPaths ?? [],
+						sshConfig
+					);
+					if (!combined.success || !combined.data) {
+						throw new Error(combined.error || 'Remote listWorktrees failed');
 					}
-					resolvedPaths = {
-						resolvedCwd: resolved.data.resolvedCwd,
-						resolvedBasePath: resolved.data.resolvedBasePath,
-					};
+					return combined.data;
 				}
-				const result = await listWorktreesRemote(resolvedPaths?.resolvedCwd || cwd, sshConfig);
+				const result = await listWorktreesRemote(cwd, sshConfig);
 				if (!result.success) {
-					if (!resolvedPaths) return { worktrees: [] };
-					throw new Error(result.error || 'Remote listWorktrees failed');
+					return { worktrees: [] };
 				}
-				if (!resolvedPaths) return { worktrees: result.data };
-				// Resolve the registry's raw aliases through the same filesystem probe
-				// as saved children, so a migrated group has one physical identity.
-				const requestedPaths = new Set(sessionPaths ?? []);
-				const aliases = await resolveWorktreeAliasesRemote(
-					[
-						...new Set([
-							...requestedPaths,
-							...(result.data ?? []).filter((entry) => !entry.isBare).map((entry) => entry.path),
-						]),
-					],
-					sshConfig
-				);
-				if (!aliases.success || !aliases.data) {
-					throw new Error(aliases.error || 'Could not resolve remote worktree aliases');
-				}
-				const physicalPaths = aliases.data.resolvedSessionPaths ?? {};
-				const missingPaths = new Set(aliases.data.missingSessionPaths ?? []);
-				const unresolvedPaths = new Set(aliases.data.unresolvedSessionPaths ?? []);
-				const resolvedSessionPaths = Object.fromEntries(
-					Object.entries(physicalPaths).filter(([alias]) => requestedPaths.has(alias))
-				);
-				const missingSessionPaths = [...missingPaths].filter((alias) => requestedPaths.has(alias));
-				const unresolvedSessionPaths = [...unresolvedPaths].filter((alias) =>
-					requestedPaths.has(alias)
-				);
-				const worktrees = (result.data ?? []).map((entry) => {
-					if (entry.isBare) return entry;
-					return {
-						...entry,
-						...(physicalPaths[entry.path] ? { resolvedPath: physicalPaths[entry.path] } : {}),
-						...(missingPaths.has(entry.path) ? { pathMissing: true } : {}),
-						...(unresolvedPaths.has(entry.path) ? { pathUnresolved: true } : {}),
-					};
-				});
-				return {
-					worktrees,
-					...resolvedPaths,
-					...(Object.keys(resolvedSessionPaths).length > 0 ? { resolvedSessionPaths } : {}),
-					...(missingSessionPaths.length > 0 ? { missingSessionPaths } : {}),
-					...(unresolvedSessionPaths.length > 0 ? { unresolvedSessionPaths } : {}),
-				};
+				return { worktrees: result.data };
 			}
 
 			// Local execution (existing code)

@@ -2,9 +2,10 @@
  * useThinkingItems - narrow store subscription for the ThinkingStatusPill.
  *
  * PERF: Does not subscribe to the full `sessions` array reference. Uses
- * `useStoreWithEqualityFn` so MaestroConsoleInner / MainPanel are not
- * re-rendered on log streaming; only the leaf that paints the pill updates
- * when busy/orphan/token fields that the pill displays actually change.
+ * `useStoreWithEqualityFn` so MaestroConsoleInner / MainPanel / InputArea are not
+ * re-rendered on log streaming or token ticks; only the leaf that paints the pill
+ * updates when busy/orphan fields change, while `currentCycleTokens` is subscribed
+ * narrowly inside the rendered token readout / dropdown row.
  *
  * A hosted agent is its own Left Bar record, kept in step with its host
  * (`startHostedAgentSync()`), so its busy tabs are listed here like any agent's,
@@ -24,8 +25,7 @@ function thinkingSessionEqual(a: Session, b: Session): boolean {
 		a.name !== b.name ||
 		a.state !== b.state ||
 		a.busySource !== b.busySource ||
-		a.thinkingStartTime !== b.thinkingStartTime ||
-		a.currentCycleTokens !== b.currentCycleTokens
+		a.thinkingStartTime !== b.thinkingStartTime
 	) {
 		return false;
 	}

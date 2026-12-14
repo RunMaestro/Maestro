@@ -29,7 +29,7 @@ import {
 	LOCAL_IGNORE_DEFAULTS,
 	ALWAYS_VISIBLE_MAX_ENTRIES,
 } from '../../shared/globUtils';
-import { resolveDirentType } from './dirent-utils';
+import { resolveDirentType, type ResolvedDirentType } from './dirent-utils';
 import { logger } from './logger';
 import { ConcurrencyLimiter, mapWithConcurrency } from './concurrency';
 
@@ -143,6 +143,19 @@ function sortTreeNodes(nodes: LocalTreeNode[]): LocalTreeNode[] {
 		if (a.type !== 'folder' && b.type === 'folder') return 1;
 		return a.name.localeCompare(b.name);
 	});
+}
+
+/**
+ * ASCII fast path for NFC normalization: skip `.normalize('NFC')` when every
+ * UTF-16 code unit is pure 7-bit ASCII (already in NFC form).
+ */
+function normalizeNfcFast(name: string): string {
+	for (let i = 0; i < name.length; i++) {
+		if (name.charCodeAt(i) >= 128) {
+			return name.normalize('NFC');
+		}
+	}
+	return name;
 }
 
 /**
@@ -334,11 +347,16 @@ async function scanSingleDirectory(
 
 	// Guards against an OS or filesystem edge case handing back the same entry twice.
 	const seen = new Set<string>();
-	const candidateEntries: { entry: (typeof ordered)[number]; name: string; fullPath: string }[] =
-		[];
+	const resolvedEntries: {
+		entry: (typeof ordered)[number];
+		name: string;
+		fullPath: string;
+		resolved: ResolvedDirentType;
+	}[] = [];
+	const symlinkIndices: number[] = [];
 
 	for (const entry of ordered) {
-		const name = entry.name.normalize('NFC');
+		const name = normalizeNfcFast(entry.name);
 		if (seen.has(name)) {
 			logger.warn('readdir returned a duplicate entry', 'FileTreeWalk', { name, dirPath });
 			continue;
@@ -349,21 +367,38 @@ async function scanSingleDirectory(
 			continue;
 		}
 
-		candidateEntries.push({ entry, name, fullPath: childPrefix + entry.name });
+		const fullPath = childPrefix + entry.name;
+		if (entry.isSymbolicLink()) {
+			symlinkIndices.push(resolvedEntries.length);
+			resolvedEntries.push({
+				entry,
+				name,
+				fullPath,
+				resolved: { isDirectory: false, isFile: false, isBrokenSymlink: false },
+			});
+		} else {
+			// Handle non-symlinks inline synchronously without allocating Promises or
+			// invoking mapWithConcurrency.
+			resolvedEntries.push({
+				entry,
+				name,
+				fullPath,
+				resolved: {
+					isDirectory: entry.isDirectory(),
+					isFile: entry.isFile(),
+					isBrokenSymlink: false,
+				},
+			});
+		}
 	}
 
-	// Resolve dirent types with a bounded worker pool so symlink-heavy folders
-	// never accumulate unbounded limiter waiters while preserving entry order.
-	const resolvedEntries = await mapWithConcurrency(
-		candidateEntries,
-		MAX_CONCURRENT_SCAN_OPS,
-		async (item) => ({
-			...item,
-			resolved: item.entry.isSymbolicLink()
-				? await state.ioLimiter.run(() => resolveDirentType(item.entry, item.fullPath))
-				: await resolveDirentType(item.entry, item.fullPath),
-		})
-	);
+	// Only actual symlinks need async stat resolution via bounded concurrency.
+	if (symlinkIndices.length > 0) {
+		await mapWithConcurrency(symlinkIndices, MAX_CONCURRENT_SCAN_OPS, async (idx) => {
+			const item = resolvedEntries[idx];
+			item.resolved = await state.ioLimiter.run(() => resolveDirentType(item.entry, item.fullPath));
+		});
+	}
 
 	const tree: LocalTreeNode[] = [];
 	const childDirs: DirWalkTask[] = [];

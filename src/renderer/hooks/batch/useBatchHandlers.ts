@@ -45,7 +45,7 @@ import { useBatchStore } from '../../stores/batchStore';
 import { consumeGroupChatAutoRun } from '../../utils/groupChatAutoRunRegistry';
 import type { RightPanelHandle } from '../../components/RightPanel';
 import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecution';
-import * as Sentry from '@sentry/electron/renderer';
+import { captureException } from '../../utils/sentry';
 import {
 	queueLeaderboardDelta,
 	noteAutoRunCreditSettled,
@@ -166,7 +166,6 @@ const selectAudioFeedbackEnabled = (s: ReturnType<typeof useSettingsStore.getSta
 	s.audioFeedbackEnabled;
 const selectAudioFeedbackCommand = (s: ReturnType<typeof useSettingsStore.getState>) =>
 	s.audioFeedbackCommand;
-const selectAutoRunStats = (s: ReturnType<typeof useSettingsStore.getState>) => s.autoRunStats;
 
 // ============================================================================
 // Hook
@@ -188,7 +187,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const audioFeedbackEnabled = useSettingsStore(selectAudioFeedbackEnabled);
 	const audioFeedbackCommand = useSettingsStore(selectAudioFeedbackCommand);
-	const autoRunStats = useSettingsStore(selectAutoRunStats);
 
 	// --- Refs for async access ---
 	const pauseBatchOnErrorRef = useRef<
@@ -245,8 +243,6 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 		// TTS settings for speaking synopsis after each auto-run task
 		audioFeedbackEnabled,
 		audioFeedbackCommand,
-		// Pass autoRunStats for achievement progress in final summary
-		autoRunStats,
 		onComplete: (info) => {
 			// Read all needed values from stores at call time to avoid stale closures
 			const settingsState = useSettingsStore.getState();
@@ -453,7 +449,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 									deltaRuns: 1,
 									source: 'auto-run',
 								});
-								Sentry.captureException(error, {
+								captureException(error, {
 									extra: { operation: 'leaderboard-submit', badgeLevel: updatedBadgeLevel },
 								});
 							});
@@ -540,7 +536,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 						} catch {
 							// Best-effort status update
 						}
-						Sentry.captureException(err, {
+						captureException(err, {
 							extra: { operation: 'symphony-auto-finalize', contributionId },
 						});
 						notifyToast({

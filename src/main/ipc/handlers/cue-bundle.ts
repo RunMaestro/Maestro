@@ -20,17 +20,26 @@ import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { SessionsData } from '../../stores/types';
 import type { SessionInfo } from '../../../shared/types';
 import type { CueBundleAgentChange } from '../../../shared/cue-bundle-types';
-import {
-	exportBundleFromApp,
-	importBundleIntoApp,
-	inspectBundle,
-	type CueBundleAppContext,
-	type CueBundleExportOutcome,
-	type CueBundleExportRequest,
-	type CueBundleImportOutcome,
-	type CueBundleImportRequest,
-	type CueBundleInspectOutcome,
+import type {
+	CueBundleAppContext,
+	CueBundleExportOutcome,
+	CueBundleExportRequest,
+	CueBundleImportOutcome,
+	CueBundleImportRequest,
+	CueBundleInspectOutcome,
 } from '../../cue-bundle-service';
+
+type CueBundleServiceModule = typeof import('../../cue-bundle-service');
+let cueBundleServicePromise: Promise<CueBundleServiceModule> | null = null;
+function loadCueBundleService(): Promise<CueBundleServiceModule> {
+	if (!cueBundleServicePromise) {
+		cueBundleServicePromise = import('../../cue-bundle-service').catch((err) => {
+			cueBundleServicePromise = null;
+			throw err;
+		});
+	}
+	return cueBundleServicePromise;
+}
 
 const LOG_CONTEXT = '[CueBundle]';
 
@@ -105,7 +114,7 @@ export function registerCueBundleHandlers(deps: CueBundleHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('export'),
 			async (request: CueBundleExportRequest): Promise<CueBundleExportOutcome> =>
-				exportBundleFromApp(ctx, request)
+				(await loadCueBundleService()).exportBundleFromApp(ctx, request)
 		)
 	);
 
@@ -128,7 +137,7 @@ export function registerCueBundleHandlers(deps: CueBundleHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('inspect'),
 			async (args: { bundlePath: string }): Promise<CueBundleInspectOutcome> =>
-				inspectBundle(args.bundlePath, ctx.version)
+				(await loadCueBundleService()).inspectBundle(args.bundlePath, ctx.version)
 		)
 	);
 
@@ -137,7 +146,7 @@ export function registerCueBundleHandlers(deps: CueBundleHandlerDependencies): v
 		withIpcErrorLogging(
 			handlerOpts('import'),
 			async (request: CueBundleImportRequest): Promise<CueBundleImportOutcome> =>
-				importBundleIntoApp(ctx, request)
+				(await loadCueBundleService()).importBundleIntoApp(ctx, request)
 		)
 	);
 }

@@ -7,7 +7,9 @@
  * list_desktop_sessions, get_session_history.
  */
 
+import { createHash } from 'node:crypto';
 import { AGENT_IDS } from '../../../../shared/agentIds';
+import { canonicalJson } from '../../../../shared/canonicalJson';
 import { isCurrentTurnCursor, type CurrentTurnCursor } from '../../../../shared/currentTurn';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { importInputFromMessage } from '../../../../shared/maestro-lib/runtime/server-requests';
@@ -32,7 +34,15 @@ import type {
  */
 const VALID_AGENT_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !== 'terminal'));
 
-export function handleGetSessions(ctx: MessageHandlerContext, client: WebClient): void {
+function computeSessionsVersion(sessions: unknown): string {
+	return createHash('sha256').update(canonicalJson(sessions)).digest('base64url').slice(0, 16);
+}
+
+export function handleGetSessions(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message?: WebClientMessage
+): void {
 	if (
 		ctx.callbacks.getSessions &&
 		ctx.callbacks.getLiveSessionInfo &&
@@ -42,7 +52,23 @@ export function handleGetSessions(ctx: MessageHandlerContext, client: WebClient)
 		const sessionsWithLiveInfo = allSessions.map((s) =>
 			enrichSessionWithLiveInfo(s, ctx.callbacks.getLiveSessionInfo, ctx.callbacks.isSessionLive)
 		);
-		ctx.send(client, { type: 'sessions_list', sessions: sessionsWithLiveInfo });
+		const version = computeSessionsVersion(sessionsWithLiveInfo);
+		const requestId = message?.requestId;
+		if (typeof message?.ifNoneMatchVersion === 'string' && message.ifNoneMatchVersion === version) {
+			ctx.send(client, {
+				type: 'sessions_list',
+				unchanged: true,
+				version,
+				...(requestId !== undefined ? { requestId } : {}),
+			});
+			return;
+		}
+		ctx.send(client, {
+			type: 'sessions_list',
+			sessions: sessionsWithLiveInfo,
+			version,
+			...(requestId !== undefined ? { requestId } : {}),
+		});
 	}
 }
 
@@ -653,7 +679,7 @@ export function handleGetSessionHistory(
 }
 
 export const SESSIONS_HANDLERS: Record<string, MessageHandlerFn> = {
-	get_sessions: (ctx, client) => handleGetSessions(ctx, client),
+	get_sessions: (ctx, client, message) => handleGetSessions(ctx, client, message),
 	create_session: handleCreateSession,
 	import_agent: handleImportAgent,
 	create_worktree_session: handleCreateWorktreeSession,

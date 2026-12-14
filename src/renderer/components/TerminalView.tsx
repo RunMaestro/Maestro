@@ -168,6 +168,10 @@ export const TerminalView = memo(
 		// its `process:data` listener. PTY spawn waits for this so early prompt/output
 		// bytes are never emitted before XTerminal is listening.
 		const readyTerminalSessionIdsRef = useRef<Set<string>>(new Set());
+		// Terminal session IDs whose XTerminal has been allowed to mount at least
+		// once. Only the initial mount is deferred while hidden; once mounted, a tab
+		// stays mounted until closed so switching away mid-startup never loses PTY output.
+		const mountedTabIdsRef = useRef<Set<string>>(new Set());
 		const [readyTerminalCount, setReadyTerminalCount] = useState(0);
 		const handleTerminalReady = useCallback((terminalSessionId: string) => {
 			if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
@@ -175,8 +179,8 @@ export const TerminalView = memo(
 				setReadyTerminalCount((c) => c + 1);
 			}
 		}, []);
-		// Prune closed terminal tab IDs so readyTerminalSessionIdsRef does not grow
-		// unbounded across long sessions with many opened/closed terminal tabs.
+		// Prune closed terminal tab IDs so refs do not grow unbounded across long
+		// sessions with many opened/closed terminal tabs.
 		useEffect(() => {
 			const liveIds = new Set(
 				(session.terminalTabs ?? []).map((tab) => getTerminalSessionId(session.id, tab.id))
@@ -184,6 +188,11 @@ export const TerminalView = memo(
 			for (const id of readyTerminalSessionIdsRef.current) {
 				if (!liveIds.has(id)) {
 					readyTerminalSessionIdsRef.current.delete(id);
+				}
+			}
+			for (const id of mountedTabIdsRef.current) {
+				if (!liveIds.has(id)) {
+					mountedTabIdsRef.current.delete(id);
 				}
 			}
 		}, [session.id, session.terminalTabs]);
@@ -403,15 +412,21 @@ export const TerminalView = memo(
 		}, []);
 
 		useEffect(() => {
-			// On web-desktop, do not eagerly spawn host PTYs while the terminal panel is
-			// hidden (e.g. browsing AI threads on a phone); spawn on demand when shown.
-			if (isWebDesktop() && (isVisible === false || !isBridgeTransportReady())) return;
+			// Wait for the web-desktop bridge transport before spawning host PTYs.
+			if (isWebDesktop() && !isBridgeTransportReady()) return;
 			const terminalTabs = session.terminalTabs || [];
 			for (const tab of terminalTabs) {
 				if (tab.ptyInitialized || tab.pid !== 0 || tab.state === 'exited') continue;
+				const isTiledPane = paneRects?.has(tab.id) === true;
+				// Defer spawning hidden non-tiled PTYs while the terminal panel is not
+				// visible (e.g. AI-mode cold boot on desktop or web-desktop) unless the
+				// tab carries a persistent startupCommand on desktop.
+				if (isVisible === false && !isTiledPane && (isWebDesktop() || !tab.startupCommand)) {
+					continue;
+				}
 				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
 				if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) continue;
-				const onScreen = tab.id === activeTab?.id || paneRects?.has(tab.id) === true;
+				const onScreen = tab.id === activeTab?.id || isTiledPane;
 				if (onScreen || tab.startupCommand) {
 					spawnPtyForTab(tab);
 				}
@@ -646,6 +661,16 @@ export const TerminalView = memo(
 						// filling the panel - original keep-alive behavior.
 						const isActive = paneRects ? paneRect != null : tab.id === session.activeTerminalTabId;
 						const positioned = paneRect != null;
+						const shouldDeferInitialMount =
+							!mountedTabIdsRef.current.has(terminalSessionId) &&
+							isVisible === false &&
+							!tab.ptyInitialized &&
+							tab.pid === 0 &&
+							!tab.startupCommand &&
+							!paneRects?.has(tab.id);
+						if (!shouldDeferInitialMount) {
+							mountedTabIdsRef.current.add(terminalSessionId);
+						}
 
 						return (
 							<div
@@ -701,12 +726,7 @@ export const TerminalView = memo(
 										</div>
 									)}
 								>
-									{!(
-										isWebDesktop() &&
-										isVisible === false &&
-										!tab.ptyInitialized &&
-										!tab.startupCommand
-									) && (
+									{!shouldDeferInitialMount && (
 										<XTerminal
 											onReady={handleTerminalReady}
 											onCopySelection={onCopySelection}

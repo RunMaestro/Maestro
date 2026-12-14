@@ -282,6 +282,7 @@ describe('gitUtils', () => {
 			expect(isImageFile('icon.svg')).toBe(true);
 			expect(isImageFile('icon.ico')).toBe(true);
 			expect(isImageFile('image.webp')).toBe(true);
+			expect(isImageFile('image.avif')).toBe(true);
 			expect(isImageFile('image.bmp')).toBe(true);
 		});
 

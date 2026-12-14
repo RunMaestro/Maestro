@@ -1608,5 +1608,39 @@ describe('PeerMirrorService', () => {
 			expect(() => h.service.hostClient('a')).toThrow(/Not connected to peer "a".*Nothing moved/);
 			expect(() => h.service.hostClient('ghost')).toThrow(/not a mirrored Federation peer/);
 		});
+
+		it('uses single-RPC turns.queue.listAll when available and falls back to per-agent list on error', async () => {
+			const a = fakeHost('a');
+			const listAll = vi.fn(async () => ({
+				ok: true as const,
+				value: {
+					'a-a1': [
+						{
+							itemId: 'q1',
+							tabId: 't1',
+							queuedAt: 10,
+							kind: 'message' as const,
+							text: 'single rpc',
+							paused: false,
+						},
+					],
+				},
+			}));
+			(a.client.turns.queue as any).listAll = listAll;
+			const h = harness([remoteOf('a')], { a });
+			h.service.start();
+			await settle();
+			expect(listAll).toHaveBeenCalledTimes(1);
+			expect(a.queueList).not.toHaveBeenCalled();
+			expect(h.service.snapshot().peers[0].queues['a-a1']).toHaveLength(1);
+
+			// If listAll fails on a subsequent reload, refreshQueues falls back cleanly to per-agent list().
+			listAll.mockResolvedValueOnce({
+				ok: false as const,
+				error: { code: 'unsupported' as const, message: 'old host', method: 'turns.queue.listAll' },
+			} as any);
+			await h.service.reconnect('a');
+			expect(a.queueList).toHaveBeenCalledWith('a-a1');
+		});
 	});
 });

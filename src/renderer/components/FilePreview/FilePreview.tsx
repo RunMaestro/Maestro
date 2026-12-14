@@ -41,9 +41,7 @@ import { useLayerStack } from '../../contexts/LayerStackContext';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useClickOutside } from '../../hooks/ui/useClickOutside';
 import { Modal, ModalFooter } from '../ui/Modal';
-import { MermaidRenderer } from '../MermaidRenderer';
-import { CsvTableRenderer } from '../CsvTableRenderer';
-import { JsonlViewer, SYNTAX_EXAMPLES } from '../JsonlViewer';
+import { SYNTAX_EXAMPLES } from './JsonlViewer/syntaxExamples';
 import { countTokens } from '../../utils/tokenCounter';
 import { remarkFileLinks, buildFileTreeIndices } from '../../utils/remarkFileLinks';
 import { getHomeDir, getHomeDirAsync } from '../../utils/homeDir';
@@ -72,8 +70,8 @@ import { openFileUrl } from '../../utils/openFileUrl';
 import { isImageFile } from '../../../shared/gitUtils';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
 import { isSqlitePreviewMarker } from '../../../shared/sqlite/preview';
-import { ParquetViewer, type ParquetViewerHandle } from '../ParquetViewer';
-import { SqliteViewer, type SqliteViewerHandle } from '../SqliteViewer';
+import type { ParquetViewerHandle } from '../ParquetViewer';
+import type { SqliteViewerHandle } from '../SqliteViewer';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
 import type { Theme } from '../../types';
 import type { FilePreviewProps, FilePreviewHandle, FileStats, TocEntry } from './types';
@@ -114,10 +112,9 @@ import { FontScaleControl } from '../ui/FontScaleControl';
 import { useFontScale } from '../../hooks/ui/useFontScale';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isTextInputTarget } from '../../utils/messageScrollNavigation';
-import { MarkdownEditor } from './markdownEditor';
 import type { MarkdownEditorHandle } from './markdownEditor';
 import type { EditorSelectionDetails } from './markdownEditor/types';
-import { CODE_COMPLETION_MAX_CHARS } from './markdownEditor/codeEditing';
+import { CODE_COMPLETION_MAX_CHARS } from './markdownEditor/constants';
 import {
 	TerminalSelectionContextMenu,
 	type TerminalSelectionContextMenuState,
@@ -177,6 +174,26 @@ const GiantPreview = lazy(() => import('./giantPreview'));
 // Refractor grammars). Opening Markdown/JSONL/CSV/images never parses it.
 const CodeSyntaxPreview = lazy(() =>
 	import('./CodeSyntaxPreview').then((m) => ({ default: m.CodeSyntaxPreview }))
+);
+
+// Lazy-loaded specialized viewers and CodeMirror 6 editor. Opening a plain
+// markdown/code preview never pays for CM6 (~500 KB), Parquet/SQLite grids,
+// CSV/JSONL viewers, or Mermaid.
+const MarkdownEditor = lazy(() =>
+	import('./markdownEditor').then((m) => ({ default: m.MarkdownEditor }))
+);
+const ParquetViewer = lazy(() =>
+	import('../ParquetViewer').then((m) => ({ default: m.ParquetViewer }))
+);
+const SqliteViewer = lazy(() =>
+	import('../SqliteViewer').then((m) => ({ default: m.SqliteViewer }))
+);
+const CsvTableRenderer = lazy(() =>
+	import('../CsvTableRenderer').then((m) => ({ default: m.CsvTableRenderer }))
+);
+const JsonlViewer = lazy(() => import('../JsonlViewer').then((m) => ({ default: m.JsonlViewer })));
+const MermaidRenderer = lazy(() =>
+	import('../MermaidRenderer').then((m) => ({ default: m.MermaidRenderer }))
 );
 
 type DataviewSurfaceModule = typeof import('../Markdown/components/dataviewSurface');
@@ -461,10 +478,19 @@ export const FilePreview = React.memo(
 		const codeContainerRef = useRef<HTMLDivElement>(null);
 		const contentRef = useRef<HTMLDivElement>(null);
 		const containerRef = useRef<HTMLDivElement>(null);
-		// Imperative handle for the CodeMirror-based markdown/text edit editor.
+		// Imperative handle for the lazy-loaded CodeMirror markdown/text edit editor.
 		// Replaces the raw <textarea> ref the previous implementation passed
 		// around - see ./markdownEditor for the surface this exposes.
+		// `editorMountCount` ticks when the lazy editor attaches so pending focus
+		// and scrollToLine effects run reliably on first edit too.
 		const editorRef = useRef<MarkdownEditorHandle>(null);
+		const [editorMountCount, setEditorMountCount] = useState(0);
+		const handleEditorRef = useCallback((handle: MarkdownEditorHandle | null) => {
+			(editorRef as React.MutableRefObject<MarkdownEditorHandle | null>).current = handle;
+			if (handle) {
+				setEditorMountCount((c) => c + 1);
+			}
+		}, []);
 		const markdownContainerRef = useRef<HTMLDivElement>(null);
 		const layerIdRef = useRef<string>();
 		const cancelButtonRef = useRef<HTMLButtonElement>(null);
@@ -630,6 +656,7 @@ export const FilePreview = React.memo(
 			setMarkdownEditMode,
 			onPendingScrollToLineConsumed,
 			file,
+			editorMountCount,
 		]);
 
 		const { registerLayer, unregisterLayer, updateLayerHandler } = useLayerStack();
@@ -716,6 +743,7 @@ export const FilePreview = React.memo(
 			editMode: markdownEditMode,
 			setEditMode: setMarkdownEditMode,
 			editorRef,
+			editorMountCount,
 		});
 		const closeReviewEditor = review.closeEditor;
 
@@ -920,6 +948,7 @@ export const FilePreview = React.memo(
 			markdownContainerRef,
 			contentRef,
 			editorRef,
+			editorMountCount,
 			isMarkdown,
 			isReadableText,
 			isImage,
@@ -1289,7 +1318,9 @@ export const FilePreview = React.memo(
 		const markdownComponents = useMemo(() => {
 			const baseRenderers = {
 				mermaid: ({ code, theme: t }: { code: string; theme: Theme }) => (
-					<MermaidRenderer chart={code} theme={t} />
+					<Suspense fallback={null}>
+						<MermaidRenderer chart={code} theme={t} />
+					</Suspense>
 				),
 			};
 			const components = createMarkdownComponents({
@@ -1585,12 +1616,29 @@ export const FilePreview = React.memo(
 		}, [file?.path]);
 
 		const prevMarkdownEditModeRef = useRef(markdownEditMode);
+		const pendingEditEntrySyncRef = useRef(false);
 		useEffect(() => {
 			const wasEditMode = prevMarkdownEditModeRef.current;
 			prevMarkdownEditModeRef.current = markdownEditMode;
-			if (markdownEditMode === wasEditMode) return;
 
-			if (markdownEditMode && editorRef.current) {
+			if (markdownEditMode && !wasEditMode) {
+				pendingEditEntrySyncRef.current = true;
+			} else if (!markdownEditMode && wasEditMode) {
+				pendingEditEntrySyncRef.current = false;
+				if (containerRef.current) {
+					// Exiting edit mode - the editor has already unmounted, so use the
+					// scroll-tracked top line to re-anchor the preview.
+					const line = editorTopLineRef.current;
+					requestAnimationFrame(() => {
+						scrollPreviewToLine(line);
+					});
+					containerRef.current.focus();
+				}
+				return;
+			}
+
+			if (markdownEditMode && pendingEditEntrySyncRef.current && editorRef.current) {
+				pendingEditEntrySyncRef.current = false;
 				// Entering edit mode - focus the editor and land it on the line that
 				// was at the top of the preview (so the view doesn't jump).
 				const canSyncLine = previewSyncSource() !== null;
@@ -1618,16 +1666,8 @@ export const FilePreview = React.memo(
 				setTimeout(() => {
 					if (!review.isEditingRef.current) editorRef.current?.focus();
 				}, 0);
-			} else if (!markdownEditMode && wasEditMode && containerRef.current) {
-				// Exiting edit mode - the editor has already unmounted, so use the
-				// scroll-tracked top line to re-anchor the preview.
-				const line = editorTopLineRef.current;
-				requestAnimationFrame(() => {
-					scrollPreviewToLine(line);
-				});
-				containerRef.current.focus();
 			}
-		}, [markdownEditMode]);
+		}, [markdownEditMode, editorMountCount]);
 
 		// Save handler
 		const handleSave = useCallback(async () => {
@@ -2811,18 +2851,35 @@ export const FilePreview = React.memo(
 						// to render it as text would show a URL where a table
 						// belongs. The viewer reads the real file over the
 						// `parquet:*` IPC surface using the path.
-						<ParquetViewer
-							ref={parquetRef}
-							filePath={file.path}
-							fileName={file.name}
-							sshRemoteId={sshRemoteId}
-							theme={theme}
-						/>
+						<Suspense
+							fallback={
+								<FilePreviewLoaderFallback theme={theme} label="Loading Parquet viewer..." />
+							}
+						>
+							<ParquetViewer
+								ref={parquetRef}
+								filePath={file.path}
+								fileName={file.name}
+								sshRemoteId={sshRemoteId}
+								theme={theme}
+							/>
+						</Suspense>
 					) : isSqlite ? (
 						// Ahead of the text branches for the same reason as parquet.
 						// `fs:readFile` only hands back a SQLite marker for a local
 						// file, so there is no SSH remote to pass.
-						<SqliteViewer ref={sqliteRef} filePath={file.path} fileName={file.name} theme={theme} />
+						<Suspense
+							fallback={
+								<FilePreviewLoaderFallback theme={theme} label="Loading SQLite viewer..." />
+							}
+						>
+							<SqliteViewer
+								ref={sqliteRef}
+								filePath={file.path}
+								fileName={file.name}
+								theme={theme}
+							/>
+						</Suspense>
 					) : isBinary ? (
 						<div className="flex flex-col items-center justify-center h-full gap-4">
 							<FileCode className="w-16 h-16" style={{ color: theme.colors.textDim }} />
@@ -2861,72 +2918,78 @@ export const FilePreview = React.memo(
 						// Edit mode - CodeMirror 6 editor for any text file.
 						// Key on editOwnerKey (session + SSH remote + file path) so switching
 						// files or sessions remounts the editor and isolates undo history.
-						<MarkdownEditor
-							key={editOwnerKey}
-							ref={editorRef}
-							value={editContent}
-							onChange={setEditContent}
-							language={language}
-							theme={theme}
-							spellCheck={spellCheckEnabled}
-							wrap={fileEditWordWrap}
-							showLineNumbers={fileEditShowLineNumbers}
-							fontScale={fontScale}
-							fontFamily={editorFontFamily}
-							baseFontPx={editorTypography.fontSize}
-							codeEditing
-							completion={editorCompletion}
-							vimMode={fileEditVimMode}
-							onShortcutUsed={onShortcutUsed}
-							onSelectionContextMenu={handleEditorSelectionContextMenu}
-							onLineNumberContextMenu={(lineNumber, event) => {
-								setLineCtxMenu({
-									lineNumber,
-									x: event.clientX,
-									y: event.clientY,
-								});
-							}}
-							onLineContextMenu={
-								review.enabled
-									? (lineNumber, event) =>
-											setLineCtxMenu({ lineNumber, x: event.clientX, y: event.clientY })
-									: undefined
-							}
-							commentSlots={review.commentSlots}
-							onCommentSlotElement={review.onCommentSlotElement}
-							onKeyDown={(e) => {
-								// CodeMirror's defaultKeymap already binds Cmd/Ctrl+ArrowUp/Down
-								// to doc start/end, PageUp/PageDown for paging, and the usual
-								// selection / word-jump shortcuts - no need to reimplement them
-								// against a textarea ref. We only intercept the app-level
-								// shortcuts (save, exit edit mode, toggle preview/edit).
-								//
-								// `e` here is a native KeyboardEvent forwarded by CodeMirror's
-								// dom handler. isShortcut only reads modifier/key fields that
-								// exist on both native and React events, so the cast is safe.
-								if (e.key === 's' && (e.metaKey || e.ctrlKey)) {
-									e.preventDefault();
-									e.stopPropagation();
-									handleSave();
-								} else if (e.key === 'Escape' && !isImeComposing(e) && !fileEditVimMode) {
-									// In Vim mode Escape belongs to Vim (back to normal mode);
-									// Cmd+E below still leaves the editor.
-									e.preventDefault();
-									e.stopPropagation();
-									setMarkdownEditMode(false);
-								} else if (isShortcut(e as unknown as React.KeyboardEvent, 'toggleMarkdownMode')) {
-									// Handle the toggle here too: while the CodeMirror
-									// contenteditable holds focus, relying on the keydown to
-									// bubble out to the container handler is unreliable, so the
-									// editor → preview direction would silently no-op until the
-									// user clicked elsewhere. Toggling directly keeps Cmd+E
-									// working both ways without a focus round-trip.
-									e.preventDefault();
-									e.stopPropagation();
-									setMarkdownEditMode(false);
+						<Suspense
+							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading editor..." />}
+						>
+							<MarkdownEditor
+								key={editOwnerKey}
+								ref={handleEditorRef}
+								value={editContent}
+								onChange={setEditContent}
+								language={language}
+								theme={theme}
+								spellCheck={spellCheckEnabled}
+								wrap={fileEditWordWrap}
+								showLineNumbers={fileEditShowLineNumbers}
+								fontScale={fontScale}
+								fontFamily={editorFontFamily}
+								baseFontPx={editorTypography.fontSize}
+								codeEditing
+								completion={editorCompletion}
+								vimMode={fileEditVimMode}
+								onShortcutUsed={onShortcutUsed}
+								onSelectionContextMenu={handleEditorSelectionContextMenu}
+								onLineNumberContextMenu={(lineNumber, event) => {
+									setLineCtxMenu({
+										lineNumber,
+										x: event.clientX,
+										y: event.clientY,
+									});
+								}}
+								onLineContextMenu={
+									review.enabled
+										? (lineNumber, event) =>
+												setLineCtxMenu({ lineNumber, x: event.clientX, y: event.clientY })
+										: undefined
 								}
-							}}
-						/>
+								commentSlots={review.commentSlots}
+								onCommentSlotElement={review.onCommentSlotElement}
+								onKeyDown={(e) => {
+									// CodeMirror's defaultKeymap already binds Cmd/Ctrl+ArrowUp/Down
+									// to doc start/end, PageUp/PageDown for paging, and the usual
+									// selection / word-jump shortcuts - no need to reimplement them
+									// against a textarea ref. We only intercept the app-level
+									// shortcuts (save, exit edit mode, toggle preview/edit).
+									//
+									// `e` here is a native KeyboardEvent forwarded by CodeMirror's
+									// dom handler. isShortcut only reads modifier/key fields that
+									// exist on both native and React events, so the cast is safe.
+									if (e.key === 's' && (e.metaKey || e.ctrlKey)) {
+										e.preventDefault();
+										e.stopPropagation();
+										handleSave();
+									} else if (e.key === 'Escape' && !isImeComposing(e) && !fileEditVimMode) {
+										// In Vim mode Escape belongs to Vim (back to normal mode);
+										// Cmd+E below still leaves the editor.
+										e.preventDefault();
+										e.stopPropagation();
+										setMarkdownEditMode(false);
+									} else if (
+										isShortcut(e as unknown as React.KeyboardEvent, 'toggleMarkdownMode')
+									) {
+										// Handle the toggle here too: while the CodeMirror
+										// contenteditable holds focus, relying on the keydown to
+										// bubble out to the container handler is unreliable, so the
+										// editor -> preview direction would silently no-op until the
+										// user clicked elsewhere. Toggling directly keeps Cmd+E
+										// working both ways without a focus round-trip.
+										e.preventDefault();
+										e.stopPropagation();
+										setMarkdownEditMode(false);
+									}
+								}}
+							/>
+						</Suspense>
 					) : isHtml && htmlRenderMode && !markdownEditMode ? (
 						// Rendered HTML preview. Feeds file.content into an iframe via
 						// srcDoc so local and SSH-remote files work the same way - the
@@ -2952,26 +3015,38 @@ export const FilePreview = React.memo(
 						// DOMPurify-sanitized renderer that draws ```mermaid``` blocks
 						// inside markdown. Cmd+E toggles to source editing.
 						<div className="p-4">
-							<MermaidRenderer chart={file.content} theme={theme} />
+							<Suspense
+								fallback={<FilePreviewLoaderFallback theme={theme} label="Loading diagram..." />}
+							>
+								<MermaidRenderer chart={file.content} theme={theme} />
+							</Suspense>
 						</div>
 					) : isCsv && !markdownEditMode ? (
-						<CsvTableRenderer
-							content={file.content}
-							theme={theme}
-							delimiter={csvDelimiter}
-							searchQuery={searchQuery}
-							onMatchCount={setMatchCount}
-						/>
+						<Suspense
+							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading table..." />}
+						>
+							<CsvTableRenderer
+								content={file.content}
+								theme={theme}
+								delimiter={csvDelimiter}
+								searchQuery={searchQuery}
+								onMatchCount={setMatchCount}
+							/>
+						</Suspense>
 					) : (isJsonl || (isJson && searchMode === 'jq')) && !markdownEditMode ? (
-						<JsonlViewer
-							content={file.content}
-							theme={theme}
-							parseMode={isJson ? 'json' : 'jsonl'}
-							searchQuery={searchMode === 'text' ? searchQuery : undefined}
-							jqFilter={searchMode === 'jq' ? searchQuery : undefined}
-							onMatchCount={searchMode === 'text' ? setMatchCount : undefined}
-							onJqError={setJqError}
-						/>
+						<Suspense
+							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading JSON viewer..." />}
+						>
+							<JsonlViewer
+								content={file.content}
+								theme={theme}
+								parseMode={isJson ? 'json' : 'jsonl'}
+								searchQuery={searchMode === 'text' ? searchQuery : undefined}
+								jqFilter={searchMode === 'jq' ? searchQuery : undefined}
+								onMatchCount={searchMode === 'text' ? setMatchCount : undefined}
+								onJqError={setJqError}
+							/>
+						</Suspense>
 					) : previewTier === 'giant' && !markdownEditMode && !isImage && !isBinary ? (
 						<Suspense
 							fallback={<FilePreviewLoaderFallback theme={theme} label="Loading giant preview…" />}

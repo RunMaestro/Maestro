@@ -1166,6 +1166,8 @@ export interface FilePreviewTab {
 	sshRemoteId?: string; // SSH remote ID for re-fetching content if needed
 	isLoading?: boolean; // True while content is being loaded (for SSH remote files)
 	loadRequestId?: string; // While isLoading, the in-flight fs:readFile requestId - cancelled if the tab is closed mid-load
+	contentEvicted?: boolean; // True when clean inactive tab content was dehydrated LRU and must re-read from disk when shown
+	loadError?: string; // Retryable error message when reading/rehydrating file content from disk failed
 	// Navigation history for breadcrumb navigation (per-tab)
 	navigationHistory?: FilePreviewHistoryEntry[]; // Stack of visited files
 	navigationIndex?: number; // Current position in history (-1 or undefined = at end)

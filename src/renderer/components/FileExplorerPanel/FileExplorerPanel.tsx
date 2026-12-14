@@ -32,6 +32,7 @@ import { dragHasOsFiles } from '../../utils/osFileDrop';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
 import { isBrowsingAdditionalDirectory, resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
 
+import type { Session } from '../../types';
 import type { FileExplorerPanelProps } from './types';
 import { isMediaFile } from '../../../shared/mediaTypes';
 import { FILE_TREE_SINGLE_MIME, FILE_TREE_MULTI_MIME } from './types';
@@ -205,6 +206,39 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// sessionSshRemoteConfig (set before spawn). Ensures file ops work for both
 	// AI and terminal-only SSH sessions.
 	const sshRemoteId = session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+
+	// Narrow memoized session slice for FileTreeRow so unrelated session updates
+	// (state, autoRun, changedFiles, stats, other tabs) keep the same reference
+	// and preserve FileTreeRow's React.memo.
+	const activeFileTabPath = session.activeFileTabId
+		? session.filePreviewTabs?.find((t) => t.id === session.activeFileTabId)?.path
+		: undefined;
+	const fileTreeRowSession = useMemo(
+		() =>
+			({
+				id: session.id,
+				cwd: session.cwd,
+				projectRoot: session.projectRoot,
+				fileTreeRoot: session.fileTreeRoot,
+				additionalDirectories: session.additionalDirectories,
+				fileExplorerExpanded: session.fileExplorerExpanded,
+				activeFileTabId: session.activeFileTabId,
+				filePreviewTabs:
+					session.activeFileTabId && activeFileTabPath !== undefined
+						? [{ id: session.activeFileTabId, path: activeFileTabPath }]
+						: undefined,
+			}) as Session,
+		[
+			session.id,
+			session.cwd,
+			session.projectRoot,
+			session.fileTreeRoot,
+			session.additionalDirectories,
+			session.fileExplorerExpanded,
+			session.activeFileTabId,
+			activeFileTabPath,
+		]
+	);
 
 	// Current auto-refresh interval (180s default for unmigrated sessions), the same rule in every mode
 	const autoRefreshInterval = fileTreeAutoRefreshSeconds(session);
@@ -912,7 +946,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 											key={item.path}
 											item={item}
 											virtualRow={virtualRow}
-											session={session}
+											session={fileTreeRowSession}
 											theme={theme}
 											activeFocus={activeFocus}
 											activeRightTab={activeRightTab}

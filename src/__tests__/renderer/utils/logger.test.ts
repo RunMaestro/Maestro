@@ -14,6 +14,7 @@ vi.mock('../../../shared/serializeError', () => ({
 }));
 
 import { logger } from '../../../renderer/utils/logger';
+import { WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
 
 describe('RendererLogger minLevel caching', () => {
 	let logMock: ReturnType<typeof vi.fn>;
@@ -90,22 +91,112 @@ describe('RendererLogger minLevel caching', () => {
 		expect(logMock).toHaveBeenCalledWith('error', 'visible error', 'App', undefined);
 	});
 
-	it('keeps web-desktop pass-through without applying local minLevel filtering', async () => {
+	it('filters below-threshold logs on web-desktop too and reacts to live logger:levelChanged', async () => {
 		mockWebDesktop = true;
-		const getLogLevelMock = vi.fn().mockResolvedValue('error');
+		installLoggerBridge('warn');
+
+		logger.warn('boot warning', 'WebApp');
+		await Promise.resolve();
+		await Promise.resolve();
+
+		logMock.mockClear();
+		serializeSpy.mockClear();
+
+		// Debug and info calls must be suppressed locally before crossing WS
+		logger.debug('web debug', 'WebApp', { ok: true });
+		logger.info('web info', 'WebApp', { ok: true });
+		expect(serializeSpy).not.toHaveBeenCalled();
+		expect(logMock).not.toHaveBeenCalled();
+
+		// Live host log level change to debug immediately re-enables debug forwarding
+		levelChangeHandler?.('debug');
+		logger.debug('web debug enabled', 'WebApp', { ok: true });
+		expect(logMock).toHaveBeenCalledWith('debug', 'web debug enabled', 'WebApp', { ok: true });
+	});
+
+	it('re-fetches log level when web-desktop bridge transitions to connected and ignores stale replies superseded by logger:levelChanged', async () => {
+		mockWebDesktop = true;
+		let currentLevel = 'warn';
+		let resolvePendingRead: ((level: string) => void) | null = null;
+		const getLogLevel = vi.fn(() => {
+			if (resolvePendingRead === null) {
+				return Promise.resolve(currentLevel);
+			}
+			return new Promise<string>((resolve) => {
+				resolvePendingRead = resolve;
+			});
+		});
+
+		(window as any).__MAESTRO_BRIDGE_STATE__ = 'connected';
 		(window as any).maestro = {
 			...(window as any).maestro,
 			logger: {
 				log: logMock,
-				getLogLevel: getLogLevelMock,
-				onLogLevelChanged: vi.fn(() => () => {}),
+				getLogLevel,
+				onLogLevelChanged: vi.fn((cb: (level: string) => void) => {
+					levelChangeHandler = cb;
+					return () => {
+						levelChangeHandler = null;
+					};
+				}),
 			},
 		};
 
-		logger.debug('web debug', 'WebApp', { ok: true });
-		await Promise.resolve();
+		try {
+			// Initial sync fetches 'warn'.
+			logger.warn('initial warn', 'WebApp');
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(getLogLevel).toHaveBeenCalledTimes(1);
 
-		expect(getLogLevelMock).not.toHaveBeenCalled();
-		expect(logMock).toHaveBeenCalledWith('debug', 'web debug', 'WebApp', { ok: true });
+			logMock.mockClear();
+			logger.debug('suppressed at warn', 'WebApp');
+			expect(logMock).not.toHaveBeenCalled();
+
+			// Simulate host changing level to 'debug' while disconnected, followed by reconnect recovery -> connected.
+			currentLevel = 'debug';
+			(window as any).__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+			window.dispatchEvent(
+				new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state: 'reconnecting' } })
+			);
+			(window as any).__MAESTRO_BRIDGE_STATE__ = 'connected';
+			window.dispatchEvent(
+				new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state: 'connected' } })
+			);
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(getLogLevel).toHaveBeenCalledTimes(2);
+
+			logger.debug('re-enabled after reconnect', 'WebApp');
+			expect(logMock).toHaveBeenCalledWith(
+				'debug',
+				're-enabled after reconnect',
+				'WebApp',
+				undefined
+			);
+
+			// Now simulate a slow getLogLevel reply superseded by a newer live logger:levelChanged event.
+			logMock.mockClear();
+			resolvePendingRead = () => {};
+			window.dispatchEvent(
+				new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state: 'connected' } })
+			);
+			expect(getLogLevel).toHaveBeenCalledTimes(3);
+
+			// Live level change to 'error' arrives while getLogLevel is still in flight.
+			levelChangeHandler?.('error');
+			// Stale getLogLevel reply ('debug') settles afterward and must be ignored.
+			resolvePendingRead('debug');
+			await Promise.resolve();
+			await Promise.resolve();
+
+			logger.debug('must stay suppressed', 'WebApp');
+			logger.warn('must stay suppressed too', 'WebApp');
+			expect(logMock).not.toHaveBeenCalled();
+			logger.error('error passes', 'WebApp');
+			expect(logMock).toHaveBeenCalledWith('error', 'error passes', 'WebApp', undefined);
+		} finally {
+			delete (window as any).__MAESTRO_BRIDGE_STATE__;
+		}
 	});
 });

@@ -295,14 +295,18 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 					// Only save bounds when the window is in its normal state. While
 					// minimized, Windows reports bounds of (-32000, -32000), which would
 					// otherwise persist and make the window spawn off-screen next launch.
+					// Persist all fields in a single object write instead of 6 sequential writes.
+					const stateUpdate: Partial<WindowState> = {
+						isMaximized,
+						isFullScreen,
+					};
 					if (!isMaximized && !isFullScreen && !isMinimized) {
-						windowStateStore.set('x', savedBounds.x);
-						windowStateStore.set('y', savedBounds.y);
-						windowStateStore.set('width', savedBounds.width);
-						windowStateStore.set('height', savedBounds.height);
+						stateUpdate.x = savedBounds.x;
+						stateUpdate.y = savedBounds.y;
+						stateUpdate.width = savedBounds.width;
+						stateUpdate.height = savedBounds.height;
 					}
-					windowStateStore.set('isMaximized', isMaximized);
-					windowStateStore.set('isFullScreen', isFullScreen);
+					windowStateStore.set(stateUpdate);
 				} catch {
 					// Ignore ENFILE/ENOSPC errors during window close - non-critical
 				}
