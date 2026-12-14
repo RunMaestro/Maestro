@@ -2506,8 +2506,8 @@ html[data-gloss='max'] .chrome-raised-active {
 /* ============================================================================
    VIBE MODE
 
-   The four vibe themes (Pedurple, Dre Synth, Winamp, Maestro's
-   Choice) declare `mode: 'vibe'` in `src/shared/themes.ts`, which
+   The five vibe themes (Pedurple, Dre Synth, Winamp, Maestro's
+   Choice, Maestro Hall) declare `mode: 'vibe'` in `src/shared/themes.ts`, which
    `useThemeStyles` publishes as `<html data-theme-mode='vibe'>`. Until now the
    only mode-keyed CSS was the light-theme opt-out below, so a vibe theme
    rendered exactly like a plain dark one and the mode was a label with no

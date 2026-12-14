@@ -14,6 +14,12 @@
  * - 1-99: Search and autocomplete
  */
 export const MODAL_PRIORITIES = {
+	/**
+	 * The Curtains: a visual screen over everything, toasts and celebrations
+	 * included. Enter, Escape, a click, or the hotkey raises them.
+	 */
+	CURTAINS: 1200,
+
 	/** Standing ovation achievement overlay - celebration! */
 	STANDING_OVATION: 1100,
 

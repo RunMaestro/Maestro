@@ -229,6 +229,13 @@ export const APPEARANCE_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: 'right',
 		category: 'appearance',
 	},
+	curtainUpAtLaunch: {
+		description:
+			'Open the theatre curtains over the main window when Maestro starts. They hang closed while the app loads and open once it is ready, without delaying startup.',
+		type: 'boolean',
+		default: true,
+		category: 'appearance',
+	},
 	useNativeTitleBar: {
 		description: 'Use the OS-native title bar instead of the custom frameless title bar.',
 		type: 'boolean',
