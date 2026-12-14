@@ -369,7 +369,9 @@ function setupIpcHandlers(): void {
 		const packageType = isLinux() ? linuxPackageType() : '';
 		// A .deb/.rpm/pacman install runs the package manager through sudo or
 		// pkexec unless Maestro already runs as root.
-		const systemPackage = isLinux() && !appImage && process.getuid?.() !== 0;
+		const systemPackage = isLinux() && !appImage;
+		// Only a non-root install runs the package manager through sudo or pkexec.
+		const elevates = systemPackage && process.getuid?.() !== 0;
 		// The fields go in the message, not the data argument: the debug package's
 		// log sanitizer drops `data`, and a support trace is often the only place
 		// these values reach us (file logging is off by default).
@@ -378,7 +380,7 @@ function setupIpcHandlers(): void {
 		// Under no_new_privs no elevation helper can gain root, so the install
 		// cannot succeed (#2349). Say so before arming the quit, and keep the
 		// downloaded package where the person can install it by hand.
-		if (systemPackage && processHasNoNewPrivs()) {
+		if (elevates && processHasNoNewPrivs()) {
 			const error = describeLinuxInstallFailure(
 				'this process runs with the no_new_privs flag, which stops sudo and pkexec from getting administrator rights',
 				packageType,

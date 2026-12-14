@@ -327,6 +327,9 @@ describe('main/auto-updater', () => {
 			vi.stubEnv('APPIMAGE', '');
 			Object.defineProperty(process, 'resourcesPath', { value: RESOURCES, configurable: true });
 			fakeFiles.set(path.join(RESOURCES, 'package-type'), 'deb\n');
+			// Default to a runner that allows elevation, so these tests do not depend on the
+			// real sandbox. The no_new_privs refusal test overrides it.
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t0\n');
 			// process.getuid is undefined on Windows, so define it even when absent.
 			Object.defineProperty(process, 'getuid', {
 				value: vi.fn(() => 1000),
