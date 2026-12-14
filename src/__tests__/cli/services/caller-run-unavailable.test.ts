@@ -11,7 +11,11 @@ import {
 	CALLER_RUN_UNAVAILABLE_MESSAGE,
 	CallerRunUnavailableError,
 } from '../../../cli/services/caller-run-unavailable';
-import { exitIfCallerRunUnavailable, failFromError } from '../../../cli/services/session-command';
+import {
+	exitIfCallerRunUnavailable,
+	exitIfMaestroNotRunning,
+	failFromError,
+} from '../../../cli/services/session-command';
 import { ExitCode } from '../../../cli/exit-codes';
 
 class ExitSignal extends Error {
@@ -76,5 +80,35 @@ describe('caller-run-unavailable reporter', () => {
 		expect(exitSpy).not.toHaveBeenCalled();
 		expect(logSpy).not.toHaveBeenCalled();
 		expect(errorSpy).not.toHaveBeenCalled();
+	});
+
+	it('honors jsonExtra, indent, and stderrJson when called via exitIfMaestroNotRunning', () => {
+		expect(() =>
+			exitIfMaestroNotRunning(new CallerRunUnavailableError({ closeCode: 1008 }), {
+				json: true,
+				jsonExtra: { type: 'error' },
+				indent: 2,
+				stderrJson: true,
+			})
+		).toThrow(ExitSignal);
+		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(logSpy).not.toHaveBeenCalled();
+		expect(JSON.parse(errorSpy.mock.calls[0][0])).toEqual({
+			type: 'error',
+			success: false,
+			error: CALLER_RUN_UNAVAILABLE_MESSAGE,
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(errorSpy.mock.calls[1][0]).toBe(CALLER_RUN_UNAVAILABLE_HINT);
+	});
+
+	it('reports text mode and hint when called via exitIfMaestroNotRunning', () => {
+		expect(() => exitIfMaestroNotRunning(new CallerRunUnavailableError(), { json: false })).toThrow(
+			ExitSignal
+		);
+		expect(exitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
+		expect(logSpy).not.toHaveBeenCalled();
+		expect(errorSpy).toHaveBeenNthCalledWith(1, `Error: ${CALLER_RUN_UNAVAILABLE_MESSAGE}`);
+		expect(errorSpy).toHaveBeenNthCalledWith(2, CALLER_RUN_UNAVAILABLE_HINT);
 	});
 });
