@@ -2,7 +2,7 @@ import { WebSocket } from 'ws';
 
 export const WEB_CLIENT_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 export const WEB_CLIENT_CHUNK_SIZE = 65_536;
-export const WEB_CLIENT_CHUNK_WINDOW_BYTES = 256 * 1024;
+export const WEB_CLIENT_CHUNK_WINDOW_BYTES = 512 * 1024;
 export const CHUNK_ACK_TIMEOUT_MS = 45_000;
 const closing = new WeakSet<WebSocket>();
 const FRAGMENT_CHARACTERS = 256 * 1024;

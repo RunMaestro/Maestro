@@ -718,6 +718,51 @@ export function bridgeGuardViolation(channel: string, args: readonly unknown[]):
 }
 
 /**
+ * Fast synchronous pre-check: returns false when `channel` + `args` provably
+ * cannot trigger any Computer History toggle or protected-path rule (for
+ * example zero-arg or primitive-only bridge invokes like `sessions:getBootstrap`
+ * or `process:getActiveProcesses`), letting callers skip async suspension.
+ */
+export function bridgeGuardMayRequireCheck(channel: string, args: readonly unknown[]): boolean {
+	if (channel === 'settings:set' || channel === 'plugins:first-party-set-enabled') {
+		return true;
+	}
+	// Walk small argument trees synchronously so zero-string payloads like
+	// `sessions:getBootstrap({ lightweight: true })` skip async suspension and
+	// protected-path I/O completely. Any non-empty string, deep nesting, or
+	// large container falls through to the full async guard (preserving strictScan).
+	let visited = 0;
+	const stack: Array<{ value: unknown; depth: number }> = [];
+	for (let i = 0; i < args.length; i++) {
+		stack.push({ value: args[i], depth: 0 });
+	}
+	while (stack.length > 0) {
+		const { value, depth } = stack.pop()!;
+		if (value === null || value === undefined) continue;
+		const t = typeof value;
+		if (t === 'string') {
+			if ((value as string).length > 0) return true;
+			continue;
+		}
+		if (t !== 'object') continue;
+		if (depth >= 4 || ++visited > 32) return true;
+		if (Array.isArray(value)) {
+			if (value.length > 32) return true;
+			for (let i = 0; i < value.length; i++) {
+				stack.push({ value: value[i], depth: depth + 1 });
+			}
+			continue;
+		}
+		const keys = Object.keys(value as Record<string, unknown>);
+		if (keys.length > 32) return true;
+		for (let i = 0; i < keys.length; i++) {
+			stack.push({ value: (value as Record<string, unknown>)[keys[i]], depth: depth + 1 });
+		}
+	}
+	return false;
+}
+
+/**
  * Non-blocking async version of {@link bridgeGuardViolation} used by live
  * bridge invoke/send handlers so protected-path checks never block the event loop.
  */

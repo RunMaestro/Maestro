@@ -26,7 +26,7 @@ import {
 	type BrowserEffectActor,
 } from '../../enterprise/local-effects-policy';
 import { isDesktopOnlyChannel } from '../../ipc/desktop-only-channels';
-import { bridgeGuardViolationAsync } from './bridgePathGuard';
+import { bridgeGuardMayRequireCheck, bridgeGuardViolationAsync } from './bridgePathGuard';
 import {
 	isRemoteMethodAllowed,
 	isRemoteEventAllowed,
@@ -341,7 +341,7 @@ export async function handleBridgeInvoke<
 	// secret through generic handlers like `fs:readFile`, and no toggling the
 	// Computer History flag. maestro-cli (`client.cli`) is exempt. See
 	// bridgePathGuard.ts.
-	if (!client.cli) {
+	if (!client.cli && bridgeGuardMayRequireCheck(channel, args)) {
 		const violation = await bridgeGuardViolationAsync(channel, args);
 		if (violation) {
 			logger.warn(`Refused bridge call "${channel}" from ${client.id}: ${violation}`, LOG_CONTEXT);
@@ -517,7 +517,7 @@ export async function handleBridgeSend<
 		return;
 	}
 
-	if (!client.cli) {
+	if (!client.cli && bridgeGuardMayRequireCheck(channel, args)) {
 		const violation = await bridgeGuardViolationAsync(channel, args);
 		if (violation) {
 			logger.warn(
