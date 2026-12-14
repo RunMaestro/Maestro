@@ -38,6 +38,8 @@ import { setLiveDraft } from '../../utils/liveDraftStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { uploadPathlessFile } from '../../utils/osFileDrop';
+import { readBlobAsDataUrl } from '../../utils/imageData';
+import { isMediaStreamUrl } from '../../../shared/mediaTypes';
 import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useDebouncedValue } from '../utils';
 import { useInputSync } from './useInputSync';
@@ -1152,15 +1154,22 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 						const absolutePath = `${treeRoot}/${p}`;
 						void window.maestro.fs
 							.readFile(absolutePath, sshRemoteId)
-							.then((content) => {
-								if (typeof content !== 'string' || !content.startsWith('data:image/')) return;
+							.then(async (content) => {
+								if (typeof content !== 'string') return;
+								let dataUrl = content;
+								if (isMediaStreamUrl(content)) {
+									const response = await fetch(content);
+									if (!response.ok) return;
+									dataUrl = await readBlobAsDataUrl(await response.blob());
+								}
+								if (!dataUrl.startsWith('data:image/')) return;
 								setStagedImages((prev) => {
-									if (prev.includes(content)) {
+									if (prev.includes(dataUrl)) {
 										setSuccessFlashNotification('Duplicate image ignored');
 										setTimeout(() => setSuccessFlashNotification(null), 2000);
 										return prev;
 									}
-									return [...prev, content];
+									return [...prev, dataUrl];
 								});
 							})
 							.catch(() => {

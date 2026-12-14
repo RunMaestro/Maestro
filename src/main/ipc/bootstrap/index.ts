@@ -104,7 +104,6 @@ import {
 	setGetCustomShellPathCallback,
 } from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
-import { getPeerMirrorService, noteHostedAgentsChanged } from '../../federation';
 import { withHostedAgentsNote } from './sessions-persisted';
 import { resolveSessionWindow } from './session-window';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -114,6 +113,30 @@ export type { IpcBootstrapDependencies } from './types';
 
 type CueExecutorModule = typeof import('../../cue/cue-executor');
 type CueStatsQueryModule = typeof import('../../cue/stats/cue-stats-query');
+type FederationModule = typeof import('../../federation');
+
+let federationModule: FederationModule | null = null;
+function getLoadedFederationModule(): FederationModule | null {
+	if (!federationModule) {
+		// If the Federation module has not been loaded yet in this process, no
+		// peer mirror or hosted-agent watcher exists; skip loading it on hot
+		// session saves and group-chat mention lookups while Federation is off.
+		try {
+			const resolved = require.resolve('../../federation');
+			const cached = require.cache?.[resolved];
+			if (!cached) return null;
+			federationModule = cached.exports as FederationModule;
+		} catch {
+			return null;
+		}
+	}
+	return federationModule;
+}
+const getPeerMirrorService: FederationModule['getPeerMirrorService'] = () =>
+	getLoadedFederationModule()?.getPeerMirrorService() ?? null;
+const noteHostedAgentsChanged: FederationModule['noteHostedAgentsChanged'] = () => {
+	getLoadedFederationModule()?.noteHostedAgentsChanged();
+};
 
 let cueExecutorModule: CueExecutorModule | null = null;
 function getLoadedCueProcessList(): ReturnType<CueExecutorModule['getCueProcessList']> {

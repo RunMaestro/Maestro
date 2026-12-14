@@ -161,6 +161,35 @@ describe('src/main/index.ts static import boundary (lazy plugin & Cue startup)',
 		const cuePolicyRuntimeImports = collectStaticValueImportSpecifiers(cuePolicyRuntimePath);
 		expect(cuePolicyRuntimeImports).not.toContain('../cue-db');
 	});
+
+	it('keeps newly deferred handlers, utilities, startup services, and node-pty out of static imports', () => {
+		const mainDir = path.join(__dirname, '../../main');
+		expect(valueImports).not.toContain('./maestro-run');
+		expect(valueImports).not.toContain('./usage-refresh-scheduler');
+		expect(valueImports).not.toContain('./claude-tui-canary');
+		expect(valueImports).not.toContain('./harness-control/HarnessRulesService');
+
+		expect(
+			collectStaticValueImportSpecifiers(path.join(mainDir, 'ipc/bootstrap/index.ts'))
+		).not.toContain('../../federation');
+		expect(
+			collectStaticValueImportSpecifiers(path.join(mainDir, 'ipc/handlers/dataview.ts'))
+		).not.toContain('../../dataview/dataview-service');
+		expect(
+			collectStaticValueImportSpecifiers(path.join(mainDir, 'ipc/handlers/documentGraph.ts'))
+		).not.toContain('chokidar');
+		expect(
+			collectStaticValueImportSpecifiers(path.join(mainDir, 'utils/zip-archive.ts'))
+		).not.toContain('archiver');
+		expect(
+			collectStaticValueImportSpecifiers(path.join(mainDir, 'utils/zip-archive.ts'))
+		).not.toContain('fflate');
+		expect(
+			collectStaticValueImportSpecifiers(
+				path.join(mainDir, 'process-manager/spawners/PtySpawner.ts')
+			)
+		).not.toContain('node-pty');
+	});
 });
 
 describe('bootstrapPlugins lifecycle and shutdown safety', () => {

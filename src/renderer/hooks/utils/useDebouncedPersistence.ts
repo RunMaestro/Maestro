@@ -62,6 +62,7 @@ import {
 import {
 	buildSparseSessionDeltaPair,
 	hasRemotePersistedDiff,
+	isSparseRow,
 	mergeSessionPersistenceChanges,
 	samePersistedValue,
 } from '../../../shared/sessionPersistenceMerge';
@@ -763,18 +764,85 @@ export function useDebouncedPersistence(
 						typeof compactRemoteSessionPairForWire
 					>[1]
 				);
-				// Skip sessions whose host-persisted fields are identical to their observed baseline
-				// (for example when only client-local view fields or non-persisted runtime state changed).
-				if (
-					compacted.baseline &&
-					!startupBaselineNeedsFullFlushRef.current &&
-					!hasRemotePersistedDiff(compacted.incoming, compacted.baseline)
-				) {
-					continue;
-				}
-				wireUpdates.push(compacted.incoming as unknown as Session);
-				if (compacted.baseline) {
-					wireBaselines.push(compacted.baseline as unknown as Session);
+				if (compacted.baseline && !startupBaselineNeedsFullFlushRef.current) {
+					// Skip sessions whose host-persisted fields are identical to their observed baseline
+					// (for example when only client-local view fields or non-persisted runtime state changed).
+					if (!hasRemotePersistedDiff(compacted.incoming, compacted.baseline)) {
+						continue;
+					}
+					const sparse = buildSparseSessionDeltaPair(compacted.incoming, compacted.baseline);
+					if (!sparse) continue;
+					const update = sparse.update as unknown as Record<string, unknown>;
+					const baseline = sparse.baseline as unknown as Record<string, unknown>;
+					const deferred = session.deferredContent;
+					if (deferred) {
+						const emittedTabIdsWithLogs = new Set<string>();
+						const collectEmittedTabs = (tabs: unknown) => {
+							if (!Array.isArray(tabs)) return;
+							for (const tab of tabs) {
+								if (!tab || typeof tab !== 'object') continue;
+								const record = tab as Record<string, unknown>;
+								if (typeof record.id === 'string' && (!isSparseRow(record) || 'logs' in record)) {
+									emittedTabIdsWithLogs.add(record.id);
+								}
+							}
+						};
+						collectEmittedTabs(update.aiTabs);
+						if (Array.isArray(update.snoozedTabs)) {
+							for (const entry of update.snoozedTabs) {
+								if (!entry || typeof entry !== 'object') continue;
+								const rec = entry as Record<string, unknown>;
+								if (rec.type === 'ai' && rec.tab && typeof rec.tab === 'object') {
+									const tabRec = rec.tab as Record<string, unknown>;
+									if (typeof tabRec.id === 'string' && (!isSparseRow(rec) || 'logs' in tabRec)) {
+										emittedTabIdsWithLogs.add(tabRec.id);
+									}
+								} else if (rec.type === 'group' && Array.isArray(rec.members)) {
+									for (const member of rec.members) {
+										if (
+											member &&
+											typeof member === 'object' &&
+											(member as Record<string, unknown>).type === 'ai'
+										) {
+											const tabRec = (member as Record<string, unknown>).tab as
+												| Record<string, unknown>
+												| undefined;
+											if (tabRec && typeof tabRec.id === 'string' && 'logs' in tabRec) {
+												emittedTabIdsWithLogs.add(tabRec.id);
+											}
+										}
+									}
+								}
+							}
+						}
+						const neededTabIds = (deferred.tabIds ?? []).filter((id) =>
+							emittedTabIdsWithLogs.has(id)
+						);
+						const needsCommands =
+							deferred.commands === true &&
+							('aiLogs' in update ||
+								'aiLogs' in baseline ||
+								'shellLogs' in update ||
+								'shellLogs' in baseline ||
+								'agentCommands' in update ||
+								'agentCommands' in baseline ||
+								'aiCommandHistory' in update ||
+								'aiCommandHistory' in baseline);
+						if (neededTabIds.length > 0 || needsCommands) {
+							update.deferredContent = {
+								tabIds: neededTabIds,
+								...(needsCommands ? { commands: true as const } : {}),
+								...(deferred.ownerUnavailable ? { ownerUnavailable: true as const } : {}),
+							};
+						}
+					}
+					wireUpdates.push(update as unknown as Session);
+					wireBaselines.push(baseline as unknown as Session);
+				} else {
+					wireUpdates.push(compacted.incoming as unknown as Session);
+					if (compacted.baseline) {
+						wireBaselines.push(compacted.baseline as unknown as Session);
+					}
 				}
 			}
 			if (wireUpdates.length === 0 && tombstones.length === 0) {

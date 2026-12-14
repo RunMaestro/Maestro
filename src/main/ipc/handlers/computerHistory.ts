@@ -43,9 +43,24 @@ export interface ComputerHistoryRangeRequest {
 	untilMs?: number;
 }
 
+let serviceFactory: (() => ComputerHistoryService | null) | null = null;
+
+/**
+ * Register a lazy service factory so status, read, and clear IPC handlers can
+ * instantiate ComputerHistoryService on demand even when recording is off at boot.
+ */
+export function setComputerHistoryServiceFactory(
+	factory: (() => ComputerHistoryService | null) | null
+): void {
+	serviceFactory = factory;
+}
+
+const resolveService = (): ComputerHistoryService | null =>
+	getComputerHistoryService() ?? serviceFactory?.() ?? null;
+
 const requireService = (): ComputerHistoryService =>
 	requireDependency(
-		getComputerHistoryService,
+		resolveService,
 		'Computer History',
 		'Computer History is not available in this session'
 	);

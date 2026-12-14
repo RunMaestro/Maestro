@@ -425,7 +425,7 @@ describe('bounded WebSocket output', () => {
 		}
 	});
 
-	it('disables per-message compression on already-compressed JPEG frames', () => {
+	it('disables per-message compression on already-compressed image frames >= 1024 bytes using bounded prefix scan', () => {
 		const socket = Object.assign(new EventEmitter(), {
 			readyState: WebSocket.OPEN,
 			bufferedAmount: 0,
@@ -437,9 +437,47 @@ describe('bounded WebSocket output', () => {
 			type: 'bridge.response',
 			requestId: 1,
 			ok: true,
-			result: { dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+			result: { dataUrl: `data:image/jpeg;base64,${'A'.repeat(1200)}` },
 		});
 		expect(sendBounded(socket, jpegFrame)).toBe(true);
 		expect(socket.send).toHaveBeenCalledWith(jpegFrame, { compress: false });
+
+		vi.mocked(socket.send).mockClear();
+		const pngFrame = JSON.stringify({
+			type: 'bridge.response',
+			requestId: 2,
+			ok: true,
+			result: { dataUrl: `data:image/png;base64,${'B'.repeat(1200)}` },
+		});
+		expect(sendBounded(socket, pngFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(pngFrame, { compress: false });
+
+		// Small frames (< 1024 bytes) skip prefix sniffing altogether.
+		vi.mocked(socket.send).mockClear();
+		const tinyJpegFrame = JSON.stringify({
+			type: 'bridge.response',
+			requestId: 3,
+			ok: true,
+			result: { dataUrl: 'data:image/jpeg;base64,/9j/4AAQ' },
+		});
+		expect(sendBounded(socket, tinyJpegFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(tinyJpegFrame);
+
+		// Data URL buried past the 512-char prefix does not trigger full-string scan.
+		vi.mocked(socket.send).mockClear();
+		const buriedFrame = JSON.stringify({
+			type: 'bridge.event',
+			text: 'x'.repeat(800) + 'data:image/jpeg;base64,' + 'A'.repeat(600),
+		});
+		expect(sendBounded(socket, buriedFrame)).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(buriedFrame);
+
+		// Explicit compress option overrides prefix sniffing in both directions.
+		vi.mocked(socket.send).mockClear();
+		expect(sendBounded(socket, jpegFrame, undefined, { compress: true })).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(jpegFrame);
+		vi.mocked(socket.send).mockClear();
+		expect(sendBounded(socket, tinyJpegFrame, undefined, { compress: false })).toBe(true);
+		expect(socket.send).toHaveBeenCalledWith(tinyJpegFrame, { compress: false });
 	});
 });

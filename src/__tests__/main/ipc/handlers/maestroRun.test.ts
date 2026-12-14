@@ -20,12 +20,16 @@ vi.mock('../../../../main/maestro-run', () => ({
 	getMaestroRunService: () => h.service,
 }));
 
-import { registerMaestroRunHandlers } from '../../../../main/ipc/handlers/maestroRun';
+import {
+	registerMaestroRunHandlers,
+	setMaestroRunServiceFactory,
+} from '../../../../main/ipc/handlers/maestroRun';
 
 const ipc = createIpcMainHarness(ipcMain);
 
 beforeEach(() => {
 	ipc.clear();
+	setMaestroRunServiceFactory(null);
 	h.enabled = true;
 	h.service = {
 		status: vi.fn(() => ({ enabled: h.enabled })),
@@ -50,5 +54,62 @@ describe('maestroRun IPC', () => {
 		expect(h.service!.install).not.toHaveBeenCalled();
 		expect(h.service!.requestAccess).not.toHaveBeenCalled();
 		await expect(ipc.invoke('maestroRun:status')).resolves.toEqual({ enabled: false });
+	});
+
+	it('returns unsupported MaestroRunStatus on non-macOS without loading the service', async () => {
+		h.service = null;
+		const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+		const factory = vi.fn(() => null);
+		setMaestroRunServiceFactory(factory);
+		try {
+			const status = (await ipc.invoke('maestroRun:status')) as Record<string, unknown>;
+			expect(status).toMatchObject({
+				supported: false,
+				phase: 'unsupported',
+				installedVersion: null,
+				fullDiskAccess: 'unknown',
+				installing: false,
+				watchingForAccess: false,
+			});
+			const refreshed = (await ipc.invoke('maestroRun:refresh', { checkLatest: true })) as Record<
+				string,
+				unknown
+			>;
+			expect(refreshed).toMatchObject({
+				supported: false,
+				phase: 'unsupported',
+			});
+			expect(typeof refreshed.checkedAt).toBe('number');
+			expect((refreshed.checkedAt as number) > 0).toBe(true);
+		} finally {
+			platformSpy.mockRestore();
+		}
+	});
+
+	it('lazily constructs the service on macOS for status and refresh even when disabled', async () => {
+		h.service = null;
+		const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+		const lazyService = {
+			status: vi.fn(() => ({ supported: true, enabled: false, phase: 'not-installed' })),
+			refresh: vi.fn(async () => ({ supported: true, enabled: false, phase: 'not-installed' })),
+		};
+		const factory = vi.fn(() => lazyService as never);
+		setMaestroRunServiceFactory(factory);
+		try {
+			await expect(ipc.invoke('maestroRun:status')).resolves.toEqual({
+				supported: true,
+				enabled: false,
+				phase: 'not-installed',
+			});
+			await expect(ipc.invoke('maestroRun:refresh', { checkLatest: false })).resolves.toEqual({
+				supported: true,
+				enabled: false,
+				phase: 'not-installed',
+			});
+			expect(factory).toHaveBeenCalled();
+			expect(lazyService.refresh).toHaveBeenCalledWith({ checkLatest: false });
+		} finally {
+			platformSpy.mockRestore();
+		}
 	});
 });

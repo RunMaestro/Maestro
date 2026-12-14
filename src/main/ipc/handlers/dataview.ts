@@ -19,8 +19,9 @@
 
 import { ipcMain } from 'electron';
 import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
-import { getDataviewService } from '../../dataview/dataview-service';
 import { setDataviewJsServingCheck } from '../../dataview/guest-host';
+import { getSettingsStore } from '../../stores/getters';
+import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import type { SafeSendFn } from '../../utils/safe-send';
 import type {
 	DataviewInlineQueryRequest,
@@ -39,33 +40,89 @@ export interface DataviewHandlerDependencies {
 	safeSend: SafeSendFn;
 }
 
+type DataviewServiceModule = typeof import('../../dataview/dataview-service');
+type DataviewService = ReturnType<DataviewServiceModule['getDataviewService']>;
+
 const opts = createHandlerOpts(LOG_CONTEXT);
 
+let safeSendSink: SafeSendFn | null = null;
+let wiredService: DataviewService | null = null;
+let wiredServicePromise: Promise<DataviewService> | null = null;
+let listenersWiredForService: DataviewService | null = null;
+
+function wireServiceListenersOnce(instance: DataviewService): void {
+	if (!safeSendSink || listenersWiredForService === instance) return;
+	listenersWiredForService = instance;
+	// DV-7: every open index's changes, to every window and bridge client.
+	instance.onChange((event) => safeSendSink?.('dataview:changed', event));
+	// A trust edit is a settings write main made itself, which the settings file watcher ignores, so tell
+	// every window to reload settings: the open settings list and every `dataviewjs` block follow it.
+	instance.onTrustedRootsChange(() => safeSendSink?.('settings:externalChange'));
+}
+
+/**
+ * Shared lazy accessor for DataviewService used by both desktop IPC and CLI
+ * WebSocket handlers. Guarantees `onChange` and `onTrustedRootsChange`
+ * renderer notification listeners are installed once before either surface
+ * operates on the service.
+ */
+export function ensureDataviewService(): Promise<DataviewService> {
+	if (wiredService) {
+		wireServiceListenersOnce(wiredService);
+		return Promise.resolve(wiredService);
+	}
+	if (!wiredServicePromise) {
+		wiredServicePromise = import('../../dataview/dataview-service')
+			.then(({ getDataviewService }) => {
+				const instance = getDataviewService();
+				wiredService = instance;
+				wireServiceListenersOnce(instance);
+				return instance;
+			})
+			.catch((err) => {
+				wiredServicePromise = null;
+				throw err;
+			});
+	}
+	return wiredServicePromise;
+}
+
+/** Test-only reset for isolated unit tests that mock DataviewService per test. */
+export function __resetDataviewServiceAccessorForTests(): void {
+	safeSendSink = null;
+	wiredService = null;
+	wiredServicePromise = null;
+	listenersWiredForService = null;
+}
+
 export function registerDataviewHandlers(deps: DataviewHandlerDependencies): void {
-	const service = getDataviewService();
+	safeSendSink = deps.safeSend;
+	wiredService = null;
+	wiredServicePromise = null;
+	listenersWiredForService = null;
 
 	ipcMain.handle(
 		'dataview:query',
 		withIpcErrorLogging(opts('query'), async (request: DataviewQueryRequest) =>
-			service.query(request)
+			(await ensureDataviewService()).query(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:queryInline',
 		withIpcErrorLogging(opts('queryInline'), async (request: DataviewInlineQueryRequest) =>
-			service.queryInline(request)
+			(await ensureDataviewService()).queryInline(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:status',
 		withIpcErrorLogging(opts('status'), async (request?: DataviewStatusRequest) =>
-			service.indexStatus(request ?? {})
+			(await ensureDataviewService()).indexStatus(request ?? {})
 		)
 	);
 	ipcMain.handle(
 		'dataview:rebuild',
 		withIpcErrorLogging(opts('rebuild'), async (request: DataviewRebuildRequest) =>
-			service.rebuildIndex(request)
+			(await ensureDataviewService()).rebuildIndex(request)
 		)
 	);
 	// DataviewJS (D4): desktop only, so neither channel is on the web bridge's allowlist. The service
@@ -73,13 +130,13 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 	ipcMain.handle(
 		'dataview:jsSnapshot',
 		withIpcErrorLogging(opts('jsSnapshot'), async (request: DataviewJsSnapshotRequest) =>
-			service.jsSnapshot(request)
+			(await ensureDataviewService()).jsSnapshot(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:readInRoot',
 		withIpcErrorLogging(opts('readInRoot'), async (request: DataviewReadInRootRequest) =>
-			service.readInRoot(request)
+			(await ensureDataviewService()).readInRoot(request)
 		)
 	);
 
@@ -88,39 +145,46 @@ export function registerDataviewHandlers(deps: DataviewHandlerDependencies): voi
 	ipcMain.handle(
 		'dataview:jsRoot',
 		withIpcErrorLogging(opts('jsRoot'), async (request: DataviewJsRootRequest) =>
-			service.jsRoot(request)
+			(await ensureDataviewService()).jsRoot(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:jsRunOnce',
 		withIpcErrorLogging(opts('jsRunOnce'), async (request: DataviewJsRootRequest) =>
-			service.grantJsRunOnce(request)
+			(await ensureDataviewService()).grantJsRunOnce(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:trustedRoots',
-		withIpcErrorLogging(opts('trustedRoots'), async () => service.trustedRootList())
+		withIpcErrorLogging(opts('trustedRoots'), async () =>
+			(await ensureDataviewService()).trustedRootList()
+		)
 	);
 	ipcMain.handle(
 		'dataview:trust',
 		withIpcErrorLogging(opts('trust'), async (request: DataviewTrustRequest) =>
-			service.trustRoot(request)
+			(await ensureDataviewService()).trustRoot(request)
 		)
 	);
 	ipcMain.handle(
 		'dataview:untrust',
 		withIpcErrorLogging(opts('untrust'), async (request: DataviewTrustRequest) =>
-			service.untrustRoot(request)
+			(await ensureDataviewService()).untrustRoot(request)
 		)
 	);
 
 	// The guest host serves and attaches DataviewJS guests only while this says yes (default deny).
-	setDataviewJsServingCheck(() => service.jsServing());
-
-	// DV-7: every open index's changes, to every window and bridge client.
-	service.onChange((event) => deps.safeSend('dataview:changed', event));
-
-	// A trust edit is a settings write main made itself, which the settings file watcher ignores, so tell
-	// every window to reload settings: the open settings list and every `dataviewjs` block follow it.
-	service.onTrustedRootsChange(() => deps.safeSend('settings:externalChange'));
+	// Avoids loading or instantiating DataviewService on cold boot while still answering accurately.
+	setDataviewJsServingCheck(() => {
+		if (wiredService) return wiredService.jsServing();
+		try {
+			const settingsStore = getSettingsStore();
+			return (
+				isEncoreFeatureEnabled(settingsStore, 'dataview') &&
+				settingsStore.get('dataviewJsEnabled') === true
+			);
+		} catch {
+			return false;
+		}
+	});
 }

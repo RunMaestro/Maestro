@@ -1100,6 +1100,8 @@ export function useFileTreeManagement(
 			const abortSignal = beginAbortableLoad(sessionId);
 
 			let shallowTree: FileTreeNode[] | undefined;
+			let maestroTree: FileTreeNode[] | undefined;
+			let restPublished = false;
 			if (sshContext) {
 				loadFileTree(
 					treeRoot,
@@ -1112,11 +1114,15 @@ export function useFileTreeManagement(
 					abortSignal
 				)
 					.then((shallowResult) => {
-						if (isStale(sessionId, seq)) return;
+						if (isStale(sessionId, seq) || restPublished) return;
 						shallowTree = shallowResult.tree;
+						const nextTree =
+							maestroTree !== undefined
+								? spliceMaestroIntoTree(shallowResult.tree, maestroTree)
+								: shallowResult.tree;
 						patchIfStillAtRoot(
 							{
-								fileTree: shallowResult.tree,
+								fileTree: nextTree,
 								fileTreeError: undefined,
 								fileTreeRetryAt: undefined,
 							},
@@ -1137,6 +1143,12 @@ export function useFileTreeManagement(
 				onProgress,
 				onPhase: (phase, partial) => {
 					if (isStale(sessionId, seq)) return;
+					if (partial.maestro !== undefined) {
+						maestroTree = partial.maestro;
+					}
+					if (phase === 'rest') {
+						restPublished = true;
+					}
 					const merged = spliceMaestroIntoTree(partial.rest ?? shallowTree ?? [], partial.maestro);
 					patchIfStillAtRoot(
 						{
@@ -1146,7 +1158,7 @@ export function useFileTreeManagement(
 						},
 						(s) => Boolean(s.fileTreeLoading)
 					);
-					if (phase === 'maestro') signalInitialFileTreeReady();
+					if (phase === 'maestro' || phase === 'rest') signalInitialFileTreeReady();
 				},
 			});
 

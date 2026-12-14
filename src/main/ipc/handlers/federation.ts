@@ -15,27 +15,16 @@
  */
 
 import { app, ipcMain } from 'electron';
-import { hostStatusFromDesktop, type DesktopHostStatusAnswer } from '../../federation/host-status';
+import type { DesktopHostStatusAnswer } from '../../federation/host-status';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../shared/federationCommands';
 import type {
 	MirroredPeerAddress,
 	MirrorPeerSummary,
 } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { LogEntryRecord } from '../../../shared/maestro-lib/store/transcript';
-import {
-	FEDERATION_AUTO_CHANNEL,
-	autoFederationSnapshot,
-	getPeerMirrorService,
-	runAutoFederationNow,
-	onMirrorPush,
-	setAutoFederation,
-	setComeHomeRunner,
-	type PeerMirrorService,
-} from '../../federation';
-import { AutoFederationCoordinator } from '../../federation/auto-federation';
-import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
-import { feedHostedTurnToDispatchCallbacks } from '../../dispatch-callbacks/hosted-turn-feed';
-import { createComeHomeRunner, type ComeHomeReport } from '../../federation/come-home';
+import type { PeerMirrorService } from '../../federation';
+import type { AutoFederationCoordinator } from '../../federation/auto-federation';
+import type { ComeHomeReport, ComeHomeRunner } from '../../federation/come-home';
 import { COME_HOME_REPORT_CHANNEL } from '../../../shared/federationComeHome';
 import type { AutoFederationSnapshot } from '../../../shared/federationAuto';
 import { followHostingSetting, type HostingSetting } from '../../federation/hosting-gate';
@@ -44,35 +33,21 @@ import type { SshRemoteConfig } from '../../../shared/types';
 import { isAgentBusy } from '../../utils/agent-busy';
 import { captureException } from '../../utils/sentry';
 import type { SafeSendFn } from '../../utils/safe-send';
-import {
-	buildDesktopSetupHostDeps,
-	setupHostFromDesktop,
-	type DesktopSetupHostAnswer,
-	type DesktopSetupHostOptions,
-} from '../../federation/setup-host';
-import { resolveBundledCliPathSync } from '../../maestro-cli-manager';
-import {
-	stopHostFromDesktop,
-	type DesktopStopHostAnswer,
-	type DesktopStopHostOptions,
-} from '../../federation/stop-host';
+import type { DesktopSetupHostAnswer, DesktopSetupHostOptions } from '../../federation/setup-host';
+import type { DesktopStopHostAnswer, DesktopStopHostOptions } from '../../federation/stop-host';
 import { parsePeerAgentAction } from '../../../shared/maestro-lib/client/peer-actions';
-import { resolveToDataUrl } from '../../storage/session-image-store';
 import type {
 	PeerActionAnswer,
 	PeerMirrorSnapshot,
 	PeerReconnectResult,
 	TranscriptReadOptions,
 } from '../../federation/peer-mirror-service';
-import {
-	buildDesktopLiftDeps,
-	holdHostConnections,
-	liftAgentFromDesktop,
-	returnAgentFromDesktop,
-	type DesktopLiftAnswer,
-	type DesktopReturnAnswer,
-	type DesktopLiftOptions,
-	type DesktopLiftRuntime,
+import type {
+	DesktopLiftAnswer,
+	DesktopLiftDeps,
+	DesktopReturnAnswer,
+	DesktopLiftOptions,
+	DesktopLiftRuntime,
 } from '../../federation/lift';
 import { createHandlerOpts, requireDependency, withIpcErrorLogging } from '../../utils/ipcHandler';
 import { setFederationWindow } from '../../federation/federation-window';
@@ -81,20 +56,22 @@ import {
 	isHistoryEntryType,
 	type PaginatedResult,
 } from '../../../shared/history';
-import {
-	hostedCueScopeAgents,
-	withHostedCueRuns,
-	type CueHistoryEntriesQuery,
-	type CueHistoryGroupsQuery,
-} from '../../utils/cue-history-merge';
+import type { CueHistoryEntriesQuery, CueHistoryGroupsQuery } from '../../utils/cue-history-merge';
 import type { HistoryEntry, HistoryEntryType } from '../../../shared/types';
-import {
-	pagePeerHistory,
-	peerHistoryGraph,
-	peerHistoryOffset,
-	type PeerHistoryPageQuery,
-} from '../../federation/peer-history';
+import type { PeerHistoryPageQuery } from '../../federation/peer-history';
 import type { HistoryGraphData } from '../../utils/history-bucket-builder';
+
+type FederationModule = typeof import('../../federation');
+let federationPromise: Promise<FederationModule> | null = null;
+function loadFederation(): Promise<FederationModule> {
+	if (!federationPromise) {
+		federationPromise = import('../../federation').catch((err) => {
+			federationPromise = null;
+			throw err;
+		});
+	}
+	return federationPromise;
+}
 
 /** What `federation:lift` reads: the stores, the live processes, and the window. */
 export type FederationHandlerDeps = Omit<DesktopLiftRuntime, 'service'> & {
@@ -151,6 +128,8 @@ export async function inlineSendImageRefs(action: unknown): Promise<unknown> {
 
 /** Each string ref as its data URL; a ref whose file is gone is dropped, as a local spawn drops it. */
 async function inlineImageList(list: unknown[]): Promise<unknown[]> {
+	if (list.length === 0) return [];
+	const { resolveToDataUrl } = await import('../../storage/session-image-store');
 	const images: unknown[] = [];
 	for (const image of list) {
 		if (typeof image !== 'string') {
@@ -165,8 +144,10 @@ async function inlineImageList(list: unknown[]): Promise<unknown[]> {
 
 const opts = createHandlerOpts(LOG_CONTEXT);
 
-const requireService = (): PeerMirrorService =>
-	requireDependency(getPeerMirrorService, 'Federation', FEDERATION_NOT_RUNNING_MESSAGE);
+const requireService = async (): Promise<PeerMirrorService> => {
+	const { getPeerMirrorService } = await loadFederation();
+	return requireDependency(getPeerMirrorService, 'Federation', FEDERATION_NOT_RUNNING_MESSAGE);
+};
 
 function requireId(value: unknown, label: string): string {
 	if (typeof value !== 'string' || !value.trim()) throw new Error(`Missing ${label}`);
@@ -239,7 +220,102 @@ function readLiftOptions(options: unknown): DesktopLiftOptions {
 }
 
 export function registerFederationHandlers(deps: FederationHandlerDeps): void {
-	const liftDeps = buildDesktopLiftDeps({ ...deps, service: getPeerMirrorService });
+	let liftDepsPromise: Promise<DesktopLiftDeps> | null = null;
+	const ensureLiftDeps = (): Promise<DesktopLiftDeps> => {
+		if (!liftDepsPromise) {
+			liftDepsPromise = Promise.all([loadFederation(), import('../../federation/lift')])
+				.then(([{ getPeerMirrorService }, { buildDesktopLiftDeps }]) =>
+					buildDesktopLiftDeps({ ...deps, service: getPeerMirrorService })
+				)
+				.catch((err) => {
+					liftDepsPromise = null;
+					throw err;
+				});
+		}
+		return liftDepsPromise;
+	};
+
+	let setupDepsPromise: Promise<
+		ReturnType<typeof import('../../federation/setup-host').buildDesktopSetupHostDeps>
+	> | null = null;
+	const ensureSetupDeps = () => {
+		if (!setupDepsPromise) {
+			setupDepsPromise = Promise.all([
+				loadFederation(),
+				import('../../federation/setup-host'),
+				import('../../maestro-cli-manager'),
+			])
+				.then(
+					([
+						{ getPeerMirrorService },
+						{ buildDesktopSetupHostDeps },
+						{ resolveBundledCliPathSync },
+					]) =>
+						buildDesktopSetupHostDeps({
+							readSshRemotes: deps.readSshRemotes,
+							service: getPeerMirrorService,
+							resolveCliFile: resolveBundledCliPathSync,
+							appVersion: () => app.getVersion(),
+						})
+				)
+				.catch((err) => {
+					setupDepsPromise = null;
+					throw err;
+				});
+		}
+		return setupDepsPromise;
+	};
+
+	let comeHomeRunner: ComeHomeRunner | null = null;
+	let comeHomePromise: Promise<ComeHomeRunner> | null = null;
+	const ensureComeHome = (): Promise<ComeHomeRunner> => {
+		if (comeHomeRunner) return Promise.resolve(comeHomeRunner);
+		if (!comeHomePromise) {
+			comeHomePromise = Promise.all([
+				loadFederation(),
+				import('../../federation/lift'),
+				import('../../federation/come-home'),
+				ensureLiftDeps(),
+			])
+				.then(
+					([
+						{ setComeHomeRunner },
+						{ holdHostConnections, returnAgentFromDesktop },
+						{ createComeHomeRunner },
+						liftDeps,
+					]) => {
+						// Every moved agent comes home (hosting off): the window calls this once its agent list is
+						// loaded, because each restore is written by that window. One run at a time. Starts no
+						// mirror and no coordinator: it opens its own connection per remote, held while it polls a turn
+						// running on the host, and released when it is done with that remote's agent.
+						const comeHomeConnections = holdHostConnections(async (remoteId, peer) => {
+							if (!liftDeps.connectHost) throw new Error(FEDERATION_NOT_RUNNING_MESSAGE);
+							return liftDeps.connectHost(remoteId, peer);
+						});
+						const comeHomeLiftDeps = { ...liftDeps, connectHost: comeHomeConnections.connectHost };
+						const runner = createComeHomeRunner({
+							readAgents: liftDeps.readAgents,
+							readRemotes: liftDeps.readRemotes,
+							hostingEnabled: () => deps.hosting.isOn(),
+							returnAgent: (agentId, options) =>
+								returnAgentFromDesktop(agentId, options, comeHomeLiftDeps),
+							releaseConnection: comeHomeConnections.release,
+							sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+							now: () => Date.now(),
+						});
+						comeHomeRunner = runner;
+						setComeHomeRunner(runner);
+						return runner;
+					}
+				)
+				.catch((err) => {
+					comeHomePromise = null;
+					throw err;
+				});
+		}
+		return comeHomePromise;
+	};
+
 	// `maestro-cli federation conflicts|resolve` reach the settings sync through this window.
 	setFederationWindow(deps.getMainWindow);
 	ipcMain.handle(
@@ -247,7 +323,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		withIpcErrorLogging(
 			opts('status'),
 			async (): Promise<{ enabled: boolean }> => ({
-				enabled: getPeerMirrorService() !== null,
+				enabled: (await loadFederation()).getPeerMirrorService() !== null,
 			})
 		)
 	);
@@ -255,14 +331,16 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		'federation:peers',
 		withIpcErrorLogging(
 			opts('peers'),
-			async (): Promise<MirrorPeerSummary[]> => getPeerMirrorService()?.peers() ?? []
+			async (): Promise<MirrorPeerSummary[]> =>
+				(await loadFederation()).getPeerMirrorService()?.peers() ?? []
 		)
 	);
 	ipcMain.handle(
 		'federation:snapshot',
 		withIpcErrorLogging(
 			opts('snapshot'),
-			async (): Promise<PeerMirrorSnapshot> => getPeerMirrorService()?.snapshot() ?? { peers: [] }
+			async (): Promise<PeerMirrorSnapshot> =>
+				(await loadFederation()).getPeerMirrorService()?.snapshot() ?? { peers: [] }
 		)
 	);
 	ipcMain.handle(
@@ -275,7 +353,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				tabId: unknown,
 				options?: unknown
 			): Promise<LogEntryRecord[]> =>
-				requireService().transcript(
+				(await requireService()).transcript(
 					readPeerAddress(peerId),
 					requireId(agentId, 'agent id'),
 					requireId(tabId, 'tab id'),
@@ -293,7 +371,10 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 	): Promise<HistoryEntry[]> => {
 		const peer = readPeerAddress(peerId);
 		const agent = requireId(agentId, 'agent id');
-		const entries = await requireService().history(peer, agent);
+		const [entries, { hostedCueScopeAgents, withHostedCueRuns }] = await Promise.all([
+			(await requireService()).history(peer, agent),
+			import('../../utils/cue-history-merge'),
+		]);
 		const records = arrayOfRecords(deps.readSessions());
 		const cutoff = historyLookbackCutoff(lookbackHours);
 		return withHostedCueRuns(
@@ -313,7 +394,10 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				query?: unknown
 			): Promise<PaginatedResult<HistoryEntry>> => {
 				const read = readHistoryQuery(query);
-				const entries = await hostedHistory(peerId, agentId, read.lookbackHours, read.groupCue);
+				const [entries, { pagePeerHistory }] = await Promise.all([
+					hostedHistory(peerId, agentId, read.lookbackHours, read.groupCue),
+					import('../../federation/peer-history'),
+				]);
 				return pagePeerHistory(entries, read);
 			}
 		)
@@ -329,7 +413,10 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 				lookbackHours: unknown
 			): Promise<HistoryGraphData> => {
 				const lookback = readLookback(lookbackHours);
-				const entries = await hostedHistory(peerId, agentId, lookback);
+				const [entries, { peerHistoryGraph }] = await Promise.all([
+					hostedHistory(peerId, agentId, lookback),
+					import('../../federation/peer-history'),
+				]);
 				const buckets = typeof bucketCount === 'number' ? bucketCount : 24;
 				return peerHistoryGraph(entries, buckets, lookback);
 			}
@@ -350,7 +437,10 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 					throw new Error('timestamp must be a number');
 				}
 				const lookback = readLookback(lookbackHours);
-				const entries = await hostedHistory(peerId, agentId, lookback);
+				const [entries, { peerHistoryOffset }] = await Promise.all([
+					hostedHistory(peerId, agentId, lookback),
+					import('../../federation/peer-history'),
+				]);
 				return peerHistoryOffset(entries, timestamp, lookback, readTypes(types));
 			}
 		)
@@ -362,7 +452,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		withIpcErrorLogging(
 			opts('historyDelete'),
 			async (peerId: unknown, agentId: unknown, entryId: unknown): Promise<boolean> =>
-				requireService().historyRemove(
+				(await requireService()).historyRemove(
 					readPeerAddress(peerId),
 					requireId(agentId, 'agent id'),
 					requireId(entryId, 'entry id')
@@ -384,7 +474,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 						? (updates as { validated?: unknown }).validated
 						: undefined;
 				if (typeof validated !== 'boolean') throw new Error('validated must be a boolean');
-				return requireService().historyUpdate(
+				return (await requireService()).historyUpdate(
 					readPeerAddress(peerId),
 					requireId(agentId, 'agent id'),
 					requireId(entryId, 'entry id'),
@@ -398,7 +488,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		withIpcErrorLogging(
 			opts('reconnect'),
 			async (peerId: unknown): Promise<PeerReconnectResult> => {
-				const service = getPeerMirrorService();
+				const service = (await loadFederation()).getPeerMirrorService();
 				if (!service) return { ok: false, error: FEDERATION_NOT_RUNNING_MESSAGE };
 				return service.reconnect(requireId(peerId, 'peer id'));
 			}
@@ -409,7 +499,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		withIpcErrorLogging(
 			opts('act'),
 			async (peerId: unknown, agentId: unknown, action: unknown): Promise<PeerActionAnswer> => {
-				const service = getPeerMirrorService();
+				const service = (await loadFederation()).getPeerMirrorService();
 				const station = peerId !== null && typeof peerId === 'object' && 'remoteId' in peerId;
 				if (station && (!service || !deps.hosting.isOn())) {
 					return { ok: false, notSent: true, error: FEDERATION_NOT_RUNNING_MESSAGE };
@@ -427,32 +517,23 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		'federation:lift',
 		withIpcErrorLogging(
 			opts('lift'),
-			async (agentId: unknown, options?: unknown): Promise<DesktopLiftAnswer> =>
-				liftAgentFromDesktop(requireId(agentId, 'agent id'), readLiftOptions(options), liftDeps)
+			async (agentId: unknown, options?: unknown): Promise<DesktopLiftAnswer> => {
+				const [{ liftAgentFromDesktop }, liftDeps] = await Promise.all([
+					import('../../federation/lift'),
+					ensureLiftDeps(),
+				]);
+				return liftAgentFromDesktop(
+					requireId(agentId, 'agent id'),
+					readLiftOptions(options),
+					liftDeps
+				);
+			}
 		)
 	);
-	// Every moved agent comes home (hosting off): the window calls this once its agent list is
-	// loaded, because each restore is written by that window. One run at a time. Starts no
-	// mirror and no coordinator: it opens its own connection per remote, held while it polls a turn
-	// running on the host, and released when it is done with that remote's agent.
-	const comeHomeConnections = holdHostConnections(async (remoteId, peer) => {
-		if (!liftDeps.connectHost) throw new Error(FEDERATION_NOT_RUNNING_MESSAGE);
-		return liftDeps.connectHost(remoteId, peer);
-	});
-	const comeHomeLiftDeps = { ...liftDeps, connectHost: comeHomeConnections.connectHost };
-	const comeHome = createComeHomeRunner({
-		readAgents: liftDeps.readAgents,
-		readRemotes: liftDeps.readRemotes,
-		hostingEnabled: () => deps.hosting.isOn(),
-		returnAgent: (agentId, options) => returnAgentFromDesktop(agentId, options, comeHomeLiftDeps),
-		releaseConnection: comeHomeConnections.release,
-		sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-		now: () => Date.now(),
-	});
-	setComeHomeRunner(comeHome);
 	ipcMain.handle(
 		'federation:comeHome',
 		withIpcErrorLogging(opts('comeHome'), async (): Promise<ComeHomeReport> => {
+			const comeHome = await ensureComeHome();
 			const report = await comeHome.run();
 			// Every window reads why a moved agent's messages wait, not only the one that ran it.
 			deps.safeSend?.(COME_HOME_REPORT_CHANNEL, report);
@@ -464,7 +545,7 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		'federation:lastComeHomeReport',
 		withIpcErrorLogging(
 			opts('lastComeHomeReport'),
-			async (): Promise<ComeHomeReport | null> => comeHome.lastReport()
+			async (): Promise<ComeHomeReport | null> => comeHomeRunner?.lastReport() ?? null
 		)
 	);
 	// Move Back from Host: the reverse of `federation:lift` (`maestro-cli unlift`).
@@ -477,6 +558,10 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 					string,
 					unknown
 				>;
+				const [{ returnAgentFromDesktop }, liftDeps] = await Promise.all([
+					import('../../federation/lift'),
+					ensureLiftDeps(),
+				]);
 				return returnAgentFromDesktop(
 					requireId(agentId, 'agent id'),
 					{ offline: raw.offline === true, keepHostCopy: raw.keepHostCopy === true },
@@ -485,104 +570,148 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 			}
 		)
 	);
-	// Move to Host's setup step / Start Host: the same `setupRemoteHost()` as `maestro-cli remote-host install --start`.
-	const setupDeps = buildDesktopSetupHostDeps({
-		readSshRemotes: deps.readSshRemotes,
-		service: getPeerMirrorService,
-		resolveCliFile: resolveBundledCliPathSync,
-		appVersion: () => app.getVersion(),
-	});
 	// Automatic Federation: with automatic moves on, keep hosts running, install where SSH agents
 	// want one, and move SSH agents once every sanity check passes; off, it only reports. Same
 	// setup and lift as the two ipc channels above. It runs only while hosted agents are on: built
-	// when the setting turns on, stopped and forgotten when it turns off.
-	const buildAuto = () =>
-		new AutoFederationCoordinator({
-			readRemotes: () => {
-				const remotes = deps.readSshRemotes();
-				return Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : [];
-			},
-			readAgents: () => {
-				const sessions = deps.readSessions();
-				return Array.isArray(sessions) ? (sessions as AgentRecord[]) : [];
-			},
-			isAutoMoveEnabled: () => deps.readAutoMove(),
-			peers: () => getPeerMirrorService()?.peers() ?? [],
-			setupHost: (remoteId, stillWanted) =>
-				setupHostFromDesktop(remoteId, { stillWanted }, setupDeps),
-			lift: (agentId, options) => liftAgentFromDesktop(agentId, options, liftDeps),
-			isAgentBusy: (agent) => isAgentBusy(agent, deps.getProcessManager()),
-			hostProviders: async (remoteId) => {
-				const service = getPeerMirrorService();
-				if (!service) return null;
-				try {
-					const listed = await service.hostClient(remoteId).client.providers.list();
-					return listed.ok ? listed.value : null;
-				} catch {
-					return null;
-				}
-			},
-			publish: (snapshot) => deps.safeSend?.(FEDERATION_AUTO_CHANNEL, snapshot),
-			onError: (error, operation) => void captureException(error, { operation }),
-		});
+	// lazily when the setting turns on, stopped and forgotten when it turns off.
 	let auto: AutoFederationCoordinator | null = null;
+	let autoReadyPromise: Promise<void> | null = null;
+	let autoGeneration = 0;
+	let mirrorPushesWired = false;
+	const wireMirrorPushesOnce = (
+		fed: FederationModule,
+		dispatchMod: typeof import('../../dispatch-callbacks'),
+		feedMod: typeof import('../../dispatch-callbacks/hosted-turn-feed')
+	) => {
+		if (mirrorPushesWired) return;
+		mirrorPushesWired = true;
+		// A peer that connected or went down, or an edited agent, is worth a pass soon.
+		fed.onMirrorPush((push) => {
+			if (push.event.type === 'peer.state') auto?.nudge();
+		});
+		// `dispatch <hosted agent> --notify-on-complete`: the host's turn events settle the callback,
+		// as a local turn's process events do. Pushes only flow while the gated mirror runs.
+		fed.onMirrorPush((push) =>
+			feedMod.feedHostedTurnToDispatchCallbacks(
+				push,
+				() => arrayOfRecords(deps.readSessions()) as Array<{ id: string; liftedTo?: unknown }>,
+				dispatchMod.getDispatchCallbackRegistry(),
+				push.event.type === 'turn'
+					? fed
+							.getPeerMirrorService()
+							?.peers()
+							.find((peer) => peer.peerId === push.peerId)?.remoteId
+					: undefined
+			)
+		);
+	};
+
 	followHostingSetting(deps.hosting, {
 		start: () => {
-			auto = buildAuto();
-			setAutoFederation(auto);
-			auto.start();
+			const gen = ++autoGeneration;
+			autoReadyPromise = Promise.all([
+				loadFederation(),
+				import('../../federation/auto-federation'),
+				import('../../federation/setup-host'),
+				import('../../federation/lift'),
+				import('../../dispatch-callbacks'),
+				import('../../dispatch-callbacks/hosted-turn-feed'),
+				ensureSetupDeps(),
+				ensureLiftDeps(),
+			])
+				.then(
+					([
+						fed,
+						{ AutoFederationCoordinator },
+						{ setupHostFromDesktop },
+						{ liftAgentFromDesktop },
+						dispatchMod,
+						feedMod,
+						setupDeps,
+						liftDeps,
+					]) => {
+						if (gen !== autoGeneration) return;
+						wireMirrorPushesOnce(fed, dispatchMod, feedMod);
+						auto = new AutoFederationCoordinator({
+							readRemotes: () => {
+								const remotes = deps.readSshRemotes();
+								return Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : [];
+							},
+							readAgents: () => {
+								const sessions = deps.readSessions();
+								return Array.isArray(sessions) ? (sessions as AgentRecord[]) : [];
+							},
+							isAutoMoveEnabled: () => deps.readAutoMove(),
+							peers: () => fed.getPeerMirrorService()?.peers() ?? [],
+							setupHost: (remoteId, stillWanted) =>
+								setupHostFromDesktop(remoteId, { stillWanted }, setupDeps),
+							lift: (agentId, options) => liftAgentFromDesktop(agentId, options, liftDeps),
+							isAgentBusy: (agent) => isAgentBusy(agent, deps.getProcessManager()),
+							hostProviders: async (remoteId) => {
+								const service = fed.getPeerMirrorService();
+								if (!service) return null;
+								try {
+									const listed = await service.hostClient(remoteId).client.providers.list();
+									return listed.ok ? listed.value : null;
+								} catch {
+									return null;
+								}
+							},
+							publish: (snapshot) => deps.safeSend?.(fed.FEDERATION_AUTO_CHANNEL, snapshot),
+							onError: (error, operation) => void captureException(error, { operation }),
+						});
+						fed.setAutoFederation(auto);
+						auto.start();
+					}
+				)
+				.catch((error) => {
+					void captureException(error, { operation: 'federation:startAuto' });
+				});
 		},
 		stop: () => {
+			autoGeneration++;
+			autoReadyPromise = null;
 			auto?.stop();
 			auto = null;
-			setAutoFederation(null);
-			deps.safeSend?.(FEDERATION_AUTO_CHANNEL, autoFederationSnapshot());
+			if (federationPromise) {
+				void federationPromise.then((fed) => {
+					fed.setAutoFederation(null);
+					deps.safeSend?.(fed.FEDERATION_AUTO_CHANNEL, fed.autoFederationSnapshot());
+				});
+			}
 		},
 	});
-	// A peer that connected or went down, or an edited agent, is worth a pass soon.
-	onMirrorPush((push) => {
-		if (push.event.type === 'peer.state') auto?.nudge();
-	});
-	// `dispatch <hosted agent> --notify-on-complete`: the host's turn events settle the callback,
-	// as a local turn's process events do. Pushes only flow while the gated mirror runs.
-	onMirrorPush((push) =>
-		feedHostedTurnToDispatchCallbacks(
-			push,
-			() => arrayOfRecords(deps.readSessions()) as Array<{ id: string; liftedTo?: unknown }>,
-			getDispatchCallbackRegistry(),
-			push.event.type === 'turn'
-				? getPeerMirrorService()
-						?.peers()
-						.find((peer) => peer.peerId === push.peerId)?.remoteId
-				: undefined
-		)
-	);
 	deps.watchSessions?.(() => auto?.nudge());
 	ipcMain.handle(
 		'federation:autoStatus',
-		withIpcErrorLogging(
-			opts('autoStatus'),
-			async (): Promise<AutoFederationSnapshot> => autoFederationSnapshot()
-		)
+		withIpcErrorLogging(opts('autoStatus'), async (): Promise<AutoFederationSnapshot> => {
+			if (autoReadyPromise) await autoReadyPromise;
+			return (await loadFederation()).autoFederationSnapshot();
+		})
 	);
 	// With hosting off there is nothing to run: the answer is the idle snapshot, and nothing dials.
 	ipcMain.handle(
 		'federation:autoRun',
-		withIpcErrorLogging(
-			opts('autoRun'),
-			async (): Promise<AutoFederationSnapshot> => runAutoFederationNow()
-		)
+		withIpcErrorLogging(opts('autoRun'), async (): Promise<AutoFederationSnapshot> => {
+			if (autoReadyPromise) await autoReadyPromise;
+			return (await loadFederation()).runAutoFederationNow();
+		})
 	);
 	ipcMain.handle(
 		'federation:setupHost',
 		withIpcErrorLogging(
 			opts('setupHost'),
-			async (remoteId: unknown, options?: unknown): Promise<DesktopSetupHostAnswer> =>
-				setupHostFromDesktop(
+			async (remoteId: unknown, options?: unknown): Promise<DesktopSetupHostAnswer> => {
+				const [{ setupHostFromDesktop }, setupDeps] = await Promise.all([
+					import('../../federation/setup-host'),
+					ensureSetupDeps(),
+				]);
+				return setupHostFromDesktop(
 					requireId(remoteId, 'SSH remote id'),
 					readSetupOptions(options),
 					setupDeps
-				)
+				);
+			}
 		)
 	);
 	// Edit Agent > SSH > Hosted agent: the same check as `maestro-cli remote-host status`. Reads
@@ -591,15 +720,20 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		'federation:hostStatus',
 		withIpcErrorLogging(
 			opts('hostStatus'),
-			async (remoteId: unknown): Promise<DesktopHostStatusAnswer> =>
-				hostStatusFromDesktop(requireId(remoteId, 'SSH remote id'), {
+			async (remoteId: unknown): Promise<DesktopHostStatusAnswer> => {
+				const [{ getPeerMirrorService }, { hostStatusFromDesktop }] = await Promise.all([
+					loadFederation(),
+					import('../../federation/host-status'),
+				]);
+				return hostStatusFromDesktop(requireId(remoteId, 'SSH remote id'), {
 					readRemotes: () => {
 						const remotes = deps.readSshRemotes();
 						return Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : [];
 					},
 					service: getPeerMirrorService,
 					localVersion: () => app.getVersion(),
-				})
+				});
+			}
 		)
 	);
 	// Settings > SSH Hosts Stop Host / Remove Host: the same `stopRemoteHost()` as
@@ -608,15 +742,20 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 		'federation:stopHost',
 		withIpcErrorLogging(
 			opts('stopHost'),
-			async (remoteId: unknown, options?: unknown): Promise<DesktopStopHostAnswer> =>
-				stopHostFromDesktop(requireId(remoteId, 'SSH remote id'), readStopOptions(options), {
+			async (remoteId: unknown, options?: unknown): Promise<DesktopStopHostAnswer> => {
+				const [{ getPeerMirrorService }, { stopHostFromDesktop }] = await Promise.all([
+					loadFederation(),
+					import('../../federation/stop-host'),
+				]);
+				return stopHostFromDesktop(requireId(remoteId, 'SSH remote id'), readStopOptions(options), {
 					readRemotes: () => {
 						const remotes = deps.readSshRemotes();
 						return Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : [];
 					},
 					service: getPeerMirrorService,
 					writeRemotes: (remotes) => deps.writeSshRemotes?.(remotes),
-				})
+				});
+			}
 		)
 	);
 }

@@ -11,7 +11,10 @@ import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 import { logger } from '../../../utils/logger';
 import { captureException } from '../../../utils/sentry';
 import { getCommitHash } from '../../../utils/build-info';
-import { handleBridgeInvoke as dispatchBridgeInvoke } from '../bridgeHandlers';
+import {
+	handleBridgeInvoke as dispatchBridgeInvoke,
+	handleBridgeSend as dispatchBridgeSend,
+} from '../bridgeHandlers';
 import { sendBounded } from '../../services/socket-send';
 import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type {
@@ -99,6 +102,12 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 			(c, payload) => {
 				sendBounded(c.socket, JSON.stringify(payload), undefined, true);
 			}
+		);
+	},
+	'bridge.send': async (_ctx, client, message) => {
+		await dispatchBridgeSend(
+			client,
+			message as unknown as Parameters<typeof dispatchBridgeSend>[1]
 		);
 	},
 

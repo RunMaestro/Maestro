@@ -175,7 +175,7 @@ class ReplayBuffer {
 			this.count--;
 			if (!dropped) break;
 			this.bytes -= dropped.bytes + (dropped.sparseBytes ?? 0);
-			this.evictedThrough = dropped.seq;
+			this.evictedThrough = Math.max(this.evictedThrough, dropped.seq);
 		}
 		if (
 			this.head > 0 &&
@@ -258,6 +258,8 @@ export class BroadcastService {
 	private resumeGraceUntil = 0;
 	/** Wall-clock deadline until which sparse lifecycle wire frames are built. */
 	private sparseResumeGraceUntil = 0;
+	/** Wall-clock deadline until which non-sparse clients remain resumable. */
+	private nonSparseResumeGraceUntil = 0;
 	/** Wall-clock deadline until which legacy/CLI (non-bridge) clients remain resumable. */
 	private nonBridgeResumeGraceUntil = 0;
 	private connectedClientListeners = new Set<(hasConnectedClients: boolean) => void>();
@@ -307,8 +309,10 @@ export class BroadcastService {
 	noteClientConnected(client?: Pick<WebClientInfo, 'sparseLifecycle' | 'bridgeClient'>): void {
 		const until = Date.now() + RESUME_GRACE_WINDOW_MS;
 		if (until > this.resumeGraceUntil) this.resumeGraceUntil = until;
-		if (client?.sparseLifecycle === true && until > this.sparseResumeGraceUntil) {
-			this.sparseResumeGraceUntil = until;
+		if (client?.sparseLifecycle === true) {
+			if (until > this.sparseResumeGraceUntil) this.sparseResumeGraceUntil = until;
+		} else if (until > this.nonSparseResumeGraceUntil) {
+			this.nonSparseResumeGraceUntil = until;
 		}
 		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
 			this.nonBridgeResumeGraceUntil = until;
@@ -321,8 +325,10 @@ export class BroadcastService {
 	noteClientDisconnected(client?: Pick<WebClientInfo, 'sparseLifecycle' | 'bridgeClient'>): void {
 		const until = Date.now() + RESUME_GRACE_WINDOW_MS;
 		if (until > this.resumeGraceUntil) this.resumeGraceUntil = until;
-		if (client?.sparseLifecycle === true && until > this.sparseResumeGraceUntil) {
-			this.sparseResumeGraceUntil = until;
+		if (client?.sparseLifecycle === true) {
+			if (until > this.sparseResumeGraceUntil) this.sparseResumeGraceUntil = until;
+		} else if (until > this.nonSparseResumeGraceUntil) {
+			this.nonSparseResumeGraceUntil = until;
 		}
 		if (client?.bridgeClient !== true && until > this.nonBridgeResumeGraceUntil) {
 			this.nonBridgeResumeGraceUntil = until;
@@ -339,6 +345,7 @@ export class BroadcastService {
 	private refreshClientActivity(): {
 		activeOrResumable: boolean;
 		sparseActiveOrResumable: boolean;
+		nonSparseActiveOrResumable: boolean;
 		nonBridgeActiveOrResumable: boolean;
 		hasConnectedClients: boolean;
 	} {
@@ -346,12 +353,15 @@ export class BroadcastService {
 		const now = Date.now();
 		let hasConnectedClients = false;
 		let hasSparse = false;
+		let hasNonSparse = false;
 		let hasOpenNonBridge = false;
 		if (clients && clients.size > 0) {
 			hasConnectedClients = true;
 			for (const client of clients.values()) {
 				if (client.sparseLifecycle === true) {
 					hasSparse = true;
+				} else {
+					hasNonSparse = true;
 				}
 				if (client.socket.readyState === WebSocket.OPEN && client.bridgeClient !== true) {
 					hasOpenNonBridge = true;
@@ -364,12 +374,19 @@ export class BroadcastService {
 		if (hasSparse) {
 			this.sparseResumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
 		}
+		if (hasNonSparse) {
+			this.nonSparseResumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
+		}
 		if (hasOpenNonBridge) {
 			this.nonBridgeResumeGraceUntil = now + RESUME_GRACE_WINDOW_MS;
 		}
 		const activeOrResumable = hasConnectedClients || now < this.resumeGraceUntil;
 		const sparseActiveOrResumable = hasSparse || now < this.sparseResumeGraceUntil;
+		const nonSparseActiveOrResumable = hasNonSparse || now < this.nonSparseResumeGraceUntil;
 		const nonBridgeActiveOrResumable = hasOpenNonBridge || now < this.nonBridgeResumeGraceUntil;
+		if (!nonSparseActiveOrResumable && this.nonSparseResumeGraceUntil > 0) {
+			this.nonSparseResumeGraceUntil = 0;
+		}
 		if (!nonBridgeActiveOrResumable && this.nonBridgeResumeGraceUntil > 0) {
 			this.nonBridgeResumeGraceUntil = 0;
 		}
@@ -379,11 +396,13 @@ export class BroadcastService {
 			this.cliReplay.clear(this.bridgeSeq);
 			this.resumeGraceUntil = 0;
 			this.sparseResumeGraceUntil = 0;
+			this.nonSparseResumeGraceUntil = 0;
 			this.nonBridgeResumeGraceUntil = 0;
 		}
 		return {
 			activeOrResumable,
 			sparseActiveOrResumable,
+			nonSparseActiveOrResumable,
 			nonBridgeActiveOrResumable,
 			hasConnectedClients,
 		};
@@ -428,21 +447,27 @@ export class BroadcastService {
 	): ReplayFrame | null {
 		const activity = this.refreshClientActivity();
 		const bridgeConsumed = isBridgeConsumedMessage(message);
-		if (!activity.activeOrResumable) {
+		if (
+			!activity.activeOrResumable ||
+			(!bridgeConsumed && scope.kind !== 'cli' && !activity.nonBridgeActiveOrResumable)
+		) {
 			this.recordSkippedBroadcast(scope.kind, bridgeConsumed);
 			return null;
 		}
 		const seq = ++this.bridgeSeq;
-		const data = JSON.stringify({ ...message, seq });
 		const sparseData =
 			sparseMessage && activity.sparseActiveOrResumable
 				? JSON.stringify({ ...sparseMessage, seq })
 				: undefined;
 		const sparseBytes = sparseData !== undefined ? Buffer.byteLength(sparseData) : undefined;
+		const needsFullData =
+			!sparseData || activity.nonSparseActiveOrResumable || scope.kind === 'cli';
+		const data = needsFullData ? JSON.stringify({ ...message, seq }) : '';
+		const bytes = needsFullData ? Buffer.byteLength(data) : 0;
 		const frame: ReplayFrame = {
 			seq,
 			data,
-			bytes: Buffer.byteLength(data),
+			bytes,
 			...(sparseData !== undefined ? { sparseData, sparseBytes } : {}),
 			scope,
 			bridgeConsumed,
@@ -450,7 +475,11 @@ export class BroadcastService {
 		if (scope.kind === 'cli') {
 			this.cliReplay.push(frame);
 		} else {
-			this.replay.push(frame);
+			if (activity.nonBridgeActiveOrResumable) {
+				this.replay.push(frame);
+			} else {
+				this.replay.noteSkipped(seq);
+			}
 			if (bridgeConsumed) {
 				this.bridgeReplay.push(frame);
 			}
@@ -481,12 +510,11 @@ export class BroadcastService {
 				)
 			) {
 				const useSparse = client.sparseLifecycle === true && frame.sparseData !== undefined;
+				const payload = useSparse ? frame.sparseData! : frame.data;
+				if (!payload) continue;
 				delivered =
-					sendBounded(
-						client.socket,
-						useSparse ? frame.sparseData! : frame.data,
-						useSparse ? frame.sparseBytes : frame.bytes
-					) || delivered;
+					sendBounded(client.socket, payload, useSparse ? frame.sparseBytes : frame.bytes) ||
+					delivered;
 			}
 		}
 		return delivered;
@@ -528,13 +556,20 @@ export class BroadcastService {
 		if (lastSeq < primaryReplay.evictedThrough) return null;
 		if (cli && lastSeq < this.cliReplay.evictedThrough) return null;
 		const out: string[] = [];
+		let missingFullData = false;
 		const collect = (frame: ReplayFrame) => {
 			if (
 				frame.seq > lastSeq &&
 				(!bridgeClient || frame.bridgeConsumed || frame.scope.kind === 'cli') &&
 				frameReaches(frame.scope, subscribedSessionId, cli, queueChanges)
 			) {
-				out.push(sparseLifecycle && frame.sparseData !== undefined ? frame.sparseData : frame.data);
+				if (sparseLifecycle && frame.sparseData !== undefined) {
+					out.push(frame.sparseData);
+				} else if (frame.data) {
+					out.push(frame.data);
+				} else {
+					missingFullData = true;
+				}
 			}
 		};
 		if (cli && this.cliReplay.length > 0) {
@@ -545,7 +580,7 @@ export class BroadcastService {
 		} else {
 			primaryReplay.forEach(collect);
 		}
-		return out;
+		return missingFullData ? null : out;
 	}
 
 	/**

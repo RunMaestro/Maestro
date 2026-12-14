@@ -38,6 +38,21 @@ function hasLiveOrStartingPty(session: Session | undefined): boolean {
 }
 
 /**
+ * Compact primitive signature of live session IDs so Zustand never retains old
+ * `Session[]` arrays (and their logs / file buffers) inside its previous-slice
+ * reference while ignoring streaming updates.
+ */
+export function selectSessionIdsSignature(state: { sessions: Session[] }): string {
+	const sessions = state.sessions;
+	if (sessions.length === 0) return '';
+	let sig = sessions[0].id;
+	for (let i = 1; i < sessions.length; i++) {
+		sig += '\0' + sessions[i].id;
+	}
+	return sig;
+}
+
+/**
  * Manages terminal session mounting lifecycle.
  *
  * Tracks which sessions have had their TerminalView mounted so switching
@@ -61,9 +76,11 @@ export function useTerminalMounting(activeSession: Session | null) {
 
 	const [terminalSearchOpen, setTerminalSearchOpen] = useState(false);
 
-	// Narrow subscription: only re-renders when sessions are added/removed (not on content updates).
+	// Narrow primitive subscription: only re-renders when sessions are added,
+	// removed, or reordered (never on streaming content updates and never
+	// retaining old `Session[]` payloads in Zustand's previous-slice reference).
 	// Used to clean up deleted sessions from mountedTerminalSessionIds.
-	const allSessionIds = useSessionStore((s) => s.sessions.map((ses) => ses.id).join(','));
+	const sessionIdsSignature = useSessionStore(selectSessionIdsSignature);
 
 	// Add session to the mounted set when it becomes active and has terminal tabs.
 	// Refresh its narrow slice and LRU recency when terminal-relevant fields change.
@@ -131,7 +148,7 @@ export function useTerminalMounting(activeSession: Session | null) {
 
 	// Evict sessions that were deleted entirely from the store.
 	useEffect(() => {
-		const liveIds = new Set(allSessionIds.split(',').filter(Boolean));
+		const liveIds = new Set(useSessionStore.getState().sessions.map((s) => s.id));
 		setMountedTerminalSessionIds((prev) => {
 			const filtered = prev.filter((id) => liveIds.has(id));
 			if (filtered.length !== prev.length) {
@@ -146,7 +163,7 @@ export function useTerminalMounting(activeSession: Session | null) {
 			}
 			return prev; // Same reference -> no re-render
 		});
-	}, [allSessionIds]);
+	}, [sessionIdsSignature]);
 
 	// Close terminal search when switching away from terminal mode
 	useEffect(() => {

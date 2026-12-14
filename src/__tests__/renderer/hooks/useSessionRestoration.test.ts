@@ -711,6 +711,78 @@ describe('restoreSession - Corruption recovery', () => {
 		expect(restored.activeFileTabId).toBeNull();
 	});
 
+	it('keeps local raster image tabs with stale maestro-media:// URLs and refreshes them', async () => {
+		const readFileMock = vi
+			.fn()
+			.mockResolvedValueOnce('maestro-media://stream/newtok/2f66696c65732f73686f742e706e67');
+		(window as any).maestro = {
+			...(window as any).maestro,
+			fs: { ...((window as any).maestro?.fs ?? {}), readFile: readFileMock },
+		};
+
+		const restored = await runRestore({
+			inputMode: 'ai',
+			filePreviewTabs: [
+				makeFile({
+					id: 'img-tab',
+					path: '/files/shot.png',
+					name: 'shot',
+					extension: '.png',
+					content: 'maestro-media://stream/oldtok/2f66696c65732f73686f742e706e67',
+				}),
+			],
+			activeFileTabId: 'img-tab',
+		});
+
+		expect(restored.filePreviewTabs).toHaveLength(1);
+		expect(restored.filePreviewTabs[0].content).toBe(
+			'maestro-media://stream/newtok/2f66696c65732f73686f742e706e67'
+		);
+		expect(restored.activeFileTabId).toBe('img-tab');
+		expect(readFileMock).toHaveBeenCalledWith('/files/shot.png', undefined);
+	});
+
+	it('rehydrates desktop maestro-media:// image tabs (including .avif) on Web Desktop via fs.readFile and clears unusable URLs on failure', async () => {
+		runtime.web = true;
+		const readFileMock = vi
+			.fn()
+			.mockResolvedValueOnce('data:image/avif;base64,AAAA')
+			.mockRejectedValueOnce(new Error('bridge read failed'));
+		(window as any).maestro = {
+			...(window as any).maestro,
+			fs: { ...((window as any).maestro?.fs ?? {}), readFile: readFileMock },
+		};
+		try {
+			const restored = await runRestore({
+				inputMode: 'ai',
+				filePreviewTabs: [
+					makeFile({
+						id: 'avif-tab',
+						path: '/files/shot.avif',
+						name: 'shot',
+						extension: '.avif',
+						content: 'maestro-media://stream/desktok/2f66696c65732f73686f742e61766966?v=1-10',
+					}),
+					makeFile({
+						id: 'fail-tab',
+						path: '/files/missing.png',
+						name: 'missing',
+						extension: '.png',
+						content: 'maestro-media://stream/desktok/2f66696c65732f6d697373696e672e706e67',
+					}),
+				],
+				activeFileTabId: 'avif-tab',
+			});
+
+			expect(restored.filePreviewTabs).toHaveLength(2);
+			expect(restored.filePreviewTabs[0].content).toBe('data:image/avif;base64,AAAA');
+			expect(restored.filePreviewTabs[1].content).toBe('');
+			expect(restored.filePreviewTabs[1].lastModified).toBe(0);
+		} finally {
+			runtime.web = false;
+		}
+	});
+
 	it('gives active file selection precedence over stale browser selection in ai mode', async () => {
 		const restored = await runRestore({
 			inputMode: 'ai',

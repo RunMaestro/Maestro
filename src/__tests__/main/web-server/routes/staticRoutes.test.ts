@@ -538,4 +538,68 @@ describe('StaticRoutes', () => {
 			expect(html).toContain('\\u003c/script>');
 		});
 	});
+
+	describe('BREACH-safe compression and ETag on PWA static assets only', () => {
+		it('serves br/gzip + Vary + ETag/304 for sw.js and manifest.json while leaving token-injected index HTML uncompressed', async () => {
+			const { brotliDecompressSync, gunzipSync } = await import('node:zlib');
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-pwa-compress-'));
+			const swContent = `// service worker\n${'self.addEventListener("fetch", () => {});\n'.repeat(60)}`;
+			const manifestContent = JSON.stringify({
+				name: 'Maestro',
+				description: 'x'.repeat(1500),
+			});
+			const indexContent = `<!doctype html><html><head><title>Maestro</title></head><body>${'x'.repeat(2000)}</body></html>`;
+			let server: FastifyInstance | null = null;
+			try {
+				writeFileSync(path.join(tempRoot, 'sw.js'), swContent, 'utf8');
+				writeFileSync(path.join(tempRoot, 'manifest.json'), manifestContent, 'utf8');
+				writeFileSync(path.join(tempRoot, 'index.html'), indexContent, 'utf8');
+
+				server = Fastify();
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(server);
+				await server.ready();
+
+				const swBr = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br, gzip' },
+				});
+				expect(swBr.statusCode).toBe(200);
+				expect(swBr.headers['content-encoding']).toBe('br');
+				expect(swBr.headers.vary).toBe('Accept-Encoding');
+				expect(swBr.headers.etag).toMatch(/^W\/"/);
+				expect(brotliDecompressSync(swBr.rawPayload).toString('utf8')).toBe(swContent);
+
+				const sw304 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'if-none-match': String(swBr.headers.etag) },
+				});
+				expect(sw304.statusCode).toBe(304);
+
+				const manifestGzip = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/manifest.json`,
+					headers: { 'accept-encoding': 'gzip' },
+				});
+				expect(manifestGzip.statusCode).toBe(200);
+				expect(manifestGzip.headers['content-encoding']).toBe('gzip');
+				expect(manifestGzip.headers.vary).toBe('Accept-Encoding');
+				expect(gunzipSync(manifestGzip.rawPayload).toString('utf8')).toBe(manifestContent);
+
+				// BREACH guard: token-injected desktop index HTML must NEVER be compressed.
+				const indexRes = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/`,
+					headers: { 'accept-encoding': 'br, gzip' },
+				});
+				expect(indexRes.statusCode).toBe(200);
+				expect(indexRes.headers['content-encoding']).toBeUndefined();
+				expect(indexRes.body).toContain(securityToken);
+			} finally {
+				await server?.close();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		});
+	});
 });

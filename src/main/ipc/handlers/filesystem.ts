@@ -26,7 +26,6 @@ import os from 'os';
 import { createHash } from 'crypto';
 import fs from 'fs/promises';
 import { existsSync } from 'fs';
-import * as chokidar from 'chokidar';
 
 import { logger } from '../../utils/logger';
 import { writeZipArchive } from '../../utils/zip-archive';
@@ -41,8 +40,8 @@ import { formatSize } from '../../../shared/formatters';
 import { buildParquetPreviewMarker, isParquetFile } from '../../../shared/parquet/preview';
 import { buildSqlitePreviewMarker } from '../../../shared/sqlite/preview';
 import { isSqliteDatabaseFile } from '../../sqlite/sqlite-detect';
-import { getImageMimeType } from '../../../shared/gitUtils';
-import { buildLocalMediaStreamUrl } from '../../media/media-stream';
+import { getImageMimeType, isImageFile } from '../../../shared/gitUtils';
+import { buildLocalMediaStreamUrl, isStreamableImageFile } from '../../media/media-stream';
 import {
 	readDirRemote,
 	readFileRemote,
@@ -57,7 +56,7 @@ import {
 	deleteManyRemote,
 	existsRemote,
 	countItemsRemote,
-	compressFolderRemote,
+	compressFolderUniqueRemote,
 	listTreeRemote,
 	listTreeBatchRemote,
 	treeTotalsRemote,
@@ -571,10 +570,38 @@ async function downloadRemoteDirToLocal(
 	return files.length;
 }
 
+/** Maximum image payload accepted by `fs:fetchImageAsBase64` (25 MB). */
+const IMAGE_FETCH_MAX_BYTES = 25 * 1024 * 1024;
+
 /**
- * Supported image file extensions for base64 encoding
+ * ASCII fast path for NFC normalization: skip `.normalize('NFC')` when every
+ * code unit is pure 7-bit ASCII (already NFC-normalized).
  */
-const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico'];
+function normalizeNfcFast(name: string): string {
+	for (let i = 0; i < name.length; i++) {
+		if (name.charCodeAt(i) >= 128) {
+			return name.normalize('NFC');
+		}
+	}
+	return name;
+}
+
+/**
+ * True for the synthetic event a web-desktop bridge invoke arrives on
+ * (`FAKE_EVENT` in `web-server/handlers/bridgeHandlers.ts`), which has no
+ * Electron `WebContents` and cannot load `maestro-media://` directly in `<img>`.
+ */
+function isBridgeEvent(event: Electron.IpcMainInvokeEvent | undefined): boolean {
+	return (event as { type?: string } | undefined)?.type === 'bridge';
+}
+
+let chokidarModule: typeof import('chokidar') | null = null;
+async function loadChokidar(): Promise<typeof import('chokidar')> {
+	if (!chokidarModule) {
+		chokidarModule = await import('chokidar');
+	}
+	return chokidarModule;
+}
 
 /**
  * How long a settled remote `fs:directorySize` answer stays reusable.
@@ -780,7 +807,10 @@ async function runLocalOrRemoteFs<T>(
 function createFilesystemWriteBack(safeSend: SafeSendFn | undefined): RemoteCopyWriteBack {
 	return createRemoteCopyWriteBack({
 		watchFile: (localPath, onChange, onError) => {
-			const watcher = chokidar.watch(localPath, {
+			if (!chokidarModule) {
+				throw new Error('chokidar module was not loaded before starting remote copy watch');
+			}
+			const watcher = chokidarModule.watch(localPath, {
 				ignoreInitial: true,
 				persistent: false,
 				// An app that saves by writing a sibling and renaming it over the file
@@ -926,24 +956,54 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 			local: async () => {
 				const entries = await fs.readdir(dirPath, { withFileTypes: true });
 				// Convert Dirent objects to plain objects for IPC serialization.
-				// Resolve symlinks via resolveDirentType so linked directories/files are not dropped.
+				// Handle non-symlinks inline synchronously without allocating a Promise
+				// per entry; only follow actual symlinks via resolveDirentType.
 				// Broken symlinks are shown as files so they still appear in the browser.
-				// Include full path for recursive directory scanning (e.g., document graph).
-				return Promise.all(
-					entries.map(async (entry) => {
-						const fullPath = path.join(dirPath, entry.name);
-						const resolved = await resolveDirentType(entry, fullPath);
-						const isSymlink = entry.isSymbolicLink?.() === true;
-						return {
-							name: entry.name.normalize('NFC'),
-							isDirectory: resolved.isDirectory,
-							isFile: resolved.isFile || resolved.isBrokenSymlink,
-							...(isSymlink ? { isSymlink: true } : {}),
+				const results: Array<{
+					name: string;
+					isDirectory: boolean;
+					isFile: boolean;
+					isSymlink?: boolean;
+					path: string;
+				}> = new Array(entries.length);
+				const symlinkIndices: number[] = [];
+
+				for (let i = 0; i < entries.length; i++) {
+					const entry = entries[i];
+					const fullPath = path.join(dirPath, entry.name);
+					if (entry.isSymbolicLink?.() === true) {
+						symlinkIndices.push(i);
+						results[i] = {
+							name: normalizeNfcFast(entry.name),
+							isDirectory: false,
+							isFile: false,
+							isSymlink: true,
+							path: fullPath,
+						};
+					} else {
+						results[i] = {
+							name: normalizeNfcFast(entry.name),
+							isDirectory: entry.isDirectory(),
+							isFile: entry.isFile(),
 							// Preserve raw filesystem name in path for correct local operations
 							path: fullPath,
 						};
-					})
-				);
+					}
+				}
+
+				if (symlinkIndices.length > 0) {
+					await Promise.all(
+						symlinkIndices.map(async (idx) => {
+							const entry = entries[idx];
+							const item = results[idx];
+							const resolved = await resolveDirentType(entry, item.path);
+							item.isDirectory = resolved.isDirectory;
+							item.isFile = resolved.isFile || resolved.isBrokenSymlink;
+						})
+					);
+				}
+
+				return results;
 			},
 		})
 	);
@@ -981,7 +1041,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	// requestId is optional; when present, the read is cancellable via fs:cancelReadFile.
 	ipcMain.handle(
 		'fs:readFile',
-		async (_, filePath: string, sshRemoteId?: string, requestId?: string) => {
+		async (event, filePath: string, sshRemoteId?: string, requestId?: string) => {
 			try {
 				// Parquet is binary, columnar, and routinely larger than RAM.
 				// Reading it as text would corrupt it and blow up the IPC
@@ -1001,8 +1061,8 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 					// returns stdout decoded as text, which mangles binary bytes beyond
 					// local recovery (the old "binary images may have issues" path). The
 					// remote `base64` output is pure ASCII and survives the text channel.
-					const imgExt = filePath.split('.').pop()?.toLowerCase();
-					if (IMAGE_EXTENSIONS.includes(imgExt || '')) {
+					if (isImageFile(filePath)) {
+						const imgExt = filePath.split('.').pop()?.toLowerCase() || '';
 						const imgResult = await readBinaryFileRemoteAsBase64(filePath, sshConfig);
 						if (!imgResult.success) {
 							if (imgResult.error?.startsWith('File not found:')) {
@@ -1010,7 +1070,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 							}
 							throw new Error(imgResult.error || 'Failed to read remote image');
 						}
-						return `data:${getImageMimeType(imgExt || '')};base64,${imgResult.data}`;
+						return `data:${getImageMimeType(imgExt)};base64,${imgResult.data}`;
 					}
 
 					let result: Awaited<ReturnType<typeof readFileRemote>>;
@@ -1056,14 +1116,30 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 
 				// Local: use standard fs operations
 				// Check if file is an image
-				const ext = filePath.split('.').pop()?.toLowerCase();
-				const isImage = IMAGE_EXTENSIONS.includes(ext || '');
-
-				if (isImage) {
+				if (isImageFile(filePath)) {
+					// Local desktop raster images stream over `maestro-media://` instead
+					// of allocating multi-MB Node buffers and base64-encoding over IPC.
+					// Keep `.svg` as base64 data URL (XSS safety) and keep base64 for
+					// web-desktop bridge callers whose browser cannot load custom schemes.
+					if (!isBridgeEvent(event) && isStreamableImageFile(filePath)) {
+						const fileStat = await fs.stat(filePath);
+						if (fileStat?.isDirectory?.()) {
+							return null;
+						}
+						const revision =
+							typeof fileStat?.mtimeMs === 'number' &&
+							Number.isFinite(fileStat.mtimeMs) &&
+							typeof fileStat?.size === 'number' &&
+							Number.isFinite(fileStat.size)
+								? `${Math.trunc(fileStat.mtimeMs)}-${fileStat.size}`
+								: undefined;
+						return buildLocalMediaStreamUrl(filePath, revision);
+					}
 					// Read image as buffer and convert to base64 data URL
+					const ext = filePath.split('.').pop()?.toLowerCase() || '';
 					const buffer = await fs.readFile(filePath);
 					const base64 = buffer.toString('base64');
-					return `data:${getImageMimeType(ext || '')};base64,${base64}`;
+					return `data:${getImageMimeType(ext)};base64,${base64}`;
 				} else if (isMediaFile(filePath)) {
 					// Audio/video never gets inlined the way images do - a long
 					// recording would blow up the IPC payload and pin the whole file
@@ -1246,6 +1322,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 		'fs:watchRemoteCopy',
 		async (_, remotePath: string, sshRemoteId: string): Promise<RemoteCopyWatchResult> => {
 			sshConfigOrThrow(sshRemoteId);
+			await loadChokidar();
 			const localPath = remoteDownloadTempPath(sshRemoteId, remotePath);
 			try {
 				await writeBack.watch({ localPath, remotePath, sshRemoteId });
@@ -1642,21 +1719,11 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 
 			return runLocalOrRemoteFs(options?.sshRemoteId, {
 				remote: async (sshConfig) => {
-					// Remote paths are POSIX regardless of what the desktop runs on, so
-					// join with '/' rather than path.join (which uses '\\' on Windows).
-					const destPath = await resolveUniqueZipPath(
-						`${parentDir.replace(/\\/g, '/')}/${folderName}`,
-						async (candidate) =>
-							unwrapRemoteFsResult(
-								await existsRemote(candidate, sshConfig),
-								'Failed to check remote path'
-							) === true
-					);
-					unwrapRemoteFsResult(
-						await compressFolderRemote(folderPath, destPath, sshConfig),
+					const compressed = unwrapRemoteFsResult(
+						await compressFolderUniqueRemote(folderPath, sshConfig),
 						'Failed to compress remote folder'
 					);
-					return { success: true, path: destPath, name: path.posix.basename(destPath) };
+					return { success: true, path: compressed.path, name: compressed.name };
 				},
 				local: async () => {
 					const destPath = await resolveUniqueZipPath(
@@ -1695,8 +1762,14 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 					const entries = await fs.readdir(dir, { withFileTypes: true });
 					for (const entry of entries) {
 						const fullPath = path.join(dir, entry.name);
-						const resolved = await resolveDirentType(entry, fullPath);
-						if (resolved.isDirectory) {
+						let isDir: boolean;
+						if (entry.isSymbolicLink?.() === true) {
+							const resolved = await resolveDirentType(entry, fullPath);
+							isDir = resolved.isDirectory;
+						} else {
+							isDir = entry.isDirectory();
+						}
+						if (isDir) {
 							folderCount++;
 							await countRecursive(fullPath);
 						} else {
@@ -1744,8 +1817,49 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 				throw new Error(`Response is not an image: ${contentType}`);
 			}
 
-			const arrayBuffer = await response.arrayBuffer();
-			const buffer = Buffer.from(arrayBuffer);
+			// Enforce 25 MB cap from Content-Length before buffering response bytes.
+			const contentLengthHeader = response.headers.get('content-length');
+			if (contentLengthHeader) {
+				const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+				if (Number.isFinite(declaredBytes) && declaredBytes > IMAGE_FETCH_MAX_BYTES) {
+					void response.body?.cancel?.();
+					throw new Error(
+						`Image exceeds maximum size of ${formatSize(IMAGE_FETCH_MAX_BYTES)} (${formatSize(declaredBytes)})`
+					);
+				}
+			}
+
+			let buffer: Buffer;
+			if (response.body && typeof response.body.getReader === 'function') {
+				const reader = response.body.getReader();
+				const chunks: Uint8Array[] = [];
+				let totalBytes = 0;
+				try {
+					while (true) {
+						const { done, value } = await reader.read();
+						if (done) break;
+						if (value) {
+							totalBytes += value.byteLength;
+							if (totalBytes > IMAGE_FETCH_MAX_BYTES) {
+								await reader.cancel();
+								throw new Error(
+									`Image exceeds maximum size of ${formatSize(IMAGE_FETCH_MAX_BYTES)}`
+								);
+							}
+							chunks.push(value);
+						}
+					}
+				} finally {
+					reader.releaseLock();
+				}
+				buffer = Buffer.concat(chunks, totalBytes);
+			} else {
+				const arrayBuffer = await response.arrayBuffer();
+				if (arrayBuffer.byteLength > IMAGE_FETCH_MAX_BYTES) {
+					throw new Error(`Image exceeds maximum size of ${formatSize(IMAGE_FETCH_MAX_BYTES)}`);
+				}
+				buffer = Buffer.from(arrayBuffer);
+			}
 			const base64 = buffer.toString('base64');
 			return `data:${contentType};base64,${base64}`;
 		} catch (error) {

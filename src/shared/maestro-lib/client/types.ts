@@ -111,6 +111,7 @@ export type ClientMethod =
 	| 'turns.send'
 	| 'turns.interrupt'
 	| 'turns.queue.list'
+	| 'turns.queue.listAll'
 	| 'turns.queue.remove'
 	| 'turns.queue.setPaused'
 	| 'turns.queue.merge'
@@ -856,6 +857,11 @@ export interface TurnsApi {
 	): Promise<ClientResult<{ stopped: boolean; stoppedItemIds?: string[] }>>;
 	readonly queue: {
 		list(agentId: string): Promise<ClientResult<QueuedTurn[]>>;
+		/**
+		 * Read every agent's waiting queue in a single `list_queue` RPC. Agents with empty
+		 * queues may be omitted from the returned map. Optional for mocks and older clients.
+		 */
+		listAll?(): Promise<ClientResult<Record<string, QueuedTurn[]>>>;
 		remove(agentId: string, itemId: string): Promise<ClientResult<{ removed: boolean }>>;
 		/**
 		 * Hold a waiting message (it keeps its place, nothing starts it) or release it: the queued

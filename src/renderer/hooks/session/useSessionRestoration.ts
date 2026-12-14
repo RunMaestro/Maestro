@@ -52,6 +52,7 @@ import { migrateLegacySnoozedTabs } from '../../utils/snoozeHelpers';
 import { unloadedFileTreeState } from '../../utils/fileExplorer';
 import { collectTerminalScrollbackKeys } from '../../utils/terminalTabHelpers';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
+import { isImageFile } from '../../../shared/gitUtils';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -1175,10 +1176,37 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			// Media no longer gets a file preview tab - it opens in the floating
 			// player instead - so drop any left behind by an older build. Without
 			// this they come back as a permanent "Binary File" card the user has to
-			// close by hand. The stream URL's per-boot token is already stale, but
-			// the check is a prefix test, so they are still recognizable.
-			const restoredFilePreviewTabs = (correctedSession.filePreviewTabs || []).filter(
-				(tab) => !isMediaStreamUrl(tab.content)
+			// close by hand. Local raster image tabs also use per-boot
+			// `maestro-media://` URLs: keep them across restarts and refresh their
+			// stale token URL so reopening the tab loads cleanly.
+			const restoredFilePreviewTabs = await Promise.all(
+				(correctedSession.filePreviewTabs || [])
+					.filter((tab) => {
+						if (!isMediaStreamUrl(tab.content)) return true;
+						const filename = tab.path || `${tab.name}${tab.extension}`;
+						return isImageFile(filename);
+					})
+					.map(async (tab) => {
+						if (isMediaStreamUrl(tab.content)) {
+							if (!tab.path) {
+								return { ...tab, content: '', lastModified: 0 };
+							}
+							try {
+								const refreshed = await window.maestro?.fs?.readFile?.(tab.path, tab.sshRemoteId);
+								if (refreshed && (!isWebDesktop() || !isMediaStreamUrl(refreshed))) {
+									return {
+										...tab,
+										content: refreshed,
+										lastModified: tab.lastModified,
+									};
+								}
+								return { ...tab, content: '', lastModified: 0 };
+							} catch {
+								return { ...tab, content: '', lastModified: 0 };
+							}
+						}
+						return tab;
+					})
 			);
 			const restoredSession = {
 				...correctedSession,
@@ -1397,11 +1425,20 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								// A preview over the persistence limit is saved without its bytes, and
 								// nothing reloads it here until the file changes. Keep the bytes this
 								// client already loaded for the same file, with the modification time
-								// they were read at, so a newer file still reloads.
+								// they were read at, so a newer file still reloads. Also never retain
+								// a desktop-only `maestro-media://` URL on web desktop.
 								const mine = loaded.get(tab.id);
-								return mine && mine.path === tab.path && tab.content === '' && mine.content !== ''
-									? { ...tab, content: mine.content, lastModified: mine.lastModified }
-									: tab;
+								const unusableStreamUrl = isWebDesktop() && isMediaStreamUrl(tab.content);
+								if (
+									mine &&
+									mine.path === tab.path &&
+									(tab.content === '' || unusableStreamUrl) &&
+									mine.content !== '' &&
+									(!isWebDesktop() || !isMediaStreamUrl(mine.content))
+								) {
+									return { ...tab, content: mine.content, lastModified: mine.lastModified };
+								}
+								return unusableStreamUrl ? { ...tab, content: '', lastModified: 0 } : tab;
 							});
 							const updated = {
 								...merged,

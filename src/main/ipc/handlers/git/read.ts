@@ -9,6 +9,7 @@ import {
 	pollGitStatusRemote,
 } from '../../../utils/remote-git';
 import { logger } from '../../../utils/logger';
+import { mapWithConcurrency } from '../../../utils/concurrency';
 import {
 	countUncommittedChanges,
 	isImageFile,
@@ -169,9 +170,24 @@ export function parseGitStatusPorcelainV1Branch(stdout: string): {
 	return { branch, ahead, behind, statusStdout };
 }
 
+export interface GitStatusSummaryRequest {
+	cwd: string;
+	sshRemoteId?: string;
+	remoteCwd?: string;
+}
+
+export interface GitStatusSummaryItem {
+	branch?: string;
+	fileCount: number;
+	notARepo?: boolean;
+	timedOut?: boolean;
+}
+
+const STATUS_SUMMARY_BATCH_CONCURRENCY = 4;
+
 /**
- * Register read-only Git IPC handlers: status, diff, isRepo, numstat, remote,
- * info, log, graph, commitCount, show, showFile, getRepoRoot.
+ * Register read-only Git IPC handlers: status, statusSummaryBatch, diff, isRepo,
+ * numstat, remote, info, log, graph, commitCount, show, showFile, getRepoRoot.
  */
 export function registerReadHandlers(): void {
 	// Basic Git operations
@@ -188,6 +204,65 @@ export function registerReadHandlers(): void {
 		);
 		return readOnlyGitReply(result);
 	});
+
+	// Batch lightweight `(branch, fileCount)` queries for background git polling
+	// into ONE IPC round trip, computing counts in main without shipping
+	// `statusStdout` over IPC or spawning separate `status` + `branch` processes.
+	registerGitHandler(
+		'statusSummaryBatch',
+		async (requests: GitStatusSummaryRequest[]): Promise<GitStatusSummaryItem[]> => {
+			if (!Array.isArray(requests) || requests.length === 0) {
+				return [];
+			}
+
+			const uniqueKeys: string[] = [];
+			const requestByKey = new Map<string, GitStatusSummaryRequest>();
+			const indexKeys: string[] = new Array(requests.length);
+
+			for (let i = 0; i < requests.length; i++) {
+				const req = requests[i];
+				const key = `${req.sshRemoteId ?? ''}\0${req.sshRemoteId ? req.remoteCwd || req.cwd : req.cwd}`;
+				indexKeys[i] = key;
+				if (!requestByKey.has(key)) {
+					requestByKey.set(key, req);
+					uniqueKeys.push(key);
+				}
+			}
+
+			const resultsByKey = new Map<string, GitStatusSummaryItem>();
+			await mapWithConcurrency(uniqueKeys, STATUS_SUMMARY_BATCH_CONCURRENCY, async (key) => {
+				const req = requestByKey.get(key)!;
+				const { sshRemote, effectiveRemoteCwd } = resolveGitContext(
+					req.cwd,
+					req.sshRemoteId,
+					req.remoteCwd
+				);
+				const result = await execGitReadOnly(
+					['status', '--porcelain=v1', '-b', '--no-ahead-behind'],
+					req.cwd,
+					sshRemote,
+					effectiveRemoteCwd
+				);
+				if (isGitTimeout(result)) {
+					resultsByKey.set(key, { fileCount: 0, timedOut: true });
+					return;
+				}
+				if (result.exitCode !== 0) {
+					const notARepo = isNotAGitRepositoryError(result.stderr);
+					resultsByKey.set(key, notARepo ? { fileCount: 0, notARepo: true } : { fileCount: 0 });
+					return;
+				}
+				const parsed = parseGitStatusPorcelainV1Branch(result.stdout);
+				const fileCount = countUncommittedChanges(parsed.statusStdout);
+				resultsByKey.set(key, {
+					branch: parsed.branch || undefined,
+					fileCount,
+				});
+			});
+
+			return indexKeys.map((key) => resultsByKey.get(key) ?? { fileCount: 0 });
+		}
+	);
 
 	registerGitHandler(
 		'diff',

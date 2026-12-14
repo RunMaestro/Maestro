@@ -13,6 +13,7 @@ import { AITabOverlayMenu } from './AITabOverlayMenu';
 import { TabChipShell } from './TabChipShell';
 import { WizardIndicator } from '../SessionList/WizardIndicator';
 import { useTabHasActiveOutage } from '../../stores/retryStore';
+import { useComposerInputStore } from '../../stores/composerInputStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
@@ -196,10 +197,26 @@ export const AITab = memo(function AITab({
 	);
 	const handleCreatePromptLink = useCallback(() => {
 		if (!sessionId) return;
+		const composer = useComposerInputStore.getState();
+		let commandMode = tab.commandMode;
+		let inputValue = tab.inputValue;
+		if (composer.aiValueTabId === tab.id) {
+			commandMode = composer.aiCommandMode;
+			inputValue = composer.aiValue;
+		} else {
+			const liveTab = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === sessionId)
+				?.aiTabs?.find((t) => t.id === tab.id);
+			if (liveTab) {
+				commandMode = liveTab.commandMode;
+				inputValue = liveTab.inputValue;
+			}
+		}
 		const draft =
-			normalizeComposerCommandMode(tab.commandMode) === 'off' ? (tab.inputValue ?? '').trim() : '';
+			normalizeComposerCommandMode(commandMode) === 'off' ? (inputValue ?? '').trim() : '';
 		openPromptLinks({ agentId: sessionId, compose: true, ...(draft ? { prompt: draft } : {}) });
-	}, [sessionId, tab.commandMode, tab.inputValue]);
+	}, [sessionId, tab.id, tab.commandMode, tab.inputValue]);
 
 	const handleTabDragStart = useCallback(
 		(id: string, e: React.DragEvent) => {

@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import chokidar, { FSWatcher } from 'chokidar';
 import { execFileNoThrow } from '../../../utils/execFile';
-import { execGit } from '../../../utils/remote-git';
+import { execGit, scanWorktreeDirectoryRemote } from '../../../utils/remote-git';
 import { isNotAGitRepositoryError } from '../../../../shared/gitUtils';
 import { logger } from '../../../utils/logger';
 import { getSshRemoteById } from '../../../stores';
@@ -73,6 +73,12 @@ export function registerWorktreeWatchHandlers(deps: GitHandlerDependencies): voi
 			handlerOpts('scanWorktreeDirectory'),
 			async (parentPath: string, sshRemoteId?: string) => {
 				const sshRemote = sshRemoteId ? getSshRemoteById(sshRemoteId) : undefined;
+
+				// Remote SSH scan: collapse 25-80+ per-subdir SSH calls into ONE
+				// batched POSIX shell script with NUL framing and unresolvedPaths parity.
+				if (sshRemote) {
+					return scanWorktreeDirectoryRemote(parentPath, sshRemote);
+				}
 
 				// Maximum recursion depth below the configured basePath. 1 covers the
 				// common case `<basePath>/<group>/<branch>` from slash-named branches.

@@ -569,6 +569,7 @@ class WsMaestroClient implements MaestroClient {
 		interrupt: (agentId: string, tabId: string) => this.turnsInterrupt(agentId, tabId),
 		queue: {
 			list: (agentId: string) => this.queueList(agentId),
+			listAll: () => this.queueListAll(),
 			remove: (agentId: string, itemId: string) => this.queueRemove(agentId, itemId),
 			setPaused: (agentId: string, itemId: string, paused: boolean) =>
 				this.queueSetPaused(agentId, itemId, paused),
@@ -2454,6 +2455,54 @@ class WsMaestroClient implements MaestroClient {
 		this.heldQueues.delete(agentId);
 		this.queueGapReads.delete(agentId);
 		this.emitAll(this.mirror.remove(agentId));
+	}
+
+	private async queueListAll(): Promise<ClientResult<Record<string, QueuedTurn[]>>> {
+		const generations = new Map<string, number>();
+		for (const agent of this.mirror.listAgents()) {
+			generations.set(agent.id, this.queueGenerations.get(agent.id) ?? 0);
+		}
+		return this.sendChecked(
+			'turns.queue.listAll',
+			{ type: 'list_queue', inlineImages: true },
+			'list_queue_result',
+			(reply) => {
+				const queues = Array.isArray(reply.queues) ? reply.queues : [];
+				const byAgent: Record<string, QueuedTurn[]> = {};
+				const seenInQueues = new Set<string>();
+				for (const entry of queues) {
+					if (!isObject(entry)) continue;
+					const agentId = asString(entry.sessionId);
+					if (!agentId) continue;
+					seenInQueues.add(agentId);
+					const items = parseQueuedTurns(entry.items);
+					byAgent[agentId] = items;
+					const queueSeq = entry.queueSeq;
+					const expectedGen = generations.get(agentId) ?? 0;
+					const current = (this.queueGenerations.get(agentId) ?? 0) === expectedGen;
+					if (current && Number.isSafeInteger(queueSeq) && (queueSeq as number) >= 0) {
+						const held = this.heldQueues.get(agentId);
+						if (!held || held.seq <= (queueSeq as number)) {
+							this.heldQueues.set(agentId, { seq: queueSeq as number, items });
+						}
+					}
+				}
+				if (isObject(reply.queueSeqs)) {
+					for (const [agentId, rawSeq] of Object.entries(reply.queueSeqs)) {
+						if (seenInQueues.has(agentId)) continue;
+						const expectedGen = generations.get(agentId) ?? 0;
+						const current = (this.queueGenerations.get(agentId) ?? 0) === expectedGen;
+						if (current && Number.isSafeInteger(rawSeq) && (rawSeq as number) >= 0) {
+							const held = this.heldQueues.get(agentId);
+							if (!held || held.seq <= (rawSeq as number)) {
+								this.heldQueues.set(agentId, { seq: rawSeq as number, items: [] });
+							}
+						}
+					}
+				}
+				return ok(byAgent);
+			}
+		);
 	}
 
 	private async queueList(agentId: string): Promise<ClientResult<QueuedTurn[]>> {

@@ -172,9 +172,11 @@ export function useGroupChatHandlers(): GroupChatHandlersReturn {
 		setTimeout(() => groupChatInputRef.current?.focus(), 0);
 	}, []);
 
-	const groupChats = useGroupChatStore((s) => s.groupChats);
-	const moderatorAgentId = (groupChats.find((c) => c.id === activeGroupChatId)?.moderatorAgentId ??
-		'claude-code') as ToolType;
+	const moderatorAgentId = useGroupChatStore(
+		(s) =>
+			(s.groupChats.find((c) => c.id === s.activeGroupChatId)?.moderatorAgentId ??
+				'claude-code') as ToolType
+	);
 
 	const { recoveryActions: groupChatRecoveryActions } = useAgentErrorRecovery({
 		error: groupChatError?.error,

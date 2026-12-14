@@ -9,6 +9,7 @@ import {
 } from '../../stores/ompWorkbenchStore';
 import { useExternalSessionSync } from '../../hooks/omp/useExternalSessionSync';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useLiveTabUsage } from '../../hooks/mainPanel/useLiveTabUsage';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { formatCost, formatTokensCompact } from '../../../shared/formatters';
@@ -46,6 +47,11 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 	const externalSync = useExternalSessionSync(ompWorkbenchEnabled, session, activeTab);
 	const showJobs = powerStatusBar && !isPhone;
 	const runningCount = useOmpWorkbenchStore((s) => (showJobs ? selectRunningWorkCount(s) : 0));
+	const liveUsage = useLiveTabUsage(
+		session.id,
+		activeTab?.id,
+		ompWorkbenchEnabled && powerStatusBar
+	);
 
 	useEffect(() => {
 		if (isPhone || !ompWorkbenchEnabled || !powerStatusBar || !session.cwd || !gitBranch) {
@@ -71,7 +77,9 @@ export const OmpStudioHeaderIndicators = React.memo(function OmpStudioHeaderIndi
 
 	const liveState = runtime?.liveState;
 
-	const usage = activeTab?.usageStats ?? session.usageStats;
+	const usage = liveUsage
+		? (liveUsage.tabUsageStats ?? liveUsage.sessionUsageStats)
+		: (activeTab?.usageStats ?? session.usageStats);
 	const inputTokens = usage?.inputTokens ?? 0;
 	const outputTokens = usage?.outputTokens ?? 0;
 	const cacheRead = usage?.cacheReadInputTokens ?? 0;

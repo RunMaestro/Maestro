@@ -10,7 +10,6 @@ import { memo } from 'react';
 import { GitCommandRunnerModal } from './GitCommandRunnerModal';
 import { BranchSwitcherModal } from './BranchSwitcherModal';
 import { useModalStore, selectModalData, selectModalOpen } from '../stores/modalStore';
-import { useGitCommandRunNotifier } from '../hooks/git/useGitCommandRunNotifier';
 import { gitRunKey } from '../stores/gitCommandRunStore';
 import type { Theme } from '../types';
 
@@ -24,11 +23,6 @@ export const GitPillModals = memo(function GitPillModals({ theme }: GitPillModal
 	const switcherOpen = useModalStore(selectModalOpen('branchSwitcher'));
 	const switcherData = useModalStore(selectModalData('branchSwitcher'));
 	const closeModal = useModalStore((s) => s.closeModal);
-
-	// Runs finish whether or not their console is open, so something outside the
-	// modal has to report them. Passing the visible run's key keeps it from
-	// toasting a result the user is already looking at.
-	useGitCommandRunNotifier(runnerOpen && runnerData ? gitRunKey(runnerData) : null);
 
 	return (
 		<>

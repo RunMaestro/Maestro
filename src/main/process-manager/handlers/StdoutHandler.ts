@@ -40,6 +40,7 @@ import { parseSteeringResult } from '../../../shared/chatSteering';
 import type { OmpWorkbenchRuntimeEvent } from '../../../shared/ompWorkbench';
 
 export interface UniversalWorkbenchObserver {
+	isEnabled?: () => boolean;
 	isWarmAcpSession: (sessionId: string, tabId?: string) => boolean;
 	emit: (event: OmpWorkbenchRuntimeEvent) => void;
 }
@@ -62,6 +63,7 @@ function observeUniversalWorkbenchTool(
 	state: unknown
 ): void {
 	if (!universalWorkbenchObserver) return;
+	if (universalWorkbenchObserver.isEnabled && !universalWorkbenchObserver.isEnabled()) return;
 	const provider = managedProcess.toolType;
 	// Warm RPC (`omp`, `pi`) and warm ACP sessions report richer native events directly.
 	if (provider === 'omp' || provider === 'pi') return;
@@ -178,6 +180,117 @@ interface StdoutHandlerDependencies {
 }
 
 const MAX_COPILOT_JSON_BUFFER_LENGTH = 1024 * 1024;
+/** Cap for batch-mode stdout accumulation so a runaway CLI cannot OOM main. */
+export const MAX_BATCH_JSON_BUFFER_CHARS = 32 * 1024 * 1024;
+
+/**
+ * Overflow metadata recorded on a batch-mode ManagedProcess when its stdout
+ * exceeds {@link MAX_BATCH_JSON_BUFFER_CHARS}. Checked by ExitHandler before
+ * JSON/fallback parsing so truncated raw JSON is never delivered as an answer.
+ */
+export interface BatchJsonOverflowState {
+	jsonBufferOverflow?: boolean;
+	jsonBufferOverflowLimit?: number;
+}
+
+interface BatchJsonBufferState {
+	chunks: string[];
+	totalChars: number;
+	cachedJoined: string | null;
+	truncated: boolean;
+}
+
+const batchJsonBuffers = new WeakMap<ManagedProcess, BatchJsonBufferState>();
+
+function appendBatchJsonBuffer(
+	sessionId: string,
+	managedProcess: ManagedProcess,
+	chunk: string
+): void {
+	const overflowTarget = managedProcess as ManagedProcess & BatchJsonOverflowState;
+	let state = batchJsonBuffers.get(managedProcess);
+	if (!state) {
+		const initial = typeof managedProcess.jsonBuffer === 'string' ? managedProcess.jsonBuffer : '';
+		state = {
+			chunks: initial ? [initial] : [],
+			totalChars: initial.length,
+			cachedJoined: null,
+			truncated: Boolean(overflowTarget.jsonBufferOverflow),
+		};
+		batchJsonBuffers.set(managedProcess, state);
+		const captured = state;
+		Object.defineProperty(managedProcess, 'jsonBuffer', {
+			configurable: true,
+			enumerable: true,
+			get(): string {
+				if (captured.cachedJoined === null) {
+					captured.cachedJoined =
+						captured.chunks.length === 0
+							? ''
+							: captured.chunks.length === 1
+								? captured.chunks[0]
+								: captured.chunks.join('');
+					captured.chunks = captured.cachedJoined ? [captured.cachedJoined] : [];
+				}
+				return captured.cachedJoined;
+			},
+			set(value: string | undefined) {
+				if (typeof value === 'string' && value.length > 0) {
+					captured.chunks = [value];
+					captured.totalChars = value.length;
+					captured.cachedJoined = value;
+				} else {
+					captured.chunks = [];
+					captured.totalChars = 0;
+					captured.cachedJoined = '';
+				}
+				captured.truncated = false;
+				overflowTarget.jsonBufferOverflow = false;
+				overflowTarget.jsonBufferOverflowLimit = undefined;
+			},
+		});
+	}
+
+	if (state.totalChars >= MAX_BATCH_JSON_BUFFER_CHARS) {
+		if (!state.truncated) {
+			state.truncated = true;
+			overflowTarget.jsonBufferOverflow = true;
+			overflowTarget.jsonBufferOverflowLimit = MAX_BATCH_JSON_BUFFER_CHARS;
+			logger.warn(
+				'[ProcessManager] Batch jsonBuffer reached 32MB cap; dropping excess output',
+				'ProcessManager',
+				{
+					sessionId,
+					maxChars: MAX_BATCH_JSON_BUFFER_CHARS,
+				}
+			);
+		}
+		return;
+	}
+
+	const remaining = MAX_BATCH_JSON_BUFFER_CHARS - state.totalChars;
+	if (chunk.length > remaining) {
+		state.chunks.push(chunk.slice(0, remaining));
+		state.totalChars += remaining;
+		state.cachedJoined = null;
+		state.truncated = true;
+		overflowTarget.jsonBufferOverflow = true;
+		overflowTarget.jsonBufferOverflowLimit = MAX_BATCH_JSON_BUFFER_CHARS;
+		logger.warn(
+			'[ProcessManager] Batch jsonBuffer reached 32MB cap; truncating output',
+			'ProcessManager',
+			{
+				sessionId,
+				maxChars: MAX_BATCH_JSON_BUFFER_CHARS,
+			}
+		);
+		return;
+	}
+
+	state.chunks.push(chunk);
+	state.totalChars += chunk.length;
+	state.cachedJoined = null;
+}
 
 /**
  * Per-process recorder for usage that carries `accounting` (Grok native headless and
@@ -529,7 +642,7 @@ export class StdoutHandler {
 		if (isStreamJsonMode) {
 			this.handleStreamJsonData(sessionId, managedProcess, cleanedOutput);
 		} else if (isBatchMode) {
-			managedProcess.jsonBuffer = (managedProcess.jsonBuffer || '') + cleanedOutput;
+			appendBatchJsonBuffer(sessionId, managedProcess, cleanedOutput);
 		} else {
 			this.bufferManager.emitDataBuffered(sessionId, cleanedOutput);
 		}

@@ -14,6 +14,14 @@ import { captureException } from '../utils/sentry';
 import { readLocalTranscript, readRemoteTranscript } from './transcript-read';
 import { BaseSessionStorage, type SearchableMessage } from './base-session-storage';
 import { createStorageFs, type StorageStat } from './storage-fs';
+import { fileFingerprint, getSessionInfoCache, type SessionFileRef } from './session-info-cache';
+import { listDirWithStatsRemote } from '../utils/remote-fs';
+import {
+	LOCAL_SESSION_PARSE_CONCURRENCY,
+	LOCAL_SESSION_READ_CONCURRENCY,
+	REMOTE_SESSION_READ_CONCURRENCY,
+	mapWithConcurrency,
+} from '../utils/concurrency';
 import { MESSAGE_NOT_IN_TRANSCRIPT, type DeleteMessagePairResult } from '../agents/session-storage';
 import { ModelUsageAccumulator } from '../../shared/modelUsage';
 import { extractTextFromContent } from '../../shared/claudeTranscriptMessages';
@@ -184,10 +192,105 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 	): Promise<AgentSessionInfo[]> {
 		const storageFs = createStorageFs(sshConfig);
 		const projectDir = this.getProjectSessionDir(projectPath, storageFs.isRemote);
+
+		if (sshConfig) {
+			const dirResult = await listDirWithStatsRemote(projectDir, sshConfig);
+			if (!dirResult.success || !dirResult.data) {
+				logger.info(
+					`No Factory Droid sessions directory found on remote for project: ${projectPath}`,
+					LOG_CONTEXT
+				);
+				return [];
+			}
+
+			const scopeKey = `ssh:${sshConfig.id}:${projectDir}`;
+			const regularEntries = dirResult.data.filter((entry) => entry.isFile !== false);
+			const statsByName = new Map(regularEntries.map((entry) => [entry.name, entry]));
+			const jsonlEntries = regularEntries.filter((entry) => entry.name.endsWith('.jsonl'));
+			const refs: SessionFileRef[] = [];
+			const metaByKey = new Map<
+				string,
+				{
+					sessionId: string;
+					jsonlPath: string;
+					settingsPath: string;
+					hasSettings: boolean;
+					stat: StorageStat;
+				}
+			>();
+
+			for (const entry of jsonlEntries) {
+				const sessionId = entry.name.slice(0, -'.jsonl'.length);
+				const jsonlPath = storageFs.pathJoin(projectDir, entry.name);
+				const settingsName = `${sessionId}.settings.json`;
+				const settingsPath = storageFs.pathJoin(projectDir, settingsName);
+				const settingsStat = statsByName.get(settingsName);
+				const fingerprint = `${fileFingerprint(entry.size, entry.mtime)}|${
+					settingsStat ? fileFingerprint(settingsStat.size, settingsStat.mtime) : 'none'
+				}`;
+				refs.push({
+					key: jsonlPath,
+					fingerprint,
+					sizeBytes: entry.size,
+				});
+				metaByKey.set(jsonlPath, {
+					sessionId,
+					jsonlPath,
+					settingsPath,
+					hasSettings: Boolean(settingsStat),
+					stat: {
+						size: entry.size,
+						mtimeMs: entry.mtime,
+						isDirectory: false,
+					},
+				});
+			}
+
+			const sessions = BaseSessionStorage.sortSessionsByModifiedDesc(
+				await getSessionInfoCache(this.agentId).resolve(
+					scopeKey,
+					refs,
+					async (ref) => {
+						const meta = metaByKey.get(ref.key);
+						if (!meta) return null;
+						try {
+							const [settings, rawContent] = await Promise.all([
+								meta.hasSettings
+									? storageFs.readJson<FactorySettings>(meta.settingsPath)
+									: Promise.resolve(null),
+								storageFs.readFile(meta.jsonlPath),
+							]);
+							const messages = rawContent ? this.parseSessionMessages(rawContent) : [];
+							return buildFactorySessionInfo(
+								meta.sessionId,
+								projectPath,
+								messages,
+								settings,
+								meta.stat
+							);
+						} catch (e) {
+							void captureException(e);
+							logger.warn(`Error reading Factory Droid session ${meta.sessionId}`, LOG_CONTEXT, {
+								error: e,
+							});
+							return null;
+						}
+					},
+					{ prune: true, concurrency: REMOTE_SESSION_READ_CONCURRENCY }
+				)
+			);
+
+			logger.info(
+				`Found ${sessions.length} Factory Droid sessions for project: ${projectPath} (remote via SSH)`,
+				LOG_CONTEXT
+			);
+			return sessions;
+		}
+
 		const entries = await storageFs.listDir(projectDir);
 		if (!entries) {
 			logger.info(
-				`No Factory Droid sessions directory found${storageFs.isRemote ? ' on remote' : ''} for project: ${projectPath}`,
+				`No Factory Droid sessions directory found for project: ${projectPath}`,
 				LOG_CONTEXT
 			);
 			return [];
@@ -196,36 +299,84 @@ export class FactoryDroidSessionStorage extends BaseSessionStorage {
 		const sessionFiles = entries.filter(
 			(entry) => !entry.isDirectory && entry.name.endsWith('.jsonl')
 		);
-		const sessions: AgentSessionInfo[] = [];
+		const fileMetaByKey = new Map<
+			string,
+			{
+				sessionId: string;
+				jsonlPath: string;
+				settingsPath: string;
+				stat: StorageStat;
+			}
+		>();
+		const refs: SessionFileRef[] = [];
 
-		for (const entry of sessionFiles) {
+		await mapWithConcurrency(sessionFiles, LOCAL_SESSION_READ_CONCURRENCY, async (entry) => {
 			const sessionId = entry.name.slice(0, -'.jsonl'.length);
 			const jsonlPath = storageFs.pathJoin(projectDir, entry.name);
 			const settingsPath = storageFs.pathJoin(projectDir, `${sessionId}.settings.json`);
-
 			try {
-				const [jsonlStat, settings, rawContent] = await Promise.all([
+				const [jsonlStat, settingsStat] = await Promise.all([
 					storageFs.stat(jsonlPath),
-					storageFs.readJson<FactorySettings>(settingsPath),
-					storageFs.readFile(jsonlPath),
+					storageFs.stat(settingsPath),
 				]);
 				if (!jsonlStat) {
 					logger.error(`Failed to stat Factory Droid session file: ${jsonlPath}`, LOG_CONTEXT);
-					continue;
+					return;
 				}
-				const messages = rawContent ? this.parseSessionMessages(rawContent) : [];
-				sessions.push(
-					buildFactorySessionInfo(sessionId, projectPath, messages, settings, jsonlStat)
-				);
+				const fingerprint = `${fileFingerprint(jsonlStat.size, jsonlStat.mtimeMs)}|${
+					settingsStat ? fileFingerprint(settingsStat.size, settingsStat.mtimeMs) : 'none'
+				}`;
+				refs.push({
+					key: jsonlPath,
+					fingerprint,
+					sizeBytes: jsonlStat.size,
+				});
+				fileMetaByKey.set(jsonlPath, {
+					sessionId,
+					jsonlPath,
+					settingsPath,
+					stat: jsonlStat,
+				});
 			} catch (e) {
 				void captureException(e);
-				logger.warn(`Error reading Factory Droid session ${sessionId}`, LOG_CONTEXT, { error: e });
+				logger.warn(`Error stating Factory Droid session ${sessionId}`, LOG_CONTEXT, { error: e });
 			}
-		}
+		});
 
-		BaseSessionStorage.sortSessionsByModifiedDesc(sessions);
+		const sessions = BaseSessionStorage.sortSessionsByModifiedDesc(
+			await getSessionInfoCache(this.agentId).resolve(
+				projectDir,
+				refs,
+				async (ref) => {
+					const meta = fileMetaByKey.get(ref.key);
+					if (!meta) return null;
+					try {
+						const [settings, rawContent] = await Promise.all([
+							storageFs.readJson<FactorySettings>(meta.settingsPath),
+							storageFs.readFile(meta.jsonlPath),
+						]);
+						const messages = rawContent ? this.parseSessionMessages(rawContent) : [];
+						return buildFactorySessionInfo(
+							meta.sessionId,
+							projectPath,
+							messages,
+							settings,
+							meta.stat
+						);
+					} catch (e) {
+						void captureException(e);
+						logger.warn(`Error reading Factory Droid session ${meta.sessionId}`, LOG_CONTEXT, {
+							error: e,
+						});
+						return null;
+					}
+				},
+				{ prune: true, concurrency: LOCAL_SESSION_PARSE_CONCURRENCY }
+			)
+		);
+
 		logger.info(
-			`Found ${sessions.length} Factory Droid sessions for project: ${projectPath}${storageFs.isRemote ? ' (remote via SSH)' : ''}`,
+			`Found ${sessions.length} Factory Droid sessions for project: ${projectPath}`,
 			LOG_CONTEXT
 		);
 		return sessions;

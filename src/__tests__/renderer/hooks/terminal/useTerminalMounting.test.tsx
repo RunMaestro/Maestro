@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
 	MAX_MOUNTED_TERMINAL_SESSIONS,
+	selectSessionIdsSignature,
 	useTerminalMounting,
 } from '../../../../renderer/hooks/terminal/useTerminalMounting';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
@@ -163,5 +164,24 @@ describe('useTerminalMounting', () => {
 		});
 		expect(result.current.mountedTerminalSessionIds).toEqual([]);
 		expect(result.current.mountedTerminalSessionsRef.current.has('s1')).toBe(false);
+	});
+
+	it('selectSessionIdsSignature returns a primitive string stable across log updates and sensitive to membership', () => {
+		const s1 = makeSessionWithTerminal('s1');
+		const s2 = makeSessionWithTerminal('s2');
+		const sigA = selectSessionIdsSignature({ sessions: [s1, s2] });
+		const sigB = selectSessionIdsSignature({
+			sessions: [
+				{
+					...s1,
+					aiLogs: [...s1.aiLogs, { id: 'l2', timestamp: 2, source: 'stdout', text: 'new' }],
+				},
+				s2,
+			],
+		});
+		const sigC = selectSessionIdsSignature({ sessions: [s2] });
+		expect(typeof sigA).toBe('string');
+		expect(sigA).toBe(sigB);
+		expect(sigA).not.toBe(sigC);
 	});
 });

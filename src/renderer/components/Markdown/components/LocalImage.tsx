@@ -13,6 +13,7 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import { safeDecodeURIComponent } from '../../../../shared/stringUtils';
+import { isMediaStreamUrl } from '../../../../shared/mediaTypes';
 import { fileUrlToPath } from '../../../utils/openFileUrl';
 import type { Theme } from '../../../types';
 import { ExpandToViewerButton } from '../../ZoomViewer/ExpandToViewerButton';
@@ -27,6 +28,9 @@ const localImageCache = new Map<string, string>();
 let localImageCacheBytes = 0;
 
 function cacheLocalImage(filePath: string, dataUrl: string): void {
+	// Skip caching lightweight `maestro-media://` URLs: Chromium's native cache
+	// handles them without holding entries in a V8 map.
+	if (isMediaStreamUrl(dataUrl)) return;
 	const existing = localImageCache.get(filePath);
 	if (existing !== undefined) {
 		localImageCacheBytes -= existing.length;
@@ -84,8 +88,8 @@ function getLocalImageInitialState(src: string | undefined) {
 		return { dataUrl: null, loading: false };
 	}
 
-	// Data URLs are ready immediately
-	if (src.startsWith('data:')) {
+	// Data URLs and media stream URLs are ready immediately
+	if (src.startsWith('data:') || isMediaStreamUrl(src)) {
 		return { dataUrl: src, loading: false };
 	}
 
@@ -142,7 +146,7 @@ export const LocalImage = memo((props: LocalImageProps) => {
 			.readFile(filePath, sshRemoteId)
 			.then((result) => {
 				if (isStale) return;
-				if (result && result.startsWith('data:')) {
+				if (result && (result.startsWith('data:') || isMediaStreamUrl(result))) {
 					cacheLocalImage(filePath, result);
 					setDataUrl(result);
 				} else {

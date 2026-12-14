@@ -81,15 +81,20 @@ vi.mock('../../../../main/utils/directory-size', async (importOriginal) => {
 	};
 });
 
-// Mock archiver - the compress handler only needs pipe/directory/finalize.
+// Mock zip-archive so local compress tests don't depend on archiver stream internals
 const archiveMock = {
 	on: vi.fn(),
 	pipe: vi.fn(),
 	directory: vi.fn(),
 	finalize: vi.fn().mockResolvedValue(undefined),
 };
-vi.mock('archiver', () => ({
-	default: vi.fn(() => archiveMock),
+vi.mock('../../../../main/utils/zip-archive', () => ({
+	writeZipArchive: vi.fn(
+		async (_destPath: string, populate: (archive: typeof archiveMock) => void) => {
+			populate(archiveMock);
+			return { sizeBytes: 128 };
+		}
+	),
 }));
 
 // Mock os module
@@ -127,6 +132,7 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	deleteManyRemote: vi.fn(),
 	countItemsRemote: vi.fn(),
 	compressFolderRemote: vi.fn(),
+	compressFolderUniqueRemote: vi.fn(),
 	writeFileRemote: vi.fn(),
 	replaceFileRemoteIfUnchanged: vi.fn(),
 	sha256FileRemote: vi.fn(),
@@ -186,7 +192,7 @@ import {
 	replaceFileRemoteIfUnchanged,
 	sha256FileRemote,
 	existsRemote,
-	compressFolderRemote,
+	compressFolderUniqueRemote,
 } from '../../../../main/utils/remote-fs';
 import mockFsSync, { existsSync } from 'fs';
 import path from 'path';
@@ -1392,12 +1398,55 @@ describe('filesystem handlers', () => {
 			expect(result).toBe('file content');
 		});
 
-		it('should read image files as base64 data URL', async () => {
+		it('should return a maestro-media:// stream URL for local desktop raster images', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				size: 4096,
+				mtimeMs: 1700000000123.7,
+				isDirectory: () => false,
+				isFile: () => true,
+			} as any);
+
+			const handler = registeredHandlers.get('fs:readFile');
+			const result = await handler!({}, '/test/image.png');
+
+			expect(fs.readFile).not.toHaveBeenCalled();
+			expect(result).toMatch(/^maestro-media:\/\/stream\/[^/]+\/[0-9a-f]+\?v=1700000000123-4096$/);
+
+			// Rewriting the image updates stat -> produces a new revision query param so ImageViewer reloads.
+			vi.mocked(fs.stat).mockResolvedValueOnce({
+				size: 5120,
+				mtimeMs: 1700000005000,
+				isDirectory: () => false,
+				isFile: () => true,
+			} as any);
+			const reloaded = await handler!({}, '/test/image.png');
+			expect(reloaded).toMatch(
+				/^maestro-media:\/\/stream\/[^/]+\/[0-9a-f]+\?v=1700000005000-5120$/
+			);
+			expect(reloaded).not.toBe(result);
+		});
+
+		it('should stream local desktop .avif images over maestro-media://', async () => {
+			vi.mocked(fs.stat).mockResolvedValueOnce({
+				size: 2048,
+				mtimeMs: 1700000001000,
+				isDirectory: () => false,
+				isFile: () => true,
+			} as any);
+
+			const handler = registeredHandlers.get('fs:readFile');
+			const result = await handler!({}, '/test/photo.avif');
+
+			expect(fs.readFile).not.toHaveBeenCalled();
+			expect(result).toMatch(/^maestro-media:\/\/stream\/[^/]+\/[0-9a-f]+\?v=1700000001000-2048$/);
+		});
+
+		it('should return base64 data URL for raster images over web-desktop bridge', async () => {
 			const mockBuffer = Buffer.from('fake-image-data');
 			vi.mocked(fs.readFile).mockResolvedValue(mockBuffer as any);
 
 			const handler = registeredHandlers.get('fs:readFile');
-			const result = await handler!({}, '/test/image.png');
+			const result = await handler!({ type: 'bridge' }, '/test/image.png');
 
 			expect(fs.readFile).toHaveBeenCalledWith('/test/image.png');
 			expect(result).toMatch(/^data:image\/png;base64,/);
@@ -1824,20 +1873,19 @@ describe('filesystem handlers', () => {
 			});
 		});
 
-		it('compresses over SSH when sshRemoteId is set', async () => {
+		it('compresses over SSH in a single batched call when sshRemoteId is set', async () => {
 			const sshConfig = { id: 'remote-1', host: 'example.com' };
 			vi.mocked(getSshRemoteById).mockReturnValue(sshConfig as any);
-			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
-			vi.mocked(compressFolderRemote).mockResolvedValue({ success: true });
+			vi.mocked(compressFolderUniqueRemote).mockResolvedValue({
+				success: true,
+				data: { path: '/remote/project/docs.zip', name: 'docs.zip' },
+			});
 
 			const handler = registeredHandlers.get('fs:compressFolder');
 			const result = await handler!({}, '/remote/project/docs', { sshRemoteId: 'remote-1' });
 
-			expect(compressFolderRemote).toHaveBeenCalledWith(
-				'/remote/project/docs',
-				'/remote/project/docs.zip',
-				sshConfig
-			);
+			expect(compressFolderUniqueRemote).toHaveBeenCalledWith('/remote/project/docs', sshConfig);
+			expect(existsRemote).not.toHaveBeenCalled();
 			expect(result).toEqual({
 				success: true,
 				path: '/remote/project/docs.zip',
@@ -1847,8 +1895,7 @@ describe('filesystem handlers', () => {
 
 		it('throws when the remote compress fails', async () => {
 			vi.mocked(getSshRemoteById).mockReturnValue({ id: 'remote-1' } as any);
-			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
-			vi.mocked(compressFolderRemote).mockResolvedValue({
+			vi.mocked(compressFolderUniqueRemote).mockResolvedValue({
 				success: false,
 				error: 'zip not installed',
 			});
@@ -2890,6 +2937,26 @@ describe('filesystem handlers', () => {
 					expect.objectContaining({ signal: expect.any(AbortSignal) })
 				);
 				expect(result).toMatch(/^data:image\/png;base64,/);
+			});
+
+			it('rejects images exceeding the 25 MB size cap via Content-Length or stream', async () => {
+				const cancel = vi.fn();
+				global.fetch = vi.fn().mockResolvedValueOnce({
+					ok: true,
+					headers: {
+						get: (name: string) =>
+							name === 'content-type'
+								? 'image/png'
+								: name === 'content-length'
+									? String(26 * 1024 * 1024)
+									: null,
+					},
+					body: { cancel },
+				});
+
+				const handler = registeredHandlers.get('fs:fetchImageAsBase64');
+				expect(await handler!({}, 'https://cdn.example.com/huge.png')).toBeNull();
+				expect(cancel).toHaveBeenCalledTimes(1);
 			});
 		});
 	});

@@ -91,8 +91,21 @@ export interface HistoryPanelHandle {
 	refreshHistory: () => void;
 }
 
-// Module-level storage for scroll positions (persists across session switches)
+// Module-level LRU storage for scroll positions (persists across session switches)
+const MAX_SCROLL_POSITION_CACHE_ENTRIES = 200;
 const scrollPositionCache = new Map<string, number>();
+
+function setCachedScrollPosition(sessionId: string, scrollTop: number): void {
+	if (scrollPositionCache.has(sessionId)) {
+		scrollPositionCache.delete(sessionId);
+	}
+	scrollPositionCache.set(sessionId, scrollTop);
+	while (scrollPositionCache.size > MAX_SCROLL_POSITION_CACHE_ENTRIES) {
+		const oldestKey = scrollPositionCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		scrollPositionCache.delete(oldestKey);
+	}
+}
 
 export const HistoryPanel = React.memo(
 	forwardRef<HistoryPanelHandle, HistoryPanelProps>(function HistoryPanel(
@@ -608,7 +621,7 @@ export const HistoryPanel = React.memo(
 
 		const handleScrollTopChange = useCallback(
 			(scrollTop: number) => {
-				scrollPositionCache.set(session.id, scrollTop);
+				setCachedScrollPosition(session.id, scrollTop);
 			},
 			[session.id]
 		);

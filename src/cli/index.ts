@@ -40,206 +40,250 @@ import {
 	throughputGaugeFlagChoices,
 } from './commands/entry-meta';
 import type { HarnessRulesAction } from './commands/harness-rules';
-import type * as LazyRuntime from './commands/lazy-runtime';
+import type * as SharedChunk from './commands/chunks/shared';
+import type * as CoreChunk from './commands/chunks/core';
+import type * as PeerChunk from './commands/chunks/peer';
+import type * as ExtraChunk from './commands/chunks/extra';
+import type * as CueChunk from './commands/chunks/cue';
+import type * as HostChunk from './commands/chunks/host';
+import type * as DataviewChunk from './commands/chunks/dataview';
+import type * as PianolaChunk from './commands/chunks/pianola';
+import type * as RunnersChunk from './commands/chunks/runners';
 import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
 
 const EXIT_INVALID_USAGE = 2;
 
-let pendingVerbosity: { quiet?: boolean; verbose?: boolean } = {};
-let runtimePromise: Promise<typeof LazyRuntime> | null = null;
+type ChunkMap = {
+	core: typeof CoreChunk;
+	peer: typeof PeerChunk;
+	extra: typeof ExtraChunk;
+	cue: typeof CueChunk;
+	host: typeof HostChunk;
+	dataview: typeof DataviewChunk;
+	pianola: typeof PianolaChunk;
+	runners: typeof RunnersChunk;
+};
 
-async function loadRuntime(): Promise<typeof LazyRuntime> {
-	if (!runtimePromise) {
-		// In the built CLI bundle, scripts/build-cli.mjs resolves this dynamic
-		// import to the external sibling CJS chunk `./maestro-cli-commands.cjs`,
-		// keeping `--version`, `--help`, and `reference` tiny and fast.
-		runtimePromise = import('./commands/lazy-runtime').then((mod) => {
+// In the built CLI bundle, scripts/build-cli.mjs rewrites each `./commands/chunks/<name>`
+// dynamic import to the external sibling CJS chunk `./maestro-cli-<name>.cjs`.
+// Listing every chunk directly here also ensures `remote-install.ts` discovers
+// and validates every sibling chunk referenced by `maestro-cli.js`.
+const chunkLoaders: { [C in keyof ChunkMap]: () => Promise<ChunkMap[C]> } = {
+	core: () => import('./commands/chunks/core'),
+	peer: () => import('./commands/chunks/peer'),
+	extra: () => import('./commands/chunks/extra'),
+	cue: () => import('./commands/chunks/cue'),
+	host: () => import('./commands/chunks/host'),
+	dataview: () => import('./commands/chunks/dataview'),
+	pianola: () => import('./commands/chunks/pianola'),
+	runners: () => import('./commands/chunks/runners'),
+};
+
+let pendingVerbosity: { quiet?: boolean; verbose?: boolean } = {};
+let sharedPromise: Promise<typeof SharedChunk> | null = null;
+const chunkPromises: Partial<{ [C in keyof ChunkMap]: Promise<ChunkMap[C]> }> = {};
+
+async function loadSharedRuntime(): Promise<typeof SharedChunk> {
+	if (!sharedPromise) {
+		sharedPromise = import('./commands/chunks/shared').then((mod) => {
 			mod.initCliRuntime(pendingVerbosity);
 			return mod;
 		});
 	}
-	const mod = await runtimePromise;
+	const mod = await sharedPromise;
 	mod.setVerbosity(pendingVerbosity);
 	return mod;
 }
 
+async function loadChunk<C extends keyof ChunkMap>(chunk: C): Promise<ChunkMap[C]> {
+	await loadSharedRuntime();
+	let pending = chunkPromises[chunk] as Promise<ChunkMap[C]> | undefined;
+	if (!pending) {
+		pending = chunkLoaders[chunk]();
+		chunkPromises[chunk] = pending as never;
+	}
+	return pending;
+}
+
 type AnyFn = (...args: never[]) => unknown;
 
-function lazyFn<K extends keyof typeof LazyRuntime>(
+function lazyFn<C extends keyof ChunkMap, K extends keyof ChunkMap[C]>(
+	chunk: C,
 	key: K
-): (typeof LazyRuntime)[K] extends AnyFn
-	? (
-			...args: Parameters<(typeof LazyRuntime)[K]>
-		) => Promise<Awaited<ReturnType<(typeof LazyRuntime)[K]>>>
+): ChunkMap[C][K] extends AnyFn
+	? (...args: Parameters<ChunkMap[C][K]>) => Promise<Awaited<ReturnType<ChunkMap[C][K]>>>
 	: never {
 	return (async (...args: unknown[]) => {
-		const rt = await loadRuntime();
-		return (rt[key] as (...a: unknown[]) => unknown)(...args);
+		const mod = await loadChunk(chunk);
+		return (mod[key] as (...a: unknown[]) => unknown)(...args);
 	}) as never;
 }
 
-function lazyNs<K extends keyof typeof LazyRuntime>(key: K): (typeof LazyRuntime)[K] {
+function lazyNs<C extends keyof ChunkMap, K extends keyof ChunkMap[C]>(
+	chunk: C,
+	key: K
+): ChunkMap[C][K] {
 	return new Proxy({} as Record<string, (...a: unknown[]) => unknown>, {
 		get(_target, prop: string) {
 			return async (...args: unknown[]) => {
-				const rt = await loadRuntime();
-				const ns = rt[key] as Record<string, (...a: unknown[]) => unknown>;
+				const mod = await loadChunk(chunk);
+				const ns = mod[key] as Record<string, (...a: unknown[]) => unknown>;
 				return ns[prop](...args);
 			};
 		},
-	}) as (typeof LazyRuntime)[K];
+	}) as ChunkMap[C][K];
 }
 
-const listGroups = lazyFn('listGroups');
-const listAgents = lazyFn('listAgents');
-const listPlaybooks = lazyFn('listPlaybooks');
-const showPlaybook = lazyFn('showPlaybook');
-const showAgent = lazyFn('showAgent');
-const cleanPlaybooks = lazyFn('cleanPlaybooks');
-const send = lazyFn('send');
-const dispatch = lazyFn('dispatch');
-const ask = lazyFn('ask');
-const queueCmd = lazyNs('queueCmd');
-const snoozeCmd = lazyNs('snoozeCmd');
-const accountList = lazyFn('accountList');
-const accountSwitch = lazyFn('accountSwitch');
-const windowCmd = lazyNs('windowCmd');
-const gaugeCmd = lazyNs('gaugeCmd');
-const sessionList = lazyFn('sessionList');
-const sessionShow = lazyFn('sessionShow');
-const journey = lazyFn('journey');
-const timeline = lazyFn('timeline');
-const timelineShow = lazyFn('timelineShow');
-const listSessions = lazyFn('listSessions');
-const openFile = lazyFn('openFile');
-const openVisualization = lazyFn('openVisualization');
-const imageList = lazyFn('imageList');
-const imageSave = lazyFn('imageSave');
-const openGraph = lazyFn('openGraph');
-const browserCmd = lazyNs('browserCmd');
-const openModal = lazyFn('openModal');
-const openTerminal = lazyFn('openTerminal');
-const refreshFiles = lazyFn('refreshFiles');
-const filesRoot = lazyFn('filesRoot');
-const refreshAutoRun = lazyFn('refreshAutoRun');
-const status = lazyFn('status');
-const version = lazyFn('version');
-const installCommand = lazyFn('installCommand');
-const groupChatCmd = lazyNs('groupChatCmd');
-const doctor = lazyFn('doctor');
-const completions = lazyFn('completions');
-const autoRun = lazyFn('autoRun');
-const cueTrigger = lazyFn('cueTrigger');
-const cueList = lazyFn('cueList');
-const cueStatus = lazyFn('cueStatus');
-const cueCtrlCmd = lazyNs('cueCtrlCmd');
-const marketplaceCmd = lazyNs('marketplaceCmd');
-const cueSchedule = lazyFn('cueSchedule');
-const cueModel = lazyFn('cueModel');
-const cuePipelineCmd = lazyNs('cuePipelineCmd');
-const cueEngineCmd = lazyNs('cueEngineCmd');
-const cuePolicyCmd = lazyNs('cuePolicyCmd');
-const cueSusCmd = lazyNs('cueSusCmd');
-const cueSettingsGet = lazyFn('cueSettingsGet');
-const cueSettingsSet = lazyFn('cueSettingsSet');
-const cueRunCmd = lazyNs('cueRunCmd');
-const cueBackupCmd = lazyNs('cueBackupCmd');
-const cueConfigShow = lazyFn('cueConfigShow');
-const cueConfigValidate = lazyFn('cueConfigValidate');
-const bundleCmd = lazyNs('bundleCmd');
-const hostCmd = lazyNs('hostCmd');
-const remoteHostCmd = lazyNs('remoteHostCmd');
-const lift = lazyFn('lift');
-const unlift = lazyFn('unlift');
-const unliftAll = lazyFn('unliftAll');
-const fedCmd = lazyNs('fedCmd');
-const createAgent = lazyFn('createAgent');
-const duplicateAgent = lazyFn('duplicateAgent');
-const liveCmd = lazyNs('liveCmd');
-const createGroup = lazyFn('createGroup');
-const removeGroup = lazyFn('removeGroup');
-const createWorktree = lazyFn('createWorktree');
-const removeAgent = lazyFn('removeAgent');
-const updateAgent = lazyFn('updateAgent');
-const listSshRemotes = lazyFn('listSshRemotes');
-const listModels = lazyFn('listModels');
-const rollback = lazyFn('rollback');
-const listTerminals = lazyFn('listTerminals');
-const sendTerminal = lazyFn('sendTerminal');
-const readTerminal = lazyFn('readTerminal');
-const createSshRemote = lazyFn('createSshRemote');
-const removeSshRemote = lazyFn('removeSshRemote');
-const testSshRemote = lazyFn('testSshRemote');
-const sshRemoteStatus = lazyFn('sshRemoteStatus');
-const logs = lazyFn('logs');
-const claudeCanary = lazyFn('claudeCanary');
-const harnessRules = lazyFn('harnessRules');
-const updateSshRemote = lazyFn('updateSshRemote');
-const directorNotesHistory = lazyFn('directorNotesHistory');
-const directorNotesSynopsis = lazyFn('directorNotesSynopsis');
-const settingsList = lazyFn('settingsList');
-const settingsGet = lazyFn('settingsGet');
-const settingsMediaStatus = lazyFn('settingsMediaStatus');
-const settingsSet = lazyFn('settingsSet');
-const displayCmd = lazyNs('displayCmd');
-const displayHeading = lazyFn('displayHeading');
-const settingsReset = lazyFn('settingsReset');
-const settingsAgentCmd = lazyNs('settingsAgentCmd');
-const promptsGet = lazyFn('promptsGet');
-const promptsList = lazyFn('promptsList');
-const gistCreate = lazyFn('gistCreate');
-const notifyToast = lazyFn('notifyToast');
-const notifyFlash = lazyFn('notifyFlash');
-const notificationInbox = lazyFn('notificationInbox');
-const profilingCmd = lazyNs('profilingCmd');
-const quickChat = lazyFn('quickChat');
-const maestroRun = lazyFn('maestroRun');
-const dataviewCmdMod = lazyNs('dataviewCmdMod');
-const sqliteCmd = lazyNs('sqliteCmd');
-const cadenzaCmd = lazyNs('cadenzaCmd');
-const movementCmd = lazyNs('movementCmd');
-const supportPackage = lazyFn('supportPackage');
-const feedbackCmd = lazyNs('feedbackCmd');
-const statsCmd = lazyNs('statsCmd');
-const renameAgent = lazyFn('renameAgent');
-const renameGroup = lazyFn('renameGroup');
-const updateGroup = lazyFn('updateGroup');
-const autoRunCtrlCmd = lazyNs('autoRunCtrlCmd');
-const steerAutoRunCmd = lazyNs('steerAutoRunCmd');
-const reviewCmd = lazyNs('reviewCmd');
-const promptLinkCmd = lazyNs('promptLinkCmd');
-const recallOpen = lazyFn('recallOpen');
-const recallSearch = lazyFn('recallSearch');
-const removePlaybook = lazyFn('removePlaybook');
-const focusAgent = lazyFn('focusAgent');
-const switchMode = lazyFn('switchMode');
-const interrupt = lazyFn('interrupt');
-const tabCmd = lazyNs('tabCmd');
-const setBookmark = lazyFn('setBookmark');
-const setTheme = lazyFn('setTheme');
-const gloss = lazyFn('gloss');
-const themeCmd = lazyNs('themeCmd');
-const encoreList = lazyFn('encoreList');
-const encoreSet = lazyFn('encoreSet');
-const chCmd = lazyNs('chCmd');
-const pianolaWatchScope = lazyFn('pianolaWatchScope');
-const pianolaCmd = lazyNs('pianolaCmd');
-const pianolaMemory = lazyFn('pianolaMemory');
-const pianolaLearn = lazyFn('pianolaLearn');
-const pianolaProfile = lazyFn('pianolaProfile');
-const pianolaSetProfile = lazyFn('pianolaSetProfile');
-const pianolaOrchCmd = lazyNs('pianolaOrchCmd');
-const pianolaProgramLoop = lazyFn('pianolaProgramLoop');
-const pianolaPortCmd = lazyNs('pianolaPortCmd');
-const pianolaSupCmd = lazyNs('pianolaSupCmd');
-const pluginCmd = lazyNs('pluginCmd');
-const agentRunCmd = lazyNs('agentRunCmd');
-const mcpServe = lazyFn('mcpServe');
-const runLiteCommand = lazyFn('runLiteCommand');
-const gitCommand = lazyFn('gitCommand');
-const runPlaybookLazy = lazyFn('runPlaybookLazy');
-const goalRunLazy = lazyFn('goalRunLazy');
-const runDocLazy = lazyFn('runDocLazy');
+const listGroups = lazyFn('core', 'listGroups');
+const listAgents = lazyFn('core', 'listAgents');
+const listPlaybooks = lazyFn('core', 'listPlaybooks');
+const showPlaybook = lazyFn('extra', 'showPlaybook');
+const showAgent = lazyFn('peer', 'showAgent');
+const cleanPlaybooks = lazyFn('extra', 'cleanPlaybooks');
+const send = lazyFn('runners', 'send');
+const dispatch = lazyFn('peer', 'dispatch');
+const ask = lazyFn('peer', 'ask');
+const queueCmd = lazyNs('peer', 'queueCmd');
+const snoozeCmd = lazyNs('core', 'snoozeCmd');
+const accountList = lazyFn('extra', 'accountList');
+const accountSwitch = lazyFn('extra', 'accountSwitch');
+const windowCmd = lazyNs('core', 'windowCmd');
+const gaugeCmd = lazyNs('extra', 'gaugeCmd');
+const sessionList = lazyFn('extra', 'sessionList');
+const sessionShow = lazyFn('extra', 'sessionShow');
+const journey = lazyFn('extra', 'journey');
+const timeline = lazyFn('extra', 'timeline');
+const timelineShow = lazyFn('extra', 'timelineShow');
+const listSessions = lazyFn('core', 'listSessions');
+const openFile = lazyFn('core', 'openFile');
+const openVisualization = lazyFn('core', 'openVisualization');
+const imageList = lazyFn('core', 'imageList');
+const imageSave = lazyFn('core', 'imageSave');
+const openGraph = lazyFn('core', 'openGraph');
+const browserCmd = lazyNs('core', 'browserCmd');
+const openModal = lazyFn('core', 'openModal');
+const openTerminal = lazyFn('core', 'openTerminal');
+const refreshFiles = lazyFn('core', 'refreshFiles');
+const filesRoot = lazyFn('core', 'filesRoot');
+const refreshAutoRun = lazyFn('core', 'refreshAutoRun');
+const status = lazyFn('core', 'status');
+const version = lazyFn('core', 'version');
+const installCommand = lazyFn('extra', 'installCommand');
+const groupChatCmd = lazyNs('extra', 'groupChatCmd');
+const doctor = lazyFn('core', 'doctor');
+const completions = lazyFn('core', 'completions');
+const autoRun = lazyFn('extra', 'autoRun');
+const cueTrigger = lazyFn('cue', 'cueTrigger');
+const cueList = lazyFn('cue', 'cueList');
+const cueStatus = lazyFn('cue', 'cueStatus');
+const cueCtrlCmd = lazyNs('cue', 'cueCtrlCmd');
+const marketplaceCmd = lazyNs('extra', 'marketplaceCmd');
+const cueSchedule = lazyFn('cue', 'cueSchedule');
+const cueModel = lazyFn('cue', 'cueModel');
+const cuePipelineCmd = lazyNs('cue', 'cuePipelineCmd');
+const cueEngineCmd = lazyNs('cue', 'cueEngineCmd');
+const cuePolicyCmd = lazyNs('cue', 'cuePolicyCmd');
+const cueSusCmd = lazyNs('cue', 'cueSusCmd');
+const cueSettingsGet = lazyFn('cue', 'cueSettingsGet');
+const cueSettingsSet = lazyFn('cue', 'cueSettingsSet');
+const cueRunCmd = lazyNs('cue', 'cueRunCmd');
+const cueBackupCmd = lazyNs('cue', 'cueBackupCmd');
+const cueConfigShow = lazyFn('cue', 'cueConfigShow');
+const cueConfigValidate = lazyFn('cue', 'cueConfigValidate');
+const bundleCmd = lazyNs('host', 'bundleCmd');
+const hostCmd = lazyNs('host', 'hostCmd');
+const remoteHostCmd = lazyNs('host', 'remoteHostCmd');
+const lift = lazyFn('host', 'lift');
+const unlift = lazyFn('host', 'unlift');
+const unliftAll = lazyFn('host', 'unliftAll');
+const fedCmd = lazyNs('host', 'fedCmd');
+const createAgent = lazyFn('extra', 'createAgent');
+const duplicateAgent = lazyFn('extra', 'duplicateAgent');
+const liveCmd = lazyNs('extra', 'liveCmd');
+const createGroup = lazyFn('extra', 'createGroup');
+const removeGroup = lazyFn('extra', 'removeGroup');
+const createWorktree = lazyFn('extra', 'createWorktree');
+const removeAgent = lazyFn('peer', 'removeAgent');
+const updateAgent = lazyFn('peer', 'updateAgent');
+const listSshRemotes = lazyFn('core', 'listSshRemotes');
+const listModels = lazyFn('core', 'listModels');
+const rollback = lazyFn('extra', 'rollback');
+const listTerminals = lazyFn('core', 'listTerminals');
+const sendTerminal = lazyFn('extra', 'sendTerminal');
+const readTerminal = lazyFn('extra', 'readTerminal');
+const createSshRemote = lazyFn('extra', 'createSshRemote');
+const removeSshRemote = lazyFn('extra', 'removeSshRemote');
+const testSshRemote = lazyFn('extra', 'testSshRemote');
+const sshRemoteStatus = lazyFn('extra', 'sshRemoteStatus');
+const logs = lazyFn('extra', 'logs');
+const claudeCanary = lazyFn('extra', 'claudeCanary');
+const harnessRules = lazyFn('extra', 'harnessRules');
+const updateSshRemote = lazyFn('extra', 'updateSshRemote');
+const directorNotesHistory = lazyFn('extra', 'directorNotesHistory');
+const directorNotesSynopsis = lazyFn('extra', 'directorNotesSynopsis');
+const settingsList = lazyFn('core', 'settingsList');
+const settingsGet = lazyFn('core', 'settingsGet');
+const settingsMediaStatus = lazyFn('core', 'settingsMediaStatus');
+const settingsSet = lazyFn('core', 'settingsSet');
+const displayCmd = lazyNs('core', 'displayCmd');
+const displayHeading = lazyFn('core', 'displayHeading');
+const settingsReset = lazyFn('core', 'settingsReset');
+const settingsAgentCmd = lazyNs('core', 'settingsAgentCmd');
+const promptsGet = lazyFn('core', 'promptsGet');
+const promptsList = lazyFn('core', 'promptsList');
+const gistCreate = lazyFn('extra', 'gistCreate');
+const notifyToast = lazyFn('core', 'notifyToast');
+const notifyFlash = lazyFn('core', 'notifyFlash');
+const notificationInbox = lazyFn('core', 'notificationInbox');
+const profilingCmd = lazyNs('extra', 'profilingCmd');
+const quickChat = lazyFn('extra', 'quickChat');
+const maestroRun = lazyFn('extra', 'maestroRun');
+const dataviewCmdMod = lazyNs('dataview', 'dataviewCmdMod');
+const sqliteCmd = lazyNs('extra', 'sqliteCmd');
+const cadenzaCmd = lazyNs('extra', 'cadenzaCmd');
+const movementCmd = lazyNs('extra', 'movementCmd');
+const supportPackage = lazyFn('extra', 'supportPackage');
+const feedbackCmd = lazyNs('extra', 'feedbackCmd');
+const statsCmd = lazyNs('extra', 'statsCmd');
+const renameAgent = lazyFn('extra', 'renameAgent');
+const renameGroup = lazyFn('extra', 'renameGroup');
+const updateGroup = lazyFn('extra', 'updateGroup');
+const autoRunCtrlCmd = lazyNs('extra', 'autoRunCtrlCmd');
+const steerAutoRunCmd = lazyNs('extra', 'steerAutoRunCmd');
+const reviewCmd = lazyNs('extra', 'reviewCmd');
+const promptLinkCmd = lazyNs('extra', 'promptLinkCmd');
+const recallOpen = lazyFn('extra', 'recallOpen');
+const recallSearch = lazyFn('extra', 'recallSearch');
+const removePlaybook = lazyFn('extra', 'removePlaybook');
+const focusAgent = lazyFn('core', 'focusAgent');
+const switchMode = lazyFn('core', 'switchMode');
+const interrupt = lazyFn('peer', 'interrupt');
+const tabCmd = lazyNs('peer', 'tabCmd');
+const setBookmark = lazyFn('extra', 'setBookmark');
+const setTheme = lazyFn('extra', 'setTheme');
+const gloss = lazyFn('extra', 'gloss');
+const themeCmd = lazyNs('extra', 'themeCmd');
+const encoreList = lazyFn('extra', 'encoreList');
+const encoreSet = lazyFn('extra', 'encoreSet');
+const chCmd = lazyNs('extra', 'chCmd');
+const pianolaWatchScope = lazyFn('pianola', 'pianolaWatchScope');
+const pianolaCmd = lazyNs('pianola', 'pianolaCmd');
+const pianolaMemory = lazyFn('pianola', 'pianolaMemory');
+const pianolaLearn = lazyFn('pianola', 'pianolaLearn');
+const pianolaProfile = lazyFn('pianola', 'pianolaProfile');
+const pianolaSetProfile = lazyFn('pianola', 'pianolaSetProfile');
+const pianolaOrchCmd = lazyNs('pianola', 'pianolaOrchCmd');
+const pianolaProgramLoop = lazyFn('pianola', 'pianolaProgramLoop');
+const pianolaPortCmd = lazyNs('pianola', 'pianolaPortCmd');
+const pianolaSupCmd = lazyNs('pianola', 'pianolaSupCmd');
+const pluginCmd = lazyNs('host', 'pluginCmd');
+const agentRunCmd = lazyNs('pianola', 'agentRunCmd');
+const mcpServe = lazyFn('extra', 'mcpServe');
+const runLiteCommand = lazyFn('core', 'runLiteCommand');
+const gitCommand = lazyFn('core', 'gitCommand');
+const runPlaybookLazy = lazyFn('runners', 'runPlaybookLazy');
+const goalRunLazy = lazyFn('runners', 'goalRunLazy');
+const runDocLazy = lazyFn('runners', 'runDocLazy');
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
 // throwing a ReferenceError; in those paths the constant is never substituted.

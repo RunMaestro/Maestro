@@ -1,5 +1,5 @@
-import { lazy, memo, useCallback, useEffect, useMemo } from 'react';
-import { LazyBoundary } from '../LazyBoundary';
+import { memo, useCallback, useEffect, useMemo } from 'react';
+import { createRetryableLazy, LazyBoundary } from '../LazyBoundary';
 import type React from 'react';
 import type {
 	Theme,
@@ -34,34 +34,30 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { GitLogModalData } from '../../stores/modalStore';
 
-// Utility Modal Components (keep QuickActionsModal eager for instant Cmd+K)
-import { QuickActionsModal } from '../QuickActionsModal';
+// Utility Modal Components (lazy-loaded; QuickActionsModal is idle-prefetched after cold start)
+const QuickActionsModal = createRetryableLazy(async () => ({
+	default: (await import('../QuickActionsModal')).QuickActionsModal,
+}));
 import type { CrossTabSearchJumpTarget } from '../CrossTabSearchModal';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
-const AccountSwitcherModal = lazy(() =>
-	import('../AccountSwitcherModal').then((m) => ({ default: m.AccountSwitcherModal }))
-);
-const OmpBackgroundJobsModal = lazy(() =>
-	import('../OmpWorkbench/OmpBackgroundJobsModal').then((m) => ({
-		default: m.OmpBackgroundJobsModal,
-	}))
-);
-const OmpStackModal = lazy(() =>
-	import('../OmpWorkbench/OmpStackModal').then((m) => ({ default: m.OmpStackModal }))
-);
-const OmpSessionTreeModal = lazy(() =>
-	import('../OmpWorkbench/OmpSessionTreeModal').then((m) => ({ default: m.OmpSessionTreeModal }))
-);
-const OmpScratchpadLauncherModal = lazy(() =>
-	import('../OmpWorkbench/OmpScratchpadLauncherModal').then((m) => ({
-		default: m.OmpScratchpadLauncherModal,
-	}))
-);
-const OmpImportSessionsModal = lazy(() =>
-	import('../OmpWorkbench/OmpImportSessionsModal').then((m) => ({
-		default: m.OmpImportSessionsModal,
-	}))
-);
+const AccountSwitcherModal = createRetryableLazy(async () => ({
+	default: (await import('../AccountSwitcherModal')).AccountSwitcherModal,
+}));
+const OmpBackgroundJobsModal = createRetryableLazy(async () => ({
+	default: (await import('../OmpWorkbench/OmpBackgroundJobsModal')).OmpBackgroundJobsModal,
+}));
+const OmpStackModal = createRetryableLazy(async () => ({
+	default: (await import('../OmpWorkbench/OmpStackModal')).OmpStackModal,
+}));
+const OmpSessionTreeModal = createRetryableLazy(async () => ({
+	default: (await import('../OmpWorkbench/OmpSessionTreeModal')).OmpSessionTreeModal,
+}));
+const OmpScratchpadLauncherModal = createRetryableLazy(async () => ({
+	default: (await import('../OmpWorkbench/OmpScratchpadLauncherModal')).OmpScratchpadLauncherModal,
+}));
+const OmpImportSessionsModal = createRetryableLazy(async () => ({
+	default: (await import('../OmpWorkbench/OmpImportSessionsModal')).OmpImportSessionsModal,
+}));
 import { useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { promptLinksAvailable } from '../../services/promptLinks';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
@@ -69,51 +65,104 @@ import { canReceiveReview } from '../../services/reviewDelivery';
 import { pathPickerRemoteId } from '../../services/pathPicker';
 
 // Lazy-loaded heavy/on-demand utility modals (never open at cold start)
-const LightboxModal = lazy(() =>
-	import('../LightboxModal').then((m) => ({ default: m.LightboxModal }))
-);
-const TabSwitcherModal = lazy(() =>
-	import('../TabSwitcherModal').then((m) => ({ default: m.TabSwitcherModal }))
-);
-const FileSearchModal = lazy(() =>
-	import('../FileSearchModal').then((m) => ({ default: m.FileSearchModal }))
-);
-const SnoozeTabModal = lazy(() =>
-	import('../SnoozeTabModal').then((m) => ({ default: m.SnoozeTabModal }))
-);
-const ModelEffortModal = lazy(() =>
-	import('../ModelEffortModal').then((m) => ({ default: m.ModelEffortModal }))
-);
-const SnoozedTabsModal = lazy(() =>
-	import('../SnoozedTabsModal').then((m) => ({ default: m.SnoozedTabsModal }))
-);
-const CrossTabSearchModal = lazy(() =>
-	import('../CrossTabSearchModal').then((m) => ({ default: m.CrossTabSearchModal }))
-);
-const PromptLinksModal = lazy(() =>
-	import('../PromptLinks/PromptLinksModal').then((m) => ({ default: m.PromptLinksModal }))
-);
-const RecallModal = lazy(() =>
-	import('../Recall/RecallModal').then((m) => ({ default: m.RecallModal }))
-);
-const PromptComposerModal = lazy(() =>
-	import('../PromptComposerModal').then((m) => ({ default: m.PromptComposerModal }))
-);
-const ExecutionQueueBrowser = lazy(() =>
-	import('../ExecutionQueueBrowser').then((m) => ({ default: m.ExecutionQueueBrowser }))
-);
-const BatchRunnerModal = lazy(() =>
-	import('../BatchRunnerModal').then((m) => ({ default: m.BatchRunnerModal }))
-);
-const AutoRunSetupModal = lazy(() =>
-	import('../AutoRun/AutoRunSetupModal').then((m) => ({ default: m.AutoRunSetupModal }))
-);
-const GitDiffViewer = lazy(() =>
-	import('../GitDiffViewer').then((m) => ({ default: m.GitDiffViewer }))
-);
-const GitLogViewer = lazy(() =>
-	import('../GitLogViewer').then((m) => ({ default: m.GitLogViewer }))
-);
+const LightboxModal = createRetryableLazy(async () => ({
+	default: (await import('../LightboxModal')).LightboxModal,
+}));
+const TabSwitcherModal = createRetryableLazy(async () => ({
+	default: (await import('../TabSwitcherModal')).TabSwitcherModal,
+}));
+const FileSearchModal = createRetryableLazy(async () => ({
+	default: (await import('../FileSearchModal')).FileSearchModal,
+}));
+const SnoozeTabModal = createRetryableLazy(async () => ({
+	default: (await import('../SnoozeTabModal')).SnoozeTabModal,
+}));
+const ModelEffortModal = createRetryableLazy(async () => ({
+	default: (await import('../ModelEffortModal')).ModelEffortModal,
+}));
+const SnoozedTabsModal = createRetryableLazy(async () => ({
+	default: (await import('../SnoozedTabsModal')).SnoozedTabsModal,
+}));
+const CrossTabSearchModal = createRetryableLazy(async () => ({
+	default: (await import('../CrossTabSearchModal')).CrossTabSearchModal,
+}));
+const PromptLinksModal = createRetryableLazy(async () => ({
+	default: (await import('../PromptLinks/PromptLinksModal')).PromptLinksModal,
+}));
+const RecallModal = createRetryableLazy(async () => ({
+	default: (await import('../Recall/RecallModal')).RecallModal,
+}));
+const PromptComposerModal = createRetryableLazy(async () => ({
+	default: (await import('../PromptComposerModal')).PromptComposerModal,
+}));
+const ExecutionQueueBrowser = createRetryableLazy(async () => ({
+	default: (await import('../ExecutionQueueBrowser')).ExecutionQueueBrowser,
+}));
+const BatchRunnerModal = createRetryableLazy(async () => ({
+	default: (await import('../BatchRunnerModal')).BatchRunnerModal,
+}));
+const AutoRunSetupModal = createRetryableLazy(async () => ({
+	default: (await import('../AutoRun/AutoRunSetupModal')).AutoRunSetupModal,
+}));
+const GitDiffViewer = createRetryableLazy(async () => ({
+	default: (await import('../GitDiffViewer')).GitDiffViewer,
+}));
+const GitLogViewer = createRetryableLazy(async () => ({
+	default: (await import('../GitLogViewer')).GitLogViewer,
+}));
+
+function renderLazyModalErrorFallback(theme: Theme, label: string, onDismiss: () => void) {
+	return (retry: () => void) => (
+		<div
+			role="dialog"
+			aria-label={`Failed to load ${label}`}
+			className="fixed inset-0 z-[150] flex items-center justify-center bg-black/50 p-4"
+			onClick={() => {
+				retry();
+				onDismiss();
+			}}
+		>
+			<div
+				className="flex flex-col items-center gap-3 rounded-lg border px-5 py-4 text-center text-xs shadow-lg max-w-xs"
+				style={{
+					backgroundColor: theme.colors.bgSidebar,
+					borderColor: theme.colors.border,
+					color: theme.colors.textMain,
+				}}
+				onClick={(e) => e.stopPropagation()}
+			>
+				<span>Could not load {label}.</span>
+				<div className="flex items-center gap-2">
+					<button
+						type="button"
+						onClick={retry}
+						className="px-2.5 py-1 rounded border text-xs font-medium hover:opacity-80 transition-opacity"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+					>
+						Retry
+					</button>
+					<button
+						type="button"
+						onClick={() => {
+							retry();
+							onDismiss();
+						}}
+						className="px-2.5 py-1 rounded text-xs font-medium hover:opacity-80 transition-opacity"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							color: theme.colors.textDim,
+						}}
+					>
+						Dismiss
+					</button>
+				</div>
+			</div>
+		</div>
+	);
+}
 
 export type ActiveSessionCapability =
 	| 'supportsSessionStorage'
@@ -720,6 +769,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			return;
 		}
 		const timer = window.setTimeout(() => {
+			void import('../QuickActionsModal').catch(() => {});
 			void import('../FileSearchModal').catch(() => {});
 			void import('../TabSwitcherModal').catch(() => {});
 			void import('../CrossTabSearchModal').catch(() => {});
@@ -731,127 +781,141 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	return (
 		<>
 			{/* --- QUICK ACTIONS MODAL (Cmd+K) --- */}
-			{quickActionOpen && (
-				<QuickActionsModal
-					theme={theme}
-					sessions={sessions}
-					visibleSessions={visibleSessions}
-					setSessions={setSessions}
-					activeSessionId={activeSessionId}
-					groups={groups}
-					setGroups={setGroups}
-					shortcuts={shortcuts}
-					initialMode={quickActionInitialMode}
-					setQuickActionOpen={setQuickActionOpen}
-					setActiveSessionId={setActiveSessionId}
-					addNewSession={addNewSession}
-					setRenameInstanceValue={setRenameInstanceValue}
-					setRenameInstanceModalOpen={setRenameInstanceModalOpen}
-					setRenameGroupId={setRenameGroupId}
-					setRenameGroupValue={setRenameGroupValue}
-					setRenameGroupEmoji={setRenameGroupEmoji}
-					setRenameGroupIcon={setRenameGroupIcon}
-					setRenameGroupColor={setRenameGroupColor}
-					setRenameGroupModalOpen={setRenameGroupModalOpen}
-					setCreateGroupModalOpen={setCreateGroupModalOpen}
-					setLeftSidebarOpen={setLeftSidebarOpen}
-					setRightPanelOpen={setRightPanelOpen}
-					toggleInputMode={toggleInputMode}
-					deleteSession={deleteSession}
-					setSettingsModalOpen={setSettingsModalOpen}
-					setSettingsTab={setSettingsTab}
-					setShortcutsHelpOpen={modalSetter('shortcutsHelp')}
-					setAboutModalOpen={modalSetter('about')}
-					setFeedbackModalOpen={modalSetter('feedback')}
-					setLogViewerOpen={modalSetter('logViewer')}
-					setProcessMonitorOpen={modalSetter('processMonitor')}
-					setUsageDashboardOpen={usageStatsEnabled ? modalSetter('usageDashboard') : undefined}
-					setAgentRunDashboardOpen={pianolaEnabled ? modalSetter('agentRunDashboard') : undefined}
-					setActiveRightTab={setActiveRightTab}
-					setAgentSessionsOpen={setAgentSessionsOpen}
-					setMemoryViewerOpen={modalSetter('memoryViewer')}
-					setActiveAgentSessionId={setActiveAgentSessionId}
-					isAiMode={isAiMode}
-					tabShortcuts={tabShortcuts}
-					onRenameTab={onQuickActionsRenameTab}
-					onToggleReadOnlyMode={onQuickActionsToggleReadOnlyMode}
-					onToggleTabShowThinking={onQuickActionsToggleTabShowThinking}
-					onToggleTabEnterToSend={onQuickActionsToggleTabEnterToSend}
-					onOpenTabSwitcher={onQuickActionsOpenTabSwitcher}
-					onCloseAllTabs={onCloseAllTabs}
-					onCloseOtherTabs={onCloseOtherTabs}
-					onCloseTabsLeft={onCloseTabsLeft}
-					onCloseTabsRight={onCloseTabsRight}
-					onCloseTabGroup={onCloseTabGroup}
-					setPlaygroundOpen={modalSetter('playground')}
-					onRefreshGitFileState={onQuickActionsRefreshGitFileState}
-					onDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
-					markdownEditMode={markdownEditMode}
-					onToggleMarkdownEditMode={onQuickActionsToggleMarkdownEditMode}
-					setUpdateCheckModalOpen={modalSetter('updateCheck')}
-					openWizard={openWizard}
-					wizardGoToStep={wizardGoToStep}
-					setDebugPackageModalOpen={modalSetter('debugPackage')}
-					setDebugApplicationStatsOpen={modalSetter('debugApplicationStats')}
-					startTour={startTour}
-					setFuzzyFileSearchOpen={modalSetter('fuzzyFileSearch')}
-					onEditAgent={onEditAgent}
-					groupChats={groupChats}
-					onNewGroupChat={onNewGroupChat}
-					onOpenGroupChat={onOpenGroupChat}
-					onCloseGroupChat={onCloseGroupChat}
-					onDeleteGroupChat={onDeleteGroupChat}
-					activeGroupChatId={activeGroupChatId}
-					hasActiveSessionCapability={hasActiveSessionCapability}
-					onOpenMergeSession={onOpenMergeSession}
-					onOpenSendToAgent={onOpenSendToAgent}
-					onQuickCreateWorktree={onQuickCreateWorktree}
-					onOpenCreatePR={onOpenCreatePR}
-					onSummarizeAndContinue={onSummarizeAndContinue}
-					onRunPromptMacro={onRunPromptMacro}
-					canSummarizeActiveTab={canSummarizeActiveTab}
-					onToggleRemoteControl={onToggleRemoteControl}
-					autoRunSelectedDocument={autoRunSelectedDocument}
-					autoRunCompletedTaskCount={autoRunCompletedTaskCount}
-					onAutoRunResetTasks={onAutoRunResetTasks}
-					onToggleAutoRunExpanded={onToggleAutoRunExpanded}
-					onClearActiveTerminal={onClearActiveTerminal}
-					onCloseCurrentTab={onCloseCurrentTab}
-					onMoveTabToFirst={onMoveTabToFirst}
-					onMoveTabToLast={onMoveTabToLast}
-					onFocusActiveTab={onFocusActiveTab}
-					onCopyTabContext={onCopyTabContext}
-					onExportTabHtml={onExportTabHtml}
-					onPublishTabGist={onPublishTabGist}
-					mainPanelRef={mainPanelRef}
-					isFilePreviewOpen={isFilePreviewOpen}
-					ghCliAvailable={ghCliAvailable}
-					onPublishGist={onPublishGist}
-					onOpenPlaybookExchange={onOpenMarketplace}
-					lastGraphFocusFile={lastGraphFocusFile}
-					onOpenLastDocumentGraph={onOpenLastDocumentGraph}
-					currentGraphFile={currentGraphFile}
-					onOpenCurrentFileInGraph={onOpenCurrentFileInGraph}
-					onOpenSymphony={onOpenSymphony}
-					onOpenDirectorNotes={onOpenDirectorNotes}
-					onOpenMaestroCue={onOpenMaestroCue}
-					onOpenPianola={onOpenPianola}
-					onConfigureCue={onConfigureCue}
-					onOpenQueueBrowser={onOpenQueueBrowser}
-					onNewTab={onQuickActionsNewTab}
-					onNewFileTab={onQuickActionsNewFileTab}
-					onNewBrowserTab={onQuickActionsNewBrowserTab}
-					onNewTerminalTab={onQuickActionsNewTerminalTab}
-					onGoToNextUnread={onGoToNextUnread}
-					onGoToPreviousUnread={onGoToPreviousUnread}
-					onNavBack={onNavBack}
-					onNavForward={onNavForward}
-				/>
-			)}
+			<LazyBoundary
+				errorFallback={
+					quickActionOpen
+						? renderLazyModalErrorFallback(theme, 'Quick Actions', () => setQuickActionOpen(false))
+						: null
+				}
+			>
+				{quickActionOpen && (
+					<QuickActionsModal
+						theme={theme}
+						sessions={sessions}
+						visibleSessions={visibleSessions}
+						setSessions={setSessions}
+						activeSessionId={activeSessionId}
+						groups={groups}
+						setGroups={setGroups}
+						shortcuts={shortcuts}
+						initialMode={quickActionInitialMode}
+						setQuickActionOpen={setQuickActionOpen}
+						setActiveSessionId={setActiveSessionId}
+						addNewSession={addNewSession}
+						setRenameInstanceValue={setRenameInstanceValue}
+						setRenameInstanceModalOpen={setRenameInstanceModalOpen}
+						setRenameGroupId={setRenameGroupId}
+						setRenameGroupValue={setRenameGroupValue}
+						setRenameGroupEmoji={setRenameGroupEmoji}
+						setRenameGroupIcon={setRenameGroupIcon}
+						setRenameGroupColor={setRenameGroupColor}
+						setRenameGroupModalOpen={setRenameGroupModalOpen}
+						setCreateGroupModalOpen={setCreateGroupModalOpen}
+						setLeftSidebarOpen={setLeftSidebarOpen}
+						setRightPanelOpen={setRightPanelOpen}
+						toggleInputMode={toggleInputMode}
+						deleteSession={deleteSession}
+						setSettingsModalOpen={setSettingsModalOpen}
+						setSettingsTab={setSettingsTab}
+						setShortcutsHelpOpen={modalSetter('shortcutsHelp')}
+						setAboutModalOpen={modalSetter('about')}
+						setFeedbackModalOpen={modalSetter('feedback')}
+						setLogViewerOpen={modalSetter('logViewer')}
+						setProcessMonitorOpen={modalSetter('processMonitor')}
+						setUsageDashboardOpen={usageStatsEnabled ? modalSetter('usageDashboard') : undefined}
+						setAgentRunDashboardOpen={pianolaEnabled ? modalSetter('agentRunDashboard') : undefined}
+						setActiveRightTab={setActiveRightTab}
+						setAgentSessionsOpen={setAgentSessionsOpen}
+						setMemoryViewerOpen={modalSetter('memoryViewer')}
+						setActiveAgentSessionId={setActiveAgentSessionId}
+						isAiMode={isAiMode}
+						tabShortcuts={tabShortcuts}
+						onRenameTab={onQuickActionsRenameTab}
+						onToggleReadOnlyMode={onQuickActionsToggleReadOnlyMode}
+						onToggleTabShowThinking={onQuickActionsToggleTabShowThinking}
+						onToggleTabEnterToSend={onQuickActionsToggleTabEnterToSend}
+						onOpenTabSwitcher={onQuickActionsOpenTabSwitcher}
+						onCloseAllTabs={onCloseAllTabs}
+						onCloseOtherTabs={onCloseOtherTabs}
+						onCloseTabsLeft={onCloseTabsLeft}
+						onCloseTabsRight={onCloseTabsRight}
+						onCloseTabGroup={onCloseTabGroup}
+						setPlaygroundOpen={modalSetter('playground')}
+						onRefreshGitFileState={onQuickActionsRefreshGitFileState}
+						onDebugReleaseQueuedItem={onQuickActionsDebugReleaseQueuedItem}
+						markdownEditMode={markdownEditMode}
+						onToggleMarkdownEditMode={onQuickActionsToggleMarkdownEditMode}
+						setUpdateCheckModalOpen={modalSetter('updateCheck')}
+						openWizard={openWizard}
+						wizardGoToStep={wizardGoToStep}
+						setDebugPackageModalOpen={modalSetter('debugPackage')}
+						setDebugApplicationStatsOpen={modalSetter('debugApplicationStats')}
+						startTour={startTour}
+						setFuzzyFileSearchOpen={modalSetter('fuzzyFileSearch')}
+						onEditAgent={onEditAgent}
+						groupChats={groupChats}
+						onNewGroupChat={onNewGroupChat}
+						onOpenGroupChat={onOpenGroupChat}
+						onCloseGroupChat={onCloseGroupChat}
+						onDeleteGroupChat={onDeleteGroupChat}
+						activeGroupChatId={activeGroupChatId}
+						hasActiveSessionCapability={hasActiveSessionCapability}
+						onOpenMergeSession={onOpenMergeSession}
+						onOpenSendToAgent={onOpenSendToAgent}
+						onQuickCreateWorktree={onQuickCreateWorktree}
+						onOpenCreatePR={onOpenCreatePR}
+						onSummarizeAndContinue={onSummarizeAndContinue}
+						onRunPromptMacro={onRunPromptMacro}
+						canSummarizeActiveTab={canSummarizeActiveTab}
+						onToggleRemoteControl={onToggleRemoteControl}
+						autoRunSelectedDocument={autoRunSelectedDocument}
+						autoRunCompletedTaskCount={autoRunCompletedTaskCount}
+						onAutoRunResetTasks={onAutoRunResetTasks}
+						onToggleAutoRunExpanded={onToggleAutoRunExpanded}
+						onClearActiveTerminal={onClearActiveTerminal}
+						onCloseCurrentTab={onCloseCurrentTab}
+						onMoveTabToFirst={onMoveTabToFirst}
+						onMoveTabToLast={onMoveTabToLast}
+						onFocusActiveTab={onFocusActiveTab}
+						onCopyTabContext={onCopyTabContext}
+						onExportTabHtml={onExportTabHtml}
+						onPublishTabGist={onPublishTabGist}
+						mainPanelRef={mainPanelRef}
+						isFilePreviewOpen={isFilePreviewOpen}
+						ghCliAvailable={ghCliAvailable}
+						onPublishGist={onPublishGist}
+						onOpenPlaybookExchange={onOpenMarketplace}
+						lastGraphFocusFile={lastGraphFocusFile}
+						onOpenLastDocumentGraph={onOpenLastDocumentGraph}
+						currentGraphFile={currentGraphFile}
+						onOpenCurrentFileInGraph={onOpenCurrentFileInGraph}
+						onOpenSymphony={onOpenSymphony}
+						onOpenDirectorNotes={onOpenDirectorNotes}
+						onOpenMaestroCue={onOpenMaestroCue}
+						onOpenPianola={onOpenPianola}
+						onConfigureCue={onConfigureCue}
+						onOpenQueueBrowser={onOpenQueueBrowser}
+						onNewTab={onQuickActionsNewTab}
+						onNewFileTab={onQuickActionsNewFileTab}
+						onNewBrowserTab={onQuickActionsNewBrowserTab}
+						onNewTerminalTab={onQuickActionsNewTerminalTab}
+						onGoToNextUnread={onGoToNextUnread}
+						onGoToPreviousUnread={onGoToPreviousUnread}
+						onNavBack={onNavBack}
+						onNavForward={onNavForward}
+					/>
+				)}
+			</LazyBoundary>
 
 			{/* --- LIGHTBOX MODAL --- */}
-			{lightboxImage && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					lightboxImage
+						? renderLazyModalErrorFallback(theme, 'Image Viewer', onCloseLightbox)
+						: null
+				}
+			>
+				{lightboxImage && (
 					<LightboxModal
 						image={lightboxImage}
 						stagedImages={lightboxImages.length > 0 ? lightboxImages : stagedImages}
@@ -861,15 +925,21 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onUpdateImage={onUpdateLightboxImage}
 						theme={theme}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- GIT DIFF VIEWER (lazy-loaded) ---
 			    `gitDiffCwd` / `gitDiffSessionId` / `gitDiffSshRemoteId` pin the repo
 			    captured when the diff was fetched so switching the active agent
 			    while the viewer is open cannot retarget Stage/Revert/Commit. */}
-			{gitDiffPreview && (gitDiffCwd || activeSession) && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					gitDiffPreview && (gitDiffCwd || activeSession)
+						? renderLazyModalErrorFallback(theme, 'Git Diff Viewer', onCloseGitDiff)
+						: null
+				}
+			>
+				{gitDiffPreview && (gitDiffCwd || activeSession) && (
 					<GitDiffViewer
 						diffText={gitDiffPreview}
 						workingTree
@@ -885,14 +955,20 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onClose={onCloseGitDiff}
 						onOpenFile={onOpenGitFile}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- GIT LOG VIEWER (lazy-loaded) ---
 			    `gitLogTarget` is set when the log was opened for a specific agent
 			    (Left Bar right-click); otherwise it follows the active agent. */}
-			{gitLogOpen && (gitLogTarget || activeSession) && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					gitLogOpen && (gitLogTarget || activeSession)
+						? renderLazyModalErrorFallback(theme, 'Git Log Viewer', onCloseGitLog)
+						: null
+				}
+			>
+				{gitLogOpen && (gitLogTarget || activeSession) && (
 					<GitLogViewer
 						cwd={gitLogTarget?.cwd ?? gitViewerCwd}
 						sessionId={gitLogTarget?.sessionId ?? activeSession?.id}
@@ -909,12 +985,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 									undefined
 						}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- AUTO RUN SETUP MODAL --- */}
-			{autoRunSetupModalOpen && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					autoRunSetupModalOpen
+						? renderLazyModalErrorFallback(theme, 'Auto Run Setup', onCloseAutoRunSetup)
+						: null
+				}
+			>
+				{autoRunSetupModalOpen && (
 					<AutoRunSetupModal
 						theme={theme}
 						onClose={onCloseAutoRunSetup}
@@ -923,12 +1005,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						sessionName={activeSession?.name}
 						sshRemoteId={pathPickerRemoteId(activeSession)}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- BATCH RUNNER MODAL --- */}
-			{batchRunnerModalOpen && activeSession && activeSession.autoRunFolderPath && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					batchRunnerModalOpen && activeSession && activeSession.autoRunFolderPath
+						? renderLazyModalErrorFallback(theme, 'Batch Runner', onCloseBatchRunner)
+						: null
+				}
+			>
+				{batchRunnerModalOpen && activeSession && activeSession.autoRunFolderPath && (
 					<BatchRunnerModal
 						theme={theme}
 						onClose={onCloseBatchRunner}
@@ -946,12 +1034,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						sessionId={activeSession.id}
 						onOpenMarketplace={onOpenMarketplace}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- TAB SWITCHER MODAL --- */}
-			{tabSwitcherOpen && activeSession?.aiTabs && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					tabSwitcherOpen && activeSession?.aiTabs
+						? renderLazyModalErrorFallback(theme, 'Tab Switcher', onCloseTabSwitcher)
+						: null
+				}
+			>
+				{tabSwitcherOpen && activeSession?.aiTabs && (
 					<TabSwitcherModal
 						theme={theme}
 						tabs={activeSession.aiTabs}
@@ -973,12 +1067,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onClose={onCloseTabSwitcher}
 						colorBlindMode={colorBlindMode}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- CROSS-TAB MESSAGE SEARCH MODAL --- */}
-			{crossTabSearchOpen && activeSession?.aiTabs && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					crossTabSearchOpen && activeSession?.aiTabs
+						? renderLazyModalErrorFallback(theme, 'Cross-Tab Search', onCloseCrossTabSearch)
+						: null
+				}
+			>
+				{crossTabSearchOpen && activeSession?.aiTabs && (
 					<CrossTabSearchModal
 						theme={theme}
 						tabs={activeSession.aiTabs}
@@ -987,12 +1087,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onJump={onCrossTabSearchJump}
 						onClose={onCloseCrossTabSearch}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- FUZZY FILE SEARCH MODAL --- */}
-			{fuzzyFileSearchOpen && activeSession && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					fuzzyFileSearchOpen && activeSession
+						? renderLazyModalErrorFallback(theme, 'File Search', onCloseFileSearch)
+						: null
+				}
+			>
+				{fuzzyFileSearchOpen && activeSession && (
 					<FileSearchModal
 						theme={theme}
 						fileTree={filteredFileTree}
@@ -1000,12 +1106,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onFileSelect={onFileSearchSelect}
 						onClose={onCloseFileSearch}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- PROMPT COMPOSER MODAL --- */}
-			{promptComposerOpen && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					promptComposerOpen
+						? renderLazyModalErrorFallback(theme, 'Prompt Composer', onClosePromptComposer)
+						: null
+				}
+			>
+				{promptComposerOpen && (
 					<PromptComposerModal
 						isOpen={promptComposerOpen}
 						onClose={onClosePromptComposer}
@@ -1032,12 +1144,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						sessions={activeGroupChatId ? liveSessions : undefined}
 						groups={activeGroupChatId ? groups : undefined}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- EXECUTION QUEUE BROWSER --- */}
-			{queueBrowserOpen && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					queueBrowserOpen
+						? renderLazyModalErrorFallback(theme, 'Execution Queue', onCloseQueueBrowser)
+						: null
+				}
+			>
+				{queueBrowserOpen && (
 					<ExecutionQueueBrowser
 						isOpen={queueBrowserOpen}
 						onClose={onCloseQueueBrowser}
@@ -1052,12 +1170,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onForceSendItem={onForceSendQueueItem}
 						onMergeItem={onMergeQueueItem}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- SNOOZE TAB (pick a wake time) --- */}
-			{snoozeTabOpen && snoozeTabData && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					snoozeTabOpen && snoozeTabData
+						? renderLazyModalErrorFallback(theme, 'Snooze Tab dialog', closeSnoozeTab)
+						: null
+				}
+			>
+				{snoozeTabOpen && snoozeTabData && (
 					<SnoozeTabModal
 						theme={theme}
 						tabLabel={snoozeTabData.tabLabel}
@@ -1068,27 +1192,43 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 							closeSnoozeTab();
 						}}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- PROMPT LINKS (create, copy, revoke maestro://run links) --- */}
-			{recallOpen && recallEnabled && (
-				<LazyBoundary>
-					<RecallModal theme={theme} onClose={closeRecall} />
-				</LazyBoundary>
-			)}
-			{ompBgJobsOpen && ompWorkbenchEnabled && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					recallOpen && recallEnabled
+						? renderLazyModalErrorFallback(theme, 'Recall', closeRecall)
+						: null
+				}
+			>
+				{recallOpen && recallEnabled && <RecallModal theme={theme} onClose={closeRecall} />}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					ompBgJobsOpen && ompWorkbenchEnabled
+						? renderLazyModalErrorFallback(theme, 'Background Jobs', closeOmpBgJobs)
+						: null
+				}
+			>
+				{ompBgJobsOpen && ompWorkbenchEnabled && (
 					<OmpBackgroundJobsModal
 						theme={theme}
 						isOpen={ompBgJobsOpen}
 						activeSessionId={activeSession?.id}
 						onClose={closeOmpBgJobs}
 					/>
-				</LazyBoundary>
-			)}
-			{ompStackOpen && ompWorkbenchEnabled && (
-				<LazyBoundary>
+				)}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					ompStackOpen && ompWorkbenchEnabled
+						? renderLazyModalErrorFallback(theme, 'OMP Stack', closeOmpStack)
+						: null
+				}
+			>
+				{ompStackOpen && ompWorkbenchEnabled && (
 					<OmpStackModal
 						theme={theme}
 						isOpen={ompStackOpen}
@@ -1096,10 +1236,16 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						activeTab={activeOmpTab}
 						onClose={closeOmpStack}
 					/>
-				</LazyBoundary>
-			)}
-			{ompTreeOpen && ompWorkbenchEnabled && (
-				<LazyBoundary>
+				)}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					ompTreeOpen && ompWorkbenchEnabled
+						? renderLazyModalErrorFallback(theme, 'Session Tree', closeOmpTree)
+						: null
+				}
+			>
+				{ompTreeOpen && ompWorkbenchEnabled && (
 					<OmpSessionTreeModal
 						theme={theme}
 						isOpen={ompTreeOpen}
@@ -1107,10 +1253,16 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						activeTab={activeOmpTab}
 						onClose={closeOmpTree}
 					/>
-				</LazyBoundary>
-			)}
-			{ompScratchpadOpen && ompWorkbenchEnabled && (
-				<LazyBoundary>
+				)}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					ompScratchpadOpen && ompWorkbenchEnabled
+						? renderLazyModalErrorFallback(theme, 'Scratchpad Launcher', closeOmpScratchpad)
+						: null
+				}
+			>
+				{ompScratchpadOpen && ompWorkbenchEnabled && (
 					<OmpScratchpadLauncherModal
 						theme={theme}
 						isOpen={ompScratchpadOpen}
@@ -1118,55 +1270,85 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						defaultToolType={activeSession?.toolType}
 						onClose={closeOmpScratchpad}
 					/>
-				</LazyBoundary>
-			)}
-			{ompImportSessionsOpen && ompWorkbenchEnabled && (
-				<LazyBoundary>
+				)}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					ompImportSessionsOpen && ompWorkbenchEnabled
+						? renderLazyModalErrorFallback(theme, 'Import Sessions', closeOmpImportSessions)
+						: null
+				}
+			>
+				{ompImportSessionsOpen && ompWorkbenchEnabled && (
 					<OmpImportSessionsModal
 						theme={theme}
 						isOpen={ompImportSessionsOpen}
 						onClose={closeOmpImportSessions}
 					/>
-				</LazyBoundary>
-			)}
-			{promptLinksOpen && promptLinksEnabled && (
-				<LazyBoundary>
+				)}
+			</LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					promptLinksOpen && promptLinksEnabled
+						? renderLazyModalErrorFallback(theme, 'Prompt Links', closePromptLinks)
+						: null
+				}
+			>
+				{promptLinksOpen && promptLinksEnabled && (
 					<PromptLinksModal theme={theme} data={promptLinksData} onClose={closePromptLinks} />
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- MODEL & EFFORT (keyboard-only per-tab tuning) --- */}
-			{modelEffortOpen && modelEffortData && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					modelEffortOpen && modelEffortData
+						? renderLazyModalErrorFallback(theme, 'Model & Effort', closeModelEffort)
+						: null
+				}
+			>
+				{modelEffortOpen && modelEffortData && (
 					<ModelEffortModal
 						theme={theme}
 						tabId={modelEffortData.tabId}
 						onClose={closeModelEffort}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- SNOOZED TABS (list across all agents) --- */}
-			{snoozedTabsOpen && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					snoozedTabsOpen
+						? renderLazyModalErrorFallback(theme, 'Snoozed Tabs', closeSnoozedTabs)
+						: null
+				}
+			>
+				{snoozedTabsOpen && (
 					<SnoozedTabsModal
 						theme={theme}
 						onClose={closeSnoozedTabs}
 						onJumpToTab={onSwitchQueueSession}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 
 			{/* --- SWITCH ACCOUNT (provider account for one agent) --- */}
-			{accountSwitcherOpen && accountSwitcherSession && (
-				<LazyBoundary>
+			<LazyBoundary
+				errorFallback={
+					accountSwitcherOpen && accountSwitcherSession
+						? renderLazyModalErrorFallback(theme, 'Account Switcher', closeAccountSwitcher)
+						: null
+				}
+			>
+				{accountSwitcherOpen && accountSwitcherSession && (
 					<AccountSwitcherModal
 						theme={theme}
 						session={accountSwitcherSession}
 						onClose={closeAccountSwitcher}
 					/>
-				</LazyBoundary>
-			)}
+				)}
+			</LazyBoundary>
 		</>
 	);
 });

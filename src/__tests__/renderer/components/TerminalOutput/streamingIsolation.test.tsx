@@ -28,9 +28,16 @@ vi.mock('dompurify', () => ({ default: { sanitize: (html: string) => html } }));
 
 import { TerminalOutput } from '../../../../renderer/components/TerminalOutput';
 import { AgentTaskListBar } from '../../../../renderer/components/AgentTaskListBar';
+import { AITab } from '../../../../renderer/components/TabBar/AITab';
 import { AITabOverlayMenu } from '../../../../renderer/components/TabBar/AITabOverlayMenu';
 import { TabBar } from '../../../../renderer/components/TabBar/TabBar';
 import { MainPanelHeader } from '../../../../renderer/components/MainPanel/MainPanelHeader';
+import { OmpPowerStatusBar } from '../../../../renderer/components/OmpWorkbench/OmpPowerStatusBar';
+import { OmpStudioHeaderIndicators } from '../../../../renderer/components/OmpWorkbench/OmpStudioHeaderIndicators';
+import { hasAnyThinkingSessionForPhone } from '../../../../renderer/components/InputArea/InputArea';
+import { buildThinkingItems } from '../../../../renderer/utils/thinkingItems';
+import { useComposerInputStore } from '../../../../renderer/stores/composerInputStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import { GitStatusProvider } from '../../../../renderer/contexts/GitStatusContext';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import {
@@ -486,5 +493,311 @@ describe('MainPanel / TerminalOutput streaming isolation', () => {
 		});
 
 		expect(popover.textContent).toContain('Messages4');
+	});
+
+	it('updates MainPanelHeader cost and context usage live from sessionStore while chrome props stay frozen', () => {
+		const tab1 = createMockAITab({
+			id: 'tab-usage-live',
+			agentSessionId: 'usage-agent-1',
+			usageStats: {
+				inputTokens: 10_000,
+				outputTokens: 500,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0.02,
+				contextWindow: 200_000,
+			},
+		});
+		const staleChromeSession = createMockSession({
+			id: 'sess-usage-live',
+			inputMode: 'ai',
+			aiTabs: [tab1],
+			activeTabId: tab1.id,
+		});
+		useSessionStore.setState({
+			sessions: [staleChromeSession],
+			activeSessionId: staleChromeSession.id,
+		});
+
+		const { container } = render(
+			<GitStatusProvider sessions={[]} activeSessionId={staleChromeSession.id}>
+				<MainPanelHeader
+					activeSession={staleChromeSession}
+					activeTab={tab1}
+					theme={theme}
+					gitInfo={null}
+					isCurrentSessionAutoMode={false}
+					isCurrentSessionStopping={false}
+					currentSessionBatchState={null}
+					isWorktreeChild={false}
+					activeFileTabId={null}
+					refreshGitStatus={vi.fn(async () => {})}
+					handleViewGitDiff={vi.fn(async () => {})}
+					getContextColor={() => theme.colors.accent}
+					setAgentSessionsOpen={vi.fn()}
+					setMemoryViewerOpen={vi.fn()}
+					setActiveAgentSessionId={vi.fn()}
+					hasCapability={() => true}
+				/>
+			</GitStatusProvider>
+		);
+
+		expect(container.querySelector('.header-cost-widget')?.textContent).toContain('$0.02');
+		expect(container.querySelector('[data-testid="header-context-widget"]')?.textContent).toContain(
+			'5%'
+		);
+
+		// Update usageStats in sessionStore without passing new props to MainPanelHeader
+		act(() => {
+			updateAiTab(staleChromeSession.id, tab1.id, (tab) => ({
+				...tab,
+				usageStats: {
+					inputTokens: 100_000,
+					outputTokens: 2000,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0.45,
+					contextWindow: 200_000,
+				},
+			}));
+		});
+
+		expect(container.querySelector('.header-cost-widget')?.textContent).toContain('$0.45');
+		expect(container.querySelector('[data-testid="header-context-widget"]')?.textContent).toContain(
+			'50%'
+		);
+	});
+
+	it('reads live composer or fresh sessionStore draft on AITab Create Prompt Link click', () => {
+		vi.useFakeTimers();
+		try {
+			useSettingsStore.setState((s) => ({
+				encoreFeatures: { ...s.encoreFeatures, promptLinks: true },
+			}));
+			useModalStore.setState({ modals: new Map() });
+			const staleTab1 = createMockAITab({
+				id: 'tab-pl-1',
+				agentSessionId: 'agent-pl-1',
+				inputValue: 'stale prop draft 1',
+				commandMode: 'off',
+			});
+			const staleTab2 = createMockAITab({
+				id: 'tab-pl-2',
+				agentSessionId: 'agent-pl-2',
+				inputValue: 'stale prop draft 2',
+				commandMode: 'off',
+			});
+			const liveSession = createMockSession({
+				id: 'sess-pl',
+				inputMode: 'ai',
+				aiTabs: [
+					{ ...staleTab1, inputValue: 'flushed store draft 1' },
+					{ ...staleTab2, inputValue: 'fresh store draft 2' },
+				],
+				activeTabId: staleTab1.id,
+			});
+			useSessionStore.setState({ sessions: [liveSession], activeSessionId: liveSession.id });
+			useComposerInputStore.getState().loadAiDraft(staleTab1.id, 'live composer draft', 'off');
+
+			const { container, rerender } = render(
+				<AITab
+					tab={staleTab1}
+					tabId={staleTab1.id}
+					isActive={true}
+					theme={theme}
+					sessionId={liveSession.id}
+					canClose={true}
+					onSelect={vi.fn()}
+					onClose={vi.fn()}
+					onDragStart={vi.fn()}
+					onDragOver={vi.fn()}
+					onDragEnd={vi.fn()}
+					onDrop={vi.fn()}
+					isDragging={false}
+					isDragOver={false}
+					onRename={vi.fn()}
+				/>
+			);
+
+			const tabEl = container.querySelector('[data-tab-id="tab-pl-1"]') as HTMLElement;
+			fireEvent.mouseEnter(tabEl);
+			act(() => {
+				vi.advanceTimersByTime(600);
+			});
+
+			const createBtn1 = document.querySelector(
+				'[data-testid="ai-tab-create-prompt-link"]'
+			) as HTMLElement;
+			expect(createBtn1).not.toBeNull();
+			fireEvent.click(createBtn1);
+			expect(useModalStore.getState().getData('promptLinks')).toMatchObject({
+				agentId: liveSession.id,
+				compose: true,
+				prompt: 'live composer draft',
+			});
+
+			// Now test an inactive tab whose live draft lives in sessionStore (not composerInputStore).
+			useModalStore.setState({ modals: new Map() });
+			rerender(
+				<AITab
+					tab={staleTab2}
+					tabId={staleTab2.id}
+					isActive={false}
+					theme={theme}
+					sessionId={liveSession.id}
+					canClose={true}
+					onSelect={vi.fn()}
+					onClose={vi.fn()}
+					onDragStart={vi.fn()}
+					onDragOver={vi.fn()}
+					onDragEnd={vi.fn()}
+					onDrop={vi.fn()}
+					isDragging={false}
+					isDragOver={false}
+					onRename={vi.fn()}
+				/>
+			);
+
+			const tabEl2 = container.querySelector('[data-tab-id="tab-pl-2"]') as HTMLElement;
+			fireEvent.mouseEnter(tabEl2);
+			act(() => {
+				vi.advanceTimersByTime(600);
+			});
+			const createBtn2 = document.querySelector(
+				'[data-testid="ai-tab-create-prompt-link"]'
+			) as HTMLElement;
+			expect(createBtn2).not.toBeNull();
+			fireEvent.click(createBtn2);
+			expect(useModalStore.getState().getData('promptLinks')).toMatchObject({
+				agentId: liveSession.id,
+				compose: true,
+				prompt: 'fresh store draft 2',
+			});
+		} finally {
+			useComposerInputStore.getState().loadAiDraft(null, '', 'off');
+			vi.useRealTimers();
+		}
+	});
+
+	it('updates OmpPowerStatusBar and OmpStudioHeaderIndicators live from sessionStore with session-level fallback', () => {
+		useSettingsStore.setState((s) => ({
+			studioUxEnabled: false,
+			encoreFeatures: { ...s.encoreFeatures, ompWorkbench: true },
+			ompWorkbenchSettings: { ...s.ompWorkbenchSettings, powerStatusBar: true },
+		}));
+
+		const tab1 = createMockAITab({
+			id: 'tab-omp-live',
+			usageStats: undefined,
+		});
+		const frozenSession = createMockSession({
+			id: 'sess-omp-live',
+			inputMode: 'ai',
+			aiTabs: [tab1],
+			activeTabId: tab1.id,
+			usageStats: {
+				inputTokens: 1000,
+				outputTokens: 200,
+				cacheReadInputTokens: 0,
+				cacheCreationInputTokens: 0,
+				totalCostUsd: 0.05,
+				contextWindow: 100_000,
+			},
+			contextUsage: 1,
+		});
+		useSessionStore.setState({ sessions: [frozenSession], activeSessionId: frozenSession.id });
+
+		const { container: powerContainer } = render(
+			<OmpPowerStatusBar theme={theme} session={frozenSession} activeTab={tab1} />
+		);
+		const { container: studioContainer } = render(
+			<OmpStudioHeaderIndicators theme={theme} session={frozenSession} activeTab={tab1} />
+		);
+
+		expect(powerContainer.textContent).toContain('$0.05');
+		expect(studioContainer.textContent).toContain('$0.05');
+
+		// Update session-level usageStats (fallback when tab.usageStats is undefined) while props stay frozen.
+		act(() => {
+			useSessionStore.setState((prev) => ({
+				sessions: prev.sessions.map((s) =>
+					s.id === frozenSession.id
+						? {
+								...s,
+								usageStats: {
+									inputTokens: 40_000,
+									outputTokens: 1500,
+									cacheReadInputTokens: 0,
+									cacheCreationInputTokens: 0,
+									totalCostUsd: 0.33,
+									contextWindow: 100_000,
+								},
+								contextUsage: 40,
+							}
+						: s
+				),
+			}));
+		});
+
+		expect(powerContainer.textContent).toContain('$0.33');
+		expect(powerContainer.textContent).toContain('40%');
+		expect(studioContainer.textContent).toContain('$0.33');
+
+		// Now populate tab-level usageStats (takes precedence over session-level fallback).
+		act(() => {
+			updateAiTab(frozenSession.id, tab1.id, (tab) => ({
+				...tab,
+				usageStats: {
+					inputTokens: 60_000,
+					outputTokens: 3000,
+					cacheReadInputTokens: 0,
+					cacheCreationInputTokens: 0,
+					totalCostUsd: 0.77,
+					contextWindow: 100_000,
+				},
+			}));
+		});
+
+		expect(powerContainer.textContent).toContain('$0.77');
+		expect(powerContainer.textContent).toContain('60%');
+		expect(studioContainer.textContent).toContain('$0.77');
+	});
+
+	it('matches buildThinkingItems for non-Studio phone busy dot (ignores idle orphaned tabs)', () => {
+		const idleOrphan = createMockAITab({ id: 'orphan-idle', state: 'idle' });
+		const busyOrphan = createMockAITab({ id: 'orphan-busy', state: 'busy' });
+		const staleBusyTab = createMockAITab({ id: 'tab-stale-busy', state: 'busy' });
+
+		const cases: Session[][] = [
+			// Idle session with only an idle parked orphan -> false
+			[createMockSession({ id: 's1', state: 'idle', orphanedThinkingTabs: [idleOrphan] })],
+			// Idle session with a stale busy aiTab (session.state !== 'busy') -> false
+			[createMockSession({ id: 's2', state: 'idle', aiTabs: [staleBusyTab] })],
+			// Busy session in terminal mode with idle orphan -> false
+			[
+				createMockSession({
+					id: 's3',
+					state: 'busy',
+					busySource: 'terminal',
+					orphanedThinkingTabs: [idleOrphan],
+				}),
+			],
+			// Busy session in AI mode -> true
+			[createMockSession({ id: 's4', state: 'busy', busySource: 'ai' })],
+			// Idle session with a busy orphan -> true
+			[
+				createMockSession({
+					id: 's5',
+					state: 'idle',
+					orphanedThinkingTabs: [idleOrphan, busyOrphan],
+				}),
+			],
+		];
+
+		for (const sessions of cases) {
+			expect(hasAnyThinkingSessionForPhone(sessions)).toBe(buildThinkingItems(sessions).length > 0);
+		}
+		// Unowned busy session is ignored when ownsSession returns false.
+		expect(hasAnyThinkingSessionForPhone(cases[3], () => false)).toBe(false);
 	});
 });

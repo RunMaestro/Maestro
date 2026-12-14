@@ -107,19 +107,23 @@ const QUEUE_DRAIN_RECHECK_MS = 4000;
  * runnable queue item changes (session id + next runnable item id).
  */
 export function selectIdleQueuedSignature(state: { sessions: Session[] }): string {
-	return state.sessions
-		.filter(
-			(sess) =>
-				sess.state === 'idle' &&
-				!isQueueHeldByHosting(sess) &&
-				!isArchivedConversation(sess) &&
-				nextQueueDrainItem(sess.executionQueue ?? [])
-		)
-		.map((sess) => {
-			const item = nextQueueDrainItem(sess.executionQueue ?? []);
-			return `${sess.id}:${item?.id ?? ''}`;
-		})
-		.join('|');
+	let result = '';
+	for (let i = 0; i < state.sessions.length; i++) {
+		const sess = state.sessions[i];
+		if (
+			sess.state !== 'idle' ||
+			!sess.executionQueue?.length ||
+			isQueueHeldByHosting(sess) ||
+			isArchivedConversation(sess)
+		) {
+			continue;
+		}
+		const item = nextQueueDrainItem(sess.executionQueue);
+		if (!item) continue;
+		if (result) result += '|';
+		result += `${sess.id}:${item.id}`;
+	}
+	return result;
 }
 
 /**
@@ -156,7 +160,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	depsRef.current = deps;
 	const sideEffectGate = useOwnedSideEffectGate();
 
-	// --- Narrow reactive subscriptions (not the full sessions array) ---
+	// --- Narrow primitive reactive subscriptions (never retain full Session[] slices) ---
 	const sessionsLoaded = useSessionStore((s) => s.sessionsLoaded);
 	const idleQueuedSignature = useSessionStore(selectIdleQueuedSignature);
 	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
@@ -456,12 +460,12 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// to re-fire.
 	//
 	// Triggered by idleQueuedSignature (not full sessions) so streaming updates
-	// do not re-enter this effect or re-render MaestroConsoleInner.
+	// do not re-enter this effect, re-render MaestroConsoleInner, or retain old Session[].
 	useEffect(() => {
 		if (!sessionsLoaded || !startupRecoveryComplete.current) return;
 		drainIdleQueues();
 		// Neither `idleQueuedSignature` nor `retries` is read in the body: both are
-		// re-run triggers. The signature fires when a session goes idle holding a
+		// re-run triggers. The signature changes when a session goes idle holding a
 		// runnable item, and `retries` fires when a queue held by
 		// `dispatchQueuedItem`'s resilience check gets a fresh look because the
 		// retry that held it went away - cancelled, recovered, or superseded.

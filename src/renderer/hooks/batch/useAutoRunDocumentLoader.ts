@@ -364,26 +364,49 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			if (disposed) return;
 
 			// SSH remote sessions don't support file watchers; fall back to polling.
+			// Pause polling while the window is hidden and wake immediately on return.
 			if ((watchResult as any)?.isRemote) {
+				const scheduleNextPoll = () => {
+					if (disposed || remotePollTimeout) return;
+					remotePollTimeout = setTimeout(() => {
+						remotePollTimeout = null;
+						void runRemotePoll();
+					}, REMOTE_POLL_INTERVAL_MS);
+				};
 				const runRemotePoll = async () => {
 					if (disposed || isRefreshing) return;
+					if (typeof document !== 'undefined' && document.hidden) return;
 					isRefreshing = true;
 					try {
 						await refreshAutoRunData();
 					} finally {
 						isRefreshing = false;
-						if (!disposed) {
-							remotePollTimeout = setTimeout(() => {
-								void runRemotePoll();
-							}, REMOTE_POLL_INTERVAL_MS);
+						if (!disposed && (typeof document === 'undefined' || !document.hidden)) {
+							scheduleNextPoll();
 						}
 					}
 				};
+				const handleVisibilityChange = () => {
+					if (disposed || document.hidden) return;
+					if (remotePollTimeout) {
+						clearTimeout(remotePollTimeout);
+						remotePollTimeout = null;
+					}
+					void runRemotePoll();
+				};
+				if (typeof document !== 'undefined') {
+					document.addEventListener('visibilitychange', handleVisibilityChange);
+					const prevUnsub = unsubscribe;
+					unsubscribe = () => {
+						document.removeEventListener('visibilitychange', handleVisibilityChange);
+						prevUnsub();
+					};
+				}
 				// Defer the first poll. The loader effect just performed the
 				// initial pass; firing immediately would duplicate that work.
-				remotePollTimeout = setTimeout(() => {
-					void runRemotePoll();
-				}, REMOTE_POLL_INTERVAL_MS);
+				if (typeof document === 'undefined' || !document.hidden) {
+					scheduleNextPoll();
+				}
 				return;
 			}
 

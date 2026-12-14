@@ -130,7 +130,13 @@ describe('dataview IPC', () => {
 		expect(h.service!.untrustRoot).toHaveBeenCalledWith({ root: '/vault' });
 	});
 
-	it('tells every window to reload settings after a trust edit', () => {
+	it('defers DataviewService instantiation until first IPC call', () => {
+		expect(h.changeListeners).toHaveLength(0);
+		expect(h.trustListeners).toHaveLength(0);
+	});
+
+	it('tells every window to reload settings after a trust edit', async () => {
+		await invoke('dataview:trustedRoots');
 		expect(h.trustListeners).toHaveLength(1);
 		h.trustListeners[0](['/vault']);
 		expect(safeSend).toHaveBeenCalledWith('settings:externalChange');
@@ -154,7 +160,8 @@ describe('dataview IPC', () => {
 		);
 	});
 
-	it('wires the guest host to ask the service whether DataviewJS may run', () => {
+	it('wires the guest host to ask the service whether DataviewJS may run', async () => {
+		await invoke('dataview:status');
 		expect(isDataviewJsServing()).toBe(true);
 		h.service!.jsServing.mockReturnValue(false);
 		expect(isDataviewJsServing()).toBe(false);
@@ -198,7 +205,8 @@ describe('dataview IPC', () => {
 		await expect(invoke('dataview:query', queryRequest)).rejects.toThrow(/SSH remote execution/);
 	});
 
-	it('sends every index change to all windows as dataview:changed', () => {
+	it('sends every index change to all windows as dataview:changed', async () => {
+		await invoke('dataview:status');
 		const event: DataviewChangeEvent = {
 			root: '/vault',
 			sshRemoteId: null,
