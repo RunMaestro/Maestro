@@ -38,10 +38,12 @@
 }
 
 /* ---- The hero: the hall, the velvet legs, the marquee ------------------ */
-/* A phone gets a shorter hall (the card fills the screen there). */
+/* Tall enough for the crest, the board (its padding clears the bulb ring) and
+   the version plate under it. A phone gets a shorter hall, and a smaller sign
+   from the container rule below. */
 .about-hero {
 	position: relative;
-	height: clamp(156px, 42vw, 196px);
+	height: clamp(196px, 46vw, 220px);
 	overflow: hidden;
 	container-type: inline-size;
 	background: #0c0616 url('../../assets/theatre/hall.webp') 50% 42% / cover no-repeat;
