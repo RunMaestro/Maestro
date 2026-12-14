@@ -82,11 +82,11 @@ function mockDesktopFailure(error: Error) {
 	vi.mocked(withMaestroClient).mockRejectedValue(error);
 }
 
-/** Parse the JSONL lines written to stdout. */
+/** Parse the physical JSONL lines written to stdout. */
 function jsonLines(spy: MockInstance): Array<Record<string, unknown>> {
 	return spy.mock.calls
-		.map((call) => String(call[0]))
-		.filter((line) => line.trim().startsWith('{'))
+		.flatMap((call) => String(call[0]).split('\n'))
+		.filter((line) => line.trim().length > 0)
 		.map((line) => JSON.parse(line));
 }
 
@@ -318,11 +318,12 @@ describe('goal-run --visible', () => {
 
 		await expectExit(goalRun('agent-123', 'ship it', { visible: true, json: true }));
 
-		expect(jsonLines(consoleSpy).find((e) => e.code === CALLER_RUN_UNAVAILABLE_CODE)).toEqual({
+		const errorEvent = jsonLines(consoleSpy).find((e) => e.code === CALLER_RUN_UNAVAILABLE_CODE);
+		expect(errorEvent).toEqual({
 			type: 'error',
-			success: false,
-			error: 'CallerRunUnavailable',
+			timestamp: expect.any(Number),
 			code: CALLER_RUN_UNAVAILABLE_CODE,
+			message: 'CallerRunUnavailable',
 		});
 		expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
 	});

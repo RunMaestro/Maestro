@@ -839,6 +839,7 @@ async function deliverDispatch(
 	} catch (error) {
 		// A peer that could not be attached is reported by the peer path, with its code.
 		if (error instanceof PeerResolveError) throw error;
+		if (error instanceof CallerRunUnavailableError) return mapDispatchError(error, agentId);
 		if (awaitingDispatchAck)
 			return {
 				success: false,
@@ -965,6 +966,7 @@ async function runQueueDispatch(
 		};
 	} catch (error) {
 		if (error instanceof PeerResolveError) throw error;
+		if (error instanceof CallerRunUnavailableError) return mapDispatchError(error, agentId);
 		if (awaitingQueueAck)
 			return {
 				success: false,

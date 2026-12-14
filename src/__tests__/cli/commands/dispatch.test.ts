@@ -1365,4 +1365,33 @@ describe('dispatch command', () => {
 			errorSpy.mockRestore();
 		}
 	});
+
+	it.each([
+		['ordinary', {}],
+		['new-tab', { newTab: true }],
+		['queue', { queue: true }],
+	])(
+		'%s dispatch reports CALLER_RUN_UNAVAILABLE when the host closes with 1008 inside sendCommand',
+		async (_label, flags) => {
+			const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const sendCommand = vi
+				.fn()
+				.mockRejectedValue(new CallerRunUnavailableError({ closeCode: 1008 }));
+			mockMaestroClientWith(withMaestroClient, sendCommand);
+
+			try {
+				await dispatch('agent-abc', 'hello', flags);
+				expect(sendCommand).toHaveBeenCalledTimes(1);
+				expect(processExitSpy).toHaveBeenCalledWith(1);
+				expect(spies.getJsonOutput()).toEqual({
+					success: false,
+					error: 'CallerRunUnavailable',
+					code: CALLER_RUN_UNAVAILABLE_CODE,
+				});
+				expect(errorSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+			} finally {
+				errorSpy.mockRestore();
+			}
+		}
+	);
 });

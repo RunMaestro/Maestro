@@ -19,7 +19,7 @@ import {
 } from '../services/maestro-client';
 import { ExitCode } from '../exit-codes';
 import { MaestroNotRunningError } from '../services/maestro-not-running';
-import { exitIfCallerRunUnavailable } from '../services/session-command';
+import { CallerRunUnavailableError } from '../services/caller-run-unavailable';
 import type { GoalRunConfig } from '../../shared/goalDriven/types';
 
 interface GoalRunOptions {
@@ -163,7 +163,10 @@ async function runVisibleGoalRun(
 			)
 		);
 	} catch (error) {
-		exitIfCallerRunUnavailable(error, { json: useJson, jsonExtra: { type: 'error' } });
+		if (error instanceof CallerRunUnavailableError) {
+			console.error(error.hint);
+			failJsonl(error.message, error.code, useJson, ExitCode.GeneralError);
+		}
 		// Fail closed. Never fall back to a headless run: the caller asked for a
 		// run they could watch, and a silent headless substitute is invisible in
 		// exactly the surface they were pointing at.
