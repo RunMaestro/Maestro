@@ -33,6 +33,7 @@ import { CODEX_TRANSPORTS, isCodexTransport } from '../../shared/codexTransport'
 import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg, resolveCliPath } from '../utils/parse';
 import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
 import { resolveHarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
+import { sshRecordOf } from '../../shared/maestro-lib/agents/rules';
 import {
 	errorFrameMessage,
 	exitIfMaestroNotRunning,
@@ -361,11 +362,18 @@ async function updatePeerAgent(target: PeerTarget, options: UpdateAgentOptions):
 			const ran = await runPeerAgentAction(client, agent, { kind: 'update-agent', patch });
 			if (!ran.ok) throw hostCallError(peer, ran.error);
 			const result = ran.value as Extract<PeerAgentActionResult, { kind: 'update-agent' }>;
+			// The host saves native over SSH without a notice, so it is worked out here from the
+			// host's record of the agent. SSH cannot change on this path (refused above).
+			const notices = result.notices ?? [];
+			const nativeOverSsh =
+				configPatch?.harnessControlMode === 'native' &&
+				sshRecordOf(agent.sessionSshRemoteConfig)?.enabled === true &&
+				!notices.includes(NATIVE_OVER_SSH_NOTICE);
 			return {
 				peer,
 				agentId: agent.id,
 				applied: result.applied,
-				notices: result.notices ?? [],
+				notices: nativeOverSsh ? [...notices, NATIVE_OVER_SSH_NOTICE] : notices,
 			};
 		});
 	} catch (error) {

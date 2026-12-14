@@ -60,6 +60,7 @@ import {
 	type Frame,
 	type LiveTabsLookup,
 } from './server-frames';
+import { isHarnessControlMode } from '../providers/native-control';
 
 /** An agent record as a reply carries it: with its live tab state, when the host knows it. */
 type LiveAgent = (agent: AgentRecord) => AgentRecord;
@@ -390,6 +391,9 @@ function agentInputFromMessage(message: Request): Omit<AgentCreateInput, 'ssh'> 
 			: {}),
 		...(message.sessionKind === 'agent' || message.sessionKind === 'conversation'
 			? { sessionKind: message.sessionKind }
+			: {}),
+		...(isHarnessControlMode(message.harnessControlMode)
+			? { harnessControlMode: message.harnessControlMode }
 			: {}),
 	};
 }

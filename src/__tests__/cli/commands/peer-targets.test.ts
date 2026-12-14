@@ -835,6 +835,32 @@ describe('peer:agent targets', () => {
 			});
 		});
 
+		it.each([
+			['runs over SSH', { enabled: true, remoteId: 'box' }, ['Native control is local-only']],
+			['runs locally', { enabled: false, remoteId: 'box' }, []],
+		])(
+			'says native control is local-only when the host agent %s',
+			async (_label, sessionSshRemoteConfig, expected) => {
+				fakePeer(agentWith(tabs, { toolType: 'hermes', sessionSshRemoteConfig }));
+				await updateAgent(`${PEER}:docs`, { controlMode: 'native', json: true });
+				expect(printedJson(logSpy)[0]).toMatchObject({
+					success: true,
+					notices: expected.map((text) => expect.stringContaining(text)),
+				});
+			}
+		);
+
+		it('says nothing about SSH when the host agent is set to current', async () => {
+			fakePeer(
+				agentWith(tabs, {
+					toolType: 'hermes',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+				})
+			);
+			await updateAgent(`${PEER}:docs`, { controlMode: 'current', json: true });
+			expect(printedJson(logSpy)[0]).toMatchObject({ success: true, notices: [] });
+		});
+
 		it('refuses --control-mode for a host agent without native control, and sends nothing', async () => {
 			const peer = fakePeer(agentWith(tabs, { toolType: 'codex' }));
 			await expect(
