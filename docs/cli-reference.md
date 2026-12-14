@@ -1059,6 +1059,34 @@ Read visibility, settings, live rates, and peaks
 maestro-cli throughput-gauge status --json
 ```
 
+## `maestro-cli curtains`
+
+Close, raise, or read the theatre curtain over every Maestro window (a visual screen, not a lock)
+
+## `maestro-cli curtains close`
+
+Bring the curtains across every window
+
+| Option   | Description                      | Default |
+| -------- | -------------------------------- | ------- |
+| `--json` | Output the curtain state as JSON | -       |
+
+## `maestro-cli curtains open`
+
+Raise the curtains in every window
+
+| Option   | Description                      | Default |
+| -------- | -------------------------------- | ------- |
+| `--json` | Output the curtain state as JSON | -       |
+
+## `maestro-cli curtains status`
+
+Read whether the curtains are closed
+
+| Option   | Description                        | Default |
+| -------- | ---------------------------------- | ------- |
+| `--json` | Output as JSON (closed, changedAt) | -       |
+
 ## `maestro-cli session`
 
 Inspect open desktop tabs and their conversation history
@@ -3402,6 +3430,15 @@ Rename a tab
 ```bash
 maestro-cli tab rename <tab-id> "Docs"
 ```
+
+## `maestro-cli tab delete-message <tab-id> <message-id>`
+
+Delete a message you sent and the reply after it, from the tab and the agent's context (a hosted agent's on its host, for every client)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
 
 ## `maestro-cli tab star <tab-id>`
 

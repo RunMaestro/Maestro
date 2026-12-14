@@ -48,8 +48,11 @@ const PERSIST_DEBOUNCE_MS = 50;
  * it AND in `cacheReadTokens`, so every Codex total counted them twice). main
  * shipped that fix as its v8, the number rc gave the Grok fix, so both caches
  * stamped v8 are stale for one of the two and v9 drops them all.
+ * v10 per-model buckets name their 1-hour cache writes (`cacheCreation1hTokens`),
+ * so `withCurrentPrices` can price a cached session again at today's table; a
+ * v9 bucket cannot be, and would keep the price it was parsed at forever.
  */
-export const TOKEN_USAGE_CACHE_VERSION = 9;
+export const TOKEN_USAGE_CACHE_VERSION = 10;
 
 /** One cached session: the fingerprint it was derived at plus the derived breakdown. */
 interface CachedSession {

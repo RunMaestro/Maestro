@@ -14,6 +14,12 @@
  * - 1-99: Search and autocomplete
  */
 export const MODAL_PRIORITIES = {
+	/**
+	 * The Curtains: a visual screen over everything, toasts and celebrations
+	 * included. Enter, Escape, a click, or the hotkey raises them.
+	 */
+	CURTAINS: 1200,
+
 	/** Standing ovation achievement overlay - celebration! */
 	STANDING_OVATION: 1100,
 
@@ -459,6 +465,11 @@ export const MODAL_PRIORITIES = {
 	 *  Cue modal. No Cue sub-modal can be open while this menu is, so the free
 	 *  slot above them is safe. */
 	CUE_PIPELINE_SELECTOR: 467,
+
+	/** The Pipeline Graph's safety-check popover (the Risks / Guardrails chip),
+	 *  while it is open. Same reasoning as CUE_PIPELINE_SELECTOR: Escape closes
+	 *  the popover instead of the whole Cue modal. */
+	CUE_POLICY_DIAGNOSTICS: 468,
 
 	/** Maestro Cue dashboard modal */
 	CUE_MODAL: 460,

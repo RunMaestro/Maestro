@@ -1268,6 +1268,32 @@ export function handQueuedItemToHost(sessionId: string, itemId: string): boolean
 }
 
 /**
+ * Hand a hosted agent's waiting messages to its host, in queue order, as far as that order allows.
+ * Answers whether one was handed over.
+ *
+ * A message queued while its tab held a line here (a turn still on its way to the host, a retry
+ * waiting for the host to come back) waits in this queue for the line to go. The drain runs only
+ * a tab the host shows idle, so without this pass the message would wait for the host to finish
+ * the turn ahead, and for this machine to be awake when it does. Once the line goes it belongs in
+ * the host's queue, where it runs with this machine asleep.
+ *
+ * Each message goes through `handQueuedItemToHost()`, which keeps the order rules: the first one
+ * sent takes the tab's line, so the next waits for its receipt and goes on the next pass. A held
+ * message (one the host refused, or the user holds) and a message that mentions another agent (its
+ * consult runs here, as its turn starts) stay for the user and the drain.
+ */
+export function handWaitingItemsToHost(sessionId: string): boolean {
+	const session = selectSessionById(sessionId)(useSessionStore.getState());
+	if (!session || !hostedTargetOf(session)) return false;
+	let handed = false;
+	for (const item of session.executionQueue ?? []) {
+		if (!isRunnableQueueItem(item) || !isQueuedItemForHost(session, item)) continue;
+		if (handQueuedItemToHost(sessionId, item.id)) handed = true;
+	}
+	return handed;
+}
+
+/**
  * Send an item a drain already took out of this queue to the host. A refusal puts it back at the
  * head of the queue, held. Resolves true either way: the host runs it, or the queue holds it, so
  * the caller has nothing left to restore.

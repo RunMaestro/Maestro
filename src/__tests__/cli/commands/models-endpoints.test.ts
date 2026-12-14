@@ -13,9 +13,11 @@ vi.mock('crypto', () => ({
 }));
 
 vi.mock('../../../cli/services/storage', () => ({
-	readLocalModelEndpoints: vi.fn(),
-	writeLocalModelEndpoints: vi.fn(),
 	readSettingValue: vi.fn(),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	writeLocalModelEndpoints: vi.fn(),
+	readLocalModelEndpoints: vi.fn(),
 }));
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
@@ -32,11 +34,11 @@ import {
 	modelsEndpointsTest,
 	modelsEndpointsUpdate,
 } from '../../../cli/commands/models-endpoints';
+import { readSettingValue } from '../../../cli/services/storage';
 import {
 	readLocalModelEndpoints,
-	readSettingValue,
 	writeLocalModelEndpoints,
-} from '../../../cli/services/storage';
+} from '../../../cli/services/local-model-settings';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';
 import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints';

@@ -23,12 +23,14 @@ vi.mock('../../../cli/services/storage', () => ({
 	// The agent list a peer roster is resolved against.
 	readSessions: vi.fn(() => []),
 	// The harness tier defaults a tier is resolved against, below the agent's own.
-	readHarnessTierDefaults: vi.fn(() => ({})),
 	// The two layers under an agent's own environment variables: Settings >
 	// Environment, and the provider-level set.
 	readSettingValue: vi.fn(() => undefined),
 	readAgentConfigValue: vi.fn(() => undefined),
 	// The saved sources a model source is labeled from.
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => [
 		{
 			id: 'ep-ollama',
@@ -61,12 +63,12 @@ import { showAgent } from '../../../cli/commands/show-agent';
 import {
 	getSessionById,
 	readAgentConfigValue,
-	readHarnessTierDefaults,
 	readHistory,
 	readGroups,
 	readSessions,
 	readSettingValue,
 } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { formatAgentDetail, formatError } from '../../../cli/output/formatter';
 import { readAgentFederation } from '../../../cli/services/federation-fields';
 

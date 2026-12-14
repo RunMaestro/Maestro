@@ -33,7 +33,8 @@ import {
 } from '../../shared/local-models/run-on';
 import type { AgentSshRemoteConfig } from '../../shared/types';
 import { withMaestroClient } from './maestro-client';
-import { readLocalModelEndpoints, readSessions, readSettingValue, readSshRemotes } from './storage';
+import { readSessions, readSettingValue, readSshRemotes } from './storage';
+import { readLocalModelEndpoints } from './local-model-settings';
 
 /**
  * How long the app may take to answer. A first start can take a minute, and a

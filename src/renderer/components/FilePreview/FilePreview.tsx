@@ -896,6 +896,14 @@ export const FilePreview = React.memo(
 			previewTier,
 		]);
 
+		const [codeContentVersion, setCodeContentVersion] = useState(0);
+		const hasActiveSearchRef = useRef(false);
+		const handleCodeContentRendered = useCallback(() => {
+			if (hasActiveSearchRef.current) {
+				setCodeContentVersion((v) => v + 1);
+			}
+		}, []);
+
 		// Search state and effects (code highlighting, markdown CSS Highlight API, edit textarea)
 		const {
 			searchQuery,
@@ -935,6 +943,7 @@ export const FilePreview = React.memo(
 			initialSearchQuery,
 			onSearchQueryChange,
 			searchAdapter,
+			codeContentVersion,
 		});
 
 		// Bionify reading mode follows the global setting; disabled while search highlights are active.
@@ -965,6 +974,7 @@ export const FilePreview = React.memo(
 		const previewFontFamily = previewTypography.fontFamily;
 		const editorFontFamily = editorTypography.fontFamily;
 		const hasActiveSearch = searchQuery.trim().length > 0;
+		hasActiveSearchRef.current = hasActiveSearch;
 		const effectiveBionifyReadingMode = bionifyReadingMode && !hasActiveSearch;
 
 		// Close jq help on outside click or Escape
@@ -3204,6 +3214,7 @@ export const FilePreview = React.memo(
 									language={language}
 									themeMode={theme.mode}
 									fontSizePx={CODE_BASE_FONT_PX * fontScale}
+									onContentRendered={handleCodeContentRendered}
 								/>
 							</Suspense>
 						</div>

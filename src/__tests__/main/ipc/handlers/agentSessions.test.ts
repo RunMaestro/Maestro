@@ -19,6 +19,7 @@ import {
 	GLOBAL_STATS_CACHE_MIN_UPGRADABLE_VERSION,
 	GLOBAL_STATS_CACHE_VERSION,
 	GLOBAL_STATS_DERIVATION_VERSIONS,
+	GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS,
 	backupGlobalStatsCache,
 	loadGlobalStatsCache,
 	readGlobalStatsCacheVersion,
@@ -2118,7 +2119,7 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			version: GLOBAL_STATS_CACHE_MIN_UPGRADABLE_VERSION,
 			lastUpdated: 0,
 			upgrade: {
-				toVersion: GLOBAL_STATS_DERIVATION_VERSIONS['claude-code'],
+				toVersion: GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS['claude-code'],
 				baseline: {
 					costUsd: { oldSum: 4, newSum: 2 },
 					inputTokens: { oldSum: 2_000_000, newSum: 1_000_000 },
@@ -2153,6 +2154,140 @@ describe('agentSessions:getGlobalStats discovery', () => {
 		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].derivedVersion).toBe(
 			GLOBAL_STATS_DERIVATION_VERSIONS['claude-code']
 		);
+	});
+
+	it('a price-only upgrade re-parses live sessions for their split and leaves archived costs as parsed', async () => {
+		const projects = path.join(home, '.claude', 'projects', '-Users-a');
+		await realFs.mkdir(projects, { recursive: true });
+		// 1M Sonnet 4.6 input: $3 at today's table.
+		const line = JSON.stringify({
+			type: 'assistant',
+			requestId: 'req_1',
+			message: { id: 'msg_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 1_000_000 } },
+		});
+		await realFs.writeFile(path.join(projects, 'live.jsonl'), `${line}\n`);
+		const cachedEntry = (costUsd: number, archived = false) => ({
+			messages: 1,
+			inputTokens: 1_000_000,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 0,
+			cachedInputTokens: 0,
+			sizeBytes: 1,
+			// Priced by an older table: same tokens, a higher cost.
+			costUsd,
+			fileMtimeMs: Date.now() + 60_000,
+			archived,
+		});
+		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
+			version: 8,
+			lastUpdated: 0,
+			providers: {
+				'claude-code': {
+					sessions: {
+						'-Users-a/live': cachedEntry(5),
+						'-Users-a/gone': cachedEntry(12, true),
+					},
+				},
+				codex: { sessions: {} },
+			},
+		});
+
+		const stats = (await getGlobalStats()) as unknown as { totalCostUsd: number };
+
+		// The live $5 is re-priced to $3; the gone $12 has no split and no
+		// overlap ratio may move it (other sessions ran other models).
+		expect(stats.totalCostUsd).toBeCloseTo(15, 10);
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		expect(saved.providers['claude-code'].sessions['-Users-a/live'].byModel).toEqual([
+			expect.objectContaining({ model: 'claude-sonnet-4-6', inputTokens: 1_000_000 }),
+		]);
+		expect(saved.providers['claude-code'].sessions['-Users-a/gone']).toMatchObject({
+			costUsd: 12,
+			derivedVersion: GLOBAL_STATS_DERIVATION_VERSIONS['claude-code'],
+		});
+		expect(saved.upgrade).toBeUndefined();
+	});
+
+	it("counts Codex rollouts set aside beside the pool and in Codex's archive, each once", async () => {
+		const stem = (n: number) =>
+			`rollout-2026-09-20T10-00-0${n}-0b6a6c7e-1111-4222-8333-94445555666${n}`;
+		const day = (pool: string) => path.join(home, '.codex', pool, '2026', '09', '20');
+		for (const pool of ['sessions', 'sessions-pre-move']) {
+			await realFs.mkdir(day(pool), { recursive: true });
+		}
+		// The same rollout in the pool and in the copy set aside: one session.
+		await realFs.writeFile(
+			path.join(day('sessions'), `${stem(1)}.jsonl`),
+			codexRolloutLines(10, 0)
+		);
+		await realFs.writeFile(
+			path.join(day('sessions-pre-move'), `${stem(1)}.jsonl`),
+			codexRolloutLines(10, 0)
+		);
+		// Only in the copy set aside.
+		await realFs.writeFile(
+			path.join(day('sessions-pre-move'), `${stem(2)}.jsonl`),
+			codexRolloutLines(10, 0)
+		);
+		// Only in Codex's own archive, flat.
+		await realFs.mkdir(path.join(home, '.codex', 'archived_sessions'), { recursive: true });
+		await realFs.writeFile(
+			path.join(home, '.codex', 'archived_sessions', `${stem(3)}.jsonl`),
+			codexRolloutLines(10, 0)
+		);
+
+		const stats = await getGlobalStats();
+
+		expect(stats.byProvider['codex'].sessions).toBe(3);
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		expect(Object.keys(saved.providers['codex'].sessions).sort()).toEqual(
+			[1, 2, 3].map((n) => `2026/09/20/${stem(n)}`)
+		);
+	});
+
+	it("keeps Claude Code's own usage counters, never summing two copies of one history", async () => {
+		const counters = (cacheRead: number) =>
+			JSON.stringify({
+				version: 2,
+				lastComputedDate: '2026-02-16',
+				modelUsage: {
+					'claude-sonnet-4-6': {
+						inputTokens: 2_000_000,
+						outputTokens: 0,
+						cacheReadInputTokens: cacheRead,
+						cacheCreationInputTokens: 0,
+					},
+				},
+				dailyModelTokens: [
+					{ date: '2026-01-10', tokensByModel: { 'claude-sonnet-4-6': 1 } },
+					{ date: '2026-02-10', tokensByModel: { 'claude-sonnet-4-6': 3 } },
+				],
+				dailyActivity: [{ date: '2026-01-10', messageCount: 4, sessionCount: 2 }],
+			});
+		// The same history in two account folders; the second read a little more.
+		for (const [accountDir, cacheRead] of [
+			['.claude', 0],
+			['.claude-work', 4_000_000],
+		] as const) {
+			// An account dir is one that holds a transcript pool.
+			await realFs.mkdir(path.join(home, accountDir, 'projects'), { recursive: true });
+			await realFs.writeFile(path.join(home, accountDir, 'stats-cache.json'), counters(cacheRead));
+		}
+
+		await getGlobalStats();
+
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		expect(saved.claudeCounters).toEqual({
+			'2026-01-10': {
+				sessions: 2,
+				byModel: [expect.objectContaining({ inputTokens: 500_000, cacheReadTokens: 1_000_000 })],
+			},
+			'2026-02-10': {
+				sessions: 0,
+				byModel: [expect.objectContaining({ inputTokens: 1_500_000, cacheReadTokens: 3_000_000 })],
+			},
+		});
 	});
 
 	it('shares one scan between concurrent requests', async () => {

@@ -1,4 +1,5 @@
-import React, { memo } from 'react';
+import React, { memo, useCallback } from 'react';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
 	Copy,
 	Edit2,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { AITab, Theme } from '../../types';
 import { buildSessionDeepLink } from '../../../shared/deep-link-urls';
+import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { hasThinkingEntries } from '../../utils/contextExtractor';
 import type { CopyContextOptions } from '../../hooks/tabs/useTabExportHandlers';
@@ -61,6 +63,23 @@ export interface AITabOverlayMenuProps {
 	onCloseTabsRight?: (tabId: string) => void;
 }
 
+interface TabTranscriptFlags {
+	hasLogs: boolean;
+	canSummarize: boolean;
+	hasThinking: boolean;
+}
+
+const STORE_UNAVAILABLE = Symbol('store-unavailable');
+type LiveTranscriptFlagsResult = TabTranscriptFlags | typeof STORE_UNAVAILABLE;
+
+function transcriptFlagsEqual(a: LiveTranscriptFlagsResult, b: LiveTranscriptFlagsResult): boolean {
+	if (a === b) return true;
+	if (a === STORE_UNAVAILABLE || b === STORE_UNAVAILABLE) return false;
+	return (
+		a.hasLogs === b.hasLogs && a.canSummarize === b.canSummarize && a.hasThinking === b.hasThinking
+	);
+}
+
 /**
  * Overlay menu content for AI tabs.
  * Pure presentational - all handlers passed as props.
@@ -98,7 +117,34 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 }: AITabOverlayMenuProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
-	const logCount = tab.logs?.length ?? 0;
+	// Subscribe narrowly to live transcript eligibility booleans only while this
+	// overlay menu is mounted (open), with prop fallback for standalone tests.
+	const selectLiveFlags = useCallback(
+		(s: ReturnType<typeof useSessionStore.getState>): LiveTranscriptFlagsResult => {
+			if (!sessionId) return STORE_UNAVAILABLE;
+			const liveTab = s.sessions
+				.find((item) => item.id === sessionId)
+				?.aiTabs?.find((item) => item.id === tabId);
+			if (!liveTab) return STORE_UNAVAILABLE;
+			const logs = liveTab.logs;
+			const count = logs?.length ?? 0;
+			return {
+				hasLogs: count >= 1,
+				canSummarize: count >= 5,
+				hasThinking: count >= 1 && hasThinkingEntries(logs),
+			};
+		},
+		[sessionId, tabId]
+	);
+	const storeFlags = useStoreWithEqualityFn(useSessionStore, selectLiveFlags, transcriptFlagsEqual);
+	const propLogCount = tab.logs?.length ?? 0;
+	const hasLogs = storeFlags === STORE_UNAVAILABLE ? propLogCount >= 1 : storeFlags.hasLogs;
+	const canSummarize =
+		storeFlags === STORE_UNAVAILABLE ? propLogCount >= 5 : storeFlags.canSummarize;
+	const hasThinking =
+		storeFlags === STORE_UNAVAILABLE
+			? propLogCount >= 1 && hasThinkingEntries(tab.logs)
+			: storeFlags.hasThinking;
 
 	const header = tab.agentSessionId ? (
 		<div
@@ -190,7 +236,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 			)}
 
 			{/* Export as HTML - last in the group: the one item with no shortcut, so the chords stay one block. */}
-			{logCount >= 1 && onExportHtml && (
+			{hasLogs && onExportHtml && (
 				<TabOverlayMenuItem
 					icon={Download}
 					label="Export as HTML"
@@ -198,14 +244,14 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 				/>
 			)}
 
-			{(tab.agentSessionId || logCount >= 1) &&
+			{(tab.agentSessionId || hasLogs) &&
 				(onMergeWith ||
 					onSendToAgent ||
-					onSummarizeAndContinue ||
-					onPreviewContinuity ||
-					onCopyContext) && <TabOverlayDivider />}
+					(canSummarize && onSummarizeAndContinue) ||
+					(hasLogs && onPreviewContinuity) ||
+					(hasLogs && onCopyContext)) && <TabOverlayDivider />}
 
-			{logCount >= 1 && onCopyContext && (
+			{hasLogs && onCopyContext && (
 				<TabOverlayMenuItem
 					icon={Clipboard}
 					label="Context: Copy to Clipboard"
@@ -213,7 +259,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 				/>
 			)}
 
-			{onCopyContext && hasThinkingEntries(tab.logs) && (
+			{onCopyContext && hasThinking && (
 				<TabOverlayMenuItem
 					icon={Clipboard}
 					label="Context: Copy with Reasoning"
@@ -221,7 +267,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 				/>
 			)}
 
-			{logCount >= 5 && onSummarizeAndContinue && (
+			{canSummarize && onSummarizeAndContinue && (
 				<TabOverlayMenuItem
 					icon={Minimize2}
 					label="Context: Compact"
@@ -230,7 +276,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 			)}
 
 			{/* Context: Preview Continuity - read only, so it needs only one entry to read */}
-			{logCount >= 1 && onPreviewContinuity && (
+			{hasLogs && onPreviewContinuity && (
 				<TabOverlayMenuItem
 					icon={Eye}
 					label="Context: Preview Continuity"
@@ -238,7 +284,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 				/>
 			)}
 
-			{logCount >= 1 && onMergeWith && (
+			{hasLogs && onMergeWith && (
 				<TabOverlayMenuItem
 					icon={GitMerge}
 					label="Context: Merge Into"
@@ -246,7 +292,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 				/>
 			)}
 
-			{logCount >= 1 && onSendToAgent && (
+			{hasLogs && onSendToAgent && (
 				<TabOverlayMenuItem
 					icon={ArrowRightCircle}
 					label="Context: Send to Agent"
@@ -254,7 +300,7 @@ export const AITabOverlayMenu = memo(function AITabOverlayMenu({
 				/>
 			)}
 
-			{logCount >= 1 && onPublishGist && (
+			{hasLogs && onPublishGist && (
 				<TabOverlayMenuItem
 					icon={Share2}
 					label="Context: Publish as GitHub Gist"

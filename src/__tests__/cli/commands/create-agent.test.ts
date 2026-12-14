@@ -19,17 +19,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 // The saved sources `--model-source` is checked against. Mocked so the real settings
 // file is never read.
 vi.mock('../../../cli/services/storage', () => ({
-	readLocalModelEndpoints: vi.fn(() => [
-		{
-			id: 'ep-ollama',
-			name: 'Ollama',
-			kind: 'ollama',
-			baseUrl: 'http://127.0.0.1:11434',
-			enabled: true,
-		},
-	]),
 	// The harness tier defaults `--model auto` is judged against.
-	readHarnessTierDefaults: vi.fn(() => ({})),
 	// `--group` is resolved and its defaults read from the stored group list.
 	readGroups: vi.fn(() => []),
 	resolveGroupId: vi.fn((id: string) => id),
@@ -41,6 +31,18 @@ vi.mock('../../../cli/services/storage', () => ({
 		return `agent-${ref}`;
 	}),
 }));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(() => ({})),
+	readLocalModelEndpoints: vi.fn(() => [
+		{
+			id: 'ep-ollama',
+			name: 'Ollama',
+			kind: 'ollama',
+			baseUrl: 'http://127.0.0.1:11434',
+			enabled: true,
+		},
+	]),
+}));
 
 // Mock formatter
 vi.mock('../../../cli/output/formatter', () => ({
@@ -51,7 +53,8 @@ vi.mock('../../../cli/output/formatter', () => ({
 import { createAgent, CREATE_AGENT_TYPES } from '../../../cli/commands/create-agent';
 import { AGENT_IDS } from '../../../shared/agentIds';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
-import { readGroups, readHarnessTierDefaults, resolveGroupId } from '../../../cli/services/storage';
+import { readGroups, resolveGroupId } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 import { resolveSshRemoteId } from '../../../cli/services/storage';
 import {

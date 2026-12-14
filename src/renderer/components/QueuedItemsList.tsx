@@ -41,6 +41,7 @@ import { TurnSettingPills } from './ui/TurnSettingPills';
 import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { queuedTurnPills } from '../utils/providerTabSessions';
 import { MiniBadge } from './ui/MiniBadge';
+import { HoverTooltip } from './ui/HoverTooltip';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { DispatchCallbackCard } from './DispatchCallbackCard';
 import { parseDispatchCallbackPrompt } from '../../shared/dispatchCallbackCard';
@@ -762,20 +763,25 @@ function QueuedItemRow({
 				</button>
 			)}
 			{showSteerButton && (
-				<button
-					onClick={canSteer ? onSteer : undefined}
-					aria-disabled={!canSteer}
-					className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
-					style={{
-						backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
-						color: theme.colors.accent,
-						opacity: canSteer ? 1 : 0.5,
-					}}
-					title={steerTitle}
-				>
-					<Navigation className="w-3.5 h-3.5" />
-					Steer
-				</button>
+				// A styled tooltip, not `title=`: a dimmed Steer button reads as broken
+				// unless its reason shows as soon as the pointer lands on it, and the
+				// native tooltip waits about a second and often never appears.
+				<HoverTooltip theme={theme} label={steerTitle} maxWidth={320}>
+					<button
+						onClick={canSteer ? onSteer : undefined}
+						aria-disabled={!canSteer}
+						aria-label={canSteer || !steerTitle ? 'Steer' : `Steer: ${steerTitle}`}
+						className={`flex items-center gap-1 px-2 py-1 rounded text-xs font-medium whitespace-nowrap transition-opacity ${canSteer ? 'hover:opacity-80' : 'cursor-not-allowed'}`}
+						style={{
+							backgroundColor: theme.colors.accent + (canSteer ? '33' : '15'),
+							color: theme.colors.accent,
+							opacity: canSteer ? 1 : 0.5,
+						}}
+					>
+						<Navigation className="w-3.5 h-3.5" />
+						Steer
+					</button>
+				</HoverTooltip>
 			)}
 		</>
 	);

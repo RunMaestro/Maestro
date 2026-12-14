@@ -27,7 +27,7 @@ import {
 	writeFileRemote,
 	renameRemote,
 } from '../utils/remote-fs';
-import { removeClaudeMessagePair } from './claude-message-pair';
+import { removeClaudeMessagePair } from '../../shared/maestro-lib/translation/claude-message-pair';
 import {
 	LOCAL_SESSION_READ_CONCURRENCY,
 	mapWithConcurrency,

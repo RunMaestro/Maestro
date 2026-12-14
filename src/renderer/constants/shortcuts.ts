@@ -121,6 +121,10 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Chat Plain Text / Formatted',
 		keys: [],
 	},
+	// The Curtains: a visual screen over every window, not a lock. Ships
+	// unbound; bind a chord in Settings -> Shortcuts. Pressing it again (or
+	// Enter, Escape, a click) raises them.
+	curtains: { id: 'curtains', label: 'Curtains', keys: [] },
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',

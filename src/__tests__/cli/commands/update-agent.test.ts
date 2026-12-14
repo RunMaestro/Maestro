@@ -21,6 +21,11 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 	// The saved sources `--model-source`, `--tier` and `--background-requests` are
 	// checked against.
+	// The harness tier defaults `--model auto` is judged against.
+	resolveSshRemoteId: vi.fn((ref: string) => ref),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => [
 		{
 			id: 'ep-ollama',
@@ -37,9 +42,6 @@ vi.mock('../../../cli/services/storage', () => ({
 			enabled: true,
 		},
 	]),
-	// The harness tier defaults `--model auto` is judged against.
-	readHarnessTierDefaults: vi.fn(() => ({})),
-	resolveSshRemoteId: vi.fn((ref: string) => ref),
 }));
 
 vi.mock('../../../cli/output/formatter', () => ({
@@ -53,9 +55,9 @@ import {
 	resolveAgentId,
 	resolveGroupId,
 	getSessionById,
-	readHarnessTierDefaults,
 	resolveSshRemoteId,
 } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
 describe('update-agent command', () => {

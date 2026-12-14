@@ -1,18 +1,19 @@
 /**
- * The quiet line beside the Global Statistics heading in About Maestro: the day
- * Maestro was first used on this computer, and a mark when the lifetime totals
- * leave out (or hold only the last known numbers of) agents on other computers.
- * The names are in the mark's tooltip, so the line stays one line.
+ * The quiet mark beside the Global Statistics heading in About Maestro, shown
+ * when the lifetime totals leave out (or hold only the last known numbers of)
+ * agents on other computers. The names are in the mark's tooltip, so the line
+ * stays one line. (The first-use date is on the ticket's stub.)
  */
 
 import { AlertTriangle } from 'lucide-react';
-import type { Theme } from '../types';
 import type { GlobalAgentStats } from '../../shared/types';
-import { toLocalYmd } from '../../shared/localDay';
 
 interface GlobalStatsMetaProps {
-	theme: Theme;
 	stats: GlobalAgentStats | null;
+	/** The mark's colour while the agents are only partly counted. */
+	color: string;
+	/** Its colour when some agents are not counted at all. */
+	warningColor: string;
 }
 
 /** The tooltip that names the agents the totals do not fully count, or null when none. */
@@ -34,27 +35,19 @@ export function uncountedTooltip(stats: GlobalAgentStats | null): string | null 
 	return parts.length > 0 ? parts.join('\n') : null;
 }
 
-export function GlobalStatsMeta({ theme, stats }: GlobalStatsMetaProps) {
+export function GlobalStatsMeta({ stats, color, warningColor }: GlobalStatsMetaProps) {
 	const tooltip = uncountedTooltip(stats);
-	const firstUsedMs = stats?.firstUsedMs;
-	if (firstUsedMs === undefined && !tooltip) return null;
+	if (!tooltip) return null;
 	const notCounted = (stats?.uncounted?.notCounted.length ?? 0) > 0;
 	return (
 		<span
-			className="ml-auto flex items-center gap-1.5 text-xs truncate"
-			style={{ color: theme.colors.textDim }}
+			className="ml-auto flex items-center gap-1 shrink-0 text-xs"
+			title={tooltip}
+			style={{ color: notCounted ? warningColor : color }}
+			data-testid="global-stats-uncounted"
 		>
-			{firstUsedMs !== undefined && <span>Using Maestro since {toLocalYmd(firstUsedMs)}</span>}
-			{tooltip && (
-				<span
-					className="flex items-center gap-1 shrink-0"
-					title={tooltip}
-					style={{ color: notCounted ? theme.colors.warning : theme.colors.textDim }}
-				>
-					<AlertTriangle className="w-3 h-3" />
-					{notCounted ? 'Some agents not counted' : 'Partly counted'}
-				</span>
-			)}
+			<AlertTriangle className="w-3 h-3" />
+			{notCounted ? 'Some agents not counted' : 'Partly counted'}
 		</span>
 	);
 }

@@ -34,6 +34,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 	}),
 }));
 vi.mock('../../../cli/services/storage', () => storage);
+vi.mock('../../../cli/services/local-model-settings', () => storage);
 
 import {
 	CLI_ROUTE_BRIDGE_GRACE_MS,

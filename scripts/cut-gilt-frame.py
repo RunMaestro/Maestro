@@ -9,8 +9,8 @@ on lime). Needs Pillow and numpy.
 Why it is built this way (each rule fixed a visible seam):
 
 - One resample. The whole painting is keyed and resampled ONCE, to the device
-  pixels of a 24px top rail on a 2x display (48px), and every piece is a crop
-  of that one image. Pieces cut at different resolutions, or shrunk 5-9x by
+  pixels of a 48px top rail on a 2x display (a 96px master), and every piece
+  is a crop of that one image. Pieces cut at different resolutions, or shrunk 5-9x by
   the browser (a repeating tile is filtered differently from a single image),
   render with different sharpness and tint where they meet.
 - The resample maps the opening's corners onto whole pixels, so each band's
@@ -25,8 +25,11 @@ Why it is built this way (each rule fixed a visible seam):
   and bead column (cut next to each join). The corners and side cartouches
   melt their carving into that tile over a few rows at the joins, at the rows
   where the side carving is thinnest.
-- Every piece dimension along an edge is even, so at a 24px rail every piece
-  lands on whole CSS pixels and the two rails of an edge split evenly.
+- Every size below is in grid units: the frame laid out at a 48px top rail,
+  which is also the unit GiltFrame.css counts in. The master is K device
+  pixels per unit (K = 2, the 2x display), so the pieces draw 1:1 on a 2x
+  screen at a 48px rail. Every piece dimension along an edge is a whole
+  number of units, so every piece lands on whole CSS pixels at that rail.
 - Pieces are lossless WebP: lossy coding would change the pixels at a join.
 """
 import os
@@ -36,18 +39,23 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 LIME = np.array([175.0, 212.0, 65.0])
-# The painting's opening and the master's band thickness (px).
+# The painting's opening (painting px).
 OPEN_L, OPEN_T, OPEN_R, OPEN_B = 551, 419, 2205, 1115
-TOP, SIDE = 48, 64
-OPEN_W, OPEN_H = 190, 80
-W, H = SIDE * 2 + OPEN_W, TOP * 2 + OPEN_H  # 318 x 176
-# Cuts in the master (px). Corners end / cartouches begin at these.
-TOP_CUTS = (98, 106, 206, 214)  # corner | tile | cartouche | tile | corner
-BOT_CUTS = (96, 104, 208, 216)
-SIDE_J1, SIDE_J2 = 70, 106  # rows: corner | cartouche | corner
-SIDE_TILE_H = 11  # three beads of the side's 3.67px bead column
-SIDE_INNER = 10  # plain painted moulding next to the opening on the sides
-MELT_CORNER, MELT_CARTOUCHE, MELT_RAIL = 8, 5, 4
+# Master device pixels per grid unit. Everything below is grid units times K,
+# so these counts are the ones GiltFrame.css uses.
+K = 2
+# The band thickness and the opening.
+TOP, SIDE = 48 * K, 64 * K
+OPEN_W, OPEN_H = 190 * K, 80 * K
+W, H = SIDE * 2 + OPEN_W, TOP * 2 + OPEN_H  # 636 x 352
+# Cuts. Corners end / cartouches begin at these.
+TOP_CUTS = tuple(c * K for c in (98, 106, 206, 214))  # corner | tile | cartouche | tile | corner
+BOT_CUTS = tuple(c * K for c in (96, 104, 208, 216))
+SIDE_J1, SIDE_J2 = 70 * K, 106 * K  # rows: corner | cartouche | corner
+SIDE_TILE_H = 11 * K  # three beads of the side's 3.67-unit bead column
+SIDE_INNER = 10 * K  # plain painted moulding next to the opening on the sides
+BEAD_PITCH = 4 * K  # the top and bottom rails' bead pitch
+MELT_CORNER, MELT_CARTOUCHE, MELT_RAIL = 8 * K, 5 * K, 4 * K
 
 
 def smoothstep(t):
@@ -96,15 +104,16 @@ def key_and_resample(path):
 
 
 def bead_rows(m, r0, r1):
-	"""Rows of a horizontal band whose detail repeats at the 4px bead pitch."""
+	"""Rows of a horizontal band whose detail repeats at the bead pitch."""
 	rows = []
 	for y in range(r0, r1):
 		s = m[y, SIDE : SIDE + OPEN_W, :3].mean(1)
 		s = s - s.mean()
 		if s.std() < 0.01:
 			continue
-		shifted = np.interp(np.arange(len(s) - 9) + 4.0, np.arange(len(s)), s)
-		if np.corrcoef(s[: len(s) - 9], shifted)[0, 1] > 0.6:
+		lag = 9 * K  # the window the bead correlation compares over
+		shifted = np.interp(np.arange(len(s) - lag) + float(BEAD_PITCH), np.arange(len(s)), s)
+		if np.corrcoef(s[: len(s) - lag], shifted)[0, 1] > 0.6:
 			rows.append(y - r0)
 	return set(rows)
 

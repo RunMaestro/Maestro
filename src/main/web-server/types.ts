@@ -39,6 +39,7 @@ import type {
 	MessagePinCommandResult,
 } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
+import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
@@ -148,6 +149,8 @@ export interface AITabData {
 	thinkingStartTime?: number | null;
 	/** This desktop's own Agent Resilience holds the tab's failed turn for a resend (R56). */
 	retryPending?: boolean;
+	/** Entry ids a delete removed from the tab, so a Federation client drops them too. */
+	deletedEntryIds?: string[];
 	hasUnread?: boolean;
 }
 
@@ -569,6 +572,11 @@ export type RecallCommandCallback = (request: RecallCommandRequest) => Promise<R
 export type MessagePinCommandCallback = (
 	request: MessagePinCommandRequest
 ) => Promise<MessagePinCommandResult>;
+/**
+ * A message's Delete (`delete_message`), forwarded to the renderer that owns the agent, which runs
+ * the same delete as the message's Delete button. Resolves rather than rejects on a miss.
+ */
+export type MessageDeleteCallback = (request: MessageDeleteRequest) => Promise<MessageDeleteResult>;
 /**
  * One Auto Run steering verb, forwarded to the renderer - which holds the notes
  * its run loop reads - and answered with whatever it did. Resolves rather than

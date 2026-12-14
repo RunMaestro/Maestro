@@ -5,11 +5,11 @@
  * cartouche that rounds to fill whatever is left.
  *
  * The pieces come from scripts/cut-gilt-frame.py, which explains how they
- * join without a seam. They are cut at the device pixels of a 24px top rail
- * on a 2x display: a 48px master. Every size below is a master pixel count
- * times --gilt-s, so at --gilt-fr: 24px each image is drawn 1:1 on a 2x
- * screen and every piece lands on whole CSS pixels. Keep those counts in step
- * with the script.
+ * join without a seam. Every size below is a count of the script's grid units
+ * (the frame laid out at a 48px top rail) times --gilt-s. The pieces are cut
+ * at 2 device pixels per unit, so at --gilt-fr: 48px each image is drawn 1:1
+ * on a 2x screen and every piece lands on whole CSS pixels. Keep those counts
+ * in step with the script.
  */
 
 .gilt,
@@ -46,6 +46,24 @@
 .gilt-frame--outside {
 	inset: calc(-1 * var(--gilt-fr-t)) calc(-1 * var(--gilt-fr-r)) calc(-1 * var(--gilt-fr-b))
 		calc(-1 * var(--gilt-fr-l));
+}
+
+/* A hung frame that stays on screen: the wrapper is the parent's box as a
+   size container, so 100cqw x 100cqh is the opening, and the rail shrinks to
+   what the viewport leaves around it (two rails tall, 8/3 of a rail wide,
+   with a few pixels to spare) between --gilt-fr-min and --gilt-fr-max. */
+.gilt-fit {
+	position: absolute;
+	inset: 0;
+	container-type: size;
+	pointer-events: none;
+}
+.gilt-fit > .gilt-frame {
+	--gilt-fr: clamp(
+		var(--gilt-fr-min),
+		min((100vh - 100cqh) / 2 - 4px, (100vw - 100cqw) * 3 / 8 - 4px),
+		var(--gilt-fr-max)
+	);
 }
 
 .gilt-edge {

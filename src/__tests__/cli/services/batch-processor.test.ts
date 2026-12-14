@@ -65,10 +65,11 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 }));
 
 vi.mock('../../../cli/services/storage', async () =>
-	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
-		readHarnessTierDefaults: vi.fn(),
-	})
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({})
 );
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(),
+}));
 
 // Mock cli-activity
 vi.mock('../../../shared/cli-activity', () => ({
@@ -86,12 +87,8 @@ import {
 	uncheckAllTasks,
 	writeDoc,
 } from '../../../cli/services/agent-spawner';
-import {
-	addHistoryEntry,
-	readGroups,
-	readHarnessTierDefaults,
-	readHistory,
-} from '../../../cli/services/storage';
+import { addHistoryEntry, readGroups, readHistory } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { registerCliActivity, unregisterCliActivity } from '../../../shared/cli-activity';
 import { prepareMaestroSystemPromptCli } from '../../../cli/services/system-prompt';
 import { getCliTaskSelectionBlock } from '../../../cli/services/prompt-loader';

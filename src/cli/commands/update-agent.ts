@@ -51,7 +51,7 @@ import {
 	TIER_LEVELS,
 	type TierTarget,
 } from '../../shared/modelTiers';
-import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/storage';
+import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/local-model-settings';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { autoModelProblem } from '../../shared/autoTurn';
 import { SYSTEM_ONE_AGENT_SWITCH_DESCRIPTIONS } from '../../shared/local-models/system-one-agent';

@@ -5,14 +5,19 @@ import { mockTheme } from './_fixtures';
 import { BadgeProgressionBar } from '../../../../renderer/components/AchievementCard/components/BadgeProgressionBar';
 import { BadgeHero } from '../../../../renderer/components/AchievementCard/components/BadgeHero';
 import { CONDUCTOR_BADGES } from '../../../../renderer/constants/conductorBadges';
+import type { AchievementCardVariant } from '../../../../renderer/components/AchievementCard/types';
 
-// Only Level 6 has a painting in this test; every other level is still missing one.
+// The mock paints only Level 6, so the other levels exercise the silhouette fallback.
 vi.mock('../../../../renderer/utils/conductorPortraits', () => ({
 	getConductorPortraitSrc: (id: string | null | undefined) =>
 		id === 'chief-conductor' ? '/portraits/chief-conductor.webp' : null,
 }));
 
-function renderBar(selectedBadge: number | null = null, currentLevel = 6) {
+function renderBar(
+	selectedBadge: number | null = null,
+	currentLevel = 6,
+	variant: AchievementCardVariant = 'standard'
+) {
 	const onToggleBadge = vi.fn();
 	render(
 		<BadgeProgressionBar
@@ -22,6 +27,7 @@ function renderBar(selectedBadge: number | null = null, currentLevel = 6) {
 			selectedBadge={selectedBadge}
 			badgeContainerRef={createRef<HTMLDivElement>()}
 			onToggleBadge={onToggleBadge}
+			variant={variant}
 		/>
 	);
 	return { onToggleBadge };
@@ -101,6 +107,54 @@ describe('BadgeHero portrait', () => {
 		const portrait = screen.getByTestId('conductor-portrait');
 		expect(portrait).toHaveAttribute('data-portrait', 'silhouette');
 		expect(within(portrait).getByRole('img')).toHaveStyle({ opacity: '0.3' });
+		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
+	});
+});
+
+describe('BadgeProgressionBar theatre variant', () => {
+	it('draws one bulb per level, lit up to the current level', () => {
+		renderBar(null, 4, 'theatre');
+
+		const lit = CONDUCTOR_BADGES.map((badge) =>
+			screen.getByTestId(`badge-segment-${badge.level}`).getAttribute('data-lit')
+		);
+		expect(lit).toEqual(CONDUCTOR_BADGES.map((badge) => String(badge.level <= 4)));
+	});
+
+	it('keeps the hover preview and the click toggle on a bulb', () => {
+		const { onToggleBadge } = renderBar(null, 4, 'theatre');
+
+		fireEvent.mouseEnter(screen.getByTestId('badge-segment-8'));
+		expect(shownLevel()).toBe('8');
+		fireEvent.mouseLeave(screen.getByTestId('badge-segment-8'));
+		expect(shownLevel()).toBeNull();
+
+		fireEvent.click(screen.getByTestId('badge-segment-8'));
+		expect(onToggleBadge).toHaveBeenCalledWith(8);
+	});
+});
+
+describe('BadgeHero theatre variant', () => {
+	it('names the level being conducted beside the painting', () => {
+		render(
+			<BadgeHero
+				currentBadge={CONDUCTOR_BADGES[5]}
+				currentLevel={6}
+				theme={mockTheme}
+				variant="theatre"
+			/>
+		);
+
+		expect(screen.getByTestId('conductor-portrait')).toHaveAttribute('data-portrait', 'painting');
+		expect(screen.getByTestId('badge-hero-level')).toHaveTextContent('Level 6 of 11');
+		expect(screen.getByText(CONDUCTOR_BADGES[5].name)).toBeInTheDocument();
+	});
+
+	it('shows No Badge Yet at level 0', () => {
+		render(<BadgeHero currentBadge={null} currentLevel={0} theme={mockTheme} variant="theatre" />);
+
+		expect(screen.getByText('No Badge Yet')).toBeInTheDocument();
+		expect(screen.getByText('Level 0 of 11')).toBeInTheDocument();
 		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
 	});
 });

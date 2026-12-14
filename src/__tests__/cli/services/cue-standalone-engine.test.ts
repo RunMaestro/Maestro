@@ -91,10 +91,12 @@ vi.mock('../../../cli/services/storage', () => ({
 	readSshRemotes: () => [],
 	getAgentCustomPath: () => providerCustomPath(),
 	readAgentConfig: () => ({}),
+	readSettings: () => ({}),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readHarnessTierDefaults: () => ({
 		'claude-code': { high: { type: 'provider-model', model: 'opus[1m]' } },
 	}),
-	readSettings: () => ({}),
 }));
 vi.mock('../../../cli/services/system-prompt', () => ({ prepareMaestroSystemPromptCli }));
 

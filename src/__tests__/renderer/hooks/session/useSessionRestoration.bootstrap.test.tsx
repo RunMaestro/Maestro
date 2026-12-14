@@ -102,13 +102,35 @@ beforeEach(() => {
 				send: (
 					channel: string,
 					request: {
-						sessionId: string;
-						tabId: string;
+						sessionId?: string;
+						sessionIds?: string[];
+						tabId?: string;
 						requestId: string;
 						metadataOnly: boolean;
 					}
 				) => {
-					if (channel !== 'sessions:transcriptRequest') return;
+					if (channel === 'sessions:transcriptBatchRequest') {
+						expect(request.metadataOnly).toBe(true);
+						const patches = (request.sessionIds ?? []).map((sessionId) => ({
+							sessionId,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							runtime: { ...hostRuntime.get(sessionId) },
+						}));
+						const publish = () =>
+							handlers.get('sessions:transcriptBatchResponse')!(
+								{ sender: { id: 1 } },
+								request.requestId,
+								patches
+							);
+						if (holdReplies) pendingReplies.push(publish);
+						else publish();
+						return;
+					}
+					if (channel !== 'sessions:transcriptRequest' || !request.sessionId) return;
 					expect(request.metadataOnly).toBe(true);
 					expect(request.tabId).toBe('');
 					const runtime = { ...hostRuntime.get(request.sessionId) };
@@ -277,7 +299,7 @@ describe('browser input-request title through real bootstrap IPC', () => {
 		await waitFor(() => expect(document.title).toBe('(2) Maestro'));
 		holdReplies = true;
 		act(() => window.dispatchEvent(new Event(WEB_BRIDGE_RECONCILE_EVENT)));
-		await waitFor(() => expect(pendingReplies).toHaveLength(3));
+		await waitFor(() => expect(pendingReplies).toHaveLength(1));
 		const answer: SessionTranscriptPatch = {
 			sessionId: 'waiting-a',
 			field: 'shellLogs',

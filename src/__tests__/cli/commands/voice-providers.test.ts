@@ -22,9 +22,11 @@ vi.mock('../../../cli/services/storage', async (importOriginal) => ({
 	readSettingValue: vi.fn(),
 	writeSettingValue: vi.fn(() => true),
 	deleteSettingValue: vi.fn(() => true),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	writeLocalModelAssignments: vi.fn(),
 	readLocalModelAssignments: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => []),
-	writeLocalModelAssignments: vi.fn(),
 }));
 
 vi.mock('../../../cli/services/stdin', async (importOriginal) => ({
@@ -53,11 +55,13 @@ import {
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import {
 	deleteSettingValue,
-	readLocalModelAssignments,
 	readSettingValue,
-	writeLocalModelAssignments,
 	writeSettingValue,
 } from '../../../cli/services/storage';
+import {
+	readLocalModelAssignments,
+	writeLocalModelAssignments,
+} from '../../../cli/services/local-model-settings';
 import { isStdinTerminal, readStdinText } from '../../../cli/services/stdin';
 import { ExitCode } from '../../../cli/exit-codes';
 import {

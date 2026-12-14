@@ -52,7 +52,7 @@ export function CuePolicyCriticalModal(props: CuePolicyCriticalModalProps) {
 			priority={MODAL_PRIORITIES.CUE_POLICY_CRITICAL_CONFIRM}
 			zIndex={10004}
 			resizeKey="cue-policy-critical-confirm"
-			defaultSize={{ width: 640, height: 620 }}
+			defaultSize={{ width: 880, height: 720 }}
 			minSize={{ width: 500, height: 460 }}
 		/>
 	);

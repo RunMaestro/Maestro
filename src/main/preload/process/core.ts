@@ -341,6 +341,7 @@ export function createProcessCoreApi() {
 		getActiveProcesses: (options?: {
 			includeChildProcesses?: boolean;
 			includeUnsentAnswer?: boolean;
+			bypassCache?: boolean;
 		}): Promise<ActiveProcess[]> =>
 			options === undefined
 				? ipcRenderer.invoke('process:getActiveProcesses')

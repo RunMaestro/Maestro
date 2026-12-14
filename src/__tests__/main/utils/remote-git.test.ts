@@ -36,6 +36,14 @@ import {
 	worktreeInfoRemote,
 	worktreeCheckoutRemote,
 	worktreeSetupRemote,
+	parseWorktreeSetupPreFlightOutput,
+	WORKTREE_SETUP_STATUS_MARKER,
+	WORKTREE_SETUP_BRANCH_MARKER,
+	WORKTREE_SETUP_BRANCH_EXISTS_MARKER,
+	pollGitStatusRemote,
+	buildRemoteGitPollScript,
+	parseRemoteGitPollOutput,
+	REMOTE_GIT_POLL_MARKER,
 	getRepoRootRemote,
 } from '../../../main/utils/remote-git';
 
@@ -1374,11 +1382,75 @@ describe('remote-git.ts', () => {
 	describe('worktreeSetupRemote', () => {
 		const sshRemote = createSshRemote();
 
-		it('should reject nested worktree (worktree path inside main repo)', async () => {
-			// realpath returns resolved paths
-			mockExecFileNoThrow.mockResolvedValueOnce(
-				successResult('/home/user/project\n/home/user/project/worktree\n')
+		const preFlight = (status: string, extra?: string): ExecResult =>
+			successResult(
+				extra
+					? `${WORKTREE_SETUP_STATUS_MARKER}\n${status}\n${extra}\n`
+					: `${WORKTREE_SETUP_STATUS_MARKER}\n${status}\n`
 			);
+
+		it('parses every worktreeSetupRemote pre-flight section variant cleanly', () => {
+			expect(
+				parseWorktreeSetupPreFlightOutput(`${WORKTREE_SETUP_STATUS_MARKER}\nNESTED\n`)
+			).toEqual({
+				kind: 'nested',
+			});
+			expect(
+				parseWorktreeSetupPreFlightOutput(`${WORKTREE_SETUP_STATUS_MARKER}\nDIFFERENT_REPO\n`)
+			).toEqual({ kind: 'different-repo' });
+			expect(
+				parseWorktreeSetupPreFlightOutput(`${WORKTREE_SETUP_STATUS_MARKER}\nNON_EMPTY_NON_GIT\n`)
+			).toEqual({ kind: 'non-empty-non-git' });
+			expect(
+				parseWorktreeSetupPreFlightOutput(
+					`${WORKTREE_SETUP_STATUS_MARKER}\nEXISTING_WORKTREE\n${WORKTREE_SETUP_BRANCH_MARKER}\nfeat/abc\n`
+				)
+			).toEqual({ kind: 'existing-worktree', currentBranch: 'feat/abc' });
+			expect(
+				parseWorktreeSetupPreFlightOutput(
+					`${WORKTREE_SETUP_STATUS_MARKER}\nEMPTY_DIR\n${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1\n`
+				)
+			).toEqual({ kind: 'empty-dir', branchExists: true });
+			expect(
+				parseWorktreeSetupPreFlightOutput(
+					`${WORKTREE_SETUP_STATUS_MARKER}\nCREATE\n${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n0\n`
+				)
+			).toEqual({ kind: 'create', branchExists: false });
+			expect(parseWorktreeSetupPreFlightOutput('garbage')).toBeNull();
+		});
+
+		it('preserves a branch literally named __MAESTRO_WT_BRANCH__ or another marker string', async () => {
+			for (const literalBranch of [
+				WORKTREE_SETUP_BRANCH_MARKER,
+				WORKTREE_SETUP_STATUS_MARKER,
+				WORKTREE_SETUP_BRANCH_EXISTS_MARKER,
+			]) {
+				expect(
+					parseWorktreeSetupPreFlightOutput(
+						`${WORKTREE_SETUP_STATUS_MARKER}\nEXISTING_WORKTREE\n${WORKTREE_SETUP_BRANCH_MARKER}\n${literalBranch}\n`
+					)
+				).toEqual({ kind: 'existing-worktree', currentBranch: literalBranch });
+			}
+
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight(
+					'EXISTING_WORKTREE',
+					`${WORKTREE_SETUP_BRANCH_MARKER}\n${WORKTREE_SETUP_BRANCH_MARKER}`
+				)
+			);
+			const result = await worktreeSetupRemote(
+				'/home/user/project',
+				'/home/user/project-wt',
+				WORKTREE_SETUP_BRANCH_MARKER,
+				sshRemote
+			);
+			expect(result.success).toBe(true);
+			expect(result.data!.currentBranch).toBe(WORKTREE_SETUP_BRANCH_MARKER);
+			expect(result.data!.branchMismatch).toBe(false);
+		});
+
+		it('should reject nested worktree in one SSH call', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(preFlight('NESTED'));
 
 			const result = await worktreeSetupRemote(
 				'/home/user/project',
@@ -1387,21 +1459,33 @@ describe('remote-git.ts', () => {
 				sshRemote
 			);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(false);
 			expect(result.data!.error).toContain('cannot be inside the main repository');
 		});
 
-		it('should create new worktree when path does not exist and branch exists', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(
-				successResult('/home/user/project\n/home/user/project-wt\n')
+		it('should safely shell-escape paths and branch names with quotes and spaces', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(preFlight('NESTED'));
+
+			await worktreeSetupRemote(
+				"/home/user/my 'repo'",
+				"/home/user/my 'repo'/wt",
+				"feat/it's-quoted",
+				sshRemote
 			);
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('NOT_EXISTS'));
-			// Branch exists check
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc123\n'));
-			// git worktree add
+
+			const script = mockBuildSshCommand.mock.calls[0][1].args![1];
+			expect(script).toContain("'\\''repo'\\''");
+			expect(script).toContain("feat/it'\\''s-quoted");
+		});
+
+		it('should create new worktree in 2 SSH calls when path does not exist and branch exists', async () => {
+			// 1. Batched pre-flight probe -> CREATE, branch exists
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('CREATE', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1`)
+			);
+			// 2. git worktree add
 			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
 
 			const result = await worktreeSetupRemote(
@@ -1411,6 +1495,7 @@ describe('remote-git.ts', () => {
 				sshRemote
 			);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(2);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(true);
 			expect(result.data!.created).toBe(true);
@@ -1419,15 +1504,9 @@ describe('remote-git.ts', () => {
 		});
 
 		it('should create new worktree with new branch when branch does not exist', async () => {
-			// Check nested
 			mockExecFileNoThrow.mockResolvedValueOnce(
-				successResult('/home/user/project\n/home/user/project-wt\n')
+				preFlight('CREATE', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n0`)
 			);
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('NOT_EXISTS'));
-			// Branch does NOT exist
-			mockExecFileNoThrow.mockResolvedValueOnce(failResult('', 128));
-			// git worktree add -b branchName
 			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
 
 			const result = await worktreeSetupRemote(
@@ -1437,28 +1516,24 @@ describe('remote-git.ts', () => {
 				sshRemote
 			);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(2);
+			expect(mockBuildSshCommand).toHaveBeenNthCalledWith(
+				2,
+				sshRemote,
+				expect.objectContaining({
+					command: 'git',
+					args: ['worktree', 'add', '-b', 'new-feature', '/home/user/project-wt'],
+				})
+			);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(true);
 			expect(result.data!.created).toBe(true);
 		});
 
-		it('should reuse existing worktree and report branch mismatch', async () => {
-			// Check nested
+		it('should reuse existing worktree and report branch mismatch in 1 single SSH call', async () => {
 			mockExecFileNoThrow.mockResolvedValueOnce(
-				successResult('/home/user/project\n/home/user/project-wt\n')
+				preFlight('EXISTING_WORKTREE', `${WORKTREE_SETUP_BRANCH_MARKER}\nother-branch`)
 			);
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('EXISTS'));
-			// Is inside work tree -> yes
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('true'));
-			// git-common-dir
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/home/user/project/.git\n'));
-			// git-dir of main repo
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('.git\n'));
-			// Compare paths -> SAME
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('SAME'));
-			// Current branch
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('other-branch\n'));
 
 			const result = await worktreeSetupRemote(
 				'/home/user/project',
@@ -1467,6 +1542,7 @@ describe('remote-git.ts', () => {
 				sshRemote
 			);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(true);
 			expect(result.data!.created).toBe(false);
@@ -1475,10 +1551,7 @@ describe('remote-git.ts', () => {
 			expect(result.data!.branchMismatch).toBe(true);
 		});
 
-		it('should return error when path existence check fails', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			// Check path exists fails
+		it('should return error when pre-flight SSH call fails', async () => {
 			mockExecFileNoThrow.mockResolvedValueOnce(failResult('SSH error', 255));
 
 			const result = await worktreeSetupRemote('/a', '/b', 'branch', sshRemote);
@@ -1488,13 +1561,9 @@ describe('remote-git.ts', () => {
 		});
 
 		it('should return error when worktree creation fails', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('NOT_EXISTS'));
-			// Branch exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc\n'));
-			// git worktree add fails
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('CREATE', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1`)
+			);
 			mockExecFileNoThrow.mockResolvedValueOnce(failResult('fatal: already exists'));
 
 			const result = await worktreeSetupRemote('/a', '/b', 'branch', sshRemote);
@@ -1504,101 +1573,66 @@ describe('remote-git.ts', () => {
 			expect(result.data!.error).toContain('already exists');
 		});
 
-		it('should handle existing non-empty non-git directory', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('EXISTS'));
-			// Is inside work tree -> fails (not a git repo)
-			mockExecFileNoThrow.mockResolvedValueOnce(failResult('not a git repository', 128));
-			// ls -A check (directory is not empty)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('some-file.txt'));
+		it('should handle existing non-empty non-git directory in 1 SSH call', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(preFlight('NON_EMPTY_NON_GIT'));
 
 			const result = await worktreeSetupRemote('/a', '/b', 'branch', sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(false);
 			expect(result.data!.error).toContain('not a git worktree');
 		});
 
 		it('should remove empty non-git directory and create worktree', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('EXISTS'));
-			// Is inside work tree -> fails (not a git repo)
-			mockExecFileNoThrow.mockResolvedValueOnce(failResult('not a git repository', 128));
-			// ls -A check (directory is empty)
+			// 1. Batched pre-flight -> EMPTY_DIR + branch exists
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('EMPTY_DIR', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1`)
+			);
+			// 2. rmdir
 			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
-			// rmdir
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
-			// Branch exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc\n'));
-			// git worktree add
+			// 3. git worktree add
 			mockExecFileNoThrow.mockResolvedValueOnce(successResult(''));
 
 			const result = await worktreeSetupRemote('/a', '/b', 'branch', sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(3);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(true);
 			expect(result.data!.created).toBe(true);
 		});
 
-		it('should detect worktree belonging to different repository', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('EXISTS'));
-			// Is inside work tree -> yes
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('true'));
-			// git-common-dir
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/other-project/.git\n'));
-			// git-dir of main repo
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('.git\n'));
-			// Compare paths -> DIFFERENT
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('DIFFERENT'));
+		it('should detect worktree belonging to different repository in 1 SSH call', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(preFlight('DIFFERENT_REPO'));
 
 			const result = await worktreeSetupRemote('/a', '/b', 'branch', sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(false);
 			expect(result.data!.error).toContain('different repository');
 		});
 
 		it('should not report branch mismatch when requested branch is empty', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('EXISTS'));
-			// Is inside work tree -> yes
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('true'));
-			// git-common-dir
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a/.git\n'));
-			// git-dir of main repo
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('.git\n'));
-			// Compare paths -> SAME
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('SAME'));
-			// Current branch
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('some-branch\n'));
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('EXISTING_WORKTREE', `${WORKTREE_SETUP_BRANCH_MARKER}\nsome-branch`)
+			);
 
 			const result = await worktreeSetupRemote('/a', '/b', '', sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
 			expect(result.success).toBe(true);
 			expect(result.data!.branchMismatch).toBe(false);
 		});
 
-		it('should recover when remote branch is already checked out at another worktree', async () => {
-			// Check nested
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			// Check path exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('NOT_EXISTS'));
-			// Branch exists
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc\n'));
-			// git worktree add fails because branch already attached
+		it('should recover when remote branch is already checked out at another worktree (batched lookup)', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('CREATE', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1`)
+			);
 			mockExecFileNoThrow.mockResolvedValueOnce(
 				failResult("fatal: 'feature' is already checked out at '/existing/wt/feature'", 128)
 			);
-			// findRemoteWorktreeForBranch → git worktree list --porcelain
+			// Batched findRemoteWorktreeForBranch: porcelain + existence check in 1 SSH call
 			mockExecFileNoThrow.mockResolvedValueOnce(
 				successResult(
 					[
@@ -1610,14 +1644,17 @@ describe('remote-git.ts', () => {
 						'HEAD bbb',
 						'branch refs/heads/feature',
 						'',
+						'__MAESTRO_WT_EXISTS__',
+						'1\t/a',
+						'1\t/existing/wt/feature',
+						'',
 					].join('\n')
 				)
 			);
-			// findRemoteWorktreeForBranch → test -d (path exists on remote)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('EXISTS'));
 
 			const result = await worktreeSetupRemote('/a', '/b', 'feature', sshRemote);
 
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(3);
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(true);
 			expect(result.data!.created).toBe(false);
@@ -1628,14 +1665,24 @@ describe('remote-git.ts', () => {
 		});
 
 		it('should fail when the remote branch is checked out in the main repository itself (#2189)', async () => {
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('NOT_EXISTS'));
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc\n'));
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('CREATE', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1`)
+			);
 			mockExecFileNoThrow.mockResolvedValueOnce(
 				failResult("fatal: 'feature' is already checked out at '/a'", 128)
 			);
 			mockExecFileNoThrow.mockResolvedValueOnce(
-				successResult(['worktree /a', 'HEAD aaa', 'branch refs/heads/feature', ''].join('\n'))
+				successResult(
+					[
+						'worktree /a',
+						'HEAD aaa',
+						'branch refs/heads/feature',
+						'',
+						'__MAESTRO_WT_EXISTS__',
+						'1\t/a',
+						'',
+					].join('\n')
+				)
 			);
 
 			const result = await worktreeSetupRemote('/a', '/b', 'feature', sshRemote);
@@ -1647,13 +1694,12 @@ describe('remote-git.ts', () => {
 		});
 
 		it('should fall through to error when porcelain returns a stale remote worktree path', async () => {
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('NOT_EXISTS'));
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc\n'));
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('CREATE', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1`)
+			);
 			mockExecFileNoThrow.mockResolvedValueOnce(
 				failResult("fatal: 'feature' is already checked out at '/stale'", 128)
 			);
-			// porcelain still has a stale registration
 			mockExecFileNoThrow.mockResolvedValueOnce(
 				successResult(
 					[
@@ -1665,11 +1711,13 @@ describe('remote-git.ts', () => {
 						'HEAD bbb',
 						'branch refs/heads/feature',
 						'',
+						'__MAESTRO_WT_EXISTS__',
+						'1\t/a',
+						'0\t/stale',
+						'',
 					].join('\n')
 				)
 			);
-			// test -d on remote → MISSING (stale)
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('MISSING'));
 
 			const result = await worktreeSetupRemote('/a', '/b', 'feature', sshRemote);
 
@@ -1679,15 +1727,22 @@ describe('remote-git.ts', () => {
 		});
 
 		it('should still report error when "already used" but porcelain has no match', async () => {
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('/a\n/b\n'));
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('NOT_EXISTS'));
-			mockExecFileNoThrow.mockResolvedValueOnce(successResult('abc\n'));
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				preFlight('CREATE', `${WORKTREE_SETUP_BRANCH_EXISTS_MARKER}\n1`)
+			);
 			mockExecFileNoThrow.mockResolvedValueOnce(
 				failResult("fatal: 'feature' is already used by worktree at '/gone'", 128)
 			);
-			// porcelain returns nothing matching
 			mockExecFileNoThrow.mockResolvedValueOnce(
-				successResult('worktree /a\nHEAD aaa\nbranch refs/heads/main\n')
+				successResult(
+					[
+						'worktree /a',
+						'HEAD aaa',
+						'branch refs/heads/main',
+						'__MAESTRO_WT_EXISTS__',
+						'1\t/a',
+					].join('\n')
+				)
 			);
 
 			const result = await worktreeSetupRemote('/a', '/b', 'feature', sshRemote);
@@ -1695,6 +1750,195 @@ describe('remote-git.ts', () => {
 			expect(result.success).toBe(true);
 			expect(result.data!.success).toBe(false);
 			expect(result.data!.error).toContain('already used');
+		});
+	});
+
+	// =========================================================================
+	// pollGitStatusRemote (batched single-SSH-call poll)
+	// =========================================================================
+	describe('pollGitStatusRemote', () => {
+		const sshRemote = createSshRemote();
+
+		const makePollStdout = (opts: {
+			statusStdout: string;
+			statusRc: number;
+			statusStderr?: string;
+			remoteStdout: string;
+			remoteRc: number;
+			numstatStdout?: string;
+			numstatRc?: number;
+		}): string => {
+			let out =
+				`${opts.statusStdout}\n${REMOTE_GIT_POLL_MARKER}:STATUS_RC:${opts.statusRc}\n` +
+				`${opts.statusStderr ?? ''}\n${REMOTE_GIT_POLL_MARKER}:REMOTE\n` +
+				`${opts.remoteStdout}\n${REMOTE_GIT_POLL_MARKER}:REMOTE_RC:${opts.remoteRc}\n`;
+			if (opts.numstatStdout !== undefined) {
+				out +=
+					`\n${REMOTE_GIT_POLL_MARKER}:NUMSTAT\n` +
+					`${opts.numstatStdout}\n${REMOTE_GIT_POLL_MARKER}:NUMSTAT_RC:${opts.numstatRc ?? 0}\n`;
+			}
+			return out;
+		};
+
+		it('fetches status, branch/tracking, remote URL, and numstat in 1 single SSH call', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				successResult(
+					makePollStdout({
+						statusStdout: '## main...origin/main [ahead 2, behind 1]\n M src/app.ts\n',
+						statusRc: 0,
+						remoteStdout: 'git@github.com:org/repo.git\n',
+						remoteRc: 0,
+						numstatStdout: '10\t3\tsrc/app.ts\n',
+						numstatRc: 0,
+					})
+				)
+			);
+
+			const res = await pollGitStatusRemote('/remote/repo', sshRemote, { includeNumstat: true });
+
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
+			expect(mockBuildSshCommand).toHaveBeenCalledWith(
+				sshRemote,
+				expect.objectContaining({
+					command: 'sh',
+					cwd: '/remote/repo',
+					env: expect.objectContaining({ GIT_OPTIONAL_LOCKS: '0' }),
+					includeNodeVersionManagers: false,
+				})
+			);
+			expect(res).toEqual({
+				statusStdout: '## main...origin/main [ahead 2, behind 1]\n M src/app.ts\n',
+				statusStderr: '',
+				statusExitCode: 0,
+				remoteStdout: 'git@github.com:org/repo.git\n',
+				remoteExitCode: 0,
+				numstatStdout: '10\t3\tsrc/app.ts\n',
+				numstatExitCode: 0,
+			});
+		});
+
+		it('captures not-a-git-repository stderr when status fails', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				successResult(
+					makePollStdout({
+						statusStdout: '',
+						statusRc: 128,
+						statusStderr: 'fatal: not a git repository (or any of the parent directories): .git\n',
+						remoteStdout: '',
+						remoteRc: 128,
+						numstatStdout: '',
+						numstatRc: 128,
+					})
+				)
+			);
+
+			const res = await pollGitStatusRemote('/remote/plain', sshRemote, { includeNumstat: true });
+
+			expect(res.statusExitCode).toBe(128);
+			expect(res.statusStderr).toContain('not a git repository');
+		});
+
+		it('handles empty status and empty numstat sections cleanly', () => {
+			const parsed = parseRemoteGitPollOutput(
+				makePollStdout({
+					statusStdout: '## main\n',
+					statusRc: 0,
+					remoteStdout: '',
+					remoteRc: 2,
+					numstatStdout: '',
+					numstatRc: 0,
+				}),
+				true
+			);
+			expect(parsed).toEqual({
+				statusStdout: '## main\n',
+				statusStderr: '',
+				statusExitCode: 0,
+				remoteStdout: '',
+				remoteExitCode: 2,
+				numstatStdout: '',
+				numstatExitCode: 0,
+			});
+		});
+
+		it('single-flights concurrent identical remote polls', async () => {
+			mockExecFileNoThrow.mockResolvedValue(
+				successResult(
+					makePollStdout({
+						statusStdout: '## main\n',
+						statusRc: 0,
+						remoteStdout: 'git@github.com:org/repo.git\n',
+						remoteRc: 0,
+						numstatStdout: '',
+						numstatRc: 0,
+					})
+				)
+			);
+
+			const [a, b] = await Promise.all([
+				pollGitStatusRemote('/remote/coalesced', sshRemote, { includeNumstat: true }),
+				pollGitStatusRemote('/remote/coalesced', sshRemote, { includeNumstat: true }),
+			]);
+
+			expect(mockExecFileNoThrow).toHaveBeenCalledTimes(1);
+			expect(a).toEqual(b);
+		});
+
+		it('runs status, origin, and numstat concurrently in background subshells with trap cleanup', async () => {
+			mockExecFileNoThrow.mockResolvedValueOnce(
+				successResult(
+					makePollStdout({
+						statusStdout: '## main\n',
+						statusRc: 0,
+						remoteStdout: 'git@github.com:org/repo.git\n',
+						remoteRc: 0,
+						numstatStdout: '4\t1\tsrc/index.ts\n',
+						numstatRc: 0,
+					})
+				)
+			);
+
+			const res = await pollGitStatusRemote('/remote/parallel', sshRemote, {
+				includeNumstat: true,
+			});
+			const script = mockBuildSshCommand.mock.calls[0][1].args![1];
+
+			// Temp dir + POSIX EXIT/signal cleanup traps
+			expect(script).toContain('mktemp -d');
+			expect(script).toContain('trap \'rm -rf "$__d"\' EXIT');
+
+			// All three subcommands launched concurrently in background subshells before `wait`
+			const statusIdx = script.indexOf('( git status --porcelain=v1 -b');
+			const remoteIdx = script.indexOf('( git remote get-url origin');
+			const numstatIdx = script.indexOf('( git diff --numstat');
+			const waitIdx = script.indexOf('\nwait\n');
+			expect(statusIdx).toBeGreaterThan(-1);
+			expect(remoteIdx).toBeGreaterThan(-1);
+			expect(numstatIdx).toBeGreaterThan(-1);
+			expect(waitIdx).toBeGreaterThan(statusIdx);
+			expect(waitIdx).toBeGreaterThan(remoteIdx);
+			expect(waitIdx).toBeGreaterThan(numstatIdx);
+			expect(script).toMatch(/\( git status --porcelain=v1 -b[^\n]*\) &/);
+			expect(script).toMatch(/\( git remote get-url origin[^\n]*\) &/);
+			expect(script).toMatch(/\( git diff --numstat[^\n]*\) &/);
+
+			// Parsed output matches identically
+			expect(res).toEqual({
+				statusStdout: '## main\n',
+				statusStderr: '',
+				statusExitCode: 0,
+				remoteStdout: 'git@github.com:org/repo.git\n',
+				remoteExitCode: 0,
+				numstatStdout: '4\t1\tsrc/index.ts\n',
+				numstatExitCode: 0,
+			});
+
+			// Without numstat, script omits git diff --numstat completely
+			const scriptNoNumstat = buildRemoteGitPollScript(false);
+			expect(scriptNoNumstat).toMatch(/\( git status --porcelain=v1 -b[^\n]*\) &/);
+			expect(scriptNoNumstat).toMatch(/\( git remote get-url origin[^\n]*\) &/);
+			expect(scriptNoNumstat).not.toContain('git diff --numstat');
+			expect(scriptNoNumstat).toContain('\nwait\n');
 		});
 	});
 

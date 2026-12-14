@@ -59,9 +59,9 @@ import {
 	writeSshRemotes,
 	writeSettingValueIn,
 	resolveSshRemoteId,
-	loadUserLocalModels,
 	clearStorageCache,
 } from '../../../cli/services/storage';
+import { loadUserLocalModels } from '../../../cli/services/local-model-settings';
 import {
 	getLocalModel,
 	setUserLocalModels,

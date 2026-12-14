@@ -63,6 +63,7 @@ import type {
 	DeleteSessionCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	MessageDeleteCallback,
 	TabContextOpCallback,
 	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
@@ -201,6 +202,8 @@ export interface MessageHandlerCallbacks {
 	recallCommand: RecallCommandCallback;
 	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
 	messagePinCommand: MessagePinCommandCallback;
+	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */
+	deleteMessage: MessageDeleteCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
 	accountCommand: AccountCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */

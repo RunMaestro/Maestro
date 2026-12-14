@@ -43,7 +43,7 @@ export function CuePolicyRiskModal(props: CuePolicyRiskModalProps) {
 			priority={MODAL_PRIORITIES.CUE_POLICY_RISK_REVIEW}
 			zIndex={10003}
 			resizeKey="cue-policy-risk-review"
-			defaultSize={{ width: 620, height: 560 }}
+			defaultSize={{ width: 880, height: 680 }}
 			minSize={{ width: 480, height: 400 }}
 		/>
 	);

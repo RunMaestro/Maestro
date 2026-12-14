@@ -39,6 +39,10 @@ vi.mock('../../../cli/services/storage', () => ({
 			},
 		},
 	]),
+	readSettingValue: vi.fn(),
+	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readLocalModelEndpoints: vi.fn(() => [
 		{
 			id: 'ep-ollama',
@@ -48,8 +52,6 @@ vi.mock('../../../cli/services/storage', () => ({
 			enabled: true,
 		},
 	]),
-	readSettingValue: vi.fn(),
-	readSshRemotes: vi.fn(() => []),
 }));
 
 import { autoRun } from '../../../cli/commands/auto-run';

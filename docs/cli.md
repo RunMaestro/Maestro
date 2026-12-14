@@ -2012,6 +2012,16 @@ maestro-cli quick-chat recall 2              # bring one back: its agent, tab, a
 maestro-cli quick-chat bounds --width 640 --height 520   # resize or move the window (remembered)
 ```
 
+### Curtains
+
+Close or raise the theatre curtain that comes across every Maestro window, the same as the "Curtains" command in Quick Actions and its shortcut. The curtain is a visual screen, not a lock: agents, Auto Run, and Cue keep running behind it, and anyone at the keyboard can raise it with `Enter`, `Escape`, or a click. Every verb answers with the state after it. The app must be running.
+
+```bash
+maestro-cli curtains close           # bring the curtains across every window
+maestro-cli curtains open            # raise them
+maestro-cli curtains status --json   # { "closed": true, "changedAt": 1765650000000 }
+```
+
 ### Custom Theme Palette
 
 `set-theme` only switches between built-in themes. The `theme` command group manages the user-configurable **Custom** theme palette (the same two settings the in-app Custom Theme Builder edits: `customThemeColors` and `customThemeBaseId`). Activate the result with `set-theme custom`.

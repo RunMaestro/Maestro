@@ -52,8 +52,10 @@ const MAX_CACHED_SCOPES = 32;
  * v3: Claude subagent transcripts priced into their parent session.
  * v4: Claude messages counted as prompts and responses, not transcript lines.
  * v5: Claude sessions carry per-call token speed buckets (`speed`).
+ * v6: per-model buckets name their 1-hour cache writes (`cacheCreation1hTokens`),
+ *     so a rate-table cost can be derived again at today's prices.
  */
-export const SESSION_INFO_CACHE_VERSION = 5;
+export const SESSION_INFO_CACHE_VERSION = 6;
 
 /** One source file to resolve: its identity within the scope plus its fingerprint. */
 export interface SessionFileRef {

@@ -41,8 +41,12 @@ export interface GitInfo {
 	uncommittedChanges: number;
 	/** Raw porcelain lines from `git status --porcelain=v1 -b`, avoiding a second `git status`. */
 	statusStdout?: string;
+	/** Raw `git diff --numstat` output when requested via `includeNumstat`. */
+	numstatStdout?: string;
 	/** Parsed file list when `statusStdout` was supplied by `git:info`. */
 	files?: Array<{ path: string; status: string }>;
+	/** Parsed numstat entries when `numstatStdout` was supplied by `git:info`. */
+	numstatFiles?: GitNumstat['files'];
 	notARepo?: boolean;
 	timedOut?: boolean;
 }
@@ -191,18 +195,33 @@ export const gitService = {
 	},
 
 	/**
-	 * Fetch comprehensive git info (branch, remote, ahead/behind, and porcelain
-	 * file list when returned by `git:info`) in a single IPC round trip.
+	 * Fetch comprehensive git info (branch, remote, ahead/behind, porcelain
+	 * file list, and optionally `diff --numstat` in a single batched SSH call)
+	 * in one IPC round trip.
 	 */
-	async getInfo(cwd: string, sshRemoteId?: string): Promise<GitInfo> {
+	async getInfo(
+		cwd: string,
+		sshRemoteId?: string,
+		options?: { includeNumstat?: boolean }
+	): Promise<GitInfo> {
 		return createIpcMethod({
 			call: async () => {
-				const raw = (await window.maestro.git.info(cwd, sshRemoteId)) as GitInfo;
+				const raw = (
+					options
+						? await window.maestro.git.info(cwd, sshRemoteId, undefined, options)
+						: await window.maestro.git.info(cwd, sshRemoteId)
+				) as GitInfo;
 				const files =
 					typeof raw.statusStdout === 'string'
 						? parseGitStatusPorcelain(raw.statusStdout)
 						: undefined;
-				return files !== undefined ? { ...raw, files } : raw;
+				const numstatFiles =
+					typeof raw.numstatStdout === 'string' ? parseGitNumstat(raw.numstatStdout) : undefined;
+				return {
+					...raw,
+					...(files !== undefined ? { files } : {}),
+					...(numstatFiles !== undefined ? { numstatFiles } : {}),
+				};
 			},
 			errorContext: 'Git info',
 			defaultValue: {

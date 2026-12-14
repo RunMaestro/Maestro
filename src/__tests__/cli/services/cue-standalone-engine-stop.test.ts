@@ -13,7 +13,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type { CueEvent } from '../../../shared/cue/contracts';
 
 vi.mock('../../../cli/services/storage', () => ({
-	readHarnessTierDefaults: () => ({}),
 	readSessions: () => [
 		{
 			id: 'agent-1',
@@ -27,6 +26,9 @@ vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: () => undefined,
 	readAgentConfig: () => ({}),
 	readSettings: () => ({}),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: () => ({}),
 }));
 vi.mock('../../../cli/services/system-prompt', () => ({
 	prepareMaestroSystemPromptCli: async () => undefined,

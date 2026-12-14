@@ -194,8 +194,9 @@ export interface ModalProps {
 	 * resize, never takes the pointer (the resize handles paint above it), and
 	 * covers nothing inside the card. The card goes square-cornered and stops
 	 * clipping overflow so the frame shows; the content area still scrolls on
-	 * its own. Keep the frame within the 32px the overlay leaves around a
-	 * resizable card. Hidden on a phone, where the card fills the screen.
+	 * its own. Keep the frame within the room the overlay leaves around a
+	 * resizable card, or give `GiltFrameBorder` `fitToViewport` so its rails
+	 * shrink to that room. Hidden on a phone, where the card fills the screen.
 	 */
 	frame?: ReactNode;
 	/** Ref to the inner modal card (used by callers that need to animate the card itself) */

@@ -56,12 +56,8 @@ import type { SessionInfo } from '../../shared/types';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatSuccess, formatWarning } from '../output/formatter';
 import { CLI_ROUTE_BRIDGE_GRACE_MS } from '../services/auto-turn';
-import {
-	getSessionById,
-	readHarnessTierDefaults,
-	readLocalModelEndpoints,
-	resolveAgentId,
-} from '../services/storage';
+import { getSessionById, resolveAgentId } from '../services/storage';
+import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/local-model-settings';
 import { send } from './system-one';
 import { failCommand } from '../services/session-command';
 

@@ -52,7 +52,7 @@ const GroupChatRightPanel = lazy(() =>
 // Import custom hooks
 import { useBatchHandlers } from './hooks/batch/useBatchHandlers';
 import { useBatchedSessionUpdates } from './hooks/session/useBatchedSessionUpdates';
-import { useSettings } from './hooks/settings/useSettings';
+import { useSettingsLifecycle } from './hooks/settings/useSettings';
 import { useDebouncedPersistence } from './hooks/utils/useDebouncedPersistence';
 import { useActivityTracker } from './hooks/session/useActivityTracker';
 import { useWindowScopedActiveSession } from './hooks/session/useWindowScopedActiveSession';
@@ -205,6 +205,7 @@ import {
 	updateBrowserTab,
 } from './stores/sessionStore';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
+import { shallow } from 'zustand/shallow';
 import {
 	gitPollSessionEquality,
 	projectRootSessionEquality,
@@ -225,6 +226,8 @@ import { PluginModalPanelMount } from './components/plugins/PluginModalPanelMoun
 // Import types and constants
 // Note: GroupChat, GroupChatState are imported from types (re-exported from shared)
 import type {
+	AutoRunStats,
+	KeyboardMasteryStats,
 	RightPanelTab,
 	Session,
 	SettingsTab,
@@ -268,7 +271,11 @@ import {
 // formatLogsForClipboard moved to useTabExportHandlers hook
 // getSlashCommandDescription moved to useWizardHandlers
 import { useUIStore } from './stores/uiStore';
-import { useSettingsStore } from './stores/settingsStore';
+import {
+	useSettingsStore,
+	selectIsLeaderboardRegistered,
+	type SettingsStore,
+} from './stores/settingsStore';
 import { filterLiveAgents } from '../shared/agentVisibility';
 import { useTabStore } from './stores/tabStore';
 import { useFileExplorerStore } from './stores/fileExplorerStore';
@@ -291,6 +298,69 @@ function toBuiltInCommands(
 
 const EMPTY_STRING_ARRAY: string[] = [];
 const RENAME_TAB_DEFAULT: RenameTabModalData = { tabId: '', initialName: '' };
+const EMPTY_KEYBOARD_MASTERY_STATS: KeyboardMasteryStats = {
+	usedShortcuts: EMPTY_STRING_ARRAY,
+	currentLevel: 0,
+	lastLevelUpTimestamp: 0,
+	lastAcknowledgedLevel: 0,
+};
+const EMPTY_AUTO_RUN_STATS: AutoRunStats = {
+	cumulativeTimeMs: 0,
+	cueTimeMs: 0,
+	longestRunMs: 0,
+	longestRunTimestamp: 0,
+	totalRuns: 0,
+	currentBadgeLevel: 0,
+	lastBadgeUnlockLevel: 0,
+	lastAcknowledgedBadgeLevel: 0,
+	badgeHistory: [],
+};
+
+/**
+ * Narrow slice of settingsStore that MaestroConsoleInner directly consumes.
+ * Excludes high-frequency or unrelated settings (totalActiveTimeMs,
+ * keyboardMasteryStats, autoRunStats, usageStats, modalSizes, textareaHeights,
+ * leftSidebarWidth, typography, notifications, etc.) so those mutations do not
+ * re-render the console root.
+ */
+const selectAppSettings = (s: SettingsStore) => ({
+	settingsLoaded: s.settingsLoaded,
+	webInterfaceAutoStart: s.webInterfaceAutoStart,
+	conductorProfile: s.conductorProfile,
+	enterToSendAI: s.enterToSendAI,
+	enterToSendAIExpanded: s.enterToSendAIExpanded,
+	defaultSaveToHistory: s.defaultSaveToHistory,
+	defaultShowThinking: s.defaultShowThinking,
+	markdownEditMode: s.markdownEditMode,
+	chatRawTextMode: s.chatRawTextMode,
+	maxOutputLines: s.maxOutputLines,
+	enableBetaUpdates: s.enableBetaUpdates,
+	shortcuts: s.shortcuts,
+	tabShortcuts: s.tabShortcuts,
+	customAICommands: s.customAICommands,
+	leaderboardRegistration: s.leaderboardRegistration,
+	contextManagementSettings: s.contextManagementSettings,
+	colorBlindMode: s.colorBlindMode,
+	themeGloss: s.themeGloss,
+	defaultStatsTimeRange: s.defaultStatsTimeRange,
+	documentGraphShowExternalLinks: s.documentGraphShowExternalLinks,
+	documentGraphConfirmClose: s.documentGraphConfirmClose,
+	documentGraphMaxNodes: s.documentGraphMaxNodes,
+	documentGraphPreviewCharLimit: s.documentGraphPreviewCharLimit,
+	documentGraphLayoutType: s.documentGraphLayoutType,
+	fileTabAutoRefreshEnabled: s.fileTabAutoRefreshEnabled,
+	useNativeTitleBar: s.useNativeTitleBar,
+	encoreFeatures: s.encoreFeatures,
+	sshRemoteIgnorePatterns: s.sshRemoteIgnorePatterns,
+	sshRemoteHonorGitignore: s.sshRemoteHonorGitignore,
+	localIgnorePatterns: s.localIgnorePatterns,
+	localHonorGitignore: s.localHonorGitignore,
+	fileExplorerMaxDepth: s.fileExplorerMaxDepth,
+	fileExplorerMaxEntries: s.fileExplorerMaxEntries,
+	sshReduceEntryCapEnabled: s.sshReduceEntryCapEnabled,
+	sshReduceEntryCapFraction: s.sshReduceEntryCapFraction,
+	forcedParallelExecution: s.forcedParallelExecution,
+});
 
 const setSettingsModalOpen = (open: boolean) => {
 	const store = useModalStore.getState();
@@ -471,37 +541,46 @@ function MaestroConsoleInner() {
 		}
 		_baseOpenWizardModal();
 	}, [_baseOpenWizardModal]);
-	// --- SETTINGS (from useSettings hook) ---
-	const settings = useSettings();
+	// --- SETTINGS (lifecycle effects + granular store selectors) ---
+	useSettingsLifecycle();
+	const appSettings = useStoreWithEqualityFn(useSettingsStore, selectAppSettings, shallow);
+	const isLeaderboardRegistered = useSettingsStore(selectIsLeaderboardRegistered);
+	// Modal-gated subscriptions for hot-mutating settings (30s totalActiveTimeMs
+	// ticks, per-shortcut keyboardMasteryStats, autoRun/usage stats, panel resize,
+	// log viewer filters): 0 root re-renders while their consumer surfaces are closed.
+	const usageDashboardOpen = useModalStore(selectModalOpen('usageDashboard'));
+	const standingOvationOpen = useModalStore(selectModalOpen('standingOvation'));
+	const leaderboardModalOpen = useModalStore(selectModalOpen('leaderboard'));
+	const hasActiveGroupChat = useGroupChatStore((s) => s.activeGroupChatId !== null);
+	const totalActiveTimeMs = useSettingsStore((s) =>
+		aboutModalOpen || usageDashboardOpen ? s.totalActiveTimeMs : 0
+	);
+	const keyboardMasteryStats = useSettingsStore((s) =>
+		shortcutsHelpOpen || leaderboardModalOpen
+			? s.keyboardMasteryStats
+			: EMPTY_KEYBOARD_MASTERY_STATS
+	);
+	const usageStats = useSettingsStore((s) =>
+		aboutModalOpen || usageDashboardOpen ? s.usageStats : null
+	);
+	const autoRunStats = useSettingsStore((s) =>
+		aboutModalOpen || usageDashboardOpen || standingOvationOpen || leaderboardModalOpen
+			? s.autoRunStats
+			: EMPTY_AUTO_RUN_STATS
+	);
+	const rightPanelWidth = useSettingsStore((s) => (hasActiveGroupChat ? s.rightPanelWidth : 384));
+	const logLevel = useSettingsStore((s) => (logViewerOpen ? s.logLevel : 'info'));
+	const logViewerSelectedLevels = useSettingsStore((s) =>
+		logViewerOpen ? s.logViewerSelectedLevels : EMPTY_STRING_ARRAY
+	);
 	const {
-		conductorProfile,
-		enterToSendAI,
 		setEnterToSendAI,
-		enterToSendAIExpanded,
-		defaultSaveToHistory,
-		defaultShowThinking,
-		rightPanelWidth,
 		setRightPanelWidth,
-		markdownEditMode,
 		setMarkdownEditMode,
-		chatRawTextMode,
 		setChatRawTextMode,
-		showHiddenFiles: _showHiddenFiles,
-		setShowHiddenFiles: _setShowHiddenFiles,
-		logLevel,
-		logViewerSelectedLevels,
 		setLogViewerSelectedLevels,
-		maxOutputLines,
-		enableBetaUpdates,
 		setEnableBetaUpdates,
-		shortcuts,
-		tabShortcuts,
-		customAICommands,
-		totalActiveTimeMs,
 		addTotalActiveTimeMs,
-		autoRunStats,
-		usageStats,
-		tourCompleted: _tourCompleted,
 		setTourCompleted,
 		recordWizardStart,
 		recordWizardComplete,
@@ -510,12 +589,27 @@ function MaestroConsoleInner() {
 		recordTourStart,
 		recordTourComplete,
 		recordTourSkip,
-		leaderboardRegistration,
-		isLeaderboardRegistered,
-		contextManagementSettings,
-		updateContextManagementSettings: _updateContextManagementSettings,
-		keyboardMasteryStats,
 		recordShortcutUsage,
+		setSuppressWindowsWarning,
+		setDocumentGraphShowExternalLinks,
+		setDocumentGraphPreviewCharLimit,
+		setDocumentGraphLayoutType,
+	} = useMemo(() => useSettingsStore.getState(), []);
+	const {
+		conductorProfile,
+		enterToSendAI,
+		enterToSendAIExpanded,
+		defaultSaveToHistory,
+		defaultShowThinking,
+		markdownEditMode,
+		chatRawTextMode,
+		maxOutputLines,
+		enableBetaUpdates,
+		shortcuts,
+		tabShortcuts,
+		customAICommands,
+		leaderboardRegistration,
+		contextManagementSettings,
 		colorBlindMode,
 		themeGloss,
 		defaultStatsTimeRange,
@@ -524,16 +618,10 @@ function MaestroConsoleInner() {
 		documentGraphMaxNodes,
 		documentGraphPreviewCharLimit,
 		documentGraphLayoutType,
-
-		// Rendering settings
-		disableConfetti: _disableConfetti,
-
-		// File tab refresh settings
 		fileTabAutoRefreshEnabled,
 		useNativeTitleBar,
-		setSuppressWindowsWarning,
 		encoreFeatures,
-	} = settings;
+	} = appSettings;
 
 	// Reset modal-open flags when their Encore Feature toggle is disabled
 	useEffect(() => {
@@ -995,7 +1083,7 @@ function MaestroConsoleInner() {
 
 	// Global Live Mode - extracted to useLiveMode hook (Tier 3B)
 	const { isLiveMode, webInterfaceUrl, toggleGlobalLive, restartWebServer } = useLiveMode(
-		settings.settingsLoaded && settings.webInterfaceAutoStart && !isWebDesktop()
+		appSettings.settingsLoaded && appSettings.webInterfaceAutoStart && !isWebDesktop()
 	);
 
 	// Auto Run document management state (from batchStore)
@@ -2121,7 +2209,7 @@ function MaestroConsoleInner() {
 	// Handler for switching to autorun tab - shows setup modal if no folder configured
 	const handleSetActiveRightTab = useCallback(
 		(tab: RightPanelTab) => {
-			if (tab === 'autorun' && settings.autoRunDisabled) return;
+			if (tab === 'autorun' && useSettingsStore.getState().autoRunDisabled) return;
 			if (tab === 'autorun' && activeSession && !activeSession.autoRunFolderPath) {
 				// No folder configured - show setup modal
 				useModalStore.getState().openModal('autoRunSetup');
@@ -2444,14 +2532,14 @@ function MaestroConsoleInner() {
 			// PERF: Omit activeSession - hook self-sources fileTree. Chrome equality
 			// deliberately excludes fileTree; passing that slice would stale the panel.
 			rightPanelRef,
-			sshRemoteIgnorePatterns: settings.sshRemoteIgnorePatterns,
-			sshRemoteHonorGitignore: settings.sshRemoteHonorGitignore,
-			localIgnorePatterns: settings.localIgnorePatterns,
-			localHonorGitignore: settings.localHonorGitignore,
-			fileExplorerMaxDepth: settings.fileExplorerMaxDepth,
-			fileExplorerMaxEntries: settings.fileExplorerMaxEntries,
-			sshReduceEntryCapEnabled: settings.sshReduceEntryCapEnabled,
-			sshReduceEntryCapFraction: settings.sshReduceEntryCapFraction,
+			sshRemoteIgnorePatterns: appSettings.sshRemoteIgnorePatterns,
+			sshRemoteHonorGitignore: appSettings.sshRemoteHonorGitignore,
+			localIgnorePatterns: appSettings.localIgnorePatterns,
+			localHonorGitignore: appSettings.localHonorGitignore,
+			fileExplorerMaxDepth: appSettings.fileExplorerMaxDepth,
+			fileExplorerMaxEntries: appSettings.fileExplorerMaxEntries,
+			sshReduceEntryCapEnabled: appSettings.sshReduceEntryCapEnabled,
+			sshReduceEntryCapFraction: appSettings.sshReduceEntryCapFraction,
 		});
 
 	// --- FILE EXPLORER EFFECTS ---
@@ -3052,7 +3140,7 @@ function MaestroConsoleInner() {
 		onEditQueuedItem: handleEditQueuedItem,
 		onReorderQueuedItem: handleReorderQueuedItem,
 		onForceSendQueuedItem: handleForceSendQueuedItem,
-		forcedParallelEnabled: settings.forcedParallelExecution,
+		forcedParallelEnabled: appSettings.forcedParallelExecution,
 		getForceSendContext,
 		getSteerContext,
 		onSteerQueuedItem: handleSteerQueuedItem,
@@ -3737,12 +3825,12 @@ function MaestroConsoleInner() {
 						mainPanelRef={mainPanelRef}
 						documentGraphShowExternalLinks={documentGraphShowExternalLinks}
 						documentGraphConfirmClose={documentGraphConfirmClose}
-						onExternalLinksChange={settings.setDocumentGraphShowExternalLinks}
+						onExternalLinksChange={setDocumentGraphShowExternalLinks}
 						documentGraphMaxNodes={documentGraphMaxNodes}
 						documentGraphPreviewCharLimit={documentGraphPreviewCharLimit}
-						onPreviewCharLimitChange={settings.setDocumentGraphPreviewCharLimit}
+						onPreviewCharLimitChange={setDocumentGraphPreviewCharLimit}
 						documentGraphLayoutType={documentGraphLayoutType}
-						onLayoutTypeChange={settings.setDocumentGraphLayoutType}
+						onLayoutTypeChange={setDocumentGraphLayoutType}
 						// DeleteAgent
 						onPerformDeleteSession={performDeleteSession}
 						onCloseDeleteAgentModal={modalCloser('deleteAgent')}

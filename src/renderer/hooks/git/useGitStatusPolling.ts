@@ -3,7 +3,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import type { Session } from '../../types';
 import { gitService } from '../../services/git';
-import { parseGitStatusPorcelain } from '../../../shared/gitUtils';
+import { parseGitNumstat, parseGitStatusPorcelain } from '../../../shared/gitUtils';
 import { updateSessionWith } from '../../stores/sessionStore';
 import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
@@ -443,14 +443,42 @@ export function useGitStatusPolling(
 				}
 
 				// For active session, get comprehensive data including numstat.
-				// `git:info` now returns `statusStdout` from `git status --porcelain=v1 -b`,
-				// eliminating the duplicate `git:status` + `git:branch` spawns.
-				const [gitInfo, numstat] = await Promise.all([
-					window.maestro.git.info(cwd, sshRemoteId),
-					gitService.getNumstat(cwd, sshRemoteId),
-				]);
-				if (gitInfo.timedOut || numstat.timedOut) {
-					return keepPrevious(session.id, queryKey);
+				// Remote SSH sessions bundle `status --porcelain=v1 -b`, `remote get-url origin`,
+				// and `diff --numstat` into ONE batched SSH call via `git:info(..., { includeNumstat: true })`,
+				// falling back to `gitService.getNumstat` if a mock/host omits `numstatStdout`.
+				let gitInfo: Awaited<ReturnType<typeof window.maestro.git.info>>;
+				let numstat: Awaited<ReturnType<typeof gitService.getNumstat>>;
+
+				if (sshRemoteId) {
+					gitInfo = await window.maestro.git.info(cwd, sshRemoteId, undefined, {
+						includeNumstat: true,
+					});
+					if (gitInfo.timedOut) {
+						return keepPrevious(session.id, queryKey);
+					}
+					if ((gitInfo as { notARepo?: boolean }).notARepo) {
+						await demoteIfNoLongerGitRepo(session, cwd, sshRemoteId);
+						return null;
+					}
+					const batchedNumstat = (gitInfo as { numstatStdout?: string }).numstatStdout;
+					if (typeof batchedNumstat === 'string') {
+						numstat = { files: parseGitNumstat(batchedNumstat) };
+					} else {
+						numstat = await gitService.getNumstat(cwd, sshRemoteId);
+						if (numstat.timedOut) {
+							return keepPrevious(session.id, queryKey);
+						}
+					}
+				} else {
+					// Local session: `git:info` returns `statusStdout` from `git status --porcelain=v1 -b`,
+					// eliminating the duplicate `git:status` + `git:branch` spawns.
+					[gitInfo, numstat] = await Promise.all([
+						window.maestro.git.info(cwd, sshRemoteId),
+						gitService.getNumstat(cwd, sshRemoteId),
+					]);
+					if (gitInfo.timedOut || numstat.timedOut) {
+						return keepPrevious(session.id, queryKey);
+					}
 				}
 
 				const extendedInfo = gitInfo as typeof gitInfo & {

@@ -17,7 +17,7 @@ import type {
 	AutoRunTurnRequest,
 	AutoRunTurnResult,
 } from '../../shared/maestro-lib/autorun/engine-types';
-import { readHarnessTierDefaults } from './storage';
+import { readHarnessTierDefaults } from './local-model-settings';
 import { resolveCliAutoTurn } from './auto-turn';
 import { registerCliActivity, unregisterCliActivity } from '../../shared/cli-activity';
 import { logger } from '../../main/utils/logger';

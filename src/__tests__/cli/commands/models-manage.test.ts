@@ -11,9 +11,10 @@
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({
-	readLocalModelAssignments: vi.fn(() => ({})),
+vi.mock('../../../cli/services/storage', () => ({}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readStoredModelMap: vi.fn(),
+	readLocalModelAssignments: vi.fn(() => ({})),
 }));
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
@@ -31,7 +32,10 @@ import {
 	modelsRemoveHf,
 	modelsVerify,
 } from '../../../cli/commands/models-manage';
-import { readLocalModelAssignments, readStoredModelMap } from '../../../cli/services/storage';
+import {
+	readLocalModelAssignments,
+	readStoredModelMap,
+} from '../../../cli/services/local-model-settings';
 import { DEFAULT_MODEL_MAP } from '../../../shared/local-models/model-map';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';

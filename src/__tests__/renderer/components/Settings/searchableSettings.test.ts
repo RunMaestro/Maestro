@@ -494,6 +494,8 @@ describe('searchableSettings', () => {
 			['speed reading', 'display-bionify-reading-mode'],
 			['alt menu bar', 'display-window-chrome'],
 			['custom title bar', 'display-window-chrome'],
+			['curtain up at launch', 'display-curtains'],
+			['intermission', 'display-curtains'],
 			['compaction', 'display-context-warnings'],
 			['mindmap', 'display-document-graph'],
 			['backlinks', 'display-document-graph'],

@@ -389,6 +389,7 @@ describe('every registered action has a handler', () => {
 		'openThemeSettings',
 		'dictate',
 		'toggleChatRawText',
+		'curtains',
 	];
 
 	it('registers each unbound id with empty keys', () => {

@@ -15,11 +15,11 @@
 //   `localModels:endpoints:*` IPC channels.
 
 import * as crypto from 'crypto';
+import { readSettingValue } from '../services/storage';
 import {
 	readLocalModelEndpoints,
-	readSettingValue,
 	writeLocalModelEndpoints,
-} from '../services/storage';
+} from '../services/local-model-settings';
 import { withMaestroClient } from '../services/maestro-client';
 import { ExitCode, exitWith } from '../exit-codes';
 import {

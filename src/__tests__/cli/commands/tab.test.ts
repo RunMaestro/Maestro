@@ -19,8 +19,10 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn((id: string) => id),
 	readActiveAgentId: vi.fn(() => null),
 	getSessionById: vi.fn(),
-	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLiveSessions: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => [
 		{
 			id: 'ollama',
@@ -69,9 +71,9 @@ import {
 	resolveAgentId,
 	readActiveAgentId,
 	getSessionById,
-	readHarnessTierDefaults,
 	readLiveSessions,
 } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { formatError } from '../../../cli/output/formatter';
 
 // agent-1 owns three tabs in tab-bar order so reordering has something to move

@@ -27,11 +27,23 @@ const { codeToHtmlSpy, createHighlighterSpy } = vi.hoisted(() => {
 	return { codeToHtmlSpy, createHighlighterSpy };
 });
 
-vi.mock('shiki', () => ({
-	createHighlighter: createHighlighterSpy,
-	bundledLanguagesInfo: [],
-	bundledLanguagesAlias: {},
+vi.mock('shiki/core', () => ({
+	createHighlighterCore: createHighlighterSpy,
 }));
+
+vi.mock('shiki/engine/javascript', () => ({
+	createJavaScriptRegexEngine: vi.fn(() => ({})),
+}));
+
+vi.mock('../../../../renderer/utils/shiki/curatedLanguages', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../renderer/utils/shiki/curatedLanguages')>();
+	return {
+		...actual,
+		loadCuratedTheme: vi.fn(async () => ({})),
+		loadCuratedLanguage: vi.fn(async () => []),
+	};
+});
 
 vi.mock('../../../../renderer/utils/shiki/languageDetect', () => ({
 	detectLanguage: vi.fn(async () => null),

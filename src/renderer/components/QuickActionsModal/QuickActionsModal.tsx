@@ -75,6 +75,8 @@ import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
 import { buildDelegationGraphCommands } from './commands/delegationGraphCommands';
+import { buildCurtainsCommands } from './commands/curtainsCommands';
+import { closeCurtains } from '../../services/curtains';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { describeLinkedStations } from '../../hooks/federation/useStationSidebar';
 import { buildStatsIndexingCommands } from './commands/statsIndexingCommands';
@@ -701,6 +703,11 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			setQuickActionOpen,
 			openDelegationGraphShortcut: shortcuts.openDelegationGraph,
 			groups,
+		}),
+		...buildCurtainsCommands({
+			closeCurtains: () => void closeCurtains(),
+			setQuickActionOpen,
+			shortcut: shortcuts.curtains,
 		}),
 		...buildStatsIndexingCommands({
 			scanActive: statsIndexingActive,

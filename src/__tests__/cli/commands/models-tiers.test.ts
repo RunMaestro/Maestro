@@ -10,9 +10,10 @@
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({
-	readHarnessTierDefaults: vi.fn(() => ({})),
+vi.mock('../../../cli/services/storage', () => ({}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	writeHarnessTierDefaults: vi.fn(),
+	readHarnessTierDefaults: vi.fn(() => ({})),
 	readLocalModelEndpoints: vi.fn(() => []),
 }));
 
@@ -32,7 +33,7 @@ import {
 	readHarnessTierDefaults,
 	readLocalModelEndpoints,
 	writeHarnessTierDefaults,
-} from '../../../cli/services/storage';
+} from '../../../cli/services/local-model-settings';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';
 import type { LocalModelEndpoint } from '../../../shared/local-models/endpoints';

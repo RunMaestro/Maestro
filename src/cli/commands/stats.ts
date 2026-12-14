@@ -236,6 +236,7 @@ const LIFETIME_SOURCE_LABELS = {
 	local: 'This computer',
 	recovered: 'Recovered history',
 	remote: 'Other computers',
+	estimated: "Estimated from Claude Code's counters",
 } as const;
 
 /** The human summary of a lifetime read. */

@@ -35,16 +35,27 @@ import { mockTheme } from '../../../helpers/mockTheme';
 
 // The chat preset highlights through Shiki. The stub keeps the code it was given, so a test reads the same
 // text before and after the (module-level) highlighter has loaded.
-vi.mock('shiki', () => ({
-	createHighlighter: vi.fn(async () => ({
+vi.mock('shiki/core', () => ({
+	createHighlighterCore: vi.fn(async () => ({
 		codeToHtml: (code: string) =>
 			`<pre class="shiki"><code>${code.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</code></pre>`,
+		codeToTokensBase: (code: string) => code.split('\n').map((line) => [{ content: line }]),
 		getLoadedLanguages: () => [],
 		loadLanguage: async () => undefined,
 	})),
-	bundledLanguagesInfo: [],
-	bundledLanguagesAlias: {},
 }));
+vi.mock('shiki/engine/javascript', () => ({
+	createJavaScriptRegexEngine: vi.fn(() => ({})),
+}));
+vi.mock('../../../../renderer/utils/shiki/curatedLanguages', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../renderer/utils/shiki/curatedLanguages')>();
+	return {
+		...actual,
+		loadCuratedTheme: vi.fn(async () => ({})),
+		loadCuratedLanguage: vi.fn(async () => []),
+	};
+});
 vi.mock('highlight.js', () => ({
 	default: { highlightAuto: vi.fn(() => ({ language: null, relevance: 0 })) },
 }));

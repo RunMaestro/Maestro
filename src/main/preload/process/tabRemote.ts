@@ -13,6 +13,7 @@ import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
+import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/messageDeletion';
 import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
@@ -208,6 +209,21 @@ export function createTabRemoteApi() {
 		sendRemoteMessagePinCommandResponse: (
 			responseChannel: string,
 			result: MessagePinCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a remote message Delete (`maestro-cli tab delete-message`, a Federation
+		 * client deleting a hosted agent's message). A round trip: answered with the removed ids.
+		 */
+		onRemoteDeleteMessage: (
+			callback: (request: MessageDeleteRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:deleteMessage', callback),
+
+		sendRemoteDeleteMessageResponse: (
+			responseChannel: string,
+			result: MessageDeleteResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

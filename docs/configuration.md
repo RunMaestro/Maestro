@@ -81,6 +81,12 @@ Type the family name exactly as the system reports it. A name that is not instal
 You are offered the Default and Hacker presets once, on first run, so you do not have to find this screen to make Maestro readable. Nothing there is permanent - every choice is a setting you can change here later. See [First run](./getting-started#first-run).
 </Tip>
 
+## Curtains
+
+**Settings** -> **Display** -> **Curtains** -> **Curtain up at launch** (on by default) hangs a theatre curtain while Maestro loads and opens it once the app is ready. It opens at the moment the app would have appeared anyway, so it adds no time to startup, and it never takes a click or a key. It plays in the main window on a cold start only, not when a window reloads. Turn it off here, or run `maestro-cli settings set curtainUpAtLaunch false`.
+
+You can also close the curtains yourself: run **Curtains** from Quick Actions (`Cmd+K`), bind it a shortcut, or run `maestro-cli curtains close`. See [Keyboard Shortcuts](./keyboard-shortcuts#global-shortcuts).
+
 ## Maestro Prompts
 
 Maestro ships with 23 core system prompts that control wizard conversations, Auto Run behavior, group chat moderation, context management, and more. You can customize any of them via the **Maestro Prompts** tab in Settings.

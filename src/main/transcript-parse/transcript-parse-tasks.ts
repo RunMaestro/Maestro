@@ -31,8 +31,8 @@ import {
 	listClaudeSubagentTranscriptPaths,
 } from '../../shared/claudeSessionUsage';
 import { createClaudeMessageCounter } from '../../shared/claudeTranscriptMessages';
-import { createClaudeUsageAccumulator } from '../../shared/modelPricing';
-import { claudeModelUsage } from '../../shared/modelUsage';
+import { createClaudeUsageAccumulator, modelTokenSplit } from '../../shared/modelPricing';
+import { claudeModelUsage, repriceableSplits } from '../../shared/modelUsage';
 import {
 	createClaudeSpeedSampler,
 	TokenSpeedBucketer,
@@ -194,7 +194,7 @@ function claudeUsageStatsFold(sizeBytes: number): ClaudeSessionFold<UsageStatsPa
 		beginSubagent() {},
 		subagentLine: usage.addLine,
 		finish() {
-			const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, costUsd } =
+			const { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, costUsd, byModel } =
 				usage.finish();
 			return {
 				messages: messages.count(),
@@ -205,6 +205,7 @@ function claudeUsageStatsFold(sizeBytes: number): ClaudeSessionFold<UsageStatsPa
 				cachedInputTokens: 0,
 				sizeBytes,
 				costUsd,
+				byModel: byModel.map(modelTokenSplit),
 			};
 		},
 	};
@@ -237,6 +238,8 @@ export function codexUsageStatsFromInfo(
 	sizeBytes: number
 ): UsageStatsParse {
 	const cachedTokens = info?.cacheReadTokens ?? 0;
+	// The split as Codex reported it (cached input inside input), priced at read time.
+	const byModel = repriceableSplits(info?.byModel, false);
 	return {
 		messages: info?.messageCount ?? 0,
 		inputTokens: Math.max(0, (info?.inputTokens ?? 0) - cachedTokens),
@@ -246,6 +249,7 @@ export function codexUsageStatsFromInfo(
 		cachedInputTokens: 0,
 		sizeBytes,
 		costUsd: (info?.byModel ?? []).reduce((sum, model) => sum + model.costUsd, 0),
+		...(byModel ? { byModel } : {}),
 	};
 }
 

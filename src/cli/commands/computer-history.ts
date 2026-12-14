@@ -62,11 +62,11 @@ import {
 	localModelAssignmentSourceLabel,
 	resolveLocalModelAssignment,
 } from '../../shared/local-models/tasks';
+import { getConfigDirectory } from '../services/storage';
 import {
-	getConfigDirectory,
 	readLocalModelAssignments,
 	readLocalModelEndpoints,
-} from '../services/storage';
+} from '../services/local-model-settings';
 import {
 	failCommand,
 	resolveAgentOrFail,

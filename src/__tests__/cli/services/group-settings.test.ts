@@ -14,10 +14,12 @@ vi.mock('../../../cli/services/storage', () => ({
 	// `--ssh-remote` resolves a name or an ID prefix (`buildSshPatch()`).
 	resolveSshRemoteId: vi.fn((id: string) => id),
 	resolveAgentId: vi.fn((id: string) => id),
-	readLocalModelEndpoints: vi.fn(() => []),
 	readSessions: vi.fn(() => []),
 	readSettingValue: vi.fn(() => undefined),
 	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readLocalModelEndpoints: vi.fn(() => []),
 }));
 
 import { buildSshPatch, hasSshFlags } from '../../../cli/services/agent-setting-flags';

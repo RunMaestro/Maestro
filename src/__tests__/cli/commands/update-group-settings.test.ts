@@ -18,10 +18,12 @@ vi.mock('../../../cli/services/storage', () => ({
 	readActiveAgentId: vi.fn(() => undefined),
 	readGroups: vi.fn(() => [] as Group[]),
 	getSessionsByGroup: vi.fn(() => []),
-	readLocalModelEndpoints: vi.fn(() => []),
 	readSessions: vi.fn(() => []),
 	readSettingValue: vi.fn(() => undefined),
 	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readLocalModelEndpoints: vi.fn(() => []),
 }));
 vi.mock('../../../cli/utils/confirm', () => ({
 	canPrompt: vi.fn(() => false),

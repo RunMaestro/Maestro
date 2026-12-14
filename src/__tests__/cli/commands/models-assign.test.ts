@@ -11,12 +11,13 @@
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({
-	readLocalModelAssignments: vi.fn(() => ({})),
-	writeLocalModelAssignments: vi.fn(),
-	readLocalModelEndpoints: vi.fn(() => []),
-	readStoredModelMap: vi.fn(),
+vi.mock('../../../cli/services/storage', () => ({}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	writeModelMap: vi.fn(),
+	readStoredModelMap: vi.fn(),
+	writeLocalModelAssignments: vi.fn(),
+	readLocalModelAssignments: vi.fn(() => ({})),
+	readLocalModelEndpoints: vi.fn(() => []),
 }));
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
@@ -31,7 +32,7 @@ import {
 	readStoredModelMap,
 	writeLocalModelAssignments,
 	writeModelMap,
-} from '../../../cli/services/storage';
+} from '../../../cli/services/local-model-settings';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { ExitCode } from '../../../cli/exit-codes';
 import { BGE_SMALL_EN_ID, QWEN3_1_7B_ID } from '../../../shared/local-models/model-catalog';

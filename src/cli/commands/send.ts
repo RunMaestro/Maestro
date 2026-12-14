@@ -8,9 +8,9 @@ import {
 	resolveAgentId,
 	getSessionById,
 	addHistoryEntry,
-	readHarnessTierDefaults,
 	readStoredAiTabs,
 } from '../services/storage';
+import { readHarnessTierDefaults } from '../services/local-model-settings';
 import { emitCodedError, listDesktopTabs } from '../services/session-command';
 import { errorText } from '../../shared/serializeError';
 import { prepareMaestroSystemPromptCli } from '../services/system-prompt';

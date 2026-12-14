@@ -12,6 +12,7 @@ import {
 import type { AgentRecord } from '../../../../shared/maestro-lib/store/records';
 import { projectTokenUsage } from '../../../../main/stats/token-usage/project-breakdowns';
 import type { SessionTokenBreakdown } from '../../../../shared/tokenUsage';
+import { calculateModelCost } from '../../../../shared/modelPricing';
 import { AGENT_MODES, createModeSession } from '../../../helpers/mockSession';
 
 function agent(overrides: Partial<RemoteTokenAgent> = {}): RemoteTokenAgent {
@@ -111,6 +112,35 @@ describe('collectRemoteBreakdowns', () => {
 		// totals can keep it once that computer goes offline.
 		expect(result.remoteIds).toEqual(['r1', 'r2']);
 		expect(result.notCounted).toEqual([]);
+	});
+
+	it("prices a host's rate-table costs at this machine's table, keeping a cost it cannot derive", async () => {
+		const bucket = {
+			model: 'claude-opus-4-8',
+			inputTokens: 1000,
+			outputTokens: 200,
+			cacheReadTokens: 5000,
+			cacheCreationTokens: 300,
+			costUsd: 999,
+			costEstimated: true,
+		};
+		const result = await collectRemoteBreakdowns([agent()], async (_remoteId, projects) =>
+			answered(projects, () => [
+				{
+					...breakdown('split'),
+					byModel: [{ ...bucket, cacheCreation1hTokens: 100 }],
+					costUsd: 999,
+				},
+				// An older host names no 1-hour share: its price is kept as it sent it.
+				{ ...breakdown('old-host'), byModel: [bucket], costUsd: 999 },
+			])
+		);
+		const [split, oldHost] = result.breakdowns;
+		expect(split.costUsd).toBeCloseTo(
+			calculateModelCost({ ...bucket, cacheCreation1hTokens: 100 }, 'claude-opus-4-8'),
+			9
+		);
+		expect(oldHost.costUsd).toBe(999);
 	});
 
 	it('asks a remote with more projects than a host reads per request in chunks, and counts each chunk on its own', async () => {

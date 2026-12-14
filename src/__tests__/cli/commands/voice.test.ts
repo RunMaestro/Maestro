@@ -25,6 +25,8 @@ vi.mock('../../../cli/services/storage', async (importOriginal) => ({
 	readActiveAgentId: vi.fn(() => 'agent-active'),
 	readSettingValue: vi.fn(),
 	writeSettingValue: vi.fn(() => true),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readLocalModelAssignments: vi.fn(() => ({})),
 }));
 

@@ -24,6 +24,7 @@ vi.mock('../../../cli/services/storage', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/storage')>()),
 	...storage,
 }));
+vi.mock('../../../cli/services/local-model-settings', () => storage);
 
 import {
 	formatModelRouteDryRun,

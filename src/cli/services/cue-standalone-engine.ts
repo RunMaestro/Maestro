@@ -86,9 +86,9 @@ import {
 	readSshRemotes,
 	getAgentCustomPath,
 	readAgentConfig,
-	readHarnessTierDefaults,
 	readSettings,
 } from './storage';
+import { readHarnessTierDefaults } from './local-model-settings';
 import { prepareMaestroSystemPromptCli } from './system-prompt';
 
 /** Lazily import every executor module once, cached for the process lifetime - see the module doc above for why these are dynamic rather than top-level imports. */

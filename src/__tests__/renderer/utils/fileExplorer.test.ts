@@ -825,6 +825,7 @@ describe('fileExplorer utils', () => {
 			// The shared test setup mounts a real `window.maestro` mock; we just
 			// need to attach a controllable `listTreeRemote` mock for these tests.
 			window.maestro.fs.listTreeRemote = vi.fn();
+			delete (window.maestro.fs as Partial<typeof window.maestro.fs>).listTreeBatchRemote;
 		});
 
 		it('stops phased SSH scans as soon as the transport disconnects', async () => {
@@ -1066,6 +1067,107 @@ describe('fileExplorer utils', () => {
 			});
 
 			expect(listTreeMock).toHaveBeenCalledTimes(2 + MAX_REMOTE_DEEP_FOLDER_LISTINGS);
+		});
+
+		it('batches multiple expanded folders at the same depth into one listTreeBatchRemote call with missing-dir isolation', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			const batchMock = vi.fn();
+			window.maestro.fs.listTreeBatchRemote = batchMock;
+
+			listTreeMock
+				.mockResolvedValueOnce({ directories: ['playbooks'], files: [], truncated: false })
+				.mockResolvedValueOnce({
+					directories: ['a', 'a/b', 'c', 'c/d', 'e', 'e/gone'],
+					files: [],
+					truncated: false,
+				});
+
+			batchMock.mockResolvedValueOnce([
+				{
+					success: true,
+					data: { directories: ['sub'], files: ['file with spaces.ts'], truncated: false },
+				},
+				{
+					success: true,
+					data: { directories: [], files: ['d.ts'], truncated: false },
+				},
+				{
+					success: false,
+					error: 'Directory not found or not accessible: /project/e/gone',
+				},
+			]);
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 2,
+				maxEntries: 1000,
+				ignorePatterns: ['node_modules'],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+				expandedPaths: ['a/b', 'c/d', 'e/gone'],
+			});
+
+			// Only phase 1 (.maestro) + phase 2 (rest) used listTreeRemote; all 3 deep folders used 1 batch call!
+			expect(listTreeMock).toHaveBeenCalledTimes(2);
+			expect(batchMock).toHaveBeenCalledTimes(1);
+			expect(batchMock).toHaveBeenCalledWith(
+				[
+					{
+						rootPath: '/project/a/b',
+						options: { maxDepth: 1, ignorePatterns: ['node_modules'], maxFiles: undefined },
+					},
+					{
+						rootPath: '/project/c/d',
+						options: { maxDepth: 1, ignorePatterns: ['node_modules'], maxFiles: undefined },
+					},
+					{
+						rootPath: '/project/e/gone',
+						options: { maxDepth: 1, ignorePatterns: ['node_modules'], maxFiles: undefined },
+					},
+				],
+				'remote-1'
+			);
+			expect(findTreeNode(result.tree, 'a/b')?.children).toEqual([
+				{ name: 'sub', type: 'folder', children: [] },
+				{ name: 'file with spaces.ts', type: 'file' },
+			]);
+			expect(findTreeNode(result.tree, 'c/d')?.children).toEqual([{ name: 'd.ts', type: 'file' }]);
+			// Missing directory stays empty without breaking healthy sibling folders.
+			expect(findTreeNode(result.tree, 'e/gone')?.children).toEqual([]);
+			expect(result.filesFound).toBe(2);
+		});
+
+		it('falls back to per-folder listTreeRemote when listTreeBatchRemote throws', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			const batchMock = vi.fn().mockRejectedValueOnce(new Error('batch framing error'));
+			window.maestro.fs.listTreeBatchRemote = batchMock;
+
+			listTreeMock
+				.mockResolvedValueOnce({ directories: [], files: [], truncated: false })
+				.mockResolvedValueOnce({
+					directories: ['a', 'a/b', 'c', 'c/d'],
+					files: [],
+					truncated: false,
+				})
+				.mockResolvedValueOnce({ directories: [], files: ['one.ts'], truncated: false })
+				.mockResolvedValueOnce({ directories: [], files: ['two.ts'], truncated: false });
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 2,
+				maxEntries: 1000,
+				ignorePatterns: [],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+				expandedPaths: ['a/b', 'c/d'],
+			});
+
+			expect(batchMock).toHaveBeenCalledTimes(1);
+			expect(listTreeMock).toHaveBeenCalledTimes(4);
+			expect(findTreeNode(result.tree, 'a/b')?.children).toEqual([
+				{ name: 'one.ts', type: 'file' },
+			]);
+			expect(findTreeNode(result.tree, 'c/d')?.children).toEqual([
+				{ name: 'two.ts', type: 'file' },
+			]);
 		});
 	});
 

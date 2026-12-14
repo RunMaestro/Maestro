@@ -277,6 +277,7 @@ describe('settingsStore', () => {
 			expect(state.markdownEditMode).toBe(false);
 			expect(state.chatRawTextMode).toBe(false);
 			expect(state.groupChatAutoScroll).toBe(true);
+			expect(state.curtainUpAtLaunch).toBe(true);
 			expect(state.showHiddenFiles).toBe(true);
 			expect(state.fileExplorerIconTheme).toBe('rich');
 			expect(state.fileExplorerMaxDepth).toBe(10);
@@ -389,6 +390,7 @@ describe('settingsStore', () => {
 			['setMarkdownEditMode', 'markdownEditMode', true],
 			['setChatRawTextMode', 'chatRawTextMode', true],
 			['setGroupChatAutoScroll', 'groupChatAutoScroll', false],
+			['setCurtainUpAtLaunch', 'curtainUpAtLaunch', false],
 			['setShowHiddenFiles', 'showHiddenFiles', false],
 			['setFileExplorerIconTheme', 'fileExplorerIconTheme', 'rich'],
 			['setMaxOutputLines', 'maxOutputLines', 50],

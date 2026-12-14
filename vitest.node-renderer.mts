@@ -209,6 +209,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/utils/shortcutRecorder.test.ts',
 	'src/__tests__/renderer/utils/textHighlight.test.ts',
 	'src/__tests__/renderer/utils/xyChartAxisLabels.test.ts',
+	'src/__tests__/renderer/curtainUpScript.test.ts',
 	'src/__tests__/renderer/windowModeScript.test.ts',
 	'src/__tests__/web-desktop/bootstrap.test.ts',
 	'src/__tests__/web-desktop/bridge-window.test.ts',

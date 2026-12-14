@@ -15,8 +15,6 @@
 import * as fs from 'fs';
 import {
 	formatLogEntryText,
-	LOG_SOURCE_IDS,
-	MAIN_LOG_LEVELS,
 	type SystemLogsQuery,
 	type SystemLogsResult,
 } from '../../shared/logSources';
@@ -152,5 +150,4 @@ export async function logsClear(options: ClearOptions): Promise<void> {
 }
 
 /** The values `--source` and `--level` accept, for the help text. */
-export const LOGS_SOURCE_HELP = LOG_SOURCE_IDS.join(', ');
-export const LOGS_LEVEL_HELP = MAIN_LOG_LEVELS.join(', ');
+export { LOGS_LEVEL_HELP, LOGS_SOURCE_HELP } from './entry-meta';

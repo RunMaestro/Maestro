@@ -34,7 +34,8 @@ import {
 	type PeerFlagOptions,
 	type PeerFlagPatch,
 } from '../services/peer-flags';
-import { readGroups, readHarnessTierDefaults, resolveGroupId } from '../services/storage';
+import { readGroups, resolveGroupId } from '../services/storage';
+import { readHarnessTierDefaults } from '../services/local-model-settings';
 import { AUTO_MODEL, isAutoModel } from '../../shared/autoModel';
 import { autoModelProblem } from '../../shared/autoTurn';
 import {

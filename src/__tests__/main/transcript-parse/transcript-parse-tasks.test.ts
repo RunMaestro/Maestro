@@ -25,6 +25,7 @@ import {
 	runTranscriptParseTask,
 } from '../../../main/transcript-parse/transcript-parse-tasks';
 import { claudeSubagentDir } from '../../../shared/claudeSessionUsage';
+import { priceModelSplits } from '../../../shared/modelPricing';
 import { supportsZstdTranscripts } from '../../../main/utils/jsonl-stream';
 
 const BASE = Date.UTC(2026, 10, 1, 10, 0, 0);
@@ -112,6 +113,9 @@ describe('transcript parse tasks', () => {
 		expect(result.outputTokens).toBe(2000);
 		expect(result.sizeBytes).toBe(42);
 		expect(result.costUsd).toBeGreaterThan(0);
+		// The per-model split it was priced from, so a later price change reaches it.
+		expect(result.byModel?.reduce((sum, m) => sum + m.inputTokens, 0)).toBe(15_000);
+		expect(priceModelSplits(result.byModel ?? [])).toBeCloseTo(result.costUsd, 9);
 	});
 
 	it('streams project stats and finds the oldest timestamp near the top', async () => {
@@ -195,6 +199,18 @@ describe('transcript parse tasks', () => {
 		expect(result.cachedInputTokens).toBe(0);
 		expect(result.outputTokens).toBe(50);
 		expect(result.costUsd).toBeGreaterThan(0);
+		// The split keeps Codex's own reading: cached input inside input.
+		expect(result.byModel).toEqual([
+			{
+				model: 'gpt-5.2',
+				inputTokens: 900,
+				outputTokens: 50,
+				cacheReadTokens: 100,
+				cacheCreationTokens: 0,
+				cacheCreation1hTokens: 0,
+			},
+		]);
+		expect(priceModelSplits(result.byModel ?? [])).toBeCloseTo(result.costUsd, 9);
 	});
 
 	it.skipIf(!supportsZstdTranscripts())(

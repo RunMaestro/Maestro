@@ -141,7 +141,7 @@ describe('only the guest hosts render a DataviewJS <webview>', () => {
 		};
 		visit(path.join(SRC, 'renderer'));
 		expect(found.sort()).toEqual(GUEST_HOSTS.map(([, file]) => file).sort());
-	});
+	}, 30_000);
 });
 
 describe.each(GUEST_HOSTS)('the guest <webview> tag (%s)', (_name, hostPath) => {

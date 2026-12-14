@@ -49,6 +49,7 @@ import { createRuntimeHistory, type SharedHistoryIdentity } from './history';
 import { createProcessRegistry } from './processes';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
 import { createProviderLister } from './providers';
+import { createRuntimeMessageDelete } from './message-delete';
 import { watchSettingsFile, type WatchDirectory } from './settings-watch';
 import { createRuntimeTurns, type RuntimeTurnDeps, type RuntimeTurnOptions } from './turns';
 
@@ -495,6 +496,14 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		label: hostLabel(options.mode, lock.info.pid),
 	};
 
+	// A message's Delete (`delete_message`): clients read the tab again once it left.
+	const deleteMessage = createRuntimeMessageDelete({
+		paths,
+		repository,
+		transcriptChanged: (agentId, tabId) =>
+			bus.emit({ type: 'turn', agentId, tabId, event: { kind: 'gap', at: Date.now() } }),
+	});
+
 	const client = createRuntimeClient({
 		paths,
 		repository,
@@ -513,6 +522,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 			cancelForRemoteAsker: consults.cancelForRemoteAsker,
 		},
 		history: history.api,
+		deleteMessage,
 	});
 
 	return {

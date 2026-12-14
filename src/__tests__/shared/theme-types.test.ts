@@ -23,6 +23,7 @@ describe('isValidThemeId', () => {
 		'olive-nights',
 		'indigo-blue',
 		'pedurple',
+		'maestro-hall',
 	];
 
 	it('should return true for valid theme IDs', () => {

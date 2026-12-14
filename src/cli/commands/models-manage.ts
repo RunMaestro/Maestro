@@ -17,7 +17,7 @@
 // against the hardware profile the desktop read.
 
 import { withMaestroClient } from '../services/maestro-client';
-import { readLocalModelAssignments, readStoredModelMap } from '../services/storage';
+import { readLocalModelAssignments, readStoredModelMap } from '../services/local-model-settings';
 import { ExitCode, exitWith } from '../exit-codes';
 import {
 	formatLocalModels,

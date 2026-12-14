@@ -22,6 +22,8 @@ vi.mock('../../../cli/services/storage', () => ({
 	readSettingValue: (key: string) => (key === 'encoreFeatures' ? h.flags : undefined),
 	resolveAgentId: (id: string) => id,
 	readActiveAgentId: () => null,
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readLocalModelAssignments: () => h.assignments,
 	readLocalModelEndpoints: () => [{ id: 'ep-1', name: 'Ollama' }],
 }));

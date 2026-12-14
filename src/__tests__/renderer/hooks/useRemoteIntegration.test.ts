@@ -5719,6 +5719,7 @@ describe('useRemoteIntegration', () => {
 			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
 
 			noteDesktopAiTabSelection(session.id, tab.id);
+			act(() => useSessionStore.setState({ sessions: [session] }));
 			vi.advanceTimersByTime(500);
 			expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(2);
 			expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(
@@ -5837,6 +5838,248 @@ describe('useRemoteIntegration', () => {
 
 			vi.advanceTimersByTime(1000);
 			expect(mockWeb.broadcastTabsChange).not.toHaveBeenCalled();
+		});
+
+		it('does zero periodic polling and zero broadcasts when 0 web clients are connected, and syncs immediately when a client connects', async () => {
+			let clientCount = 0;
+			let notifySubscribers: ((active: boolean) => void) | undefined;
+			const getConnectedClients = vi.fn(async () => clientCount);
+			const prevWebserver = window.maestro.webserver;
+			const prevSessions = window.maestro.sessions;
+			window.maestro = {
+				...window.maestro,
+				webserver: {
+					...prevWebserver,
+					getConnectedClients,
+				} as typeof window.maestro.webserver,
+				sessions: {
+					...prevSessions,
+					onTranscriptSubscribersChanged: (handler) => {
+						notifySubscribers = handler;
+						return () => {
+							notifySubscribers = undefined;
+						};
+					},
+				} as typeof window.maestro.sessions,
+			};
+			try {
+				const tab = createMockTab({ id: 'tab-1', name: 'Initial' });
+				const session = createMockSession({
+					id: 'gated-clients-session',
+					state: 'idle',
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+				});
+				const beforeTimers = vi.getTimerCount();
+				const { unmount } = mountRemote({ sessions: [session], isLiveMode: true });
+				await act(async () => {
+					await Promise.resolve();
+				});
+
+				// 0 web clients -> zero timers scheduled and zero broadcasts even across store churn & time.
+				expect(getConnectedClients).toHaveBeenCalledTimes(1);
+				expect(vi.getTimerCount()).toBe(beforeTimers);
+				act(() => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'busy' }],
+					});
+				});
+				vi.advanceTimersByTime(10_000);
+				expect(mockWeb.broadcastTabsChange).not.toHaveBeenCalled();
+				expect(mockWeb.broadcastSessionState).not.toHaveBeenCalled();
+				expect(vi.getTimerCount()).toBe(beforeTimers);
+
+				// Client connects (0 -> 1): immediate initial sync without waiting for any interval!
+				clientCount = 1;
+				await act(async () => {
+					notifySubscribers?.(true);
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(1);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+				// Idle after sync: zero periodic timers remain running.
+				expect(vi.getTimerCount()).toBe(beforeTimers);
+
+				// Subsequent store updates coalesce via debounced subscription.
+				act(() => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'idle', aiTabs: [{ ...tab, name: 'Edit 1' }] }],
+					});
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'idle', aiTabs: [{ ...tab, name: 'Edit 2' }] }],
+					});
+				});
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+				vi.advanceTimersByTime(250);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(2);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(
+					'gated-clients-session',
+					expect.arrayContaining([expect.objectContaining({ id: 'tab-1', name: 'Edit 2' })]),
+					'tab-1',
+					false
+				);
+				expect(vi.getTimerCount()).toBe(beforeTimers);
+
+				// Last web client disconnects (1 -> 0): stops store sync and clears caches.
+				clientCount = 0;
+				act(() => {
+					notifySubscribers?.(false);
+				});
+				act(() => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'busy', aiTabs: [{ ...tab, name: 'Edit 3' }] }],
+					});
+				});
+				vi.advanceTimersByTime(5_000);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(2);
+				expect(vi.getTimerCount()).toBe(beforeTimers);
+
+				unmount();
+			} finally {
+				window.maestro = {
+					...window.maestro,
+					webserver: prevWebserver,
+					sessions: prevSessions,
+				};
+			}
+		});
+
+		it('resumes broadcasting immediately when a client reconnects during replay grace after an undelivered mutation and ignores stale false replies', async () => {
+			let clientCount = 1;
+			let notifySubscribers: ((active: boolean) => void) | undefined;
+			const getConnectedClients = vi.fn(async () => clientCount);
+			let resolveStaleBroadcast: ((delivered: boolean) => void) | undefined;
+			const prevWebserver = window.maestro.webserver;
+			const prevSessions = window.maestro.sessions;
+			mockWeb.broadcastSessionState.mockImplementation(async () => clientCount > 0);
+			mockWeb.broadcastTabsChange.mockImplementation(async () => clientCount > 0);
+			window.maestro = {
+				...window.maestro,
+				webserver: {
+					...prevWebserver,
+					getConnectedClients,
+				} as typeof window.maestro.webserver,
+				sessions: {
+					...prevSessions,
+					onTranscriptSubscribersChanged: (handler) => {
+						notifySubscribers = handler;
+						return () => {
+							notifySubscribers = undefined;
+						};
+					},
+				} as typeof window.maestro.sessions,
+			};
+			try {
+				const tab = createMockTab({ id: 'tab-1', name: 'Initial' });
+				const session = createMockSession({
+					id: 'reconnect-grace-session',
+					state: 'idle',
+					aiTabs: [tab],
+					activeTabId: 'tab-1',
+				});
+				const { unmount } = mountRemote({ sessions: [session], isLiveMode: true });
+				await act(async () => {
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(1);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(1);
+
+				// Last client disconnects, and a desktop mutation runs while disconnected -> broadcast returns false.
+				clientCount = 0;
+				await act(async () => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'busy', aiTabs: [{ ...tab, name: 'While Gone' }] }],
+					});
+					vi.advanceTimersByTime(250);
+					await Promise.resolve();
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(2);
+
+				// Store updates while disconnected are skipped (detached from session store).
+				const callsBeforeReconnect = mockWeb.broadcastTabsChange.mock.calls.length;
+				act(() => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'idle', aiTabs: [{ ...tab, name: 'Still Gone' }] }],
+					});
+					vi.advanceTimersByTime(1000);
+				});
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(callsBeforeReconnect);
+
+				// Client reconnects within replay grace: main pushes `true` (connected clients 0 -> 1).
+				clientCount = 1;
+				await act(async () => {
+					notifySubscribers?.(true);
+					await Promise.resolve();
+					await Promise.resolve();
+				});
+				const stateCallsAfterReconnect = mockWeb.broadcastSessionState.mock.calls.length;
+				const tabCallsAfterReconnect = mockWeb.broadcastTabsChange.mock.calls.length;
+				expect(tabCallsAfterReconnect).toBeGreaterThan(callsBeforeReconnect);
+
+				// Subsequent desktop changes broadcast immediately.
+				await act(async () => {
+					useSessionStore.setState({
+						sessions: [
+							{ ...session, state: 'busy', aiTabs: [{ ...tab, name: 'After Reconnect' }] },
+						],
+					});
+					vi.advanceTimersByTime(250);
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastSessionState).toHaveBeenCalledTimes(stateCallsAfterReconnect + 1);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(tabCallsAfterReconnect + 1);
+				expect(mockWeb.broadcastTabsChange).toHaveBeenLastCalledWith(
+					'reconnect-grace-session',
+					expect.arrayContaining([
+						expect.objectContaining({ id: 'tab-1', name: 'After Reconnect' }),
+					]),
+					'tab-1',
+					false
+				);
+
+				// A stale in-flight broadcast returning `false` after a newer reconnect must NOT detach sync.
+				mockWeb.broadcastSessionState.mockImplementationOnce(
+					() =>
+						new Promise<boolean>((resolve) => {
+							resolveStaleBroadcast = resolve;
+						})
+				);
+				await act(async () => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'idle', aiTabs: [{ ...tab, name: 'In Flight' }] }],
+					});
+					vi.advanceTimersByTime(250);
+					await Promise.resolve();
+				});
+				// Newer presence refresh advances epoch before the stale reply settles.
+				await act(async () => {
+					notifySubscribers?.(true);
+					await Promise.resolve();
+				});
+				await act(async () => {
+					resolveStaleBroadcast?.(false);
+					await Promise.resolve();
+					await Promise.resolve();
+				});
+				const tabCallsBeforeFinal = mockWeb.broadcastTabsChange.mock.calls.length;
+				await act(async () => {
+					useSessionStore.setState({
+						sessions: [{ ...session, state: 'busy', aiTabs: [{ ...tab, name: 'Still Active' }] }],
+					});
+					vi.advanceTimersByTime(250);
+					await Promise.resolve();
+				});
+				expect(mockWeb.broadcastTabsChange).toHaveBeenCalledTimes(tabCallsBeforeFinal + 1);
+
+				unmount();
+			} finally {
+				window.maestro = {
+					...window.maestro,
+					webserver: prevWebserver,
+					sessions: prevSessions,
+				};
+			}
 		});
 	});
 

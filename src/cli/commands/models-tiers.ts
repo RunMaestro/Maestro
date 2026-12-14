@@ -27,7 +27,7 @@ import {
 	readHarnessTierDefaults,
 	readLocalModelEndpoints,
 	writeHarnessTierDefaults,
-} from '../services/storage';
+} from '../services/local-model-settings';
 import { ExitCode } from '../exit-codes';
 import {
 	formatHarnessTierOptions,

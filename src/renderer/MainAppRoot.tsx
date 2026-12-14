@@ -1,3 +1,5 @@
+// FIRST: the Curtains keyboard guard must be the first keydown listener on window.
+import './installCurtainsKeyGuard';
 import { Suspense } from 'react';
 import MaestroConsole from './App';
 import { LayerStackProvider } from './contexts/LayerStackContext';

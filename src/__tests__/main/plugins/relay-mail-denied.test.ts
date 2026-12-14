@@ -48,8 +48,11 @@ import type {
 } from '../../../main/web-server/handlers/messageHandlers/types';
 import { RELAY_PUBLISHER_KEY } from '../../../shared/plugins/relay-identity';
 
-const source = fs.readFileSync(path.join(__dirname, '../../../main/index.ts'), 'utf8');
-const sf = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+const source = fs.readFileSync(
+	path.join(__dirname, '../../../main/plugins/bootstrap-plugins.ts'),
+	'utf8'
+);
+const sf = ts.createSourceFile('bootstrap-plugins.ts', source, ts.ScriptTarget.Latest, true);
 const owner = 'fixture-relay-agent';
 const proofBase = path.resolve('/fixture/private-data');
 

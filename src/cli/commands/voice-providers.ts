@@ -51,12 +51,14 @@ import { isStdinTerminal, readStdinText, stdinSecretHint } from '../services/std
 import {
 	deleteSettingValue,
 	getSessionById,
-	readLocalModelAssignments,
-	readLocalModelEndpoints,
 	readSettingValue,
-	writeLocalModelAssignments,
 	writeSettingValue,
 } from '../services/storage';
+import {
+	readLocalModelAssignments,
+	readLocalModelEndpoints,
+	writeLocalModelAssignments,
+} from '../services/local-model-settings';
 import { sendVoiceControl, tryVoiceControl } from '../services/voice-control';
 
 interface JsonOption {

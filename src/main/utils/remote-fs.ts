@@ -9,12 +9,15 @@
  * Unix commands (ls, cat, stat, du) via SSH, parsing their output.
  */
 
-import { spawn } from 'child_process';
-import { createHash } from 'crypto';
+import { spawn, type ChildProcess } from 'child_process';
+import { createHash, randomBytes } from 'crypto';
+import * as fsPromises from 'fs/promises';
 import { isUtf8 } from 'node:buffer';
 import { posix } from 'node:path';
 import * as path from 'path';
 import { SshRemoteConfig } from '../../shared/types';
+import { normalizeRootRelativePath } from '../../shared/pathContainment';
+import { isWindows } from '../../shared/platformDetection';
 import { execFileNoThrow, ExecResult } from './execFile';
 import { shellEscape, shellEscapeRemotePath } from './shell-escape';
 import { sshRemoteManager } from '../ssh-remote-manager';
@@ -28,6 +31,7 @@ import {
 } from '../../shared/sshControlPool';
 import { noteSshExit } from '../ssh-reachability';
 import { ConcurrencyLimiter } from './concurrency';
+import { stopProcess } from '../../shared/maestro-lib/control/termination';
 
 /**
  * File or directory entry returned from readDir operations.
@@ -2678,17 +2682,51 @@ export interface ListTreeResult {
  * - The file list is piped through `head -n maxFiles+1` server-side so we
  *   never transfer more than the cap allows. The `+1` lets us detect overflow.
  */
+const MAX_REMOTE_TREE_DEPTH = 100;
+
+/**
+ * Validate `options.maxDepth` before interpolating it into a remote `find`
+ * shell command. Rejects non-integers, strings, NaN, Infinity, negative values,
+ * or values above the safe bound so untrusted IPC payloads can never inject
+ * shell metacharacters.
+ */
+export function validateRemoteMaxDepth(value: unknown, fallback = 5): number {
+	if (value === undefined) return fallback;
+	if (
+		typeof value !== 'number' ||
+		!Number.isSafeInteger(value) ||
+		value < 0 ||
+		value > MAX_REMOTE_TREE_DEPTH
+	) {
+		throw new RangeError(
+			`Invalid maxDepth: expected an integer between 0 and ${MAX_REMOTE_TREE_DEPTH}`
+		);
+	}
+	return value;
+}
+
+/**
+ * Validate `options.maxFiles` before interpolating it into remote `awk`/`sh`
+ * capping clauses.
+ */
+export function validateRemoteMaxFiles(value: unknown): number | undefined {
+	if (value === undefined) return undefined;
+	if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+		throw new RangeError('Invalid maxFiles: expected a non-negative safe integer');
+	}
+	return value;
+}
+
 export async function listTreeRemote(
 	rootPath: string,
 	options: ListTreeOptions,
 	sshRemote: SshRemoteConfig,
 	deps: RemoteFsDeps = defaultDeps
 ): Promise<RemoteFsResult<ListTreeResult>> {
-	const maxDepth = options.maxDepth ?? 5;
-	const rawIgnore = options.ignorePatterns ?? [];
-	const rawExclude = options.excludePaths ?? [];
-	const maxFiles =
-		options.maxFiles !== undefined ? Math.max(0, Math.floor(options.maxFiles)) : undefined;
+	const maxDepth = validateRemoteMaxDepth(options?.maxDepth);
+	const rawIgnore = options?.ignorePatterns ?? [];
+	const rawExclude = options?.excludePaths ?? [];
+	const maxFiles = validateRemoteMaxFiles(options?.maxFiles);
 
 	const escapedRoot = shellEscapeRemotePath(rootPath);
 	const pruneClause = findPruneClause(rawIgnore, rawExclude);
@@ -2885,7 +2923,7 @@ export async function treeTotalsRemote(
 	sshRemote: SshRemoteConfig,
 	deps: RemoteFsDeps = defaultDeps
 ): Promise<RemoteFsResult<RemoteTreeTotals>> {
-	const maxDepth = options.maxDepth ?? 5;
+	const maxDepth = validateRemoteMaxDepth(options?.maxDepth);
 	const prune = findPruneClause(options.ignorePatterns ?? [], [], { foldCase: true });
 	const DIRS = '__MAESTRO_TREE_DIRS__';
 	const FILES = '__MAESTRO_TREE_FILES__';
@@ -3008,4 +3046,1127 @@ export async function listFilesWithStatsRemote(
 		});
 	}
 	return { success: true, data: files };
+}
+
+/**
+ * Single directory request inside a {@link listTreeBatchRemote} call.
+ */
+export interface ListTreeBatchEntry {
+	rootPath: string;
+	options?: Pick<ListTreeOptions, 'maxDepth' | 'ignorePatterns' | 'excludePaths' | 'maxFiles'>;
+}
+
+/**
+ * Per-path result inside a {@link listTreeBatchRemote} call.
+ * Missing or unreadable directories fail individually without affecting siblings.
+ */
+export interface ListTreeBatchItemResult {
+	success: boolean;
+	data?: ListTreeResult;
+	error?: string;
+}
+
+/** Conservative chunk ceiling for batched tree listing commands (below macOS/Linux ARG_MAX). */
+const REMOTE_LIST_BATCH_MAX_BYTES = 24 * 1024;
+
+/**
+ * Parse the NUL-framed output of a {@link listTreeBatchRemote} invocation.
+ *
+ * Frame layout per directory (all tokens NUL-separated):
+ *   `<sentinel>\0H\0<index>\0<base64(rootPath)>\0<OK|ERR>\0`
+ * followed on `OK` by zero or more `D\t./...` or `F\t./...` tokens until the
+ * next `<sentinel>` or end of stream. Because POSIX filenames cannot contain
+ * NUL bytes and every entry is prefixed with `D\t` or `F\t`, filenames holding
+ * spaces, quotes, tabs, newlines, or even the sentinel string itself cannot
+ * corrupt framing.
+ */
+export function parseListTreeBatchOutput(
+	stdout: string,
+	sentinel: string,
+	entries: readonly ListTreeBatchEntry[]
+): ListTreeBatchItemResult[] {
+	const results: Array<ListTreeBatchItemResult | undefined> = new Array(entries.length);
+	const tokens = stdout.split('\0');
+	const stripPrefix = (p: string): string => (p.startsWith('./') ? p.slice(2) : p);
+
+	let cursor = 0;
+	while (cursor < tokens.length) {
+		if (tokens[cursor] !== sentinel) {
+			cursor++;
+			continue;
+		}
+		// Expect: <sentinel> H <index> <b64Path> <OK|ERR>
+		if (cursor + 4 >= tokens.length || tokens[cursor + 1] !== 'H') {
+			cursor++;
+			continue;
+		}
+		const index = Number.parseInt(tokens[cursor + 2], 10);
+		const b64Path = tokens[cursor + 3];
+		const status = tokens[cursor + 4];
+		cursor += 5;
+
+		if (
+			!Number.isInteger(index) ||
+			index < 0 ||
+			index >= entries.length ||
+			(status !== 'OK' && status !== 'ERR')
+		) {
+			continue;
+		}
+
+		const entry = entries[index];
+		let decodedPath: string;
+		try {
+			decodedPath = Buffer.from(b64Path, 'base64').toString('utf8');
+		} catch {
+			continue;
+		}
+		if (decodedPath !== entry.rootPath) {
+			continue;
+		}
+
+		if (status === 'ERR') {
+			results[index] = {
+				success: false,
+				error: `Directory not found or not accessible: ${entry.rootPath}`,
+			};
+			continue;
+		}
+
+		const directories: string[] = [];
+		const fileLinesRaw: string[] = [];
+		while (cursor < tokens.length && tokens[cursor] !== sentinel) {
+			const token = tokens[cursor++];
+			if (!token) continue;
+			if (token.startsWith('D\t')) {
+				const dir = stripPrefix(token.slice(2));
+				if (dir) directories.push(dir);
+			} else if (token.startsWith('F\t')) {
+				const file = stripPrefix(token.slice(2));
+				if (file) fileLinesRaw.push(file);
+			}
+		}
+
+		const maxFiles =
+			entry.options?.maxFiles !== undefined
+				? Math.max(0, Math.floor(entry.options.maxFiles))
+				: undefined;
+		let truncated = false;
+		let files = fileLinesRaw;
+		if (maxFiles !== undefined && fileLinesRaw.length > maxFiles) {
+			truncated = true;
+			files = fileLinesRaw.slice(0, maxFiles);
+		}
+		results[index] = {
+			success: true,
+			data: { directories, files, truncated },
+		};
+	}
+
+	return Array.from(
+		{ length: entries.length },
+		(_, i) =>
+			results[i] ?? {
+				success: false,
+				error: `Directory listing missing from batch output: ${entries[i].rootPath}`,
+			}
+	);
+}
+
+function buildListTreeBatchFragment(
+	entry: ListTreeBatchEntry,
+	index: number,
+	sentinel: string
+): string {
+	const maxDepth = validateRemoteMaxDepth(entry.options?.maxDepth);
+	const pruneClause = findPruneClause(
+		entry.options?.ignorePatterns ?? [],
+		entry.options?.excludePaths ?? []
+	);
+	const maxFiles = validateRemoteMaxFiles(entry.options?.maxFiles);
+	const escapedRoot = shellEscapeRemotePath(entry.rootPath);
+	const b64Path = Buffer.from(entry.rootPath, 'utf8').toString('base64');
+
+	const findBody =
+		maxFiles === undefined
+			? `find -L . -mindepth 1 -maxdepth ${maxDepth} ${pruneClause} ` +
+				`\\( -type d -exec printf 'D\\t%s\\000' {} + -o -type f -exec printf 'F\\t%s\\000' {} + \\) 2>/dev/null`
+			: `__cf=$(mktemp 2>/dev/null || true); ` +
+				`find -L . -mindepth 1 -maxdepth ${maxDepth} ${pruneClause} ` +
+				`\\( -type d -exec printf 'D\\t%s\\000' {} + -o -type f -exec sh -c '` +
+				`cf=$1; m=$2; shift 2; c=0; ` +
+				`if [ -n "$cf" ] && [ -f "$cf" ]; then c=$(cat "$cf" 2>/dev/null || echo 0); fi; ` +
+				`for f; do if [ "$c" -gt "$m" ]; then break; fi; c=$((c + 1)); printf "F\\t%s\\000" "$f"; done; ` +
+				`if [ -n "$cf" ]; then printf "%s" "$c" > "$cf"; fi; exit 0' _ "$__cf" ${maxFiles} {} + \\) 2>/dev/null; ` +
+				`if [ -n "$__cf" ]; then rm -f "$__cf" 2>/dev/null; fi`;
+
+	return (
+		`(printf '%s\\000H\\000%d\\000%s\\000' ${shellEscape(sentinel)} ${index} ${shellEscape(b64Path)}; ` +
+		`if cd ${escapedRoot} 2>/dev/null; then printf 'OK\\000'; ${findBody}; ` +
+		`else printf 'ERR\\000'; fi)`
+	);
+}
+
+/**
+ * Enumerate multiple remote directory trees in a single SSH shell invocation
+ * (chunked only if the combined shell command would exceed a conservative
+ * ARG_MAX budget).
+ *
+ * Uses base64 path headers and NUL-delimited records so filenames containing
+ * spaces, quotes, tabs, or newlines never corrupt parsing. Missing or
+ * unreadable paths fail individually while healthy paths still succeed.
+ */
+export async function listTreeBatchRemote(
+	entries: readonly ListTreeBatchEntry[],
+	sshRemote: SshRemoteConfig,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<ListTreeBatchItemResult[]>> {
+	if (entries.length === 0) {
+		return { success: true, data: [] };
+	}
+
+	// Validate every entry up front before building or executing any SSH chunk.
+	for (const entry of entries) {
+		validateRemoteMaxDepth(entry.options?.maxDepth);
+		validateRemoteMaxFiles(entry.options?.maxFiles);
+	}
+
+	const sentinel = `__MAESTRO_BATCH_${randomBytes(8).toString('hex')}__`;
+	const allResults: ListTreeBatchItemResult[] = new Array(entries.length);
+
+	// Split entries into chunks so each SSH command stays well below ARG_MAX.
+	let start = 0;
+	while (start < entries.length) {
+		const chunkEntries: ListTreeBatchEntry[] = [];
+		const chunkFragments: string[] = [];
+		let chunkBytes = 16; // room for trailing `; exit 0`
+
+		while (start < entries.length) {
+			const localIdx = chunkEntries.length;
+			const fragment = buildListTreeBatchFragment(entries[start], localIdx, sentinel);
+			const cost = Buffer.byteLength(fragment, 'utf8') + 2;
+			if (chunkEntries.length > 0 && chunkBytes + cost > REMOTE_LIST_BATCH_MAX_BYTES) {
+				break;
+			}
+			chunkEntries.push(entries[start]);
+			chunkFragments.push(fragment);
+			chunkBytes += cost;
+			start++;
+		}
+
+		const chunkOffset = start - chunkEntries.length;
+		const remoteCommand = `${chunkFragments.join('; ')}; exit 0`;
+		const result = await execRemoteCommand(sshRemote, remoteCommand, deps, undefined, {
+			retryOnStale: true,
+		});
+
+		if (result.exitCode !== 0) {
+			return {
+				success: false,
+				error: result.stderr || `Batched find failed with exit code ${result.exitCode}`,
+			};
+		}
+
+		const parsedChunk = parseListTreeBatchOutput(result.stdout, sentinel, chunkEntries);
+		for (let i = 0; i < parsedChunk.length; i++) {
+			allResults[chunkOffset + i] = parsedChunk[i];
+		}
+	}
+
+	return { success: true, data: allResults };
+}
+
+/**
+ * Thrown by {@link extractTarStreamSafely} when an archive attempts path
+ * traversal, absolute paths, or unsafe link/device entry types. Callers must
+ * surface this refusal rather than falling back to another transfer path.
+ */
+export class TarSecurityError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'TarSecurityError';
+	}
+}
+
+/**
+ * Thrown by {@link extractTarStreamSafely} when an archive exceeds file count,
+ * nesting depth, per-file byte, or total byte budgets.
+ */
+export class TarBudgetError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'TarBudgetError';
+	}
+}
+
+/**
+ * Thrown by {@link extractTarStreamSafely} when an archive's extracted file set
+ * does not match the caller's expected manifest (missing, unexpected extra, or
+ * duplicate regular file entry). Callers must not swap staging into place.
+ */
+export class TarManifestMismatchError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'TarManifestMismatchError';
+	}
+}
+
+/**
+ * Thrown by {@link extractTarStreamSafely} when an archive contains a POSIX
+ * hard-link entry (`typeFlag === '1'`). We never create local hard links, but
+ * directories containing hard-linked files can still be downloaded safely via
+ * per-file reads after cleaning up staging.
+ */
+export class TarHardLinkUnsupportedError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'TarHardLinkUnsupportedError';
+	}
+}
+
+/** Options controlling safety and size limits for {@link extractTarStreamSafely}. */
+export interface TarStreamExtractOptions {
+	maxFiles: number;
+	maxDepth: number;
+	maxTotalBytes: number;
+	maxFileBytes: number;
+	/** Optional segment validator; defaults to POSIX/Windows safe single-segment check. */
+	validateSegment?: (segment: string) => boolean;
+	/** Optional budget error message formatter matching caller copy rules. */
+	formatBudgetError?: (
+		totalBytes: number,
+		largest: { name: string; size: number } | null
+	) => string | null;
+	/**
+	 * Optional manifest of normalized POSIX relative file paths expected in the
+	 * archive. When provided, every listed file must appear exactly once and no
+	 * unexpected regular file may be present.
+	 */
+	expectedFiles?: ReadonlySet<string>;
+	/** Optional transfer timeout in milliseconds (default: 5 minutes). */
+	timeoutMs?: number;
+}
+
+/** Outcome of {@link uploadDirTarRemote} or {@link downloadDirTarRemote}. */
+export interface TarTransferResult {
+	success: boolean;
+	/** True when tar was unavailable or failed in a way that should fall back to per-file copy. */
+	fallback?: boolean;
+	/** True when at least one file or directory was written to destDir before failure. */
+	partialWrite?: boolean;
+	/** Number of regular files extracted (set by downloadDirTarRemote on success). */
+	fileCount?: number;
+	/** Normalized POSIX relative paths of regular files extracted on success. */
+	extractedFiles?: string[];
+	error?: string;
+}
+
+/** Injectable dependencies for testing streaming tar transfers without spawning real ssh. */
+export interface TarTransferDeps {
+	spawn: typeof spawn;
+	resolveSshPath: () => Promise<string>;
+	buildSshArgs: (config: SshRemoteConfig) => string[];
+	resolveControlPath: (config: SshRemoteConfig) => Promise<string | undefined>;
+	tarBinary?: string;
+}
+
+const defaultTarTransferDeps: TarTransferDeps = {
+	spawn,
+	resolveSshPath,
+	buildSshArgs: (config: SshRemoteConfig): string[] => sshRemoteManager.buildSshArgs(config),
+	resolveControlPath: (config: SshRemoteConfig): Promise<string | undefined> =>
+		resolveSshControlPath(config),
+	tarBinary: 'tar',
+};
+
+const DEFAULT_TAR_TRANSFER_TIMEOUT_MS = 5 * 60 * 1000;
+const TAR_BLOCK_SIZE = 512;
+const MAX_PAX_HEADER_BYTES = 1024 * 1024;
+const MAX_GNU_LONGNAME_BYTES = 64 * 1024;
+
+function defaultValidateTarSegment(segment: string): boolean {
+	if (segment === '' || segment === '.' || segment === '..') return false;
+	if (segment.includes('/') || segment.includes('\0')) return false;
+	return !isWindows() || normalizeRootRelativePath(segment) === segment;
+}
+
+function isAllZeroBlock(block: Buffer): boolean {
+	for (let i = 0; i < block.length; i++) {
+		if (block[i] !== 0) return false;
+	}
+	return true;
+}
+
+function readNullTerminatedUtf8(buf: Buffer, start: number, end: number): string {
+	let nul = start;
+	while (nul < end && buf[nul] !== 0) nul++;
+	return buf.subarray(start, nul).toString('utf8');
+}
+
+function parseTarNumber(buf: Buffer, start: number, length: number): number {
+	// GNU base-256 extension: high bit set on first byte.
+	if ((buf[start] & 0x80) !== 0) {
+		// Reject negative values (second highest bit set).
+		if ((buf[start] & 0x40) !== 0) return Number.NaN;
+		let value = buf[start] & 0x7f;
+		for (let i = 1; i < length; i++) {
+			value = value * 256 + buf[start + i];
+			if (!Number.isSafeInteger(value)) return Number.NaN;
+		}
+		return value;
+	}
+	const raw = readNullTerminatedUtf8(buf, start, start + length).trim();
+	if (!raw) return 0;
+	if (!/^[0-7]+$/.test(raw)) return Number.NaN;
+	return Number.parseInt(raw, 8);
+}
+
+function verifyTarChecksum(header: Buffer): boolean {
+	const expected = parseTarNumber(header, 148, 8);
+	if (!Number.isFinite(expected)) return false;
+	let unsignedSum = 0;
+	let signedSum = 0;
+	for (let i = 0; i < TAR_BLOCK_SIZE; i++) {
+		const byte = i >= 148 && i < 156 ? 0x20 : header[i];
+		unsignedSum += byte;
+		signedSum += byte > 127 ? byte - 256 : byte;
+	}
+	return expected === unsignedSum || expected === signedSum;
+}
+
+function parsePaxRecords(data: Buffer): { path?: string; size?: number; hasLinkpath?: boolean } {
+	const result: { path?: string; size?: number; hasLinkpath?: boolean } = {};
+	let byteOffset = 0;
+	while (byteOffset < data.length) {
+		const spaceIdx = data.indexOf(0x20, byteOffset);
+		if (spaceIdx < 0) break;
+		const lenStr = data.subarray(byteOffset, spaceIdx).toString('ascii');
+		const len = Number.parseInt(lenStr, 10);
+		if (!Number.isInteger(len) || len <= 0 || byteOffset + len > data.length) break;
+		const recordStr = data.subarray(spaceIdx + 1, byteOffset + len).toString('utf8');
+		const eqIdx = recordStr.indexOf('=');
+		if (eqIdx > 0) {
+			const key = recordStr.slice(0, eqIdx);
+			const value = recordStr.slice(eqIdx + 1).replace(/\n$/, '');
+			if (key === 'path') {
+				result.path = value;
+			} else if (key === 'size') {
+				const parsed = Number.parseInt(value, 10);
+				if (Number.isSafeInteger(parsed) && parsed >= 0) result.size = parsed;
+			} else if (key === 'linkpath') {
+				result.hasLinkpath = true;
+			}
+		}
+		byteOffset += len;
+	}
+	return result;
+}
+
+/**
+ * Buffered async reader over a Node.js ReadableStream allowing exact byte reads
+ * and direct chunked streaming into a file handle without whole-file buffering.
+ */
+class TarStreamReader {
+	private chunks: Buffer[] = [];
+	private bufferedBytes = 0;
+	private ended = false;
+	private streamError: Error | null = null;
+	private waiter: (() => void) | null = null;
+
+	constructor(private readonly stream: NodeJS.ReadableStream) {
+		stream.on('data', (chunk: Buffer | string) => {
+			const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			if (buf.length === 0) return;
+			this.chunks.push(buf);
+			this.bufferedBytes += buf.length;
+			if (this.bufferedBytes >= 256 * 1024 && typeof stream.pause === 'function') {
+				stream.pause();
+			}
+			this.wake();
+		});
+		stream.on('end', () => {
+			this.ended = true;
+			this.wake();
+		});
+		stream.on('close', () => {
+			this.ended = true;
+			this.wake();
+		});
+		stream.on('error', (err: Error) => {
+			this.streamError = err;
+			this.ended = true;
+			this.wake();
+		});
+	}
+
+	private wake(): void {
+		if (this.waiter) {
+			const fn = this.waiter;
+			this.waiter = null;
+			fn();
+		}
+	}
+
+	private async waitForData(): Promise<void> {
+		if (this.bufferedBytes > 0 || this.ended) return;
+		if (typeof this.stream.resume === 'function') {
+			this.stream.resume();
+		}
+		await new Promise<void>((resolve) => {
+			this.waiter = resolve;
+		});
+	}
+
+	private shiftChunk(maxBytes: number): Buffer {
+		const head = this.chunks[0];
+		if (head.length <= maxBytes) {
+			this.chunks.shift();
+			this.bufferedBytes -= head.length;
+			if (this.bufferedBytes < 128 * 1024 && typeof this.stream.resume === 'function') {
+				this.stream.resume();
+			}
+			return head;
+		}
+		const slice = head.subarray(0, maxBytes);
+		this.chunks[0] = head.subarray(maxBytes);
+		this.bufferedBytes -= maxBytes;
+		return slice;
+	}
+
+	/** Read `count` bytes, or `null` on clean EOF before any bytes were read. */
+	async readExact(count: number, allowCleanEof = false): Promise<Buffer | null> {
+		if (count === 0) return Buffer.alloc(0);
+		const parts: Buffer[] = [];
+		let remaining = count;
+		while (remaining > 0) {
+			while (this.bufferedBytes === 0) {
+				if (this.streamError) throw this.streamError;
+				if (this.ended) {
+					if (allowCleanEof && remaining === count) return null;
+					throw new Error('Unexpected end of tar stream');
+				}
+				await this.waitForData();
+			}
+			const take = this.shiftChunk(remaining);
+			parts.push(take);
+			remaining -= take.length;
+		}
+		return parts.length === 1 ? parts[0] : Buffer.concat(parts, count);
+	}
+
+	/** Stream `count` bytes directly to a sink callback without buffering the whole payload. */
+	async pipeExact(count: number, onChunk: (chunk: Buffer) => Promise<void>): Promise<void> {
+		let remaining = count;
+		while (remaining > 0) {
+			while (this.bufferedBytes === 0) {
+				if (this.streamError) throw this.streamError;
+				if (this.ended) throw new Error('Unexpected end of tar stream');
+				await this.waitForData();
+			}
+			const take = this.shiftChunk(remaining);
+			remaining -= take.length;
+			await onChunk(take);
+		}
+	}
+
+	/** Skip `count` bytes (used for 512-byte tar padding). */
+	async skipExact(count: number): Promise<void> {
+		let remaining = count;
+		while (remaining > 0) {
+			while (this.bufferedBytes === 0) {
+				if (this.streamError) throw this.streamError;
+				if (this.ended) throw new Error('Unexpected end of tar stream');
+				await this.waitForData();
+			}
+			const take = this.shiftChunk(remaining);
+			remaining -= take.length;
+		}
+	}
+}
+
+/**
+ * Safely extract a POSIX USTAR/PAX/GNU-LongName tar stream into `destDir`.
+ *
+ * Security & budget guarantees:
+ * - Rejects absolute paths (`/etc/passwd`), `..` traversal, NUL bytes, and
+ *   hostile Windows segments (`C:`, `\`) BEFORE creating any directory or file.
+ * - Rejects symlinks, hardlinks, FIFOs, and device nodes outright so a hostile
+ *   remote archive can never escape `destDir` via link indirection.
+ * - Verifies every 512-byte tar header checksum so stray SSH banners or errors
+ *   are never misinterpreted as archive entries.
+ * - Enforces `maxFiles`, `maxDepth`, `maxFileBytes`, and `maxTotalBytes` while
+ *   streaming directly to disk (no whole-file buffering in RAM).
+ */
+export async function extractTarStreamSafely(
+	stream: NodeJS.ReadableStream,
+	destDir: string,
+	options: TarStreamExtractOptions,
+	state?: { wroteAny: boolean }
+): Promise<{ fileCount: number; totalBytes: number; extractedFiles: string[] }> {
+	const validateSegment = options.validateSegment ?? defaultValidateTarSegment;
+	const resolvedDest = path.resolve(destDir);
+	const resolvedDestPrefix = resolvedDest.endsWith(path.sep)
+		? resolvedDest
+		: `${resolvedDest}${path.sep}`;
+	const reader = new TarStreamReader(stream);
+
+	let fileCount = 0;
+	let totalBytes = 0;
+	let largest: { name: string; size: number } | null = null;
+	let seenValidHeader = false;
+	const seenFiles = new Set<string>();
+	let globalPax: { path?: string; size?: number } = {};
+	let nextPax: { path?: string; size?: number; hasLinkpath?: boolean } | null = null;
+	let nextGnuLongName: string | null = null;
+
+	const checkBudget = (entryName: string, entrySize: number): void => {
+		if (!largest || entrySize > largest.size) {
+			largest = { name: entryName, size: entrySize };
+		}
+		if (options.formatBudgetError) {
+			const customError = options.formatBudgetError(totalBytes, largest);
+			if (customError) throw new TarBudgetError(customError);
+		}
+		if (entrySize > options.maxFileBytes) {
+			throw new TarBudgetError(
+				`Archive entry ${entryName} (${entrySize} bytes) exceeds per-file limit (${options.maxFileBytes} bytes)`
+			);
+		}
+		if (totalBytes > options.maxTotalBytes) {
+			throw new TarBudgetError(
+				`Archive size (${totalBytes} bytes) exceeds total limit (${options.maxTotalBytes} bytes)`
+			);
+		}
+	};
+
+	while (true) {
+		const header = await reader.readExact(TAR_BLOCK_SIZE, true);
+		if (!header) {
+			if (!seenValidHeader) {
+				throw new Error('Empty tar stream');
+			}
+			break;
+		}
+		if (isAllZeroBlock(header)) {
+			// Standard tar trailer is two 512-byte zero blocks; consume optional second block.
+			const second = await reader.readExact(TAR_BLOCK_SIZE, true);
+			if (second && !isAllZeroBlock(second)) {
+				throw new Error('Malformed tar archive trailer');
+			}
+			break;
+		}
+		if (!verifyTarChecksum(header)) {
+			throw new Error('Invalid tar header checksum');
+		}
+		seenValidHeader = true;
+
+		const headerSize = parseTarNumber(header, 124, 12);
+		if (!Number.isSafeInteger(headerSize) || headerSize < 0) {
+			throw new Error('Invalid tar entry size');
+		}
+		const typeByte = header[156];
+		const typeFlag = typeByte === 0 ? '0' : String.fromCharCode(typeByte);
+		const padding = (TAR_BLOCK_SIZE - (headerSize % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE;
+
+		if (typeFlag === 'x' || typeFlag === 'g') {
+			if (headerSize > MAX_PAX_HEADER_BYTES) {
+				throw new TarSecurityError('Refusing oversized PAX extended header');
+			}
+			const paxBuf = (await reader.readExact(headerSize))!;
+			await reader.skipExact(padding);
+			const parsed = parsePaxRecords(paxBuf);
+			if (typeFlag === 'g') {
+				globalPax = { ...globalPax, ...parsed };
+			} else {
+				nextPax = parsed;
+			}
+			continue;
+		}
+
+		if (typeFlag === 'L') {
+			if (headerSize > MAX_GNU_LONGNAME_BYTES) {
+				throw new TarSecurityError('Refusing oversized GNU LongName header');
+			}
+			const nameBuf = (await reader.readExact(headerSize))!;
+			await reader.skipExact(padding);
+			nextGnuLongName = readNullTerminatedUtf8(nameBuf, 0, nameBuf.length);
+			continue;
+		}
+
+		if (typeFlag === '1') {
+			throw new TarHardLinkUnsupportedError(
+				'Hard-link entry in remote archive requires per-file fallback'
+			);
+		}
+
+		if (typeFlag === 'K' || typeFlag === '2') {
+			throw new TarSecurityError(
+				`Refusing unsafe link entry in remote archive (type '${typeFlag}')`
+			);
+		}
+
+		if (typeFlag !== '0' && typeFlag !== '5') {
+			throw new TarSecurityError(`Refusing unsupported entry type '${typeFlag}' in remote archive`);
+		}
+
+		const activePax = nextPax;
+		const activeLongName = nextGnuLongName;
+		nextPax = null;
+		nextGnuLongName = null;
+
+		if (activePax?.hasLinkpath) {
+			throw new TarSecurityError('Refusing linkpath PAX entry in remote archive');
+		}
+
+		const magic = header.subarray(257, 262).toString('ascii');
+		const rawHeaderName = readNullTerminatedUtf8(header, 0, 100);
+		const rawPrefix = magic === 'ustar' ? readNullTerminatedUtf8(header, 345, 500) : '';
+		const headerPath = rawPrefix ? `${rawPrefix}/${rawHeaderName}` : rawHeaderName;
+		const rawPath = activePax?.path ?? activeLongName ?? headerPath;
+		const entrySize = activePax?.size ?? globalPax.size ?? headerSize;
+
+		if (!Number.isSafeInteger(entrySize) || entrySize < 0) {
+			throw new Error('Invalid tar entry size');
+		}
+		if (rawPath.includes('\0') || rawPath.startsWith('/')) {
+			throw new TarSecurityError(`Refusing unsafe tar entry path: ${rawPath}`);
+		}
+
+		let normalized = rawPath;
+		while (normalized.startsWith('./')) {
+			normalized = normalized.slice(2);
+		}
+		if (typeFlag === '5') {
+			normalized = normalized.replace(/\/+$/, '');
+		}
+
+		// Root directory entry `.` or `./` is expected from `tar -cf - .`.
+		if (normalized === '' || normalized === '.') {
+			if (typeFlag !== '5') {
+				throw new TarSecurityError(`Refusing non-directory root entry: ${rawPath}`);
+			}
+			if (entrySize > 0) {
+				await reader.skipExact(entrySize);
+				await reader.skipExact((TAR_BLOCK_SIZE - (entrySize % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE);
+			}
+			continue;
+		}
+
+		if (normalized.endsWith('/')) {
+			throw new TarSecurityError(`Refusing trailing slash on file entry: ${rawPath}`);
+		}
+
+		const segments = normalized.split('/');
+		if (!segments.every(validateSegment)) {
+			throw new TarSecurityError(`Refusing a remote path outside the folder: ${normalized}`);
+		}
+		if (typeFlag === '5' && segments.length >= options.maxDepth) {
+			throw new TarBudgetError(
+				`The folder is nested ${options.maxDepth} folders deep or more, too deep to copy to this computer`
+			);
+		}
+		if (typeFlag === '0' && segments.length - 1 >= options.maxDepth) {
+			throw new TarBudgetError(
+				`The folder is nested ${options.maxDepth} folders deep or more, too deep to copy to this computer`
+			);
+		}
+
+		const targetPath = path.resolve(resolvedDest, ...segments);
+		if (!targetPath.startsWith(resolvedDestPrefix)) {
+			throw new TarSecurityError(`Refusing a remote path outside the folder: ${normalized}`);
+		}
+
+		const entryPadding = (TAR_BLOCK_SIZE - (entrySize % TAR_BLOCK_SIZE)) % TAR_BLOCK_SIZE;
+
+		if (typeFlag === '5') {
+			if (state) state.wroteAny = true;
+			await fsPromises.mkdir(targetPath, { recursive: true });
+			if (entrySize > 0) {
+				await reader.skipExact(entrySize);
+				await reader.skipExact(entryPadding);
+			}
+			continue;
+		}
+
+		// Regular file ('0')
+		if (options.expectedFiles) {
+			if (!options.expectedFiles.has(normalized)) {
+				throw new TarManifestMismatchError(`Unexpected file in remote archive: ${normalized}`);
+			}
+			if (seenFiles.has(normalized)) {
+				throw new TarManifestMismatchError(`Duplicate file in remote archive: ${normalized}`);
+			}
+		}
+		seenFiles.add(normalized);
+
+		fileCount++;
+		if (fileCount > options.maxFiles) {
+			throw new TarBudgetError(
+				`The folder has more than ${options.maxFiles} files, too many to copy to this computer`
+			);
+		}
+		totalBytes += entrySize;
+		checkBudget(normalized, entrySize);
+
+		if (state) state.wroteAny = true;
+		await fsPromises.mkdir(path.dirname(targetPath), { recursive: true });
+		const handle = await fsPromises.open(targetPath, 'w');
+		try {
+			await reader.pipeExact(entrySize, async (chunk) => {
+				let offset = 0;
+				while (offset < chunk.length) {
+					const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset);
+					offset += bytesWritten;
+				}
+			});
+		} finally {
+			await handle.close();
+		}
+		await reader.skipExact(entryPadding);
+	}
+
+	if (options.expectedFiles && seenFiles.size !== options.expectedFiles.size) {
+		for (const expected of options.expectedFiles) {
+			if (!seenFiles.has(expected)) {
+				throw new TarManifestMismatchError(`Remote archive is missing expected file: ${expected}`);
+			}
+		}
+	}
+
+	return { fileCount, totalBytes, extractedFiles: Array.from(seenFiles) };
+}
+
+const TAR_STOP_GRACE_MS = 1000;
+
+function stopTarChild(child: ChildProcess): void {
+	stopProcess(
+		{ child },
+		{
+			from: 'terminate',
+			graceMs: TAR_STOP_GRACE_MS,
+			label: 'remote-fs-tar',
+		}
+	);
+}
+
+/**
+ * Stream a remote POSIX directory to `localDestDir` over a single SSH pipe
+ * (`tar -chf - .` on the remote -> safe in-process tar validator/extractor).
+ *
+ * Returns `{ success: false, fallback: true }` when `tar` is unavailable on the
+ * remote or fails (e.g., Windows/non-POSIX remote, broken symlink), allowing
+ * callers to fall back transparently to per-file downloads. Security and budget
+ * violations return `{ success: false, fallback: false }` and are never retried.
+ */
+export async function downloadDirTarRemote(
+	remoteDir: string,
+	localDestDir: string,
+	sshRemote: SshRemoteConfig,
+	options: TarStreamExtractOptions,
+	deps: TarTransferDeps = defaultTarTransferDeps
+): Promise<TarTransferResult> {
+	const sshPath = await deps.resolveSshPath();
+	const controlPath = await deps.resolveControlPath(sshRemote);
+	const sshArgs = withControlMasterArgs(deps.buildSshArgs(sshRemote), controlPath);
+	const escapedDir = shellEscapeRemotePath(remoteDir);
+	// Probe `tar` availability first (exit 127 if absent / Windows cmd.exe),
+	// dereference symlinks (-h) to match `find -L` + per-file copy semantics,
+	// and suppress macOS AppleDouble `._*` sidecar entries.
+	const remoteCommand =
+		`command -v tar >/dev/null 2>&1 || exit 127; ` +
+		`cd ${escapedDir} 2>/dev/null || exit 2; ` +
+		`COPYFILE_DISABLE=1 tar -chf - .`;
+	sshArgs.push(remoteCommand);
+
+	const limiter = getHostLimiter(sshRemote);
+	await limiter.acquire();
+
+	try {
+		const child = deps.spawn(sshPath, sshArgs, {
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+
+		let stderr = '';
+		let spawnError: Error | null = null;
+		let timedOut = false;
+
+		child.stderr?.setEncoding('utf8');
+		child.stderr?.on('data', (chunk: string) => {
+			if (stderr.length < 16384) stderr += chunk;
+		});
+
+		const exitPromise = new Promise<number | null>((resolve) => {
+			child.on('error', (err) => {
+				spawnError = err;
+				resolve(null);
+			});
+			child.on('close', (code) => {
+				resolve(code);
+			});
+		});
+
+		const timeoutMs = options.timeoutMs ?? DEFAULT_TAR_TRANSFER_TIMEOUT_MS;
+		const timer = setTimeout(() => {
+			timedOut = true;
+			if (!spawnError) {
+				stopTarChild(child);
+			}
+		}, timeoutMs);
+		timer.unref();
+
+		let extractResult: { fileCount: number; totalBytes: number; extractedFiles: string[] } | null =
+			null;
+		let extractError: unknown = null;
+		const extractState = { wroteAny: false };
+		try {
+			if (!child.stdout) {
+				throw new Error('SSH stdout pipe unavailable');
+			}
+			extractResult = await extractTarStreamSafely(
+				child.stdout,
+				localDestDir,
+				options,
+				extractState
+			);
+		} catch (err) {
+			extractError = err;
+			if (!spawnError) {
+				stopTarChild(child);
+			}
+		}
+
+		const exitCode = await exitPromise;
+		clearTimeout(timer);
+
+		if (extractError instanceof TarHardLinkUnsupportedError) {
+			return {
+				success: false,
+				fallback: true,
+				...(extractState.wroteAny ? { partialWrite: true } : {}),
+				error: extractError.message,
+			};
+		}
+
+		if (
+			extractError instanceof TarSecurityError ||
+			extractError instanceof TarBudgetError ||
+			extractError instanceof TarManifestMismatchError
+		) {
+			return {
+				success: false,
+				fallback: false,
+				...(extractState.wroteAny ? { partialWrite: true } : {}),
+				error: extractError.message,
+			};
+		}
+
+		if (spawnError) {
+			return {
+				success: false,
+				fallback: true,
+				error: (spawnError as Error).message,
+			};
+		}
+
+		if (timedOut) {
+			return {
+				success: false,
+				fallback: true,
+				...(extractState.wroteAny ? { partialWrite: true } : {}),
+				error: `Remote tar download timed out after ${timeoutMs}ms`,
+			};
+		}
+
+		noteSshExit(sshRemote, exitCode);
+
+		if (exitCode !== null && isSshConnectionFailure(exitCode)) {
+			return {
+				success: false,
+				fallback: false,
+				...(extractState.wroteAny ? { partialWrite: true } : {}),
+				error: describeSshUnreachable(sshRemote, stderr),
+			};
+		}
+
+		if (exitCode !== 0 || extractError || !extractResult) {
+			const msg =
+				stderr.trim() ||
+				(extractError instanceof Error ? extractError.message : undefined) ||
+				`Remote tar failed with exit code ${exitCode}`;
+			return {
+				success: false,
+				fallback: true,
+				...(extractState.wroteAny ? { partialWrite: true } : {}),
+				error: msg,
+			};
+		}
+
+		return {
+			success: true,
+			fileCount: extractResult.fileCount,
+			extractedFiles: extractResult.extractedFiles,
+		};
+	} finally {
+		limiter.release();
+	}
+}
+
+/**
+ * Stream a local directory to a remote POSIX directory over a single SSH pipe
+ * (`tar -chf - -C <localDir> .` | `ssh ... "tar -xf - -C <remoteDir>"`).
+ *
+ * Automatically signals `{ success: false, fallback: true }` when either local
+ * or remote `tar` is unavailable or exits non-zero (e.g., Windows remote), so
+ * callers can fall back seamlessly to the existing per-file upload path.
+ */
+export async function uploadDirTarRemote(
+	localDir: string,
+	remoteDir: string,
+	sshRemote: SshRemoteConfig,
+	deps: TarTransferDeps = defaultTarTransferDeps,
+	timeoutMs: number = DEFAULT_TAR_TRANSFER_TIMEOUT_MS
+): Promise<TarTransferResult> {
+	const sshPath = await deps.resolveSshPath();
+	const controlPath = await deps.resolveControlPath(sshRemote);
+	const sshArgs = withControlMasterArgs(deps.buildSshArgs(sshRemote), controlPath);
+	const escapedDir = shellEscapeRemotePath(remoteDir);
+	const remoteCommand =
+		`command -v tar >/dev/null 2>&1 || exit 127; ` +
+		`mkdir -p ${escapedDir} && tar -xf - -C ${escapedDir}`;
+	sshArgs.push(remoteCommand);
+
+	const limiter = getHostLimiter(sshRemote);
+	await limiter.acquire();
+
+	try {
+		const tarBin = deps.tarBinary ?? 'tar';
+		const tarProc = deps.spawn(tarBin, ['-chf', '-', '-C', localDir, '.'], {
+			stdio: ['ignore', 'pipe', 'pipe'],
+			env: { ...process.env, COPYFILE_DISABLE: '1' },
+		});
+		const sshProc = deps.spawn(sshPath, sshArgs, {
+			stdio: ['pipe', 'ignore', 'pipe'],
+		});
+
+		let tarStderr = '';
+		let sshStderr = '';
+		let tarSpawnError: Error | null = null;
+		let sshSpawnError: Error | null = null;
+		let timedOut = false;
+
+		tarProc.stderr?.setEncoding('utf8');
+		tarProc.stderr?.on('data', (chunk: string) => {
+			if (tarStderr.length < 16384) tarStderr += chunk;
+		});
+		sshProc.stderr?.setEncoding('utf8');
+		sshProc.stderr?.on('data', (chunk: string) => {
+			if (sshStderr.length < 16384) sshStderr += chunk;
+		});
+
+		// Ignore EPIPE when the remote ssh exits early (e.g., exit 127 when remote lacks tar).
+		sshProc.stdin?.on('error', () => {
+			if (!tarSpawnError) {
+				stopTarChild(tarProc);
+			}
+		});
+		tarProc.stdout?.on('error', () => {
+			if (!sshSpawnError) {
+				stopTarChild(sshProc);
+			}
+		});
+
+		if (tarProc.stdout && sshProc.stdin) {
+			tarProc.stdout.pipe(sshProc.stdin);
+		}
+
+		const tarExitPromise = new Promise<number | null>((resolve) => {
+			tarProc.on('error', (err) => {
+				tarSpawnError = err;
+				sshProc.stdin?.end();
+				if (!sshSpawnError) {
+					stopTarChild(sshProc);
+				}
+				resolve(null);
+			});
+			tarProc.on('close', (code) => {
+				if (code !== 0) {
+					sshProc.stdin?.end();
+				}
+				resolve(code);
+			});
+		});
+
+		const sshExitPromise = new Promise<number | null>((resolve) => {
+			sshProc.on('error', (err) => {
+				sshSpawnError = err;
+				if (!tarSpawnError) {
+					stopTarChild(tarProc);
+				}
+				resolve(null);
+			});
+			sshProc.on('close', (code) => {
+				if (code !== 0 && !tarSpawnError) {
+					stopTarChild(tarProc);
+				}
+				resolve(code);
+			});
+		});
+
+		const timer = setTimeout(() => {
+			timedOut = true;
+			if (!tarSpawnError) {
+				stopTarChild(tarProc);
+			}
+			if (!sshSpawnError) {
+				stopTarChild(sshProc);
+			}
+		}, timeoutMs);
+		timer.unref();
+
+		const [tarCode, sshCode] = await Promise.all([tarExitPromise, sshExitPromise]);
+		clearTimeout(timer);
+
+		if (timedOut) {
+			return {
+				success: false,
+				fallback: true,
+				error: `Remote tar upload timed out after ${timeoutMs}ms`,
+			};
+		}
+
+		const spawnErr = (tarSpawnError ?? sshSpawnError) as Error | null;
+		if (spawnErr) {
+			return {
+				success: false,
+				fallback: true,
+				error: spawnErr.message,
+			};
+		}
+
+		noteSshExit(sshRemote, sshCode);
+
+		if (sshCode !== null && isSshConnectionFailure(sshCode)) {
+			return {
+				success: false,
+				fallback: false,
+				error: describeSshUnreachable(sshRemote, sshStderr),
+			};
+		}
+
+		if (tarCode !== 0 || sshCode !== 0) {
+			return {
+				success: false,
+				fallback: true,
+				error:
+					sshStderr.trim() ||
+					tarStderr.trim() ||
+					`Streaming tar upload failed (tar=${tarCode}, ssh=${sshCode})`,
+			};
+		}
+
+		invalidateGitignoreCache(sshRemote.id, remoteDir);
+		return { success: true };
+	} finally {
+		limiter.release();
+	}
 }

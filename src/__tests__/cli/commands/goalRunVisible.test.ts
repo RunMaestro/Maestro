@@ -15,6 +15,11 @@ import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest'
 vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 	// The saved sources `--model-source` is checked against.
+	readSessions: vi.fn(() => []),
+	readSettingValue: vi.fn(),
+	readSshRemotes: vi.fn(() => []),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
 	readLocalModelEndpoints: vi.fn(() => [
 		{
 			id: 'ep-ollama',
@@ -24,9 +29,6 @@ vi.mock('../../../cli/services/storage', () => ({
 			enabled: true,
 		},
 	]),
-	readSessions: vi.fn(() => []),
-	readSettingValue: vi.fn(),
-	readSshRemotes: vi.fn(() => []),
 }));
 
 vi.mock('../../../cli/services/agent-busy', () => ({

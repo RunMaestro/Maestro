@@ -67,6 +67,16 @@ export function createWindowsApi() {
 			ipcRenderer.invoke('windows:moveSession', sessionId, fromWindowId, toWindowId),
 
 		/**
+		 * Atomically move multiple agents into one destination window in a single
+		 * IPC round-trip and registry broadcast.
+		 */
+		moveSessions: (
+			moves: Array<{ sessionId: string; fromWindowId: string }>,
+			toWindowId: string
+		): Promise<{ moved: boolean; movedIds: string[]; error?: string }> =>
+			ipcRenderer.invoke('windows:moveSessions', moves, toWindowId),
+
+		/**
 		 * Bring a window to the foreground.
 		 * @param windowId - ID of the window to focus
 		 */

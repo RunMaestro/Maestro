@@ -18,6 +18,7 @@ const storage = vi.hoisted(() => ({
 	readSshRemotes: vi.fn(() => []),
 }));
 vi.mock('../../../cli/services/storage', () => storage);
+vi.mock('../../../cli/services/local-model-settings', () => storage);
 
 const bridge = vi.hoisted(() => ({ sendCommand: vi.fn(), connectError: null as Error | null }));
 vi.mock('../../../cli/services/maestro-client', () => ({

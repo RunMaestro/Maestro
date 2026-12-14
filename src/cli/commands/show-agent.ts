@@ -13,15 +13,14 @@ import type { HistoryEntry, SessionInfo } from '../../shared/types';
 import { agentGroupLookup } from '../../shared/groupHierarchy';
 import {
 	getSessionById,
-	readHarnessTierDefaults,
 	readHistory,
 	readGroups,
 	readAgentConfigValue,
-	readLocalModelEndpoints,
 	readPrimaryAgentId,
 	readSessions,
 	readSettingValue,
 } from '../services/storage';
+import { readHarnessTierDefaults, readLocalModelEndpoints } from '../services/local-model-settings';
 import {
 	isSecretEnvKey,
 	maskEnvValue,

@@ -1,10 +1,26 @@
+import { readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { CONDUCTOR_BADGES } from '../../../renderer/constants/conductorBadges';
 import {
 	getConductorPortraitSrc,
 	indexConductorPortraits,
 } from '../../../renderer/utils/conductorPortraits';
 
+const PORTRAIT_DIR = join(__dirname, '../../../renderer/assets/conductors');
+
 describe('conductor portraits', () => {
+	it('ships one painting per badge, named by its id, and nothing else', () => {
+		const painted = readdirSync(PORTRAIT_DIR)
+			.filter((name) => name.endsWith('.webp'))
+			.map((name) => name.slice(0, -'.webp'.length))
+			.sort();
+		const badgeIds = CONDUCTOR_BADGES.map((badge) => badge.id).sort();
+
+		// A new badge needs its painting here, and a renamed badge needs its file renamed.
+		expect(painted).toEqual(badgeIds);
+	});
+
 	it('keys each bundled file by the badge id in its name', () => {
 		const portraits = indexConductorPortraits({
 			'../assets/conductors/apprentice-conductor.webp': '/assets/apprentice-abc.webp',
@@ -19,7 +35,7 @@ describe('conductor portraits', () => {
 		);
 	});
 
-	it('resolves a level with no painting yet to null, so its surfaces fall back', () => {
+	it('resolves a level with no painting to null, so its surfaces fall back', () => {
 		const portraits = indexConductorPortraits({
 			'../assets/conductors/apprentice-conductor.webp': '/assets/apprentice-abc.webp',
 		});

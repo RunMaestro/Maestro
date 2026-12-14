@@ -14,6 +14,7 @@ import { TabChipShell } from './TabChipShell';
 import { WizardIndicator } from '../SessionList/WizardIndicator';
 import { TabVoiceIndicator } from './TabVoiceIndicator';
 import { useTabHasActiveOutage } from '../../stores/retryStore';
+import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { openPromptLinks, promptLinksAvailable } from '../../services/promptLinks';
 import { normalizeComposerCommandMode } from '../../utils/shellCommandInput';
@@ -163,9 +164,18 @@ export const AITab = memo(function AITab({
 		// - Tabs with sessions or logs: always show (for session/context actions)
 		// - Tabs without sessions or logs: show only when a reorder action is
 		//   available (not the sole tab)
-		if (!tab.agentSessionId && !tab.logs?.length && isFirstTab && isLastTab) return false;
+		// Read live logs from sessionStore (with prop fallback for standalone tests)
+		// because TabBar receives chrome-filtered snapshots that skip log-only updates.
+		const liveLogs = sessionId
+			? useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === sessionId)
+					?.aiTabs?.find((t) => t.id === tabId)?.logs
+			: undefined;
+		const effectiveLogs = liveLogs ?? tab.logs;
+		if (!tab.agentSessionId && !effectiveLogs?.length && isFirstTab && isLastTab) return false;
 		return true;
-	}, [tab.agentSessionId, tab.logs?.length, isFirstTab, isLastTab]);
+	}, [sessionId, tabId, tab.agentSessionId, tab.logs, isFirstTab, isLastTab]);
 
 	const handleCopySessionId = useCallback(() => {
 		if (!tab.agentSessionId) return;

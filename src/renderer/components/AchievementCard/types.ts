@@ -28,8 +28,16 @@ export type BadgeEscapeHandler = () => boolean;
 
 export type BadgeEscapeHandlerRegistrar = (handler: BadgeEscapeHandler | null) => void;
 
+/**
+ * `standard` follows the theme throughout. `theatre` is About Maestro's look:
+ * a gilt hairline card with a velvet glow, the portrait in a gold ring, and
+ * the level pips as marquee bulbs. Behaviour is the same in both.
+ */
+export type AchievementCardVariant = 'standard' | 'theatre';
+
 export interface AchievementCardShellProps extends AchievementCardProps {
 	onEscapeWithBadgeOpen?: BadgeEscapeHandlerRegistrar;
+	variant?: AchievementCardVariant;
 }
 
 export interface AchievementCardViewModel {

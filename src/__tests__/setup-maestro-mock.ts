@@ -1135,6 +1135,14 @@ export function createMockMaestro() {
 			checkCli: vi.fn().mockResolvedValue({ available: false }),
 			validateApiKey: vi.fn().mockResolvedValue({ valid: false }),
 		},
+		curtains: {
+			getState: vi.fn().mockResolvedValue({ closed: false, changedAt: null }),
+			setClosed: vi
+				.fn()
+				.mockImplementation(async (closed: boolean) => ({ closed, changedAt: Date.now() })),
+			toggle: vi.fn().mockResolvedValue({ closed: true, changedAt: 0 }),
+			onChanged: vi.fn().mockReturnValue(() => {}),
+		},
 		cue: {
 			getSettings: vi.fn().mockResolvedValue({
 				timeout_minutes: 30,

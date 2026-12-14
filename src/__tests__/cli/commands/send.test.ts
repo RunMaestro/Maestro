@@ -71,9 +71,11 @@ vi.mock('../../../cli/services/storage', () => ({
 	resolveAgentId: vi.fn(),
 	getSessionById: vi.fn(),
 	addHistoryEntry: vi.fn(),
-	readHarnessTierDefaults: vi.fn(() => ({})),
 	readStoredAiTabs: vi.fn(() => []),
 	readSettings: vi.fn(() => ({})),
+}));
+vi.mock('../../../cli/services/local-model-settings', () => ({
+	readHarnessTierDefaults: vi.fn(() => ({})),
 }));
 
 // Mock the desktop tab list `--session` is checked against
@@ -113,10 +115,10 @@ import {
 	resolveAgentId,
 	getSessionById,
 	addHistoryEntry,
-	readHarnessTierDefaults,
 	readStoredAiTabs,
 	readSettings,
 } from '../../../cli/services/storage';
+import { readHarnessTierDefaults } from '../../../cli/services/local-model-settings';
 import { autoTurnReport } from '../../../shared/autoTurn';
 import { listDesktopTabs } from '../../../cli/services/session-command';
 import type { DesktopTabEntry } from '../../../shared/desktopTabs';
