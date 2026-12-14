@@ -154,6 +154,22 @@ export function countMarkdownTasks(content: string): MarkdownTaskCounts {
 }
 
 const UNCHECKED_TASK_PARTS = /^(\s*[-*+]\s*)\[\s*\](\s*)(.+)$/;
+
+/**
+ * The text of every unchecked task, in document order, fenced code skipped:
+ * `- [ ] Publish the changelog` gives `Publish the changelog`. Matches exactly
+ * the lines `countMarkdownTasks()` counts as unchecked.
+ */
+export function listUncheckedTaskTexts(content: string): string[] {
+	const texts: string[] = [];
+	forEachMarkdownLine(content, (line) => {
+		if (CHECKED_TASK_COUNT_REGEX.test(line) || !UNCHECKED_TASK_REGEX.test(line)) return;
+		const text = UNCHECKED_TASK_PARTS.exec(line)?.[3]?.trim();
+		if (text) texts.push(text);
+	});
+	return texts;
+}
+
 // Same markers as CHECKED_TASK_COUNT_REGEX above (x, X, U+2713, U+2714).
 const CHECKED_TASK_PARTS = /^(\s*[-*+]\s*)\[[xX\u2713\u2714]\](\s*)(.*)$/;
 

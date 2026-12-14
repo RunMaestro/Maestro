@@ -33,6 +33,7 @@ import { CUE_MODAL_TABS, type CueSurfaceTabId } from './uiSurfaces';
  *                        over. `publishId` names the snapshot the publish kept
  *                        (`renderer/services/groupDefaultsPublish.ts`).
  *   open-surface  - open an in-app surface (e.g. Cue modal on a specific tab / escalation)
+ *   open-autorun-programme - open a finished Auto Run's printed programme (History entry id)
  */
 export type ToastClickAction =
 	| { kind: 'review-translation'; sessionId: string; tabId: string; provider: ToolType }
@@ -61,7 +62,8 @@ export type ToastClickAction =
 	  }
 	| { kind: 'open-url'; url: string }
 	| { kind: 'undo-group-publish'; publishId: string }
-	| { kind: 'open-surface'; surface: 'cue'; tab?: CueSurfaceTabId; escalationId?: string };
+	| { kind: 'open-surface'; surface: 'cue'; tab?: CueSurfaceTabId; escalationId?: string }
+	| { kind: 'open-autorun-programme'; sessionId: string; entryId: string };
 
 /** Every valid `kind`, for validation messages and CLI help. */
 export const TOAST_CLICK_ACTION_KINDS = [
@@ -73,6 +75,7 @@ export const TOAST_CLICK_ACTION_KINDS = [
 	'open-url',
 	'undo-group-publish',
 	'open-surface',
+	'open-autorun-programme',
 ] as const;
 
 const VALID_CUE_TABS = new Set<string>(CUE_MODAL_TABS.map((t) => t.id));
@@ -176,6 +179,16 @@ export function parseToastClickAction(raw: unknown): {
 					escalationId: str(obj, 'escalationId'),
 				},
 			};
+		}
+		case 'open-autorun-programme': {
+			const sessionId = str(obj, 'sessionId');
+			const entryId = str(obj, 'entryId');
+			if (!sessionId || !entryId) {
+				return {
+					error: "clickAction kind 'open-autorun-programme' requires sessionId and entryId",
+				};
+			}
+			return { action: { kind, sessionId, entryId } };
 		}
 		default:
 			return {

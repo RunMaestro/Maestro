@@ -352,6 +352,9 @@ export const MODAL_PRIORITIES = {
 	 * so it yields to deliberately opened higher-priority surfaces. */
 	DID_YOU_KNOW: 625,
 
+	/** Auto Run programme: opened deliberately, from a notice, History, or the palette. */
+	AUTO_RUN_PROGRAMME: 627,
+
 	/** Leaderboard registration modal */
 	LEADERBOARD_REGISTRATION: 620,
 

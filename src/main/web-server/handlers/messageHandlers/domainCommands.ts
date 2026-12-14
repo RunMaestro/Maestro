@@ -8,6 +8,7 @@
 
 import { parseAccountCommandRequest } from '../../../../shared/agentAccountCommands';
 import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringCommands';
+import { parseProgrammeCommandRequest } from '../../../../shared/autoRunProgrammeCommands';
 import { parseClosedTabCommandRequest } from '../../../../shared/closedTabCommands';
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
 import { parseMessagePinCommandRequest } from '../../../../shared/messagePinCommands';
@@ -100,6 +101,17 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received auto_run_steering_command: action=${request.action}, session=${request.sessionId}`,
+	}),
+
+	auto_run_programme_command: createDomainCommandHandler({
+		resultType: 'auto_run_programme_command_result',
+		parse: parseProgrammeCommandRequest,
+		callbackKey: 'autoRunProgrammeCommand',
+		notConfiguredError: 'Auto Run programmes are not configured',
+		errorLabel: 'Programme',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received auto_run_programme_command: action=${request.action}, session=${request.sessionId}`,
 	}),
 
 	diff_review_command: createDomainCommandHandler({

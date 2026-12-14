@@ -33,6 +33,7 @@ import type {
 	MessageDeleteCallback,
 	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
+	AutoRunProgrammeCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
 	ThroughputGaugeCommandCallback,
@@ -198,6 +199,7 @@ export interface WebServerCallbacks {
 	deleteMessage: MessageDeleteCallback | null;
 	accountCommand: AccountCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
+	autoRunProgrammeCommand: AutoRunProgrammeCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
 	throughputGaugeCommand: ThroughputGaugeCommandCallback | null;
@@ -433,6 +435,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	messagePinCommand: () => notConfigured('Message pins are not configured'),
 	deleteMessage: () => notConfigured('Deleting messages is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
+	autoRunProgrammeCommand: () => notConfigured('Auto Run programmes are not configured'),
 	diffReviewCommand: () => notConfigured('Diff review is not configured'),
 	windowCommand: () => notConfigured('Window commands are not configured'),
 	throughputGaugeCommand: () => notConfigured('Throughput Gauge commands are not configured'),

@@ -25,6 +25,7 @@ import type { DelegationGraphScope } from '../../shared/delegationGraph';
 import type { LogSourceId } from '../../shared/logSources';
 import { logger } from '../utils/logger';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
+import type { AutoRunProgramme } from '../../shared/autoRunProgramme';
 
 // ============================================================================
 // Prompt Composer full-screen preference (persisted)
@@ -65,6 +66,11 @@ export interface FirstRunCelebrationData {
 /** Did You Know modal data */
 export interface DidYouKnowData {
 	startTipId?: string;
+}
+
+/** Auto Run programme modal data: the programme, already built from its History entry. */
+export interface AutoRunProgrammeData {
+	programme: AutoRunProgramme;
 }
 
 /** Lightbox modal data */
@@ -549,6 +555,8 @@ export type ModalId =
 	| 'tour'
 	// Did You Know
 	| 'didYouKnow'
+	// Auto Run programme
+	| 'autoRunProgramme'
 	// Debug & Dev
 	| 'debugPackage'
 	| 'debugApplicationStats'
@@ -742,6 +750,7 @@ export interface ModalDataMap {
 	branchSwitcher: BranchSwitcherModalData;
 	tour: TourModalData;
 	didYouKnow: DidYouKnowData;
+	autoRunProgramme: AutoRunProgrammeData;
 	standingOvation: StandingOvationData;
 	firstRunCelebration: FirstRunCelebrationData;
 	keyboardMastery: KeyboardMasteryData;

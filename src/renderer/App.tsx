@@ -173,7 +173,7 @@ import {
 	selectActiveGroupChatStagedImages,
 } from './stores/groupChatStore';
 import { useBatchStore } from './stores/batchStore';
-import { registerBatchResumer } from './services/batchResumer';
+import { registerAutoRunLauncher, registerBatchResumer } from './services/batchResumer';
 import { registerMaestroBuiltinCommandHandlers } from './services/maestroBuiltinCommands';
 import {
 	registerBatchedOutputFlush,
@@ -1800,6 +1800,13 @@ function MaestroConsoleInner() {
 		registerBatchResumer(resumeAutoRunAfterError);
 		return () => registerBatchResumer(null);
 	}, [resumeAutoRunAfterError]);
+
+	// The programme's "Finish the last task" starts a run through the same launch.
+	// Every window registers its own: the click happens in whichever window shows it.
+	useEffect(() => {
+		registerAutoRunLauncher(startBatchRun);
+		return () => registerAutoRunLauncher(null);
+	}, [startBatchRun]);
 
 	// One dialog per unreachable SSH remote (SshUnreachableModal reads the store).
 	useSshReachability();

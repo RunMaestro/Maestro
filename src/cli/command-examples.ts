@@ -310,6 +310,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'reset-auto-run-tasks': ['maestro-cli reset-auto-run-tasks phase-01.md --agent <agent-id>'],
 	'auto-run-status': ['maestro-cli auto-run-status --agent <agent-id> --json'],
 	'auto-run-folder': ['maestro-cli auto-run-folder ~/playbooks --agent <agent-id>'],
+	'autorun programme': [
+		'maestro-cli autorun programme --agent <agent-id> --json',
+		'maestro-cli autorun programme <run-id> --output ~/Desktop/programme.png',
+	],
 
 	// Playbook Exchange
 	'marketplace list': ['maestro-cli marketplace list --category testing --search "e2e"'],

@@ -469,6 +469,28 @@ describe('QuickActions command builders', () => {
 		).toEqual(['searchAgents', 'searchMessages', 'searchFiles', 'searchHistory']);
 	});
 
+	it('offers Show last Auto Run programme only with Auto Run on, and runs it on select', () => {
+		const onOpenAutoRunProgramme = vi.fn();
+		const base = {
+			setRightPanelOpen: vi.fn(),
+			setActiveRightTab: vi.fn(),
+			setQuickActionOpen: close,
+			onOpenAutoRunProgramme,
+			shortcuts: { autoRunProgramme: { id: 'autoRunProgramme', label: 'x', keys: [] } },
+		};
+		expect(
+			buildRightPanelCommands({ ...base, autoRunDisabled: true }).map((a) => a.id)
+		).not.toContain('autoRunProgramme');
+
+		const command = buildRightPanelCommands({ ...base, autoRunDisabled: false }).find(
+			(a) => a.id === 'autoRunProgramme'
+		);
+		expect(command?.label).toBe('Show last Auto Run programme');
+		command?.action();
+		expect(onOpenAutoRunProgramme).toHaveBeenCalledTimes(1);
+		expect(close).toHaveBeenCalledWith(false);
+	});
+
 	it('offers Reopen Closed Tab only while closed-tab history exists', () => {
 		const close = vi.fn();
 		const activeTabInfo = {

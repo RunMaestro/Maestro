@@ -1710,6 +1710,20 @@ Point an agent at a different Auto Run folder (relative paths resolve against th
 maestro-cli auto-run-folder ~/playbooks --agent <agent-id>
 ```
 
+## `maestro-cli autorun`
+
+Read finished Auto Runs
+
+## `maestro-cli autorun programme [run]`
+
+Show a finished Auto Run as a theatre programme (the newest run when no id is given)
+
+| Option               | Description                                                                         | Default |
+| -------------------- | ----------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`   | Only runs of this agent (default: every agent)                                      | -       |
+| `-o, --output <png>` | Also draw the programme image and write it to this PNG path (needs Maestro running) | -       |
+| `--json`             | Output the programme as JSON                                                        | -       |
+
 ## `maestro-cli steer-auto-run`
 
 Course-correct a running Auto Run without stopping it
