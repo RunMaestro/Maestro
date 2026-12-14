@@ -439,33 +439,39 @@ describe('VoiceProvidersPanel', () => {
 		expect(window.maestro.settings.set).not.toHaveBeenCalled();
 	});
 
-	it('names each ready slot in the preset summary', async () => {
+	it('shows one named pill per slot in the preset summary, with the reason for an unready one', async () => {
 		vi.mocked(window.maestro.settings.get).mockResolvedValue({});
 		vi.mocked(voice().models.readiness).mockResolvedValue({
-			canStartSession: true,
-			canRunHandsFree: true,
-			slots: (['microphone', 'stt', 'tts', 'brain', 'wake-word'] as const).map((slot) => ({
-				slot,
-				providerId: 'any',
-				satisfied: true,
-			})),
+			canStartSession: false,
+			canRunHandsFree: false,
+			slots: (['microphone', 'stt', 'tts', 'brain', 'wake-word'] as const).map((slot) =>
+				slot === 'wake-word'
+					? {
+							slot,
+							providerId: 'any',
+							satisfied: false,
+							reason: 'model-not-installed' as const,
+							detail: 'Wake word: the wake model is not installed.',
+						}
+					: { slot, providerId: 'any', satisfied: true }
+			),
 			blocking: [],
 		});
 
 		render(<VoiceProvidersPanel theme={mockTheme} enabled />);
-		await screen.findByText('Everything runs on this Mac');
+		const summary = within(await screen.findByTestId('voice-slot-readiness'));
 
 		// A bare "Ready." per slot is five identical lines that say nothing about
 		// which slot each one is.
-		for (const label of [
-			'Microphone',
-			'Speech-to-Text',
-			'Text-to-Speech',
-			'Conductor Brain',
-			'Wake word',
-		]) {
-			expect(await screen.findByText(`${label}:`)).toBeInTheDocument();
-		}
+		expect(summary.queryByText('Ready.')).not.toBeInTheDocument();
+		const pills = Object.fromEntries(
+			['Microphone', 'Speech-to-Text', 'Text-to-Speech', 'Conductor Brain', 'Wake word'].map(
+				(label) => [label, summary.getByText(label).closest('[data-ready]')!]
+			)
+		);
+		expect(pills['Microphone']).toHaveAttribute('data-ready', 'true');
+		expect(pills['Wake word']).toHaveAttribute('data-ready', 'false');
+		expect(summary.getByText('Wake word: the wake model is not installed.')).toBeInTheDocument();
 	});
 
 	it('keeps a legacy mixed configuration editable without rewriting it', async () => {

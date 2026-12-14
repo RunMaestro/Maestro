@@ -26,7 +26,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { KeyRound, Radio, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Check, KeyRound, Radio, ShieldCheck } from 'lucide-react';
 
 import {
 	VOICE_CREDENTIALS,
@@ -218,15 +218,11 @@ export function VoiceProvidersPanel({
 							to use Kokoro, VoiceStudio, or another provider.
 						</p>
 					</div>
-					{models.readiness?.slots.map((slot) => (
-						<SlotStatus
-							key={slot.slot}
-							theme={theme}
-							readiness={slot}
-							named
-							onDownload={(modelId) => void models.download(modelId)}
-						/>
-					))}
+					<SlotReadinessSummary
+						theme={theme}
+						slots={models.readiness?.slots}
+						onDownload={(modelId) => void models.download(modelId)}
+					/>
 				</SectionCard>
 			)}
 
@@ -299,15 +295,11 @@ export function VoiceProvidersPanel({
 							is sent to OpenAI. Choose Custom to use ElevenLabs or a local voice.
 						</p>
 					</div>
-					{models.readiness?.slots.map((slot) => (
-						<SlotStatus
-							key={slot.slot}
-							theme={theme}
-							readiness={slot}
-							named
-							onDownload={(modelId) => void models.download(modelId)}
-						/>
-					))}
+					<SlotReadinessSummary
+						theme={theme}
+						slots={models.readiness?.slots}
+						onDownload={(modelId) => void models.download(modelId)}
+					/>
 					<CredentialSection
 						theme={theme}
 						service="openai"
@@ -465,20 +457,14 @@ function SlotSelector({
  * The gate already carries a sentence naming the missing piece and a suggested
  * action for every unsatisfied reason, so this renders those rather than writing
  * its own: a second wording would be a second thing to keep true.
- *
- * `named` is for a list of verdicts with no slot heading beside each one (the
- * On this Mac and Realtime summaries): a ready slot then reads "Microphone:
- * Ready." the way the gate already words an unready one ("Microphone: ...").
  */
 function SlotStatus({
 	theme,
 	readiness,
-	named = false,
 	onDownload,
 }: {
 	theme: Theme;
 	readiness?: VoiceSlotReadiness;
-	named?: boolean;
 	onDownload: (modelId: string) => void;
 }) {
 	if (!readiness) return null;
@@ -486,11 +472,6 @@ function SlotStatus({
 	if (readiness.satisfied) {
 		return (
 			<div className="text-xs" style={{ color: theme.colors.success }}>
-				{named && (
-					<span style={{ color: theme.colors.textMain }}>
-						{VOICE_SLOT_LABELS[readiness.slot]}:{' '}
-					</span>
-				)}
 				Ready.
 			</div>
 		);
@@ -510,6 +491,53 @@ function SlotStatus({
 					Download the model
 				</button>
 			)}
+		</div>
+	);
+}
+
+/**
+ * Every slot's verdict at a glance, for a preset with no per-slot heading (On
+ * this Mac, OpenAI Realtime): one pill per slot, green when ready and amber
+ * when not, then the gate's explanation and recovery for each slot that is not
+ * ready. Five bare "Ready." lines said nothing about which slot was which.
+ */
+function SlotReadinessSummary({
+	theme,
+	slots,
+	onDownload,
+}: {
+	theme: Theme;
+	slots?: readonly VoiceSlotReadiness[];
+	onDownload: (modelId: string) => void;
+}) {
+	if (!slots || slots.length === 0) return null;
+	const unready = slots.filter((slot) => !slot.satisfied);
+
+	return (
+		<div className="space-y-2" data-testid="voice-slot-readiness">
+			<div className="flex flex-wrap gap-1.5">
+				{slots.map((slot) => {
+					const label = VOICE_SLOT_LABELS[slot.slot];
+					const color = slot.satisfied ? theme.colors.success : theme.colors.warning;
+					const Icon = slot.satisfied ? Check : AlertTriangle;
+					return (
+						<span
+							key={slot.slot}
+							className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs"
+							style={{ borderColor: color, backgroundColor: `${color}1a`, color }}
+							title={slot.satisfied ? `${label}: ready` : slot.detail}
+							data-ready={slot.satisfied}
+						>
+							<Icon size={12} aria-hidden />
+							<span style={{ color: theme.colors.textMain }}>{label}</span>
+							<span className="sr-only">{slot.satisfied ? 'ready' : 'not ready'}</span>
+						</span>
+					);
+				})}
+			</div>
+			{unready.map((slot) => (
+				<SlotStatus key={slot.slot} theme={theme} readiness={slot} onDownload={onDownload} />
+			))}
 		</div>
 	);
 }

@@ -56,10 +56,12 @@ export const MODEL_MAP_ROLE_LABELS: Readonly<Record<ModelMapRole, string>> = Obj
 	housekeeping: 'Housekeeping model',
 });
 
-/** One sentence per slot: what it is for. */
+/** Per slot: what it does, and what kind of model to pick for it. */
 export const MODEL_MAP_ROLE_DESCRIPTIONS: Readonly<Record<ModelMapRole, string>> = Object.freeze({
-	agent: 'For writing a person reads closely, such as summaries and pull request drafts.',
-	housekeeping: 'For quick background jobs, such as tab names and shell commands.',
+	agent:
+		'Writes longer text that you read, such as a pull request description. Pick a capable model; quality matters more than speed.',
+	housekeeping:
+		'Does small jobs in the background, such as naming a tab. Pick a fast, cheap model; speed matters more than quality.',
 });
 
 /**

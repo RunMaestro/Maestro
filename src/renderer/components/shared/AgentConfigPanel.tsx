@@ -53,7 +53,8 @@ import {
 } from '../../../shared/autoTurn';
 import type { TierTargetAgent } from '../../../shared/modelTiers';
 import type { ToolType } from '../../../shared/types';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { elevatedSurfaceStyle, getElevatedSurfaceColors } from '../../utils/elevatedSurface';
+import { blendColors } from '../../../shared/colorContrast';
 import { getAgentDisplayName, getPermissionModeTooltip } from '../../../shared/agentMetadata';
 import { formatCountNoun } from '../../../shared/formatters';
 import { isModelConfigOption } from '../AgentSettings/agentSettingsTabs';
@@ -251,13 +252,32 @@ function ModelTextInput({
 		setFilterText('');
 		setIsFiltering(false);
 	};
-	const groupHeader = (label: string) => (
+	// While sources are listed the list is grouped: each group opens on a band
+	// that sticks to the top while its rows scroll, and the groups alternate
+	// their fill, so the eye sees where one source ends and the next begins.
+	const surface = getElevatedSurfaceColors(theme.colors).background;
+	const bandFill = blendColors(surface, theme.colors.accent, 0.24);
+	const altGroupFill = blendColors(surface, theme.colors.textMain, 0.05);
+	const grouped = sourceGroups.length > 0;
+	const groupHeader = (label: string, count: number) => (
 		<div
 			key={`header-${label}`}
-			className="px-3 pt-2 pb-1 text-2xs font-bold uppercase tracking-wide"
-			style={{ color: theme.colors.textDim }}
+			className="sticky top-0 z-10 flex items-center justify-between gap-2 px-3 py-1.5 text-xs font-bold uppercase tracking-wide border-y"
+			style={{
+				color: theme.colors.accent,
+				backgroundColor: bandFill,
+				borderColor: blendColors(surface, theme.colors.accent, 0.45),
+				boxShadow: `inset 3px 0 0 ${theme.colors.accent}`,
+			}}
+			data-testid="model-source-group-header"
 		>
-			{label}
+			<span className="truncate">{label}</span>
+			<span
+				className="font-normal normal-case tracking-normal"
+				style={{ color: theme.colors.textDim }}
+			>
+				{formatCountNoun(count, 'model')}
+			</span>
 		</div>
 	);
 
@@ -361,15 +381,18 @@ function ModelTextInput({
 						showDropdown &&
 						(filteredOptions.length > 0 || filteredSourceGroups.length > 0) && (
 							<div
-								className="absolute z-50 left-0 right-0 top-full mt-1 max-h-48 overflow-y-auto rounded"
+								className="absolute z-50 left-0 right-0 top-full mt-1 overflow-y-auto rounded"
 								style={{
 									...elevatedSurfaceStyle(theme),
+									// A grouped list (provider plus sources) gets room for several
+									// groups; a plain provider list keeps the short menu.
+									maxHeight: grouped ? 'min(28rem, 60vh)' : '12rem',
 								}}
 							>
 								{filteredSourceGroups.length > 0 &&
 									filteredOptions.length > 0 &&
 									providerLabel &&
-									groupHeader(providerLabel)}
+									groupHeader(providerLabel, filteredOptions.length)}
 								{filteredOptions.map((model) => (
 									<button
 										key={model}
@@ -399,9 +422,14 @@ function ModelTextInput({
 										)}
 									</button>
 								))}
-								{filteredSourceGroups.map((group) => (
-									<div key={group.label} data-testid="model-source-group">
-										{groupHeader(group.label)}
+								{filteredSourceGroups.map((group, index) => (
+									<div
+										key={group.label}
+										data-testid="model-source-group"
+										// The provider's rows are group 0, so the first source is tinted.
+										style={{ backgroundColor: index % 2 === 0 ? altGroupFill : undefined }}
+									>
+										{groupHeader(group.label, group.options.length)}
 										{group.options.map((choice) => {
 											const chosen = selectedSource?.spec === choice.value;
 											return (

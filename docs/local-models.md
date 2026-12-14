@@ -280,8 +280,8 @@ maestro-cli models status <task-id>               # would it run; exits 0 only w
 
 The **Model Map** card at the top of **Models -> System Two** holds the two models the tasks can point at:
 
-- **Agent model**: for writing a person reads closely, such as summaries and pull request drafts.
-- **Housekeeping model**: for quick background jobs, such as tab names and shell commands.
+- **Agent model**: writes longer text that you read, such as context summaries and pull request descriptions. Pick a capable model; quality matters more than speed.
+- **Housekeeping model**: does small jobs in the background, such as naming tabs and turning a request into a shell command. Pick a fast, cheap model; speed matters more than quality.
 
 A task set to **Agent model** or **Housekeeping model** follows that slot, so changing a slot moves every task that uses it. Any task can also pick a model of its own instead. Under each slot, **Used by** lists the tasks that follow it.
 
