@@ -26,6 +26,8 @@ export interface ProjectedTab {
 	thinkingStartTime?: number;
 	/** A desktop host's own retry holds the tab's failed turn (`AITabRecord.retryPending`). */
 	retryPending?: boolean;
+	/** Entry ids a delete removed from the tab (`AITabRecord.deletedEntryIds`). */
+	deletedEntryIds?: string[];
 	hasUnread?: boolean;
 	usageStats?: unknown;
 	createdAt?: number;
@@ -79,6 +81,7 @@ const TAB_FIELDS: ReadonlyArray<keyof ProjectedTab> = [
 	'state',
 	'thinkingStartTime',
 	'retryPending',
+	'deletedEntryIds',
 	'hasUnread',
 	'usageStats',
 	'createdAt',

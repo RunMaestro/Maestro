@@ -41,10 +41,15 @@ import {
 	STRUCTURED_OUTPUT_UNPARSED_MESSAGE,
 	type DirectorNotesNarrative,
 } from '../../../shared/directorNotesNarrative';
-
-type SynopsisStats = NonNullable<
-	Awaited<ReturnType<typeof window.maestro.directorNotes.generateSynopsis>>['stats']
->;
+import type { SynopsisStats } from '../../../shared/directorNotesTypes';
+import {
+	_resetSynopsisCacheForTesting,
+	getActiveSynopsisGeneration,
+	getCachedSynopsis,
+	hasCachedSynopsis,
+	setActiveSynopsisGeneration,
+	setCachedSynopsis,
+} from './synopsisCache';
 
 interface AIOverviewTabProps {
 	theme: Theme;
@@ -88,33 +93,8 @@ function loadViewMode(persistedDefault: ViewMode): ViewMode {
  */
 const MARKDOWN_SLUG_PLUGINS = [rehypeSlug];
 
-// Module-level cache so synopsis survives tab switches (unmount/remount)
-let cachedSynopsis: {
-	content: string;
-	generatedAt: number;
-	lookbackDays: number;
-	stats?: SynopsisStats;
-	narrative?: DirectorNotesNarrative | null;
-	narrativeError?: string | null;
-	narrativeRecovery?: string | null;
-} | null = null;
-
-// Exported for testing only - allows resetting the module-level cache between test runs
-export function _resetCacheForTesting() {
-	cachedSynopsis = null;
-	activeGenerationPromise = null;
-}
-
-// Check whether a cached synopsis exists (any lookback window)
-export function hasCachedSynopsis(): boolean {
-	return cachedSynopsis !== null;
-}
-
-// Module-level: tracks the in-flight synopsis IPC promise.
-// Prevents duplicate generation when the modal is closed and reopened
-// while a generation is still running in the main process.
-type SynopsisResult = Awaited<ReturnType<typeof window.maestro.directorNotes.generateSynopsis>>;
-let activeGenerationPromise: Promise<SynopsisResult> | null = null;
+// Re-export cache helpers for backwards compatibility with tests/consumers.
+export { _resetSynopsisCacheForTesting as _resetCacheForTesting, hasCachedSynopsis };
 
 /**
  * Fire a toast when synopsis completes while the modal is closed. Skipped when
@@ -141,29 +121,28 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 	const { directorNotesSettings, bionifyReadingMode, shortcuts } = useSettings();
 	// Agent -> group mapping used to bucket the narrative bullets.
 	const groupLookup = useNarrativeGroupLookup();
+	const initialCached = getCachedSynopsis();
 	const [lookbackDays, setLookbackDays] = useState(directorNotesSettings.defaultLookbackDays);
-	const [synopsis, setSynopsis] = useState<string>(cachedSynopsis?.content ?? '');
+	const [synopsis, setSynopsis] = useState<string>(initialCached?.content ?? '');
 	// Structured narrative and its overt parse-failure detail, both derived from
 	// the synopsis result. BOTH reading modes render from the narrative: Rich as
 	// section cards, Plain as markdown prose. `narrativeRecovery` is set when the
 	// narrative had to be salvaged, and drives the partial-recovery banner.
 	const [narrative, setNarrative] = useState<DirectorNotesNarrative | null>(
-		cachedSynopsis?.narrative ?? null
+		initialCached?.narrative ?? null
 	);
 	const [narrativeError, setNarrativeError] = useState<string | null>(
-		cachedSynopsis?.narrativeError ?? null
+		initialCached?.narrativeError ?? null
 	);
 	const [narrativeRecovery, setNarrativeRecovery] = useState<string | null>(
-		cachedSynopsis?.narrativeRecovery ?? null
+		initialCached?.narrativeRecovery ?? null
 	);
-	const [generatedAt, setGeneratedAt] = useState<number | null>(
-		cachedSynopsis?.generatedAt ?? null
-	);
+	const [generatedAt, setGeneratedAt] = useState<number | null>(initialCached?.generatedAt ?? null);
 	const [isGenerating, setIsGenerating] = useState(false);
 	const [showSaveModal, setShowSaveModal] = useState(false);
 	const [copied, setCopied] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-	const [stats, setStats] = useState<SynopsisStats | null>(cachedSynopsis?.stats ?? null);
+	const [stats, setStats] = useState<SynopsisStats | null>(initialCached?.stats ?? null);
 	const fontScaleControl = useFontScale(FONT_SCALE_STORAGE_KEY);
 	const { fontScale } = fontScaleControl;
 	// Baseline default from the persisted setting; the localStorage override
@@ -365,7 +344,7 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 			customArgs: useCustomConfig ? directorNotesSettings.customArgs : undefined,
 			customEnvVars: useCustomConfig ? directorNotesSettings.customEnvVars : undefined,
 		});
-		activeGenerationPromise = ipcPromise;
+		setActiveSynopsisGeneration(ipcPromise);
 
 		try {
 			const result = await ipcPromise;
@@ -373,7 +352,7 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 			// Always cache regardless of mount state so result is available next open
 			if (result.success) {
 				const ts = result.generatedAt ?? Date.now();
-				cachedSynopsis = {
+				setCachedSynopsis({
 					content: result.synopsis,
 					generatedAt: ts,
 					lookbackDays,
@@ -381,7 +360,7 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 					narrative: result.narrative ?? null,
 					narrativeError: result.narrativeError ?? null,
 					narrativeRecovery: result.narrativeRecovery ?? null,
-				};
+				});
 			}
 
 			// If component unmounted while generating, fire a toast notification
@@ -407,8 +386,8 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 			reportError(err instanceof Error ? err.message : 'Failed to generate synopsis');
 		} finally {
 			// Only clear if this is still the active generation (not overwritten by Regenerate)
-			if (activeGenerationPromise === ipcPromise) {
-				activeGenerationPromise = null;
+			if (getActiveSynopsisGeneration() === ipcPromise) {
+				setActiveSynopsisGeneration(null);
 			}
 			isGeneratingRef.current = false;
 			if (mountedRef.current) {
@@ -427,20 +406,21 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 	// On mount: use cache if available, attach to in-flight generation, or start fresh
 	useEffect(() => {
 		mountedRef.current = true;
-		if (cachedSynopsis) {
-			setSynopsis(cachedSynopsis.content);
-			applyNarrative(cachedSynopsis);
-			setGeneratedAt(cachedSynopsis.generatedAt);
-			setStats(cachedSynopsis.stats ?? null);
-			setLookbackDays(cachedSynopsis.lookbackDays);
+		const cached = getCachedSynopsis();
+		const existingPromise = getActiveSynopsisGeneration();
+		if (cached) {
+			setSynopsis(cached.content);
+			applyNarrative(cached);
+			setGeneratedAt(cached.generatedAt);
+			setStats(cached.stats ?? null);
+			setLookbackDays(cached.lookbackDays);
 			onSynopsisReady?.();
-		} else if (activeGenerationPromise) {
+		} else if (existingPromise) {
 			// A generation is already in flight (started before modal was closed).
 			// Attach to it instead of starting a duplicate.
 			setIsGenerating(true);
 			isGeneratingRef.current = true;
 
-			const existingPromise = activeGenerationPromise;
 			existingPromise
 				.then((result) => {
 					if (!mountedRef.current) return;
@@ -450,7 +430,8 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 						applyNarrative(result);
 						setGeneratedAt(ts);
 						setStats(result.stats ?? null);
-						if (cachedSynopsis) setLookbackDays(cachedSynopsis.lookbackDays);
+						const updatedCache = getCachedSynopsis();
+						if (updatedCache) setLookbackDays(updatedCache.lookbackDays);
 						onSynopsisReady?.();
 					} else {
 						reportError(result.error || 'Failed to generate synopsis');

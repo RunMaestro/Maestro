@@ -19,54 +19,54 @@ import { logger } from '../utils/logger';
 import { substituteTemplateVariables, type TemplateContext } from '../utils/templateVariables';
 import { readGrokWizardOutput, GROK_WIZARD_GENERATION_ARGS } from '../utils/grokWizard';
 
-let cachedWizardDocumentGenerationPrompt: string | null = null;
-let cachedWizardInlineIterateGenerationPrompt: string | null = null;
-let inlineWizardDocGenPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
+import {
+	GENERATION_TIMEOUT,
+	sanitizeFilename,
+	countTasks,
+	parseGeneratedDocuments,
+	splitIntoPhases,
+	extractResultFromStreamJson,
+	readDocumentsFromDisk,
+	reconcileGrokDocuments,
+	buildWizardGenerationArgs,
+	createPlaybookDocumentEmitter,
+	type ParsedDocument,
+	type PlaybookDocumentEmitter,
+	type PlaybookDocumentEmitterOptions,
+} from './wizardDocumentUtils';
+
+export {
+	sanitizeFilename,
+	countTasks,
+	parseGeneratedDocuments,
+	splitIntoPhases,
+	createPlaybookDocumentEmitter,
+	type PlaybookDocumentEmitter,
+	type PlaybookDocumentEmitterOptions,
+};
+
+const INLINE_WIZARD_DOC_GEN_PROMPT_IDS = [
+	'wizard-document-generation',
+	'wizard-inline-iterate-generation',
+] as const;
 
 export async function loadInlineWizardDocGenPrompts(force = false): Promise<void> {
-	if (inlineWizardDocGenPromptsLoaded && !force) return;
-
-	const [docGenResult, iterateGenResult] = await Promise.all([
-		window.maestro.prompts.get('wizard-document-generation'),
-		window.maestro.prompts.get('wizard-inline-iterate-generation'),
-	]);
-
-	if (!docGenResult.success) {
-		throw new Error(`Failed to load wizard-document-generation prompt: ${docGenResult.error}`);
-	}
-	if (!iterateGenResult.success) {
-		throw new Error(
-			`Failed to load wizard-inline-iterate-generation prompt: ${iterateGenResult.error}`
-		);
-	}
-	cachedWizardDocumentGenerationPrompt = docGenResult.content!;
-	cachedWizardInlineIterateGenerationPrompt = iterateGenResult.content!;
-	inlineWizardDocGenPromptsLoaded = true;
+	await loadPromptIds(INLINE_WIZARD_DOC_GEN_PROMPT_IDS, force);
 }
 
 function getWizardDocumentGenerationPrompt(): string {
-	if (!inlineWizardDocGenPromptsLoaded || cachedWizardDocumentGenerationPrompt === null) {
-		return '';
-	}
-	return cachedWizardDocumentGenerationPrompt;
+	return getPrompt('wizard-document-generation');
 }
 
 function getWizardInlineIterateGenerationPrompt(): string {
-	if (!inlineWizardDocGenPromptsLoaded || cachedWizardInlineIterateGenerationPrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineIterateGenerationPrompt;
+	return getPrompt('wizard-inline-iterate-generation');
 }
 import { deriveSshRemoteId } from '../components/Wizard/services/phaseGenerator';
 import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../shared/claudeTokenMode';
-
-/**
- * Generation timeout in milliseconds (20 minutes).
- */
-const GENERATION_TIMEOUT = 1200000;
 
 /**
  * Extract displayable text from streaming JSON chunks.
@@ -220,41 +220,6 @@ export interface DocumentGenerationResult {
 }
 
 /**
- * Parsed document from agent output.
- */
-interface ParsedDocument {
-	filename: string;
-	content: string;
-	phase: number;
-	/** Whether this document updates an existing file (vs creating new) */
-	isUpdate: boolean;
-}
-
-/**
- * Sanitize a filename to prevent path traversal attacks.
- *
- * @param filename - The raw filename from AI-generated output
- * @returns A safe filename with dangerous characters removed
- */
-export function sanitizeFilename(filename: string): string {
-	return (
-		filename
-			// Remove path separators (both Unix and Windows)
-			.replace(/[\/\\]/g, '-')
-			// Remove directory traversal sequences
-			.replace(/\.\./g, '')
-			// Remove null bytes and control characters
-			.replace(/[\x00-\x1f\x7f]/g, '')
-			// Remove leading dots (hidden files / relative paths)
-			.replace(/^\.+/, '')
-			// Remove leading/trailing whitespace
-			.trim() ||
-		// Ensure we have something left, default to 'document' if empty
-		'document'
-	);
-}
-
-/**
  * Sanitize a project name for use in a folder name.
  * Converts to PascalCase-with-hyphens, strips non-alphanumeric characters,
  * and truncates to a reasonable length.
@@ -341,138 +306,6 @@ async function generateUniqueSubfolderName(
 	}
 
 	return candidateName;
-}
-
-/**
- * Count tasks (checkbox items) in document content.
- */
-export function countTasks(content: string): number {
-	const taskPattern = /^-\s*\[\s*[xX ]?\s*\]/gm;
-	const matches = content.match(taskPattern);
-	return matches ? matches.length : 0;
-}
-
-/**
- * Options for {@link createPlaybookDocumentEmitter}.
- */
-export interface PlaybookDocumentEmitterOptions {
-	/** Folder on disk where Phase-XX.md files land. */
-	subfolderPath: string;
-	/** SSH remote ID when running against a remote workspace; undefined for local. */
-	sshRemoteId?: string;
-	/** Called once per newly-detected, successfully-read document. */
-	onEmit: (doc: InlineGeneratedDocument) => void;
-	/** Retry tuning for {@link PlaybookDocumentEmitter.tryEmitFile}. Mostly for tests. */
-	readRetries?: { maxAttempts: number; delayMs: number };
-}
-
-/**
- * Coordinates reading newly-detected playbook docs off disk and notifying the
- * wizard UI exactly once per file. Owns the dedup set so the chokidar
- * watcher AND a periodic disk poll can both feed it without producing
- * duplicates - the watcher catches changes fast when fsevents cooperates,
- * the poll backstops the cold-start window where add events go missing.
- */
-export interface PlaybookDocumentEmitter {
-	/**
-	 * Try to read a single named file and emit it if new. Returns true when a
-	 * doc was emitted (i.e. read succeeded with non-empty content AND the file
-	 * had not been emitted before), false otherwise.
-	 */
-	tryEmitFile: (
-		filename: string,
-		opts?: { maxAttempts?: number; delayMs?: number }
-	) => Promise<boolean>;
-	/**
-	 * List the folder and emit every .md file we haven't surfaced yet.
-	 * Returns the number of new docs emitted.
-	 */
-	pollAndEmit: () => Promise<number>;
-	/** Snapshot of all docs emitted so far, in insertion order. */
-	getEmittedDocuments: () => InlineGeneratedDocument[];
-	/** True iff we've emitted at least one document. */
-	hasEmitted: () => boolean;
-}
-
-/**
- * Construct a {@link PlaybookDocumentEmitter}. Exposed as a factory (not a
- * class) so consumers can mock the IO surface in tests via the global
- * `window.maestro` bridge without needing to subclass anything.
- */
-export function createPlaybookDocumentEmitter(
-	options: PlaybookDocumentEmitterOptions
-): PlaybookDocumentEmitter {
-	const { subfolderPath, sshRemoteId, onEmit } = options;
-	const defaultRetries = options.readRetries ?? { maxAttempts: 5, delayMs: 300 };
-	const emitted = new Map<string, InlineGeneratedDocument>();
-
-	const tryEmitFile = async (
-		filename: string,
-		opts: { maxAttempts?: number; delayMs?: number } = {}
-	): Promise<boolean> => {
-		const filenameWithExt = filename.endsWith('.md') ? filename : `${filename}.md`;
-		if (emitted.has(filenameWithExt)) return false;
-
-		const fullPath = `${subfolderPath}/${filenameWithExt}`;
-		const maxAttempts = opts.maxAttempts ?? defaultRetries.maxAttempts;
-		const delayMs = opts.delayMs ?? defaultRetries.delayMs;
-
-		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-			try {
-				const content = await window.maestro.fs.readFile(fullPath, sshRemoteId);
-				if (content && typeof content === 'string' && content.length > 0) {
-					// Re-check in case a parallel read raced ahead while we were awaiting.
-					if (emitted.has(filenameWithExt)) return false;
-					const doc: InlineGeneratedDocument = {
-						filename: filenameWithExt,
-						content,
-						taskCount: countTasks(content),
-						savedPath: fullPath,
-					};
-					emitted.set(filenameWithExt, doc);
-					onEmit(doc);
-					return true;
-				}
-			} catch (err) {
-				logger.info(
-					`[PlaybookEmitter] read attempt ${attempt}/${maxAttempts} failed for ${filenameWithExt}:`,
-					undefined,
-					err
-				);
-			}
-			if (attempt < maxAttempts) {
-				await new Promise((resolve) => setTimeout(resolve, delayMs));
-			}
-		}
-		return false;
-	};
-
-	const pollAndEmit = async (): Promise<number> => {
-		let newCount = 0;
-		try {
-			const listResult = await window.maestro.autorun.listDocs(subfolderPath, sshRemoteId);
-			if (!listResult.success || !Array.isArray(listResult.files)) return 0;
-			for (const baseName of listResult.files) {
-				const filename = baseName.endsWith('.md') ? baseName : `${baseName}.md`;
-				if (emitted.has(filename)) continue;
-				// Short retry budget during polling - if the file isn't readable
-				// within ~300ms we'll just catch it on the next poll tick.
-				if (await tryEmitFile(filename, { maxAttempts: 2, delayMs: 150 })) {
-					newCount++;
-				}
-			}
-		} catch (err) {
-			logger.info('[PlaybookEmitter] pollAndEmit listDocs failed:', undefined, err);
-		}
-		return newCount;
-	};
-
-	return {
-		tryEmitFile,
-		pollAndEmit,
-		getEmittedDocuments: () => Array.from(emitted.values()),
-		hasEmitted: () => emitted.size > 0,
-	};
 }
 
 /**
@@ -578,263 +411,6 @@ export function generateDocumentPrompt(
 	prompt = substituteTemplateVariables(prompt, templateContext);
 
 	return prompt;
-}
-
-/**
- * Parse the agent's output to extract individual documents.
- *
- * Looks for document blocks with markers:
- * ---BEGIN DOCUMENT---
- * FILENAME: Phase-01-Setup.md
- * UPDATE: true  (optional - indicates this updates an existing file)
- * CONTENT:
- * [markdown content]
- * ---END DOCUMENT---
- *
- * When UPDATE: true is present, the document will overwrite an existing file.
- * Otherwise, it creates a new file.
- */
-export function parseGeneratedDocuments(output: string, requireComplete = false): ParsedDocument[] {
-	const documents: ParsedDocument[] = [];
-
-	// Split by document markers and process each block
-	const split = output.split(/---BEGIN DOCUMENT---/);
-	const blocks = requireComplete ? split.slice(1) : split;
-
-	for (const block of blocks) {
-		if (requireComplete && !block.includes('---END DOCUMENT---')) {
-			throw new Error('Grok returned an incomplete document block. Please regenerate the plan.');
-		}
-		if (!block.trim()) continue;
-
-		// Extract filename
-		const filenameMatch = block.match(/FILENAME:\s*(.+?)(?:\n|$)/);
-		if (!filenameMatch) {
-			if (requireComplete) throw new Error('Grok returned a document without a filename.');
-			continue;
-		}
-
-		const filename = filenameMatch[1].trim();
-
-		// Check for UPDATE marker (optional)
-		const updateMatch = block.match(/UPDATE:\s*(true|false)/i);
-		const isUpdate = updateMatch ? updateMatch[1].toLowerCase() === 'true' : false;
-
-		// Extract content - everything after "CONTENT:" line
-		const contentMatch = block.match(
-			requireComplete
-				? /CONTENT:\s*\n([\s\S]*?)(?=---END DOCUMENT---)/
-				: /CONTENT:\s*\n([\s\S]*?)(?=---END DOCUMENT---|$)/
-		);
-		if (!contentMatch) {
-			if (requireComplete) throw new Error('Grok returned a document without content.');
-			continue;
-		}
-
-		let content = contentMatch[1].trim();
-
-		// Remove any trailing ---END DOCUMENT--- marker from content
-		content = content.replace(/---END DOCUMENT---\s*$/, '').trim();
-		if (requireComplete && (!filename || !content)) {
-			throw new Error('Grok returned an empty document.');
-		}
-
-		// Extract phase number from filename (Phase-01-..., Phase-02-..., etc.)
-		const phaseMatch = filename.match(/Phase-(\d+)/i);
-		const phase = phaseMatch ? parseInt(phaseMatch[1], 10) : 0;
-
-		if (filename && content) {
-			documents.push({
-				filename,
-				content,
-				phase,
-				isUpdate,
-			});
-		}
-	}
-
-	// Sort by phase number
-	documents.sort((a, b) => a.phase - b.phase);
-
-	return documents;
-}
-
-/**
- * Intelligent splitting of a single large document into phases.
- *
- * If the agent generates one large document instead of multiple phases,
- * this function attempts to split it intelligently.
- *
- * Note: Documents created by splitting are always treated as new (isUpdate: false)
- * since we can't determine intent from raw content.
- */
-export function splitIntoPhases(content: string): ParsedDocument[] {
-	const documents: ParsedDocument[] = [];
-
-	// Try to find phase-like sections within the content
-	const phaseSectionPattern =
-		/(?:^|\n)(#{1,2}\s*Phase\s*\d+[^\n]*)\n([\s\S]*?)(?=\n#{1,2}\s*Phase\s*\d+|$)/gi;
-
-	let match;
-	let phaseNumber = 1;
-
-	while ((match = phaseSectionPattern.exec(content)) !== null) {
-		const header = match[1].trim();
-		const sectionContent = match[2].trim();
-
-		// Create a proper document from this section
-		const fullContent = `${header}\n\n${sectionContent}`;
-
-		// Try to extract a description from the header
-		const descMatch = header.match(/Phase\s*\d+[:\s-]*(.*)/i);
-		const description =
-			descMatch && descMatch[1].trim()
-				? descMatch[1]
-						.trim()
-						.replace(/[^a-zA-Z0-9\s-]/g, '')
-						.trim()
-						.replace(/\s+/g, '-')
-				: 'Tasks';
-
-		documents.push({
-			filename: `Phase-${String(phaseNumber).padStart(2, '0')}-${description}.md`,
-			content: fullContent,
-			phase: phaseNumber,
-			isUpdate: false,
-		});
-
-		phaseNumber++;
-	}
-
-	// If no phase sections found, treat the whole content as Phase 1
-	if (documents.length === 0 && content.trim()) {
-		documents.push({
-			filename: 'Phase-01-Initial-Setup.md',
-			content: content.trim(),
-			phase: 1,
-			isUpdate: false,
-		});
-	}
-
-	return documents;
-}
-
-/**
- * Extract the result from Claude's stream-json format.
- */
-function extractResultFromStreamJson(output: string, agentType: ToolType): string | null {
-	try {
-		const lines = output.split('\n');
-
-		// For OpenCode: concatenate all text parts
-		if (agentType === 'opencode' || agentType === 'kilo') {
-			const textParts: string[] = [];
-			for (const line of lines) {
-				if (!line.trim()) continue;
-				try {
-					const msg = JSON.parse(line);
-					if (msg.type === 'text' && msg.part?.text) {
-						textParts.push(msg.part.text);
-					}
-				} catch {
-					// Ignore non-JSON lines
-				}
-			}
-			if (textParts.length > 0) {
-				return textParts.join('');
-			}
-		}
-
-		// For Codex: look for message content
-		if (agentType === 'codex') {
-			const textParts: string[] = [];
-			for (const line of lines) {
-				if (!line.trim()) continue;
-				try {
-					const msg = JSON.parse(line);
-					if (msg.type === 'agent_message' && msg.content) {
-						for (const block of msg.content) {
-							if (block.type === 'text' && block.text) {
-								textParts.push(block.text);
-							}
-						}
-					}
-					if (msg.type === 'message' && msg.text) {
-						textParts.push(msg.text);
-					}
-				} catch {
-					// Ignore non-JSON lines
-				}
-			}
-			if (textParts.length > 0) {
-				return textParts.join('');
-			}
-		}
-
-		// For Claude Code: look for result message
-		for (const line of lines) {
-			if (!line.trim()) continue;
-			try {
-				const msg = JSON.parse(line);
-				if (msg.type === 'result' && msg.result) {
-					return msg.result;
-				}
-			} catch {
-				// Ignore non-JSON lines
-			}
-		}
-	} catch {
-		// Fallback to raw output
-	}
-	return null;
-}
-
-/**
- * Build CLI args for the agent based on its type and capabilities.
- * For document generation, the agent can write files directly to the Auto Run folder.
- * The prompt requests writes to the Auto Run folder; managed launch authority
- * remains responsible for enforcing policy.
- */
-function buildArgsForAgent(agent: { id: string; args?: string[] }): string[] {
-	const agentId = agent.id;
-
-	switch (agentId) {
-		case 'claude-code': {
-			const args = [...(agent.args || [])];
-			if (!args.includes('--include-partial-messages')) {
-				args.push('--include-partial-messages');
-			}
-			// Allow Write tool so agent can create files directly in Auto Run folder.
-			// The prompt strictly limits writes to the Auto Run folder only.
-			// This enables real-time streaming of documents as they're created.
-			if (!args.includes('--allowedTools')) {
-				args.push('--allowedTools', 'Read', 'Glob', 'Grep', 'LS', 'Write');
-			}
-			return args;
-		}
-
-		case 'codex': {
-			// Return only base args - the IPC handler's buildAgentArgs() adds
-			// batchModePrefix, batchModeArgs, jsonOutputArgs, and workingDirArgs
-			// automatically when a prompt is present. Adding them here would
-			// duplicate flags and cause "unexpected argument" exit code 2.
-			return [...(agent.args || [])];
-		}
-
-		case 'opencode':
-		case 'kilo': {
-			// Return only base args - the IPC handler's buildAgentArgs() adds
-			// batchModePrefix, jsonOutputArgs, and workingDirArgs automatically
-			// when a prompt is present.
-			return [...(agent.args || [])];
-		}
-		case 'grok':
-			return [...(agent.args || []), ...GROK_WIZARD_GENERATION_ARGS];
-
-		default: {
-			return [...(agent.args || [])];
-		}
-	}
 }
 
 /**
@@ -977,7 +553,7 @@ export async function generateInlineDocuments(
 		// Spawn agent and collect output
 		const sessionId = `inline-wizard-gen-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
 		const argsForSpawn = agent
-			? buildArgsForAgent(agent)
+			? buildWizardGenerationArgs(agent.id, agent.args)
 			: isGrok
 				? [...GROK_WIZARD_GENERATION_ARGS]
 				: [];
@@ -1287,37 +863,17 @@ export async function generateInlineDocuments(
 		if (isGrok) {
 			const text = readGrokWizardOutput(rawOutput).text;
 			const outputDocuments = parseGeneratedDocuments(text, true);
-			grokDiskDocuments = await readDocumentsFromDisk(subfolderPath, sshRemoteId, true);
-			if (new Set(outputDocuments.map((doc) => doc.filename)).size !== outputDocuments.length) {
-				throw new Error('Grok returned duplicate document names.');
-			}
-			const documentsByName = new Map(grokDiskDocuments.map((doc) => [doc.filename, doc]));
-			for (const doc of outputDocuments) {
-				const diskDoc = documentsByName.get(doc.filename);
-				if (diskDoc && diskDoc.content.trim() !== doc.content.trim()) {
-					throw new Error('Grok returned conflicting disk and response documents.');
-				}
-				documentsByName.set(doc.filename, doc);
-			}
-			grokDocuments = [...documentsByName.values()].sort((a, b) => a.phase - b.phase);
+			const diskDocs = await readDocumentsFromDisk(
+				subfolderPath,
+				sshRemoteId,
+				true,
+				'[InlineWizardDocGen]'
+			);
+			const reconciled = reconcileGrokDocuments(outputDocuments, diskDocs);
+			grokDocuments = reconciled.documents;
 			// Mixed output uses the common save path so response-only documents
 			// cannot disappear when the agent also wrote files directly.
-			if (outputDocuments.length) grokDiskDocuments = [];
-			const names = new Set<string>();
-			if (!grokDocuments.length) throw new Error('Grok did not produce complete task documents.');
-			for (const doc of grokDocuments) {
-				if (
-					sanitizeFilename(doc.filename) !== doc.filename ||
-					!doc.filename.endsWith('.md') ||
-					names.has(doc.filename) ||
-					countTasks(doc.content) === 0
-				) {
-					throw new Error(
-						'Grok returned invalid, duplicate or task-free documents. Please regenerate the plan.'
-					);
-				}
-				names.add(doc.filename);
-			}
+			grokDiskDocuments = reconciled.documentsFromDisk ? reconciled.documents : [];
 		}
 		config.signal?.throwIfAborted();
 
@@ -1411,7 +967,12 @@ export async function generateInlineDocuments(
 		if (documents.length === 0 || totalTasks === 0) {
 			// Check for files on disk (agent may have written directly)
 			callbacks?.onProgress?.('Checking for documents on disk...');
-			const diskDocs = await readDocumentsFromDisk(subfolderPath, sshRemoteId);
+			const diskDocs = await readDocumentsFromDisk(
+				subfolderPath,
+				sshRemoteId,
+				false,
+				'[InlineWizardDocGen]'
+			);
 			if (diskDocs.length > 0) {
 				logger.info('[InlineWizardDocGen] Found documents on disk:', undefined, diskDocs.length);
 				documents = diskDocs;
@@ -1552,71 +1113,4 @@ async function createPlaybookForDocuments(
 		id: result.playbook.id,
 		name: result.playbook.name,
 	};
-}
-
-/**
- * Read documents from the Auto Run folder on disk.
- *
- * This is a fallback for when the agent writes files directly
- * instead of outputting them with markers.
- *
- * Note: Documents read from disk are treated as new (isUpdate: false)
- * since they were written directly by the agent.
- *
- * @param autoRunFolderPath - Path to the Auto Run folder
- * @param sshRemoteId - Optional SSH remote ID for reading from remote sessions
- * @returns Array of parsed documents from disk
- */
-async function readDocumentsFromDisk(
-	autoRunFolderPath: string,
-	sshRemoteId?: string,
-	requireComplete = false
-): Promise<ParsedDocument[]> {
-	const documents: ParsedDocument[] = [];
-
-	try {
-		// List files in the Auto Run folder
-		const listResult = await window.maestro.autorun.listDocs(autoRunFolderPath, sshRemoteId);
-		if (requireComplete && (!listResult.success || !Array.isArray(listResult.files))) {
-			throw new Error('The generated Grok documents could not be listed completely.');
-		}
-		if (!listResult.success || !listResult.files) {
-			return [];
-		}
-
-		// Read each .md file
-		// Note: listDocs returns filenames WITHOUT the .md extension
-		for (const fileBaseName of listResult.files) {
-			const filename = fileBaseName.endsWith('.md') ? fileBaseName : `${fileBaseName}.md`;
-
-			const readResult = await window.maestro.autorun.readDoc(
-				autoRunFolderPath,
-				fileBaseName,
-				sshRemoteId
-			);
-			if (readResult.success && readResult.content) {
-				// Extract phase number from filename
-				const phaseMatch = filename.match(/Phase-(\d+)/i);
-				const phase = phaseMatch ? parseInt(phaseMatch[1], 10) : 0;
-
-				documents.push({
-					filename,
-					content: readResult.content,
-					phase,
-					isUpdate: false,
-				});
-			} else if (requireComplete) {
-				throw new Error('A generated Grok document could not be read completely.');
-			}
-		}
-
-		// Sort by phase number
-		documents.sort((a, b) => a.phase - b.phase);
-
-		return documents;
-	} catch (error) {
-		if (requireComplete) throw error;
-		logger.error('[InlineWizardDocGen] Error reading documents from disk:', undefined, error);
-		return [];
-	}
 }

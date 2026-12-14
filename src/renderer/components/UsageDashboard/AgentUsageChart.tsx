@@ -29,6 +29,7 @@ import { MultiLineChart, type LineSeries } from '../widgets';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
 import { getSeriesColor, isWorktreeAgent } from './chartUtils';
 import { MetricModeToggle, OVERVIEW_METRIC_LABELS } from './MetricModeToggle';
+import { ChartCard } from './primitives';
 
 /** Lines drawn individually before the rest fold into "Other agents". */
 export const AGENT_USAGE_TOP_N = 10;
@@ -159,21 +160,13 @@ export const AgentUsageChart = memo(function AgentUsageChart({
 	const noun = metric === 'count' ? 'queries' : 'time';
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
-			data-testid="agent-usage-chart"
-		>
-			<div className="flex items-start justify-between gap-3 mb-4 flex-wrap">
-				<div>
-					<h3 className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-						Agent Usage Over Time
-					</h3>
-					<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Top {AGENT_USAGE_TOP_N} agents by queries in this range
-						{rest.length > 0 ? `; the other ${formatNumber(rest.length)} share one line` : ''}.
-					</p>
-				</div>
+		<ChartCard
+			theme={theme}
+			title="Agent Usage Over Time"
+			subtitle={`Top ${AGENT_USAGE_TOP_N} agents by queries in this range${
+				rest.length > 0 ? `; the other ${formatNumber(rest.length)} share one line` : ''
+			}.`}
+			headerRight={
 				<MetricModeToggle
 					mode={metric}
 					onChange={setMetric}
@@ -181,28 +174,23 @@ export const AgentUsageChart = memo(function AgentUsageChart({
 					modes={[...METRIC_MODES]}
 					labels={OVERVIEW_METRIC_LABELS}
 				/>
-			</div>
-
-			{series.length === 0 ? (
-				<div
-					className="flex items-center justify-center h-40 text-sm"
-					style={{ color: theme.colors.textDim }}
-					data-testid="agent-usage-empty"
-				>
-					No queries in this range
-				</div>
-			) : (
-				<MultiLineChart
-					theme={theme}
-					ariaLabel={`Agent ${noun} per day, top ${AGENT_USAGE_TOP_N} agents`}
-					xLabels={xLabels}
-					series={series}
-					formatValue={formatValue}
-					height={200}
-					testId="agent-usage-lines"
-				/>
-			)}
-		</div>
+			}
+			empty={series.length === 0}
+			emptyMessage="No queries in this range"
+			emptyHeight={160}
+			emptyTestId="agent-usage-empty"
+			testId="agent-usage-chart"
+		>
+			<MultiLineChart
+				theme={theme}
+				ariaLabel={`Agent ${noun} per day, top ${AGENT_USAGE_TOP_N} agents`}
+				xLabels={xLabels}
+				series={series}
+				formatValue={formatValue}
+				height={200}
+				testId="agent-usage-lines"
+			/>
+		</ChartCard>
 	);
 });
 

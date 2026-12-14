@@ -31,9 +31,6 @@ vi.mock('electron', async () => {
 		app: { getVersion: () => 'test', getPath: () => '/isolated-host' },
 	};
 });
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({
 		get: (key: string, fallback: unknown) =>
@@ -86,6 +83,7 @@ async function fixture() {
 		appVersion
 	);
 	mkdirSync(path.join(directory, 'assets'));
+	mkdirSync(path.join(directory, 'icons'));
 	writeFileSync(
 		path.join(directory, 'index.html'),
 		'<html><head></head><body><script src="./assets/desktop.js"></script></body></html>'
@@ -95,6 +93,7 @@ async function fixture() {
 		path.join(directory, 'assets/index-AbCd1234.js'),
 		'window.hashedDesktopAssetLoaded = true;'
 	);
+	writeFileSync(path.join(directory, 'icons/app.png'), 'png-bytes');
 	const api = new ApiRoutes('unexposed-secret', {
 		max: 100,
 		maxPost: 100,
@@ -334,6 +333,13 @@ describe('code-only paired-device authorization on production application routes
 		});
 		expect(html.statusCode).toBe(200);
 		expect(html.headers['cache-control']).toBe('no-store');
+
+		const icon = await f.server.inject({
+			url: CONNECT_PATH + '/icons/app.png',
+			headers: f.headers,
+		});
+		expect(icon.statusCode).toBe(200);
+		expect(icon.headers['cache-control']).toBe('no-store');
 	});
 	it('returns retryable 503 / WS 1012 instead of 403 / 4403 when direct host transport is temporarily refreshing', async () => {
 		const f = await fixture();

@@ -2,12 +2,11 @@ import { Keyboard, MessageSquare, PanelTop } from 'lucide-react';
 import type { QuickChatDefaultTab, QuickChatSettings } from '../../../../../../shared/quickChat';
 import { useSessionStore } from '../../../../../stores/sessionStore';
 import { useSettingsStore } from '../../../../../stores/settingsStore';
-import type { Theme } from '../../../../../types';
 import { KeyCaptureButton } from '../../../../ui/KeyCaptureButton';
 import { RadioGroup, type RadioOption } from '../../../../ui/RadioGroup';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { SectionCard } from '../../DisplayTab/components/SectionCard';
-import { ToggleSettingRow } from '../../DisplayTab/components/ToggleSettingRow';
+import { SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
 const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 	{
@@ -34,22 +33,14 @@ const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 const DAILY_PERSISTENCE_NOTE =
 	" In Daily tab mode the day's tab is always kept; this applies to a new tab you pick in the window.";
 
-interface QuickChatSectionProps {
-	theme: Theme;
-	quickChatSettings: QuickChatSettings;
-	setQuickChatSettings: (settings: QuickChatSettings) => void;
-}
-
 /**
  * Quick Chat's settings, shown in its Extensions tile: the system-wide hotkey,
  * the agent chats run on, where a chat's first message goes, and what happens
  * to a chat when the next one starts.
  */
-export function QuickChatSection({
-	theme,
-	quickChatSettings,
-	setQuickChatSettings,
-}: QuickChatSectionProps) {
+export function QuickChatSection({ theme }: SettingsSectionProps) {
+	const quickChatSettings = useSettingsStore((s) => s.quickChatSettings);
+	const setQuickChatSettings = useSettingsStore((s) => s.setQuickChatSettings);
 	const agents = useSessionStore((s) => s.sessions).filter((s) => s.toolType !== 'terminal');
 	const update = (patch: Partial<QuickChatSettings>) =>
 		setQuickChatSettings({ ...quickChatSettings, ...patch });

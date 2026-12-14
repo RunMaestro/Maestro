@@ -511,9 +511,9 @@ export function formatGitChangeSummary(totals: GitChangeTotals): string {
 }
 
 /**
- * Common image file extensions for git file handling
+ * Common image file extensions for git file handling and image preview classification
  */
-const GIT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ico'];
+const GIT_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'avif', 'svg', 'ico'];
 
 /**
  * Check if a file path is an image based on extension

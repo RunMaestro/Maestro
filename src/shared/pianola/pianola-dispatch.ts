@@ -293,7 +293,9 @@ export type NewAITabWithPromptCallback = (
 	hidden?: boolean,
 	/** `dispatch --routing`: the `@mention` routing the composer strip would set. */
 	mentionRouting?: MentionRouting,
-	control?: PianolaNewTabControl
+	control?: PianolaNewTabControl,
+	/** With `hidden`: the tab's turns end without a completion toast (see `AITab.quietCompletion`). */
+	quietCompletion?: boolean
 ) => Promise<NewAITabWithPromptResult>;
 
 /** The exact host-issued message row. This wire subset contains no renderer dependencies. */

@@ -4,9 +4,6 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
 import { clampModalSize, resolveModalSize } from '../../utils/modalSizing';
 import { useEventListener } from '../utils/useEventListener';
-import { useDebouncedCallback } from '../utils/useThrottle';
-
-const RESIZE_PERSIST_DEBOUNCE_MS = 300;
 
 export type ModalResizeDirection = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 
@@ -134,48 +131,48 @@ export function useResizableModal({
 		[modalRef]
 	);
 
+	// The size to show for the current viewport: the user's saved size (or the
+	// default), clamped to what fits. Always derived from those two, never from
+	// the size on screen, so a window that shrank and grew back restores it.
+	const resolveForViewport = useCallback(
+		() =>
+			resolveModalSize({
+				savedSize,
+				defaultSize: { width: defaultWidth, height: defaultHeight },
+				minSize: { width: minWidth, height: minHeight },
+				maxSize: { width: maxWidth, height: maxHeight },
+				viewportPadding,
+			}),
+		[
+			defaultWidth,
+			defaultHeight,
+			maxWidth,
+			maxHeight,
+			minWidth,
+			minHeight,
+			savedSize,
+			viewportPadding,
+		]
+	);
+
 	useEffect(() => {
 		if (!enabled) return;
-		const next = resolveModalSize({
-			savedSize,
-			defaultSize: { width: defaultWidth, height: defaultHeight },
-			minSize: { width: minWidth, height: minHeight },
-			maxSize: { width: maxWidth, height: maxHeight },
-			viewportPadding,
-		});
+		const next = resolveForViewport();
 		setSize(next);
 		applySize(next);
-	}, [
-		applySize,
-		defaultWidth,
-		defaultHeight,
-		enabled,
-		maxWidth,
-		maxHeight,
-		minWidth,
-		minHeight,
-		savedSize,
-		viewportPadding,
-	]);
+	}, [applySize, enabled, resolveForViewport]);
 
-	const { debouncedCallback: persistResizedSize, cancel: cancelPersistResizedSize } =
-		useDebouncedCallback((...args: unknown[]) => {
-			const [key, next] = args as [ModalResizeKey, ModalSize];
-			setModalSize(key, next);
-		}, RESIZE_PERSIST_DEBOUNCE_MS);
-
+	// A viewport resize only re-fits the surface. It never writes settings: only
+	// a drag is the user choosing a size. Persisting the clamped size here would
+	// ratchet every modal down to the smallest window it was ever open in.
 	useEventListener(
 		'resize',
 		() => {
-			if (!enabled) return;
-			setSize((current) => {
-				const next = clamp(current);
-				applySize(next);
-				if (next.width !== current.width || next.height !== current.height) {
-					persistResizedSize(resizeKey, next);
-				}
-				return next;
-			});
+			// Mid-drag the drag owns the size; it clamps on its own next move.
+			if (!enabled || cleanupRef.current) return;
+			const next = resolveForViewport();
+			setSize(next);
+			applySize(next);
 		},
 		{ enabled }
 	);
@@ -207,10 +204,6 @@ export function useResizableModal({
 			const commit = () => {
 				setIsResizing(false);
 				setSize(currentSize);
-				// Cancel any pending debounced write from the viewport-resize listener
-				// first, so a stale size it captured earlier can't land after this
-				// manual commit and silently overwrite it.
-				cancelPersistResizedSize();
 				setModalSize(resizeKey, currentSize);
 				document.removeEventListener('mousemove', handleMouseMove);
 				document.removeEventListener('mouseup', handleMouseUp);
@@ -268,18 +261,16 @@ export function useResizableModal({
 			document.addEventListener('mouseup', handleMouseUp);
 			window.addEventListener('blur', handleWindowBlur);
 		},
-		[applySize, cancelPersistResizedSize, clamp, edgeScale, enabled, resizeKey, setModalSize, size]
+		[applySize, clamp, edgeScale, enabled, resizeKey, setModalSize, size]
 	);
 
 	// Clearing the saved size re-runs the resolve effect above, which recomputes
 	// from defaultSize and rewrites the inline width/height - so this only has to
-	// drop the stored entry. The debounced viewport write is cancelled first, or a
-	// size it captured pre-reset could land afterwards and undo the reset.
+	// drop the stored entry.
 	const onResetSize = useCallback(() => {
 		if (!enabled) return;
-		cancelPersistResizedSize();
 		resetModalSize(resizeKey);
-	}, [cancelPersistResizedSize, enabled, resetModalSize, resizeKey]);
+	}, [enabled, resetModalSize, resizeKey]);
 
 	return {
 		modalRef,

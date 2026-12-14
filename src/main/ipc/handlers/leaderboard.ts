@@ -15,7 +15,29 @@ import Store from 'electron-store';
 import { logger } from '../../utils/logger';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import type { MaestroSettings } from './persistence';
-import type { AutoRunKind } from '../../../shared/stats-types';
+import type {
+	AuthStatusResponse,
+	LeaderboardEntry,
+	LeaderboardGetResponse,
+	LeaderboardSubmitData,
+	LeaderboardSubmitResponse,
+	LeaderboardSyncResponse,
+	LongestRunEntry,
+	LongestRunsGetResponse,
+	ResendConfirmationResponse,
+} from '../../../shared/ipcContractTypes';
+
+export type {
+	AuthStatusResponse,
+	LeaderboardEntry,
+	LeaderboardGetResponse,
+	LeaderboardSubmitData,
+	LeaderboardSubmitResponse,
+	LeaderboardSyncResponse,
+	LongestRunEntry,
+	LongestRunsGetResponse,
+	ResendConfirmationResponse,
+};
 
 // ==========================================================================
 // Constants
@@ -27,169 +49,6 @@ const M4ESTR0_API_BASE = 'https://runmaestro.ai/api/m4estr0';
 // ==========================================================================
 // Types
 // ==========================================================================
-
-/**
- * Data submitted when creating/updating a leaderboard entry
- */
-export interface LeaderboardSubmitData {
-	email: string;
-	displayName: string;
-	githubUsername?: string;
-	twitterHandle?: string;
-	linkedinHandle?: string;
-	discordUsername?: string;
-	blueskyHandle?: string;
-	badgeLevel: number;
-	badgeName: string;
-	cumulativeTimeMs: number;
-	totalRuns: number;
-	longestRunMs?: number;
-	longestRunDate?: string;
-	currentRunMs?: number;
-	/** Which Auto Run engine produced `currentRunMs`. Optional; older clients omit it. */
-	currentRunKind?: AutoRunKind;
-	theme?: string;
-	clientToken?: string;
-	authToken?: string;
-	// Delta mode for multi-device aggregation
-	deltaMs?: number;
-	deltaRuns?: number;
-	// Installation tracking for multi-device differentiation
-	installationId?: string;
-	clientTotalTimeMs?: number;
-	/**
-	 * What earned this time. Absent means 'auto-run' (older clients predate
-	 * this field), so the server must treat missing as an Auto Run. Cue
-	 * submissions are far more frequent than Auto Run ones, so the server keys
-	 * off this to suppress per-submission Discord notifications.
-	 */
-	source?: 'auto-run' | 'cue';
-}
-
-/**
- * Response from leaderboard submission
- */
-export interface LeaderboardSubmitResponse {
-	success: boolean;
-	message: string;
-	pendingEmailConfirmation?: boolean;
-	error?: string;
-	authTokenRequired?: boolean;
-	ranking?: {
-		cumulative: {
-			rank: number;
-			total: number;
-			previousRank: number | null;
-			improved: boolean;
-		};
-		longestRun: {
-			rank: number;
-			total: number;
-			previousRank: number | null;
-			improved: boolean;
-		} | null;
-	};
-	serverTotals?: {
-		cumulativeTimeMs: number;
-		totalRuns: number;
-	};
-}
-
-/**
- * Response from polling auth status
- */
-export interface AuthStatusResponse {
-	status: 'pending' | 'confirmed' | 'expired' | 'error';
-	authToken?: string;
-	/**
-	 * The subscriber email the server resolved this clientToken to. The server
-	 * looks the token up by clientToken alone, so this is the only way the client
-	 * can tell that `authToken` belongs to a different email than the one it is
-	 * registering (issue #2011).
-	 */
-	email?: string;
-	message?: string;
-	error?: string;
-}
-
-/**
- * Response from resending confirmation
- */
-export interface ResendConfirmationResponse {
-	success: boolean;
-	message?: string;
-	error?: string;
-}
-
-/**
- * Leaderboard entry for cumulative time rankings
- */
-export interface LeaderboardEntry {
-	rank: number;
-	displayName: string;
-	githubUsername?: string;
-	avatarUrl?: string;
-	badgeLevel: number;
-	badgeName: string;
-	cumulativeTimeMs: number;
-	totalRuns: number;
-}
-
-/**
- * Leaderboard entry for longest run rankings
- */
-export interface LongestRunEntry {
-	rank: number;
-	displayName: string;
-	githubUsername?: string;
-	avatarUrl?: string;
-	longestRunMs: number;
-	runDate: string;
-}
-
-/**
- * Response from fetching leaderboard
- */
-export interface LeaderboardGetResponse {
-	success: boolean;
-	entries?: LeaderboardEntry[];
-	error?: string;
-}
-
-/**
- * Response from fetching longest runs leaderboard
- */
-export interface LongestRunsGetResponse {
-	success: boolean;
-	entries?: LongestRunEntry[];
-	error?: string;
-}
-
-/**
- * Response from syncing stats
- */
-export interface LeaderboardSyncResponse {
-	success: boolean;
-	found: boolean;
-	message?: string;
-	error?: string;
-	errorCode?: 'EMAIL_NOT_CONFIRMED' | 'INVALID_TOKEN' | 'MISSING_FIELDS';
-	data?: {
-		displayName: string;
-		badgeLevel: number;
-		badgeName: string;
-		cumulativeTimeMs: number;
-		totalRuns: number;
-		longestRunMs: number | null;
-		longestRunDate: string | null;
-		keyboardLevel: number | null;
-		coveragePercent: number | null;
-		ranking: {
-			cumulative: { rank: number; total: number };
-			longestRun: { rank: number; total: number } | null;
-		};
-	};
-}
 
 /**
  * Dependencies required for leaderboard handler registration

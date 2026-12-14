@@ -115,6 +115,8 @@ describe('extensionModel first-party projection (all Encore features)', () => {
 			'dataview',
 			'promptLinks',
 			'recall',
+			'studio',
+			'ompWorkbench',
 		]);
 
 		for (const def of BUILTIN_FEATURES) {

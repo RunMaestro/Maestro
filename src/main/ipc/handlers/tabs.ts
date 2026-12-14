@@ -18,6 +18,9 @@
 import { ipcMain } from 'electron';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
 import { forgetAiTabRetryState, noteAiTabRetryPending } from '../../utils/ai-tab-retry-state';
+import { ompRpcSessionManager } from '../../process-manager/spawners/OmpRpcSessionManager';
+import { warmAcpSessionManager } from '../../process-manager/spawners/WarmAcpSessionManager';
+import { ompWorkbenchRuntime } from '../../omp-workbench/OmpWorkbenchRuntime';
 import { logger } from '../../utils/logger';
 
 const LOG_CONTEXT = '[IPC:Tabs]';
@@ -31,6 +34,9 @@ export function registerTabsHandlers(): void {
 			return;
 		}
 		forgetAiTabRetryState(agentId, tabId);
+		void ompRpcSessionManager.closeTab(tabId).catch(() => undefined);
+		void warmAcpSessionManager.closeTab(tabId).catch(() => undefined);
+		ompWorkbenchRuntime.clearTab(agentId, tabId);
 		const cancelled = getDispatchCallbackRegistry()?.cancelForTab(agentId, tabId) ?? 0;
 		if (cancelled > 0) {
 			logger.info(

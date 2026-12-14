@@ -32,9 +32,13 @@
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useLayerStack } from '../../contexts/LayerStackContext';
-import type { FocusTrapMode } from '../../types/layer';
+import type { FocusTrapMode, LayerType } from '../../types/layer';
 
 export interface UseModalLayerOptions {
+	/** Layer type. Defaults to 'modal' */
+	type?: LayerType;
+	/** Whether clicking outside closes an overlay layer. Defaults to true */
+	allowClickOutside?: boolean;
 	/** Whether the modal has unsaved changes */
 	isDirty?: boolean;
 	/** Callback to confirm closing when dirty - return false to prevent close */
@@ -90,6 +94,8 @@ export function useModalLayer(
 	options: UseModalLayerOptions = {}
 ): void {
 	const {
+		type = 'modal',
+		allowClickOutside = true,
 		isDirty,
 		onBeforeClose,
 		focusTrap = 'strict',
@@ -130,19 +136,21 @@ export function useModalLayer(
 			return;
 		}
 
-		const id = registerLayer({
+		const base = {
 			focusOrigin: focusOriginRef.current,
-			type: 'modal',
 			priority,
 			blocksLowerLayers,
 			capturesFocus,
 			blocksAppShortcuts,
 			focusTrap,
 			ariaLabel,
-			isDirty,
-			onBeforeClose,
 			onEscape: () => onEscapeRef.current(),
-		});
+		};
+		const id = registerLayer(
+			type === 'overlay'
+				? { ...base, type: 'overlay', allowClickOutside }
+				: { ...base, type: 'modal', isDirty, onBeforeClose }
+		);
 		layerIdRef.current = id;
 
 		return () => {
@@ -153,6 +161,8 @@ export function useModalLayer(
 		};
 	}, [
 		enabled,
+		type,
+		allowClickOutside,
 		registerLayer,
 		unregisterLayer,
 		priority,
@@ -168,7 +178,7 @@ export function useModalLayer(
 	// Update handler when onEscape changes (without re-registering)
 	useEffect(() => {
 		if (layerIdRef.current) {
-			updateLayerHandler(layerIdRef.current, () => onEscapeRef.current());
+			updateLayerHandler(layerIdRef.current, onEscape);
 		}
-	}, [onEscape, updateLayerHandler]);
+	}, [enabled, onEscape, updateLayerHandler]);
 }

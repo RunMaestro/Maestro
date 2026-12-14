@@ -9,6 +9,7 @@ import {
 	User,
 	ChevronDown,
 	ChevronRight,
+	Ticket,
 } from 'lucide-react';
 import type { Theme, HistoryEntry } from '../../types';
 import { formatElapsedTime } from '../../utils/formatters';
@@ -20,6 +21,8 @@ import { historySummaryPreview } from '../../../shared/history';
 import { getTokenSourcePill } from '../../../shared/claudeTokenModeLabel';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { CueGroupRuns } from './CueGroupRuns';
+import { hasAutoRunProgramme } from '../../../shared/autoRunProgramme';
+import { openAutoRunProgrammeForEntry } from '../../services/autoRunProgramme';
 import type { CueGroupExpansionApi } from '../../hooks/history/useExpandedCueGroups';
 import type { ResumeSessionOptions } from '../../hooks/agent/useAgentSessionManagement';
 
@@ -73,6 +76,8 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 		showProviderModePill && entry.tokenSource
 			? getTokenSourcePill({ mode: entry.tokenSource, reason: entry.tokenSourceReason })
 			: null;
+	// The run's final entry carries its programme; older runs never recorded one.
+	const hasProgramme = hasAutoRunProgramme(entry);
 	const tokenPillColor = tokenPill
 		? tokenPill.isTui
 			? theme.colors.accent
@@ -329,6 +334,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 				(entry.usageStats && entry.usageStats.totalCostUsd > 0) ||
 				tokenPill ||
 				entry.achievementAction ||
+				hasProgramme ||
 				entry.userName ||
 				entry.hostname) && (
 				<div
@@ -390,10 +396,29 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 							View Achievements
 						</button>
 					)}
+					{/* Auto Run programme - on the final entry of a finished run */}
+					{hasProgramme && (
+						<button
+							onClick={(e) => {
+								e.stopPropagation();
+								openAutoRunProgrammeForEntry(entry);
+							}}
+							className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-bold transition-colors hover:opacity-80 ${entry.achievementAction ? '' : 'ml-auto'}`}
+							style={{
+								backgroundColor: theme.colors.accent + '20',
+								color: theme.colors.accent,
+								border: `1px solid ${theme.colors.accent}40`,
+							}}
+							title="View this run as a theatre programme"
+						>
+							<Ticket className="w-3 h-3" />
+							View programme
+						</button>
+					)}
 					{/* Sender pill - shown for turns a logged-in browser sent */}
 					{entry.userName && (
 						<span
-							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction ? '' : 'ml-auto'}`}
+							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction || hasProgramme ? '' : 'ml-auto'}`}
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								color: theme.colors.textDim,
@@ -408,7 +433,7 @@ export const HistoryEntryItem = memo(function HistoryEntryItem({
 					{/* Remote hostname pill - shown for entries from other hosts */}
 					{entry.hostname && (
 						<span
-							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction || entry.userName ? '' : 'ml-auto'}`}
+							className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full text-2xs font-mono font-bold ${entry.achievementAction || hasProgramme || entry.userName ? '' : 'ml-auto'}`}
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								color: theme.colors.textDim,

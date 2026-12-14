@@ -16,6 +16,7 @@ import { ipcMain, BrowserWindow } from 'electron';
 import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
 import { logger } from '../../utils/logger';
 import { createSafeSend } from '../../utils/safe-send';
+import { waitForPromptsReady } from '../../prompt-manager';
 
 // Group chat storage imports
 import {
@@ -36,7 +37,11 @@ import {
 } from '../../group-chat/group-chat-storage';
 
 // Group chat history type
-import { mentionMatches, type GroupChatHistoryEntry } from '../../../shared/group-chat-types';
+import {
+	mentionMatches,
+	type GroupChatHistoryEntry,
+	type GroupChatState,
+} from '../../../shared/group-chat-types';
 
 // Group chat log imports
 import { appendToLog, readLog, saveImage, GroupChatMessage } from '../../group-chat/group-chat-log';
@@ -196,9 +201,9 @@ function findParticipantSourceSession(participant: ParticipantRef) {
 }
 
 /**
- * Group chat state type
+ * Group chat state type (canonical definition in shared/group-chat-types.ts)
  */
-export type GroupChatState = 'idle' | 'moderator-thinking' | 'agent-working';
+export type { GroupChatState };
 
 /**
  * Agent error categories that describe the user's account or connection, not
@@ -358,6 +363,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				// This spawns the session ID prefix so the UI doesn't show "pending"
 				const processManager = getProcessManager();
 				if (processManager && !areGroupChatProviderProcessesDisabled()) {
+					await waitForPromptsReady();
 					logger.info(`Initializing moderator for group chat: ${chat.id}`, LOG_CONTEXT);
 					await spawnModerator(chat, processManager);
 					// Reload the chat to get the updated moderatorSessionId
@@ -447,6 +453,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				if (!isGroupChatWorkflowAction(action)) {
 					throw new Error(`Unknown workflow action: ${String(action)}`);
 				}
+				await waitForPromptsReady();
 				return runDesktopGroupChatWorkflowAction(id, action);
 			}
 		)
@@ -520,6 +527,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				if (moderatorChanged && !areGroupChatProviderProcessesDisabled()) {
 					const processManager = getProcessManager();
 					if (processManager) {
+						await waitForPromptsReady();
 						logger.info(
 							`Restarting moderator for group chat: ${id} with new agent: ${updates.moderatorAgentId}`,
 							LOG_CONTEXT
@@ -632,6 +640,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				throw new Error('Process manager not initialized');
 			}
 
+			await waitForPromptsReady();
 			logger.info(`Starting moderator for group chat: ${id}`, LOG_CONTEXT);
 			const sessionId = await spawnModerator(chat, processManager);
 			logger.info(`Moderator started with session: ${sessionId}`, LOG_CONTEXT);
@@ -664,6 +673,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 		readOnly?: boolean
 	): Promise<void> => {
 		assertGroupChatProviderProcessesEnabled();
+		await waitForPromptsReady();
 
 		// A message queued under one moderator can drain after a switch to a
 		// provider that cannot read images. Decide from the room as it is at send
@@ -879,6 +889,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 			handlerOpts('reportAutoRunComplete'),
 			async (groupChatId: string, participantName: string, summary: string): Promise<void> => {
 				assertGroupChatProviderProcessesEnabled();
+				await waitForPromptsReady();
 				logger.info(
 					`Auto Run complete for participant ${participantName} in ${groupChatId}`,
 					LOG_CONTEXT
@@ -966,6 +977,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 				cwd?: string
 			): Promise<GroupChatParticipant> => {
 				assertGroupChatProviderProcessesEnabled();
+				await waitForPromptsReady();
 				const processManager = getProcessManager();
 				if (!processManager) {
 					throw new Error('Process manager not initialized');
@@ -999,6 +1011,7 @@ export function registerGroupChatHandlers(deps: GroupChatHandlerDependencies): v
 			handlerOpts('sendToParticipant'),
 			async (id: string, name: string, message: string, images?: string[]): Promise<void> => {
 				assertGroupChatProviderProcessesEnabled();
+				await waitForPromptsReady();
 				const processManager = getProcessManager();
 				await sendToParticipant(id, name, message, processManager ?? undefined);
 

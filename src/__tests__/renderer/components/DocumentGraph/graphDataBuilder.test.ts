@@ -1069,5 +1069,142 @@ describe('graphDataBuilder', () => {
 			const stats = getGraphCacheStats();
 			expect(stats.parsedFileCount).toBe(0);
 		});
+
+		it('uses single-round-trip listTreeRemote instead of recursive readDir on SSH', async () => {
+			const mockListTreeRemote = vi.fn().mockResolvedValue({
+				directories: ['advanced', 'research', 'research/vendors'],
+				files: [
+					'readme.md',
+					'getting-started.md',
+					'standalone.md',
+					'advanced/config.md',
+					'.hidden/secret.md',
+					'node_modules/pkg/README.md',
+					'notes.txt',
+				],
+				truncated: false,
+			});
+			(window.maestro.fs as any).listTreeRemote = mockListTreeRemote;
+
+			const graph = await buildGraphData({
+				rootPath: '/test',
+				focusFile: 'readme.md',
+				sshRemoteId: 'remote-batch',
+			});
+
+			expect(mockListTreeRemote).toHaveBeenCalledTimes(1);
+			expect(mockListTreeRemote).toHaveBeenCalledWith(
+				'/test',
+				'remote-batch',
+				expect.objectContaining({ maxDepth: 10 })
+			);
+			expect(mockReadDir).not.toHaveBeenCalled();
+			expect(graph.allMarkdownFiles).toEqual([
+				'readme.md',
+				'getting-started.md',
+				'standalone.md',
+				'advanced/config.md',
+			]);
+		});
+
+		it('uses single-IPC readDirTree instead of recursive readDir locally when available', async () => {
+			const mockReadDirTree = vi.fn().mockResolvedValue({
+				tree: [
+					{ name: 'readme.md', type: 'file' },
+					{ name: 'getting-started.md', type: 'file' },
+					{ name: '.hidden.md', type: 'file' },
+					{
+						name: 'advanced',
+						type: 'folder',
+						children: [
+							{ name: 'config.md', type: 'file' },
+							{ name: 'image.png', type: 'file' },
+						],
+					},
+					{
+						name: 'node_modules',
+						type: 'folder',
+						children: [{ name: 'ignored.md', type: 'file' }],
+					},
+				],
+				truncated: false,
+				filesFound: 5,
+				directoriesScanned: 2,
+			});
+			(window.maestro.fs as any).readDirTree = mockReadDirTree;
+
+			const graph = await buildGraphData({
+				rootPath: '/test',
+				focusFile: 'readme.md',
+			});
+
+			expect(mockReadDirTree).toHaveBeenCalledTimes(1);
+			expect(mockReadDirTree).toHaveBeenCalledWith(
+				'/test',
+				expect.objectContaining({
+					maxDepth: 10,
+					ignorePatterns: ['.*'],
+					honorGitignore: false,
+				})
+			);
+			expect(mockReadDir).not.toHaveBeenCalled();
+			expect(graph.allMarkdownFiles).toEqual([
+				'readme.md',
+				'getting-started.md',
+				'advanced/config.md',
+			]);
+		});
+
+		it('falls back to recursive readDir when listTreeRemote fails on SSH', async () => {
+			const mockListTreeRemote = vi
+				.fn()
+				.mockRejectedValue(new Error('find: Permission denied in subdir'));
+			(window.maestro.fs as any).listTreeRemote = mockListTreeRemote;
+
+			const graph = await buildGraphData({
+				rootPath: '/test',
+				focusFile: 'readme.md',
+				sshRemoteId: 'remote-fallback',
+			});
+
+			expect(mockListTreeRemote).toHaveBeenCalledTimes(1);
+			expect(mockReadDir).toHaveBeenCalled();
+			expect(graph.allMarkdownFiles).toContain('readme.md');
+			expect(graph.allMarkdownFiles).toContain('getting-started.md');
+			expect(graph.allMarkdownFiles).toContain('advanced/config.md');
+		});
+
+		it('preserves case-sensitive Build/ directories while skipping lowercase build/ in local readDirTree', async () => {
+			const mockReadDirTree = vi.fn().mockResolvedValue({
+				tree: [
+					{ name: 'readme.md', type: 'file' },
+					{
+						name: 'Build',
+						type: 'folder',
+						children: [{ name: 'guide.md', type: 'file' }],
+					},
+					{
+						name: 'build',
+						type: 'folder',
+						children: [{ name: 'artifact.md', type: 'file' }],
+					},
+				],
+				truncated: false,
+				filesFound: 3,
+				directoriesScanned: 3,
+			});
+			(window.maestro.fs as any).readDirTree = mockReadDirTree;
+
+			const graph = await buildGraphData({
+				rootPath: '/test',
+				focusFile: 'readme.md',
+			});
+
+			expect(mockReadDirTree).toHaveBeenCalledWith(
+				'/test',
+				expect.objectContaining({ ignorePatterns: ['.*'] })
+			);
+			expect(graph.allMarkdownFiles).toEqual(['readme.md', 'Build/guide.md']);
+		});
 	});
 });

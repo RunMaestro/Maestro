@@ -5,6 +5,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
 	CueBoundaryPreset,
 	CuePendingEscalationSummary,
@@ -50,88 +51,62 @@ export interface CueEscalationResolvedEvent {
 	policyReceiptId?: string;
 }
 
+const invokePolicy = bindInvoke('cuePolicy');
+const invokeSusFactor = bindInvoke('cueSusFactor');
+
 export function createCuePolicyApi() {
 	return {
 		listRules: (tier?: CuePolicyTier): Promise<ComposedCuePolicyRule[]> =>
 			ipcRenderer.invoke('cuePolicy:listRules', { tier }),
-
-		evaluateConfig: (input: CueEvaluateConfigInput): Promise<CuePolicyEvaluation> =>
-			ipcRenderer.invoke('cuePolicy:evaluateConfig', input),
-
-		listWaivers: (filter?: CueWaiverListFilter): Promise<CueWaiverRecord[]> =>
-			ipcRenderer.invoke('cuePolicy:listWaivers', filter),
-
-		listAudit: (options?: CueAuditQueryOptions): Promise<CueAuditQueryResult> =>
-			ipcRenderer.invoke('cuePolicy:listAudit', options),
-
-		queryAudit: (options?: CueAuditQueryOptions): Promise<CueAuditQueryResult> =>
-			ipcRenderer.invoke('cuePolicy:queryAudit', options),
-
-		getPreset: (): Promise<CuePresetState> => ipcRenderer.invoke('cuePolicy:getPreset'),
-
+		evaluateConfig: invokePolicy<[input: CueEvaluateConfigInput], CuePolicyEvaluation>(
+			'evaluateConfig'
+		),
+		listWaivers: invokePolicy<[filter?: CueWaiverListFilter], CueWaiverRecord[]>('listWaivers'),
+		listAudit: invokePolicy<[options?: CueAuditQueryOptions], CueAuditQueryResult>('listAudit'),
+		queryAudit: invokePolicy<[options?: CueAuditQueryOptions], CueAuditQueryResult>('queryAudit'),
+		getPreset: invokePolicy<[], CuePresetState>('getPreset'),
 		setPreset: (preset: CueBoundaryPreset): Promise<CuePresetState> =>
 			ipcRenderer.invoke('cuePolicy:setPreset', { preset }),
-
-		grantTier1Waiver: (request: CueTier1GrantRequest): Promise<CueWaiverRecord> =>
-			ipcRenderer.invoke('cuePolicy:grantTier1Waiver', request),
-
-		grantWaiver: (request: CuePolicyGrantRequest): Promise<CueWaiverRecord> =>
-			ipcRenderer.invoke('cuePolicy:grantWaiver', request),
-
+		grantTier1Waiver: invokePolicy<[request: CueTier1GrantRequest], CueWaiverRecord>(
+			'grantTier1Waiver'
+		),
+		grantWaiver: invokePolicy<[request: CuePolicyGrantRequest], CueWaiverRecord>('grantWaiver'),
 		batchGrantWaivers: (requests: CuePolicyGrantRequest[]): Promise<CueWaiverRecord[]> =>
 			ipcRenderer.invoke('cuePolicy:batchGrantWaivers', { requests }),
-
 		revokeWaiver: (waiverId: string, reason?: string): Promise<CueWaiverRecord | null> =>
 			ipcRenderer.invoke('cuePolicy:revokeWaiver', { waiverId, reason }),
-
-		revokeAllWaivers: (options?: {
-			projectRoot?: string;
-			tier?: 1 | 2 | 3;
-			reason?: string;
-		}): Promise<CueWaiverRecord[]> => ipcRenderer.invoke('cuePolicy:revokeAllWaivers', options),
-
-		listEscalations: (): Promise<CuePendingEscalationSummary[]> =>
-			ipcRenderer.invoke('cuePolicy:listEscalations'),
-
-		approveEscalation: (
-			input: CuePolicyApproveEscalationInput
-		): Promise<CueEscalationResolveResult> =>
-			ipcRenderer.invoke('cuePolicy:approveEscalation', input),
-
-		abortEscalation: (input: CuePolicyAbortEscalationInput): Promise<CueEscalationResolveResult> =>
-			ipcRenderer.invoke('cuePolicy:abortEscalation', input),
-
+		revokeAllWaivers: invokePolicy<
+			[options?: { projectRoot?: string; tier?: 1 | 2 | 3; reason?: string }],
+			CueWaiverRecord[]
+		>('revokeAllWaivers'),
+		listEscalations: invokePolicy<[], CuePendingEscalationSummary[]>('listEscalations'),
+		approveEscalation: invokePolicy<
+			[input: CuePolicyApproveEscalationInput],
+			CueEscalationResolveResult
+		>('approveEscalation'),
+		abortEscalation: invokePolicy<
+			[input: CuePolicyAbortEscalationInput],
+			CueEscalationResolveResult
+		>('abortEscalation'),
 		onEscalationOpened: (
 			callback: (escalation: CuePendingEscalationSummary) => void
-		): (() => void) => {
-			const handler = (_e: unknown, escalation: CuePendingEscalationSummary) =>
-				callback(escalation);
-			ipcRenderer.on('cuePolicy:escalationOpened', handler);
-			return () => {
-				ipcRenderer.removeListener('cuePolicy:escalationOpened', handler);
-			};
-		},
-
-		onEscalationResolved: (callback: (event: CueEscalationResolvedEvent) => void): (() => void) => {
-			const handler = (_e: unknown, payload: CueEscalationResolvedEvent) => callback(payload);
-			ipcRenderer.on('cuePolicy:escalationResolved', handler);
-			return () => {
-				ipcRenderer.removeListener('cuePolicy:escalationResolved', handler);
-			};
-		},
+		): (() => void) => subscribeIpc('cuePolicy:escalationOpened', callback),
+		onEscalationResolved: (callback: (event: CueEscalationResolvedEvent) => void): (() => void) =>
+			subscribeIpc('cuePolicy:escalationResolved', callback),
 	};
 }
 
 export function createCueSusFactorApi() {
 	return {
-		listBlocks: (filter?: CueSusFactorListFilter): Promise<CueSusFactorBlock[]> =>
-			ipcRenderer.invoke('cueSusFactor:listBlocks', filter),
-
-		allowBlock: (input: CueSusFactorAllowRequest): Promise<CueSusFactorActionResult> =>
-			ipcRenderer.invoke('cueSusFactor:allowBlock', input),
-
-		dismissBlock: (input: CueSusFactorDismissRequest): Promise<CueSusFactorActionResult> =>
-			ipcRenderer.invoke('cueSusFactor:dismissBlock', input),
+		listBlocks: invokeSusFactor<[filter?: CueSusFactorListFilter], CueSusFactorBlock[]>(
+			'listBlocks'
+		),
+		allowBlock: invokeSusFactor<[input: CueSusFactorAllowRequest], CueSusFactorActionResult>(
+			'allowBlock'
+		),
+		dismissBlock: invokeSusFactor<[input: CueSusFactorDismissRequest], CueSusFactorActionResult>(
+			'dismissBlock'
+		),
 	};
 }
 

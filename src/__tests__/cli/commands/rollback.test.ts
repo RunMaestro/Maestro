@@ -4,13 +4,13 @@
  * Updates -> Roll Back: list earlier releases, or download one.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.fn() }));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import { rollback } from '../../../cli/commands/rollback';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
@@ -48,17 +48,7 @@ const release = (tag: string, name: string) => ({
 });
 
 describe('rollback command', () => {
-	let logSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-			throw new Error('__exit__');
-		});
-	});
+	const spies = useCliProcessSpies({ exitBehavior: '__exit__' });
 
 	it('lists earlier releases when no version is given, deferring the prerelease choice to the app', async () => {
 		const sent = mockSend({
@@ -71,7 +61,7 @@ describe('rollback command', () => {
 
 		expect(sent().payload).toEqual({ type: 'list_rollback_targets' });
 		expect(sent().responseType).toBe('list_rollback_targets_result');
-		const output = logSpy.mock.calls.map((c) => c[0]).join('\n');
+		const output = spies.consoleSpy.mock.calls.map((c) => c[0]).join('\n');
 		expect(output).toContain('Running v1.0.4');
 		expect(output).toContain('v1.0.3');
 		expect(output).toContain('Right on Cue');
@@ -88,7 +78,7 @@ describe('rollback command', () => {
 		await rollback(undefined, { prerelease: true, json: true });
 
 		expect(sent().payload).toEqual({ type: 'list_rollback_targets', includePrerelease: true });
-		expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: true,
 			currentVersion: '1.0.4',
 			releases: [
@@ -111,7 +101,7 @@ describe('rollback command', () => {
 		expect(sent().payload).toEqual({ type: 'rollback_update', version: '1.0.3' });
 		expect(sent().responseType).toBe('rollback_update_result');
 		expect(sent().timeoutMs).toBeGreaterThanOrEqual(10 * 60 * 1000);
-		expect(logSpy.mock.calls[0][0]).toContain('Downloaded v1.0.3');
+		expect(spies.consoleSpy.mock.calls[0][0]).toContain('Downloaded v1.0.3');
 	});
 
 	it("fails with the app's reason when the download is refused", async () => {
@@ -119,8 +109,8 @@ describe('rollback command', () => {
 
 		await expect(rollback('1.1.0', { json: true })).rejects.toThrow('__exit__');
 
-		expect(exitSpy).toHaveBeenCalledWith(1);
-		expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.getJsonOutput()).toEqual({
 			success: false,
 			error: 'v1.1.0 is not an earlier release than the running v1.0.4',
 		});

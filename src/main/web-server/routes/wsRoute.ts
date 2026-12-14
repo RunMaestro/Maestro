@@ -22,9 +22,19 @@ import { createKeyedWriteQueue } from '../../../shared/keyedWriteQueue';
 import { yieldToEventLoop } from '../../utils/concurrency';
 import { hostCallerRuns } from '../../agent-run/caller-identity';
 import { CALLER_RUN_PROOF_HEADER } from '../../../shared/agentDelegation';
-import { WEB_LOGIN_WS_CLOSE_CODE } from '../../../shared/webLogin';
+import { WEB_LOGIN_WS_CLOSE_CODE, type WebActingUser } from '../../../shared/webLogin';
 import { QUEUE_CHANGES_QUERY_PARAM } from '../../../shared/queueSnapshot';
-import { isWebRequestAuthorized, resolveWebRequestAuth } from '../auth/web-login-policy';
+import {
+	getAuthPolicyVersion,
+	hasBoundPairedDeviceAuth,
+	isCliRequest,
+	isWebLoginEnabled,
+	isWebRequestAuthorized,
+	readSessionCookie,
+	resolveUpgradedWebSocketAuth,
+	type WebRequestAuth,
+} from '../auth/web-login-policy';
+import { getWebUserStore } from '../auth/web-user-store';
 import {
 	acknowledgeWebSocketChunk,
 	enableWebSocketChunks,
@@ -57,7 +67,12 @@ const WS_CLOSE_SERVICE_RESTART = 1012;
 const WS_SERVER_PING_INTERVAL_MS = 30_000;
 const WS_SERVER_MAX_MISSED_PONGS = 2;
 
-export type WsAdmissionResult = boolean | 'admitted' | 'unavailable' | 'revoked';
+export type WsAdmissionResult =
+	| boolean
+	| 'admitted'
+	| 'unavailable'
+	| 'revoked'
+	| { status: 'admitted' | 'unavailable' | 'revoked'; user?: WebActingUser };
 
 /**
  * Session data for WebSocket initial sync.
@@ -76,7 +91,7 @@ export interface WsRouteCallbacks {
 	 * URL from driving the server. Missing callback = refuse.
 	 */
 	isOriginAllowed: (origin: string | string[] | undefined, host: string | undefined) => boolean;
-	getSessions: () => SessionData[];
+	getSessions: (hostRoster?: boolean) => SessionData[];
 	getTheme: () => Theme | null;
 	getBionifyReadingMode: () => boolean;
 	getCustomCommands: () => CustomAICommand[];
@@ -145,16 +160,30 @@ export class WsRoute {
 		token = this.securityToken,
 		admission?: (request: FastifyRequest) => WsAdmissionResult
 	): void {
-		const checkAdmission = (request: FastifyRequest, socket: WebSocket): boolean => {
-			if (!admission) return true;
+		const checkAdmission = (
+			request: FastifyRequest,
+			socket: WebSocket
+		): { admitted: true; deviceUser?: WebActingUser } | { admitted: false } => {
+			if (!admission) return { admitted: true };
 			const result = admission(request);
-			if (result === true || result === 'admitted') return true;
+			if (result === true || result === 'admitted') return { admitted: true };
+			if (typeof result === 'object' && result !== null) {
+				if (result.status === 'admitted') {
+					return { admitted: true, deviceUser: result.user };
+				}
+				if (result.status === 'unavailable') {
+					socket.close(WS_CLOSE_SERVICE_RESTART, 'Host transport temporarily refreshing');
+					return { admitted: false };
+				}
+				socket.close(4403, 'Host admission expired or revoked');
+				return { admitted: false };
+			}
 			if (result === 'unavailable') {
 				socket.close(WS_CLOSE_SERVICE_RESTART, 'Host transport temporarily refreshing');
-				return false;
+				return { admitted: false };
 			}
 			socket.close(4403, 'Host admission expired or revoked');
-			return false;
+			return { admitted: false };
 		};
 		server.get(`/${token}/ws`, { websocket: true }, (socket, request) => {
 			// Origin first, before Web Login: a refused page must not even learn
@@ -164,7 +193,8 @@ export class WsRoute {
 				socket.close(WS_CLOSE_POLICY_VIOLATION, 'Origin not allowed');
 				return;
 			}
-			if (!checkAdmission(request, socket)) {
+			const initialAdmission = checkAdmission(request, socket);
+			if (!initialAdmission.admitted) {
 				return;
 			}
 
@@ -180,7 +210,23 @@ export class WsRoute {
 			// maestro-cli is authorized by the per-boot secret in its upgrade
 			// headers, never by arriving over loopback: the tunnel arrives that
 			// way too.
-			const auth = resolveWebRequestAuth(request);
+			const hasDeviceAuth = hasBoundPairedDeviceAuth(request);
+			const upgradeSessionId =
+				initialAdmission.deviceUser !== undefined || hasDeviceAuth
+					? undefined
+					: readSessionCookie(request);
+			const upgradeIsCli =
+				initialAdmission.deviceUser !== undefined || hasDeviceAuth ? false : isCliRequest(request);
+			const auth: WebRequestAuth =
+				initialAdmission.deviceUser !== undefined
+					? {
+							required: true,
+							user: initialAdmission.deviceUser,
+							sessionId: undefined,
+							cli: false,
+							method: 'device-pairing',
+						}
+					: resolveUpgradedWebSocketAuth(request, upgradeSessionId, upgradeIsCli);
 			if (!isWebRequestAuthorized(auth)) {
 				logger.warn(`Refused unauthenticated WebSocket upgrade (${clientId})`, LOG_CONTEXT);
 				socket.close(WEB_LOGIN_WS_CLOSE_CODE, 'Login required');
@@ -190,7 +236,8 @@ export class WsRoute {
 			// Extract sessionId from query string if provided (for session-specific subscriptions)
 			const url = new URL(request.url || '', `http://${request.headers.host || 'localhost'}`);
 			const isBridgeClient = url.searchParams.get('bridgeChunks') === '1';
-			const sparseLifecycle = isBridgeClient && url.searchParams.get('sparseLifecycle') === '1';
+			const sparseLifecycle =
+				isBridgeClient && !auth.cli && url.searchParams.get('sparseLifecycle') === '1';
 			if (isBridgeClient) enableWebSocketChunks(socket);
 			const sessionId = url.searchParams.get('sessionId') || undefined;
 
@@ -229,6 +276,22 @@ export class WsRoute {
 								)) ?? null)
 					: null;
 
+			const closeUnauthorized = () => {
+				socket.close(WEB_LOGIN_WS_CLOSE_CODE, 'Login required');
+				const fallback = setTimeout(() => {
+					if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
+				}, 1000);
+				fallback.unref?.();
+			};
+			let authCache:
+				| {
+						policyVersion: number;
+						storeVersion: number;
+						webLoginRequired: boolean;
+						expiresAt: number;
+				  }
+				| undefined;
+
 			const client: WebClient = {
 				socket,
 				id: clientId,
@@ -244,12 +307,67 @@ export class WsRoute {
 				// Same moment, same reason: only the upgrade carries the CLI secret.
 				...(auth.cli ? { cli: true } : {}),
 				isAuthorized: (context) => {
-					if (!checkAdmission(request, socket)) {
+					const adm = checkAdmission(request, socket);
+					if (!adm.admitted) {
 						return false;
 					}
-					const currentAuth = resolveWebRequestAuth(request, context);
+					// Paired-device routes resolve host admission and device identity in one pass.
+					if (adm.deviceUser !== undefined) {
+						client.user = adm.deviceUser;
+						return true;
+					}
+					if (!hasDeviceAuth) {
+						// The per-boot CLI secret on the upgrade request never expires or mutates.
+						if (upgradeIsCli) {
+							return true;
+						}
+						const store = getWebUserStore();
+						if (typeof store.getVersion === 'function') {
+							const webLoginRequired = context
+								? (context.webLoginRequired ??= isWebLoginEnabled())
+								: isWebLoginEnabled();
+							const policyVersion = getAuthPolicyVersion();
+							const storeVersion = store.getVersion();
+							if (
+								authCache &&
+								authCache.policyVersion === policyVersion &&
+								authCache.storeVersion === storeVersion &&
+								authCache.webLoginRequired === webLoginRequired &&
+								Date.now() < authCache.expiresAt
+							) {
+								return true;
+							}
+							const resolved = store.resolveSessionWithExpiry(upgradeSessionId);
+							if (webLoginRequired && !resolved) {
+								closeUnauthorized();
+								return false;
+							}
+							client.user = resolved?.user;
+							const cacheUntil = resolved
+								? Math.min(
+										resolved.expiresAt,
+										typeof resolved.nextRenewalCheckAt === 'number'
+											? resolved.nextRenewalCheckAt
+											: resolved.expiresAt
+									)
+								: Number.POSITIVE_INFINITY;
+							authCache = {
+								policyVersion: getAuthPolicyVersion(),
+								storeVersion: store.getVersion(),
+								webLoginRequired,
+								expiresAt: cacheUntil,
+							};
+							return true;
+						}
+					}
+					const currentAuth = resolveUpgradedWebSocketAuth(
+						request,
+						upgradeSessionId,
+						upgradeIsCli,
+						context
+					);
 					if (!isWebRequestAuthorized(currentAuth)) {
-						socket.close(WEB_LOGIN_WS_CLOSE_CODE, 'Login required');
+						closeUnauthorized();
 						return false;
 					}
 					client.user = currentAuth.user;
@@ -332,7 +450,7 @@ export class WsRoute {
 			if (!isBridgeClient) {
 				// Send initial sessions list (all sessions, not just "live" ones)
 				if (this.callbacks.getSessions) {
-					const allSessions = this.callbacks.getSessions();
+					const allSessions = this.callbacks.getSessions(auth.cli === true);
 					const sessionsWithLiveInfo = allSessions.map((s) => {
 						const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
 						return {

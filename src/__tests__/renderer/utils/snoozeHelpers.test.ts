@@ -698,3 +698,55 @@ describe('collectSnoozedAiTabs', () => {
 		expect(collectSnoozedAiTabs(groupEntry).map((tab) => tab.id)).toEqual(['ai-1', 'ai-2']);
 	});
 });
+
+describe('file tab transient load state across snooze and wake', () => {
+	it('clears isLoading, loadRequestId, and loadError when parking and waking an evicted file tab', () => {
+		const session = buildSession({
+			filePreviewTabs: [
+				createMockFileTab({
+					id: 'file-loading',
+					path: '/repo/doc.md',
+					name: 'doc',
+					extension: '.md',
+					content: '',
+					contentEvicted: true,
+					isLoading: true,
+					loadRequestId: 'req-99',
+					loadError: 'old error',
+				}),
+			],
+			unifiedTabOrder: [
+				{ type: 'ai', id: 'a' },
+				{ type: 'file', id: 'file-loading' },
+			],
+		});
+
+		const snoozed = snoozeTab(session, 'file-loading', Date.now() + HOUR);
+		expect(snoozed).not.toBeNull();
+		expect(snoozed!.entry.type).toBe('file');
+		if (snoozed!.entry.type === 'file') {
+			expect(snoozed!.entry.tab.contentEvicted).toBe(true);
+			expect(snoozed!.entry.tab.isLoading).toBeUndefined();
+			expect(snoozed!.entry.tab.loadRequestId).toBeUndefined();
+			expect(snoozed!.entry.tab.loadError).toBeUndefined();
+		}
+
+		// Even if a persisted snooze entry somehow retained `isLoading: true`, waking must clear it.
+		const legacySession: Session = {
+			...snoozed!.session,
+			snoozedTabs: (snoozed!.session.snoozedTabs || []).map((entry) =>
+				entry.type === 'file'
+					? { ...entry, tab: { ...entry.tab, isLoading: true, loadError: 'stale' } }
+					: entry
+			),
+		};
+		const woken = wakeSnoozedTab(legacySession, snoozed!.entry.id, 'unsnoozed');
+		expect(woken).not.toBeNull();
+		const wokenTab = woken!.session.filePreviewTabs.find((t) => t.id === 'file-loading');
+		expect(wokenTab).toBeDefined();
+		expect(wokenTab?.contentEvicted).toBe(true);
+		expect(wokenTab?.isLoading).toBeUndefined();
+		expect(wokenTab?.loadRequestId).toBeUndefined();
+		expect(wokenTab?.loadError).toBeUndefined();
+	});
+});

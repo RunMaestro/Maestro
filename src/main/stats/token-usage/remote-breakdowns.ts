@@ -19,6 +19,7 @@ import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import { liftRemoteCwd, liftSshRemoteId } from '../../../shared/maestro-lib/agents/lift-plan';
 import type { SessionTokenBreakdown } from '../../../shared/tokenUsage';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { withCurrentPrices } from '../../../shared/modelUsage';
 import type {
 	ProjectTokenUsage,
 	ProjectTokenUsageProject,
@@ -45,6 +46,8 @@ export type RemoteTokenUsageRequest = (
 
 export interface RemoteBreakdowns {
 	breakdowns: SessionTokenBreakdown[];
+	/** The SSH remote each breakdown was counted on, by index (a breakdown does not carry it). */
+	remoteIds?: string[];
 	/** The agents whose usage could not be read, in the order given. */
 	notCounted: RemoteTokenAgent[];
 	/** Every `provider|projectPath` pair of the agents given, counted or not. */
@@ -188,7 +191,7 @@ export async function collectRemoteBreakdowns(
 	 * the folder asked, so the copies differ only in `projectPath`. The copy kept is the one under
 	 * the deepest folder, whatever order the folders were asked in.
 	 */
-	const kept = new Map<string, SessionTokenBreakdown>();
+	const kept = new Map<string, { breakdown: SessionTokenBreakdown; remoteId: string }>();
 	for (const { remoteId, chunk, usage } of answers) {
 		if (!usage) continue;
 		chunk.forEach((project, index) => {
@@ -208,14 +211,19 @@ export async function collectRemoteBreakdowns(
 					scope,
 					breakdown.sessionId,
 				]);
-				const previous = kept.get(key);
+				const previous = kept.get(key)?.breakdown;
 				if (!previous || deeperFolder(breakdown.projectPath, previous.projectPath)) {
-					kept.set(key, breakdown);
+					kept.set(key, { breakdown, remoteId });
 				}
 			}
 		});
 	}
-	breakdowns.push(...kept.values());
+	const remoteIds: string[] = [];
+	for (const entry of kept.values()) {
+		// The host priced each conversation at ITS table, maybe an older one.
+		breakdowns.push(withCurrentPrices(entry.breakdown));
+		remoteIds.push(entry.remoteId);
+	}
 	const projectIdOf = (agent: RemoteTokenAgent): string =>
 		`${agent.remoteId}\u0000${agent.provider}\u0000${agent.projectPath}`;
 	const counted = new Set(
@@ -224,6 +232,7 @@ export async function collectRemoteBreakdowns(
 
 	return {
 		breakdowns,
+		remoteIds,
 		notCounted: agents.filter((agent) => !counted.has(agent.id)),
 		pairs,
 		partial: agents

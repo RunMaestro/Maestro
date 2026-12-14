@@ -4,9 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const { spawnPty } = vi.hoisted(() => ({ spawnPty: vi.fn() }));
 vi.mock('node-pty', () => ({ spawn: spawnPty }));
 vi.mock('../../../shared/platformDetection', () => ({ isWindows: () => true }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
 vi.mock('../../../main/coworking/coworking-socket-path', () => ({
 	getBridgeSocketPath: () => '/tmp/maestro-terminal-test.sock',
 }));

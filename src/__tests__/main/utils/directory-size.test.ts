@@ -11,8 +11,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 // The real writer, with a gate a test can hold one write behind and tracking so
 // afterEach can drain background saves before removing `tmp`.
 const writeGate = vi.hoisted(() => ({

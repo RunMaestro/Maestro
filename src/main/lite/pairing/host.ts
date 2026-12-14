@@ -1,7 +1,14 @@
 import { LITE_SETUP_REVISION } from '../../../shared/lite-discovery';
 import { randomInt } from 'node:crypto';
-import { PairedDevices } from './paired-devices';
+import { PairedDevices, type PairedDevice } from './paired-devices';
 import { lanIPv4 } from '../lan';
+
+const AUTH_POLICY_VERSION_KEY = Symbol.for('maestro.authPolicyVersion');
+
+function bumpAuthPolicyVersion(): void {
+	const store = globalThis as unknown as Record<symbol, number | undefined>;
+	store[AUTH_POLICY_VERSION_KEY] = (store[AUTH_POLICY_VERSION_KEY] ?? 1) + 1;
+}
 import {
 	displayName,
 	connectionOrigin,
@@ -48,6 +55,8 @@ interface Request {
 	grant?: Grant;
 	counter: number;
 }
+const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
 /** Host role only. Approval methods are never part of the remote transport. RAM-only and bounded. */
 export class PairingHost {
 	private setup: string;
@@ -58,6 +67,9 @@ export class PairingHost {
 	private guesses: number[] = [];
 	private nonces = new Map<string, number>();
 	private endpoints: Set<string>;
+	/** Precomputed lowercase host -> canonical origin map so per-frame checks avoid `new URL()`. */
+	private endpointByHost: Map<string, string>;
+	private endpointHosts: Set<string>;
 	private requestListener?: (id: string) => void;
 	onRequest(listener: (id: string) => void): void {
 		this.requestListener = listener;
@@ -81,6 +93,15 @@ export class PairingHost {
 		this.hostKey = opaque.server.getPublicKey(this.setup);
 		this.name = displayName(name);
 		this.endpoints = new Set(endpoints.map(connectionOrigin));
+		this.endpointByHost = new Map();
+		this.endpointHosts = new Set();
+		for (const origin of this.endpoints) {
+			const host = new URL(origin).host.toLowerCase();
+			this.endpointHosts.add(host);
+			if (!this.endpointByHost.has(host)) {
+				this.endpointByHost.set(host, origin);
+			}
+		}
 		if ([...this.endpoints].some((origin) => origin.startsWith('http:')) && !requestPolicy)
 			fail('direct-access-policy-required');
 	}
@@ -144,9 +165,7 @@ export class PairingHost {
 	}
 	/** Match configured published authority, never forwarded request aliases. */
 	discoveryEndpoint(authority: string | undefined, origin: string | undefined): string {
-		const endpoint = [...this.endpoints].find(
-			(value) => new URL(value).host.toLowerCase() === authority?.toLowerCase()
-		);
+		const endpoint = authority ? this.endpointByHost.get(authority.toLowerCase()) : undefined;
 		if (!endpoint || (origin !== undefined && origin !== endpoint)) fail('route-mismatch');
 		return endpoint;
 	}
@@ -370,8 +389,10 @@ export class PairingHost {
 				this.instanceId,
 				r.challenge.endpoint
 			);
+			bumpAuthPolicyVersion();
 			if (r.state !== 'paired') {
 				await this.devices.revoke(grant.id);
+				bumpAuthPolicyVersion();
 				fail('cancelled');
 			}
 		} catch (error) {
@@ -421,7 +442,10 @@ export class PairingHost {
 		const r = this.get(id, capability),
 			deviceId = r.grant?.id;
 		this.close(r, 'cancelled');
-		if (deviceId) await this.devices.revoke(deviceId);
+		if (deviceId) {
+			await this.devices.revoke(deviceId);
+			bumpAuthPolicyVersion();
+		}
 	}
 	localRequests(): LocalRequest[] {
 		this.sweep();
@@ -444,10 +468,9 @@ export class PairingHost {
 			return this.requestPolicy(authority, address, localAddress);
 		}
 		return (
-			(!this.persistent || ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address ?? '')) &&
-			[...this.endpoints].some(
-				(origin) => new URL(origin).host.toLowerCase() === authority?.toLowerCase()
-			)
+			(!this.persistent || LOOPBACK_ADDRESSES.has(address ?? '')) &&
+			authority !== undefined &&
+			this.endpointHosts.has(authority.toLowerCase())
 		);
 	}
 	/** The public locator permits discovery only; control always requires the paired credential. */
@@ -463,12 +486,28 @@ export class PairingHost {
 		authority: string | undefined,
 		address?: string,
 		localAddress?: string
-	) {
+	): PairedDevice | undefined {
 		if (!this.isPublishedRequest(authority, address, localAddress)) return;
-		const origin = [...this.endpoints].find(
-			(value) => new URL(value).host.toLowerCase() === authority?.toLowerCase()
-		)!;
+		const origin = authority ? this.endpointByHost.get(authority.toLowerCase()) : undefined;
+		if (!origin) return;
 		return this.devices.resolve(credential, this.instanceId, origin);
+	}
+	/** Single-pass admission + device resolution used on WebSocket frames to avoid duplicate checks. */
+	resolveAdmission(
+		credential: unknown,
+		authority: string | undefined,
+		address?: string,
+		localAddress?: string
+	): { status: 'admitted' | 'unavailable' | 'revoked'; device?: PairedDevice } {
+		const policy = this.evaluateRequestPolicy(authority, address, localAddress);
+		if (policy === false) return { status: 'revoked' };
+		const origin = authority ? this.endpointByHost.get(authority.toLowerCase()) : undefined;
+		if (!origin) return { status: 'revoked' };
+		const device = this.devices.resolve(credential, this.instanceId, origin);
+		if (!device) return { status: 'revoked' };
+		return policy === 'unavailable'
+			? { status: 'unavailable', device }
+			: { status: 'admitted', device };
 	}
 	/** Distinguish temporary peer-list gaps ('unavailable') from genuine revocation/unpaired requests ('revoked'). */
 	admissionStatus(
@@ -477,15 +516,7 @@ export class PairingHost {
 		address?: string,
 		localAddress?: string
 	): 'admitted' | 'unavailable' | 'revoked' {
-		const policy = this.evaluateRequestPolicy(authority, address, localAddress);
-		if (policy === false) return 'revoked';
-		const origin = [...this.endpoints].find(
-			(value) => new URL(value).host.toLowerCase() === authority?.toLowerCase()
-		);
-		if (!origin) return 'revoked';
-		const device = this.devices.resolve(credential, this.instanceId, origin);
-		if (!device) return 'revoked';
-		return policy === 'unavailable' ? 'unavailable' : 'admitted';
+		return this.resolveAdmission(credential, authority, address, localAddress).status;
 	}
 	authorizeConnection(
 		credential: unknown,
@@ -499,14 +530,20 @@ export class PairingHost {
 		const r = this.get(id),
 			deviceId = r.grant?.id;
 		this.close(r, 'cancelled');
-		if (deviceId) await this.devices.revoke(deviceId);
+		if (deviceId) {
+			await this.devices.revoke(deviceId);
+			bumpAuthPolicyVersion();
+		}
 	}
 	dispose(): void {
 		this.requestListener = undefined;
 		for (const r of this.requests.values()) this.close(r, 'cancelled');
 		this.requests.clear();
 		this.endpoints.clear();
+		this.endpointByHost.clear();
+		this.endpointHosts.clear();
 		this.setup = '';
 		this.epoch = token();
+		bumpAuthPolicyVersion();
 	}
 }

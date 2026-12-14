@@ -21,16 +21,6 @@ import {
 } from '../../../../main/web-server/routes/apiRoutes';
 import { interruptTurnFailure, type InterruptTurnResult } from '../../../../shared/turnInterrupt';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 /**
  * Create mock callbacks with all methods as vi.fn()
  */
@@ -206,6 +196,30 @@ describe('ApiRoutes', () => {
 			expect(result.sessions).toEqual([]);
 			expect(result.count).toBe(0);
 		});
+
+		it('returns ETag and 304 Not Modified when If-None-Match matches sessions payload', async () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/sessions`);
+			const headers = new Map<string, string>();
+			const reply1: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn((k: string, v: string) => {
+					headers.set(k.toLowerCase(), v);
+					return reply1;
+				}),
+			};
+			await route!.handler({ headers: {} }, reply1);
+			const etag = headers.get('etag');
+			expect(etag).toMatch(/^W\/"[A-Za-z0-9_-]+"$/);
+
+			const reply2: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn().mockReturnThis(),
+			};
+			await route!.handler({ headers: { 'if-none-match': etag } }, reply2);
+			expect(reply2.code).toHaveBeenCalledWith(304);
+		});
 	});
 
 	describe('GET /api/session/:id', () => {
@@ -344,6 +358,30 @@ describe('ApiRoutes', () => {
 			await route!.handler({}, reply);
 
 			expect(reply.code).toHaveBeenCalledWith(503);
+		});
+
+		it('returns ETag and 304 Not Modified when If-None-Match matches theme', async () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/theme`);
+			const headers = new Map<string, string>();
+			const reply1: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn((k: string, v: string) => {
+					headers.set(k.toLowerCase(), v);
+					return reply1;
+				}),
+			};
+			await route!.handler({ headers: {} }, reply1);
+			const etag = headers.get('etag');
+			expect(etag).toMatch(/^W\/"[A-Za-z0-9_-]+"$/);
+
+			const reply2: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn().mockReturnThis(),
+			};
+			await route!.handler({ headers: { 'if-none-match': etag } }, reply2);
+			expect(reply2.code).toHaveBeenCalledWith(304);
 		});
 	});
 
@@ -520,6 +558,64 @@ describe('ApiRoutes', () => {
 			await route!.handler({ query: {} }, reply);
 
 			expect(reply.code).toHaveBeenCalledWith(503);
+		});
+
+		it('returns ETag and 304 Not Modified on GET /api/session/:id and GET /api/history when unchanged', async () => {
+			const sessionDetail = {
+				id: 'session-etag',
+				name: 'ETag Agent',
+				toolType: 'claude-code',
+				state: 'idle',
+				inputMode: 'ai',
+				cwd: '/tmp/proj',
+				aiLogs: [],
+				shellLogs: [],
+			};
+			const historyEntries = [{ id: 'h1', type: 'AUTO', timestamp: 1000, summary: 'Done' }];
+			apiRoutes.setCallbacks({
+				...createMockCallbacks(),
+				getSessionDetail: vi.fn(() => sessionDetail as any),
+				getHistory: vi.fn(async () => historyEntries as any),
+			});
+
+			const sessionRoute = mockFastify.getRoute('GET', `/${securityToken}/api/session/:id`)!;
+			const firstReply = createMockReply();
+			let sessionEtag = '';
+			firstReply.header = vi.fn((name: string, val: string) => {
+				if (name === 'ETag') sessionEtag = val;
+				return firstReply;
+			});
+			await sessionRoute.handler(
+				{ params: { id: 'session-etag' }, query: {}, headers: {} },
+				firstReply
+			);
+			expect(sessionEtag).toMatch(/^W\/"/);
+
+			const secondReply = createMockReply();
+			secondReply.header = vi.fn().mockReturnThis();
+			await sessionRoute.handler(
+				{ params: { id: 'session-etag' }, query: {}, headers: { 'if-none-match': sessionEtag } },
+				secondReply
+			);
+			expect(secondReply.code).toHaveBeenCalledWith(304);
+
+			const historyRoute = mockFastify.getRoute('GET', `/${securityToken}/api/history`)!;
+			const histReply1 = createMockReply();
+			let historyEtag = '';
+			histReply1.header = vi.fn((name: string, val: string) => {
+				if (name === 'ETag') historyEtag = val;
+				return histReply1;
+			});
+			await historyRoute.handler({ query: {}, headers: {} }, histReply1);
+			expect(historyEtag).toMatch(/^W\/"/);
+
+			const histReply2 = createMockReply();
+			histReply2.header = vi.fn().mockReturnThis();
+			await historyRoute.handler(
+				{ query: {}, headers: { 'if-none-match': historyEtag } },
+				histReply2
+			);
+			expect(histReply2.code).toHaveBeenCalledWith(304);
 		});
 	});
 

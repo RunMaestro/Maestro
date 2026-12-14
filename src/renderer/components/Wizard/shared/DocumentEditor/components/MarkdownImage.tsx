@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Spinner } from '../../../../ui/Spinner';
 import type { Theme } from '../../../../../types';
 import { captureException } from '../../../../../utils/sentry';
+import { isMediaStreamUrl } from '../../../../../../shared/mediaTypes';
 
 interface MarkdownImageProps {
 	src?: string;
@@ -50,7 +51,7 @@ export function MarkdownImage({
 				.then((result) => {
 					if (!isCurrentRequest()) return;
 
-					if (result && result.startsWith('data:')) {
+					if (result && (result.startsWith('data:') || isMediaStreamUrl(result))) {
 						setDataUrl(result);
 					} else {
 						setError('Invalid image data');
@@ -75,7 +76,7 @@ export function MarkdownImage({
 						throw error;
 					}
 				});
-		} else if (src.startsWith('data:') || src.startsWith('http')) {
+		} else if (src.startsWith('data:') || src.startsWith('http') || isMediaStreamUrl(src)) {
 			setDataUrl(src);
 			setLoading(false);
 		} else {

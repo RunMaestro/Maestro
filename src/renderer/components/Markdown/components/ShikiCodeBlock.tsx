@@ -3,19 +3,23 @@
  * emits block code as `<pre><code>...</code></pre>`; this extracts the inner
  * code element and renders it through CodeFence (Shiki highlighting + copy
  * button + language picker). Falls back to a plain `<pre>` when the structure
- * is unexpected. With an `onRun`, shell fences also get a Run button.
+ * is unexpected. With an `onRun`, shell fences also get a Run button, and
+ * `languageRenderers` takes over the languages it names (Dataview).
  */
 
 import React from 'react';
 import type { ExtraProps } from 'react-markdown';
 import type { Theme } from '../../../types';
 import { CodeFence } from '../../CodeFence/CodeFence';
+import { isOpenFence } from '../remarkOpenDataviewFence';
+import type { ChatLanguageRenderers } from './DataviewChatBlocks';
 import { MermaidCodeBlock } from './MermaidCodeBlock';
 
 export function createShikiCodeBlock(
 	theme: Theme,
 	onCopy: (text: string) => void,
-	onRun?: (command: string, mode: 'run' | 'prefill') => void
+	onRun?: (command: string, mode: 'run' | 'prefill') => void,
+	languageRenderers: ChatLanguageRenderers = {}
 ) {
 	return function ShikiCodeBlock({ children }: JSX.IntrinsicElements['pre'] & ExtraProps) {
 		const codeElement = React.Children.toArray(children).find(
@@ -36,7 +40,7 @@ export function createShikiCodeBlock(
 				return <MermaidCodeBlock code={codeContent} theme={theme} onCopy={onCopy} />;
 			}
 
-			return (
+			const fence = (
 				<CodeFence
 					language={language}
 					code={codeContent}
@@ -45,6 +49,17 @@ export function createShikiCodeBlock(
 					onRun={onRun}
 				/>
 			);
+			// Own keys only: a `constructor` fence must not reach Object.prototype.
+			if (
+				Object.prototype.hasOwnProperty.call(languageRenderers, language) &&
+				!isOpenFence(codeElement.props)
+			) {
+				const LanguageRenderer = languageRenderers[language];
+				return (
+					<LanguageRenderer code={codeContent} theme={theme} onCopy={onCopy} fallback={fence} />
+				);
+			}
+			return fence;
 		}
 
 		// Fallback: render as-is

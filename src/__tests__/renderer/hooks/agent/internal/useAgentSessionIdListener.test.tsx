@@ -83,9 +83,8 @@ beforeEach(() => {
 	attemptHandler = undefined;
 	resetStores(useSessionStore, useNotificationStore);
 	(window as any).maestro = {
-		...((window as any).maestro || {}),
+		...window.maestro,
 		process: { ...mockProcess },
-		agentSessions: { registerSessionOrigin: vi.fn().mockResolvedValue(undefined) },
 	};
 });
 

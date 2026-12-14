@@ -1,8 +1,6 @@
 import {
 	memo,
 	forwardRef,
-	lazy,
-	Suspense,
 	useImperativeHandle,
 	useRef,
 	useEffect,
@@ -10,12 +8,14 @@ import {
 	useState,
 	useMemo,
 } from 'react';
-import type { XTerminalHandle } from './XTerminal';
-const XTerminal = lazy(() => import('./XTerminal').then((m) => ({ default: m.XTerminal })));
+import type { XTerminalHandle, XTerminalProps } from './XTerminal';
+import { createRetryableLazy, LazyBoundary } from './LazyBoundary';
+const XTerminal = createRetryableLazy<XTerminalProps, XTerminalHandle>(() =>
+	import('./XTerminal').then((m) => ({ default: m.XTerminal }))
+);
 import { TerminalSearchBar } from './TerminalSearchBar';
 import { TerminalTouchBar } from './TerminalTouchBar';
 import {
-	getActiveTerminalTab,
 	getTerminalSessionId,
 	parseTerminalSessionId,
 	updateTerminalTabState,
@@ -31,6 +31,7 @@ import type { PaneRect, Session, TerminalTab } from '../types';
 import type { Theme } from '../../shared/theme-types';
 import { logger } from '../utils/logger';
 import { isSshConnectionFailure } from '../../shared/sshConnection';
+import { isBridgeTransportReady, WEB_BRIDGE_STATE_EVENT } from '../../shared/bridgeError';
 
 // ============================================================================
 // Types
@@ -55,8 +56,55 @@ export interface TerminalViewHandle {
 	getTerminalBuffer(tabId: string): string;
 }
 
+/**
+ * Narrow session projection required by `TerminalView` (and `spawnPtyForTab`).
+ * Keeping mounted background terminals on this slice avoids retaining full
+ * `Session` snapshots (with `fileTree` and `aiTabs[].logs`) in memory.
+ */
+export type TerminalViewSessionSlice = Pick<
+	Session,
+	| 'id'
+	| 'cwd'
+	| 'remoteCwd'
+	| 'shellCwd'
+	| 'fullPath'
+	| 'projectRoot'
+	| 'toolType'
+	| 'inputMode'
+	| 'terminalTabs'
+	| 'activeTerminalTabId'
+	| 'sshRemoteId'
+	| 'sessionSshRemoteConfig'
+	| 'customEnvVars'
+>;
+
+export function pickTerminalViewSessionSlice(session: Session): TerminalViewSessionSlice {
+	return {
+		id: session.id,
+		cwd: session.cwd,
+		remoteCwd: session.remoteCwd,
+		shellCwd: session.shellCwd,
+		fullPath: session.fullPath,
+		projectRoot: session.projectRoot,
+		toolType: session.toolType,
+		inputMode: session.inputMode,
+		terminalTabs: session.terminalTabs,
+		activeTerminalTabId: session.activeTerminalTabId,
+		sshRemoteId: session.sshRemoteId,
+		sessionSshRemoteConfig: session.sessionSshRemoteConfig,
+		customEnvVars: session.customEnvVars,
+	};
+}
+
+function findActiveTerminalTab(session: TerminalViewSessionSlice): TerminalTab | undefined {
+	if (!session.activeTerminalTabId || !session.terminalTabs) {
+		return undefined;
+	}
+	return session.terminalTabs.find((tab) => tab.id === session.activeTerminalTabId);
+}
+
 interface TerminalViewProps {
-	session: Session;
+	session: TerminalViewSessionSlice;
 	theme: Theme;
 	fontFamily: string;
 	fontSize?: number;
@@ -120,6 +168,10 @@ export const TerminalView = memo(
 		// its `process:data` listener. PTY spawn waits for this so early prompt/output
 		// bytes are never emitted before XTerminal is listening.
 		const readyTerminalSessionIdsRef = useRef<Set<string>>(new Set());
+		// Terminal session IDs whose XTerminal has been allowed to mount at least
+		// once. Only the initial mount is deferred while hidden; once mounted, a tab
+		// stays mounted until closed so switching away mid-startup never loses PTY output.
+		const mountedTabIdsRef = useRef<Set<string>>(new Set());
 		const [readyTerminalCount, setReadyTerminalCount] = useState(0);
 		const handleTerminalReady = useCallback((terminalSessionId: string) => {
 			if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
@@ -127,8 +179,8 @@ export const TerminalView = memo(
 				setReadyTerminalCount((c) => c + 1);
 			}
 		}, []);
-		// Prune closed terminal tab IDs so readyTerminalSessionIdsRef does not grow
-		// unbounded across long sessions with many opened/closed terminal tabs.
+		// Prune closed terminal tab IDs so refs do not grow unbounded across long
+		// sessions with many opened/closed terminal tabs.
 		useEffect(() => {
 			const liveIds = new Set(
 				(session.terminalTabs ?? []).map((tab) => getTerminalSessionId(session.id, tab.id))
@@ -136,6 +188,11 @@ export const TerminalView = memo(
 			for (const id of readyTerminalSessionIdsRef.current) {
 				if (!liveIds.has(id)) {
 					readyTerminalSessionIdsRef.current.delete(id);
+				}
+			}
+			for (const id of mountedTabIdsRef.current) {
+				if (!liveIds.has(id)) {
+					mountedTabIdsRef.current.delete(id);
 				}
 			}
 		}, [session.id, session.terminalTabs]);
@@ -229,15 +286,15 @@ export const TerminalView = memo(
 			[session.id, notifySpawnFailure]
 		);
 
-		const activeTab = getActiveTerminalTab(session);
+		const activeTab = findActiveTerminalTab(session);
 
-		// Touch key bar → PTY. Writes the raw escape sequence through the SAME path
+		// Touch key bar -> PTY. Writes the raw escape sequence through the SAME path
 		// keyboard input uses (window.maestro.process.write), targeting the active
 		// terminal tab. Focus is preserved by the buttons themselves (pointer-down is
 		// prevented), so the virtual keyboard stays up.
 		const handleTouchKey = useCallback(
 			(sequence: string) => {
-				const tab = getActiveTerminalTab(session);
+				const tab = findActiveTerminalTab(session);
 				if (!tab) return;
 				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
 				window.maestro.process.write(terminalSessionId, sequence).catch(() => {
@@ -307,7 +364,10 @@ export const TerminalView = memo(
 				// the wrapping itself, which is why the bug looks like "only TUIs break".
 				const size = terminalRefs.current.get(tab.id)?.getSize();
 				void spawnPty({
-					session,
+					// TerminalViewSessionSlice contains every field spawnPtyForTab reads
+					// (id, cwd, remoteCwd, projectRoot, toolType, sshRemoteId,
+					// sessionSshRemoteConfig, customEnvVars) without retaining logs/fileTree.
+					session: session as Session,
 					tab,
 					cols: size?.cols,
 					rows: size?.rows,
@@ -339,13 +399,34 @@ export const TerminalView = memo(
 		//
 		// Initialization is independent of PID availability (ConPTY can report 0).
 		// The host also deduplicates attachments across renderer clients.
+		const [bridgeReconnectGen, setBridgeReconnectGen] = useState(0);
 		useEffect(() => {
+			if (!isWebDesktop()) return;
+			const onBridgeState = () => {
+				if (isBridgeTransportReady()) {
+					setBridgeReconnectGen((gen) => gen + 1);
+				}
+			};
+			window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+			return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
+		}, []);
+
+		useEffect(() => {
+			// Wait for the web-desktop bridge transport before spawning host PTYs.
+			if (isWebDesktop() && !isBridgeTransportReady()) return;
 			const terminalTabs = session.terminalTabs || [];
 			for (const tab of terminalTabs) {
 				if (tab.ptyInitialized || tab.pid !== 0 || tab.state === 'exited') continue;
+				const isTiledPane = paneRects?.has(tab.id) === true;
+				// Defer spawning hidden non-tiled PTYs while the terminal panel is not
+				// visible (e.g. AI-mode cold boot on desktop or web-desktop) unless the
+				// tab carries a persistent startupCommand on desktop.
+				if (isVisible === false && !isTiledPane && (isWebDesktop() || !tab.startupCommand)) {
+					continue;
+				}
 				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
 				if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) continue;
-				const onScreen = tab.id === activeTab?.id || paneRects?.has(tab.id) === true;
+				const onScreen = tab.id === activeTab?.id || isTiledPane;
 				if (onScreen || tab.startupCommand) {
 					spawnPtyForTab(tab);
 				}
@@ -357,6 +438,8 @@ export const TerminalView = memo(
 			paneRects,
 			spawnPtyForTab,
 			readyTerminalCount,
+			isVisible,
+			bridgeReconnectGen,
 		]);
 
 		// Focus and repaint the active terminal when the active tab changes.
@@ -578,6 +661,16 @@ export const TerminalView = memo(
 						// filling the panel - original keep-alive behavior.
 						const isActive = paneRects ? paneRect != null : tab.id === session.activeTerminalTabId;
 						const positioned = paneRect != null;
+						const shouldDeferInitialMount =
+							!mountedTabIdsRef.current.has(terminalSessionId) &&
+							isVisible === false &&
+							!tab.ptyInitialized &&
+							tab.pid === 0 &&
+							!tab.startupCommand &&
+							!paneRects?.has(tab.id);
+						if (!shouldDeferInitialMount) {
+							mountedTabIdsRef.current.add(terminalSessionId);
+						}
 
 						return (
 							<div
@@ -608,67 +701,93 @@ export const TerminalView = memo(
 										: { pointerEvents: isActive ? 'auto' : 'none' }
 								}
 							>
-								<Suspense fallback={null}>
-									<XTerminal
-										onReady={handleTerminalReady}
-										onCopySelection={onCopySelection}
-										onSendSelectionToAgent={
-											onSendSelectionToAgent
-												? (text: string) => onSendSelectionToAgent(tab.id, text)
-												: undefined
-										}
-										stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
-										ref={(handle) => {
-											if (handle) {
-												terminalRefs.current.set(tab.id, handle);
-												if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
-													queueMicrotask(() => handleTerminalReady(terminalSessionId));
-												}
-												if (
-													pendingFocusTabIdRef.current === tab.id &&
-													isVisible !== false &&
-													activeTab?.id === tab.id
-												) {
-													pendingFocusTabIdRef.current = null;
-													requestAnimationFrame(() => {
-														if (terminalRefs.current.get(tab.id) === handle) {
-															handle.refresh();
-															handle.focus();
-														}
-													});
-												}
-												// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
-												if (
-													tab.pid === 0 &&
-													!tab.ptyInitialized &&
-													tab.state === 'idle' &&
-													!loadingWrittenRef.current.has(tab.id)
-												) {
-													loadingWrittenRef.current.add(tab.id);
-													setTimeout(() => {
-														handle.write('\x1b[2mStarting terminal...\x1b[0m');
-													}, 0);
-												}
-											} else {
-												terminalRefs.current.delete(tab.id);
-												// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
-												// null then the new handle on re-renders; clearing it would cause repeated writes.
+								<LazyBoundary
+									fallback={null}
+									errorFallback={(retry) => (
+										<div
+											className="w-full h-full flex flex-col items-center justify-center gap-2 p-4 text-center text-xs"
+											style={{ color: theme.colors.textDim }}
+										>
+											<span>
+												Terminal is temporarily unavailable offline. It will reconnect
+												automatically.
+											</span>
+											<button
+												type="button"
+												onClick={retry}
+												className="px-2.5 py-1 rounded border text-xs font-medium"
+												style={{
+													borderColor: theme.colors.border,
+													color: theme.colors.textMain,
+												}}
+											>
+												Retry now
+											</button>
+										</div>
+									)}
+								>
+									{!shouldDeferInitialMount && (
+										<XTerminal
+											onReady={handleTerminalReady}
+											onCopySelection={onCopySelection}
+											onSendSelectionToAgent={
+												onSendSelectionToAgent
+													? (text: string) => onSendSelectionToAgent(tab.id, text)
+													: undefined
 											}
-										}}
-										sessionId={terminalSessionId}
-										// Only the desktop window persists: a browser copy of the same
-										// session would save its own buffer over the desktop's snapshot.
-										persistScrollback={!isWebDesktop()}
-										theme={theme}
-										fontFamily={fontFamily}
-										fontSize={fontSize}
-										// Treat the tab as inactive when the whole TerminalView is hidden
-										// (a different session is active) so XTerminal disposes its WebGL
-										// renderer and frees the GPU context. Re-init happens automatically
-										// when isVisible flips back to true.
-										isActive={isActive && isVisible !== false}
-									/>
-								</Suspense>
+											stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
+											ref={(handle) => {
+												if (handle) {
+													terminalRefs.current.set(tab.id, handle);
+													if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
+														queueMicrotask(() => handleTerminalReady(terminalSessionId));
+													}
+													if (
+														pendingFocusTabIdRef.current === tab.id &&
+														isVisible !== false &&
+														activeTab?.id === tab.id
+													) {
+														pendingFocusTabIdRef.current = null;
+														requestAnimationFrame(() => {
+															if (terminalRefs.current.get(tab.id) === handle) {
+																handle.refresh();
+																handle.focus();
+															}
+														});
+													}
+													// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
+													if (
+														tab.pid === 0 &&
+														!tab.ptyInitialized &&
+														tab.state === 'idle' &&
+														!loadingWrittenRef.current.has(tab.id)
+													) {
+														loadingWrittenRef.current.add(tab.id);
+														setTimeout(() => {
+															handle.write('\x1b[2mStarting terminal...\x1b[0m');
+														}, 0);
+													}
+												} else {
+													terminalRefs.current.delete(tab.id);
+													// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
+													// null then the new handle on re-renders; clearing it would cause repeated writes.
+												}
+											}}
+											sessionId={terminalSessionId}
+											// Only the desktop window persists: a browser copy of the same
+											// session would save its own buffer over the desktop's snapshot.
+											persistScrollback={!isWebDesktop()}
+											theme={theme}
+											fontFamily={fontFamily}
+											fontSize={fontSize}
+											// Treat the tab as inactive when the whole TerminalView is hidden
+											// (a different session is active) so XTerminal disposes its WebGL
+											// renderer and frees the GPU context. Re-init happens automatically
+											// when isVisible flips back to true.
+											isActive={isActive && isVisible !== false}
+										/>
+									)}
+								</LazyBoundary>
 							</div>
 						);
 					})}

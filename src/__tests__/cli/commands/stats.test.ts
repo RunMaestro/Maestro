@@ -9,7 +9,14 @@ vi.mock('../../../cli/services/maestro-client', () => ({ withMaestroClient: vi.f
 vi.mock('../../../cli/services/session-command', () => ({ exitIfMaestroNotRunning: vi.fn() }));
 
 import * as path from 'path';
-import { statsProjectTokens, statsTokens } from '../../../cli/commands/stats';
+import {
+	formatLifetimeUsage,
+	statsLifetime,
+	statsProjectTokens,
+	statsTokens,
+} from '../../../cli/commands/stats';
+import type { GlobalAgentStats } from '../../../shared/types';
+import { toLocalYmd } from '../../../shared/localDay';
 import { REMOTE_TOKEN_USAGE_TIMEOUT_MS } from '../../../shared/projectTokenUsage';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
@@ -396,5 +403,80 @@ describe('stats-project-tokens (the host op behind remote and hosted agents)', (
 		expect(JSON.parse(errorSpy.mock.calls[0][0] as string)).toEqual({
 			error: 'Failed to read token usage: disk gone',
 		});
+	});
+});
+
+describe('stats-lifetime (About Maestro: Global Statistics)', () => {
+	const firstUsedMs = new Date(2025, 10, 22, 20, 37).getTime();
+	const data: GlobalAgentStats = {
+		totalSessions: 3,
+		totalMessages: 9,
+		totalInputTokens: 1000,
+		totalOutputTokens: 200,
+		totalCacheReadTokens: 50,
+		totalCacheCreationTokens: 5,
+		totalCostUsd: 12.5,
+		hasCostData: true,
+		totalSizeBytes: 1,
+		isComplete: true,
+		byProvider: {
+			'claude-code': {
+				sessions: 2,
+				messages: 8,
+				inputTokens: 900,
+				outputTokens: 150,
+				costUsd: 10,
+				hasCostData: true,
+			},
+			codex: {
+				sessions: 1,
+				messages: 1,
+				inputTokens: 100,
+				outputTokens: 50,
+				costUsd: 2.5,
+				hasCostData: true,
+			},
+		},
+		bySource: { local: { sessions: 2, costUsd: 10 }, remote: { sessions: 1, costUsd: 2.5 } },
+		firstUsedMs,
+		uncounted: { notCounted: ['Build box'], lastKnown: [], pending: [] },
+	};
+	const sendCommand = vi.fn();
+	let logSpy: MockInstance;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+		sendCommand.mockReset().mockResolvedValue({ type: 'lifetime_usage', data });
+		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+			action({ sendCommand } as never)
+		);
+	});
+
+	afterEach(() => vi.restoreAllMocks());
+
+	it('asks the desktop for the lifetime totals and prints the first-use day as JSON', async () => {
+		await statsLifetime({ json: true });
+
+		expect(sendCommand).toHaveBeenCalledWith(
+			{ type: 'get_lifetime_usage' },
+			'lifetime_usage',
+			expect.any(Number)
+		);
+		const printed = JSON.parse(String(logSpy.mock.calls[0][0]));
+		expect(printed.totalCostUsd).toBe(12.5);
+		expect(printed.firstUsed).toBe(toLocalYmd(firstUsedMs));
+		expect(printed.bySource.remote).toEqual({ sessions: 1, costUsd: 2.5 });
+		expect(printed.uncounted.notCounted).toEqual(['Build box']);
+	});
+
+	it('names the first-use day, each provider and source, and the agents not counted', () => {
+		const text = formatLifetimeUsage(data);
+		expect(text).toContain(`Using Maestro since ${toLocalYmd(firstUsedMs)}`);
+		expect(text).toContain('API-equivalent cost: $12.50');
+		expect(text).toContain('Codex: $2.50');
+		expect(text).toContain('Other computers: $2.50; 1 sessions');
+		expect(text).toContain('Not counted (their computer did not answer): Build box');
+		expect(text).not.toContain('Still scanning');
 	});
 });

@@ -23,6 +23,7 @@
 import { getTerminalSessionId } from '../utils/terminalTabHelpers';
 import { useSettingsStore } from '../stores/settingsStore';
 import { captureException } from '../utils/sentry';
+import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { buildTerminalOwnerEnv } from '../../shared/agentDelegation';
 import type { Session, TerminalTab } from '../types';
 
@@ -168,6 +169,11 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 			);
 		}
 	} catch (err) {
+		if (isExpectedBridgeError(err)) {
+			// Transient web-desktop reconnect or host-state recovery: keep the tab idle
+			// and avoid spamming "Failed to start terminal" error toasts while syncing.
+			return;
+		}
 		captureException(err, {
 			extra: { tabId, terminalSessionId, operation: 'spawnTerminalTab' },
 		});

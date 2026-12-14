@@ -2,49 +2,56 @@
  * Token Counter Utilities
  *
  * Provides accurate token counting using tiktoken's cl100k_base encoding
- * (the same tokenizer used by Claude and GPT-4).
+ * (the same tokenizer used by Claude and GPT-4) in a dedicated Web Worker
+ * (`workers/tokenCount.worker.ts`) so the 2 MB rank table is bundled only
+ * once and never parsed on the UI thread.
  *
- * Uses lazy loading to avoid loading the tokenizer until it's needed.
+ * The worker is spawned lazily on first count and terminated after 60 seconds
+ * of inactivity so its 20-35 MB V8/tiktoken heap is reclaimed when idle.
+ * Environments without Web Workers (or after a worker load failure) fall back
+ * cleanly to the lightweight synchronous `estimateTokens` heuristic.
  */
 
-import type { Tiktoken } from 'js-tiktoken/lite';
-import { estimateTokenCount } from '../../shared/formatters';
+import { estimateTokenCount, formatTokensCompact } from '../../shared/formatters';
 import { logger } from './logger';
 import type { TokenCountRequest, TokenCountResponse } from '../workers/tokenCount.worker';
 
-// Lazy-loaded tokenizer encoder (cl100k_base is used by Claude/GPT-4)
-let encoderPromise: Promise<Tiktoken> | null = null;
-
-/**
- * Get the tiktoken encoder instance (lazy-loaded).
- * Uses cl100k_base encoding which is compatible with Claude and GPT-4.
- */
-export function getEncoder(): Promise<Tiktoken> {
-	if (!encoderPromise) {
-		encoderPromise = Promise.all([
-			import('js-tiktoken/lite'),
-			import('js-tiktoken/ranks/cl100k_base'),
-		])
-			.then(([{ Tiktoken }, { default: cl100kBase }]) => new Tiktoken(cl100kBase))
-			.catch((err) => {
-				encoderPromise = null;
-				throw err;
-			});
-	}
-	return encoderPromise;
-}
+/** Terminate the idle token-count worker after 60 seconds with no pending counts. */
+export const TOKEN_WORKER_IDLE_MS = 60_000;
 
 // The worker that owns the encoder (see workers/tokenCount.worker.ts). `null`
-// until first use; `false` once it is known not to work here (no Worker in the
-// environment, or it failed), after which counting stays on the UI thread.
+// until first use (or after idle eviction); `false` once it is known not to
+// work here (no Worker in the environment, or it failed), after which counting
+// falls back to `estimateTokens` without respawning.
 let worker: Worker | null | false = null;
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let nextRequestId = 0;
 const pendingCounts = new Map<
 	number,
 	{ resolve: (count: number) => void; reject: (error: Error) => void }
 >();
 
+function clearIdleTimer(): void {
+	if (idleTimer !== null) {
+		clearTimeout(idleTimer);
+		idleTimer = null;
+	}
+}
+
+function scheduleIdleEviction(): void {
+	clearIdleTimer();
+	if (!worker || pendingCounts.size > 0) return;
+	idleTimer = setTimeout(() => {
+		idleTimer = null;
+		if (worker && pendingCounts.size === 0) {
+			worker.terminate();
+			worker = null;
+		}
+	}, TOKEN_WORKER_IDLE_MS);
+}
+
 function failWorker(error: Error): void {
+	clearIdleTimer();
 	if (worker) worker.terminate();
 	worker = false;
 	for (const pending of pendingCounts.values()) pending.reject(error);
@@ -68,6 +75,9 @@ function getWorker(): Worker | null {
 			pendingCounts.delete(event.data.id);
 			if ('count' in event.data) pending.resolve(event.data.count);
 			else pending.reject(new Error(event.data.error));
+			if (pendingCounts.size === 0) {
+				scheduleIdleEviction();
+			}
 		};
 		created.onerror = (event) => {
 			event.preventDefault();
@@ -85,6 +95,7 @@ function getWorker(): Worker | null {
 function countTokensInWorker(text: string): Promise<number> | null {
 	const target = getWorker();
 	if (!target) return null;
+	clearIdleTimer();
 	const id = ++nextRequestId;
 	return new Promise<number>((resolve, reject) => {
 		pendingCounts.set(id, { resolve, reject });
@@ -93,18 +104,14 @@ function countTokensInWorker(text: string): Promise<number> | null {
 }
 
 /**
- * Count tokens in text using the tiktoken encoder.
+ * Count tokens in text using the tiktoken encoder in a Web Worker.
  *
- * Runs in a worker when one is available, so neither building the encoder nor
- * encoding a long document blocks the UI thread. Prefer this over calling
- * `getEncoder()` directly from a component.
+ * Falls back cleanly to `estimateTokens(text)` when Web Workers are
+ * unavailable or the worker fails, avoiding a duplicate main-thread copy of
+ * the 2 MB `cl100k_base` rank table.
  *
  * @param text - The text to count tokens for
  * @returns Promise resolving to the token count
- *
- * @example
- * const count = await countTokens("Hello, world!");
- * logger.info(`Text has ${count} tokens`);
  */
 export async function countTokens(text: string): Promise<number> {
 	try {
@@ -113,15 +120,12 @@ export async function countTokens(text: string): Promise<number> {
 			try {
 				return await offThread;
 			} catch (error) {
-				// The worker is gone (failed to load or crashed); count here instead.
-				logger.warn('Token count worker failed; counting on the UI thread', undefined, error);
+				logger.warn('Token count worker failed; falling back to estimateTokens', undefined, error);
 			}
 		}
-		const encoder = await getEncoder();
-		return encoder.encode(text).length;
+		return estimateTokens(text);
 	} catch (error) {
 		logger.error('Failed to count tokens:', undefined, error);
-		// Fall back to character-based estimate if tokenizer fails
 		return estimateTokens(text);
 	}
 }
@@ -139,11 +143,5 @@ export const estimateTokens = (text: string): number => estimateTokenCount(text)
  * @returns Formatted string (e.g., "1.2k", "15k", "1.5M")
  */
 export function formatTokenCount(count: number): string {
-	if (count >= 1_000_000) {
-		return `${(count / 1_000_000).toFixed(1)}M`;
-	}
-	if (count >= 1_000) {
-		return `${(count / 1_000).toFixed(1)}k`;
-	}
-	return count.toString();
+	return formatTokensCompact(count).replace('K', 'k');
 }

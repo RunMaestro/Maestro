@@ -36,6 +36,14 @@ export const SSH_PROBE_MARKER = 'SSH_OK';
 /** Emitted by the probe when `command -v <agent>` finds nothing on the remote. */
 export const SSH_PROBE_AGENT_MISSING = 'AGENT_NOT_FOUND';
 
+/** Optional overrides when assembling a non-interactive SSH connection invocation. */
+export interface BuildSshConnectionArgsOptions {
+	/** Optional POSIX ControlPath socket for OpenSSH connection multiplexing. */
+	controlPath?: string;
+	/** Optional ControlPersist duration (defaults to `'60s'` when `controlPath` is set). */
+	controlPersist?: string;
+}
+
 /**
  * Command-line arguments for connecting to `config`, everything up to but not
  * including the remote command itself.
@@ -44,7 +52,10 @@ export const SSH_PROBE_AGENT_MISSING = 'AGENT_NOT_FOUND';
  * interactive rc files that would otherwise pollute stdout. The `-o` list comes
  * from the shared resolver, so this cannot drift from what an agent spawn uses.
  */
-export function buildSshConnectionArgs(config: SshRemoteConfig): string[] {
+export function buildSshConnectionArgs(
+	config: SshRemoteConfig,
+	options?: BuildSshConnectionArgsOptions
+): string[] {
 	const args: string[] = ['-T'];
 
 	// Only pass an identity when one is configured. Left empty, ssh falls back to
@@ -54,7 +65,14 @@ export function buildSshConnectionArgs(config: SshRemoteConfig): string[] {
 		args.push('-i', expandTilde(config.privateKeyPath));
 	}
 
-	args.push(...buildSshOptionArgs(config.sshOptions));
+	args.push(
+		...buildSshOptionArgs(
+			config.sshOptions,
+			options?.controlPath
+				? { controlPath: options.controlPath, controlPersist: options.controlPersist }
+				: undefined
+		)
+	);
 
 	// An ssh-config remote gets its port from the Host block unless the user
 	// overrode it, so passing 22 explicitly would shadow a non-default HostName

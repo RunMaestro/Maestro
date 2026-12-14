@@ -1,35 +1,30 @@
 import { Accessibility, Eye, HelpCircle } from 'lucide-react';
 import type { KeyboardEvent } from 'react';
 import { ToggleButtonGroup } from '../../../../ToggleButtonGroup';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { DEFAULT_BIONIFY_ALGORITHM } from '../../../../../utils/bionifyReadingMode';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import type { BionifyAlgorithmState } from '../types';
-import { SectionCard } from './SectionCard';
-import { ToggleSettingRow } from './ToggleSettingRow';
+import { SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useBionifyAlgorithmState } from '../hooks';
+import { BionifyInfoModal } from './BionifyInfoModal';
 import { isImeComposing } from '../../../../../utils/ime';
 
-interface AccessibilitySectionProps {
-	theme: Theme;
-	colorBlindMode: boolean;
-	setColorBlindMode: (enabled: boolean) => void;
-	bionifyReadingMode: boolean;
-	setBionifyReadingMode: (enabled: boolean) => void;
-	bionifyIntensity: number;
-	setBionifyIntensity: (value: number) => void;
-	bionifyAlgorithmState: BionifyAlgorithmState;
-}
-
-export function AccessibilitySection({
-	theme,
-	colorBlindMode,
-	setColorBlindMode,
-	bionifyReadingMode,
-	setBionifyReadingMode,
-	bionifyIntensity,
-	setBionifyIntensity,
-	bionifyAlgorithmState,
-}: AccessibilitySectionProps) {
+export function AccessibilitySection({ theme }: SettingsSectionProps) {
+	const {
+		colorBlindMode,
+		setColorBlindMode,
+		bionifyReadingMode,
+		setBionifyReadingMode,
+		bionifyIntensity,
+		setBionifyIntensity,
+		bionifyAlgorithm,
+		setBionifyAlgorithm,
+	} = useSettingsValues();
+	const bionifyAlgorithmState = useBionifyAlgorithmState({
+		bionifyAlgorithm,
+		setBionifyAlgorithm,
+	});
 	const handleAlgorithmKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
 		if (event.key === 'Enter' && !isImeComposing(event)) {
 			event.currentTarget.blur();
@@ -165,6 +160,9 @@ export function AccessibilitySection({
 					</div>
 				</SectionCard>
 			</div>
+			{bionifyAlgorithmState.showInfoModal && (
+				<BionifyInfoModal theme={theme} onClose={bionifyAlgorithmState.closeInfoModal} />
+			)}
 		</div>
 	);
 }

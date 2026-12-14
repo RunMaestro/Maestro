@@ -23,20 +23,16 @@ import { WindowProvider } from '../../../renderer/contexts/WindowContext';
 import type { AITab } from '../../../renderer/types';
 import type { WindowInfo, WindowState } from '../../../shared/window-types';
 import { mockTheme } from '../../helpers/mockTheme';
+import { createMockAITab } from '../../helpers/mockTab';
 
 const windows = () => window.maestro.windows;
 
 function createTab(): AITab {
-	return {
-		id: 'tab-1',
+	return createMockAITab({
 		agentSessionId: undefined,
-		state: 'idle',
 		name: 'My Tab',
-		starred: false,
 		hasUnread: false,
-		inputValue: '',
-		stagedImages: [],
-	};
+	});
 }
 
 function makeState(partial: Partial<WindowState> & Pick<WindowState, 'id'>): WindowState {

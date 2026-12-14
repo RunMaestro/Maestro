@@ -22,16 +22,22 @@
 import {
 	calculateModelCost,
 	normalizeModelId,
+	priceModelSplits,
 	type ModelCost,
+	type ModelTokenSplit,
 	type TokenCounts,
 } from './modelPricing';
-import type { ModelTokenUsage } from './tokenUsage';
+import type { ModelTokenUsage, SessionTokenBreakdown } from './tokenUsage';
 
 interface ModelBucket {
 	inputTokens: number;
 	outputTokens: number;
 	cacheReadTokens: number;
 	cacheCreationTokens: number;
+	/** The 1-hour share of `cacheCreationTokens`, as far as the records named it. */
+	cacheCreation1hTokens: number;
+	/** False once a record wrote to the cache without naming its 1-hour share. */
+	splitComplete: boolean;
 	/** Sum of provider-reported cost. Only meaningful when `hasReportedCost`. */
 	reportedCostUsd: number;
 	/** True once any contribution to this model carried a provider-reported cost. */
@@ -44,6 +50,8 @@ function emptyBucket(): ModelBucket {
 		outputTokens: 0,
 		cacheReadTokens: 0,
 		cacheCreationTokens: 0,
+		cacheCreation1hTokens: 0,
+		splitComplete: true,
 		reportedCostUsd: 0,
 		hasReportedCost: false,
 	};
@@ -73,6 +81,10 @@ export class ModelUsageAccumulator {
 		bucket.outputTokens += tokens.outputTokens || 0;
 		bucket.cacheReadTokens += tokens.cacheReadTokens ?? 0;
 		bucket.cacheCreationTokens += tokens.cacheCreationTokens ?? 0;
+		bucket.cacheCreation1hTokens += tokens.cacheCreation1hTokens ?? 0;
+		if ((tokens.cacheCreationTokens ?? 0) > 0 && tokens.cacheCreation1hTokens === undefined) {
+			bucket.splitComplete = false;
+		}
 		if (typeof reportedCostUsd === 'number' && Number.isFinite(reportedCostUsd)) {
 			bucket.reportedCostUsd += reportedCostUsd;
 			bucket.hasReportedCost = true;
@@ -93,6 +105,7 @@ export class ModelUsageAccumulator {
 				outputTokens: bucket.outputTokens,
 				cacheReadTokens: bucket.cacheReadTokens,
 				cacheCreationTokens: bucket.cacheCreationTokens,
+				cacheCreation1hTokens: bucket.cacheCreation1hTokens,
 			};
 			const costEstimated = !bucket.hasReportedCost;
 			result.push({
@@ -101,6 +114,7 @@ export class ModelUsageAccumulator {
 				outputTokens: bucket.outputTokens,
 				cacheReadTokens: bucket.cacheReadTokens,
 				cacheCreationTokens: bucket.cacheCreationTokens,
+				...(bucket.splitComplete ? { cacheCreation1hTokens: bucket.cacheCreation1hTokens } : {}),
 				costUsd: costEstimated
 					? calculateModelCost(tokens, model || undefined)
 					: bucket.reportedCostUsd,
@@ -123,7 +137,77 @@ export function claudeModelUsage(byModel: ModelCost[]): ModelTokenUsage[] {
 		outputTokens: m.outputTokens,
 		cacheReadTokens: m.cacheReadTokens,
 		cacheCreationTokens: m.cacheCreationTokens,
+		cacheCreation1hTokens: m.cacheCreation1hTokens,
 		costUsd: m.costUsd,
 		costEstimated: true,
 	}));
+}
+
+/**
+ * Agents whose transcripts count cached input tokens INSIDE `inputTokens`. A
+ * dashboard breakdown reduces their input to the fresh part (so every provider's
+ * token fields add up the same way); pricing needs it back as they reported it.
+ */
+export const CACHE_READ_INSIDE_INPUT_AGENTS: ReadonlySet<string> = new Set(['codex']);
+
+/**
+ * The split a bucket's rate-table cost can be derived from again, or null when it
+ * cannot: a provider-reported or canonical cost, or a split that does not name
+ * its 1-hour cache writes (`cacheCreation1hTokens` absent). `freshInput`: the
+ * bucket's input had its cache reads taken out (a dashboard breakdown of an
+ * agent in {@link CACHE_READ_INSIDE_INPUT_AGENTS}), so they are put back.
+ */
+export function repriceableSplit(m: ModelTokenUsage, freshInput: boolean): ModelTokenSplit | null {
+	if (!m.costEstimated || m.accounting || m.cacheCreation1hTokens === undefined) return null;
+	return {
+		model: m.rawModel || m.model,
+		inputTokens: freshInput ? m.inputTokens + m.cacheReadTokens : m.inputTokens,
+		outputTokens: m.outputTokens,
+		cacheReadTokens: m.cacheReadTokens,
+		cacheCreationTokens: m.cacheCreationTokens,
+		cacheCreation1hTokens: m.cacheCreation1hTokens,
+	};
+}
+
+/**
+ * Every bucket's split, or undefined unless EVERY bucket can be priced again: a
+ * record priced partly from a split and partly from a frozen cost would lose the
+ * frozen part when the split governs.
+ */
+export function repriceableSplits(
+	byModel: readonly ModelTokenUsage[] | undefined,
+	freshInput: boolean
+): ModelTokenSplit[] | undefined {
+	if (!byModel || byModel.length === 0) return undefined;
+	const splits: ModelTokenSplit[] = [];
+	for (const m of byModel) {
+		const split = repriceableSplit(m, freshInput);
+		if (!split) return undefined;
+		splits.push(split);
+	}
+	return splits;
+}
+
+/**
+ * A breakdown with every rate-table cost derived at TODAY's prices. A cost is
+ * frozen when a transcript is parsed and every cache serves it as it was, so a
+ * correction to the table (df754368f7) never reached a cached or a remote
+ * reading; this prices each bucket that keeps a complete split again and sums
+ * the session from them. A bucket that cannot be priced again keeps its cost,
+ * and a session with canonical accounting is returned as it is.
+ */
+export function withCurrentPrices(breakdown: SessionTokenBreakdown): SessionTokenBreakdown {
+	if (breakdown.accounting) return breakdown;
+	const freshInput = CACHE_READ_INSIDE_INPUT_AGENTS.has(breakdown.agentType);
+	let changed = false;
+	const byModel = breakdown.byModel.map((m) => {
+		const split = repriceableSplit(m, freshInput);
+		if (!split) return m;
+		const costUsd = priceModelSplits([split]);
+		if (Math.abs(costUsd - m.costUsd) < 1e-9) return m;
+		changed = true;
+		return { ...m, costUsd };
+	});
+	if (!changed) return breakdown;
+	return { ...breakdown, byModel, costUsd: byModel.reduce((sum, m) => sum + m.costUsd, 0) };
 }

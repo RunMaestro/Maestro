@@ -326,6 +326,11 @@ const PROVIDER_DEFAULT_MODEL: Readonly<Record<string, string>> = {
 	grok: 'grok-4.5', // Grok CLI default
 };
 
+/** The model a provider runs when nothing names one, or undefined (Claude Code: the plan decides). */
+export function providerDefaultModel(agentType: string): string | undefined {
+	return PROVIDER_DEFAULT_MODEL[agentType];
+}
+
 /**
  * Resolve pricing for a turn from its model when known, else from the agent
  * type that ran it, else the default tier. The model wins because a provider
@@ -396,8 +401,38 @@ export interface ModelCost {
 	outputTokens: number;
 	cacheReadTokens: number;
 	cacheCreationTokens: number;
+	/** The share of `cacheCreationTokens` written with the 1-hour TTL (a subset, never added). */
+	cacheCreation1hTokens: number;
 	/** USD cost priced with this model's rate. */
 	costUsd: number;
+}
+
+/**
+ * One model's tokens as its provider reported them (an OpenAI model's cache reads
+ * INSIDE its input), with the 1-hour share of its cache writes: everything a cost
+ * is derived from. A record that keeps this keeps no cost beside it that it
+ * trusts: {@link priceModelSplits} prices it at the CURRENT table, so a price
+ * correction reaches every record that holds one.
+ */
+export type ModelTokenSplit = Omit<ModelCost, 'costUsd'>;
+
+/** The cost of a per-model split at today's rate table. */
+export function priceModelSplits(splits: readonly ModelTokenSplit[]): number {
+	let costUsd = 0;
+	for (const split of splits) costUsd += calculateModelCost(split, split.model || undefined);
+	return costUsd;
+}
+
+/** A per-model cost without its cost: the split it was priced from. */
+export function modelTokenSplit(cost: ModelCost): ModelTokenSplit {
+	return {
+		model: cost.model,
+		inputTokens: cost.inputTokens,
+		outputTokens: cost.outputTokens,
+		cacheReadTokens: cost.cacheReadTokens,
+		cacheCreationTokens: cost.cacheCreationTokens,
+		cacheCreation1hTokens: cost.cacheCreation1hTokens,
+	};
 }
 
 /** Grand-total token counts plus a per-model-accurate cost for a Claude session. */
@@ -562,6 +597,7 @@ export function createClaudeUsageAccumulator(): ClaudeUsageAccumulator {
 				outputTokens: bucket.outputTokens,
 				cacheReadTokens: bucket.cacheReadTokens,
 				cacheCreationTokens: bucket.cacheCreationTokens,
+				cacheCreation1hTokens: bucket.cacheCreation1hTokens,
 				costUsd: modelCost,
 			});
 		}

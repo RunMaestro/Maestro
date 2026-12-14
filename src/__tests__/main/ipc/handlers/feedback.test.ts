@@ -1,39 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-const registeredHandlers = new Map<string, Function>();
 const mockProcessManager = {
 	write: vi.fn(),
 };
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: Function) => {
-			registeredHandlers.set(channel, handler);
-		}),
-	},
-	app: {
-		isPackaged: false,
-		getAppPath: () => '/mock/app',
-		getVersion: () => '0.15.3',
-		getPath: (name: string) => `/mock/${name}`,
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		app: {
+			isPackaged: false,
+			getAppPath: () => '/mock/app',
+			getVersion: () => '0.15.3',
+			getPath: (name: string) => `/mock/${name}`,
+		},
+	})
+);
 
-vi.mock('fs/promises', () => {
-	const mock = {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		unlink: vi.fn(),
-		mkdir: vi.fn(),
-		rename: vi.fn(),
-		access: vi.fn(),
-		readdir: vi.fn(),
-	};
-	// Provide both default (feedback.ts) and named (atomic-json-store) shapes,
-	// sharing the same vi.fn instances so assertions see every write.
-	return { ...mock, default: mock };
-});
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
@@ -181,12 +167,15 @@ function mockConversationGh(options?: MockConversationGhOptions): void {
 	});
 }
 
+const ipc = createIpcMainHarness(ipcMain);
+const registeredHandlers = ipc.handlers;
+
 describe('feedback handlers', () => {
 	beforeEach(() => {
 		clearFeedbackRepoVerdicts();
 		resetFeedbackSubmissionGuard();
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 		mockProcessManager.write.mockReset();
 		registerFeedbackHandlers({
 			getProcessManager: () => mockProcessManager as any,

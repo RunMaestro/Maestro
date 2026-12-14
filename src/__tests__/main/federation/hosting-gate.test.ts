@@ -77,12 +77,6 @@ vi.mock('electron', () => ({
 vi.mock('../../../main/maestro-cli-manager', () => ({
 	resolveBundledCliPathSync: () => null,
 }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 vi.mock('../../../main/web-server/callbacks/remoteRequest', () => ({
 	requestFromRenderer: vi.fn(),
 }));

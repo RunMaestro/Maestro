@@ -3,10 +3,6 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import { PromptLinkStore, hashPromptLinkToken } from '../../../main/prompt-links/prompt-link-store';
 import { parseMaestroDeepLink } from '../../../shared/deep-link-urls';
 

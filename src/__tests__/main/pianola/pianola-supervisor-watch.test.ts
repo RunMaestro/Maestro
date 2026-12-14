@@ -34,10 +34,6 @@ vi.mock('../../../main/pianola/pianola-store-main', () => ({
 vi.mock('../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/fake/maestro-cli.js',
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../shared/platformDetection', () => ({ isWindows: () => false }));
 
 import * as fs from 'fs';

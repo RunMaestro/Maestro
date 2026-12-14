@@ -5,7 +5,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import type { Theme } from '../../types';
 import { FormInput } from '../ui/FormInput';
 import { SettingsSectionHeading } from './SettingsSectionHeading';
-import { SectionCard } from './tabs/DisplayTab/components/SectionCard';
+import { SectionCard } from './primitives';
 
 export function HostMediaSection({ theme }: { theme: Theme }) {
 	const directory = useSettingsStore((s) => s.mediaModelDirectory);

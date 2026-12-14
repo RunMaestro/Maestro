@@ -5,27 +5,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Mock electron before importing the module under test
-vi.mock('electron', () => ({
-	app: {
-		isPackaged: false,
-		setAsDefaultProtocolClient: vi.fn(),
-		requestSingleInstanceLock: vi.fn().mockReturnValue(true),
-		on: vi.fn(),
-		quit: vi.fn(),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn().mockReturnValue([]),
-	},
-}));
-
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../helpers/mockElectron')).createMockElectron({
+		app: {
+			setAsDefaultProtocolClient: vi.fn(),
+			requestSingleInstanceLock: vi.fn().mockReturnValue(true),
+		},
+	})
+);
 
 vi.mock('../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: vi.fn().mockReturnValue(true),

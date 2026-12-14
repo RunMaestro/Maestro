@@ -15,10 +15,7 @@ import type {
 	ShortcutUsageDay,
 	StatsTimeRange,
 } from '../../shared/stats-types';
-import { LOG_CONTEXT, StatementCache, rangeStartYmd, toLocalYmd } from './utils';
-import { logger } from '../utils/logger';
-
-const stmtCache = new StatementCache();
+import { getStmt, rangeStartYmd, toLocalYmd } from './utils';
 
 const UPSERT_SQL = `
   INSERT INTO shortcut_usage_daily (date, count)
@@ -68,8 +65,8 @@ export function incrementShortcutUsage(
 	const date = toLocalYmd(firedAt);
 	const id = typeof shortcutId === 'string' ? shortcutId.trim() : '';
 	db.transaction(() => {
-		stmtCache.get(db, UPSERT_SQL).run(date);
-		if (id) stmtCache.get(db, UPSERT_BY_ID_SQL).run(date, id);
+		getStmt(db, UPSERT_SQL).run(date);
+		if (id) getStmt(db, UPSERT_BY_ID_SQL).run(date, id);
 	})();
 	return date;
 }
@@ -83,7 +80,7 @@ export function getShortcutUsageByDay(
 	range: StatsTimeRange
 ): ShortcutUsageDay[] {
 	const startDate = rangeStartYmd(range);
-	const stmt = stmtCache.get(db, SELECT_RANGE_SQL);
+	const stmt = getStmt(db, SELECT_RANGE_SQL);
 	const rows = stmt.all(startDate) as Array<{ date: string; count: number }>;
 	return rows.map((row) => ({ date: row.date, count: row.count }));
 }
@@ -93,7 +90,7 @@ export function getShortcutUsageByDay(
  */
 export function getShortcutUsageTotal(db: Database.Database, range: StatsTimeRange): number {
 	const startDate = rangeStartYmd(range);
-	const stmt = stmtCache.get(db, SELECT_TOTAL_SQL);
+	const stmt = getStmt(db, SELECT_TOTAL_SQL);
 	const row = stmt.get(startDate) as { total: number } | undefined;
 	return row?.total ?? 0;
 }
@@ -107,17 +104,9 @@ export function getShortcutUsageByShortcut(
 	range: StatsTimeRange
 ): ShortcutUsageByShortcut[] {
 	const startDate = rangeStartYmd(range);
-	const rows = stmtCache.get(db, SELECT_BY_SHORTCUT_SQL).all(startDate) as Array<{
+	const rows = getStmt(db, SELECT_BY_SHORTCUT_SQL).all(startDate) as Array<{
 		shortcut_id: string;
 		count: number;
 	}>;
 	return rows.map((row) => ({ shortcutId: row.shortcut_id, count: row.count }));
-}
-
-/**
- * Clear the statement cache (call when database is closed).
- */
-export function clearShortcutUsageCache(): void {
-	stmtCache.clear();
-	logger.debug('Cleared shortcut usage statement cache', LOG_CONTEXT);
 }

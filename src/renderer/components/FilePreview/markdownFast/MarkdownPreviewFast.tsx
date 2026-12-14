@@ -12,7 +12,7 @@ import { buildBlocks } from './pipeline';
 import { sanitizeBlock } from './sanitize';
 import { resolveLinkAction } from './linkRouter';
 import { openMaestroLink } from '../../../utils/openMaestroLink';
-import { createCodeHighlighter } from './codeHighlighter';
+import { createLazyShikiObserver } from '../shared/lazyShikiObserver';
 import { createMermaidRenderer } from './mermaidRenderer';
 import { findHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
@@ -300,7 +300,10 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 		useEffect(() => {
 			const root = containerRef.current;
 			if (!root) return;
-			const highlighter = createCodeHighlighter({ theme });
+			const highlighter = createLazyShikiObserver({
+				theme,
+				componentName: 'markdownFast/codeHighlighter',
+			});
 			const mermaid = createMermaidRenderer({ theme });
 			highlighter.observe(root);
 			mermaid.observe(root);

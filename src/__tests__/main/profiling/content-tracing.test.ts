@@ -20,15 +20,6 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Fresh module (and fresh recording state) per test.
 async function loadModule() {
 	vi.resetModules();

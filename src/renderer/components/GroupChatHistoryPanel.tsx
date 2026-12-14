@@ -7,9 +7,8 @@
  */
 
 import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
-import { Check, Send, MessageSquare, Layers, AlertTriangle, User } from 'lucide-react';
+import { Send, MessageSquare, Layers, AlertTriangle, User } from 'lucide-react';
 import type { Theme } from '../types';
-import { useContextMenuPosition } from '../hooks/ui/useContextMenuPosition';
 import { useOptionalLabelFits } from '../hooks/ui/useOptionalLabelFits';
 import {
 	GROUP_CHAT_USER_NAME,
@@ -23,25 +22,19 @@ import { formatTimestamp } from '../../shared/formatters';
 import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { useScrollIntoView } from '../hooks/ui/useScrollIntoView';
 import { CUE_COLOR, tintedPillColors } from './History/historyConstants';
-import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 import { isImeComposing } from '../utils/ime';
 import { historySummaryPreview } from '../../shared/history';
+import {
+	LOOKBACK_OPTIONS,
+	computeLookbackWindow,
+	getLookbackBucketIndex,
+	resolveLookbackOption,
+} from '../utils/activityLookback';
+import { ActivityBarGraph, type ActivityBarBucket } from './ui/ActivityBarGraph';
 
-// Lookback period options for the activity graph
-type LookbackPeriod = {
-	label: string;
-	hours: number | null; // null = all time
-	bucketCount: number;
-};
-
-const LOOKBACK_OPTIONS: LookbackPeriod[] = [
-	{ label: '24 hours', hours: 24, bucketCount: 24 },
-	{ label: '72 hours', hours: 72, bucketCount: 24 },
-	{ label: '1 week', hours: 168, bucketCount: 28 },
-	{ label: '2 weeks', hours: 336, bucketCount: 28 },
-	{ label: '1 month', hours: 720, bucketCount: 30 },
-	{ label: 'All time', hours: null, bucketCount: 24 },
-];
+const GROUP_CHAT_LOOKBACK_OPTIONS = LOOKBACK_OPTIONS.filter(
+	(option) => option.hours === null || option.hours <= 720
+);
 
 /** What a chat shows before, or without, a saved lookback of its own. */
 const DEFAULT_LOOKBACK_HOURS = 24;
@@ -67,47 +60,24 @@ function GroupChatActivityGraph({
 	onLookbackChange,
 	onBarClick,
 }: GroupChatActivityGraphProps) {
-	const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-	const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-	const contextMenuRef = useRef<HTMLDivElement>(null);
-	const contextMenuPos = useContextMenuPosition(
-		contextMenuRef,
-		contextMenu?.x ?? 0,
-		contextMenu?.y ?? 0
-	);
-
-	// Get the current lookback config
 	const lookbackConfig = useMemo(
-		() => LOOKBACK_OPTIONS.find((o) => o.hours === lookbackHours) || LOOKBACK_OPTIONS[0],
+		() => resolveLookbackOption(lookbackHours, GROUP_CHAT_LOOKBACK_OPTIONS),
 		[lookbackHours]
 	);
 
 	const endTime = Date.now();
 
-	// Calculate time range based on lookback setting
-	const { startTime, msPerBucket, bucketCount } = useMemo(() => {
-		if (lookbackHours === null) {
-			// All time: find earliest entry
-			const earliest =
-				entries.length > 0
-					? Math.min(...entries.map((e) => e.timestamp))
-					: endTime - 24 * 60 * 60 * 1000;
-			const totalMs = endTime - earliest;
-			const count = lookbackConfig.bucketCount;
-			return {
-				startTime: earliest,
-				msPerBucket: totalMs / count,
-				bucketCount: count,
-			};
-		} else {
-			const totalMs = lookbackHours * 60 * 60 * 1000;
-			return {
-				startTime: endTime - totalMs,
-				msPerBucket: totalMs / lookbackConfig.bucketCount,
+	const lookbackWindow = useMemo(
+		() =>
+			computeLookbackWindow({
+				lookbackHours,
 				bucketCount: lookbackConfig.bucketCount,
-			};
-		}
-	}, [entries, endTime, lookbackHours, lookbackConfig.bucketCount]);
+				endTime,
+				earliestTimestamp:
+					entries.length > 0 ? Math.min(...entries.map((e) => e.timestamp)) : undefined,
+			}),
+		[entries, endTime, lookbackHours, lookbackConfig.bucketCount]
+	);
 
 	// Get unique participants in order of first appearance
 	const participantOrder = useMemo(() => {
@@ -124,303 +94,73 @@ function GroupChatActivityGraph({
 
 	// Group entries into buckets by participant
 	const bucketData = useMemo(() => {
-		const buckets: Record<string, number>[] = Array.from({ length: bucketCount }, () => ({}));
+		const buckets: Record<string, number>[] = Array.from(
+			{ length: lookbackWindow.bucketCount },
+			() => ({})
+		);
 
 		entries.forEach((entry) => {
-			if (entry.timestamp >= startTime && entry.timestamp <= endTime) {
-				const bucketIndex = Math.min(
-					bucketCount - 1,
-					Math.floor((entry.timestamp - startTime) / msPerBucket)
-				);
-				if (bucketIndex >= 0 && bucketIndex < bucketCount) {
-					if (!buckets[bucketIndex][entry.participantName]) {
-						buckets[bucketIndex][entry.participantName] = 0;
-					}
-					buckets[bucketIndex][entry.participantName]++;
-				}
-			}
+			const bucketIndex = getLookbackBucketIndex(entry.timestamp, lookbackWindow);
+			if (bucketIndex === null) return;
+			buckets[bucketIndex][entry.participantName] =
+				(buckets[bucketIndex][entry.participantName] ?? 0) + 1;
 		});
 
 		return buckets;
-	}, [entries, startTime, endTime, msPerBucket, bucketCount]);
+	}, [entries, lookbackWindow]);
 
-	// Find max value for scaling
-	const maxValue = useMemo(() => {
-		return Math.max(
-			1,
-			...bucketData.map((bucket) => Object.values(bucket).reduce((sum, count) => sum + count, 0))
-		);
-	}, [bucketData]);
-
-	// Get time range label for tooltip
-	const getTimeRangeLabel = (index: number) => {
-		const bucketStart = new Date(startTime + index * msPerBucket);
-		const bucketEnd = new Date(startTime + (index + 1) * msPerBucket);
-
-		if (lookbackHours !== null && lookbackHours <= 72) {
-			const formatHour = (date: Date) => {
-				const hour = date.getHours();
-				const ampm = hour >= 12 ? 'PM' : 'AM';
-				const hour12 = hour % 12 || 12;
-				return `${hour12}${ampm}`;
-			};
-			return `${formatHour(bucketStart)} - ${formatHour(bucketEnd)}`;
-		} else {
-			const formatDate = (date: Date) => {
-				return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
-			};
-			if (formatDate(bucketStart) === formatDate(bucketEnd)) {
-				return formatDate(bucketStart);
-			}
-			return `${formatDate(bucketStart)} - ${formatDate(bucketEnd)}`;
-		}
-	};
-
-	// Handle bar click
-	const handleBarClick = (index: number) => {
-		const total = Object.values(bucketData[index]).reduce((sum, count) => sum + count, 0);
-		if (total > 0 && onBarClick) {
-			const start = startTime + index * msPerBucket;
-			const end = startTime + (index + 1) * msPerBucket;
-			onBarClick(start, end);
-		}
-	};
-
-	// Handle right-click context menu
-	const handleContextMenu = (e: React.MouseEvent) => {
-		e.preventDefault();
-		setContextMenu({ x: e.clientX, y: e.clientY });
-	};
-
-	// Close context menu when clicking elsewhere
-	useEffect(() => {
-		const handleClick = () => setContextMenu(null);
-		if (contextMenu) {
-			document.addEventListener('click', handleClick);
-			return () => document.removeEventListener('click', handleClick);
-		}
-	}, [contextMenu]);
-
-	// Generate labels for the x-axis
-	const getAxisLabels = () => {
-		if (lookbackHours === null) {
-			return [
-				{
-					label: new Date(startTime).toLocaleDateString([], { month: 'short', day: 'numeric' }),
-					index: 0,
-				},
-				{ label: 'Now', index: bucketCount - 1 },
-			];
-		} else if (lookbackHours <= 24) {
-			return [
-				{ label: `${lookbackHours}h`, index: 0 },
-				{ label: '0h', index: bucketCount - 1 },
-			];
-		} else if (lookbackHours <= 168) {
-			const days = Math.floor(lookbackHours / 24);
-			return [
-				{ label: `${days}d`, index: 0 },
-				{ label: 'Now', index: bucketCount - 1 },
-			];
-		} else {
-			return [
-				{
-					label: new Date(startTime).toLocaleDateString([], { month: 'short', day: 'numeric' }),
-					index: 0,
-				},
-				{ label: 'Now', index: bucketCount - 1 },
-			];
-		}
-	};
-
-	const axisLabels = getAxisLabels();
+	const barBuckets = useMemo<ActivityBarBucket[]>(
+		() =>
+			bucketData.map((bucket) => {
+				const segments = participantOrder
+					.filter((name) => bucket[name])
+					.map((name) => ({
+						key: name,
+						value: bucket[name],
+						color: participantColors[name] || theme.colors.textDim,
+					}));
+				const total = segments.reduce((sum, seg) => sum + seg.value, 0);
+				return { total, segments };
+			}),
+		[bucketData, participantOrder, participantColors, theme.colors.textDim]
+	);
 
 	return (
-		<div
+		<ActivityBarGraph
+			theme={theme}
+			buckets={barBuckets}
+			window={lookbackWindow}
+			lookbackHours={lookbackHours}
+			onLookbackChange={onLookbackChange}
+			lookbackOptions={GROUP_CHAT_LOOKBACK_OPTIONS}
+			onBarClick={onBarClick}
 			className="w-full flex flex-col relative"
-			title={`${lookbackConfig.label} (right-click to change)`}
-			onContextMenu={handleContextMenu}
-		>
-			{/* Context menu for lookback options */}
-			{contextMenu && (
-				<div
-					ref={contextMenuRef}
-					className="fixed z-50 py-1 rounded"
-					style={{
-						left: contextMenuPos.left,
-						top: contextMenuPos.top,
-						// See useContextMenuPosition: a menu taller than the viewport
-						// pins to the top edge and runs off the bottom, unreachable.
-						maxHeight: contextMenuPos.maxHeight,
-						overflowY: 'auto',
-						opacity: contextMenuPos.ready ? 1 : 0,
-						...elevatedSurfaceStyle(theme),
-						minWidth: '120px',
-					}}
-				>
-					<div
-						className="px-3 py-1 text-2xs font-bold uppercase"
-						style={{ color: theme.colors.textDim }}
-					>
-						Lookback Period
-					</div>
-					{LOOKBACK_OPTIONS.map((option) => (
-						<button
-							key={option.label}
-							className="w-full px-3 py-1.5 text-left text-xs hover:bg-white/10 transition-colors flex items-center justify-between"
-							style={{
-								color: option.hours === lookbackHours ? theme.colors.accent : theme.colors.textMain,
-							}}
-							onClick={() => {
-								onLookbackChange(option.hours);
-								setContextMenu(null);
-							}}
-						>
-							{option.label}
-							{option.hours === lookbackHours && (
-								<Check className="w-3 h-3" style={{ color: theme.colors.accent }} />
-							)}
-						</button>
-					))}
-				</div>
-			)}
-
-			{/* Hover tooltip - positioned below the graph */}
-			{hoveredIndex !== null && (
-				<div
-					className="absolute top-full mt-1 px-2 py-1.5 rounded text-2xs font-mono whitespace-nowrap z-20 pointer-events-none"
-					style={{
-						...elevatedSurfaceStyle(theme),
-						color: theme.colors.textMain,
-						left: `${(hoveredIndex / (bucketCount - 1)) * 100}%`,
-						transform:
-							hoveredIndex < bucketCount * 0.17
-								? 'translateX(0)'
-								: hoveredIndex > bucketCount * 0.83
-									? 'translateX(-100%)'
-									: 'translateX(-50%)',
-					}}
-				>
-					<div className="font-bold mb-1" style={{ color: theme.colors.textMain }}>
-						{getTimeRangeLabel(hoveredIndex)}
-					</div>
-					<div className="flex flex-col gap-0.5">
-						{participantOrder
-							.filter((name) => bucketData[hoveredIndex][name])
-							.map((name) => (
-								<div key={name} className="flex items-center justify-between gap-3">
-									<span style={{ color: participantColors[name] || theme.colors.textDim }}>
-										{name}
-									</span>
-									<span
-										className="font-bold"
-										style={{ color: participantColors[name] || theme.colors.textMain }}
-									>
-										{bucketData[hoveredIndex][name]}
-									</span>
-								</div>
-							))}
-						{Object.keys(bucketData[hoveredIndex]).length === 0 && (
-							<div style={{ color: theme.colors.textDim }}>No activity</div>
-						)}
-					</div>
-				</div>
-			)}
-
-			{/* Graph container with border */}
-			<div
-				className="flex items-end gap-px h-6 rounded border px-1 pt-1"
-				style={{ borderColor: theme.colors.border }}
-			>
-				{bucketData.map((bucket, index) => {
-					const total = Object.values(bucket).reduce((sum, count) => sum + count, 0);
-					const heightPercent = total > 0 ? (total / maxValue) * 100 : 0;
-					const isHovered = hoveredIndex === index;
-
-					// Build stacked segments for each participant
-					const segments: { name: string; percent: number; color: string }[] = [];
-					for (const name of participantOrder) {
-						if (bucket[name]) {
-							const segmentPercent = (bucket[name] / total) * 100;
-							segments.push({
-								name,
-								percent: segmentPercent,
-								color: participantColors[name] || theme.colors.textDim,
-							});
-						}
-					}
-
-					return (
-						<div
-							key={index}
-							className="flex-1 min-w-0 flex flex-col justify-end rounded-t-sm overflow-visible cursor-pointer"
-							style={{
-								height: '100%',
-								opacity: total > 0 ? 1 : 0.15,
-								transform: isHovered ? 'scaleX(1.5)' : 'scaleX(1)',
-								zIndex: isHovered ? 10 : 1,
-								transition: 'transform 0.1s ease-out',
-								cursor: total > 0 ? 'pointer' : 'default',
-							}}
-							onMouseEnter={() => setHoveredIndex(index)}
-							onMouseLeave={() => setHoveredIndex(null)}
-							onClick={() => handleBarClick(index)}
-						>
-							<div
-								className="w-full rounded-t-sm overflow-hidden flex flex-col justify-end"
-								style={{
-									height: `${Math.max(heightPercent, total > 0 ? 15 : 8)}%`,
-									minHeight: total > 0 ? '3px' : '1px',
-								}}
-							>
-								{/* Stacked segments for each participant */}
-								{segments.map((segment, segIndex) => (
-									<div
-										key={segIndex}
-										style={{
-											height: `${segment.percent}%`,
-											backgroundColor: segment.color,
-											minHeight: '1px',
-										}}
-									/>
-								))}
-								{/* Empty bar placeholder */}
-								{total === 0 && (
-									<div
-										style={{
-											height: '100%',
-											backgroundColor: theme.colors.border,
-										}}
-									/>
-								)}
+			containerTitle={`${lookbackConfig.label} (right-click to change)`}
+			hideTitleOnHover={false}
+			intermediateAxisTicks={false}
+			renderTooltipContent={(index) => (
+				<div className="flex flex-col gap-0.5">
+					{participantOrder
+						.filter((name) => bucketData[index][name])
+						.map((name) => (
+							<div key={name} className="flex items-center justify-between gap-3">
+								<span style={{ color: participantColors[name] || theme.colors.textDim }}>
+									{name}
+								</span>
+								<span
+									className="font-bold"
+									style={{ color: participantColors[name] || theme.colors.textMain }}
+								>
+									{bucketData[index][name]}
+								</span>
 							</div>
-						</div>
-					);
-				})}
-			</div>
-			{/* Axis labels below */}
-			<div className="relative h-3 mt-0.5">
-				{axisLabels.map(({ label, index }) => (
-					<span
-						key={`${label}-${index}`}
-						className="absolute text-3xs font-mono"
-						style={{
-							color: theme.colors.textDim,
-							left:
-								index === 0
-									? '0'
-									: index === bucketCount - 1
-										? 'auto'
-										: `${(index / (bucketCount - 1)) * 100}%`,
-							right: index === bucketCount - 1 ? '0' : 'auto',
-							transform: index > 0 && index < bucketCount - 1 ? 'translateX(-50%)' : 'none',
-						}}
-					>
-						{label}
-					</span>
-				))}
-			</div>
-		</div>
+						))}
+					{Object.keys(bucketData[index]).length === 0 && (
+						<div style={{ color: theme.colors.textDim }}>No activity</div>
+					)}
+				</div>
+			)}
+		/>
 	);
 }
 
@@ -708,8 +448,6 @@ export function GroupChatHistoryPanel({
 		[searchFilterOpen, setSearchFilterOpen, listNavKeyDown]
 	);
 
-	const formatTime = (timestamp: number) => formatTimestamp(timestamp, 'smart');
-
 	return (
 		<div
 			ref={panelRef}
@@ -887,7 +625,7 @@ export function GroupChatHistoryPanel({
 										className="justify-self-end text-2xs whitespace-nowrap"
 										style={{ color: theme.colors.textDim }}
 									>
-										{formatTime(entry.timestamp)}
+										{formatTimestamp(entry.timestamp, 'smart')}
 									</span>
 								</div>
 

@@ -9,6 +9,7 @@
  */
 
 import * as fs from 'fs';
+import fsp from 'fs/promises';
 import * as path from 'path';
 import * as chokidar from 'chokidar';
 import {
@@ -317,6 +318,72 @@ export function pruneOrphanedPromptFiles(
  * and filesystem notifications can be lost on synced/network directories.
  * This only requests the normal reload; it never replays missed executions.
  */
+const RECONCILE_INTERVAL_MS = 30_000;
+const RECONCILE_STAGGER_WINDOW_MS = 3_000;
+
+async function statIfExistsAsync(filePath: string): Promise<fs.Stats | null> {
+	try {
+		return await fsp.stat(filePath);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+		throw error;
+	}
+}
+
+async function readFileRetryingOnEintrAsync(filePath: string): Promise<string> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await fsp.readFile(filePath, 'utf-8');
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException | null)?.code;
+			if (code !== 'EINTR' || attempt >= EINTR_MAX_ATTEMPTS) {
+				throw error;
+			}
+			logger.warn(
+				`[Cue] Config read interrupted (EINTR) for ${filePath}, retrying (${attempt}/${EINTR_MAX_ATTEMPTS})`,
+				'CueConfig'
+			);
+		}
+	}
+}
+
+async function readCueConfigFileAsync(
+	canonicalPath: string,
+	legacyPath: string
+): Promise<{ filePath: string; raw: string } | null> {
+	try {
+		return {
+			filePath: canonicalPath,
+			raw: await readFileRetryingOnEintrAsync(canonicalPath),
+		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+			throw error;
+		}
+	}
+	try {
+		return {
+			filePath: legacyPath,
+			raw: await readFileRetryingOnEintrAsync(legacyPath),
+		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+			throw error;
+		}
+	}
+	return null;
+}
+
+/** Deterministic stagger offset in `[0, RECONCILE_STAGGER_WINDOW_MS)` so many roots do not tick together. */
+function staggerOffsetForRoot(projectRoot: string): number {
+	let hash = 2166136261;
+	for (let i = 0; i < projectRoot.length; i++) {
+		hash ^= projectRoot.charCodeAt(i);
+		hash = Math.imul(hash, 16777619);
+	}
+	return (hash >>> 0) % RECONCILE_STAGGER_WINDOW_MS;
+}
+
 export function watchCueConfigFile(
 	projectRoot: string,
 	onChange: () => void,
@@ -337,6 +404,7 @@ export function watchCueConfigFile(
 	const promptsGlob = path.join(projectRoot, CUE_PROMPTS_DIR, '*.md');
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	let torn = false;
+	let reconciling = false;
 	let lastReadError: string | null = null;
 	let reloadPending = false;
 	let promptChangePending = false;
@@ -344,7 +412,9 @@ export function watchCueConfigFile(
 		logger.warn(message, 'CueConfig');
 		opts?.onWarning?.(message);
 	};
-	// Compare bytes rather than mtime/size: atomic replacement can preserve both.
+	// Compare bytes rather than stat stamps: atomic replacement or in-place
+	// writes can preserve mtime/size, and runtime loaded bytes can diverge from
+	// disk even when the file's stat has not changed since the watcher opened.
 	let observed: ReturnType<typeof readCueConfigFile> | undefined;
 	try {
 		observed = readCueConfigFile(projectRoot);
@@ -421,33 +491,56 @@ export function watchCueConfigFile(
 		instance.on('change', debouncedOnChange);
 		instance.on('unlink', debouncedOnChange);
 		instance.on('ready', () => {
-			reconcile();
+			void reconcile();
 			notifyReady();
 		});
 		watcher = instance;
 	};
 
 	/**
-	 * Compares disk YAML with loaded bytes and schedules missed reloads.
-	 * Leaves unchanged content quiet and reports read failures for retry.
+	 * Staggered reconciliation that compares disk YAML bytes against the runtime
+	 * snapshot and schedules missed reloads. Leaves unchanged content quiet and
+	 * reports read failures for retry.
 	 */
-	const reconcile = () => {
-		if (torn) return;
-		// Promote to a live chokidar watcher once .maestro/ (or legacy config) appears.
-		// Force one prompt-aware reload on promotion so prompt files edited while the
-		// watcher was dormant (with unchanged YAML) are picked up immediately.
-		let promoted = false;
-		if (!watcher && (fs.existsSync(maestroDir) || fs.existsSync(legacyPath))) {
-			attachChokidarWatcher();
-			promoted = true;
-			promptChangePending = true;
-		}
+	const reconcile = async (): Promise<void> => {
+		if (torn || reconciling) return;
+		reconciling = true;
 		try {
-			const current = readCueConfigFile(projectRoot);
+			// Promote to a live chokidar watcher once .maestro/ (or legacy config) appears.
+			// Force one prompt-aware reload on promotion so prompt files edited while the
+			// watcher was dormant (with unchanged YAML) are picked up immediately.
+			let promoted = false;
+			if (!watcher) {
+				const maestroStat = await statIfExistsAsync(maestroDir).catch(() => null);
+				if (torn) return;
+				const legacyExists = maestroStat
+					? true
+					: (await statIfExistsAsync(legacyPath).catch(() => null)) !== null;
+				if (torn) return;
+				if (maestroStat || legacyExists) {
+					attachChokidarWatcher();
+					promoted = true;
+					promptChangePending = true;
+				}
+			}
+
+			// On local Windows filesystems, fsp.readFile holds a file handle on a
+			// libuv worker thread while the JS thread may run synchronous atomic
+			// renames (writeCueYamlAtomicSync -> fs.renameSync), causing MoveFileExW
+			// to fail with EPERM. Reading the small local YAML synchronously on the
+			// JS thread closes the handle before any in-process rename can run; POSIX
+			// and Windows network roots (UNC/9P) continue reading asynchronously.
+			const current =
+				process.platform === 'win32' && !networkRoot
+					? readCueConfigFile(projectRoot)
+					: await readCueConfigFileAsync(canonicalPath, legacyPath);
+			if (torn) return;
+
 			const loaded = opts?.getLoadedConfigFile?.();
 			// An installed runtime getter returning undefined means its load failed,
 			// not that the watcher snapshot was successfully consumed.
 			const baseline = opts?.getLoadedConfigFile ? loaded : observed;
+
 			lastReadError = null;
 			if (
 				!promoted &&
@@ -456,8 +549,9 @@ export function watchCueConfigFile(
 				baseline !== undefined &&
 				current?.filePath === baseline?.filePath &&
 				current?.raw === baseline?.raw
-			)
+			) {
 				return;
+			}
 			if (debounceTimer) return; // Native notification already queued the reload.
 			// Reconciliation is the normal fallback on synced/network directories.
 			// A pending reload is not a failure: reserve sticky health warnings for
@@ -468,18 +562,21 @@ export function watchCueConfigFile(
 			);
 			debouncedOnChange();
 		} catch (error) {
+			if (torn) return;
 			const message = String(error);
 			if (message !== lastReadError) {
 				warn(`[CUE] Config health check failed for ${projectRoot}: ${message}`);
 				lastReadError = message;
 			}
+		} finally {
+			reconciling = false;
 		}
 	};
 
 	// Avoid opening a chokidar watcher on projectRoot when .maestro/ and legacy
 	// config do not exist yet: on Windows, watching missing paths under 40+ agent
 	// roots opens 40+ persistent ReadDirectoryChangesW handles on every project
-	// root. The 30s reconcile loop below promotes to chokidar if .maestro/ appears.
+	// root. The staggered 30s reconcile loop below promotes to chokidar if .maestro/ appears.
 	if (observed !== null || fs.existsSync(maestroDir)) {
 		attachChokidarWatcher();
 	} else {
@@ -488,11 +585,38 @@ export function watchCueConfigFile(
 		});
 	}
 
-	const reconciliationTimer = setInterval(reconcile, 30_000);
+	// Stagger actual reconciliation disk I/O across a 3-second window on each 30s
+	// tick so dozens of watched project roots do not spike I/O simultaneously.
+	const staggerMs = staggerOffsetForRoot(projectRoot);
+	let staggerTimeout: ReturnType<typeof setTimeout> | null = null;
+	const triggerReconcile = () => {
+		if (torn) return;
+		if (staggerMs === 0) {
+			void reconcile();
+			return;
+		}
+		if (staggerTimeout) return;
+		staggerTimeout = setTimeout(() => {
+			staggerTimeout = null;
+			if (torn) return;
+			void reconcile();
+		}, staggerMs);
+		if (typeof staggerTimeout.unref === 'function') {
+			staggerTimeout.unref();
+		}
+	};
+	const reconciliationTimer = setInterval(triggerReconcile, RECONCILE_INTERVAL_MS);
+	if (typeof reconciliationTimer.unref === 'function') {
+		reconciliationTimer.unref();
+	}
 
 	return () => {
 		torn = true;
 		clearInterval(reconciliationTimer);
+		if (staggerTimeout) {
+			clearTimeout(staggerTimeout);
+			staggerTimeout = null;
+		}
 		if (debounceTimer) {
 			clearTimeout(debounceTimer);
 			debounceTimer = null;

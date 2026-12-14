@@ -8,6 +8,7 @@
 
 import { describe, it, expect, beforeEach, vi, type Mock } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import {
 	registerSideQuestionHandlers,
 	type SideQuestionRequest,
@@ -17,13 +18,9 @@ import { groomContext } from '../../../../main/utils/context-groomer';
 import type { ProcessManager } from '../../../../main/process-manager';
 import type { AgentDetector } from '../../../../main/agents';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/context-groomer', () => ({
 	groomContext: vi.fn(),
@@ -31,16 +28,11 @@ vi.mock('../../../../main/utils/context-groomer', () => ({
 
 const mockGroomContext = groomContext as unknown as Mock;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 function invokeAsk(config: Partial<SideQuestionRequest>): Promise<SideQuestionResult> {
-	const registered = (ipcMain.handle as Mock).mock.calls.find(
-		([channel]) => channel === 'sideQuestion:ask'
-	);
-	expect(registered).toBeDefined();
-	const handler = registered![1] as (
-		event: unknown,
-		config: SideQuestionRequest
-	) => Promise<SideQuestionResult>;
-	return handler({}, {
+	expect(ipc.has('sideQuestion:ask')).toBe(true);
+	return ipc.invoke<SideQuestionResult>('sideQuestion:ask', {
 		question: 'what was the second file we changed?',
 		agentType: 'claude-code',
 		cwd: '/repo',
@@ -55,6 +47,7 @@ describe('sideQuestion IPC handler', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ipc.clear();
 		mockGroomContext.mockResolvedValue({ response: '  src/foo.ts  ' });
 		getAgent = vi.fn().mockResolvedValue({
 			id: 'claude-code',

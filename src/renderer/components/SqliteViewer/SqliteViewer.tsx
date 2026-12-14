@@ -122,8 +122,10 @@ import { SQLITE_QUERY_WRITE_UNDO_MESSAGE, sqliteUndoOutcome } from '../../../sha
 import type { Theme } from '../../types';
 import { isTextEntryTarget } from '../../utils/messageScrollNavigation';
 import { usePersistedChoice } from '../../hooks/ui/usePersistedChoice';
-import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
+import { DataSummaryCount, DataSummaryStrip } from '../ui/DataSummaryStrip';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { MiniBadge } from '../ui/MiniBadge';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
@@ -172,10 +174,6 @@ const VIEWER_MODE_OPTIONS = [
 /** Key for an object's remembered filter text: a trigger may share a table's name. */
 function filterKey(object: Pick<SqliteObjectSummary, 'kind' | 'name'>): string {
 	return `${object.kind}:${object.name}`;
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** The object selected when a database opens: its first user table, if any. */
@@ -296,7 +294,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 				setSelectedName(defaultSelection(objects.objects));
 			})
 			.catch((error: unknown) => {
-				if (!cancelled) setOpenError(errorText(error));
+				if (!cancelled) setOpenError(ipcErrorMessage(error));
 			});
 
 		return () => {
@@ -509,7 +507,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 			}
 		};
 		measure().catch((error: unknown) => {
-			if (!cancelled) setStatsError(errorText(error));
+			if (!cancelled) setStatsError(ipcErrorMessage(error));
 		});
 
 		return () => {
@@ -620,13 +618,37 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 			onKeyDown={handleViewerKeyDown}
 			data-testid="sqlite-viewer"
 		>
-			{/* Database summary */}
-			<div
-				className="shrink-0 flex items-center gap-3 px-3 py-2 flex-wrap"
-				style={{ borderBottom: `1px solid ${theme.colors.border}` }}
+			{/* Database summary: one row, the mode controls pinned right. Only the
+			    left side wraps, so they never move under it. */}
+			<DataSummaryStrip
+				theme={theme}
+				icon={<Database />}
+				testId="sqlite-summary-strip"
+				actions={
+					<>
+						<HeaderActionButton
+							theme={theme}
+							variant="ghost"
+							icon={<ScrollText />}
+							onClick={showLog.toggle}
+							pressed={showLog.value}
+							title="Show every change made to this database through Maestro, newest first"
+							testId="sqlite-toggle-statement-log"
+						>
+							Log
+						</HeaderActionButton>
+						<SegmentedControl
+							value={viewerMode.value}
+							onChange={viewerMode.setValue}
+							options={VIEWER_MODE_OPTIONS}
+							theme={theme}
+							ariaLabel="Browse objects or write a query"
+							testId="sqlite-viewer-mode"
+						/>
+					</>
+				}
 			>
-				<Database className="w-4 h-4 shrink-0" style={{ color: theme.colors.accent }} />
-				<span className="text-xs" style={{ color: theme.colors.textMain }}>
+				<DataSummaryCount theme={theme}>
 					{kindCounts.length > 0
 						? kindCounts
 								.map(
@@ -635,7 +657,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 								)
 								.join(', ')
 						: 'Empty database'}
-				</span>
+				</DataSummaryCount>
 				<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
 					{formatSize(info.fileBytes)}
 				</span>
@@ -694,32 +716,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 						Counting stopped: {statsError}
 					</span>
 				)}
-				<div className="ml-auto flex items-center gap-2 select-none">
-					<button
-						type="button"
-						onClick={showLog.toggle}
-						className="flex items-center gap-1 px-2 py-1 rounded text-xs-plus"
-						style={{
-							color: showLog.value ? theme.colors.accentText : theme.colors.textDim,
-							backgroundColor: showLog.value ? `${theme.colors.accent}22` : 'transparent',
-						}}
-						title="Show every change made to this database through Maestro, newest first"
-						aria-pressed={showLog.value}
-						data-testid="sqlite-toggle-statement-log"
-					>
-						<ScrollText className="w-3.5 h-3.5" />
-						Log
-					</button>
-					<SegmentedControl
-						value={viewerMode.value}
-						onChange={viewerMode.setValue}
-						options={VIEWER_MODE_OPTIONS}
-						theme={theme}
-						ariaLabel="Browse objects or write a query"
-						testId="sqlite-viewer-mode"
-					/>
-				</div>
-			</div>
+			</DataSummaryStrip>
 
 			<div className="flex flex-1 min-h-0">
 				<SqliteObjectRail
@@ -758,23 +755,47 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 					<div className="flex-1 min-w-0 flex flex-col min-h-0" data-testid="sqlite-object-pane">
 						{selected ? (
 							<>
-								<div className="shrink-0 flex flex-col gap-2 px-4 pt-4 pb-3 select-text">
-									<div className="flex items-center gap-2 flex-wrap">
-										<span
-											className="text-sm font-mono font-semibold"
-											style={{ color: theme.colors.textMain }}
-										>
-											{selected.name}
-										</span>
-										<MiniBadge label={selected.kind} theme={theme} />
-										{sqliteObjectTags(selected).map((tag) => (
-											<MiniBadge key={tag} label={tag} theme={theme} />
-										))}
-										{selected.internal && (
-											<MiniBadge label="internal" theme={theme} color={theme.colors.textDim} />
-										)}
+								{/* Object header: one row, the same padding as the summary strip
+								    above. The name truncates before the Data / Schema switch moves. */}
+								<div
+									className="shrink-0 flex flex-col gap-1 px-3 py-1.5"
+									data-testid="sqlite-object-header"
+								>
+									<div className="min-h-7 flex items-center gap-3">
+										<div className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden select-text">
+											<span
+												className="text-sm font-mono font-semibold truncate min-w-0"
+												style={{ color: theme.colors.textMain }}
+												title={selected.name}
+											>
+												{selected.name}
+											</span>
+											<span className="shrink-0 flex items-center gap-1.5">
+												<MiniBadge label={selected.kind} theme={theme} />
+												{sqliteObjectTags(selected).map((tag) => (
+													<MiniBadge key={tag} label={tag} theme={theme} />
+												))}
+												{selected.internal && (
+													<MiniBadge label="internal" theme={theme} color={theme.colors.textDim} />
+												)}
+											</span>
+											<span
+												className="min-w-0 flex items-center gap-3 text-xs-plus whitespace-nowrap overflow-hidden"
+												style={{ color: theme.colors.textDim }}
+												data-testid="sqlite-object-stats"
+											>
+												{selected.kind !== 'table' && selected.kind !== 'view' && (
+													<span className="truncate">on {selected.tableName}</span>
+												)}
+												{selectedRows !== null && <span>{selectedRows} rows</span>}
+												{selectedStats?.sizeBytes !== null &&
+													selectedStats?.sizeBytes !== undefined && (
+														<span>{formatSize(selectedStats.sizeBytes)} on disk</span>
+													)}
+											</span>
+										</div>
 										{hasRows && (
-											<div className="ml-auto select-none">
+											<div className="shrink-0 select-none">
 												<SegmentedControl
 													value={objectView.value}
 													onChange={objectView.setValue}
@@ -786,21 +807,12 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 											</div>
 										)}
 									</div>
-									<div
-										className="text-xs flex gap-4 flex-wrap"
-										style={{ color: theme.colors.textDim }}
-									>
-										{selected.kind !== 'table' && selected.kind !== 'view' && (
-											<span>on {selected.tableName}</span>
-										)}
-										{selectedRows !== null && <span>{selectedRows} rows</span>}
-										{selectedStats?.sizeBytes !== null &&
-											selectedStats?.sizeBytes !== undefined && (
-												<span>{formatSize(selectedStats.sizeBytes)} on disk</span>
-											)}
-									</div>
 									{selectedStats?.error && (
-										<div className="text-xs" style={{ color: theme.colors.warning }}>
+										<div
+											className="text-xs-plus select-text"
+											style={{ color: theme.colors.warning }}
+											data-testid="sqlite-object-stats-error"
+										>
 											{selectedStats.error}
 										</div>
 									)}
@@ -828,7 +840,7 @@ export const SqliteViewer = forwardRef<SqliteViewerHandle, SqliteViewerProps>(fu
 										/>
 									</div>
 								) : (
-									<div className="flex-1 min-h-0 overflow-y-auto px-4 pb-4 select-text">
+									<div className="flex-1 min-h-0 overflow-y-auto px-3 pb-4 select-text">
 										<SqliteSchemaPanel handle={info.handle} object={selected} theme={theme} />
 									</div>
 								)}

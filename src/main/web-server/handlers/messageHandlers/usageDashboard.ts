@@ -11,6 +11,7 @@
  */
 
 import { app } from 'electron';
+import { errorText } from '../../../../shared/serializeError';
 import type { StatsTimeRange, UsageExportFormat } from '../../../../shared/stats-types';
 import { getSettingsStore } from '../../../stores/getters';
 import {
@@ -21,6 +22,7 @@ import {
 	getUsageDashboardCueStats,
 } from '../../../stats/usage-dashboard-reads';
 import { exportUsageData } from '../../../stats/usage-export';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 const VALID_RANGES = new Set<StatsTimeRange>(['day', 'week', 'month', 'quarter', 'year', 'all']);
@@ -52,10 +54,6 @@ function fail(
 	text: string
 ): void {
 	ctx.sendError(client, text, { requestId: message.requestId });
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 function reply(
@@ -179,3 +177,12 @@ export function handleStatsExport(
 			fail(ctx, client, message, `Export failed: ${errorText(error)}`);
 		});
 }
+
+export const USAGE_DASHBOARD_HANDLERS: Record<string, MessageHandlerFn> = {
+	get_delegation_stats: handleGetDelegationStats,
+	get_cue_stats: handleGetCueStats,
+	get_plan_usage: handleGetPlanUsage,
+	get_agent_count_stats: handleGetAgentCountStats,
+	get_activity_stats: handleGetActivityStats,
+	stats_export: handleStatsExport,
+};

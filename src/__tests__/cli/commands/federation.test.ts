@@ -5,7 +5,8 @@
  * its answer.
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
@@ -24,6 +25,7 @@ import {
 	federationPeers,
 	federationReconnect,
 	federationResolve,
+	federationStation,
 	formatFederationPeers,
 	formatHostedAgents,
 	formatSettingsConflicts,
@@ -72,20 +74,36 @@ function mockDesktop(answer: FederationCommandResult | Error): Sent[] {
 }
 
 describe('federation command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
+	const printed = () => spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
+	const printedErrors = () =>
+		spies.consoleErrorSpy.mock.calls.map((call) => String(call[0])).join('\n');
+	const lastJson = () => JSON.parse(String(spies.consoleSpy.mock.calls.at(-1)![0]));
 
-	const printed = () => logSpy.mock.calls.map((call) => String(call[0])).join('\n');
-	const printedErrors = () => errorSpy.mock.calls.map((call) => String(call[0])).join('\n');
-	const lastJson = () => JSON.parse(String(logSpy.mock.calls.at(-1)![0]));
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation((code) => {
+	const spies = useCliProcessSpies({
+		exitBehavior: (code) => {
 			throw new Error(`__exit__${code}`);
-		});
+		},
+	});
+
+	it('sends a station update by SSH remote ID and prints the resulting links', async () => {
+		const stations = [
+			{
+				remoteId: 'remote-1',
+				name: 'buildbox',
+				collapsed: false,
+				connection: 'connected' as const,
+			},
+		];
+		const sent = mockDesktop({ success: true, stations });
+		await federationStation({ action: 'link-station', remoteId: 'remote-1' }, { json: true });
+
+		expect(sent).toEqual([
+			{
+				payload: { type: 'federation_command', action: 'link-station', remoteId: 'remote-1' },
+				responseType: 'federation_command_result',
+			},
+		]);
+		expect(lastJson()).toEqual(stations);
 	});
 
 	describe('federation peers', () => {

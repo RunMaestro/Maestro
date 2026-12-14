@@ -16,7 +16,7 @@
 		     violation whenever the renderer boots under Vite. -->
 		<meta
 			http-equiv="Content-Security-Policy"
-			content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://localhost:8097; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https: blob: maestro-image:; connect-src 'self' https: wss: ws:; frame-src 'self' maestro-concerto:; worker-src 'self' blob:; media-src 'self' blob: maestro-media: https: http:;"
+			content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' http://localhost:8097; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https: blob: maestro-image: maestro-media:; connect-src 'self' https: wss: ws: maestro-media:; frame-src 'self' maestro-concerto:; worker-src 'self' blob:; media-src 'self' blob: maestro-media: https: http:;"
 		/>
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>Maestro - Agent Orchestration Command Center</title>
@@ -41,6 +41,11 @@
 		<!-- Tags <html> as the Quick Chat or HUD window before the first paint,
 		     so the splash below never shows there (external for CSP compliance) -->
 		<script src="./window-mode.js"></script>
+
+		<!-- Curtain up at launch: tags <html> so the curtain below hangs closed
+		     under the splash from the first paint (primary window, cold start,
+		     setting on). External for CSP compliance. -->
+		<script src="./curtain-up.js"></script>
 
 		<!-- Critical CSS for splash screen - inline to prevent FOUC -->
 		<style>
@@ -161,6 +166,140 @@
 				letter-spacing: 0.05em;
 				color: rgba(255, 255, 255, 0.5);
 			}
+
+			/* Curtain up at launch (curtain-up.js). Hidden, and its art never
+			   fetched, unless <html> carries curtain-up-launch. The splash goes
+			   transparent over it so the logo and progress sit on the velvet;
+			   both sit above the app's own layers until the curtain opens. It
+			   never takes the pointer. Same art and cloth as the Curtains
+			   (components/Curtains/Curtains.css), a quicker open. */
+			#launch-curtain {
+				display: none;
+			}
+			html.curtain-up-launch #launch-curtain {
+				display: block;
+				position: fixed;
+				inset: 0;
+				z-index: 100300;
+				overflow: hidden;
+				pointer-events: none;
+			}
+			html.curtain-up-launch #initial-splash {
+				z-index: 100301;
+				background: radial-gradient(
+					ellipse at 50% 52%,
+					rgba(15, 8, 22, 0.62) 0%,
+					rgba(15, 8, 22, 0) 58%
+				);
+			}
+			.launch-curtain__leaf {
+				position: absolute;
+				top: -2%;
+				bottom: -2%;
+				width: 58%;
+				overflow: hidden;
+				background: linear-gradient(90deg, #3b1c5e, #4a2474 30%, #3a1b5c 70%, #2e1449);
+				filter: drop-shadow(0 0 40px rgba(0, 0, 0, 0.7));
+			}
+			.launch-curtain__leaf--l {
+				left: 0;
+			}
+			.launch-curtain__leaf--r {
+				right: 0;
+			}
+			.launch-curtain__cloth {
+				position: absolute;
+				top: 0;
+				bottom: 0;
+				left: -9%;
+				width: 118%;
+				background-size: cover;
+				background-position: top center;
+				background-repeat: no-repeat;
+				transform-origin: 0 50%;
+			}
+			.launch-curtain__leaf--l .launch-curtain__cloth {
+				background-image: url('./assets/curtains/leg-l.webp');
+			}
+			.launch-curtain__leaf--r .launch-curtain__cloth {
+				left: auto;
+				right: -9%;
+				background-image: url('./assets/curtains/leg-r.webp');
+				transform-origin: 100% 50%;
+			}
+			html.curtain-up-raising .launch-curtain__leaf--l {
+				animation: launch-curtain-open-l 1.4s cubic-bezier(0.55, 0, 0.85, 0.35) forwards;
+			}
+			html.curtain-up-raising .launch-curtain__leaf--r {
+				animation: launch-curtain-open-r 1.4s cubic-bezier(0.55, 0, 0.85, 0.35) forwards;
+			}
+			html.curtain-up-raising .launch-curtain__leaf--l .launch-curtain__cloth {
+				animation: launch-curtain-unfold-l 1.4s cubic-bezier(0.4, 0, 0.6, 1) forwards;
+			}
+			html.curtain-up-raising .launch-curtain__leaf--r .launch-curtain__cloth {
+				animation: launch-curtain-unfold-r 1.4s cubic-bezier(0.4, 0, 0.6, 1) forwards;
+			}
+			@keyframes launch-curtain-open-l {
+				0% {
+					translate: 0 0;
+				}
+				12% {
+					translate: 1.2% 0;
+				}
+				100% {
+					translate: -106% 0;
+				}
+			}
+			@keyframes launch-curtain-open-r {
+				0% {
+					translate: 0 0;
+				}
+				12% {
+					translate: -1.2% 0;
+				}
+				100% {
+					translate: 106% 0;
+				}
+			}
+			@keyframes launch-curtain-unfold-l {
+				0% {
+					transform: skewX(0) scaleX(1);
+				}
+				30% {
+					transform: skewX(5deg) scaleX(1.08);
+				}
+				100% {
+					transform: skewX(0) scaleX(1);
+				}
+			}
+			@keyframes launch-curtain-unfold-r {
+				0% {
+					transform: skewX(0) scaleX(1);
+				}
+				30% {
+					transform: skewX(-5deg) scaleX(1.08);
+				}
+				100% {
+					transform: skewX(0) scaleX(1);
+				}
+			}
+			@keyframes launch-curtain-fade {
+				0% {
+					opacity: 1;
+				}
+				100% {
+					opacity: 0;
+				}
+			}
+			@media (prefers-reduced-motion: reduce) {
+				html.curtain-up-raising .launch-curtain__leaf,
+				html.curtain-up-raising .launch-curtain__cloth {
+					animation: none !important;
+				}
+				html.curtain-up-raising #launch-curtain {
+					animation: launch-curtain-fade 240ms ease forwards;
+				}
+			}
 		</style>
 	</head>
 	<body>
@@ -182,6 +321,17 @@
 
 				<!-- Loading text -->
 				<p id="splash-text" class="splash-text">Tuning instruments...</p>
+			</div>
+		</div>
+
+		<!-- Curtain up at launch (curtain-up.js): hangs closed under the splash,
+		     opens when the app is ready. Decorative, so hidden from assistive tech. -->
+		<div id="launch-curtain" aria-hidden="true">
+			<div class="launch-curtain__leaf launch-curtain__leaf--l">
+				<div class="launch-curtain__cloth"></div>
+			</div>
+			<div class="launch-curtain__leaf launch-curtain__leaf--r">
+				<div class="launch-curtain__cloth"></div>
 			</div>
 		</div>
 

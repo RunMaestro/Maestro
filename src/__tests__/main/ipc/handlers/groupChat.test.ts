@@ -5,8 +5,12 @@
  * moderator management, and participant management.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { ipcMain, BrowserWindow } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { rm } from 'fs/promises';
 import {
 	registerGroupChatHandlers,
@@ -30,14 +34,16 @@ import type { GroupChatMessage } from '../../../../main/group-chat/group-chat-lo
 import type { GroupChatHistoryEntry } from '../../../../shared/group-chat-types';
 import { MODERATOR_CANNOT_READ_IMAGES_REASON } from '../../../../shared/maestro-lib/groupchat/image-gate';
 
+// The queue writes a real `queue.json`. One fixed path let two checkouts running
+// the suite at once read each other's queue, and a failed run left its items
+// behind for the next one.
+const groupChatsDir = join(tmpdir(), `maestro-test-group-chats-${process.pid}`);
+afterAll(() => rmSync(groupChatsDir, { recursive: true, force: true }));
+
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock group-chat-storage
 vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
@@ -52,7 +58,7 @@ vi.mock('../../../../main/group-chat/group-chat-storage', () => ({
 	clearGroupChatHistory: vi.fn(),
 	// Added when the execution queue moved into main: the queue resolves
 	// `queue.json` through this, and `stopAll` now pauses the queue.
-	getGroupChatDir: vi.fn((id: string) => `/tmp/maestro-test-group-chats/${id}`),
+	getGroupChatDir: vi.fn((id: string) => join(groupChatsDir, id)),
 	getGroupChatHistoryFilePath: vi.fn(),
 }));
 
@@ -101,16 +107,6 @@ vi.mock('../../../../main/agent-detector', () => ({
 	AgentDetector: vi.fn(),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fan-out so we can assert push events reach web
 // clients through safeSend, independently of the Electron renderer's liveness.
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
@@ -139,7 +135,8 @@ import { runDesktopGroupChatWorkflowAction } from '../../../../main/group-chat/g
 import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
 
 describe('groupChat IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: BrowserWindow;
 	let mockProcessManager: {
 		spawn: ReturnType<typeof vi.fn>;
@@ -151,12 +148,7 @@ describe('groupChat IPC handlers', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Setup mock main window
 		mockMainWindow = {

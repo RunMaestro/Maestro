@@ -37,10 +37,6 @@ vi.mock('../../../../renderer/utils/contextUsage', () => ({
 	estimateContextUsage: () => undefined,
 }));
 
-vi.mock('../../../../renderer/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import { useAgentExecution } from '../../../../renderer/hooks/agent/useAgentExecution';
 import { logger } from '../../../../renderer/utils/logger';
 

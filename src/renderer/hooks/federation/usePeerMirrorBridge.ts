@@ -2,14 +2,15 @@
  * usePeerMirrorBridge - keep this window's `peerMirrorStore` in step with the main-process
  * Federation peer mirror. Mounted once, in App.
  *
- * Federation is always on. Where there is no `window.maestro.federation` (the browser build) this
+ * Where there is no `window.maestro.federation` (the browser build) this
  * does nothing and the store stays empty. Otherwise it subscribes to `federation:event` FIRST and
  * then loads the snapshot; pushes that arrive while the snapshot is in flight are replayed on top of
  * it, so nothing the service sent in between is lost. `federation:reset` empties the store.
  *
  * It also starts the hosted-agent sync
  * (`startHostedAgentSync()`), which folds each hosted agent's host state into its Left Bar record,
- * so a hosted agent draws through the same Main Window and Right Bar as any agent.
+ * so a hosted agent draws through the same Main Window and Right Bar as any agent. The lifecycle
+ * owner also reconciles the membership of locally linked stations.
  */
 
 import { useEffect } from 'react';
@@ -23,6 +24,11 @@ import {
 	startHostedAgentSync,
 } from '../../services/hostedAgentSync';
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
+import {
+	followFederationStationLinks,
+	startFederationStationSync,
+} from '../../services/federationStations';
+import { clearHostReportRequests } from '../../services/peerMirror';
 
 export function usePeerMirrorBridge(): void {
 	const isLifecycleOwner = useIsLifecycleOwner();
@@ -35,7 +41,7 @@ export function usePeerMirrorBridge(): void {
 		}
 
 		let disposed = false;
-		let pending: MirrorPush[] | null = [];
+		let pending: Array<MirrorPush | null> | null = [];
 		const offEvent = api.onEvent((push) => {
 			if (disposed) return;
 			// A hosted run's reasoning and tool calls are fed as they come; the store holds none.
@@ -44,7 +50,10 @@ export function usePeerMirrorBridge(): void {
 			else usePeerMirrorStore.getState().applyPush(push);
 		});
 		const offReset = api.onReset(() => {
-			if (!disposed) usePeerMirrorStore.getState().reset();
+			if (disposed) return;
+			if (pending) pending.push(null);
+			clearHostReportRequests();
+			usePeerMirrorStore.getState().reset();
 		});
 		// Automatic Federation: the first snapshot is loaded quietly, later ones announce changes.
 		const offAuto = api.onAuto?.((snapshot) => {
@@ -59,13 +68,18 @@ export function usePeerMirrorBridge(): void {
 				// The pushes alone keep the store current.
 			});
 
+		const offStationLinks = followFederationStationLinks();
+		const stopStationSync = isLifecycleOwner ? startFederationStationSync() : undefined;
 		const stopHostedSync = startHostedAgentSync({ announcesRunEnds: isLifecycleOwner });
 
 		const replay = () => {
 			const queued = pending ?? [];
 			pending = null;
-			const { applyPush } = usePeerMirrorStore.getState();
-			for (const push of queued) applyPush(push);
+			const { applyPush, reset } = usePeerMirrorStore.getState();
+			for (const push of queued) {
+				if (push) applyPush(push);
+				else reset();
+			}
 		};
 
 		api
@@ -88,7 +102,10 @@ export function usePeerMirrorBridge(): void {
 			offEvent();
 			offReset();
 			offAuto?.();
+			offStationLinks();
+			stopStationSync?.();
 			stopHostedSync();
+			clearHostReportRequests();
 			flushHostedAutoRunActivity();
 			useFederationAutoStore.getState().reset();
 			usePeerMirrorStore.getState().reset();

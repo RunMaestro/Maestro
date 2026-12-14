@@ -93,6 +93,11 @@ import { Download, Plus, Trash2 } from 'lucide-react';
 import { formatCount, formatSize } from '../../../shared/formatters';
 import { useStableCallback } from '../../hooks/utils/useStableCallback';
 import { useDebouncedValue } from '../../hooks/utils/useThrottle';
+import {
+	usePagedConvergingQuery,
+	DEFAULT_CONVERGING_COUNT_WAIT_MS,
+	DEFAULT_MAX_AUTO_COUNT_PASSES,
+} from '../../hooks/data/usePagedConvergingQuery';
 import { formatSqliteRecordValue, sqliteBlobFileName } from '../../../shared/sqlite/cells';
 import { formatSqliteRowCount, sqliteConvergingRowTotal } from '../../../shared/sqlite/objects';
 import {
@@ -115,7 +120,8 @@ import type {
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { notifyToast } from '../../stores/notificationStore';
-import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { ipcErrorMessage } from '../../../shared/serializeError';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { DataGrid, type DataGridCellPosition } from '../ui/DataGrid';
 import {
 	FilterExpressionBar,
@@ -152,7 +158,7 @@ const FILTER_DEBOUNCE_MS = 250;
  * holds the main process for about 50 ms, so this is roughly two seconds of
  * main-process time: every ordinary table settles well inside it.
  */
-export const AUTO_COUNT_PASSES = 40;
+export const AUTO_COUNT_PASSES = DEFAULT_MAX_AUTO_COUNT_PASSES;
 
 /**
  * How close to the last loaded row the record view gets before it reads the
@@ -161,7 +167,7 @@ export const AUTO_COUNT_PASSES = 40;
 const RECORD_PREFETCH_ROWS = 5;
 
 /** How long the count waits for a window read in flight before trying again. */
-const COUNT_WAIT_MS = 120;
+const COUNT_WAIT_MS = DEFAULT_CONVERGING_COUNT_WAIT_MS;
 
 /** How far the count has got for one filter. */
 interface CountProgress {
@@ -199,10 +205,6 @@ const FOOTNOTE = (
 
 const BLOB_HINT = 'Double-click the row to save it to a file';
 
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
 /** A write's outcome or refusal; `stale` when the row changed since it was read. */
 interface WriteStatus {
 	text: string;
@@ -227,16 +229,17 @@ function StaleRowReload({
 	testId: string;
 }) {
 	return (
-		<button
-			type="button"
-			className="ml-2 underline"
+		<HeaderActionButton
+			theme={theme}
+			variant="ghost"
+			size="compact"
 			onClick={onReload}
-			style={{ color: theme.colors.accentText }}
+			className="ml-2 inline-flex"
 			title="Read the rows again as they are stored now"
-			data-testid={testId}
+			testId={testId}
 		>
 			Reload
-		</button>
+		</HeaderActionButton>
 	);
 }
 
@@ -307,12 +310,10 @@ export function SqliteTableView({
 	/** A BLOB save is in flight; its button waits. */
 	const [savingBlob, setSavingBlob] = useState(false);
 	const [count, setCount] = useState<CountProgress | null>(null);
-	const [counting, setCounting] = useState(false);
 	const [countError, setCountError] = useState<string | null>(null);
 	/** The filter "Count all" was clicked for; the auto pass limit is lifted for it. */
 	const [countAllFor, setCountAllFor] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	const [busy, setBusy] = useState(false);
 	/** Position of the row open in the record view, or null when it is closed. */
 	const [detailRow, setDetailRow] = useState<number | null>(null);
 	/** The Insert row form is open, what it holds, and its last refusal. */
@@ -328,81 +329,119 @@ export function SqliteTableView({
 	/** Bumped when a write changed the row set, so the count starts over. */
 	const [countEpoch, setCountEpoch] = useState(0);
 
-	/** Bumped on every sort or filter change; a reply for an older one is dropped. */
-	const generation = useRef(0);
-	/** Generation of the window in flight, or null when none is. */
-	const inFlight = useRef<number | null>(null);
-
 	const name = object.name;
-	const fetchWindow = useCallback(
-		async (offset: number) => {
-			const token = generation.current;
-			inFlight.current = token;
-			setBusy(true);
-			try {
-				const page = await window.maestro.sqlite.readRows({
-					handle,
-					name,
-					offset,
-					limit: PAGE_SIZE,
-					sort,
-					filter: appliedFilter || null,
-				});
-				if (token !== generation.current) return;
-				setEditability(page.editability);
-				if (page.filterProblem) {
-					// Nothing was read: keep the last good rows and underline the text.
-					// A filter restored on mount can fail before any rows arrived, so
-					// the header still comes from this reply.
-					setFilterProblem(page.filterProblem);
-					setColumns((previous) => previous ?? page.columns);
-					return;
-				}
-				setFilterProblem(undefined);
-				setLastPage(page);
-				setRowsFilter(appliedFilter);
-				setRowsSort(sort);
-				if (offset === 0) {
-					setColumns(page.columns);
-					setRows(page.rows);
-					setRowids(page.rowids);
-					setRowKeys(page.rowKeys);
-					setRowVersions(page.rowVersions);
-				} else {
-					setRows((previous) => [...previous, ...page.rows]);
-					setRowids((previous) => (previous && page.rowids ? [...previous, ...page.rowids] : null));
-					setRowKeys((previous) =>
-						previous && page.rowKeys ? [...previous, ...page.rowKeys] : null
-					);
-					setRowVersions((previous) =>
-						previous && page.rowVersions ? [...previous, ...page.rowVersions] : null
-					);
-				}
-			} catch (failure) {
-				if (token === generation.current) setError(errorText(failure));
-			} finally {
-				if (inFlight.current === token) {
-					inFlight.current = null;
-					setBusy(false);
-				}
+	const countRef = useRef<CountProgress | null>(null);
+	const countCursorRef = useRef<SqliteCountCursor | null>(null);
+
+	const reportWrite = useStableCallback((write: SqliteLastWrite) => onWrite?.(write));
+	const countAll = countAllFor === appliedFilter;
+	const reportSettled = useStableCallback((rowCount: number) => {
+		onRowCountSettled?.(name, rowCount);
+	});
+
+	// Clear the footer edit status whenever sort or filter changes (not on reloadRows).
+	useEffect(() => {
+		setEditStatus(null);
+	}, [sort, appliedFilter]);
+
+	const queryKey = `${handle}\0${name}\0${appliedFilter}\0${sort ? `${sort.column}:${sort.direction}` : ''}`;
+	const countKey = `${handle}\0${name}\0${appliedFilter}\0${countEpoch}`;
+
+	const {
+		busy,
+		counting,
+		loadPage,
+		reload,
+		isFetchingRef,
+		generationRef: generation,
+	} = usePagedConvergingQuery<SqliteRowsPage>({
+		enabled: true,
+		queryKey,
+		fetchPage: (offset) =>
+			window.maestro.sqlite.readRows({
+				handle,
+				name,
+				offset,
+				limit: PAGE_SIZE,
+				sort,
+				filter: appliedFilter || null,
+			}),
+		onReset: () => {
+			setError(null);
+			setDetailRow(null);
+			setEditingCell(null);
+		},
+		onPage: (page, offset) => {
+			setEditability(page.editability);
+			if (page.filterProblem) {
+				setFilterProblem(page.filterProblem);
+				setColumns((previous) => previous ?? page.columns);
+				return;
+			}
+			setFilterProblem(undefined);
+			setLastPage(page);
+			setRowsFilter(appliedFilter);
+			setRowsSort(sort);
+			if (offset === 0) {
+				setColumns(page.columns);
+				setRows(page.rows);
+				setRowids(page.rowids);
+				setRowKeys(page.rowKeys);
+				setRowVersions(page.rowVersions);
+			} else {
+				setRows((previous) => [...previous, ...page.rows]);
+				setRowids((previous) => (previous && page.rowids ? [...previous, ...page.rowids] : null));
+				setRowKeys((previous) =>
+					previous && page.rowKeys ? [...previous, ...page.rowKeys] : null
+				);
+				setRowVersions((previous) =>
+					previous && page.rowVersions ? [...previous, ...page.rowVersions] : null
+				);
 			}
 		},
-		[handle, name, sort, appliedFilter]
-	);
-
-	// A new sort or filter means a new row set: start again from the first
-	// window. What is on screen stays until that window replaces it, so the
-	// header the user just clicked does not vanish under the pointer and a
-	// filter mid-edit does not blank the grid.
-	useEffect(() => {
-		generation.current++;
-		setError(null);
-		setDetailRow(null);
-		// A position now holds a different row: an open editor would write to it.
-		setEditingCell(null);
-		setEditStatus(null);
-		void fetchWindow(0);
-	}, [fetchWindow]);
+		onError: (failure) => setError(ipcErrorMessage(failure)),
+		countEnabled: true,
+		countKey,
+		countAll,
+		maxAutoPasses: AUTO_COUNT_PASSES,
+		countWaitMs: COUNT_WAIT_MS,
+		onCountStart: () => {
+			const resume = countRef.current?.filter === appliedFilter ? countRef.current : null;
+			if (resume?.complete) return false;
+			if (!resume) {
+				countRef.current = null;
+				setCount(null);
+			}
+			setCountError(null);
+			countCursorRef.current = resume?.cursor ?? null;
+			return true;
+		},
+		stepCount: async ({ isStale }) => {
+			const result = await window.maestro.sqlite.countRows({
+				handle,
+				name,
+				filter: appliedFilter || null,
+				cursor: countCursorRef.current,
+			});
+			if (isStale()) return true;
+			if (result.filterProblem) return true;
+			const next: CountProgress = {
+				filter: appliedFilter,
+				matched: result.matched,
+				complete: result.complete,
+				cursor: result.cursor,
+			};
+			countRef.current = next;
+			setCount(next);
+			if (result.complete || !result.cursor) {
+				if (result.complete && !result.filtered) reportSettled(result.matched);
+				return true;
+			}
+			countCursorRef.current = result.cursor;
+			return false;
+		},
+		onCountError: (failure) => setCountError(ipcErrorMessage(failure)),
+	});
 
 	// Locking the tab ends any edit in progress; a save in flight is refused in main.
 	useEffect(() => {
@@ -414,13 +453,9 @@ export function SqliteTableView({
 	}, [editToken]);
 
 	const handleReachEnd = useCallback(() => {
-		if (!lastPage?.hasMore || inFlight.current !== null || error || filterProblem) return;
-		void fetchWindow(rows.length);
-	}, [lastPage, rows.length, error, filterProblem, fetchWindow]);
-
-	// -- Converging count ---------------------------------------------------
-
-	const countRef = useRef<CountProgress | null>(null);
+		if (!lastPage?.hasMore || isFetchingRef.current || error || filterProblem) return;
+		void loadPage(rows.length, 'append');
+	}, [lastPage, rows.length, error, filterProblem, loadPage, isFetchingRef]);
 
 	/** Count the rows again from the first one: a write added or removed some. */
 	const restartCount = useCallback(() => {
@@ -434,12 +469,8 @@ export function SqliteTableView({
 	 * leaves the loaded rows stale.
 	 */
 	const reloadRows = useStableCallback(() => {
-		generation.current++;
-		setError(null);
-		setDetailRow(null);
-		setEditingCell(null);
 		restartCount();
-		void fetchWindow(0);
+		reload();
 	});
 	/** The Reload a stale-row refusal offers: the refusal goes with the stale rows. */
 	const reloadStaleRows = useCallback(() => {
@@ -455,74 +486,6 @@ export function SqliteTableView({
 		setDeleteStatus(null);
 		reloadRows();
 	}, [reloadSignal, reloadRows]);
-	const reportWrite = useStableCallback((write: SqliteLastWrite) => onWrite?.(write));
-	const countAll = countAllFor === appliedFilter;
-	const reportSettled = useStableCallback((rowCount: number) => {
-		onRowCountSettled?.(name, rowCount);
-	});
-
-	useEffect(() => {
-		let cancelled = false;
-		// Resume a count for the same filter ("Count all" after a pause);
-		// anything else starts over at the first row.
-		const resume = countRef.current?.filter === appliedFilter ? countRef.current : null;
-		if (resume?.complete) return;
-		if (!resume) {
-			countRef.current = null;
-			setCount(null);
-		}
-		setCountError(null);
-		let cursor = resume?.cursor ?? null;
-		let passes = 0;
-
-		const step = async () => {
-			while (!cancelled) {
-				if (!countAll && passes >= AUTO_COUNT_PASSES) return;
-				// Never race a window read: both hold the main process, and the
-				// rows the user is waiting for come first.
-				if (inFlight.current !== null) {
-					await new Promise((resolve) => window.setTimeout(resolve, COUNT_WAIT_MS));
-					continue;
-				}
-				passes++;
-				const result = await window.maestro.sqlite.countRows({
-					handle,
-					name,
-					filter: appliedFilter || null,
-					cursor,
-				});
-				if (cancelled) return;
-				// The window read reports the problem and underlines it.
-				if (result.filterProblem) return;
-				const next: CountProgress = {
-					filter: appliedFilter,
-					matched: result.matched,
-					complete: result.complete,
-					cursor: result.cursor,
-				};
-				countRef.current = next;
-				setCount(next);
-				if (result.complete || !result.cursor) {
-					if (result.complete && !result.filtered) reportSettled(result.matched);
-					return;
-				}
-				cursor = result.cursor;
-			}
-		};
-
-		setCounting(true);
-		step()
-			.catch((failure: unknown) => {
-				if (!cancelled) setCountError(errorText(failure));
-			})
-			.finally(() => {
-				if (!cancelled) setCounting(false);
-			});
-		return () => {
-			cancelled = true;
-		};
-		// countEpoch: a write changed how many rows there are, so count again.
-	}, [handle, name, appliedFilter, countAll, reportSettled, countEpoch]);
 
 	// The filter bar is drawn only once the columns arrive, so a request made
 	// while they load (Cmd+F from the Schema view) waits for the bar instead of
@@ -1002,16 +965,16 @@ export function SqliteTableView({
 					</span>
 				)}
 				{countPaused && (
-					<button
-						type="button"
-						className="underline"
+					<HeaderActionButton
+						theme={theme}
+						variant="ghost"
+						size="compact"
 						onClick={() => setCountAllFor(appliedFilter)}
-						style={{ color: theme.colors.accentText }}
 						title="Keep counting to the last row. Each step briefly holds the app while SQLite counts."
-						data-testid="sqlite-count-all"
+						testId="sqlite-count-all"
 					>
 						Count all
-					</button>
+					</HeaderActionButton>
 				)}
 				{rows.length > 0 && (
 					<span>
@@ -1020,18 +983,18 @@ export function SqliteTableView({
 				)}
 				{orderText && <span>{orderText}</span>}
 				{canEditCells && (
-					<button
-						type="button"
-						className="flex items-center gap-1 underline disabled:opacity-50"
+					<HeaderActionButton
+						theme={theme}
+						variant="ghost"
+						size="compact"
+						icon={<Plus />}
 						onClick={openInsert}
 						disabled={inserting}
-						style={{ color: theme.colors.accentText }}
 						title={`Add a row to ${name}: each column takes its default unless you give a value`}
-						data-testid="sqlite-insert-row"
+						testId="sqlite-insert-row"
 					>
-						<Plus className="w-3 h-3" />
 						Insert row
-					</button>
+					</HeaderActionButton>
 				)}
 				{editingEnabled && editability && (
 					<span

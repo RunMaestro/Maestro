@@ -14,6 +14,7 @@ import {
 	savePrompt,
 	resetPrompt,
 	arePromptsInitialized,
+	waitForPromptsReady,
 	getPromptsPath,
 	listPromptFiles,
 	getBundledDefault,
@@ -27,6 +28,7 @@ export function registerPromptsHandlers(): void {
 	// Get a single prompt by ID
 	ipcMain.handle('prompts:get', async (_, id: string) => {
 		try {
+			await waitForPromptsReady();
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
@@ -41,6 +43,7 @@ export function registerPromptsHandlers(): void {
 	// Get all prompts with metadata (for UI)
 	ipcMain.handle('prompts:getAll', async () => {
 		try {
+			await waitForPromptsReady();
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
@@ -55,6 +58,7 @@ export function registerPromptsHandlers(): void {
 	// Get all prompt IDs (for reference)
 	ipcMain.handle('prompts:getAllIds', async () => {
 		try {
+			await waitForPromptsReady();
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
@@ -69,6 +73,7 @@ export function registerPromptsHandlers(): void {
 	// Save user's edit to a prompt (immediate effect)
 	ipcMain.handle('prompts:save', async (_, id: string, content: string) => {
 		try {
+			await waitForPromptsReady();
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
@@ -83,6 +88,7 @@ export function registerPromptsHandlers(): void {
 	// Reset a prompt to bundled default (immediate effect)
 	ipcMain.handle('prompts:reset', async (_, id: string) => {
 		try {
+			await waitForPromptsReady();
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}
@@ -122,6 +128,7 @@ export function registerPromptsHandlers(): void {
 	// drift-detection "View current default" affordance.
 	ipcMain.handle('prompts:getBundledDefault', async (_, id: string) => {
 		try {
+			await waitForPromptsReady();
 			if (!arePromptsInitialized()) {
 				return { success: false, error: 'Prompts not yet initialized' };
 			}

@@ -99,7 +99,10 @@ export interface MainPanelProps {
 	selectedAtMentionIndex?: number;
 
 	// Setters
-	setGitDiffPreview: (preview: string | null) => void;
+	setGitDiffPreview: (
+		preview: string | null,
+		target?: import('../../stores/modalStore').GitDiffTarget
+	) => void;
 	setLogViewerOpen: (open: boolean) => void;
 	setAgentSessionsOpen: (open: boolean) => void;
 	setMemoryViewerOpen: (open: boolean) => void;

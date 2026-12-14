@@ -7,6 +7,7 @@
  *
  * Wire format:
  *   client→server  { type: 'bridge.invoke', requestId, channel, args }
+ *   client→server  { type: 'bridge.send',   channel, args }           (one-way, no reply)
  *   server→client  { type: 'bridge.response', requestId, ok, result|error }
  *   server→client  { type: 'bridge.event',    channel, args }
  *
@@ -45,6 +46,14 @@ interface InvokeMessage {
 	requestId: string | number;
 	channel: string;
 	args?: unknown[];
+	undefinedArgIndices?: number[];
+}
+
+interface SendMessage {
+	type: 'bridge.send';
+	channel: string;
+	args?: unknown[];
+	undefinedArgIndices?: number[];
 }
 
 interface IpcMainInternal {
@@ -65,8 +74,50 @@ const FAKE_EVENT: BridgeFakeEvent = {
 	type: 'bridge',
 };
 
-let broadcastSink: ((channel: string, args: unknown[], sparseArgs?: unknown[]) => void) | null =
-	null;
+type BridgeAudience = 'all' | 'browser' | 'cli';
+
+let broadcastSink:
+	| ((
+			channel: string,
+			args: unknown[],
+			sparseArgs: unknown[] | undefined,
+			audience: BridgeAudience
+	  ) => void)
+	| null = null;
+
+let bridgeSubscribersCheck: (() => boolean) | null = null;
+let bridgeSkipRecorder: ((audience: BridgeAudience) => void) | null = null;
+const connectedClientsListeners = new Set<(hasConnectedClients: boolean) => void>();
+let uninstallConnectedClientsListener: (() => void) | null = null;
+let lastNotifiedBridgeConnectedClients = false;
+
+function notifyConnectedClientsListeners(hasConnectedClients: boolean): void {
+	if (hasConnectedClients === lastNotifiedBridgeConnectedClients) return;
+	lastNotifiedBridgeConnectedClients = hasConnectedClients;
+	for (const listener of [...connectedClientsListeners]) {
+		try {
+			listener(hasConnectedClients);
+		} catch (err) {
+			logger.warn(
+				`bridge connected-clients listener failed: ${(err as Error).message}`,
+				LOG_CONTEXT
+			);
+		}
+	}
+}
+
+/**
+ * Subscribe to live connected WebSocket client transitions (0 <-> >0),
+ * independent of the post-disconnect replay grace window.
+ */
+export function onBridgeConnectedClientsChanged(
+	listener: (hasConnectedClients: boolean) => void
+): () => void {
+	connectedClientsListeners.add(listener);
+	return () => {
+		connectedClientsListeners.delete(listener);
+	};
+}
 
 interface SessionBridge {
 	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
@@ -74,6 +125,14 @@ interface SessionBridge {
 }
 
 let sessionBridge: SessionBridge | null = null;
+
+/**
+ * True when the bridge fanout is installed and at least one client is active
+ * or within the post-disconnect resume grace window.
+ */
+export function hasBridgeSubscribers(): boolean {
+	return bridgeSubscribersCheck ? bridgeSubscribersCheck() : false;
+}
 
 /**
  * Wire the bridge's main→renderer fanout to the live BroadcastService.
@@ -89,24 +148,25 @@ let sessionBridge: SessionBridge | null = null;
  * fanout explicitly from `safeSend` removes that race.
  */
 export function installWebContentsBridgeHook(broadcastService: BroadcastService): void {
-	broadcastSink = (channel, args, sparseArgs) => {
-		const timestamp = Date.now();
-		broadcastService.broadcastToAll(
-			{
-				type: 'bridge.event',
-				channel,
-				args,
-				timestamp,
-			},
-			sparseArgs
-				? {
-						type: 'bridge.event',
-						channel,
-						args: sparseArgs,
-						timestamp,
-					}
-				: undefined
-		);
+	bridgeSubscribersCheck = () => broadcastService.hasActiveOrResumableClients?.() ?? true;
+	bridgeSkipRecorder = (audience) => broadcastService.recordSkippedBroadcast?.(audience, true);
+	uninstallConnectedClientsListener?.();
+	uninstallConnectedClientsListener =
+		broadcastService.onConnectedClientsChanged?.((hasConnectedClients) => {
+			notifyConnectedClientsListeners(hasConnectedClients);
+		}) ?? null;
+	notifyConnectedClientsListeners(broadcastService.hasConnectedClients?.() ?? false);
+	broadcastSink = (channel, args, sparseArgs, audience) => {
+		const frame = {
+			type: 'bridge.event',
+			channel,
+			args,
+			timestamp: Date.now(),
+		};
+		const sparseFrame = sparseArgs ? { ...frame, args: sparseArgs } : undefined;
+		if (audience === 'browser') broadcastService.broadcastToBrowsers(frame, sparseFrame);
+		else if (audience === 'cli') broadcastService.broadcastToCliClients(frame);
+		else broadcastService.broadcastToAll(frame, sparseFrame);
 	};
 	sessionBridge = {
 		broadcast: (channel, args, sessionId) =>
@@ -131,7 +191,12 @@ export function uninstallWebContentsBridgeHook(): void {
 		broadcastSink = null;
 		logger.info('Bridge event fanout removed', LOG_CONTEXT);
 	}
+	bridgeSubscribersCheck = null;
+	bridgeSkipRecorder = null;
 	sessionBridge = null;
+	uninstallConnectedClientsListener?.();
+	uninstallConnectedClientsListener = null;
+	notifyConnectedClientsListeners(false);
 }
 
 /**
@@ -147,9 +212,14 @@ export function uninstallWebContentsBridgeHook(): void {
 export function broadcastBridgeEvent(
 	channel: string,
 	args: unknown[],
-	sparseArgs?: unknown[]
+	sparseArgs?: unknown[],
+	audience: BridgeAudience = 'all'
 ): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
+	if (!hasBridgeSubscribers()) {
+		bridgeSkipRecorder?.(audience);
+		return;
+	}
 	try {
 		const isLifecycle = channel === 'sessions:lifecycleSync';
 		broadcastSink(
@@ -159,7 +229,8 @@ export function broadcastBridgeEvent(
 				? isLifecycle
 					? (sanitizeRemoteConfiguration(sparseArgs) as unknown[])
 					: sparseArgs
-				: undefined
+				: undefined,
+			audience
 		);
 	} catch (err) {
 		logger.warn(`bridge fanout failed: ${(err as Error).message}`, LOG_CONTEXT);
@@ -202,7 +273,14 @@ export async function handleBridgeInvoke<
 ): Promise<void> {
 	const requestId = message.requestId;
 	const channel = message.channel;
-	let args = Array.isArray(message.args) ? message.args : [];
+	let args = Array.isArray(message.args) ? message.args.slice() : [];
+	if (Array.isArray(message.undefinedArgIndices)) {
+		for (const idx of message.undefinedArgIndices) {
+			if (Number.isInteger(idx) && idx >= 0 && idx < args.length && args[idx] === null) {
+				args[idx] = undefined;
+			}
+		}
+	}
 	const event = {
 		...FAKE_EVENT,
 		clientId: client.id,
@@ -356,11 +434,16 @@ export async function handleBridgeInvoke<
 		}
 		if (channel === 'agents:setConfig') {
 			const incoming = args[1];
+			const sanitizedIncoming =
+				incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+					? sanitizeRemoteConfiguration(incoming)
+					: null;
 			if (
 				!incoming ||
 				typeof incoming !== 'object' ||
 				Array.isArray(incoming) ||
-				JSON.stringify(incoming) !== JSON.stringify(sanitizeRemoteConfiguration(incoming))
+				(sanitizedIncoming !== incoming &&
+					JSON.stringify(incoming) !== JSON.stringify(sanitizedIncoming))
 			) {
 				throw new Error('Provider credentials must be managed on the host');
 			}
@@ -397,6 +480,138 @@ export async function handleBridgeInvoke<
 }
 
 /**
+ * Handle a one-way `bridge.send` message (fire-and-forget mirror of `ipcRenderer.send`).
+ * Enforces the exact same channel allowlist, argument path guard, desktop-only gate,
+ * acting-user, and local-effects policy as {@link handleBridgeInvoke}, without sending
+ * a `bridge.response` reply frame.
+ */
+export async function handleBridgeSend<
+	TClient extends Pick<WebClient, 'id' | 'user' | 'cli'> &
+		Partial<Pick<WebClient, 'socket' | 'isAuthorized' | 'cliAuthenticated'>>,
+>(client: TClient, message: SendMessage): Promise<void> {
+	const channel = message.channel;
+	if (typeof channel !== 'string' || !channel) return;
+
+	let args = Array.isArray(message.args) ? message.args.slice() : [];
+	if (Array.isArray(message.undefinedArgIndices)) {
+		for (const idx of message.undefinedArgIndices) {
+			if (Number.isInteger(idx) && idx >= 0 && idx < args.length && args[idx] === null) {
+				args[idx] = undefined;
+			}
+		}
+	}
+
+	if (
+		!isRemoteMethodAllowed(channel) ||
+		(client.cli &&
+			[
+				'pianola:resolve-decision',
+				'pianola:review-suggestion',
+				'pianola:apply-suggestion',
+			].includes(channel)) ||
+		(channel === 'settings:set' && !isRemoteSettingWritable(args[0])) ||
+		(channel === 'agents:setConfigValue' &&
+			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
+	) {
+		logger.warn(`Refused bridge.send channel "${channel}" from ${client.id}`, LOG_CONTEXT);
+		return;
+	}
+
+	if (!client.cli) {
+		const violation = bridgeGuardViolation(channel, args);
+		if (violation) {
+			logger.warn(
+				`Refused bridge.send call "${channel}" from ${client.id}: ${violation}`,
+				LOG_CONTEXT
+			);
+			return;
+		}
+	}
+
+	if (isDesktopOnlyChannel(channel)) return;
+	if (
+		(channel === 'settings:get' && !isRemoteSettingReadable(args[0])) ||
+		(channel === 'agents:getConfigValue' &&
+			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
+	) {
+		return;
+	}
+
+	const event = {
+		...FAKE_EVENT,
+		clientId: client.id,
+		cli: client.cli === true,
+		isCallerActive: () => {
+			if (client.socket?.readyState !== 1 || client.isAuthorized?.() !== true) return false;
+			if (!hostCallerRuns.isRunClient(client)) return true;
+			const caller = hostCallerRuns.resolve(client);
+			if (!caller) return false;
+			caller.assertActive();
+			return true;
+		},
+	};
+	const bridgeActor: BrowserEffectActor = client.cli
+		? { actor: 'cli', clientId: client.id }
+		: {
+				actor: 'browser',
+				clientId: client.id,
+				...(client.user?.id ? { userId: client.user.id } : {}),
+			};
+
+	if (ipcMain.listenerCount(channel) > 0) {
+		try {
+			runWithLocalEffectActor(bridgeActor, () =>
+				runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args))
+			);
+		} catch (err) {
+			const error = err instanceof Error ? err.message : String(err);
+			logger.warn(`bridge.send listener "${channel}" failed: ${error}`, LOG_CONTEXT);
+		}
+		return;
+	}
+
+	const handlers = (ipcMain as unknown as IpcMainInternal)._invokeHandlers;
+	const handler = handlers?.get(channel);
+	if (!handler) return;
+
+	try {
+		if (channel === 'process:spawn') {
+			const config = args[0];
+			if (!config || typeof config !== 'object' || Array.isArray(config) || args.length !== 1) {
+				throw new Error('Invalid remote spawn configuration');
+			}
+			args = [{ ...withHostAgentEnv(config as Record<string, unknown>), querySource: 'auto' }];
+		}
+		if (channel === 'agents:setConfig') {
+			const incoming = args[1];
+			const sanitizedIncoming =
+				incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+					? sanitizeRemoteConfiguration(incoming)
+					: null;
+			if (
+				!incoming ||
+				typeof incoming !== 'object' ||
+				Array.isArray(incoming) ||
+				(sanitizedIncoming !== incoming &&
+					JSON.stringify(incoming) !== JSON.stringify(sanitizedIncoming))
+			) {
+				throw new Error('Provider credentials must be managed on the host');
+			}
+			const getConfig = handlers?.get('agents:getConfig');
+			if (!getConfig) throw new Error('Host agent configuration is unavailable');
+			const existing = (await getConfig(event, args[0])) as Record<string, unknown>;
+			args = [args[0], { ...existing, ...incoming }];
+		}
+		await runWithLocalEffectActor(bridgeActor, () =>
+			runAsActingUser(client.user, () => handler(event, ...args))
+		);
+	} catch (err) {
+		const error = err instanceof Error ? err.message : String(err);
+		logger.warn(`bridge.send handler "${channel}" failed: ${error}`, LOG_CONTEXT);
+	}
+}
+
+/**
  * Call a registered `ipcMain` handler as a bridge client's call reaches it, from main code that
  * serves a bridge client's request, so it reads what that client would read (a tab's live
  * transcript from the window that owns it, `sessions:getDeferredContent`). Never for a channel a
@@ -409,14 +624,15 @@ export async function invokeAsBridge(channel: string, ...args: unknown[]): Promi
 	return handler(FAKE_EVENT, ...args);
 }
 
-export function isBridgeInvokeMessage(message: { type: string }): message is InvokeMessage {
-	return message.type === 'bridge.invoke';
-}
-
 /**
  * True when an `ipcMain` handler was reached from a web-desktop client
  * through {@link handleBridgeInvoke} rather than from an Electron window.
  */
 export function isBridgeInvokeEvent(event: unknown): boolean {
 	return (event as { type?: unknown } | null | undefined)?.type === FAKE_EVENT.type;
+}
+
+/** Whether the bridge admitted this caller with the CLI secret (including Federation peers). */
+export function isCliBridgeInvokeEvent(event: unknown): boolean {
+	return isBridgeInvokeEvent(event) && (event as { cli?: unknown }).cli === true;
 }

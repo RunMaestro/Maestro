@@ -14,24 +14,107 @@
  * requires remarkMath).
  */
 
-import type { PluggableList } from 'unified';
+import type { Pluggable, PluggableList } from 'unified';
 import remarkBreaks from 'remark-breaks';
 import remarkMath from 'remark-math';
 import remarkFrontmatter from 'remark-frontmatter';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
-import rehypeKatex from 'rehype-katex';
 import { svgSanitizeSchema } from './sanitizeSchema';
 import { remarkAlert } from './remarkAlert';
 import { remarkMaestroMarkers } from './remarkMaestroMarkers';
 import { remarkCodexDirectives } from './remarkCodexDirectives';
 import { remarkWindowsImagePaths } from './remarkWindowsImagePaths';
+import { remarkOpenDataviewFence } from './remarkOpenDataviewFence';
 import { REMARK_GFM_PLUGINS } from '../../../shared/markdownPlugins';
 import { remarkFrontmatterTable } from '../../utils/remarkFrontmatterTable';
 import { remarkFileLinks, type buildFileTreeIndices } from '../../utils/remarkFileLinks';
 import { remarkMentionChips } from '../../utils/remarkMentionChips';
 import { remarkPromoteDisplayMath } from '../../../shared/remarkPromoteDisplayMath';
 import { remarkStripHtmlComments } from '../../../shared/remarkStripHtmlComments';
+
+type RehypeKatexPlugin = typeof import('rehype-katex').default;
+
+let cachedRehypeKatex: RehypeKatexPlugin | null = null;
+let rehypeKatexPromise: Promise<RehypeKatexPlugin | null> | null = null;
+
+/**
+ * Returns the cached `rehype-katex` plugin if it has already been loaded, or
+ * `null` before the first math-bearing message triggers `loadRehypeKatex()`.
+ */
+export function getLoadedRehypeKatex(): RehypeKatexPlugin | null {
+	return cachedRehypeKatex;
+}
+
+/**
+ * Dynamically load `rehype-katex` on demand so ~300 KB of KaTeX JS stays off
+ * the initial boot bundle until a message actually renders math. Once loaded,
+ * the module is cached for synchronous reuse by subsequent renders.
+ */
+export function loadRehypeKatex(): Promise<RehypeKatexPlugin | null> {
+	if (cachedRehypeKatex) return Promise.resolve(cachedRehypeKatex);
+	if (rehypeKatexPromise) return rehypeKatexPromise;
+	rehypeKatexPromise = import('rehype-katex')
+		.then((mod) => {
+			const plugin = (mod.default ?? mod) as RehypeKatexPlugin;
+			cachedRehypeKatex = plugin;
+			return plugin;
+		})
+		.catch(() => {
+			rehypeKatexPromise = null;
+			return null;
+		});
+	return rehypeKatexPromise;
+}
+
+/** Test-only helper to reset the lazy rehype-katex cache. */
+export function __resetRehypeKatexCacheForTests(): void {
+	cachedRehypeKatex = null;
+	rehypeKatexPromise = null;
+}
+
+const rehypeRawTransform = rehypeRaw();
+const rehypeSanitizeTransform = rehypeSanitize(svgSanitizeSchema);
+
+interface HastNodeLike {
+	type?: string;
+	children?: HastNodeLike[];
+}
+
+function hasRawHastNode(node: HastNodeLike | null | undefined): boolean {
+	if (!node) return false;
+	if (node.type === 'raw') return true;
+	const children = node.children;
+	if (!children) return false;
+	for (let i = 0; i < children.length; i++) {
+		if (hasRawHastNode(children[i])) return true;
+	}
+	return false;
+}
+
+/**
+ * Conditional HAST wrapper around `rehype-raw` + `rehype-sanitize(svgSanitizeSchema)`.
+ *
+ * Walks the HAST tree for any `node.type === 'raw'`. When none exist (including
+ * TypeScript generics or JSX inside code fences and inline code), returns the
+ * tree untouched in microseconds without invoking parse5 or hast-util-sanitize.
+ * When any raw HTML node is present, runs rehype-raw followed immediately by
+ * rehype-sanitize with svgSanitizeSchema.
+ */
+export function rehypeRawAndSanitizeIfNeeded() {
+	return function transform(
+		tree: Parameters<typeof rehypeRawTransform>[0],
+		file: Parameters<typeof rehypeRawTransform>[1]
+	) {
+		if (!hasRawHastNode(tree as unknown as HastNodeLike)) {
+			return tree;
+		}
+		const parsed = rehypeRawTransform(tree, file);
+		return rehypeSanitizeTransform(parsed);
+	};
+}
+
+const RAW_HTML_ONLY_REHYPE_PLUGINS: PluggableList = [rehypeRawAndSanitizeIfNeeded];
 
 /** Prebuilt file-tree lookup indices (caller memoizes; we do not rebuild here). */
 type FileTreeIndices = ReturnType<typeof buildFileTreeIndices>;
@@ -56,7 +139,9 @@ export interface BuildMarkdownPluginsOptions {
 	chatLineBreaks?: boolean;
 	/** Render `$...$` / `$$...$$` as KaTeX math (chat surfaces, #622). */
 	chatMath?: boolean;
-	/** Allow raw HTML passthrough via rehype-raw (sanitize upstream). */
+	/** Optional already-loaded `rehype-katex` plugin (defaults to module cache). */
+	rehypeKatexPlugin?: Pluggable | null;
+	/** Allow raw HTML passthrough via conditional rehype-raw + rehype-sanitize. */
 	allowRawHtml?: boolean;
 	/** Transform GitHub `[!NOTE]`-style blockquotes into styled callouts. Default true. */
 	alerts?: boolean;
@@ -73,6 +158,8 @@ export interface BuildMarkdownPluginsOptions {
 	 * false.
 	 */
 	codexDirectives?: boolean;
+	/** Keep a half-streamed `dataview` fence as code until it closes. Default false. */
+	dataview?: boolean;
 	/** When provided and active, adds the remarkFileLinks transform. */
 	fileLinks?: MarkdownFileLinkOptions;
 	/**
@@ -110,10 +197,12 @@ export function buildMarkdownPlugins(
 		frontmatter = true,
 		chatLineBreaks = false,
 		chatMath = false,
+		rehypeKatexPlugin,
 		allowRawHtml = false,
 		alerts = true,
 		autorunMarkers = false,
 		codexDirectives = false,
+		dataview = false,
 		fileLinks,
 		mentionChips = false,
 		extraRemarkPlugins,
@@ -129,6 +218,10 @@ export function buildMarkdownPlugins(
 	// shape remarkAlert's matcher expects.
 	if (alerts) {
 		remarkPlugins.push(remarkAlert);
+	}
+
+	if (dataview) {
+		remarkPlugins.push(remarkOpenDataviewFence);
 	}
 
 	if (frontmatter) {
@@ -195,21 +288,34 @@ export function buildMarkdownPlugins(
 		remarkPlugins.push(...extraRemarkPlugins);
 	}
 
-	// rehype-raw parses raw HTML into HAST; rehype-sanitize then strips XSS
-	// vectors while permitting inline SVG (see svgSanitizeSchema). Order is
-	// load-bearing: raw must run first so sanitize inspects real elements, and
-	// sanitizing here (post-parse) avoids the raw-string DOMPurify pass that used
-	// to corrupt code fences and `<`/`>` operators in ordinary chat text.
-	const rehypePlugins: PluggableList = [];
-	if (allowRawHtml) {
-		rehypePlugins.push(rehypeRaw);
-		rehypePlugins.push([rehypeSanitize, svgSanitizeSchema]);
+	// rehypeRawAndSanitizeIfNeeded parses raw HTML via rehype-raw and immediately
+	// strips XSS vectors via rehype-sanitize(svgSanitizeSchema) ONLY when the
+	// HAST tree actually contains a `raw` node. Order is load-bearing: raw runs
+	// first so sanitize inspects parsed elements. When only allowRawHtml is active
+	// (the common chat streaming case), return the shared array reference so
+	// rehypePlugins remains referentially stable across streaming chunks.
+	const resolvedKatex = chatMath ? (rehypeKatexPlugin ?? cachedRehypeKatex) : null;
+	const hasExtraRehype = Boolean(extraRehypePlugins && extraRehypePlugins.length > 0);
+
+	let rehypePlugins: PluggableList | undefined;
+	if (allowRawHtml && !resolvedKatex && !hasExtraRehype) {
+		rehypePlugins = RAW_HTML_ONLY_REHYPE_PLUGINS;
+	} else {
+		const list: PluggableList = [];
+		if (allowRawHtml) {
+			list.push(rehypeRawAndSanitizeIfNeeded);
+		}
+		if (resolvedKatex) {
+			list.push(resolvedKatex);
+		}
+		if (extraRehypePlugins) {
+			list.push(...extraRehypePlugins);
+		}
+		rehypePlugins = list.length > 0 ? list : undefined;
 	}
-	if (chatMath) rehypePlugins.push(rehypeKatex);
-	if (extraRehypePlugins) rehypePlugins.push(...extraRehypePlugins);
 
 	return {
 		remarkPlugins,
-		rehypePlugins: rehypePlugins.length > 0 ? rehypePlugins : undefined,
+		rehypePlugins,
 	};
 }

@@ -100,11 +100,13 @@ export const ConfirmModal = memo(function ConfirmModal({
 				>
 					{icon ?? <AlertTriangle className="w-5 h-5" style={{ color: iconColor }} />}
 				</div>
-				<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
-					{message}
-				</p>
+				<div className="min-w-0 flex-1">
+					<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
+						{message}
+					</p>
+					{children}
+				</div>
 			</div>
-			{children}
 		</Modal>
 	);
 });

@@ -51,6 +51,8 @@ export interface PeerTarget {
 	peer: string;
 	/** An agent id, id prefix, or name on the peer's host. */
 	agent: string;
+	/** A station pointer binds both the SSH remote and the host agent by exact ID. */
+	remoteId?: string;
 }
 
 export type PeerErrorCode =
@@ -189,7 +191,21 @@ export function liftedPeerTarget(
 		hostedAgentsEnabled(readSettings() as Record<string, unknown>)
 ): PeerTarget | undefined {
 	const pointer = agent ? hostedPointer(agent, readHostedSetting) : undefined;
-	return pointer ? { peer: pointer.peer, agent: pointer.agentId } : undefined;
+	if (!pointer) return undefined;
+	if (pointer.stationRemoteId && !readHostedSetting()) {
+		throw new PeerResolveError(
+			'federation-off',
+			'Enable hosted agents to send to this linked Federation station.',
+			ExitCode.GeneralError,
+			pointer.peer
+		);
+	}
+	const remoteId = pointer.stationRemoteId ?? pointer.hostRemoteId;
+	return {
+		peer: pointer.peer,
+		agent: pointer.agentId,
+		...(remoteId ? { remoteId } : {}),
+	};
 }
 
 /** The id a peer is shown and addressed by, and a remote `--all-peers` visits (shared). */
@@ -264,11 +280,24 @@ function fromConnectError(error: PeerConnectError): PeerResolveError {
  * and attach a client to it. The caller must `release()` the result.
  */
 export async function connectPeer(
-	peerRef: string,
+	peerRef: string | { remoteId: string },
 	overrides: Partial<PeerResolverDeps> = {}
 ): Promise<PeerConnection> {
 	const deps = withDefaults(overrides);
-	const remote = findPeerRemote(peerRef, deps);
+	let remote: SshRemoteConfig;
+	if (typeof peerRef === 'string') {
+		remote = findPeerRemote(peerRef, deps);
+	} else {
+		const configured = deps.readRemotes().find((candidate) => candidate.id === peerRef.remoteId);
+		if (!configured) {
+			throw new PeerResolveError(
+				'unknown-peer',
+				`The linked station's SSH remote (${peerRef.remoteId}) is no longer configured.`,
+				ExitCode.InvalidUsage
+			);
+		}
+		remote = configured;
+	}
 	requireFederationRemote(remote);
 	const peer = peerIdFor(remote, deps.readRemotes());
 
@@ -382,12 +411,18 @@ export async function resolvePeerAgent(
 			ExitCode.InvalidUsage
 		);
 	}
-	const connection = await connectPeer(parsed.peer, overrides);
+	const connection = await connectPeer(
+		parsed.remoteId ? { remoteId: parsed.remoteId } : parsed.peer,
+		overrides
+	);
 	try {
 		const agents = await listHostAgents(connection);
 		let agentId: string;
 		try {
-			agentId = resolveAgentId(parsed.agent, agents);
+			agentId = parsed.remoteId
+				? (agents.find((agent) => agent.id === parsed.agent)?.id ?? '')
+				: resolveAgentId(parsed.agent, agents);
+			if (!agentId) throw new Error(`The linked station no longer reports agent ${parsed.agent}.`);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			throw new PeerResolveError(

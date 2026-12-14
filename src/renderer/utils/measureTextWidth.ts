@@ -71,9 +71,3 @@ export function measureTextWidth(text: string, font: string, letterSpacingPx = 0
 	cache.set(key, width);
 	return width;
 }
-
-/** Drop every cached measurement. For tests, and for a font-file swap at runtime. */
-export function clearTextMeasurementCache(): void {
-	cache.clear();
-	context = undefined;
-}

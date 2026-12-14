@@ -1,21 +1,10 @@
 /**
  * ClaudeResetGrants - the usage-limit resets one Claude account holds, and the
  * button that claims one. The Claude twin of `CodexResetCredits`, drawn by the
- * same `ResetCreditsSection`.
- *
- * Renders under the account's bars in the Anthropic Usage tab. The grant COUNT
- * rides the usage snapshot when it was read from the OAuth endpoint, so the
- * full list is fetched lazily, only for accounts that hold something. A
- * snapshot from the `/usage` probe carries no count (the screen never shows
- * grants), and this draws nothing for it.
- *
- * Every claim confirms: a grant is finite and the claim cannot be undone. The
- * per-grant verdict (`describeClaudeGrantSpend`) decides whether the button is
- * live, what its tooltip says, and whether the dialog warns that nothing would
- * change.
+ * same `ProviderResetCredits` / `ResetCreditsSection`.
  */
 
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo } from 'react';
 
 import type { Theme } from '../../../types';
 import type {
@@ -29,9 +18,12 @@ import {
 } from '../../../../shared/claudeResetGrants';
 import { describeCreditExpiry } from '../../../../shared/codexResetCredits';
 import { useClaudeResetGrantsStore } from '../../../stores/claudeResetGrantsStore';
-import { useModalStore } from '../../../stores/modalStore';
-import { notifyToast } from '../../../stores/notificationStore';
-import { ResetCreditsSection, type ResetCreditRow } from './ResetCreditsSection';
+import type { ResetCreditRow } from './ResetCreditsSection';
+import {
+	ProviderResetCredits,
+	useResetCreditClock,
+	useResetCreditRedemption,
+} from './ProviderResetCredits';
 
 const MAX_FAILED_READ_ATTEMPTS = 3;
 const RETRY_BACKOFF_MS = [2_000, 5_000] as const;
@@ -75,11 +67,12 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 	const loading = useClaudeResetGrantsStore((s) => !!s.loading[configDirKey]);
 	const redeeming = useClaudeResetGrantsStore((s) => !!s.redeeming[configDirKey]);
 	const load = useClaudeResetGrantsStore((s) => s.load);
-	const [now, setNow] = useState(() => Date.now());
+	const confirmRedeem = useResetCreditRedemption();
 
 	const snapshotAvailable = snapshotCounts?.available ?? 0;
 	const grants = useMemo(() => listedClaudeResetGrants(entry?.detail), [entry?.detail]);
 	const hasAnything = snapshotAvailable > 0 || grants.length > 0;
+	const now = useResetCreditClock(hasAnything);
 
 	useEffect(() => {
 		if (loading) return;
@@ -102,53 +95,25 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 		}
 	}, [snapshotAvailable, snapshotSampledAt, entry, loading, load, configDirKey]);
 
-	// Lapse dates render at day resolution; a per-minute tick only keeps a
-	// dashboard left open past midnight from calling a lapsed grant live.
-	useEffect(() => {
-		if (!hasAnything) return;
-		const timer = setInterval(() => setNow(Date.now()), 60_000);
-		return () => clearInterval(timer);
-	}, [hasAnything]);
-
 	const handleRedeem = useCallback(
 		(grant: ClaudeResetGrant) => {
 			const spend = describeClaudeGrantSpend(grant, Date.now(), entry?.detail.cooldownUntil);
 			if (!spend.canSpend) return;
-			useModalStore.getState().openModal('confirm', {
-				title: 'Use usage reset',
-				message:
+			confirmRedeem({
+				confirmTitle: 'Use usage reset',
+				confirmMessage:
 					spend.verdict === 'wasteful'
 						? `${spend.reason} Use "${grant.label}" on ${accountLabel} anyway? This cannot be undone.`
 						: `Use "${grant.label}" on ${accountLabel}? ${describeGrantScope(grant)} now and cannot be undone.`,
-				destructive: true,
-				onConfirm: () => {
-					void useClaudeResetGrantsStore
-						.getState()
-						.redeem(configDirKey, grant.id)
-						.then((result) => {
-							if (!result.attempted) return;
-							notifyToast(
-								result.ok
-									? {
-											color: 'green',
-											title: 'Usage limit reset',
-											message: `${accountLabel}: ${result.message ?? 'Usage limit reset.'}`,
-										}
-									: {
-											color: 'red',
-											title: 'Reset failed',
-											message: result.message ?? 'Claude applied no reset.',
-											dismissible: true,
-										}
-							);
-						});
-				},
+				redeem: () => useClaudeResetGrantsStore.getState().redeem(configDirKey, grant.id),
+				successTitle: 'Usage limit reset',
+				formatSuccessMessage: (result) =>
+					`${accountLabel}: ${result.message ?? 'Usage limit reset.'}`,
+				fallbackFailureMessage: 'Claude applied no reset.',
 			});
 		},
-		[accountLabel, configDirKey, entry?.detail.cooldownUntil]
+		[accountLabel, configDirKey, confirmRedeem, entry?.detail.cooldownUntil]
 	);
-
-	if (!hasAnything) return null;
 
 	const counts = entry ? countClaudeResetGrants(entry.detail, now) : undefined;
 	const available = counts ? counts.available : snapshotAvailable;
@@ -168,24 +133,21 @@ export const ClaudeResetGrants = memo(function ClaudeResetGrants({
 	const byId = new Map(grants.map((g) => [g.id, g]));
 
 	return (
-		<ResetCreditsSection
+		<ProviderResetCredits
+			hasAnything={hasAnything}
 			available={available}
+			snapshotAvailable={snapshotAvailable}
+			hasEntry={Boolean(entry)}
 			countNote={usableNow < available ? ` · ${usableNow} usable now` : undefined}
 			error={entry?.error}
-			loading={loading && !entry}
+			loading={loading}
 			rows={rows}
 			redeeming={redeeming}
 			onRedeem={(row) => {
 				const grant = byId.get(row.id);
 				if (grant) handleRedeem(grant);
 			}}
-			emptyMessage={
-				snapshotAvailable > 0 && !loading
-					? entry
-						? 'No usable resets on this account right now.'
-						: `${snapshotAvailable} reset${snapshotAvailable === 1 ? '' : 's'} reported, details unavailable.`
-					: undefined
-			}
+			noUsableMessage="No usable resets on this account right now."
 			theme={theme}
 			testIdPrefix={testIdPrefix}
 		/>

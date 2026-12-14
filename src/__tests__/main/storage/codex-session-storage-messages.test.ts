@@ -10,40 +10,20 @@ vi.mock('electron', () => ({
 	app: { getPath: () => '/tmp' },
 }));
 
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-// Mock sentry
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 // The session cache lives under the app data folder (read with a CommonJS require of electron).
 vi.mock('../../../main/utils/app-user-data', () => ({ getAppUserDataDir: () => '/tmp' }));
 
 // Mock remote-fs
 vi.mock('../../../main/utils/remote-fs', () => ({
 	readFileRemote: vi.fn(),
+	readFileFirstLineRemote: vi.fn(),
 	readDirRemote: vi.fn(),
 	statRemote: vi.fn(),
+	listFilesWithStatsRemote: vi.fn(),
 }));
 
-// Mock fs
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-	},
-}));
+// Mock fs (both default and named exports so SessionInfoCache & atomicWriteFile share the same mocks)
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 // Transcript reads stream; feed them from the readFile stub above.
 vi.mock('../../../main/utils/jsonl-stream', async () =>
@@ -61,7 +41,18 @@ import fs from 'fs/promises';
 import { runTranscriptParse } from '../../../main/transcript-parse/transcript-parse-pool';
 import { captureException } from '../../../main/utils/sentry';
 import { CodexSessionStorage } from '../../../main/storage/codex-session-storage';
-import { readDirRemote, readFileRemote, statRemote } from '../../../main/utils/remote-fs';
+import {
+	SESSION_INFO_CACHE_VERSION,
+	fileFingerprint,
+	setSessionInfoCacheForTest,
+} from '../../../main/storage/session-info-cache';
+import {
+	listFilesWithStatsRemote,
+	readDirRemote,
+	readFileFirstLineRemote,
+	readFileRemote,
+	statRemote,
+} from '../../../main/utils/remote-fs';
 import { readFirstJsonlLine } from '../../../main/utils/jsonl-stream';
 import type { SshRemoteConfig } from '../../../shared/types';
 import type Store from 'electron-store';
@@ -169,6 +160,7 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 	let storage: CodexSessionStorage;
 
 	beforeEach(() => {
+		setSessionInfoCacheForTest('codex', null);
 		storage = new CodexSessionStorage();
 		vi.clearAllMocks();
 	});
@@ -191,23 +183,34 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		};
 		const sessionId = '019ccb6c-c0fd-7b70-92b7-558f514099c6';
 		const filename = `rollout-2026-03-08T03-10-28-${sessionId}.jsonl`;
-		vi.mocked(readDirRemote)
-			.mockResolvedValueOnce({ success: true, data: [{ name: '2026', isDirectory: true }] })
-			.mockResolvedValueOnce({ success: true, data: [{ name: '03', isDirectory: true }] })
-			.mockResolvedValueOnce({ success: true, data: [{ name: '08', isDirectory: true }] })
-			.mockResolvedValueOnce({ success: true, data: [{ name: filename, isDirectory: false }] });
-		vi.mocked(statRemote).mockResolvedValue({
+		setSessionInfoCacheForTest('codex', null);
+		vi.mocked(listFilesWithStatsRemote).mockResolvedValue({
 			success: true,
-			data: { size: 200, mtime: Date.now(), isDirectory: false },
+			data: [
+				{
+					path: `2026/03/08/${filename}`,
+					size: 200,
+					mtime: 1_776_000_000_000,
+					birthtime: 0,
+					ctime: 1_776_000_000_000,
+				},
+			],
 		});
 		vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: createSessionContent() });
 
 		const [listed] = await storage.listSessions('C:\\Users\\test\\project', sshConfig, accountDir);
 		expect(listed?.sessionId).toBe(sessionId);
-		expect(readDirRemote).toHaveBeenCalledWith(sessionsDir, sshConfig);
-		expect(readDirRemote).toHaveBeenCalledWith(`${sessionsDir}/2026/03/08`, sshConfig);
+		expect(listFilesWithStatsRemote).toHaveBeenCalledWith(sessionsDir, [], sshConfig);
+		expect(readDirRemote).not.toHaveBeenCalled();
+		expect(statRemote).not.toHaveBeenCalled();
 		expect(readFileRemote).toHaveBeenCalledWith(`${sessionsDir}/2026/03/08/${filename}`, sshConfig);
 		expect(fs.readdir).not.toHaveBeenCalled();
+
+		// Second call with unchanged (size, mtime) hits SessionInfoCache with 0 remote file reads.
+		vi.mocked(readFileRemote).mockClear();
+		const [cached] = await storage.listSessions('C:\\Users\\test\\project', sshConfig, accountDir);
+		expect(cached?.sessionId).toBe(sessionId);
+		expect(readFileRemote).not.toHaveBeenCalled();
 	});
 
 	it.each([false, true])(
@@ -231,7 +234,8 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			]);
 			vi.mocked(fs.stat).mockResolvedValue({ size: 200, mtimeMs: Date.now() } as any);
 			vi.mocked(fs.readFile).mockImplementation(async (file) => {
-				if (String(file).includes('codex-sessions-cache')) throw new Error('no cache');
+				if (String(file).includes('stats-cache'))
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 				return createSessionContent();
 			});
 			const [listed] = await storage.listSessions(project);
@@ -254,7 +258,8 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		]);
 		vi.mocked(fs.stat).mockResolvedValue({ size: 200, mtimeMs: 1_000 } as any);
 		vi.mocked(fs.readFile).mockImplementation(async (file) => {
-			if (String(file).includes('codex-sessions-cache')) throw new Error('no cache');
+			if (String(file).includes('stats-cache'))
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			return createSessionContent();
 		});
 		const byProject = await storage.listSessionsForProjects([project, '/elsewhere']);
@@ -334,28 +339,43 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			cacheCreationTokens: 0,
 			durationSeconds: 0,
 		});
-		/** Serve `entries` as the session cache, and nothing else through readFile. */
-		function serveCache(entries: Record<string, unknown>) {
+		/** Serve `entries` as the SessionInfoCache scope file, and nothing else through readFile. */
+		function serveCache(
+			entries: Record<
+				string,
+				{ session: ReturnType<typeof cachedSession>; size?: number; mtimeMs: number }
+			>
+		) {
+			const cacheEntries = Object.fromEntries(
+				Object.entries(entries).map(([key, entry]) => [
+					key,
+					{
+						fingerprint: fileFingerprint(entry.size ?? 10, entry.mtimeMs),
+						info: entry.session,
+					},
+				])
+			);
 			vi.mocked(fs.readFile).mockImplementation((async (file: string) => {
 				if (String(file).includes('stats-cache')) {
-					return JSON.stringify({ version: 6, lastProcessedAt: 1, sessions: entries });
+					return JSON.stringify({
+						version: SESSION_INFO_CACHE_VERSION,
+						agentId: 'codex',
+						scopeKey: 'test',
+						savedAt: 1,
+						entries: cacheEntries,
+					});
 				}
 				throw new Error('no transcript');
 			}) as never);
 		}
-		const writeFile = vi.fn();
-		beforeEach(() => {
-			Object.assign(fs, { writeFile, mkdir: vi.fn() });
-			writeFile.mockReset();
-		});
 
 		it('keeps the rollouts of a readable month when another cannot be listed, and the cache of the one it missed', async () => {
 			const sessionsDir: string = (storage as any).getSessionsDir();
 			const january = path.join(sessionsDir, '2026', '01', '20', 'rollout-jan.jsonl');
 			const february = path.join(sessionsDir, '2026', '02', '03', 'rollout-feb.jsonl');
 			serveCache({
-				[january]: { session: cachedSession('/work/a'), fileMtimeMs: 5 },
-				[february]: { session: cachedSession('/work/a'), fileMtimeMs: 5 },
+				[january]: { session: cachedSession('/work/a'), size: 10, mtimeMs: 1 },
+				[february]: { session: cachedSession('/work/a'), size: 10, mtimeMs: 1 },
 			});
 			vi.mocked(fs.access).mockResolvedValue(undefined);
 			vi.mocked(fs.readdir).mockImplementation((async (dir: string) => {
@@ -366,11 +386,11 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 				if (dir === path.join(sessionsDir, '2026', '01', '20')) return ['rollout-jan.jsonl'];
 				return [];
 			}) as never);
-			vi.mocked(fs.stat).mockResolvedValue({
-				isDirectory: () => true,
+			vi.mocked(fs.stat).mockImplementation((async (target: string) => ({
+				isDirectory: () => !String(target).endsWith('.jsonl'),
 				size: 10,
 				mtimeMs: 1,
-			} as any);
+			})) as never);
 			const skipped: string[] = [];
 			const byProject = await storage.listSessionsForProjects(['/work/a', '/work/b'], undefined, {
 				onSkippedFile: (projectPath) => skipped.push(projectPath),
@@ -378,7 +398,7 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			expect(byProject.get('/work/a')?.map((s) => s.sessionId)).toEqual(['cached']);
 			expect(skipped).toEqual(['/work/a', '/work/b']);
 			// February's entry is not pruned on a walk that could not see it.
-			expect(writeFile).not.toHaveBeenCalled();
+			expect(fs.writeFile).not.toHaveBeenCalled();
 		});
 
 		it('says a sessions folder that is there but cannot be opened misses every project', async () => {
@@ -399,7 +419,9 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 			vi.spyOn(storage as any, 'findAllSessionFiles').mockResolvedValue([
 				{ filePath: '/fake/grown.jsonl', filename: 'rollout-grown.jsonl' },
 			]);
-			serveCache({ '/fake/grown.jsonl': { session: cachedSession('/work/a'), fileMtimeMs: 9 } });
+			serveCache({
+				'/fake/grown.jsonl': { session: cachedSession('/work/a'), size: 10, mtimeMs: 1 },
+			});
 			vi.mocked(fs.stat).mockResolvedValue({ size: big, mtimeMs: 1 } as any);
 			vi.mocked(readFirstJsonlLine).mockResolvedValue(
 				JSON.stringify({ type: 'session_meta', payload: { cwd: '/work/a' } })
@@ -854,8 +876,78 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		);
 
 		expect(result.total).toBeGreaterThan(0);
-		expect(readFirstJsonlLine).toHaveBeenCalledWith(other);
+		expect(readFirstJsonlLine).toHaveBeenCalledWith(other, { maxBytes: 64 * 1024 });
 		// The only whole read is the transcript stream of the match.
 		expect(vi.mocked(fs.readFile).mock.calls.map(([p]) => p)).toEqual([target]);
+	});
+
+	it('does not cache legacy header-derived session IDs by path alone while keeping filename-encoded IDs cached', async () => {
+		const dir = '/home/user/.codex/sessions/2026/03/08';
+		const legacyFile = `${dir}/legacy-custom.jsonl`;
+		const rolloutFile = `${dir}/rollout-20260308_031200-deadbeef-1111.jsonl`;
+		const findAllSpy = vi.spyOn(storage as any, 'findAllSessionFiles').mockResolvedValue(
+			[legacyFile, rolloutFile].map((filePath) => ({
+				filePath,
+				filename: filePath.split('/').pop(),
+			}))
+		);
+		vi.mocked(fs.access).mockResolvedValue(undefined);
+
+		let legacyHeaderId = 'header-session-old';
+		vi.mocked(readFirstJsonlLine).mockImplementation(async (filePath) => {
+			if (filePath === legacyFile) {
+				return JSON.stringify({ type: 'session_meta', payload: { id: legacyHeaderId } });
+			}
+			return null;
+		});
+
+		// First lookup resolves legacy header-derived ID and also sees filename-encoded rollout.
+		expect(await storage.findSessionFile('header-session-old')).toBe(legacyFile);
+		expect(await storage.findSessionFile('deadbeef-1111')).toBe(rolloutFile);
+
+		// Filename-encoded ID is cached: repeat lookup succeeds via fs.access without re-walking.
+		const callsBeforeCachedHit = findAllSpy.mock.calls.length;
+		expect(await storage.findSessionFile('deadbeef-1111')).toBe(rolloutFile);
+		expect(findAllSpy.mock.calls.length).toBe(callsBeforeCachedHit);
+
+		// Rewrite the legacy file header in place: old header ID must NOT match a stale cache entry.
+		legacyHeaderId = 'header-session-new';
+		expect(await storage.findSessionFile('header-session-old')).toBeNull();
+		expect(await storage.findSessionFile('header-session-new')).toBe(legacyFile);
+	});
+
+	it('checks all filename IDs before reading any headers and uses bounded first-line read for remote legacy files >64 KiB', async () => {
+		const sshConfig: SshRemoteConfig = {
+			id: 'ssh-codex',
+			name: 'dev',
+			host: 'dev.example.com',
+			port: 22,
+			username: 'alice',
+			enabled: true,
+		};
+		const legacyBig = '~/.codex/sessions/2026/01/01/legacy-big.jsonl';
+		const filenameMatch = '~/.codex/sessions/2026/01/02/rollout-20260102_010203-aaaa-bbbb.jsonl';
+		vi.spyOn(storage as any, 'findAllRemoteSessionFilesWithStats').mockResolvedValue([
+			{ filePath: legacyBig, filename: 'legacy-big.jsonl', size: 512 * 1024, mtime: 1000 },
+			{
+				filePath: filenameMatch,
+				filename: 'rollout-20260102_010203-aaaa-bbbb.jsonl',
+				size: 1024,
+				mtime: 2000,
+			},
+		]);
+
+		// Filename match later in the list must resolve with ZERO header reads.
+		expect(await storage.findSessionFile('aaaa-bbbb', undefined, sshConfig)).toBe(filenameMatch);
+		expect(readFileFirstLineRemote).not.toHaveBeenCalled();
+
+		// Legacy remote file >64 KiB resolves via bounded first-line read (not readFileRemote maxBytes).
+		vi.mocked(readFileFirstLineRemote).mockResolvedValueOnce({
+			success: true,
+			data: JSON.stringify({ type: 'session_meta', payload: { id: 'legacy-over-64k' } }),
+		});
+		expect(await storage.findSessionFile('legacy-over-64k', undefined, sshConfig)).toBe(legacyBig);
+		expect(readFileFirstLineRemote).toHaveBeenCalledWith(legacyBig, sshConfig, 64 * 1024);
+		expect(readFileRemote).not.toHaveBeenCalled();
 	});
 });

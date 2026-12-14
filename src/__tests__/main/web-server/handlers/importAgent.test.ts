@@ -17,7 +17,6 @@ vi.mock('../../../../main/federation/import-agent', () => ({
 	buildDesktopAgentImportDeps: (enqueue: unknown, processTable: unknown) =>
 		buildDesktopAgentImportDeps(enqueue, processTable),
 }));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { handleImportAgent } from '../../../../main/web-server/handlers/messageHandlers/sessions';
 import type {

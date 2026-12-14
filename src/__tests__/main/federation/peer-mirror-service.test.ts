@@ -1213,6 +1213,42 @@ describe('PeerMirrorService', () => {
 			return { turns, tabs };
 		}
 
+		it('keeps send and Stop usable across stations with different host capabilities', async () => {
+			const older = fakeHost('older');
+			const newer = fakeHost('newer');
+			const olderInput = withInput(older);
+			const newerInput = withInput(newer);
+			newerInput.tabs.closed = vi.fn(async () => ({ ok: true, value: [] }));
+			const h = harness([remoteOf('older'), remoteOf('newer')], { older, newer });
+			h.service.start();
+			await settle();
+
+			expect(
+				await h.service.act({ remoteId: 'older' }, 'older-a1', { kind: 'closed-tabs' })
+			).toMatchObject({ ok: false, code: 'unsupported' });
+			expect(
+				await h.service.act({ remoteId: 'newer' }, 'newer-a1', { kind: 'closed-tabs' })
+			).toMatchObject({ ok: true, result: { closedTabs: [] } });
+			for (const [remoteId, input] of [
+				['older', olderInput],
+				['newer', newerInput],
+			] as const) {
+				const id = `${remoteId}-a1`;
+				expect(
+					await h.service.act({ remoteId }, id, { kind: 'send', tabId: 't1', text: 'hi' })
+				).toMatchObject({ ok: true, result: { receipt: { status: 'started' } } });
+				expect(
+					await h.service.act({ remoteId }, id, { kind: 'interrupt', tabId: 't1' })
+				).toMatchObject({ ok: true, result: { stoppedTabIds: ['t1'] } });
+				expect(input.turns.send).toHaveBeenCalledExactlyOnceWith(
+					id,
+					't1',
+					expect.objectContaining({ text: 'hi' })
+				);
+				expect(input.turns.interrupt).toHaveBeenCalledExactlyOnceWith(id, 't1');
+			}
+		});
+
 		// Parity R16 and R18: an act (an auto-retry's send too) on a peer whose forward waits out a
 		// backoff dials at once and waits for that dial, as for a reconnect in progress.
 		describe('on a peer whose forward is down (R16, R18)', () => {
@@ -1295,6 +1331,30 @@ describe('PeerMirrorService', () => {
 			expect(turns.interrupt).toHaveBeenCalledWith('a-a1', 't1');
 			// Input never dials: still the one forward from the connect.
 			expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
+		});
+
+		it('resolves station actions by SSH remote ID even when a peer label collides', async () => {
+			const a = fakeHost('a');
+			const b = fakeHost('b');
+			const h = harness([remoteOf('a', { name: 'renamed' }), remoteOf('b', { name: 'a' })], {
+				a,
+				b,
+			});
+			const { turns } = withInput(a);
+			const replacement = withInput(b);
+			h.service.start();
+			await settle();
+			const action = { kind: 'send', tabId: 't1', text: 'hello' } as const;
+			await expect(h.service.act({ remoteId: 'a' }, 'a-a1', action)).resolves.toMatchObject({
+				ok: true,
+			});
+			expect(turns.send).toHaveBeenCalledOnce();
+			expect(replacement.turns.send).not.toHaveBeenCalled();
+			await expect(h.service.act({ remoteId: 'renamed' }, 'a-a1', action)).resolves.toMatchObject({
+				ok: false,
+				code: 'host-unavailable',
+				notSent: true,
+			});
 		});
 
 		it('removes, holds, and resumes a waiting message on the host', async () => {
@@ -1547,6 +1607,40 @@ describe('PeerMirrorService', () => {
 			a.emit({ type: 'host.lost', reason: 'socket closed' });
 			expect(() => h.service.hostClient('a')).toThrow(/Not connected to peer "a".*Nothing moved/);
 			expect(() => h.service.hostClient('ghost')).toThrow(/not a mirrored Federation peer/);
+		});
+
+		it('uses single-RPC turns.queue.listAll when available and falls back to per-agent list on error', async () => {
+			const a = fakeHost('a');
+			const listAll = vi.fn(async () => ({
+				ok: true as const,
+				value: {
+					'a-a1': [
+						{
+							itemId: 'q1',
+							tabId: 't1',
+							queuedAt: 10,
+							kind: 'message' as const,
+							text: 'single rpc',
+							paused: false,
+						},
+					],
+				},
+			}));
+			(a.client.turns.queue as any).listAll = listAll;
+			const h = harness([remoteOf('a')], { a });
+			h.service.start();
+			await settle();
+			expect(listAll).toHaveBeenCalledTimes(1);
+			expect(a.queueList).not.toHaveBeenCalled();
+			expect(h.service.snapshot().peers[0].queues['a-a1']).toHaveLength(1);
+
+			// If listAll fails on a subsequent reload, refreshQueues falls back cleanly to per-agent list().
+			listAll.mockResolvedValueOnce({
+				ok: false as const,
+				error: { code: 'unsupported' as const, message: 'old host', method: 'turns.queue.listAll' },
+			} as any);
+			await h.service.reconnect('a');
+			expect(a.queueList).toHaveBeenCalledWith('a-a1');
 		});
 	});
 });

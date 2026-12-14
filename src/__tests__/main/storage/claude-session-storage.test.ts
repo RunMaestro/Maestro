@@ -39,32 +39,10 @@ vi.mock('electron-store', () => {
 	};
 });
 
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock fs/promises. Both shapes are needed: the storage imports the default
 // export, while the session-info cache it now lists through uses a namespace
 // import, which only sees the named ones.
-vi.mock('fs/promises', () => {
-	const fsMock = {
-		access: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		rename: vi.fn(),
-		unlink: vi.fn(),
-	};
-	return { default: fsMock, ...fsMock };
-});
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 // Transcript reads stream; feed them from the readFile stub above.
 vi.mock('../../../main/utils/jsonl-stream', async () =>
@@ -97,12 +75,6 @@ vi.mock('../../../main/utils/statsCache', () => ({
 // Mock pricing
 vi.mock('../../../main/utils/pricing', () => ({
 	calculateClaudeCost: vi.fn(() => 0.05),
-}));
-
-// Mock Sentry so transcript-read noise assertions can inspect the reporter
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
 }));
 
 // Listing routes through the shared session-info parse cache, which resolves
@@ -978,6 +950,40 @@ describe('ClaudeSessionStorage', () => {
 
 			await expect(storage.listSessionsPaginated('/project/path')).rejects.toThrow();
 			expect(vi.mocked(captureException)).toHaveBeenCalledTimes(1);
+		});
+
+		it('serves unchanged remote sessions from SessionInfoCache without re-reading over SSH', async () => {
+			const sshConfig: SshRemoteConfig = {
+				id: 'remote-cache-test',
+				name: 'Remote',
+				host: 'example.test',
+				port: 22,
+				username: 'test',
+				privateKeyPath: '',
+				enabled: true,
+				useSshConfig: false,
+			};
+			vi.mocked(listDirWithStatsRemote).mockResolvedValue({
+				success: true,
+				data: [{ name: 'sess-1.jsonl', size: 512, mtime: 1_776_000_000_000 }],
+			} as never);
+			const sampleLine = JSON.stringify({
+				type: 'user',
+				uuid: 'u1',
+				timestamp: '2026-04-01T00:00:00.000Z',
+				message: { role: 'user', content: 'hello remote' },
+			});
+			vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: `${sampleLine}\n` });
+
+			const first = await storage.listSessions('/remote/cached-proj', sshConfig);
+			expect(first).toHaveLength(1);
+			expect(readFileRemote).toHaveBeenCalledTimes(1);
+
+			vi.mocked(readFileRemote).mockClear();
+			const second = await storage.listSessions('/remote/cached-proj', sshConfig);
+			expect(second).toHaveLength(1);
+			expect(second[0].sessionId).toBe('sess-1');
+			expect(readFileRemote).not.toHaveBeenCalled();
 		});
 	});
 });

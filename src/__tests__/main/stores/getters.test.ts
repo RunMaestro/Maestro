@@ -19,6 +19,8 @@ import {
 	getSyncPath,
 	getProductionDataPath,
 	getSshRemoteById,
+	getLiveSessions,
+	isSettingsEncoreFeatureEnabled,
 } from '../../../main/stores/getters';
 
 import { isInitialized, getStoreInstances, getCachedPaths } from '../../../main/stores/instances';
@@ -250,7 +252,31 @@ describe('stores/getters', () => {
 			const valid = { id: 'remote-1', name: 'Server 1', host: 'server1.com', username: 'user1' };
 			mockStores.settingsStore.get.mockReturnValue([null, 'junk', valid]);
 
-			expect(getSshRemoteById('remote-1')).toEqual(valid);
+			const found = getSshRemoteById('remote-1');
+			expect(found).toEqual(valid);
+			// Returned match is a fresh mutable copy so callers cannot corrupt a cached array.
+			expect(found).not.toBe(valid);
+		});
+	});
+
+	describe('isSettingsEncoreFeatureEnabled and getLiveSessions', () => {
+		it('reads Encore feature flags with defaults applied', () => {
+			mockStores.settingsStore.get.mockReturnValue({ plugins: true, maestroCue: false });
+			expect(isSettingsEncoreFeatureEnabled('plugins')).toBe(true);
+			expect(isSettingsEncoreFeatureEnabled('maestroCue')).toBe(false);
+			expect(isSettingsEncoreFeatureEnabled('pianola')).toBe(false);
+		});
+
+		it('filters dormant Pianola sessions using encoreFeatures', () => {
+			mockStores.sessionsStore.get.mockReturnValue([
+				{ id: 's1', name: 'Regular' },
+				{ id: 's2', name: 'Pianola', isPianola: true },
+			]);
+			mockStores.settingsStore.get.mockReturnValue({ pianola: false });
+			expect(getLiveSessions().map((s) => s.id)).toEqual(['s1']);
+
+			mockStores.settingsStore.get.mockReturnValue({ pianola: true });
+			expect(getLiveSessions().map((s) => s.id)).toEqual(['s1', 's2']);
 		});
 	});
 });

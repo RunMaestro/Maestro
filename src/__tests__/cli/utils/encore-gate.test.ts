@@ -153,6 +153,16 @@ describe('encoreCommand', () => {
 		await program.parseAsync(['node', 'cli', 'cue', 'stop']);
 		expect(ran).toEqual(['stop']);
 	});
+
+	it('shares ungated command state across bundle chunks via Symbol.for on globalThis', () => {
+		const cmd = new Command('stop');
+		allowWhileEncoreOff(cmd);
+		const shared = (globalThis as unknown as Record<symbol, WeakSet<Command> | undefined>)[
+			Symbol.for('maestro.cli.encoreGate.ungated')
+		];
+		expect(shared).toBeInstanceOf(WeakSet);
+		expect(shared?.has(cmd)).toBe(true);
+	});
 });
 
 describe('requireEncoreForOptions', () => {

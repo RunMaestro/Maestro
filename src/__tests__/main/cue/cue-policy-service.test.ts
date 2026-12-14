@@ -55,10 +55,7 @@ function buildService(options?: {
 		policyKeyFilePath: options?.policyKeyFilePath,
 	});
 	const receipts = new InProcessCuePolicyReceiptStore(ledger);
-	const waiverStore = new CueWaiverStore({
-		receipts,
-		getDb: cueDb.getCueDbHandle,
-	});
+	const waiverStore = new CueWaiverStore({ receipts, getDb: cueDb.getCueDbHandle });
 	const service = new CuePolicyService({
 		receipts,
 		waiverStore,
@@ -69,6 +66,12 @@ function buildService(options?: {
 		now: () => currentNow,
 	});
 	return { ledger, receipts, waiverStore, service };
+}
+
+async function initService(options?: Parameters<typeof buildService>[0]) {
+	const ctx = buildService(options);
+	await ctx.service.init();
+	return ctx;
 }
 
 beforeEach(() => {
@@ -92,8 +95,7 @@ afterEach(() => {
 
 describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata', () => {
 	it('blocks Tier 0 safety floors with line numbers, nodeKey, safeFix, and no waiver cliCommand', async () => {
-		const { service } = buildService({ platform: 'win32' });
-		await service.init();
+		const { service } = await initService({ platform: 'win32' });
 
 		const yamlText = [
 			'settings:',
@@ -115,11 +117,7 @@ describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata'
 			'      shell_arg_mode: posix-quoted',
 		].join('\n');
 
-		const evaluation = await service.evaluateConfig({
-			yamlText,
-			projectRoot,
-			platform: 'win32',
-		});
+		const evaluation = await service.evaluateConfig({ yamlText, projectRoot, platform: 'win32' });
 
 		expect(evaluation.ok).toBe(false);
 		expect(evaluation.outcome).toBe('block');
@@ -159,8 +157,7 @@ describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata'
 	});
 
 	it('classifies standalone max_notifications: 0 as Tier 2 and combined with max_concurrent>=8 as Tier 3', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const standaloneEval = await service.evaluateConfig({
 			config: {
@@ -211,8 +208,7 @@ describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata'
 	});
 
 	it('detects static agent.completed cycles and external Auto Run docs', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const outsideDoc = path.join(dir, 'outside-playbook.md');
 		fs.writeFileSync(outsideDoc, '- [ ] external task\n');
@@ -220,18 +216,8 @@ describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata'
 		const evaluation = await service.evaluateConfig({
 			config: {
 				subscriptions: [
-					{
-						name: 'step-a',
-						event: 'agent.completed',
-						source_sub: 'step-b',
-						prompt: 'run a',
-					},
-					{
-						name: 'step-b',
-						event: 'agent.completed',
-						source_sub: 'step-a',
-						prompt: 'run b',
-					},
+					{ name: 'step-a', event: 'agent.completed', source_sub: 'step-b', prompt: 'run a' },
+					{ name: 'step-b', event: 'agent.completed', source_sub: 'step-a', prompt: 'run b' },
 					{
 						name: 'ext-autorun',
 						event: 'time.heartbeat',
@@ -252,8 +238,7 @@ describe('CuePolicyService CP1 Tier 0/1/2/3 evaluation and remediation metadata'
 
 describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () => {
 	it('invalidates a subscription waiver immediately when prompt_file, output_prompt_file, fan_out_prompt_files, or auto_run.documents changes on disk', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const promptFile = path.join(projectRoot, '.maestro', 'prompts', 'triage.md');
 		const outPromptFile = path.join(projectRoot, '.maestro', 'prompts', 'out.md');
@@ -304,10 +289,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 		expect(waiver.confirmPhraseVerified).toBe(true);
 
 		// Before edit: config evaluates as allowed via appliedWaivers.
-		const before = await service.evaluateConfig({
-			config: { subscriptions: [sub] },
-			projectRoot,
-		});
+		const before = await service.evaluateConfig({ config: { subscriptions: [sub] }, projectRoot });
 		expect(before.ok).toBe(true);
 		expect(before.appliedWaivers.map((w) => w.waiverId)).toContain(waiver.waiverId);
 
@@ -345,8 +327,7 @@ describe('Prompt-file & Auto Run document hash drift invalidation (PM-03)', () =
 
 describe('Waiver lifecycle, Tier 2 vs Tier 3 rules, tamper detection, and enterprise ceilings', () => {
 	it('allows Tier 2 optional reason (transport default) and enforces Tier 3 reason >= 8 chars + exact confirmPhrase + anchor strength', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		// Tier 2 without reason defaults to transport label.
 		const t2 = await service.grantWaiver({
@@ -428,8 +409,7 @@ describe('Waiver lifecycle, Tier 2 vs Tier 3 rules, tamper detection, and enterp
 	});
 
 	it('fails closed on Tier 3 when ledger uses local-file without --policy-key-file', async () => {
-		const { service } = buildService({ keyringAvailable: false });
-		await service.init();
+		const { service } = await initService({ keyringAvailable: false });
 
 		// Tier 2 works under local-file fallback.
 		const t2 = await service.grantWaiver({
@@ -453,22 +433,13 @@ describe('Waiver lifecycle, Tier 2 vs Tier 3 rules, tamper detection, and enterp
 	});
 
 	it('validates batchGrantWaivers atomically with zero partial writes on failure and supports revoke / revokeAll', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		// Second request is invalid (Tier 0) -> first request MUST NOT be persisted.
 		await expect(
 			service.batchGrantWaivers([
-				{
-					policyId: 'cue.risk.shell-untrusted-payload',
-					scope: 'once',
-					actorSurface: 'desktop-ui',
-				},
-				{
-					policyId: 'cue.floor.path-containment',
-					scope: 'once',
-					actorSurface: 'desktop-ui',
-				},
+				{ policyId: 'cue.risk.shell-untrusted-payload', scope: 'once', actorSurface: 'desktop-ui' },
+				{ policyId: 'cue.floor.path-containment', scope: 'once', actorSurface: 'desktop-ui' },
 			])
 		).rejects.toThrow(expect.objectContaining({ code: 'CUE_SAFETY_FLOOR_VIOLATION' }));
 
@@ -509,8 +480,7 @@ describe('Waiver lifecycle, Tier 2 vs Tier 3 rules, tamper detection, and enterp
 	});
 
 	it('fails closed with CUE_SAFETY_FLOOR_VIOLATION when an attacker injects a forged row directly into cue.db', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const db = cueDb.getCueDbHandle()!;
 		const physical = cuePhysicalTable(db, 'cue_policy_waivers');
@@ -656,8 +626,7 @@ describe('Waiver lifecycle, Tier 2 vs Tier 3 rules, tamper detection, and enterp
 	});
 
 	it('automatically expires duration waivers when clock advances past expiresAt', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const w = await service.grantWaiver({
 			policyId: 'cue.risk.shell-untrusted-payload',
@@ -709,8 +678,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('verifies and consumes SusFactor waivers at admission and restores protection immediately on revoke', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const contentHash = 'b'.repeat(64);
 		cueDb.recordSusFactorBlock({
@@ -798,8 +766,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('matches sessionId strictly on session-bound waivers', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		await service.grantWaiver({
 			policyId: 'cue.risk.susfactor-bypass',
@@ -838,8 +805,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('blocks symlinked .maestro escaping projectRoot and never reads out-of-project prompt files to hash them', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const outsideDir = path.join(dir, 'outside-secret');
 		fs.mkdirSync(outsideDir, { recursive: true });
@@ -890,8 +856,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('rolls back setPreset when audit receipt append fails', async () => {
-		const { receipts, service } = buildService();
-		await service.init();
+		const { receipts, service } = await initService();
 		expect(service.getPreset().preset).toBe('balanced');
 
 		const spy = vi
@@ -907,8 +872,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('reads each prompt file only once in evaluateConfig to build both subscriptionHash and configHash from one snapshot', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const promptPath = path.join(projectRoot, '.maestro', 'prompts', 'once.md');
 		fs.writeFileSync(promptPath, 'Prompt version 1');
@@ -940,8 +904,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('requires non-empty target identity for project, pipeline, and subscription waivers at grant and match time', async () => {
-		const { receipts, waiverStore, service } = buildService();
-		await service.init();
+		const { receipts, waiverStore, service } = await initService();
 
 		await expect(
 			service.grantWaiver({
@@ -1008,8 +971,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('rolls back previously written waivers in batchGrantWaivers when a later write fails', async () => {
-		const { waiverStore, service } = buildService();
-		await service.init();
+		const { waiverStore, service } = await initService();
 
 		const origPut = waiverStore.putWaiver.bind(waiverStore);
 		let calls = 0;
@@ -1045,8 +1007,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('admits approved chain-run waivers above 25 (up to 250) in evaluateAction when overrideBoundsKind is chain-runs', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		await service.grantWaiver({
 			policyId: 'cue.risk.high-fanout-amplification',
@@ -1081,8 +1042,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('resolves relative auto_run.documents under autoRunFolderPath for Tier 2 containment check', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const autoRunFolder = path.join(dir, 'autorun-docs');
 		fs.mkdirSync(autoRunFolder, { recursive: true });
@@ -1132,14 +1092,10 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		});
 
 		// Omit getEnterpriseCeiling so CuePolicyService uses the installed provider by default.
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const evaluation = await service.evaluateConfig({
-			config: {
-				settings: { max_concurrent: 4 },
-				subscriptions: [],
-			},
+			config: { settings: { max_concurrent: 4 }, subscriptions: [] },
 			projectRoot,
 		});
 
@@ -1152,8 +1108,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('serializes concurrent CueWaiverStore reads/writes and recovers from failed mirror updates without false tamper errors', async () => {
-		const { waiverStore, service } = buildService();
-		await service.init();
+		const { waiverStore, service } = await initService();
 
 		// Concurrent grants + listWaivers + verifyWaiver MUST never trigger false-positive tamper errors.
 		const created = await Promise.all(
@@ -1274,8 +1229,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 			});
 		}
 
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 		setDesktopCuePolicyService(service);
 		expect(getCuePolicyService()).toBe(service);
 
@@ -1298,8 +1252,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('matches session-bound editor waivers in evaluateConfig when sessionId matches and rejects mismatched or omitted sessionId', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const yamlText = [
 			'settings:',
@@ -1394,8 +1347,7 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 	});
 
 	it('resolves subscription-level sessionId from explicit sub.agent_id before falling back to input.sessionId', async () => {
-		const { service } = buildService();
-		await service.init();
+		const { service } = await initService();
 
 		const config = {
 			settings: {},

@@ -108,6 +108,10 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Chat Plain Text / Formatted',
 		keys: [],
 	},
+	// The Curtains: a visual screen over every window, not a lock. Ships
+	// unbound; bind a chord in Settings -> Shortcuts. Pressing it again (or
+	// Enter, Escape, a click) raises them.
+	curtains: { id: 'curtains', label: 'Curtains', keys: [] },
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',
@@ -158,6 +162,9 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'View Execution Queue',
 		keys: ['Meta', 'Shift', 'x'],
 	},
+	// Unbound by default: no chord was asked for, and every free one near the
+	// queue shortcuts is taken. Bind it in Settings -> Shortcuts.
+	sendAllDrafts: { id: 'sendAllDrafts', label: 'Send All Draft Messages', keys: [] },
 	editLastQueuedMessage: {
 		id: 'editLastQueuedMessage',
 		label: 'Edit Last Queued Message',
@@ -337,6 +344,26 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Recall: Search All Agents',
 		keys: ['Alt', 'Meta', 'a'],
 	},
+	ompBackgroundJobs: {
+		id: 'ompBackgroundJobs',
+		label: 'Background Jobs & Workers',
+		keys: ['Alt', 'Meta', 'Shift', 'j'],
+	},
+	ompStackSwitcher: {
+		id: 'ompStackSwitcher',
+		label: 'Roles, Modes & Agents',
+		keys: ['Alt', 'Meta', 'Shift', 'm'],
+	},
+	ompSessionTree: {
+		id: 'ompSessionTree',
+		label: 'Session Tree',
+		keys: ['Alt', 'Meta', 'Shift', 'b'],
+	},
+	newScratchpadThread: {
+		id: 'newScratchpadThread',
+		label: 'New Scratchpad Thread',
+		keys: ['Alt', 'Meta', 'n'],
+	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
 		label: 'Edit Image from Clipboard',
@@ -490,6 +517,12 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	autoRunProgramme: {
+		id: 'autoRunProgramme',
+		label: 'Show last Auto Run programme',
+		keys: [],
+	},
+	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

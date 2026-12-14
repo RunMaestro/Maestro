@@ -21,7 +21,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { Session, SessionWorktreeConfig } from '../../types';
 import type { PRDetails } from '../../components/CreatePRModal';
 import type { RightPanelHandle } from '../../components/RightPanel';
-import { getModalActions, useModalStore } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import {
 	useSessionStore,
 	updateSessionWith,
@@ -631,11 +631,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleOpenWorktreeConfig = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(true);
+		useModalStore.getState().openModal('worktreeConfig');
 	}, []);
 
 	const handleQuickCreateWorktree = useCallback((session: Session) => {
-		getModalActions().setCreateWorktreeSession(session);
+		useModalStore.getState().openModal('createWorktree', { session });
 	}, []);
 
 	const handleOpenWorktreeConfigSession = useCallback((session: Session) => {
@@ -643,11 +643,11 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 		// Opening a config dialog must not change which agent is selected: the
 		// activation was a side effect the user never asked for, and it silently
 		// retargeted every other surface bound to the active agent.
-		getModalActions().setWorktreeConfigSession(session);
+		useModalStore.getState().openModal('worktreeConfig', { session });
 	}, []);
 
 	const handleDeleteWorktreeSession = useCallback((session: Session) => {
-		getModalActions().setDeleteWorktreeSession(session);
+		useModalStore.getState().openModal('deleteWorktree', { session });
 	}, []);
 
 	const handleToggleWorktreeExpanded = useCallback((sessionId: string) => {
@@ -662,7 +662,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	// ---------------------------------------------------------------------------
 
 	const handleCloseWorktreeConfigModal = useCallback(() => {
-		getModalActions().setWorktreeConfigModalOpen(false);
+		useModalStore.getState().closeModal('worktreeConfig');
 	}, []);
 
 	const handleSaveWorktreeConfig = useCallback(async (config: SessionWorktreeConfig) => {
@@ -981,8 +981,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	);
 
 	const handleCloseCreateWorktreeModal = useCallback(() => {
-		getModalActions().setCreateWorktreeModalOpen(false);
-		getModalActions().setCreateWorktreeSession(null);
+		useModalStore.getState().closeModal('createWorktree');
 	}, []);
 
 	const handleCreateWorktree = useCallback(async (branchName: string, baseBranch?: string) => {
@@ -993,9 +992,10 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			useSettingsStore.getState();
 
 		// Determine base path: use configured path or default to parent directory
+		// (handles both POSIX '/' and Windows '\' separators cleanly).
 		const basePath =
 			createWtSession.worktreeConfig?.basePath ||
-			createWtSession.cwd.replace(/\/[^/]+$/, '') + '/worktrees';
+			createWtSession.cwd.replace(/[\\/][^\\/]+$/, '') + '/worktrees';
 
 		const worktreePath = `${basePath}/${branchName}`;
 
@@ -1109,8 +1109,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	}, []);
 
 	const handleCloseDeleteWorktreeModal = useCallback(() => {
-		getModalActions().setDeleteWorktreeModalOpen(false);
-		getModalActions().setDeleteWorktreeSession(null);
+		useModalStore.getState().closeModal('deleteWorktree');
 	}, []);
 
 	const handleConfirmDeleteWorktree = useCallback(() => {
@@ -1125,6 +1124,17 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 	const handleConfirmAndDeleteWorktreeOnDisk = useCallback(async () => {
 		const deleteWtSession = useModalStore.getState().getData('deleteWorktree')?.session ?? null;
 		if (!deleteWtSession) return;
+		// Stop running AI/terminal processes before deleting on disk (prevents Windows EBUSY locks).
+		try {
+			await window.maestro.process.kill(`${deleteWtSession.id}-ai`);
+		} catch {
+			// Best-effort process cleanup
+		}
+		try {
+			await window.maestro.process.kill(`${deleteWtSession.id}-terminal`);
+		} catch {
+			// Best-effort process cleanup
+		}
 		// Remove the session AND delete the worktree from disk
 		const result = await window.maestro.git.removeWorktree(deleteWtSession.cwd, true);
 		if (!result.success) {
@@ -1175,7 +1185,7 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 				});
 				rightPanelRef.current?.refreshHistoryPanel();
 			}
-			getModalActions().setCreatePRSession(null);
+			useModalStore.getState().closeModal('createPR');
 		},
 		[rightPanelRef]
 	);

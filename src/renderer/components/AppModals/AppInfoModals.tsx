@@ -23,7 +23,7 @@ const ShortcutsHelpModal = lazy(() =>
 const UpdateCheckModal = lazy(() =>
 	import('../UpdateCheckModal').then((m) => ({ default: m.UpdateCheckModal }))
 );
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 
@@ -168,7 +168,7 @@ export const AppInfoModals = memo(function AppInfoModals({
 							// Close the overlay first: Settings opens on top of it otherwise,
 							// leaving the user to dismiss two surfaces to get back to work.
 							onCloseShortcutsHelp();
-							getModalActions().openSettings('shortcuts');
+							useModalStore.getState().openModal('settings', { tab: 'shortcuts' });
 						}}
 					/>
 				</LazyBoundary>

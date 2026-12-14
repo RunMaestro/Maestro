@@ -4,15 +4,28 @@ import { render, screen } from '@testing-library/react';
 import { MarkdownRenderer } from '../../../renderer/components/MarkdownRenderer';
 import { mockTheme } from '../../helpers/mockTheme';
 
-vi.mock('shiki', () => ({
-	createHighlighter: vi.fn(async () => ({
+vi.mock('shiki/core', () => ({
+	createHighlighterCore: vi.fn(async () => ({
 		codeToHtml: () => '<pre class="shiki"><code>mocked</code></pre>',
+		codeToTokensBase: (code: string) => code.split('\n').map((line) => [{ content: line }]),
 		getLoadedLanguages: () => [],
 		loadLanguage: async () => undefined,
 	})),
-	bundledLanguagesInfo: [],
-	bundledLanguagesAlias: {},
 }));
+
+vi.mock('shiki/engine/javascript', () => ({
+	createJavaScriptRegexEngine: vi.fn(() => ({})),
+}));
+
+vi.mock('../../../renderer/utils/shiki/curatedLanguages', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../renderer/utils/shiki/curatedLanguages')>();
+	return {
+		...actual,
+		loadCuratedTheme: vi.fn(async () => ({})),
+		loadCuratedLanguage: vi.fn(async () => []),
+	};
+});
 
 vi.mock('highlight.js', () => ({
 	default: { highlightAuto: vi.fn(() => ({ language: null, relevance: 0 })) },

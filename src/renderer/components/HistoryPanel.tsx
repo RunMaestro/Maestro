@@ -1,6 +1,7 @@
 import React, {
 	useState,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useCallback,
 	useImperativeHandle,
@@ -8,7 +9,6 @@ import React, {
 	useMemo,
 } from 'react';
 import { HelpCircle, Search } from 'lucide-react';
-import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Session, Theme, HistoryEntry, HistoryEntryType } from '../types';
 import type { FileNode } from '../types/fileTree';
 import type {
@@ -17,8 +17,6 @@ import type {
 } from '../hooks/agent/useAgentSessionManagement';
 import { HistoryDetailModal } from './HistoryDetailModal';
 import { HistoryHelpModal } from './HistoryHelpModal';
-import { useThrottledCallback } from '../hooks/utils/useThrottle';
-import { useListNavigation } from '../hooks/keyboard/useListNavigation';
 import { useHistoryPagination } from '../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../hooks/history/useHistoryPagination';
 import { useExpandedCueGroups } from '../hooks/history/useExpandedCueGroups';
@@ -30,10 +28,10 @@ import {
 	LOCAL_HOST_KEY,
 	UserSourceFilter,
 	DESKTOP_USER_KEY,
-	ESTIMATED_ROW_HEIGHT,
-	estimateHistoryRowHeight,
-	LOOKBACK_OPTIONS,
 	HISTORY_PANEL_FILTERS_KEY,
+	HISTORY_FEED_PAGE_SIZE,
+	bucketCountForLookback,
+	useHistoryFeedView,
 	historyPanelFilterKeyForAgent,
 	resolveInitialHistoryFilters,
 	savePersistedHistoryFilters,
@@ -42,13 +40,15 @@ import { isImeComposing } from '../utils/ime';
 import type { PrecomputedGraphBucket } from './History/ActivityGraph';
 import { useUIStore } from '../stores/uiStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import {
 	localHistorySource,
 	mirrorHistorySource,
 	type HistorySource,
 } from './History/historySource';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostedPointer, peerOfHostedPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import { linkedStationRemoteId, useFederationStationStore } from '../services/federationStations';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -91,24 +91,20 @@ export interface HistoryPanelHandle {
 	refreshHistory: () => void;
 }
 
-// Module-level storage for scroll positions (persists across session switches)
+// Module-level LRU storage for scroll positions (persists across session switches)
+const MAX_SCROLL_POSITION_CACHE_ENTRIES = 200;
 const scrollPositionCache = new Map<string, number>();
 
-/** Page size for the entry list. Matches UnifiedHistoryTab. */
-const PAGE_SIZE = 100;
-
-/** Distance from bottom (px) at which to trigger loading the next page. */
-const SCROLL_LOAD_THRESHOLD = 500;
-
-/**
- * Resolve the bucket count for a given lookback selection. The bucket
- * counts come from `LOOKBACK_OPTIONS` so each window gets an appropriate
- * resolution (e.g. 24 buckets for "24 hours" and "All time", 28 for "1
- * week", etc.).
- */
-function bucketCountForLookback(hours: number | null): number {
-	const config = LOOKBACK_OPTIONS.find((o) => o.hours === hours);
-	return config?.bucketCount ?? 24;
+function setCachedScrollPosition(sessionId: string, scrollTop: number): void {
+	if (scrollPositionCache.has(sessionId)) {
+		scrollPositionCache.delete(sessionId);
+	}
+	scrollPositionCache.set(sessionId, scrollTop);
+	while (scrollPositionCache.size > MAX_SCROLL_POSITION_CACHE_ENTRIES) {
+		const oldestKey = scrollPositionCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		scrollPositionCache.delete(oldestKey);
+	}
 }
 
 export const HistoryPanel = React.memo(
@@ -171,9 +167,6 @@ export const HistoryPanel = React.memo(
 		const [selectedUser, setSelectedUser] = useState<string | null>(null);
 		const searchFilterOpen = useUIStore((s) => s.historySearchFilterOpen);
 		const setSearchFilterOpen = useUIStore((s) => s.setHistorySearchFilterOpen);
-		const [graphViewportRange, setGraphViewportRange] = useState<
-			{ start: number; end: number } | undefined
-		>(undefined);
 		const [helpModalOpen, setHelpModalOpen] = useState(false);
 		// Lookback selector - drives both the paginated entry list (server-side)
 		// and the graph window. The graph data is server-cached per lookback,
@@ -193,7 +186,6 @@ export const HistoryPanel = React.memo(
 		const [graphHostCounts, setGraphHostCounts] = useState<Record<string, number> | undefined>(
 			undefined
 		);
-		const graphRefreshScheduled = useRef(false);
 
 		const listRef = useRef<HTMLDivElement>(null);
 		const searchInputRef = useRef<HTMLInputElement>(null);
@@ -215,10 +207,27 @@ export const HistoryPanel = React.memo(
 		// keeps its identity across unrelated session field updates.
 		// With hosted agents switched off, a hosted agent reads its own History, as an SSH agent.
 		const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+		const pointer = hostedPointer(session, hostingOn);
+		const links = useFederationStationStore((state) => state.links);
+		const stationRemoteId = usePeerMirrorStore(({ peers }) =>
+			pointer ? linkedStationRemoteId(pointer, links, Object.values(peers)) : undefined
+		);
+		const stationPeerId = usePeerMirrorStore((state) =>
+			pointer && stationRemoteId
+				? peerOfHostedPointer(pointer, state.peers, stationRemoteId)?.peerId
+				: undefined
+		);
 		const historySource = useMemo(() => {
 			if (source) return source;
-			const hosted = hostingOn ? readLiftedTo(session.liftedTo) : undefined;
-			if (hosted) return mirrorHistorySource(hosted.peer, hosted.agentId);
+			const hosted = hostedPointer(session, hostingOn);
+			if (hosted) {
+				const peerId = stationRemoteId === null ? '' : (stationPeerId ?? hosted.peer);
+				return mirrorHistorySource(
+					peerId,
+					hosted.agentId,
+					stationRemoteId ? { remoteId: stationRemoteId } : peerId
+				);
+			}
 			return localHistorySource({
 				id: session.id,
 				cwd: session.cwd,
@@ -228,6 +237,8 @@ export const HistoryPanel = React.memo(
 		}, [
 			source,
 			hostingOn,
+			stationPeerId,
+			stationRemoteId,
 			session.liftedTo,
 			session.id,
 			session.cwd,
@@ -236,6 +247,7 @@ export const HistoryPanel = React.memo(
 			session.sessionSshRemoteConfig?.remoteId,
 			session.sessionSshRemoteConfig?.syncHistory,
 			session.sessionSshRemoteConfig?.shareHistoryToProjectDir,
+			session.sessionSshRemoteConfig?.workingDirOverride,
 		]);
 		// `projectPath` is what lets the handler merge a non-SSH session's
 		// `<projectPath>/.maestro/history/*.jsonl` files (entries written
@@ -321,7 +333,7 @@ export const HistoryPanel = React.memo(
 			prependLiveEntry,
 			mutateEntries,
 		} = useHistoryPagination<HistoryEntry>({
-			pageSize: PAGE_SIZE,
+			pageSize: HISTORY_FEED_PAGE_SIZE,
 			loadPage,
 			getEntryId,
 		});
@@ -349,34 +361,6 @@ export const HistoryPanel = React.memo(
 			refreshGraphData();
 		}, [refreshGraphData]);
 
-		// Subscribe to real-time history entry additions. Entries are only
-		// inserted when the loaded window is at the top - when jumped, they're
-		// silently dropped (the next pagination call will pick them up).
-		useEffect(() => {
-			return historySource.subscribe({
-				onEntry: (entry) => {
-					const inserted = prependLiveEntry(entry);
-
-					// Coalesce graph refreshes - a burst of streamed entries
-					// shouldn't trigger a refetch per entry. Only refresh when
-					// the entry actually landed in view.
-					if (inserted && !graphRefreshScheduled.current) {
-						graphRefreshScheduled.current = true;
-						requestAnimationFrame(() => {
-							graphRefreshScheduled.current = false;
-							refreshGraphData();
-						});
-					}
-				},
-				// A source that cannot stream single entries (a peer's host) says
-				// "read again": back to the newest page, and a fresh graph.
-				onReset: () => {
-					setSourceResetToken((token) => token + 1);
-					refreshGraphData();
-				},
-			});
-		}, [historySource, refreshGraphData, prependLiveEntry]);
-
 		// Load persisted graph lookback preference for this session
 		useEffect(() => {
 			const loadLookbackPreference = async () => {
@@ -399,27 +383,6 @@ export const HistoryPanel = React.memo(
 			},
 			[session.id]
 		);
-
-		// Sync activeFilters when the Cue Encore feature is toggled. Only a
-		// genuine off->on transition auto-enables the CUE filter (the feature
-		// just became available). We must NOT force CUE on at mount, otherwise
-		// a persisted "CUE deselected" choice would be clobbered on every open.
-		const prevCueEnabledRef = useRef(maestroCueEnabled);
-		useEffect(() => {
-			const wasEnabled = prevCueEnabledRef.current;
-			prevCueEnabledRef.current = maestroCueEnabled;
-			setActiveFilters((prev) => {
-				if (!maestroCueEnabled && prev.has('CUE')) {
-					const next = new Set(prev);
-					next.delete('CUE');
-					return next;
-				}
-				if (maestroCueEnabled && !wasEnabled && !prev.has('CUE')) {
-					return new Set([...prev, 'CUE']);
-				}
-				return prev;
-			});
-		}, [maestroCueEnabled]);
 
 		// Reload the persisted selection when switching agents. Guarded on the
 		// agent id so a Cue feature toggle (handled by the effect above) doesn't
@@ -447,19 +410,6 @@ export const HistoryPanel = React.memo(
 				activeFilters
 			);
 		}, [activeFilters]);
-
-		// Toggle a filter
-		const toggleFilter = (type: HistoryEntryType) => {
-			setActiveFilters((prev) => {
-				const newFilters = new Set(prev);
-				if (newFilters.has(type)) {
-					newFilters.delete(type);
-				} else {
-					newFilters.add(type);
-				}
-				return newFilters;
-			});
-		};
 
 		// Client-side filters applied to the loaded window. Lookback is
 		// now server-side (part of the page loader), so it doesn't appear
@@ -566,60 +516,17 @@ export const HistoryPanel = React.memo(
 		// filteredEntries is kept as an alias for backwards compatibility with some handlers
 		const filteredEntries = allFilteredEntries;
 
-		// ============================================================================
-		// Virtualization Setup (must be before handlers that use it)
-		// ============================================================================
-
-		// Estimate row height based on entry content. The estimate is the
-		// upper bound (assumes the line-clamp ceiling) so measureElement's
-		// correction only ever shrinks the row - preventing adjacent rows
-		// from overlapping in the gap between initial paint and ResizeObserver.
-		const estimateSize = useCallback(
-			(index: number) => {
-				const entry = allFilteredEntries[index];
-				if (!entry) return ESTIMATED_ROW_HEIGHT;
-				return estimateHistoryRowHeight(entry);
-			},
-			[allFilteredEntries]
-		);
-
-		// Create virtualizer
-		// Note: initialRect prevents flushSync during initial render by providing initial dimensions
-		const virtualizer = useVirtualizer({
-			count: allFilteredEntries.length,
-			getScrollElement: () => listRef.current,
-			estimateSize,
-			// Key measurements to the ENTRY, not its slot. The measurement cache is
-			// keyed by item key, and the default key is the index - so when a search
-			// or type filter changes the list, index 3 silently inherits the measured
-			// height of whatever used to be at index 3. A short entry landing in a
-			// tall entry's slot then renders with a large gap beneath it (and vice
-			// versa) until something forces a remeasure. Keying by id makes a changed
-			// list a cache miss, which correctly falls back to estimateSize and lets
-			// measureElement correct from there.
-			getItemKey: (index) => allFilteredEntries[index]?.id ?? index,
-			overscan: 5, // Render 5 extra items above/below viewport
-			gap: 12, // Space between items (equivalent to space-y-3)
-			initialRect: { width: 300, height: 600 }, // Provide initial dimensions to avoid flushSync during render
-		});
-
-		// Get virtual items for rendering
-		const virtualItems = virtualizer.getVirtualItems();
-
-		// Handle Enter key selection - opens detail modal for selected entry
-		const handleSelectByIndex = useCallback(
-			(index: number) => {
-				if (index >= 0 && index < allFilteredEntries.length) {
-					setDetailModalEntry(allFilteredEntries[index]);
-				}
-			},
-			[allFilteredEntries]
-		);
-
 		// Capture the selected record itself. A native ID can occur in several
 		// accounts or hosts, and shared History can belong to another agent.
+		const historySelectionGeneration = useRef(0);
+		useLayoutEffect(() => {
+			return () => {
+				historySelectionGeneration.current++;
+			};
+		}, []);
 		const handleOpenHistoryEntry = useCallback(
 			async (entry: HistoryEntry): Promise<boolean> => {
+				const generation = ++historySelectionGeneration.current;
 				if (!entry.agentSessionId) {
 					notifyCenterFlash({ message: 'No session recorded for this entry', color: 'yellow' });
 					return false;
@@ -631,21 +538,45 @@ export const HistoryPanel = React.memo(
 					});
 					return false;
 				}
-				const targetSessionId = entry.sessionId;
 				const activeSessionId = useSessionStore.getState().activeSessionId;
+				const isCurrent = () =>
+					historySelectionGeneration.current === generation &&
+					useSessionStore.getState().activeSessionId === activeSessionId;
+				const hostedReopen = await historySource.reopenHostedEntry?.(
+					{
+						id: entry.id,
+						sessionId: entry.sessionId,
+						agentSessionId: entry.agentSessionId,
+						nativeSessionBinding: entry.nativeSessionBinding,
+					},
+					isCurrent
+				);
+				if (!isCurrent()) return false;
+				if (hostedReopen === false || typeof hostedReopen === 'object') {
+					notifyCenterFlash({
+						message:
+							hostedReopen === false
+								? 'Cannot reopen this conversation on its Federation host'
+								: hostedReopen.error,
+						color: 'yellow',
+					});
+					return false;
+				}
+				const targetSessionId = hostedReopen ?? entry.sessionId;
 				const opts: ResumeSessionOptions = {
 					targetSessionId,
 					nativeSessionBinding: entry.nativeSessionBinding,
+					canResume: isCurrent,
 				};
-				let resumed = false;
-				if (onOpenSessionAsTab) {
+				let resumed = hostedReopen !== undefined;
+				if (hostedReopen === undefined && onOpenSessionAsTab) {
 					resumed = await onOpenSessionAsTab(
 						entry.agentSessionId,
 						entry.projectPath,
 						entry.sessionName,
 						opts
 					);
-				} else if (onResumeSession) {
+				} else if (hostedReopen === undefined && onResumeSession) {
 					// The full callback puts path/scope after display metadata.
 					resumed = await onResumeSession(
 						entry.agentSessionId,
@@ -662,6 +593,7 @@ export const HistoryPanel = React.memo(
 				const state = useSessionStore.getState();
 				if (
 					resumed &&
+					isCurrent() &&
 					targetSessionId !== activeSessionId &&
 					state.activeSessionId === activeSessionId &&
 					state.sessions.some((owner) => owner.id === targetSessionId)
@@ -670,34 +602,74 @@ export const HistoryPanel = React.memo(
 				}
 				return resumed;
 			},
-			[onOpenSessionAsTab, onResumeSession]
+			[historySource, onOpenSessionAsTab, onResumeSession]
 		);
 
-		// Cmd/Ctrl+Enter jumps to the agent session the entry came from and
-		// lands on its tab - the same action as clicking the entry's session
-		// pill, so the two surfaces can never drift.
-		const handleJumpByIndex = useCallback(
-			(index: number) => {
-				const entry = allFilteredEntries[index];
-				if (!entry) return;
+		const handleJumpToEntry = useCallback(
+			(entry: HistoryEntry) => {
 				trackShortcutUsage('historyJumpToSession');
 				void handleOpenHistoryEntry(entry);
 			},
-			[allFilteredEntries, handleOpenHistoryEntry]
+			[handleOpenHistoryEntry]
 		);
 
-		// Use list navigation hook for ArrowUp/ArrowDown/Enter handling
-		// Note: initialIndex is -1 to support "no selection" state
+		const getOffsetForTimestamp = useCallback(
+			(timestampMs: number) =>
+				historySource.getOffsetForTimestamp(timestampMs, graphLookbackHours, [...activeFilters]),
+			[historySource, graphLookbackHours, activeFilters]
+		);
+
+		const handleScrollTopChange = useCallback(
+			(scrollTop: number) => {
+				setCachedScrollPosition(session.id, scrollTop);
+			},
+			[session.id]
+		);
+
 		const {
+			virtualizer,
 			selectedIndex,
 			setSelectedIndex,
-			handleKeyDown: listNavHandleKeyDown,
-		} = useListNavigation({
-			listLength: allFilteredEntries.length,
-			onSelect: handleSelectByIndex,
-			onSelectAlternate: onOpenSessionAsTab || onResumeSession ? handleJumpByIndex : undefined,
-			initialIndex: -1,
+			listNavHandleKeyDown,
+			graphViewportRange,
+			setGraphViewportRange,
+			handleScroll,
+			handleGraphBarClick: handleGraphBarClickVirtualized,
+			toggleFilter,
+			scheduleGraphRefresh,
+		} = useHistoryFeedView<HistoryEntry>({
+			entries: allFilteredEntries,
+			listRef,
+			isLoading,
+			loadMoreOlder,
+			jumpToOffset,
+			getOffsetForTimestamp,
+			onSelectEntry: setDetailModalEntry,
+			onSelectAlternate: onOpenSessionAsTab || onResumeSession ? handleJumpToEntry : undefined,
+			onScrollTopChange: handleScrollTopChange,
+			maestroCueEnabled,
+			setActiveFilters,
+			refreshGraphData,
 		});
+
+		// Subscribe to real-time history entry additions. Entries are only
+		// inserted when the loaded window is at the top - when jumped, they're
+		// silently dropped (the next pagination call will pick them up).
+		useEffect(() => {
+			return historySource.subscribe({
+				onEntry: (entry) => {
+					if (prependLiveEntry(entry)) {
+						scheduleGraphRefresh();
+					}
+				},
+				onReset: () => {
+					setSourceResetToken((token) => token + 1);
+					refreshGraphData();
+				},
+			});
+		}, [historySource, refreshGraphData, prependLiveEntry, scheduleGraphRefresh]);
+
+		const virtualItems = virtualizer.getVirtualItems();
 
 		// Expose focus and refreshHistory methods to parent. Refresh now
 		// goes through the hook's `jumpToTop` since the entry list is
@@ -716,112 +688,6 @@ export const HistoryPanel = React.memo(
 				},
 			}),
 			[selectedIndex, setSelectedIndex, historyEntries.length, jumpToTop]
-		);
-
-		/**
-		 * Click-to-jump on the activity graph.
-		 *
-		 * Fast path: target bucket is in the loaded window → scroll to it.
-		 *
-		 * Slow path: ask the server for the offset of the first entry at
-		 * (or just before) the bucket's end, then `jumpToOffset` to load
-		 * a single page anchored at that target. No fill-in between -
-		 * memory stays bounded.
-		 */
-		const handleGraphBarClickVirtualized = useCallback(
-			async (bucketStart: number, bucketEnd: number) => {
-				const findIdx = (list: HistoryEntry[]) =>
-					list.findIndex((e) => e.timestamp >= bucketStart && e.timestamp < bucketEnd);
-
-				const idx = findIdx(allFilteredEntries);
-				if (idx >= 0) {
-					setSelectedIndex(idx);
-					virtualizer.scrollToIndex(idx, { align: 'center', behavior: 'smooth' });
-					return;
-				}
-
-				try {
-					const targetOffset = await historySource.getOffsetForTimestamp(
-						bucketEnd - 1,
-						graphLookbackHours,
-						[...activeFilters]
-					);
-					await jumpToOffset(targetOffset);
-					requestAnimationFrame(() => {
-						virtualizer.scrollToIndex(0, { align: 'start', behavior: 'auto' });
-					});
-				} catch (error) {
-					logger.error('Failed to jump to graph bucket:', undefined, error);
-				}
-			},
-			[
-				allFilteredEntries,
-				historySource,
-				graphLookbackHours,
-				activeFilters,
-				jumpToOffset,
-				setSelectedIndex,
-				virtualizer,
-			]
-		);
-
-		// PERF: Store scroll target ref for throttled handler
-		const scrollTargetRef = useRef<HTMLDivElement | null>(null);
-
-		// Handle scroll: pagination + graph viewport indicator.
-		// PERF: Inner handler contains the actual logic
-		const handleScrollInner = useCallback(() => {
-			const target = scrollTargetRef.current;
-			if (!target) return;
-
-			// Save scroll position to module-level cache (persists across session switches)
-			scrollPositionCache.set(session.id, target.scrollTop);
-
-			// Pagination: load next older page when near bottom. The hook
-			// guards against concurrent calls and no-ops when there's
-			// nothing more to load.
-			if (!isLoading) {
-				const nearBottom =
-					target.scrollHeight - target.scrollTop - target.clientHeight < SCROLL_LOAD_THRESHOLD;
-				if (nearBottom) {
-					void loadMoreOlder();
-				}
-			}
-
-			// Track which entries are visible to show a viewport indicator on the graph
-			const visibleItems = virtualizer.getVirtualItems();
-			if (visibleItems.length === 0) {
-				setGraphViewportRange(undefined);
-				return;
-			}
-
-			const firstVisibleIndex = visibleItems[0]?.index ?? 0;
-			const lastVisibleIndex = visibleItems[visibleItems.length - 1]?.index ?? 0;
-			const topEntry = allFilteredEntries[firstVisibleIndex];
-			const bottomEntry = allFilteredEntries[lastVisibleIndex];
-
-			if (target.scrollTop < 10 && lastVisibleIndex >= allFilteredEntries.length - 1) {
-				// All entries visible - no indicator needed
-				setGraphViewportRange(undefined);
-			} else if (topEntry && bottomEntry) {
-				// Entries are newest-first, so topEntry.timestamp > bottomEntry.timestamp
-				setGraphViewportRange({
-					start: bottomEntry.timestamp,
-					end: topEntry.timestamp,
-				});
-			}
-		}, [session.id, allFilteredEntries, virtualizer, isLoading, loadMoreOlder]);
-
-		// PERF: Throttle scroll handler to 4ms (~240fps) for smooth scrollbar
-		const throttledScrollHandler = useThrottledCallback(handleScrollInner, 4);
-
-		// Wrapper to capture scroll target and call throttled handler
-		const handleScroll = useCallback(
-			(e: React.UIEvent<HTMLDivElement>) => {
-				scrollTargetRef.current = e.currentTarget;
-				throttledScrollHandler();
-			},
-			[throttledScrollHandler]
 		);
 
 		// Restore scroll position when loading completes (switching sessions or initial load)
@@ -853,14 +719,7 @@ export const HistoryPanel = React.memo(
 			if (listRef.current) {
 				listRef.current.scrollTop = 0;
 			}
-		}, [activeFilters, searchFilter, graphLookbackHours, setSelectedIndex]);
-
-		// Scroll selected item into view when selectedIndex changes (keyboard navigation)
-		useEffect(() => {
-			if (selectedIndex >= 0 && selectedIndex < allFilteredEntries.length) {
-				virtualizer.scrollToIndex(selectedIndex, { align: 'auto' });
-			}
-		}, [selectedIndex, allFilteredEntries.length, virtualizer]);
+		}, [activeFilters, searchFilter, graphLookbackHours, setSelectedIndex, setGraphViewportRange]);
 
 		// Keyboard navigation handler - combines hook handler with custom Escape/Cmd+F logic
 		const handleKeyDown = useCallback(

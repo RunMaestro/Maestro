@@ -24,80 +24,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { CueConfig, CueEvent, CueRunResult } from '../../../main/cue/cue-types';
 
-// Mock the yaml loader
-const mockLoadCueConfig = vi.fn<(projectRoot: string) => CueConfig | null>();
-const mockWatchCueYaml = vi.fn<(projectRoot: string, onChange: () => void) => () => void>();
-vi.mock('../../../main/cue/cue-yaml-loader', () => ({
-	loadCueConfig: (...args: unknown[]) => mockLoadCueConfig(args[0] as string),
-	loadCueConfigDetailed: (...args: unknown[]) => {
-		const config = mockLoadCueConfig(args[0] as string);
-		return config
-			? { ok: true as const, config, warnings: [] as string[] }
-			: { ok: false as const, reason: 'missing' as const };
-	},
-	watchCueYaml: (...args: unknown[]) => mockWatchCueYaml(args[0] as string, args[1] as () => void),
-}));
+const cueMocks = await vi.hoisted(async () => {
+	const { createCueEngineMockBundle } = await import('./cue-test-helpers');
+	return createCueEngineMockBundle();
+});
+const { mockLoadCueConfig } = cueMocks;
 
-// Mock the file watcher
-const mockCreateCueFileWatcher = vi.fn<(config: unknown) => () => void>();
-vi.mock('../../../main/cue/cue-file-watcher', () => ({
-	createCueFileWatcher: (...args: unknown[]) => mockCreateCueFileWatcher(args[0]),
-}));
-
-// Mock the GitHub poller
-const mockCreateCueGitHubPoller = vi.fn<(config: unknown) => () => void>();
-vi.mock('../../../main/cue/cue-github-poller', () => ({
-	createCueGitHubPoller: (...args: unknown[]) => mockCreateCueGitHubPoller(args[0]),
-}));
-
-// Mock the task scanner
-const mockCreateCueTaskScanner = vi.fn<(config: unknown) => () => void>();
-vi.mock('../../../main/cue/cue-task-scanner', () => ({
-	createCueTaskScanner: (...args: unknown[]) => mockCreateCueTaskScanner(args[0]),
-}));
-
-// Mock the database
-// Mock the cross-process engine lock: acquireCueEngineLock/releaseCueEngineLock
-// touch a REAL file under the real Maestro data directory (cue-engine-lock.ts is
-// deliberately global-state, cross-process by design), which would make parallel
-// test workers steal each other's lock and fail start() nondeterministically.
-vi.mock('../../../main/cue/cue-engine-lock', () => ({
-	acquireCueEngineLock: () => ({ acquired: true }),
-	releaseCueEngineLock: () => {},
-	touchCueEngineLock: () => 'held',
-	CUE_ENGINE_LOCK_HEARTBEAT_MS: 30_000,
-	readCueEngineLock: () => null,
-}));
-
-vi.mock('../../../main/cue/cue-db', () => ({
-	initCueDb: vi.fn(),
-	closeCueDb: vi.fn(),
-	pruneCueEvents: vi.fn(),
-	failOrphanedRunningEvents: vi.fn(() => 0),
-	isCueDbReady: () => true,
-	recordCueEvent: vi.fn(),
-	updateCueEventStatus: vi.fn(),
-	updateHeartbeat: vi.fn(),
-	getLastHeartbeat: vi.fn(() => null),
-	safeRecordCueEvent: vi.fn(),
-	safeUpdateCueEventStatus: vi.fn(),
-	persistQueuedEvent: vi.fn(),
-	removeQueuedEvent: vi.fn(),
-	getQueuedEvents: vi.fn(() => []),
-	clearPersistedQueue: vi.fn(),
-	safePersistQueuedEvent: vi.fn(),
-	safeRemoveQueuedEvent: vi.fn(),
-}));
-
-// Mock reconciler
-vi.mock('../../../main/cue/cue-reconciler', () => ({
-	reconcileMissedTimeEvents: vi.fn(),
-}));
-
-// Mock crypto
-vi.mock('crypto', () => ({
-	randomUUID: vi.fn(() => `uuid-${Math.random().toString(36).slice(2, 8)}`),
-}));
+vi.mock('../../../main/cue/cue-yaml-loader', () => cueMocks.yamlLoader);
+vi.mock('../../../main/cue/cue-file-watcher', () => cueMocks.fileWatcher);
+vi.mock('../../../main/cue/cue-github-poller', () => cueMocks.gitHubPoller);
+vi.mock('../../../main/cue/cue-task-scanner', () => cueMocks.taskScanner);
+vi.mock('../../../main/cue/cue-engine-lock', () => cueMocks.engineLock);
+vi.mock('../../../main/cue/cue-db', () => cueMocks.cueDb);
+vi.mock('../../../main/cue/cue-reconciler', () => cueMocks.reconciler);
+vi.mock('crypto', () => cueMocks.crypto);
 
 import { CueEngine, type CueEngineDeps } from '../../../main/cue/cue-engine';
 import { createMockSession, createMockConfig, createMockDeps } from './cue-test-helpers';
@@ -106,10 +46,7 @@ describe('CueEngine app.startup', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		vi.useFakeTimers();
-		mockWatchCueYaml.mockReturnValue(vi.fn());
-		mockCreateCueFileWatcher.mockReturnValue(vi.fn());
-		mockCreateCueGitHubPoller.mockReturnValue(vi.fn());
-		mockCreateCueTaskScanner.mockReturnValue(vi.fn());
+		cueMocks.resetWatchers();
 	});
 
 	afterEach(() => {

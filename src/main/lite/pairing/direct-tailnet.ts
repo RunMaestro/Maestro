@@ -1,9 +1,10 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { invalidateTailnetCache, readTailnet, type TailnetState } from '../tailnet';
 import { isTailnetPort, TAILNET_PORT, TAILNET_PORTS, tailnetIPv4 } from '../tailnet-origin';
 import { PairingHost } from './host';
 import type { PairedDevices } from './paired-devices';
+import { createPrivateJsonStore, type PrivateJsonStore } from '../private-json-store';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
@@ -75,6 +76,7 @@ export class DirectTailnetHost {
 	private lastRefreshByIp = new Map<string, number>();
 	private activePort: number;
 	private readonly file: string;
+	private readonly store: PrivateJsonStore;
 	constructor(
 		directory: string,
 		private devices: PairedDevices,
@@ -87,6 +89,11 @@ export class DirectTailnetHost {
 	) {
 		this.activePort = isTailnetPort(preferredPort) ? preferredPort : TAILNET_PORT;
 		this.file = path.join(directory, 'lite-tailnet-access.json');
+		this.store = createPrivateJsonStore(this.file, {
+			maxLength: 4096,
+			tooLargeMessage: 'Saved direct access is invalid. Review access.',
+			durable: false,
+		});
 	}
 	private snapshotFresh(state: TailnetState | undefined): state is TailnetState {
 		if (!state) return false;
@@ -173,15 +180,8 @@ export class DirectTailnetHost {
 		if (this.initialized) return;
 		this.initialized = true;
 		try {
-			let text: string | undefined;
-			try {
-				text = await readFile(this.file, 'utf8');
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-			}
-			if (text) {
-				if (text.length > 4096) throw new Error('Saved direct access is invalid. Review access.');
-				const value = JSON.parse(text) as Consent;
+			const value = (await this.store.readJson()) as Consent | undefined;
+			if (value) {
 				if (
 					value.version !== 1 ||
 					typeof value.enabled !== 'boolean' ||

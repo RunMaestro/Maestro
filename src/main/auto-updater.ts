@@ -503,32 +503,6 @@ export async function downloadRollback(version: string): Promise<DownloadRelease
 }
 
 /**
- * Manually trigger update check (can be called from main process)
- */
-export async function checkForUpdatesManual(): Promise<UpdateInfo | null> {
-	try {
-		const autoUpdater = getAutoUpdater();
-		logger.info(
-			`Manual update check via electron-updater (allowPrerelease: ${autoUpdater.allowPrerelease})`,
-			'AutoUpdater'
-		);
-		const result = await autoUpdater.checkForUpdates();
-		if (result?.updateInfo) {
-			logger.info(`Manual check found update: v${result.updateInfo.version}`, 'AutoUpdater');
-		} else {
-			logger.info('Manual check: no update available', 'AutoUpdater');
-		}
-		return result?.updateInfo || null;
-	} catch (error) {
-		const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-		logger.error(`Manual update check failed: ${errorMessage}`, 'AutoUpdater', {
-			stack: error instanceof Error ? error.stack : undefined,
-		});
-		return null;
-	}
-}
-
-/**
  * Configure whether to include prerelease/beta versions in updates
  * This should be called when the user setting changes
  */

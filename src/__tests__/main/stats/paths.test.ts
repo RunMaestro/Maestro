@@ -12,85 +12,15 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
-import * as os from 'os';
+import { createStatsDbMocks, resetStatsDbMocks } from './statsTestHarness';
 
-// Track Database constructor calls to verify file path
-let lastDbPath: string | null = null;
+const mocks = createStatsDbMocks();
+const { mockDb, mockStatement, mockFs } = mocks;
 
-// Store mock references so they can be accessed in tests
-const mockStatement = {
-	run: vi.fn(() => ({ changes: 1 })),
-	get: vi.fn(() => ({ count: 0, total_duration: 0 })),
-	all: vi.fn(() => []),
-};
-
-const mockDb = {
-	pragma: vi.fn(() => [{ user_version: 0 }]),
-	prepare: vi.fn(() => mockStatement),
-	close: vi.fn(),
-	// Transaction mock that immediately executes the function
-	transaction: vi.fn((fn: () => void) => {
-		return () => fn();
-	}),
-};
-
-// Mock better-sqlite3 as a class
-vi.mock('better-sqlite3', () => {
-	return {
-		default: class MockDatabase {
-			constructor(dbPath: string) {
-				lastDbPath = dbPath;
-			}
-			pragma = mockDb.pragma;
-			prepare = mockDb.prepare;
-			close = mockDb.close;
-			transaction = mockDb.transaction;
-		},
-	};
-});
-
-// Mock electron's app module with trackable userData path
-const mockUserDataPath = path.join(os.tmpdir(), 'maestro-test-stats-db');
-vi.mock('electron', () => ({
-	app: {
-		getPath: vi.fn((name: string) => {
-			if (name === 'userData') return mockUserDataPath;
-			return os.tmpdir();
-		}),
-	},
-}));
-
-// Track fs calls
-const mockFsExistsSync = vi.fn(() => true);
-const mockFsMkdirSync = vi.fn();
-const mockFsCopyFileSync = vi.fn();
-const mockFsUnlinkSync = vi.fn();
-const mockFsRenameSync = vi.fn();
-const mockFsStatSync = vi.fn(() => ({ size: 1024 }));
-const mockFsReadFileSync = vi.fn(() => '0'); // Default: old timestamp (triggers vacuum check)
-const mockFsWriteFileSync = vi.fn();
-
-// Mock fs
-vi.mock('fs', () => ({
-	existsSync: (...args: unknown[]) => mockFsExistsSync(...args),
-	mkdirSync: (...args: unknown[]) => mockFsMkdirSync(...args),
-	copyFileSync: (...args: unknown[]) => mockFsCopyFileSync(...args),
-	unlinkSync: (...args: unknown[]) => mockFsUnlinkSync(...args),
-	renameSync: (...args: unknown[]) => mockFsRenameSync(...args),
-	statSync: (...args: unknown[]) => mockFsStatSync(...args),
-	readFileSync: (...args: unknown[]) => mockFsReadFileSync(...args),
-	writeFileSync: (...args: unknown[]) => mockFsWriteFileSync(...args),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('better-sqlite3', () => mocks.betterSqlite3Module());
+vi.mock('electron', () => mocks.electronModule());
+vi.mock('fs', () => mocks.fsModule());
+vi.mock('../../../main/utils/logger', () => mocks.loggerModule());
 
 // Import types only - we'll test the type definitions
 import type {
@@ -105,13 +35,7 @@ import type {
 
 describe('Cross-platform database path resolution (macOS, Windows, Linux)', () => {
 	beforeEach(() => {
-		vi.clearAllMocks();
-		lastDbPath = null;
-		mockDb.pragma.mockReturnValue([{ user_version: 0 }]);
-		mockDb.prepare.mockReturnValue(mockStatement);
-		mockStatement.run.mockReturnValue({ changes: 1 });
-		mockFsExistsSync.mockReturnValue(true);
-		mockFsMkdirSync.mockClear();
+		resetStatsDbMocks(mocks);
 	});
 
 	afterEach(() => {
@@ -129,7 +53,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(macOsUserData, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(macOsUserData, 'stats.db'));
 		});
 
 		it('should handle macOS path with spaces in Application Support', async () => {
@@ -154,7 +78,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(macOsUserData, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(macOsUserData, 'stats.db'));
 		});
 
 		it('should resolve to absolute path on macOS', async () => {
@@ -181,7 +105,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			db.initialize();
 
 			// path.join will use the platform's native separator
-			expect(lastDbPath).toBe(path.join(windowsUserData, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(windowsUserData, 'stats.db'));
 		});
 
 		it('should handle Windows path with drive letter', async () => {
@@ -207,7 +131,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(windowsUserData, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(windowsUserData, 'stats.db'));
 		});
 
 		it('should handle Windows UNC paths (network drives)', async () => {
@@ -219,7 +143,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(windowsUncPath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(windowsUncPath, 'stats.db'));
 		});
 
 		it('should handle portable Windows installation path', async () => {
@@ -232,7 +156,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(portablePath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(portablePath, 'stats.db'));
 		});
 	});
 
@@ -247,7 +171,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(linuxUserData, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(linuxUserData, 'stats.db'));
 		});
 
 		it('should handle Linux XDG_CONFIG_HOME override', async () => {
@@ -260,7 +184,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(customConfigHome, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(customConfigHome, 'stats.db'));
 		});
 
 		it('should handle Linux username with underscore', async () => {
@@ -272,7 +196,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(linuxUserData, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(linuxUserData, 'stats.db'));
 		});
 
 		it('should resolve to absolute path on Linux', async () => {
@@ -296,7 +220,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(snapPath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(snapPath, 'stats.db'));
 		});
 	});
 
@@ -353,7 +277,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 
 	describe('directory creation cross-platform', () => {
 		it('should create directory on macOS if it does not exist', async () => {
-			mockFsExistsSync.mockReturnValue(false);
+			mockFs.existsSync.mockReturnValue(false);
 			const macOsUserData = '/Users/testuser/Library/Application Support/Maestro';
 			const { app } = await import('electron');
 			vi.mocked(app.getPath).mockReturnValue(macOsUserData);
@@ -362,13 +286,13 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(mockFsMkdirSync).toHaveBeenCalledWith(path.normalize(macOsUserData), {
+			expect(mockFs.mkdirSync).toHaveBeenCalledWith(path.normalize(macOsUserData), {
 				recursive: true,
 			});
 		});
 
 		it('should create directory on Windows if it does not exist', async () => {
-			mockFsExistsSync.mockReturnValue(false);
+			mockFs.existsSync.mockReturnValue(false);
 			const windowsUserData = 'C:\\Users\\TestUser\\AppData\\Roaming\\Maestro';
 			const { app } = await import('electron');
 			vi.mocked(app.getPath).mockReturnValue(windowsUserData);
@@ -377,11 +301,11 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(mockFsMkdirSync).toHaveBeenCalledWith(windowsUserData, { recursive: true });
+			expect(mockFs.mkdirSync).toHaveBeenCalledWith(windowsUserData, { recursive: true });
 		});
 
 		it('should create directory on Linux if it does not exist', async () => {
-			mockFsExistsSync.mockReturnValue(false);
+			mockFs.existsSync.mockReturnValue(false);
 			const linuxUserData = '/home/testuser/.config/Maestro';
 			const { app } = await import('electron');
 			vi.mocked(app.getPath).mockReturnValue(linuxUserData);
@@ -390,13 +314,13 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(mockFsMkdirSync).toHaveBeenCalledWith(path.normalize(linuxUserData), {
+			expect(mockFs.mkdirSync).toHaveBeenCalledWith(path.normalize(linuxUserData), {
 				recursive: true,
 			});
 		});
 
 		it('should use recursive option for deeply nested paths', async () => {
-			mockFsExistsSync.mockReturnValue(false);
+			mockFs.existsSync.mockReturnValue(false);
 			const deepPath = '/very/deep/nested/path/structure/Maestro';
 			const { app } = await import('electron');
 			vi.mocked(app.getPath).mockReturnValue(deepPath);
@@ -405,7 +329,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(mockFsMkdirSync).toHaveBeenCalledWith(path.normalize(deepPath), { recursive: true });
+			expect(mockFs.mkdirSync).toHaveBeenCalledWith(path.normalize(deepPath), { recursive: true });
 		});
 	});
 
@@ -419,7 +343,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(unicodePath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(unicodePath, 'stats.db'));
 		});
 
 		it('should handle emoji in path (macOS supports this)', async () => {
@@ -431,7 +355,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(emojiPath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(emojiPath, 'stats.db'));
 		});
 
 		it('should handle very long paths (approaching Windows MAX_PATH)', async () => {
@@ -456,7 +380,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(quotedPath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(quotedPath, 'stats.db'));
 		});
 
 		it('should handle path with double quotes (Windows allows this)', async () => {
@@ -481,7 +405,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 			const db = new StatsDB();
 			db.initialize();
 
-			expect(lastDbPath).toBe(path.join(ampersandPath, 'stats.db'));
+			expect(mocks.lastDbPath).toBe(path.join(ampersandPath, 'stats.db'));
 		});
 	});
 
@@ -517,7 +441,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 				vi.clearAllMocks();
 				mockDb.pragma.mockReturnValue([{ user_version: 0 }]);
 				mockDb.prepare.mockReturnValue(mockStatement);
-				mockFsExistsSync.mockReturnValue(true);
+				mockFs.existsSync.mockReturnValue(true);
 
 				const { app } = await import('electron');
 				vi.mocked(app.getPath).mockReturnValue(platformPath);
@@ -542,8 +466,8 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 				vi.clearAllMocks();
 				mockDb.pragma.mockReturnValue([{ user_version: 0 }]);
 				mockDb.prepare.mockReturnValue(mockStatement);
-				mockFsExistsSync.mockReturnValue(false);
-				mockFsMkdirSync.mockClear();
+				mockFs.existsSync.mockReturnValue(false);
+				mockFs.mkdirSync.mockClear();
 
 				const { app } = await import('electron');
 				vi.mocked(app.getPath).mockReturnValue(platformPath);
@@ -552,7 +476,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 				const db = new StatsDB();
 				db.initialize();
 
-				expect(mockFsMkdirSync).toHaveBeenCalledWith(path.normalize(platformPath), {
+				expect(mockFs.mkdirSync).toHaveBeenCalledWith(path.normalize(platformPath), {
 					recursive: true,
 				});
 			}
@@ -613,14 +537,7 @@ describe('Cross-platform database path resolution (macOS, Windows, Linux)', () =
 
 describe('File path normalization in database (forward slashes consistently)', () => {
 	beforeEach(() => {
-		vi.clearAllMocks();
-		lastDbPath = null;
-		mockDb.pragma.mockReturnValue([{ user_version: 1 }]);
-		mockDb.prepare.mockReturnValue(mockStatement);
-		mockStatement.run.mockReturnValue({ changes: 1 });
-		mockStatement.all.mockReturnValue([]);
-		mockFsExistsSync.mockReturnValue(true);
-		mockFsMkdirSync.mockClear();
+		resetStatsDbMocks(mocks, { userVersion: 1 });
 	});
 
 	afterEach(() => {

@@ -6,9 +6,11 @@ import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../../renderer/stores/settingsStore';
 import {
 	createMockAITab as createBaseMockAITab,
+	createMockBrowserTab as createBaseMockBrowserTab,
 	createMockFileTab as createBaseMockFileTab,
+	createMockTerminalTab as createBaseMockTerminalTab,
+	setupSessionWithTabs,
 } from '../../../../helpers/mockTab';
-import { createMockSession } from '../../../../helpers/mockSession';
 import { clearLiveDraft } from '../../../../../renderer/utils/liveDraftStore';
 
 export function createMockAITab(overrides: Partial<AITab> = {}): AITab {
@@ -34,67 +36,29 @@ export function createMockFileTab(overrides: Partial<FilePreviewTab> = {}): File
 
 export function createMockBrowserTab(overrides: Partial<BrowserTab> = {}): BrowserTab {
 	const id = overrides.id ?? `browser-${Math.random().toString(36).slice(2, 8)}`;
-	return {
-		id,
-		url: overrides.url ?? 'https://example.com/',
-		title: overrides.title ?? 'Example',
-		createdAt: Date.now(),
-		canGoBack: false,
-		canGoForward: false,
-		isLoading: false,
-		favicon: null,
-		...overrides,
-	};
+	return createBaseMockBrowserTab({ id, ...overrides });
 }
 
 export function createMockTerminalTab(overrides: Partial<TerminalTab> = {}): TerminalTab {
 	const id = overrides.id ?? `terminal-${Math.random().toString(36).slice(2, 8)}`;
-	return {
-		id,
-		name: overrides.name ?? null,
-		shellType: overrides.shellType ?? 'zsh',
-		pid: overrides.pid ?? 0,
-		cwd: overrides.cwd ?? '/repo',
-		createdAt: overrides.createdAt ?? Date.now(),
-		state: overrides.state ?? 'idle',
-		...overrides,
-	};
+	return createBaseMockTerminalTab({ id, cwd: '/repo', ...overrides });
 }
 
 export function setupSession(overrides: Partial<Session> = {}): string {
 	const aiTabs = overrides.aiTabs ?? [createMockAITab({ id: 'ai-1' })];
 	const filePreviewTabs = overrides.filePreviewTabs ?? [];
-	const browserTabs = overrides.browserTabs ?? [];
-	const terminalTabs = overrides.terminalTabs ?? [];
-	const session = createMockSession({
-		id: 'test-session',
+	const sessionId = setupSessionWithTabs(
 		aiTabs,
-		activeTabId: overrides.activeTabId ?? aiTabs[0]?.id ?? '',
 		filePreviewTabs,
-		activeFileTabId: overrides.activeFileTabId ?? null,
-		browserTabs,
-		activeBrowserTabId: overrides.activeBrowserTabId ?? null,
-		terminalTabs,
-		activeTerminalTabId: overrides.activeTerminalTabId ?? null,
-		inputMode: overrides.inputMode ?? 'ai',
-		unifiedTabOrder: overrides.unifiedTabOrder ?? [
-			...aiTabs.map((tab) => ({ type: 'ai' as const, id: tab.id })),
-			...filePreviewTabs.map((tab) => ({ type: 'file' as const, id: tab.id })),
-			...browserTabs.map((tab) => ({ type: 'browser' as const, id: tab.id })),
-			...terminalTabs.map((tab) => ({ type: 'terminal' as const, id: tab.id })),
-		],
-		closedTabHistory: [],
-		unifiedClosedTabHistory: [],
-		...overrides,
-	});
-
-	useSessionStore.setState({
-		sessions: [session],
-		activeSessionId: session.id,
-		groups: [],
-	});
-
-	return session.id;
+		overrides.activeTabId,
+		overrides.activeFileTabId,
+		{
+			inputMode: 'ai',
+			...overrides,
+		}
+	);
+	useSessionStore.setState({ groups: [] });
+	return sessionId;
 }
 
 export function getSession(): Session {
@@ -132,13 +96,4 @@ export function resetTabHandlerStores(): void {
 		createdAt: new Date().toISOString(),
 		modifiedAt: new Date().toISOString(),
 	} as any);
-	if (!(window.maestro.fs as any).cancelReadFile) {
-		(window.maestro.fs as any).cancelReadFile = vi.fn().mockResolvedValue(undefined);
-	}
-	if (!(window.maestro.claude as any).deleteMessagePair) {
-		(window.maestro.claude as any).deleteMessagePair = vi.fn().mockResolvedValue({ success: true });
-	}
-	if (!(window.maestro.agentSessions as any).setSessionStarred) {
-		(window.maestro.agentSessions as any).setSessionStarred = vi.fn().mockResolvedValue(undefined);
-	}
 }

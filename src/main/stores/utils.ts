@@ -83,42 +83,61 @@ function isWslEnvironment(): boolean {
 // Early Settings Access
 // ============================================================================
 
+interface EarlySettingsValues {
+	crashReportingEnabled?: boolean;
+	disableGpuAcceleration?: boolean;
+	useNativeTitleBar?: boolean;
+	autoHideMenuBar?: boolean;
+}
+
+export interface EarlySettingsStoreLike {
+	store?: object;
+	get: (key: string, defaultValue?: unknown) => unknown;
+}
+
 /**
  * Get early settings that need to be read before app.ready.
  * Used for crash reporting and GPU acceleration settings.
  *
- * This creates a temporary store instance just for reading these values
- * before the full store initialization happens.
+ * When the main `settingsStore` has already been initialized, pass it as
+ * `existingStore` so we reuse its cached read instead of constructing a
+ * duplicate `new Store({ name: 'maestro-settings' })` and re-reading disk.
  *
  * Note: In WSL environments, GPU acceleration is disabled by default due to
  * frequent GPU process crashes (EGL_EXT_create_context_robustness issues).
  * Users can still manually enable it if their WSL setup supports it.
  */
-export function getEarlySettings(syncPath: string): {
+export function getEarlySettings(
+	syncPath: string,
+	existingStore?: EarlySettingsStoreLike
+): {
 	crashReportingEnabled: boolean;
 	disableGpuAcceleration: boolean;
 	useNativeTitleBar: boolean;
 	autoHideMenuBar: boolean;
 } {
-	const earlyStore = new Store<{
-		crashReportingEnabled: boolean;
-		disableGpuAcceleration: boolean;
-		useNativeTitleBar: boolean;
-		autoHideMenuBar: boolean;
-	}>({
-		name: 'maestro-settings',
-		cwd: syncPath,
-		deserialize: parseJsonWithBom,
-	});
+	const earlyStore: EarlySettingsStoreLike =
+		existingStore ??
+		new Store<{
+			crashReportingEnabled: boolean;
+			disableGpuAcceleration: boolean;
+			useNativeTitleBar: boolean;
+			autoHideMenuBar: boolean;
+		}>({
+			name: 'maestro-settings',
+			cwd: syncPath,
+			deserialize: parseJsonWithBom,
+		});
 
 	// Read the full store object ONCE instead of calling earlyStore.get() four
 	// separate times (uncached conf re-reads and JSON.parses the file per .get()).
 	// Fall back to .get() when a unit-test mock omits the .store getter.
-	const raw = earlyStore.store;
-	const hasRaw = raw !== undefined && raw !== null && typeof raw === 'object';
-	const explicitGpuSetting = hasRaw
-		? raw.disableGpuAcceleration
-		: earlyStore.get('disableGpuAcceleration');
+	const rawObj = earlyStore.store;
+	const hasRaw = rawObj !== undefined && rawObj !== null && typeof rawObj === 'object';
+	const raw = hasRaw ? (rawObj as EarlySettingsValues) : undefined;
+	const explicitGpuSetting = (
+		raw ? raw.disableGpuAcceleration : earlyStore.get('disableGpuAcceleration')
+	) as boolean | undefined;
 
 	// In WSL, default to disabling GPU acceleration due to common EGL/GPU issues
 	// unless the user has explicitly set a preference
@@ -126,16 +145,16 @@ export function getEarlySettings(syncPath: string): {
 	const defaultDisableGpu = isWsl ? true : false;
 
 	return {
-		crashReportingEnabled: hasRaw
+		crashReportingEnabled: raw
 			? (raw.crashReportingEnabled ?? true)
-			: earlyStore.get('crashReportingEnabled', true),
+			: (earlyStore.get('crashReportingEnabled', true) as boolean),
 		disableGpuAcceleration: explicitGpuSetting ?? defaultDisableGpu,
-		useNativeTitleBar: hasRaw
+		useNativeTitleBar: raw
 			? (raw.useNativeTitleBar ?? isWindows())
-			: earlyStore.get('useNativeTitleBar', isWindows()),
-		autoHideMenuBar: hasRaw
+			: (earlyStore.get('useNativeTitleBar', isWindows()) as boolean),
+		autoHideMenuBar: raw
 			? (raw.autoHideMenuBar ?? false)
-			: earlyStore.get('autoHideMenuBar', false),
+			: (earlyStore.get('autoHideMenuBar', false) as boolean),
 	};
 }
 

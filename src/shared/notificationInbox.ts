@@ -1,3 +1,5 @@
+import type { ToastClickAction } from './toastClickAction';
+
 /** Shared warning for failed history writes, including a clear that could not be saved. */
 export const NOTIFICATION_HISTORY_PERSISTENCE_ERROR =
 	'Notification history could not be saved. Changes may be lost after restart.';
@@ -37,6 +39,8 @@ export interface NotificationInboxEntry {
 	group?: string;
 	tabName?: string;
 	actionUrl?: string;
+	/** An in-app action the inline link runs instead of a URL ("View programme"). */
+	actionClick?: ToastClickAction;
 	actionLabel?: string;
 }
 export interface NotificationInboxResult {

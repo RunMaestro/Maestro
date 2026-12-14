@@ -71,11 +71,13 @@ import type {
 	SessionsDocument,
 } from '../store/records';
 import { agentsOf, groupsOf, optionalArrayShape, visibleAiTabsOf } from '../store/read-stores';
+import { getTabDisplayName } from '../store/tab-display';
 import type { LogEntryRecord } from '../store/transcript';
 import type { SteerBubbleState } from '../../chatSteering';
+import { withDeletedEntryIds } from '../../messageDeletion';
 import { archiveClosedTab, closedTabsFile, readClosedTabs, takeClosedTab } from './closed-tabs';
-import type { ClosedTabSummary } from '../../closedTabCommands';
-import { getTabDisplayName } from '../store/tab-display';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
+import { matchesNativeSessionBinding } from './providerSwap';
 import {
 	activeAgentAfterRemoval,
 	addTabRecord,
@@ -224,7 +226,7 @@ export interface AgentRepository {
 	/** Reopen one archived tab in the background: the newest, or the one closed as `tabId`. */
 	reopenClosedTab(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	starTab(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	updateTab(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
@@ -249,6 +251,15 @@ export interface AgentRepository {
 		tabId: string,
 		entry: LogEntryRecord,
 		guard?: TabWriteGuard
+	): Promise<ClientResult<void>>;
+	/**
+	 * Remove the entries `ids` from a tab's transcript (a deleted message and its reply), and name
+	 * them on the tab record (`deletedEntryIds`) so a client that drew them drops them too.
+	 */
+	deleteTranscriptEntries(
+		agentId: string,
+		tabId: string,
+		ids: readonly string[]
 	): Promise<ClientResult<void>>;
 	/**
 	 * Stamp a turn's end on the entry `entryId` (`markTurnEnded()`) as that entry is when the write
@@ -1204,6 +1215,25 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			guard
 		);
 
+	const deleteTranscriptEntries = (agentId: string, tabId: string, ids: readonly string[]) =>
+		rewriteTab(agentId, tabId, (tab) => {
+			if (ids.length === 0) return tab;
+			const gone = new Set(ids);
+			const logs = Array.isArray(tab.logs) ? tab.logs : [];
+			return {
+				...tab,
+				logs: logs.filter(
+					(existing) =>
+						!(
+							!!existing &&
+							typeof existing === 'object' &&
+							gone.has((existing as { id?: unknown }).id as string)
+						)
+				),
+				deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, ids),
+			};
+		});
+
 	const stampTurnEnded = (
 		agentId: string,
 		tabId: string,
@@ -1342,6 +1372,9 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 				tabId: entry.tab.id,
 				closedAt: entry.closedAt,
 				...(entry.tab.agentSessionId ? { agentSessionId: entry.tab.agentSessionId } : {}),
+				...(entry.tab.nativeSessionBinding?.state === 'bound'
+					? { nativeSessionBinding: entry.tab.nativeSessionBinding }
+					: {}),
 			})),
 		};
 	}
@@ -1353,7 +1386,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	 */
 	function reopenClosedTab(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
 		return run(method, async () => {
@@ -1366,6 +1399,22 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			);
 			if (!taken) {
 				return failure(method, 'not-found', 'There is no closed tab to reopen.');
+			}
+			const expected = target.expectedNativeSessionBinding;
+			if (
+				expected &&
+				(expected.state !== 'bound' ||
+					!target.tabId ||
+					agent.toolType !== expected.provider ||
+					(taken.closed.toolType !== undefined && taken.closed.toolType !== expected.provider) ||
+					taken.closed.tab.agentSessionId !== expected.nativeSessionId ||
+					!matchesNativeSessionBinding(taken.closed.tab.nativeSessionBinding, expected))
+			) {
+				return failure(
+					method,
+					'rejected',
+					'The retained conversation no longer matches its History entry.'
+				);
 			}
 			const outcome = reopenTabRecord(agent, taken.closed, ctx);
 			const value = {
@@ -1456,6 +1505,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		updateTab,
 		appendTranscript,
 		replaceTranscriptEntry,
+		deleteTranscriptEntries,
 		stampTurnEnded,
 		stampSteerState,
 		beginTurn,

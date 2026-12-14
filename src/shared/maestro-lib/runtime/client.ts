@@ -16,14 +16,14 @@
  * Design: `Plans/maestro-tui-runtime.md` section 8.
  */
 
+import * as fs from 'fs/promises';
+import * as path from 'path';
 import type { AgentRepository } from '../agents/repository';
 import type { EventBus } from '../client/event-bus';
 import type {
 	AgentImportInput,
 	AgentImportReceipt,
 	AutoRunApi,
-	ClientError,
-	ClientErrorCode,
 	ClientMethod,
 	ClientResult,
 	ConnectionState,
@@ -43,6 +43,9 @@ import type { SshRemoteConfig } from '../../types';
 import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes';
 import type { MaestroPaths } from '../paths/resolve';
 import { readStoreDocument } from '../store/io';
+import type { StoreReadResult } from '../store/read-stores';
+import { fail, ok } from './result';
+import type { RuntimeMessageDelete } from './message-delete';
 import { withInlineEntryImages } from '../launch/image-refs';
 import { sliceTranscript, transcriptOf, type LogEntryRecord } from '../store/transcript';
 
@@ -81,17 +84,87 @@ export interface RuntimeClientDeps {
 	};
 	/** An agent's History, with the shared History of its project. */
 	history: HistoryApi;
+	/** A message's Delete: the turn leaves the provider session, then the tab. */
+	deleteMessage: RuntimeMessageDelete;
 }
 
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
+interface SettingsFileFingerprint {
+	mtimeMs: number;
+	size: number;
+	ctimeMs: number;
+	ino: number;
+}
 
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
+interface SettingsCacheEntry {
+	fingerprint: SettingsFileFingerprint;
+	data: Record<string, unknown>;
+}
+
+const MAX_SETTINGS_CACHE_ENTRIES = 32;
+const settingsDocumentCache = new Map<string, SettingsCacheEntry>();
+
+function fingerprintsMatch(a: SettingsFileFingerprint, b: SettingsFileFingerprint): boolean {
+	if (a.mtimeMs !== b.mtimeMs || a.size !== b.size || a.ctimeMs !== b.ctimeMs) {
+		return false;
+	}
+	if ((a.ino !== 0 || b.ino !== 0) && a.ino !== b.ino) {
+		return false;
+	}
+	return true;
+}
+
+function cloneSettingValue<T>(value: T): T {
+	if (value === null || typeof value !== 'object') {
+		return value;
+	}
+	return structuredClone(value);
+}
+
+/** Clear cached settings documents (intended for tests). */
+export function clearSettingsDocumentCache(): void {
+	settingsDocumentCache.clear();
+}
+
+async function readCachedSettingsDocument(
+	settingsFile: string
+): Promise<StoreReadResult<Record<string, unknown>>> {
+	const resolvedPath = path.resolve(settingsFile);
+	let fingerprint: SettingsFileFingerprint | null = null;
+	try {
+		const stats = await fs.stat(resolvedPath);
+		fingerprint = {
+			mtimeMs: stats.mtimeMs,
+			size: stats.size,
+			ctimeMs: stats.ctimeMs,
+			ino: stats.ino,
+		};
+		const cached = settingsDocumentCache.get(resolvedPath);
+		if (cached && fingerprintsMatch(cached.fingerprint, fingerprint)) {
+			return { status: 'ok', file: settingsFile, data: cached.data };
+		}
+	} catch {
+		settingsDocumentCache.delete(resolvedPath);
+	}
+
+	const read = await readStoreDocument<Record<string, unknown>>(settingsFile);
+	if (read.status === 'ok' && fingerprint !== null) {
+		if (
+			!settingsDocumentCache.has(resolvedPath) &&
+			settingsDocumentCache.size >= MAX_SETTINGS_CACHE_ENTRIES
+		) {
+			const oldestKey = settingsDocumentCache.keys().next().value;
+			if (oldestKey !== undefined) {
+				settingsDocumentCache.delete(oldestKey);
+			}
+		}
+		settingsDocumentCache.set(resolvedPath, {
+			fingerprint,
+			data: read.data,
+		});
+	} else {
+		settingsDocumentCache.delete(resolvedPath);
+	}
+	return read;
 }
 
 export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
@@ -140,7 +213,7 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 	async function settingsDocument(
 		method: ClientMethod
 	): Promise<ClientResult<Record<string, unknown>>> {
-		const read = await readStoreDocument<Record<string, unknown>>(paths.settingsFile);
+		const read = await readCachedSettingsDocument(paths.settingsFile);
 		if (read.status === 'ok') return ok(read.data);
 		if (read.status === 'missing') return ok({});
 		return fail(method, 'failed', `The settings file could not be read: ${read.reason}`);
@@ -233,6 +306,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded('tabs.star', () => repository.starTab(agentId, tabId, starred)),
 			update: (agentId, tabId, patch) =>
 				guarded('tabs.update', () => repository.updateTab(agentId, tabId, patch)),
+			deleteMessage: (agentId, tabId, messageId) =>
+				guarded('tabs.deleteMessage', () => deps.deleteMessage(agentId, tabId, messageId)),
 			transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 				guarded('tabs.transcript', (): ClientResult<LogEntryRecord[]> => {
 					if (!repository.getAgent(agentId)) {
@@ -360,7 +435,7 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 					const values: Record<string, unknown> = {};
 					for (const key of keys) {
 						if (Object.prototype.hasOwnProperty.call(document.value, key)) {
-							values[key] = document.value[key];
+							values[key] = cloneSettingValue(document.value[key]);
 						}
 					}
 					return ok(values);
@@ -382,7 +457,7 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 					const document = await settingsDocument('settings.sshRemotes');
 					if (!document.ok) return document;
 					const remotes = document.value.sshRemotes;
-					return ok(Array.isArray(remotes) ? (remotes as SshRemoteConfig[]) : []);
+					return ok(Array.isArray(remotes) ? cloneSettingValue(remotes as SshRemoteConfig[]) : []);
 				}),
 		},
 

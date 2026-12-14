@@ -12,6 +12,7 @@
 import { useEffect, useCallback, useRef, useState } from 'react';
 import type { Theme, Shortcut } from '../../../types';
 import { useModalLayer } from '../../../hooks/ui/useModalLayer';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { getSpotlightClipPath } from '../../../utils/spotlight';
 import { TourStep } from './TourStep';
@@ -193,12 +194,7 @@ export function TourOverlay({
 	);
 
 	// Register keyboard handler
-	useEffect(() => {
-		if (isOpen) {
-			window.addEventListener('keydown', handleKeyDown);
-			return () => window.removeEventListener('keydown', handleKeyDown);
-		}
-	}, [isOpen, handleKeyDown]);
+	useEventListener('keydown', (e) => handleKeyDown(e as KeyboardEvent), { enabled: isOpen });
 
 	// Register with layer stack for proper focus management
 	useModalLayer(MODAL_PRIORITIES.TOUR, undefined, skipTour, {

@@ -8,40 +8,46 @@
 
 import { ipcMain } from 'electron';
 import { logger } from '../../utils/logger';
-import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { withIpcErrorLogging, createHandlerOpts } from '../../utils/ipcHandler';
 import type { DebugPackageDependencies } from '../../debug-package';
 import type { MaestroCliManager } from '../../maestro-cli-manager';
-import {
-	buildFeedbackConversationPrompt,
-	checkFeedbackGhAuth,
+import type {
 	composeFeedbackPromptFromText,
-	deleteFeedbackDraft,
-	deleteSubmittedIssue,
-	getFeedbackGhLoginCommand,
-	listFeedbackDrafts,
-	listSubmittedIssues,
-	refreshSubmittedIssueStates,
-	saveFeedbackDraft,
-	searchFeedbackIssues,
 	submitFeedback,
 	submitFeedbackConversation,
-	subscribeFeedbackIssue,
 } from '../../feedback';
-import { listFeedbackAccounts, rememberFeedbackAccount } from '../../feedback/accounts';
 
 const LOG_CONTEXT = '[Feedback]';
+
+type FeedbackModule = typeof import('../../feedback');
+type FeedbackAccountsModule = typeof import('../../feedback/accounts');
+
+let feedbackModulePromise: Promise<FeedbackModule> | null = null;
+function loadFeedback(): Promise<FeedbackModule> {
+	if (!feedbackModulePromise) {
+		feedbackModulePromise = import('../../feedback').catch((err) => {
+			feedbackModulePromise = null;
+			throw err;
+		});
+	}
+	return feedbackModulePromise;
+}
+
+let feedbackAccountsPromise: Promise<FeedbackAccountsModule> | null = null;
+function loadFeedbackAccounts(): Promise<FeedbackAccountsModule> {
+	if (!feedbackAccountsPromise) {
+		feedbackAccountsPromise = import('../../feedback/accounts').catch((err) => {
+			feedbackAccountsPromise = null;
+			throw err;
+		});
+	}
+	return feedbackAccountsPromise;
+}
 
 /**
  * Helper to create handler options with consistent context
  */
-const handlerOpts = (
-	operation: string,
-	extra?: Partial<CreateHandlerOptions>
-): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
-	context: LOG_CONTEXT,
-	operation,
-	...extra,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies required for feedback handler registration
@@ -66,20 +72,22 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 
 	ipcMain.handle(
 		'feedback:check-gh-auth',
-		withIpcErrorLogging(handlerOpts('check-gh-auth'), (payload?: { fresh?: boolean }) =>
-			checkFeedbackGhAuth({ fresh: payload?.fresh === true })
+		withIpcErrorLogging(handlerOpts('check-gh-auth'), async (payload?: { fresh?: boolean }) =>
+			(await loadFeedback()).checkFeedbackGhAuth({ fresh: payload?.fresh === true })
 		)
 	);
 
 	ipcMain.handle(
 		'feedback:gh-login-command',
-		withIpcErrorLogging(handlerOpts('gh-login-command'), () => getFeedbackGhLoginCommand())
+		withIpcErrorLogging(handlerOpts('gh-login-command'), async () =>
+			(await loadFeedback()).getFeedbackGhLoginCommand()
+		)
 	);
 
 	ipcMain.handle(
 		'feedback:search-issues',
-		withIpcErrorLogging(handlerOpts('search-issues'), (payload: { query: string }) =>
-			searchFeedbackIssues(payload)
+		withIpcErrorLogging(handlerOpts('search-issues'), async (payload: { query: string }) =>
+			(await loadFeedback()).searchFeedbackIssues(payload)
 		)
 	);
 
@@ -87,16 +95,22 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 		'feedback:subscribe-issue',
 		withIpcErrorLogging(
 			handlerOpts('subscribe-issue'),
-			(payload: { issueNumber: number; comment?: string }) => subscribeFeedbackIssue(payload)
+			async (payload: { issueNumber: number; comment?: string }) =>
+				(await loadFeedback()).subscribeFeedbackIssue(payload)
 		)
 	);
 
-	ipcMain.handle('feedback:submit', withIpcErrorLogging(handlerOpts('submit'), submitFeedback));
+	ipcMain.handle(
+		'feedback:submit',
+		withIpcErrorLogging(handlerOpts('submit'), async (...args: Parameters<typeof submitFeedback>) =>
+			(await loadFeedback()).submitFeedback(...args)
+		)
+	);
 
 	ipcMain.handle(
 		'feedback:get-conversation-prompt',
-		withIpcErrorLogging(handlerOpts('get-conversation-prompt'), () =>
-			buildFeedbackConversationPrompt(deps.getMaestroCliManager?.())
+		withIpcErrorLogging(handlerOpts('get-conversation-prompt'), async () =>
+			(await loadFeedback()).buildFeedbackConversationPrompt(deps.getMaestroCliManager?.())
 		)
 	);
 
@@ -104,40 +118,50 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 		'feedback:submit-conversation',
 		withIpcErrorLogging(
 			handlerOpts('submit-conversation'),
-			(payload: Parameters<typeof submitFeedbackConversation>[0]) =>
-				submitFeedbackConversation(payload, deps.debugPackageDeps)
+			async (payload: Parameters<typeof submitFeedbackConversation>[0]) =>
+				(await loadFeedback()).submitFeedbackConversation(payload, deps.debugPackageDeps)
 		)
 	);
 
 	ipcMain.handle(
 		'feedback:list-accounts',
-		withIpcErrorLogging(handlerOpts('list-accounts'), () =>
-			listFeedbackAccounts(() => deps.debugPackageDeps?.getAgentDetector() ?? null)
+		withIpcErrorLogging(handlerOpts('list-accounts'), async () =>
+			(await loadFeedbackAccounts()).listFeedbackAccounts(
+				() => deps.debugPackageDeps?.getAgentDetector() ?? null
+			)
 		)
 	);
 
 	ipcMain.handle(
 		'feedback:remember-account',
 		withIpcErrorLogging(handlerOpts('remember-account'), async (payload: { key: string | null }) =>
-			rememberFeedbackAccount(payload?.key ?? null)
+			(await loadFeedbackAccounts()).rememberFeedbackAccount(payload?.key ?? null)
 		)
 	);
 
 	ipcMain.handle(
 		'feedback:compose-prompt',
-		withIpcErrorLogging(handlerOpts('compose-prompt'), composeFeedbackPromptFromText)
+		withIpcErrorLogging(
+			handlerOpts('compose-prompt'),
+			async (...args: Parameters<typeof composeFeedbackPromptFromText>) =>
+				(await loadFeedback()).composeFeedbackPromptFromText(...args)
+		)
 	);
 
 	// Persisted, resumable feedback drafts. Listed most-recently-updated first
 	// so the renderer can treat drafts[0] as the "most recent" draft.
 	ipcMain.handle(
 		'feedback:drafts:list',
-		withIpcErrorLogging(handlerOpts('drafts-list'), () => listFeedbackDrafts())
+		withIpcErrorLogging(handlerOpts('drafts-list'), async () =>
+			(await loadFeedback()).listFeedbackDrafts()
+		)
 	);
 
 	ipcMain.handle(
 		'feedback:drafts:save',
-		withIpcErrorLogging(handlerOpts('drafts-save'), (draft: unknown) => saveFeedbackDraft(draft))
+		withIpcErrorLogging(handlerOpts('drafts-save'), async (draft: unknown) =>
+			(await loadFeedback()).saveFeedbackDraft(draft)
+		)
 	);
 
 	ipcMain.handle(
@@ -145,7 +169,9 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 		withIpcErrorLogging(
 			handlerOpts('drafts-delete'),
 			async (payload: { id?: string }): Promise<Record<string, never>> => {
-				await deleteFeedbackDraft(typeof payload?.id === 'string' ? payload.id : '');
+				await (
+					await loadFeedback()
+				).deleteFeedbackDraft(typeof payload?.id === 'string' ? payload.id : '');
 				return {};
 			}
 		)
@@ -154,7 +180,9 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 	// Submitted-issue history, most-recent-first.
 	ipcMain.handle(
 		'feedback:issues:list',
-		withIpcErrorLogging(handlerOpts('issues-list'), () => listSubmittedIssues())
+		withIpcErrorLogging(handlerOpts('issues-list'), async () =>
+			(await loadFeedback()).listSubmittedIssues()
+		)
 	);
 
 	// Delete one history record locally (does not touch GitHub).
@@ -163,7 +191,9 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 		withIpcErrorLogging(
 			handlerOpts('issues-delete'),
 			async (payload: { number?: number }): Promise<Record<string, never>> => {
-				await deleteSubmittedIssue(typeof payload?.number === 'number' ? payload.number : NaN);
+				await (
+					await loadFeedback()
+				).deleteSubmittedIssue(typeof payload?.number === 'number' ? payload.number : NaN);
 				return {};
 			}
 		)
@@ -171,6 +201,8 @@ export function registerFeedbackHandlers(deps: FeedbackHandlerDependencies): voi
 
 	ipcMain.handle(
 		'feedback:issues:refresh-states',
-		withIpcErrorLogging(handlerOpts('issues-refresh-states'), () => refreshSubmittedIssueStates())
+		withIpcErrorLogging(handlerOpts('issues-refresh-states'), async () =>
+			(await loadFeedback()).refreshSubmittedIssueStates()
+		)
 	);
 }

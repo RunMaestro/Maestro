@@ -83,10 +83,10 @@ describe('useWindowSettingsSync', () => {
 		expect(document.documentElement.style.fontSize).toBe('18px');
 	});
 
-	it('reloads settings when another window or the CLI changes them', async () => {
-		let notify: (() => void) | undefined;
+	it('reloads settings when another window or the CLI changes them without a key payload', async () => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
 		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
-			(handler: () => void) => {
+			(handler: (change?: { key: string; value: unknown }) => void) => {
 				notify = handler;
 				return () => {};
 			}
@@ -100,5 +100,94 @@ describe('useWindowSettingsSync', () => {
 		act(() => notify?.());
 
 		await waitFor(() => expect(document.documentElement.style.fontSize).toBe('20px'));
+	});
+
+	it('applies a single changed key in O(1) without calling settings:getAll when payload is provided', async () => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
+			(handler: (change?: { key: string; value: unknown }) => void) => {
+				notify = handler;
+				return () => {};
+			}
+		);
+
+		renderHook(() => useWindowSettingsSync());
+		await waitFor(() => expect(document.documentElement.style.fontSize).toBe('16px'));
+		vi.mocked(window.maestro.settings.getAll).mockClear();
+
+		act(() => notify?.({ key: 'fontSize', value: 22 }));
+
+		expect(useSettingsStore.getState().fontSize).toBe(22);
+		expect(document.documentElement.style.fontSize).toBe('22px');
+		expect(window.maestro.settings.getAll).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['maxOutputLines', null],
+		['pianolaAutoFixEnabled', true],
+		['pianolaAutoWatchNewAgents', true],
+	])('routes %s through loadAllSettings instead of raw setState fast path', async (key, value) => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
+			(handler: (change?: { key: string; value: unknown }) => void) => {
+				notify = handler;
+				return () => {};
+			}
+		);
+
+		renderHook(() => useWindowSettingsSync());
+		await waitFor(() => expect(useSettingsStore.getState().settingsLoaded).toBe(true));
+		vi.mocked(window.maestro.settings.getAll).mockClear();
+		vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+			fontFamily: SANS,
+			fontSize: 16,
+			[key]: value,
+		});
+
+		act(() => notify?.({ key, value }));
+
+		await waitFor(() => expect(window.maestro.settings.getAll).toHaveBeenCalledTimes(1));
+		if (key === 'maxOutputLines') {
+			expect(useSettingsStore.getState().maxOutputLines).toBe(Infinity);
+		}
+	});
+
+	it('queues deltas arriving before initial hydration and applies them in arrival order after load', async () => {
+		let notify: ((change?: { key: string; value: unknown }) => void) | undefined;
+		vi.mocked(window.maestro.settings.onExternalChange).mockImplementation(
+			(handler: (change?: { key: string; value: unknown }) => void) => {
+				notify = handler;
+				return () => {};
+			}
+		);
+		let resolveGetAll!: (val: Record<string, unknown>) => void;
+		vi.mocked(window.maestro.settings.getAll).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					resolveGetAll = resolve;
+				})
+		);
+
+		renderHook(() => useWindowSettingsSync());
+		expect(useSettingsStore.getState().settingsLoaded).toBe(false);
+
+		// Deltas arrive while initial settings:getAll is still in flight
+		act(() => {
+			notify?.({ key: 'fontSize', value: 20 });
+			notify?.({ key: 'fontSize', value: 24 });
+		});
+		// Must not apply fast path before initial hydration completes
+		expect(useSettingsStore.getState().fontSize).toBe(14);
+
+		// Complete initial hydration with older snapshot (fontSize: 16)
+		await act(async () => {
+			resolveGetAll({ fontFamily: SANS, fontSize: 16 });
+			await Promise.resolve();
+		});
+
+		await waitFor(() => expect(useSettingsStore.getState().settingsLoaded).toBe(true));
+		expect(useSettingsStore.getState().fontSize).toBe(24);
+		expect(document.documentElement.style.fontSize).toBe('24px');
+		expect(window.maestro.settings.getAll).toHaveBeenCalledTimes(1);
 	});
 });

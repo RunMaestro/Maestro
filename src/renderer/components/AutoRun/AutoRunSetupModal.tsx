@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { withBridgeReadRecovery } from '../../../shared/bridgeError';
 import { Folder, FileText, Play, CheckSquare } from 'lucide-react';
 import type { Theme } from '../../types';
 import { Modal, ModalFooter, FormInput } from '../ui';
@@ -44,7 +45,15 @@ export function AutoRunSetupModal({
 	// remote's shell expands it (this machine's home is the wrong one there).
 	useEffect(() => {
 		if (sshRemoteId !== undefined) return;
-		window.maestro.fs.homeDir().then(setHomeDir);
+		const controller = new AbortController();
+		void withBridgeReadRecovery(() => window.maestro.fs.homeDir(), { signal: controller.signal })
+			.then((dir) => {
+				if (!controller.signal.aborted) setHomeDir(dir);
+			})
+			.catch(() => {
+				// Best-effort tilde expansion; ignore if unavailable.
+			});
+		return () => controller.abort();
 	}, [sshRemoteId]);
 
 	// Expand tilde in path

@@ -1,0 +1,307 @@
+/* ---- About Maestro, dressed as the runmaestro.ai house --------------------
+ * The stage pieces here (the velvet bar, the hall, the ticket, the two
+ * buttons) keep their own colours in every theme, with fixed text on them;
+ * the card body between them follows the theme. Colours match
+ * utils/theatrePalette.ts. The ticket is the site's `.v3-ticket`, untilted.
+ */
+
+/* Letterspaced mono, the house's small caps. */
+.about-mono {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	text-transform: uppercase;
+	letter-spacing: 0.28em;
+}
+
+/* ---- The velvet bar ---------------------------------------------------- */
+.about-bar {
+	position: relative;
+	height: 38px;
+	flex-shrink: 0;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 10px;
+	background: linear-gradient(#5b2d91, #42206e);
+	border-bottom: 1px solid #d4a017;
+	color: #f3e4c2;
+}
+
+.about-bar-title {
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	margin: 0;
+	font-size: 10.5px;
+	font-weight: 600;
+	white-space: nowrap;
+	pointer-events: none;
+}
+
+/* ---- The hero: the hall, the velvet legs, the marquee ------------------ */
+/* Tall enough for the crest, the board (its padding clears the bulb ring) and
+   the version plate under it. A phone gets a shorter hall, and a smaller sign
+   from the container rule below. */
+.about-hero {
+	position: relative;
+	height: clamp(196px, 46vw, 220px);
+	overflow: hidden;
+	container-type: inline-size;
+	background: #0c0616 url('../../assets/theatre/hall.webp') 50% 42% / cover no-repeat;
+}
+
+.about-hero::before {
+	content: '';
+	position: absolute;
+	inset: 0;
+	background: radial-gradient(
+		ellipse 60% 90% at 50% 55%,
+		rgba(12, 6, 22, 0.35),
+		rgba(12, 6, 22, 0.82)
+	);
+}
+
+.about-hero-leg {
+	position: absolute;
+	top: -6px;
+	bottom: 0;
+	width: 104px;
+	background: url('../../assets/theatre/leg.webp') 50% 100% / 170px auto no-repeat;
+	filter: drop-shadow(0 0 14px #000);
+	pointer-events: none;
+}
+
+.about-hero-leg--left {
+	left: -26px;
+}
+
+.about-hero-leg--right {
+	right: -26px;
+	transform: scaleX(-1);
+}
+
+.about-hero-sign {
+	position: absolute;
+	left: 50%;
+	top: 8px;
+	transform: translateX(-50%);
+	font-size: 16px;
+}
+
+.about-hero-plate {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 10px;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	align-items: baseline;
+	gap: 0 0.7em;
+	padding: 0 92px;
+	font-size: 9.5px;
+	color: #f3e4c2;
+	text-shadow:
+		0 1px 4px #000,
+		0 0 8px #000;
+}
+
+/* The version and commit: read and copied as written, so no case change. */
+.about-hero-version {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	font-size: 11px;
+	letter-spacing: 0.06em;
+	user-select: text;
+	cursor: text;
+}
+
+/* A narrow card (a phone, a small window): a smaller sign, shorter legs, and
+   the version under the tag line. */
+@container (max-width: 520px) {
+	.about-hero-sign {
+		font-size: 12px;
+		top: 6px;
+	}
+	.about-hero-leg {
+		width: 70px;
+		background-size: auto 100%;
+	}
+	.about-hero-leg--left {
+		left: -24px;
+	}
+	.about-hero-leg--right {
+		right: -24px;
+	}
+	.about-hero-plate {
+		flex-direction: column;
+		align-items: center;
+		padding: 0 40px;
+		bottom: 8px;
+		font-size: 8.5px;
+	}
+	.about-hero-plate-dot {
+		display: none;
+	}
+}
+
+/* ---- The ticket -------------------------------------------------------- */
+.about-ticket {
+	--stub: 132px;
+	display: flex;
+	color: #2a1440;
+	border-radius: 10px;
+	/* Card stock with a notch punched top and bottom at the perforation. */
+	background:
+		radial-gradient(circle at var(--stub) 0, transparent 8px, #f3e4c2 8.5px) top / 100% 51%
+			no-repeat,
+		radial-gradient(circle at var(--stub) 100%, transparent 8px, #f3e4c2 8.5px) bottom / 100% 51%
+			no-repeat;
+	filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.5));
+}
+
+.about-ticket-stub {
+	width: var(--stub);
+	flex-shrink: 0;
+	margin: 10px 0;
+	padding: 0 8px;
+	border-right: 2px dashed rgba(42, 20, 64, 0.35);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	text-align: center;
+}
+
+.about-ticket-admit {
+	font-size: 8.5px;
+	font-weight: 600;
+}
+
+.about-ticket-since {
+	font-size: 10.5px;
+	font-style: italic;
+	opacity: 0.75;
+}
+
+.about-ticket-date {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	font-size: 15px;
+	font-weight: 700;
+}
+
+/* No first-use date: the house name and three stars, so the stub still reads
+   as a printed ticket. */
+.about-ticket-house {
+	font-family: 'Maestro Marquee', Georgia, serif;
+	font-size: 19px;
+	letter-spacing: 0.04em;
+	color: #6b3fa0;
+}
+
+.about-ticket-stars {
+	font-size: 9px;
+	letter-spacing: 0.5em;
+	color: #8a6516;
+}
+
+.about-ticket-body {
+	flex: 1;
+	min-width: 0;
+	margin: 7px;
+	padding: 8px 14px;
+	outline: 1px dashed rgba(42, 20, 64, 0.22);
+	outline-offset: -3px;
+	border-radius: 6px;
+}
+
+.about-ticket-heading {
+	font-size: 9px;
+	font-weight: 600;
+	color: #6b3fa0;
+}
+
+.about-ticket-grid {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 3px 26px;
+	margin-top: 6px;
+	font-size: 12px;
+}
+
+.about-ticket-grid > div,
+.about-ticket-total {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 8px;
+}
+
+.about-ticket-value {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	font-weight: 700;
+}
+
+.about-ticket-total {
+	margin-top: 6px;
+	padding-top: 5px;
+	border-top: 1px solid rgba(42, 20, 64, 0.2);
+	font-size: 12px;
+}
+
+.about-ticket-cost {
+	font-family: var(--maestro-font-mono, 'JetBrains Mono', ui-monospace, monospace);
+	font-size: 20px;
+	font-weight: 700;
+	color: #8a2f12;
+}
+
+.about-ticket-note {
+	font-size: 11px;
+	font-weight: 400;
+	color: #6b3fa0;
+}
+
+/* ---- The two buttons --------------------------------------------------- */
+.about-btn {
+	height: 38px;
+	border-radius: 7px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	gap: 8px;
+	font-size: 14px;
+	font-weight: 700;
+	transition:
+		filter 0.15s ease-out,
+		transform 0.15s ease-out;
+}
+
+.about-btn:hover {
+	filter: brightness(1.12);
+}
+
+.about-btn:active {
+	transform: translateY(1px);
+}
+
+.about-btn:focus-visible {
+	outline: 2px solid #f4c430;
+	outline-offset: 2px;
+}
+
+.about-btn--velvet {
+	background: #4b2380;
+	border: 1px solid #7a4fb8;
+	color: #ffffff;
+}
+
+.about-btn--gold {
+	background: linear-gradient(#f0c057, #dca23a);
+	border: 1px solid #b8862a;
+	color: #23103a;
+}
+
+/* ---- The footer -------------------------------------------------------- */
+.about-footer {
+	font-size: 9.5px;
+}

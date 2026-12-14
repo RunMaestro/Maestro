@@ -41,6 +41,7 @@
 
 import * as path from 'path';
 
+import { resolveAutoResumePolicy, type AutoResumePolicy } from '../../autorunAutoResume';
 import { describeUnresolvedHaltMarker } from '../../autorunMarkers';
 import { formatSteeringNotesBlock, joinAutoRunPromptBlocks } from '../../autorunSteering';
 import type { AutoRunBroadcastState } from '../../autoRunBroadcast';
@@ -77,14 +78,8 @@ import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import { runPlaybook } from '../autorun/run-playbook';
 import { buildTaskSelectionBlock } from '../autorun/task-selection';
 import type { EventBus } from '../client/event-bus';
-import type {
-	AutoRunApi,
-	AutoRunOutcome,
-	ClientError,
-	ClientErrorCode,
-	ClientMethod,
-	ClientResult,
-} from '../client/types';
+import { errorText } from '../../serializeError';
+import type { AutoRunApi, AutoRunOutcome, ClientMethod, ClientResult } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import { createPromptLoaderFor } from '../prompts/load';
@@ -103,6 +98,7 @@ import type { DataDirVerdict } from './data-dir-lock';
 import { commitAll, isGitRepository, readGitBranch } from './git';
 import { createLocalDocuments } from './local-documents';
 import type { ProcessRegistry } from './processes';
+import { fail, ok } from './result';
 import type { RuntimeTurnDeps, RuntimeTurnOptions } from './turns';
 
 const LOG_CONTEXT = '[RuntimeAutoRun]';
@@ -163,21 +159,6 @@ interface RunHandle {
 	documents: string[];
 	folder: string;
 	done: Promise<void>;
-}
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 function noLoader(): never {
@@ -625,8 +606,11 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 		})();
 	}
 
-	function newController(): RunController {
-		return createRunController({ clock: { now }, autoResume: DESKTOP_AUTORUN_POLICY.autoResume });
+	/** `autoResume` is the run's own policy when its launch set one (the Auto Run panel's fields). */
+	function newController(
+		autoResume: AutoResumePolicy | null = DESKTOP_AUTORUN_POLICY.autoResume
+	): RunController {
+		return createRunController({ clock: { now }, autoResume });
 	}
 
 	/** The checks every launch shares, before anything starts (AE16). */
@@ -715,6 +699,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			maxLoops: input.maxLoops ?? null,
 			// Empty means the default Auto Run prompt, which the engine loads.
 			prompt: input.prompt ?? '',
+			...(input.taskSelectionMode ? { taskSelectionMode: input.taskSelectionMode } : {}),
 		};
 
 		const scan = await preflightPlaybook(playbook, folder, documents);
@@ -737,7 +722,7 @@ export function createRuntimeAutoRun(options: RuntimeAutoRunOptions): RuntimeAut
 			);
 		}
 
-		const controller = newController();
+		const controller = newController(resolveAutoResumePolicy(input));
 		const abort = new AbortController();
 		startRun(
 			{

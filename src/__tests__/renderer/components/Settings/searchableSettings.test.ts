@@ -285,6 +285,7 @@ describe('searchableSettings', () => {
 				'encore-throughput-gauge',
 				'encore-dataview',
 				'encore-federation',
+				'encore-studio',
 				'encore-plugins',
 			]);
 			for (const entry of tiles) expect(tileIds.has(entry.id), entry.id).toBe(false);
@@ -395,6 +396,8 @@ describe('searchableSettings', () => {
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
 			['typo', 'general-spell-check'],
+			['applause', 'general-applause'],
+			['standing ovation', 'general-applause'],
 			['user journey', 'general-user-journey'],
 			['record the files', 'general-user-journey'],
 			// Theme tab
@@ -445,6 +448,8 @@ describe('searchableSettings', () => {
 			['speed reading', 'display-bionify-reading-mode'],
 			['alt menu bar', 'display-window-chrome'],
 			['custom title bar', 'display-window-chrome'],
+			['curtain up at launch', 'display-curtains'],
+			['intermission', 'display-curtains'],
 			['compaction', 'display-context-warnings'],
 			['mindmap', 'display-document-graph'],
 			['backlinks', 'display-document-graph'],

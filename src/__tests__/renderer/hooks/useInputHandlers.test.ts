@@ -5,7 +5,6 @@
  * - Hook initialization and return shape
  * - Input state management (AI vs terminal mode)
  * - Staged images (get/set)
- * - (thinkingSessions removed - replaced by thinkingItems in App.tsx)
  * - Completion suggestions (tab completion, @ mention)
  * - Tab switching effect (AI input persistence)
  * - Session switching effect (terminal input persistence)
@@ -20,12 +19,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
-import type { Session, BatchRunState } from '../../../renderer/types';
-import {
-	AGENT_MODES,
-	agentModeFields,
-	createMockSession as baseCreateMockSession,
-} from '../../helpers/mockSession';
+import type { Session } from '../../../renderer/types';
+import { AGENT_MODES, agentModeFields, createMockSessionWithTab } from '../../helpers/mockSession';
 import { resetStores } from '../../helpers/resetStores';
 import { makeGrokCommandObservation } from '../../fixtures/grok-command-observation';
 import type { GrokCommandDiscoveryResult } from '../../../main/agents/grok-skills';
@@ -35,39 +30,23 @@ import {
 } from '../../../renderer/slashCommands';
 import { useInputKeyDown } from '../../../renderer/hooks/input/useInputKeyDown';
 import { tokenizeMentions } from '../../../shared/mentionPatterns';
+import {
+	createDefaultBatchState,
+	createImageBlob,
+	createImagePasteEvent,
+	createMockDropEvent,
+	createMockInputContext,
+	createMockPasteEvent,
+	installMockFileReader,
+	resetMockInputContext,
+	withMockFileReader,
+} from './helpers/inputHookTestHelpers';
 
 // ============================================================================
 // Mock InputContext
 // ============================================================================
 
-const mockInputContext = {
-	slashCommandOpen: false,
-	setSlashCommandOpen: vi.fn(),
-	selectedSlashCommandIndex: 0,
-	setSelectedSlashCommandIndex: vi.fn(),
-	tabCompletionOpen: false,
-	setTabCompletionOpen: vi.fn(),
-	selectedTabCompletionIndex: 0,
-	setSelectedTabCompletionIndex: vi.fn(),
-	tabCompletionFilter: 'all' as const,
-	setTabCompletionFilter: vi.fn(),
-	atMentionOpen: false,
-	setAtMentionOpen: vi.fn(),
-	atMentionFilter: '',
-	setAtMentionFilter: vi.fn(),
-	atMentionStartIndex: -1,
-	setAtMentionStartIndex: vi.fn(),
-	selectedAtMentionIndex: 0,
-	setSelectedAtMentionIndex: vi.fn(),
-	atMentionCategory: 'all' as const,
-	setAtMentionCategory: vi.fn(),
-	commandHistoryOpen: false,
-	setCommandHistoryOpen: vi.fn(),
-	commandHistoryFilter: '',
-	setCommandHistoryFilter: vi.fn(),
-	commandHistorySelectedIndex: 0,
-	setCommandHistorySelectedIndex: vi.fn(),
-};
+const mockInputContext = createMockInputContext();
 
 vi.mock('../../../renderer/contexts/InputContext', () => ({
 	useInputContext: () => mockInputContext,
@@ -146,8 +125,6 @@ import {
 	clearCapabilitiesCache,
 	DEFAULT_CAPABILITIES,
 } from '../../../renderer/hooks/agent/useAgentCapabilities';
-
-const mockNotifyCenterFlash = vi.mocked(notifyCenterFlash);
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
@@ -156,56 +133,86 @@ import { useFileExplorerStore } from '../../../renderer/stores/fileExplorerStore
 import { clearLiveDraft, getLiveDraft, setLiveDraft } from '../../../renderer/utils/liveDraftStore';
 import { hasDraft } from '../../../renderer/utils/tabHelpers';
 
+const mockNotifyCenterFlash = vi.mocked(notifyCenterFlash);
+
 // ============================================================================
 // Helpers
 // ============================================================================
 
-function createDefaultBatchState(overrides: Partial<BatchRunState> = {}): BatchRunState {
+function makeAiTab(id: string, overrides: Record<string, unknown> = {}) {
 	return {
-		isRunning: false,
-		isStopping: false,
-		documents: [],
-		lockedDocuments: [],
-		currentDocumentIndex: 0,
-		currentDocTasksTotal: 0,
-		currentDocTasksCompleted: 0,
-		totalTasksAcrossAllDocs: 0,
-		completedTasksAcrossAllDocs: 0,
-		loopEnabled: false,
-		loopIteration: 0,
-		folderPath: '',
-		worktreeActive: false,
-		totalTasks: 0,
-		completedTasks: 0,
-		currentTaskIndex: 0,
-		startTime: null,
-		currentTask: null,
-		sessionIds: [],
+		id,
+		name: id === 'tab-1' ? 'Tab 1' : id === 'tab-2' ? 'Tab 2' : id,
+		inputValue: '',
+		data: [],
+		stagedImages: [],
 		...overrides,
-	};
+	} as any;
 }
 
-// Thin wrapper: pre-populates an AI tab so input handlers have a tab to
-// target.
+// Thin wrapper: pre-populates an AI tab so input handlers have a tab to target.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		name: 'Test Agent',
-		cwd: '/test',
-		fullPath: '/test',
-		projectRoot: '/test',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				name: 'Tab 1',
-				inputValue: '',
-				data: [],
-				stagedImages: [],
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		terminalDraftInput: '',
-		...overrides,
+	return createMockSessionWithTab(
+		{
+			name: 'Test Agent',
+			cwd: '/test',
+			fullPath: '/test',
+			projectRoot: '/test',
+			terminalDraftInput: '',
+			...overrides,
+		},
+		{ name: 'Tab 1', data: [] } as any
+	);
+}
+
+function setSingleSession(overrides: Partial<Session> = {}) {
+	const session = createMockSession(overrides);
+	useSessionStore.setState({
+		sessions: [session],
+		activeSessionId: session.id,
+	} as any);
+	return session;
+}
+
+function getTab(tabId = 'tab-1') {
+	return useSessionStore.getState().sessions[0].aiTabs.find((t: any) => t.id === tabId) as any;
+}
+
+function seedGroupChat(
+	chatOverrides: Record<string, unknown> = {},
+	storeOverrides: Record<string, unknown> = {}
+) {
+	const initialChat = {
+		id: 'group-1',
+		name: 'g',
+		draftMessage: '',
+		participants: [],
+		messages: [],
+		...chatOverrides,
+	};
+	const setGroupChats = vi.fn((updater: any) => {
+		const next =
+			typeof updater === 'function' ? updater(useGroupChatStore.getState().groupChats) : updater;
+		useGroupChatStore.setState({ groupChats: next } as any);
 	});
+	const mockSetGroupChatStagedImages = vi.fn();
+	useGroupChatStore.setState({
+		activeGroupChatId: 'group-1',
+		groupChats: [initialChat as any],
+		setGroupChats,
+		setGroupChatStagedImages: mockSetGroupChatStagedImages,
+		...storeOverrides,
+	} as any);
+	return { initialChat, setGroupChats, mockSetGroupChatStagedImages };
+}
+
+function seedNonImageModeratorRoom(chatOverrides: Record<string, unknown> = {}) {
+	clearCapabilitiesCache();
+	setCapabilitiesCache('terminal', {
+		...DEFAULT_CAPABILITIES,
+		supportsImageInput: false,
+	});
+	return seedGroupChat({ moderatorAgentId: 'terminal', ...chatOverrides });
 }
 
 function createMockDeps(overrides: Partial<UseInputHandlersDeps> = {}): UseInputHandlersDeps {
@@ -232,10 +239,6 @@ function createMockDeps(overrides: Partial<UseInputHandlersDeps> = {}): UseInput
 	};
 }
 
-// ============================================================================
-// Setup / Teardown
-// ============================================================================
-
 // Faithful drop-in for the old `inputVal()`: the live draft now
 // lives in useComposerInputStore, read by the active session's mode - exactly
 // what the hook's (removed) `inputValue` used to derive.
@@ -246,32 +249,19 @@ const inputVal = (): string => {
 	return mode === 'terminal' ? composer.terminalValue : composer.aiValue;
 };
 
+// ============================================================================
+// Setup / Teardown
+// ============================================================================
+
 beforeEach(() => {
 	vi.clearAllMocks();
 	vi.useFakeTimers();
 	useComposerInputStore.setState({ aiValue: '', terminalValue: '', aiCommandMode: 'off' });
 	clearLiveDraft('tab-1');
 	clearLiveDraft('tab-2');
+	resetMockInputContext(mockInputContext);
 
-	// Reset InputContext mock
-	Object.assign(mockInputContext, {
-		slashCommandOpen: false,
-		tabCompletionOpen: false,
-		selectedTabCompletionIndex: 0,
-		tabCompletionFilter: 'all',
-		atMentionOpen: false,
-		atMentionFilter: '',
-		selectedAtMentionIndex: 0,
-		atMentionCategory: 'all',
-		commandHistoryOpen: false,
-	});
-
-	// Reset stores
-	const session = createMockSession();
-	useSessionStore.setState({
-		sessions: [session],
-		activeSessionId: 'session-1',
-	} as any);
+	setSingleSession();
 
 	useSettingsStore.setState({
 		conductorProfile: 'default',
@@ -314,24 +304,25 @@ describe('useInputHandlers', () => {
 		it('returns all expected properties', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			// inputValue / deferredInputValue intentionally removed: the live draft
-			// now lives in useComposerInputStore (read by InputArea), not on the
-			// hook return. setInputValue still dispatches writes into that store.
-			expect(result.current).toHaveProperty('setInputValue');
-			expect(result.current).toHaveProperty('stagedImages');
-			expect(result.current).toHaveProperty('setStagedImages');
-			expect(result.current).toHaveProperty('processInput');
-			expect(result.current).toHaveProperty('processInputRef');
-			expect(result.current).toHaveProperty('handleInputKeyDown');
-			expect(result.current).toHaveProperty('handleMainPanelInputFocus');
-			expect(result.current).toHaveProperty('handleMainPanelInputBlur');
-			expect(result.current).toHaveProperty('handleReplayMessage');
-			expect(result.current).toHaveProperty('handlePaste');
-			expect(result.current).toHaveProperty('handleDrop');
-			expect(result.current).toHaveProperty('tabCompletionSuggestions');
-			expect(result.current).toHaveProperty('atMentionItems');
-			expect(result.current).toHaveProperty('atMentionCounts');
-			expect(result.current).toHaveProperty('syncFileTreeToTabCompletion');
+			for (const prop of [
+				'setInputValue',
+				'stagedImages',
+				'setStagedImages',
+				'processInput',
+				'processInputRef',
+				'handleInputKeyDown',
+				'handleMainPanelInputFocus',
+				'handleMainPanelInputBlur',
+				'handleReplayMessage',
+				'handlePaste',
+				'handleDrop',
+				'tabCompletionSuggestions',
+				'atMentionItems',
+				'atMentionCounts',
+				'syncFileTreeToTabCompletion',
+			]) {
+				expect(result.current).toHaveProperty(prop);
+			}
 		});
 
 		it('initializes with empty input value in AI mode', () => {
@@ -340,23 +331,7 @@ describe('useInputHandlers', () => {
 		});
 
 		it('hydrates AI input from the active tab on first mount', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: 'restored AI draft',
-								data: [],
-								stagedImages: [],
-							} as any,
-						],
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ aiTabs: [makeAiTab('tab-1', { inputValue: 'restored AI draft' })] });
 			renderHook(() => useInputHandlers(createMockDeps()));
 
 			expect(useComposerInputStore.getState().aiValue).toBe('restored AI draft');
@@ -364,16 +339,7 @@ describe('useInputHandlers', () => {
 		});
 
 		it('hydrates terminal input from the active session on first mount', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						inputMode: 'terminal',
-						terminalDraftInput: 'npm run test',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ inputMode: 'terminal', terminalDraftInput: 'npm run test' });
 			renderHook(() => useInputHandlers(createMockDeps()));
 
 			expect(useComposerInputStore.getState().terminalValue).toBe('npm run test');
@@ -396,87 +362,49 @@ describe('useInputHandlers', () => {
 	// ========================================================================
 
 	describe('input state', () => {
-		it('setInputValue updates AI input in AI mode', () => {
+		it.each([
+			['AI', 'ai', 'hello AI'],
+			['terminal', 'terminal', 'ls -la'],
+		] as const)('setInputValue updates %s input in %s mode', (_label, inputMode, value) => {
+			setSingleSession({ inputMode });
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.setInputValue('hello AI');
-			});
-
-			expect(inputVal()).toBe('hello AI');
-		});
-
-		it('setInputValue updates terminal input in terminal mode', () => {
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
-
-			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
-
-			act(() => {
-				result.current.setInputValue('ls -la');
-			});
-
-			expect(inputVal()).toBe('ls -la');
+			act(() => result.current.setInputValue(value));
+			expect(inputVal()).toBe(value);
 		});
 
 		it('setInputValue accepts function updater', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.setInputValue('hello');
-			});
-			act(() => {
-				result.current.setInputValue((prev) => prev + ' world');
-			});
-
+			act(() => result.current.setInputValue('hello'));
+			act(() => result.current.setInputValue((prev) => prev + ' world'));
 			expect(inputVal()).toBe('hello world');
 		});
 
-		it('updates AI composer store without re-rendering the hook when completion is closed', () => {
-			let renderCount = 0;
-			const { result } = renderHook(() => {
-				renderCount += 1;
-				return useInputHandlers(createMockDeps());
-			});
-			const initialRenderCount = renderCount;
+		it.each([
+			['AI', 'ai', 'aiValue', 'live AI draft'],
+			['terminal', 'terminal', 'terminalValue', 'git status'],
+		] as const)(
+			'updates %s composer store without re-rendering the hook when completion is closed',
+			(_label, inputMode, storeField, value) => {
+				setSingleSession({ inputMode });
+				let renderCount = 0;
+				const { result } = renderHook(() => {
+					renderCount += 1;
+					return useInputHandlers(createMockDeps());
+				});
+				const initialRenderCount = renderCount;
 
-			act(() => {
-				result.current.setInputValue('live AI draft');
-			});
+				act(() => result.current.setInputValue(value));
 
-			expect(useComposerInputStore.getState().aiValue).toBe('live AI draft');
-			expect(renderCount).toBe(initialRenderCount);
-		});
-
-		it('updates terminal composer store without re-rendering the hook when tab completion is closed', () => {
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
-
-			let renderCount = 0;
-			const { result } = renderHook(() => {
-				renderCount += 1;
-				return useInputHandlers(createMockDeps());
-			});
-			const initialRenderCount = renderCount;
-
-			act(() => {
-				result.current.setInputValue('git status');
-			});
-
-			expect(useComposerInputStore.getState().terminalValue).toBe('git status');
-			expect(renderCount).toBe(initialRenderCount);
-		});
+				expect(useComposerInputStore.getState()[storeField]).toBe(value);
+				expect(renderCount).toBe(initialRenderCount);
+			}
+		);
 
 		it('re-renders the hook for live terminal suggestions while tab completion is open', () => {
 			mockInputContext.tabCompletionOpen = true;
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
+			setSingleSession({ inputMode: 'terminal' });
 			mockGetTabCompletionSuggestions.mockReturnValue([
 				{ type: 'history', value: 'git status', display: 'git status' },
 			]);
@@ -489,13 +417,9 @@ describe('useInputHandlers', () => {
 			const initialRenderCount = renderCount;
 			mockGetTabCompletionSuggestions.mockClear();
 
-			act(() => {
-				result.current.setInputValue('git status');
-			});
+			act(() => result.current.setInputValue('git status'));
 
 			expect(renderCount).toBeGreaterThan(initialRenderCount);
-			// Terminal mode: commandMode=false, so completion resolves against
-			// shellCwd and the shell history rather than the agent's cwd.
 			expect(mockGetTabCompletionSuggestions).toHaveBeenCalledWith('git status', 'all', false);
 		});
 	});
@@ -506,33 +430,15 @@ describe('useInputHandlers', () => {
 
 	describe('staged images', () => {
 		it('returns staged images from active tab', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: '',
-								data: [],
-								stagedImages: ['img1.png', 'img2.png'],
-							} as any,
-						],
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({
+				aiTabs: [makeAiTab('tab-1', { stagedImages: ['img1.png', 'img2.png'] })],
+			});
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(result.current.stagedImages).toEqual(['img1.png', 'img2.png']);
 		});
 
 		it('returns empty array in terminal mode', () => {
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ inputMode: 'terminal' });
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(result.current.stagedImages).toEqual([]);
 		});
@@ -540,42 +446,16 @@ describe('useInputHandlers', () => {
 		it('setStagedImages updates staged images on active tab', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.setStagedImages(['new-image.png']);
-			});
-
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages).toEqual(['new-image.png']);
+			act(() => result.current.setStagedImages(['new-image.png']));
+			expect(getTab()?.stagedImages).toEqual(['new-image.png']);
 		});
 
 		it('setStagedImages accepts function updater', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: '',
-								data: [],
-								stagedImages: ['existing.png'],
-							} as any,
-						],
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ aiTabs: [makeAiTab('tab-1', { stagedImages: ['existing.png'] })] });
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.setStagedImages((prev) => [...prev, 'added.png']);
-			});
-
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages).toEqual(['existing.png', 'added.png']);
+			act(() => result.current.setStagedImages((prev) => [...prev, 'added.png']));
+			expect(getTab()?.stagedImages).toEqual(['existing.png', 'added.png']);
 		});
 	});
 
@@ -585,205 +465,70 @@ describe('useInputHandlers', () => {
 
 	describe('tab switching effect', () => {
 		it('loads new tab input value when switching tabs', () => {
-			// Start on tab-1, then switch to tab-2
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: 'tab1 text',
-								data: [],
-								stagedImages: [],
-							} as any,
-							{
-								id: 'tab-2',
-								name: 'Tab 2',
-								inputValue: 'tab2 text',
-								data: [],
-								stagedImages: [],
-							} as any,
-						],
-						activeTabId: 'tab-1',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
+			const tabs = [
+				makeAiTab('tab-1', { inputValue: 'tab1 text' }),
+				makeAiTab('tab-2', { inputValue: 'tab2 text' }),
+			];
+			setSingleSession({ aiTabs: tabs, activeTabId: 'tab-1' });
 
-			const { result, rerender } = renderHook(() => useInputHandlers(createMockDeps()));
-
+			const { rerender } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(inputVal()).toBe('tab1 text');
 
-			// Switch to tab-2 - this triggers the effect
-			act(() => {
-				useSessionStore.setState({
-					sessions: [
-						createMockSession({
-							aiTabs: [
-								{
-									id: 'tab-1',
-									name: 'Tab 1',
-									inputValue: 'tab1 text',
-									data: [],
-									stagedImages: [],
-								} as any,
-								{
-									id: 'tab-2',
-									name: 'Tab 2',
-									inputValue: 'tab2 text',
-									data: [],
-									stagedImages: [],
-								} as any,
-							],
-							activeTabId: 'tab-2',
-						}),
-					],
-					activeSessionId: 'session-1',
-				} as any);
-			});
-
+			act(() => setSingleSession({ aiTabs: tabs, activeTabId: 'tab-2' }));
 			rerender();
 			expect(inputVal()).toBe('tab2 text');
 		});
 
 		it('mirrors the active tab draft on tab switch when the text value is unchanged', () => {
 			const sharedDraft = 'same persisted draft';
+			const tabs = [
+				makeAiTab('tab-1', { inputValue: sharedDraft }),
+				makeAiTab('tab-2', { inputValue: sharedDraft }),
+			];
 			setLiveDraft('tab-2', '');
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: sharedDraft,
-								data: [],
-								stagedImages: [],
-							} as any,
-							{
-								id: 'tab-2',
-								name: 'Tab 2',
-								inputValue: sharedDraft,
-								data: [],
-								stagedImages: [],
-							} as any,
-						],
-						activeTabId: 'tab-1',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
+			setSingleSession({ aiTabs: tabs, activeTabId: 'tab-1' });
 
 			const { rerender } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(useComposerInputStore.getState().aiValue).toBe(sharedDraft);
 
-			act(() => {
-				useSessionStore.setState({
-					sessions: [
-						createMockSession({
-							aiTabs: [
-								{
-									id: 'tab-1',
-									name: 'Tab 1',
-									inputValue: sharedDraft,
-									data: [],
-									stagedImages: [],
-								} as any,
-								{
-									id: 'tab-2',
-									name: 'Tab 2',
-									inputValue: sharedDraft,
-									data: [],
-									stagedImages: [],
-								} as any,
-							],
-							activeTabId: 'tab-2',
-						}),
-					],
-					activeSessionId: 'session-1',
-				} as any);
-			});
-
+			act(() => setSingleSession({ aiTabs: tabs, activeTabId: 'tab-2' }));
 			rerender();
 
-			const tab2 = useSessionStore
-				.getState()
-				.sessions[0].aiTabs.find((tab: any) => tab.id === 'tab-2');
 			expect(getLiveDraft('tab-2')).toBe(sharedDraft);
-			expect(hasDraft(tab2 as any)).toBe(true);
+			expect(hasDraft(getTab('tab-2'))).toBe(true);
 		});
 
 		it('saves current input to previous tab on switch', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{ id: 'tab-1', name: 'Tab 1', inputValue: '', data: [], stagedImages: [] } as any,
-							{ id: 'tab-2', name: 'Tab 2', inputValue: '', data: [], stagedImages: [] } as any,
-						],
-						activeTabId: 'tab-1',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
+			setSingleSession({
+				aiTabs: [makeAiTab('tab-1'), makeAiTab('tab-2')],
+				activeTabId: 'tab-1',
+			});
 
 			const { result, rerender } = renderHook(() => useInputHandlers(createMockDeps()));
+			act(() => result.current.setInputValue('typed in tab 1'));
 
-			// Type into tab-1
-			act(() => {
-				result.current.setInputValue('typed in tab 1');
-			});
-
-			// Switch to tab-2
-			act(() => {
-				useSessionStore.setState({
-					sessions: [
-						createMockSession({
-							aiTabs: [
-								{ id: 'tab-1', name: 'Tab 1', inputValue: '', data: [], stagedImages: [] } as any,
-								{
-									id: 'tab-2',
-									name: 'Tab 2',
-									inputValue: 'tab2 content',
-									data: [],
-									stagedImages: [],
-								} as any,
-							],
-							activeTabId: 'tab-2',
-						}),
-					],
-					activeSessionId: 'session-1',
-				} as any);
-			});
-
+			act(() =>
+				setSingleSession({
+					aiTabs: [makeAiTab('tab-1'), makeAiTab('tab-2', { inputValue: 'tab2 content' })],
+					activeTabId: 'tab-2',
+				})
+			);
 			rerender();
 
-			// The draft is written back to the tab it was typed in, by id. Passing
-			// the id is the point: without it the flush would target whatever tab
-			// is active when it runs, which is already tab-2 here.
 			expect(mockSyncAiInputToSession).toHaveBeenCalledWith('typed in tab 1', { tabId: 'tab-1' });
 		});
 
 		it('queues a write-back to the typed-in tab on every keystroke', () => {
-			// No blur, no submit, no tab switch: the draft still has to reach
-			// session state on its own, or a quit loses it.
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.setInputValue('half a thought');
-			});
-
+			act(() => result.current.setInputValue('half a thought'));
 			expect(mockQueueAiDraftFlush).toHaveBeenCalledWith('tab-1', 'half a thought', 'off');
 		});
 
 		it('queues the write-back with command mode so the two cannot drift', () => {
 			renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				useComposerInputStore.getState().setAiCommandMode(true);
-			});
-
+			act(() => useComposerInputStore.getState().setAiCommandMode(true));
 			expect(mockQueueAiDraftFlush).toHaveBeenLastCalledWith('tab-1', expect.any(String), true);
 		});
 	});
@@ -810,18 +555,15 @@ describe('useInputHandlers', () => {
 				activeSessionId: 'session-1',
 			} as any);
 
-			const deps = createMockDeps();
-			const { result, rerender } = renderHook(() => useInputHandlers(deps));
+			const { rerender } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(inputVal()).toBe('session1 cmd');
 
-			// Switch to session-2
-			act(() => {
+			act(() =>
 				useSessionStore.setState({
 					sessions: [session1, session2],
 					activeSessionId: 'session-2',
-				} as any);
-			});
-
+				} as any)
+			);
 			rerender();
 			expect(inputVal()).toBe('session2 cmd');
 		});
@@ -840,25 +582,18 @@ describe('useInputHandlers', () => {
 
 		it('calls getSuggestions when tab completion is open in terminal mode', () => {
 			mockInputContext.tabCompletionOpen = true;
-
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ inputMode: 'terminal' });
 			mockGetTabCompletionSuggestions.mockReturnValue([
 				{ type: 'file', value: 'src/', display: 'src/' },
 			]);
 
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
-
 			expect(result.current.tabCompletionSuggestions).toHaveLength(1);
 			expect(result.current.tabCompletionSuggestions[0].value).toBe('src/');
 		});
 
 		it('returns empty in AI mode even when tab completion is open', () => {
 			mockInputContext.tabCompletionOpen = true;
-
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(result.current.tabCompletionSuggestions).toEqual([]);
 		});
@@ -873,14 +608,12 @@ describe('useInputHandlers', () => {
 		it('tags file suggestions into unified picker items when open in AI mode', () => {
 			mockInputContext.atMentionOpen = true;
 			mockInputContext.atMentionFilter = 'test';
-
 			mockGetAtMentionSuggestions.mockReturnValue([
 				{ type: 'file', value: 'test.ts', displayText: 'test.ts', fullPath: 'test.ts', score: 10 },
 			]);
 
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			// The picker wraps the raw file suggestion as a `@path ` token to insert.
 			expect(result.current.atMentionItems).toHaveLength(1);
 			expect(result.current.atMentionItems[0].kind).toBe('file');
 			expect(result.current.atMentionItems[0].value).toBe('@test.ts ');
@@ -890,11 +623,7 @@ describe('useInputHandlers', () => {
 		it('returns empty in terminal mode even when @ mention is open', () => {
 			mockInputContext.atMentionOpen = true;
 			mockInputContext.atMentionFilter = 'test';
-
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
+			setSingleSession({ inputMode: 'terminal' });
 
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(result.current.atMentionItems).toEqual([]);
@@ -906,41 +635,14 @@ describe('useInputHandlers', () => {
 	// ========================================================================
 
 	describe('syncFileTreeToTabCompletion', () => {
-		it('does nothing for undefined suggestion', () => {
+		it.each([
+			['undefined suggestion', undefined],
+			['history type suggestions', { type: 'history', value: 'ls', display: 'ls' }],
+			['empty flatFileList', { type: 'file', value: 'src/', display: 'src/' }],
+		])('does nothing for %s', (_label, suggestion) => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.syncFileTreeToTabCompletion(undefined);
-			});
-
-			expect(useFileExplorerStore.getState().setSelectedFileIndex).not.toHaveBeenCalled();
-		});
-
-		it('does nothing for history type suggestions', () => {
-			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
-
-			act(() => {
-				result.current.syncFileTreeToTabCompletion({
-					type: 'history',
-					value: 'ls',
-					display: 'ls',
-				} as any);
-			});
-
-			expect(useFileExplorerStore.getState().setSelectedFileIndex).not.toHaveBeenCalled();
-		});
-
-		it('does nothing when flatFileList is empty', () => {
-			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
-
-			act(() => {
-				result.current.syncFileTreeToTabCompletion({
-					type: 'file',
-					value: 'src/',
-					display: 'src/',
-				} as any);
-			});
-
+			act(() => result.current.syncFileTreeToTabCompletion(suggestion as any));
 			expect(useFileExplorerStore.getState().setSelectedFileIndex).not.toHaveBeenCalled();
 		});
 
@@ -957,13 +659,13 @@ describe('useInputHandlers', () => {
 			const deps = createMockDeps();
 			const { result } = renderHook(() => useInputHandlers(deps));
 
-			act(() => {
+			act(() =>
 				result.current.syncFileTreeToTabCompletion({
 					type: 'directory',
 					value: 'src/',
 					display: 'src/',
-				} as any);
-			});
+				} as any)
+			);
 
 			expect(mockSetSelectedFileIndex).toHaveBeenCalledWith(0);
 			expect(deps.fileTreeKeyboardNavRef.current).toBe(true);
@@ -981,38 +683,24 @@ describe('useInputHandlers', () => {
 				sessionsRef: { current: [session] },
 				activeSessionIdRef: { current: 'session-1' },
 			});
-
 			const { result } = renderHook(() => useInputHandlers(deps));
 
-			// Type some input first so the ref is populated
-			act(() => {
-				result.current.setInputValue('hello from AI');
-			});
-
-			act(() => {
-				result.current.handleMainPanelInputBlur();
-			});
+			act(() => result.current.setInputValue('hello from AI'));
+			act(() => result.current.handleMainPanelInputBlur());
 
 			expect(mockSyncAiInputToSession).toHaveBeenCalled();
 		});
 
 		it('attributes the blurred draft to the tab it was typed in', () => {
-			// Blur can arrive after the active tab already moved. Writing the text
-			// to "the active tab" then overwrites a different tab's draft with it.
 			const session = createMockSession({ inputMode: 'ai' });
 			const deps = createMockDeps({
 				sessionsRef: { current: [session] },
 				activeSessionIdRef: { current: 'session-1' },
 			});
-
 			const { result } = renderHook(() => useInputHandlers(deps));
 
-			act(() => {
-				result.current.setInputValue('hello from AI');
-			});
-			act(() => {
-				result.current.handleMainPanelInputBlur();
-			});
+			act(() => result.current.setInputValue('hello from AI'));
+			act(() => result.current.handleMainPanelInputBlur());
 
 			expect(mockSyncAiInputToSession).toHaveBeenCalledWith(
 				'hello from AI',
@@ -1021,26 +709,15 @@ describe('useInputHandlers', () => {
 		});
 
 		it('syncs terminal input to session in terminal mode', () => {
-			const session = createMockSession({ inputMode: 'terminal' });
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'session-1',
-			} as any);
-
+			const session = setSingleSession({ inputMode: 'terminal' });
 			const deps = createMockDeps({
 				sessionsRef: { current: [session] },
 				activeSessionIdRef: { current: 'session-1' },
 			});
-
 			const { result } = renderHook(() => useInputHandlers(deps));
 
-			act(() => {
-				result.current.setInputValue('ls -la');
-			});
-
-			act(() => {
-				result.current.handleMainPanelInputBlur();
-			});
+			act(() => result.current.setInputValue('ls -la'));
+			act(() => result.current.handleMainPanelInputBlur());
 
 			expect(mockSyncTerminalInputToSession).toHaveBeenCalled();
 		});
@@ -1058,10 +735,7 @@ describe('useInputHandlers', () => {
 		it('sends the replayed text pinned to the active agent and tab', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.handleReplayMessage('replay this');
-			});
-
+			act(() => result.current.handleReplayMessage('replay this'));
 			expect(mockProcessInput).toHaveBeenCalledWith('replay this', {
 				sessionId: 'session-1',
 				tabId: 'tab-1',
@@ -1072,48 +746,22 @@ describe('useInputHandlers', () => {
 		it('hands the replayed images to processInput instead of staging them', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.handleReplayMessage('describe these', ['img1.png', 'img2.png']);
-			});
+			act(() => result.current.handleReplayMessage('describe these', ['img1.png', 'img2.png']));
 
 			expect(mockProcessInput).toHaveBeenCalledWith('describe these', {
 				sessionId: 'session-1',
 				tabId: 'tab-1',
 				images: ['img1.png', 'img2.png'],
 			});
-			// The composer's staged images are the draft's, not the replay's.
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages ?? []).toEqual([]);
+			expect(getTab()?.stagedImages ?? []).toEqual([]);
 		});
 
 		it('leaves the draft staged images alone', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: '',
-								data: [],
-								stagedImages: ['keep-me.png'],
-							} as any,
-						],
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ aiTabs: [makeAiTab('tab-1', { stagedImages: ['keep-me.png'] })] });
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			act(() => {
-				result.current.handleReplayMessage('with images', ['replayed.png']);
-			});
-
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages).toEqual(['keep-me.png']);
+			act(() => result.current.handleReplayMessage('with images', ['replayed.png']));
+			expect(getTab()?.stagedImages).toEqual(['keep-me.png']);
 		});
 	});
 
@@ -1122,222 +770,103 @@ describe('useInputHandlers', () => {
 	// ========================================================================
 
 	describe('handlePaste', () => {
-		it('leaves surrounding whitespace on pasted text (dictation trailing space)', () => {
+		it.each([
+			[
+				'leaves surrounding whitespace on pasted text (dictation trailing space)',
+				'dictated text ',
+				() => document.createElement('textarea'),
+			],
+			[
+				'does not intercept a plain text paste',
+				'no trim needed',
+				() => ({ selectionStart: 0, selectionEnd: 0, value: '' }),
+			],
+		])('%s', (_label, text, makeTarget) => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const pasteEvent = createMockPasteEvent({ text, target: makeTarget() });
 
-			const mockPreventDefault = vi.fn();
-			const pasteEvent = {
-				preventDefault: mockPreventDefault,
-				clipboardData: {
-					items: { length: 0, [Symbol.iterator]: function* () {} },
-					getData: vi.fn().mockReturnValue('dictated text '),
-				},
-				target: document.createElement('textarea'),
-			} as unknown as React.ClipboardEvent;
-
-			act(() => {
-				result.current.handlePaste(pasteEvent);
-			});
-
-			// Native paste runs untouched, so the trailing space survives
-			expect(mockPreventDefault).not.toHaveBeenCalled();
+			act(() => result.current.handlePaste(pasteEvent));
+			expect(pasteEvent.preventDefault).not.toHaveBeenCalled();
 		});
 
 		it('drops the trailing blank lines a copied chat message carries', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
-
 			const textarea = document.createElement('textarea');
 			textarea.value = 'see: ';
 			textarea.selectionStart = textarea.selectionEnd = textarea.value.length;
 			const onInput = vi.fn();
 			textarea.addEventListener('input', onInput);
 
-			const mockPreventDefault = vi.fn();
-			const pasteEvent = {
-				preventDefault: mockPreventDefault,
-				clipboardData: {
-					items: { length: 0, [Symbol.iterator]: function* () {} },
-					getData: vi.fn().mockReturnValue('copied message\n\n\n\n'),
-				},
+			const pasteEvent = createMockPasteEvent({
+				text: 'copied message\n\n\n\n',
 				target: textarea,
-			} as unknown as React.ClipboardEvent;
-
-			act(() => {
-				result.current.handlePaste(pasteEvent);
 			});
 
-			expect(mockPreventDefault).toHaveBeenCalled();
+			act(() => result.current.handlePaste(pasteEvent));
+
+			expect(pasteEvent.preventDefault).toHaveBeenCalled();
 			expect(textarea.value).toBe('see: copied message');
 			expect(textarea.selectionStart).toBe('see: copied message'.length);
 			expect(onInput).toHaveBeenCalled();
 		});
 
-		it('does not intercept a plain text paste', () => {
-			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
-
-			const mockPreventDefault = vi.fn();
-			const pasteEvent = {
-				preventDefault: mockPreventDefault,
-				clipboardData: {
-					items: { length: 0, [Symbol.iterator]: function* () {} },
-					getData: vi.fn().mockReturnValue('no trim needed'),
-				},
-				target: { selectionStart: 0, selectionEnd: 0, value: '' },
-			} as unknown as React.ClipboardEvent;
-
-			act(() => {
-				result.current.handlePaste(pasteEvent);
-			});
-
-			expect(mockPreventDefault).not.toHaveBeenCalled();
-		});
-
 		it('ignores image paste in terminal mode', () => {
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ inputMode: 'terminal' });
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			const mockItem = {
-				type: 'image/png',
-				getAsFile: vi.fn().mockReturnValue(new Blob(['data'], { type: 'image/png' })),
-			};
-
-			const pasteEvent = {
-				preventDefault: vi.fn(),
-				clipboardData: {
-					items: {
-						length: 1,
-						0: mockItem,
-						[Symbol.iterator]: function* () {
-							yield mockItem;
-						},
-					},
-					getData: vi.fn().mockReturnValue(''),
-				},
-			} as unknown as React.ClipboardEvent;
-
-			act(() => {
-				result.current.handlePaste(pasteEvent);
-			});
-
-			// Should not stage any images
+			act(() => result.current.handlePaste(createImagePasteEvent()));
 			expect(result.current.stagedImages).toEqual([]);
 		});
 	});
 
 	describe('command mode blocks attachments', () => {
-		// Command mode pipes the draft to a shell. There is no agent on the other
-		// end, so a staged image would be silently discarded by the send path.
-		function imagePasteEvent() {
-			const item = {
-				type: 'image/png',
-				getAsFile: vi.fn().mockReturnValue(new Blob(['data'], { type: 'image/png' })),
-			};
-			return {
-				preventDefault: vi.fn(),
-				clipboardData: {
-					items: {
-						length: 1,
-						0: item,
-						[Symbol.iterator]: function* () {
-							yield item;
-						},
-					},
-					getData: vi.fn().mockReturnValue(''),
-				},
-			} as unknown as React.ClipboardEvent;
-		}
-
 		/**
 		 * Enter command mode the way the app does: mount first, THEN flip the flag.
 		 * The hook hydrates `aiCommandMode` from the active tab on mount, so a value
 		 * set before render is overwritten by that effect.
 		 */
 		function renderInCommandMode(commandMode: 'off' | 'shell' | 'ai' = 'shell') {
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'ai' })],
-				activeSessionId: 'session-1',
-			} as any);
+			setSingleSession({ inputMode: 'ai' });
 			const rendered = renderHook(() => useInputHandlers(createMockDeps()));
-			act(() => {
-				useComposerInputStore.setState({ aiCommandMode: commandMode });
-			});
+			act(() => useComposerInputStore.setState({ aiCommandMode: commandMode }));
 			return rendered;
 		}
 
-		it('does not stage a pasted image while in command mode', () => {
-			const { result } = renderInCommandMode();
+		it.each([
+			['command mode', 'shell'],
+			['AI command mode', 'ai'],
+		] as const)('does not stage a pasted image while in %s', (_label, mode) => {
+			const { result } = renderInCommandMode(mode);
 
-			act(() => {
-				result.current.handlePaste(imagePasteEvent());
-			});
+			act(() => result.current.handlePaste(createImagePasteEvent()));
 
 			expect(result.current.stagedImages).toEqual([]);
 			expect(mockNotifyCenterFlash).toHaveBeenCalled();
 		});
 
 		it('still stages a pasted image in ordinary AI mode', () => {
-			// Guard against over-blocking: the normal path must keep working.
 			const { result } = renderInCommandMode('off');
 
-			act(() => {
-				result.current.handlePaste(imagePasteEvent());
-			});
-
+			act(() => result.current.handlePaste(createImagePasteEvent()));
 			expect(mockNotifyCenterFlash).not.toHaveBeenCalled();
 		});
 
 		it('tells the user why the paste was ignored', () => {
 			const { result } = renderInCommandMode();
 
-			act(() => {
-				result.current.handlePaste(imagePasteEvent());
-			});
-
+			act(() => result.current.handlePaste(createImagePasteEvent()));
 			expect(mockNotifyCenterFlash).toHaveBeenCalledWith(
 				expect.objectContaining({ message: expect.stringMatching(/command mode/i) })
 			);
 		});
 
-		it('does not stage a pasted image while in AI command mode either', () => {
-			// The second rung has nowhere to put an image any more than the first:
-			// the request goes to the model as text and comes back as a command.
-			const { result } = renderInCommandMode('ai');
-
-			act(() => {
-				result.current.handlePaste(imagePasteEvent());
-			});
-
-			expect(result.current.stagedImages).toEqual([]);
-			expect(mockNotifyCenterFlash).toHaveBeenCalled();
-		});
-
 		it('refuses image paste in group chat mode when moderator cannot read images', () => {
-			clearCapabilitiesCache();
-			setCapabilitiesCache('terminal', {
-				...DEFAULT_CAPABILITIES,
-				supportsImageInput: false,
-			});
-
-			const mockSetGroupChatStagedImages = vi.fn();
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [{ id: 'group-1', moderatorAgentId: 'terminal' } as any],
-				setGroupChatStagedImages: mockSetGroupChatStagedImages,
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const pasteEvt = imagePasteEvent();
+			const { mockSetGroupChatStagedImages } = seedNonImageModeratorRoom();
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const pasteEvt = createImagePasteEvent();
 			mockNotifyCenterFlash.mockClear();
 
-			act(() => {
-				result.current.handlePaste(pasteEvt);
-			});
+			act(() => result.current.handlePaste(pasteEvt));
 
 			expect(pasteEvt.preventDefault).toHaveBeenCalled();
 			expect(mockNotifyCenterFlash).toHaveBeenCalledWith({
@@ -1350,14 +879,7 @@ describe('useInputHandlers', () => {
 		it('ignores a file drop while in command mode', () => {
 			const { result } = renderInCommandMode();
 
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: { getData: vi.fn().mockReturnValue(''), files: [], items: [] },
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() => result.current.handleDrop(createMockDropEvent({ items: [] })));
 
 			expect(result.current.stagedImages).toEqual([]);
 			expect(mockNotifyCenterFlash).toHaveBeenCalled();
@@ -1374,145 +896,61 @@ describe('useInputHandlers', () => {
 			deps.dragCounterRef.current = 3;
 			const { result } = renderHook(() => useInputHandlers(deps));
 
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() => result.current.handleDrop(createMockDropEvent()));
 
 			expect(deps.dragCounterRef.current).toBe(0);
 			expect(deps.setIsDraggingFile).toHaveBeenCalledWith(false);
 		});
 
 		it('ignores drops in terminal mode', () => {
-			useSessionStore.setState({
-				sessions: [createMockSession({ inputMode: 'terminal' })],
-				activeSessionId: 'session-1',
-			} as any);
+			setSingleSession({ inputMode: 'terminal' });
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: 'image/png' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			// No images should be staged
+			act(() => result.current.handleDrop(createMockDropEvent({ files: [{ type: 'image/png' }] })));
 			expect(result.current.stagedImages).toEqual([]);
 		});
 
 		it('accepts image drops in group chat mode', () => {
-			const mockSetGroupChatStagedImages = vi.fn();
 			useGroupChatStore.setState({
 				activeGroupChatId: 'group-1',
-				setGroupChatStagedImages: mockSetGroupChatStagedImages,
+				setGroupChatStagedImages: vi.fn(),
 			} as any);
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const dropEvent = createMockDropEvent({ files: [createImageBlob('mock-image-data')] });
 
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			// Create a mock file with FileReader support
-			const mockFile = new Blob(['mock-image-data'], { type: 'image/png' });
-			Object.defineProperty(mockFile, 'type', { value: 'image/png' });
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: mockFile,
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			// The drop handler creates a FileReader - just verify it doesn't throw
+			act(() => result.current.handleDrop(dropEvent));
 			expect(dropEvent.preventDefault).toHaveBeenCalled();
 		});
 
 		it('inserts a dragged staged-image reference once in a room draft', () => {
-			const mockSetGroupChatStagedImages = vi.fn();
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [
-					{ id: 'group-1', draftMessage: 'compare', moderatorAgentId: 'claude-code' } as any,
-				],
-				setGroupChatStagedImages: mockSetGroupChatStagedImages,
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-staged-image'
-							? '1'
-							: type === 'text/plain'
-								? 'Screenshot 2'
-								: '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
+			const { mockSetGroupChatStagedImages } = seedGroupChat({
+				draftMessage: 'compare',
+				moderatorAgentId: 'claude-code',
 			});
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const dropEvent = createMockDropEvent({
+				data: { 'application/x-maestro-staged-image': '1', 'text/plain': 'Screenshot 2' },
+			});
+
+			act(() => result.current.handleDrop(dropEvent));
 
 			const chat = useGroupChatStore.getState().groupChats.find((c) => c.id === 'group-1');
 			expect(chat?.draftMessage).toBe('compare Screenshot 2 ');
 			expect(chat?.draftMessage?.match(/Screenshot 2/g)).toHaveLength(1);
-			// The image was already staged; the drop only writes text, so the
-			// room's image gate is not bypassed.
 			expect(mockSetGroupChatStagedImages).not.toHaveBeenCalled();
 		});
 
 		it('inserts a dragged staged-image reference once in the AI draft', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			act(() => result.current.setInputValue('compare'));
 
-			act(() => {
-				result.current.setInputValue('compare');
-			});
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-staged-image'
-							? '1'
-							: type === 'text/plain'
-								? 'Screenshot 2'
-								: '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() =>
+				result.current.handleDrop(
+					createMockDropEvent({
+						data: { 'application/x-maestro-staged-image': '1', 'text/plain': 'Screenshot 2' },
+					})
+				)
+			);
 
 			const draft = inputVal();
 			expect(draft).toBe('compare Screenshot 2 ');
@@ -1520,49 +958,14 @@ describe('useInputHandlers', () => {
 		});
 
 		it('refuses image drop in group chat mode when moderator cannot read images and flashes once for multiple images', () => {
-			clearCapabilitiesCache();
-			setCapabilitiesCache('terminal', {
-				...DEFAULT_CAPABILITIES,
-				supportsImageInput: false,
+			const { mockSetGroupChatStagedImages } = seedNonImageModeratorRoom();
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const dropEvent = createMockDropEvent({
+				files: [createImageBlob('data1'), createImageBlob('data2')],
 			});
-
-			const mockSetGroupChatStagedImages = vi.fn();
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [{ id: 'group-1', moderatorAgentId: 'terminal' } as any],
-				setGroupChatStagedImages: mockSetGroupChatStagedImages,
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const img1 = new Blob(['data1'], { type: 'image/png' });
-			Object.defineProperty(img1, 'type', { value: 'image/png' });
-			const img2 = new Blob(['data2'], { type: 'image/png' });
-			Object.defineProperty(img2, 'type', { value: 'image/png' });
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 2,
-						0: img1,
-						1: img2,
-						item: (idx: number) => (idx === 0 ? img1 : img2),
-						[Symbol.iterator]: function* () {
-							yield img1;
-							yield img2;
-						},
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
 			mockNotifyCenterFlash.mockClear();
 
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() => result.current.handleDrop(dropEvent));
 
 			expect(mockNotifyCenterFlash).toHaveBeenCalledTimes(1);
 			expect(mockNotifyCenterFlash).toHaveBeenCalledWith({
@@ -1573,43 +976,17 @@ describe('useInputHandlers', () => {
 		});
 
 		it('keeps the documents from a mixed drop when the moderator cannot read images', () => {
-			clearCapabilitiesCache();
-			setCapabilitiesCache('terminal', {
-				...DEFAULT_CAPABILITIES,
-				supportsImageInput: false,
+			const { mockSetGroupChatStagedImages } = seedNonImageModeratorRoom({ draftMessage: '' });
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const dropEvent = createMockDropEvent({
+				files: [
+					createImageBlob('data1'),
+					{ type: 'application/pdf', name: 'notes.pdf', path: '/tmp/notes.pdf' },
+				],
 			});
-
-			const mockSetGroupChatStagedImages = vi.fn();
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [{ id: 'group-1', moderatorAgentId: 'terminal', draftMessage: '' } as any],
-				setGroupChatStagedImages: mockSetGroupChatStagedImages,
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const image = new Blob(['data1'], { type: 'image/png' });
-			Object.defineProperty(image, 'type', { value: 'image/png' });
-			const documentFile = {
-				type: 'application/pdf',
-				name: 'notes.pdf',
-				path: '/tmp/notes.pdf',
-			};
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: [image, documentFile] as any,
-				},
-			} as unknown as React.DragEvent;
-
 			mockNotifyCenterFlash.mockClear();
 
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() => result.current.handleDrop(dropEvent));
 
 			expect(mockNotifyCenterFlash).toHaveBeenCalledTimes(1);
 			expect(mockNotifyCenterFlash).toHaveBeenCalledWith({
@@ -1622,40 +999,12 @@ describe('useInputHandlers', () => {
 
 		it('allows image drop in group chat mode when moderator capabilities are unknown / uncached', () => {
 			clearCapabilitiesCache();
-
-			const mockSetGroupChatStagedImages = vi.fn();
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [{ id: 'group-1', moderatorAgentId: 'fresh-uncached-agent' } as any],
-				setGroupChatStagedImages: mockSetGroupChatStagedImages,
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const img1 = new Blob(['data1'], { type: 'image/png' });
-			Object.defineProperty(img1, 'type', { value: 'image/png' });
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: img1,
-						item: () => img1,
-						[Symbol.iterator]: function* () {
-							yield img1;
-						},
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
+			seedGroupChat({ moderatorAgentId: 'fresh-uncached-agent' });
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const dropEvent = createMockDropEvent({ files: [createImageBlob('data1')] });
 			mockNotifyCenterFlash.mockClear();
 
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() => result.current.handleDrop(dropEvent));
 
 			expect(mockNotifyCenterFlash).not.toHaveBeenCalled();
 			expect(dropEvent.preventDefault).toHaveBeenCalled();
@@ -1663,7 +1012,7 @@ describe('useInputHandlers', () => {
 	});
 
 	// ========================================================================
-	// processInputRef
+	// processInputRef / handleInputKeyDown / return stability
 	// ========================================================================
 
 	describe('processInputRef', () => {
@@ -1674,10 +1023,6 @@ describe('useInputHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// handleInputKeyDown delegation
-	// ========================================================================
-
 	describe('handleInputKeyDown', () => {
 		it('delegates to useInputKeyDown hook', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
@@ -1685,31 +1030,22 @@ describe('useInputHandlers', () => {
 		});
 	});
 
-	// ========================================================================
-	// Return value stability
-	// ========================================================================
-
 	describe('return stability', () => {
 		it('maintains stable handler references across rerenders', () => {
 			const { result, rerender } = renderHook(() => useInputHandlers(createMockDeps()));
-
-			const firstRender = {
-				handleInputKeyDown: result.current.handleInputKeyDown,
-				handleMainPanelInputFocus: result.current.handleMainPanelInputFocus,
-				handleMainPanelInputBlur: result.current.handleMainPanelInputBlur,
-				handleReplayMessage: result.current.handleReplayMessage,
-				syncFileTreeToTabCompletion: result.current.syncFileTreeToTabCompletion,
-			};
+			const keys = [
+				'handleInputKeyDown',
+				'handleMainPanelInputFocus',
+				'handleMainPanelInputBlur',
+				'handleReplayMessage',
+				'syncFileTreeToTabCompletion',
+			] as const;
+			const firstRender = Object.fromEntries(keys.map((k) => [k, result.current[k]]));
 
 			rerender();
-
-			expect(result.current.handleInputKeyDown).toBe(firstRender.handleInputKeyDown);
-			expect(result.current.handleMainPanelInputFocus).toBe(firstRender.handleMainPanelInputFocus);
-			expect(result.current.handleMainPanelInputBlur).toBe(firstRender.handleMainPanelInputBlur);
-			expect(result.current.handleReplayMessage).toBe(firstRender.handleReplayMessage);
-			expect(result.current.syncFileTreeToTabCompletion).toBe(
-				firstRender.syncFileTreeToTabCompletion
-			);
+			for (const k of keys) {
+				expect(result.current[k]).toBe(firstRender[k]);
+			}
 		});
 
 		it('maintains stable processInputRef across rerenders', () => {
@@ -1721,310 +1057,114 @@ describe('useInputHandlers', () => {
 	});
 
 	// ========================================================================
-	// Input state edge cases
+	// Edge cases: input state, staged images, tab & session switching
 	// ========================================================================
 
 	describe('input state edge cases', () => {
 		it('setInputValue when no active session does not throw', () => {
-			useSessionStore.setState({
-				sessions: [],
-				activeSessionId: null,
-			} as any);
-
+			useSessionStore.setState({ sessions: [], activeSessionId: null } as any);
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
 			expect(() => {
-				act(() => {
-					result.current.setInputValue('hello');
-				});
+				act(() => result.current.setInputValue('hello'));
 			}).not.toThrow();
 		});
 
 		it('inputValue returns terminal draft input when in terminal mode', () => {
-			const session = createMockSession({
-				inputMode: 'terminal',
-				terminalDraftInput: 'saved terminal cmd',
-			});
-			useSessionStore.setState({
-				sessions: [session],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ inputMode: 'terminal', terminalDraftInput: 'saved terminal cmd' });
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			// Terminal input starts as '' from local state (session switching loads it)
-			// Set it explicitly to verify the mode routing
-			act(() => {
-				result.current.setInputValue('terminal text');
-			});
-
+			act(() => result.current.setInputValue('terminal text'));
 			expect(inputVal()).toBe('terminal text');
 		});
 	});
 
-	// ========================================================================
-	// Staged images edge cases
-	// ========================================================================
-
 	describe('staged images edge cases', () => {
 		it('setStagedImages when no active session returns early (no-op)', () => {
-			useSessionStore.setState({
-				sessions: [],
-				activeSessionId: null,
-			} as any);
-
+			useSessionStore.setState({ sessions: [], activeSessionId: null } as any);
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			// Should not throw and should not modify store
 			expect(() => {
-				act(() => {
-					result.current.setStagedImages(['new-image.png']);
-				});
+				act(() => result.current.setStagedImages(['new-image.png']));
 			}).not.toThrow();
-
-			// Sessions remain empty
 			expect(useSessionStore.getState().sessions).toEqual([]);
 		});
 
 		it('stagedImages returns empty when session has no matching active tab', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [],
-						activeTabId: 'nonexistent-tab',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
+			setSingleSession({ aiTabs: [], activeTabId: 'nonexistent-tab' });
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 			expect(result.current.stagedImages).toEqual([]);
 		});
 	});
 
-	// ========================================================================
-	// Tab switching edge cases
-	// ========================================================================
-
 	describe('tab switching edge cases', () => {
 		it('clears hasUnread when switching to a tab that has hasUnread=true', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: '',
-								data: [],
-								stagedImages: [],
-							} as any,
-							{
-								id: 'tab-2',
-								name: 'Tab 2',
-								inputValue: '',
-								data: [],
-								stagedImages: [],
-								hasUnread: true,
-							} as any,
-						],
-						activeTabId: 'tab-1',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
+			const tabs = [makeAiTab('tab-1'), makeAiTab('tab-2', { hasUnread: true })];
+			setSingleSession({ aiTabs: tabs, activeTabId: 'tab-1' });
+			const { rerender } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			const { result, rerender } = renderHook(() => useInputHandlers(createMockDeps()));
-
-			// Switch to tab-2 which has hasUnread=true
-			act(() => {
-				useSessionStore.setState({
-					sessions: [
-						createMockSession({
-							aiTabs: [
-								{
-									id: 'tab-1',
-									name: 'Tab 1',
-									inputValue: '',
-									data: [],
-									stagedImages: [],
-								} as any,
-								{
-									id: 'tab-2',
-									name: 'Tab 2',
-									inputValue: '',
-									data: [],
-									stagedImages: [],
-									hasUnread: true,
-								} as any,
-							],
-							activeTabId: 'tab-2',
-						}),
-					],
-					activeSessionId: 'session-1',
-				} as any);
-			});
-
+			act(() => setSingleSession({ aiTabs: tabs, activeTabId: 'tab-2' }));
 			rerender();
 
-			// hasUnread should be cleared on tab-2
-			const sessions = useSessionStore.getState().sessions;
-			const tab2 = sessions[0].aiTabs.find((t: any) => t.id === 'tab-2');
-			expect(tab2?.hasUnread).toBe(false);
+			expect(getTab('tab-2')?.hasUnread).toBe(false);
 		});
 
 		it('handles switching when target tab has no inputValue property (defaults to empty)', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						aiTabs: [
-							{
-								id: 'tab-1',
-								name: 'Tab 1',
-								inputValue: 'some text',
-								data: [],
-								stagedImages: [],
-							} as any,
-							{
-								id: 'tab-2',
-								name: 'Tab 2',
-								data: [],
-								stagedImages: [],
-								// inputValue intentionally omitted
-							} as any,
-						],
-						activeTabId: 'tab-1',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
+			const tab2 = { id: 'tab-2', name: 'Tab 2', data: [], stagedImages: [] } as any;
+			const tabs = [makeAiTab('tab-1', { inputValue: 'some text' }), tab2];
+			setSingleSession({ aiTabs: tabs, activeTabId: 'tab-1' });
 			const { result, rerender } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			// Type in tab-1
-			act(() => {
-				result.current.setInputValue('tab1 content');
-			});
-
-			// Switch to tab-2 (no inputValue property)
-			act(() => {
-				useSessionStore.setState({
-					sessions: [
-						createMockSession({
-							aiTabs: [
-								{
-									id: 'tab-1',
-									name: 'Tab 1',
-									inputValue: 'some text',
-									data: [],
-									stagedImages: [],
-								} as any,
-								{
-									id: 'tab-2',
-									name: 'Tab 2',
-									data: [],
-									stagedImages: [],
-								} as any,
-							],
-							activeTabId: 'tab-2',
-						}),
-					],
-					activeSessionId: 'session-1',
-				} as any);
-			});
-
+			act(() => result.current.setInputValue('tab1 content'));
+			act(() => setSingleSession({ aiTabs: tabs, activeTabId: 'tab-2' }));
 			rerender();
 
-			// Should default to empty string
 			expect(inputVal()).toBe('');
 		});
 	});
 
-	// ========================================================================
-	// Session switching edge cases
-	// ========================================================================
-
 	describe('session switching edge cases', () => {
-		it('saves current terminal input to previous session terminalDraftInput on session switch', () => {
+		it.each([
+			[
+				'saves current terminal input to previous session terminalDraftInput on session switch',
+				'',
+				'my command',
+			],
+			[
+				'saves empty terminal input on session switch (persists cleared input)',
+				'previously saved',
+				'',
+			],
+		])('%s', (_label, initialDraft, nextDraft) => {
 			const session1 = createMockSession({
 				id: 'session-1',
 				inputMode: 'terminal',
-				terminalDraftInput: '',
+				terminalDraftInput: initialDraft,
 			});
 			const session2 = createMockSession({
 				id: 'session-2',
 				inputMode: 'terminal',
 				terminalDraftInput: '',
 			});
-
 			useSessionStore.setState({
 				sessions: [session1, session2],
 				activeSessionId: 'session-1',
 			} as any);
 
-			const deps = createMockDeps();
-			const { result, rerender } = renderHook(() => useInputHandlers(deps));
+			const { result, rerender } = renderHook(() => useInputHandlers(createMockDeps()));
+			if (initialDraft) expect(inputVal()).toBe(initialDraft);
 
-			// Type terminal input while on session-1
-			act(() => {
-				result.current.setInputValue('my command');
-			});
-
-			// Switch to session-2
-			act(() => {
+			act(() => result.current.setInputValue(nextDraft));
+			act(() =>
 				useSessionStore.setState({
 					sessions: [session1, session2],
 					activeSessionId: 'session-2',
-				} as any);
-			});
-
+				} as any)
+			);
 			rerender();
 
-			// Verify session-1 now has the typed terminal input saved
-			const sessions = useSessionStore.getState().sessions;
-			const s1 = sessions.find((s: any) => s.id === 'session-1');
-			expect(s1?.terminalDraftInput).toBe('my command');
-		});
-
-		it('saves empty terminal input on session switch (persists cleared input)', () => {
-			const session1 = createMockSession({
-				id: 'session-1',
-				inputMode: 'terminal',
-				terminalDraftInput: 'previously saved',
-			});
-			const session2 = createMockSession({
-				id: 'session-2',
-				inputMode: 'terminal',
-				terminalDraftInput: '',
-			});
-
-			useSessionStore.setState({
-				sessions: [session1, session2],
-				activeSessionId: 'session-1',
-			} as any);
-
-			const deps = createMockDeps();
-			const { result, rerender } = renderHook(() => useInputHandlers(deps));
-
-			expect(inputVal()).toBe('previously saved');
-			act(() => {
-				result.current.setInputValue('');
-			});
-
-			// Switch to session-2
-			act(() => {
-				useSessionStore.setState({
-					sessions: [session1, session2],
-					activeSessionId: 'session-2',
-				} as any);
-			});
-
-			rerender();
-
-			// Session-1 terminalDraftInput should be overwritten with '' (cleared input is persisted)
-			const sessions = useSessionStore.getState().sessions;
-			const s1 = sessions.find((s: any) => s.id === 'session-1');
-			expect(s1?.terminalDraftInput).toBe('');
+			const s1 = useSessionStore.getState().sessions.find((s: any) => s.id === 'session-1');
+			expect(s1?.terminalDraftInput).toBe(nextDraft);
 		});
 	});
 
@@ -2034,139 +1174,46 @@ describe('useInputHandlers', () => {
 
 	describe('handlePaste edge cases', () => {
 		it('stages image on active tab when pasting image in AI mode', () => {
-			// Mock FileReader
-			const mockReadAsDataURL = vi.fn();
-			const originalFileReader = global.FileReader;
-
-			class MockFileReaderLocal {
-				result: string | null = null;
-				onload: ((ev: any) => void) | null = null;
-				readAsDataURL = vi.fn(function (this: MockFileReaderLocal) {
-					this.result = 'data:image/png;base64,mockImageData';
-					if (this.onload) {
-						this.onload({ target: { result: this.result } });
-					}
-				});
-			}
-			global.FileReader = MockFileReaderLocal as unknown as typeof FileReader;
-
-			try {
+			withMockFileReader('data:image/png;base64,mockImageData', () => {
 				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+				const pasteEvent = createImagePasteEvent('image-data');
 
-				const mockBlob = new Blob(['image-data'], { type: 'image/png' });
-				const mockItem = {
-					type: 'image/png',
-					getAsFile: vi.fn().mockReturnValue(mockBlob),
-				};
-
-				const pasteEvent = {
-					preventDefault: vi.fn(),
-					clipboardData: {
-						items: {
-							length: 1,
-							0: mockItem,
-							[Symbol.iterator]: function* () {
-								yield mockItem;
-							},
-						},
-						getData: vi.fn().mockReturnValue(''),
-					},
-				} as unknown as React.ClipboardEvent;
-
-				act(() => {
-					result.current.handlePaste(pasteEvent);
-				});
+				act(() => result.current.handlePaste(pasteEvent));
 
 				expect(pasteEvent.preventDefault).toHaveBeenCalled();
-
-				// Verify image was staged on the active tab
-				const sessions = useSessionStore.getState().sessions;
-				const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-				expect(tab?.stagedImages).toContain('data:image/png;base64,mockImageData');
-			} finally {
-				global.FileReader = originalFileReader;
-			}
+				expect(getTab()?.stagedImages).toContain('data:image/png;base64,mockImageData');
+			});
 		});
 
 		it('stages image in group chat store when pasting image during active group chat', () => {
 			const mockSetGroupChatStagedImages = vi.fn().mockImplementation((updater: any) => {
-				if (typeof updater === 'function') {
-					updater([]);
-				}
+				if (typeof updater === 'function') updater([]);
 			});
 			useGroupChatStore.setState({
 				activeGroupChatId: 'group-1',
 				setGroupChatStagedImages: mockSetGroupChatStagedImages,
 			} as any);
 
-			// Mock FileReader
-			const originalFileReader = global.FileReader;
-			class MockFileReaderLocal {
-				result: string | null = null;
-				onload: ((ev: any) => void) | null = null;
-				readAsDataURL = vi.fn(function (this: MockFileReaderLocal) {
-					this.result = 'data:image/png;base64,groupChatImage';
-					if (this.onload) {
-						this.onload({ target: { result: this.result } });
-					}
-				});
-			}
-			global.FileReader = MockFileReaderLocal as unknown as typeof FileReader;
-
-			try {
+			withMockFileReader('data:image/png;base64,groupChatImage', () => {
 				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+				const pasteEvent = createImagePasteEvent('image-data');
 
-				const mockBlob = new Blob(['image-data'], { type: 'image/png' });
-				const mockItem = {
-					type: 'image/png',
-					getAsFile: vi.fn().mockReturnValue(mockBlob),
-				};
-
-				const pasteEvent = {
-					preventDefault: vi.fn(),
-					clipboardData: {
-						items: {
-							length: 1,
-							0: mockItem,
-							[Symbol.iterator]: function* () {
-								yield mockItem;
-							},
-						},
-						getData: vi.fn().mockReturnValue(''),
-					},
-				} as unknown as React.ClipboardEvent;
-
-				act(() => {
-					result.current.handlePaste(pasteEvent);
-				});
+				act(() => result.current.handlePaste(pasteEvent));
 
 				expect(pasteEvent.preventDefault).toHaveBeenCalled();
-				// Addressed to the room active at paste time, not whichever is active
-				// when the FileReader resolves.
 				expect(mockSetGroupChatStagedImages).toHaveBeenCalledWith(expect.any(Function), 'group-1');
-			} finally {
-				global.FileReader = originalFileReader;
-			}
+			});
 		});
 
 		it('does not call preventDefault for a single-word text paste', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
-
-			const mockPreventDefault = vi.fn();
-			const pasteEvent = {
-				preventDefault: mockPreventDefault,
-				clipboardData: {
-					items: { length: 0, [Symbol.iterator]: function* () {} },
-					getData: vi.fn().mockReturnValue('no-whitespace'),
-				},
+			const pasteEvent = createMockPasteEvent({
+				text: 'no-whitespace',
 				target: { selectionStart: 0, selectionEnd: 0, value: '' },
-			} as unknown as React.ClipboardEvent;
-
-			act(() => {
-				result.current.handlePaste(pasteEvent);
 			});
 
-			expect(mockPreventDefault).not.toHaveBeenCalled();
+			act(() => result.current.handlePaste(pasteEvent));
+			expect(pasteEvent.preventDefault).not.toHaveBeenCalled();
 		});
 	});
 
@@ -2176,31 +1223,18 @@ describe('useInputHandlers', () => {
 
 	describe('handleDrop edge cases', () => {
 		it('does not stage non-image file drops as images', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 2,
-						0: { type: 'application/pdf', name: 'doc.pdf', path: '/tmp/doc.pdf' },
-						1: { type: 'text/plain', name: 'readme.txt', path: '/tmp/readme.txt' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const dropEvent = createMockDropEvent({
+				files: [
+					{ type: 'application/pdf', name: 'doc.pdf', path: '/tmp/doc.pdf' },
+					{ type: 'text/plain', name: 'readme.txt', path: '/tmp/readme.txt' },
+				],
 			});
 
-			// preventDefault is always called (for drag cleanup)
+			act(() => result.current.handleDrop(dropEvent));
+
 			expect(dropEvent.preventDefault).toHaveBeenCalled();
-			// They become @mentions, not image attachments.
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages).toEqual([]);
+			expect(getTab()?.stagedImages).toEqual([]);
 			expect(inputVal()).toBe('@/tmp/doc.pdf @/tmp/readme.txt ');
 		});
 
@@ -2208,78 +1242,43 @@ describe('useInputHandlers', () => {
 		// filesystem path, so these used to be skipped with no chip, no mention,
 		// and no error - a completely silent failure. See issue #1411.
 		describe('path-less (browser) file drops', () => {
-			// This suite runs on fake timers, so jsdom's real async FileReader would
-			// never fire. Stub it the way the image-drop tests above do.
-			let originalFileReader: typeof FileReader;
+			let restoreFileReader: () => void;
 
 			beforeEach(() => {
-				originalFileReader = global.FileReader;
-				class MockFileReaderLocal {
-					result: string | null = null;
-					onload: ((ev: any) => void) | null = null;
-					onerror: ((ev: any) => void) | null = null;
-					readAsDataURL = vi.fn(function (this: MockFileReaderLocal) {
-						this.result = 'data:application/pdf;base64,cGRmLWJ5dGVz';
-						this.onload?.({ target: { result: this.result } });
-					});
-				}
-				global.FileReader = MockFileReaderLocal as unknown as typeof FileReader;
+				restoreFileReader = installMockFileReader('data:application/pdf;base64,cGRmLWJ5dGVz');
 			});
 
 			afterEach(() => {
-				global.FileReader = originalFileReader;
+				restoreFileReader();
 			});
 
-			function dropPathlessPdf() {
-				return {
-					preventDefault: vi.fn(),
-					dataTransfer: {
-						getData: () => '',
-						files: {
-							length: 1,
-							// A browser `File` - no `path`, so `getPathForFile` returns ''.
-							0: new File(['pdf-bytes'], 'doc.pdf', { type: 'application/pdf' }),
-						} as any,
-					},
-				} as unknown as React.DragEvent;
-			}
+			const dropPathlessPdf = () =>
+				createMockDropEvent({
+					files: [new File(['pdf-bytes'], 'doc.pdf', { type: 'application/pdf' })],
+				});
 
 			it('uploads the file and @mentions the host copy', async () => {
-				const deps = createMockDeps();
-				const { result } = renderHook(() => useInputHandlers(deps));
-				const dropEvent = dropPathlessPdf();
+				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
 				await act(async () => {
-					result.current.handleDrop(dropEvent);
+					result.current.handleDrop(dropPathlessPdf());
 				});
 
 				expect(window.maestro.attachments.save).toHaveBeenCalledWith(
 					'session-1',
 					'cGRmLWJ5dGVz',
-					// Uniquified so a second `doc.pdf` cannot overwrite this one.
 					expect.stringMatching(/^doc-[0-9a-z]+\.pdf$/)
 				);
 				expect(inputVal()).toMatch(/^@\/userData\/attachments\/session-1\/doc-[0-9a-z]+\.pdf $/);
 			});
 
-			// Regression: the upload awaits the host, and the composer store holds
-			// whichever draft is on screen when it resolves. Without a pin the
-			// mention landed in the tab the user had switched to.
 			it('mentions the tab the file was dropped into, not the one switched to', async () => {
-				useSessionStore.setState({
-					sessions: [
-						createMockSession({
-							id: 'session-1',
-							inputMode: 'ai',
-							aiTabs: [
-								{ id: 'tab-1', name: 'Tab 1', inputValue: '', data: [], stagedImages: [] },
-								{ id: 'tab-2', name: 'Tab 2', inputValue: '', data: [], stagedImages: [] },
-							] as any,
-							activeTabId: 'tab-1',
-						}),
-					],
-					activeSessionId: 'session-1',
-				} as any);
+				setSingleSession({
+					id: 'session-1',
+					inputMode: 'ai',
+					aiTabs: [makeAiTab('tab-1'), makeAiTab('tab-2')],
+					activeTabId: 'tab-1',
+				});
 
 				let landTheUpload: () => void = () => {};
 				vi.mocked(window.maestro.attachments.save).mockImplementationOnce(
@@ -2293,16 +1292,12 @@ describe('useInputHandlers', () => {
 						})
 				);
 
-				const deps = createMockDeps();
-				const { result, rerender } = renderHook(() => useInputHandlers(deps));
+				const { result, rerender } = renderHook(() => useInputHandlers(createMockDeps()));
 
-				// Awaited so the read finishes and the upload is actually in flight
-				// (pending on the host) before the user moves on.
 				await act(async () => {
 					result.current.handleDrop(dropPathlessPdf());
 				});
 
-				// The user moves on while the bytes are still crossing the bridge.
 				act(() => {
 					useSessionStore.setState({
 						sessions: useSessionStore
@@ -2316,28 +1311,20 @@ describe('useInputHandlers', () => {
 					landTheUpload();
 				});
 
-				const tabs = (useSessionStore.getState().sessions[0] as any).aiTabs;
-				const droppedInto = tabs.find((t: any) => t.id === 'tab-1');
-				const switchedTo = tabs.find((t: any) => t.id === 'tab-2');
-				expect(droppedInto.inputValue).toMatch(
+				expect(getTab('tab-1').inputValue).toMatch(
 					/^@\/userData\/attachments\/session-1\/doc-[0-9a-z]+\.pdf $/
 				);
-				expect(switchedTo.inputValue).toBe('');
-				// The on-screen composer (now tab-2's) was left alone.
+				expect(getTab('tab-2').inputValue).toBe('');
 				expect(inputVal()).toBe('');
 			});
 
 			it('normalises a Windows host path into the mention', async () => {
-				// The host is whichever machine runs Maestro, so a browser drop can
-				// land on a Windows path even when the browser is elsewhere.
 				vi.mocked(window.maestro.attachments.save).mockResolvedValueOnce({
 					success: true,
 					path: 'C:\\Users\\dev\\AppData\\maestro\\attachments\\session-1\\doc-abc123.pdf',
 				});
 
-				const deps = createMockDeps();
-				const { result } = renderHook(() => useInputHandlers(deps));
-
+				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 				await act(async () => {
 					result.current.handleDrop(dropPathlessPdf());
 				});
@@ -2354,9 +1341,7 @@ describe('useInputHandlers', () => {
 				});
 				useNotificationStore.setState({ toasts: [] });
 
-				const deps = createMockDeps();
-				const { result } = renderHook(() => useInputHandlers(deps));
-
+				const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 				await act(async () => {
 					result.current.handleDrop(dropPathlessPdf());
 				});
@@ -2365,128 +1350,67 @@ describe('useInputHandlers', () => {
 				expect(toasts).toHaveLength(1);
 				expect(toasts[0].message).toBe('disk full');
 				expect(toasts[0].color).toBe('red');
-				// Nothing was mentioned, but the failure is visible.
 				expect(inputVal()).toBe('');
 			});
 		});
 
 		it('processes all image files when dropping multiple images', () => {
-			const originalFileReader = global.FileReader;
-			let readerCount = 0;
+			withMockFileReader(
+				(idx) => `data:image/png;base64,image${idx}Data`,
+				() => {
+					const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+					const dropEvent = createMockDropEvent({
+						files: [
+							{ type: 'image/png', name: 'img1.png' },
+							{ type: 'image/jpeg', name: 'img2.jpg' },
+						],
+					});
 
-			class MockFileReaderLocal {
-				result: string | null = null;
-				onload: ((ev: any) => void) | null = null;
-				readAsDataURL = vi.fn(function (this: MockFileReaderLocal) {
-					readerCount++;
-					const idx = readerCount;
-					this.result = `data:image/png;base64,image${idx}Data`;
-					if (this.onload) {
-						this.onload({ target: { result: this.result } });
-					}
-				});
-			}
-			global.FileReader = MockFileReaderLocal as unknown as typeof FileReader;
+					act(() => result.current.handleDrop(dropEvent));
 
-			try {
-				const deps = createMockDeps();
-				const { result } = renderHook(() => useInputHandlers(deps));
-
-				const dropEvent = {
-					preventDefault: vi.fn(),
-					dataTransfer: {
-						getData: () => '',
-						files: {
-							length: 2,
-							0: { type: 'image/png', name: 'img1.png' },
-							1: { type: 'image/jpeg', name: 'img2.jpg' },
-						} as any,
-					},
-				} as unknown as React.DragEvent;
-
-				act(() => {
-					result.current.handleDrop(dropEvent);
-				});
-
-				// Both images should have been processed
-				const sessions = useSessionStore.getState().sessions;
-				const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-				expect(tab?.stagedImages).toHaveLength(2);
-				expect(tab?.stagedImages).toContain('data:image/png;base64,image1Data');
-				expect(tab?.stagedImages).toContain('data:image/png;base64,image2Data');
-			} finally {
-				global.FileReader = originalFileReader;
-			}
+					expect(getTab()?.stagedImages).toHaveLength(2);
+					expect(getTab()?.stagedImages).toContain('data:image/png;base64,image1Data');
+					expect(getTab()?.stagedImages).toContain('data:image/png;base64,image2Data');
+				}
+			);
 		});
 
-		it('inserts @<path> into AI input when dropping an internal Files-panel drag', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-file-path' ? 'src/main/index.ts' : '',
-					files: { length: 0 } as any,
+		it.each([
+			[
+				'inserts @<path> into AI input when dropping an internal Files-panel drag',
+				'',
+				{ 'application/x-maestro-file-path': 'src/main/index.ts' },
+				'@src/main/index.ts ',
+			],
+			[
+				'inserts one @<path> per file when a multi-selection Files-panel drag is dropped',
+				'',
+				{
+					'application/x-maestro-file-paths': JSON.stringify(['src/a.ts', 'src/b.ts', 'src/c.ts']),
+					'application/x-maestro-file-path': 'src/a.ts',
 				},
-			} as unknown as React.DragEvent;
+				'@src/a.ts @src/b.ts @src/c.ts ',
+			],
+			[
+				'appends @<path> with a separating space when input already has content',
+				'look at',
+				{ 'application/x-maestro-file-path': 'README.md' },
+				'look at @README.md ',
+			],
+			[
+				'still inserts @<path> for non-image extensions dragged from the Files panel',
+				'',
+				{ 'application/x-maestro-file-path': 'src/util.ts' },
+				'@src/util.ts ',
+			],
+		])('%s', (_label, initialInput, data, expected) => {
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			if (initialInput) act(() => result.current.setInputValue(initialInput));
 
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() => result.current.handleDrop(createMockDropEvent({ data })));
 
-			expect(inputVal()).toBe('@src/main/index.ts ');
-		});
-
-		it('inserts one @<path> per file when a multi-selection Files-panel drag is dropped', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const paths = ['src/a.ts', 'src/b.ts', 'src/c.ts'];
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) => {
-						if (type === 'application/x-maestro-file-paths') return JSON.stringify(paths);
-						// Drag start also packs the grabbed row in the single MIME; the
-						// multi MIME must take precedence so every selected path lands.
-						if (type === 'application/x-maestro-file-path') return 'src/a.ts';
-						return '';
-					},
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(inputVal()).toBe('@src/a.ts @src/b.ts @src/c.ts ');
-		});
-
-		it('appends @<path> with a separating space when input already has content', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			act(() => {
-				result.current.setInputValue('look at');
-			});
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-file-path' ? 'README.md' : '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(inputVal()).toBe('look at @README.md ');
+			expect(inputVal()).toBe(expected);
+			expect(window.maestro.fs.readFile).not.toHaveBeenCalled();
 		});
 
 		it('ignores internal Files-panel drag when group chat is active', () => {
@@ -2494,88 +1418,74 @@ describe('useInputHandlers', () => {
 				activeGroupChatId: 'group-1',
 				setGroupChatStagedImages: vi.fn(),
 			} as any);
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-file-path' ? 'src/main/index.ts' : '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
+			act(() =>
+				result.current.handleDrop(
+					createMockDropEvent({ data: { 'application/x-maestro-file-path': 'src/main/index.ts' } })
+				)
+			);
 			expect(inputVal()).toBe('');
 		});
 
-		it('inserts @<relative-path> when an external file inside the project is dropped in AI mode', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
+		it.each([
+			[
+				'inserts @<relative-path> when an external file inside the project is dropped in AI mode',
+				undefined,
+				[{ type: 'text/plain', name: 'README.md', path: '/test/docs/README.md' }],
+				'@docs/README.md ',
+			],
+			[
+				'inserts an absolute @<path> when an external file outside the project is dropped',
+				undefined,
+				[{ type: '', name: 'notes', path: '/Users/somebody/notes' }],
+				'@/Users/somebody/notes ',
+			],
+			[
+				'joins multiple external file drops with spaces',
+				undefined,
+				[
+					{ type: 'text/plain', name: 'a.ts', path: '/test/src/a.ts' },
+					{ type: '', name: 'docs', path: '/test/docs' },
+				],
+				'@src/a.ts @docs ',
+			],
+			[
+				'ignores files without a path (browser-only drops have no fs path)',
+				undefined,
+				[{ type: 'text/plain', name: 'pasted.txt' }],
+				'',
+			],
+			[
+				'relativizes a Windows-style backslash path inside a Windows-style project root',
+				{ projectRoot: 'C:\\Users\\Alice\\proj', fullPath: 'C:\\Users\\Alice\\proj' },
+				[{ type: 'text/plain', name: 'index.ts', path: 'C:\\Users\\Alice\\proj\\src\\index.ts' }],
+				'@src/index.ts ',
+			],
+			[
+				'falls back to the absolute (forward-slash) path when Windows casing does not match',
+				{ projectRoot: 'C:\\Users\\Alice\\proj', fullPath: 'C:\\Users\\Alice\\proj' },
+				[{ type: 'text/plain', name: 'index.ts', path: 'c:\\users\\alice\\proj\\src\\index.ts' }],
+				'@c:/users/alice/proj/src/index.ts ',
+			],
+		])('%s', (_label, sessionOverrides, files, expected) => {
+			if (sessionOverrides) setSingleSession(sessionOverrides);
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: 'text/plain', name: 'README.md', path: '/test/docs/README.md' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(inputVal()).toBe('@docs/README.md ');
-		});
-
-		it('inserts an absolute @<path> when an external file outside the project is dropped', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: '', name: 'notes', path: '/Users/somebody/notes' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(inputVal()).toBe('@/Users/somebody/notes ');
+			act(() => result.current.handleDrop(createMockDropEvent({ files })));
+			expect(inputVal()).toBe(expected);
 		});
 
 		it('inserts a Windows drive path as one file mention in AI chat when dropped from outside the project', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: 'text/plain', name: 'a.md', path: 'C:\\Users\\Alice\\a.md' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
+			act(() =>
+				result.current.handleDrop(
+					createMockDropEvent({
+						files: [{ type: 'text/plain', name: 'a.md', path: 'C:\\Users\\Alice\\a.md' }],
+					})
+				)
+			);
 
 			const draft = inputVal().trim();
 			expect(draft).toBe('@C:/Users/Alice/a.md');
@@ -2589,321 +1499,93 @@ describe('useInputHandlers', () => {
 			]);
 		});
 
-		it('joins multiple external file drops with spaces', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 2,
-						0: { type: 'text/plain', name: 'a.ts', path: '/test/src/a.ts' },
-						1: { type: '', name: 'docs', path: '/test/docs' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(inputVal()).toBe('@src/a.ts @docs ');
-		});
-
-		it('updates group chat draftMessage with absolute path even when inside active agent project root', () => {
-			const initialChat = {
-				id: 'group-1',
-				name: 'g',
-				draftMessage: '',
-				participants: [],
-				messages: [],
-			};
-			const setGroupChats = vi.fn((updater: any) => {
-				const next = typeof updater === 'function' ? updater([initialChat as any]) : updater;
-				useGroupChatStore.setState({ groupChats: next } as any);
-			});
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [initialChat as any],
-				setGroupChats,
-				setGroupChatStagedImages: vi.fn(),
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: 'text/plain', name: 'a.ts', path: '/test/src/a.ts' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(setGroupChats).toHaveBeenCalled();
-			const updated = useGroupChatStore.getState().groupChats[0];
-			expect(updated.draftMessage).toBe('@/test/src/a.ts ');
-		});
-
-		it('inserts an absolute path in group chat when dropping a file outside active agent project root', () => {
-			const initialChat = {
-				id: 'group-1',
-				name: 'g',
-				draftMessage: '',
-				participants: [],
-				messages: [],
-			};
-			const setGroupChats = vi.fn((updater: any) => {
-				const next = typeof updater === 'function' ? updater([initialChat as any]) : updater;
-				useGroupChatStore.setState({ groupChats: next } as any);
-			});
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [initialChat as any],
-				setGroupChats,
-				setGroupChatStagedImages: vi.fn(),
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: 'text/plain', name: 'notes.txt', path: '/other/path/notes.txt' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			const updated = useGroupChatStore.getState().groupChats[0];
-			expect(updated.draftMessage).toBe('@/other/path/notes.txt ');
-		});
-
-		it('normalises Windows-style backslash paths to forward slashes as absolute paths in group chat', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						projectRoot: 'C:\\Users\\Alice\\proj',
-						fullPath: 'C:\\Users\\Alice\\proj',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
-			const initialChat = {
-				id: 'group-1',
-				name: 'g',
-				draftMessage: '',
-				participants: [],
-				messages: [],
-			};
-			const setGroupChats = vi.fn((updater: any) => {
-				const next = typeof updater === 'function' ? updater([initialChat as any]) : updater;
-				useGroupChatStore.setState({ groupChats: next } as any);
-			});
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [initialChat as any],
-				setGroupChats,
-				setGroupChatStagedImages: vi.fn(),
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: {
-							type: 'text/plain',
-							name: 'index.ts',
-							path: 'C:\\Users\\Alice\\proj\\src\\index.ts',
-						},
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			const updated = useGroupChatStore.getState().groupChats[0];
-			expect(updated.draftMessage).toBe('@C:/Users/Alice/proj/src/index.ts ');
-			// The dropped path scans back as ONE file mention, so the room shows a
-			// chip rather than `@C` plus plain text.
-			expect(tokenizeMentions(updated.draftMessage.trim())).toEqual([
+		it.each([
+			[
+				'updates group chat draftMessage with absolute path even when inside active agent project root',
+				undefined,
+				'',
+				{ type: 'text/plain', name: 'a.ts', path: '/test/src/a.ts' },
+				'@/test/src/a.ts ',
+				undefined,
+			],
+			[
+				'inserts an absolute path in group chat when dropping a file outside active agent project root',
+				undefined,
+				'',
+				{ type: 'text/plain', name: 'notes.txt', path: '/other/path/notes.txt' },
+				'@/other/path/notes.txt ',
+				undefined,
+			],
+			[
+				'normalises Windows-style backslash paths to forward slashes as absolute paths in group chat',
+				{ projectRoot: 'C:\\Users\\Alice\\proj', fullPath: 'C:\\Users\\Alice\\proj' },
+				'',
+				{ type: 'text/plain', name: 'index.ts', path: 'C:\\Users\\Alice\\proj\\src\\index.ts' },
+				'@C:/Users/Alice/proj/src/index.ts ',
 				{
 					kind: 'file',
 					value: '@C:/Users/Alice/proj/src/index.ts',
 					path: 'C:/Users/Alice/proj/src/index.ts',
 					extension: 'ts',
 				},
-			]);
-		});
-
-		it('quotes a Windows drive path with spaces so the room draft is one file mention', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						projectRoot: 'C:\\Users\\Alice\\proj',
-						fullPath: 'C:\\Users\\Alice\\proj',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-
-			const initialChat = {
-				id: 'group-1',
-				name: 'g',
-				draftMessage: '',
-				participants: [],
-				messages: [],
-			};
-			const setGroupChats = vi.fn((updater: any) => {
-				const next = typeof updater === 'function' ? updater([initialChat as any]) : updater;
-				useGroupChatStore.setState({ groupChats: next } as any);
-			});
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [initialChat as any],
-				setGroupChats,
-				setGroupChatStagedImages: vi.fn(),
-			} as any);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: {
-							type: 'text/plain',
-							name: 'a b.md',
-							path: 'C:\\Users\\Alice\\proj\\My Docs\\a b.md',
-						},
-					} as any,
+			],
+			[
+				'quotes a Windows drive path with spaces so the room draft is one file mention',
+				{ projectRoot: 'C:\\Users\\Alice\\proj', fullPath: 'C:\\Users\\Alice\\proj' },
+				'',
+				{
+					type: 'text/plain',
+					name: 'a b.md',
+					path: 'C:\\Users\\Alice\\proj\\My Docs\\a b.md',
 				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			const updated = useGroupChatStore.getState().groupChats[0];
-			expect(updated.draftMessage).toBe('@"C:/Users/Alice/proj/My Docs/a b.md" ');
-			expect(tokenizeMentions(updated.draftMessage.trim())).toEqual([
+				'@"C:/Users/Alice/proj/My Docs/a b.md" ',
 				{
 					kind: 'file',
 					value: '@"C:/Users/Alice/proj/My Docs/a b.md"',
 					path: 'C:/Users/Alice/proj/My Docs/a b.md',
 					extension: 'md',
 				},
-			]);
-		});
+			],
+			[
+				'appends to existing group chat draft with a separating space',
+				undefined,
+				'check',
+				{ type: 'text/plain', name: 'README.md', path: '/test/README.md' },
+				'check @/test/README.md ',
+				undefined,
+			],
+		])('%s', (_label, sessionOverrides, draftMessage, file, expectedDraft, expectedToken) => {
+			if (sessionOverrides) setSingleSession(sessionOverrides);
+			const { setGroupChats } = seedGroupChat({ draftMessage });
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
 
-		it('appends to existing group chat draft with a separating space', () => {
-			const initialChat = {
-				id: 'group-1',
-				name: 'g',
-				draftMessage: 'check',
-				participants: [],
-				messages: [],
-			};
-			const setGroupChats = vi.fn((updater: any) => {
-				const next =
-					typeof updater === 'function'
-						? updater(useGroupChatStore.getState().groupChats)
-						: updater;
-				useGroupChatStore.setState({ groupChats: next } as any);
-			});
-			useGroupChatStore.setState({
-				activeGroupChatId: 'group-1',
-				groupChats: [initialChat as any],
-				setGroupChats,
-				setGroupChatStagedImages: vi.fn(),
-			} as any);
+			act(() => result.current.handleDrop(createMockDropEvent({ files: [file] })));
 
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: 'text/plain', name: 'README.md', path: '/test/README.md' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
+			expect(setGroupChats).toHaveBeenCalled();
 			const updated = useGroupChatStore.getState().groupChats[0];
-			expect(updated.draftMessage).toBe('check @/test/README.md ');
+			expect(updated.draftMessage).toBe(expectedDraft);
+			if (expectedToken) {
+				expect(tokenizeMentions(updated.draftMessage.trim())).toEqual([expectedToken]);
+			}
 		});
 
-		it('ignores files without a path (browser-only drops have no fs path)', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: { type: 'text/plain', name: 'pasted.txt' },
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
+		it.each([
+			[
+				'stages an image when an image path is dragged from the Files panel',
+				'data:image/png;base64,FAKEPNG',
+				['data:image/png;base64,FAKEPNG'],
+			],
+			[
+				'does not stage anything when the IPC returns a non-data-url string for an image path',
+				'not a data url',
+				[],
+			],
+		])('%s', async (_label, readFileResult, expectedImages) => {
+			vi.mocked(window.maestro.fs.readFile).mockResolvedValueOnce(readFileResult);
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			const dropEvent = createMockDropEvent({
+				data: { 'application/x-maestro-file-path': 'assets/logo.png' },
 			});
-
-			expect(inputVal()).toBe('');
-		});
-
-		it('stages an image when an image path is dragged from the Files panel', async () => {
-			const dataUrl = 'data:image/png;base64,FAKEPNG';
-			vi.mocked(window.maestro.fs.readFile).mockResolvedValueOnce(dataUrl);
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-file-path' ? 'assets/logo.png' : '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
 
 			await act(async () => {
 				result.current.handleDrop(dropEvent);
@@ -2912,131 +1594,8 @@ describe('useInputHandlers', () => {
 			});
 
 			expect(window.maestro.fs.readFile).toHaveBeenCalledWith('/test/assets/logo.png', undefined);
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages).toEqual([dataUrl]);
-			// Image staging path must NOT also insert an @-mention.
+			expect(getTab()?.stagedImages ?? []).toEqual(expectedImages);
 			expect(inputVal()).toBe('');
-		});
-
-		it('does not stage anything when the IPC returns a non-data-url string for an image path', async () => {
-			vi.mocked(window.maestro.fs.readFile).mockResolvedValueOnce('not a data url');
-
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-file-path' ? 'assets/logo.png' : '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			await act(async () => {
-				result.current.handleDrop(dropEvent);
-				await Promise.resolve();
-				await Promise.resolve();
-			});
-
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages ?? []).toEqual([]);
-			expect(inputVal()).toBe('');
-		});
-
-		it('still inserts @<path> for non-image extensions dragged from the Files panel', () => {
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: (type: string) =>
-						type === 'application/x-maestro-file-path' ? 'src/util.ts' : '',
-					files: { length: 0 } as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(inputVal()).toBe('@src/util.ts ');
-			expect(window.maestro.fs.readFile).not.toHaveBeenCalled();
-		});
-
-		it('relativizes a Windows-style backslash path inside a Windows-style project root', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						projectRoot: 'C:\\Users\\Alice\\proj',
-						fullPath: 'C:\\Users\\Alice\\proj',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: {
-							type: 'text/plain',
-							name: 'index.ts',
-							path: 'C:\\Users\\Alice\\proj\\src\\index.ts',
-						},
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			expect(inputVal()).toBe('@src/index.ts ');
-		});
-
-		it('falls back to the absolute (forward-slash) path when Windows casing does not match', () => {
-			useSessionStore.setState({
-				sessions: [
-					createMockSession({
-						projectRoot: 'C:\\Users\\Alice\\proj',
-						fullPath: 'C:\\Users\\Alice\\proj',
-					}),
-				],
-				activeSessionId: 'session-1',
-			} as any);
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			const dropEvent = {
-				preventDefault: vi.fn(),
-				dataTransfer: {
-					getData: () => '',
-					files: {
-						length: 1,
-						0: {
-							type: 'text/plain',
-							name: 'index.ts',
-							path: 'c:\\users\\alice\\proj\\src\\index.ts',
-						},
-					} as any,
-				},
-			} as unknown as React.DragEvent;
-
-			act(() => {
-				result.current.handleDrop(dropEvent);
-			});
-
-			// Casing differs from projectRoot - relative match must NOT fire.
-			// The path is still emitted, just absolute, slash-normalised.
-			expect(inputVal()).toBe('@c:/users/alice/proj/src/index.ts ');
 		});
 	});
 
@@ -3047,43 +1606,23 @@ describe('useInputHandlers', () => {
 	describe('handleReplayMessage edge cases', () => {
 		it('does not call setStagedImages when images parameter is undefined', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			act(() => result.current.setStagedImages(['existing.png']));
+			act(() => result.current.handleReplayMessage('replay without images'));
 
-			// Set initial staged images
-			act(() => {
-				result.current.setStagedImages(['existing.png']);
-			});
-
-			act(() => {
-				result.current.handleReplayMessage('replay without images');
-			});
-
-			// Staged images should remain unchanged
-			const sessions = useSessionStore.getState().sessions;
-			const tab = sessions[0].aiTabs.find((t: any) => t.id === 'tab-1');
-			expect(tab?.stagedImages).toEqual(['existing.png']);
+			expect(getTab()?.stagedImages).toEqual(['existing.png']);
 		});
 
 		it('does not touch the draft text', () => {
 			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			act(() => result.current.setInputValue('my draft message'));
+			act(() => result.current.handleReplayMessage('replayed message'));
 
-			act(() => {
-				result.current.setInputValue('my draft message');
-			});
-
-			act(() => {
-				result.current.handleReplayMessage('replayed message');
-			});
-
-			// processInput owns the "leave the composer alone" rule for override
-			// sends (covered in useInputProcessing.test.ts); the handler itself must
-			// neither clear nor rewrite the draft.
 			expect(inputVal()).toBe('my draft message');
 			expect(mockProcessInput).toHaveBeenCalledWith('replayed message', {
 				sessionId: 'session-1',
 				tabId: 'tab-1',
 				images: [],
 			});
-
 			mockProcessInput.mockReset();
 		});
 	});
@@ -3101,22 +1640,19 @@ describe('useInputHandlers', () => {
 				activeRightTab: 'history',
 				setActiveRightTab: mockSetActiveRightTab,
 			} as any);
-
 			useFileExplorerStore.setState({
 				flatFileList: [{ fullPath: 'src', name: 'src', isDirectory: true, depth: 0 }],
 				setSelectedFileIndex: mockSetSelectedFileIndex,
 			} as any);
 
-			const deps = createMockDeps();
-			const { result } = renderHook(() => useInputHandlers(deps));
-
-			act(() => {
+			const { result } = renderHook(() => useInputHandlers(createMockDeps()));
+			act(() =>
 				result.current.syncFileTreeToTabCompletion({
 					type: 'directory',
 					value: 'src/',
 					display: 'src/',
-				} as any);
-			});
+				} as any)
+			);
 
 			expect(mockSetSelectedFileIndex).toHaveBeenCalledWith(0);
 			expect(mockSetActiveRightTab).toHaveBeenCalledWith('files');
@@ -3124,7 +1660,6 @@ describe('useInputHandlers', () => {
 
 		it('sets fileTreeKeyboardNavRef to true when matching file found', () => {
 			const mockSetSelectedFileIndex = vi.fn();
-
 			useFileExplorerStore.setState({
 				flatFileList: [
 					{ fullPath: 'package.json', name: 'package.json', isDirectory: false, depth: 0 },
@@ -3136,13 +1671,13 @@ describe('useInputHandlers', () => {
 			deps.fileTreeKeyboardNavRef.current = false;
 			const { result } = renderHook(() => useInputHandlers(deps));
 
-			act(() => {
+			act(() =>
 				result.current.syncFileTreeToTabCompletion({
 					type: 'file',
 					value: 'package.json',
 					display: 'package.json',
-				} as any);
-			});
+				} as any)
+			);
 
 			expect(deps.fileTreeKeyboardNavRef.current).toBe(true);
 			expect(mockSetSelectedFileIndex).toHaveBeenCalledWith(0);
@@ -3360,73 +1895,39 @@ describe('Grok completion assembly and real keyboard acceptance', () => {
 // dropped image stage on the active tab the same way for a local, an SSH, and a hosted agent.
 describe('useInputHandlers mode parity: image paste and drop', () => {
 	it('stages pasted and dropped images identically in every mode', () => {
-		const originalFileReader = global.FileReader;
 		let reads = 0;
-		class MockFileReaderLocal {
-			result: string | null = null;
-			onload: ((ev: any) => void) | null = null;
-			readAsDataURL = vi.fn(function (this: MockFileReaderLocal) {
+		withMockFileReader(
+			() => {
 				reads++;
-				this.result = `data:image/png;base64,image${reads}`;
-				this.onload?.({ target: { result: this.result } });
-			});
-		}
-		global.FileReader = MockFileReaderLocal as unknown as typeof FileReader;
-		try {
-			const outcomes = AGENT_MODES.map((mode) => {
-				reads = 0;
-				useSessionStore.setState({
-					sessions: [createMockSession({ ...agentModeFields(mode), inputMode: 'ai' })],
-					activeSessionId: 'session-1',
-				} as any);
-				const { result, unmount } = renderHook(() => useInputHandlers(createMockDeps()));
-				const pasted = {
-					type: 'image/png',
-					getAsFile: () => new Blob(['x'], { type: 'image/png' }),
-				};
-				const pasteEvent = {
-					preventDefault: vi.fn(),
-					clipboardData: {
-						items: {
-							length: 1,
-							0: pasted,
-							[Symbol.iterator]: function* () {
-								yield pasted;
-							},
-						},
-						getData: () => '',
-					},
-				} as unknown as React.ClipboardEvent;
-				const dropEvent = {
-					preventDefault: vi.fn(),
-					dataTransfer: {
-						getData: () => '',
-						files: { length: 1, 0: { type: 'image/jpeg', name: 'shot.jpg' } } as any,
-					},
-				} as unknown as React.DragEvent;
-				act(() => {
-					result.current.handlePaste(pasteEvent);
+				return `data:image/png;base64,image${reads}`;
+			},
+			() => {
+				const outcomes = AGENT_MODES.map((mode) => {
+					reads = 0;
+					setSingleSession({ ...agentModeFields(mode), inputMode: 'ai' });
+					const { result, unmount } = renderHook(() => useInputHandlers(createMockDeps()));
+					const pasteEvent = createImagePasteEvent('x');
+					const dropEvent = createMockDropEvent({
+						files: [{ type: 'image/jpeg', name: 'shot.jpg' }],
+					});
+					act(() => result.current.handlePaste(pasteEvent));
+					act(() => result.current.handleDrop(dropEvent));
+					const tab = getTab();
+					unmount();
+					return {
+						stagedImages: tab?.stagedImages,
+						pastePrevented: vi.mocked(pasteEvent.preventDefault).mock.calls.length > 0,
+						composer: useComposerInputStore.getState().aiValue,
+					};
 				});
-				act(() => {
-					result.current.handleDrop(dropEvent);
+				expect(outcomes[0]).toEqual({
+					stagedImages: ['data:image/png;base64,image1', 'data:image/png;base64,image2'],
+					pastePrevented: true,
+					composer: '',
 				});
-				const tab = useSessionStore.getState().sessions[0].aiTabs.find((t) => t.id === 'tab-1');
-				unmount();
-				return {
-					stagedImages: tab?.stagedImages,
-					pastePrevented: vi.mocked(pasteEvent.preventDefault).mock.calls.length > 0,
-					composer: useComposerInputStore.getState().aiValue,
-				};
-			});
-			expect(outcomes[0]).toEqual({
-				stagedImages: ['data:image/png;base64,image1', 'data:image/png;base64,image2'],
-				pastePrevented: true,
-				composer: '',
-			});
-			expect(outcomes[1]).toEqual(outcomes[0]);
-			expect(outcomes[2]).toEqual(outcomes[0]);
-		} finally {
-			global.FileReader = originalFileReader;
-		}
+				expect(outcomes[1]).toEqual(outcomes[0]);
+				expect(outcomes[2]).toEqual(outcomes[0]);
+			}
+		);
 	});
 });

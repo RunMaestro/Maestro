@@ -6,10 +6,12 @@ import {
 	computeDropZone,
 	createGroupFromDrop,
 	generateGroupName,
+	highlightForZone,
 	movePaneInGroup,
 	sameTabRef,
 	swapPanesInGroup,
 	tileTabIntoGroup,
+	type DropRect,
 	type DropZone,
 } from '../../utils/panelLayout';
 import {
@@ -68,37 +70,47 @@ interface HoverTarget {
 	leafId: string | null;
 	zone: DropZone;
 	/** Highlight rectangle in overlay-local coordinates (px). */
-	highlight: { left: number; top: number; width: number; height: number };
+	highlight: DropRect;
 }
 
-/** Half-region of a pane rect for an edge zone; the whole rect for center. */
-function highlightForZone(
-	rect: { left: number; top: number; width: number; height: number },
-	zone: DropZone
-): { left: number; top: number; width: number; height: number } {
-	const half = 0.5;
-	switch (zone) {
-		case 'left':
-			return { left: rect.left, top: rect.top, width: rect.width * half, height: rect.height };
-		case 'right':
-			return {
-				left: rect.left + rect.width * half,
-				top: rect.top,
-				width: rect.width * half,
-				height: rect.height,
-			};
-		case 'top':
-			return { left: rect.left, top: rect.top, width: rect.width, height: rect.height * half };
-		case 'bottom':
-			return {
+export interface PaneDropHighlightBoxProps {
+	rect: DropRect;
+	theme: Theme;
+	/** 'fixed' for viewport-relative overlays (PaneDragOverlay), 'absolute' for container-relative (PaneDropZones). */
+	positioning: 'fixed' | 'absolute';
+	/** Optional centered badge label (e.g. '⇄ Swap' or 'Move'). */
+	label?: string;
+}
+
+/** Translucent accent drop-target highlight box shared by PaneDropZones and PaneDragOverlay. */
+export function PaneDropHighlightBox({
+	rect,
+	theme,
+	positioning,
+	label,
+}: PaneDropHighlightBoxProps) {
+	return (
+		<div
+			className={`${positioning} rounded-sm transition-all duration-75 pointer-events-none flex items-center justify-center`}
+			style={{
 				left: rect.left,
-				top: rect.top + rect.height * half,
+				top: rect.top,
 				width: rect.width,
-				height: rect.height * half,
-			};
-		default:
-			return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-	}
+				height: rect.height,
+				backgroundColor: `${theme.colors.accent}26`,
+				border: `2px solid ${theme.colors.accent}`,
+			}}
+		>
+			{label && (
+				<span
+					className="px-2 py-0.5 rounded text-xs font-semibold select-none"
+					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+				>
+					{label}
+				</span>
+			)}
+		</div>
+	);
 }
 
 export function PaneDropZones({
@@ -369,27 +381,12 @@ export function PaneDropZones({
 			onDrop={handleDrop}
 		>
 			{dragActive && hover && (
-				<div
-					className="absolute rounded-sm transition-all duration-75 pointer-events-none flex items-center justify-center"
-					style={{
-						left: hover.highlight.left,
-						top: hover.highlight.top,
-						width: hover.highlight.width,
-						height: hover.highlight.height,
-						backgroundColor: `${theme.colors.accent}26`,
-						border: `2px solid ${theme.colors.accent}`,
-					}}
-				>
-					{/* Center drop swaps the two tiles; label it so the gesture is discoverable. */}
-					{hover.zone === 'center' && (
-						<span
-							className="px-2 py-0.5 rounded text-xs font-semibold select-none"
-							style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
-						>
-							⇄ Swap
-						</span>
-					)}
-				</div>
+				<PaneDropHighlightBox
+					rect={hover.highlight}
+					theme={theme}
+					positioning="absolute"
+					label={hover.zone === 'center' ? '⇄ Swap' : undefined}
+				/>
 			)}
 		</div>
 	);

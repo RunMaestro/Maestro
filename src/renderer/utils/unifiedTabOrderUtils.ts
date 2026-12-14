@@ -22,6 +22,15 @@ export function isAiTabHidden(tab: AITab): boolean {
 }
 
 /**
+ * Whether a finished turn in this tab should skip its completion toast: a hidden
+ * tab main opened for unwatched work (`AITab.quietCompletion`). Once the user
+ * reveals the tab it is theirs, and announces its turns like any other.
+ */
+export function isQuietCompletionTab(tab: AITab | undefined): boolean {
+	return !!tab && tab.quietCompletion === true && isAiTabHidden(tab);
+}
+
+/**
  * The AI tabs a user-facing list may show: everything `buildUnifiedTabs` draws a
  * chip for, with hidden consult tabs dropped.
  *

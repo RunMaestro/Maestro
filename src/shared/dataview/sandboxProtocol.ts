@@ -225,7 +225,7 @@ export interface SandboxRunMessage {
 	runId: string;
 	blockId: string;
 	source: string;
-	/** The note the block sits in: `dv.current()`, and the origin of relative links and paths. */
+	/** The note the block sits in: `dv.current()`, and the origin of relative links and paths. '' for no note. */
 	thisPath: string;
 	snapshot: SandboxSnapshotPayload;
 }
@@ -244,7 +244,7 @@ export interface SandboxEvalExpression {
 export interface SandboxEvalMessage {
 	type: 'eval';
 	runId: string;
-	/** The note the spans sit in: `dv.current()`, and the origin of relative links and paths. */
+	/** The note the spans sit in: `dv.current()`, and the origin of relative links and paths. '' for no note. */
 	thisPath: string;
 	snapshot: SandboxSnapshotPayload;
 	expressions: SandboxEvalExpression[];
@@ -384,6 +384,11 @@ function readVaultPath(value: unknown, what: string): string {
 	if (path === null) reject(`${what} is not a path inside the vault root: ${quote(text)}`);
 	if (path === '') reject(`${what} names the vault root itself`);
 	return path;
+}
+
+/** A note's vault path, or '' for a script that sits in no note (a chat message): it has no page to bind. */
+function readNotePath(value: unknown, what: string): string {
+	return value === '' ? '' : readVaultPath(value, what);
 }
 
 /** An http or https URL, in the normalized form `URL` gives it. */
@@ -564,7 +569,7 @@ function parseGuestMessage(raw: unknown): SandboxGuestMessage {
 				source: readString(fields.source, `${type}.source`),
 			};
 			if ('originPath' in fields) {
-				message.originPath = readVaultPath(fields.originPath, `${type}.originPath`);
+				message.originPath = readNotePath(fields.originPath, `${type}.originPath`);
 			}
 			return message;
 		}
@@ -653,7 +658,7 @@ function parseHostMessage(raw: unknown): SandboxHostMessage {
 				runId: readId(fields.runId, `${type}.runId`),
 				blockId: readId(fields.blockId, `${type}.blockId`),
 				source: readString(fields.source, `${type}.source`),
-				thisPath: readVaultPath(fields.thisPath, `${type}.thisPath`),
+				thisPath: readNotePath(fields.thisPath, `${type}.thisPath`),
 				snapshot: readSnapshotPayload(fields.snapshot, `${type}.snapshot`),
 			};
 		}
@@ -668,7 +673,7 @@ function parseHostMessage(raw: unknown): SandboxHostMessage {
 			return {
 				type,
 				runId: readId(fields.runId, `${type}.runId`),
-				thisPath: readVaultPath(fields.thisPath, `${type}.thisPath`),
+				thisPath: readNotePath(fields.thisPath, `${type}.thisPath`),
 				snapshot: readSnapshotPayload(fields.snapshot, `${type}.snapshot`),
 				expressions: readArray(fields.expressions, `${type}.expressions`, (item, itemWhat) => {
 					const expression = readFields(item, itemWhat, ['id', 'source']);

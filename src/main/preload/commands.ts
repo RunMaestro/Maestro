@@ -33,21 +33,21 @@ export interface CommandDefinition {
 }
 
 /**
- * Creates the Spec-Kit API object for preload exposure
+ * Creates a spec command API object bound to an IPC channel prefix.
  */
-export function createSpeckitApi() {
+export function createSpecCommandApi(prefix: string) {
 	return {
 		getMetadata: (): Promise<{
 			success: boolean;
 			metadata?: CommandMetadata;
 			error?: string;
-		}> => ipcRenderer.invoke('speckit:getMetadata'),
+		}> => ipcRenderer.invoke(`${prefix}:getMetadata`),
 
 		getPrompts: (): Promise<{
 			success: boolean;
 			commands?: CommandDefinition[];
 			error?: string;
-		}> => ipcRenderer.invoke('speckit:getPrompts'),
+		}> => ipcRenderer.invoke(`${prefix}:getPrompts`),
 
 		getCommand: (
 			slashCommand: string
@@ -55,7 +55,7 @@ export function createSpeckitApi() {
 			success: boolean;
 			command?: CommandDefinition | null;
 			error?: string;
-		}> => ipcRenderer.invoke('speckit:getCommand', slashCommand),
+		}> => ipcRenderer.invoke(`${prefix}:getCommand`, slashCommand),
 
 		savePrompt: (
 			id: string,
@@ -63,7 +63,7 @@ export function createSpeckitApi() {
 		): Promise<{
 			success: boolean;
 			error?: string;
-		}> => ipcRenderer.invoke('speckit:savePrompt', id, content),
+		}> => ipcRenderer.invoke(`${prefix}:savePrompt`, id, content),
 
 		resetPrompt: (
 			id: string
@@ -71,114 +71,32 @@ export function createSpeckitApi() {
 			success: boolean;
 			prompt?: string;
 			error?: string;
-		}> => ipcRenderer.invoke('speckit:resetPrompt', id),
+		}> => ipcRenderer.invoke(`${prefix}:resetPrompt`, id),
 
 		refresh: (): Promise<{
 			success: boolean;
 			metadata?: CommandMetadata;
 			error?: string;
-		}> => ipcRenderer.invoke('speckit:refresh'),
+		}> => ipcRenderer.invoke(`${prefix}:refresh`),
 	};
 }
+
+/**
+ * Creates the Spec-Kit API object for preload exposure
+ */
+export const createSpeckitApi = () => createSpecCommandApi('speckit');
 
 /**
  * Creates the OpenSpec API object for preload exposure
  */
-export function createOpenspecApi() {
-	return {
-		getMetadata: (): Promise<{
-			success: boolean;
-			metadata?: CommandMetadata;
-			error?: string;
-		}> => ipcRenderer.invoke('openspec:getMetadata'),
-
-		getPrompts: (): Promise<{
-			success: boolean;
-			commands?: CommandDefinition[];
-			error?: string;
-		}> => ipcRenderer.invoke('openspec:getPrompts'),
-
-		getCommand: (
-			slashCommand: string
-		): Promise<{
-			success: boolean;
-			command?: CommandDefinition | null;
-			error?: string;
-		}> => ipcRenderer.invoke('openspec:getCommand', slashCommand),
-
-		savePrompt: (
-			id: string,
-			content: string
-		): Promise<{
-			success: boolean;
-			error?: string;
-		}> => ipcRenderer.invoke('openspec:savePrompt', id, content),
-
-		resetPrompt: (
-			id: string
-		): Promise<{
-			success: boolean;
-			prompt?: string;
-			error?: string;
-		}> => ipcRenderer.invoke('openspec:resetPrompt', id),
-
-		refresh: (): Promise<{
-			success: boolean;
-			metadata?: CommandMetadata;
-			error?: string;
-		}> => ipcRenderer.invoke('openspec:refresh'),
-	};
-}
+export const createOpenspecApi = () => createSpecCommandApi('openspec');
 
 /**
  * Creates the BMAD API object for preload exposure
  */
-export function createBmadApi() {
-	return {
-		getMetadata: (): Promise<{
-			success: boolean;
-			metadata?: CommandMetadata;
-			error?: string;
-		}> => ipcRenderer.invoke('bmad:getMetadata'),
+export const createBmadApi = () => createSpecCommandApi('bmad');
 
-		getPrompts: (): Promise<{
-			success: boolean;
-			commands?: CommandDefinition[];
-			error?: string;
-		}> => ipcRenderer.invoke('bmad:getPrompts'),
-
-		getCommand: (
-			slashCommand: string
-		): Promise<{
-			success: boolean;
-			command?: CommandDefinition | null;
-			error?: string;
-		}> => ipcRenderer.invoke('bmad:getCommand', slashCommand),
-
-		savePrompt: (
-			id: string,
-			content: string
-		): Promise<{
-			success: boolean;
-			error?: string;
-		}> => ipcRenderer.invoke('bmad:savePrompt', id, content),
-
-		resetPrompt: (
-			id: string
-		): Promise<{
-			success: boolean;
-			prompt?: string;
-			error?: string;
-		}> => ipcRenderer.invoke('bmad:resetPrompt', id),
-
-		refresh: (): Promise<{
-			success: boolean;
-			metadata?: CommandMetadata;
-			error?: string;
-		}> => ipcRenderer.invoke('bmad:refresh'),
-	};
-}
-
+export type SpecCommandApi = ReturnType<typeof createSpecCommandApi>;
 export type SpeckitApi = ReturnType<typeof createSpeckitApi>;
 export type OpenspecApi = ReturnType<typeof createOpenspecApi>;
 export type BmadApi = ReturnType<typeof createBmadApi>;

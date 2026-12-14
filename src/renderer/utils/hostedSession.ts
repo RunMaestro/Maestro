@@ -23,6 +23,11 @@
  */
 
 import { canonicalJson } from '../../shared/canonicalJson';
+import {
+	readDeletedEntryIds,
+	withDeletedEntryIds,
+	withoutDeletedEntries,
+} from '../../shared/messageDeletion';
 import type { LiveTurn } from '../../shared/maestro-lib/client/live-turn';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
@@ -254,6 +259,29 @@ function sameEntries(a: readonly LogEntry[], b: readonly LogEntry[]): boolean {
 }
 
 const persistedViews = new WeakMap<readonly LogEntryRecord[], LogEntry[]>();
+
+const persistedWithoutDeleted = new WeakMap<
+	readonly LogEntryRecord[],
+	{ key: string; entries: LogEntryRecord[] }
+>();
+
+/**
+ * The host's saved entries without the ones a delete removed: the same array when none is there,
+ * and one copy per array and id list, so `persistedView()`'s cache still holds while a read that
+ * predates the delete is shown.
+ */
+function withoutDeletedPersisted(
+	entries: LogEntryRecord[],
+	deleted: readonly string[]
+): LogEntryRecord[] {
+	if (deleted.length === 0) return entries;
+	const key = deleted.join('\u0000');
+	const cached = persistedWithoutDeleted.get(entries);
+	if (cached?.key === key) return cached.entries;
+	const filtered = withoutDeletedEntries(entries, deleted);
+	persistedWithoutDeleted.set(entries, { key, entries: filtered });
+	return filtered;
+}
 
 function persistedView(entries: readonly LogEntryRecord[]): LogEntry[] {
 	let view = persistedViews.get(entries);
@@ -927,29 +955,27 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	// The live tail shows what a local turn shows under the tab's Thinking mode: with it off, no
 	// thinking row (Claude's reply streams as thinking chunks too), so the reply is drawn once.
 	// A turn cut by the lost link ended here: its tail is drawn as a local turn's at its end.
+	// A message's Delete, here or on any client: the entries the host names on its tab record, and
+	// the ones this machine deleted before that record arrived, are drawn by no client (a read is a
+	// tail, so an entry missing from it is no proof of a delete).
 	const logsFor = (
 		tabId: string,
-		local: LogEntry[],
+		ownLogs: LogEntry[],
 		thinking: AITab['showThinking'],
+		deleted: readonly string[],
 		cut = false
 	): LogEntry[] => {
 		const key = liveTurnKey(agent.id, tabId);
 		const slot = input.transcripts?.[key];
 		const live = input.liveTurns?.[key];
+		const local = withoutDeletedEntries(ownLogs, deleted);
+		const persisted = slot?.loaded ? withoutDeletedPersisted(slot.entries, deleted) : undefined;
 		if (cut && live) {
 			// Nothing of it is a live tail any more: its rows are this machine's.
-			return mergeHostedLogs(
-				cutTurnLogs(tabId, local, live, thinking),
-				slot?.loaded ? slot.entries : undefined,
-				undefined
-			);
+			return mergeHostedLogs(cutTurnLogs(tabId, local, live, thinking), persisted, undefined);
 		}
 		const tail = live?.entries ?? slot?.carryover;
-		return mergeHostedLogs(
-			local,
-			slot?.loaded ? slot.entries : undefined,
-			tail ? logsShownMidTurn(tail, thinking) : undefined
-		);
+		return mergeHostedLogs(local, persisted, tail ? logsShownMidTurn(tail, thinking) : undefined);
 	};
 
 	let changed = session !== incoming;
@@ -1023,6 +1049,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 				local.id,
 				local.logs ?? [],
 				local.showThinking,
+				withDeletedEntryIds(host.deletedEntryIds, readDeletedEntryIds(local.deletedEntryIds)),
 				host.state === 'busy' && input.linkLost !== undefined
 			),
 			input.liveTurns?.[liveTurnKey(agent.id, local.id)],
@@ -1052,7 +1079,7 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	for (const host of hostTabs) {
 		if (localIds.has(host.id) || input.closing?.has(host.id)) continue;
 		const tab = mirrorTab(host);
-		tab.logs = logsFor(host.id, [], tab.showThinking);
+		tab.logs = logsFor(host.id, [], tab.showThinking, readDeletedEntryIds(host.deletedEntryIds));
 		if (hostingAt !== undefined) tab.hostSeenAt = hostingAt;
 		if (input.linkLost && tab.state === 'busy') {
 			// First drawn while the link is down: nothing here can follow its turn either.

@@ -42,6 +42,35 @@ export function collapseWhitespace(text: string): string {
 }
 
 /**
+ * Collapse whitespace to a single line and optionally cap its length with `...`.
+ */
+export function oneLine(text: string, maxChars?: number): string {
+	const flat = collapseWhitespace(text);
+	if (maxChars === undefined || flat.length <= maxChars) return flat;
+	return `${flat.slice(0, Math.max(0, maxChars - 3))}...`;
+}
+
+/**
+ * Escape HTML special characters so an untrusted string can be safely embedded
+ * inside HTML text or double-/single-quoted attributes.
+ */
+export function escapeHtml(text: string): string {
+	return text
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
+}
+
+/**
+ * Format a count with its singular or plural noun (e.g. `1 file`, `3 files`).
+ */
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+	return `${count} ${count === 1 ? singular : plural}`;
+}
+
+/**
  * Escape special regex characters so a literal string can be embedded in a
  * `RegExp` without being interpreted as a pattern.
  *
@@ -266,4 +295,21 @@ const TRAILING_LINE_BREAKS = /(?:\r?\n[ \t]*)+$/;
  */
 export function stripBlankLineEdges(text: string): string {
 	return text.replace(LEADING_BLANK_LINES, '').replace(TRAILING_LINE_BREAKS, '');
+}
+
+/**
+ * Hard cap on lines returned when terminal or command output is read back,
+ * regardless of what the caller asked for. A `tail -f` can hold a lot of
+ * scrollback, and the point of a read is to feed an agent's context - shipping
+ * megabytes across IPC to blow that context is worse than useless.
+ */
+export const MAX_TERMINAL_READ_LINES = 5000;
+
+/** Tail-truncate to the last `tail` lines, reporting the pre-truncation total. */
+export function tailLines(content: string, tail?: number): { content: string; totalLines: number } {
+	const lines = content.split('\n');
+	const totalLines = lines.length;
+	const limit = Math.min(tail ?? MAX_TERMINAL_READ_LINES, MAX_TERMINAL_READ_LINES);
+	if (totalLines <= limit) return { content, totalLines };
+	return { content: lines.slice(totalLines - limit).join('\n'), totalLines };
 }
