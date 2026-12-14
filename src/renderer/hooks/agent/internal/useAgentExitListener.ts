@@ -37,6 +37,7 @@ import { useSettingsStore } from '../../../stores/settingsStore';
 import { notifyToast, triggerCustomNotification } from '../../../stores/notificationStore';
 import { REGEX_AI_TAB } from '../../../utils/sessionIdParser';
 import { isQuickChatTab } from '../../../services/quickChatEngine';
+import { isQuietCompletionTab } from '../../../utils/unifiedTabOrderUtils';
 import {
 	getActiveTab,
 	markTabRunningQueuedItem,
@@ -63,6 +64,8 @@ import { drainTurnUsage, turnUsageStatsFields } from '../../../../shared/turnUsa
 import { getPrompt } from '../../../services/promptCache';
 import { releaseMentionHandoff } from '../../../services/crossAgentHandoff';
 import { useOwnedSessionGate, useOwnedSideEffectGate } from './useOwnedSessionGate';
+import { drainThinkingForTab } from './useAgentThinkingListener';
+import { cancelPendingToolUpdates } from './useAgentToolExecutionListener';
 import type {
 	AITab,
 	LogEntry,
@@ -209,7 +212,9 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			}
 
 			// Land everything the finished turn printed BEFORE anything below reads
-			// or extends its transcript. Output is batched for up to a flush
+			// or extends its transcript. Drain any 120ms-batched thinking chunks and
+			// cancel pending throttled tool progress updates first so neither can
+			// fire across the turn-end boundary. Output is batched for up to a flush
 			// interval, and a `--print` run emits its whole reply on the final
 			// result, an instant before this exit. Without the flush the reply is
 			// still in the buffer when the reducer below appends the NEXT queued
@@ -218,6 +223,10 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 			// behind it looks stalled. It also left the toast and synopsis quoting
 			// the reply before last. (Issue #1022 added the flush further down,
 			// ahead of the spawn, which is after the card is already in place.)
+			if (isFromAi) {
+				drainThinkingForTab(actualSessionId, tabIdFromSession);
+				cancelPendingToolUpdates(actualSessionId, tabIdFromSession);
+			}
 			deps.batchedUpdater.flushNow();
 
 			if (isFromAi && tabIdFromSession) {
@@ -877,15 +886,18 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 					// ephemeral one sits in a hidden tab a toast could not open), so it
 					// counts as watched: no visual toast, the audio cue still fires.
 					const completedSession = getSessions().find((s) => s.id === actualSessionId);
-					const isQuickChatReply = isQuickChatTab(
-						completedSession?.aiTabs?.find((t) => t.id === tabIdFromSession)
-					);
+					const completedAiTab = completedSession?.aiTabs?.find((t) => t.id === tabIdFromSession);
+					const isQuickChatReply = isQuickChatTab(completedAiTab);
+					// A hidden tab main opened for unwatched work (a dispatch callback with
+					// no caller tab) finishes quietly: the entry still goes to the
+					// Notification Center, but nothing pops and no cue plays.
+					const isQuietReply = isQuietCompletionTab(completedAiTab);
 					const isViewingCompletedTab =
 						isQuickChatReply ||
 						(currentActiveSession?.id === actualSessionId &&
 							(!tabIdFromSession || currentActiveSession.activeTabId === tabIdFromSession));
 
-					const historyOnly = !!queuedItemToProcess || isViewingCompletedTab;
+					const historyOnly = !!queuedItemToProcess || isViewingCompletedTab || isQuietReply;
 					notifyToast({
 						historyOnly,
 						type: 'success',

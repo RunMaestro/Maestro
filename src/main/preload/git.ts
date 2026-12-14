@@ -204,13 +204,21 @@ export function createGitApi() {
 		tags: invoke<GitRemoteArgs, { tags: string[]; stderr?: string }>('tags'),
 		remote: invoke<GitRemoteArgs, { stdout: string; stderr: string }>('remote'),
 		info: invoke<
-			GitRemoteArgs,
+			[
+				cwd: string,
+				sshRemoteId?: string,
+				remoteCwd?: string,
+				options?: { includeNumstat?: boolean },
+			],
 			{
 				branch: string;
 				remote: string;
 				behind: number;
 				ahead: number;
 				uncommittedChanges: number;
+				statusStdout?: string;
+				numstatStdout?: string;
+				notARepo?: boolean;
 				timedOut?: boolean;
 			}
 		>('info'),

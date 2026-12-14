@@ -77,8 +77,10 @@ interface StatsWriteSpec<TArgs extends unknown[], TResult> {
 export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	const { settingsStore } = deps;
 
-	// Every window (and web-desktop client) can open the Usage Dashboard, so
-	// stats updates and indexing progress reach all of them, not just the main window.
+	// Every app window (and web-desktop client) can open the Usage Dashboard, so
+	// stats updates and indexing progress reach all of them, not just the main
+	// window. Offscreen host browser pages and feature windows are filtered out
+	// by the safeSend recipient filter installed at startup.
 	const broadcastToAllWindows = createSafeSend(() => BrowserWindow.getAllWindows());
 	const safeSend = broadcastToAllWindows;
 	setStatsIndexingBroadcaster((state) => broadcastToAllWindows(STATS_INDEXING_CHANNEL, state));

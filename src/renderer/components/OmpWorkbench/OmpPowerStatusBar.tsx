@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import {
 	Activity,
 	Bot,
@@ -33,7 +33,7 @@ interface OmpPowerStatusBarProps {
  * left: warm-RPC badge, mode, model, path, git branch, live extension badges
  * right: jobs (Alt+J), subagents, live /compact, tokens + cache, cost, context %.
  */
-export function OmpPowerStatusBar({
+export const OmpPowerStatusBar = memo(function OmpPowerStatusBar({
 	theme,
 	session,
 	activeTab,
@@ -46,7 +46,12 @@ export function OmpPowerStatusBar({
 	const stackShortcut = useSettingsStore((s) => s.shortcuts.ompStackSwitcher);
 	const bgJobsShortcut = useSettingsStore((s) => s.shortcuts.ompBackgroundJobs);
 	const treeShortcut = useSettingsStore((s) => s.shortcuts.ompSessionTree);
-	const sessionsMap = useOmpWorkbenchStore((s) => s.sessions);
+	const runtime = useOmpWorkbenchStore(
+		useCallback(
+			(s) => selectOmpRuntimeForTab(s.sessions, session.id, activeTab?.id),
+			[session.id, activeTab?.id]
+		)
+	);
 	const composerVimState = useOmpWorkbenchStore((s) => s.composerVimState);
 	const setBgJobsOpen = useOmpWorkbenchStore((s) => s.setBgJobsOpen);
 	const setTreeModalOpen = useOmpWorkbenchStore((s) => s.setTreeModalOpen);
@@ -79,7 +84,6 @@ export function OmpPowerStatusBar({
 	// (`OmpStudioComposerChips`) rather than stacking a second bar under the header.
 	if (studio || !ompWorkbenchEnabled || !powerStatusBar) return null;
 
-	const runtime = selectOmpRuntimeForTab(sessionsMap, session.id, activeTab?.id);
 	const liveState = runtime?.liveState;
 	const runningJobs = runtime?.jobs.filter((j) => j.status === 'running').length ?? 0;
 	const totalJobs = runtime?.jobs.length ?? 0;
@@ -367,4 +371,4 @@ export function OmpPowerStatusBar({
 			</div>
 		</div>
 	);
-}
+});

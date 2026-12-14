@@ -53,6 +53,8 @@ export interface LocalTreeScanOptions {
 	alwaysVisibleMaxEntries?: number | null;
 	/** Ignore patterns. Omit to use the local defaults. */
 	ignorePatterns?: string[];
+	/** Exact case-sensitive directory names to prune before descending. */
+	exactIgnoreDirs?: string[];
 	/** Whether to merge the root `.gitignore` into the ignore patterns. */
 	honorGitignore?: boolean;
 	/** Expanded folders (root-relative, `/`-joined) that are read past `maxDepth`. */
@@ -97,6 +99,19 @@ export interface ListTreeRemoteResult {
 	truncated: boolean;
 }
 
+/** Single directory request inside a multi-path {@link ListTreeBatchRemote} call. */
+export interface ListTreeRemoteBatchEntry {
+	rootPath: string;
+	options?: ListTreeRemoteOptions;
+}
+
+/** Per-path outcome inside a multi-path {@link ListTreeBatchRemote} call. */
+export interface ListTreeRemoteBatchItemResult {
+	success: boolean;
+	data?: ListTreeRemoteResult;
+	error?: string;
+}
+
 const invoke = bindInvoke('fs');
 
 /**
@@ -115,6 +130,12 @@ export function createFsApi() {
 			[rootPath: string, sshRemoteId: string, options: ListTreeRemoteOptions],
 			ListTreeRemoteResult
 		>('listTreeRemote'),
+
+		/** Enumerate multiple remote directories in a single SSH shell invocation. SSH-only. */
+		listTreeBatchRemote: invoke<
+			[entries: ListTreeRemoteBatchEntry[], sshRemoteId: string],
+			ListTreeRemoteBatchItemResult[]
+		>('listTreeBatchRemote'),
 
 		/** Read file contents (cancellable over SSH via requestId). */
 		readFile: invoke<[filePath: string, sshRemoteId?: string, requestId?: string], string | null>(

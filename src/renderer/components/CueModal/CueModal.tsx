@@ -38,6 +38,13 @@ import { cueService } from '../../services/cue';
 import { useCueDirtyStore } from '../../stores/cueDirtyStore';
 import { useCueGraphData } from '../../hooks/cue/useCueGraphData';
 import { useCueToggle } from '../../hooks/cue/useCueToggle';
+import { useCueSafetyAcknowledgements } from '../../hooks/cue/useCueSafetyAcknowledgements';
+import {
+	CUE_FAIL_OPEN_ATTENTION_KEY,
+	countCueSafetyAttention,
+	cueBannerAttentionKeys,
+	hasUnacknowledgedAttention,
+} from '../../utils/cueSafetyAttention';
 import { CueModalHeader, type CueModalTab } from './CueModalHeader';
 import { CueDashboard } from './CueDashboard';
 import { ActivityLog } from './ActivityLog';
@@ -434,11 +441,48 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		[handleSetActiveTab]
 	);
 
-	const pendingEscalationCount = useMemo(
-		() => cuePolicy.escalations.filter((e) => e.status === 'pending').length,
-		[cuePolicy.escalations]
-	);
 	const susFactorFailOpen = cuePolicy.presetState?.config.susfactor_fail_mode_desktop === 'open';
+
+	// What the safety surfaces warn about, and what this window already waved
+	// off. The banner hides once every open item is acknowledged; the Safety tab
+	// badge keeps counting them so there is always a way back.
+	const bannerAttentionKeys = useMemo(
+		() => cueBannerAttentionKeys({ escalations: cuePolicy.escalations, susFactorFailOpen }),
+		[cuePolicy.escalations, susFactorFailOpen]
+	);
+	const safetyAcks = useCueSafetyAcknowledgements(
+		bannerAttentionKeys,
+		!cuePolicy.loading && !cuePolicy.error && cuePolicy.presetState !== null
+	);
+	const failOpenAcknowledged = safetyAcks.acknowledged.has(CUE_FAIL_OPEN_ATTENTION_KEY);
+	const showSafetyBanner = hasUnacknowledgedAttention(bannerAttentionKeys, safetyAcks.acknowledged);
+	const quarantinedDeliveries = useMemo(
+		() => cuePolicy.susFactorBlocks.filter((b) => !b.allowed && !b.dismissed).length,
+		[cuePolicy.susFactorBlocks]
+	);
+	const safetyAttention = useMemo(
+		() =>
+			countCueSafetyAttention({
+				escalations: cuePolicy.escalations,
+				quarantinedDeliveries,
+				susFactorFailOpen,
+				failOpenAcknowledged,
+			}),
+		[cuePolicy.escalations, quarantinedDeliveries, susFactorFailOpen, failOpenAcknowledged]
+	);
+	const { acknowledge: acknowledgeSafety, restore: restoreSafetyWarning } = safetyAcks;
+	const handleDismissSafetyBanner = useCallback(
+		() => acknowledgeSafety(bannerAttentionKeys),
+		[acknowledgeSafety, bannerAttentionKeys]
+	);
+	const handleAcknowledgeFailOpen = useCallback(
+		() => acknowledgeSafety([CUE_FAIL_OPEN_ATTENTION_KEY]),
+		[acknowledgeSafety]
+	);
+	const handleRestoreFailOpenWarning = useCallback(
+		() => restoreSafetyWarning(CUE_FAIL_OPEN_ATTENTION_KEY),
+		[restoreSafetyWarning]
+	);
 
 	// Retry re-fetches both streams so a transient graph-fetch failure and a
 	// main Cue status failure both clear on one click.
@@ -501,17 +545,22 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 							safetyNowMs={cuePolicy.nowMs}
 							susFactorFailOpen={susFactorFailOpen}
 							onOpenEscalations={() => handleOpenEscalationDrawer()}
+							safetyAttentionCount={safetyAttention.count}
+							safetyAttentionCritical={safetyAttention.critical}
 						/>
 
-						<CueRuntimeAlertBanner
-							theme={theme}
-							escalations={cuePolicy.escalations}
-							susFactorFailOpen={susFactorFailOpen}
-							onInspectEscalations={handleOpenEscalationDrawer}
-							onApproveEscalation={cuePolicy.approveEscalation}
-							onAbortEscalation={cuePolicy.abortEscalation}
-							onSwitchFailClosed={() => cuePolicy.setPreset('balanced').then(() => undefined)}
-						/>
+						{showSafetyBanner && (
+							<CueRuntimeAlertBanner
+								theme={theme}
+								escalations={cuePolicy.escalations}
+								susFactorFailOpen={susFactorFailOpen && !failOpenAcknowledged}
+								onInspectEscalations={handleOpenEscalationDrawer}
+								onApproveEscalation={cuePolicy.approveEscalation}
+								onAbortEscalation={cuePolicy.abortEscalation}
+								onSwitchFailClosed={() => cuePolicy.setPreset('balanced').then(() => undefined)}
+								onDismiss={handleDismissSafetyBanner}
+							/>
+						)}
 
 						{/* Body */}
 						{activeTab === 'dashboard' ? (
@@ -584,21 +633,25 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								theme={theme}
 								presetState={cuePolicy.presetState}
 								waivers={cuePolicy.waivers}
+								escalations={cuePolicy.escalations}
 								susFactorBlocks={cuePolicy.susFactorBlocks}
 								auditEvents={cuePolicy.auditEvents}
 								auditNextCursor={cuePolicy.auditNextCursor}
-								pendingEscalationCount={pendingEscalationCount}
 								loading={cuePolicy.loading}
 								error={cuePolicy.error}
 								nowMs={cuePolicy.nowMs}
+								failOpenAcknowledged={failOpenAcknowledged}
+								onAcknowledgeFailOpen={handleAcknowledgeFailOpen}
+								onRestoreFailOpenWarning={handleRestoreFailOpenWarning}
 								onRefresh={cuePolicy.refresh}
 								onSetPreset={cuePolicy.setPreset}
 								onRevokeWaiver={cuePolicy.revokeWaiver}
 								onRevokeAllWaivers={cuePolicy.revokeAllWaivers}
+								onAbortEscalation={cuePolicy.abortEscalation}
 								onAllowSusFactorBlock={cuePolicy.allowSusFactorBlock}
 								onDismissSusFactorBlock={cuePolicy.dismissSusFactorBlock}
 								onLoadMoreAudit={() => cuePolicy.loadMoreAudit()}
-								onOpenEscalations={() => handleOpenEscalationDrawer()}
+								onReviewEscalation={handleOpenEscalationDrawer}
 								auditSearchQuery={auditSearchQuery}
 								setAuditSearchQuery={setAuditSearchQuery}
 								auditSearchInputRef={auditSearchInputRef}

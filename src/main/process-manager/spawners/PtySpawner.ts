@@ -176,7 +176,9 @@ export class PtySpawner {
 			// All other sessions go through stripControlSequences.
 			const isTerminalTab = sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
 
-			// Handle output
+			// Handle output: emit directly to ProcessManager so data-listener.ts's
+			// single 16ms / 64 KB coalescing window owns batching without adding a
+			// redundant 50ms DataBufferManager delay on interactive PTY echo.
 			ptyProcess.onData((data) => {
 				if (isSuperseded()) return;
 				if (isTerminalTab) {
@@ -187,7 +189,7 @@ export class PtySpawner {
 							pid: ptyProcess.pid,
 							dataLength: data.length,
 						});
-						this.bufferManager.emitDataBuffered(sessionId, data, managedProcess);
+						this.emitter.emit('data', sessionId, data);
 					}
 				} else {
 					const managedProc = this.processes.get(sessionId);
@@ -199,7 +201,7 @@ export class PtySpawner {
 					});
 					// Only emit if there's actual content after filtering
 					if (cleanedData.trim()) {
-						this.bufferManager.emitDataBuffered(sessionId, cleanedData, managedProcess);
+						this.emitter.emit('data', sessionId, cleanedData);
 					}
 				}
 			});

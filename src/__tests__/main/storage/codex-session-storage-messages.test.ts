@@ -861,4 +861,39 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		// The only whole read is the transcript stream of the match.
 		expect(vi.mocked(fs.readFile).mock.calls.map(([p]) => p)).toEqual([target]);
 	});
+
+	it('does not cache legacy header-derived session IDs by path alone while keeping filename-encoded IDs cached', async () => {
+		const dir = '/home/user/.codex/sessions/2026/03/08';
+		const legacyFile = `${dir}/legacy-custom.jsonl`;
+		const rolloutFile = `${dir}/rollout-20260308_031200-deadbeef-1111.jsonl`;
+		const findAllSpy = vi.spyOn(storage as any, 'findAllSessionFiles').mockResolvedValue(
+			[legacyFile, rolloutFile].map((filePath) => ({
+				filePath,
+				filename: filePath.split('/').pop(),
+			}))
+		);
+		vi.mocked(fs.access).mockResolvedValue(undefined);
+
+		let legacyHeaderId = 'header-session-old';
+		vi.mocked(readFirstJsonlLine).mockImplementation(async (filePath) => {
+			if (filePath === legacyFile) {
+				return JSON.stringify({ type: 'session_meta', payload: { id: legacyHeaderId } });
+			}
+			return null;
+		});
+
+		// First lookup resolves legacy header-derived ID and also sees filename-encoded rollout.
+		expect(await storage.findSessionFile('header-session-old')).toBe(legacyFile);
+		expect(await storage.findSessionFile('deadbeef-1111')).toBe(rolloutFile);
+
+		// Filename-encoded ID is cached: repeat lookup succeeds via fs.access without re-walking.
+		const callsBeforeCachedHit = findAllSpy.mock.calls.length;
+		expect(await storage.findSessionFile('deadbeef-1111')).toBe(rolloutFile);
+		expect(findAllSpy.mock.calls.length).toBe(callsBeforeCachedHit);
+
+		// Rewrite the legacy file header in place: old header ID must NOT match a stale cache entry.
+		legacyHeaderId = 'header-session-new';
+		expect(await storage.findSessionFile('header-session-old')).toBeNull();
+		expect(await storage.findSessionFile('header-session-new')).toBe(legacyFile);
+	});
 });

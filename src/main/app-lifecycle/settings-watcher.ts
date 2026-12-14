@@ -74,68 +74,80 @@ export function createSettingsWatcher(deps: SettingsWatcherDependencies): Settin
 	let settingsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	let agentConfigsDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-	function watchFile(
-		dirPath: string,
-		filename: string,
-		channel: string,
-		getDebounce: () => ReturnType<typeof setTimeout> | null,
-		setDebounce: (t: ReturnType<typeof setTimeout> | null) => void,
-		onExternalChange?: () => void
-	) {
+	interface WatchedFileSpec {
+		filename: string;
+		channel: string;
+		getDebounce: () => ReturnType<typeof setTimeout> | null;
+		setDebounce: (t: ReturnType<typeof setTimeout> | null) => void;
+		onExternalChange?: () => void;
+	}
+
+	function watchDirectory(dirPath: string, specs: WatchedFileSpec[]) {
 		if (!fsSync.existsSync(dirPath)) {
 			fsSync.mkdirSync(dirPath, { recursive: true });
 		}
 
+		const specsByFilename = new Map<string, WatchedFileSpec>();
+		for (const spec of specs) {
+			specsByFilename.set(spec.filename, spec);
+		}
+		const watchedNames = specs.map((s) => s.filename).join(', ');
+
 		try {
 			const watcher = fsSync.watch(dirPath, (_eventType, changedFile) => {
-				if (changedFile === filename) {
-					// Our own writes land here too. Telling the renderer to reload
-					// because of a write it just made is not merely wasteful: the
-					// reload is async, so it can overwrite whatever the user typed
-					// while it was in flight (the Conductor Profile textarea saves
-					// on every keystroke, and the caret jumped to the end of the
-					// field every time this fired). Checked at event time rather
-					// than after the debounce so continuous typing stays suppressed.
-					if (hadRecentInternalWrite(filename)) {
-						return;
-					}
+				if (!changedFile) return;
+				const spec = specsByFilename.get(changedFile);
+				if (!spec) return;
 
-					// Debounce to coalesce rapid writes
-					const existing = getDebounce();
-					if (existing) clearTimeout(existing);
-					setDebounce(
-						setTimeout(() => {
-							setDebounce(null);
-							logger.debug(
-								`External change detected in ${filename}, notifying renderer`,
+				// Our own writes land here too. Telling the renderer to reload
+				// because of a write it just made is not merely wasteful: the
+				// reload is async, so it can overwrite whatever the user typed
+				// while it was in flight (the Conductor Profile textarea saves
+				// on every keystroke, and the caret jumped to the end of the
+				// field every time this fired). Checked at event time rather
+				// than after the debounce so continuous typing stays suppressed.
+				if (hadRecentInternalWrite(spec.filename)) {
+					return;
+				}
+
+				// Debounce to coalesce rapid writes
+				const existing = spec.getDebounce();
+				if (existing) clearTimeout(existing);
+				spec.setDebounce(
+					setTimeout(() => {
+						spec.setDebounce(null);
+						logger.debug(
+							`External change detected in ${spec.filename}, notifying renderer`,
+							'SettingsWatcher'
+						);
+						safeSend(spec.channel);
+						// Main-process consumers re-read too. A listener that
+						// throws must not take down the watcher for everyone
+						// else, so failures are logged and swallowed.
+						try {
+							spec.onExternalChange?.();
+						} catch (error) {
+							const message = error instanceof Error ? error.message : String(error);
+							logger.error(
+								`External-change listener failed for ${spec.filename}: ${message}`,
 								'SettingsWatcher'
 							);
-							safeSend(channel);
-							// Main-process consumers re-read too. A listener that
-							// throws must not take down the watcher for everyone
-							// else, so failures are logged and swallowed.
-							try {
-								onExternalChange?.();
-							} catch (error) {
-								const message = error instanceof Error ? error.message : String(error);
-								logger.error(
-									`External-change listener failed for ${filename}: ${message}`,
-									'SettingsWatcher'
-								);
-							}
-						}, 300)
-					);
-				}
+						}
+					}, 300)
+				);
 			});
 
 			watcher.on('error', (error) => {
-				logger.error(`Settings watcher error for ${filename}: ${error.message}`, 'SettingsWatcher');
+				logger.error(
+					`Settings watcher error for ${watchedNames}: ${error.message}`,
+					'SettingsWatcher'
+				);
 			});
 
 			watchers.push(watcher);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			logger.error(`Failed to watch ${filename}: ${message}`, 'SettingsWatcher');
+			logger.error(`Failed to watch ${watchedNames}: ${message}`, 'SettingsWatcher');
 		}
 	}
 
@@ -144,43 +156,33 @@ export function createSettingsWatcher(deps: SettingsWatcherDependencies): Settin
 			const settingsDir = getSettingsPath();
 			const agentConfigsDir = getAgentConfigsPath();
 
-			watchFile(
-				settingsDir,
-				'maestro-settings.json',
-				'settings:externalChange',
-				() => settingsDebounceTimer,
-				(t) => {
+			const settingsSpec: WatchedFileSpec = {
+				filename: 'maestro-settings.json',
+				channel: 'settings:externalChange',
+				getDebounce: () => settingsDebounceTimer,
+				setDebounce: (t) => {
 					settingsDebounceTimer = t;
 				},
-				onSettingsChangedExternally
-			);
+				onExternalChange: onSettingsChangedExternally,
+			};
 
-			// Only watch agent configs dir separately if it differs from settings dir
-			if (agentConfigsDir !== settingsDir) {
-				watchFile(
-					agentConfigsDir,
-					'maestro-agent-configs.json',
-					'settings:externalChange',
-					() => agentConfigsDebounceTimer,
-					(t) => {
-						agentConfigsDebounceTimer = t;
-					},
-					onAgentConfigsChangedExternally
-				);
-			} else {
-				// Same dir - extend the existing watcher to also look for agent configs
-				// The first watcher already watches the directory, but we need to
-				// also react to agent config file changes. We'll add a second watcher.
-				watchFile(
-					agentConfigsDir,
-					'maestro-agent-configs.json',
-					'settings:externalChange',
-					() => agentConfigsDebounceTimer,
-					(t) => {
-						agentConfigsDebounceTimer = t;
-					},
-					onAgentConfigsChangedExternally
-				);
+			const agentConfigsSpec: WatchedFileSpec = {
+				filename: 'maestro-agent-configs.json',
+				channel: 'settings:externalChange',
+				getDebounce: () => agentConfigsDebounceTimer,
+				setDebounce: (t) => {
+					agentConfigsDebounceTimer = t;
+				},
+				onExternalChange: onAgentConfigsChangedExternally,
+			};
+
+			// Deduplicate directory paths so identical dirs share a single fs.watch handle.
+			const uniqueDirs = new Set([settingsDir, agentConfigsDir]);
+			for (const dir of uniqueDirs) {
+				const specs: WatchedFileSpec[] = [];
+				if (dir === settingsDir) specs.push(settingsSpec);
+				if (dir === agentConfigsDir) specs.push(agentConfigsSpec);
+				watchDirectory(dir, specs);
 			}
 
 			logger.info('Settings file watcher started', 'Startup');

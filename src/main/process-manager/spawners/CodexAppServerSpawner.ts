@@ -570,14 +570,19 @@ class CodexAppServerTurn extends ChildNativeTurnBase<TurnContext> {
 		}
 		if (this.finished) return;
 		const { sessionId } = this.config;
-		const chunk = lines.map((line) => JSON.stringify(line) + '\n').join('');
-		// Same order as the exec path: raw stdout for live consumers, then the handler.
-		try {
-			this.ctx.emitter.emit('raw-stdout', sessionId, chunk);
-		} catch (error) {
-			void captureException(error);
+		// Same order as the exec path: raw stdout for live consumers (stringified lazily
+		// only when listeners are attached), then dispatch parsed events directly.
+		if (this.ctx.emitter.listenerCount('raw-stdout') > 0) {
+			const chunk = lines.map((line) => JSON.stringify(line) + '\n').join('');
+			try {
+				this.ctx.emitter.emit('raw-stdout', sessionId, chunk);
+			} catch (error) {
+				void captureException(error);
+			}
 		}
-		this.ctx.stdoutHandler.handleData(sessionId, chunk);
+		for (const line of lines) {
+			this.ctx.stdoutHandler.handleParsedJsonEvent(sessionId, line);
+		}
 	}
 
 	private commit(): void {

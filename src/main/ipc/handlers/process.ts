@@ -163,6 +163,8 @@ interface ProcessQuery {
 	includeChildProcesses?: boolean;
 	/** Also return each AI turn's answer text main still holds (`unsentAnswer`), for a quit. */
 	includeUnsentAnswer?: boolean;
+	/** Skip the 1s TTL cache and perform a fresh scan (used by Process Monitor manual Refresh). */
+	bypassCache?: boolean;
 }
 
 export interface ProcessHandlerDependencies {
@@ -201,6 +203,49 @@ export interface ProcessHandlerDependencies {
  * - runCommand: Execute a single command and capture output
  */
 export function registerProcessHandlers(deps: ProcessHandlerDependencies): void {
+	const ACTIVE_PROCESSES_CACHE_TTL_MS = 1000;
+	type ActiveProcessCacheKey = 'with-children' | 'no-children';
+	interface ActiveProcessCacheEntry {
+		signature: string;
+		expiresAt: number;
+		promise?: Promise<Array<Record<string, unknown>>>;
+		result?: Array<Record<string, unknown>>;
+	}
+	const activeProcessesCache = new Map<ActiveProcessCacheKey, ActiveProcessCacheEntry>();
+	const watchedProcessManagers = new WeakSet<object>();
+	const invalidateActiveProcessesCache = (): void => {
+		activeProcessesCache.clear();
+	};
+	const watchProcessManagerForCacheInvalidation = (processManager: ProcessManager): void => {
+		if (watchedProcessManagers.has(processManager)) return;
+		watchedProcessManagers.add(processManager);
+		if (typeof processManager.on === 'function') {
+			processManager.on('exit', invalidateActiveProcessesCache);
+		}
+	};
+	const computeActiveProcessesSignature = (
+		processes: ReturnType<ProcessManager['getAll']>,
+		relayTurns: ReturnType<typeof getLiveRelayConversationTurns>,
+		cueProcesses: CueProcessEntry[]
+	): string => {
+		const parts: string[] = [];
+		for (let i = 0; i < processes.length; i++) {
+			const p = processes[i];
+			parts.push(
+				`m:${p.sessionId}:${p.pid ?? ''}:${p.isTerminal ? 1 : 0}:${p.startTime ?? ''}:${p.toolType ?? ''}`
+			);
+		}
+		for (let i = 0; i < relayTurns.length; i++) {
+			const r = relayTurns[i];
+			parts.push(`r:${r.sessionId}:${r.pid ?? ''}:${r.startTime ?? ''}`);
+		}
+		for (let i = 0; i < cueProcesses.length; i++) {
+			const c = cueProcesses[i];
+			parts.push(`c:${c.runId}:${c.pid}:${c.startTime}`);
+		}
+		return parts.join('|');
+	};
+
 	// One observer per actual SSH terminal, rather than per attach request.
 	const sshTerminalExits = new Map<
 		string,
@@ -481,7 +526,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						pianolaQueueReconciled: true,
 					};
 			}
-			return handleProcessSpawn(config, {
+			const spawned = await handleProcessSpawn(config, {
 				getProcessManager,
 				getAgentDetector,
 				agentConfigsStore,
@@ -492,6 +537,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 				interactiveReplayController: deps.interactiveReplayController,
 				assertQueueOwner: config.pianolaQueueItemId ? assertOwner : undefined,
 			});
+			invalidateActiveProcessesCache();
+			return spawned;
 		})(event);
 	});
 
@@ -575,6 +622,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		'process:interrupt',
 		withIpcErrorLogging(handlerOpts('interrupt'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
+			invalidateActiveProcessesCache();
 			if (
 				!processManager.get(sessionId) &&
 				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
@@ -590,6 +638,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		'process:kill',
 		withIpcErrorLogging(handlerOpts('kill'), async (sessionId: string) => {
 			const processManager = requireProcessManager(getProcessManager);
+			invalidateActiveProcessesCache();
 			if (
 				!processManager.get(sessionId) &&
 				(cancelPendingDesktopSpawns(sessionId) || cancelRelayConversationTurn(sessionId))
@@ -606,6 +655,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 	);
 	ipcMain.handle('process:closeAgent', (_event, agentId: string) => {
 		const processManager = requireProcessManager(getProcessManager);
+		invalidateActiveProcessesCache();
 		processManager.closeAgent(agentId);
 		return true;
 	});
@@ -627,71 +677,124 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		'process:getActiveProcesses',
 		withIpcErrorLogging(handlerOpts('getActiveProcesses'), async (options?: ProcessQuery) => {
 			const processManager = requireProcessManager(getProcessManager);
+			watchProcessManagerForCacheInvalidation(processManager);
+			const includeChildProcesses = options?.includeChildProcesses !== false;
+			const includeUnsentAnswer = options?.includeUnsentAnswer === true;
+			const bypassCache = options?.bypassCache === true;
 			const processes = processManager.getAll();
-			// Return serializable process info (exclude non-serializable PTY/child process objects)
-			// For terminal processes, also fetch child processes to show what's running inside the shell
-			const result: Array<Record<string, unknown>> = await Promise.all(
-				processes.map(async (p) => {
-					const entry: Record<string, unknown> = {
-						sessionId: p.sessionId,
-						toolType: p.toolType,
-						pid: p.pid,
-						cwd: p.cwd,
-						isTerminal: p.isTerminal,
-						isBatchMode: p.isBatchMode || false,
-						startTime: p.startTime,
-						command: p.command,
-						args: p.args,
-						maestroEnvVars: p.maestroEnvVars,
-						sshRemoteCommand: p.sshRemoteCommand,
-					};
-					// A stream-json provider's answer reaches the tab only when its turn ends: a confirmed
-					// quit reads it here so the cut turn keeps what it streamed (F-H6-4).
-					if (options?.includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
-						entry.unsentAnswer = p.streamedText;
-					}
-					// A durable SSH turn the quit detaches keeps running on its remote and
-					// reattaches at the next launch (ProcessManager.kill): it is not cut.
-					if (options?.includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
-						entry.outlivesQuit = true;
-					}
-					if (options?.includeChildProcesses !== false && p.isTerminal && p.pid) {
-						const children = await getChildProcesses(p.pid);
-						if (children.length > 0) {
-							entry.childProcesses = children;
-						}
-					}
-					return entry;
-				})
-			);
-
-			// Direct Host Relay runners do not spawn through ProcessManager. Include
-			// their authoritative registry so renderer reloads can restore Stop.
-			const managedIds = new Set(result.map((entry) => entry.sessionId));
-			for (const turn of getLiveRelayConversationTurns()) {
-				if (!managedIds.has(turn.sessionId)) result.push(turn);
-			}
-
-			// Append active Cue run processes if available
+			const relayTurns = getLiveRelayConversationTurns();
 			const cueProcesses = deps.getCueProcesses?.() ?? [];
-			for (const cue of cueProcesses) {
-				result.push({
-					sessionId: `cue-run-${cue.runId}`,
-					toolType: cue.toolType,
-					pid: cue.pid,
-					cwd: cue.cwd,
-					isTerminal: false,
-					isBatchMode: false,
-					startTime: cue.startTime,
-					command: cue.command,
-					args: cue.args,
-					sshRemoteCommand: cue.sshRemoteCommand,
-					isCueRun: true,
-					cueRunId: cue.runId,
-					cueSessionName: cue.sessionName,
-					cueSubscriptionName: cue.subscriptionName,
-					cueEventType: cue.eventType,
-				});
+
+			const buildResult = async (): Promise<Array<Record<string, unknown>>> => {
+				// Return serializable process info (exclude non-serializable PTY/child process objects)
+				// For terminal processes, also fetch child processes to show what's running inside the shell
+				const result: Array<Record<string, unknown>> = await Promise.all(
+					processes.map(async (p) => {
+						const entry: Record<string, unknown> = {
+							sessionId: p.sessionId,
+							toolType: p.toolType,
+							pid: p.pid,
+							cwd: p.cwd,
+							isTerminal: p.isTerminal,
+							isBatchMode: p.isBatchMode || false,
+							startTime: p.startTime,
+							command: p.command,
+							args: p.args,
+							maestroEnvVars: p.maestroEnvVars,
+							sshRemoteCommand: p.sshRemoteCommand,
+						};
+						// A stream-json provider's answer reaches the tab only when its turn ends: a confirmed
+						// quit reads it here so the cut turn keeps what it streamed (F-H6-4).
+						if (includeUnsentAnswer && !p.resultEmitted && p.streamedText) {
+							entry.unsentAnswer = p.streamedText;
+						}
+						// A durable SSH turn the quit detaches keeps running on its remote and
+						// reattaches at the next launch (ProcessManager.kill): it is not cut.
+						if (includeUnsentAnswer && p.detachDurableTurn && p.interrupted !== true) {
+							entry.outlivesQuit = true;
+						}
+						if (includeChildProcesses && p.isTerminal && p.pid) {
+							const children = await getChildProcesses(p.pid);
+							if (children.length > 0) {
+								entry.childProcesses = children;
+							}
+						}
+						return entry;
+					})
+				);
+
+				// Direct Host Relay runners do not spawn through ProcessManager. Include
+				// their authoritative registry so renderer reloads can restore Stop.
+				const managedIds = new Set(result.map((entry) => entry.sessionId));
+				for (const turn of relayTurns) {
+					if (!managedIds.has(turn.sessionId)) result.push(turn);
+				}
+
+				// Append active Cue run processes if available
+				for (const cue of cueProcesses) {
+					result.push({
+						sessionId: `cue-run-${cue.runId}`,
+						toolType: cue.toolType,
+						pid: cue.pid,
+						cwd: cue.cwd,
+						isTerminal: false,
+						isBatchMode: false,
+						startTime: cue.startTime,
+						command: cue.command,
+						args: cue.args,
+						sshRemoteCommand: cue.sshRemoteCommand,
+						isCueRun: true,
+						cueRunId: cue.runId,
+						cueSessionName: cue.sessionName,
+						cueSubscriptionName: cue.subscriptionName,
+						cueEventType: cue.eventType,
+					});
+				}
+				return result;
+			};
+
+			let result: Array<Record<string, unknown>>;
+			if (includeUnsentAnswer) {
+				// Quit-time unsent answer snapshots must always reflect live streamedText state.
+				result = await buildResult();
+			} else {
+				const cacheKey: ActiveProcessCacheKey = includeChildProcesses
+					? 'with-children'
+					: 'no-children';
+				const signature = computeActiveProcessesSignature(processes, relayTurns, cueProcesses);
+				const now = Date.now();
+				const cached = activeProcessesCache.get(cacheKey);
+				if (
+					!bypassCache &&
+					cached &&
+					cached.signature === signature &&
+					cached.result &&
+					now < cached.expiresAt
+				) {
+					result = cached.result.slice();
+				} else if (!bypassCache && cached && cached.signature === signature && cached.promise) {
+					result = (await cached.promise).slice();
+				} else {
+					const entry: ActiveProcessCacheEntry = { signature, expiresAt: 0 };
+					const pending = buildResult()
+						.then((built) => {
+							if (activeProcessesCache.get(cacheKey) === entry) {
+								entry.result = built;
+								entry.promise = undefined;
+								entry.expiresAt = Date.now() + ACTIVE_PROCESSES_CACHE_TTL_MS;
+							}
+							return built;
+						})
+						.catch((error) => {
+							if (activeProcessesCache.get(cacheKey) === entry) {
+								activeProcessesCache.delete(cacheKey);
+							}
+							throw error;
+						});
+					entry.promise = pending;
+					activeProcessesCache.set(cacheKey, entry);
+					result = (await pending).slice();
+				}
 			}
 
 			// A renderer asking for the live turns has restored its tabs and can
@@ -909,6 +1012,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 							}
 							const settled = await settleTerminalPid(processManager, terminalSessionId, result);
 							settledSuccessfully = settled.success;
+							invalidateActiveProcessesCache();
 							return settled;
 						} finally {
 							if (!settledSuccessfully) dispose?.();
@@ -927,7 +1031,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 					return { success: false, pid: 0 };
 				}
 
-				return settleTerminalPid(
+				const settled = await settleTerminalPid(
 					processManager,
 					config.sessionId,
 					processManager.spawnTerminalTab({
@@ -940,6 +1044,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						rows: config.rows || 24,
 					})
 				);
+				invalidateActiveProcessesCache();
+				return settled;
 			}
 		)
 	);

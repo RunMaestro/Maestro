@@ -30,6 +30,7 @@
  * belongs to the caller: it runs before `writeStoreDocument`.
  */
 
+import * as fsSync from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { isRecord } from '../../typeGuards';
@@ -103,16 +104,111 @@ export function storeSchemaVersion(doc: unknown): number {
 	return typeof marker === 'number' && Number.isFinite(marker) ? Math.floor(marker) : 1;
 }
 
+/** Byte window read via `openSync`/`readSync` to inspect `maestroSchemaVersion` without loading multi-MB stores. */
+const SCHEMA_PREFIX_BYTES = 512;
+
+const TOP_LEVEL_SCHEMA_REGEX = /^\t"maestroSchemaVersion":\s*(-?\d+(?:\.\d+)?)/m;
+
 /** The marker of a file's raw text, without parsing a multi-megabyte document. */
 function schemaVersionOfText(content: string): number {
+	const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
 	// conf writes one key per line at one tab of indent, and a JSON string cannot
 	// hold a raw newline, so this can only match the real top-level key.
-	const match = /^\t"maestroSchemaVersion":\s*(-?\d+(?:\.\d+)?)/m.exec(content);
+	const match = TOP_LEVEL_SCHEMA_REGEX.exec(text);
 	if (match) return Math.floor(Number(match[1]));
-	if (content.startsWith('{\n\t') || content.trim().length === 0) return 1;
+	if (text.startsWith('{\n\t') || text.trim().length === 0) return 1;
 	// Not in conf's layout (hand-edited): fall back to a real parse.
 	const parsed = parseStoreJson<unknown>(content);
 	return parsed.ok ? storeSchemaVersion(parsed.value) : 1;
+}
+
+interface ExistingSchemaInspection {
+	exists: boolean;
+	schemaVersion: number;
+	/** Populated only if the full file was already read (small file or non-conf fallback). */
+	fullText?: string;
+}
+
+/**
+ * Inspect the on-disk file's `maestroSchemaVersion` by reading the first 512
+ * bytes (plus a 512-byte tail check for large conf-layout files). Falls back
+ * to reading the full file and running `schemaVersionOfText` whenever neither
+ * window finds a complete marker (e.g. non-conf layout, marker in the middle,
+ * or split across a 512-byte boundary).
+ */
+async function inspectExistingSchemaVersion(file: string): Promise<ExistingSchemaInspection> {
+	let fd: number;
+	try {
+		fd = fsSync.openSync(file, 'r');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			return { exists: false, schemaVersion: 1 };
+		}
+		throw error;
+	}
+
+	let prefix: string;
+	let bytesRead: number;
+	let fileSize: number;
+	let tail: string | undefined;
+	try {
+		const buf = Buffer.allocUnsafe(SCHEMA_PREFIX_BYTES);
+		bytesRead = fsSync.readSync(fd, buf, 0, SCHEMA_PREFIX_BYTES, 0);
+		prefix = buf.toString('utf-8', 0, bytesRead);
+		fileSize = bytesRead < SCHEMA_PREFIX_BYTES ? bytesRead : fsSync.fstatSync(fd).size;
+
+		// If file is larger than 512 bytes and in conf layout, also peek the final
+		// 512 bytes on the same fd in case a newer build placed the schema marker last.
+		const stripped = prefix.charCodeAt(0) === 0xfeff ? prefix.slice(1) : prefix;
+		if (
+			fileSize > SCHEMA_PREFIX_BYTES &&
+			stripped.startsWith('{\n\t') &&
+			!TOP_LEVEL_SCHEMA_REGEX.test(stripped)
+		) {
+			const tailOffset = Math.max(0, fileSize - SCHEMA_PREFIX_BYTES);
+			const tailLen = fileSize - tailOffset;
+			const tailBuf = Buffer.allocUnsafe(tailLen);
+			const tailRead = fsSync.readSync(fd, tailBuf, 0, tailLen, tailOffset);
+			tail = tailBuf.toString('utf-8', 0, tailRead);
+		}
+	} finally {
+		fsSync.closeSync(fd);
+	}
+
+	// Entire file fit within 512 bytes - no second read ever needed.
+	if (fileSize <= SCHEMA_PREFIX_BYTES && bytesRead === fileSize) {
+		return {
+			exists: true,
+			schemaVersion: schemaVersionOfText(prefix),
+			fullText: prefix,
+		};
+	}
+
+	const stripped = prefix.charCodeAt(0) === 0xfeff ? prefix.slice(1) : prefix;
+	const prefixMatch = TOP_LEVEL_SCHEMA_REGEX.exec(stripped);
+	if (prefixMatch && prefixMatch.index + prefixMatch[0].length < stripped.length) {
+		return { exists: true, schemaVersion: Math.floor(Number(prefixMatch[1])) };
+	}
+
+	if (stripped.startsWith('{\n\t') && !prefixMatch && tail) {
+		const tailMatch = TOP_LEVEL_SCHEMA_REGEX.exec(tail);
+		if (tailMatch && tailMatch.index > 0 && tailMatch.index + tailMatch[0].length < tail.length) {
+			return { exists: true, schemaVersion: Math.floor(Number(tailMatch[1])) };
+		}
+	}
+
+	// Neither 512-byte window contained a complete marker (e.g. non-conf layout,
+	// marker in the middle of a large file, or marker split across a window
+	// boundary): fall back to scanning the full file rather than assuming v1.
+	const fullText = await readExistingText(file);
+	if (fullText === null) {
+		return { exists: false, schemaVersion: 1 };
+	}
+	return {
+		exists: true,
+		schemaVersion: schemaVersionOfText(fullText),
+		fullText,
+	};
 }
 
 /** Serialize a document in the format electron-store writes. */
@@ -234,26 +330,28 @@ export function writeStoreDocument(
 		// side effect (a wipe backup, a temp file).
 		const serialized = serializeStoreDocument(doc);
 
-		const existingText = await readExistingText(file);
-		if (existingText !== null) {
-			const onDisk = schemaVersionOfText(existingText);
-			if (onDisk > known) throw new StoreWriteError(file, onDisk, known);
+		const inspection = await inspectExistingSchemaVersion(file);
+		if (inspection.exists && inspection.schemaVersion > known) {
+			throw new StoreWriteError(file, inspection.schemaVersion, known);
 		}
 
 		let backup: RegistryBackupOutcome = { status: 'skipped' };
 		const { registry } = options;
-		if (registry && existingText !== null) {
+		if (registry && inspection.exists) {
 			const incomingList = isRecord(doc) ? doc[registry.listKey] : undefined;
 			if (!Array.isArray(incomingList) || incomingList.length === 0) {
-				const existing = parseStoreJson<unknown>(existingText);
-				const existingList =
-					existing.ok && isRecord(existing.value) ? existing.value[registry.listKey] : undefined;
-				backup = await backupRegistryBeforeWipe({
-					existing: Array.isArray(existingList) ? existingList : undefined,
-					incoming: Array.isArray(incomingList) ? incomingList : undefined,
-					storePath: file,
-					backupFilename: registry.backupFilename,
-				});
+				const existingText = inspection.fullText ?? (await readExistingText(file));
+				if (existingText !== null) {
+					const existing = parseStoreJson<unknown>(existingText);
+					const existingList =
+						existing.ok && isRecord(existing.value) ? existing.value[registry.listKey] : undefined;
+					backup = await backupRegistryBeforeWipe({
+						existing: Array.isArray(existingList) ? existingList : undefined,
+						incoming: Array.isArray(incomingList) ? incomingList : undefined,
+						storePath: file,
+						backupFilename: registry.backupFilename,
+					});
+				}
 			}
 		}
 

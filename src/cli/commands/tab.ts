@@ -69,6 +69,12 @@ import {
 	type MessagePinLastTarget,
 	type MessagePinSummary,
 } from '../../shared/messagePinCommands';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_REPLY_MS,
+	MESSAGE_DELETE_RESULT,
+	readDeletedEntryIds,
+} from '../../shared/messageDeletion';
 import { resolveAgentId, readActiveAgentId, readLiveSessions } from '../services/storage';
 import {
 	PeerResolveError,
@@ -270,6 +276,77 @@ export async function tabClose(tabId: string, options: TabMutateOptions): Promis
 		responseType: 'close_tab_result',
 		successMessage: `Closed tab ${owner.tabId}`,
 	}));
+}
+
+/**
+ * `maestro-cli tab delete-message <tab-id> <message-id>` - the message's Delete: the message you
+ * sent (its transcript entry id, exact) leaves the tab with the reply that followed it, and leaves
+ * the agent's provider session too, so the agent forgets it. A hosted agent's message is deleted
+ * on its host, for every client of that host.
+ */
+export async function tabDeleteMessage(
+	tabId: string,
+	messageId: string,
+	options: TabMutateOptions
+): Promise<void> {
+	const trimmed = (messageId ?? '').trim();
+	if (!trimmed) failCommand('Message id must not be empty', options.json);
+	const removedCount = (result: PeerAgentActionResult) =>
+		result.kind === 'delete-message' ? result.removedIds.length : 0;
+	const peerTarget = peerTabTarget(options.agent);
+	if (peerTarget) {
+		return peerTabAction(
+			peerTarget,
+			options.json,
+			(agent) => ({
+				kind: 'delete-message',
+				tabId: pickHostTab(agent.aiTabs ?? [], tabId, agent.activeTabId).id,
+				messageId: trimmed,
+			}),
+			(result) => `Deleted the message and its reply (${removedCount(result)} entries)`
+		);
+	}
+	let owner: { agentId: string; tabId: string };
+	try {
+		owner = await resolveTabOwner(tabId, options.agent);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	let result: SimpleResult & { removedIds?: unknown };
+	try {
+		result = await sendSimpleCommand(
+			{
+				type: MESSAGE_DELETE_COMMAND,
+				sessionId: owner.agentId,
+				tabId: owner.tabId,
+				messageId: trimmed,
+			},
+			MESSAGE_DELETE_RESULT,
+			MESSAGE_DELETE_REPLY_MS
+		);
+	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json });
+		return failCommand(error instanceof Error ? error.message : String(error), options.json);
+	}
+	if (!result.success) {
+		failCommand(
+			result.error || errorFrameMessage(result) || 'The message was not deleted',
+			options.json
+		);
+	}
+	const removedIds = readDeletedEntryIds(result.removedIds);
+	if (options.json) {
+		console.log(
+			JSON.stringify({ success: true, agentId: owner.agentId, tabId: owner.tabId, removedIds })
+		);
+		return;
+	}
+	console.log(
+		formatSuccess(
+			`Deleted the message and its reply from tab ${owner.tabId} (${removedIds.length} entries)`
+		)
+	);
 }
 
 export async function tabRename(

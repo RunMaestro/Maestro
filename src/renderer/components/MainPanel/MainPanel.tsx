@@ -35,6 +35,8 @@ import {
 	selectActiveSession,
 	updateSessionWith,
 } from '../../stores/sessionStore';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
+import { mainPanelChromeEquality } from '../../stores/sessionEquality';
 import { useTabStore } from '../../stores/tabStore';
 import { getTabDerivedState } from '../../hooks/tabs/useTabHandlers';
 import {
@@ -111,9 +113,15 @@ function EmptyMainPanel({ theme }: { theme: Theme }) {
 // due to input value changes. The component will only re-render when its props actually change.
 export const MainPanel = React.memo(
 	forwardRef<MainPanelHandle, MainPanelProps>(function MainPanel(props, ref) {
-		// PERF: Self-source the full active Session so streaming log/token updates
-		// re-render MainPanel without requiring MaestroConsoleInner to re-render.
-		const activeSession = useSessionStore(selectActiveSession);
+		// PERF: Subscribe with mainPanelChromeEquality so per-chunk log streaming
+		// (tab.logs, aiLogs, shellLogs, currentCycleBytes/Tokens, fileTree churn)
+		// does 0 MainPanel chrome renders. TerminalOutput self-subscribes narrowly
+		// to the live active tab's logs.
+		const activeSession = useStoreWithEqualityFn(
+			useSessionStore,
+			selectActiveSession,
+			mainPanelChromeEquality
+		);
 
 		const {
 			logViewerOpen,
@@ -1127,6 +1135,15 @@ export const MainPanel = React.memo(
 			refreshGitStatus,
 		]);
 
+		// Memoize header summarize callback so MainPanelHeader's React.memo stays intact.
+		const activeTabIdForHeader = activeSession?.activeTabId;
+		const handleHeaderSummarizeAndContinueCallback = useCallback(() => {
+			if (activeTabIdForHeader) onSummarizeAndContinue?.(activeTabIdForHeader);
+		}, [onSummarizeAndContinue, activeTabIdForHeader]);
+		const handleHeaderSummarizeAndContinue = onSummarizeAndContinue
+			? handleHeaderSummarizeAndContinueCallback
+			: undefined;
+
 		// Chat-attach drop zone, scoped to the main panel. Dropping an OS file (or
 		// a Files-panel row) anywhere over the main panel attaches it to the chat;
 		// other regions (left bar, Files/History/Auto Run) stay inert because they
@@ -1435,11 +1452,7 @@ export const MainPanel = React.memo(
 									onStopBatchRun={onStopBatchRun}
 									onOpenWorktreeConfig={onOpenWorktreeConfig}
 									hasCapability={hasCapability}
-									onSummarizeAndContinue={
-										onSummarizeAndContinue
-											? () => onSummarizeAndContinue(activeSession.activeTabId)
-											: undefined
-									}
+									onSummarizeAndContinue={handleHeaderSummarizeAndContinue}
 									tabStrip={unifyHeader ? tabStrip : undefined}
 								/>
 								<OmpPowerStatusBar

@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { execFileNoThrow } from '../../../main/utils/execFile';
+import * as remoteGit from '../../../main/utils/remote-git';
 import {
 	commitGitAll,
 	getGitReviewDiff,
@@ -161,6 +162,43 @@ describe('shared git actions in a real repository', () => {
 			if (prevWorkTree === undefined) delete process.env.GIT_WORK_TREE;
 			else process.env.GIT_WORK_TREE = prevWorkTree;
 			await fs.rm(otherRepo, { recursive: true, force: true });
+		}
+	});
+
+	it('batches remote untracked diffs without any predictable /tmp fallback when mktemp fails', async () => {
+		const sshRemote = {
+			id: 'ssh-1',
+			name: 'devbox',
+			host: 'devbox.example.com',
+			port: 22,
+			username: 'dev',
+			enabled: true,
+		};
+		const execGitSpy = vi.spyOn(remoteGit, 'execGit').mockImplementation(async (args) => {
+			if (args.includes('diff')) return { exitCode: 0, stdout: '', stderr: '' };
+			if (args.includes('ls-files')) return { exitCode: 0, stdout: 'new.txt\0', stderr: '' };
+			return { exitCode: 0, stdout: '', stderr: '' };
+		});
+		const execShellSpy = vi.spyOn(remoteGit, 'execShellRemote').mockResolvedValue({
+			exitCode: 1,
+			stdout: '',
+			stderr: 'Failed to create temporary file for git diff\n',
+		});
+		try {
+			const result = await getGitReviewDiff({ cwd: '/local', sshRemote, remoteCwd: '/remote' });
+			expect(result.error).toContain('Failed to create temporary file for git diff');
+			expect(execShellSpy).toHaveBeenCalledTimes(1);
+			const [script, _remote, opts] = execShellSpy.mock.calls[0];
+			expect(script).toContain('__err=$(mktemp) ||');
+			expect(script).not.toContain('/tmp/maestro-git-diff-err');
+			expect(opts).toEqual({
+				cwd: '/remote',
+				includeNodeVersionManagers: false,
+				retryOnStale: true,
+			});
+		} finally {
+			execGitSpy.mockRestore();
+			execShellSpy.mockRestore();
 		}
 	});
 });

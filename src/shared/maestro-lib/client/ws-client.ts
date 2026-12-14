@@ -3,6 +3,12 @@ import type {
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
 import { generateUUID } from '../../uuid';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_REPLY_MS,
+	MESSAGE_DELETE_RESULT,
+	readDeletedEntryIds,
+} from '../../messageDeletion';
 import { isRecord as isObject } from '../../typeGuards';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
@@ -474,7 +480,10 @@ class WsMaestroClient implements MaestroClient {
 	private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 	private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 	private silenceTimer: ReturnType<typeof setTimeout> | undefined;
-	private reconcileTimer: ReturnType<typeof setInterval> | undefined;
+	private reconcileTimer: ReturnType<typeof setTimeout> | undefined;
+	private reconcileBackedOff = false;
+	private consecutiveIdleReconciles = 0;
+	private lastSessionsVersion: string | undefined;
 	private reconciling = false;
 	private refreshing: Promise<void> | undefined;
 	private refreshQueued = false;
@@ -549,6 +558,8 @@ class WsMaestroClient implements MaestroClient {
 			this.tabsStar(agentId, tabId, starred),
 		update: (agentId: string, tabId: string, patch: TabPatch) =>
 			this.tabsUpdate(agentId, tabId, patch),
+		deleteMessage: (agentId: string, tabId: string, messageId: string) =>
+			this.tabsDeleteMessage(agentId, tabId, messageId),
 		transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 			this.tabsTranscript(agentId, tabId, options),
 	};
@@ -1173,6 +1184,9 @@ class WsMaestroClient implements MaestroClient {
 		}
 		if (this.conn !== conn) return;
 		this.silenceCleared();
+		if (frame.type !== 'pong') {
+			this.noteReconcileActivity();
+		}
 		this.handleFrame(frame);
 	}
 
@@ -1495,20 +1509,45 @@ class WsMaestroClient implements MaestroClient {
 
 	private startTimers(): void {
 		this.stopTimers();
+		this.consecutiveIdleReconciles = 0;
+		this.lastSessionsVersion = undefined;
 		this.heartbeatTimer = unref(setInterval(() => this.heartbeat(), this.heartbeatIntervalMs));
-		if (this.reconcileIntervalMs > 0) {
-			this.reconcileTimer = unref(
-				setInterval(() => void this.reconcile(), this.reconcileIntervalMs)
-			);
-		}
+		this.scheduleNextReconcile();
 	}
 
 	private stopTimers(): void {
 		if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
-		if (this.reconcileTimer) clearInterval(this.reconcileTimer);
+		if (this.reconcileTimer) clearTimeout(this.reconcileTimer);
 		this.silenceCleared();
 		this.heartbeatTimer = undefined;
 		this.reconcileTimer = undefined;
+		this.reconcileBackedOff = false;
+		this.consecutiveIdleReconciles = 0;
+		this.lastSessionsVersion = undefined;
+	}
+
+	private scheduleNextReconcile(): void {
+		if (this.reconcileIntervalMs <= 0 || this.state !== 'connected' || !this.conn) return;
+		if (this.reconcileTimer) clearTimeout(this.reconcileTimer);
+		const multiplier =
+			this.consecutiveIdleReconciles === 0
+				? 1
+				: Math.min(6, 1 << Math.min(this.consecutiveIdleReconciles, 3));
+		this.reconcileBackedOff = multiplier > 1;
+		const delayMs = this.reconcileIntervalMs * multiplier;
+		this.reconcileTimer = unref(
+			setTimeout(() => {
+				this.reconcileTimer = undefined;
+				void this.reconcile();
+			}, delayMs)
+		);
+	}
+
+	private noteReconcileActivity(): void {
+		this.consecutiveIdleReconciles = 0;
+		if (this.reconcileBackedOff && !this.reconciling) {
+			this.scheduleNextReconcile();
+		}
 	}
 
 	/** A ping per interval; silence after one means the host is gone. Any frame ends the wait. */
@@ -1533,28 +1572,52 @@ class WsMaestroClient implements MaestroClient {
 	private async reconcile(): Promise<void> {
 		if (this.reconciling || this.state !== 'connected' || !this.conn) return;
 		this.reconciling = true;
+		let changed = false;
 		try {
 			const requestedAt = this.now();
+			const getSessionsReq: Record<string, unknown> = this.lastSessionsVersion
+				? { type: 'get_sessions', ifNoneMatchVersion: this.lastSessionsVersion }
+				: { type: 'get_sessions' };
 			const [sessions, groups] = await Promise.all([
-				this.send<Reply>('agents.list', { type: 'get_sessions' }, 'sessions_list', {
+				this.send<Reply>('agents.list', getSessionsReq, 'sessions_list', {
 					matchByType: true,
 				}),
 				this.invoke<unknown>('groups.list', 'groups:getAll'),
 			]);
 			if (this.state !== 'connected') return;
-			if (sessions.ok && Array.isArray(sessions.value.sessions)) {
-				const result = this.mirror.reconcile(
-					sessions.value.sessions as ProjectedAgent[],
-					requestedAt
-				);
-				this.emitAll(result.events);
-				if (result.needsRead) await this.refreshAgents();
+			if (sessions.ok) {
+				if (sessions.value.unchanged === true) {
+					if (typeof sessions.value.version === 'string') {
+						this.lastSessionsVersion = sessions.value.version;
+					}
+				} else if (Array.isArray(sessions.value.sessions)) {
+					const result = this.mirror.reconcile(
+						sessions.value.sessions as ProjectedAgent[],
+						requestedAt
+					);
+					if (result.events.length > 0 || result.needsRead) changed = true;
+					this.emitAll(result.events);
+					if (result.needsRead) {
+						this.lastSessionsVersion = undefined;
+						await this.refreshAgents();
+					} else if (typeof sessions.value.version === 'string') {
+						this.lastSessionsVersion = sessions.value.version;
+					}
+				}
 			}
 			if (groups.ok && Array.isArray(groups.value)) {
-				this.emitAll(this.mirror.setGroups(groupsOf({ groups: groups.value })));
+				const groupEvents = this.mirror.setGroups(groupsOf({ groups: groups.value }));
+				if (groupEvents.length > 0) changed = true;
+				this.emitAll(groupEvents);
 			}
 		} finally {
 			this.reconciling = false;
+			if (this.state === 'connected' && this.conn) {
+				this.consecutiveIdleReconciles = changed
+					? 0
+					: Math.min(this.consecutiveIdleReconciles + 1, 4);
+				this.scheduleNextReconcile();
+			}
 		}
 	}
 
@@ -2055,6 +2118,25 @@ class WsMaestroClient implements MaestroClient {
 			{ type: 'star_tab', sessionId: agentId, tabId, starred },
 			'star_tab_result',
 			() => this.emitAll(this.mirror.patchTab(agentId, tabId, { starred }))
+		);
+	}
+
+	/**
+	 * A desktop answers in the renderer that owns the agent, a headless host itself; both remove
+	 * the turn from the provider session first, so the reply can take a while on a long transcript.
+	 * The tab record that names the removed ids arrives as the host's own agent update.
+	 */
+	private tabsDeleteMessage(
+		agentId: string,
+		tabId: string,
+		messageId: string
+	): Promise<ClientResult<{ removedIds: string[] }>> {
+		return this.sendChecked(
+			'tabs.deleteMessage',
+			{ type: MESSAGE_DELETE_COMMAND, sessionId: agentId, tabId, messageId },
+			MESSAGE_DELETE_RESULT,
+			(reply) => ok({ removedIds: readDeletedEntryIds(reply.removedIds) }),
+			{ timeoutMs: MESSAGE_DELETE_REPLY_MS }
 		);
 	}
 

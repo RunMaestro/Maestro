@@ -756,6 +756,34 @@ Read visibility, settings, live rates, and peaks
 | -------- | ------------------------------------------------------------------ | ------- |
 | `--json` | Output as JSON (enabled, visible, settings, rates, peak, windowMs) | -       |
 
+## `maestro-cli curtains`
+
+Close, raise, or read the theatre curtain over every Maestro window (a visual screen, not a lock)
+
+## `maestro-cli curtains close`
+
+Bring the curtains across every window
+
+| Option   | Description                      | Default |
+| -------- | -------------------------------- | ------- |
+| `--json` | Output the curtain state as JSON | -       |
+
+## `maestro-cli curtains open`
+
+Raise the curtains in every window
+
+| Option   | Description                      | Default |
+| -------- | -------------------------------- | ------- |
+| `--json` | Output the curtain state as JSON | -       |
+
+## `maestro-cli curtains status`
+
+Read whether the curtains are closed
+
+| Option   | Description                        | Default |
+| -------- | ---------------------------------- | ------- |
+| `--json` | Output as JSON (closed, changedAt) | -       |
+
 ## `maestro-cli session`
 
 Inspect open desktop tabs and their conversation history
@@ -2400,6 +2428,15 @@ Close a tab (owning agent is resolved automatically)
 ## `maestro-cli tab rename <tab-id> <new-name>`
 
 Rename a tab
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
+## `maestro-cli tab delete-message <tab-id> <message-id>`
+
+Delete a message you sent and the reply after it, from the tab and the agent's context (a hosted agent's on its host, for every client)
 
 | Option             | Description                                    | Default |
 | ------------------ | ---------------------------------------------- | ------- |
@@ -5030,6 +5067,14 @@ Show token usage, cost, and tokens per second (average and peak) per provider an
 | `-r, --range <range>` | Time range: day, week, month, quarter, year, all (default: week) | -       |
 | `--refresh`           | Re-read changed transcripts instead of the app's cached result   | -       |
 | `--json`              | Output the full token usage object as JSON                       | -       |
+
+## `maestro-cli stats-lifetime`
+
+Show lifetime usage (About's Global Statistics): cost, tokens and sessions per provider and source, and the first-use date
+
+| Option   | Description                                   | Default |
+| -------- | --------------------------------------------- | ------- |
+| `--json` | Output the full lifetime usage object as JSON | -       |
 
 ## `maestro-cli stats-project-tokens`
 

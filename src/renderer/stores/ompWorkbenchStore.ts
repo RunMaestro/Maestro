@@ -197,6 +197,7 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 	setComposerVimState: (composerVimState) => set({ composerVimState }),
 
 	hydrate: async () => {
+		ensureSessionStorePruneSubscription();
 		try {
 			const snapshot = await withBridgeReadRecovery(
 				() => window.maestro?.ompWorkbench?.getSnapshot() ?? Promise.resolve(undefined)
@@ -281,6 +282,7 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 	},
 
 	applyEvent: (event) => {
+		ensureSessionStorePruneSubscription();
 		if (event.kind === 'notify' && event.text) {
 			notifyToast({
 				type: event.level === 'error' ? 'error' : event.level === 'warning' ? 'warning' : 'info',
@@ -788,7 +790,8 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 		}
 	},
 
-	setTodoOverride: (tabKey, items) =>
+	setTodoOverride: (tabKey, items) => {
+		ensureSessionStorePruneSubscription();
 		set((state) => {
 			const next = { ...state.todoOverridesByTab };
 			if (items === null) {
@@ -797,7 +800,8 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 				next[tabKey] = items;
 			}
 			return { todoOverridesByTab: next };
-		}),
+		});
+	},
 
 	recordSessionSyncCheck: (
 		tabKey,
@@ -806,6 +810,7 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 		treatAsBaseline,
 		lastLoadedLogTimestamp
 	) => {
+		ensureSessionStorePruneSubscription();
 		if (!diskState.found || !diskState.fingerprint) return;
 		set((state) => {
 			const existing = state.externalSyncByTab[tabKey];
@@ -891,6 +896,99 @@ export const useOmpWorkbenchStore = create<OmpWorkbenchStoreState>((set, get) =>
 			externalSyncByTab: {},
 		}),
 }));
+
+// Prune per-session runtime, disk-sync, and todo-override entries whenever
+// sessions are removed from sessionStore so deleted agents never leak RAM.
+// Guarded lazily because circular imports can evaluate ompWorkbenchStore
+// before sessionStore finishes initializing its export.
+let sessionStorePruneSubscribed = false;
+
+/**
+ * Whether sessionStore's export is initialized. Reading an import binding that
+ * is still in its temporal dead zone THROWS (`typeof` guards only an undeclared
+ * name), so the check has to catch it.
+ */
+function sessionStoreReady(): boolean {
+	try {
+		return typeof useSessionStore.subscribe === 'function';
+	} catch {
+		return false;
+	}
+}
+
+function ensureSessionStorePruneSubscription(): void {
+	if (sessionStorePruneSubscribed || !sessionStoreReady()) return;
+	sessionStorePruneSubscribed = true;
+	useSessionStore.subscribe((state, prevState) => {
+		if (state.sessions === prevState.sessions) return;
+		if (state.sessions.length === prevState.sessions.length) {
+			let sameIds = true;
+			for (let i = 0; i < state.sessions.length; i++) {
+				if (state.sessions[i].id !== prevState.sessions[i].id) {
+					sameIds = false;
+					break;
+				}
+			}
+			if (sameIds) return;
+		}
+
+		const liveIds = new Set(state.sessions.map((s) => s.id));
+		const removedIds = new Set<string>();
+		for (const prev of prevState.sessions) {
+			if (!liveIds.has(prev.id)) {
+				removedIds.add(prev.id);
+			}
+		}
+		if (removedIds.size === 0) return;
+
+		useOmpWorkbenchStore.setState((ompState) => {
+			let sessionsChanged = false;
+			const nextSessions = { ...ompState.sessions };
+			for (const key of Object.keys(nextSessions)) {
+				const baseId = key.replace(/-ai(?:-.+)?$/, '');
+				if (removedIds.has(key) || removedIds.has(baseId)) {
+					delete nextSessions[key];
+					sessionsChanged = true;
+				}
+			}
+
+			let syncChanged = false;
+			const nextSync = { ...ompState.externalSyncByTab };
+			for (const key of Object.keys(nextSync)) {
+				const sepIdx = key.indexOf('::');
+				const baseId = sepIdx >= 0 ? key.slice(0, sepIdx) : key;
+				if (removedIds.has(baseId)) {
+					delete nextSync[key];
+					syncChanged = true;
+				}
+			}
+
+			let todosChanged = false;
+			const nextTodos = { ...ompState.todoOverridesByTab };
+			for (const key of Object.keys(nextTodos)) {
+				const sepIdx = key.indexOf('::');
+				const baseId = sepIdx >= 0 ? key.slice(0, sepIdx) : key;
+				if (removedIds.has(baseId)) {
+					delete nextTodos[key];
+					todosChanged = true;
+				}
+			}
+
+			if (!sessionsChanged && !syncChanged && !todosChanged) return ompState;
+			return {
+				...(sessionsChanged ? { sessions: nextSessions } : {}),
+				...(syncChanged ? { externalSyncByTab: nextSync } : {}),
+				...(todosChanged ? { todoOverridesByTab: nextTodos } : {}),
+			};
+		});
+	});
+}
+
+if (sessionStoreReady()) {
+	ensureSessionStorePruneSubscription();
+} else {
+	queueMicrotask(ensureSessionStorePruneSubscription);
+}
 
 /** The Studio indicator counts the same cross-agent work as Background Jobs. */
 export function selectRunningWorkCount(state: OmpWorkbenchStoreState): number {

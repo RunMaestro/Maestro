@@ -502,13 +502,25 @@ export class WebServer {
 	/**
 	 * Open a new AI tab in an agent with `prompt` as its first turn, from the main
 	 * process. Always background, for the same reason as
-	 * {@link enqueueCommandFromMain}: no user gesture is behind it.
+	 * {@link enqueueCommandFromMain}: no user gesture is behind it. A dispatch
+	 * callback with no caller tab passes `hidden` (no chip in the strip) and
+	 * `quietCompletion` (no completion toast).
 	 */
 	newAITabWithPromptFromMain(
 		sessionId: string,
-		prompt: string
+		prompt: string,
+		placement: { hidden?: boolean; quietCompletion?: boolean } = {}
 	): ReturnType<NonNullable<WebServerCallbacks['newAITabWithPrompt']>> {
-		return this.callbackRegistry.call('newAITabWithPrompt', sessionId, prompt, true);
+		return this.callbackRegistry.call(
+			'newAITabWithPrompt',
+			sessionId,
+			prompt,
+			true,
+			placement.hidden,
+			undefined,
+			undefined,
+			placement.quietCompletion
+		);
 	}
 
 	requestStartAutoRun(
@@ -581,6 +593,7 @@ export class WebServer {
 					threshold: 1024,
 					serverNoContextTakeover: true,
 					clientNoContextTakeover: true,
+					zlibDeflateOptions: { level: 1 },
 				},
 			},
 		});
@@ -758,6 +771,7 @@ export class WebServer {
 			isSessionLive: (sessionId) => this.liveSessionManager.isSessionLive(sessionId),
 			onClientConnect: (client) => {
 				this.webClients.set(client.id, client);
+				this.broadcastService.noteClientConnected(client);
 				logger.info(`Client connected: ${client.id} (total: ${this.webClients.size})`, LOG_CONTEXT);
 			},
 			onClientDisconnect: (clientId) => {
@@ -815,7 +829,9 @@ export class WebServer {
 	}
 
 	private async releaseWebClient(clientId: string): Promise<void> {
+		const client = this.webClients.get(clientId);
 		if (!this.webClients.delete(clientId)) return;
+		this.broadcastService.noteClientDisconnected(client);
 		closeBrowserRelayClient(clientId);
 		try {
 			const [autorun, documentGraph] = await Promise.all([
@@ -843,6 +859,17 @@ export class WebServer {
 	private setupMessageHandlerCallbacks(): void {
 		this.messageHandler.setCallbacks({
 			...this.callbackRegistry.toMessageHandlerCallbacks(),
+			// Message handlers only inspect session metadata (state, inputMode, cwd, activeTabId,
+			// agentSessionId), never aiLogs - skip synchronous image-ref base64 reads.
+			getSessionDetail: (sessionId: string) =>
+				(
+					this.callbackRegistry.call as (
+						key: 'getSessionDetail',
+						id: string,
+						tabId?: string,
+						options?: { includeLogs?: boolean }
+					) => ReturnType<NonNullable<WebServerCallbacks['getSessionDetail']>>
+				)('getSessionDetail', sessionId, undefined, { includeLogs: false }),
 			getAutoRunState: (sessionId: string) => this.liveSessionManager.getAutoRunState(sessionId),
 			getLiveSessionInfo: (sessionId: string) =>
 				this.liveSessionManager.getLiveSessionInfo(sessionId),
@@ -1157,6 +1184,11 @@ export class WebServer {
 		return this.webClients.size;
 	}
 
+	/** True when at least one legacy/CLI (non-bridge) WebSocket client is open or within its post-disconnect resume grace window. */
+	hasNonBridgeClients(): boolean {
+		return this.broadcastService.hasNonBridgeClients();
+	}
+
 	/**
 	 * Close the socket of any client whose account went away.
 	 *
@@ -1350,6 +1382,19 @@ export class WebServer {
 		// Clear all session state (handles live sessions and autorun states)
 		this.liveSessionManager.clearAll();
 
+		// Release connected clients first so getWebClientCount() reaches 0 and
+		// connected-client presence listeners observe the >0 -> 0 transition before
+		// tearing down the bridge hook.
+		let clientReleasePromise: Promise<void[]> | null = null;
+		try {
+			clientReleasePromise = Promise.all(
+				[...this.webClients.keys()].map((clientId) => this.releaseWebClient(clientId))
+			);
+		} catch (error) {
+			void captureException(error);
+			logger.error('Failed to initiate client release during stop', LOG_CONTEXT, error);
+		}
+
 		// Restore WebContents.prototype.send so the now-defunct BroadcastService
 		// isn't called the next time main pushes a renderer event.
 		try {
@@ -1360,9 +1405,7 @@ export class WebServer {
 		}
 
 		try {
-			await Promise.all(
-				[...this.webClients.keys()].map((clientId) => this.releaseWebClient(clientId))
-			);
+			if (clientReleasePromise) await clientReleasePromise;
 			await this.server.close();
 			this.isRunning = false;
 			logger.info('Server stopped', LOG_CONTEXT);

@@ -6,7 +6,7 @@ import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { OverviewTab, type TabFocusHandle } from './OverviewTab';
-import { hasCachedSynopsis } from './AIOverviewTab';
+import { hasCachedSynopsis } from './synopsisCache';
 import { useSettings } from '../../hooks/settings/useSettings';
 import { useModalStore, selectModalData } from '../../stores/modalStore';
 import { daysToLookbackHours, formatLookbackSinceDate } from './lookback';

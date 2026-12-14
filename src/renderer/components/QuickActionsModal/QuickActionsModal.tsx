@@ -68,6 +68,8 @@ import { buildAgentPanelCommands } from './commands/agentPanelCommands';
 import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
+import { buildCurtainsCommands } from './commands/curtainsCommands';
+import { closeCurtains } from '../../services/curtains';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { describeLinkedStations } from '../../hooks/federation/useStationSidebar';
 import { buildStatsIndexingCommands } from './commands/statsIndexingCommands';
@@ -718,6 +720,11 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			hotkey: quickChatHotkey,
 			openQuickChat: () => void window.maestro.quickChat.window('show'),
 			setQuickActionOpen,
+		}),
+		...buildCurtainsCommands({
+			closeCurtains: () => void closeCurtains(),
+			setQuickActionOpen,
+			shortcut: shortcuts.curtains,
 		}),
 		...buildStatsIndexingCommands({
 			scanActive: statsIndexingActive,

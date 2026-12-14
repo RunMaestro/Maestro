@@ -66,6 +66,10 @@ Pedram's signature `#9146FF` on a neutral slate base. Purple is the accent, not 
 We asked Maestro to make a theme for itself, this is what it came up with.
 <img width="3592" height="2302" alt="image" src="https://github.com/user-attachments/assets/2af219f3-220d-4587-b147-692580c2acf6" />
 
+### Maestro Hall
+
+The house palette: deep velvet purple surfaces, a gilt border, warm cream text, and a gold accent with purple as the second voice. The same colors as the curtains and the portrait frames.
+
 ### Dre Synth
 
 It's a vibe.

@@ -18,7 +18,23 @@ import {
 } from '../../../../helpers/mockIntersectionObserver';
 import { createShikiMock } from '../../../../helpers/mockShiki';
 
-vi.mock('shiki', () => createShikiMock({ prefix: 'SHIKI:' }));
+vi.mock('shiki/core', () => ({
+	createHighlighterCore: createShikiMock({ prefix: 'SHIKI:' }).createHighlighter,
+}));
+
+vi.mock('shiki/engine/javascript', () => ({
+	createJavaScriptRegexEngine: vi.fn(() => ({})),
+}));
+
+vi.mock('../../../../../renderer/utils/shiki/curatedLanguages', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../../../renderer/utils/shiki/curatedLanguages')>();
+	return {
+		...actual,
+		loadCuratedTheme: vi.fn(async () => ({})),
+		loadCuratedLanguage: vi.fn(async () => []),
+	};
+});
 
 const createdRoots: HTMLDivElement[] = [];
 

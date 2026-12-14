@@ -308,7 +308,7 @@ The response echoes the armed callback:
 - **Retry aware.** If the provider refuses the turn for quota or availability and Agent Resilience holds it for a resend, the callback waits for the resend and reports how that went. It reports `failed` only if the retry is stopped or given up, and the callback timeout still applies while it waits.
 - **Carries a handle, not just a slice.** The inlined result is capped at 5000 characters (same as Cue's `{{CUE_SOURCE_OUTPUT}}`); `{{DISPATCH_TARGET_ID}}` and `{{DISPATCH_TAB_ID}}` let the caller read the untruncated transcript with `maestro-cli session show <tabId>`.
 - **Busy-safe delivery.** The wake-up turn goes through the same execution queue `dispatch --queue` uses, so a busy caller gets it on its next idle turn instead of having it dropped or interleaved.
-- **Lands where it was asked for.** The wake-up goes to the tab that ran `dispatch` (or `--callback-tab`). When there is no such tab, because the dispatch came from a Cue or bot run, from your own shell, or the tab was closed meanwhile, it opens a new background tab in the caller agent. It never lands in whatever tab happens to be active.
+- **Lands where it was asked for.** The wake-up goes to the tab that ran `dispatch` (or `--callback-tab`). When there is no such tab, because the dispatch came from a Cue or bot run, from your own shell, or the tab was closed meanwhile, it opens a new hidden tab in the caller agent: no chip in the tab strip, no unread mark, no completion toast. The turn is still saved to History and listed in the Notification Center, and opening it from either reveals the tab. An agent error in that tab still raises the agent error dialog. It never lands in whatever tab happens to be active.
 - **Self-cleaning.** Entries live in a main-process registry, never in `cue.yaml`. They expire on timeout and are dropped when the dispatch is rejected. They do not survive a desktop restart.
 - **Non-blocking.** The dispatching turn ends normally; the callback opens a new turn later.
 - **Shown as a result card.** In the caller's transcript the wake-up is a collapsed card, not the raw prompt: the agent it came from, the exit code, the duration, and Auto Run task counts. Click it to read a short preview of the result, with a link to the source tab for the full transcript. The agent still receives the full prompt. A custom `--callback-prompt` shows as plain text.
@@ -328,7 +328,9 @@ An Auto Run task (either mode) runs with `MAESTRO_CALLER_AUTORUN_ID` set, and `d
 
 - A dispatch that names no destination (no `--tab`, `--new-tab`, `--queue`, `--force`, or `--notify-on-complete`) goes to a **new hidden tab**, as if `--new-tab` were passed.
 - A dispatch with `--new-tab` or `--tab` is **tracked by the run**: the run waits for it before its next task or iteration, and feeds the result into that turn's prompt. See [Delegating to Other Agents](autorun-playbooks.md#delegating-to-other-agents).
-- `--callback-timeout <seconds>` bounds that wait (default 3600, hard cap 86400). `--callback-tab` and `--callback-prompt` still require `--notify-on-complete`, which takes over: an explicit callback wakes its tab instead of reporting to the run.
+- `--callback-timeout <seconds>` bounds that wait (default 3600, hard cap 86400). `--callback-tab` and `--callback-prompt` still require `--notify-on-complete`.
+- `--notify-on-complete <this agent>` with no `--callback-tab` also reports to the run: the task has no tab to wake, so it means the same as a plain dispatch. `--callback-prompt` with it is refused (`INVALID_OPTIONS`). When the run cannot track it (the run has ended, or the tab already carries a callback), the plain callback is kept and the result goes to a new hidden tab of this agent, with `autoRunTracked: false`.
+- `--notify-on-complete` naming another agent, or with an explicit `--callback-tab`, takes over: that callback wakes its own destination instead of reporting to the run.
 
 The reply says whether the run tracks the dispatch:
 
@@ -1532,6 +1534,16 @@ maestro-cli quick-chat stop                  # stop replies in progress and with
 maestro-cli quick-chat history               # recent chats, numbered, newest first
 maestro-cli quick-chat recall 2              # bring one back: its agent, tab, and messages (number, id, or id prefix)
 maestro-cli quick-chat bounds --width 640 --height 520   # resize or move the window (remembered)
+```
+
+### Curtains
+
+Close or raise the theatre curtain that comes across every Maestro window, the same as the "Curtains" command in Quick Actions and its shortcut. The curtain is a visual screen, not a lock: agents, Auto Run, and Cue keep running behind it, and anyone at the keyboard can raise it with `Enter`, `Escape`, or a click. Every verb answers with the state after it. The app must be running.
+
+```bash
+maestro-cli curtains close           # bring the curtains across every window
+maestro-cli curtains open            # raise them
+maestro-cli curtains status --json   # { "closed": true, "changedAt": 1765650000000 }
 ```
 
 ### Custom Theme Palette

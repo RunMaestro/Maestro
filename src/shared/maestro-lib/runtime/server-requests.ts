@@ -24,6 +24,11 @@ import {
 } from '../../crossAgentTypes';
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_RESULT,
+	parseMessageDeleteRequest,
+} from '../../messageDeletion';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
 import type { ThinkingMode, UsageStats } from '../../types';
 import type {
@@ -726,6 +731,20 @@ export function createRequestHandler(
 						bool(message.starred) ?? false
 					)
 				);
+			// A message's Delete, from a Federation client or `maestro-cli tab delete-message`.
+			case MESSAGE_DELETE_COMMAND: {
+				const parsed = parseMessageDeleteRequest(message);
+				if (!parsed.ok) return refusal(MESSAGE_DELETE_RESULT, parsed.error);
+				if (!client.tabs.deleteMessage) {
+					return refusal(MESSAGE_DELETE_RESULT, 'This host cannot delete a message.');
+				}
+				const { sessionId: agentId, tabId, messageId } = parsed.request;
+				return outcome(
+					MESSAGE_DELETE_RESULT,
+					await client.tabs.deleteMessage(agentId, tabId, messageId),
+					(value) => ({ sessionId: agentId, tabId, removedIds: value.removedIds })
+				);
+			}
 
 			// -- turns ------------------------------------------------------
 			// The three ways `maestro-cli dispatch` hands over a prompt. Each replies with the type

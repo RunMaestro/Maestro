@@ -9,6 +9,7 @@
  */
 
 import Database from 'better-sqlite3';
+import * as crypto from 'crypto';
 import * as path from 'path';
 import * as fs from 'fs';
 import { app } from 'electron';
@@ -144,6 +145,8 @@ export class StatsDB {
 	private initialized = false;
 	/** Set when `initialize()` had to replace a damaged database; see getInitializationResult. */
 	private initializationResult: StatsInitializationResult | null = null;
+	/** Unref'd deferred maintenance timer for daily backup and weekly VACUUM. */
+	private maintenanceTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor() {
 		this.dbPath = path.join(app.getPath('userData'), 'stats.db');
@@ -197,8 +200,12 @@ export class StatsDB {
 				this.db = new Database(this.dbPath);
 			}
 
-			// Enable WAL mode for better concurrent access
+			// Enable WAL mode and tuned pragmas for lower latency and bounded memory
 			this.db.pragma('journal_mode = WAL');
+			this.db.pragma('synchronous = NORMAL');
+			this.db.pragma('busy_timeout = 5000');
+			this.db.pragma('temp_store = MEMORY');
+			this.db.pragma('cache_size = -16000');
 
 			// Create the _meta table for internal key-value storage
 			this.db.prepare(CREATE_META_TABLE_SQL).run();
@@ -209,12 +216,11 @@ export class StatsDB {
 			this.initialized = true;
 			logger.info(`Stats database initialized at ${this.dbPath}`, LOG_CONTEXT);
 
-			// Create daily backup (keeps last 7 days)
-			this.createDailyBackupIfNeeded();
-
-			// Schedule VACUUM to run weekly instead of on every startup
-			this.vacuumIfNeededWeekly();
+			// Defer daily backup (incremental async db.backup) and weekly VACUUM off
+			// synchronous startup so app launch never blocks on full DB copy/vacuum I/O.
+			this.scheduleDeferredMaintenance();
 		} catch (error) {
+			this.cancelDeferredMaintenance();
 			// Close directly without flushing: the schema may be missing or half-migrated.
 			const closing = this.db;
 			if (closing) {
@@ -230,6 +236,35 @@ export class StatsDB {
 			logger.error(`Failed to initialize stats database: ${error}`, LOG_CONTEXT);
 			throw error;
 		}
+	}
+
+	private cancelDeferredMaintenance(): void {
+		if (this.maintenanceTimer) {
+			clearTimeout(this.maintenanceTimer);
+			this.maintenanceTimer = null;
+		}
+	}
+
+	private scheduleDeferredMaintenance(): void {
+		this.cancelDeferredMaintenance();
+		const timer = setTimeout(() => {
+			if (this.maintenanceTimer === timer) {
+				this.maintenanceTimer = null;
+			}
+			if (!this.initialized || !this.db) return;
+			void this.runDeferredMaintenance();
+		}, 10_000);
+		if (typeof timer.unref === 'function') {
+			timer.unref();
+		}
+		this.maintenanceTimer = timer;
+	}
+
+	private async runDeferredMaintenance(): Promise<void> {
+		if (!this.initialized || !this.db) return;
+		await this.createDailyBackupIfNeeded();
+		if (!this.initialized || !this.db) return;
+		this.vacuumIfNeededWeekly();
 	}
 
 	private clearStatementCaches(db?: Database.Database | null): void {
@@ -254,8 +289,13 @@ export class StatsDB {
 	 * is corrupt would just turn one fault into two.
 	 */
 	close(): void {
+		this.cancelDeferredMaintenance();
 		if (this.db) {
 			flushQueryEventsSync();
+			// Ensure short-lived sessions that exit before the deferred maintenance
+			// timer fires still produce today's daily backup while the handle is open
+			// (weekly VACUUM remains deferred).
+			this.createDailyBackupSyncIfNeeded();
 
 			const closing = this.db;
 			closing.close();
@@ -477,13 +517,55 @@ export class StatsDB {
 	// Daily Backup System
 	// ============================================================================
 
+	private cleanupTempBackup(tmpPath: string): void {
+		try {
+			fs.unlinkSync(tmpPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
+				logger.warn(`Failed to clean up temporary daily backup ${tmpPath}: ${error}`, LOG_CONTEXT);
+			}
+		}
+	}
+
+	/**
+	 * Synchronous daily backup fallback used during `close()` when the deferred
+	 * maintenance timer has not yet produced today's backup.
+	 */
+	private createDailyBackupSyncIfNeeded(): void {
+		try {
+			if (!this.initialized || !this.db || !fs.existsSync(this.dbPath)) {
+				return;
+			}
+
+			const today = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+			const dailyBackupPath = `${this.dbPath}.daily.${today}`;
+
+			if (fs.existsSync(dailyBackupPath)) {
+				return;
+			}
+
+			this.safeBackupCopy(dailyBackupPath);
+			logger.info(`Created daily backup: ${dailyBackupPath}`, LOG_CONTEXT);
+
+			this.rotateOldBackups(7);
+		} catch (error) {
+			void captureException(error);
+			logger.warn(`Failed to create daily backup: ${error}`, LOG_CONTEXT);
+		}
+	}
+
 	/**
 	 * Create a daily backup if one hasn't been created today.
+	 * Uses better-sqlite3's incremental async `db.backup()` staged to a unique
+	 * sibling `.tmp` file and atomically renamed on completion so an interrupted
+	 * backup never leaves a partial file at the dated path. Falls back to
+	 * `safeBackupCopy()` when `db.backup` is unavailable (e.g. mocked handles).
 	 * Automatically rotates old backups to keep only the last 7 days.
 	 */
-	private createDailyBackupIfNeeded(): void {
+	private async createDailyBackupIfNeeded(): Promise<void> {
 		try {
-			if (!fs.existsSync(this.dbPath)) {
+			const db = this.db;
+			if (!this.initialized || !db || !fs.existsSync(this.dbPath)) {
 				return;
 			}
 
@@ -496,8 +578,24 @@ export class StatsDB {
 				return;
 			}
 
-			// Create today's backup (checkpoint WAL first so the copy is self-contained)
-			this.safeBackupCopy(dailyBackupPath);
+			if (typeof db.backup === 'function') {
+				const tmpBackupPath = `${dailyBackupPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+				try {
+					await db.backup(tmpBackupPath);
+					if (fs.existsSync(dailyBackupPath)) {
+						// Another path (such as close()) already created today's backup
+						this.cleanupTempBackup(tmpBackupPath);
+						return;
+					}
+					fs.renameSync(tmpBackupPath, dailyBackupPath);
+				} catch (backupError) {
+					this.cleanupTempBackup(tmpBackupPath);
+					throw backupError;
+				}
+			} else {
+				// Fallback when db.backup is unavailable (e.g. mocked DB handles)
+				this.safeBackupCopy(dailyBackupPath);
+			}
 			logger.info(`Created daily backup: ${dailyBackupPath}`, LOG_CONTEXT);
 
 			// Rotate old backups (keep last 7 days)
@@ -604,6 +702,7 @@ export class StatsDB {
 			}
 
 			// Close current database if open
+			this.cancelDeferredMaintenance();
 			if (this.db) {
 				try {
 					this.db.close();
@@ -647,6 +746,7 @@ export class StatsDB {
 
 		try {
 			// Close current database if open
+			this.cancelDeferredMaintenance();
 			if (this.db) {
 				try {
 					this.db.close();
@@ -1034,5 +1134,22 @@ export class StatsDB {
 	/** Forget the initialization result once the user has been told. */
 	clearInitializationResult(): void {
 		this.initializationResult = null;
+	}
+
+	/**
+	 * The earliest time any event was recorded (ms): a query, an agent created, an
+	 * Auto Run. Null when the database holds none. Indexed MIN reads, so cheap.
+	 */
+	getEarliestActivityMs(): number | null {
+		const row = this.database
+			.prepare(
+				`SELECT MIN(t) AS earliest FROM (
+					SELECT MIN(start_time) AS t FROM query_events
+					UNION ALL SELECT MIN(created_at) FROM session_lifecycle
+					UNION ALL SELECT MIN(start_time) FROM auto_run_sessions
+				) WHERE t > 0`
+			)
+			.get() as { earliest: number | null } | undefined;
+		return typeof row?.earliest === 'number' ? row.earliest : null;
 	}
 }

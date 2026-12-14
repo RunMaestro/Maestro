@@ -15,6 +15,7 @@ import type { LaunchPermissionMode } from '../../shared/maestro-lib/launch/env';
 import type { LaunchPermissionDecision } from '../../shared/maestro-lib/launch/launch-plan';
 import type { PromptDelivery } from '../../shared/maestro-lib/launch/prompt-delivery';
 import type { BaseProcessConfig } from '../../shared/processConfigTypes';
+import type { RingStringBuffer } from './utils/bufferUtils';
 
 export { grokLaunchArgsProblem } from '../../shared/maestro-lib/launch/agent-args';
 
@@ -237,6 +238,7 @@ export interface ManagedProcess {
 	callTimer?: StreamCallTimer;
 	stderrBuffer?: string;
 	stdoutBuffer?: string;
+	stdoutRingBuffer?: RingStringBuffer;
 	streamedText?: string;
 	contextWindow?: number;
 	ompModelCatalogKey?: string;

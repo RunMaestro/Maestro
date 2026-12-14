@@ -23,6 +23,7 @@ import type {
 	DesktopSetupHostAnswer,
 	DesktopSetupHostOptions,
 } from '../../main/federation/setup-host';
+import type { LiftResult } from '../../shared/maestro-lib/agents/lift-run';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
 import { federationFieldFor, isFederationRemote } from '../../shared/federationRemote';
 import { openConfirmModal, useModalStore } from '../stores/modalStore';
@@ -30,6 +31,7 @@ import { notifyToast } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { ipcCache } from './ipcWrapper';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
+import { movedToHostToastText } from '../utils/movedToHost';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
 /**
@@ -174,23 +176,31 @@ export function planMoveToHost(sessionId: string, withEnv: boolean): Promise<Des
 	return callLift(sessionId, { dryRun: true, withEnv });
 }
 
-/** Lift the agent. A success is a green toast naming where to send from now on. */
-export async function moveAgentToHost(
-	sessionId: string,
-	withEnv: boolean
-): Promise<DesktopLiftAnswer> {
-	const answer = await callLift(sessionId, { dryRun: false, withEnv });
-	if (answer.ok) {
-		for (const notice of answer.result.notices ?? []) {
-			notifyToast({ color: 'yellow', title: 'Moved to host', message: notice });
-		}
+/** Lift the agent. The caller shows the outcome, and records a success with {@link notifyMovedToHost}. */
+export function moveAgentToHost(sessionId: string, withEnv: boolean): Promise<DesktopLiftAnswer> {
+	return callLift(sessionId, { dryRun: false, withEnv });
+}
+
+/**
+ * Record a finished move in the notification history. With `popup`, also show it as toasts: the
+ * Move to Host window was closed while the agent moved, so its success page never showed.
+ */
+export function notifyMovedToHost(result: LiftResult, { popup }: { popup: boolean }): void {
+	for (const notice of result.notices ?? []) {
 		notifyToast({
-			color: 'green',
-			title: `Moved "${answer.result.plan.agent.name}" to its host`,
-			message: `It runs on peer "${answer.result.plan.peer}" now. Send to ${answer.result.target} from here on.`,
+			color: 'yellow',
+			title: 'Moved to host',
+			message: notice,
+			historyOnly: !popup,
 		});
 	}
-	return answer;
+	notifyToast({
+		color: 'green',
+		title: `Moved "${result.plan.agent.name}" to its host`,
+		message: movedToHostToastText(result.plan.remote.name),
+		historyOnly: !popup,
+		flashWhenToastsOff: true,
+	});
 }
 
 async function callUnlift(

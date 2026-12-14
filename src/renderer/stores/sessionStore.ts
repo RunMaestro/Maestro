@@ -19,6 +19,7 @@ import type { BrowserTab } from '../../shared/browserPage';
 import { generateId } from '../utils/ids';
 import { getActiveTab } from '../utils/tabHelpers';
 import { hasRunnableQueueItem } from '../utils/executionQueue';
+import { isAgentWorking } from '../utils/sendMenu';
 import { logger } from '../utils/logger';
 import { persistActiveSessionId } from '../utils/activeSessionPersistence';
 import { useUIStore } from './uiStore';
@@ -285,6 +286,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 					if (!liveIds.has(sess.id)) {
 						useContextTimelineStore.getState().removeSession(sess.id);
 						forgetContextTimelineCaptures(sess.id);
+						pruneInFlightProviderHandoffsForSession(sess.id);
 					}
 				}
 			}
@@ -302,6 +304,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 			// and main's raw capture log with it.
 			useContextTimelineStore.getState().removeSession(id);
 			forgetContextTimelineCaptures(id);
+			pruneInFlightProviderHandoffsForSession(id);
 			return { sessions: filtered };
 		}),
 
@@ -509,6 +512,13 @@ export const selectNeedsInputCount = (state: SessionStore): number =>
 		(session) => !session.isPianola && !session.parentSessionId && session.state === 'waiting_input'
 	).length;
 
+/**
+ * Agents with a turn in flight right now (any tab), by the same test as the
+ * Send menu. A switched-off Pianola is dormant, never working.
+ */
+export const selectWorkingAgentCount = (state: SessionStore): number =>
+	state.sessions.filter((session) => !session.isPianola && isAgentWorking(session)).length;
+
 export const selectIsAnySessionBusy = (state: SessionStore): boolean =>
 	state.sessions.some((s) => s.state === 'busy');
 
@@ -664,6 +674,20 @@ const inFlightProviderHandoffs = new Map<string, NonNullable<AITab['pendingProvi
 
 function handoffKey(sessionId: string, tabId: string): string {
 	return `${sessionId}:${tabId}`;
+}
+
+function pruneInFlightProviderHandoffsForSession(sessionId: string): void {
+	const prefix = `${sessionId}:`;
+	for (const key of inFlightProviderHandoffs.keys()) {
+		if (key.startsWith(prefix)) {
+			inFlightProviderHandoffs.delete(key);
+		}
+	}
+}
+
+/** Test-only helper to inspect in-flight provider handoff map size. */
+export function __getInFlightProviderHandoffCountForTests(): number {
+	return inFlightProviderHandoffs.size;
 }
 
 /**

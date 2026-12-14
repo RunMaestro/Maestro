@@ -1264,6 +1264,9 @@ export interface CreateTabOptions {
 	 *  tab is never activated: focusing a tab the strip does not draw strands the
 	 *  user on it, so this overrides `activate`. Default false. */
 	hidden?: boolean;
+	/** With `hidden`: the tab's turns end without a completion toast (see
+	 *  `AITab.quietCompletion`). Ignored on a visible tab. Default false. */
+	quietCompletion?: boolean;
 	/** Adopt an id minted elsewhere instead of generating one. Callers are
 	 *  the host admission adapter reserving an exact empty tab, and a web-desktop
 	 *  client drawing the tab the DESKTOP just created for it
@@ -1324,6 +1327,7 @@ export function createTab(
 		showThinking = DEFAULT_TAB_DEFAULTS.showThinking,
 		activate: activateOption = true,
 		hidden = false,
+		quietCompletion = false,
 		id,
 	} = options;
 	const activate = activateOption && !hidden;
@@ -1344,6 +1348,7 @@ export function createTab(
 		saveToHistory,
 		showThinking,
 		...(hidden ? { hidden: true } : {}),
+		...(hidden && quietCompletion ? { quietCompletion: true } : {}),
 		...(pinnedMessages && pinnedMessages.length > 0 ? { pinnedMessages } : {}),
 	};
 

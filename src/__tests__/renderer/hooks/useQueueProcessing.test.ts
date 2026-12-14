@@ -62,6 +62,12 @@ vi.mock('../../../renderer/stores/agentStore', () => ({
 	}),
 }));
 
+// The host hand-over pass has its own suite (hostedQueuedTurn.test.ts); here only its wiring.
+const mockHandWaitingItemsToHost = vi.fn((_sessionId: string) => false);
+vi.mock('../../../renderer/services/hostedQueuedTurn', () => ({
+	handWaitingItemsToHost: (sessionId: string) => mockHandWaitingItemsToHost(sessionId),
+}));
+
 const mockSetSessions = vi.fn();
 
 vi.mock('../../../renderer/stores/sessionStore', () => ({
@@ -1473,6 +1479,29 @@ describe('dispatch - an agent still moved onto a host', () => {
 		});
 		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
 		expect(mockAgentStoreProcessQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'held-1' });
+	});
+
+	it('offers a busy agent its host hand-over, so a waiting message reaches the host while its tab runs', () => {
+		vi.useFakeTimers();
+		mockSessionStoreState.sessionsLoaded = true;
+		const busy = createSession({
+			id: 'busy-hosted',
+			state: 'busy',
+			executionQueue: [createQueuedItem({ id: 'waiting-1' })],
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
+		});
+		const empty = createSession({ id: 'no-queue', state: 'busy', executionQueue: [] });
+		mockSessionStoreState.sessions = [busy, empty];
+
+		renderHook(() => useQueueProcessing(createDeps()));
+		act(() => {
+			vi.advanceTimersByTime(600);
+		});
+
+		// The host hand-over runs for a busy agent, where the idle drain does not.
+		expect(mockHandWaitingItemsToHost).toHaveBeenCalledWith('busy-hosted');
+		expect(mockHandWaitingItemsToHost).not.toHaveBeenCalledWith('no-queue');
+		expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
 	});
 
 	it('leaves a station queue untouched while disabled and drains on enable without a session edit', () => {

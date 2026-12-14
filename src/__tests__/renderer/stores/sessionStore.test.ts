@@ -5,6 +5,8 @@ import {
 	useSessionStore,
 	selectActiveSession,
 	selectSessionById,
+	takePendingProviderHandoff,
+	__getInFlightProviderHandoffCountForTests,
 } from '../../../renderer/stores/sessionStore';
 import type { Session, Group, FilePreviewTab } from '../../../renderer/types';
 import {
@@ -1521,6 +1523,52 @@ describe('sessionStore', () => {
 
 		it('is available via useSessionStore.getState()', () => {
 			expect(typeof useSessionStore.getState().addLogToTab).toBe('function');
+		});
+	});
+
+	describe('inFlightProviderHandoffs pruning on session removal', () => {
+		it('prunes in-flight provider handoffs when a session is removed via removeSession or setSessions', () => {
+			const makeSessionWithHandoff = (id: string, tabId: string) =>
+				createMockSession({
+					id,
+					toolType: 'codex',
+					aiTabs: [
+						{
+							id: tabId,
+							agentSessionId: null,
+							name: 'Tab',
+							starred: false,
+							logs: [],
+							inputValue: '',
+							stagedImages: [],
+							createdAt: 1,
+							state: 'idle',
+							pendingProviderHandoff: {
+								fromProvider: 'claude-code',
+								toProvider: 'codex',
+								context: 'handoff context',
+							},
+						},
+					],
+					activeTabId: tabId,
+				});
+
+			const s1 = makeSessionWithHandoff('handoff-s1', 't1');
+			const s2 = makeSessionWithHandoff('handoff-s2', 't2');
+			useSessionStore.getState().setSessions([s1, s2]);
+
+			const countBefore = __getInFlightProviderHandoffCountForTests();
+			takePendingProviderHandoff('handoff-s1', 't1', 'codex', 'hello');
+			takePendingProviderHandoff('handoff-s2', 't2', 'codex', 'hello');
+			expect(__getInFlightProviderHandoffCountForTests()).toBe(countBefore + 2);
+
+			// Remove s1 via removeSession
+			useSessionStore.getState().removeSession('handoff-s1');
+			expect(__getInFlightProviderHandoffCountForTests()).toBe(countBefore + 1);
+
+			// Remove s2 via setSessions filter
+			useSessionStore.getState().setSessions((prev) => prev.filter((s) => s.id !== 'handoff-s2'));
+			expect(__getInFlightProviderHandoffCountForTests()).toBe(countBefore);
 		});
 	});
 });

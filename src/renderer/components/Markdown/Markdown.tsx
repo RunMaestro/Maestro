@@ -15,7 +15,7 @@
 
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import type { PluggableList } from 'unified';
+import type { Pluggable, PluggableList } from 'unified';
 
 let katexCssPromise: Promise<unknown> | null = null;
 function ensureKatexCss(): void {
@@ -39,7 +39,7 @@ import {
 import { LinkContextMenu, type LinkContextMenuState } from '../LinkContextMenu';
 import { FileContextMenu, type FileContextMenuState } from '../FileContextMenu';
 import { remarkStripHtmlComments } from '../../../shared/remarkStripHtmlComments';
-import { buildMarkdownPlugins } from './plugins';
+import { buildMarkdownPlugins, getLoadedRehypeKatex, loadRehypeKatex } from './plugins';
 import { preprocessMarkdown } from './preprocess';
 import { createChatMarkdownComponents } from './chatComponents';
 import { writeRenderedChatSelectionToClipboard } from './renderedCopy';
@@ -168,10 +168,11 @@ export const Markdown = memo(function Markdown({
 		[content, isChat, chatMath]
 	);
 
-	// Fast content-feature gates: skip heavy remark/rehype passes (parse5
-	// rehype-raw + rehype-sanitize, KaTeX math, YAML frontmatter, alert callouts,
-	// mention chips) when the message text does not contain their syntax tokens.
-	const hasRawHtml = useMemo(() => /<[a-zA-Z!/]/.test(processedContent), [processedContent]);
+	// Fast content-feature gates: skip heavy remark/rehype passes (KaTeX math,
+	// YAML frontmatter, alert callouts, mention chips) when the message text
+	// does not contain their syntax tokens. Raw HTML gating happens cleanly at
+	// the HAST level inside `rehypeRawAndSanitizeIfNeeded` so TS generics / JSX
+	// inside code fences never false-positive or churn `rehypePlugins`.
 	const hasMath = useMemo(
 		() => Boolean(isChat && chatMath && processedContent.includes('$$')),
 		[isChat, chatMath, processedContent]
@@ -192,17 +193,28 @@ export const Markdown = memo(function Markdown({
 		codexDirectives &&
 		(processedContent.includes(':') || processedContent.includes('\uE200'));
 
+	const [katexPlugin, setKatexPlugin] = useState<Pluggable | null>(getLoadedRehypeKatex);
+
 	useEffect(() => {
-		if (hasMath) {
-			ensureKatexCss();
-		}
-	}, [hasMath]);
+		if (!hasMath) return;
+		ensureKatexCss();
+		if (katexPlugin) return;
+		let cancelled = false;
+		void loadRehypeKatex().then((plugin) => {
+			if (!cancelled && plugin) {
+				setKatexPlugin(() => plugin);
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [hasMath, katexPlugin]);
 
 	// Chat surfaces render sanitized raw HTML (inline SVG, etc.) by default so
 	// agents can show diagrams and illustrations, not just a terminal's worth of
-	// text. Sanitization happens at the HAST level via rehype-sanitize. Other
-	// presets stay opt-in. An explicit prop always wins over the per-preset default.
-	const effectiveAllowRawHtml = (allowRawHtml ?? isChat) && hasRawHtml;
+	// text. Sanitization happens at the HAST level via rehypeRawAndSanitizeIfNeeded.
+	// Other presets stay opt-in. An explicit prop always wins over the per-preset default.
+	const effectiveAllowRawHtml = allowRawHtml ?? isChat;
 
 	// Resolve homeDir for tilde path expansion (module-level cache, fetched once).
 	const [homeDir, setHomeDir] = useState<string | undefined>(getHomeDir);
@@ -269,6 +281,7 @@ export const Markdown = memo(function Markdown({
 			alerts: hasAlerts,
 			chatLineBreaks: isChat ? chatLineBreaks : false,
 			chatMath: hasMath,
+			rehypeKatexPlugin: hasMath ? katexPlugin : null,
 			// Auto Run marker pills are a DOCUMENT affordance: the document directs a
 			// run, so a marker in it is live configuration worth showing. A chat
 			// message only ever describes one.
@@ -291,6 +304,7 @@ export const Markdown = memo(function Markdown({
 		isChat,
 		chatLineBreaks,
 		hasMath,
+		katexPlugin,
 		hasCodexDirectives,
 		dataviewSurface,
 		effectiveAllowRawHtml,

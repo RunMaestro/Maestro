@@ -50,10 +50,20 @@ export function useSettingsValues(): SettingsStore {
 	return useStoreWithEqualityFn(useSettingsStore, selectAllSettings, shallow);
 }
 
-export function useSettings(): UseSettingsReturn {
-	const store = useSettingsValues();
-	const isLeaderboardRegistered = useSettingsStore(selectIsLeaderboardRegistered);
-
+/**
+ * Mounts the main window's settings lifecycle side effects WITHOUT subscribing
+ * the caller to the full settingsStore:
+ * 1. Load settings on mount
+ * 2. Reload settings on system resume from sleep
+ * 3. External change reload and typography CSS variable sync
+ * 4. Global hotkey registration failure toasts
+ *
+ * Pair this with granular `useSettingsStore(...)` selectors (or `useStoreWithEqualityFn`
+ * with `shallow`) in root components like `App.tsx` so high-frequency mutations
+ * (`totalActiveTimeMs` ticks, shortcut mastery updates, panel/modal resizes, etc.)
+ * never re-render the console root.
+ */
+export function useSettingsLifecycle(): void {
 	// Load settings on mount
 	useEffect(() => {
 		window.__updateSplash?.(45, 'Reading the score...');
@@ -92,6 +102,13 @@ export function useSettings(): UseSettingsReturn {
 		});
 		return cleanup;
 	}, []);
+}
+
+export function useSettings(): UseSettingsReturn {
+	const store = useSettingsValues();
+	const isLeaderboardRegistered = useSettingsStore(selectIsLeaderboardRegistered);
+
+	useSettingsLifecycle();
 
 	return {
 		...store,

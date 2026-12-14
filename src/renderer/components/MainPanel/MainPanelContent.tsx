@@ -6,7 +6,9 @@ import {
 	TerminalView,
 	createTabStateChangeHandler,
 	createTabPidChangeHandler,
+	pickTerminalViewSessionSlice,
 	type TerminalViewHandle,
+	type TerminalViewSessionSlice,
 } from '../TerminalView';
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
@@ -158,7 +160,7 @@ export interface MainPanelContentProps {
 	// Terminal mounting props
 	terminalViewRefs: React.MutableRefObject<Map<string, TerminalViewHandle>>;
 	mountedTerminalSessionIds: string[];
-	mountedTerminalSessionsRef: React.MutableRefObject<Map<string, Session>>;
+	mountedTerminalSessionsRef: React.MutableRefObject<Map<string, TerminalViewSessionSlice>>;
 	terminalSearchOpen: boolean;
 	setTerminalSearchOpen: (open: boolean) => void;
 	/** Copy a highlighted terminal selection to the clipboard (right-click menu handler). */
@@ -869,6 +871,123 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		]
 	);
 
+	// Memoized narrow session slice for TerminalView so AI streaming updates
+	// do not invalidate TerminalView's React.memo or retain full Session trees.
+	const activeTerminalSessionSlice = React.useMemo<TerminalViewSessionSlice>(
+		() => pickTerminalViewSessionSlice(activeSession),
+		[
+			activeSession.id,
+			activeSession.cwd,
+			activeSession.remoteCwd,
+			activeSession.shellCwd,
+			activeSession.fullPath,
+			activeSession.projectRoot,
+			activeSession.toolType,
+			activeSession.inputMode,
+			activeSession.terminalTabs,
+			activeSession.activeTerminalTabId,
+			activeSession.sshRemoteId,
+			activeSession.sessionSshRemoteConfig,
+			activeSession.customEnvVars,
+		]
+	);
+
+	// Cache per-session TerminalView state/pid handlers so mounted TerminalViews
+	// receive stable callback references across MainPanelContent re-renders.
+	const tabStateHandlersRef = React.useRef<
+		Map<string, ReturnType<typeof createTabStateChangeHandler>>
+	>(new Map());
+	const tabPidHandlersRef = React.useRef<Map<string, ReturnType<typeof createTabPidChangeHandler>>>(
+		new Map()
+	);
+	React.useEffect(() => {
+		const live = new Set(mountedTerminalSessionIds);
+		for (const id of tabStateHandlersRef.current.keys()) {
+			if (!live.has(id)) tabStateHandlersRef.current.delete(id);
+		}
+		for (const id of tabPidHandlersRef.current.keys()) {
+			if (!live.has(id)) tabPidHandlersRef.current.delete(id);
+		}
+	}, [mountedTerminalSessionIds]);
+
+	const getTabStateChangeHandler = React.useCallback((sid: string) => {
+		let fn = tabStateHandlersRef.current.get(sid);
+		if (!fn) {
+			fn = createTabStateChangeHandler(sid);
+			tabStateHandlersRef.current.set(sid, fn);
+		}
+		return fn;
+	}, []);
+
+	const getTabPidChangeHandler = React.useCallback((sid: string) => {
+		let fn = tabPidHandlersRef.current.get(sid);
+		if (!fn) {
+			fn = createTabPidChangeHandler(sid);
+			tabPidHandlersRef.current.set(sid, fn);
+		}
+		return fn;
+	}, []);
+
+	// Stabilized callbacks for FilePreview, InputArea, and TerminalView so
+	// memoized children avoid unnecessary re-renders during streaming.
+	const handleTerminalSearchClose = React.useCallback(
+		() => setTerminalSearchOpen(false),
+		[setTerminalSearchOpen]
+	);
+	const handleTerminalPaneMouseDown = React.useCallback(
+		(tid: string) => focusTiledPaneByTab({ type: 'terminal', id: tid }),
+		[focusTiledPaneByTab]
+	);
+	const handlePreviewTierChange = React.useCallback(
+		(tier: 'rich' | 'fast' | 'giant' | undefined) => {
+			if (activeFileTabId) {
+				useTabStore.getState().setFileTabPreviewTier(activeFileTabId, tier);
+			}
+		},
+		[activeFileTabId]
+	);
+	const handleHtmlRenderModeChange = React.useCallback(
+		(value: boolean) => {
+			if (activeFileTabId) {
+				useTabStore.getState().setFileTabHtmlRenderMode(activeFileTabId, value);
+			}
+		},
+		[activeFileTabId]
+	);
+	const handleQuoteSelection = React.useCallback(
+		(text: string) => quoteIntoAgentComposer(activeSession.id, text),
+		[activeSession.id]
+	);
+	const handlePendingScrollToLineConsumed = React.useCallback(() => {
+		if (activeFileTabId) {
+			useTabStore.getState().clearFileTabPendingScrollToLine(activeFileTabId);
+		}
+	}, [activeFileTabId]);
+	const handleSetEnterToSend = React.useCallback(
+		(value: boolean) => {
+			if (onToggleTabEnterToSend) {
+				onToggleTabEnterToSend();
+			} else {
+				useSettingsStore.getState().setEnterToSendAI(value);
+			}
+		},
+		[onToggleTabEnterToSend]
+	);
+	const handleStopAutoRun = React.useCallback(
+		() => onStopBatchRun?.(activeSession.id),
+		[onStopBatchRun, activeSession.id]
+	);
+	const handleSummarizeAndContinueCallback = React.useCallback(() => {
+		onSummarizeAndContinue?.(activeSession.activeTabId);
+	}, [onSummarizeAndContinue, activeSession.activeTabId]);
+	const handleSummarizeAndContinue = onSummarizeAndContinue
+		? handleSummarizeAndContinueCallback
+		: undefined;
+	const handleTerminalFileSavedCallback = React.useCallback(() => {
+		void refreshFileTree?.(activeSession.id);
+	}, [refreshFileTree, activeSession.id]);
+	const handleTerminalFileSaved = refreshFileTree ? handleTerminalFileSavedCallback : undefined;
+
 	return (
 		/* Content area: Show FilePreview when file tab is active, otherwise show terminal output */
 		/* Content wrapper: always-rendered relative container so terminal overlay covers
@@ -986,25 +1105,19 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							onReloadFile={handleFilePreviewReload}
 							// Phase 2: per-tab preview tier override.
 							previewTierOverride={activeFileTab.previewTierOverride}
-							onPreviewTierChange={(tier) =>
-								useTabStore.getState().setFileTabPreviewTier(activeFileTabId, tier)
-							}
+							onPreviewTierChange={handlePreviewTierChange}
 							// HTML render mode (per-tab, persists across tab switches).
 							htmlRenderMode={activeFileTab.htmlRenderMode}
-							onHtmlRenderModeChange={(value) =>
-								useTabStore.getState().setFileTabHtmlRenderMode(activeFileTabId, value)
-							}
+							onHtmlRenderModeChange={handleHtmlRenderModeChange}
 							// Transient deep-link scroll target. FilePreview clears this
 							// via onPendingScrollToLineConsumed once the editor has
 							// jumped, so subsequent re-renders don't re-scroll.
 							onSendSelectionToAgent={onFileSendSelectionToAgent}
-							onQuoteSelection={(text) => quoteIntoAgentComposer(activeSession.id, text)}
+							onQuoteSelection={handleQuoteSelection}
 							// Line review comments go to the agent this file tab belongs to.
 							reviewSessionId={activeSession.id}
 							pendingScrollToLine={activeFileTab.pendingScrollToLine}
-							onPendingScrollToLineConsumed={() =>
-								useTabStore.getState().clearFileTabPendingScrollToLine(activeFileTabId)
-							}
+							onPendingScrollToLineConsumed={handlePendingScrollToLineConsumed}
 						/>
 					</React.Suspense>
 				</div>
@@ -1112,9 +1225,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								projectRoot={activeSession.fullPath}
 								onFileClick={onFileClick}
 								onShowErrorDetails={onShowAgentErrorModal}
-								onFileSaved={
-									refreshFileTree ? () => refreshFileTree?.(activeSession.id) : undefined
-								}
+								onFileSaved={handleTerminalFileSaved}
 								userMessageAlignment={userMessageAlignment}
 								onOpenInTab={onOpenSavedFileInTab}
 								ghCliAvailable={ghCliAvailable}
@@ -1143,11 +1254,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						theme={theme}
 						setInputValue={setInputValue}
 						enterToSend={activeTab?.enterToSend ?? enterToSendAI}
-						setEnterToSend={
-							onToggleTabEnterToSend
-								? () => onToggleTabEnterToSend()
-								: useSettingsStore.getState().setEnterToSendAI
-						}
+						setEnterToSend={handleSetEnterToSend}
 						stagedImages={stagedImages}
 						setStagedImages={setStagedImages}
 						setLightboxImage={setLightboxImage}
@@ -1194,7 +1301,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						isAutoModeActive={isCurrentSessionAutoMode}
 						onSessionClick={handleSessionClick}
 						autoRunState={currentSessionBatchState || undefined}
-						onStopAutoRun={() => onStopBatchRun?.(activeSession.id)}
+						onStopAutoRun={handleStopAutoRun}
 						onOpenQueueBrowser={onOpenQueueBrowser}
 						tabReadOnlyMode={
 							(activeTab?.readOnlyMode ?? false) || activeTab?.permissionMode === 'readonly'
@@ -1213,11 +1320,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						contextWarningsEnabled={contextWarningsEnabled}
 						contextWarningYellowThreshold={contextWarningYellowThreshold}
 						contextWarningRedThreshold={contextWarningRedThreshold}
-						onSummarizeAndContinue={
-							onSummarizeAndContinue
-								? () => onSummarizeAndContinue(activeSession.activeTabId)
-								: undefined
-						}
+						onSummarizeAndContinue={handleSummarizeAndContinue}
 						// Summarization progress props
 						summarizeProgress={summarizeProgress}
 						summarizeResult={summarizeResult}
@@ -1257,7 +1360,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			{mountedTerminalSessionIds.map((sessionId) => {
 				const isCurrentSession = sessionId === activeSession.id;
 				const session = isCurrentSession
-					? activeSession
+					? activeTerminalSessionSlice
 					: mountedTerminalSessionsRef.current.get(sessionId);
 				if (!session) return null;
 				// Tiling: this session has terminal tabs that are leaves in the active
@@ -1297,16 +1400,12 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 							// the per-surface ratio the terminal size setting now
 							// expresses explicitly and lets the user change.
 							fontSize={terminal.fontSize}
-							onTabStateChange={createTabStateChangeHandler(sessionId)}
-							onTabPidChange={createTabPidChangeHandler(sessionId)}
+							onTabStateChange={getTabStateChangeHandler(sessionId)}
+							onTabPidChange={getTabPidChangeHandler(sessionId)}
 							searchOpen={isCurrentSession ? terminalSearchOpen : false}
-							onSearchClose={isCurrentSession ? () => setTerminalSearchOpen(false) : undefined}
+							onSearchClose={isCurrentSession ? handleTerminalSearchClose : undefined}
 							paneRects={hasTerminalPanes ? terminalPaneRects : undefined}
-							onPaneMouseDown={
-								hasTerminalPanes
-									? (tid) => focusTiledPaneByTab({ type: 'terminal', id: tid })
-									: undefined
-							}
+							onPaneMouseDown={hasTerminalPanes ? handleTerminalPaneMouseDown : undefined}
 							// Visible in standalone terminal mode OR when tiling terminal panes,
 							// so XTerminal keeps its WebGL renderer alive and repaints on show.
 							isVisible={isTerminalVisible || hasTerminalPanes}

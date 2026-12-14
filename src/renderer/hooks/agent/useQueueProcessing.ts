@@ -48,6 +48,7 @@ import {
 import { queueItemHeld, type QueueHoldContext } from '../../utils/queueHolds';
 import { logger } from '../../utils/logger';
 import { onHostedTabLineChanged } from '../../utils/hostedTabLine';
+import { handWaitingItemsToHost } from '../../services/hostedQueuedTurn';
 import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
 import { isArchivedConversation } from '../../utils/studioThreads';
 
@@ -353,6 +354,15 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 
 	const drainIdleQueues = useCallback(() => {
 		let stillStuck = false;
+
+		// A hosted agent's waiting messages go to its host's queue as soon as their order allows,
+		// busy host tab or not, so they run there while this machine sleeps. The idle pass below
+		// reads the store again: a hand-over changed the queues it walks.
+		for (const session of useSessionStore.getState().sessions) {
+			if (!session.executionQueue?.length || isArchivedConversation(session)) continue;
+			if (!sideEffectGate.current?.(session.id)) continue;
+			handWaitingItemsToHost(session.id);
+		}
 
 		for (const session of useSessionStore.getState().sessions) {
 			if (session.state !== 'idle' || !nextQueueDrainItem(session.executionQueue ?? [])) continue;

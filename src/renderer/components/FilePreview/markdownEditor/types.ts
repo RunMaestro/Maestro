@@ -160,5 +160,13 @@ export interface MarkdownEditorProps {
 	 * tooltip. Offsets are into `value`; null or omitted clears it.
 	 */
 	problemRange?: ProblemRange | null;
+	/**
+	 * Reports the height the document needs, in pixels (CodeMirror's
+	 * `contentHeight`: every line plus the content padding), on mount and
+	 * whenever it changes. A host that sizes the editor to its text (the
+	 * SQLite query box) sets its own height from this; the editor still fills
+	 * whatever box it is given.
+	 */
+	onContentHeightChange?: (heightPx: number) => void;
 	className?: string;
 }

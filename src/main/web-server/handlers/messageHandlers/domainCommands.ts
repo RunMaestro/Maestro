@@ -11,6 +11,11 @@ import { parseSteeringCommandRequest } from '../../../../shared/autoRunSteeringC
 import { parseClosedTabCommandRequest } from '../../../../shared/closedTabCommands';
 import { parseDiffReviewCommandRequest } from '../../../../shared/diffReviewCommands';
 import { parseMessagePinCommandRequest } from '../../../../shared/messagePinCommands';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_RESULT,
+	parseMessageDeleteRequest,
+} from '../../../../shared/messageDeletion';
 import { parseRecallCommandRequest } from '../../../../shared/recallCommands';
 import { parseSnoozeCommandRequest } from '../../../../shared/snoozeCommands';
 import { parseThroughputGaugeCommandRequest } from '../../../../shared/throughputGaugeCommands';
@@ -62,6 +67,17 @@ export const DOMAIN_COMMAND_HANDLERS: Record<string, MessageHandlerFn> = {
 		getSessionId: (request) => request.sessionId,
 		logLine: (request) =>
 			`[Web] Received message_pin_command: action=${request.action}, session=${request.sessionId}, tab=${request.tabId}`,
+	}),
+
+	[MESSAGE_DELETE_COMMAND]: createDomainCommandHandler({
+		resultType: MESSAGE_DELETE_RESULT,
+		parse: parseMessageDeleteRequest,
+		callbackKey: 'deleteMessage',
+		notConfiguredError: 'Deleting messages is not configured',
+		errorLabel: 'Delete',
+		getSessionId: (request) => request.sessionId,
+		logLine: (request) =>
+			`[Web] Received delete_message: session=${request.sessionId}, tab=${request.tabId}`,
 	}),
 
 	account_command: createDomainCommandHandler({

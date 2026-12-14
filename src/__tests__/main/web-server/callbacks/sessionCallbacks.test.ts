@@ -214,6 +214,23 @@ describe('Grok agents through the session callbacks', () => {
 		expect(missing.aiLogs).toEqual([]);
 		expect(detail('not-an-agent')).toBeNull();
 	});
+
+	it('skips tab log traversal and screenshot resolution when includeLogs is false', () => {
+		const detail = setupAll([grokAgent()]).getSessionDetail as (
+			sessionId: string,
+			tabId?: string,
+			options?: { includeLogs?: boolean }
+		) => any;
+		const meta = detail('grok-agent', undefined, { includeLogs: false });
+		expect(meta).toMatchObject({
+			id: 'grok-agent',
+			toolType: 'grok',
+			activeTabId: 'tab-a',
+			agentSessionId: 'grok-native-a',
+			aiLogs: [],
+			shellLogs: [],
+		});
+	});
 });
 
 // Parity R56: a Federation client reads whether this desktop's own retry holds a tab's failed turn

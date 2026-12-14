@@ -190,12 +190,22 @@ export function createBrowserTabRemoteApi() {
 				background?: boolean,
 				hidden?: boolean,
 				mentionRouting?: MentionRouting,
-				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+				control?: import('../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+				quietCompletion?: boolean
 			) => void
 		): (() => void) =>
 			subscribeIpc<Parameters<typeof callback>>(
 				'remote:newAITabWithPrompt',
-				(sessionId, prompt, responseChannel, background, hidden, mentionRouting, control) => {
+				(
+					sessionId,
+					prompt,
+					responseChannel,
+					background,
+					hidden,
+					mentionRouting,
+					control,
+					quietCompletion
+				) => {
 					try {
 						callback(
 							sessionId,
@@ -204,7 +214,8 @@ export function createBrowserTabRemoteApi() {
 							background,
 							hidden,
 							mentionRouting,
-							control
+							control,
+							quietCompletion
 						);
 					} catch (error) {
 						ipcRenderer.send(responseChannel, false);

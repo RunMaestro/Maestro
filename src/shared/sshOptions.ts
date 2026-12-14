@@ -127,6 +127,33 @@ export function normalizeSshOptions(
 	return Object.keys(cleaned).length > 0 ? cleaned : undefined;
 }
 
+/**
+ * ControlMaster keywords that a user may already configure on a remote.
+ * When any of these is set (case-insensitively), Maestro's automatic POSIX
+ * multiplexing pool steps aside so the user's explicit config wins.
+ */
+const CONTROL_MASTER_OPTION_KEYS: ReadonlySet<string> = new Set([
+	'controlmaster',
+	'controlpath',
+	'controlpersist',
+]);
+
+/**
+ * True when the remote's `sshOptions` already declares ControlMaster,
+ * ControlPath, or ControlPersist (case-insensitively).
+ */
+export function hasUserControlMasterOptions(
+	overrides: Record<string, string> | undefined
+): boolean {
+	if (!overrides) return false;
+	for (const key of Object.keys(overrides)) {
+		if (CONTROL_MASTER_OPTION_KEYS.has(key.trim().toLowerCase())) {
+			return true;
+		}
+	}
+	return false;
+}
+
 export interface ResolveSshOptionsContext {
 	/** Where this SSH command runs. Defaults to `'command'`. */
 	context?: SshOptionContext;
@@ -135,6 +162,17 @@ export interface ResolveSshOptionsContext {
 	 * `'command'`; an interactive caller passes `-t` instead.
 	 */
 	forceTty?: boolean;
+	/**
+	 * Optional POSIX OpenSSH ControlPath socket for connection multiplexing.
+	 * Only applied in `'command'` context when the remote does not declare its
+	 * own ControlMaster/ControlPath/ControlPersist overrides.
+	 */
+	controlPath?: string;
+	/**
+	 * Optional ControlPersist duration (e.g. `'60s'`). Defaults to `'60s'` when
+	 * `controlPath` is supplied.
+	 */
+	controlPersist?: string;
 }
 
 /**
@@ -149,7 +187,12 @@ export interface ResolveSshOptionsContext {
  */
 export function resolveSshOptions(
 	overrides: Record<string, string> | undefined,
-	{ context = 'command', forceTty = false }: ResolveSshOptionsContext = {}
+	{
+		context = 'command',
+		forceTty = false,
+		controlPath,
+		controlPersist = '60s',
+	}: ResolveSshOptionsContext = {}
 ): Record<string, string> {
 	const resolved: Record<string, string> = {};
 
@@ -158,7 +201,8 @@ export function resolveSshOptions(
 		resolved[key] = key === 'RequestTTY' && forceTty ? 'force' : value;
 	}
 
-	for (const [rawKey, value] of Object.entries(normalizeSshOptions(overrides) ?? {})) {
+	const normalized = normalizeSshOptions(overrides);
+	for (const [rawKey, value] of Object.entries(normalized ?? {})) {
 		// Reuse the baseline's spelling when the override names one of ours, so
 		// the emitted list can never carry the same keyword twice.
 		const canonical = CANONICAL_KEYS.get(rawKey.toLowerCase());
@@ -170,6 +214,12 @@ export function resolveSshOptions(
 			continue;
 		}
 		resolved[rawKey] = value;
+	}
+
+	if (context === 'command' && controlPath && !hasUserControlMasterOptions(normalized)) {
+		resolved.ControlMaster = 'auto';
+		resolved.ControlPath = controlPath;
+		resolved.ControlPersist = controlPersist;
 	}
 
 	return resolved;

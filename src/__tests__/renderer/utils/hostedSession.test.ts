@@ -470,6 +470,46 @@ describe('mergeHostedLogs', () => {
 });
 
 describe('projectHostedSession', () => {
+	// A message deleted by another client of the host: this client drew it and keeps its rows (a
+	// host read is a bounded tail), so only the host's record naming the ids can take it away.
+	it('drops the entries the host names as deleted, from the copy drawn here and from a stale read', () => {
+		const key = liveTurnKey('h1', 't1');
+		const session = hostedRow([
+			createMockAITab({
+				id: 't1',
+				logs: [local('old'), local('m1'), local('r1', { source: 'ai' }), local('m2')],
+			}),
+		]);
+		// The read still holds the deleted pair: it predates the delete.
+		const transcripts = {
+			[key]: { entries: [record('m1'), record('r1'), record('m2')], loaded: true },
+		};
+		const next = projectHostedSession(session, {
+			agent: host({ aiTabs: [{ id: 't1', deletedEntryIds: ['m1', 'r1'] }] }),
+			transcripts,
+		});
+		expect(next.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['old', 'm2']);
+		// The same input again changes nothing: the sync that follows the store settles.
+		expect(
+			projectHostedSession(next, {
+				agent: host({ aiTabs: [{ id: 't1', deletedEntryIds: ['m1', 'r1'] }] }),
+				transcripts,
+			})
+		).toBe(next);
+	});
+
+	it("hides what this machine deleted before the host's record names it", () => {
+		const key = liveTurnKey('h1', 't1');
+		const session = hostedRow([
+			createMockAITab({ id: 't1', logs: [local('m2')], deletedEntryIds: ['m1', 'r1'] }),
+		]);
+		const next = projectHostedSession(session, {
+			agent: host({ aiTabs: [{ id: 't1' }] }),
+			transcripts: { [key]: { entries: [record('m1'), record('r1'), record('m2')], loaded: true } },
+		});
+		expect(next.aiTabs[0].logs.map((entry) => entry.id)).toEqual(['m2']);
+	});
+
 	// Parity round 3, N6: unread follows the local rule (the answer of a watched run arrived).
 	it('marks a tab unread when the answer of a run it watched arrives, never for a loaded conversation', () => {
 		const key = liveTurnKey('h1', 't2');

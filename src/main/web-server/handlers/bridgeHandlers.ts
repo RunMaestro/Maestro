@@ -78,12 +78,54 @@ let broadcastSink:
 	  ) => void)
 	| null = null;
 
+let bridgeSubscribersCheck: (() => boolean) | null = null;
+let bridgeSkipRecorder: ((audience: BridgeAudience) => void) | null = null;
+const connectedClientsListeners = new Set<(hasConnectedClients: boolean) => void>();
+let uninstallConnectedClientsListener: (() => void) | null = null;
+let lastNotifiedBridgeConnectedClients = false;
+
+function notifyConnectedClientsListeners(hasConnectedClients: boolean): void {
+	if (hasConnectedClients === lastNotifiedBridgeConnectedClients) return;
+	lastNotifiedBridgeConnectedClients = hasConnectedClients;
+	for (const listener of [...connectedClientsListeners]) {
+		try {
+			listener(hasConnectedClients);
+		} catch (err) {
+			logger.warn(
+				`bridge connected-clients listener failed: ${(err as Error).message}`,
+				LOG_CONTEXT
+			);
+		}
+	}
+}
+
+/**
+ * Subscribe to live connected WebSocket client transitions (0 <-> >0),
+ * independent of the post-disconnect replay grace window.
+ */
+export function onBridgeConnectedClientsChanged(
+	listener: (hasConnectedClients: boolean) => void
+): () => void {
+	connectedClientsListeners.add(listener);
+	return () => {
+		connectedClientsListeners.delete(listener);
+	};
+}
+
 interface SessionBridge {
 	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
 	isOwner: (clientId: string, sessionId: string) => boolean;
 }
 
 let sessionBridge: SessionBridge | null = null;
+
+/**
+ * True when the bridge fanout is installed and at least one client is active
+ * or within the post-disconnect resume grace window.
+ */
+export function hasBridgeSubscribers(): boolean {
+	return bridgeSubscribersCheck ? bridgeSubscribersCheck() : false;
+}
 
 /**
  * Wire the bridge's main→renderer fanout to the live BroadcastService.
@@ -99,6 +141,14 @@ let sessionBridge: SessionBridge | null = null;
  * fanout explicitly from `safeSend` removes that race.
  */
 export function installWebContentsBridgeHook(broadcastService: BroadcastService): void {
+	bridgeSubscribersCheck = () => broadcastService.hasActiveOrResumableClients?.() ?? true;
+	bridgeSkipRecorder = (audience) => broadcastService.recordSkippedBroadcast?.(audience, true);
+	uninstallConnectedClientsListener?.();
+	uninstallConnectedClientsListener =
+		broadcastService.onConnectedClientsChanged?.((hasConnectedClients) => {
+			notifyConnectedClientsListeners(hasConnectedClients);
+		}) ?? null;
+	notifyConnectedClientsListeners(broadcastService.hasConnectedClients?.() ?? false);
 	broadcastSink = (channel, args, sparseArgs, audience) => {
 		const frame = {
 			type: 'bridge.event',
@@ -134,7 +184,12 @@ export function uninstallWebContentsBridgeHook(): void {
 		broadcastSink = null;
 		logger.info('Bridge event fanout removed', LOG_CONTEXT);
 	}
+	bridgeSubscribersCheck = null;
+	bridgeSkipRecorder = null;
 	sessionBridge = null;
+	uninstallConnectedClientsListener?.();
+	uninstallConnectedClientsListener = null;
+	notifyConnectedClientsListeners(false);
 }
 
 /**
@@ -154,6 +209,10 @@ export function broadcastBridgeEvent(
 	audience: BridgeAudience = 'all'
 ): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
+	if (!hasBridgeSubscribers()) {
+		bridgeSkipRecorder?.(audience);
+		return;
+	}
 	try {
 		const isLifecycle = channel === 'sessions:lifecycleSync';
 		broadcastSink(

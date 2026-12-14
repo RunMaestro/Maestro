@@ -41,11 +41,13 @@ export function registerSessionCallbacks(
 			const live = readLiveSessions();
 			const sessions = hostRoster ? live.filter((s) => !isStationPointer(s.liftedTo)) : live;
 			const groups = groupsStore.get<Group[]>('groups', []);
+			const groupById = new Map<string, Group>();
+			for (const g of groups) groupById.set(g.id, g);
 			const cliBusySessionIds = getSessionIdsBusyWithCli();
 			const processManager = getProcessManager();
 			return sessions.map((s) => {
-				// Find the group for this session
-				const group = s.groupId ? groups.find((g) => g.id === s.groupId) : null;
+				// Find the group for this session in O(1)
+				const group = s.groupId ? (groupById.get(s.groupId) ?? null) : null;
 
 				// Extract last AI response for mobile preview (first 3 lines, max 500 chars)
 				// Use active tab's logs as the source of truth
@@ -55,18 +57,31 @@ export function registerSessionCallbacks(
 				if (tabLogs.length > 0) {
 					// Find the last stdout/stderr entry from the AI (not user messages)
 					// Note: 'thinking' logs are already excluded since they have a distinct source type
-					const lastAiLog = [...tabLogs]
-						.reverse()
-						.find((log: any) => log.source === 'stdout' || log.source === 'stderr');
+					let lastAiLog: any = undefined;
+					for (let i = tabLogs.length - 1; i >= 0; i--) {
+						const candidate = tabLogs[i];
+						if (candidate.source === 'stdout' || candidate.source === 'stderr') {
+							lastAiLog = candidate;
+							break;
+						}
+					}
 					if (lastAiLog && lastAiLog.text) {
-						const fullText = lastAiLog.text;
-						// Get first 3 lines or 500 chars, whichever is shorter
-						const lines = fullText.split('\n').slice(0, 3);
-						let previewText = lines.join('\n');
-						if (previewText.length > 500) {
-							previewText = previewText.slice(0, 497) + '...';
-						} else if (fullText.length > previewText.length) {
-							previewText = previewText + '...';
+						const fullText: string = lastAiLog.text;
+						// Get first 3 lines or 500 chars, whichever is shorter, without splitting the whole text
+						let cut = fullText.length;
+						let nlPos = -1;
+						for (let line = 0; line < 3; line++) {
+							nlPos = fullText.indexOf('\n', nlPos + 1);
+							if (nlPos === -1 || nlPos >= 501) break;
+							if (line === 2) cut = nlPos;
+						}
+						let previewText: string;
+						if (cut > 500) {
+							previewText = fullText.slice(0, 497) + '...';
+						} else if (cut < fullText.length) {
+							previewText = fullText.slice(0, cut) + '...';
+						} else {
+							previewText = fullText;
 						}
 						lastResponse = {
 							text: previewText,
@@ -94,6 +109,11 @@ export function registerSessionCallbacks(
 						// reads it, not the transcript's retry card alone, which outlives a retry lost to a
 						// restart (R56).
 						retryPending: isAiTabRetryPending(s.id, tab.id),
+						// What a delete removed from the tab: a Federation client drops these entries from the
+						// copy it drew, which a transcript read (a bounded tail) cannot tell it.
+						...(Array.isArray(tab.deletedEntryIds) && tab.deletedEntryIds.length > 0
+							? { deletedEntryIds: tab.deletedEntryIds }
+							: {}),
 						hasUnread: tab.hasUnread ?? false,
 					})) || [];
 
@@ -452,11 +472,14 @@ export function registerSessionCallbacks(
 		},
 
 		// Fetch single session details; optional tabId avoids race conditions.
-		getSessionDetail: (sessionId: string, tabId?: string) => {
+		// Metadata-only callers pass `{ includeLogs: false }` to avoid resolving
+		// relocated screenshot refs synchronously from disk when logs are unused.
+		getSessionDetail: (sessionId: string, tabId?: string, options?: { includeLogs?: boolean }) => {
 			const sessions = readLiveSessions();
 			const session = sessions.find((s) => s.id === sessionId);
 			if (!session) return null;
 
+			const includeLogs = options?.includeLogs !== false;
 			// Get the requested tab's logs (or active tab if no tabId provided)
 			// Tabs are the source of truth for AI conversation history
 			// AI logs include thinking and tool entries for UX parity with desktop
@@ -479,22 +502,24 @@ export function registerSessionCallbacks(
 					const resolvedTab = targetTab || session.aiTabs[0];
 					agentSessionId =
 						typeof resolvedTab?.agentSessionId === 'string' ? resolvedTab.agentSessionId : null;
-					const rawLogs = resolvedTab?.logs || [];
-					// Include thinking and tool logs for UX parity with desktop.
-					// Web/mobile clients run in a plain browser and can't load the
-					// maestro-image protocol, so resolve any relocated image refs back
-					// to inline data URLs for transport (desktop keeps the lean ref).
-					aiLogs = rawLogs.map((log: any) => {
-						if (!Array.isArray(log?.images) || log.images.length === 0) return log;
-						const hasRef = log.images.some((img: unknown) => isImageRef(img as string));
-						if (!hasRef) return log;
-						return {
-							...log,
-							images: log.images
-								.map((img: string) => resolveToDataUrlSync(img))
-								.filter((img: string | null): img is string => img !== null),
-						};
-					});
+					if (includeLogs) {
+						const rawLogs = resolvedTab?.logs || [];
+						// Include thinking and tool logs for UX parity with desktop.
+						// Web/mobile clients run in a plain browser and can't load the
+						// maestro-image protocol, so resolve any relocated image refs back
+						// to inline data URLs for transport (desktop keeps the lean ref).
+						aiLogs = rawLogs.map((log: any) => {
+							if (!Array.isArray(log?.images) || log.images.length === 0) return log;
+							const hasRef = log.images.some((img: unknown) => isImageRef(img as string));
+							if (!hasRef) return log;
+							return {
+								...log,
+								images: log.images
+									.map((img: string) => resolveToDataUrlSync(img))
+									.filter((img: string | null): img is string => img !== null),
+							};
+						});
+					}
 				}
 			}
 
@@ -506,7 +531,7 @@ export function registerSessionCallbacks(
 				inputMode: session.inputMode,
 				cwd: session.cwd,
 				aiLogs,
-				shellLogs: session.shellLogs || [],
+				shellLogs: includeLogs ? session.shellLogs || [] : [],
 				usageStats: session.usageStats,
 				agentSessionId: agentSessionId ?? undefined,
 				isGitRepo: session.isGitRepo,

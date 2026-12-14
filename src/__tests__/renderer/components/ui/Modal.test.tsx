@@ -67,6 +67,36 @@ describe('Modal', () => {
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
+	it('hangs a frame around the card without taking the pointer from the handles or the X', () => {
+		const { onClose } = renderModal({ frame: <div data-testid="test-frame" /> });
+
+		const card = document.querySelector('[data-modal-resize-key="shared-modal-test"]')!;
+		const frameHost = card.querySelector('[data-modal-frame]')!;
+		expect(frameHost).toContainElement(screen.getByTestId('test-frame'));
+		expect(frameHost).toHaveClass('pointer-events-none');
+		// Painted first, so every resize handle sits above it.
+		const handle = screen.getByTestId('modal-resize-handle-se');
+		expect(
+			frameHost.compareDocumentPosition(handle) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		// The card must not clip the frame, and goes square-cornered behind it.
+		expect(card).toHaveClass('overflow-visible');
+		expect(card).not.toHaveClass('overflow-hidden');
+		expect(card).not.toHaveClass('rounded-lg');
+
+		fireEvent.click(screen.getByLabelText('Close modal'));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps an unframed card rounded and clipped', () => {
+		renderModal();
+
+		const card = document.querySelector('[data-modal-resize-key="shared-modal-test"]')!;
+		expect(card.querySelector('[data-modal-frame]')).toBeNull();
+		expect(card).toHaveClass('rounded-lg');
+		expect(card).toHaveClass('overflow-hidden');
+	});
+
 	it('draws the surface header with the ESC pill as its close control', () => {
 		const { onClose } = renderModal({ headerVariant: 'surface' });
 

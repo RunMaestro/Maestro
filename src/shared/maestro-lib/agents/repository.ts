@@ -74,6 +74,7 @@ import { agentsOf, groupsOf, optionalArrayShape, visibleAiTabsOf } from '../stor
 import { getTabDisplayName } from '../store/tab-display';
 import type { LogEntryRecord } from '../store/transcript';
 import type { SteerBubbleState } from '../../chatSteering';
+import { withDeletedEntryIds } from '../../messageDeletion';
 import { archiveClosedTab, closedTabsFile, readClosedTabs, takeClosedTab } from './closed-tabs';
 import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import { matchesNativeSessionBinding } from './providerSwap';
@@ -250,6 +251,15 @@ export interface AgentRepository {
 		tabId: string,
 		entry: LogEntryRecord,
 		guard?: TabWriteGuard
+	): Promise<ClientResult<void>>;
+	/**
+	 * Remove the entries `ids` from a tab's transcript (a deleted message and its reply), and name
+	 * them on the tab record (`deletedEntryIds`) so a client that drew them drops them too.
+	 */
+	deleteTranscriptEntries(
+		agentId: string,
+		tabId: string,
+		ids: readonly string[]
 	): Promise<ClientResult<void>>;
 	/**
 	 * Stamp a turn's end on the entry `entryId` (`markTurnEnded()`) as that entry is when the write
@@ -1205,6 +1215,25 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			guard
 		);
 
+	const deleteTranscriptEntries = (agentId: string, tabId: string, ids: readonly string[]) =>
+		rewriteTab(agentId, tabId, (tab) => {
+			if (ids.length === 0) return tab;
+			const gone = new Set(ids);
+			const logs = Array.isArray(tab.logs) ? tab.logs : [];
+			return {
+				...tab,
+				logs: logs.filter(
+					(existing) =>
+						!(
+							!!existing &&
+							typeof existing === 'object' &&
+							gone.has((existing as { id?: unknown }).id as string)
+						)
+				),
+				deletedEntryIds: withDeletedEntryIds(tab.deletedEntryIds, ids),
+			};
+		});
+
 	const stampTurnEnded = (
 		agentId: string,
 		tabId: string,
@@ -1476,6 +1505,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		updateTab,
 		appendTranscript,
 		replaceTranscriptEntry,
+		deleteTranscriptEntries,
 		stampTurnEnded,
 		stampSteerState,
 		beginTurn,

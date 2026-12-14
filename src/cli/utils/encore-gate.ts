@@ -17,7 +17,7 @@ import {
 	type EncoreFeatureDefaults,
 } from '../../shared/encoreFeatureDefaults';
 import { readSettingValue } from '../services/storage';
-import { applyDataDirOption } from '../services/data-dir-option';
+import { applyDataDirOption } from '../services/apply-data-dir';
 
 export type EncoreFlag = keyof EncoreFeatureDefaults;
 
@@ -65,8 +65,25 @@ export function requireEncore(flag: EncoreFlag, json?: boolean): void {
 	process.exit(1);
 }
 
-/** Verbs under a gated command that still run while the feature is off. */
-const ungated = new WeakSet<Command>();
+const UNGATED_SYMBOL = Symbol.for('maestro.cli.encoreGate.ungated');
+
+function getUngatedCommands(): WeakSet<Command> {
+	const store = globalThis as unknown as Record<symbol, WeakSet<Command> | undefined>;
+	let set = store[UNGATED_SYMBOL];
+	if (!set) {
+		set = new WeakSet<Command>();
+		store[UNGATED_SYMBOL] = set;
+	}
+	return set;
+}
+
+/**
+ * Verbs under a gated command that still run while the feature is off.
+ * Shared on `globalThis` under a well-known symbol so the CLI entry chunk
+ * (`maestro-cli.js`) and the lazy runtime chunk (`maestro-cli-commands.cjs`)
+ * always see the same gate state.
+ */
+const ungated = getUngatedCommands();
 
 /**
  * Let one verb under a gated command run while the feature is off. Reserved for

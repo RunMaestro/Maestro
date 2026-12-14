@@ -15,21 +15,23 @@ import * as path from 'path';
 
 import {
 	createMaestroRuntime,
-	createPromptLoaderFor,
-	deleteCliServerInfoFrom,
-	hostHasWork,
-	readStoreDocument,
-	resolveRuntimeTurnOptions,
-	setMaestroLibCrewMirrorProvider,
-	startRuntimeServer,
-	writeCliServerInfoTo,
-	type CrewMirrorProvider,
-	type HostWork,
-	type MaestroPaths,
 	type MaestroRuntime,
 	type RuntimeRefusal,
-	type RuntimeServer,
-} from '../../shared/maestro-lib';
+} from '../../shared/maestro-lib/runtime/index';
+import { resolveRuntimeTurnOptions } from '../../shared/maestro-lib/runtime/turn-options';
+import { startRuntimeServer, type RuntimeServer } from '../../shared/maestro-lib/runtime/server';
+import { createPromptLoaderFor } from '../../shared/maestro-lib/prompts/load';
+import {
+	deleteCliServerInfoFrom,
+	writeCliServerInfoTo,
+} from '../../shared/maestro-lib/client/discovery';
+import { hostHasWork, type HostWork } from '../../shared/maestro-lib/client/host-control';
+import type { MaestroPaths } from '../../shared/maestro-lib/paths/resolve';
+import { readStoreDocument } from '../../shared/maestro-lib/store/io';
+import {
+	setMaestroLibCrewMirrorProvider,
+	type CrewMirrorProvider,
+} from '../../shared/maestro-lib/host';
 import { CREW_MIRROR_REQUEST_TYPE } from '../../shared/crew/types';
 import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';

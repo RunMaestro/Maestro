@@ -17,26 +17,28 @@ import { formatDurationHuman } from '../../shared/duration';
 import { isWindows } from '../../shared/platformDetection';
 import { errorText } from '../../shared/serializeError';
 import { pluralize } from '../../shared/stringUtils';
+import { resolveMaestroPaths, type MaestroPaths } from '../../shared/maestro-lib/paths/resolve';
+import { createProcessLock } from '../../shared/maestro-lib/runtime/lock';
 import {
 	RUNTIME_LOCK_SPEC,
-	createFileLogger,
-	createProcessLock,
-	hostHasWork,
+	type RuntimeLockInfo,
+	type RuntimeLockMode,
+} from '../../shared/maestro-lib/runtime/data-dir-lock';
+import { createFileLogger } from '../../shared/maestro-lib/runtime/file-logger';
+import {
 	isPidAlive,
 	readCliServerInfoFrom,
+	type HostEndpoint,
+} from '../../shared/maestro-lib/client/discovery';
+import {
+	hostHasWork,
 	requestHostStatus,
 	requestHostStop,
-	resolveMaestroPaths,
-	setMaestroLibLogger,
 	type HostCueState,
-	type HostEndpoint,
 	type HostStatusReport,
 	type HostStopReply,
 	type HostWork,
-	type MaestroPaths,
-	type RuntimeLockInfo,
-	type RuntimeLockMode,
-} from '../../shared/maestro-lib';
+} from '../../shared/maestro-lib/client/host-control';
 import { ExitCode } from '../exit-codes';
 import {
 	checkUserLinger,
@@ -45,7 +47,10 @@ import {
 	type LingerState,
 } from '../services/host-linger';
 import { startRuntimeHost, type RunningHost } from '../services/runtime-host';
-import { setMaestroLibOpenCodeEnvAdjuster } from '../../shared/maestro-lib/host';
+import {
+	setMaestroLibLogger,
+	setMaestroLibOpenCodeEnvAdjuster,
+} from '../../shared/maestro-lib/host';
 import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 
 export interface HostCommandOptions {

@@ -10,11 +10,12 @@ import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
 import {
 	armDispatchCallback,
-	readAutoRunCallbackRequest,
+	dispatchCallbackAckFields,
+	hasNotifyOnComplete,
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import { getSessionMetadata, LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import { interruptTurnFailure } from '../../../../shared/turnInterrupt';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import {
@@ -234,7 +235,7 @@ export function handleSendCommand(
 	const mentionRouting = routingField.routing;
 
 	// Get session details to check state and determine how to handle
-	const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
+	const sessionDetail = getSessionMetadata(ctx, sessionId);
 	if (!sessionDetail) {
 		reject(`Session not found: ${sessionId}`, 'SESSION_NOT_FOUND');
 		return;
@@ -325,7 +326,7 @@ export function handleSendCommand(
 					dispatchId,
 					admission: receipt,
 					unknown: receipt.outcome === 'unknown',
-					callbackId,
+					...dispatchCallbackAckFields(callbackId),
 					requestId: message.requestId,
 				});
 				if (receipt.outcome === 'rejected' && callbackId)
@@ -377,7 +378,7 @@ export function handleSendCommand(
 	let sendCallbackId: string | undefined;
 	// An Auto Run task's dispatch is tracked the same way, but only with a tab
 	// to correlate on: without one it is handed over untracked, never refused.
-	if (wantsDispatchCallback(message) && (requestedTabId || !readAutoRunCallbackRequest(message))) {
+	if (wantsDispatchCallback(message) && (requestedTabId || hasNotifyOnComplete(message))) {
 		if (!requestedTabId) {
 			reject('--notify-on-complete requires an explicit target tab', 'INVALID_OPTIONS');
 			return;
@@ -433,7 +434,7 @@ export function handleSendCommand(
 							}
 						: {}),
 					...(resolvedTabId ? { tabId: resolvedTabId } : {}),
-					...(success && sendCallbackId ? { callbackId: sendCallbackId } : {}),
+					...(success ? dispatchCallbackAckFields(sendCallbackId) : {}),
 					...(success
 						? {}
 						: {
@@ -516,7 +517,7 @@ export function handleSwitchMode(
 			// Spawn or kill the web terminal PTY based on mode
 			if (success && mode === 'terminal') {
 				// Look up session CWD for the terminal working directory
-				const sessionDetail = ctx.callbacks.getSessionDetail?.(sessionId);
+				const sessionDetail = getSessionMetadata(ctx, sessionId);
 				const cwd = sessionDetail?.cwd || process.cwd();
 				try {
 					const spawnResult = await ctx.callbacks.spawnTerminalForWeb?.(sessionId, { cwd });
@@ -736,7 +737,7 @@ export function handleCrossAgentAsk(
 		reply({ success: false, error: 'Missing target agent or question' });
 		return;
 	}
-	if (!ctx.callbacks.getSessionDetail?.(targetSessionId)) {
+	if (!getSessionMetadata(ctx, targetSessionId)) {
 		reply({ success: false, error: 'Agent not found' });
 		return;
 	}

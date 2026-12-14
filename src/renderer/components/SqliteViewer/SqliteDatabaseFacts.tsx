@@ -10,11 +10,11 @@
  * waits for the user to ask. After a quick check, a full check (indexes
  * against their tables) is one click away.
  *
- * Renders as items of the strip's wrapping flex row. The integrity flag comes
- * first and the header facts last: they are the least urgent, so they take only
- * the room that is left, and a fact that does not fit is dropped whole rather
- * than given a second row. A failed check's problem list takes a line of its
- * own below them.
+ * Renders as items of the strip's wrapping flex row (`DataSummaryStrip`). The
+ * integrity flag comes first and the header facts last (`DataSummaryFacts`):
+ * they are the least urgent, so they take only the room that is left, and a
+ * fact that does not fit is dropped whole rather than given a second row. A
+ * failed check's problem list takes a line of its own below them.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -33,6 +33,8 @@ import type {
 } from '../../../shared/sqlite/types';
 import type { Theme } from '../../types';
 import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
+import { DataSummaryFacts } from '../ui/DataSummaryStrip';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { Spinner } from '../ui/Spinner';
 
 interface SqliteDatabaseFactsProps {
@@ -104,17 +106,17 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 
 	const runCheck = useCallback((mode: SqliteIntegrityMode) => setRequested({ mode }), []);
 
-	const linkButton = (label: string, mode: SqliteIntegrityMode, title: string, testId: string) => (
-		<button
-			type="button"
-			className="underline"
+	const checkButton = (label: string, mode: SqliteIntegrityMode, title: string, testId: string) => (
+		<HeaderActionButton
+			theme={theme}
+			variant="ghost"
+			size="compact"
 			onClick={() => runCheck(mode)}
-			style={{ color: theme.colors.accentText }}
 			title={title}
-			data-testid={testId}
+			testId={testId}
 		>
 			{label}
-		</button>
+		</HeaderActionButton>
 	);
 
 	return (
@@ -125,7 +127,7 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 				data-testid="sqlite-integrity"
 			>
 				{integrity.status === 'idle' &&
-					linkButton(
+					checkButton(
 						'Check integrity',
 						'quick',
 						'Run PRAGMA quick_check. It reads every page of the file, off the main thread.',
@@ -149,7 +151,7 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 							Integrity ok
 						</span>
 						{integrity.result.mode === 'quick' &&
-							linkButton(
+							checkButton(
 								'Full check',
 								'full',
 								'Run PRAGMA integrity_check: also verifies every index against its table. Slower than the quick check.',
@@ -176,7 +178,7 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 						<span style={{ color: theme.colors.warning }} data-testid="sqlite-integrity-error">
 							Integrity check failed: {integrity.message}
 						</span>
-						{linkButton(
+						{checkButton(
 							'Retry',
 							integrity.mode,
 							`Run the ${SQLITE_INTEGRITY_MODE_LABELS[integrity.mode]} again`,
@@ -186,27 +188,13 @@ export function SqliteDatabaseFacts({ handle, fileBytes, theme }: SqliteDatabase
 				)}
 			</span>
 
-			{/* One line tall with wrapping on: a fact that does not fit wraps out of
-			    sight. The `before` item, empty but a line tall, lets even the first
-			    fact wrap. Basis 0 and the negative margin (the strip's gap, given
-			    back as each fact's own margin) keep the box off a row of its own. */}
 			{summary && (
-				<div
-					className="flex flex-wrap flex-1 min-w-0 h-5 -ml-3 overflow-hidden before:h-5 before:content-['']"
-					data-testid="sqlite-facts"
-				>
-					{sqliteSummaryFacts(summary).map((fact) => (
-						<span
-							key={fact.key}
-							className="ml-3 text-xs-plus leading-5 whitespace-nowrap"
-							title={fact.title}
-							data-testid={`sqlite-fact-${fact.key}`}
-						>
-							<span style={{ color: theme.colors.textDim }}>{fact.label} </span>
-							<span style={{ color: theme.colors.textMain }}>{fact.value}</span>
-						</span>
-					))}
-				</div>
+				<DataSummaryFacts
+					theme={theme}
+					facts={sqliteSummaryFacts(summary)}
+					testId="sqlite-facts"
+					factTestIdPrefix="sqlite-fact"
+				/>
 			)}
 			{summaryError && (
 				<span

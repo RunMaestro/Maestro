@@ -785,6 +785,40 @@ describe('useAgentExitListener', () => {
 		}
 	);
 
+	it.each([
+		['a hidden quiet tab (a callback main opened)', { hidden: true, quietCompletion: true }, 0, 0],
+		['a quiet tab the user revealed', { hidden: false, quietCompletion: true }, 1, 1],
+		['an ordinary hidden dispatch tab', { hidden: true }, 1, 1],
+	])(
+		'finishing in %s records the completion, with %i popups and %i cues',
+		async (_label, fields, popups, cues) => {
+			const tab = createMockAITab({
+				id: 'tab-1',
+				state: 'busy',
+				thinkingStartTime: Date.now() - 100,
+				logs: [],
+				...fields,
+			});
+			useSessionStore.setState({
+				sessions: [
+					createMockSession({ id: 'sess-1', aiTabs: [tab], activeTabId: 'tab-1', state: 'busy' }),
+				],
+				activeSessionId: '',
+			});
+			const speak = vi.fn().mockResolvedValue(undefined);
+			window.maestro.notification.speak = speak;
+			useNotificationStore.getState().setAudioFeedback(true, 'say');
+			renderHook(() => useAgentExitListener(makeDeps()));
+			await act(async () => {
+				await handler!('sess-1-ai-tab-1', 0);
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+			expect(useNotificationStore.getState().history).toHaveLength(1);
+			expect(useNotificationStore.getState().toasts).toHaveLength(popups);
+			expect(speak).toHaveBeenCalledTimes(cues);
+		}
+	);
+
 	// F-H6-2: a plain SSH turn whose local ssh was killed raised the Agent Error
 	// modal and an error entry, and ALSO a green "Completed in 20s" toast quoting
 	// the partial reply.

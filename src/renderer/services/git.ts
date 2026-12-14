@@ -33,6 +33,24 @@ export interface GitStatus {
 	timedOut?: boolean;
 }
 
+export interface GitInfo {
+	branch: string;
+	remote: string;
+	behind: number;
+	ahead: number;
+	uncommittedChanges: number;
+	/** Raw porcelain lines from `git status --porcelain=v1 -b`, avoiding a second `git status`. */
+	statusStdout?: string;
+	/** Raw `git diff --numstat` output when requested via `includeNumstat`. */
+	numstatStdout?: string;
+	/** Parsed file list when `statusStdout` was supplied by `git:info`. */
+	files?: Array<{ path: string; status: string }>;
+	/** Parsed numstat entries when `numstatStdout` was supplied by `git:info`. */
+	numstatFiles?: GitNumstat['files'];
+	notARepo?: boolean;
+	timedOut?: boolean;
+}
+
 export interface GitDiff {
 	diff: string;
 }
@@ -173,6 +191,46 @@ export const gitService = {
 			},
 			errorContext: 'Git status',
 			defaultValue: { files: [], branch: undefined },
+		});
+	},
+
+	/**
+	 * Fetch comprehensive git info (branch, remote, ahead/behind, porcelain
+	 * file list, and optionally `diff --numstat` in a single batched SSH call)
+	 * in one IPC round trip.
+	 */
+	async getInfo(
+		cwd: string,
+		sshRemoteId?: string,
+		options?: { includeNumstat?: boolean }
+	): Promise<GitInfo> {
+		return createIpcMethod({
+			call: async () => {
+				const raw = (
+					options
+						? await window.maestro.git.info(cwd, sshRemoteId, undefined, options)
+						: await window.maestro.git.info(cwd, sshRemoteId)
+				) as GitInfo;
+				const files =
+					typeof raw.statusStdout === 'string'
+						? parseGitStatusPorcelain(raw.statusStdout)
+						: undefined;
+				const numstatFiles =
+					typeof raw.numstatStdout === 'string' ? parseGitNumstat(raw.numstatStdout) : undefined;
+				return {
+					...raw,
+					...(files !== undefined ? { files } : {}),
+					...(numstatFiles !== undefined ? { numstatFiles } : {}),
+				};
+			},
+			errorContext: 'Git info',
+			defaultValue: {
+				branch: '',
+				remote: '',
+				behind: 0,
+				ahead: 0,
+				uncommittedChanges: 0,
+			},
 		});
 	},
 

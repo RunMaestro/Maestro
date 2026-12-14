@@ -45,6 +45,7 @@ import {
 	registerFederationHandlers,
 	registerMaestroRunHandlers,
 	registerHarnessRulesHandlers,
+	registerCurtainsHandlers,
 	registerDataviewHandlers,
 	registerCrewHandlers,
 	registerPromptLinkHandlers,
@@ -90,14 +91,6 @@ import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { registerAutoRunRestartResumeHandlers } from '../../autorun-restart-resume';
 import { initializeOutputParsers } from '../../parsers';
 import { initializeSessionStorages } from '../../storage';
-import { getCueProcessList } from '../../cue/cue-executor';
-import {
-	getCueHistoryBuckets,
-	getCueHistoryEntries,
-	getCueHistoryFingerprint,
-	getCueHistoryGroupRuns,
-	getCueHistoryGroups,
-} from '../../cue/stats/cue-stats-query';
 import { createCotStateKeyringAnchor } from '../../cot-export/config-store';
 import { getSshRemoteById, flushPendingSessionWrites } from '../../stores';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
@@ -120,6 +113,44 @@ import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { IpcBootstrapDependencies } from './types';
 
 export type { IpcBootstrapDependencies } from './types';
+
+type CueExecutorModule = typeof import('../../cue/cue-executor');
+type CueStatsQueryModule = typeof import('../../cue/stats/cue-stats-query');
+
+let cueExecutorModule: CueExecutorModule | null = null;
+function getLoadedCueProcessList(): ReturnType<CueExecutorModule['getCueProcessList']> {
+	if (!cueExecutorModule) {
+		// If the Cue executor module has not been loaded yet in this process, no
+		// Cue child processes can exist; avoid loading the executor on feature-off polls.
+		try {
+			const resolved = require.resolve('../../cue/cue-executor');
+			const cached = require.cache?.[resolved];
+			if (!cached) return [];
+			cueExecutorModule = cached.exports as CueExecutorModule;
+		} catch {
+			cueExecutorModule = require('../../cue/cue-executor') as CueExecutorModule;
+		}
+	}
+	return cueExecutorModule.getCueProcessList();
+}
+
+let cueStatsQueryModule: CueStatsQueryModule | null = null;
+function loadCueStatsQuery(): CueStatsQueryModule {
+	if (!cueStatsQueryModule) {
+		cueStatsQueryModule = require('../../cue/stats/cue-stats-query') as CueStatsQueryModule;
+	}
+	return cueStatsQueryModule;
+}
+const getCueHistoryBuckets: CueStatsQueryModule['getCueHistoryBuckets'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryBuckets(...args);
+const getCueHistoryEntries: CueStatsQueryModule['getCueHistoryEntries'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryEntries(...args);
+const getCueHistoryFingerprint: CueStatsQueryModule['getCueHistoryFingerprint'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryFingerprint(...args);
+const getCueHistoryGroupRuns: CueStatsQueryModule['getCueHistoryGroupRuns'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryGroupRuns(...args);
+const getCueHistoryGroups: CueStatsQueryModule['getCueHistoryGroups'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryGroups(...args);
 
 export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	/** The name the person gave an agent, read from the stored agent list. */
@@ -181,6 +212,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Harness rules - signed Claude TUI dialog fixes from runmaestro.ai. See
 	// src/main/harness-rules/harness-rules-service.ts.
 	registerHarnessRulesHandlers();
+	// Curtains - the one closed/open flag every window draws. See src/main/curtains.ts.
+	registerCurtainsHandlers();
 
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
@@ -319,8 +352,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueProcesses: () => {
 			// Always query the executor's active process map - processes may still be
 			// running even if the engine has been disabled (in-flight runs complete
-			// independently of engine state).
-			const processList = getCueProcessList();
+			// independently of engine state). Skips loading the executor module while
+			// Cue has never been initialized in this process.
+			const processList = getLoadedCueProcessList();
 			if (processList.length === 0) return [];
 			const activeRuns = deps.getCueEngine()?.getActiveRuns() ?? [];
 			// Merge PID/command data from executor with metadata from run manager

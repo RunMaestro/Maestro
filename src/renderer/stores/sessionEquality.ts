@@ -1,4 +1,4 @@
-import type { AITab, Session } from '../types';
+import type { AITab, Session, UsageStats } from '../types';
 
 // Fields on Session that the sidebar (SessionList, useSessionCategories) actually
 // reads to render. Streaming-heavy fields (aiLogs, shellLogs, workLog, usageStats,
@@ -350,6 +350,225 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 					return false;
 				}
 			}
+		}
+	}
+
+	return true;
+}
+
+/**
+ * Equality for the active session subscribed by `RightPanel` (and its children:
+ * `FileExplorerPanel`, `HistoryPanel`, `AutoRun`, `AutoRunExpandedModal`).
+ *
+ * Explicitly excludes streaming-heavy and unrelated fields (`aiTabs`, `aiLogs`,
+ * `shellLogs`, `usageStats`, `contextUsage`, `currentCycleBytes`,
+ * `currentCycleTokens`, `executionQueue`, `fileExplorerScrollPos`, etc.) so
+ * agent output streaming and file-tree scroll commits never re-render the
+ * right panel subtree.
+ */
+export function rightPanelSessionEquality(a: Session | null, b: Session | null): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+
+	if (
+		a.id !== b.id ||
+		a.name !== b.name ||
+		a.state !== b.state ||
+		a.cwd !== b.cwd ||
+		a.projectRoot !== b.projectRoot ||
+		a.toolType !== b.toolType ||
+		a.fileTreeRoot !== b.fileTreeRoot ||
+		a.additionalDirectories !== b.additionalDirectories ||
+		a.fileTree !== b.fileTree ||
+		a.fileTreeLoading !== b.fileTreeLoading ||
+		a.fileTreeLoadingProgress !== b.fileTreeLoadingProgress ||
+		a.fileTreeLoadStopped !== b.fileTreeLoadStopped ||
+		a.fileTreeError !== b.fileTreeError ||
+		a.fileTreeRetryAt !== b.fileTreeRetryAt ||
+		a.fileTreeStats !== b.fileTreeStats ||
+		a.fileTreeTruncated !== b.fileTreeTruncated ||
+		a.fileTreeLoadedCap !== b.fileTreeLoadedCap ||
+		a.fileTreeMaestroTruncatedCap !== b.fileTreeMaestroTruncatedCap ||
+		a.fileTreeAutoRefreshInterval !== b.fileTreeAutoRefreshInterval ||
+		a.fileExplorerExpanded !== b.fileExplorerExpanded ||
+		a.changedFiles !== b.changedFiles ||
+		a.activeFileTabId !== b.activeFileTabId ||
+		a.autoRunFolderPath !== b.autoRunFolderPath ||
+		a.autoRunSelectedFile !== b.autoRunSelectedFile ||
+		a.autoRunContent !== b.autoRunContent ||
+		a.autoRunContentVersion !== b.autoRunContentVersion ||
+		a.autoRunMode !== b.autoRunMode ||
+		a.autoRunCursorPosition !== b.autoRunCursorPosition ||
+		a.autoRunEditScrollPos !== b.autoRunEditScrollPos ||
+		a.autoRunPreviewScrollPos !== b.autoRunPreviewScrollPos ||
+		a.sessionSshRemoteConfig?.syncHistory !== b.sessionSshRemoteConfig?.syncHistory ||
+		a.sessionSshRemoteConfig?.shareHistoryToProjectDir !==
+			b.sessionSshRemoteConfig?.shareHistoryToProjectDir ||
+		a.sessionSshRemoteConfig?.workingDirOverride !== b.sessionSshRemoteConfig?.workingDirOverride ||
+		!modeFieldsEqual(a, b)
+	) {
+		return false;
+	}
+
+	// FileTreeRow only reads the active file preview tab's path for selection highlight.
+	if (a.activeFileTabId) {
+		const activePathA = a.filePreviewTabs?.find((t) => t.id === a.activeFileTabId)?.path;
+		const activePathB = b.filePreviewTabs?.find((t) => t.id === b.activeFileTabId)?.path;
+		if (activePathA !== activePathB) return false;
+	}
+
+	return true;
+}
+
+function usageStatsEqual(a: UsageStats | undefined, b: UsageStats | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.inputTokens === b.inputTokens &&
+		a.outputTokens === b.outputTokens &&
+		a.cacheReadInputTokens === b.cacheReadInputTokens &&
+		a.cacheCreationInputTokens === b.cacheCreationInputTokens &&
+		a.totalCostUsd === b.totalCostUsd &&
+		a.reasoningTokens === b.reasoningTokens &&
+		a.contextWindow === b.contextWindow &&
+		a.contextWindowResolved === b.contextWindowResolved &&
+		a.contextWindowModel === b.contextWindowModel &&
+		a.absoluteUsage?.inputTokens === b.absoluteUsage?.inputTokens &&
+		a.absoluteUsage?.cacheReadInputTokens === b.absoluteUsage?.cacheReadInputTokens &&
+		a.absoluteUsage?.cacheCreationInputTokens === b.absoluteUsage?.cacheCreationInputTokens
+	);
+}
+
+function mainPanelAiTabEqual(a: AITab, b: AITab): boolean {
+	if (a === b) return true;
+	return (
+		a.id === b.id &&
+		a.agentSessionId === b.agentSessionId &&
+		a.name === b.name &&
+		a.starred === b.starred &&
+		a.pinnedMessages === b.pinnedMessages &&
+		a.agentError?.timestamp === b.agentError?.timestamp &&
+		a.agentError?.message === b.agentError?.message &&
+		a.inputValue === b.inputValue &&
+		a.commandMode === b.commandMode &&
+		a.stagedImages === b.stagedImages &&
+		a.stagedDesignPicks === b.stagedDesignPicks &&
+		usageStatsEqual(a.usageStats, b.usageStats) &&
+		a.state === b.state &&
+		a.readOnlyMode === b.readOnlyMode &&
+		a.permissionMode === b.permissionMode &&
+		a.saveToHistory === b.saveToHistory &&
+		a.showThinking === b.showThinking &&
+		a.enterToSend === b.enterToSend &&
+		a.customModel === b.customModel &&
+		a.customEffort === b.customEffort &&
+		a.lastReportedModel === b.lastReportedModel &&
+		a.awaitingSessionId === b.awaitingSessionId &&
+		a.thinkingStartTime === b.thinkingStartTime &&
+		a.hasUnread === b.hasUnread &&
+		a.pendingMergedContext === b.pendingMergedContext &&
+		a.pendingProviderHandoff?.toProvider === b.pendingProviderHandoff?.toProvider &&
+		a.pendingProviderHandoff?.fromProvider === b.pendingProviderHandoff?.fromProvider &&
+		a.autoSendOnActivate === b.autoSendOnActivate &&
+		a.wizardState === b.wizardState &&
+		a.isGeneratingName === b.isGeneratingName &&
+		a.hidden === b.hidden &&
+		a.origin === b.origin &&
+		a.pendingHostTab === b.pendingHostTab &&
+		a.relayConversation === b.relayConversation
+	);
+}
+
+/**
+ * Equality for the active session subscribed by `MainPanel` (Header, TabBar,
+ * InputArea, MainPanelContent, TiledLayout, OMP status bars).
+ *
+ * Explicitly excludes per-chunk streaming and background churn (`aiLogs`,
+ * `shellLogs`, `tab.logs`, `tab.scrollTop`, `tab.isAtBottom`, `workLog`,
+ * `currentCycleBytes`, `currentCycleTokens`, `activeTimeMs`, `fileTree*`,
+ * `fileExplorer*`, `changedFiles`, `autoRun*`, etc.) so streaming stdout and
+ * thinking chunks re-render ONLY `TerminalOutput` (which subscribes narrowly
+ * to the live active tab) while `MainPanel` chrome does 0 renders per chunk.
+ */
+export function mainPanelChromeEquality(a: Session | null, b: Session | null): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+
+	if (
+		a.id !== b.id ||
+		a.name !== b.name ||
+		a.sessionKind !== b.sessionKind ||
+		a.archivedAt !== b.archivedAt ||
+		a.deferredContent !== b.deferredContent ||
+		a.groupId !== b.groupId ||
+		a.toolType !== b.toolType ||
+		a.state !== b.state ||
+		a.cwd !== b.cwd ||
+		a.fullPath !== b.fullPath ||
+		a.projectRoot !== b.projectRoot ||
+		a.shellCwd !== b.shellCwd ||
+		a.remoteCwd !== b.remoteCwd ||
+		a.additionalDirectories !== b.additionalDirectories ||
+		a.contextUsage !== b.contextUsage ||
+		!usageStatsEqual(a.usageStats, b.usageStats) ||
+		a.inputMode !== b.inputMode ||
+		a.isLive !== b.isLive ||
+		a.isGitRepo !== b.isGitRepo ||
+		a.parentSessionId !== b.parentSessionId ||
+		a.worktreeBranch !== b.worktreeBranch ||
+		a.aiCommandHistory !== b.aiCommandHistory ||
+		a.shellCommandHistory !== b.shellCommandHistory ||
+		a.agentSessionId !== b.agentSessionId ||
+		a.statusMessage !== b.statusMessage ||
+		a.thinkingStartTime !== b.thinkingStartTime ||
+		a.busySource !== b.busySource ||
+		a.executionQueue !== b.executionQueue ||
+		a.bookmarked !== b.bookmarked ||
+		a.isPianola !== b.isPianola ||
+		a.cliActivity !== b.cliActivity ||
+		a.activeTabId !== b.activeTabId ||
+		a.activeFileTabId !== b.activeFileTabId ||
+		a.activeBrowserTabId !== b.activeBrowserTabId ||
+		a.activeTerminalTabId !== b.activeTerminalTabId ||
+		a.activeGroupId !== b.activeGroupId ||
+		a.filePreviewTabs !== b.filePreviewTabs ||
+		a.browserTabs !== b.browserTabs ||
+		a.terminalTabs !== b.terminalTabs ||
+		a.unifiedTabOrder !== b.unifiedTabOrder ||
+		a.tabGroups !== b.tabGroups ||
+		a.agentError?.timestamp !== b.agentError?.timestamp ||
+		a.agentError?.message !== b.agentError?.message ||
+		a.agentErrorTabId !== b.agentErrorTabId ||
+		a.agentErrorPaused !== b.agentErrorPaused ||
+		a.sshRemote?.id !== b.sshRemote?.id ||
+		a.sshRemote?.name !== b.sshRemote?.name ||
+		a.sshRemote?.host !== b.sshRemote?.host ||
+		a.sessionSshRemoteConfig?.workingDirOverride !== b.sessionSshRemoteConfig?.workingDirOverride ||
+		!modeFieldsEqual(a, b) ||
+		a.wizardState !== b.wizardState ||
+		a.customPath !== b.customPath ||
+		a.customEnvVars !== b.customEnvVars ||
+		a.customModel !== b.customModel ||
+		a.customEffort !== b.customEffort ||
+		a.customContextWindow !== b.customContextWindow ||
+		a.contextWindowSource !== b.contextWindowSource ||
+		a.providerTranslationKnowledgeDirectory !== b.providerTranslationKnowledgeDirectory ||
+		a.enableMaestroP !== b.enableMaestroP ||
+		a.maestroPMode !== b.maestroPMode ||
+		a.codexTransport !== b.codexTransport ||
+		a.harnessControlMode !== b.harnessControlMode ||
+		a.claudeInteractive?.mode !== b.claudeInteractive?.mode ||
+		a.claudeInteractive?.lastUsageSnapshotKey !== b.claudeInteractive?.lastUsageSnapshotKey
+	) {
+		return false;
+	}
+
+	const aiA = a.aiTabs;
+	const aiB = b.aiTabs;
+	if (aiA !== aiB) {
+		if (!aiA || !aiB || aiA.length !== aiB.length) return false;
+		for (let i = 0; i < aiA.length; i++) {
+			if (!mainPanelAiTabEqual(aiA[i], aiB[i])) return false;
 		}
 	}
 

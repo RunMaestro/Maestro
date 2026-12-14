@@ -1,14 +1,53 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ipcMain } from 'electron';
+import { ipcMain, app, powerMonitor } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 // Desktop windows the Live Mode state push should reach. Mutated per test.
 let mockBrowserWindows: any[] = [];
+const { mockPowerMonitorEmitter, mockAppFocusEmitter } = vi.hoisted(() => {
+	const makeEmitter = () => {
+		const map = new Map<string, Set<(...args: any[]) => void>>();
+		return {
+			on(event: string, fn: (...args: any[]) => void) {
+				let set = map.get(event);
+				if (!set) map.set(event, (set = new Set()));
+				set.add(fn);
+			},
+			removeListener(event: string, fn: (...args: any[]) => void) {
+				map.get(event)?.delete(fn);
+			},
+			emit(event: string, ...args: any[]) {
+				for (const fn of [...(map.get(event) ?? [])]) fn(...args);
+			},
+			removeAllListeners() {
+				map.clear();
+			},
+		};
+	};
+	return {
+		mockPowerMonitorEmitter: makeEmitter(),
+		mockAppFocusEmitter: makeEmitter(),
+	};
+});
 
 // Mock electron
 vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron({
 		BrowserWindow: { getAllWindows: vi.fn(() => mockBrowserWindows) },
+		powerMonitor: {
+			on: vi.fn((event: string, fn: (...args: any[]) => void) =>
+				mockPowerMonitorEmitter.on(event, fn)
+			),
+			removeListener: vi.fn((event: string, fn: (...args: any[]) => void) =>
+				mockPowerMonitorEmitter.removeListener(event, fn)
+			),
+		},
+		app: {
+			on: vi.fn((event: string, fn: (...args: any[]) => void) => mockAppFocusEmitter.on(event, fn)),
+			removeListener: vi.fn((event: string, fn: (...args: any[]) => void) =>
+				mockAppFocusEmitter.removeListener(event, fn)
+			),
+		},
 	})
 );
 
@@ -17,11 +56,20 @@ vi.mock('../../../../main/web-server', () => ({
 	WebServer: vi.fn(),
 }));
 
-// Mock cli-server-discovery so handlers don't touch the real filesystem.
-// `readCliServerInfo` mirrors the last-written info so `ensureCliServer`'s
-// verification step (added when we made the discovery file write retry on
-// silent failures) can succeed in tests without doing real disk I/O.
+// Mock cli-server-discovery and fs/promises so handlers don't touch the real filesystem.
+// `readCliServerInfo` and async `fs.readFile` mirror the last-written info so both
+// `ensureCliServer` and the async watchdog can verify without real disk I/O.
 let lastWrittenInfo: any = null;
+vi.mock('fs/promises', () => ({
+	readFile: vi.fn(async () => {
+		if (!lastWrittenInfo) {
+			const err = new Error('ENOENT') as NodeJS.ErrnoException;
+			err.code = 'ENOENT';
+			throw err;
+		}
+		return JSON.stringify(lastWrittenInfo);
+	}),
+}));
 vi.mock('../../../../shared/cli-server-discovery', () => ({
 	writeCliServerInfo: vi.fn((info: any) => {
 		lastWrittenInfo = info;
@@ -30,6 +78,14 @@ vi.mock('../../../../shared/cli-server-discovery', () => ({
 		lastWrittenInfo = null;
 	}),
 	readCliServerInfo: vi.fn(() => lastWrittenInfo),
+	cliServerInfoPath: vi.fn(() => '/mock/cli-server.json'),
+	parseCliServerInfo: vi.fn((raw: string) => {
+		try {
+			return JSON.parse(raw);
+		} catch {
+			return null;
+		}
+	}),
 }));
 
 import {
@@ -42,7 +98,10 @@ import {
 	writeCliServerInfo,
 	deleteCliServerInfo,
 	readCliServerInfo,
+	cliServerInfoPath,
+	parseCliServerInfo,
 } from '../../../../shared/cli-server-discovery';
+import * as fsPromises from 'fs/promises';
 import { resetAutoRunStateTracker } from '../../../../main/autorun/autorun-state-tracker';
 
 const ipc = createIpcMainHarness(ipcMain);
@@ -69,6 +128,24 @@ describe('web handlers', () => {
 			lastWrittenInfo = null;
 		});
 		vi.mocked(readCliServerInfo).mockImplementation(() => lastWrittenInfo);
+		vi.mocked(cliServerInfoPath).mockReturnValue('/mock/cli-server.json');
+		vi.mocked(parseCliServerInfo).mockImplementation((raw: string) => {
+			try {
+				return JSON.parse(raw);
+			} catch {
+				return null;
+			}
+		});
+		vi.mocked(fsPromises.readFile).mockImplementation(async () => {
+			if (!lastWrittenInfo) {
+				const err = new Error('ENOENT') as NodeJS.ErrnoException;
+				err.code = 'ENOENT';
+				throw err;
+			}
+			return JSON.stringify(lastWrittenInfo);
+		});
+		mockPowerMonitorEmitter.removeAllListeners();
+		mockAppFocusEmitter.removeAllListeners();
 
 		// Create mock web server
 		mockWebServer = {
@@ -938,7 +1015,7 @@ describe('web handlers', () => {
 			vi.useRealTimers();
 		});
 
-		it('rewrites the discovery file when it goes missing while the server is running', () => {
+		it('rewrites the discovery file when it goes missing while the server is running', async () => {
 			vi.useFakeTimers();
 			mockWebServer.isActive.mockReturnValue(true);
 			// Prime the file as if a previous write succeeded.
@@ -955,14 +1032,14 @@ describe('web handlers', () => {
 			lastWrittenInfo = null;
 			vi.mocked(writeCliServerInfo).mockClear();
 
-			vi.advanceTimersByTime(1000);
+			await vi.advanceTimersByTimeAsync(1000);
 
 			expect(writeCliServerInfo).toHaveBeenCalledWith(
 				expect.objectContaining({ port: 8080, token: 'mock-security-token' })
 			);
 		});
 
-		it('does nothing when the discovery file already matches the running server', () => {
+		it('does nothing when the discovery file already matches the running server', async () => {
 			vi.useFakeTimers();
 			mockWebServer.isActive.mockReturnValue(true);
 			lastWrittenInfo = {
@@ -974,9 +1051,40 @@ describe('web handlers', () => {
 
 			startCliDiscoveryWatchdog(buildDeps(), 1000);
 			vi.mocked(writeCliServerInfo).mockClear();
-			vi.advanceTimersByTime(1000);
+			await vi.advanceTimersByTimeAsync(1000);
 
 			expect(writeCliServerInfo).not.toHaveBeenCalled();
+		});
+
+		it('uses a 30s default interval and re-checks immediately on resume and focus', async () => {
+			vi.useFakeTimers();
+			mockWebServer.isActive.mockReturnValue(true);
+			lastWrittenInfo = null;
+			vi.mocked(writeCliServerInfo).mockClear();
+
+			startCliDiscoveryWatchdog(buildDeps());
+			// Default interval is 30s, not 5s.
+			await vi.advanceTimersByTimeAsync(5000);
+			expect(writeCliServerInfo).not.toHaveBeenCalled();
+
+			// System resume triggers an immediate async re-check.
+			mockPowerMonitorEmitter.emit('resume');
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(writeCliServerInfo).toHaveBeenCalledTimes(1);
+
+			// Window focus also triggers an immediate async re-check.
+			lastWrittenInfo = null;
+			vi.mocked(writeCliServerInfo).mockClear();
+			mockAppFocusEmitter.emit('browser-window-focus');
+			await Promise.resolve();
+			await Promise.resolve();
+			expect(writeCliServerInfo).toHaveBeenCalledTimes(1);
+
+			// Stopping removes resume/focus listeners cleanly.
+			stopCliDiscoveryWatchdog();
+			expect(powerMonitor.removeListener).toHaveBeenCalledWith('resume', expect.any(Function));
+			expect(app.removeListener).toHaveBeenCalledWith('browser-window-focus', expect.any(Function));
 		});
 
 		it('brings up the server when none is running, so the discovery file appears without a Live Mode toggle', async () => {
@@ -992,24 +1100,24 @@ describe('web handlers', () => {
 			expect(writeCliServerInfo).toHaveBeenCalled();
 		});
 
-		it('skips work when a server exists but is not yet active', () => {
+		it('skips work when a server exists but is not yet active', async () => {
 			vi.useFakeTimers();
 			mockWebServer.isActive.mockReturnValue(false);
 
 			startCliDiscoveryWatchdog(buildDeps(), 1000);
-			vi.advanceTimersByTime(2000);
+			await vi.advanceTimersByTimeAsync(2000);
 
 			expect(writeCliServerInfo).not.toHaveBeenCalled();
 		});
 
-		it('stops firing after stopCliDiscoveryWatchdog is called', () => {
+		it('stops firing after stopCliDiscoveryWatchdog is called', async () => {
 			vi.useFakeTimers();
 			mockWebServer.isActive.mockReturnValue(true);
 			lastWrittenInfo = null; // missing - would normally trigger a write
 
 			startCliDiscoveryWatchdog(buildDeps(), 1000);
 			stopCliDiscoveryWatchdog();
-			vi.advanceTimersByTime(5000);
+			await vi.advanceTimersByTimeAsync(5000);
 
 			expect(writeCliServerInfo).not.toHaveBeenCalled();
 		});

@@ -29,6 +29,7 @@ import { COMMANDS_HANDLERS } from './commands';
 import { handleComputerHistoryCommand } from './computerHistory';
 import { CONTEXT_OPS_HANDLERS } from './contextOps';
 import { CUE_HANDLERS } from './cue';
+import { CURTAINS_HANDLERS } from './curtains';
 import { handleDataviewCommand } from './dataview';
 import { handleCrewCommand } from './crew';
 import { CREW_MIRROR_REQUEST_TYPE, CREW_MIRROR_RESULT_TYPE } from '../../../../shared/crew/types';
@@ -157,6 +158,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	...GROUP_CHAT_HANDLERS,
 	...CONTEXT_OPS_HANDLERS,
 	...CUE_HANDLERS,
+	...CURTAINS_HANDLERS,
 	...QUEUE_HANDLERS,
 	...PLAYBOOKS_HANDLERS,
 	...STATS_HANDLERS,

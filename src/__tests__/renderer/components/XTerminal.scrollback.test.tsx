@@ -1,7 +1,14 @@
 import { createRef } from 'react';
 import { render, act } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { XTerminal, type XTerminalHandle } from '../../../renderer/components/XTerminal';
+import {
+	XTerminal,
+	__getOrphanedRestoreStatsForTests,
+	__resetOrphanedRestoreWritesForTests,
+	type XTerminalHandle,
+} from '../../../renderer/components/XTerminal';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { createMockSession } from '../../helpers/mockSession';
 import type { Theme } from '../../../shared/theme-types';
 import {
 	TERMINAL_SCROLLBACK_MAX_SAVE_WAIT_MS,
@@ -108,6 +115,8 @@ async function flushPromises() {
 describe('XTerminal scrollback persistence', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		__resetOrphanedRestoreWritesForTests();
+		useSessionStore.setState({ sessions: [], activeSessionId: '' } as any);
 		mockTerminalInstances.length = 0;
 		mockSerialize.mockReset();
 		mockSerialize.mockReturnValue('SNAPSHOT');
@@ -283,5 +292,78 @@ describe('XTerminal scrollback persistence', () => {
 		expect(writtenText()).toEqual(['output']);
 		expect(window.maestro.terminalScrollback.load).not.toHaveBeenCalled();
 		expect(window.maestro.terminalScrollback.save).not.toHaveBeenCalled();
+	});
+
+	it('keeps orphanedRestoreWrites lossless for reopenable tabs and prunes permanently removed tabs', async () => {
+		const loads: Array<(value: string | null) => void> = [];
+		window.maestro.terminalScrollback.load = vi.fn(
+			() => new Promise<string | null>((resolve) => loads.push(resolve))
+		);
+
+		// Create 20 reopenable terminal tabs with large chunks (>512 KB total) and unmount mid-restore.
+		const sessions = Array.from({ length: 20 }, (_, i) =>
+			createMockSession({
+				id: `agent-${i}`,
+				terminalTabs: [
+					{
+						id: 'tab-1',
+						name: null,
+						shellType: 'zsh',
+						pid: 0,
+						cwd: '/repo',
+						createdAt: 1,
+						state: 'idle',
+					},
+				],
+			})
+		);
+		useSessionStore.setState({ sessions, activeSessionId: 'agent-0' } as any);
+
+		const bigChunk = 'a'.repeat(50_000); // 100 KB UTF-16 per tab -> 2 MB across 20 tabs
+		for (let i = 0; i < 20; i++) {
+			const sid = `agent-${i}-terminal-tab-1`;
+			const view = render(
+				<XTerminal sessionId={sid} theme={theme} fontFamily="Menlo" persistScrollback />
+			);
+			act(() => emitPtyData(sid, `head-${i}:`));
+			act(() => emitPtyData(sid, bigChunk));
+			act(() => view.unmount());
+			loads[i](null);
+			await flushPromises();
+		}
+
+		// All 20 tabs and all bytes are retained losslessly (no FIFO eviction or chunk truncation).
+		const statsBeforeRemoval = __getOrphanedRestoreStatsForTests();
+		expect(statsBeforeRemoval.entries).toBe(20);
+		expect(statsBeforeRemoval.bytes).toBeGreaterThan(1024 * 1024);
+
+		// Permanently remove tab-1 from agent-0 (not in terminalTabs, snoozedTabs, or closed history)
+		// and delete agent-1 entirely -> both orphaned entries are cleaned up automatically.
+		act(() => {
+			useSessionStore.setState((state) => ({
+				...state,
+				sessions: state.sessions
+					.filter((s) => s.id !== 'agent-1')
+					.map((s) => (s.id === 'agent-0' ? { ...s, terminalTabs: [] } : s)),
+			}));
+		});
+		expect(__getOrphanedRestoreStatsForTests().entries).toBe(18);
+
+		// Reopening a retained tab (agent-2) still delivers its complete first chunk + large payload.
+		const reopened = render(
+			<XTerminal
+				sessionId="agent-2-terminal-tab-1"
+				theme={theme}
+				fontFamily="Menlo"
+				persistScrollback
+			/>
+		);
+		loads[loads.length - 1](null);
+		await flushPromises();
+		const writes = mockTerminalInstances[mockTerminalInstances.length - 1].write.mock.calls.map(
+			(call) => call[0] as string
+		);
+		expect(writes).toEqual(['head-2:', bigChunk]);
+		reopened.unmount();
 	});
 });

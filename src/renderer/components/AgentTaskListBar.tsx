@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
 import {
 	ArrowDown,
 	ArrowUp,
@@ -19,7 +20,10 @@ import {
 	findLatestAgentTaskList,
 	summarizeAgentTaskList,
 	type AgentTaskStatus,
+	type LatestAgentTaskList,
 } from '../utils/agentTaskList';
+import { getActiveTab } from '../utils/tabHelpers';
+import { useSessionStore } from '../stores/sessionStore';
 import { AgentTaskItems } from './AgentTaskItems';
 import { isImeComposing } from '../utils/ime';
 import { usePersistedToggle } from '../hooks/ui/usePersistedToggle';
@@ -58,6 +62,34 @@ const NEXT_STATUS: Record<AgentTaskStatus, AgentTaskStatus> = {
 	in_progress: 'completed',
 	completed: 'pending',
 };
+
+const STORE_UNAVAILABLE = Symbol('store-unavailable');
+type StoreLatestTaskListResult = LatestAgentTaskList | null | typeof STORE_UNAVAILABLE;
+
+function latestAgentTaskListEqual(
+	a: StoreLatestTaskListResult,
+	b: StoreLatestTaskListResult
+): boolean {
+	if (a === b) return true;
+	if (!a || !b || a === STORE_UNAVAILABLE || b === STORE_UNAVAILABLE) return false;
+	if (
+		a.entryId !== b.entryId ||
+		a.list.completed !== b.list.completed ||
+		a.list.tasks.length !== b.list.tasks.length ||
+		a.list.inProgress?.content !== b.list.inProgress?.content ||
+		a.list.inProgress?.activeForm !== b.list.inProgress?.activeForm
+	) {
+		return false;
+	}
+	for (let i = 0; i < a.list.tasks.length; i++) {
+		const ta = a.list.tasks[i];
+		const tb = b.list.tasks[i];
+		if (ta.content !== tb.content || ta.status !== tb.status || ta.activeForm !== tb.activeForm) {
+			return false;
+		}
+	}
+	return true;
+}
 
 export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 	theme,
@@ -111,7 +143,30 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 	} | null>(null);
 	const [newTaskText, setNewTaskText] = useState('');
 
-	const latest = useMemo(() => (enabled ? findLatestAgentTaskList(logs) : null), [enabled, logs]);
+	const selectLatestTaskList = useCallback(
+		(s: ReturnType<typeof useSessionStore.getState>): StoreLatestTaskListResult => {
+			if (!enabled) return null;
+			if (!resolvedSessionId) return STORE_UNAVAILABLE;
+			const liveSession = s.sessions.find((item) => item.id === resolvedSessionId);
+			if (!liveSession) return STORE_UNAVAILABLE;
+			const liveTab =
+				resolvedTabId && resolvedTabId !== 'default'
+					? liveSession.aiTabs?.find((t) => t.id === resolvedTabId)
+					: getActiveTab(liveSession);
+			return findLatestAgentTaskList(liveTab?.logs);
+		},
+		[enabled, resolvedSessionId, resolvedTabId]
+	);
+	const storeLatest = useStoreWithEqualityFn(
+		useSessionStore,
+		selectLatestTaskList,
+		latestAgentTaskListEqual
+	);
+	const propLatest = useMemo(
+		() => (enabled && storeLatest === STORE_UNAVAILABLE ? findLatestAgentTaskList(logs) : null),
+		[enabled, storeLatest, logs]
+	);
+	const latest = storeLatest === STORE_UNAVAILABLE ? propLatest : storeLatest;
 
 	const activeItems: EditableTodoDraftItem[] = useMemo(() => {
 		if (canEdit && todoOverride) return todoOverride;

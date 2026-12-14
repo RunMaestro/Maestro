@@ -2445,6 +2445,82 @@ describe('createWsMaestroClient', () => {
 			);
 			expect(bridge.invoked('sessions:getBootstrap').length).toBeGreaterThanOrEqual(1);
 		});
+
+		it('sends ifNoneMatchVersion on reconcile get_sessions and handles unchanged replies', async () => {
+			client = makeClient({ reconcileIntervalMs: 20 });
+			const seenVersions: Array<unknown> = [];
+			bridge.typed.set('get_sessions', (msg) => {
+				seenVersions.push(msg.ifNoneMatchVersion);
+				if (msg.ifNoneMatchVersion === 'v1') {
+					return { type: 'sessions_list', unchanged: true, version: 'v1' };
+				}
+				return {
+					type: 'sessions_list',
+					version: 'v1',
+					sessions: [
+						{
+							id: A1,
+							name: 'Agent 1',
+							state: 'idle',
+							groupId: 'g1',
+							aiTabs: [{ id: A1_TAB, name: 'main' }],
+						},
+					],
+				};
+			});
+			await client.connection.connect();
+			await vi.waitFor(() => expect(seenVersions.length).toBeGreaterThanOrEqual(2));
+			expect(seenVersions[0]).toBeUndefined();
+			expect(seenVersions[1]).toBe('v1');
+		});
+
+		it('clears lastSessionsVersion when reconcile reports needsRead until a clean projection completes', async () => {
+			client = makeClient({ reconcileIntervalMs: 20 });
+			const seenVersions: Array<unknown> = [];
+			let bootstrapCount = 0;
+			const origBootstrap = bridge.invokes.get('sessions:getBootstrap')!;
+			bridge.invokes.set('sessions:getBootstrap', (args) => {
+				bootstrapCount += 1;
+				// Bootstrap #1 (connect) and #2 (first repair attempt) only have A1 + a2;
+				// bootstrap #3 adds a9 so the subsequent reconcile completes cleanly.
+				if (bootstrapCount >= 3) {
+					agents = [agentRecord(A1), agentRecord('a2'), agentRecord('a9')];
+				}
+				return origBootstrap(args);
+			});
+			bridge.typed.set('get_sessions', (msg) => {
+				seenVersions.push(msg.ifNoneMatchVersion);
+				if (msg.ifNoneMatchVersion === 'v-new') {
+					return { type: 'sessions_list', unchanged: true, version: 'v-new' };
+				}
+				return {
+					type: 'sessions_list',
+					version: 'v-new',
+					sessions: [
+						{
+							id: A1,
+							name: 'Agent 1',
+							state: 'idle',
+							groupId: 'g1',
+							aiTabs: [{ id: A1_TAB, name: 'main' }],
+						},
+						{ id: 'a2', name: 'Agent a2', state: 'idle' },
+						{ id: 'a9', name: 'Agent a9', state: 'idle' },
+					],
+				};
+			});
+			await client.connection.connect();
+			await vi.waitFor(() => expect(seenVersions.length).toBeGreaterThanOrEqual(4));
+			// Reconcile 0: unknown a9 -> needsRead=true -> lastSessionsVersion cleared (bootstrap #2 still misses a9).
+			expect(seenVersions[0]).toBeUndefined();
+			// Reconcile 1: must NOT send ifNoneMatchVersion because previous reconcile needed repair;
+			// bootstrap #3 now brings a9 in.
+			expect(seenVersions[1]).toBeUndefined();
+			// Reconcile 2: full projection reconciles cleanly with a9 already in mirror -> caches 'v-new'.
+			expect(seenVersions[2]).toBeUndefined();
+			// Reconcile 3: clean projection cached 'v-new', so now ifNoneMatchVersion is sent.
+			expect(seenVersions[3]).toBe('v-new');
+		});
 	});
 
 	// -----------------------------------------------------------------------

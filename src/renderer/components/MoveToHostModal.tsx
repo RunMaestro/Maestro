@@ -8,13 +8,14 @@
  *    and start the host, the same `setupRemoteHost()` as `maestro-cli remote-host install --start`.
  * 2. Move, once the peer is connected: show the `maestro-cli lift --dry-run` plan, drawn from its
  *    summary (`MoveToHostPlan`, with the CLI text one click away), then run the same lift the CLI
- *    runs. Afterwards the local agent keeps every tab and transcript and shows where it moved.
+ *    runs. Afterwards the local agent keeps every tab and transcript and shows where it moved, and
+ *    the window becomes the success page (`MoveToHostDone`): what moved and what hosting gives.
  *
  * A failure is pinned above the scrolling body, so it shows without a scroll. A host whose Maestro
  * predates `import_agent` (`LIFT_HOST_TOO_OLD`) takes the body over with the steps that fix it.
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Copy, Download, RotateCw, ServerCog } from 'lucide-react';
 import type { Theme } from '../types';
 import type { DesktopLiftAnswer } from '../../main/federation/lift';
@@ -23,6 +24,7 @@ import { selectModalData, selectModalOpen, useModalStore } from '../stores/modal
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import {
 	moveAgentToHost,
+	notifyMovedToHost,
 	planMoveToHost,
 	setupRemoteHostFromWindow,
 	turnOnHostingForRemote,
@@ -33,9 +35,11 @@ import type { DesktopSetupHostOptions } from '../../main/federation/setup-host';
 import { Modal } from './ui/Modal';
 import { Spinner } from './ui/Spinner';
 import { BundleNotice, BundleOption } from './Bundles/bundleUi';
+import { MoveToHostDone, MoveToHostDoneFooter } from './MoveToHostDone';
 import { MoveToHostPlan, liftPlanOneLine } from './MoveToHostPlan';
 import { LIFT_HOST_TOO_OLD } from '../../shared/federationCommands';
 import type { LiftPlanSummary } from '../../shared/maestro-lib/agents/lift-plan';
+import type { LiftResult } from '../../shared/maestro-lib/agents/lift-run';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 
@@ -191,6 +195,15 @@ export function MoveToHostModal({
 	const [plan, setPlan] = useState<DesktopLiftAnswer | null>(null);
 	const [lifting, setLifting] = useState(false);
 	const [liftError, setLiftError] = useState<{ code: string; error: string } | null>(null);
+	// Set once the agent moved. It outranks `status`, which reads `hosted` from then on.
+	const [moved, setMoved] = useState<LiftResult | null>(null);
+	const mountedRef = useRef(true);
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 	const [settingUp, setSettingUp] = useState(false);
 	const [setupError, setSetupError] = useState<{ code: string; error: string } | null>(null);
 	const [setupNote, setSetupNote] = useState<string | null>(null);
@@ -256,10 +269,11 @@ export function MoveToHostModal({
 		setLifting(true);
 		setLiftError(null);
 		const answer = await moveAgentToHost(sessionId, withEnv);
+		if (answer.ok) notifyMovedToHost(answer.result, { popup: !mountedRef.current });
 		setLifting(false);
-		if (answer.ok) onClose();
+		if (answer.ok) setMoved(answer.result);
 		else setLiftError({ code: answer.code, error: answer.error });
-	}, [sessionId, withEnv, onClose]);
+	}, [sessionId, withEnv]);
 
 	const planReady = hostReady && plan?.ok === true;
 	const planSummary = plan?.ok ? plan.result.plan : undefined;
@@ -274,7 +288,9 @@ export function MoveToHostModal({
 
 	// Failures sit above the scrolling body, so they show without a scroll however long the plan is.
 	let pinnedError: ReactNode = null;
-	if (!hostReady && setupError) {
+	if (moved) {
+		// Nothing to pin: the agent moved.
+	} else if (!hostReady && setupError) {
 		pinnedError = (
 			<BundleNotice theme={theme} tone="error" title="The host is not set up">
 				<div className="select-text">{setupError.error}</div>
@@ -308,46 +324,55 @@ export function MoveToHostModal({
 			defaultSize={{ width: 640, height: 520 }}
 			contentClassName="flex-1 min-h-0 flex flex-col select-none"
 			footer={
-				<div className="flex gap-2 w-full justify-end">
-					<button
-						type="button"
-						onClick={onClose}
-						className="px-3 py-1.5 rounded border text-xs hover:bg-white/5 transition-colors"
-						style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-					>
-						Cancel
-					</button>
-					{hostReady ? (
+				moved ? (
+					<MoveToHostDoneFooter
+						theme={theme}
+						sessionId={sessionId}
+						agentName={agentName}
+						onClose={onClose}
+					/>
+				) : (
+					<div className="flex gap-2 w-full justify-end">
 						<button
 							type="button"
-							onClick={handleMove}
-							disabled={!planReady || lifting}
-							className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
-							style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+							onClick={onClose}
+							className="px-3 py-1.5 rounded border text-xs hover:bg-white/5 transition-colors"
+							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						>
-							{lifting ? (
-								<Spinner size={14} />
-							) : liftError ? (
-								<RotateCw className="w-3.5 h-3.5" />
-							) : (
-								<ServerCog className="w-3.5 h-3.5" />
-							)}
-							{lifting ? 'Moving…' : liftError ? 'Retry Move' : 'Move to Host'}
+							Cancel
 						</button>
-					) : (
-						<button
-							type="button"
-							onClick={() => void handleSetUp({ ...setupOptions, ...retry?.options })}
-							disabled={sshStatus === null || settingUp}
-							className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
-							style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
-							data-testid="move-to-host-setup"
-						>
-							{settingUp ? <Spinner size={14} /> : <Download className="w-3.5 h-3.5" />}
-							{settingUp ? 'Setting up…' : (retry?.label ?? 'Set Up Host')}
-						</button>
-					)}
-				</div>
+						{hostReady ? (
+							<button
+								type="button"
+								onClick={handleMove}
+								disabled={!planReady || lifting}
+								className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
+								style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+							>
+								{lifting ? (
+									<Spinner size={14} />
+								) : liftError ? (
+									<RotateCw className="w-3.5 h-3.5" />
+								) : (
+									<ServerCog className="w-3.5 h-3.5" />
+								)}
+								{lifting ? 'Moving…' : liftError ? 'Retry Move' : 'Move to Host'}
+							</button>
+						) : (
+							<button
+								type="button"
+								onClick={() => void handleSetUp({ ...setupOptions, ...retry?.options })}
+								disabled={sshStatus === null || settingUp}
+								className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
+								style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
+								data-testid="move-to-host-setup"
+							>
+								{settingUp ? <Spinner size={14} /> : <Download className="w-3.5 h-3.5" />}
+								{settingUp ? 'Setting up…' : (retry?.label ?? 'Set Up Host')}
+							</button>
+						)}
+					</div>
+				)
 			}
 		>
 			{pinnedError && (
@@ -356,7 +381,8 @@ export function MoveToHostModal({
 				</div>
 			)}
 			<div className="p-5 overflow-y-auto flex-1 min-h-0 space-y-4">
-				{!hostReady && (
+				{moved && <MoveToHostDone theme={theme} result={moved} />}
+				{!moved && !hostReady && (
 					<>
 						<p className="text-xs" style={{ color: theme.colors.textDim }}>
 							{remoteName} runs no Maestro host yet. Set Up Host copies this Maestro&apos;s
@@ -386,15 +412,15 @@ export function MoveToHostModal({
 						)}
 					</>
 				)}
-				{setupNote && (
+				{!moved && setupNote && (
 					<BundleNotice theme={theme} tone="warning" title="Host started">
 						<div className="select-text">{setupNote}</div>
 					</BundleNotice>
 				)}
-				{hostReady && hostTooOld && planSummary && liftError && (
+				{!moved && hostReady && hostTooOld && planSummary && liftError && (
 					<HostTooOldCard theme={theme} summary={planSummary} error={liftError.error} />
 				)}
-				{hostReady && !hostTooOld && (
+				{!moved && hostReady && !hostTooOld && (
 					<>
 						<p className="text-xs" style={{ color: theme.colors.textDim }}>
 							The agent moves to the maestro-cli host on its SSH remote and keeps running there with

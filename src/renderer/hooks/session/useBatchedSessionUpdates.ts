@@ -20,6 +20,7 @@ import { canAppendToLogEntry } from '../../utils/logEntries';
 import { isAiTabHidden } from '../../utils/unifiedTabOrderUtils';
 import { generateId } from '../../utils/ids';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
+import { drainThinkingForTab } from '../agent/internal/useAgentThinkingListener';
 
 // Default flush interval in milliseconds: the one cadence every streaming reply is drawn at, a
 // hosted tab's too (see `STREAM_FLUSH_INTERVAL_MS` for why 200ms).
@@ -187,6 +188,17 @@ export function useBatchedSessionUpdates(
 		accumulatorRef.current = new Map();
 		hasPendingRef.current = false;
 
+		// Drain any pending 120ms-batched thinking chunks for AI tabs about to
+		// commit stdout so thinking always lands BEFORE stdout (preserving sticky
+		// thinking entries and keeping inline thinking-clear ordered).
+		for (const [sessionId, acc] of updates) {
+			for (const logAcc of acc.logAccumulators.values()) {
+				if (logAcc.isAi && logAcc.tabId && !logAcc.isStderr) {
+					drainThinkingForTab(sessionId, logAcc.tabId);
+				}
+			}
+		}
+
 		useSessionStore.getState().setSessions((prev: Session[]) => {
 			// PERF: Track whether any session was actually modified.
 			// If no session in prev matched an accumulator entry, return prev
@@ -265,12 +277,13 @@ export function useBatchedSessionUpdates(
 								// ThinkingMode. The matching exit-time clear lives in
 								// useAgentListeners -> cleanupExitedTabLogs.
 								const hasStdout = logChannels.some((log) => !log.isStderr);
-								const updatedLogs = tab.logs.filter((log) => {
-									if (hasStdout && log.source === 'thinking') {
-										return tab.showThinking === 'sticky';
-									}
-									return true;
-								});
+								const shouldDropThinking =
+									hasStdout &&
+									tab.showThinking !== 'sticky' &&
+									tab.logs.some((log) => log.source === 'thinking');
+								const updatedLogs = shouldDropThinking
+									? tab.logs.filter((log) => log.source !== 'thinking')
+									: tab.logs.slice();
 								for (const logData of logChannels) {
 									const lastLog = updatedLogs[updatedLogs.length - 1];
 
@@ -516,18 +529,22 @@ export function useBatchedSessionUpdates(
 							if (!acc.deliveredTabs?.has(tab.id)) return tab;
 
 							// Find the last undelivered user message and mark it delivered
-							const lastUserIndex = tab.logs
-								.map((log, i) => ({ log, i }))
-								.filter(({ log }) => log.source === 'user' && !log.delivered)
-								.pop()?.i;
+							let lastUserIndex = -1;
+							for (let i = tab.logs.length - 1; i >= 0; i--) {
+								const log = tab.logs[i];
+								if (log.source === 'user' && !log.delivered) {
+									lastUserIndex = i;
+									break;
+								}
+							}
 
-							if (lastUserIndex === undefined) return tab;
+							if (lastUserIndex === -1) return tab;
 
+							const nextLogs = tab.logs.slice();
+							nextLogs[lastUserIndex] = { ...tab.logs[lastUserIndex], delivered: true };
 							return {
 								...tab,
-								logs: tab.logs.map((log, i) =>
-									i === lastUserIndex ? { ...log, delivered: true } : log
-								),
+								logs: nextLogs,
 							};
 						}),
 					};

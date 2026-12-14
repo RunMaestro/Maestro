@@ -63,6 +63,7 @@ import type {
 	DeleteSessionCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	MessageDeleteCallback,
 	TabContextOpCallback,
 	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
@@ -187,6 +188,8 @@ export interface MessageHandlerCallbacks {
 	recallCommand: RecallCommandCallback;
 	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
 	messagePinCommand: MessagePinCommandCallback;
+	/** A message's Delete: `maestro-cli tab delete-message`, and a Federation client's Delete. */
+	deleteMessage: MessageDeleteCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
 	accountCommand: AccountCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
@@ -257,7 +260,8 @@ export interface MessageHandlerCallbacks {
 		background?: boolean,
 		hidden?: boolean,
 		mentionRouting?: MentionRouting,
-		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl
+		control?: import('../../../../shared/pianola/pianola-dispatch').PianolaNewTabControl,
+		quietCompletion?: boolean
 	) => Promise<import('../../types').NewAITabWithPromptResult>;
 	/** Stop a running turn, the agent's or one tab's (`maestro-cli interrupt`). */
 	interruptSession: InterruptSessionCallback;

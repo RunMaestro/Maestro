@@ -100,7 +100,14 @@ import type { StoredSession } from '../../../../main/stores/types';
 import { WebServer } from '../../../../main/web-server';
 import { registerQueueCallbacks } from '../../../../main/web-server/callbacks/queueCallbacks';
 import type { QueueItemReceiptRequest } from '../../../../main/stores/queue-item-receipt';
-import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
+import {
+	broadcastBridgeEvent,
+	hasBridgeSubscribers,
+} from '../../../../main/web-server/handlers/bridgeHandlers';
+
+const { bridgeConnectedClientsListeners } = vi.hoisted(() => ({
+	bridgeConnectedClientsListeners: new Set<(connected: boolean) => void>(),
+}));
 
 // Mock electron's ipcMain and app
 vi.mock('electron', async () =>
@@ -127,6 +134,13 @@ vi.mock('fs/promises', async () =>
 // so the tests can assert what peers were told without a live WebSocket server.
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 	broadcastBridgeEvent: vi.fn(),
+	hasBridgeSubscribers: vi.fn(() => true),
+	onBridgeConnectedClientsChanged: (listener: (connected: boolean) => void) => {
+		bridgeConnectedClientsListeners.add(listener);
+		return () => {
+			bridgeConnectedClientsListeners.delete(listener);
+		};
+	},
 	isBridgeInvokeEvent: (event: { type?: unknown } | null | undefined) => event?.type === 'bridge',
 	isCliBridgeInvokeEvent: (event: { type?: unknown; cli?: boolean } | undefined) =>
 		event?.type === 'bridge' && event.cli === true,
@@ -5110,7 +5124,10 @@ describe('persistence IPC handlers', () => {
 			await invokeWith('settings:set', { sender: { id: 1 } }, 'fontSize', 16);
 
 			expect(writer.webContents.send).not.toHaveBeenCalled();
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'fontSize',
+				value: 16,
+			});
 		});
 
 		it('should cascade every settings change to peer windows (settings are global)', async () => {
@@ -5118,11 +5135,17 @@ describe('persistence IPC handlers', () => {
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([peer] as any);
 
 			await invokeWith('settings:set', { sender: { id: 1 } }, 'activeThemeId', 'light');
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'activeThemeId',
+				value: 'light',
+			});
 
 			peer.webContents.send.mockClear();
 			await invokeWith('settings:set', { sender: { id: 1 } }, 'fontSize', 16);
-			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange');
+			expect(peer.webContents.send).toHaveBeenCalledWith('settings:externalChange', {
+				key: 'fontSize',
+				value: 16,
+			});
 		});
 
 		it('should not cascade when the settings write fails', async () => {
@@ -5448,26 +5471,29 @@ describe('persistence IPC handlers', () => {
 			];
 			const terminalTabs = [{ id: 'live-terminal', pid: 0, ptyInitialized: true }];
 			const win = makeWindow(1, (channel: string, payload: any) => {
-				if (channel !== 'sessions:transcriptRequest' || payload.sessionId !== stored.id) return;
+				if (channel !== 'sessions:transcriptBatchRequest') return;
 				expect(payload.metadataOnly).toBe(true);
+				expect(payload.sessionIds).toEqual([stored.id, 'missing-owner']);
 				invokeWith(
-					'sessions:publishTranscript',
-					{ sender: { id: 1 } },
-					{
-						sessionId: payload.sessionId,
-						field: 'shellLogs',
-						upserts: [],
-						removedIds: [],
-						orderIds: [],
-						snapshot: true,
-						tabInventory: [
-							{ id: 't1', state: 'idle', clearRuntimeFields: ['thinkingStartTime'] },
-							{ id: 'new-live-tab', name: 'Acknowledged before disk flush' },
-						],
-						runtime: { state: 'waiting_input', browserTabs, terminalTabs },
-						clearRuntimeFields: ['busySource', 'thinkingStartTime', 'statusMessage'],
-					},
-					payload.requestId
+					'sessions:transcriptBatchResponse',
+					{ sender: win.webContents },
+					payload.requestId,
+					[
+						{
+							sessionId: stored.id,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							tabInventory: [
+								{ id: 't1', state: 'idle', clearRuntimeFields: ['thinkingStartTime'] },
+								{ id: 'new-live-tab', name: 'Acknowledged before disk flush' },
+							],
+							runtime: { state: 'waiting_input', browserTabs, terminalTabs },
+							clearRuntimeFields: ['busySource', 'thinkingStartTime', 'statusMessage'],
+						},
+					]
 				);
 			});
 			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as unknown as BrowserWindow[]);
@@ -5509,6 +5535,165 @@ describe('persistence IPC handlers', () => {
 				expect(mockSessionsStore.set).not.toHaveBeenCalled();
 			} finally {
 				vi.useRealTimers();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+			}
+		});
+
+		it('batches sessions:getBootstrap transcript reads into 1 IPC round-trip per owning window', async () => {
+			const s1 = { ...stored, id: 'batch-1' };
+			const s2 = { ...stored, id: 'batch-2' };
+			const s3 = { ...stored, id: 'batch-3' };
+			const s4 = { ...stored, id: 'batch-4' };
+			mockSessionsStore.get.mockReturnValue([s1, s2, s3, s4]);
+
+			const batchCallsWin1: unknown[] = [];
+			const singleCallsWin1: unknown[] = [];
+			const win1 = makeWindow(101, (channel: string, payload: any) => {
+				if (channel === 'sessions:transcriptBatchRequest') {
+					batchCallsWin1.push(payload);
+					void invokeWith(
+						'sessions:transcriptBatchResponse',
+						{ sender: win1.webContents },
+						payload.requestId,
+						payload.sessionIds.map((sessionId: string) => ({
+							sessionId,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							runtime: { state: 'busy' },
+						}))
+					);
+				} else if (channel === 'sessions:transcriptRequest') {
+					singleCallsWin1.push(payload);
+				}
+			});
+			const batchCallsWin2: unknown[] = [];
+			const singleCallsWin2: unknown[] = [];
+			const win2 = makeWindow(102, (channel: string, payload: any) => {
+				if (channel === 'sessions:transcriptBatchRequest') {
+					batchCallsWin2.push(payload);
+					void invokeWith(
+						'sessions:transcriptBatchResponse',
+						{ sender: win2.webContents },
+						payload.requestId,
+						payload.sessionIds.map((sessionId: string) => ({
+							sessionId,
+							field: 'shellLogs',
+							upserts: [],
+							removedIds: [],
+							orderIds: [],
+							snapshot: true,
+							runtime: { state: 'waiting_input' },
+						}))
+					);
+				} else if (channel === 'sessions:transcriptRequest') {
+					singleCallsWin2.push(payload);
+				}
+			});
+			registerPersistenceHandlers({
+				...deps,
+				getWindowForSession: (id) =>
+					id === 'batch-1' || id === 'batch-2'
+						? (win1 as unknown as BrowserWindow)
+						: (win2 as unknown as BrowserWindow),
+			});
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
+				win1,
+				win2,
+			] as unknown as BrowserWindow[]);
+			try {
+				const result = (await invokeWith('sessions:getBootstrap', { type: 'bridge' })) as any[];
+				expect(batchCallsWin1).toHaveLength(1);
+				expect(batchCallsWin2).toHaveLength(1);
+				expect(singleCallsWin1).toHaveLength(0);
+				expect(singleCallsWin2).toHaveLength(0);
+				expect((batchCallsWin1[0] as any).sessionIds).toEqual(['batch-1', 'batch-2']);
+				expect((batchCallsWin2[0] as any).sessionIds).toEqual(['batch-3', 'batch-4']);
+				expect(result.map((s) => ({ id: s.id, state: s.state }))).toEqual([
+					{ id: 'batch-1', state: 'busy' },
+					{ id: 'batch-2', state: 'busy' },
+					{ id: 'batch-3', state: 'waiting_input' },
+					{ id: 'batch-4', state: 'waiting_input' },
+				]);
+			} finally {
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+			}
+		});
+
+		it('does not fan out per-session transcript requests when a multi-session batch reply takes longer than 50ms', async () => {
+			vi.useFakeTimers();
+			const s1 = { ...stored, id: 'slow-batch-1' };
+			const s2 = { ...stored, id: 'slow-batch-2' };
+			const s3 = { ...stored, id: 'slow-batch-3' };
+			mockSessionsStore.get.mockReturnValue([s1, s2, s3]);
+
+			const batchCalls: Array<{ requestId: string; sessionIds: string[] }> = [];
+			const singleCalls: unknown[] = [];
+			const win = makeWindow(105, (channel: string, payload: any) => {
+				if (channel === 'sessions:transcriptBatchRequest') {
+					batchCalls.push(payload);
+				} else if (channel === 'sessions:transcriptRequest') {
+					singleCalls.push(payload);
+				}
+			});
+			registerPersistenceHandlers({
+				...deps,
+				getWindowForSession: () => win as unknown as BrowserWindow,
+			});
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as unknown as BrowserWindow[]);
+			try {
+				const pending = invokeWith('sessions:getBootstrap', { type: 'bridge' });
+				// Advance well past the old 50ms probe threshold while the renderer is still busy.
+				await vi.advanceTimersByTimeAsync(250);
+				expect(batchCalls).toHaveLength(1);
+				expect(singleCalls).toHaveLength(0);
+
+				// Slow batch reply completes cleanly with zero per-session IPC fan-out.
+				await invokeWith(
+					'sessions:transcriptBatchResponse',
+					{ sender: win.webContents },
+					batchCalls[0].requestId,
+					batchCalls[0].sessionIds.map((sessionId) => ({
+						sessionId,
+						field: 'shellLogs',
+						upserts: [],
+						removedIds: [],
+						orderIds: [],
+						snapshot: true,
+						runtime: { state: 'busy' },
+					}))
+				);
+				const result = (await pending) as any[];
+				expect(singleCalls).toHaveLength(0);
+				expect(result.map((s) => ({ id: s.id, state: s.state }))).toEqual([
+					{ id: 'slow-batch-1', state: 'busy' },
+					{ id: 'slow-batch-2', state: 'busy' },
+					{ id: 'slow-batch-3', state: 'busy' },
+				]);
+			} finally {
+				vi.useRealTimers();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
+			}
+		});
+
+		it('returns lightweight session IDs without live transcript reads when includeLiveTranscripts is false', async () => {
+			mockSessionsStore.get.mockReturnValue([
+				{ ...stored, id: 'probe-1' },
+				{ ...stored, id: 'probe-2' },
+			]);
+			const win = makeWindow(103);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([win] as unknown as BrowserWindow[]);
+			try {
+				const result = (await invokeWith(
+					'sessions:getBootstrap',
+					{ type: 'bridge' },
+					{ includeLiveTranscripts: false }
+				)) as Array<{ id: string }>;
+				expect(result).toEqual([{ id: 'probe-1' }, { id: 'probe-2' }]);
+				expect(win.webContents.send).not.toHaveBeenCalled();
+			} finally {
 				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([]);
 			}
 		});
@@ -7421,6 +7606,161 @@ describe('persistence IPC handlers', () => {
 				);
 			} finally {
 				setSessionLifecycleRecipientFilter(() => true);
+			}
+		});
+
+		it('sends sparse updated/baselines deltas to peer desktop windows too', async () => {
+			const sender = makeWindow(1);
+			const peer = makeWindow(2);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([sender, peer] as any);
+			const existing = makeSession({
+				id: 'desktop-sparse',
+				name: 'Before',
+				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'unchanged' }] }],
+			});
+			mockSessionsStore.get.mockReturnValue([existing]);
+			await invokeWith('sessions:setMany', { sender: sender.webContents }, [
+				{ ...existing, name: 'After' },
+			]);
+			expect(peer.webContents.send).toHaveBeenCalledWith(SESSION_LIFECYCLE_SYNC_CHANNEL, {
+				added: [],
+				removedIds: [],
+				updated: [{ id: 'desktop-sparse', name: 'After' }],
+				baselines: [{ id: 'desktop-sparse', name: 'Before' }],
+			});
+		});
+
+		it('filters sessions:transcriptSync with the session lifecycle recipient filter', async () => {
+			const sender = makeWindow(1);
+			const appWindow = makeWindow(2);
+			const featureWindow = makeWindow(3);
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
+				sender,
+				appWindow,
+				featureWindow,
+			] as any);
+			setSessionLifecycleRecipientFilter((win) => win !== (featureWindow as any));
+			try {
+				const patch = {
+					sessionId: 's1',
+					tabId: 't1',
+					field: 'logs',
+					upserts: [],
+					removedIds: [],
+					orderIds: [],
+				};
+				await invokeWith('sessions:publishTranscript', { sender: sender.webContents }, patch);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith('sessions:transcriptSync', patch);
+				expect(featureWindow.webContents.send).not.toHaveBeenCalledWith(
+					'sessions:transcriptSync',
+					expect.anything()
+				);
+			} finally {
+				setSessionLifecycleRecipientFilter(() => true);
+			}
+		});
+
+		it('tracks transcript subscriber activity across peer windows, web/bridge clients, and Pianola', async () => {
+			const appWindow = makeWindow(10);
+			(appWindow.webContents as any).once = vi.fn();
+			const peerWindow = makeWindow(11);
+			(peerWindow.webContents as any).once = vi.fn();
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+			mockWebServer.getWebClientCount.mockReturnValue(0);
+			mockSettingsStore.get.mockReturnValue(undefined);
+			vi.mocked(hasBridgeSubscribers).mockReturnValue(false);
+
+			try {
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
+
+				// Repeated queries from the same WebContents attach only ONE destroyed listener.
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
+				expect((appWindow.webContents as any).once).toHaveBeenCalledTimes(1);
+				expect((appWindow.webContents as any).once).toHaveBeenCalledWith(
+					'destroyed',
+					expect.any(Function)
+				);
+
+				// Resumable bridge client counts as an active transcript subscriber even with 0 live sockets.
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(true);
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(false);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: appWindow.webContents })
+				).resolves.toBe(false);
+
+				// Opening a peer app window flips window 10 to active.
+				appWindow.webContents.send.mockClear();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow, peerWindow] as any);
+				await expect(
+					invokeWith('sessions:hasTranscriptSubscribers', { sender: peerWindow.webContents })
+				).resolves.toBe(true);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				// Turning Pianola on while single-window also flips active to true.
+				appWindow.webContents.send.mockClear();
+				vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([appWindow] as any);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { pianola: false } : undefined
+				);
+				await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+					pianola: false,
+				});
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					false
+				);
+
+				appWindow.webContents.send.mockClear();
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'encoreFeatures' ? { pianola: true } : undefined
+				);
+				await invokeWith('settings:set', { sender: appWindow.webContents }, 'encoreFeatures', {
+					pianola: true,
+				});
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				// Reconnecting a web client during replay grace (when hasBridgeSubscribers stays true)
+				// still notifies the renderer on both 1 -> 0 and 0 -> 1 live client transitions.
+				mockSettingsStore.get.mockReturnValue(undefined);
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+				mockWebServer.getWebClientCount.mockReturnValue(1);
+				appWindow.webContents.send.mockClear();
+				for (const listener of bridgeConnectedClientsListeners) listener(true);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				appWindow.webContents.send.mockClear();
+				mockWebServer.getWebClientCount.mockReturnValue(0);
+				for (const listener of bridgeConnectedClientsListeners) listener(false);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+
+				appWindow.webContents.send.mockClear();
+				mockWebServer.getWebClientCount.mockReturnValue(1);
+				for (const listener of bridgeConnectedClientsListeners) listener(true);
+				expect(appWindow.webContents.send).toHaveBeenCalledWith(
+					'sessions:transcriptSubscribersChanged',
+					true
+				);
+			} finally {
+				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
 			}
 		});
 

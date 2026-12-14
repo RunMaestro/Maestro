@@ -12,11 +12,17 @@ import { getDispatchCallbackRegistry } from '../../../dispatch-callbacks';
 import { isAiTabRetryPending } from '../../../utils/ai-tab-retry-state';
 import {
 	armDispatchCallback,
-	readAutoRunCallbackRequest,
+	dispatchCallbackAckFields,
+	hasNotifyOnComplete,
 	wantsDispatchCallback,
 } from './dispatchCallbacks';
 import { noteDispatchDelegation } from './agentDelegation';
-import { invokeCallbackReply, LOG_CONTEXT, type MessageHandlerFn } from './shared';
+import {
+	getSessionMetadata,
+	invokeCallbackReply,
+	LOG_CONTEXT,
+	type MessageHandlerFn,
+} from './shared';
 import { parseMentionRoutingField } from '../../../../shared/crossAgentContext';
 import type {
 	WebClient,
@@ -141,7 +147,7 @@ export function handleEnqueueCommand(
 		const targetTabId =
 			requestedTabId ??
 			pianolaStore.readDispatchAdmission(dispatchId)?.targetTabId ??
-			ctx.callbacks.getSessionDetail?.(sessionId)?.activeTabId;
+			getSessionMetadata(ctx, sessionId)?.activeTabId;
 		if (!targetTabId) {
 			sendErrorResult('DispatchTargetUnavailable');
 			return;
@@ -191,7 +197,7 @@ export function handleEnqueueCommand(
 					itemId: receipt.queueItemId,
 					dispatchId,
 					admission: receipt,
-					...(callbackId ? { callbackId } : {}),
+					...dispatchCallbackAckFields(callbackId),
 					...(!durable
 						? {
 								error:
@@ -233,7 +239,7 @@ export function handleEnqueueCommand(
 		return;
 	}
 
-	if (!ctx.callbacks.getSessionDetail?.(sessionId)) {
+	if (!getSessionMetadata(ctx, sessionId)) {
 		sendErrorResult('Session not found');
 		return;
 	}
@@ -263,10 +269,7 @@ export function handleEnqueueCommand(
 		let enqueueCallbackId: string | undefined;
 		// An Auto Run task's dispatch is tracked the same way, but only with a tab
 		// to correlate on: without one it is handed over untracked, never refused.
-		if (
-			wantsDispatchCallback(message) &&
-			(requestedTabId || !readAutoRunCallbackRequest(message))
-		) {
+		if (wantsDispatchCallback(message) && (requestedTabId || hasNotifyOnComplete(message))) {
 			if (!requestedTabId) {
 				sendErrorResult('--notify-on-complete requires an explicit target tab');
 				return;
@@ -324,7 +327,7 @@ export function handleEnqueueCommand(
 								},
 							}
 						: {}),
-					...(result.success && enqueueCallbackId ? { callbackId: enqueueCallbackId } : {}),
+					...(result.success ? dispatchCallbackAckFields(enqueueCallbackId) : {}),
 					...(result.tabId ? { tabId: result.tabId } : {}),
 					...(result.queued !== undefined ? { queued: result.queued } : {}),
 					...(result.queuePosition !== undefined ? { queuePosition: result.queuePosition } : {}),

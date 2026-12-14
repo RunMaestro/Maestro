@@ -30,6 +30,7 @@ import type {
 	ClosedTabCommandCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	MessageDeleteCallback,
 	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
@@ -191,6 +192,7 @@ export interface WebServerCallbacks {
 	closedTabCommand: ClosedTabCommandCallback | null;
 	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
+	deleteMessage: MessageDeleteCallback | null;
 	accountCommand: AccountCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
@@ -423,6 +425,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	closedTabCommand: () => notConfigured('Reopening closed tabs is not configured'),
 	recallCommand: () => notConfigured('Recall is not configured'),
 	messagePinCommand: () => notConfigured('Message pins are not configured'),
+	deleteMessage: () => notConfigured('Deleting messages is not configured'),
 	autoRunSteeringCommand: () => notConfigured('Auto Run steering is not configured'),
 	diffReviewCommand: () => notConfigured('Diff review is not configured'),
 	windowCommand: () => notConfigured('Window commands are not configured'),

@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { spawnNativeSdkAgent } from '../../../cli/services/native-sdk-agent';
+import { spawnNativeSdkAgent, withNativeTimeout } from '../../../cli/services/native-sdk-agent';
 import { initializeOutputParsers } from '../../../main/parsers';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
@@ -506,6 +506,21 @@ describe('CLI native SDK ownership', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('returns interruptedResult at entry to withNativeTimeout when signal is already aborted', async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const run = vi.fn();
+
+		const result = await withNativeTimeout(
+			{ harnessControlMode: 'native', signal: controller.signal, timeoutMs: 1_000 },
+			run
+		);
+
+		expect(run).not.toHaveBeenCalled();
+		expect(result.success).toBe(false);
+		expect(result.outcome).toBe('interrupted');
 	});
 
 	it('preserves session identity and usage when a started turn is cancelled', async () => {

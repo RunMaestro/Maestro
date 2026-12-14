@@ -121,6 +121,7 @@ import type { Theme } from '../../types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { notifyToast } from '../../stores/notificationStore';
 import { ipcErrorMessage } from '../../../shared/serializeError';
+import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { DataGrid, type DataGridCellPosition } from '../ui/DataGrid';
 import {
 	FilterExpressionBar,
@@ -228,16 +229,17 @@ function StaleRowReload({
 	testId: string;
 }) {
 	return (
-		<button
-			type="button"
-			className="ml-2 underline"
+		<HeaderActionButton
+			theme={theme}
+			variant="ghost"
+			size="compact"
 			onClick={onReload}
-			style={{ color: theme.colors.accentText }}
+			className="ml-2 inline-flex"
 			title="Read the rows again as they are stored now"
-			data-testid={testId}
+			testId={testId}
 		>
 			Reload
-		</button>
+		</HeaderActionButton>
 	);
 }
 
@@ -963,16 +965,16 @@ export function SqliteTableView({
 					</span>
 				)}
 				{countPaused && (
-					<button
-						type="button"
-						className="underline"
+					<HeaderActionButton
+						theme={theme}
+						variant="ghost"
+						size="compact"
 						onClick={() => setCountAllFor(appliedFilter)}
-						style={{ color: theme.colors.accentText }}
 						title="Keep counting to the last row. Each step briefly holds the app while SQLite counts."
-						data-testid="sqlite-count-all"
+						testId="sqlite-count-all"
 					>
 						Count all
-					</button>
+					</HeaderActionButton>
 				)}
 				{rows.length > 0 && (
 					<span>
@@ -981,18 +983,18 @@ export function SqliteTableView({
 				)}
 				{orderText && <span>{orderText}</span>}
 				{canEditCells && (
-					<button
-						type="button"
-						className="flex items-center gap-1 underline disabled:opacity-50"
+					<HeaderActionButton
+						theme={theme}
+						variant="ghost"
+						size="compact"
+						icon={<Plus />}
 						onClick={openInsert}
 						disabled={inserting}
-						style={{ color: theme.colors.accentText }}
 						title={`Add a row to ${name}: each column takes its default unless you give a value`}
-						data-testid="sqlite-insert-row"
+						testId="sqlite-insert-row"
 					>
-						<Plus className="w-3 h-3" />
 						Insert row
-					</button>
+					</HeaderActionButton>
 				)}
 				{editingEnabled && editability && (
 					<span

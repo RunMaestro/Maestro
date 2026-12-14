@@ -38,6 +38,8 @@ const { webLogin } = vi.hoisted(() => ({
 		sessions: new Map<string, { id: string; username: string; displayName: string }>(),
 		expires: new Map<string, number>(),
 		revokedAccounts: new Set<string>(),
+		/** Optional override store for tests exercising versioned auth caching. */
+		storeOverride: null as null | Record<string, unknown>,
 	},
 }));
 
@@ -51,14 +53,15 @@ vi.mock('../../../../main/stores/getters', () => ({
 }));
 
 vi.mock('../../../../main/web-server/auth/web-user-store', () => ({
-	getWebUserStore: () => ({
-		resolveSession: (sessionId?: string) => {
-			const user = sessionId ? webLogin.sessions.get(sessionId) : undefined;
-			if (!sessionId || !user || webLogin.revokedAccounts.has(user.id)) return undefined;
-			if ((webLogin.expires.get(sessionId) ?? Infinity) <= Date.now()) return undefined;
-			return user;
+	getWebUserStore: () =>
+		webLogin.storeOverride ?? {
+			resolveSession: (sessionId?: string) => {
+				const user = sessionId ? webLogin.sessions.get(sessionId) : undefined;
+				if (!sessionId || !user || webLogin.revokedAccounts.has(user.id)) return undefined;
+				if ((webLogin.expires.get(sessionId) ?? Infinity) <= Date.now()) return undefined;
+				return user;
+			},
 		},
-	}),
 }));
 
 /**
@@ -217,7 +220,7 @@ describe('WsRoute', () => {
 				const packet = JSON.stringify({
 					type: 'bridge.event',
 					channel: 'large-event',
-					args: ['x'.repeat(40_000)],
+					args: ['x'.repeat(80_000)],
 				});
 				vi.mocked(callbacks.onClientConnect).mockImplementation((client) => {
 					sendBounded(client.socket, packet);
@@ -1216,5 +1219,71 @@ describe('broadcast authorization freshness', () => {
 		for (const socket of [session, device, host]) expect(socket.send).toHaveBeenCalledTimes(1);
 		expect(cli.send).toHaveBeenCalledTimes(4);
 		for (const socket of [session, device, host, cli, guest]) socket.emit('close');
+	});
+
+	it('bounds positive WS auth cache by nextRenewalCheckAt so long-lived browser sessions keep renewing daily', () => {
+		const t0 = 1_700_000_000_000;
+		const dayMs = 24 * 60 * 60 * 1000;
+		const ttlMs = 30 * dayMs;
+		let now = t0;
+		let version = 1;
+		let expiresAt = t0 + ttlMs;
+		const user = { id: 'u1', username: 'alice', displayName: 'Alice' };
+		const resolveWithExpiry = vi.fn((sessionId?: string) => {
+			if (sessionId !== 'sess-1' || expiresAt <= now) return undefined;
+			const slid = now + ttlMs;
+			if (slid - expiresAt > dayMs) {
+				expiresAt = slid;
+				version += 1;
+			}
+			return {
+				user,
+				expiresAt,
+				nextRenewalCheckAt: expiresAt - ttlMs + dayMs + 1,
+			};
+		});
+
+		const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+		webLogin.enabled = true;
+		webLogin.storeOverride = {
+			getVersion: () => version,
+			resolveSessionWithExpiry: resolveWithExpiry,
+			resolveSession: (id?: string) => resolveWithExpiry(id)?.user,
+		};
+		try {
+			const route = new WsRoute('token');
+			const callbacks = createMockCallbacks();
+			route.setCallbacks(callbacks);
+			const fastify = createMockFastify();
+			route.registerRoute(fastify as any);
+			const handler = fastify.getRoute('GET', '/token/ws')!.handler;
+			const socket = createMockConnection();
+			handler(
+				socket,
+				createMockRequest(undefined, {
+					headers: { host: 'localhost', cookie: `${WEB_LOGIN_COOKIE}=sess-1` },
+				})
+			);
+			resolveWithExpiry.mockClear();
+
+			// First frame populates cache; second frame within 24h hits cache (no store lookup).
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			expect(resolveWithExpiry).toHaveBeenCalledTimes(1);
+
+			// Advance past 24h renewal check (still well before 30d expiry): cache expires and slides session.
+			now = t0 + dayMs + 10;
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			expect(resolveWithExpiry).toHaveBeenCalledTimes(2);
+			expect(expiresAt).toBe(now + ttlMs);
+
+			// Immediately after renewal, next frame hits the refreshed cache again.
+			socket.emit('message', JSON.stringify({ type: 'ping' }));
+			expect(resolveWithExpiry).toHaveBeenCalledTimes(2);
+			socket.emit('close');
+		} finally {
+			webLogin.storeOverride = null;
+			nowSpy.mockRestore();
+		}
 	});
 });

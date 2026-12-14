@@ -4,6 +4,8 @@ import {
 	acknowledgeWebSocketChunk,
 	enableWebSocketChunks,
 	sendBounded,
+	WEB_CLIENT_CHUNK_SIZE,
+	WEB_CLIENT_CHUNK_WINDOW_BYTES,
 } from '../../main/web-server/services/socket-send';
 
 vi.mock('../../main/utils/logger', () => ({
@@ -100,8 +102,8 @@ it('completes a 5 MiB read at 100 ms RTT within the unchanged read deadline', as
 	await vi.advanceTimersByTimeAsync(30_001);
 	expect(outcome === payload).toBe(true);
 	expect((settledAt ?? Infinity) - startedAt).toBeLessThan(30_000);
-	expect(largestOutstanding).toBeGreaterThan(16_384);
-	expect(largestOutstanding).toBeLessThanOrEqual(256 * 1024);
+	expect(largestOutstanding).toBeGreaterThan(WEB_CLIENT_CHUNK_SIZE);
+	expect(largestOutstanding).toBeLessThanOrEqual(WEB_CLIENT_CHUNK_WINDOW_BYTES);
 	for (const peer of peers) peer.emit('close');
 });
 
@@ -211,8 +213,8 @@ it('keeps slow WAN chunked reads alive past 30s while chunks advance, and still 
 				send(data: string, _options?: unknown, complete?: () => void) {
 					const parsed = JSON.parse(data);
 					if (stalled && parsed.type !== 'pong') return;
-					// 1200ms one-way latency (2.4s RTT) forces a 4 MiB transfer past 30s total.
-					setTimeout(() => browser.dispatchEvent(new MessageEvent('message', { data })), 1200);
+					// 3500ms one-way latency (7s RTT) forces a 4 MiB transfer past 30s total even with a 1 MiB window.
+					setTimeout(() => browser.dispatchEvent(new MessageEvent('message', { data })), 3500);
 					setTimeout(() => complete?.(), 0);
 				},
 				close: vi.fn(),
@@ -243,7 +245,7 @@ it('keeps slow WAN chunked reads alive past 30s while chunks advance, and still 
 				} else if (packet.type === 'ping') {
 					sendBounded(this.host as never, JSON.stringify({ type: 'pong' }), undefined, true);
 				}
-			}, 1200);
+			}, 3500);
 		}
 		close() {
 			this.readyState = 3;

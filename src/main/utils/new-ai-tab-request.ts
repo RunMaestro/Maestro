@@ -38,6 +38,8 @@ export interface NewAITabRequestOptions {
 	/** `dispatch --routing`: the `@mention` routing the composer strip would set. */
 	mentionRouting?: MentionRouting;
 	control?: PianolaNewTabControl;
+	/** With `hidden`: the tab's turns end without a completion toast (see `AITab.quietCompletion`). */
+	quietCompletion?: boolean;
 }
 
 /**
@@ -119,7 +121,8 @@ export function requestNewAITabWithPrompt(
 				background,
 				options.hidden,
 				options.mentionRouting,
-				options.control
+				options.control,
+				options.quietCompletion
 			);
 		} catch {
 			clearTimeout(timeoutId);
