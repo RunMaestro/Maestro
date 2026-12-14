@@ -14,7 +14,10 @@
 import React, { useRef } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, act } from '@testing-library/react';
-import { useFilePreviewSearch } from '../../../../renderer/hooks/file/useFilePreviewSearch';
+import {
+	useFilePreviewSearch,
+	SHIKI_HIGHLIGHTED_EVENT,
+} from '../../../../renderer/hooks/file/useFilePreviewSearch';
 import type {
 	FilePreviewSearchAdapter,
 	SearchHit,
@@ -988,5 +991,234 @@ describe('useFilePreviewSearch - replace (edit mode)', () => {
 		await act(async () => editing.handle.cycleSearchKind()); // regex
 		await act(async () => editing.handle.cycleSearchKind()); // line
 		expect(editing.handle.canReplace()).toBe(false);
+	});
+});
+
+describe('useFilePreviewSearch - Shiki code fence re-indexing in Rich Markdown', () => {
+	interface MarkdownCodeHandle extends HostHandle {
+		highlightCodeFence: () => void;
+		dispatchHighlightEvent: () => void;
+		getScrollToSpy: () => ReturnType<typeof vi.fn>;
+	}
+
+	function MarkdownShikiHost(props: {
+		adapter?: FilePreviewSearchAdapter;
+		expose: (h: MarkdownCodeHandle) => void;
+	}) {
+		const [highlighted, setHighlighted] = React.useState(false);
+		const containerRef = useRef<HTMLDivElement>(null);
+		const codeRef = useRef<HTMLDivElement>(null);
+		const contentRef = useRef<HTMLDivElement>(null);
+		const editorRef = useRef<MarkdownEditorHandle>(null);
+		const fenceWrapperRef = useRef<HTMLDivElement>(null);
+		const scrollToSpyRef = useRef(vi.fn());
+
+		React.useEffect(() => {
+			if (contentRef.current) {
+				contentRef.current.scrollTo = scrollToSpyRef.current;
+			}
+		}, []);
+
+		React.useLayoutEffect(() => {
+			if (!highlighted) return;
+			fenceWrapperRef.current?.dispatchEvent(
+				new CustomEvent(SHIKI_HIGHLIGHTED_EVENT, { bubbles: true })
+			);
+		}, [highlighted]);
+
+		const hook = useFilePreviewSearch({
+			codeContainerRef: codeRef,
+			markdownContainerRef: containerRef,
+			contentRef,
+			editorRef,
+			isMarkdown: true,
+			isReadableText: false,
+			isImage: false,
+			isCsv: false,
+			isJsonl: false,
+			isJson: false,
+			isEditableText: false,
+			markdownEditMode: false,
+			editContent: '',
+			fileContent: 'Before const answer\n```ts\nconst answer = 42;\n```\nAfter const answer',
+			searchMode: 'text',
+			searchAdapter: props.adapter,
+		});
+
+		props.expose({
+			setSearchQuery: hook.setSearchQuery,
+			goToNextMatch: hook.goToNextMatch,
+			goToPrevMatch: hook.goToPrevMatch,
+			getTotalMatches: () => hook.totalMatches,
+			getCurrentMatchIndex: () => hook.currentMatchIndex,
+			highlightCodeFence: () => setHighlighted(true),
+			dispatchHighlightEvent: () => {
+				fenceWrapperRef.current?.dispatchEvent(
+					new CustomEvent(SHIKI_HIGHLIGHTED_EVENT, { bubbles: true })
+				);
+			},
+			getScrollToSpy: () => scrollToSpyRef.current,
+		});
+
+		return (
+			<div>
+				<div ref={contentRef} style={{ height: 200, overflow: 'auto' }}>
+					<div ref={containerRef}>
+						<p>Before const answer</p>
+						<div ref={fenceWrapperRef} className="relative" data-source-line="2">
+							<div translate="no">
+								<code className="language-typescript">
+									{highlighted ? (
+										<>
+											<span style={{ color: '#c678dd' }}>const</span>
+											<span style={{ color: '#e5c07b' }}> answer</span>
+											<span style={{ color: '#abb2bf' }}> = </span>
+											<span style={{ color: '#d19a66' }}>42</span>
+											<span style={{ color: '#abb2bf' }}>;</span>
+											{'\n'}
+											<span style={{ color: '#c678dd' }}>const</span>
+											<span style={{ color: '#e5c07b' }}> other</span>
+											<span style={{ color: '#abb2bf' }}> = 1;</span>
+										</>
+									) : (
+										'const answer = 42;\nconst other = 1;'
+									)}
+								</code>
+							</div>
+						</div>
+						<p>After const answer</p>
+					</div>
+				</div>
+				<div ref={codeRef} />
+			</div>
+		);
+	}
+
+	function renderMarkdownShikiHost(adapter?: FilePreviewSearchAdapter) {
+		const ref: { current: MarkdownCodeHandle | undefined } = { current: undefined };
+		const utils = render(
+			<MarkdownShikiHost
+				adapter={adapter}
+				expose={(h) => {
+					ref.current = h;
+				}}
+			/>
+		);
+		if (!ref.current) throw new Error('MarkdownShikiHost failed to expose handle');
+		const handle: MarkdownCodeHandle = {
+			setSearchQuery: (q) => ref.current!.setSearchQuery(q),
+			goToNextMatch: () => ref.current!.goToNextMatch(),
+			goToPrevMatch: () => ref.current!.goToPrevMatch(),
+			getTotalMatches: () => ref.current!.getTotalMatches(),
+			getCurrentMatchIndex: () => ref.current!.getCurrentMatchIndex(),
+			highlightCodeFence: () => ref.current!.highlightCodeFence(),
+			dispatchHighlightEvent: () => ref.current!.dispatchHighlightEvent(),
+			getScrollToSpy: () => ref.current!.getScrollToSpy(),
+		};
+		return { ...utils, handle };
+	}
+
+	it('rebuilds connected ranges across Shiki token spans and preserves currentMatchIndex on SHIKI_HIGHLIGHTED_EVENT', async () => {
+		const { handle } = renderMarkdownShikiHost();
+
+		await act(async () => {
+			handle.setSearchQuery('const answer');
+		});
+		expect(handle.getTotalMatches()).toBe(3);
+		expect(handle.getCurrentMatchIndex()).toBe(0);
+
+		// Navigate to match index 1 (inside the unhighlighted plain-text code fence).
+		await act(async () => {
+			handle.goToNextMatch();
+		});
+		expect(handle.getCurrentMatchIndex()).toBe(1);
+		const staleCurrentRange = fakeHighlightStore.get('search-current')?.ranges[0];
+		const staleStartNode = staleCurrentRange?.startContainer;
+		expect(staleCurrentRange?.toString()).toBe('const answer');
+		expect(staleStartNode?.isConnected).toBe(true);
+
+		handle.getScrollToSpy().mockClear();
+
+		// Commit Shiki token spans and dispatch the bubbling event.
+		await act(async () => {
+			handle.highlightCodeFence();
+		});
+
+		// The old text node was detached and the browser collapsed the stale Range
+		// when React replaced the plain text node with Shiki token spans.
+		expect(staleStartNode?.isConnected).toBe(false);
+		expect(staleCurrentRange?.collapsed).toBe(true);
+
+		// Count and selected match index must be preserved without yanking scroll.
+		expect(handle.getTotalMatches()).toBe(3);
+		expect(handle.getCurrentMatchIndex()).toBe(1);
+		expect(handle.getScrollToSpy()).not.toHaveBeenCalled();
+
+		// Both CSS Highlights must point to fresh, connected DOM Ranges, and
+		// match #1 must span the two Shiki token <span> nodes (`const` + ` answer`).
+		const freshAll = fakeHighlightStore.get('search-results')?.ranges ?? [];
+		const freshCurrent = fakeHighlightStore.get('search-current')?.ranges[0];
+		expect(freshAll).toHaveLength(3);
+		expect(freshAll.every((r) => r.startContainer.isConnected && r.endContainer.isConnected)).toBe(
+			true
+		);
+		expect(freshCurrent).toBe(freshAll[1]);
+		expect(freshCurrent).not.toBe(staleCurrentRange);
+		expect(freshCurrent?.collapsed).toBe(false);
+		expect(freshCurrent?.startContainer).not.toBe(freshCurrent?.endContainer);
+		expect(freshCurrent?.toString()).toBe('const answer');
+	});
+
+	it('removes the SHIKI_HIGHLIGHTED_EVENT listener when search is cleared', async () => {
+		const { handle } = renderMarkdownShikiHost();
+
+		await act(async () => {
+			handle.setSearchQuery('const answer');
+		});
+		expect(fakeHighlightStore.has('search-results')).toBe(true);
+
+		await act(async () => {
+			handle.setSearchQuery('');
+		});
+		expect(fakeHighlightStore.has('search-results')).toBe(false);
+		expect(fakeHighlightStore.has('search-current')).toBe(false);
+
+		fakeHighlightsApi.set.mockClear();
+
+		// Dispatching after search is inactive must be a no-op.
+		await act(async () => {
+			handle.dispatchHighlightEvent();
+		});
+		expect(fakeHighlightsApi.set).not.toHaveBeenCalled();
+		expect(fakeHighlightStore.has('search-results')).toBe(false);
+	});
+
+	it('refreshes visible ranges for adapter-driven tiers without re-calling findHits or scrollToMatch', async () => {
+		const hits: SearchHit[] = [
+			{ sourceOffset: 0, length: 12, blockIndex: 0, offsetWithinBlock: 7 },
+			{ sourceOffset: 26, length: 12, blockIndex: 1, offsetWithinBlock: 0 },
+			{ sourceOffset: 56, length: 12, blockIndex: 2, offsetWithinBlock: 6 },
+		];
+		const findHits = vi.fn(() => hits);
+		const adapter = makeAdapter([], findHits);
+		const { handle } = renderMarkdownShikiHost(adapter);
+
+		await act(async () => {
+			handle.setSearchQuery('const answer');
+		});
+		expect(findHits).toHaveBeenCalledTimes(1);
+		expect(adapter.scrollToMatch).toHaveBeenCalledTimes(1);
+
+		// Commit Shiki token spans while adapter search is active.
+		await act(async () => {
+			handle.highlightCodeFence();
+		});
+
+		expect(findHits).toHaveBeenCalledTimes(1);
+		expect(adapter.scrollToMatch).toHaveBeenCalledTimes(1);
+		const freshAll = fakeHighlightStore.get('search-results')?.ranges ?? [];
+		expect(freshAll).toHaveLength(3);
+		expect(freshAll[1]?.toString()).toBe('const answer');
+		expect(freshAll[1]?.startContainer.isConnected).toBe(true);
 	});
 });

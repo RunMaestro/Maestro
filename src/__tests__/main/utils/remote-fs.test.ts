@@ -33,7 +33,6 @@ import {
 	extractTarStreamSafely,
 	downloadDirTarRemote,
 	uploadDirTarRemote,
-	killChildQuietly,
 	TarSecurityError,
 	TarBudgetError,
 	TarManifestMismatchError,
@@ -53,6 +52,7 @@ import type { ExecResult } from '../../../main/utils/execFile';
 import { execFileNoThrow } from '../../../main/utils/execFile';
 import { resolveSshPath } from '../../../main/utils/cliDetection';
 import { walkDirectorySize } from '../../../main/utils/directory-size-walk';
+import * as termination from '../../../shared/maestro-lib/control/termination';
 
 // All transports are injected; even SSH discovery must stay off the real host.
 vi.mock('../../../main/utils/cliDetection', () => ({
@@ -4194,8 +4194,9 @@ describe('streaming tar folder transfers', () => {
 			expect(res.error).toContain('missing.txt');
 		});
 
-		it('escalates from SIGTERM to SIGKILL when a timed-out child ignores SIGTERM (even after child.killed becomes true)', async () => {
+		it('delegates timed-out tar child termination to stopProcess and escalates from SIGTERM to SIGKILL when the child ignores SIGTERM', async () => {
 			vi.useFakeTimers();
+			const stopSpy = vi.spyOn(termination, 'stopProcess');
 			try {
 				const signals: string[] = [];
 				const child = new EventEmitter() as unknown as ChildProcess;
@@ -4240,12 +4241,16 @@ describe('streaming tar folder transfers', () => {
 					}
 				);
 
-				// Advance past transfer timeout -> SIGTERM sent, child ignores it.
+				// Advance past transfer timeout -> stopProcess sends SIGTERM, child ignores it.
 				await vi.advanceTimersByTimeAsync(60);
+				expect(stopSpy).toHaveBeenCalledWith(
+					{ child },
+					{ from: 'terminate', graceMs: 1000, label: 'remote-fs-tar' }
+				);
 				expect(signals).toEqual(['SIGTERM']);
 				expect((child as any).killed).toBe(true);
 
-				// Advance past 1000ms SIGKILL escalation -> SIGKILL must fire!
+				// Advance past 1000ms grace period -> stopProcess escalates to SIGKILL.
 				await vi.advanceTimersByTimeAsync(1050);
 				const res = await promise;
 				expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
@@ -4253,15 +4258,21 @@ describe('streaming tar folder transfers', () => {
 				expect(res.fallback).toBe(true);
 				expect(res.error).toContain('timed out');
 			} finally {
+				stopSpy.mockRestore();
 				vi.useRealTimers();
 			}
 		});
 
-		it('does not escalate to SIGKILL when the child exits cleanly after SIGTERM', async () => {
+		it('does not escalate to SIGKILL when a timed-out tar child exits cleanly after SIGTERM', async () => {
 			vi.useFakeTimers();
+			const stopSpy = vi.spyOn(termination, 'stopProcess');
 			try {
 				const signals: string[] = [];
 				const child = new EventEmitter() as unknown as ChildProcess;
+				const stdout = new PassThrough();
+				const stderr = new PassThrough();
+				(child as any).stdout = stdout;
+				(child as any).stderr = stderr;
 				(child as any).exitCode = null;
 				(child as any).signalCode = null;
 				(child as any).killed = false;
@@ -4271,6 +4282,8 @@ describe('streaming tar folder transfers', () => {
 					if (sig === 'SIGTERM') {
 						setTimeout(() => {
 							(child as any).exitCode = 143;
+							stdout.end();
+							stderr.end();
 							child.emit('exit', 143, null);
 							child.emit('close', 143, null);
 						}, 100);
@@ -4278,10 +4291,38 @@ describe('streaming tar folder transfers', () => {
 					return true;
 				});
 
-				killChildQuietly(child);
+				const mockSpawn = vi.fn(() => child) as unknown as TarTransferDeps['spawn'];
+				const promise = downloadDirTarRemote(
+					'/srv/slow-exit',
+					tempDir,
+					sshConfig,
+					{
+						maxFiles: 100,
+						maxDepth: 16,
+						maxFileBytes: 1024,
+						maxTotalBytes: 4096,
+						timeoutMs: 50,
+					},
+					{
+						spawn: mockSpawn,
+						resolveSshPath: async () => 'ssh',
+						buildSshArgs: () => ['-T', 'alice@dev.example.com'],
+						resolveControlPath: async () => undefined,
+					}
+				);
+
 				await vi.advanceTimersByTimeAsync(1500);
+				const res = await promise;
+				expect(stopSpy).toHaveBeenCalledWith(
+					{ child },
+					{ from: 'terminate', graceMs: 1000, label: 'remote-fs-tar' }
+				);
 				expect(signals).toEqual(['SIGTERM']);
+				expect(res.success).toBe(false);
+				expect(res.fallback).toBe(true);
+				expect(res.error).toContain('timed out');
 			} finally {
+				stopSpy.mockRestore();
 				vi.useRealTimers();
 			}
 		});

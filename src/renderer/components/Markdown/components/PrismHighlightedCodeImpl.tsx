@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
 	highlightCodeToTokenLines,
 	readCachedTokenLines,
@@ -8,6 +8,14 @@ import {
 import { SyntaxHighlightBoundary } from '../../SyntaxHighlightBoundary';
 import { CodeCopyButton } from '../../CodeFence/CodeCopyButton';
 import type { PrismHighlightedCodeProps } from './PrismCodeBlock';
+
+/**
+ * Bubbling DOM event dispatched after Shiki commits syntax-highlighted tokens
+ * (or swaps the committed token tree on code/language/theme changes). Allows
+ * ancestor search hooks (e.g. `useFilePreviewSearch`) to rebuild invalidated
+ * text Ranges without polling or mutating React-owned DOM.
+ */
+export const SHIKI_HIGHLIGHTED_EVENT = 'maestro:shiki-highlighted';
 
 interface HighlightState {
 	code: string;
@@ -74,6 +82,14 @@ export function PrismHighlightedCodeImpl({
 		};
 	}, [code, language, theme.mode]);
 
+	const containerRef = useRef<HTMLDivElement>(null);
+	const prevCommitRef = useRef<{
+		activeTokens: ShikiTokenLines | null;
+		code: string;
+		language: string;
+		themeMode: PrismHighlightedCodeProps['theme']['mode'];
+	} | null>(null);
+
 	const activeTokens =
 		highlighted &&
 		highlighted.code === code &&
@@ -82,9 +98,26 @@ export function PrismHighlightedCodeImpl({
 			? highlighted.lines
 			: null;
 
+	useLayoutEffect(() => {
+		const prev = prevCommitRef.current;
+		const changedAfterMount =
+			prev !== null &&
+			(prev.activeTokens !== activeTokens ||
+				prev.code !== code ||
+				prev.language !== language ||
+				prev.themeMode !== theme.mode);
+		prevCommitRef.current = { activeTokens, code, language, themeMode: theme.mode };
+		if (activeTokens !== null || changedAfterMount) {
+			containerRef.current?.dispatchEvent(
+				new CustomEvent(SHIKI_HIGHLIGHTED_EVENT, { bubbles: true })
+			);
+		}
+	}, [activeTokens, code, language, theme.mode]);
+
 	return React.createElement(
 		'div',
 		{
+			ref: containerRef,
 			className: 'relative',
 			style: { margin: codeBlockStyle?.margin ?? '0.5em 0' },
 			...(sourceLine !== undefined ? { 'data-source-line': sourceLine } : null),

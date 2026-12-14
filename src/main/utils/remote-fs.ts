@@ -31,6 +31,7 @@ import {
 } from '../../shared/sshControlPool';
 import { noteSshExit } from '../ssh-reachability';
 import { ConcurrencyLimiter } from './concurrency';
+import { stopProcess } from '../../shared/maestro-lib/control/termination';
 
 /**
  * File or directory entry returned from readDir operations.
@@ -3589,80 +3590,17 @@ export async function extractTarStreamSafely(
 	return { fileCount, totalBytes, extractedFiles: Array.from(seenFiles) };
 }
 
-const SIGKILL_ESCALATION_DELAY_MS = 1000;
+const TAR_STOP_GRACE_MS = 1000;
 
-function trackChildExit(child: ChildProcess | null | undefined): () => boolean {
-	let exited = !child || child.exitCode != null || child.signalCode != null;
-	if (!child || exited) return () => true;
-	const markExited = () => {
-		exited = true;
-	};
-	child.once('exit', markExited);
-	child.once('close', markExited);
-	child.once('error', markExited);
-	return () => exited || child.exitCode != null || child.signalCode != null;
-}
-
-/**
- * Terminate a spawned child process with `SIGTERM` and escalate to `SIGKILL`
- * if it has not actually exited within `escalationDelayMs`.
- *
- * Tracks exit via `'exit'` / `'close'` / `'error'` events rather than testing
- * `child.killed` (which Node flips to `true` as soon as `SIGTERM` is sent,
- * even when the child ignores `SIGTERM`).
- */
-export function killChildQuietly(
-	child: ChildProcess | null | undefined,
-	isExited?: () => boolean,
-	escalationDelayMs = SIGKILL_ESCALATION_DELAY_MS
-): void {
-	if (!child) return;
-	const checkExited = isExited ?? trackChildExit(child);
-	if (checkExited()) return;
-
-	let exited = false;
-	let escalationTimer: ReturnType<typeof setTimeout> | undefined;
-	const cleanup = () => {
-		child.off('exit', markExited);
-		child.off('close', markExited);
-		child.off('error', markExited);
-	};
-	const markExited = () => {
-		exited = true;
-		if (escalationTimer) {
-			clearTimeout(escalationTimer);
-			escalationTimer = undefined;
+function stopTarChild(child: ChildProcess): void {
+	stopProcess(
+		{ child },
+		{
+			from: 'terminate',
+			graceMs: TAR_STOP_GRACE_MS,
+			label: 'remote-fs-tar',
 		}
-		cleanup();
-	};
-	child.once('exit', markExited);
-	child.once('close', markExited);
-	child.once('error', markExited);
-
-	try {
-		child.kill('SIGTERM');
-	} catch {
-		cleanup();
-		return;
-	}
-
-	if (exited || checkExited()) {
-		cleanup();
-		return;
-	}
-
-	escalationTimer = setTimeout(() => {
-		escalationTimer = undefined;
-		cleanup();
-		if (!exited && !checkExited()) {
-			try {
-				child.kill('SIGKILL');
-			} catch {
-				// Process already exited.
-			}
-		}
-	}, escalationDelayMs);
-	escalationTimer.unref();
+	);
 }
 
 /**
@@ -3701,7 +3639,6 @@ export async function downloadDirTarRemote(
 		const child = deps.spawn(sshPath, sshArgs, {
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
-		const isChildExited = trackChildExit(child);
 
 		let stderr = '';
 		let spawnError: Error | null = null;
@@ -3725,7 +3662,9 @@ export async function downloadDirTarRemote(
 		const timeoutMs = options.timeoutMs ?? DEFAULT_TAR_TRANSFER_TIMEOUT_MS;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			killChildQuietly(child, isChildExited);
+			if (!spawnError) {
+				stopTarChild(child);
+			}
 		}, timeoutMs);
 		timer.unref();
 
@@ -3745,7 +3684,9 @@ export async function downloadDirTarRemote(
 			);
 		} catch (err) {
 			extractError = err;
-			killChildQuietly(child, isChildExited);
+			if (!spawnError) {
+				stopTarChild(child);
+			}
 		}
 
 		const exitCode = await exitPromise;
@@ -3860,8 +3801,6 @@ export async function uploadDirTarRemote(
 		const sshProc = deps.spawn(sshPath, sshArgs, {
 			stdio: ['pipe', 'ignore', 'pipe'],
 		});
-		const isTarExited = trackChildExit(tarProc);
-		const isSshExited = trackChildExit(sshProc);
 
 		let tarStderr = '';
 		let sshStderr = '';
@@ -3880,10 +3819,14 @@ export async function uploadDirTarRemote(
 
 		// Ignore EPIPE when the remote ssh exits early (e.g., exit 127 when remote lacks tar).
 		sshProc.stdin?.on('error', () => {
-			killChildQuietly(tarProc, isTarExited);
+			if (!tarSpawnError) {
+				stopTarChild(tarProc);
+			}
 		});
 		tarProc.stdout?.on('error', () => {
-			killChildQuietly(sshProc, isSshExited);
+			if (!sshSpawnError) {
+				stopTarChild(sshProc);
+			}
 		});
 
 		if (tarProc.stdout && sshProc.stdin) {
@@ -3894,7 +3837,9 @@ export async function uploadDirTarRemote(
 			tarProc.on('error', (err) => {
 				tarSpawnError = err;
 				sshProc.stdin?.end();
-				killChildQuietly(sshProc, isSshExited);
+				if (!sshSpawnError) {
+					stopTarChild(sshProc);
+				}
 				resolve(null);
 			});
 			tarProc.on('close', (code) => {
@@ -3908,12 +3853,14 @@ export async function uploadDirTarRemote(
 		const sshExitPromise = new Promise<number | null>((resolve) => {
 			sshProc.on('error', (err) => {
 				sshSpawnError = err;
-				killChildQuietly(tarProc, isTarExited);
+				if (!tarSpawnError) {
+					stopTarChild(tarProc);
+				}
 				resolve(null);
 			});
 			sshProc.on('close', (code) => {
-				if (code !== 0) {
-					killChildQuietly(tarProc, isTarExited);
+				if (code !== 0 && !tarSpawnError) {
+					stopTarChild(tarProc);
 				}
 				resolve(code);
 			});
@@ -3921,8 +3868,12 @@ export async function uploadDirTarRemote(
 
 		const timer = setTimeout(() => {
 			timedOut = true;
-			killChildQuietly(tarProc, isTarExited);
-			killChildQuietly(sshProc, isSshExited);
+			if (!tarSpawnError) {
+				stopTarChild(tarProc);
+			}
+			if (!sshSpawnError) {
+				stopTarChild(sshProc);
+			}
 		}, timeoutMs);
 		timer.unref();
 

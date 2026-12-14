@@ -212,6 +212,8 @@ describe('filesystem handlers', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		ipc.clear();
+		vi.mocked(downloadDirTarRemote).mockResolvedValue({ success: false, fallback: true });
+		vi.mocked(uploadDirTarRemote).mockResolvedValue({ success: false, fallback: true });
 		registerFilesystemHandlers();
 	});
 
@@ -845,7 +847,7 @@ describe('filesystem handlers', () => {
 				success: true,
 				data: { directories: ['lib'], files: ['a.ts', 'lib/b.ts'], truncated: false },
 			});
-			vi.mocked(downloadDirTarRemote).mockResolvedValue({
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
 				success: true,
 				fileCount: 2,
 				extractedFiles: ['a.ts', 'lib/b.ts'],
@@ -945,7 +947,7 @@ describe('filesystem handlers', () => {
 				success: true,
 				data: { directories: [], files: ['a.ts'], truncated: false },
 			});
-			vi.mocked(downloadDirTarRemote).mockResolvedValue({
+			vi.mocked(downloadDirTarRemote).mockResolvedValueOnce({
 				success: false,
 				fallback: false,
 				error: 'Refusing unsafe link entry in remote archive',
@@ -1968,7 +1970,7 @@ describe('filesystem handlers', () => {
 			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
 			vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as any);
 			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
-			vi.mocked(uploadDirTarRemote).mockResolvedValue({ success: true });
+			vi.mocked(uploadDirTarRemote).mockResolvedValueOnce({ success: true });
 
 			const handler = registeredHandlers.get('fs:copyPath')!;
 			const result = await handler({}, '/external/folder', '/remote/project/folder', {
@@ -1990,7 +1992,7 @@ describe('filesystem handlers', () => {
 			vi.mocked(getSshRemoteById).mockReturnValue(mockSshConfig as any);
 			vi.mocked(fs.stat).mockResolvedValue({ isDirectory: () => true } as any);
 			vi.mocked(existsRemote).mockResolvedValue({ success: true, data: false });
-			vi.mocked(uploadDirTarRemote).mockResolvedValue({
+			vi.mocked(uploadDirTarRemote).mockResolvedValueOnce({
 				success: false,
 				fallback: true,
 				error: 'tar unavailable',

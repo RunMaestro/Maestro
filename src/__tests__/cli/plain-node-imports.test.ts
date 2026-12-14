@@ -36,9 +36,9 @@ describe('maestro-cli under plain Node', () => {
 	it('keeps the CLI entry static graph lightweight (lazy-loads command runtime)', () => {
 		const rel = [...entryGraph.keys()].map((f) => path.relative(SRC, f).split(path.sep).join('/'));
 		expect(rel).not.toContain('cli/services/agent-spawner.ts');
-		expect(rel).not.toContain('cli/services/storage.ts');
+		expect(rel).not.toContain('cli/services/data-dir-option.ts');
 		expect(rel).not.toContain('main/utils/logger.ts');
-		expect(entryGraph.size).toBeLessThan(35);
+		expect(entryGraph.size).toBeLessThan(55);
 	});
 
 	it('walks a real command runtime graph (guards against a walker that silently finds nothing)', () => {

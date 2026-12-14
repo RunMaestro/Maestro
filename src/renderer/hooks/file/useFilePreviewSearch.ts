@@ -18,6 +18,12 @@ import { domScrollToLine } from '../../components/FilePreview/lineSync';
 /** Maximum search query length to prevent expensive regex operations */
 const MAX_SEARCH_QUERY_LENGTH = 200;
 
+/**
+ * Matches `SHIKI_HIGHLIGHTED_EVENT` dispatched by `PrismHighlightedCodeImpl`
+ * (kept local so importing this hook never eagerly pulls the lazy Shiki chunk).
+ */
+export const SHIKI_HIGHLIGHTED_EVENT = 'maestro:shiki-highlighted';
+
 // Re-export so existing consumers that import the adapter type from this hook
 // keep working. New code should import from
 // `components/FilePreview/search/types` directly.
@@ -53,13 +59,29 @@ function isInsideExcludedContainer(node: Node): boolean {
 	return false;
 }
 
-// `pattern` is a ready-to-compile regex source (literal queries are pre-escaped
-// by the caller, regex-mode queries are passed through verbatim and validated
-// before reaching here).
-function walkContainerForRanges(container: HTMLElement, pattern: string): Range[] {
-	if (!pattern) return [];
-	const ranges: Range[] = [];
-	const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+function findEnclosingCodeElement(node: Node, root: HTMLElement): HTMLElement | null {
+	let el = node.parentElement;
+	let codeEl: HTMLElement | null = null;
+	while (el) {
+		if (el.tagName === 'CODE') {
+			codeEl = el;
+		}
+		if (el === root) break;
+		el = el.parentElement;
+	}
+	return codeEl;
+}
+
+/**
+ * Collect all non-excluded text nodes under `root`, join their contents, and
+ * map regex matches back to exact `(startNode, startOffset, endNode, endOffset)`
+ * `Range`s. Allows queries spanning multiple Shiki token `<span>`s to match
+ * identically before and after syntax highlighting commits.
+ */
+function collectJoinedRanges(root: HTMLElement, re: RegExp, ranges: Range[]): void {
+	const segments: Array<{ node: Text; start: number; end: number }> = [];
+	let fullText = '';
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
 		acceptNode(node) {
 			return isInsideExcludedContainer(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
 		},
@@ -68,7 +90,101 @@ function walkContainerForRanges(container: HTMLElement, pattern: string): Range[
 	while ((textNode = walker.nextNode())) {
 		const text = (textNode as Text).textContent || '';
 		if (!text) continue;
-		const re = new RegExp(pattern, 'gi');
+		const start = fullText.length;
+		fullText += text;
+		segments.push({ node: textNode as Text, start, end: fullText.length });
+	}
+	if (segments.length === 0) return;
+
+	if (segments.length === 1) {
+		const onlyNode = segments[0].node;
+		re.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = re.exec(fullText)) !== null) {
+			const range = document.createRange();
+			range.setStart(onlyNode, match.index);
+			range.setEnd(onlyNode, match.index + match[0].length);
+			ranges.push(range);
+			if (match.index === re.lastIndex) re.lastIndex++;
+		}
+		return;
+	}
+
+	re.lastIndex = 0;
+	let segIdx = 0;
+	let match: RegExpExecArray | null;
+	while ((match = re.exec(fullText)) !== null) {
+		const matchStart = match.index;
+		const matchEnd = matchStart + match[0].length;
+		while (segIdx < segments.length - 1 && segments[segIdx].end <= matchStart) {
+			segIdx++;
+		}
+		const startSeg = segments[segIdx];
+		const startOffset = Math.min(matchStart - startSeg.start, startSeg.end - startSeg.start);
+		let endIdx = segIdx;
+		if (matchEnd > matchStart) {
+			while (endIdx < segments.length - 1 && segments[endIdx].end < matchEnd) {
+				endIdx++;
+			}
+		}
+		const endSeg = segments[endIdx];
+		const endOffset =
+			matchEnd === matchStart
+				? startOffset
+				: Math.min(matchEnd - endSeg.start, endSeg.end - endSeg.start);
+		const range = document.createRange();
+		range.setStart(startSeg.node, startOffset);
+		range.setEnd(endSeg.node, endOffset);
+		ranges.push(range);
+		segIdx = endIdx;
+		if (match.index === re.lastIndex) re.lastIndex++;
+	}
+}
+
+function collectCodeElementRanges(codeEl: HTMLElement, re: RegExp, ranges: Range[]): void {
+	let hasLineRows = false;
+	for (let child = codeEl.firstElementChild; child; child = child.nextElementSibling) {
+		if (child.hasAttribute('data-source-line')) {
+			hasLineRows = true;
+			break;
+		}
+	}
+	if (hasLineRows) {
+		for (let child = codeEl.firstElementChild; child; child = child.nextElementSibling) {
+			if (child.hasAttribute('data-source-line')) {
+				collectJoinedRanges(child as HTMLElement, re, ranges);
+			}
+		}
+	} else {
+		collectJoinedRanges(codeEl, re, ranges);
+	}
+}
+
+// `pattern` is a ready-to-compile regex source (literal queries are pre-escaped
+// by the caller, regex-mode queries are passed through verbatim and validated
+// before reaching here).
+function walkContainerForRanges(container: HTMLElement, pattern: string): Range[] {
+	if (!pattern) return [];
+	const ranges: Range[] = [];
+	const re = new RegExp(pattern, 'gi');
+	const processedCodeEls = new Set<HTMLElement>();
+	const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+		acceptNode(node) {
+			return isInsideExcludedContainer(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+		},
+	});
+	let textNode: Node | null;
+	while ((textNode = walker.nextNode())) {
+		const codeEl = findEnclosingCodeElement(textNode, container);
+		if (codeEl) {
+			if (processedCodeEls.has(codeEl)) continue;
+			processedCodeEls.add(codeEl);
+			collectCodeElementRanges(codeEl, re, ranges);
+			continue;
+		}
+		const text = (textNode as Text).textContent || '';
+		if (!text) continue;
+		re.lastIndex = 0;
 		let match: RegExpExecArray | null;
 		while ((match = re.exec(text)) !== null) {
 			const range = document.createRange();
@@ -97,50 +213,9 @@ function walkCodeContainerForRanges(container: HTMLElement, pattern: string): Ra
 		return walkContainerForRanges(container, pattern);
 	}
 	const ranges: Range[] = [];
+	const re = new RegExp(pattern, 'gi');
 	for (const lineEl of lineNodes) {
-		const segments: Array<{ node: Text; start: number; end: number }> = [];
-		let lineText = '';
-		const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT, {
-			acceptNode(node) {
-				return isInsideExcludedContainer(node)
-					? NodeFilter.FILTER_REJECT
-					: NodeFilter.FILTER_ACCEPT;
-			},
-		});
-		let textNode: Node | null;
-		while ((textNode = walker.nextNode())) {
-			const text = (textNode as Text).textContent || '';
-			if (!text) continue;
-			const start = lineText.length;
-			lineText += text;
-			segments.push({ node: textNode as Text, start, end: lineText.length });
-		}
-		if (segments.length === 0) continue;
-
-		const re = new RegExp(pattern, 'gi');
-		let match: RegExpExecArray | null;
-		while ((match = re.exec(lineText)) !== null) {
-			const matchStart = match.index;
-			const matchEnd = matchStart + match[0].length;
-			const startSeg =
-				segments.find((s) => s.start <= matchStart && matchStart < s.end) ??
-				segments[segments.length - 1];
-			const startOffset = Math.min(matchStart - startSeg.start, startSeg.end - startSeg.start);
-			const endSeg =
-				matchEnd === matchStart
-					? startSeg
-					: (segments.find((s) => s.start < matchEnd && matchEnd <= s.end) ??
-						segments[segments.length - 1]);
-			const endOffset =
-				matchEnd === matchStart
-					? startOffset
-					: Math.min(matchEnd - endSeg.start, endSeg.end - endSeg.start);
-			const range = document.createRange();
-			range.setStart(startSeg.node, startOffset);
-			range.setEnd(endSeg.node, endOffset);
-			ranges.push(range);
-			if (match.index === re.lastIndex) re.lastIndex++;
-		}
+		collectJoinedRanges(lineEl, re, ranges);
 	}
 	return ranges;
 }
@@ -506,6 +581,11 @@ export function useFilePreviewSearch({
 
 	const hitsRef = useRef<SearchHit[] | null>(null);
 	const rangesRef = useRef<Range[]>([]);
+	const currentMatchIndexRef = useRef<number>(currentMatchIndex);
+	currentMatchIndexRef.current = currentMatchIndex;
+	const totalMatchesRef = useRef<number>(totalMatches);
+	totalMatchesRef.current = totalMatches;
+	const skipNextScrollRef = useRef<boolean>(false);
 
 	useEffect(() => {
 		const adapterActive = Boolean(searchAdapter);
@@ -521,6 +601,9 @@ export function useFilePreviewSearch({
 			if (isTextLike && !markdownEditMode) {
 				setTotalMatches(0);
 				setCurrentMatchIndex(-1);
+				currentMatchIndexRef.current = -1;
+				totalMatchesRef.current = 0;
+				skipNextScrollRef.current = false;
 				hitsRef.current = null;
 				rangesRef.current = [];
 				codeRangesRef.current = [];
@@ -545,16 +628,65 @@ export function useFilePreviewSearch({
 		rangesRef.current = ranges;
 
 		const totalCount = adapterHits ? adapterHits.length : ranges.length;
+		const initialIndex = totalCount > 0 ? 0 : -1;
+		totalMatchesRef.current = totalCount;
+		currentMatchIndexRef.current = initialIndex;
+		skipNextScrollRef.current = false;
 		setTotalMatches(totalCount);
 		// New count → always reset to first match (or -1 when empty). This is
 		// what the navigate effect will scroll to on its next run.
-		setCurrentMatchIndex(totalCount > 0 ? 0 : -1);
+		setCurrentMatchIndex(initialIndex);
 
 		// Paint the all-matches highlight immediately. The current-match
 		// highlight is owned by the navigate effect.
 		applyAllHighlight(ranges);
 
+		// Rebuild invalidated DOM Ranges when Shiki finishes highlighting a
+		// fenced code block inside this container while search is active.
+		const handleShikiHighlighted = () => {
+			const currentContainer = markdownContainerRef.current;
+			if (!currentContainer) return;
+			const freshRanges = walkContainerForRanges(currentContainer, searchPattern);
+			rangesRef.current = freshRanges;
+			applyAllHighlight(freshRanges);
+
+			if (hitsRef.current) {
+				// Adapter-driven tier (Fast/Giant): adapter owns totalMatches and
+				// currentMatchIndex; repaint visible ranges without calling findHits
+				// or scrolling.
+				applyCurrentHighlight(freshRanges[0] ?? null);
+				return;
+			}
+
+			const prevIdx = currentMatchIndexRef.current;
+			const prevTotal = totalMatchesRef.current;
+			const clampedIdx =
+				freshRanges.length === 0
+					? -1
+					: prevIdx >= 0
+						? Math.min(prevIdx, freshRanges.length - 1)
+						: 0;
+			currentMatchIndexRef.current = clampedIdx;
+			totalMatchesRef.current = freshRanges.length;
+			applyCurrentHighlight(clampedIdx >= 0 ? (freshRanges[clampedIdx] ?? null) : null);
+
+			const countChanged = freshRanges.length !== prevTotal;
+			const indexChanged = clampedIdx !== prevIdx;
+			if (countChanged || indexChanged) {
+				// Preserve the user's current viewport when a background Shiki
+				// highlight commits instead of yanking scroll.
+				if (prevIdx >= 0) {
+					skipNextScrollRef.current = true;
+				}
+				if (countChanged) setTotalMatches(freshRanges.length);
+				if (indexChanged) setCurrentMatchIndex(clampedIdx);
+			}
+		};
+
+		container.addEventListener(SHIKI_HIGHLIGHTED_EVENT, handleShikiHighlighted);
+
 		return () => {
+			container.removeEventListener(SHIKI_HIGHLIGHTED_EVENT, handleShikiHighlighted);
 			clearTextHighlights();
 		};
 	}, [
@@ -622,6 +754,9 @@ export function useFilePreviewSearch({
 			return () => cancelAnimationFrame(raf);
 		}
 
+		const skipScroll = skipNextScrollRef.current;
+		skipNextScrollRef.current = false;
+
 		// Rich tier: ranges array has every DOM match (no virtualization). Swap
 		// the current-highlight to ranges[currentMatchIndex] and scroll.
 		const ranges = rangesRef.current;
@@ -629,7 +764,7 @@ export function useFilePreviewSearch({
 		applyCurrentHighlight(targetRange);
 		// jsdom's Range lacks getBoundingClientRect - guard the scroll path so
 		// tests don't crash. Real browsers always have it.
-		if (targetRange && typeof targetRange.getBoundingClientRect === 'function') {
+		if (!skipScroll && targetRange && typeof targetRange.getBoundingClientRect === 'function') {
 			const rect = targetRange.getBoundingClientRect();
 			const scrollParent = contentRef.current;
 			if (scrollParent && rect) {
@@ -640,7 +775,7 @@ export function useFilePreviewSearch({
 					matchOffsetInScrollContainer - scrollParent.clientHeight / 2 + rect.height / 2;
 				scrollParent.scrollTo({ top: Math.max(0, scrollTop), behavior: 'smooth' });
 			}
-		} else if (!hasHighlightApi() && ranges.length === 0) {
+		} else if (!skipScroll && !hasHighlightApi() && ranges.length === 0) {
 			// Old-browser fallback path (count from raw string, no DOM ranges):
 			// walk the DOM for the Nth match and scroll its parent into view.
 			const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
@@ -816,6 +951,8 @@ export function useFilePreviewSearch({
 
 		// Move to next match (wrap around)
 		const nextIndex = (currentMatchIndex + 1) % totalMatches;
+		skipNextScrollRef.current = false;
+		currentMatchIndexRef.current = nextIndex;
 		codeCurrentMatchIndexRef.current = nextIndex;
 		setCurrentMatchIndex(nextIndex);
 
@@ -838,6 +975,8 @@ export function useFilePreviewSearch({
 		// Move to previous match (wrap around); treat -1 as "before first" → go to last
 		const base = currentMatchIndex < 0 ? totalMatches : currentMatchIndex;
 		const prevIndex = (base - 1 + totalMatches) % totalMatches;
+		skipNextScrollRef.current = false;
+		currentMatchIndexRef.current = prevIndex;
 		codeCurrentMatchIndexRef.current = prevIndex;
 		setCurrentMatchIndex(prevIndex);
 
@@ -852,8 +991,11 @@ export function useFilePreviewSearch({
 	}, [totalMatches, currentMatchIndex, contentRef]);
 
 	const setMatchCount = useCallback((count: number) => {
+		const initialIndex = count > 0 ? 0 : -1;
+		totalMatchesRef.current = count;
+		currentMatchIndexRef.current = initialIndex;
 		setTotalMatches(count);
-		setCurrentMatchIndex(count > 0 ? 0 : -1);
+		setCurrentMatchIndex(initialIndex);
 	}, []);
 
 	// Replace uses the same CM-coordinate text and pattern as the decorations,

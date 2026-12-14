@@ -1,28 +1,35 @@
 // Lightweight helpers bundled into the `dist/cli/maestro-cli.js` entry chunk.
 //
 // Everything here has zero heavy runtime dependencies (no logger/Sentry, no SDKs,
-// no Cue engine, no storage service) so `--version`, `--help`, and `reference`
+// no Cue engine, no agent spawner) so `--version`, `--help`, and `reference`
 // execute without loading `maestro-cli-commands.cjs`.
 
-import * as fs from 'fs';
 import { readFile } from 'fs/promises';
-import * as path from 'path';
 import type { Command, Option } from 'commander';
 import { AGENT_IDS } from '../../shared/agentIds';
-import {
-	encoreDisabledMessage,
-	encoreFeatureCliName,
-	resolveEncoreFeatures,
-	type EncoreFeatureDefaults,
-} from '../../shared/encoreFeatureDefaults';
 import type { LiteControlAction } from '../../shared/lite-control';
-import { resolveSyncDir } from '../../shared/syncPath';
 import {
 	THROUGHPUT_GAUGE_SETTING_CONTROLS,
 	type ThroughputGaugeSettings,
 } from '../../shared/throughputGauge';
-import { resolveUserDataDir } from '../../shared/userDataDir';
+import {
+	allowWhileEncoreOff,
+	encoreCommand,
+	listedSubcommands,
+	readEncoreFlagsForHelp,
+	requireEncoreForOptions,
+	type EncoreFlag,
+} from '../utils/encore-gate';
 import { resolveCliPath } from '../utils/parse';
+
+export {
+	allowWhileEncoreOff,
+	encoreCommand,
+	listedSubcommands,
+	readEncoreFlagsForHelp,
+	requireEncoreForOptions,
+	type EncoreFlag,
+};
 
 export const CREATE_AGENT_TYPES: readonly string[] = AGENT_IDS.filter((id) => id !== 'terminal');
 
@@ -34,80 +41,6 @@ export function throughputGaugeFlagChoices(field: keyof ThroughputGaugeSettings)
 	return values.map((value) =>
 		field === 'windowMs' ? String((value as number) / 1000) : String(value)
 	);
-}
-
-export type EncoreFlag = keyof EncoreFeatureDefaults;
-
-const ungated = new WeakSet<Command>();
-
-function readEncoreFlagsStrict(): EncoreFeatureDefaults {
-	const settingsPath = path.join(resolveSyncDir(resolveUserDataDir()), 'maestro-settings.json');
-	let raw: string;
-	try {
-		raw = fs.readFileSync(settingsPath, 'utf-8');
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-			return resolveEncoreFeatures(undefined);
-		}
-		throw err;
-	}
-	const parsed = JSON.parse(raw) as Record<string, unknown>;
-	return resolveEncoreFeatures(parsed?.encoreFeatures);
-}
-
-export function readEncoreFlagsForHelp(): EncoreFeatureDefaults {
-	try {
-		return readEncoreFlagsStrict();
-	} catch {
-		return resolveEncoreFeatures(undefined);
-	}
-}
-
-function encoreDisabledCode(flag: EncoreFlag): string {
-	return `${encoreFeatureCliName(flag).replace(/-/g, '_').toUpperCase()}_DISABLED`;
-}
-
-function requireEncore(flag: EncoreFlag, json?: boolean): void {
-	if (readEncoreFlagsStrict()[flag]) return;
-	const message = encoreDisabledMessage(flag);
-	if (json) {
-		console.log(JSON.stringify({ success: false, error: message, code: encoreDisabledCode(flag) }));
-	} else {
-		console.error(message);
-	}
-	process.exit(1);
-}
-
-export function allowWhileEncoreOff(command: Command): Command {
-	ungated.add(command);
-	return command;
-}
-
-export function encoreCommand(
-	parent: Command,
-	nameAndArgs: string,
-	flag: EncoreFlag,
-	flags: EncoreFeatureDefaults
-): Command {
-	const command = parent.command(nameAndArgs, { hidden: !flags[flag] });
-	command.hook('preAction', (_hooked, action) => {
-		if (ungated.has(action)) return;
-		const options = action.opts();
-		if (typeof options.dataDir === 'string' && options.dataDir.trim() !== '') {
-			process.env.MAESTRO_USER_DATA = resolveCliPath(options.dataDir);
-		}
-		requireEncore(flag, options.json === true);
-	});
-	return command;
-}
-
-export function requireEncoreForOptions(
-	flag: EncoreFlag,
-	options: Record<string, unknown>,
-	owned: readonly string[]
-): void {
-	if (!owned.some((key) => options[key] !== undefined && options[key] !== false)) return;
-	requireEncore(flag, options.json === true);
 }
 
 /** Register the canonical inline policy flags on a Commander subcommand. */
@@ -167,15 +100,6 @@ interface CommandInfo {
 }
 
 type CommandArgument = { name(): string; required: boolean; variadic?: boolean };
-
-function isHiddenCommand(command: Command): boolean {
-	return (command as unknown as { _hidden?: boolean })._hidden === true;
-}
-
-function listedSubcommands(command: Command, includeHidden = false): Command[] {
-	const all = command.commands as Command[];
-	return includeHidden ? all : all.filter((sub) => !isHiddenCommand(sub));
-}
 
 function argSignature(cmd: Command): string {
 	const current = cmd as unknown as { registeredArguments?: CommandArgument[] };
