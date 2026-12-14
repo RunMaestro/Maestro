@@ -904,4 +904,65 @@ describe('transcript publish coalescing and zero-subscriber bypass', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('answers batched bootstrap transcript requests in one response IPC call and unsubscribes on unmount', async () => {
+		let batchHandler:
+			| ((request: { sessionIds: string[]; requestId: string; metadataOnly?: boolean }) => void)
+			| undefined;
+		const unsubscribeBatch = vi.fn();
+		const sendBatchResponse = vi.fn().mockResolvedValue(true);
+		const prevAgentSessions = window.maestro.agentSessions;
+		window.maestro.agentSessions = {
+			...window.maestro.agentSessions,
+			onTranscriptBatchRequest: (handler) => {
+				batchHandler = handler;
+				return unsubscribeBatch;
+			},
+			sendTranscriptBatchResponse: sendBatchResponse,
+		};
+		try {
+			const s1 = createMockSession({
+				id: 'batch-s1',
+				state: 'busy',
+				aiTabs: [createMockAITab({ id: 'tab-1', state: 'busy' })],
+			});
+			const s2 = createMockSession({
+				id: 'batch-s2',
+				state: 'waiting_input',
+				aiTabs: [createMockAITab({ id: 'tab-2', state: 'idle' })],
+			});
+			useSessionStore.setState({ sessions: [s1, s2] });
+			const { unmount } = renderHook(() => useSessionTranscriptSync(ready));
+			expect(batchHandler).toBeDefined();
+
+			await act(async () => {
+				batchHandler?.({
+					sessionIds: ['batch-s1', 'batch-s2'],
+					requestId: 'batch-req-1',
+					metadataOnly: true,
+				});
+			});
+
+			expect(sendBatchResponse).toHaveBeenCalledTimes(1);
+			const [requestId, patches] = sendBatchResponse.mock.calls[0] as [
+				string,
+				SessionTranscriptPatch<LogEntry>[],
+			];
+			expect(requestId).toBe('batch-req-1');
+			expect(patches).toHaveLength(2);
+			expect(
+				patches.map((p) => ({ id: p.sessionId, snapshot: p.snapshot, state: p.runtime?.state }))
+			).toEqual([
+				{ id: 'batch-s1', snapshot: true, state: 'busy' },
+				{ id: 'batch-s2', snapshot: true, state: 'waiting_input' },
+			]);
+			expect(patches[0].tabInventory).toEqual([expect.objectContaining({ id: 'tab-1' })]);
+			expect(patches[1].tabInventory).toEqual([expect.objectContaining({ id: 'tab-2' })]);
+
+			unmount();
+			expect(unsubscribeBatch).toHaveBeenCalledTimes(1);
+		} finally {
+			window.maestro.agentSessions = prevAgentSessions;
+		}
+	});
 });

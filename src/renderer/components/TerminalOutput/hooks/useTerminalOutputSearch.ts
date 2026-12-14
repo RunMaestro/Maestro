@@ -57,7 +57,7 @@ export function useTerminalOutputSearch({
 			outputSearchOpen,
 			outputSearchRegex,
 			debouncedSearchQuery,
-			contentRevision: `${filteredLogsLength}:${logStartIndex}`,
+			contentRevision: outputSearchOpen ? `${filteredLogsLength}:${logStartIndex}` : '',
 			pendingJumpMatchIdRef,
 			jumpIdAttribute: 'data-log-id',
 		});

@@ -53,6 +53,71 @@ function sameStamp(a: FileStamp, b: FileStamp): boolean {
 }
 
 const DISALLOWED_SEGMENTS = new Set(['__proto__', 'prototype', 'constructor']);
+const READ_ONLY_GET = Symbol('maestro.store.getReadOnly');
+
+function deepFreeze<T>(value: T, frozen: WeakSet<object>): T {
+	if (value === null || typeof value !== 'object') return value;
+	const obj = value as object;
+	if (frozen.has(obj)) return value;
+	frozen.add(obj);
+	if (Array.isArray(obj)) {
+		for (let i = 0; i < obj.length; i++) {
+			deepFreeze(obj[i], frozen);
+		}
+	} else {
+		for (const prop of Object.values(obj as Record<string, unknown>)) {
+			deepFreeze(prop, frozen);
+		}
+	}
+	Object.freeze(obj);
+	return value;
+}
+
+export interface StoreLikeForReadOnly {
+	get(key: string, defaultValue?: unknown): unknown;
+}
+
+/**
+ * Read a key from a store without `structuredClone` overhead when the store
+ * was wrapped with {@link cacheStoreReads}.
+ *
+ * Returned objects and arrays are lazily deep-frozen in-place inside the cache
+ * so callers cannot accidentally mutate shared state, while regular
+ * `store.get()` callers still receive fresh mutable clones. Unwrapped stores
+ * (such as unit-test mocks or deferred-write stores) fall back transparently
+ * to `store.get(...)`.
+ */
+export function getStoreReadOnly<T = unknown>(
+	store: StoreLikeForReadOnly,
+	key: string
+): T | undefined;
+export function getStoreReadOnly<T>(store: StoreLikeForReadOnly, key: string, defaultValue: T): T;
+export function getStoreReadOnly<T = unknown>(
+	store: StoreLikeForReadOnly,
+	key: string,
+	...rest: [] | [T]
+): T | undefined {
+	const readOnlyGet = (store as unknown as Record<symbol, unknown>)[READ_ONLY_GET] as
+		| ((key: string, defaultValue?: unknown) => unknown)
+		| undefined;
+	if (typeof readOnlyGet === 'function') {
+		return (rest.length > 0 ? readOnlyGet(key, rest[0]) : readOnlyGet(key)) as T | undefined;
+	}
+	return (rest.length > 0 ? store.get(key, rest[0]) : store.get(key)) as T | undefined;
+}
+
+/**
+ * Lightweight read-only view over a store whose `.get()` uses
+ * {@link getStoreReadOnly}. Safe to pass to strictly read-only helpers such as
+ * `isEncoreFeatureEnabled` and `requireEncoreFeature`.
+ */
+export function createReadOnlyStoreView(store: StoreLikeForReadOnly): StoreLikeForReadOnly {
+	return {
+		get(key: string, ...rest: [] | [unknown]): unknown {
+			return rest.length > 0 ? getStoreReadOnly(store, key, rest[0]) : getStoreReadOnly(store, key);
+		},
+	};
+}
 
 /**
  * Resolve a dotted key the way conf does (dot-prop 6 `get`, which conf 10 uses
@@ -88,28 +153,46 @@ export function readDotPath(document: unknown, key: string): unknown {
  * unchanged. Returns the same instance.
  */
 export function cacheStoreReads<T extends Record<string, any>>(store: Store<T>): Store<T> {
-	const target = store as unknown as Record<string, unknown>;
+	const target = store as unknown as Record<string | symbol, unknown>;
 	const originalGet = store.get.bind(store) as (key: unknown, defaultValue?: unknown) => unknown;
-	let cached: { stamp: FileStamp; document: Record<string, unknown> } | null = null;
+	let cached: {
+		stamp: FileStamp;
+		document: Record<string, unknown>;
+		frozen: WeakSet<object>;
+	} | null = null;
 
-	const currentDocument = (): Record<string, unknown> => {
+	const currentState = (): { document: Record<string, unknown>; frozen: WeakSet<object> } => {
 		// Stamped BEFORE the read: a write that lands in between leaves a newer
 		// file under an older stamp, so the next call re-reads. The reverse order
 		// could pin a stale parse under a fresh stamp.
 		const stamp = stampOf(store.path);
-		if (stamp && cached && sameStamp(stamp, cached.stamp)) return cached.document;
+		if (stamp && cached && sameStamp(stamp, cached.stamp)) return cached;
 		// conf's full read: keeps its validation and the corrupt-store recovery
 		// installed through the `deserialize` option.
 		const document = store.store as Record<string, unknown>;
-		cached = stamp ? { stamp, document } : null;
-		return document;
+		const frozen = new WeakSet<object>();
+		cached = stamp ? { stamp, document, frozen } : null;
+		return { document, frozen };
 	};
 
 	Object.defineProperty(target, 'get', {
 		value: (key: unknown, defaultValue?: unknown) => {
 			if (typeof key !== 'string') return originalGet(key, defaultValue);
-			const value = readDotPath(currentDocument(), key);
-			return value === undefined ? defaultValue : structuredClone(value);
+			const value = readDotPath(currentState().document, key);
+			if (value === undefined) return defaultValue;
+			// Primitives are immutable in JS; skip structuredClone overhead on booleans,
+			// strings, numbers, and null.
+			return value === null || typeof value !== 'object' ? value : structuredClone(value);
+		},
+		writable: true,
+		configurable: true,
+	});
+	Object.defineProperty(target, READ_ONLY_GET, {
+		value: (key: string, defaultValue?: unknown) => {
+			const { document, frozen } = currentState();
+			const value = readDotPath(document, key);
+			if (value === undefined) return defaultValue;
+			return deepFreeze(value, frozen);
 		},
 		writable: true,
 		configurable: true,

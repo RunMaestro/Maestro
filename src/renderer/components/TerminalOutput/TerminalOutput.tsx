@@ -10,8 +10,10 @@ import React, {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2 } from 'lucide-react';
-import type { LogEntry } from '../../types';
+import { useStoreWithEqualityFn } from 'zustand/traditional';
+import type { AITab, LogEntry } from '../../types';
 import type { TerminalOutputProps } from './types';
+import { useSessionStore } from '../../stores/sessionStore';
 import { useAnsiConverter } from '../../hooks/ui/useAnsiConverter';
 import { getActiveTab, isAwaitingComeHome } from '../../utils/tabHelpers';
 import { useComeHomeWaitText } from '../../stores/federationAutoStore';
@@ -39,9 +41,21 @@ import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useMessageGistStore } from '../../stores/messageGistStore';
 import { getClaudeTokenMode } from '../../../shared/claudeTokenMode';
-import { collapseAiResponseLogs } from './utils/collapseAiResponseLogs';
-import { computeTurnDurations } from './utils/turnDurations';
-import { groupSubagentToolLogs } from './utils/groupSubagentToolLogs';
+import {
+	collapseAiResponseLogs,
+	createCollapseAiLogsCache,
+	type CollapseAiLogsCache,
+} from './utils/collapseAiResponseLogs';
+import {
+	computeTurnDurations,
+	createTurnDurationsCache,
+	type TurnDurationsCache,
+} from './utils/turnDurations';
+import {
+	groupSubagentToolLogs,
+	createSubagentToolLogsCache,
+	type SubagentToolLogsCache,
+} from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import {
@@ -51,6 +65,26 @@ import {
 } from '../../services/webTranscriptCache';
 
 const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
+const EMPTY_LOGS: LogEntry[] = [];
+
+/**
+ * Equality comparator for TerminalOutput's narrow subscription to the live
+ * active AITab in `useSessionStore`. Re-renders TerminalOutput when logs,
+ * pins, busy state, thinkingStartTime, or agentSessionId change, while
+ * ignoring scrollTop/isAtBottom commits and unrelated tab metadata churn.
+ */
+function terminalOutputTabEquality(a: AITab | undefined, b: AITab | undefined): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	return (
+		a.id === b.id &&
+		a.logs === b.logs &&
+		a.pinnedMessages === b.pinnedMessages &&
+		a.state === b.state &&
+		a.thinkingStartTime === b.thinkingStartTime &&
+		a.agentSessionId === b.agentSessionId
+	);
+}
 
 const INITIAL_VISIBLE_LOG_COUNT = 10;
 const MAX_SAVED_SCROLL_WINDOWS = 200;
@@ -312,8 +346,29 @@ export const TerminalOutput = memo(
 		// Theme-aware ANSI palette, shared with every other raw-output surface.
 		const ansiConverter = useAnsiConverter(theme);
 
-		const activeTab = useMemo(() => getActiveTab(session), [session.aiTabs, session.activeTabId]);
-		const activeLogs = useMemo((): LogEntry[] => activeTab?.logs ?? [], [activeTab?.logs]);
+		// PERF: Subscribe narrowly to the live AITab in useSessionStore so per-chunk
+		// log streaming updates ONLY TerminalOutput while MainPanel chrome stays
+		// frozen behind mainPanelChromeEquality. Falls back seamlessly to the prop's
+		// tab when rendered standalone (e.g. unit tests without sessionStore).
+		const selectLiveActiveTab = useCallback(
+			(s: ReturnType<typeof useSessionStore.getState>) => {
+				const liveSession = s.sessions.find((item) => item.id === session.id);
+				if (!liveSession) return undefined;
+				return getActiveTab({ aiTabs: liveSession.aiTabs, activeTabId: session.activeTabId });
+			},
+			[session.id, session.activeTabId]
+		);
+		const storeActiveTab = useStoreWithEqualityFn(
+			useSessionStore,
+			selectLiveActiveTab,
+			terminalOutputTabEquality
+		);
+		const propActiveTab = useMemo(
+			() => getActiveTab(session),
+			[session.aiTabs, session.activeTabId]
+		);
+		const activeTab = storeActiveTab ?? propActiveTab;
+		const activeLogs = activeTab?.logs ?? EMPTY_LOGS;
 		const transcriptDeferred =
 			!!activeTab && !!session.deferredContent?.tabIds.includes(activeTab.id);
 		const activeTabIdForCache = activeTab?.id ?? '';
@@ -379,18 +434,50 @@ export const TerminalOutput = memo(
 		const isConversationLoading =
 			(transcriptDeferred && effectiveLogs.length === 0) ||
 			(externalSyncRefreshing && effectiveLogs.length === 0);
+		// Per-instance incremental transcript caches so closed tabs are never
+		// strongly retained at module scope. Cleared on conversation switch,
+		// transcript clear (inside each util), and component unmount.
+		const transcriptCachesRef = useRef<{
+			key: string;
+			collapse: CollapseAiLogsCache;
+			durations: TurnDurationsCache;
+			subagent: SubagentToolLogsCache;
+		}>({
+			key: '',
+			collapse: createCollapseAiLogsCache(),
+			durations: createTurnDurationsCache(),
+			subagent: createSubagentToolLogsCache(),
+		});
+		if (transcriptCachesRef.current.key !== cacheKey) {
+			transcriptCachesRef.current.key = cacheKey;
+			transcriptCachesRef.current.collapse.last = null;
+			transcriptCachesRef.current.durations.last = null;
+			transcriptCachesRef.current.subagent.last = null;
+		}
+		useEffect(() => {
+			const caches = transcriptCachesRef.current;
+			return () => {
+				caches.collapse.last = null;
+				caches.durations.last = null;
+				caches.subagent.last = null;
+			};
+		}, []);
+
 		// Collapse FIRST so tool logs still act as response boundaries
 		// (collapseAiResponseLogs treats source:'tool' as a boundary between
 		// assistant segments); only THEN hide them. Tool visibility is a pure render
 		// concern: tool events are always recorded (useAgentToolExecutionListener),
 		// so hiding here keeps toggling from mutating log storage (the flicker bug)
 		// and preserves running->completed correlation.
-		const collapsedAll = useMemo(() => collapseAiResponseLogs(effectiveLogs), [effectiveLogs]);
+		const collapsedAll = useMemo(
+			() => collapseAiResponseLogs(effectiveLogs, transcriptCachesRef.current.collapse),
+			[effectiveLogs]
+		);
 		// Per-turn elapsed time for the badge under each reply's clock. Derived from
 		// the RAW logs (not the collapsed ones) because the tool and thinking entries
 		// that mark when the agent stopped working can be filtered out below.
 		const responseDurationByLogId = useMemo(
-			() => computeTurnDurations(effectiveLogs),
+			() => computeTurnDurations(effectiveLogs, transcriptCachesRef.current.durations),
 			[effectiveLogs]
 		);
 		// Tool visibility is independent of the Thinking toggle. Reading the
@@ -407,7 +494,7 @@ export const TerminalOutput = memo(
 		// Nest subagent tool badges (claude-code Task) under the tool entry that
 		// spawned them; orphans and non-claude agents pass through untouched.
 		const { logs: filteredLogs, childrenByParentId } = useMemo(
-			() => groupSubagentToolLogs(collapsedLogs),
+			() => groupSubagentToolLogs(collapsedLogs, transcriptCachesRef.current.subagent),
 			[collapsedLogs]
 		);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
@@ -465,6 +552,36 @@ export const TerminalOutput = memo(
 
 		const conversationKey = `${session.id}-${activeTabId ?? ''}`;
 
+		// Snapshot live scrollTop / isAtBottom from useSessionStore once per
+		// conversation mount/switch (with prop fallback for standalone tests).
+		// MainPanel chrome ignores scroll commits via mainPanelChromeEquality, so
+		// remounting TerminalOutput (e.g. after returning from Pianola dashboard)
+		// would otherwise receive stale scroll props from the chrome snapshot.
+		const initialScrollSnapshotRef = useRef<{
+			key: string;
+			scrollTop: number | undefined;
+			isAtBottom: boolean | undefined;
+		}>({
+			key: '',
+			scrollTop: undefined,
+			isAtBottom: undefined,
+		});
+		if (initialScrollSnapshotRef.current.key !== conversationKey) {
+			const liveSession = useSessionStore
+				.getState()
+				.sessions.find((item) => item.id === session.id);
+			const liveTab = liveSession
+				? getActiveTab({ aiTabs: liveSession.aiTabs, activeTabId: session.activeTabId })
+				: undefined;
+			initialScrollSnapshotRef.current = {
+				key: conversationKey,
+				scrollTop: liveTab ? (liveTab.scrollTop ?? initialScrollTop) : initialScrollTop,
+				isAtBottom: liveTab ? (liveTab.isAtBottom ?? initialIsAtBottom) : initialIsAtBottom,
+			};
+		}
+		const effectiveInitialScrollTop = initialScrollSnapshotRef.current.scrollTop;
+		const effectiveInitialIsAtBottom = initialScrollSnapshotRef.current.isAtBottom;
+
 		// Snapshot the restore tail count ONLY when switching conversations so
 		// neither a live scroll-up nor a later history prepend re-clamps the render
 		// window. Storing tail count (rather than raw startIndex) avoids drift when
@@ -482,7 +599,9 @@ export const TerminalOutput = memo(
 		});
 		if (restoreWindowTargetRef.current.key !== conversationKey) {
 			const hasSavedScrollPosition =
-				initialIsAtBottom === false && initialScrollTop !== undefined && initialScrollTop >= 0;
+				effectiveInitialIsAtBottom === false &&
+				effectiveInitialScrollTop !== undefined &&
+				effectiveInitialScrollTop >= 0;
 			const savedTailCount = hasSavedScrollPosition
 				? getSavedScrollWindow(conversationKey)
 				: undefined;
@@ -635,6 +754,8 @@ export const TerminalOutput = memo(
 						kind: 'activity';
 						key: string;
 						items: Array<{ log: LogEntry; visibleIndex: number; thinkingDurationMs?: number }>;
+						logs: LogEntry[];
+						inlineThinking: boolean;
 						isRunning: boolean;
 						durationMs?: number;
 				  };
@@ -683,10 +804,13 @@ export const TerminalOutput = memo(
 						thinkingDurationMs: items[0].thinkingDurationMs ?? durationMs,
 					});
 				} else {
+					const blockLogs = items.map((item) => item.log);
 					blocks.push({
 						kind: 'activity',
 						key: `activity:${items[0].log.id}`,
 						items,
+						logs: blockLogs,
+						inlineThinking: blockLogs.every((entry) => entry.source === 'thinking'),
 						isRunning,
 						durationMs,
 					});
@@ -819,8 +943,8 @@ export const TerminalOutput = memo(
 		} = useTerminalOutputScroll({
 			scrollContainerRef,
 			contentRef,
-			initialScrollTop,
-			initialIsAtBottom,
+			initialScrollTop: effectiveInitialScrollTop,
+			initialIsAtBottom: effectiveInitialIsAtBottom,
 			sessionId: session.id,
 			activeTabId,
 			filteredLogsLength: filteredLogs.length,
@@ -911,22 +1035,19 @@ export const TerminalOutput = memo(
 			revealLogIndex,
 		]);
 
-		// Helper to find last user command for echo stripping in terminal mode
-		const getLastUserCommand = useCallback(
-			(index: number): string | undefined => {
-				for (let i = index - 1; i >= 0; i--) {
-					if (filteredLogs[i]?.source === 'user') {
-						return filteredLogs[i].text;
-					}
-				}
-				return undefined;
-			},
-			[filteredLogs]
-		);
-
 		// TerminalOutput only handles AI mode; terminal mode renders via TerminalView
 		const isTerminal = false;
 		const isAIMode = true;
+
+		const handleReorderQueuedItemsCallback = useCallback(
+			(fromIndex: number, toIndex: number) => {
+				onReorderQueuedItem?.(fromIndex, toIndex, activeTabId || undefined);
+			},
+			[onReorderQueuedItem, activeTabId]
+		);
+		const handleReorderQueuedItems = onReorderQueuedItem
+			? handleReorderQueuedItemsCallback
+			: undefined;
 
 		// Memoized prose styles - applied once at container level instead of per-log-item
 		// IMPORTANT: Scoped to .terminal-output to avoid CSS conflicts with other prose containers (e.g., AutoRun panel)
@@ -1228,9 +1349,7 @@ export const TerminalOutput = memo(
 											theme={theme}
 											fontFamily={fontFamily}
 											maxOutputLines={maxOutputLines}
-											lastUserCommand={
-												isTerminal && log.source !== 'user' ? getLastUserCommand(index) : undefined
-											}
+											lastUserCommand={undefined}
 											isExpanded={expandedLogs.has(log.id)}
 											onToggleExpanded={toggleExpanded}
 											subagentLogs={childrenByParentId.get(log.id)}
@@ -1307,15 +1426,13 @@ export const TerminalOutput = memo(
 										if (block.kind === 'single') {
 											return renderLogItem(block.log, block.visibleIndex, block.thinkingDurationMs);
 										}
-										const logs = block.items.map((item) => item.log);
 										// With tools hidden the group is already a Thought disclosure.
 										// Keep individual log anchors, not a second set of disclosures.
-										const inlineThinking = logs.every((log) => log.source === 'thinking');
 										return (
 											<StudioTurnActivityFold
 												key={block.key}
 												theme={theme}
-												logs={logs}
+												logs={block.logs}
 												isRunning={block.isRunning}
 												durationMs={block.durationMs}
 											>
@@ -1324,7 +1441,7 @@ export const TerminalOutput = memo(
 														item.log,
 														item.visibleIndex,
 														item.thinkingDurationMs,
-														inlineThinking
+														block.inlineThinking
 													)
 												)}
 											</StudioTurnActivityFold>
@@ -1378,12 +1495,7 @@ export const TerminalOutput = memo(
 								onTogglePauseQueuedItem={onTogglePauseQueuedItem}
 								onMergeQueuedItem={onMergeQueuedItem}
 								onEditQueuedItem={onEditQueuedItem}
-								onReorderItems={
-									onReorderQueuedItem
-										? (fromIndex, toIndex) =>
-												onReorderQueuedItem(fromIndex, toIndex, activeTabId || undefined)
-										: undefined
-								}
+								onReorderItems={handleReorderQueuedItems}
 								onForceSendQueuedItem={onForceSendQueuedItem}
 								forcedParallelEnabled={forcedParallelEnabled}
 								getForceSendContext={getForceSendContext}

@@ -8,6 +8,7 @@
 
 import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
+import type { SessionTranscriptPatch } from '../../shared/sessionTranscript';
 import type {
 	AgentSessionOrigin,
 	PaginatedSessionsResult,
@@ -377,6 +378,27 @@ export function createAgentSessionsApi() {
 			sessionId: string
 		): Promise<void> =>
 			ipcRenderer.invoke('agentSessions:releaseSnoozedTranscript', agentId, projectPath, sessionId),
+
+		/**
+		 * Listen for batched bootstrap transcript snapshot requests from main.
+		 * Groups all sessions owned by this window into one IPC round-trip.
+		 */
+		onTranscriptBatchRequest: (
+			handler: (request: {
+				sessionIds: string[];
+				requestId: string;
+				metadataOnly?: boolean;
+			}) => void
+		) => subscribeIpc('sessions:transcriptBatchRequest', handler),
+
+		/**
+		 * Reply to a batched bootstrap transcript request with all owned snapshot patches.
+		 */
+		sendTranscriptBatchResponse: (
+			requestId: string,
+			patches: SessionTranscriptPatch[]
+		): Promise<boolean> =>
+			ipcRenderer.invoke('sessions:transcriptBatchResponse', requestId, patches),
 	};
 }
 

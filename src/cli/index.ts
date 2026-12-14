@@ -26,164 +26,226 @@ import {
 	type SubcommandEntry,
 	type SubcommandMap,
 } from './utils/register';
-import { listGroups } from './commands/list-groups';
-import { listAgents } from './commands/list-agents';
-import { listPlaybooks } from './commands/list-playbooks';
-import { showPlaybook } from './commands/show-playbook';
-import { showAgent } from './commands/show-agent';
-import { cleanPlaybooks } from './commands/clean-playbooks';
-import { send } from './commands/send';
-import { dispatch } from './commands/dispatch';
-import { ask } from './commands/ask';
-import * as queueCmd from './commands/queue';
-import * as snoozeCmd from './commands/snooze';
-import { accountList, accountSwitch } from './commands/account';
-import * as windowCmd from './commands/window';
-import * as gaugeCmd from './commands/throughput-gauge';
-import { sessionList, sessionShow } from './commands/session';
-import { journey } from './commands/journey';
-import { timeline, timelineShow } from './commands/timeline';
-import { listSessions } from './commands/list-sessions';
-import { openFile } from './commands/open-file';
-import { openVisualization } from './commands/open-visualization';
-import { imageList, imageSave } from './commands/image';
-import { openGraph } from './commands/open-graph';
-import * as browserCmd from './commands/open-browser';
-import { openModal } from './commands/open-modal';
-import { openTerminal } from './commands/open-terminal';
-import { refreshFiles } from './commands/refresh-files';
-import { filesRoot } from './commands/files-root';
-import { refreshAutoRun } from './commands/refresh-auto-run';
-import { status } from './commands/status';
-import { version } from './commands/version';
-import { installCommand } from './commands/install-command';
-import * as groupChatCmd from './commands/group-chat';
-import { doctor } from './commands/doctor';
-import { completions } from './commands/completions';
-import { reference } from './commands/reference';
-import { autoRun } from './commands/auto-run';
-import { cueTrigger } from './commands/cue-trigger';
-import { cueList } from './commands/cue-list';
-import { cueStatus } from './commands/cue-status';
-import * as cueCtrlCmd from './commands/cue-control';
-import * as marketplaceCmd from './commands/marketplace';
-import { cueSchedule } from './commands/cue-schedule';
-import { cueModel } from './commands/cue-model';
-import * as cuePipelineCmd from './commands/cue-pipeline';
-import * as cueEngineCmd from './commands/cue-engine';
-import * as cuePolicyCmd from './commands/cue-policy';
-import * as cueSusCmd from './commands/cue-susfactor';
-import { cueSettingsGet, cueSettingsSet } from './commands/cue-settings';
-import * as cueRunCmd from './commands/cue-run';
-import * as cueBackupCmd from './commands/cue-backup';
-import { cueConfigShow, cueConfigValidate } from './commands/cue-config';
-import { addInlinePolicyOptions } from './services/cue-policy-cli';
-import * as bundleCmd from './commands/bundle';
-import * as hostCmd from './commands/host';
-import * as remoteHostCmd from './commands/remote-host';
-import { lift } from './commands/lift';
-import { unlift, unliftAll } from './commands/unlift';
-import { ExitCode } from './exit-codes';
-import * as fedCmd from './commands/federation';
-import { createAgent, CREATE_AGENT_TYPES } from './commands/create-agent';
-import { duplicateAgent } from './commands/duplicate-agent';
-import * as liveCmd from './commands/live';
-import { createGroup } from './commands/create-group';
-import { removeGroup } from './commands/remove-group';
-import { createWorktree } from './commands/create-worktree';
-import { removeAgent } from './commands/remove-agent';
-import { updateAgent } from './commands/update-agent';
-import { listSshRemotes } from './commands/list-ssh-remotes';
-import { listModels } from './commands/list-models';
-import { rollback } from './commands/rollback';
-import { listTerminals } from './commands/list-terminals';
-import { sendTerminal } from './commands/send-terminal';
-import { readTerminal, DEFAULT_TAIL_LINES } from './commands/read-terminal';
-import { createSshRemote } from './commands/create-ssh-remote';
-import { removeSshRemote } from './commands/remove-ssh-remote';
-import { testSshRemote } from './commands/test-ssh-remote';
-import { sshRemoteStatus } from './commands/ssh-remote-status';
-import { logs } from './commands/logs';
-import { claudeCanary } from './commands/claude-canary';
-import { harnessRules, type HarnessRulesAction } from './commands/harness-rules';
-import { setHarnessRulesDir } from '../shared/harness-rules/handoff';
-import { updateSshRemote } from './commands/update-ssh-remote';
-import { directorNotesHistory } from './commands/director-notes-history';
-import { directorNotesSynopsis } from './commands/director-notes-synopsis';
-import { settingsList } from './commands/settings-list';
-import { settingsGet, settingsMediaStatus } from './commands/settings-get';
-import { settingsSet } from './commands/settings-set';
-import * as displayCmd from './commands/display-font';
-import { displayHeading } from './commands/display-heading';
-import { settingsReset } from './commands/settings-reset';
-import * as settingsAgentCmd from './commands/settings-agent';
-import { promptsGet, promptsList } from './commands/prompts-get';
-import { gistCreate } from './commands/gist';
-import { notifyToast } from './commands/notify-toast';
-import { notifyFlash } from './commands/notify-flash';
-import { notificationInbox } from './commands/notification-inbox';
-import * as profilingCmd from './commands/profiling';
-import { quickChat } from './commands/quick-chat';
-import { maestroRun } from './commands/maestro-run';
-import * as dataviewCmdMod from './commands/dataview';
-import * as sqliteCmd from './commands/sqlite';
-import * as cadenzaCmd from './commands/cadenza';
-import * as movementCmd from './commands/movement';
-import { supportPackage } from './commands/support-package';
-import * as feedbackCmd from './commands/feedback';
-import * as statsCmd from './commands/stats';
-import { renameAgent } from './commands/rename-agent';
-import { renameGroup } from './commands/rename-group';
-import { updateGroup } from './commands/update-group';
-import * as autoRunCtrlCmd from './commands/auto-run-control';
-import * as steerAutoRunCmd from './commands/steer-auto-run';
-import * as reviewCmd from './commands/diff-review';
-import * as promptLinkCmd from './commands/prompt-link';
-import { recallOpen, recallSearch } from './commands/recall';
-import { removePlaybook } from './commands/remove-playbook';
-import { focusAgent, switchMode } from './commands/agent-control';
-import { interrupt } from './commands/interrupt';
-import * as tabCmd from './commands/tab';
-import { setBookmark } from './commands/bookmark';
-import { setTheme } from './commands/set-theme';
-import { gloss } from './commands/gloss';
-import * as themeCmd from './commands/theme';
-import { encoreList, encoreSet } from './commands/encore';
-import * as chCmd from './commands/computer-history';
-import { setVerbosity } from './output/verbosity';
-import { pianolaWatchScope } from './commands/pianola-scope-watch';
-import * as pianolaCmd from './commands/pianola';
-import { pianolaMemory } from './commands/pianola-memory';
-import { pianolaLearn } from './commands/pianola-learn';
-import { pianolaProfile, pianolaSetProfile } from './commands/pianola-profile';
-import * as pianolaOrchCmd from './commands/pianola-orchestrate';
-import { pianolaProgramLoop } from './commands/pianola-program-loop';
-import * as pianolaPortCmd from './commands/pianola-portfolio';
-import * as pianolaSupCmd from './commands/pianola-supervise';
-import * as pluginCmd from './commands/plugin';
-import * as agentRunCmd from './commands/agent-run';
-import { mcpServe } from './commands/mcp';
 import {
+	addInlinePolicyOptions,
 	allowWhileEncoreOff,
+	CREATE_AGENT_TYPES,
+	DEFAULT_TAIL_LINES,
 	encoreCommand,
 	readEncoreFlagsForHelp,
+	registerGitCommandsLazy,
+	registerLiteCommandsLazy,
 	requireEncoreForOptions,
-} from './utils/encore-gate';
+	runReference as reference,
+	throughputGaugeFlagChoices,
+} from './commands/entry-meta';
+import type { HarnessRulesAction } from './commands/harness-rules';
+import type * as LazyRuntime from './commands/lazy-runtime';
 import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
-import { logger } from '../main/utils/logger';
-import { registerLiteCommands } from './commands/lite';
-import { registerGitCommands } from './commands/git';
+
+const EXIT_INVALID_USAGE = 2;
+
+let pendingVerbosity: { quiet?: boolean; verbose?: boolean } = {};
+let runtimePromise: Promise<typeof LazyRuntime> | null = null;
+
+async function loadRuntime(): Promise<typeof LazyRuntime> {
+	if (!runtimePromise) {
+		// In the built CLI bundle, scripts/build-cli.mjs resolves this dynamic
+		// import to the external sibling CJS chunk `./maestro-cli-commands.cjs`,
+		// keeping `--version`, `--help`, and `reference` tiny and fast.
+		runtimePromise = import('./commands/lazy-runtime').then((mod) => {
+			mod.initCliRuntime(pendingVerbosity);
+			return mod;
+		});
+	}
+	const mod = await runtimePromise;
+	mod.setVerbosity(pendingVerbosity);
+	return mod;
+}
+
+type AnyFn = (...args: never[]) => unknown;
+
+function lazyFn<K extends keyof typeof LazyRuntime>(
+	key: K
+): (typeof LazyRuntime)[K] extends AnyFn
+	? (
+			...args: Parameters<(typeof LazyRuntime)[K]>
+		) => Promise<Awaited<ReturnType<(typeof LazyRuntime)[K]>>>
+	: never {
+	return (async (...args: unknown[]) => {
+		const rt = await loadRuntime();
+		return (rt[key] as (...a: unknown[]) => unknown)(...args);
+	}) as never;
+}
+
+function lazyNs<K extends keyof typeof LazyRuntime>(key: K): (typeof LazyRuntime)[K] {
+	return new Proxy({} as Record<string, (...a: unknown[]) => unknown>, {
+		get(_target, prop: string) {
+			return async (...args: unknown[]) => {
+				const rt = await loadRuntime();
+				const ns = rt[key] as Record<string, (...a: unknown[]) => unknown>;
+				return ns[prop](...args);
+			};
+		},
+	}) as (typeof LazyRuntime)[K];
+}
+
+const listGroups = lazyFn('listGroups');
+const listAgents = lazyFn('listAgents');
+const listPlaybooks = lazyFn('listPlaybooks');
+const showPlaybook = lazyFn('showPlaybook');
+const showAgent = lazyFn('showAgent');
+const cleanPlaybooks = lazyFn('cleanPlaybooks');
+const send = lazyFn('send');
+const dispatch = lazyFn('dispatch');
+const ask = lazyFn('ask');
+const queueCmd = lazyNs('queueCmd');
+const snoozeCmd = lazyNs('snoozeCmd');
+const accountList = lazyFn('accountList');
+const accountSwitch = lazyFn('accountSwitch');
+const windowCmd = lazyNs('windowCmd');
+const gaugeCmd = lazyNs('gaugeCmd');
+const sessionList = lazyFn('sessionList');
+const sessionShow = lazyFn('sessionShow');
+const journey = lazyFn('journey');
+const timeline = lazyFn('timeline');
+const timelineShow = lazyFn('timelineShow');
+const listSessions = lazyFn('listSessions');
+const openFile = lazyFn('openFile');
+const openVisualization = lazyFn('openVisualization');
+const imageList = lazyFn('imageList');
+const imageSave = lazyFn('imageSave');
+const openGraph = lazyFn('openGraph');
+const browserCmd = lazyNs('browserCmd');
+const openModal = lazyFn('openModal');
+const openTerminal = lazyFn('openTerminal');
+const refreshFiles = lazyFn('refreshFiles');
+const filesRoot = lazyFn('filesRoot');
+const refreshAutoRun = lazyFn('refreshAutoRun');
+const status = lazyFn('status');
+const version = lazyFn('version');
+const installCommand = lazyFn('installCommand');
+const groupChatCmd = lazyNs('groupChatCmd');
+const doctor = lazyFn('doctor');
+const completions = lazyFn('completions');
+const autoRun = lazyFn('autoRun');
+const cueTrigger = lazyFn('cueTrigger');
+const cueList = lazyFn('cueList');
+const cueStatus = lazyFn('cueStatus');
+const cueCtrlCmd = lazyNs('cueCtrlCmd');
+const marketplaceCmd = lazyNs('marketplaceCmd');
+const cueSchedule = lazyFn('cueSchedule');
+const cueModel = lazyFn('cueModel');
+const cuePipelineCmd = lazyNs('cuePipelineCmd');
+const cueEngineCmd = lazyNs('cueEngineCmd');
+const cuePolicyCmd = lazyNs('cuePolicyCmd');
+const cueSusCmd = lazyNs('cueSusCmd');
+const cueSettingsGet = lazyFn('cueSettingsGet');
+const cueSettingsSet = lazyFn('cueSettingsSet');
+const cueRunCmd = lazyNs('cueRunCmd');
+const cueBackupCmd = lazyNs('cueBackupCmd');
+const cueConfigShow = lazyFn('cueConfigShow');
+const cueConfigValidate = lazyFn('cueConfigValidate');
+const bundleCmd = lazyNs('bundleCmd');
+const hostCmd = lazyNs('hostCmd');
+const remoteHostCmd = lazyNs('remoteHostCmd');
+const lift = lazyFn('lift');
+const unlift = lazyFn('unlift');
+const unliftAll = lazyFn('unliftAll');
+const fedCmd = lazyNs('fedCmd');
+const createAgent = lazyFn('createAgent');
+const duplicateAgent = lazyFn('duplicateAgent');
+const liveCmd = lazyNs('liveCmd');
+const createGroup = lazyFn('createGroup');
+const removeGroup = lazyFn('removeGroup');
+const createWorktree = lazyFn('createWorktree');
+const removeAgent = lazyFn('removeAgent');
+const updateAgent = lazyFn('updateAgent');
+const listSshRemotes = lazyFn('listSshRemotes');
+const listModels = lazyFn('listModels');
+const rollback = lazyFn('rollback');
+const listTerminals = lazyFn('listTerminals');
+const sendTerminal = lazyFn('sendTerminal');
+const readTerminal = lazyFn('readTerminal');
+const createSshRemote = lazyFn('createSshRemote');
+const removeSshRemote = lazyFn('removeSshRemote');
+const testSshRemote = lazyFn('testSshRemote');
+const sshRemoteStatus = lazyFn('sshRemoteStatus');
+const logs = lazyFn('logs');
+const claudeCanary = lazyFn('claudeCanary');
+const harnessRules = lazyFn('harnessRules');
+const updateSshRemote = lazyFn('updateSshRemote');
+const directorNotesHistory = lazyFn('directorNotesHistory');
+const directorNotesSynopsis = lazyFn('directorNotesSynopsis');
+const settingsList = lazyFn('settingsList');
+const settingsGet = lazyFn('settingsGet');
+const settingsMediaStatus = lazyFn('settingsMediaStatus');
+const settingsSet = lazyFn('settingsSet');
+const displayCmd = lazyNs('displayCmd');
+const displayHeading = lazyFn('displayHeading');
+const settingsReset = lazyFn('settingsReset');
+const settingsAgentCmd = lazyNs('settingsAgentCmd');
+const promptsGet = lazyFn('promptsGet');
+const promptsList = lazyFn('promptsList');
+const gistCreate = lazyFn('gistCreate');
+const notifyToast = lazyFn('notifyToast');
+const notifyFlash = lazyFn('notifyFlash');
+const notificationInbox = lazyFn('notificationInbox');
+const profilingCmd = lazyNs('profilingCmd');
+const quickChat = lazyFn('quickChat');
+const maestroRun = lazyFn('maestroRun');
+const dataviewCmdMod = lazyNs('dataviewCmdMod');
+const sqliteCmd = lazyNs('sqliteCmd');
+const cadenzaCmd = lazyNs('cadenzaCmd');
+const movementCmd = lazyNs('movementCmd');
+const supportPackage = lazyFn('supportPackage');
+const feedbackCmd = lazyNs('feedbackCmd');
+const statsCmd = lazyNs('statsCmd');
+const renameAgent = lazyFn('renameAgent');
+const renameGroup = lazyFn('renameGroup');
+const updateGroup = lazyFn('updateGroup');
+const autoRunCtrlCmd = lazyNs('autoRunCtrlCmd');
+const steerAutoRunCmd = lazyNs('steerAutoRunCmd');
+const reviewCmd = lazyNs('reviewCmd');
+const promptLinkCmd = lazyNs('promptLinkCmd');
+const recallOpen = lazyFn('recallOpen');
+const recallSearch = lazyFn('recallSearch');
+const removePlaybook = lazyFn('removePlaybook');
+const focusAgent = lazyFn('focusAgent');
+const switchMode = lazyFn('switchMode');
+const interrupt = lazyFn('interrupt');
+const tabCmd = lazyNs('tabCmd');
+const setBookmark = lazyFn('setBookmark');
+const setTheme = lazyFn('setTheme');
+const gloss = lazyFn('gloss');
+const themeCmd = lazyNs('themeCmd');
+const encoreList = lazyFn('encoreList');
+const encoreSet = lazyFn('encoreSet');
+const chCmd = lazyNs('chCmd');
+const pianolaWatchScope = lazyFn('pianolaWatchScope');
+const pianolaCmd = lazyNs('pianolaCmd');
+const pianolaMemory = lazyFn('pianolaMemory');
+const pianolaLearn = lazyFn('pianolaLearn');
+const pianolaProfile = lazyFn('pianolaProfile');
+const pianolaSetProfile = lazyFn('pianolaSetProfile');
+const pianolaOrchCmd = lazyNs('pianolaOrchCmd');
+const pianolaProgramLoop = lazyFn('pianolaProgramLoop');
+const pianolaPortCmd = lazyNs('pianolaPortCmd');
+const pianolaSupCmd = lazyNs('pianolaSupCmd');
+const pluginCmd = lazyNs('pluginCmd');
+const agentRunCmd = lazyNs('agentRunCmd');
+const mcpServe = lazyFn('mcpServe');
+const runLiteCommand = lazyFn('runLiteCommand');
+const gitCommand = lazyFn('gitCommand');
+const runPlaybookLazy = lazyFn('runPlaybookLazy');
+const goalRunLazy = lazyFn('goalRunLazy');
+const runDocLazy = lazyFn('runDocLazy');
 // Injected at build time by scripts/build-cli.mjs via esbuild `define`.
 // The typeof guard keeps non-esbuild execution paths (ts-node, plain tsc output) from
 // throwing a ReferenceError; in those paths the constant is never substituted.
 declare const __MAESTRO_CLI_VERSION__: string;
 const cliVersion: string =
 	typeof __MAESTRO_CLI_VERSION__ !== 'undefined' ? __MAESTRO_CLI_VERSION__ : '0.0.0-dev';
-
-// stdout carries command output (often JSON that scripts parse), so the
-// main-process logger shared with modules like the WakaTime manager must keep
-// its diagnostics on stderr. See #1698.
-logger.routeConsoleToStderr();
 
 const program = new Command();
 
@@ -223,12 +285,12 @@ program
 	.option('-q, --quiet', 'Suppress incidental success output (errors still print)')
 	.option('--verbose', 'Print extra detail where available');
 
-registerLiteCommands(program);
-registerGitCommands(program);
+registerLiteCommandsLazy(program, runLiteCommand);
+registerGitCommandsLazy(program, gitCommand);
 
 program.hook('preAction', (thisCommand) => {
 	const opts = thisCommand.opts();
-	setVerbosity({ quiet: Boolean(opts.quiet), verbose: Boolean(opts.verbose) });
+	pendingVerbosity = { quiet: Boolean(opts.quiet), verbose: Boolean(opts.verbose) };
 });
 // AgentRun and campaign commands - neutral ledger/read-model spine for external
 // agent work. Pianola remains the authoritative orchestrator; these commands
@@ -393,10 +455,7 @@ registerSubcommands(program, {
 	'playbook <playbook-id>': [
 		'Run a playbook',
 		BATCH_RUN_OPTS,
-		async (playbookId: string, options: Record<string, unknown>) => {
-			const { runPlaybook } = await import('./commands/run-playbook');
-			return runPlaybook(playbookId, options);
-		},
+		(playbookId: string, options: Record<string, unknown>) => runPlaybookLazy(playbookId, options),
 	],
 	'goal-run <agent-id> <goal>': [
 		'Launch a Goal-Driven Auto Run: pursue a free-text goal until done',
@@ -410,10 +469,8 @@ registerSubcommands(program, {
 			'--wait': 'With --visible, wait for the agent to become available if busy',
 			...RUN_MODEL_OPTS,
 		},
-		async (agentId: string, goal: string, options: Record<string, unknown>) => {
-			const { goalRun } = await import('./commands/goal-run');
-			return goalRun(agentId, goal, options);
-		},
+		(agentId: string, goal: string, options: Record<string, unknown>) =>
+			goalRunLazy(agentId, goal, options),
 	],
 	'run-doc <docs...>': [
 		'Run one or more Auto Run documents headlessly (no saved playbook required)',
@@ -426,10 +483,7 @@ registerSubcommands(program, {
 			'--reset-on-completion': 'Enable reset-on-completion for all documents',
 			...BATCH_RUN_OPTS,
 		},
-		async (docs: string[], options: Record<string, unknown>) => {
-			const { runDoc } = await import('./commands/run-doc');
-			return runDoc(docs, options as never);
-		},
+		(docs: string[], options: Record<string, unknown>) => runDocLazy(docs, options),
 	],
 });
 
@@ -706,10 +760,8 @@ registerSubcommands(
 );
 
 // Throughput Gauge commands (Encore-gated)
-const gaugeFlagHelp = (
-	label: string,
-	field: Parameters<typeof gaugeCmd.throughputGaugeFlagChoices>[0]
-) => `${label}: ${gaugeCmd.throughputGaugeFlagChoices(field).join(' | ')}`;
+const gaugeFlagHelp = (label: string, field: Parameters<typeof throughputGaugeFlagChoices>[0]) =>
+	`${label}: ${throughputGaugeFlagChoices(field).join(' | ')}`;
 
 registerSubcommands(
 	encoreCommand(program, 'throughput-gauge', 'throughputGauge', encoreFlags).description(
@@ -2108,13 +2160,13 @@ registerSubcommands(
 			(agent: string | undefined, options) => {
 				if (options.all && agent) {
 					console.error('Pass an agent or --all, not both');
-					process.exitCode = ExitCode.InvalidUsage;
+					process.exitCode = EXIT_INVALID_USAGE;
 					return;
 				}
 				if (options.all) return unliftAll(options);
 				if (!agent) {
 					console.error('Name the agent to move back, or pass --all');
-					process.exitCode = ExitCode.InvalidUsage;
+					process.exitCode = EXIT_INVALID_USAGE;
 					return;
 				}
 				return unlift(agent, options);
@@ -4348,11 +4400,6 @@ registerGroup(program, 'mcp', 'Model Context Protocol bridge for Maestro plugin 
 		(options) => mcpServe(options),
 	],
 });
-
-// maestro-p turns this CLI spawns (src/cli/services/agent-spawner.ts) answer
-// Claude's dialogs with the harness rules pack the app stored in the data
-// directory, resolved at each spawn so `--data-dir` is honored.
-setHarnessRulesDir('default');
 
 // Commander auto-switches to from: 'electron' when process.versions.electron is
 // set, which is still true under ELECTRON_RUN_AS_NODE=1. In that mode Commander

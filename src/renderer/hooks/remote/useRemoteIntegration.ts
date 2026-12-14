@@ -158,6 +158,7 @@ export interface UseRemoteIntegrationReturn {
 }
 
 const MOVEMENT_INSPECTION_PAINT_FALLBACK_MS = 250;
+const LIVE_SESSION_SYNC_DEBOUNCE_MS = 250;
 
 /**
  * Attribute a Concerto bridge event only when one AI tab is unambiguously busy.
@@ -352,7 +353,11 @@ async function buildSessionGistBody(session: Session, agentSessionId: string): P
 }
 
 /** Publish the owner's current tab IDs; browser clients never mint replacement IDs. */
-function broadcastTabInventory(session: Session, activeTabChanged = false): void {
+function broadcastTabInventory(
+	session: Session,
+	activeTabChanged = false,
+	onNoWebClients?: () => void
+): void {
 	const tabsForBroadcast = session.aiTabs.map((tab) => ({
 		id: tab.id,
 		agentSessionId: tab.agentSessionId,
@@ -372,13 +377,17 @@ function broadcastTabInventory(session: Session, activeTabChanged = false): void
 			session.activeTabId || session.aiTabs[0]?.id || '',
 			activeTabChanged
 		)
-	).catch((error) => {
-		if (!isExpectedBridgeError(error)) {
-			captureException(error, {
-				extra: { operation: 'web:broadcastTabsChange', sessionId: session.id },
-			});
-		}
-	});
+	)
+		.then((delivered) => {
+			if (delivered === false) onNoWebClients?.();
+		})
+		.catch((error) => {
+			if (!isExpectedBridgeError(error)) {
+				captureException(error, {
+					extra: { operation: 'web:broadcastTabsChange', sessionId: session.id },
+				});
+			}
+		});
 }
 
 type ProcessApi = Window['maestro']['process'];
@@ -700,6 +709,8 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		defaultShowThinking,
 	} = deps;
 
+	const notifyRemoteWebActivityRef = useRef<(() => void) | null>(null);
+
 	// Broadcast active session change to web clients
 	useEffect(() => {
 		if (activeSessionId && isLiveMode) {
@@ -742,6 +753,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						window.maestro.process.sendRemoteCommandReceipt(receiptChannel, false, reason);
 					}
 				};
+				notifyRemoteWebActivityRef.current?.();
 				// Log metadata only at info level - remote commands can carry
 				// secrets, proprietary code, or PII. Mirror the redaction the
 				// main process applies in web-server-factory; the truncated
@@ -2576,18 +2588,53 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	// every agent, twice a second, for agents that had not changed.
 	const prevHashedSessionsRef = useRef<Map<string, Session>>(new Map());
 
-	// Only set up the interval when live mode is active
+	// Event-driven Live Mode session/tab sync, gated on connected web clients:
+	// - When 0 web clients are connected, perform zero periodic polling and zero IPC calls.
+	// - When web clients connect (0 -> >0), perform an immediate initial sync and subscribe
+	//   to useSessionStore with trailing debounce/throttling instead of an always-on 500ms interval.
 	useEffect(() => {
 		// Skip entirely if not in live mode - no web clients to broadcast to
 		if (!isLiveMode) return;
-		const stopSelectionSync = startDesktopAiTabSelectionSync();
 		const previousTabs = prevTabsRef.current;
 		const previousStates = prevSessionStatesRef.current;
 		const previousHashed = prevHashedSessionsRef.current;
+		let disposed = false;
+		let hasWebClients = false;
+		let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+		let unsubscribeStore: (() => void) | null = null;
+		let stopSelectionSync: (() => void) | null = null;
+		let presenceCheckInFlight = false;
+		let presenceRecheckQueued = false;
+		let presenceRecheckResync = false;
+		let presenceEpoch = 0;
 
-		// Use an interval to periodically check for changes instead of running on every render
-		// This dramatically reduces CPU usage during normal typing
-		const intervalId = setInterval(() => {
+		const getConnectedClients = window.maestro.webserver?.getConnectedClients;
+
+		const clearDebounceTimer = () => {
+			if (debounceTimer !== null) {
+				clearTimeout(debounceTimer);
+				debounceTimer = null;
+			}
+		};
+
+		const clearCaches = () => {
+			previousTabs.clear();
+			previousStates.clear();
+			previousHashed.clear();
+		};
+
+		const handleBroadcastUndelivered = (broadcastEpoch: number) => {
+			if (disposed || broadcastEpoch !== presenceEpoch) return;
+			if (typeof getConnectedClients === 'function') {
+				refreshWebClientPresence(true);
+			} else {
+				setWebClientsActive(false);
+			}
+		};
+
+		const syncNow = () => {
+			if (disposed || !hasWebClients) return;
+			const broadcastEpoch = presenceEpoch;
 			const sessions = sessionsRef.current;
 			const sessionIds = new Set(sessions.map((session) => session.id));
 			for (const cache of [previousTabs, previousStates, previousHashed]) {
@@ -2611,16 +2658,25 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							inputMode: session.inputMode,
 							cwd: session.cwd,
 						})
-					).catch((error) => {
-						if (prevSessionStatesRef.current.get(session.id) === sentState) {
-							prevSessionStatesRef.current.delete(session.id);
-						}
-						if (!isExpectedBridgeError(error)) {
-							captureException(error, {
-								extra: { operation: 'web:broadcastSessionState', sessionId: session.id },
-							});
-						}
-					});
+					)
+						.then((delivered) => {
+							if (delivered === false && !disposed) {
+								if (prevSessionStatesRef.current.get(session.id) === sentState) {
+									prevSessionStatesRef.current.delete(session.id);
+								}
+								handleBroadcastUndelivered(broadcastEpoch);
+							}
+						})
+						.catch((error) => {
+							if (prevSessionStatesRef.current.get(session.id) === sentState) {
+								prevSessionStatesRef.current.delete(session.id);
+							}
+							if (!isExpectedBridgeError(error)) {
+								captureException(error, {
+									extra: { operation: 'web:broadcastSessionState', sessionId: session.id },
+								});
+							}
+						});
 				}
 
 				const activeTabChanged = consumeDesktopAiTabSelection(
@@ -2628,7 +2684,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					session.activeTabId || session.aiTabs?.[0]?.id || ''
 				);
 
-				// Unchanged since the last tick: nothing the hash reads can differ.
+				// Unchanged since the last sync: nothing the hash reads can differ.
 				if (!activeTabChanged && previousHashed.get(session.id) === session) return;
 				previousHashed.set(session.id, session);
 
@@ -2655,19 +2711,125 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					prev.tabsHash !== current.tabsHash ||
 					activeTabChanged
 				) {
-					broadcastTabInventory(session, activeTabChanged);
+					broadcastTabInventory(session, activeTabChanged, () => {
+						if (disposed) return;
+						if (prevTabsRef.current.get(session.id) === current) {
+							prevTabsRef.current.delete(session.id);
+						}
+						previousHashed.delete(session.id);
+						handleBroadcastUndelivered(broadcastEpoch);
+					});
 
 					prevTabsRef.current.set(session.id, current);
 				}
 			});
-		}, 500); // Check every 500ms - fast enough for good UX, slow enough to not impact typing
+		};
+
+		const scheduleSync = () => {
+			if (disposed || !hasWebClients) return;
+			if (debounceTimer !== null) return;
+			debounceTimer = setTimeout(() => {
+				debounceTimer = null;
+				syncNow();
+			}, LIVE_SESSION_SYNC_DEBOUNCE_MS);
+		};
+
+		const setWebClientsActive = (active: boolean, immediateInitialSync = true) => {
+			if (disposed || active === hasWebClients) return;
+			hasWebClients = active;
+			if (active) {
+				stopSelectionSync = startDesktopAiTabSelectionSync();
+				unsubscribeStore = useSessionStore.subscribe((state, previous) => {
+					if (state.sessions !== previous.sessions) {
+						scheduleSync();
+					}
+				});
+				if (immediateInitialSync) {
+					syncNow();
+				} else {
+					scheduleSync();
+				}
+			} else {
+				clearDebounceTimer();
+				unsubscribeStore?.();
+				unsubscribeStore = null;
+				stopSelectionSync?.();
+				stopSelectionSync = null;
+				clearCaches();
+			}
+		};
+
+		const refreshWebClientPresence = (resyncIfActive = false) => {
+			if (disposed || typeof getConnectedClients !== 'function') return;
+			if (presenceCheckInFlight) {
+				presenceRecheckQueued = true;
+				presenceRecheckResync = presenceRecheckResync || resyncIfActive;
+				presenceEpoch++;
+				return;
+			}
+			presenceCheckInFlight = true;
+			const checkEpoch = ++presenceEpoch;
+			void Promise.resolve(getConnectedClients())
+				.then((count) => {
+					if (disposed || checkEpoch !== presenceEpoch) return;
+					const active = typeof count === 'number' && count > 0;
+					if (active && hasWebClients && resyncIfActive) {
+						scheduleSync();
+					} else {
+						setWebClientsActive(active, true);
+					}
+				})
+				.catch(() => {})
+				.finally(() => {
+					presenceCheckInFlight = false;
+					if (!disposed && presenceRecheckQueued) {
+						const shouldResync = presenceRecheckResync;
+						presenceRecheckQueued = false;
+						presenceRecheckResync = false;
+						refreshWebClientPresence(shouldResync);
+					}
+				});
+		};
+
+		const unsubscribeSubscribers = window.maestro.sessions?.onTranscriptSubscribersChanged?.(
+			(active) => {
+				if (disposed || typeof active !== 'boolean') return;
+				if (!active) {
+					presenceEpoch++;
+					presenceRecheckQueued = false;
+					presenceRecheckResync = false;
+					setWebClientsActive(false);
+					return;
+				}
+				if (typeof getConnectedClients === 'function') {
+					refreshWebClientPresence();
+				} else {
+					presenceEpoch++;
+					setWebClientsActive(true, true);
+				}
+			}
+		);
+
+		notifyRemoteWebActivityRef.current = () => {
+			if (!hasWebClients) refreshWebClientPresence();
+		};
+
+		if (typeof getConnectedClients === 'function') {
+			refreshWebClientPresence();
+		} else {
+			// When webserver.getConnectedClients is omitted (e.g. unit test mocks),
+			// stay active in live mode and schedule the initial sync via debounce timer.
+			setWebClientsActive(true, false);
+		}
 
 		return () => {
-			clearInterval(intervalId);
-			previousTabs.clear();
-			previousStates.clear();
-			previousHashed.clear();
-			stopSelectionSync();
+			disposed = true;
+			notifyRemoteWebActivityRef.current = null;
+			unsubscribeSubscribers?.();
+			clearDebounceTimer();
+			unsubscribeStore?.();
+			stopSelectionSync?.();
+			clearCaches();
 		};
 	}, [isLiveMode, sessionsRef]);
 

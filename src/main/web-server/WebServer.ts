@@ -1382,6 +1382,19 @@ export class WebServer {
 		// Clear all session state (handles live sessions and autorun states)
 		this.liveSessionManager.clearAll();
 
+		// Release connected clients first so getWebClientCount() reaches 0 and
+		// connected-client presence listeners observe the >0 -> 0 transition before
+		// tearing down the bridge hook.
+		let clientReleasePromise: Promise<void[]> | null = null;
+		try {
+			clientReleasePromise = Promise.all(
+				[...this.webClients.keys()].map((clientId) => this.releaseWebClient(clientId))
+			);
+		} catch (error) {
+			void captureException(error);
+			logger.error('Failed to initiate client release during stop', LOG_CONTEXT, error);
+		}
+
 		// Restore WebContents.prototype.send so the now-defunct BroadcastService
 		// isn't called the next time main pushes a renderer event.
 		try {
@@ -1392,9 +1405,7 @@ export class WebServer {
 		}
 
 		try {
-			await Promise.all(
-				[...this.webClients.keys()].map((clientId) => this.releaseWebClient(clientId))
-			);
+			if (clientReleasePromise) await clientReleasePromise;
 			await this.server.close();
 			this.isRunning = false;
 			logger.info('Server stopped', LOG_CONTEXT);

@@ -361,62 +361,26 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 			.then(acceptPendingPermissions)
 			.catch((error) => logger.warn('Pending permission runtime unavailable', 'Sessions', error));
 
-		const publishNow = (
+		const buildSnapshotPatch = (
 			session: Session,
 			row: Session | AITab,
-			previous: Session | AITab | undefined,
 			field: SessionTranscriptPatch['field'],
 			tabId?: string,
-			requestId?: string,
-			metadataOnly = false,
-			forceBinding = false
-		) => {
+			metadataOnly = false
+		): SessionTranscriptPatch<LogEntry> => {
 			const logs = metadataOnly
 				? []
 				: ((row as unknown as Record<string, LogEntry[]>)[field] ?? []);
-			const previousLogs =
-				!metadataOnly && previous
-					? ((previous as unknown as Record<string, LogEntry[]>)[field] ?? [])
-					: [];
 			const runtime = tabId || field === 'shellLogs' ? runtimeOf(row) : undefined;
-			const runtimeChanged =
-				runtime &&
-				fieldsFor(row).some(
-					(field) =>
-						(row as unknown as Record<string, unknown>)[field] !==
-						(previous as unknown as Record<string, unknown> | undefined)?.[field]
-				);
-			if (!requestId && logs === previousLogs && !runtimeChanged && !forceBinding) return;
-			const previousById = requestId
-				? undefined
-				: new Map(previousLogs.map((log) => [log.id, log]));
-			const ids = requestId ? undefined : new Set(logs.map((log) => log.id));
-			const patch: SessionTranscriptPatch<LogEntry> = {
+			return {
 				sessionId: session.id,
 				tabId,
 				field,
-				...(!requestId &&
-					tabId && {
-						observation: {
-							sourceGeneration,
-							sequence: (sequences.get(tabId) ?? 0) + 1,
-							createdAt: (row as AITab).createdAt,
-							provider: session.toolType,
-							...(!previous &&
-								!logs.length &&
-								!(row as AITab).agentSessionId &&
-								consumeEmptyTranscriptCreation(logs) && { emptyCreation: true }),
-						},
-						...(!previous && { snapshot: true }),
-					}),
-				upserts: requestId ? logs : logs.filter((log) => previousById!.get(log.id) !== log),
-				removedIds: requestId
-					? []
-					: previousLogs.filter((log) => !ids!.has(log.id)).map((log) => log.id),
-				orderIds: logs === previousLogs && !requestId ? [] : logs.map((log) => log.id),
-				...(requestId && { snapshot: true }),
-				...(requestId &&
-					metadataOnly &&
+				upserts: logs,
+				removedIds: [],
+				orderIds: logs.map((log) => log.id),
+				snapshot: true,
+				...(metadataOnly &&
 					!tabId && {
 						tabInventory: session.aiTabs
 							.filter((tab) => !tab.wizardState?.isActive)
@@ -445,9 +409,71 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 					clearRuntimeFields: fieldsFor(row).filter((key) => !(key in runtime)),
 				}),
 			};
+		};
+		const publishNow = (
+			session: Session,
+			row: Session | AITab,
+			previous: Session | AITab | undefined,
+			field: SessionTranscriptPatch['field'],
+			tabId?: string,
+			requestId?: string,
+			metadataOnly = false,
+			forceBinding = false
+		) => {
+			if (requestId) {
+				const patch = buildSnapshotPatch(session, row, field, tabId, metadataOnly);
+				const ack = api.publishTranscript(patch, requestId);
+				void ack.catch((error) =>
+					logger.error('Failed to publish owning host transcript', 'Sessions', error)
+				);
+				return;
+			}
+			const logs = metadataOnly
+				? []
+				: ((row as unknown as Record<string, LogEntry[]>)[field] ?? []);
+			const previousLogs =
+				!metadataOnly && previous
+					? ((previous as unknown as Record<string, LogEntry[]>)[field] ?? [])
+					: [];
+			const runtime = tabId || field === 'shellLogs' ? runtimeOf(row) : undefined;
+			const runtimeChanged =
+				runtime &&
+				fieldsFor(row).some(
+					(field) =>
+						(row as unknown as Record<string, unknown>)[field] !==
+						(previous as unknown as Record<string, unknown> | undefined)?.[field]
+				);
+			if (logs === previousLogs && !runtimeChanged && !forceBinding) return;
+			const previousById = new Map(previousLogs.map((log) => [log.id, log]));
+			const ids = new Set(logs.map((log) => log.id));
+			const patch: SessionTranscriptPatch<LogEntry> = {
+				sessionId: session.id,
+				tabId,
+				field,
+				...(tabId && {
+					observation: {
+						sourceGeneration,
+						sequence: (sequences.get(tabId) ?? 0) + 1,
+						createdAt: (row as AITab).createdAt,
+						provider: session.toolType,
+						...(!previous &&
+							!logs.length &&
+							!(row as AITab).agentSessionId &&
+							consumeEmptyTranscriptCreation(logs) && { emptyCreation: true }),
+					},
+					...(!previous && { snapshot: true }),
+				}),
+				upserts: logs.filter((log) => previousById.get(log.id) !== log),
+				removedIds: previousLogs.filter((log) => !ids.has(log.id)).map((log) => log.id),
+				orderIds: logs === previousLogs ? [] : logs.map((log) => log.id),
+				...(runtime && {
+					runtime,
+					clearRuntimeFields: fieldsFor(row).filter((key) => !(key in runtime)),
+				}),
+			};
 			if (patch.observation) sequences.set(tabId!, patch.observation.sequence);
-			const ack = api.publishTranscript(patch, requestId);
-			if (tabId && !requestId) publications.set(`${session.id}-ai-${tabId}`, { logs, ack });
+			const ack = api.publishTranscript(patch);
+			if (tabId) publications.set(`${session.id}-ai-${tabId}`, { logs, ack });
 			void ack.catch((error) =>
 				logger.error('Failed to publish owning host transcript', 'Sessions', error)
 			);
@@ -568,6 +594,74 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 				});
 			}
 		);
+		const batchApi = window.maestro.agentSessions as
+			| {
+					onTranscriptBatchRequest?: (
+						handler: (request: {
+							sessionIds: string[];
+							requestId: string;
+							metadataOnly?: boolean;
+						}) => void
+					) => () => void;
+					sendTranscriptBatchResponse?: (
+						requestId: string,
+						patches: SessionTranscriptPatch<LogEntry>[]
+					) => Promise<boolean>;
+			  }
+			| undefined;
+		const sessionsBatchApi = api as unknown as typeof batchApi;
+		const onBatchRequest =
+			sessionsBatchApi?.onTranscriptBatchRequest ?? batchApi?.onTranscriptBatchRequest;
+		const sendBatchResponse =
+			sessionsBatchApi?.sendTranscriptBatchResponse ?? batchApi?.sendTranscriptBatchResponse;
+		const unsubscribeBatchRequest =
+			typeof onBatchRequest === 'function' && typeof sendBatchResponse === 'function'
+				? onBatchRequest(({ sessionIds, requestId, metadataOnly }) => {
+						if (!Array.isArray(sessionIds)) return;
+						const ownedIds = sessionIds.filter((id) => ownsTranscript.current?.(id));
+						void (async () => {
+							if (ownedIds.length === 0) {
+								if (!disposed) await sendBatchResponse(requestId, []);
+								return;
+							}
+							const currentSessions = useSessionStore.getState().sessions;
+							const loadedIds = new Set(currentSessions.map((item) => item.id));
+							if (ownedIds.some((id) => !loadedIds.has(id))) {
+								await whenSessionsLoaded();
+							}
+							if (disposed) return;
+							flushBatchedOutputNow();
+							const sessionsById = new Map(
+								useSessionStore.getState().sessions.map((item) => [item.id, item])
+							);
+							const patches: SessionTranscriptPatch<LogEntry>[] = [];
+							for (const id of ownedIds) {
+								if (!ownsTranscript.current?.(id)) continue;
+								const session = sessionsById.get(id);
+								if (!session) continue;
+								flushPendingPublish(`${session.id}-shellLogs`);
+								patches.push(
+									buildSnapshotPatch(
+										session,
+										session,
+										'shellLogs',
+										undefined,
+										metadataOnly !== false
+									)
+								);
+							}
+							if (!disposed) {
+								await sendBatchResponse(requestId, patches);
+							}
+						})().catch((error) => {
+							if (isExpectedBridgeError(error)) return;
+							logger.error('Failed to answer owning host batch snapshot', 'Sessions', error);
+							captureException(error, {
+								extra: { operation: 'useSessionTranscriptSync.answerBatchSnapshot' },
+							});
+						});
+					})
+				: undefined;
 		const unsubscribeStore = useSessionStore.subscribe((state, previousState) => {
 			// A prior runtime projection subscriber may have superseded this frame.
 			if (state.sessions !== useSessionStore.getState().sessions) return;
@@ -650,6 +744,7 @@ export function useSessionTranscriptSync(whenSessionsLoaded: () => Promise<void>
 			unsubscribeExitFlush?.();
 			unsubscribeSync();
 			unsubscribeRequest?.();
+			unsubscribeBatchRequest?.();
 			unsubscribePending?.();
 			unsubscribeProjection();
 			unsubscribeStore();

@@ -203,8 +203,10 @@ describe('IPC handler wiring parity', () => {
 	});
 
 	it('registers the same plugin create/delete implementation as the adapter composition', () => {
-		const source = stripComments(readFileSync(path.resolve(SRC, '../index.ts'), 'utf8'));
-		expect(source).toContain("from './plugins/plugin-session-lifecycle'");
+		const source = stripComments(
+			readFileSync(path.resolve(SRC, '../plugins/bootstrap-plugins.ts'), 'utf8')
+		);
+		expect(source).toContain("from './plugin-session-lifecycle'");
 		expect(source).toMatch(
 			/create: pluginSessionsCreate, remove: pluginSessionsDelete[\s\S]*?createPluginSessionLifecycle\(/
 		);

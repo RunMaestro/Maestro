@@ -949,13 +949,11 @@ function TabBarInner({
 		onMarkUnread: onTabMarkUnread || undefined,
 		onMergeWith: onMergeWith || undefined,
 		onSendToAgent: onSendToAgent || undefined,
-		onSummarizeAndContinue:
-			onSummarizeAndContinue && (tab.logs?.length ?? 0) >= 5 ? onSummarizeAndContinue : undefined,
-		onCopyContext: onCopyContext && (tab.logs?.length ?? 0) >= 1 ? onCopyContext : undefined,
+		onSummarizeAndContinue: onSummarizeAndContinue || undefined,
+		onCopyContext: onCopyContext || undefined,
 		onExportHtml: onExportHtml || undefined,
 		onSnooze: onSnooze || undefined,
-		onPublishGist:
-			onPublishGist && ghCliAvailable && (tab.logs?.length ?? 0) >= 1 ? onPublishGist : undefined,
+		onPublishGist: onPublishGist && ghCliAvailable ? onPublishGist : undefined,
 		onMoveToFirst:
 			!isFirstTab && (useUnifiedReorder ? onUnifiedTabReorder : onTabReorder)
 				? handleMoveToFirst

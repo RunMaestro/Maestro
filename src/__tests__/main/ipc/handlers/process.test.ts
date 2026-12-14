@@ -2939,6 +2939,104 @@ describe('process IPC handlers', () => {
 			expect(result[0]).toHaveProperty('sessionId');
 			expect(result[0]).toHaveProperty('pid');
 		});
+
+		it('caches child-process scans for 1s, coalesces concurrent calls, and invalidates on spawn/kill/exit', async () => {
+			vi.useFakeTimers();
+			try {
+				const events = bindProcessEvents();
+				let resolveLookup!: (children: Array<{ pid: number; command: string }>) => void;
+				vi.mocked(getChildProcesses).mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							resolveLookup = resolve;
+						})
+				);
+				mockProcessManager.getAll.mockReturnValue([
+					{
+						sessionId: 'term-1',
+						toolType: 'terminal',
+						pid: 4242,
+						cwd: '/project',
+						isTerminal: true,
+						isBatchMode: false,
+						startTime: 100,
+						command: '/bin/zsh',
+						args: [],
+					},
+				]);
+
+				const handler = handlers.get('process:getActiveProcesses')!;
+				// Two concurrent calls share one in-flight OS child-process scan.
+				const p1 = handler({} as any);
+				const p2 = handler({} as any);
+				expect(getChildProcesses).toHaveBeenCalledTimes(1);
+				resolveLookup([{ pid: 9001, command: 'node' }]);
+				const [r1, r2] = await Promise.all([p1, p2]);
+				expect(r1[0].childProcesses).toEqual([{ pid: 9001, command: 'node' }]);
+				expect(r2[0].childProcesses).toEqual([{ pid: 9001, command: 'node' }]);
+
+				// Rapid follow-up within 1s hits TTL cache without re-scanning.
+				await vi.advanceTimersByTimeAsync(500);
+				await handler({} as any);
+				expect(getChildProcesses).toHaveBeenCalledTimes(1);
+
+				// bypassCache: true forces a fresh child-process scan within the 1s TTL window
+				// and updates the cached entry with the fresh result.
+				vi.mocked(getChildProcesses).mockResolvedValueOnce([{ pid: 9010, command: 'npm' }]);
+				const forced = await handler({} as any, { bypassCache: true });
+				expect(getChildProcesses).toHaveBeenCalledTimes(2);
+				expect(forced[0].childProcesses).toEqual([{ pid: 9010, command: 'npm' }]);
+
+				// Subsequent cached call within 1s reuses the freshly populated cache entry.
+				await vi.advanceTimersByTimeAsync(200);
+				const cachedAfterBypass = await handler({} as any);
+				expect(getChildProcesses).toHaveBeenCalledTimes(2);
+				expect(cachedAfterBypass[0].childProcesses).toEqual([{ pid: 9010, command: 'npm' }]);
+
+				// includeChildProcesses: false uses a separate key and never scans children.
+				const shallow = await handler({} as any, { includeChildProcesses: false });
+				expect(shallow[0].childProcesses).toBeUndefined();
+				expect(getChildProcesses).toHaveBeenCalledTimes(2);
+
+				// After 1s TTL expires, next call re-scans child processes.
+				vi.mocked(getChildProcesses).mockResolvedValueOnce([{ pid: 9002, command: 'vitest' }]);
+				await vi.advanceTimersByTimeAsync(900);
+				const refreshed = await handler({} as any);
+				expect(getChildProcesses).toHaveBeenCalledTimes(3);
+				expect(refreshed[0].childProcesses).toEqual([{ pid: 9002, command: 'vitest' }]);
+
+				// Process exit immediately invalidates the TTL cache.
+				vi.mocked(getChildProcesses).mockResolvedValueOnce([]);
+				events.emit('exit', 'term-1', 0);
+				const afterExit = await handler({} as any);
+				expect(getChildProcesses).toHaveBeenCalledTimes(4);
+				expect(afterExit[0].childProcesses).toBeUndefined();
+
+				// process:kill immediately invalidates the TTL cache.
+				vi.mocked(getChildProcesses).mockResolvedValueOnce([{ pid: 9003, command: 'rg' }]);
+				mockProcessManager.get.mockReturnValue({ sessionId: 'term-1' });
+				mockProcessManager.kill.mockReturnValue(true);
+				await handlers.get('process:kill')!({} as any, 'term-1');
+				const afterKill = await handler({} as any);
+				expect(getChildProcesses).toHaveBeenCalledTimes(5);
+				expect(afterKill[0].childProcesses).toEqual([{ pid: 9003, command: 'rg' }]);
+
+				// process:spawn immediately invalidates the TTL cache.
+				vi.mocked(getChildProcesses).mockResolvedValueOnce([{ pid: 9004, command: 'git' }]);
+				mockAgentDetector.getAgent.mockResolvedValue({
+					id: 'claude-code',
+					path: '/usr/bin/claude',
+					requiresPty: false,
+				});
+				mockProcessManager.spawn.mockReturnValue({ success: true, pid: 7777 });
+				await invokeSpawn({ sessionId: 'agent-new', toolType: 'claude-code', cwd: '/project' });
+				const afterSpawn = await handler({} as any);
+				expect(getChildProcesses).toHaveBeenCalledTimes(6);
+				expect(afterSpawn[0].childProcesses).toEqual([{ pid: 9004, command: 'git' }]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
 	});
 
 	describe('process:isTerminalBusy', () => {

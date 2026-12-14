@@ -33,9 +33,9 @@ import { getProviderProfileConfig } from '../../../shared/providerProfiles';
 import { PluginAuthorityError } from '../../../main/plugins/plugin-authority';
 import { PluginBackgroundSupervisor } from '../../../main/plugins/plugin-background-supervisor';
 
-const indexPath = path.join(__dirname, '../../../main/index.ts');
+const indexPath = path.join(__dirname, '../../../main/plugins/bootstrap-plugins.ts');
 const source = fs.readFileSync(indexPath, 'utf-8');
-const sf = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
+const sf = ts.createSourceFile('bootstrap-plugins.ts', source, ts.ScriptTarget.Latest, true);
 
 /** Property names of the object literal passed to the live
  * `buildHostCallHandlers({ ... })` call. */

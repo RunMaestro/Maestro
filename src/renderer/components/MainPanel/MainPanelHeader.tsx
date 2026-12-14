@@ -294,10 +294,19 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// Message count and elapsed span for the tab in view - the same figures the
 	// HTML export prints, so they can be read without exporting. Walking the log
 	// array costs O(entries), so it only runs while the popover is on screen.
-	const conversationStats = useMemo(
-		() => (contextDetailsVisible ? computeTabConversationStats(activeTab?.logs) : null),
-		[contextDetailsVisible, activeTab?.logs]
-	);
+	// Subscribe narrowly to the live active tab's logs ONLY while the popover is
+	// open (returning null when closed for 0 re-renders), with prop fallback for
+	// standalone tests without sessionStore.
+	const activeTabId = activeTab?.id;
+	const liveActiveTabLogs = useSessionStore((s) => {
+		if (!contextDetailsVisible || !activeTabId) return null;
+		const storeSession = s.sessions.find((item) => item.id === activeSession.id);
+		return storeSession?.aiTabs?.find((t) => t.id === activeTabId)?.logs ?? null;
+	});
+	const conversationStats = useMemo(() => {
+		if (!contextDetailsVisible) return null;
+		return computeTabConversationStats(liveActiveTabLogs ?? activeTab?.logs);
+	}, [contextDetailsVisible, liveActiveTabLogs, activeTab?.logs]);
 
 	// The git menu opens on hover. The open delay keeps it from popping up while
 	// the pointer merely crosses the header on its way somewhere else; the close

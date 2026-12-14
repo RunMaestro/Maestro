@@ -59,9 +59,13 @@ import {
 	countItemsRemote,
 	compressFolderRemote,
 	listTreeRemote,
+	listTreeBatchRemote,
 	treeTotalsRemote,
 	sha256FileRemote,
+	uploadDirTarRemote,
+	downloadDirTarRemote,
 	type ListTreeOptions,
+	type ListTreeBatchEntry,
 } from '../../utils/remote-fs';
 import type { RemoteCopyWatchResult, SshRemoteConfig } from '../../../shared/types';
 import { resolveDirentType } from '../../utils/dirent-utils';
@@ -91,7 +95,7 @@ import { getHostDirectoryInfo } from '../../utils/host-directory';
  * always joined with POSIX `/` - never `path.join`, which would emit `\` on a
  * Windows host and break the remote shell.
  */
-async function uploadDirToRemote(
+async function uploadDirToRemotePerFile(
 	localDir: string,
 	remoteDir: string,
 	sshConfig: SshRemoteConfig
@@ -106,7 +110,7 @@ async function uploadDirToRemote(
 		const remoteChild = `${remoteDir}/${entry.name}`;
 		const resolved = await resolveDirentType(entry, localChild);
 		if (resolved.isDirectory) {
-			await uploadDirToRemote(localChild, remoteChild, sshConfig);
+			await uploadDirToRemotePerFile(localChild, remoteChild, sshConfig);
 		} else {
 			const bytes = await fs.readFile(localChild);
 			const res = await writeFileRemote(remoteChild, bytes, sshConfig);
@@ -115,6 +119,31 @@ async function uploadDirToRemote(
 			}
 		}
 	}
+}
+
+async function uploadDirToRemote(
+	localDir: string,
+	remoteDir: string,
+	sshConfig: SshRemoteConfig
+): Promise<void> {
+	// Fast path: stream the entire folder over 1 SSH pipe using tar when both
+	// local and remote hosts support it. Falls back transparently to per-file
+	// base64 uploads on Windows/non-POSIX remotes or if tar is unavailable.
+	if (typeof uploadDirTarRemote === 'function') {
+		const tarResult = await uploadDirTarRemote(localDir, remoteDir, sshConfig);
+		if (tarResult?.success) {
+			return;
+		}
+		if (tarResult && tarResult.fallback === false) {
+			throw new Error(tarResult.error || `Failed to upload directory: ${localDir}`);
+		}
+		if (tarResult?.error) {
+			logger.debug(
+				`[fs:copyPath] Streaming tar upload unavailable, falling back to per-file copy: ${tarResult.error}`
+			);
+		}
+	}
+	await uploadDirToRemotePerFile(localDir, remoteDir, sshConfig);
 }
 
 /**
@@ -440,34 +469,96 @@ async function downloadRemoteDirToLocal(
 		for (const segments of dirs) {
 			await fs.mkdir(path.join(staging, ...segments), { recursive: true });
 		}
-		// The first failure stops the rest from starting, and the reads already
-		// running settle before the staging folder is removed under them.
-		const failures: unknown[] = [];
-		// Every file is checked again once its bytes are here, the same rule: a size the listing
-		// could not report counts now, and a file that grew since the listing counts at its real
-		// size, so neither slips past the budget.
-		let fetchedTotal = listedTotal;
-		// With a size still unknown, the running total is a lower bound.
-		const someSizeUnknown = files.some((file) => file.size === null);
-		await mapWithConcurrency(files, REMOTE_FOLDER_DOWNLOAD_CONCURRENCY, async (file) => {
-			if (failures.length > 0) return;
-			try {
-				const local = path.join(staging, ...file.segments);
-				await fs.mkdir(path.dirname(local), { recursive: true });
-				const bytes = await readRemoteFileBytes(file.remote, sshConfig);
-				fetchedTotal += bytes.length - (file.size ?? 0);
-				const over = remoteFolderTooLarge(
-					fetchedTotal,
-					{ name: file.rel, size: bytes.length },
-					someSizeUnknown
+
+		// Fast path: stream all files in a single SSH pipe via tar into our
+		// in-process validator/extractor (enforces path traversal, symlink,
+		// depth, file count, byte limits, and exact manifest completeness on
+		// the fly). Falls back to per-file base64 reads if the remote lacks
+		// tar, fails to archive, or contains hard links.
+		let downloadedViaTar = false;
+		if (files.length > 0 && typeof downloadDirTarRemote === 'function') {
+			const expectedFiles = new Set(files.map((file) => file.rel));
+			const tarResult = await downloadDirTarRemote(remoteDir, staging, sshConfig, {
+				maxFiles: REMOTE_FOLDER_DOWNLOAD_MAX_FILES,
+				maxDepth: REMOTE_FOLDER_DOWNLOAD_MAX_DEPTH,
+				maxTotalBytes: REMOTE_FOLDER_DOWNLOAD_MAX_BYTES,
+				maxFileBytes: REMOTE_FOLDER_DOWNLOAD_MAX_FILE_BYTES,
+				validateSegment: isLocalPathSegment,
+				formatBudgetError: (total, largestEntry) => remoteFolderTooLarge(total, largestEntry),
+				expectedFiles,
+			});
+			if (tarResult?.success) {
+				if (tarResult.extractedFiles !== undefined) {
+					const seen = new Set<string>();
+					for (const extracted of tarResult.extractedFiles) {
+						if (!expectedFiles.has(extracted) || seen.has(extracted)) {
+							throw new Error(
+								`Remote archive contents did not match the folder listing: unexpected or duplicate entry "${extracted}"`
+							);
+						}
+						seen.add(extracted);
+					}
+					if (seen.size !== expectedFiles.size) {
+						throw new Error(
+							`Remote archive was incomplete (received ${seen.size} of ${expectedFiles.size} listed files)`
+						);
+					}
+				} else if (
+					tarResult.fileCount !== undefined &&
+					tarResult.fileCount !== expectedFiles.size
+				) {
+					throw new Error(
+						`Remote archive was incomplete (received ${tarResult.fileCount} of ${expectedFiles.size} listed files)`
+					);
+				}
+				downloadedViaTar = true;
+			} else if (tarResult && tarResult.fallback === false) {
+				throw new Error(tarResult.error || `Failed to download remote folder: ${remoteDir}`);
+			} else if (tarResult?.fallback) {
+				logger.debug(
+					`[fs:downloadRemoteFolder] Streaming tar download unavailable, falling back to per-file copy: ${tarResult.error}`
 				);
-				if (over) throw new Error(over);
-				await fs.writeFile(local, bytes);
-			} catch (error) {
-				failures.push(error);
+				// Clear any partial extraction before the per-file fallback runs.
+				if (tarResult.partialWrite) {
+					await fs.rm(staging, { recursive: true, force: true });
+					await fs.mkdir(staging, { recursive: true });
+					for (const segments of dirs) {
+						await fs.mkdir(path.join(staging, ...segments), { recursive: true });
+					}
+				}
 			}
-		});
-		if (failures.length > 0) throw failures[0];
+		}
+
+		if (!downloadedViaTar) {
+			// The first failure stops the rest from starting, and the reads already
+			// running settle before the staging folder is removed under them.
+			const failures: unknown[] = [];
+			// Every file is checked again once its bytes are here, the same rule: a size the listing
+			// could not report counts now, and a file that grew since the listing counts at its real
+			// size, so neither slips past the budget.
+			let fetchedTotal = listedTotal;
+			// With a size still unknown, the running total is a lower bound.
+			const someSizeUnknown = files.some((file) => file.size === null);
+			await mapWithConcurrency(files, REMOTE_FOLDER_DOWNLOAD_CONCURRENCY, async (file) => {
+				if (failures.length > 0) return;
+				try {
+					const local = path.join(staging, ...file.segments);
+					await fs.mkdir(path.dirname(local), { recursive: true });
+					const bytes = await readRemoteFileBytes(file.remote, sshConfig);
+					fetchedTotal += bytes.length - (file.size ?? 0);
+					const over = remoteFolderTooLarge(
+						fetchedTotal,
+						{ name: file.rel, size: bytes.length },
+						someSizeUnknown
+					);
+					if (over) throw new Error(over);
+					await fs.writeFile(local, bytes);
+				} catch (error) {
+					failures.push(error);
+				}
+			});
+			if (failures.length > 0) throw failures[0];
+		}
 		await swapInFolder(staging, localDir);
 	} catch (error) {
 		try {
@@ -1013,6 +1104,32 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 		}
 	);
 
+	const MAX_IPC_LIST_TREE_DEPTH = 100;
+	const assertValidListTreeOptions = (options: unknown): void => {
+		if (options === undefined) return;
+		if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+			throw new RangeError('Invalid listTree options: expected an object');
+		}
+		const { maxDepth, maxFiles } = options as Record<string, unknown>;
+		if (
+			maxDepth !== undefined &&
+			(typeof maxDepth !== 'number' ||
+				!Number.isSafeInteger(maxDepth) ||
+				maxDepth < 0 ||
+				maxDepth > MAX_IPC_LIST_TREE_DEPTH)
+		) {
+			throw new RangeError(
+				`Invalid maxDepth: expected an integer between 0 and ${MAX_IPC_LIST_TREE_DEPTH}`
+			);
+		}
+		if (
+			maxFiles !== undefined &&
+			(typeof maxFiles !== 'number' || !Number.isSafeInteger(maxFiles) || maxFiles < 0)
+		) {
+			throw new RangeError('Invalid maxFiles: expected a non-negative safe integer');
+		}
+	};
+
 	// Enumerate a remote directory tree in a single SSH round-trip.
 	// Replaces N-per-directory `ls` recursion with two batched `find` calls
 	// bundled into one SSH command. Used by the file explorer to load remote
@@ -1021,8 +1138,9 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle(
 		'fs:listTreeRemote',
 		async (_, rootPath: string, sshRemoteId: string, options: ListTreeOptions) => {
+			assertValidListTreeOptions(options);
 			const data = unwrapRemoteFsResult(
-				await listTreeRemote(rootPath, options, sshConfigOrThrow(sshRemoteId)),
+				await listTreeRemote(rootPath, options ?? {}, sshConfigOrThrow(sshRemoteId)),
 				'Failed to list remote tree'
 			);
 			// Normalize names to NFC to match the readDir handler's behavior
@@ -1032,6 +1150,43 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 				files: data.files.map((p) => p.normalize('NFC')),
 				truncated: data.truncated,
 			};
+		}
+	);
+
+	// Enumerate multiple remote directories in a single SSH shell invocation.
+	// Used by the file explorer to restore depth-capped expanded folders in 1
+	// round-trip per depth level instead of up to 20 sequential SSH calls.
+	ipcMain.handle(
+		'fs:listTreeBatchRemote',
+		async (_, entries: ListTreeBatchEntry[], sshRemoteId: string) => {
+			if (!Array.isArray(entries) || entries.length === 0) {
+				return [];
+			}
+			for (const entry of entries) {
+				if (!entry || typeof entry !== 'object' || typeof entry.rootPath !== 'string') {
+					throw new RangeError('Invalid listTreeBatchRemote entry');
+				}
+				assertValidListTreeOptions(entry.options);
+			}
+			const results = unwrapRemoteFsResult(
+				await listTreeBatchRemote(entries, sshConfigOrThrow(sshRemoteId)),
+				'Failed to batch-list remote trees'
+			);
+			return results.map((item) =>
+				item.success && item.data
+					? {
+							success: true as const,
+							data: {
+								directories: item.data.directories.map((p) => p.normalize('NFC')),
+								files: item.data.files.map((p) => p.normalize('NFC')),
+								truncated: item.data.truncated,
+							},
+						}
+					: {
+							success: false as const,
+							error: item.error,
+						}
+			);
 		}
 	);
 

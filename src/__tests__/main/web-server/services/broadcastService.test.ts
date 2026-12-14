@@ -934,4 +934,46 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it('notifies connected-client 0 <-> >0 transitions immediately even during replay grace', () => {
+		const transitions: boolean[] = [];
+		const unsubscribe = service.onConnectedClientsChanged((connected) => {
+			transitions.push(connected);
+		});
+		try {
+			const c1 = createMockClient('c1');
+			const c2 = createMockClient('c2');
+			expect(service.hasConnectedClients()).toBe(false);
+
+			// 0 -> 1 fires true
+			clients.set('c1', c1);
+			service.noteClientConnected(c1);
+			expect(transitions).toEqual([true]);
+
+			// 1 -> 2 does not duplicate
+			clients.set('c2', c2);
+			service.noteClientConnected(c2);
+			expect(transitions).toEqual([true]);
+
+			// 2 -> 1 still connected, does not fire
+			clients.delete('c2');
+			service.noteClientDisconnected(c2);
+			expect(transitions).toEqual([true]);
+
+			// 1 -> 0 fires false even while replay grace stays active
+			clients.delete('c1');
+			service.noteClientDisconnected(c1);
+			expect(service.hasActiveOrResumableClients()).toBe(true);
+			expect(service.hasConnectedClients()).toBe(false);
+			expect(transitions).toEqual([true, false]);
+
+			// 0 -> 1 reconnect within replay grace fires true again
+			clients.set('c1', c1);
+			service.noteClientConnected(c1);
+			expect(service.hasConnectedClients()).toBe(true);
+			expect(transitions).toEqual([true, false, true]);
+		} finally {
+			unsubscribe();
+		}
+	});
 });
