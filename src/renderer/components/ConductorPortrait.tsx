@@ -24,7 +24,7 @@ interface ConductorPortraitProps {
  *
  * Every surface that shows a level's face goes through here, so they all
  * agree on the file (`getConductorPortraitSrc`), the crop, the locked look,
- * and the fallback: while a level has no painting, or its file fails to load,
+ * and the fallback: when a level has no painting, or its file fails to load,
  * the box shows `MaestroSilhouette` on the same dark stage.
  */
 export function ConductorPortrait({

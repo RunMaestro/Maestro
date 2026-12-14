@@ -6,7 +6,7 @@ import { BadgeProgressionBar } from '../../../../renderer/components/Achievement
 import { BadgeHero } from '../../../../renderer/components/AchievementCard/components/BadgeHero';
 import { CONDUCTOR_BADGES } from '../../../../renderer/constants/conductorBadges';
 
-// Only Level 6 has a painting in this test; every other level is still missing one.
+// The mock paints only Level 6, so the other levels exercise the silhouette fallback.
 vi.mock('../../../../renderer/utils/conductorPortraits', () => ({
 	getConductorPortraitSrc: (id: string | null | undefined) =>
 		id === 'chief-conductor' ? '/portraits/chief-conductor.webp' : null,
