@@ -12,7 +12,12 @@ import { captureException } from '../utils/sentry';
 import { logger } from '../utils/logger';
 import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
-/** How long a quit waits for the save. Long enough for a slow disk, but a stuck save cannot hold the app open. */
+/**
+ * How long a quit waits for the save. Long enough for a slow disk, but a stuck save cannot hold
+ * the app open. Must stay smaller than main's `QUIT_SAVE_TIMEOUT_MS` (35 s) in
+ * `src/main/app-lifecycle/quit-handler.ts` so this timer reports a stuck save before main forces
+ * the quit.
+ */
 export const QUIT_SAVE_MAX_MS = 30_000;
 
 /**

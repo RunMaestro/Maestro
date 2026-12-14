@@ -32,10 +32,13 @@ const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
 
 /**
  * Deadline for a renderer that is saving sessions before confirming a quit.
- * Longer than the initial confirmation check so a slow disk write can finish,
- * but still owned by main so a renderer crash or hang cannot block quitting.
+ * Intentionally 5 s longer than the renderer's `QUIT_SAVE_MAX_MS` (30 s) in
+ * `src/renderer/services/confirmQuit.ts` because `app:quitSavePending` arms this
+ * timer before the renderer starts its own cap: the renderer must expire first
+ * so it can report a stuck save, while a crashed or frozen renderer still lets
+ * main complete the quit.
  */
-export const QUIT_SAVE_TIMEOUT_MS = 30_000;
+export const QUIT_SAVE_TIMEOUT_MS = 35_000;
 
 /**
  * Grace window between running cleanup and hard-exiting on a normal user quit.

@@ -713,12 +713,17 @@ describe('app-lifecycle/quit-handler', () => {
 			const savePendingHandler = ipcHandlers.get('app:quitSavePending')!;
 			savePendingHandler();
 
-			// Past the initial 5s timeout and just before the save deadline: still waiting.
+			// Past the initial 5s timeout, past the renderer's 30s cap, and just before
+			// main's 35s save deadline: still waiting so the renderer can report a stuck save first.
 			vi.advanceTimersByTime(5000);
 			expect(mockQuit).not.toHaveBeenCalled();
 			expect(quitHandler.isQuitConfirmed()).toBe(false);
 
-			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 5000 - 1);
+			vi.advanceTimersByTime(30_000 - 5000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS - 30_000 - 1);
 			expect(mockQuit).not.toHaveBeenCalled();
 			expect(quitHandler.isQuitConfirmed()).toBe(false);
 
