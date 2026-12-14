@@ -22,6 +22,7 @@ import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
+import { shutdownCrewIfLoaded } from '../crew/lifecycle';
 
 /**
  * Safety timeout for quit confirmation from the renderer.
@@ -550,6 +551,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				.then((m) => m.shutdownDataviewService())
 				.catch(() => {});
 		}
+
+		// Synchronously tear down Crew watchers, timers, SQLite read handles, live taps,
+		// active setup installs, and cache DB ONLY if Crew was actually loaded in this session.
+		shutdownCrewIfLoaded();
 
 		// Close any pooled POSIX OpenSSH ControlMaster sockets if the pool was loaded.
 		const sshPoolMod = getLoadedModule<typeof import('../../shared/sshControlPool')>(

@@ -250,6 +250,15 @@ export function useGoalRunner({
 				return;
 			}
 
+			// Normalize and validate the optional Crew draft prompt BEFORE claiming/publishing
+			// run state or requesting the power hold. Malformed persisted configs (e.g. non-string
+			// `prompt`) are treated as absent so the loop never throws after claiming resources.
+			const rawConfigPrompt: unknown = config.prompt;
+			const trimmedConfigPrompt = typeof rawConfigPrompt === 'string' ? rawConfigPrompt.trim() : '';
+			const crewDraftBlock = trimmedConfigPrompt.startsWith('[CREW-DRAFT ')
+				? trimmedConfigPrompt
+				: '';
+
 			// Prefer getSessions(), then the store for just-created sessions.
 			const session =
 				getSessions().find((s) => s.id === sessionId) ||
@@ -601,7 +610,12 @@ export function useGoalRunner({
 				const delegationBlock = formatDelegationResultsBlock(delegationResults);
 				const substitutedPrompt = substituteTemplateVariables(goalPromptTemplate, templateContext);
 				const prompt = prependNewSessionMessage(
-					joinAutoRunPromptBlocks([steeringBlock, delegationBlock, substitutedPrompt]),
+					joinAutoRunPromptBlocks([
+						crewDraftBlock,
+						steeringBlock,
+						delegationBlock,
+						substitutedPrompt,
+					]),
 					session.newSessionMessage
 				);
 				if (steeringBlock) {

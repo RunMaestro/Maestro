@@ -38,6 +38,7 @@ import {
 	sanitizeRemoteResult,
 } from './bridgeDenyList';
 import { withHostAgentEnv } from './remoteSpawnEnv';
+import { CREW_AGENT_BLOCKED_IPC_CHANNELS } from '../../../shared/crew/ipc';
 
 const LOG_CONTEXT = 'WebServer:Bridge';
 
@@ -313,6 +314,28 @@ export async function handleBridgeInvoke<
 		return;
 	}
 
+	// EdgeLord Floor #6 & Floor #9 (P0): Agent-spawned CLI clients (`hostCallerRuns.isRunClient(client)`)
+	// MUST NEVER self-approve Crew pushbacks, mutate rigor/autonomy posture, acknowledge watchdog alerts,
+	// cancel user Crew setup, or export playbooks.
+	if (
+		hostCallerRuns.isRunClient(client) &&
+		(CREW_AGENT_BLOCKED_IPC_CHANNELS as readonly string[]).includes(channel)
+	) {
+		logger.warn(
+			`Refused agent-caller Crew mutation "${channel}" from ${client.id} (POLICY_DENIED)`,
+			LOG_CONTEXT
+		);
+		send(client, {
+			type: 'bridge.response',
+			requestId,
+			ok: false,
+			status: 403,
+			code: 'POLICY_DENIED',
+			error: `POLICY_DENIED: Agent-spawned callers cannot invoke "${channel}"`,
+		});
+		return;
+	}
+
 	// Default deny, including any subsequently registered host-only channel.
 	if (
 		!isRemoteMethodAllowed(channel) ||
@@ -323,6 +346,16 @@ export async function handleBridgeInvoke<
 				'pianola:apply-suggestion',
 			].includes(channel)) ||
 		(channel === 'settings:set' && !isRemoteSettingWritable(args[0])) ||
+		(channel === 'crew:settings-set' &&
+			args[0] !== null &&
+			typeof args[0] === 'object' &&
+			('reposDirOverride' in (args[0] as Record<string, unknown>) ||
+				'configDirOverride' in (args[0] as Record<string, unknown>) ||
+				(!client.cli &&
+					typeof (args[0] as Record<string, unknown>).localInference === 'object' &&
+					(args[0] as Record<string, unknown>).localInference !== null &&
+					'endpoint' in
+						((args[0] as Record<string, unknown>).localInference as Record<string, unknown>)))) ||
 		(channel === 'agents:setConfigValue' &&
 			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
 	) {

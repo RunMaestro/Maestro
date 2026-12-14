@@ -52,4 +52,14 @@ describe('WizardContext persistence helpers', () => {
 		expect(isResumeStateLoadable({ currentStep: 3 })).toBe(false);
 		expect(isResumeStateLoadable({})).toBe(false);
 	});
+
+	it('serializes crewCompatible flag when enabled', () => {
+		const serializable = buildSerializableWizardState({
+			...initialState,
+			currentStep: 'conversation',
+			crewCompatible: true,
+		});
+
+		expect(serializable.crewCompatible).toBe(true);
+	});
 });

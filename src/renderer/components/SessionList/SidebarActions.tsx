@@ -1,11 +1,16 @@
-import { memo } from 'react';
+import { lazy, memo, Suspense } from 'react';
 import { PanelLeftClose, PanelLeftOpen, Bell, Bot, MessageSquarePlus } from 'lucide-react';
 import type { Theme, Shortcut } from '../../types';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { useFeedbackDraftStore } from '../../stores/feedbackDraftStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { CornerDot } from '../ui/CornerDot';
+
+const LazyCrewSidebarFooterSlot = lazy(() =>
+	import('../Crew/CrewWatchdogBadge').then((m) => ({ default: m.CrewSidebarFooterSlot }))
+);
 
 interface SidebarActionsProps {
 	theme: Theme;
@@ -34,6 +39,8 @@ export const SidebarActions = memo(function SidebarActions({
 }: SidebarActionsProps) {
 	const compact = sidebarWidth < 320;
 	const feedbackMinimized = useFeedbackDraftStore((s) => s.isMinimized);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	const setLeftSidebarOpen = useUIStore((s) => s.setLeftSidebarOpen);
 	const toggleSidebarShortcutLabel = shortcuts.toggleSidebar?.keys?.length
 		? ` (${formatShortcutKeys(shortcuts.toggleSidebar.keys)})`
@@ -112,6 +119,17 @@ export const SidebarActions = memo(function SidebarActions({
 						)}
 					</div>
 				</div>
+			)}
+
+			{/* Optional live-dot Crew HQ footer trigger + compact Watchdog pill (Encore: crew, lazy) */}
+			{leftSidebarOpen && crewEnabled && (
+				<Suspense fallback={null}>
+					<LazyCrewSidebarFooterSlot
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						shortcuts={shortcuts}
+					/>
+				</Suspense>
 			)}
 
 			{/* Unread agents filter toggle */}

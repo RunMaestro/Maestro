@@ -18,6 +18,7 @@ import {
 } from '../../../cli/services/runtime-host';
 import {
 	createWsMaestroClient,
+	getCrewMirrorSnapshot,
 	readCliServerInfoFrom,
 	requestHostStatus,
 	requestHostStop,
@@ -633,6 +634,71 @@ describe('startRuntimeHost', () => {
 			await host.stop();
 			expect(lines).toContain('Stopping Cue failed: db closed');
 			expect(fs.existsSync(path.join(dir, 'maestro-runtime.lock'))).toBe(false);
+		});
+
+		it('isolates Crew mirror provider lifecycle across concurrent hosts and restores the remaining active host on stop', async () => {
+			const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-host-2-'));
+			fs.writeFileSync(
+				path.join(dir2, 'maestro-sessions.json'),
+				JSON.stringify({ sessions: [], activeSessionId: null })
+			);
+			const makeMirror = (label: string) => {
+				const stop = vi.fn();
+				return {
+					stop,
+					provider: async () => ({ supported: true, snapshot: { host: label } }),
+				};
+			};
+			const mirrorA = makeMirror('host-a');
+			const mirrorB = makeMirror('host-b');
+			try {
+				const hostA = await startRuntimeHost(options(), {
+					...noCue,
+					createCrewMirror: () => mirrorA,
+				});
+				running.push(hostA);
+				expect(await getCrewMirrorSnapshot()).toEqual({
+					supported: true,
+					snapshot: { host: 'host-a' },
+				});
+
+				const hostB = await startRuntimeHost(
+					{
+						...options(),
+						paths: {
+							userDataDir: dir2,
+							productionDataDir: dir2,
+							settingsFile: path.join(dir2, 'maestro-settings.json'),
+							cliServerFile: path.join(dir2, 'cli-server.json'),
+						},
+					},
+					{
+						...noCue,
+						createCrewMirror: () => mirrorB,
+					}
+				);
+				running.push(hostB);
+				expect(await getCrewMirrorSnapshot()).toEqual({
+					supported: true,
+					snapshot: { host: 'host-b' },
+				});
+
+				// Stopping host B restores host A's provider instead of wiping it to unsupported
+				await hostB.stop();
+				expect(mirrorB.stop).toHaveBeenCalledTimes(1);
+				expect(mirrorA.stop).not.toHaveBeenCalled();
+				expect(await getCrewMirrorSnapshot()).toEqual({
+					supported: true,
+					snapshot: { host: 'host-a' },
+				});
+
+				// Stopping the last host resets the provider to unsupported
+				await hostA.stop();
+				expect(mirrorA.stop).toHaveBeenCalledTimes(1);
+				expect(await getCrewMirrorSnapshot()).toEqual({ supported: false });
+			} finally {
+				fs.rmSync(dir2, { recursive: true, force: true });
+			}
 		});
 	});
 });

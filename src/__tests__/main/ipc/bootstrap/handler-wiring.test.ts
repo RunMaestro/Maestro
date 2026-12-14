@@ -29,6 +29,14 @@ const REPO_ROOT = path.resolve(SRC, '../../..');
  * wiring drops is a feature quietly turned off in a shipped build.
  */
 const INTENTIONALLY_OMITTED: Record<string, string> = {
+	'registerCrewHandlers.getRegisteredWorkspaces':
+		'test seam; absent, the handler reads registered workspaces from getSessionsStore()',
+	'registerCrewHandlers.getService':
+		'lazy Encore seam; absent, the handler loads CrewService on demand via ensureCrewServiceAsync() only when Crew is enabled',
+	'registerCrewHandlers.getSshRemoteById':
+		'test seam; absent, the handler looks up live SSH remotes via getSshRemoteById() from stores',
+	'registerCrewHandlers.resolveRepoFilePathRemote':
+		'test seam; absent, the handler validates remote repo paths via resolveRepoFilePathRemote()',
 	'registerCueBackupHandlers.backupsDir':
 		'test seam; absent, the handler defaults to <userData>/cue-backups',
 	'registerCuePolicyHandlers.dataDir':

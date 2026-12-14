@@ -30,6 +30,7 @@ import {
 	type SubcommandEntry,
 	type SubcommandMap,
 } from './utils/register';
+import { registerCrewCommands } from './commands/crew/register';
 import {
 	addInlinePolicyOptions,
 	allowWhileEncoreOff,
@@ -1153,6 +1154,7 @@ registerSubcommands(
 			'Open a Maestro modal or dashboard (use --list to see every surface)',
 			{
 				'-t, --tab <tab>': 'Deep-link to a tab within the surface',
+				'--persona <id>': 'Deep-link to a persona dossier (crew surface only)',
 				'--list': 'List every openable surface, its tabs, and its shortcut',
 			},
 			openModal,
@@ -3914,6 +3916,11 @@ registerSubcommands(
 	},
 	{ json: true }
 );
+
+// Maestro Crew commands - live FlashMob stage, UML diagrams, audited persona
+// dossiers, 5-horizon spotlights, banter, and One-Click Setup. Hidden and
+// refused while `encoreFeatures.crew` is off.
+registerCrewCommands(program, encoreFlags);
 
 // SQLite commands - read a database the way the file preview's SQLite viewer shows it
 registerGroup(

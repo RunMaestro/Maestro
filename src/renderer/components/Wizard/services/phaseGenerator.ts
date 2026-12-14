@@ -24,6 +24,7 @@ import {
 	type ClaudeTokenSourceFields,
 } from '../../../../shared/claudeTokenMode';
 import { getPrompt } from '../../../services/promptCache';
+import { buildCrewPlaybookGenerationAddendum } from '../../../../shared/crew/crewPlaybookPrompt';
 import {
 	GENERATION_TIMEOUT,
 	sanitizeFilename,
@@ -78,6 +79,8 @@ export interface GenerationConfig extends Pick<
 	harnessControlMode?: import('../../../../shared/maestro-lib/providers/native-control').HarnessControlMode;
 	/** Extra folders granted on the Directory screen ("Add Different Folder") */
 	additionalDirectories?: AdditionalDirectory[];
+	/** Whether to generate a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 /**
@@ -371,6 +374,10 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 	);
 	if (additionalDirsSection) {
 		prompt += `\n\n${additionalDirsSection}\n`;
+	}
+
+	if (config.crewCompatible) {
+		prompt = `${prompt}\n\n${buildCrewPlaybookGenerationAddendum()}`;
 	}
 
 	return prompt;

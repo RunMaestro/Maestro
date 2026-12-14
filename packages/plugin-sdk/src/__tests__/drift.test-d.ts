@@ -30,6 +30,11 @@ expectTypeOf<TranscriptionInvocation>().toEqualTypeOf<SrcInvocation>();
 expectTypeOf<TranscriptionResult>().toEqualTypeOf<SrcResult>();
 expectTypeOf<PluginServiceStatus>().toEqualTypeOf<SrcStatus>();
 import type {
+	CrewPersonaPackAlterEgoContribution,
+	CrewPersonaPackBanterKind,
+	CrewPersonaPackContribution,
+	CrewPersonaPackIconContribution,
+	CrewPersonaPackPersonaContribution,
 	UiItemContribution,
 	HostViewContribution,
 	HostViewBlocks,
@@ -46,6 +51,11 @@ import type {
 	UiSurface,
 } from '../index';
 import type {
+	CrewPersonaPackAlterEgoContribution as SrcCrewPersonaPackAlterEgoContribution,
+	CrewPersonaPackBanterKind as SrcCrewPersonaPackBanterKind,
+	CrewPersonaPackContribution as SrcCrewPersonaPackContribution,
+	CrewPersonaPackIconContribution as SrcCrewPersonaPackIconContribution,
+	CrewPersonaPackPersonaContribution as SrcCrewPersonaPackPersonaContribution,
 	UiItemContribution as SrcUiItemContribution,
 	HostViewContribution as SrcHostViewContribution,
 	HostViewBlocks as SrcHostViewBlocks,
@@ -63,6 +73,11 @@ import type {
 	PluginManifest as SrcPluginManifest,
 	ManifestValidationResult as SrcManifestValidationResult,
 } from '../../../../src/shared/plugins/plugin-manifest';
+expectTypeOf<CrewPersonaPackContribution>().toEqualTypeOf<SrcCrewPersonaPackContribution>();
+expectTypeOf<CrewPersonaPackPersonaContribution>().toEqualTypeOf<SrcCrewPersonaPackPersonaContribution>();
+expectTypeOf<CrewPersonaPackIconContribution>().toEqualTypeOf<SrcCrewPersonaPackIconContribution>();
+expectTypeOf<CrewPersonaPackAlterEgoContribution>().toEqualTypeOf<SrcCrewPersonaPackAlterEgoContribution>();
+expectTypeOf<CrewPersonaPackBanterKind>().toEqualTypeOf<SrcCrewPersonaPackBanterKind>();
 expectTypeOf<UiItemContribution>().toEqualTypeOf<SrcUiItemContribution>();
 expectTypeOf<HostViewContribution>().toEqualTypeOf<SrcHostViewContribution>();
 expectTypeOf<HostViewBlocks>().toEqualTypeOf<SrcHostViewBlocks>();

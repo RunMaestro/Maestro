@@ -16,6 +16,8 @@ import { ExecutionQueueIndicator } from '../ExecutionQueueIndicator';
 import { AgentTaskListBar } from '../AgentTaskListBar';
 import { ContextWarningSash } from '../ContextWarningSash';
 import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
+import type { WizardInputPanelProps } from '../InlineWizard/WizardInputPanel';
+import { useInlineWizardContext } from '../../contexts/InlineWizardContext';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useContextWindow } from '../../hooks/mainPanel/useContextWindow';
@@ -51,6 +53,10 @@ import { useInputAreaTextChange } from './hooks/useInputAreaTextChange';
 import { useModelEffortMenus } from './hooks/useModelEffortMenus';
 import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
+import { CrewSquadDraftPicker } from '../Crew/CrewSquadDraftPicker';
+import { useCrewStore } from '../../stores/crewStore';
+import { useResolvedCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
+import { isSessionRemote } from '../../utils/sessionHelpers';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
@@ -284,6 +290,29 @@ export const PHONE_COMPOSER_COLLAPSED_KEY = 'phone.composer.collapsed';
 // Stable fallbacks: a fresh `[]` default per render would hand the memoized
 // toolbar a new array on every keystroke.
 const NO_OPTIONS: string[] = [];
+
+/**
+ * Bridges per-tab Crew Playbook state from InlineWizardContext into WizardInputPanel
+ * without subscribing ordinary non-wizard composer renders to wizard context updates.
+ */
+function InlineWizardInputPanelHost(
+	props: Omit<WizardInputPanelProps, 'crewCompatible' | 'onToggleCrewCompatible'>
+) {
+	const { getStateForTab, setCrewCompatible } = useInlineWizardContext();
+	const tabId = props.session.activeTabId;
+	const crewCompatible = tabId ? Boolean(getStateForTab(tabId)?.crewCompatible) : false;
+	const handleToggleCrewCompatible = useCallback(() => {
+		setCrewCompatible(!crewCompatible, tabId);
+	}, [crewCompatible, setCrewCompatible, tabId]);
+
+	return (
+		<WizardInputPanel
+			{...props}
+			crewCompatible={crewCompatible}
+			onToggleCrewCompatible={handleToggleCrewCompatible}
+		/>
+	);
+}
 
 /** One shared "no chips", so a tab without any never hands the strip a fresh []. */
 const EMPTY_DESIGN_PICKS: StagedDesignPick[] = [];
@@ -768,6 +797,78 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
+	// Keep stable memoized Crew Squad Draft extras so typing in the composer
+	// NEVER triggers ToolbarControls re-renders (preserves InputArea render budget).
+	// The selected squad's directive is attached seamlessly at send time in useInputProcessing.
+	// Key workspace resolution strictly to the session's current directory path so changing
+	// working directory never reuses a cached Crew task's workspace hash from an old checkout.
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const composerWorkspacePath = session.cwd || session.projectRoot || null;
+	const composerWorkspaceScopeKey = `${session.id}::${composerWorkspacePath ?? ''}`;
+	const composerSessionIsRemote = isSessionRemote(session);
+	const { hash: resolvedComposerWorkspaceHash } = useResolvedCrewWorkspaceHash({
+		path: composerWorkspacePath,
+		isRemote: composerSessionIsRemote,
+		enabled: crewEnabled && !isTerminalMode,
+	});
+	const composerWorkspaceHash = resolvedComposerWorkspaceHash ?? null;
+
+	// Invalidate any stale or in-flight composer squad draft when the session or workspace changes.
+	const prevComposerScopeRef = useRef<string>(composerWorkspaceScopeKey);
+	useEffect(() => {
+		if (prevComposerScopeRef.current === composerWorkspaceScopeKey) return;
+		prevComposerScopeRef.current = composerWorkspaceScopeKey;
+		if (crewEnabled) {
+			useCrewStore.getState().clearActiveDraft();
+		}
+	}, [crewEnabled, composerWorkspaceScopeKey]);
+
+	const crewToolbarExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="toolbar"
+					workspaceHash={composerWorkspaceHash}
+					workspacePath={composerWorkspacePath}
+					isRemote={composerSessionIsRemote}
+					workspaceScopeKey={composerWorkspaceScopeKey}
+				/>
+			) : undefined,
+		[
+			crewEnabled,
+			isTerminalMode,
+			theme,
+			composerWorkspaceHash,
+			composerWorkspacePath,
+			composerSessionIsRemote,
+			composerWorkspaceScopeKey,
+		]
+	);
+
+	const crewSheetExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="phone-sheet"
+					workspaceHash={composerWorkspaceHash}
+					workspacePath={composerWorkspacePath}
+					isRemote={composerSessionIsRemote}
+					workspaceScopeKey={composerWorkspaceScopeKey}
+				/>
+			) : undefined,
+		[
+			crewEnabled,
+			isTerminalMode,
+			theme,
+			composerWorkspaceHash,
+			composerWorkspacePath,
+			composerSessionIsRemote,
+			composerWorkspaceScopeKey,
+		]
+	);
+
 	// The AI-only toolbar fields. The toolbar is memoized field by field, so this
 	// bag's identity does not matter, only that each field is stable.
 	const toolbarProps: ChatComposerToolbarProps = {
@@ -844,7 +945,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	if (wizardState?.isActive && onExitWizard && session.inputMode === 'ai') {
 		return (
 			<Suspense fallback={null}>
-				<WizardInputPanel
+				<InlineWizardInputPanelHost
 					session={session}
 					theme={theme}
 					inputValue={inputValue}
@@ -1160,6 +1261,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			shortcuts={shortcuts}
 			showFlashNotification={showFlashNotification}
 			toolbarProps={toolbarProps}
+			toolbarExtras={crewToolbarExtra}
+			sheetExtras={crewSheetExtra}
 			onSend={processInput}
 			sendTitle={sendTitle}
 			sendMenu={sendMenu}
