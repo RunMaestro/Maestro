@@ -121,6 +121,12 @@ export interface TabNamingConfig {
 	 * the agent's chat spawn; see `resolveAgentBinary`.
 	 */
 	sessionCustomPath?: string;
+	/**
+	 * The model the agent's chat turns run on (the tab's, then the agent's; see
+	 * `codifyTurnSettings`). Used only on a provider with no cheap tier, where the
+	 * naming turn would otherwise run on the provider's own default model.
+	 */
+	sessionCustomModel?: string;
 	enableMaestroP?: boolean;
 	maestroPMode?: 'interactive' | 'dynamic';
 	maestroPPath?: string;
@@ -237,6 +243,12 @@ export async function generateTabName(
 				: undefined;
 		// Over SSH the agent's own path names a file on the remote, used as given.
 		const ownRemoteBinary = sshRemote ? sessionCustomPath : undefined;
+		// The model the agent's chat turns use, by the same rule as its binary, and
+		// never over a utility model the user chose for these turns.
+		const sessionCustomModel =
+			effectiveAgentType === config.agentType && !utilityModelId
+				? config.sessionCustomModel?.trim() || undefined
+				: undefined;
 
 		// Build the prompt: combine the tab naming prompt with the user's message.
 		// The message is fenced as data and the instruction is restated AFTER it:
@@ -285,10 +297,11 @@ export async function generateTabName(
 		// synopsis is (see cheapTurnSettings). The whole job is turning one
 		// sentence into 2-4 words, and running it on whatever the agent is
 		// configured with means paying opus rates for a tab title on every
-		// first message. `undefined` from either resolver means the provider
-		// isn't mapped, and applyAgentConfigOverrides then falls through to
-		// the agent's own configured value - so an unmapped provider keeps
-		// exactly the behaviour it had before.
+		// first message. A provider with no cheap model (Codex among them) runs
+		// on the model its chat turns use instead. Without it the turn fell to
+		// the provider's own default (for Codex, the model in config.toml),
+		// which the account may refuse, and every tab name failed. An unmapped
+		// effort still falls through to the agent's configured value.
 		// File turns must use the selected utility provider's ladder, never a
 		// model or effort inherited from a different triggering provider.
 		const cheapSettings = cheapTurnSettings(
@@ -302,7 +315,10 @@ export async function generateTabName(
 		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
 			agentConfigValues,
 			readOnlyMode,
-			sessionCustomModel: agent.promptFile && utilityModelId ? utilityModelId : cheapNaming.model,
+			sessionCustomModel:
+				agent.promptFile && utilityModelId
+					? utilityModelId
+					: (cheapNaming.model ?? sessionCustomModel),
 			sessionCustomEffort: cheapNaming.effort,
 		});
 		finalArgs = configResolution.args;

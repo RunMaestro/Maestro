@@ -1428,6 +1428,60 @@ describe('Tab Naming IPC Handlers', () => {
 		});
 	});
 
+	describe('model on a provider with no cheap tier', () => {
+		const CODEX_AGENT = { ...BASE_CLAUDE_AGENT, id: 'codex', name: 'Codex', command: 'codex' };
+		const namingModel = () =>
+			(applyAgentConfigOverrides as Mock).mock.calls[0][2].sessionCustomModel as string | undefined;
+
+		async function nameWith(request: Partial<TabNamingRequest>) {
+			const turn = await h.startTurn(request);
+			const model = namingModel();
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+			return model;
+		}
+
+		it('runs a Codex naming turn on the model its chat turns use', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+				'gpt-5.5-mini'
+			);
+		});
+
+		it.each([undefined, '  '])(
+			'leaves the model to the provider when the chat has none (%j)',
+			async (sessionCustomModel) => {
+				h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+
+				expect(await nameWith({ agentType: 'codex', sessionCustomModel })).toBeUndefined();
+			}
+		);
+
+		it('keeps the cheap model on a provider that has one', async () => {
+			expect(await nameWith({ sessionCustomModel: 'opus' })).toBe('haiku');
+		});
+
+		it('never hands the chat model to a utility agent of another provider', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({ ...CODEX_AGENT, id: 'opencode' });
+			h.setSettings({ utilityAgentId: 'opencode' });
+
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+				undefined
+			);
+		});
+
+		it('leaves a chosen utility model in charge', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+
+			expect(
+				await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })
+			).toBeUndefined();
+			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
+		});
+	});
+
 	describe('Grok owned prompt-file naming', () => {
 		const grok = {
 			...getAgentDefinition('grok')!,
