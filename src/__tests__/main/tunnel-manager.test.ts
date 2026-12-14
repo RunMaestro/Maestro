@@ -443,4 +443,49 @@ describe('TunnelManager', () => {
 			expect(status.error).toBeNull();
 		});
 	});
+
+	describe('stop during start', () => {
+		it('a stop during the cloudflared check cancels the pending start before it spawns', async () => {
+			let resolveInstalled!: (installed: boolean) => void;
+			mocks.mockIsCloudflaredInstalled.mockReturnValueOnce(
+				new Promise<boolean>((resolve) => {
+					resolveInstalled = resolve;
+				})
+			);
+
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			await tunnelManager.stop();
+			resolveInstalled(true);
+
+			await expect(startPromise).resolves.toEqual({
+				success: false,
+				error: 'Tunnel start was cancelled',
+			});
+			expect(mocks.mockSpawn).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().isRunning).toBe(false);
+		});
+	});
+
+	describe('onEstablished', () => {
+		it('notifies listeners when a supervised reconnect connects after a failed first attempt', async () => {
+			const listener = vi.fn();
+			tunnelManager.onEstablished(listener);
+
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			// First attempt dies before it prints a URL.
+			mockProcess.emit('exit', 1);
+			await expect(startPromise).resolves.toMatchObject({ success: false });
+			expect(listener).not.toHaveBeenCalled();
+
+			// The supervisor respawns and this attempt connects. startTunnel never sees it.
+			const retry = createMockProcess();
+			mocks.mockSpawn.mockReturnValueOnce(retry);
+			await vi.advanceTimersByTimeAsync(1000);
+			retry.stderr.emit('data', Buffer.from('https://abc.trycloudflare.com'));
+
+			expect(listener).toHaveBeenCalledWith('https://abc.trycloudflare.com');
+		});
+	});
 });

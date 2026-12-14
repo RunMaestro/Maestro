@@ -48,7 +48,7 @@ vi.mock('../../../../main/utils/execFile', () => ({ execFileNoThrow: vi.fn() }))
 vi.mock('../../../../main/update-checker', () => ({ checkForUpdates: vi.fn() }));
 vi.mock('../../../../main/auto-updater', () => ({ setAllowPrerelease: vi.fn() }));
 vi.mock('../../../../main/tunnel-manager', () => ({
-	tunnelManager: { start: vi.fn(), stop: vi.fn(), getStatus: vi.fn() },
+	tunnelManager: { start: vi.fn(), stop: vi.fn(), getStatus: vi.fn(), onEstablished: vi.fn() },
 }));
 vi.mock('../../../../main/web-server', () => ({ WebServer: class {} }));
 vi.mock('../../../../main/power-manager', () => ({

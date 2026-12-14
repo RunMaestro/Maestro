@@ -348,6 +348,13 @@ function rememberRemoteControl(settingsStore: SettingsStoreInterface | undefined
 	}
 }
 
+// A supervised reconnect can succeed after the first attempt failed, so it never
+// returns through startTunnel. Remember it here; stopTunnel and forgetLiveMode
+// still clear the memory.
+defaultTunnelManager.onEstablished(() =>
+	rememberRemoteControl(registeredDeps?.settingsStore, true)
+);
+
 /**
  * On the first Live Mode start after a launch, start the tunnel again when
  * Remote Control was on when Maestro last ran. Not awaited: cloudflared can
