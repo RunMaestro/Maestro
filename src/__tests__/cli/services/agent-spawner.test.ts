@@ -279,12 +279,13 @@ describe('agent-spawner', () => {
 
 	/**
 	 * Wait until mockSpawn has been called at least `minCalls` times, or until
-	 * the per-poll attempts run out. First-run dynamic imports (ssh-spawn-wrapper)
-	 * can take several ticks, so we poll rather than assume spawn fires quickly.
+	 * `timeoutMs` passes. First-run dynamic imports (ssh-spawn-wrapper) can take
+	 * many ticks on a loaded machine, so the bound is time, not a tick count: a
+	 * spawn that lands after a tick budget runs out is counted by the next test.
 	 */
-	async function waitForSpawnCall(minCalls = 1, attempts = 50): Promise<void> {
-		for (let i = 0; i < attempts; i++) {
-			if (mockSpawn.mock.calls.length >= minCalls) return;
+	async function waitForSpawnCall(minCalls = 1, timeoutMs = 5000): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		while (mockSpawn.mock.calls.length < minCalls && Date.now() < deadline) {
 			await yieldTick();
 		}
 	}
