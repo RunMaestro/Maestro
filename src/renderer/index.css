@@ -2276,6 +2276,30 @@ html[data-runtime='web-desktop'][data-bp='xs'] [data-shortcut-hint] {
 }
 
 /*
+ * Empty-state paintings (EmptyStateArt) are decoration. Each is capped at its
+ * size or 28% of the window, whichever is less, and dropped outright when the
+ * window is short, so the button under it stays in view. On a phone the room
+ * runs out sooner, so the painting goes earlier there.
+ */
+.empty-state-art {
+	display: block;
+	width: auto;
+	max-width: 100%;
+	height: min(var(--empty-state-art-height, 200px), 28vh);
+	object-fit: contain;
+}
+@media (max-height: 560px) {
+	.empty-state-art {
+		display: none;
+	}
+}
+@media (max-height: 760px) {
+	html[data-runtime='web-desktop'][data-bp='xs'] .empty-state-art {
+		display: none;
+	}
+}
+
+/*
  * Readouts leave the main panel header on a phone: the session cost pill and the
  * context-remaining percentage. The container-query
  * rungs above drop these too, but only below 350px / 400px, and a phone header

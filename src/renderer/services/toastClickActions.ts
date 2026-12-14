@@ -24,6 +24,7 @@ import { resolveTerminalTab } from '../utils/terminalTabHelpers';
 import { browserTabFocusFields, terminalTabFocusFields } from '../utils/tabFocusFields';
 import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
+import { openAutoRunProgramme } from './autoRunProgramme';
 
 export interface ToastClickActionHandlers {
 	/**
@@ -181,6 +182,10 @@ export function dispatchToastClickAction(
 			}
 			return false;
 		}
+
+		case 'open-autorun-programme':
+			void openAutoRunProgramme({ sessionId: action.sessionId, entryId: action.entryId });
+			return true;
 
 		default: {
 			// Exhaustiveness guard: a new kind added to the shared type without a

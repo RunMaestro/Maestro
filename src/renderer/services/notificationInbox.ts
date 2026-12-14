@@ -20,7 +20,7 @@ import { useModalStore } from '../stores/modalStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { logger } from '../utils/logger';
 import { jumpToAgent } from './agentNavigation';
-import { runToastClick } from './toastClickActions';
+import { dispatchToastClickAction, runToastClick } from './toastClickActions';
 import { openUrl } from '../utils/openUrl';
 import { areToastsEnabled } from '../../shared/toastDuration';
 
@@ -128,19 +128,35 @@ export async function activateNotification(record: NotificationRecord): Promise<
 	return activated;
 }
 
+/** Whether a notification has an inline link (a URL or an in-app action). */
+export function hasNotificationLink(
+	record: Pick<NotificationRecord, 'actionUrl' | 'actionClick' | 'actionLabel'>
+): boolean {
+	return Boolean(record.actionUrl || (record.actionClick && record.actionLabel));
+}
+
 /** Inline links are independent of the notification's body action. */
-export function openNotificationLink(record: NotificationRecord): boolean {
-	if (!record.actionUrl) return false;
+export function openNotificationLink(
+	record: Pick<NotificationRecord, 'id' | 'actionUrl' | 'actionClick' | 'actionLabel'>
+): boolean {
+	if (!hasNotificationLink(record)) return false;
 	useNotificationStore.getState().markNotificationRead(record.id);
-	if (isCrewStageActionUrl(record.actionUrl)) {
-		if (useSettingsStore.getState().encoreFeatures?.crew !== true) {
-			return false;
+	if (record.actionUrl) {
+		if (isCrewStageActionUrl(record.actionUrl)) {
+			if (useSettingsStore.getState().encoreFeatures?.crew !== true) {
+				return false;
+			}
+			void tryOpenCrewStageNotification(record.actionUrl);
+			return true;
 		}
-		void tryOpenCrewStageNotification(record.actionUrl);
+		openUrl(record.actionUrl);
 		return true;
 	}
-	openUrl(record.actionUrl);
-	return true;
+	if (record.actionClick) {
+		dispatchToastClickAction(record.actionClick);
+		return true;
+	}
+	return false;
 }
 
 /** Execute against the UI's store and return the resulting state, rather than delivery acknowledgement. */
@@ -201,8 +217,9 @@ export async function performNotificationInboxAction(
 			activationSucceeded = await activateNotification(record!);
 			break;
 		case 'link':
-			if (!record!.actionUrl) return { success: false, error: 'Notification has no inline link' };
-			if (isCrewStageActionUrl(record!.actionUrl)) {
+			if (!hasNotificationLink(record!))
+				return { success: false, error: 'Notification has no inline link' };
+			if (record!.actionUrl && isCrewStageActionUrl(record!.actionUrl)) {
 				store.markNotificationRead(record!.id);
 				activationSucceeded = (await tryOpenCrewStageNotification(record!.actionUrl)) === 'handled';
 			} else {
@@ -243,6 +260,7 @@ export async function performNotificationInboxAction(
 					group,
 					tabName,
 					actionUrl,
+					actionClick,
 					actionLabel,
 				}) => ({
 					id,
@@ -254,6 +272,7 @@ export async function performNotificationInboxAction(
 					group,
 					tabName,
 					actionUrl,
+					actionClick,
 					actionLabel,
 				})
 			),

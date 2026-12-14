@@ -7,6 +7,11 @@ import {
 	type SteeringCommandRequest,
 	type SteeringCommandResult,
 } from '../../../shared/autoRunSteeringCommands';
+import {
+	normalizeProgrammeCommandResult,
+	type ProgrammeCommandRequest,
+	type ProgrammeCommandResult,
+} from '../../../shared/autoRunProgrammeCommands';
 
 export function registerAutoRunControlCallbacks(
 	server: WebServer,
@@ -70,6 +75,21 @@ export function registerAutoRunControlCallbacks(
 					unavailableFallback: { success: false, error: 'Maestro window is not available' },
 					parse: normalizeSteeringCommandResult,
 					timeoutMs: 3000,
+				}
+			),
+
+		// The programme image is drawn on a canvas, which only a renderer has.
+		// Loading the art and the fonts can take a moment on a cold window.
+		autoRunProgrammeCommand: (request: ProgrammeCommandRequest) =>
+			sessionBridge(request.sessionId).request<ProgrammeCommandResult>(
+				'autoRunProgrammeCommand',
+				'remote:autoRunProgrammeCommand',
+				{
+					args: [request],
+					fallback: { success: false, error: 'Maestro did not answer the programme request' },
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeProgrammeCommandResult,
+					timeoutMs: 20000,
 				}
 			),
 	});

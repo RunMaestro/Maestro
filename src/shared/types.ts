@@ -8,6 +8,7 @@ import type { LiftedToPointer } from './maestro-lib/agents/lift-pointer';
 import type { CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
 import type { NativeSessionBinding } from './maestro-lib/agents/providerSwap';
+import type { AutoRunProgrammeRecord } from './autoRunProgramme';
 
 /**
  * Union type of all valid agent IDs.
@@ -716,6 +717,11 @@ export interface HistoryEntry {
 	 * run" is a worse row than the run itself.
 	 */
 	cueGroup?: CueHistoryGroupSummary;
+	/**
+	 * Set on an Auto Run's final summary entry: the run's acts (one per document,
+	 * or one per goal pass), for the printed programme. See `autoRunProgramme.ts`.
+	 */
+	autoRunProgramme?: AutoRunProgrammeRecord;
 }
 
 /**
@@ -891,6 +897,8 @@ export interface WorktreeRunTarget {
 export interface BatchRunConfig {
 	documents: BatchDocumentEntry[];
 	prompt: string;
+	/** Playbook the run was launched from, when one was loaded: titles the run's programme. */
+	playbookName?: string;
 	loopEnabled: boolean;
 	maxLoops?: number | null;
 	taskSelectionMode?: TaskSelectionMode;

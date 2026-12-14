@@ -234,7 +234,8 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 		onAddHistoryEntry: async (entry) => {
 			await window.maestro.history.add({
 				...entry,
-				id: generateId(),
+				// The final summary arrives with its own id (the programme opens by it).
+				id: entry.id ?? generateId(),
 			});
 			// Refresh history panel to show the new entry
 			rightPanelRef.current?.refreshHistoryPanel();

@@ -531,6 +531,11 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	autoRunProgramme: {
+		id: 'autoRunProgramme',
+		label: 'Show last Auto Run programme',
+		keys: [],
+	},
 	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',

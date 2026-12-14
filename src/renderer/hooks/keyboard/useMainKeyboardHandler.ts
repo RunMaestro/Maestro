@@ -17,6 +17,7 @@ import { isPromptLinksEnabled, openPromptLinks } from '../../services/promptLink
 import { requestEditLastQueuedMessage } from '../../services/editQueuedMessage';
 import { requestOpenStagedImagesOrganizer } from '../../services/stagedImagesOrganizer';
 import { openRandomDidYouKnowTip } from '../../services/didYouKnow';
+import { openLastAutoRunProgramme } from '../../services/autoRunProgramme';
 import { toggleAllUnreadFilters } from '../../services/unreadFilters';
 import { toggleInAppToasts } from '../../services/inAppToasts';
 import { toggleCurtains } from '../../services/curtains';
@@ -855,6 +856,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				openRandomDidYouKnowTip();
 				trackShortcut('didYouKnow');
+			} else if (ctx.isShortcut(e, 'autoRunProgramme')) {
+				e.preventDefault();
+				void openLastAutoRunProgramme();
+				trackShortcut('autoRunProgramme');
 			} else if (
 				ctx.isShortcut(e, 'linkFederationStation') &&
 				!isWebDesktop() &&

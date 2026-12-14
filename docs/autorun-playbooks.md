@@ -425,6 +425,35 @@ Each completed task is logged to the History panel with:
 - `Enter` - View full response
 - `Esc` - Close detail view and return to list
 
+## The Programme
+
+A finished Auto Run can be shown as a printed theatre programme. The title is the playbook or folder name, each document is one act with its running time and how many of its tasks were done, and one line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
+
+The programme never opens by itself. Open it in one of these ways:
+
+- **View programme** on the Auto Run finished notification (also in the Notification Center).
+- **View programme** on the run's final entry in the History panel.
+- **Show last Auto Run programme** in the command palette (`Cmd+K`), or **Auto Run Programme** in the Left Bar hamburger menu. Both open the newest run of the active agent, or of any agent when it has none. The command has no hotkey by default; bind one in Settings > Shortcuts.
+
+In the programme:
+
+- **Save as image** writes the programme as a PNG.
+- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain.
+
+A Goal-Driven run prints one act per pass. Its tally is the progress the pass reached, and the undone line says where the goal stopped. Goal runs do not offer Finish the last task: run the goal again instead.
+
+Runs from before this feature did not record a programme, so they have no View programme button.
+
+From the CLI:
+
+```bash
+maestro-cli autorun programme --json            # the newest run, every agent
+maestro-cli autorun programme <run-id> -a <agent>
+maestro-cli autorun programme --output ~/Desktop/programme.png
+```
+
+`--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog.
+
 ## Expanded Editor View
 
 For editing complex Auto Run documents, use the **Expanded Editor** - a fullscreen modal that provides more screen real-estate.

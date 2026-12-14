@@ -43,6 +43,10 @@ import type {
 	SteeringCommandResult,
 } from '../../shared/autoRunSteeringCommands';
 import type {
+	ProgrammeCommandRequest,
+	ProgrammeCommandResult,
+} from '../../shared/autoRunProgrammeCommands';
+import type {
 	DiffReviewCommandRequest,
 	DiffReviewCommandResult,
 } from '../../shared/diffReviewCommands';
@@ -552,6 +556,15 @@ export type MessageDeleteCallback = (request: MessageDeleteRequest) => Promise<M
 export type AutoRunSteeringCommandCallback = (
 	request: SteeringCommandRequest
 ) => Promise<SteeringCommandResult>;
+
+/**
+ * Draw an Auto Run programme as a PNG (`maestro-cli autorun programme --output`),
+ * forwarded to the renderer that owns the agent: only a renderer has a canvas.
+ * Resolves rather than rejects on a miss.
+ */
+export type AutoRunProgrammeCommandCallback = (
+	request: ProgrammeCommandRequest
+) => Promise<ProgrammeCommandResult>;
 
 /**
  * One Git Diff review verb, forwarded to the renderer - which holds the pending

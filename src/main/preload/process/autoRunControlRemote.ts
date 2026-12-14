@@ -7,6 +7,10 @@ import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
 } from '../../../shared/autoRunSteeringCommands';
+import type {
+	ProgrammeCommandRequest,
+	ProgrammeCommandResult,
+} from '../../../shared/autoRunProgrammeCommands';
 
 export function createAutoRunControlRemoteApi() {
 	return {
@@ -92,6 +96,18 @@ export function createAutoRunControlRemoteApi() {
 		sendRemoteAutoRunSteeringCommandResponse: (
 			responseChannel: string,
 			result: SteeringCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/** `maestro-cli autorun programme --output`: draw a run's programme as a PNG. */
+		onRemoteAutoRunProgrammeCommand: (
+			callback: (request: ProgrammeCommandRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:autoRunProgrammeCommand', callback),
+
+		sendRemoteAutoRunProgrammeCommandResponse: (
+			responseChannel: string,
+			result: ProgrammeCommandResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

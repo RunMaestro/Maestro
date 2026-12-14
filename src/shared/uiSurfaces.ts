@@ -443,6 +443,16 @@ export const UI_SURFACES: UiSurface[] = [
 		click: 'Did You Know? in the Left Bar hamburger menu',
 	},
 	{
+		id: 'auto-run-programme',
+		label: 'Auto Run Programme',
+		aliases: ['programme', 'program', 'autorun-programme'],
+		modal: 'autoRunProgramme',
+		description: 'The newest finished Auto Run, printed as a theatre programme.',
+		shortcutId: 'autoRunProgramme',
+		commandPalette: 'Show last Auto Run programme',
+		click: 'Auto Run Programme in the Left Bar hamburger menu, or View programme on a finished run',
+	},
+	{
 		id: 'about',
 		label: 'About Maestro',
 		modal: 'about',

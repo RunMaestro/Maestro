@@ -90,6 +90,9 @@ const WizardResumeModal = createRetryableLazy(async () => ({
 const TourOverlay = createRetryableLazy(async () => ({
 	default: (await import('./Wizard/tour')).TourOverlay,
 }));
+const AutoRunProgrammeModal = createRetryableLazy(async () => ({
+	default: (await import('./AutoRunProgramme')).AutoRunProgrammeModal,
+}));
 const HostFolderPicker = createRetryableLazy(async () => ({
 	default: (await import('./HostFolderPicker')).HostFolderPicker,
 }));
@@ -431,6 +434,8 @@ function AppStandaloneModalsInner({
 	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
 	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
+	const autoRunProgramme = useModalStore(selectModalData('autoRunProgramme'))?.programme;
+	const autoRunProgrammeOpen = useModalStore(selectModalOpen('autoRunProgramme'));
 	const widgetGalleryOpen = useModalStore(selectModalOpen('widgetGallery'));
 	const agentExportOpen = useModalStore(selectModalOpen('agentExport'));
 	const agentImportOpen = useModalStore(selectModalOpen('agentImport'));
@@ -594,6 +599,27 @@ function AppStandaloneModalsInner({
 						isOpen={didYouKnowOpen}
 						startTipId={didYouKnowData?.startTipId}
 						onClose={modalCloser('didYouKnow')}
+					/>
+				)}
+			</LazyBoundary>
+
+			{/* --- AUTO RUN PROGRAMME (opened on request only) --- */}
+			<LazyBoundary
+				errorFallback={
+					autoRunProgrammeOpen
+						? renderLazyModalErrorFallback(
+								theme,
+								'Auto Run Programme',
+								modalCloser('autoRunProgramme')
+							)
+						: null
+				}
+			>
+				{autoRunProgrammeOpen && autoRunProgramme && (
+					<AutoRunProgrammeModal
+						theme={theme}
+						programme={autoRunProgramme}
+						onClose={modalCloser('autoRunProgramme')}
 					/>
 				)}
 			</LazyBoundary>

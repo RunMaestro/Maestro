@@ -780,6 +780,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 				: {
 						documents: validDocuments,
 						prompt: effectiveBatchPrompt,
+						...(loadedPlaybook && { playbookName: loadedPlaybook.name }),
 						loopEnabled,
 						maxLoops: loopEnabled ? maxLoops : null,
 						taskSelectionMode,

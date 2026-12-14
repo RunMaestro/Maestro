@@ -269,6 +269,22 @@ describe('useGoalRunner (Goal-Driven Auto Run engine)', () => {
 		expect(summary.summary).toContain('100%');
 		expect(summary.success).toBe(true);
 
+		// The summary carries the run's programme: one act per pass, titled by the
+		// goal, and names itself to onComplete so the notice can link to it.
+		expect(summary.autoRunProgramme).toMatchObject({
+			kind: 'goal-driven',
+			title: 'Ship the feature',
+			acts: [
+				{ name: 'Pass 1', tasksCompleted: 30, tasksTotal: 100 },
+				{ name: 'Pass 2', tasksCompleted: 70, tasksTotal: 100 },
+				{ name: 'Pass 3', tasksCompleted: 100, tasksTotal: 100 },
+			],
+		});
+		expect(typeof summary.id).toBe('string');
+		expect(mockOnComplete).toHaveBeenCalledWith(
+			expect.objectContaining({ programmeEntryId: summary.id })
+		);
+
 		// onComplete fired with the goal's 100/100 progress and not stopped.
 		expect(mockOnComplete).toHaveBeenCalledWith(
 			expect.objectContaining({
