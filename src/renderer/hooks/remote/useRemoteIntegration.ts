@@ -65,6 +65,7 @@ import {
 } from '../../services/closedTabCommands';
 import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
+import { runRemoteDeleteMessage } from '../../services/messageDeletion';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
 import { runRemoteDiffReviewCommand } from '../../services/diffReview';
@@ -1759,6 +1760,12 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				proc.sendRemoteMessagePinCommandResponse,
 				(request) => runRemoteMessagePinCommand(request, { selectAgent: setActiveSessionId }),
 				logRpcFailure('Message pin command failed')
+			),
+			bindRemoteRpc(
+				proc.onRemoteDeleteMessage,
+				proc.sendRemoteDeleteMessageResponse,
+				(request) => runRemoteDeleteMessage(request),
+				logRpcFailure('Message delete failed')
 			),
 			proc.onRemoteSummarizeContext(forwardTabContextOp(proc.sendRemoteSummarizeContextResponse)),
 			proc.onRemoteMergeContext(forwardTabContextOp(proc.sendRemoteMergeContextResponse)),

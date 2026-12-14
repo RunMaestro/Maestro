@@ -29,6 +29,12 @@ import {
 	type RecallCommandResult,
 } from '../../../shared/recallCommands';
 import {
+	MESSAGE_DELETE_REPLY_MS,
+	normalizeMessageDeleteResult,
+	type MessageDeleteRequest,
+	type MessageDeleteResult,
+} from '../../../shared/messageDeletion';
+import {
 	normalizeMessagePinCommandResult,
 	type MessagePinCommandRequest,
 	type MessagePinCommandResult,
@@ -267,6 +273,24 @@ export function registerTabCallbacks(
 				parse: normalizeRecallCommandResult,
 				timeoutMs: RECALL_REPLY_MS,
 			}),
+
+		// A message's Delete (`maestro-cli tab delete-message`, a Federation client). The renderer
+		// edits the provider transcript first, so it gets most of the caller's own deadline.
+		deleteMessage: (request: MessageDeleteRequest) =>
+			sessionBridge(request.sessionId).request<MessageDeleteResult>(
+				'deleteMessage',
+				'remote:deleteMessage',
+				{
+					args: [request],
+					fallback: {
+						success: false,
+						error: 'Maestro did not answer the delete in time. It may still finish: check the tab.',
+					},
+					unavailableFallback: { success: false, error: 'Maestro window is not available' },
+					parse: normalizeMessageDeleteResult,
+					timeoutMs: MESSAGE_DELETE_REPLY_MS - 2_000,
+				}
+			),
 
 		// `maestro-cli tab pins`. Answered by the agent's owning window.
 		messagePinCommand: (request: MessagePinCommandRequest) =>

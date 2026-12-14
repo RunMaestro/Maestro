@@ -1029,6 +1029,12 @@ export interface AITab {
 	 */
 	hostSeenAt?: number;
 	/**
+	 * Transcript entry ids a message's Delete removed from this tab, bounded
+	 * (`withDeletedEntryIds()`). A Federation client of this desktop drops them from the copy it
+	 * drew; on a hosted agent's tab they cover the moment before the host's record names them.
+	 */
+	deletedEntryIds?: string[];
+	/**
 	 * On a hosted agent's tab: opened here while its host was not connected
 	 * (`openHostedTabOrHere()`), and not yet made on the host. It is made there under this id when
 	 * the link is back or at its first send (`createPendingHostTab()`); the host's first report of

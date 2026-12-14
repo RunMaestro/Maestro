@@ -16,6 +16,7 @@ vi.mock('../../../renderer/hooks/agent/useCrossAgentDispatch', async (importOrig
 
 import {
 	handQueuedItemToHost,
+	handWaitingItemsToHost,
 	isQueuedItemForHost,
 	queuedItemHostOverrides,
 	queuedItemHostText,
@@ -52,6 +53,7 @@ import {
 	useRetryStore,
 } from '../../../renderer/stores/retryStore';
 import { parseSessionId } from '../../../renderer/utils/sessionIdParser';
+import { hostedTabHoldsLine } from '../../../renderer/utils/hostedTabLine';
 import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { LogEntry, QueuedItem } from '../../../renderer/types';
@@ -335,6 +337,60 @@ describe('hostedQueuedTurn', () => {
 			['q1', true],
 			['next', undefined],
 		]);
+	});
+
+	// Messages that waited here behind a line go to the host's queue once the line goes, with the
+	// host tab still busy, so they run there while this machine sleeps.
+	describe('handWaitingItemsToHost', () => {
+		it('hosted: hands waiting messages to a busy host one at a time, in queue order', async () => {
+			hydrateHost(1);
+			act$.mockResolvedValue({
+				ok: true,
+				result: { kind: 'send', receipt: { status: 'queued', itemId: 'host-q' } },
+			});
+			seed('hosted', [
+				queuedMessage({ id: 'first', text: 'one' }),
+				queuedMessage({ id: 'second', text: 'two' }),
+			]);
+
+			expect(handWaitingItemsToHost('row')).toBe(true);
+			// The first send holds the tab's line: the second waits for its receipt.
+			expect(queue().map((queued) => queued.id)).toEqual(['second']);
+			await vi.waitFor(() => expect(hostedTabHoldsLine('row', 't1')).toBe(false), {
+				interval: 5,
+			});
+			expect(sends().map(([, , action]) => action.text)).toEqual(['one']);
+
+			expect(handWaitingItemsToHost('row')).toBe(true);
+			await vi.waitFor(() => expect(sends()).toHaveLength(2), { interval: 5 });
+			expect(sends()[1][2]).toMatchObject({ kind: 'send', tabId: 't1', text: 'two' });
+			expect(queue()).toEqual([]);
+		});
+
+		it('hosted: keeps a held message, a mention, and every message behind the mention here', async () => {
+			hydrateHost(1);
+			seed('hosted', [
+				queuedMessage({ id: 'held', paused: true }),
+				queuedMessage({ id: 'mention', text: 'ask @Backend', crossAgentMention: true }),
+				queuedMessage({ id: 'behind', text: 'then this' }),
+			]);
+
+			expect(handWaitingItemsToHost('row')).toBe(false);
+			await flush();
+			expect(sends()).toEqual([]);
+			expect(queue().map((queued) => queued.id)).toEqual(['held', 'mention', 'behind']);
+		});
+
+		it.each(AGENT_MODES.filter((mode) => mode !== 'hosted'))(
+			'%s: hands nothing over, the drain runs it here',
+			async (mode) => {
+				seed(mode, [queuedMessage()]);
+				expect(handWaitingItemsToHost('row')).toBe(false);
+				await flush();
+				expect(sends()).toEqual([]);
+				expect(queue().map((queued) => queued.id)).toEqual(['q1']);
+			}
+		);
 	});
 });
 

@@ -109,6 +109,11 @@ export function registerSessionCallbacks(
 						// reads it, not the transcript's retry card alone, which outlives a retry lost to a
 						// restart (R56).
 						retryPending: isAiTabRetryPending(s.id, tab.id),
+						// What a delete removed from the tab: a Federation client drops these entries from the
+						// copy it drew, which a transcript read (a bounded tail) cannot tell it.
+						...(Array.isArray(tab.deletedEntryIds) && tab.deletedEntryIds.length > 0
+							? { deletedEntryIds: tab.deletedEntryIds }
+							: {}),
 						hasUnread: tab.hasUnread ?? false,
 					})) || [];
 

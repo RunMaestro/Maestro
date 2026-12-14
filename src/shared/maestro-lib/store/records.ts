@@ -71,6 +71,12 @@ export interface AITabRecord extends UnknownFields {
 	 * (`hostRetriesTurn()`, R56).
 	 */
 	retryPending?: boolean;
+	/**
+	 * Transcript entry ids a delete removed from this tab, oldest first, bounded
+	 * (`withDeletedEntryIds()`). A client that drew them drops them (`withoutDeletedEntries()`): a
+	 * host's transcript read is a tail, so an entry missing from it is not proof of a delete.
+	 */
+	deletedEntryIds?: string[];
 	hasUnread?: boolean;
 	/** A consult tab not drawn in the tab strip (see `isAiTabHidden`). */
 	hidden?: boolean;

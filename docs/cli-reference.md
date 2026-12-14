@@ -2405,6 +2405,15 @@ Rename a tab
 | `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
 | `--json`           | Output as JSON (for scripting)                 | -       |
 
+## `maestro-cli tab delete-message <tab-id> <message-id>`
+
+Delete a message you sent and the reply after it, from the tab and the agent's context (a hosted agent's on its host, for every client)
+
+| Option             | Description                                    | Default |
+| ------------------ | ---------------------------------------------- | ------- |
+| `-a, --agent <id>` | Whose active tab, when &lt;tab-id> is "active" | -       |
+| `--json`           | Output as JSON (for scripting)                 | -       |
+
 ## `maestro-cli tab star <tab-id>`
 
 Star a tab

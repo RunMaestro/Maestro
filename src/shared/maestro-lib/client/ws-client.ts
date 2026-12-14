@@ -3,6 +3,12 @@ import type {
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
 import { generateUUID } from '../../uuid';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_REPLY_MS,
+	MESSAGE_DELETE_RESULT,
+	readDeletedEntryIds,
+} from '../../messageDeletion';
 import { isRecord as isObject } from '../../typeGuards';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
@@ -551,6 +557,8 @@ class WsMaestroClient implements MaestroClient {
 			this.tabsStar(agentId, tabId, starred),
 		update: (agentId: string, tabId: string, patch: TabPatch) =>
 			this.tabsUpdate(agentId, tabId, patch),
+		deleteMessage: (agentId: string, tabId: string, messageId: string) =>
+			this.tabsDeleteMessage(agentId, tabId, messageId),
 		transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 			this.tabsTranscript(agentId, tabId, options),
 	};
@@ -2104,6 +2112,25 @@ class WsMaestroClient implements MaestroClient {
 			{ type: 'star_tab', sessionId: agentId, tabId, starred },
 			'star_tab_result',
 			() => this.emitAll(this.mirror.patchTab(agentId, tabId, { starred }))
+		);
+	}
+
+	/**
+	 * A desktop answers in the renderer that owns the agent, a headless host itself; both remove
+	 * the turn from the provider session first, so the reply can take a while on a long transcript.
+	 * The tab record that names the removed ids arrives as the host's own agent update.
+	 */
+	private tabsDeleteMessage(
+		agentId: string,
+		tabId: string,
+		messageId: string
+	): Promise<ClientResult<{ removedIds: string[] }>> {
+		return this.sendChecked(
+			'tabs.deleteMessage',
+			{ type: MESSAGE_DELETE_COMMAND, sessionId: agentId, tabId, messageId },
+			MESSAGE_DELETE_RESULT,
+			(reply) => ok({ removedIds: readDeletedEntryIds(reply.removedIds) }),
+			{ timeoutMs: MESSAGE_DELETE_REPLY_MS }
 		);
 	}
 

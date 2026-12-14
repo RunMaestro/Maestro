@@ -2556,6 +2556,10 @@ registerSubcommands(
 			'Rename a tab',
 			(tabId, newName, options) => tabCmd.tabRename(tabId, newName, options),
 		],
+		'delete-message <tab-id> <message-id>': [
+			"Delete a message you sent and the reply after it, from the tab and the agent's context (a hosted agent's on its host, for every client)",
+			(tabId, messageId, options) => tabCmd.tabDeleteMessage(tabId, messageId, options),
+		],
 		'star <tab-id>': ['Star a tab', (tabId, options) => tabCmd.tabStar(tabId, true, options)],
 		'unstar <tab-id>': ['Unstar a tab', (tabId, options) => tabCmd.tabStar(tabId, false, options)],
 		'unread <tab-id>': [

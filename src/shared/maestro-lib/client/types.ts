@@ -107,6 +107,7 @@ export type ClientMethod =
 	| 'tabs.transcript'
 	| 'tabs.closed'
 	| 'tabs.reopen'
+	| 'tabs.deleteMessage'
 	| 'turns.send'
 	| 'turns.interrupt'
 	| 'turns.queue.list'
@@ -468,6 +469,17 @@ export interface TabsApi {
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	star(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	update(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
+	/**
+	 * Delete the message the person sent as transcript entry `messageId`, with the reply that
+	 * followed it, from the tab and from the agent's provider session, so the agent forgets it too.
+	 * The removed ids are named on the tab record (`AITabRecord.deletedEntryIds`), so every client
+	 * drops them. A host that cannot answers `unsupported`.
+	 */
+	deleteMessage?(
+		agentId: string,
+		tabId: string,
+		messageId: string
+	): Promise<ClientResult<{ removedIds: string[] }>>;
 	/** CH-5. The tab's transcript as the host persisted it, oldest first. */
 	transcript(
 		agentId: string,

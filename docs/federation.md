@@ -232,13 +232,15 @@ The tabs and transcripts you see are the host's, copied into this machine's reco
 
 The Right Bar's History reads the host, where the agent's turns are recorded now. Files, Auto Run documents, the Memory Viewer, and Agent Sessions read the remote over SSH, as they did before the move.
 
-A send while the host is not connected fails at once with an error toast. It is **never** queued here or sent later. Your draft stays in the composer. The `HOSTED` pill turns red, and its hover card says why.
+A send while the host is not connected is kept on this machine, as an SSH agent's message is when its link is down. Agent Resilience shows its auto-retry card on the tab and sends the message when the host is back. With Agent Resilience off, the send fails with an error toast and your draft stays in the composer. The `HOSTED` pill turns red, and its hover card says why.
 
-Not yet routed to the host: running an Auto Run, and resuming a past session from Agent Sessions into a new tab. Both still act on this machine.
+**Run** in the Auto Run panel starts the run on the host, which runs the loop over the same documents. Its progress, Stop, Skip, and Resume work here as for a local run.
+
+Not yet routed to the host: resuming a past session from Agent Sessions into a new tab. It still acts on this machine.
 
 ### Close the lid, open it again
 
-The queue and the turns belong to the host, so they keep going while your laptop sleeps. When it wakes, Maestro reconnects each peer and reads its current state again: the agent list, which tabs are busy and since when, the messages still waiting in each queue, and the transcript of the tab you look at. A turn that started while you were away shows as busy with its real elapsed time, and a message the host already ran is gone from the queue and present in the transcript. The History column reads the host again too.
+The queue and the turns belong to the host, so they keep going while your laptop sleeps. A message you queue goes to the host's queue as soon as the message ahead of it has reached the host. One exception: a message that `@mentions` another agent waits on this machine, because its consult runs here when its turn starts, and the messages behind it on that tab wait with it. When it wakes, Maestro reconnects each peer and reads its current state again: the agent list, which tabs are busy and since when, the messages still waiting in each queue, and the transcript of the tab you look at. A turn that started while you were away shows as busy with its real elapsed time, and a message the host already ran is gone from the queue and present in the transcript. The History column reads the host again too.
 
 ### History
 
@@ -285,6 +287,7 @@ Any number of conductors can drive one hosted agent at the same time.
 - **Shared settings** changed by one conductor reach the others within moments, while they are connected, and on their next connect otherwise.
 - **Your own tab choices** (model, effort, read-only, save to History) never reach anyone else. Two conductors on the same tab can send with different models.
 - **Stop** stops the turn for everyone: the turn runs on the host, not on your machine.
+- **Delete** on a message you sent removes it and its reply for everyone, and from the agent's context on the host. A host that runs without the Maestro desktop can delete only in Claude Code agents.
 - Anyone who can drive an agent can make it do anything its permissions allow on the host. Drive only agents on machines you trust, with people you trust. See [Known limits](#known-limits).
 
 ## Move an SSH agent to its host

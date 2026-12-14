@@ -42,6 +42,7 @@ import { parseWireAskerKey, remoteAskerConsultKey } from '../../crossAgentTypes'
 import type { MaestroPaths } from '../paths/resolve';
 import { readStoreDocument } from '../store/io';
 import { fail, ok } from './result';
+import type { RuntimeMessageDelete } from './message-delete';
 import { withInlineEntryImages } from '../launch/image-refs';
 import { sliceTranscript, transcriptOf, type LogEntryRecord } from '../store/transcript';
 
@@ -80,6 +81,8 @@ export interface RuntimeClientDeps {
 	};
 	/** An agent's History, with the shared History of its project. */
 	history: HistoryApi;
+	/** A message's Delete: the turn leaves the provider session, then the tab. */
+	deleteMessage: RuntimeMessageDelete;
 }
 
 export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
@@ -221,6 +224,8 @@ export function createRuntimeClient(deps: RuntimeClientDeps): MaestroClient {
 				guarded('tabs.star', () => repository.starTab(agentId, tabId, starred)),
 			update: (agentId, tabId, patch) =>
 				guarded('tabs.update', () => repository.updateTab(agentId, tabId, patch)),
+			deleteMessage: (agentId, tabId, messageId) =>
+				guarded('tabs.deleteMessage', () => deps.deleteMessage(agentId, tabId, messageId)),
 			transcript: (agentId: string, tabId: string, options?: TranscriptOptions) =>
 				guarded('tabs.transcript', (): ClientResult<LogEntryRecord[]> => {
 					if (!repository.getAgent(agentId)) {
