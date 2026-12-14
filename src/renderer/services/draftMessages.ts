@@ -7,11 +7,11 @@
  * disagree on what counts as a draft or on what sending one does.
  *
  * What counts as a draft is `hasDraft()` (text, staged images, or Design Mode
- * chips), minus three kinds of composer content that are not a message for the
+ * chips), minus four kinds of composer content that are not a message for the
  * agent: a shell command line or an AI-command request (command mode `shell` /
- * `ai`; sending those in bulk would run commands nobody looked at), a tab with
- * an active wizard (its input belongs to the wizard conversation), and a hidden
- * tab.
+ * `ai`; sending those in bulk would run commands nobody looked at), one of
+ * Maestro's own commands (`/history`, `/wizard`, ...), a tab with an active
+ * wizard (its input belongs to the wizard conversation), and a hidden tab.
  *
  * Sending never spawns anything. Each draft becomes the queue item the composer
  * would have built (Design Mode chips expanded, slash commands resolved) and is
@@ -34,7 +34,12 @@ import { useComposerInputStore } from '../stores/composerInputStore';
 import { clearLiveDraft, setLiveDraft } from '../utils/liveDraftStore';
 import { getDraftText, getTabDisplayName, hasActiveWizard, hasDraft } from '../utils/tabHelpers';
 import { isAiTabHidden } from '../utils/unifiedTabOrderUtils';
-import { normalizeComposerCommandMode, type ComposerCommandMode } from '../utils/shellCommandInput';
+import {
+	normalizeComposerCommandMode,
+	stripShellCommandEscape,
+	type ComposerCommandMode,
+} from '../utils/shellCommandInput';
+import { matchComposerBuiltInCommand } from '../utils/composerBuiltInCommand';
 import { expandDesignPicks } from '../utils/designModePicker';
 import { toQueuedCommandItem } from '../utils/executionQueue';
 import { buildQueuedMessageItem, matchQueuedSlashCommand } from './queuedPrompt';
@@ -59,10 +64,19 @@ function draftCommandMode(tab: AITab): ComposerCommandMode {
 		: normalizeComposerCommandMode(tab.commandMode);
 }
 
+/** The draft's text as a send reads it: `\!foo` is the composer's escape for a literal `!foo`. */
+function draftMessageText(tab: AITab): string {
+	return stripShellCommandEscape(getDraftText(tab));
+}
+
 /** Whether a tab holds a draft this service lists and sends. See the module comment. */
-export function isSendableDraft(tab: AITab): boolean {
+export function isSendableDraft(session: Session, tab: AITab): boolean {
 	return (
-		!isAiTabHidden(tab) && !hasActiveWizard(tab) && draftCommandMode(tab) === 'off' && hasDraft(tab)
+		!isAiTabHidden(tab) &&
+		!hasActiveWizard(tab) &&
+		draftCommandMode(tab) === 'off' &&
+		hasDraft(tab) &&
+		matchComposerBuiltInCommand(draftMessageText(tab), session.toolType) === null
 	);
 }
 
@@ -92,7 +106,7 @@ export function collectDraftMessages(
 	for (const session of sessions) {
 		if (sessionId && session.id !== sessionId) continue;
 		for (const tab of session.aiTabs ?? []) {
-			if (isSendableDraft(tab)) drafts.push(toDraftSummary(session, tab));
+			if (isSendableDraft(session, tab)) drafts.push(toDraftSummary(session, tab));
 		}
 	}
 	return drafts;
@@ -103,7 +117,7 @@ function findDraft(tabId: string, sessionId?: string): { session: Session; tab: 
 	for (const session of useSessionStore.getState().sessions) {
 		if (sessionId && session.id !== sessionId) continue;
 		const tab = session.aiTabs?.find((t) => t.id === tabId);
-		if (tab) return isSendableDraft(tab) ? { session, tab } : null;
+		if (tab) return isSendableDraft(session, tab) ? { session, tab } : null;
 	}
 	return null;
 }
@@ -140,13 +154,22 @@ function clearDraft(sessionId: string, tab: AITab): void {
 }
 
 /**
- * The queue item a draft becomes, exactly as the composer builds it on Enter:
- * Design Mode chips expanded around the typed text (their screenshots after the
- * staged images, their page text kept out of `@mention` planning), and a draft
- * that is one of the user's slash commands queued as that command.
+ * The queue item a draft becomes, exactly as the composer builds it on Enter. A
+ * draft that is one of the user's slash commands is queued as that command,
+ * WITHOUT its attachments: a command cannot carry any, so the composer leaves
+ * them staged and so does {@link sendDraftMessages}. Otherwise Design Mode chips
+ * are expanded around the typed text (their screenshots after the staged
+ * images, their page text kept out of `@mention` planning).
  */
 function buildDraftQueueItem(session: Session, tab: AITab): QueuedItem {
-	const typedText = getDraftText(tab);
+	const typedText = draftMessageText(tab);
+	const slashCommand = matchQueuedSlashCommand(session, typedText);
+	if (slashCommand) {
+		return toQueuedCommandItem(
+			buildQueuedMessageItem({ session, tab, text: typedText }),
+			slashCommand
+		);
+	}
 	const stagedImages = tab.stagedImages ?? [];
 	const picks = tab.stagedDesignPicks ?? [];
 	if (picks.length > 0) {
@@ -159,9 +182,7 @@ function buildDraftQueueItem(session: Session, tab: AITab): QueuedItem {
 			designPickPageText: expanded.pageText,
 		});
 	}
-	const item = buildQueuedMessageItem({ session, tab, text: typedText, images: stagedImages });
-	const slashCommand = matchQueuedSlashCommand(session, typedText);
-	return slashCommand ? toQueuedCommandItem(item, slashCommand) : item;
+	return buildQueuedMessageItem({ session, tab, text: typedText, images: stagedImages });
 }
 
 /**
@@ -184,7 +205,8 @@ function resolveDrafts(
 
 /**
  * Send the drafts in `tabIds`: queue each as its composer would have, then
- * empty the composer. A tab with no sendable draft is reported in `missing`.
+ * empty the composer. A slash command takes only its text, so anything staged
+ * beside it stays. A tab with no sendable draft is reported in `missing`.
  */
 export function sendDraftMessages(
 	tabIds: readonly string[],
@@ -192,9 +214,12 @@ export function sendDraftMessages(
 ): DraftActionOutcome {
 	const { found, missing } = resolveDrafts(tabIds, sessionId);
 	const itemsBySession = new Map<string, QueuedItem[]>();
+	const commandTabIds = new Set<string>();
 	for (const { session, tab } of found) {
 		const items = itemsBySession.get(session.id) ?? [];
-		items.push(buildDraftQueueItem(session, tab));
+		const item = buildDraftQueueItem(session, tab);
+		if (item.type === 'command') commandTabIds.add(tab.id);
+		items.push(item);
 		itemsBySession.set(session.id, items);
 	}
 	for (const [id, items] of itemsBySession) {
@@ -204,7 +229,10 @@ export function sendDraftMessages(
 		}));
 	}
 	const drafts = found.map(({ session, tab }) => toDraftSummary(session, tab));
-	for (const { session, tab } of found) clearDraft(session.id, tab);
+	for (const { session, tab } of found) {
+		if (commandTabIds.has(tab.id)) writeDraftText(session.id, tab.id, '');
+		else clearDraft(session.id, tab);
+	}
 	return { drafts, missing };
 }
 

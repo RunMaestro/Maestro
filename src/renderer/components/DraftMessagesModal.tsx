@@ -18,6 +18,9 @@ import { useModalStore, selectModalOpen } from '../stores/modalStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useFocusOnClose } from '../hooks/utils/useFocusAfterRender';
+import { useScrollIntoView } from '../hooks/ui/useScrollIntoView';
+import { useWindowContextOptional } from '../contexts/WindowContext';
+import { scopeSessionsToOwningWindow } from '../utils/windowTargets';
 import { jumpToAgent } from '../services/agentNavigation';
 import {
 	collectDraftMessages,
@@ -25,6 +28,8 @@ import {
 	editDraftMessage,
 	sendDraftMessages,
 } from '../services/draftMessages';
+
+const rowId = (tabId: string) => `draft-option-${tabId}`;
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -64,6 +69,7 @@ interface DraftMessagesModalProps {
  */
 export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) {
 	const sessions = useSessionStore((s) => s.sessions);
+	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 
 	// The command is "Send ALL Draft Messages", so the review opens on every agent.
@@ -75,7 +81,16 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 	const listRef = useRef<HTMLDivElement>(null);
 	const selectAllRef = useRef<HTMLInputElement>(null);
 
-	const allDrafts = useMemo(() => collectDraftMessages(sessions), [sessions]);
+	// Only this window's agents: another window's drafts are typed into ITS store,
+	// and the copy here is stale.
+	const readDrafts = () =>
+		collectDraftMessages(
+			scopeSessionsToOwningWindow(useSessionStore.getState().sessions, ownsSession)
+		);
+	const allDrafts = useMemo(
+		() => collectDraftMessages(scopeSessionsToOwningWindow(sessions, ownsSession)),
+		[sessions, ownsSession]
+	);
 	const currentCount = useMemo(
 		() => allDrafts.filter((d) => d.agentId === activeSessionId).length,
 		[allDrafts, activeSessionId]
@@ -118,6 +133,9 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 	// Clamp at read time: a draft sent from under the cursor must not leave it past the end.
 	const activeIndex = visible.length === 0 ? -1 : Math.min(cursor, visible.length - 1);
 
+	// Instant, so a held arrow key steps instead of lurching.
+	const rowRefs = useScrollIntoView(true, activeIndex, visible.length, 'auto');
+
 	useEffect(() => setCursor(0), [scope]);
 
 	// Take focus back from a closing confirm or edit, or the arrow keys stop working.
@@ -141,13 +159,33 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 			return next;
 		});
 
-	const startEdit = (draft: DraftMessageSummary) =>
+	const startEdit = (draft: DraftMessageSummary) => {
+		saveEdit();
 		setEditing({ tabId: draft.tabId, text: draft.text });
+	};
 
+	// Only Cancel and Escape discard an edit. Every other way out of it (another
+	// row, Send, Delete, jumping away, the close button) keeps what was typed.
 	const saveEdit = () => {
 		if (!editing) return;
 		editDraftMessage(editing.tabId, editing.text);
 		setEditing(null);
+	};
+
+	/**
+	 * Ask to send or delete. Saves an open edit first, so a Send sends the text on
+	 * screen; that save can leave a tab with no draft, which is then not offered.
+	 */
+	const requestAction = (kind: PendingAction['kind'], tabIds: string[]) => {
+		saveEdit();
+		const live = new Set(readDrafts().map((d) => d.tabId));
+		const actionable = tabIds.filter((id) => live.has(id));
+		if (actionable.length > 0) setPending({ kind, tabIds: actionable });
+	};
+
+	const closeKeepingEdit = () => {
+		saveEdit();
+		onClose();
 	};
 
 	const runPending = () => {
@@ -168,15 +206,11 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 			color: pending.kind === 'send' ? 'green' : 'theme',
 		});
 		// A send that empties every composer leaves nothing to review.
-		if (
-			pending.kind === 'send' &&
-			collectDraftMessages(useSessionStore.getState().sessions).length === 0
-		) {
-			onClose();
-		}
+		if (pending.kind === 'send' && readDrafts().length === 0) onClose();
 	};
 
 	const jumpTo = (agentId: string, tabId?: string) => {
+		saveEdit();
 		jumpToAgent(agentId, tabId ? { tabId } : {});
 		onClose();
 	};
@@ -197,7 +231,8 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 			return;
 		}
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
-		if (e.key === 'Enter' && target?.closest('button')) return;
+		// Enter and Space on a focused button press that button.
+		if ((e.key === 'Enter' || e.key === ' ') && target?.closest('button')) return;
 		const draft = activeIndex >= 0 ? visible[activeIndex] : undefined;
 		switch (e.key) {
 			case 'ArrowDown':
@@ -226,7 +261,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 			case 'Delete':
 				if (!draft) return;
 				e.preventDefault();
-				setPending({ kind: 'delete', tabIds: [draft.tabId] });
+				requestAction('delete', [draft.tabId]);
 				return;
 		}
 	};
@@ -251,7 +286,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 					</span>
 				</div>
 				<button
-					onClick={onClose}
+					onClick={closeKeepingEdit}
 					className="p-1.5 rounded-md hover:opacity-80 transition-opacity"
 					style={{ color: theme.colors.textDim }}
 					aria-label="Close"
@@ -293,13 +328,17 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 				<div className="text-sm" style={{ color: theme.colors.textMain }}>
 					{visibleSelected.length} of {visible.length} selected
 				</div>
-				<div className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+				<div
+					className="text-xs truncate"
+					style={{ color: theme.colors.textDim }}
+					data-shortcut-hint
+				>
 					Up/Down moves, Space checks, Enter edits, Delete removes, {'⌘'}A checks all
 				</div>
 			</div>
 			<div className="flex items-center gap-2 shrink-0">
 				<button
-					onClick={() => setPending({ kind: 'delete', tabIds: visibleSelected })}
+					onClick={() => requestAction('delete', visibleSelected)}
 					disabled={visibleSelected.length === 0}
 					className="px-3 py-1.5 rounded-md border text-sm font-medium flex items-center gap-1.5 disabled:opacity-40"
 					style={{ borderColor: theme.colors.error, color: theme.colors.error }}
@@ -309,7 +348,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 					{'…'}
 				</button>
 				<button
-					onClick={() => setPending({ kind: 'send', tabIds: visibleSelected })}
+					onClick={() => requestAction('send', visibleSelected)}
 					disabled={visibleSelected.length === 0}
 					className="px-3 py-1.5 rounded-md text-sm font-semibold flex items-center gap-1.5 disabled:opacity-40"
 					style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
@@ -346,6 +385,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 					role="listbox"
 					aria-multiselectable="true"
 					aria-label="Draft messages"
+					aria-activedescendant={activeIndex >= 0 ? rowId(visible[activeIndex].tabId) : undefined}
 				>
 					{groups.length === 0 ? (
 						<div className="text-center py-12 text-sm" style={{ color: theme.colors.textDim }}>
@@ -377,6 +417,9 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 										key={draft.tabId}
 										theme={theme}
 										draft={draft}
+										rowRef={(el) => {
+											rowRefs.current[visible.indexOf(draft)] = el;
+										}}
 										isCursor={visible[activeIndex]?.tabId === draft.tabId}
 										isChecked={selected.has(draft.tabId)}
 										editText={editing?.tabId === draft.tabId ? editing.text : null}
@@ -386,7 +429,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 										onEditTextChange={(text) => setEditing({ tabId: draft.tabId, text })}
 										onSaveEdit={saveEdit}
 										onCancelEdit={() => setEditing(null)}
-										onDelete={() => setPending({ kind: 'delete', tabIds: [draft.tabId] })}
+										onDelete={() => requestAction('delete', [draft.tabId])}
 										onJump={() => jumpTo(draft.agentId, draft.tabId)}
 									/>
 								))}
@@ -452,6 +495,7 @@ export function DraftMessagesModal({ theme, onClose }: DraftMessagesModalProps) 
 interface DraftRowProps {
 	theme: Theme;
 	draft: DraftMessageSummary;
+	rowRef: React.Ref<HTMLDivElement>;
 	isCursor: boolean;
 	isChecked: boolean;
 	/** The text being edited, or null when the row is not in edit mode. */
@@ -470,6 +514,7 @@ interface DraftRowProps {
 function DraftRow({
 	theme,
 	draft,
+	rowRef,
 	isCursor,
 	isChecked,
 	editText,
@@ -486,6 +531,8 @@ function DraftRow({
 	const highlighted = isCursor || isEditing;
 	return (
 		<div
+			ref={rowRef}
+			id={rowId(draft.tabId)}
 			className="flex items-start gap-3 px-3 py-2.5 rounded-lg border group"
 			style={{
 				backgroundColor: isChecked ? `${theme.colors.accent}14` : theme.colors.bgSidebar,
@@ -552,6 +599,8 @@ function DraftRow({
 							value={editText}
 							onChange={(e) => onEditTextChange(e.target.value)}
 							onKeyDown={(e) => {
+								// Enter that confirms an IME composition is not a save.
+								if (e.nativeEvent.isComposing) return;
 								if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
 									e.preventDefault();
 									onSaveEdit();
@@ -591,7 +640,7 @@ function DraftRow({
 				)}
 			</div>
 			{!isEditing && (
-				<div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+				<div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
 					<button
 						onClick={(e) => {
 							e.stopPropagation();

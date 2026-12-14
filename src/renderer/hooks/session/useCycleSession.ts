@@ -23,7 +23,10 @@ import { useGroupChatStore } from '../../stores/groupChatStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { compareNamesIgnoringEmojis } from './useSortedSessions';
-import { sessionMatchesFilter } from '../../utils/sidebarMembership';
+import {
+	sessionMatchesFilter,
+	starredSectionPassesUnreadFilter,
+} from '../../utils/sidebarMembership';
 import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -136,6 +139,7 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 		ungroupedCollapsed,
 		groupChatsExpanded,
 		starredSessionsCollapsed,
+		showStarredInUnreadFilter,
 		groupChatSortAlphabetical,
 		encoreFeatures,
 	} = useSettingsStore.getState();
@@ -214,11 +218,15 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 	if (publishedRows) {
 		visualOrder.push(...publishedRows);
 	} else if (leftSidebarOpen) {
-		// Starred Sessions section (if shown, expanded, and non-empty). Hidden
-		// while the unread-agents filter is active, mirroring SessionList which
-		// drops the section under that filter. starredItems is already sorted by
+		// Starred Sessions section (if shown, expanded, and non-empty). The
+		// shared predicate decides whether it survives the unread-agents filter,
+		// as it does for SessionList. starredItems is already sorted by
 		// display name to match the rendered order.
-		if (!starredSessionsCollapsed && !showUnreadAgentsOnly && starredItems.length > 0) {
+		if (
+			!starredSessionsCollapsed &&
+			starredSectionPassesUnreadFilter({ showUnreadAgentsOnly, showStarredInUnreadFilter }) &&
+			starredItems.length > 0
+		) {
 			visualOrder.push(
 				...starredItems.map((item) => ({
 					type: 'starred' as const,
@@ -304,6 +312,8 @@ export function cycleSession(dir: 'next' | 'prev', deps: CycleSessionDeps): void
 			if (item.id === currentActiveId) return true;
 			// Group chats pass through (they have their own unread badges)
 			if (item.type === 'groupChat') return true;
+			// Starred rows are only in the order when the user keeps them under this filter
+			if (item.type === 'starred') return true;
 			// Defer to the shared predicate (unread / busy / error / auto-running /
 			// stuck), including worktree children, so cycling matches the rendered list.
 			const session = sessions.find((s) => s.id === item.id);

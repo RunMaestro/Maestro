@@ -101,6 +101,7 @@ import type {
 	SnoozeCommandCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
+	ChatShellCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -213,6 +214,7 @@ import type {
 import type { SnoozeCommandRequest } from '../../shared/snoozeCommands';
 import type { DraftCommandRequest } from '../../shared/draftCommands';
 import type { AccountCommandRequest } from '../../shared/agentAccountCommands';
+import type { ChatShellCommandRequest } from '../../shared/chatShellCommands';
 import type { SteeringCommandRequest } from '../../shared/autoRunSteeringCommands';
 import type { DiffReviewCommandRequest } from '../../shared/diffReviewCommands';
 import type { WindowCommandRequest } from '../../shared/windowCommands';
@@ -580,6 +582,10 @@ export class WebServer {
 
 	setAccountCommandCallback(callback: AccountCommandCallback): void {
 		this.callbackRegistry.setAccountCommandCallback(callback);
+	}
+
+	setChatShellCommandCallback(callback: ChatShellCommandCallback): void {
+		this.callbackRegistry.setChatShellCommandCallback(callback);
 	}
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
@@ -1280,6 +1286,8 @@ export class WebServer {
 				this.callbackRegistry.draftCommand(request),
 			accountCommand: async (request: AccountCommandRequest) =>
 				this.callbackRegistry.accountCommand(request),
+			chatShellCommand: async (request: ChatShellCommandRequest) =>
+				this.callbackRegistry.chatShellCommand(request),
 			autoRunSteeringCommand: async (request: SteeringCommandRequest) =>
 				this.callbackRegistry.autoRunSteeringCommand(request),
 			diffReviewCommand: async (request: DiffReviewCommandRequest) =>

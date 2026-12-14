@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { ipcMain } from 'electron';
+import { ipcMain, type BrowserWindow } from 'electron';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
@@ -18,6 +18,11 @@ import {
 	type AccountCommandRequest,
 	type AccountCommandResult,
 } from '../../../shared/agentAccountCommands';
+import {
+	normalizeChatShellCommandResult,
+	type ChatShellCommandRequest,
+	type ChatShellCommandResult,
+} from '../../../shared/chatShellCommands';
 import {
 	normalizeSnoozeCommandResult,
 	type SnoozeCommandRequest,
@@ -38,9 +43,12 @@ const RENAME_CONFIRMATION_RELEASE_MS = 60_000;
 
 export function registerTabCallbacks(
 	server: WebServer,
-	deps: Pick<WebServerFactoryDependencies, 'getMainWindow' | 'getWindowForSession'>
+	deps: Pick<
+		WebServerFactoryDependencies,
+		'getMainWindow' | 'getWindowForSession' | 'sessionsStore'
+	>
 ): void {
-	const { getMainWindow, getWindowForSession } = deps;
+	const { getMainWindow, getWindowForSession, sessionsStore } = deps;
 	const resolveSessionWindow = (sessionId: string) =>
 		getWindowForSession?.(sessionId) ?? getMainWindow();
 
@@ -294,6 +302,21 @@ export function registerTabCallbacks(
 		});
 	});
 
+	// Command mode from the CLI. The agent's own window answers: it holds both the
+	// transcript card and the live process.
+	server.setChatShellCommandCallback(async (request: ChatShellCommandRequest) => {
+		const targetWindow = resolveSessionWindow(request.sessionId);
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for chatShellCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		return requestFromRenderer<ChatShellCommandResult>(targetWindow, 'remote:chatShellCommand', {
+			fallback: { success: false, error: 'Maestro did not answer the shell request' },
+			parse: normalizeChatShellCommandResult,
+			args: [request],
+		});
+	});
+
 	// Snooze verbs are a ROUND TRIP, not a fire-and-forget send: the CLI's caller
 	// is waiting to be told what was parked, what came back, or what is on the
 	// list. The window is resolved from the request's own agent so a snooze
@@ -318,23 +341,48 @@ export function registerTabCallbacks(
 		});
 	});
 
-	// Draft verbs: the same round trip as snooze. A request scoped to an agent is
-	// answered by the window holding that agent's tabs (the CLI sends one
-	// request per agent for a multi-agent send); an unscoped `list` is an
-	// app-wide read.
+	// Draft verbs: the same round trip as snooze. An unsent draft lives only in
+	// the window that owns its agent (windows do not sync composer text), so a
+	// request scoped to an agent goes to that window, and an unscoped `list` asks
+	// every owning window and keeps from each only the agents it owns. A write has
+	// to name its agent: the CLI sends one request per agent.
 	server.setDraftCommandCallback(async (request: DraftCommandRequest) => {
-		const targetWindow = request.sessionId
-			? resolveSessionWindow(request.sessionId)
-			: getMainWindow();
-		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
-			logger.warn('No window is available for draftCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
+		const askWindow = (targetWindow: BrowserWindow | null): Promise<DraftCommandResult> => {
+			if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+				logger.warn('No window is available for draftCommand', 'WebServer');
+				return Promise.resolve({ success: false, error: 'Maestro window is not available' });
+			}
+			return requestFromRenderer<DraftCommandResult>(targetWindow, 'remote:draftCommand', {
+				// A timeout does not cancel the request: a stalled renderer still runs
+				// it when it recovers, so a write must not be reported as not done.
+				fallback: {
+					success: false,
+					error:
+						request.action === 'list'
+							? 'Maestro did not answer the draft request'
+							: `Maestro did not confirm the draft ${request.action} in time. It may still apply: run \`maestro-cli drafts list\` before trying again.`,
+				},
+				parse: normalizeDraftCommandResult,
+				args: [request],
+			});
+		};
+
+		if (request.sessionId) return askWindow(resolveSessionWindow(request.sessionId));
+		if (request.action !== 'list') {
+			return { success: false, error: `draft ${request.action} requires a sessionId` };
 		}
-		return requestFromRenderer<DraftCommandResult>(targetWindow, 'remote:draftCommand', {
-			fallback: { success: false, error: 'Maestro did not answer the draft request' },
-			parse: normalizeDraftCommandResult,
-			args: [request],
-		});
+
+		const sessionIds = sessionsStore.get<{ id: string }[]>('sessions', []).map((s) => s.id);
+		const windows = new Set([getMainWindow(), ...sessionIds.map(resolveSessionWindow)]);
+		const drafts: NonNullable<DraftCommandResult['drafts']> = [];
+		for (const targetWindow of windows) {
+			const result = await askWindow(targetWindow);
+			if (!result.success) return result;
+			drafts.push(
+				...(result.drafts ?? []).filter((d) => resolveSessionWindow(d.agentId) === targetWindow)
+			);
+		}
+		return { success: true, drafts };
 	});
 
 	server.setReorderTabCallback(async (sessionId: string, fromIndex: number, toIndex: number) => {

@@ -23,6 +23,7 @@ import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { QueuedItemEditModal } from './QueuedItemEditModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
+import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { useIsHeldRetryItem } from '../stores/retryStore';
@@ -736,13 +737,10 @@ function QueuedItemRow({
 				    pills centered between them. mt-auto pushes the row to the
 				    bottom of the flex column. The three-column grid is what puts
 				    the pills on the card's true center line the way the finished
-				    turn's pills sit on the message's: the outer columns are equal
-				    1fr tracks, so the middle one stays centered no matter how wide
-				    the Force Send button or the control cluster gets, and nothing
-				    overlaps the way an absolutely-positioned center would. */}
-				<div
-					className={`mt-auto pt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2 ${canDrag ? 'pl-4' : ''}`}
-				>
+				    turn's pills sit on the message's. When the card is too narrow
+				    for all three groups, the controls keep their width and the pills
+				    give way: off center first, then dropped (FittingPillRow). */}
+				<div className={`mt-auto pt-2 gap-2 ${FITTING_PILL_GRID} ${canDrag ? 'pl-4' : ''}`}>
 					<div className="flex items-center gap-2 min-w-0">
 						{showForceSendButton && (
 							<button
@@ -766,13 +764,13 @@ function QueuedItemRow({
 					    any number of model/effort changes, so naming the frozen values
 					    here is the only way the user can tell which pending message is
 					    on the big model. Same pills the finished turn gets. */}
-					<div className="flex items-center justify-center gap-1 min-w-0">
+					<FittingPillRow>
 						<TurnSettingPills
 							theme={theme}
 							model={item.turnSettings?.model}
 							effort={item.turnSettings?.effort}
 						/>
-					</div>
+					</FittingPillRow>
 
 					<div className="flex items-center justify-end gap-1">
 						{/* Edit button */}

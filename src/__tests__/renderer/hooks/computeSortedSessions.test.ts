@@ -114,4 +114,25 @@ describe('computeSortedSessions - unread filter jump-badge visibility', () => {
 
 		expect(visibleSessions.map((s) => s.name)).toContain('Parent');
 	});
+
+	it('gives no jump slot to the Bookmarks section the filter hides', () => {
+		const agent = createMockSession({ id: 'b1', name: 'Marked', bookmarked: true, state: 'busy' });
+		const input = { sessions: [agent], groups: [], bookmarksCollapsed: false };
+
+		expect(computeSortedSessions(input).visibleSessions).toHaveLength(2);
+		expect(
+			computeSortedSessions({ ...input, showUnreadAgentsOnly: true }).visibleSessions
+		).toHaveLength(1);
+	});
+
+	it('gives collapsed worktree children a nav row only while the filter forces them open', () => {
+		const parent = createMockSession({ id: 'p1', name: 'Parent', worktreesExpanded: false });
+		const child = createMockSession({ id: 'c1', name: 'Child', parentSessionId: 'p1' });
+		const input = { sessions: [parent, child], groups: [], bookmarksCollapsed: false };
+
+		expect(computeSortedSessions(input).navSessions.map((s) => s.id)).toEqual(['p1']);
+		expect(
+			computeSortedSessions({ ...input, showUnreadAgentsOnly: true }).navSessions.map((s) => s.id)
+		).toEqual(['p1', 'c1']);
+	});
 });

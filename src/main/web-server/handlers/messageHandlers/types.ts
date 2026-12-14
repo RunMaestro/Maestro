@@ -50,6 +50,7 @@ import type {
 	SnoozeCommandCallback,
 	DraftCommandCallback,
 	AccountCommandCallback,
+	ChatShellCommandCallback,
 	ReopenClosedTabCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
@@ -172,6 +173,8 @@ export interface MessageHandlerCallbacks {
 	draftCommand: DraftCommandCallback;
 	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
 	accountCommand: AccountCommandCallback;
+	/** `maestro-cli dispatch --shell` / `shell` - run, read, or stop a chat shell command. */
+	chatShellCommand: ChatShellCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback;
 	/** `maestro-cli diff-review` - list, add, remove, clear, send Git Diff review comments. */

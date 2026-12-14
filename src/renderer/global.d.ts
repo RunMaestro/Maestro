@@ -235,6 +235,7 @@ import type {
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
 import type { DraftCommandRequest, DraftCommandResult } from '../shared/draftCommands';
 import type { AccountCommandRequest, AccountCommandResult } from '../shared/agentAccountCommands';
+import type { ChatShellCommandRequest, ChatShellCommandResult } from '../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../shared/reopenClosedTab';
 import type {
 	SteeringCommandRequest,
@@ -537,6 +538,13 @@ interface MaestroAPI {
 		sendRemoteAccountCommandResponse: (
 			responseChannel: string,
 			result: AccountCommandResult
+		) => void;
+		onRemoteChatShellCommand: (
+			callback: (request: ChatShellCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteChatShellCommandResponse: (
+			responseChannel: string,
+			result: ChatShellCommandResult
 		) => void;
 		onRemoteSnoozeCommand: (
 			callback: (request: SnoozeCommandRequest, responseChannel: string) => void

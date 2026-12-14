@@ -225,6 +225,60 @@ describe('sendDraftMessages', () => {
 		});
 	});
 
+	it('sends a slash command without its attachments, which stay staged', () => {
+		registerDispatchDepsProvider(() => ({
+			conductorProfile: '',
+			customAICommands: [{ id: 'c1', command: '/commit', description: 'Commit', prompt: 'Commit' }],
+			speckitCommands: [],
+			openspecCommands: [],
+		}));
+		const image = 'data:image/png;base64,A';
+		seed(
+			agent('s1', [
+				tab('a', { inputValue: '/commit', stagedImages: [image], stagedDesignPicks: [chip] }),
+			])
+		);
+
+		sendDraftMessages(['a']);
+
+		const [queued] = liveSession('s1').executionQueue;
+		expect(queued).toMatchObject({ type: 'command', command: '/commit' });
+		expect(queued.images).toBeUndefined();
+		expect(liveTab('s1', 'a')).toMatchObject({
+			inputValue: '',
+			stagedImages: [image],
+			stagedDesignPicks: [chip],
+		});
+	});
+
+	it("never queues Maestro's own commands as messages", () => {
+		seed(
+			agent(
+				's1',
+				[
+					tab('a', { inputValue: '/history' }),
+					tab('b', { inputValue: '/wizard plan this' }),
+					tab('c', { inputValue: '/wizardry is a word' }),
+				],
+				{ toolType: 'claude-code' }
+			)
+		);
+
+		const { missing } = sendDraftMessages(['a', 'b', 'c']);
+
+		expect(missing).toEqual(['a', 'b']);
+		expect(liveSession('s1').executionQueue.map((i) => i.text)).toEqual(['/wizardry is a word']);
+		expect(liveTab('s1', 'a').inputValue).toBe('/history');
+	});
+
+	it('unwraps the composer escape for a literal leading !', () => {
+		seed(agent('s1', [tab('a', { inputValue: '\\!important' })]));
+
+		sendDraftMessages(['a']);
+
+		expect(liveSession('s1').executionQueue[0].text).toBe('!important');
+	});
+
 	it('clears the on-screen composer, not just the saved draft', () => {
 		seed(agent('s1', [tab('a', { inputValue: '' })]));
 		setLiveDraft('a', 'on screen');

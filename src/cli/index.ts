@@ -5,6 +5,7 @@
 import { Command } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
+import { DEFAULT_CHAT_SHELL_TAIL_LINES } from '../shared/chatShellCommands';
 import { parseCliBool, isInheritValue } from './utils/parse';
 import { listGroups } from './commands/list-groups';
 import { listAgents } from './commands/list-agents';
@@ -14,6 +15,7 @@ import { showAgent } from './commands/show-agent';
 import { cleanPlaybooks } from './commands/clean-playbooks';
 import { send } from './commands/send';
 import { dispatch } from './commands/dispatch';
+import { shellRead, shellStop, DEFAULT_SHELL_WAIT_SECONDS } from './commands/shell';
 import { ask } from './commands/ask';
 import { queueList, queueRemove } from './commands/queue';
 import {
@@ -565,7 +567,40 @@ program
 		'--callback-timeout <seconds>',
 		'Give up and fire a timeout callback after this long (default 3600, max 86400)'
 	)
+	.option(
+		'--shell',
+		"Run <message> as a shell command in the chat (command mode, the composer's `!`) instead of sending it to the agent. It runs now in the agent's working directory, even mid-turn; the agent never sees it. Returns a runId for `shell read`. Takes --tab, --background and --focus only."
+	)
 	.action(dispatch);
+
+// Shell commands - the read and stop halves of `dispatch --shell`. They address a
+// command-mode card in an AI chat, not a terminal tab (that is `send-terminal`
+// and `read-terminal`).
+const shell = program
+	.command('shell')
+	.description('Read or stop a shell command run in an AI chat (start one with dispatch --shell)');
+
+shell
+	.command('read <agent-id> [run-id]')
+	.description(
+		"Print a chat shell command's output (default: the newest in the tab, whoever ran it)"
+	)
+	.option('-t, --tab <id>', "AI tab to read (default: the agent's active AI tab)")
+	.option('--tail <n>', `Return only the last N lines (default: ${DEFAULT_CHAT_SHELL_TAIL_LINES})`)
+	.option('--wait', 'Wait for the command to finish before printing')
+	.option(
+		'--timeout <seconds>',
+		`With --wait: give up and exit 1 after this long (default ${DEFAULT_SHELL_WAIT_SECONDS}); the command keeps running`
+	)
+	.option('--json', 'Output as JSON: status, exit code, duration, and output')
+	.action(shellRead);
+
+shell
+	.command('stop <agent-id> [run-id]')
+	.description("Stop a running chat shell command, as the card's Stop button does")
+	.option('-t, --tab <id>', "AI tab to act on (default: the agent's active AI tab)")
+	.option('--json', 'Output as JSON')
+	.action(shellStop);
 
 // Ask command - the agent-to-agent question. `dispatch` hands WORK to an agent
 // and lands in a real tab; `ask` asks a QUESTION and rides the cross-agent

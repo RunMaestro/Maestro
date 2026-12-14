@@ -2,9 +2,22 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { Session, Group, FocusArea } from '../../types';
 import type { SidebarExtraSelection } from '../../stores/uiStore';
 import type { StarredItem } from '../session/useStarredItems';
-import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
+import { selectVisibleGroupChats } from '../../utils/groupChatOrdering';
+import { isGroupChatBusy } from '../../utils/groupChatStatus';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useSessionStore } from '../../stores/sessionStore';
+import { useGroupChatStore } from '../../stores/groupChatStore';
+import { useUIStore } from '../../stores/uiStore';
+import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
+import { getActiveOutageSessionIds } from '../../stores/retryStore';
+import {
+	passesUnreadFilter,
+	starredSectionPassesUnreadFilter,
+} from '../../utils/sidebarMembership';
+import { sidebarWorktreeChildren } from '../../utils/sidebarRowOrder';
+import type { AttentionContext } from '../../utils/sessionAttention';
 
 /**
  * Minimal group-chat shape the sidebar navigation needs. Mirrors the fields
@@ -100,12 +113,53 @@ type VirtualEntry =
 	| { type: 'groupChat'; section: string; id: string };
 
 /**
- * Sort group chats the same way GroupChatList renders them so the keyboard
- * cursor lines up with the visible rows: archived dropped, then alphabetical or
- * most-recent per the toggle.
+ * Which group chats the Left Bar draws, through the selector GroupChatList
+ * renders from, so the cursor lines up with the rows on screen.
  */
-function sortNavGroupChats(groupChats: NavGroupChat[], alphabetical: boolean): NavGroupChat[] {
-	return orderGroupChatsForDisplay(groupChats, alphabetical);
+function drawnGroupChats(
+	groupChats: NavGroupChat[],
+	sortAlphabetical: boolean,
+	showUnreadAgentsOnly: boolean
+): NavGroupChat[] {
+	const chatState = useGroupChatStore.getState();
+	return selectVisibleGroupChats(groupChats, {
+		sortAlphabetical,
+		showArchived: useUIStore.getState().showArchivedGroupChats,
+		showUnreadAgentsOnly,
+		activeGroupChatId: chatState.activeGroupChatId,
+		isChatBusy: (id) => isGroupChatBusy(id, chatState),
+		isChatUnread: (id) => chatState.unreadGroupChatIds.has(id),
+	});
+}
+
+/**
+ * Which agent rows the unread filter leaves in the Left Bar, through the
+ * predicates SessionList renders from. Collapse state is NOT considered: arrows
+ * expand a collapsed section, so its rows have to stay in the order.
+ */
+function createUnreadRowTest(activeSessionId: string | null): (session: Session) => boolean {
+	const attentionCtx: AttentionContext = {
+		batchSessionIds: new Set(selectActiveBatchSessionIds(useBatchStore.getState())),
+		stuckOutageIds: getActiveOutageSessionIds(),
+	};
+	const { sessions } = useSessionStore.getState();
+	return (session) => {
+		if (session.parentSessionId) {
+			return (
+				sidebarWorktreeChildren([session], {
+					showUnreadAgentsOnly: true,
+					activeSessionId,
+					attentionCtx,
+				}).length > 0
+			);
+		}
+		return passesUnreadFilter(session, {
+			showUnreadAgentsOnly: true,
+			activeSessionId,
+			worktreeChildren: sessions.filter((s) => s.parentSessionId === session.id),
+			...attentionCtx,
+		});
+	};
 }
 
 /**
@@ -210,6 +264,9 @@ export function useKeyboardNavigation(
 	const groupChatSortAlphabeticalRef = useRef(groupChatSortAlphabetical);
 	groupChatSortAlphabeticalRef.current = groupChatSortAlphabetical;
 
+	const activeSessionIdRef = useRef(activeSessionId);
+	activeSessionIdRef.current = activeSessionId;
+
 	const showUnreadAgentsOnlyRef = useRef(showUnreadAgentsOnly);
 	showUnreadAgentsOnlyRef.current = showUnreadAgentsOnly;
 
@@ -260,25 +317,31 @@ export function useKeyboardNavigation(
 	]);
 
 	/**
-	 * Build the full top-to-bottom Left Bar order. Starred rows and group chats
-	 * are included only when the unread-agents filter is off (it hides both
-	 * sections in the render, so arrow nav must skip them to stay aligned). All
-	 * agents are always included regardless of collapse state - the navigation
+	 * Build the full top-to-bottom Left Bar order. Rows the
+	 * unread-agents filter hides are left out, each section asking the predicate
+	 * its render path asks. Collapse state leaves nothing out - the navigation
 	 * loop decides visibility and auto-expands sections as it crosses into them.
 	 */
 	const buildVirtualOrder = useCallback((): VirtualEntry[] => {
 		const order: VirtualEntry[] = [];
 		const sessions = navSessionsRef.current;
 		const bmNavSize = bookmarkNavSizeRef.current;
-		const includeExtras = !showUnreadAgentsOnlyRef.current;
+		const unreadOnly = showUnreadAgentsOnlyRef.current;
+		const includeStarred = starredSectionPassesUnreadFilter({
+			showUnreadAgentsOnly: unreadOnly,
+			showStarredInUnreadFilter: useSettingsStore.getState().showStarredInUnreadFilter,
+		});
 
-		if (includeExtras) {
+		if (includeStarred) {
 			for (const item of starredItemsRef.current) {
 				order.push({ type: 'starred', section: 'starred', item });
 			}
 		}
 
+		const isRowDrawn = unreadOnly ? createUnreadRowTest(activeSessionIdRef.current) : null;
 		sessions.forEach((session, navIndex) => {
+			// The filter hides the whole Bookmarks section, as SessionList does.
+			if (isRowDrawn && (navIndex < bmNavSize || !isRowDrawn(session))) return;
 			let section: string;
 			if (navIndex < bmNavSize) section = 'bookmarks';
 			else if (session.groupId) section = `group:${session.groupId}`;
@@ -286,14 +349,13 @@ export function useKeyboardNavigation(
 			order.push({ type: 'session', section, navIndex, session });
 		});
 
-		if (includeExtras) {
-			const sortedChats = sortNavGroupChats(
-				groupChatsRef.current,
-				groupChatSortAlphabeticalRef.current
-			);
-			for (const chat of sortedChats) {
-				order.push({ type: 'groupChat', section: 'groupChats', id: chat.id });
-			}
+		const chats = drawnGroupChats(
+			groupChatsRef.current,
+			groupChatSortAlphabeticalRef.current,
+			unreadOnly
+		);
+		for (const chat of chats) {
+			order.push({ type: 'groupChat', section: 'groupChats', id: chat.id });
 		}
 
 		return order;
@@ -688,15 +750,22 @@ export function useKeyboardNavigation(
 	// on the lower one. findIndex would always snap back to the first (bookmark)
 	// occurrence, making the panel jump up - so only re-resolve when the current
 	// index is stale.
+	//
+	// The unread filter also re-syncs: it opens collapsed worktrees (shifting the
+	// indices) and hides Bookmarks, so the cursor has to move to the active agent's
+	// row below that section. Read through refs: SidebarNavSync publishes the new
+	// list after this render captured `navSessions`.
 	useEffect(() => {
 		if (sidebarExtraSelectionRef.current) return;
+		const rows = navSessionsRef.current;
+		const firstDrawn = showUnreadAgentsOnly ? bookmarkNavSizeRef.current : 0;
 		const cur = selectedSidebarIndexRef.current;
-		if (cur >= 0 && navSessions[cur]?.id === activeSessionId) return;
-		const currentIndex = navSessions.findIndex((s) => s.id === activeSessionId);
+		if (cur >= firstDrawn && rows[cur]?.id === activeSessionId) return;
+		const currentIndex = rows.findIndex((s, i) => i >= firstDrawn && s.id === activeSessionId);
 		if (currentIndex !== -1) {
 			setSelectedSidebarIndex(currentIndex);
 		}
-	}, [activeSessionId]); // Intentionally excluding navSessions - see comment above
+	}, [activeSessionId, showUnreadAgentsOnly]); // Intentionally excluding navSessions - see comment above
 
 	return {
 		handleSidebarNavigation,

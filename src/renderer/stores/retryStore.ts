@@ -44,6 +44,7 @@ import {
 	type ReplayBlockedReason,
 } from '../utils/executionQueue';
 import { settleTabThinkingState } from '../utils/tabHelpers';
+import { registerStuckTabReader } from '../utils/stuckTabs';
 import { dropRecoveredOutageNotices } from '../utils/logEntries';
 import { logger } from '../utils/logger';
 import { useSessionStore, selectSessionById, updateSessionWith } from './sessionStore';
@@ -1479,12 +1480,21 @@ export function useActiveOutageSessionSignature(): string {
  * surface alongside unread ones). Primitive return for referential stability.
  */
 export function useStuckTabSignature(sessionId: string): string {
-	return useRetryStore((s) => {
-		const ids: string[] = [];
-		for (const id in s.outages) {
-			const o = s.outages[id];
-			if (o.sessionId === sessionId && o.status === 'active') ids.push(o.tabId);
-		}
-		return ids.sort().join(',');
-	});
+	return useRetryStore((s) =>
+		Array.from(collectStuckTabIds(s.outages, sessionId)).sort().join(',')
+	);
 }
+
+/** Tab ids of one agent with an active outage, for the reactive and event-time reads alike. */
+function collectStuckTabIds(outages: Record<string, OutageRecord>, sessionId: string): Set<string> {
+	const ids = new Set<string>();
+	for (const id in outages) {
+		const o = outages[id];
+		if (o.sessionId === sessionId && o.status === 'active') ids.add(o.tabId);
+	}
+	return ids;
+}
+
+registerStuckTabReader((sessionId) =>
+	collectStuckTabIds(useRetryStore.getState().outages, sessionId)
+);

@@ -7,6 +7,10 @@ import type {
 	AccountCommandRequest,
 	AccountCommandResult,
 } from '../../../shared/agentAccountCommands';
+import type {
+	ChatShellCommandRequest,
+	ChatShellCommandResult,
+} from '../../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 
 export function createTabRemoteApi() {
@@ -166,6 +170,26 @@ export function createTabRemoteApi() {
 		sendRemoteAccountCommandResponse: (
 			responseChannel: string,
 			result: AccountCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a remote chat shell command (`maestro-cli dispatch --shell`,
+		 * `maestro-cli shell`). Same contract as `onRemoteSnoozeCommand`.
+		 */
+		onRemoteChatShellCommand: (
+			callback: (request: ChatShellCommandRequest, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, request: ChatShellCommandRequest, responseChannel: string) =>
+				callback(request, responseChannel);
+			ipcRenderer.on('remote:chatShellCommand', handler);
+			return () => ipcRenderer.removeListener('remote:chatShellCommand', handler);
+		},
+
+		sendRemoteChatShellCommandResponse: (
+			responseChannel: string,
+			result: ChatShellCommandResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

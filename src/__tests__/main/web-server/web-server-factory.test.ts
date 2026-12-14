@@ -52,6 +52,7 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setSnoozeCommandCallback = vi.fn();
 			setDraftCommandCallback = vi.fn();
 			setAccountCommandCallback = vi.fn();
+			setChatShellCommandCallback = vi.fn();
 			setAutoRunSteeringCommandCallback = vi.fn();
 			setDiffReviewCommandCallback = vi.fn();
 			setWindowCommandCallback = vi.fn();

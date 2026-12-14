@@ -115,6 +115,17 @@ export interface RunShellCommandOptions {
 	 * already IS the intent.
 	 */
 	request?: string;
+	/**
+	 * Id for the transcript card. Pass one when the caller has to name the run
+	 * afterwards (`maestro-cli` reads it back by this id); minted here otherwise.
+	 */
+	logId?: string;
+	/**
+	 * Scroll the transcript to the new card. Default true, because the user
+	 * pressed Enter to see it. False when somebody else started the run: an
+	 * agent's command must not move a user who is reading history.
+	 */
+	reveal?: boolean;
 }
 
 /**
@@ -124,7 +135,7 @@ export interface RunShellCommandOptions {
  * forget - all user-visible reporting happens through the transcript card.
  */
 export async function runShellCommand(options: RunShellCommandOptions): Promise<void> {
-	const { session, tabId, command, request } = options;
+	const { session, tabId, command, request, reveal = true } = options;
 
 	const runId = generateId();
 	const runSessionId = buildShellRunSessionId(session.id, runId);
@@ -133,7 +144,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 
 	// One card per run, no separate user-message echo: the card header carries
 	// the command, so echoing it first would just duplicate it in the transcript.
-	const outputLogId = generateId();
+	const outputLogId = options.logId ?? generateId();
 	appendEntry(session.id, tabId, {
 		id: outputLogId,
 		timestamp: startedAt,
@@ -154,7 +165,7 @@ export async function runShellCommand(options: RunShellCommandOptions): Promise<
 	// reading history at the time. Asked for once, at the top of the run: from
 	// here the transcript's own follow-the-tail handles the stream, and a scroll
 	// up mid-run still pauses it as usual.
-	requestTranscriptScrollToBottom(session.id, tabId);
+	if (reveal) requestTranscriptScrollToBottom(session.id, tabId);
 
 	// Buffer chunks and flush on a frame so a chatty command doesn't drive one
 	// store write (and full transcript re-render) per stdout chunk.

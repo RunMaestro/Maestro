@@ -38,6 +38,8 @@ export function AgentScopeToggle({
 	trailing,
 }: AgentScopeToggleProps) {
 	// e.code so it works regardless of the brace characters Shift produces on macOS.
+	// Capture, because `Modal` stops keydown at its overlay and a bubble listener
+	// on window never hears a key pressed inside one.
 	useEventListener(
 		'keydown',
 		(e) => {
@@ -47,7 +49,7 @@ export function AgentScopeToggle({
 			ke.preventDefault();
 			onScopeChange(scope === 'current' ? 'global' : 'current');
 		},
-		{ enabled: cycleShortcutEnabled }
+		{ enabled: cycleShortcutEnabled, capture: true }
 	);
 
 	const pill = (value: AgentScope) => {

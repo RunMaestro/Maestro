@@ -47,6 +47,8 @@ const DRAFTS = [
 
 /** Every message the command sent, in order. */
 let sent: Array<Record<string, unknown>>;
+/** Agents whose writes the desktop refuses. */
+let failingAgents: string[];
 
 function stubDesktop(): void {
 	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
@@ -56,6 +58,9 @@ function stubDesktop(): void {
 				if (msg.action === 'list') {
 					const scoped = msg.sessionId ? DRAFTS.filter((d) => d.agentId === msg.sessionId) : DRAFTS;
 					return { success: true, drafts: scoped };
+				}
+				if (failingAgents.includes(msg.sessionId as string)) {
+					return { success: false, error: 'window gone' };
 				}
 				const ids = (msg.tabIds as string[] | undefined) ?? [];
 				return { success: true, drafts: DRAFTS.filter((d) => ids.includes(d.tabId)) };
@@ -73,6 +78,7 @@ describe('maestro-cli drafts', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		sent = [];
+		failingAgents = [];
 		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 		vi.spyOn(console, 'error').mockImplementation(() => {});
 		// `failCommand` never returns; the stand-in throws to keep that control flow.
@@ -118,6 +124,19 @@ describe('maestro-cli drafts', () => {
 		]);
 		const output = JSON.parse(logSpy.mock.calls.at(-1)?.[0] as string);
 		expect(output).toMatchObject({ success: true, count: 3 });
+	});
+
+	it('reports what was sent when another agent fails, and exits 1', async () => {
+		failingAgents = ['agent-1'];
+		await expectExit(draftsSend([], { all: true, json: true }));
+
+		const output = JSON.parse(logSpy.mock.calls.at(-1)?.[0] as string);
+		expect(output).toMatchObject({
+			success: false,
+			count: 1,
+			drafts: [{ tabId: 'tab-ccc' }],
+			failed: [{ agentId: 'agent-1', tabIds: ['tab-aaa', 'tab-abb'], error: 'window gone' }],
+		});
 	});
 
 	it('resolves a unique prefix and fails an ambiguous one', async () => {

@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useKeyboardNavigation, UseKeyboardNavigationDeps } from '../../../renderer/hooks';
 import type { Session, Group, FocusArea } from '../../../renderer/types';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 
 // Thin wrapper: pre-populates an AI tab so keyboard nav has a tab to
@@ -84,6 +86,7 @@ const createMockDeps = (
 describe('useKeyboardNavigation', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		useSettingsStore.setState({ showStarredInUnreadFilter: false });
 	});
 
 	afterEach(() => {
@@ -704,6 +707,78 @@ describe('useKeyboardNavigation', () => {
 			expect(setSidebarExtraSelection).not.toHaveBeenCalledWith(
 				expect.objectContaining({ kind: 'groupChat' })
 			);
+		});
+
+		it('skips agents and bookmarks the unread filter hides', () => {
+			const busyA = createMockSession({ id: 'busy-a', state: 'busy', bookmarked: true });
+			const idle = createMockSession({ id: 'idle' });
+			const busyB = createMockSession({ id: 'busy-b', state: 'busy' });
+			const setSelectedSidebarIndex = vi.fn();
+			const deps = createMockDeps({
+				activeFocus: 'sidebar',
+				activeSessionId: 'busy-a',
+				sortedSessions: [busyA, idle, busyB],
+				navSessions: [busyA, busyA, idle, busyB], // index 0 is the bookmark row
+				bookmarkNavSize: 1,
+				selectedSidebarIndex: 1,
+				setSelectedSidebarIndex,
+				showUnreadAgentsOnly: true,
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+			const press = (key: string) =>
+				result.current.handleSidebarNavigation(new KeyboardEvent('keydown', { key }));
+
+			press('ArrowDown');
+			expect(setSelectedSidebarIndex).toHaveBeenLastCalledWith(3); // past the idle agent
+			press('ArrowUp');
+			expect(setSelectedSidebarIndex).toHaveBeenLastCalledWith(3); // wraps past the bookmark row
+		});
+
+		it('reaches an unread group chat the unread filter keeps on screen', () => {
+			useGroupChatStore.setState({ unreadGroupChatIds: new Set(['gc-unread']) });
+			const session1 = createMockSession({ id: 's1', state: 'busy' });
+			const setSidebarExtraSelection = vi.fn();
+			const deps = createMockDeps({
+				activeFocus: 'sidebar',
+				sortedSessions: [session1],
+				navSessions: [session1],
+				selectedSidebarIndex: 0,
+				setSidebarExtraSelection,
+				groupChats: [makeGroupChat('gc-read', 'A Read'), makeGroupChat('gc-unread', 'B Unread')],
+				showUnreadAgentsOnly: true,
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+			result.current.handleSidebarNavigation(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+
+			expect(setSidebarExtraSelection).toHaveBeenLastCalledWith({
+				kind: 'groupChat',
+				id: 'gc-unread',
+			});
+			useGroupChatStore.setState({ unreadGroupChatIds: new Set() });
+		});
+
+		it('keeps starred rows, not group chats, under the unread filter when the user keeps starred', () => {
+			useSettingsStore.setState({ showStarredInUnreadFilter: true });
+			const session1 = createMockSession({ id: 's1', name: 'Session 1' });
+			const setSidebarExtraSelection = vi.fn();
+			const deps = createMockDeps({
+				activeFocus: 'sidebar',
+				sortedSessions: [session1],
+				navSessions: [session1],
+				selectedSidebarIndex: 0,
+				setSidebarExtraSelection,
+				starredItems: [makeStarred('star-a', 'p1', 'Star A')],
+				groupChats: [makeGroupChat('gc1', 'Chat One')],
+				showUnreadAgentsOnly: true,
+			});
+			const { result } = renderHook(() => useKeyboardNavigation(deps));
+
+			// Order: [starred, agent]; ArrowDown from the agent wraps past the hidden
+			// group chat onto the starred row.
+			result.current.handleSidebarNavigation(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+
+			expect(setSidebarExtraSelection).toHaveBeenCalledWith({ kind: 'starred', key: 'star-a' });
 		});
 
 		it('Enter on a starred row activates it', () => {

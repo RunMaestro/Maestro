@@ -46,6 +46,7 @@ vi.mock('../../../renderer/services/snoozeWakePrompt', () => ({
 }));
 
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useUIStore } from '../../../renderer/stores/uiStore';
 import {
 	dismissSnoozeNow,
 	rescheduleSnoozeNow,
@@ -116,6 +117,34 @@ describe('snoozeTabWithMirror', () => {
 	it('falls back to the active agent, which is what every click path means', () => {
 		snoozeTabWithMirror('agent-a-t2', Date.now() + HOUR);
 		expect(snoozesOf('agent-a')).toHaveLength(1);
+	});
+
+	it('lands on a tab the unread filter still shows', () => {
+		// Alpha One is read, so the filter hides it. Passing a hard `false` here used
+		// to override the live filter and activate that hidden neighbor.
+		const build = (id: string, hasUnread: boolean) => createMockAITab({ id, hasUnread });
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'agent-a',
+					inputMode: 'ai',
+					aiTabs: [build('unread', true), build('read', false), build('parked', true)],
+					unifiedTabOrder: [
+						{ type: 'ai', id: 'unread' },
+						{ type: 'ai', id: 'read' },
+						{ type: 'ai', id: 'parked' },
+					],
+					activeTabId: 'parked',
+				}),
+			],
+			activeSessionId: 'agent-a',
+		});
+		useUIStore.setState({ showUnreadOnly: true });
+
+		snoozeTabWithMirror('parked', Date.now() + HOUR);
+
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('unread');
+		useUIStore.setState({ showUnreadOnly: false });
 	});
 
 	it('announces by default and stays quiet when asked to', () => {

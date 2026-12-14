@@ -237,6 +237,8 @@ describe('useRemoteIntegration', () => {
 		sendRemoteDraftCommandResponse: vi.fn(),
 		onRemoteAccountCommand: vi.fn().mockImplementation(() => () => {}),
 		sendRemoteAccountCommandResponse: vi.fn(),
+		onRemoteChatShellCommand: vi.fn().mockImplementation(() => () => {}),
+		sendRemoteChatShellCommandResponse: vi.fn(),
 		onRemoteAutoRunSteeringCommand: vi.fn().mockImplementation((handler) => {
 			onRemoteAutoRunSteeringCommandHandler = handler;
 			return () => {};

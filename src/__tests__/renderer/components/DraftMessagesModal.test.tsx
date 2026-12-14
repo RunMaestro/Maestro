@@ -26,6 +26,11 @@ vi.mock('../../../renderer/services/agentNavigation', () => ({
 	jumpToAgent: (...args: unknown[]) => jumpToAgent(...args),
 }));
 
+let ownsSession: ((id: string) => boolean) | undefined;
+vi.mock('../../../renderer/contexts/WindowContext', () => ({
+	useWindowContextOptional: () => (ownsSession ? { ownsSession } : null),
+}));
+
 import {
 	DraftMessagesModal,
 	DraftMessagesModalHost,
@@ -78,6 +83,7 @@ const checkbox = (tabId: string) =>
 describe('DraftMessagesModal', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		ownsSession = undefined;
 		useComposerInputStore.setState({ aiValue: '', aiValueTabId: null, aiCommandMode: 'off' });
 		seed();
 	});
@@ -159,6 +165,77 @@ describe('DraftMessagesModal', () => {
 
 		expect(live('s1').aiTabs.find((t) => t.id === 'b')?.inputValue).toBe('rewritten');
 		expect(screen.getByText('rewritten')).toBeInTheDocument();
+	});
+
+	const editB = (value: string) => {
+		fireEvent.click(within(screen.getByTestId('draft-row-b')).getByLabelText('Edit draft'));
+		const editor = screen.getByLabelText('Edit draft in Tab b');
+		fireEvent.change(editor, { target: { value } });
+		return editor;
+	};
+
+	it('sends the text on screen when an edit is still open', () => {
+		renderModal();
+		fireEvent.click(checkbox('b'));
+		editB('rewritten');
+		fireEvent.click(screen.getByRole('button', { name: /Send 1/ }));
+		fireEvent.click(screen.getByRole('button', { name: 'Send 1' }));
+
+		expect(live('s1').executionQueue).toEqual([
+			expect.objectContaining({ tabId: 'b', text: 'rewritten' }),
+		]);
+	});
+
+	it('keeps an open edit when the review is closed or another row is edited', () => {
+		const onClose = renderModal();
+		editB('kept by another row');
+		fireEvent.click(within(screen.getByTestId('draft-row-a')).getByLabelText('Edit draft'));
+		expect(live('s1').aiTabs[1].inputValue).toBe('kept by another row');
+
+		fireEvent.change(screen.getByLabelText('Edit draft in Tab a'), {
+			target: { value: 'kept by close' },
+		});
+		fireEvent.click(screen.getByLabelText('Close'));
+		expect(live('s1').aiTabs[0].inputValue).toBe('kept by close');
+		expect(onClose).toHaveBeenCalled();
+	});
+
+	it('does not save on an Enter that confirms an IME composition', () => {
+		renderModal();
+		const editor = editB('half');
+		fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true, isComposing: true });
+		expect(live('s1').aiTabs[1].inputValue).toBe('second draft');
+	});
+
+	it('flips the scope with the bracket chord from inside the modal', () => {
+		renderModal();
+		const list = screen.getByRole('listbox');
+		fireEvent.keyDown(list, { code: 'BracketRight', key: '}', metaKey: true, shiftKey: true });
+		expect(screen.queryByText('third draft')).not.toBeInTheDocument();
+	});
+
+	it('names the cursor row to assistive tech and scrolls it into view', () => {
+		renderModal();
+		const list = screen.getByRole('listbox');
+		vi.mocked(Element.prototype.scrollIntoView).mockClear();
+		fireEvent.keyDown(list, { key: 'ArrowDown' });
+		expect(list).toHaveAttribute('aria-activedescendant', screen.getByTestId('draft-row-b').id);
+		expect(vi.mocked(Element.prototype.scrollIntoView).mock.contexts).toEqual([
+			screen.getByTestId('draft-row-b'),
+		]);
+	});
+
+	it('leaves Space to a focused button', () => {
+		renderModal();
+		fireEvent.keyDown(screen.getByRole('button', { name: 'Tab c' }), { key: ' ' });
+		expect(screen.getByText('0 of 3 selected')).toBeInTheDocument();
+	});
+
+	it('lists only the agents this window owns', () => {
+		ownsSession = (id) => id === 's1';
+		renderModal();
+		expect(screen.getByText('2 drafts')).toBeInTheDocument();
+		expect(screen.queryByText('third draft')).not.toBeInTheDocument();
 	});
 
 	it('jumps to a draft tab and closes', () => {

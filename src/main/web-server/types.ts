@@ -11,6 +11,10 @@ import type {
 	AccountCommandRequest,
 	AccountCommandResult,
 } from '../../shared/agentAccountCommands';
+import type {
+	ChatShellCommandRequest,
+	ChatShellCommandResult,
+} from '../../shared/chatShellCommands';
 import type { ReopenClosedTabResult } from '../../shared/reopenClosedTab';
 import type {
 	SteeringCommandRequest,
@@ -426,6 +430,10 @@ export type DraftCommandCallback = (request: DraftCommandRequest) => Promise<Dra
 export type AccountCommandCallback = (
 	request: AccountCommandRequest
 ) => Promise<AccountCommandResult>;
+/** `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. Resolves on a miss. */
+export type ChatShellCommandCallback = (
+	request: ChatShellCommandRequest
+) => Promise<ChatShellCommandResult>;
 /**
  * Reopen an agent's most recently closed tab (`maestro-cli tab reopen`). The
  * closed-tab history lives only in the renderer, so it answers. Resolves rather

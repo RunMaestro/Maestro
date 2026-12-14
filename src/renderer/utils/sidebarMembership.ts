@@ -59,6 +59,20 @@ export interface UnreadFilterContext {
 	stuckOutageIds?: ReadonlySet<string>;
 }
 
+/**
+ * Does the Starred Sessions section survive the unread-agents filter?
+ *
+ * It follows the same "Show starred tabs when filtering by unread" setting as the
+ * tab strip. The render path, arrow-key navigation, and the Cmd+[ / Cmd+] fallback
+ * all ask here, so a row on screen is always a row the keyboard can reach.
+ */
+export function starredSectionPassesUnreadFilter(ctx: {
+	showUnreadAgentsOnly: boolean;
+	showStarredInUnreadFilter: boolean;
+}): boolean {
+	return !ctx.showUnreadAgentsOnly || ctx.showStarredInUnreadFilter;
+}
+
 const NO_IDS: ReadonlySet<string> = new Set<string>();
 
 /**

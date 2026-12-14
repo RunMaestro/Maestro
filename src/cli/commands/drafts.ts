@@ -36,18 +36,23 @@ interface DraftsResponse extends SimpleResult {
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-/** Send one draft verb and hand back the desktop's answer. */
-async function sendDrafts(request: DraftCommandRequest, json?: boolean): Promise<DraftsResponse> {
+/** Send one draft verb; a transport error comes back as a failed result. */
+async function requestDrafts(request: DraftCommandRequest): Promise<DraftsResponse> {
 	try {
-		const result = (await sendSimpleCommand(
+		return (await sendSimpleCommand(
 			{ type: 'draft_command', ...request },
 			'draft_command_result'
 		)) as DraftsResponse;
-		if (!result.success) failCommand(result.error || 'Draft command failed', json);
-		return result;
 	} catch (error) {
-		return failCommand(error instanceof Error ? error.message : String(error), json);
+		return { success: false, error: error instanceof Error ? error.message : String(error) };
 	}
+}
+
+/** {@link requestDrafts} for a verb with nothing to salvage: exit on failure. */
+async function sendDrafts(request: DraftCommandRequest, json?: boolean): Promise<DraftsResponse> {
+	const result = await requestDrafts(request);
+	if (!result.success) failCommand(result.error || 'Draft command failed', json);
+	return result;
 }
 
 /** Every listed draft, optionally scoped to one agent. */
@@ -137,7 +142,9 @@ export async function draftsEdit(
 /**
  * Shared driver for `send` and `delete`: resolve the named tabs (or every
  * draft for `--all`) against the current list, then send one request per agent
- * so each is answered by the window that holds that agent.
+ * so each is answered by the window that holds that agent. One agent failing
+ * does not hide what the others already did: the report covers both, and the
+ * exit code is 1.
  */
 async function draftsBulk(
 	action: Extract<DraftCommandAction, 'send' | 'delete'>,
@@ -167,26 +174,56 @@ async function draftsBulk(
 
 	const done: DraftMessageSummary[] = [];
 	const missing: string[] = [];
+	const failed: { agentId: string; agentName: string; tabIds: string[]; error: string }[] = [];
 	for (const [agentId, ids] of byAgent) {
-		const result = await sendDrafts({ action, sessionId: agentId, tabIds: ids }, options.json);
+		const result = await requestDrafts({ action, sessionId: agentId, tabIds: ids });
+		if (!result.success) {
+			failed.push({
+				agentId,
+				agentName: targets.find((d) => d.agentId === agentId)?.agentName ?? agentId,
+				tabIds: ids,
+				error: result.error || 'Draft command failed',
+			});
+			continue;
+		}
 		done.push(...(result.drafts ?? []));
 		missing.push(...(result.missing ?? []));
 	}
 
+	const error = failed.map((f) => `${f.agentName}: ${f.error}`).join('; ');
+
 	if (options.json) {
 		console.log(
 			JSON.stringify(
-				{ success: true, drafts: done, count: done.length, ...(missing.length ? { missing } : {}) },
+				{
+					success: failed.length === 0,
+					...(error ? { error } : {}),
+					drafts: done,
+					count: done.length,
+					...(missing.length ? { missing } : {}),
+					...(failed.length ? { failed } : {}),
+				},
 				null,
 				2
 			)
 		);
+		if (failed.length > 0) process.exit(1);
 		return;
 	}
-	if (isQuiet()) return;
+	if (!isQuiet()) reportBulk(action, done, missing, failed.length > 0);
+	if (failed.length > 0) failCommand(error);
+}
+
+/** What a bulk verb did, for a human. */
+function reportBulk(
+	action: 'send' | 'delete',
+	done: readonly DraftMessageSummary[],
+	missing: readonly string[],
+	hasFailure: boolean
+): void {
 	const verb = action === 'send' ? 'Sent' : 'Deleted';
 	if (done.length === 0) {
-		console.log(action === 'send' ? 'No drafts to send.' : 'No drafts to delete.');
+		if (!hasFailure) console.log(action === 'send' ? 'No drafts to send.' : 'No drafts to delete.');
 	} else {
 		console.log(formatSuccess(`${verb} ${plural(done.length, 'draft')}`));
 		for (const d of done) console.log(`  ${d.tabId}  ${d.agentName} > ${d.tabName}`);

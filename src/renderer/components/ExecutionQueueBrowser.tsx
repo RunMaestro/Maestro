@@ -33,6 +33,7 @@ import { Modal, ModalFooter } from './ui/Modal';
 import { QueuedItemEditModal } from './QueuedItemEditModal';
 import { ForcedParallelRequiredModal } from './ForcedParallelRequiredModal';
 import { TurnSettingPills } from './ui/TurnSettingPills';
+import { FITTING_PILL_GRID, FittingPillRow } from './ui/FittingPillRow';
 import { MiniBadge } from './ui/MiniBadge';
 import { HeldForRetryBadge } from './HeldForRetryBadge';
 import { useIsHeldRetryItem } from '../stores/retryStore';
@@ -382,7 +383,7 @@ export function ExecutionQueueBrowser({
 					onScopeChange={setViewMode}
 					currentCount={currentSessionItems}
 					globalCount={totalQueuedItems}
-					cycleShortcutEnabled={isOpen && !editing}
+					cycleShortcutEnabled={!editing}
 				/>
 
 				{/* Queue List */}
@@ -839,10 +840,10 @@ function QueueItemRow({
 					    chat: Send Now on the left, controls on the right. Stacking these
 					    vertically forced every card to reserve the height of the whole
 					    button column, which wasted space on the short messages that make
-					    up most of the queue. The three-column grid keeps the pills on
-					    the card's center line (equal 1fr outer tracks) exactly like the
-					    inline queue footer and the finished turn's pills. */}
-					<div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1">
+					    up most of the queue. FITTING_PILL_GRID keeps the pills on the
+					    card's center line, like the inline queue footer and the finished
+					    turn's pills, and drops them when the card is too narrow. */}
+					<div className={`mt-1.5 gap-1 ${FITTING_PILL_GRID}`}>
 						<div className="flex items-center gap-1 min-w-0">
 							{showForceSend && (
 								<button
@@ -867,13 +868,13 @@ function QueueItemRow({
 						{/* The model/effort frozen when this item was queued - what it
 						    will spawn under, no matter what is selected by the time the
 						    queue reaches it. */}
-						<div className="flex items-center justify-center gap-1 min-w-0">
+						<FittingPillRow>
 							<TurnSettingPills
 								theme={theme}
 								model={item.turnSettings?.model}
 								effort={item.turnSettings?.effort}
 							/>
-						</div>
+						</FittingPillRow>
 						<div className="flex items-center justify-end gap-1">
 							{onEdit && (
 								<button
