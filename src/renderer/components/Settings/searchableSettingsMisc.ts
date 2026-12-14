@@ -164,7 +164,8 @@ export const ABOUT_SETTINGS: SearchableSetting[] = [
 		tab: 'about',
 		tabLabel: 'About',
 		label: 'About Maestro',
-		description: 'Maestro version, tagline, and origin - born on Nov 26, 2025 in Austin, TX',
+		description:
+			'Maestro version, tagline, links (website, Discord, docs, privacy), and origin - born on Nov 26, 2025 in Austin, TX',
 		keywords: [
 			'about',
 			'version',
@@ -176,6 +177,11 @@ export const ABOUT_SETTINGS: SearchableSetting[] = [
 			'born',
 			'commit',
 			'build',
+			'website',
+			'discord',
+			'docs',
+			'documentation',
+			'privacy',
 		],
 	},
 ];

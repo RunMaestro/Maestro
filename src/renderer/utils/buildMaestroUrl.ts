@@ -13,6 +13,11 @@ import { THEMES } from '../../shared/themes';
  */
 export const MAESTRO_PRIVACY_URL = 'https://runmaestro.ai/privacy/';
 
+/** The project website, Discord invite, and documentation home. */
+export const MAESTRO_WEBSITE_URL = 'https://runmaestro.ai/';
+export const MAESTRO_DISCORD_URL = 'https://runmaestro.ai/discord';
+export const MAESTRO_DOCS_URL = 'https://docs.runmaestro.ai/';
+
 export function buildMaestroUrl(base: string): string {
 	const themeId = useSettingsStore.getState().activeThemeId;
 	const url = new URL(base);

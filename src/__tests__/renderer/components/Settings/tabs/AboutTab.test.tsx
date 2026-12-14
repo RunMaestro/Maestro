@@ -1,8 +1,8 @@
 /**
  * Tests for AboutTab - the large-format informational About panel.
  *
- * Verifies the wordmark, tagline, version, origin caption, the Privacy
- * link, and that the Texas flag (rendered via the shared MaestroFlags
+ * Verifies the wordmark, tagline, version, origin caption, the link pills
+ * (website, Discord, docs, privacy), and that the Texas flag (rendered via the shared MaestroFlags
  * component) links to the San Jac Saloon.
  */
 
@@ -62,6 +62,29 @@ describe('AboutTab', () => {
 		fireEvent.click(screen.getByRole('button', { name: /privacy/i }));
 		expect(launchFromSettings).toHaveBeenCalledTimes(1);
 		expect(openUrl).toHaveBeenCalledWith(expect.stringContaining('https://runmaestro.ai/privacy/'));
+	});
+
+	it.each([
+		['Website', 'https://runmaestro.ai/'],
+		['Discord', 'https://runmaestro.ai/discord'],
+		['Docs', 'https://docs.runmaestro.ai/'],
+	])('closes Settings and opens %s when its pill is clicked', (label, url) => {
+		render(<AboutTab theme={theme} />);
+		fireEvent.click(screen.getByRole('button', { name: label }));
+		expect(launchFromSettings).toHaveBeenCalledTimes(1);
+		expect(openUrl).toHaveBeenCalledWith(expect.stringContaining(url));
+	});
+
+	it('renders the link pills in a fixed order with written labels', () => {
+		render(<AboutTab theme={theme} />);
+		const labels = ['Website', 'Discord', 'Docs', 'Privacy'];
+		const buttons = labels.map((name) => screen.getByRole('button', { name }));
+		expect(buttons.map((b) => b.textContent)).toEqual(labels);
+		for (let i = 1; i < buttons.length; i++) {
+			expect(
+				buttons[i - 1].compareDocumentPosition(buttons[i]) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+		}
 	});
 
 	it('opens San Jac Saloon in the system browser when the Texas flag is clicked', () => {
