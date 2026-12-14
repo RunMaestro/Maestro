@@ -46,7 +46,15 @@ export async function handleListProviders(
 			? await refreshProviders(deps, { agentId: agentId || undefined, sshRemoteId })
 			: { agents: await detectProviders(deps, { sshRemoteId }), debugInfo: null };
 
-		const rows = toDetectedProviderRows(agents);
+		// The detector only reports a Settings path that works. One that does not (detection
+		// fell back to PATH) is the one a caller most needs to see, so this machine's rows take
+		// the path as Settings holds it. A remote's rows do not: those paths are not the remote's.
+		const settingsPaths = sshRemoteId ? {} : (deps.getAgentDetector()?.getCustomPaths() ?? {});
+		const rows = toDetectedProviderRows(
+			agents.map((agent) =>
+				settingsPaths[agent.id] ? { ...agent, customPath: settingsPaths[agent.id] } : agent
+			)
+		);
 		ctx.send(client, {
 			type,
 			success: true,

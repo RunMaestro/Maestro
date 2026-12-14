@@ -1611,6 +1611,29 @@ describe('formatter', () => {
 				'Result: which codex failed (exit code 1): Binary not found in PATH\n  PATH: /usr/bin:/bin'
 			);
 			expect(result).toContain('Install command: maestro-cli install-command codex');
+			expect(result).not.toContain('--platform');
+		});
+
+		it('names the remote installer when the check ran on an SSH remote', () => {
+			const result = formatDetectedProviders(
+				[missing],
+				{
+					agentId: 'codex',
+					available: false,
+					path: null,
+					binaryName: 'codex',
+					envPath: '',
+					homeDir: '',
+					platform: 'unknown',
+					whichCommand: 'command -v',
+					error: 'command -v codex found nothing on build-box',
+				},
+				{ onSshRemote: true }
+			);
+			// The install runs in the remote's POSIX shell, whatever this machine is.
+			expect(result).toContain(
+				'Install command: maestro-cli install-command codex --platform linux'
+			);
 		});
 
 		it('adds no explanation for a provider the recheck found', () => {

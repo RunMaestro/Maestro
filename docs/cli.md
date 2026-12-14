@@ -1181,7 +1181,7 @@ maestro-cli list providers --ssh-remote <remote-id>
 maestro-cli list providers codex --recheck --json
 ```
 
-`--recheck` clears the detection cache before it looks, so a CLI installed after Maestro started is found, and the status pills in the app update too. When a named provider is still missing, the output says why: the binary it looked for, the lookup command, its result, and the PATH it searched, plus the `install-command` to run. In `--json` that is the `debugInfo` object (`null` when there is nothing to explain), and each row in `providers` carries `id`, `name`, `binaryName`, `available`, `path`, `customPath`, `status`, `version`, and `error`. The command exits 0 whether or not a provider is found; read `available` to check.
+`--recheck` clears the detection cache before it looks, so a CLI installed after Maestro started is found. The app keeps what it found, so the next New Agent detection uses it; a dialog that is already open keeps its list until you refresh it there. When a named provider is still missing, the output says why: the binary it looked for, the lookup command, its result, and the PATH it searched, plus the `install-command` to run. In `--json` that is the `debugInfo` object. It is `null` unless a provider is named with `--recheck`; for a named provider that was found it is still there, with `available: true`, and no explanation is printed, and each row in `providers` carries `id`, `name`, `binaryName`, `available`, `path`, `customPath`, `status`, `version`, and `error`. The command exits 0 whether or not a provider is found; read `available` to check.
 
 ### Running Playbooks
 

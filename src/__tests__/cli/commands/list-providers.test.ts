@@ -17,22 +17,25 @@ vi.mock('../../../cli/output/formatter', async () =>
 	})
 );
 
-import { listProviders } from '../../../cli/commands/list-providers';
+import { LIST_PROVIDERS_TIMEOUT_MS, listProviders } from '../../../cli/commands/list-providers';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 import { formatDetectedProviders } from '../../../cli/output/formatter';
 import { ExitCode } from '../../../cli/exit-codes';
 
 function mockSend(result: Record<string, unknown>) {
-	let captured: { payload?: Record<string, unknown>; responseType?: string } = {};
+	let captured: { payload?: Record<string, unknown>; responseType?: string; timeoutMs?: number } =
+		{};
 	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 		action({
 			sendCommand: vi
 				.fn()
-				.mockImplementation((payload: Record<string, unknown>, responseType: string) => {
-					captured = { payload, responseType };
-					return Promise.resolve(result);
-				}),
+				.mockImplementation(
+					(payload: Record<string, unknown>, responseType: string, timeoutMs?: number) => {
+						captured = { payload, responseType, timeoutMs };
+						return Promise.resolve(result);
+					}
+				),
 		} as never)
 	);
 	return () => captured;
@@ -73,8 +76,10 @@ describe('list providers command', () => {
 		expect(sent()).toEqual({
 			payload: { type: 'list_providers', recheck: false },
 			responseType: 'list_providers_result',
+			// Longer than the bridge default: one remote check alone may take 15 s.
+			timeoutMs: LIST_PROVIDERS_TIMEOUT_MS,
 		});
-		expect(formatDetectedProviders).toHaveBeenCalledWith([CODEX_ROW], null);
+		expect(formatDetectedProviders).toHaveBeenCalledWith([CODEX_ROW], null, { onSshRemote: false });
 		expect(spies.consoleSpy).toHaveBeenCalledWith('PROVIDERS TABLE');
 		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});

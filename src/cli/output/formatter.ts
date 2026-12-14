@@ -3,6 +3,7 @@
 
 import { formatDurationDecimal } from '../../shared/formatters';
 import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
+import { agentInstallPlatform } from '../../shared/agentInstall';
 
 // ANSI color codes
 const colors = {
@@ -940,7 +941,8 @@ export function formatSshRemotes(remotes: SshRemoteDisplay[]): string {
 // Detected provider CLIs (`list providers`)
 export function formatDetectedProviders(
 	providers: DetectedProviderRow[],
-	debugInfo?: ProviderRefreshDebugInfo | null
+	debugInfo?: ProviderRefreshDebugInfo | null,
+	options: { onSshRemote?: boolean } = {}
 ): string {
 	if (providers.length === 0) {
 		return dim('No providers.');
@@ -979,7 +981,11 @@ export function formatDetectedProviders(
 		const result = debugInfo.error?.trim();
 		if (result) lines.push(`  ${dim('Result:')} ${result}`);
 		if (debugInfo.envPath) lines.push(`  ${dim('PATH:')} ${debugInfo.envPath}`);
-		lines.push(`  ${dim('Install command:')} maestro-cli install-command ${debugInfo.agentId}`);
+		// On an SSH remote the install runs in the remote's shell, not for this machine.
+		const platform = options.onSshRemote ? agentInstallPlatform(true, process.platform) : null;
+		lines.push(
+			`  ${dim('Install command:')} maestro-cli install-command ${debugInfo.agentId}${platform ? ` --platform ${platform}` : ''}`
+		);
 	}
 
 	return lines.join('\n');

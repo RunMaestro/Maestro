@@ -21,7 +21,7 @@ import { detectProviders, refreshProviders } from '../../../../main/agents/provi
 import { getSshRemoteById } from '../../../../main/stores/getters';
 import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
 
-const detector = { detectAgents: vi.fn() };
+const detector = { detectAgents: vi.fn(), getCustomPaths: vi.fn(() => ({})) };
 
 function makeCtx() {
 	return {
@@ -74,6 +74,7 @@ const CODEX_ROW = {
 describe('handleListProviders', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		detector.getCustomPaths.mockReturnValue({});
 	});
 
 	it('runs the shared detection and replies with every listed provider', async () => {
@@ -144,6 +145,35 @@ describe('handleListProviders', () => {
 			agentId: undefined,
 			sshRemoteId: undefined,
 		});
+		expect(ctx.send.mock.calls[0][1].providers).toEqual([CLAUDE_ROW, CODEX_ROW]);
+	});
+
+	it('reports the Settings path even when detection fell back to PATH', async () => {
+		// Settings points Codex at a file that is gone; detection found Codex on PATH.
+		detector.getCustomPaths.mockReturnValue({ codex: '/opt/missing/codex' });
+		vi.mocked(detectProviders).mockResolvedValue([
+			{ id: 'codex', name: 'Codex', binaryName: 'codex', available: true, path: '/usr/bin/codex' },
+		]);
+		const ctx = makeCtx();
+
+		await handleListProviders(ctx as never, client, { type: 'list_providers' });
+
+		expect(ctx.send.mock.calls[0][1].providers).toEqual([
+			{ ...CODEX_ROW, available: true, path: '/usr/bin/codex', customPath: '/opt/missing/codex' },
+		]);
+	});
+
+	it("does not put this machine's Settings paths on a remote's rows", async () => {
+		detector.getCustomPaths.mockReturnValue({ codex: '/opt/local/codex' });
+		vi.mocked(getSshRemoteById).mockReturnValue({ id: 'remote-1' } as never);
+		vi.mocked(detectProviders).mockResolvedValue(DETECTED);
+		const ctx = makeCtx();
+
+		await handleListProviders(ctx as never, client, {
+			type: 'list_providers',
+			sshRemoteId: 'remote-1',
+		});
+
 		expect(ctx.send.mock.calls[0][1].providers).toEqual([CLAUDE_ROW, CODEX_ROW]);
 	});
 

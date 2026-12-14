@@ -7,8 +7,7 @@
 // installed after Maestro started is found, and for a named provider that is
 // still missing it reports why.
 
-import { withMaestroClient } from '../services/maestro-client';
-import { failCommand, failFromError } from '../services/session-command';
+import { failCommand, failFromError, sendSimpleCommand } from '../services/session-command';
 import { formatDetectedProviders } from '../output/formatter';
 import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 
@@ -17,6 +16,13 @@ interface ListProvidersOptions {
 	sshRemote?: string;
 	json?: boolean;
 }
+
+/**
+ * How long the desktop gets to answer. The bridge's default reply window is shorter than
+ * one remote check: the binary probe, then the maestro-p probe (up to 15 s on its own),
+ * then for a named `--recheck` the lookup that explains a miss.
+ */
+export const LIST_PROVIDERS_TIMEOUT_MS = 60_000;
 
 interface ListProvidersResult {
 	success: boolean;
@@ -32,16 +38,15 @@ export async function listProviders(
 ): Promise<void> {
 	let result: ListProvidersResult;
 	try {
-		result = await withMaestroClient((client) =>
-			client.sendCommand<ListProvidersResult>(
-				{
-					type: 'list_providers',
-					...(provider ? { agentId: provider } : {}),
-					recheck: options.recheck === true,
-					...(options.sshRemote ? { sshRemoteId: options.sshRemote } : {}),
-				},
-				'list_providers_result'
-			)
+		result = await sendSimpleCommand<ListProvidersResult>(
+			{
+				type: 'list_providers',
+				...(provider ? { agentId: provider } : {}),
+				recheck: options.recheck === true,
+				...(options.sshRemote ? { sshRemoteId: options.sshRemote } : {}),
+			},
+			'list_providers_result',
+			LIST_PROVIDERS_TIMEOUT_MS
 		);
 	} catch (error) {
 		failFromError(error, options.json);
@@ -62,5 +67,7 @@ export async function listProviders(
 		);
 		return;
 	}
-	console.log(formatDetectedProviders(providers, debugInfo));
+	console.log(
+		formatDetectedProviders(providers, debugInfo, { onSshRemote: Boolean(result.sshRemoteId) })
+	);
 }
