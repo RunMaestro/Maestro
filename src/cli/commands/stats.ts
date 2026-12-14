@@ -3,6 +3,7 @@
 //   maestro-cli stats [--range <r>] [--json]            -> aggregated dashboard metrics
 //   maestro-cli stats-query "<sql>" [--json]             -> arbitrary read-only SQL
 //   maestro-cli stats-tokens [--range <r>] [--json]      -> Tokens tab: totals + speed
+//   maestro-cli stats-lifetime [--json]                  -> About's Global Statistics
 //   maestro-cli stats-indexing [--wait] [--json]         -> progress of a usage-data scan
 //   maestro-cli stats-delegation [--range <r>] [--json]  -> interactive vs Auto Run vs Cue
 //   maestro-cli stats-cue [--range <r>] [--json]         -> Cue tab statistics
@@ -16,7 +17,7 @@
 // read-only enforced in the main process.
 
 import { withMaestroClient } from '../services/maestro-client';
-import { errorFrameMessage } from '../services/session-command';
+import { errorFrameMessage, exitIfMaestroNotRunning } from '../services/session-command';
 import { formatError } from '../output/formatter';
 import { resolveCliPath } from '../utils/parse';
 import {
@@ -37,6 +38,9 @@ import {
 } from '../../shared/statsIndexing';
 import type { PromptCadence } from '../../shared/promptCadence';
 import type { TokenUsageAggregate } from '../../shared/tokenUsage';
+import type { GlobalAgentStats } from '../../shared/types';
+import { toLocalYmd } from '../../shared/localDay';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
 	PROJECT_TOKEN_USAGE_REPLY,
 	REMOTE_TOKEN_USAGE_TIMEOUT_MS,
@@ -48,7 +52,6 @@ import {
 } from '../../shared/projectTokenUsage';
 import { usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { TokenSpeedStats } from '../../shared/tokenSpeed';
-import { exitIfMaestroNotRunning } from '../services/session-command';
 import type { StatsAggregation, UsageExportResult } from '../../shared/stats-types';
 import type { CueStatsAggregation, CueStatsByGroup } from '../../shared/cue-stats-types';
 import type {
@@ -70,18 +73,6 @@ interface StatsOptions {
 interface StatsQueryOptions {
 	json?: boolean;
 	param?: string[];
-}
-
-interface AggregationResponse {
-	type: string;
-	data: StatsAggregation;
-	error?: string;
-}
-
-interface TokenUsageResponse {
-	type: string;
-	data: TokenUsageAggregate;
-	error?: string;
 }
 
 interface StatsTokensOptions extends StatsOptions {
@@ -113,36 +104,15 @@ interface StatsQueryResponse {
  * `maestro-cli stats` - aggregated Usage Dashboard metrics for a time range.
  */
 export async function stats(options: StatsOptions): Promise<void> {
-	const range = (options.range || 'week') as StatsRange;
-
-	if (!VALID_RANGES.includes(range)) {
-		const message = `Invalid range "${options.range}". Must be one of: ${VALID_RANGES.join(', ')}`;
-		if (options.json) {
-			console.error(JSON.stringify({ error: message }));
-		} else {
-			console.error(formatError(message));
-		}
-		process.exit(1);
-	}
-
-	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<AggregationResponse>(
-				{ type: 'get_stats_aggregation', range },
-				'stats_aggregation'
-			);
-		});
-
-		if (options.json) {
-			console.log(JSON.stringify({ range, ...result.data }, null, 2));
-			return;
-		}
-
-		printAggregationSummary(range, result.data);
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json, stderrJson: true });
-		handleCommandError(error, options.json);
-	}
+	return runStatsRangeCommand<StatsAggregation>({
+		options,
+		buildPayload: (range) => ({ type: 'get_stats_aggregation', range }),
+		responseType: 'stats_aggregation',
+		includeRangeInJson: true,
+		checkNotRunning: true,
+		checkErrorFrame: false,
+		render: printAggregationSummary,
+	});
 }
 
 /**
@@ -152,34 +122,130 @@ export async function stats(options: StatsOptions): Promise<void> {
  * of serving the app's short-lived in-memory result.
  */
 export async function statsTokens(options: StatsTokensOptions): Promise<void> {
-	const range = (options.range || 'week') as StatsRange;
+	return runStatsRangeCommand<TokenUsageAggregate>({
+		options,
+		buildPayload: (range) => ({
+			type: 'get_token_usage',
+			range,
+			force: options.refresh === true,
+		}),
+		responseType: 'token_usage',
+		timeoutMs: TOKEN_USAGE_TIMEOUT_MS,
+		includeRangeInJson: true,
+		checkErrorFrame: false,
+		render: printTokenUsageSummary,
+	});
+}
 
-	if (!VALID_RANGES.includes(range)) {
-		handleCommandError(
-			new Error(`Invalid range "${options.range}". Must be one of: ${VALID_RANGES.join(', ')}`),
-			options.json
-		);
-	}
+interface LifetimeUsageResponse {
+	type: string;
+	data: GlobalAgentStats;
+	error?: string;
+}
 
+/**
+ * A lifetime read may run a scan of every transcript on this computer first (the
+ * first one after an upgrade re-reads them all), then waits on the hosts of SSH
+ * and hosted agents.
+ */
+const LIFETIME_USAGE_TIMEOUT_MS = 30 * 60_000;
+
+/**
+ * `maestro-cli stats-lifetime` - the lifetime totals About Maestro's Global
+ * Statistics shows: every conversation on this computer and on the computers of
+ * its SSH and hosted agents, per provider and per source, the date Maestro was
+ * first used here, and the agents the totals leave out.
+ */
+export async function statsLifetime(options: { json?: boolean }): Promise<void> {
 	try {
-		const result = await withMaestroClient(async (client) => {
-			// The desktop may wait on the hosts of its SSH and hosted agents before it answers.
-			return client.sendCommand<TokenUsageResponse>(
-				{ type: 'get_token_usage', range, force: options.refresh === true },
-				'token_usage',
-				TOKEN_USAGE_TIMEOUT_MS
-			);
-		});
-
+		const result = await withMaestroClient((client) =>
+			client.sendCommand<LifetimeUsageResponse>(
+				{ type: 'get_lifetime_usage' },
+				'lifetime_usage',
+				LIFETIME_USAGE_TIMEOUT_MS
+			)
+		);
 		if (options.json) {
-			console.log(JSON.stringify({ range, ...result.data }, null, 2));
+			console.log(JSON.stringify(lifetimeUsageJson(result.data), null, 2));
 			return;
 		}
-
-		printTokenUsageSummary(range, result.data);
+		console.log(formatLifetimeUsage(result.data));
 	} catch (error) {
+		exitIfMaestroNotRunning(error, { json: options.json, stderrJson: true });
 		handleCommandError(error, options.json);
 	}
+}
+
+/** The JSON shape: the payload, with the first-use date also as a local calendar day. */
+export function lifetimeUsageJson(data: GlobalAgentStats): Record<string, unknown> {
+	return {
+		...data,
+		...(data.firstUsedMs !== undefined ? { firstUsed: toLocalYmd(data.firstUsedMs) } : {}),
+	};
+}
+
+const LIFETIME_SOURCE_LABELS = {
+	local: 'This computer',
+	recovered: 'Recovered history',
+	remote: 'Other computers',
+	estimated: "Estimated from Claude Code's counters",
+} as const;
+
+/** The human summary of a lifetime read. */
+export function formatLifetimeUsage(data: GlobalAgentStats): string {
+	const lines: string[] = ['Lifetime Usage'];
+	if (data.firstUsedMs !== undefined) {
+		lines.push(`  Using Maestro since ${toLocalYmd(data.firstUsedMs)}`);
+	}
+	const coverage =
+		data.costCoverage === 'partial' ? ' (partial)' : data.hasCostData ? '' : ' (unknown)';
+	lines.push(`  API-equivalent cost: ${formatCost(data.totalCostUsd)}${coverage}`);
+	lines.push(
+		`  Tokens:          ${formatTokensCompact(data.totalInputTokens)} in / ${formatTokensCompact(data.totalOutputTokens)} out / ` +
+			`${formatTokensCompact(data.totalCacheReadTokens)} cache read / ${formatTokensCompact(data.totalCacheCreationTokens)} cache creation`
+	);
+	lines.push(`  Sessions:        ${formatCount(data.totalSessions)}`);
+	lines.push(`  Messages:        ${formatCount(data.totalMessages)}`);
+
+	const providers = Object.entries(data.byProvider);
+	if (providers.length > 0) {
+		lines.push('', 'By provider:');
+		for (const [provider, stats] of providers) {
+			const cost = stats.hasCostData
+				? `${formatCost(stats.costUsd)}${stats.costCoverage === 'partial' ? ' (partial)' : ''}`
+				: 'Unknown';
+			lines.push(
+				`  ${getAgentDisplayName(provider)}: ${cost}; ${formatCount(stats.sessions)} sessions, ` +
+					`${formatTokensCompact(stats.inputTokens)} in / ${formatTokensCompact(stats.outputTokens)} out`
+			);
+		}
+	}
+
+	const sources = Object.entries(data.bySource ?? {}) as Array<
+		[keyof typeof LIFETIME_SOURCE_LABELS, { sessions: number; costUsd: number }]
+	>;
+	if (sources.length > 0) {
+		lines.push('', 'By source:');
+		for (const [source, stats] of sources) {
+			lines.push(
+				`  ${LIFETIME_SOURCE_LABELS[source]}: ${formatCost(stats.costUsd)}; ${formatCount(stats.sessions)} sessions`
+			);
+		}
+	}
+
+	const uncounted = data.uncounted;
+	if (uncounted) {
+		const notes: Array<[string, string[]]> = [
+			['Not counted (their computer did not answer)', uncounted.notCounted],
+			['Last known numbers (their computer did not answer)', uncounted.lastKnown],
+			['Not asked yet', uncounted.pending],
+		];
+		for (const [label, names] of notes) {
+			if (names.length > 0) lines.push('', `${label}: ${names.join(', ')}`);
+		}
+	}
+	if (!data.isComplete) lines.push('', 'Still scanning: these totals are a floor.');
+	return lines.join('\n');
 }
 
 /**
@@ -628,14 +694,52 @@ function readRange(options: RangeOptions): StatsRange {
 async function readFromApp<T>(
 	payload: Record<string, unknown>,
 	responseType: string,
-	timeoutMs?: number
+	timeoutMs?: number,
+	checkErrorFrame = true
 ): Promise<T> {
 	const reply = await withMaestroClient((client) =>
 		client.sendCommand<DataResponse<T>>(payload, responseType, timeoutMs)
 	);
-	const failure = errorFrameMessage(reply);
-	if (failure) throw new Error(failure);
+	if (checkErrorFrame) {
+		const failure = errorFrameMessage(reply);
+		if (failure) throw new Error(failure);
+	}
 	return reply.data;
+}
+
+/**
+ * Shared lifecycle for range-scoped Usage Dashboard read verbs: validate `--range`,
+ * fetch `data` from the desktop app, emit JSON or invoke `render`, and map errors.
+ */
+async function runStatsRangeCommand<T extends object>(spec: {
+	options: RangeOptions;
+	buildPayload: (range: StatsRange) => Record<string, unknown>;
+	responseType: string;
+	timeoutMs?: number;
+	includeRangeInJson?: boolean;
+	checkNotRunning?: boolean;
+	checkErrorFrame?: boolean;
+	render: (range: StatsRange, data: T) => void;
+}): Promise<void> {
+	const range = readRange(spec.options);
+	try {
+		const data = await readFromApp<T>(
+			spec.buildPayload(range),
+			spec.responseType,
+			spec.timeoutMs,
+			spec.checkErrorFrame
+		);
+		if (spec.options.json) {
+			console.log(JSON.stringify(spec.includeRangeInJson ? { range, ...data } : data, null, 2));
+			return;
+		}
+		spec.render(range, data);
+	} catch (error) {
+		if (spec.checkNotRunning) {
+			exitIfMaestroNotRunning(error, { json: spec.options.json, stderrJson: true });
+		}
+		handleCommandError(error, spec.options.json);
+	}
 }
 
 function windowLine(window: { startYmd: string; endYmd: string }): string {
@@ -648,39 +752,33 @@ function windowLine(window: { startYmd: string; endYmd: string }): string {
  * runs, for the range and per day.
  */
 export async function statsDelegation(options: RangeOptions): Promise<void> {
-	const range = readRange(options);
-	try {
-		const data = await readFromApp<DelegationStats>(
-			{ type: 'get_delegation_stats', range },
-			'delegation_stats'
-		);
-		if (options.json) {
-			console.log(JSON.stringify(data, null, 2));
-			return;
-		}
-		const { totals } = data;
-		const lines = [
-			`Delegation (${range}, ${windowLine(data.window)})`,
-			`  Delegated:       ${Math.round(data.percent)}% of tracked time`,
-			`  Interactive:     ${formatCount(totals.interactive.count)} turns, ${formatDurationHuman(totals.interactive.durationMs)}`,
-			`  Auto Run:        ${formatCount(totals.autoRun.count)} tasks, ${formatDurationHuman(totals.autoRun.durationMs)}`,
-			`  Cue:             ${formatCount(totals.cue.count)} runs, ${formatDurationHuman(totals.cue.durationMs)}`,
-		];
-		const active = data.byDay.filter(
-			(day) => day.interactive.count + day.autoRun.count + day.cue.count > 0
-		);
-		if (active.length > 0) {
-			lines.push('  By day (days with activity):');
-			for (const day of active) {
-				lines.push(
-					`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive / ${day.autoRun.count} Auto Run / ${day.cue.count} Cue`
-				);
+	return runStatsRangeCommand<DelegationStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_delegation_stats', range }),
+		responseType: 'delegation_stats',
+		render: (range, data) => {
+			const { totals } = data;
+			const lines = [
+				`Delegation (${range}, ${windowLine(data.window)})`,
+				`  Delegated:       ${Math.round(data.percent)}% of tracked time`,
+				`  Interactive:     ${formatCount(totals.interactive.count)} turns, ${formatDurationHuman(totals.interactive.durationMs)}`,
+				`  Auto Run:        ${formatCount(totals.autoRun.count)} tasks, ${formatDurationHuman(totals.autoRun.durationMs)}`,
+				`  Cue:             ${formatCount(totals.cue.count)} runs, ${formatDurationHuman(totals.cue.durationMs)}`,
+			];
+			const active = data.byDay.filter(
+				(day) => day.interactive.count + day.autoRun.count + day.cue.count > 0
+			);
+			if (active.length > 0) {
+				lines.push('  By day (days with activity):');
+				for (const day of active) {
+					lines.push(
+						`    ${formatCalendarDay(day.date)}: ${day.interactive.count} interactive / ${day.autoRun.count} Auto Run / ${day.cue.count} Cue`
+					);
+				}
 			}
-		}
-		console.log(lines.join('\n'));
-	} catch (error) {
-		handleCommandError(error, options.json);
-	}
+			console.log(lines.join('\n'));
+		},
+	});
 }
 
 interface StatsCueOptions extends RangeOptions {
@@ -706,42 +804,41 @@ function cueGroupLines(title: string, groups: CueStatsByGroup[]): string[] {
  * hides a trigger type the way the tab's filter chips do.
  */
 export async function statsCue(options: StatsCueOptions): Promise<void> {
-	const range = readRange(options);
-	try {
-		const data = await readFromApp<CueStatsAggregation>(
-			{ type: 'get_cue_stats', range, excludeTriggerTypes: options.excludeTrigger ?? [] },
-			'cue_stats',
-			SLOW_READ_TIMEOUT_MS
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ range, ...data }, null, 2));
-			return;
-		}
-		const t = data.totals;
-		const p = data.durationPercentiles;
-		const lines = [
-			`Cue (${range})`,
-			`  Runs:            ${formatCount(t.occurrences)} (${t.successCount} ok / ${t.failureCount} failed)`,
-			`  Time:            ${formatDurationHuman(t.totalDurationMs)}`,
-			`  Tokens:          ${formatTokensCompact(t.totalInputTokens)} in / ${formatTokensCompact(t.totalOutputTokens)} out`,
-		];
-		if (t.totalCostUsd !== null) lines.push(`  Cost:            ${formatCost(t.totalCostUsd)}`);
-		if (p.count > 0) {
-			lines.push(
-				`  Run duration:    median ${formatDurationHuman(p.p50)}, p90 ${formatDurationHuman(p.p90)}, max ${formatDurationHuman(p.max)}`
-			);
-		}
-		if (data.excludedTriggerTypes.length > 0) {
-			lines.push(`  Excluded:        ${data.excludedTriggerTypes.join(', ')}`);
-		}
-		lines.push(...cueGroupLines('By pipeline', data.byPipeline));
-		lines.push(...cueGroupLines('By provider', data.byAgent));
-		lines.push(...cueGroupLines('By trigger', data.byTriggerType));
-		for (const warning of data.coverageWarnings) lines.push(`  Note: ${warning}`);
-		console.log(lines.join('\n'));
-	} catch (error) {
-		handleCommandError(error, options.json);
-	}
+	return runStatsRangeCommand<CueStatsAggregation>({
+		options,
+		buildPayload: (range) => ({
+			type: 'get_cue_stats',
+			range,
+			excludeTriggerTypes: options.excludeTrigger ?? [],
+		}),
+		responseType: 'cue_stats',
+		timeoutMs: SLOW_READ_TIMEOUT_MS,
+		includeRangeInJson: true,
+		render: (range, data) => {
+			const t = data.totals;
+			const p = data.durationPercentiles;
+			const lines = [
+				`Cue (${range})`,
+				`  Runs:            ${formatCount(t.occurrences)} (${t.successCount} ok / ${t.failureCount} failed)`,
+				`  Time:            ${formatDurationHuman(t.totalDurationMs)}`,
+				`  Tokens:          ${formatTokensCompact(t.totalInputTokens)} in / ${formatTokensCompact(t.totalOutputTokens)} out`,
+			];
+			if (t.totalCostUsd !== null) lines.push(`  Cost:            ${formatCost(t.totalCostUsd)}`);
+			if (p.count > 0) {
+				lines.push(
+					`  Run duration:    median ${formatDurationHuman(p.p50)}, p90 ${formatDurationHuman(p.p90)}, max ${formatDurationHuman(p.max)}`
+				);
+			}
+			if (data.excludedTriggerTypes.length > 0) {
+				lines.push(`  Excluded:        ${data.excludedTriggerTypes.join(', ')}`);
+			}
+			lines.push(...cueGroupLines('By pipeline', data.byPipeline));
+			lines.push(...cueGroupLines('By provider', data.byAgent));
+			lines.push(...cueGroupLines('By trigger', data.byTriggerType));
+			for (const warning of data.coverageWarnings) lines.push(`  Note: ${warning}`);
+			console.log(lines.join('\n'));
+		},
+	});
 }
 
 interface StatsPlanUsageOptions {
@@ -815,35 +912,29 @@ export async function statsPlanUsage(options: StatsPlanUsageOptions): Promise<vo
  * deleted in the range.
  */
 export async function statsAgents(options: RangeOptions): Promise<void> {
-	const range = readRange(options);
-	try {
-		const data = await readFromApp<AgentCountStats>(
-			{ type: 'get_agent_count_stats', range },
-			'agent_count_stats'
-		);
-		if (options.json) {
-			console.log(JSON.stringify(data, null, 2));
-			return;
-		}
-		const first = data.points[0];
-		const last = data.points.at(-1);
-		const lines = [`Agents Over Time (${range})`, `  Agents now:      ${data.liveAgents}`];
-		if (first && last) {
-			lines.push(
-				`  Range:           ${formatCalendarDay(first.date)} - ${formatCalendarDay(last.date)}, ${first.count} -> ${last.count} agents`
-			);
-		}
-		lines.push(`  Created:         ${data.created}`, `  Deleted:         ${data.removed}`);
-		if (data.points.length > 1 && data.points.length <= 31) {
-			lines.push('  By day:');
-			for (const point of data.points) {
-				lines.push(`    ${formatCalendarDay(point.date)}: ${point.count}`);
+	return runStatsRangeCommand<AgentCountStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_agent_count_stats', range }),
+		responseType: 'agent_count_stats',
+		render: (range, data) => {
+			const first = data.points[0];
+			const last = data.points.at(-1);
+			const lines = [`Agents Over Time (${range})`, `  Agents now:      ${data.liveAgents}`];
+			if (first && last) {
+				lines.push(
+					`  Range:           ${formatCalendarDay(first.date)} - ${formatCalendarDay(last.date)}, ${first.count} -> ${last.count} agents`
+				);
 			}
-		}
-		console.log(lines.join('\n'));
-	} catch (error) {
-		handleCommandError(error, options.json);
-	}
+			lines.push(`  Created:         ${data.created}`, `  Deleted:         ${data.removed}`);
+			if (data.points.length > 1 && data.points.length <= 31) {
+				lines.push('  By day:');
+				for (const point of data.points) {
+					lines.push(`    ${formatCalendarDay(point.date)}: ${point.count}`);
+				}
+			}
+			console.log(lines.join('\n'));
+		},
+	});
 }
 
 /**
@@ -852,53 +943,47 @@ export async function statsAgents(options: RangeOptions): Promise<void> {
  * counts.
  */
 export async function statsActivity(options: RangeOptions): Promise<void> {
-	const range = readRange(options);
-	try {
-		const data = await readFromApp<UsageActivityStats>(
-			{ type: 'get_activity_stats', range },
-			'activity_stats'
-		);
-		if (options.json) {
-			console.log(JSON.stringify(data, null, 2));
-			return;
-		}
-		const t = data.totals;
-		const lines = [
-			`Activity (${range}, ${windowLine(data.window)})`,
-			`  Auto Runs:       ${formatCount(t.autoRuns)} (${t.autoRunGoalRuns} goal, ${t.autoRunUnfinished} unfinished), ${formatDurationHuman(t.autoRunDurationMs)}, ${formatCount(t.autoRunTasksCompleted)} of ${formatCount(t.autoRunTasksTotal)} tasks done (${t.autoRunSuccessRate}%)`,
-			`  Wizard runs:     ${formatCount(t.wizardRuns)} (${t.wizardRunsGenerated} wrote documents: ${t.wizardDocuments} docs, ${t.wizardTasks} tasks), ${formatDurationHuman(t.wizardActiveMs)} active`,
-			`  Resilience:      ${formatCount(t.resilienceEvents)} outages (${t.resilienceRecovered} recovered), ${formatCount(t.resilienceRetries)} retries`,
-			`  Shortcuts:       ${formatCount(t.shortcutPresses)} presses`,
-		];
-		const active = data.byDay.filter(
-			(day) => day.autoRuns + day.wizardRuns + day.resilienceEvents + day.shortcutPresses > 0
-		);
-		const turns = data.autoRunTurnsByHour.filter((h) => h.count > 0);
-		if (turns.length > 0) {
-			lines.push(
-				`  Agent turns by hour: ${turns.map((h) => `${formatHourOfDay(h.hour)} ${h.count}`).join(', ')}`
+	return runStatsRangeCommand<UsageActivityStats>({
+		options,
+		buildPayload: (range) => ({ type: 'get_activity_stats', range }),
+		responseType: 'activity_stats',
+		render: (range, data) => {
+			const t = data.totals;
+			const lines = [
+				`Activity (${range}, ${windowLine(data.window)})`,
+				`  Auto Runs:       ${formatCount(t.autoRuns)} (${t.autoRunGoalRuns} goal, ${t.autoRunUnfinished} unfinished), ${formatDurationHuman(t.autoRunDurationMs)}, ${formatCount(t.autoRunTasksCompleted)} of ${formatCount(t.autoRunTasksTotal)} tasks done (${t.autoRunSuccessRate}%)`,
+				`  Wizard runs:     ${formatCount(t.wizardRuns)} (${t.wizardRunsGenerated} wrote documents: ${t.wizardDocuments} docs, ${t.wizardTasks} tasks), ${formatDurationHuman(t.wizardActiveMs)} active`,
+				`  Resilience:      ${formatCount(t.resilienceEvents)} outages (${t.resilienceRecovered} recovered), ${formatCount(t.resilienceRetries)} retries`,
+				`  Shortcuts:       ${formatCount(t.shortcutPresses)} presses`,
+			];
+			const active = data.byDay.filter(
+				(day) => day.autoRuns + day.wizardRuns + day.resilienceEvents + day.shortcutPresses > 0
 			);
-		}
-		if (data.byShortcut.length > 0) {
-			lines.push(
-				`  Most used shortcuts: ${data.byShortcut
-					.slice(0, 10)
-					.map((s) => `${s.shortcutId} ${formatCount(s.count)}`)
-					.join(', ')}`
-			);
-		}
-		if (active.length > 0) {
-			lines.push('  By day (days with activity):');
-			for (const day of active) {
+			const turns = data.autoRunTurnsByHour.filter((h) => h.count > 0);
+			if (turns.length > 0) {
 				lines.push(
-					`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.shortcutPresses} shortcuts`
+					`  Agent turns by hour: ${turns.map((h) => `${formatHourOfDay(h.hour)} ${h.count}`).join(', ')}`
 				);
 			}
-		}
-		console.log(lines.join('\n'));
-	} catch (error) {
-		handleCommandError(error, options.json);
-	}
+			if (data.byShortcut.length > 0) {
+				lines.push(
+					`  Most used shortcuts: ${data.byShortcut
+						.slice(0, 10)
+						.map((s) => `${s.shortcutId} ${formatCount(s.count)}`)
+						.join(', ')}`
+				);
+			}
+			if (active.length > 0) {
+				lines.push('  By day (days with activity):');
+				for (const day of active) {
+					lines.push(
+						`    ${formatCalendarDay(day.date)}: ${day.autoRuns} Auto Runs, ${day.wizardRuns} wizard, ${day.resilienceEvents} outages, ${day.shortcutPresses} shortcuts`
+					);
+				}
+			}
+			console.log(lines.join('\n'));
+		},
+	});
 }
 
 interface StatsExportOptions extends RangeOptions {
@@ -914,7 +999,6 @@ const EXPORT_FORMATS = ['csv', 'json'] as const;
  * current directory; no save dialog.
  */
 export async function statsExport(options: StatsExportOptions): Promise<void> {
-	const range = readRange(options);
 	const format = options.format ?? 'csv';
 	if (!(EXPORT_FORMATS as readonly string[]).includes(format)) {
 		handleCommandError(
@@ -928,23 +1012,18 @@ export async function statsExport(options: StatsExportOptions): Promise<void> {
 	}
 	const filePath = resolveCliPath(output);
 
-	try {
-		const result = await readFromApp<UsageExportResult>(
-			{ type: 'stats_export', range, format, path: filePath },
-			'stats_export_result',
-			EXPORT_TIMEOUT_MS
-		);
-		if (options.json) {
-			console.log(JSON.stringify(result, null, 2));
-			return;
-		}
-		const lines = [`Exported usage data (${result.format}, ${range}) to ${result.path}`];
-		for (const [table, rows] of Object.entries(result.rowCounts)) {
-			lines.push(`  ${table}: ${formatCount(rows)} rows`);
-		}
-		for (const note of result.notes) lines.push(`  Note: ${note}`);
-		console.log(lines.join('\n'));
-	} catch (error) {
-		handleCommandError(error, options.json);
-	}
+	return runStatsRangeCommand<UsageExportResult>({
+		options,
+		buildPayload: (range) => ({ type: 'stats_export', range, format, path: filePath }),
+		responseType: 'stats_export_result',
+		timeoutMs: EXPORT_TIMEOUT_MS,
+		render: (range, result) => {
+			const lines = [`Exported usage data (${result.format}, ${range}) to ${result.path}`];
+			for (const [table, rows] of Object.entries(result.rowCounts)) {
+				lines.push(`  ${table}: ${formatCount(rows)} rows`);
+			}
+			for (const note of result.notes) lines.push(`  Note: ${note}`);
+			console.log(lines.join('\n'));
+		},
+	});
 }

@@ -17,7 +17,7 @@ import { logger } from '../../../utils/logger';
 import { listRollbackTargets } from '../../../update-checker';
 import { downloadRollback } from '../../../auto-updater';
 import { getSettingsStore } from '../../../stores/getters';
-import { LOG_CONTEXT } from './shared';
+import { LOG_CONTEXT, type MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /** Refuse a non-CLI socket. Returns true when the request was refused. */
@@ -77,3 +77,8 @@ export async function handleRollbackUpdate(
 		requestId: message.requestId,
 	});
 }
+
+export const UPDATES_HANDLERS: Record<string, MessageHandlerFn> = {
+	list_rollback_targets: handleListRollbackTargets,
+	rollback_update: handleRollbackUpdate,
+};

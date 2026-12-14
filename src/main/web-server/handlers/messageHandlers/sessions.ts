@@ -7,7 +7,9 @@
  * list_desktop_sessions, get_session_history.
  */
 
+import { createHash } from 'node:crypto';
 import { AGENT_IDS } from '../../../../shared/agentIds';
+import { canonicalJson } from '../../../../shared/canonicalJson';
 import { isCurrentTurnCursor, type CurrentTurnCursor } from '../../../../shared/currentTurn';
 import { readBackgroundField } from '../../../../shared/focusPlacement';
 import { importInputFromMessage } from '../../../../shared/maestro-lib/runtime/server-requests';
@@ -18,6 +20,7 @@ import {
 } from '../../../federation/import-agent';
 import { captureException } from '../../../utils/sentry';
 import type { CreateSessionConfig } from '../../types';
+import { enrichSessionWithLiveInfo, invokeCallbackReply, type MessageHandlerFn } from './shared';
 import type {
 	WebClient,
 	WebClientMessage,
@@ -31,24 +34,41 @@ import type {
  */
 const VALID_AGENT_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !== 'terminal'));
 
-export function handleGetSessions(ctx: MessageHandlerContext, client: WebClient): void {
+function computeSessionsVersion(sessions: unknown): string {
+	return createHash('sha256').update(canonicalJson(sessions)).digest('base64url').slice(0, 16);
+}
+
+export function handleGetSessions(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message?: WebClientMessage
+): void {
 	if (
 		ctx.callbacks.getSessions &&
 		ctx.callbacks.getLiveSessionInfo &&
 		ctx.callbacks.isSessionLive
 	) {
-		const allSessions = ctx.callbacks.getSessions();
-		// Enrich sessions with live info if available
-		const sessionsWithLiveInfo = allSessions.map((s) => {
-			const liveInfo = ctx.callbacks.getLiveSessionInfo!(s.id);
-			return {
-				...s,
-				agentSessionId: liveInfo?.agentSessionId || s.agentSessionId,
-				liveEnabledAt: liveInfo?.enabledAt,
-				isLive: ctx.callbacks.isSessionLive!(s.id),
-			};
+		const allSessions = ctx.callbacks.getSessions(client.cli === true);
+		const sessionsWithLiveInfo = allSessions.map((s) =>
+			enrichSessionWithLiveInfo(s, ctx.callbacks.getLiveSessionInfo, ctx.callbacks.isSessionLive)
+		);
+		const version = computeSessionsVersion(sessionsWithLiveInfo);
+		const requestId = message?.requestId;
+		if (typeof message?.ifNoneMatchVersion === 'string' && message.ifNoneMatchVersion === version) {
+			ctx.send(client, {
+				type: 'sessions_list',
+				unchanged: true,
+				version,
+				...(requestId !== undefined ? { requestId } : {}),
+			});
+			return;
+		}
+		ctx.send(client, {
+			type: 'sessions_list',
+			sessions: sessionsWithLiveInfo,
+			version,
+			...(requestId !== undefined ? { requestId } : {}),
 		});
-		ctx.send(client, { type: 'sessions_list', sessions: sessionsWithLiveInfo });
 	}
 }
 
@@ -137,6 +157,9 @@ export function handleCreateSession(
 	}
 	if (message.harnessControlMode === 'native' || message.harnessControlMode === 'current') {
 		config.harnessControlMode = message.harnessControlMode;
+	}
+	if (message.sessionKind === 'agent' || message.sessionKind === 'conversation') {
+		config.sessionKind = message.sessionKind;
 	}
 	const hasConfig = Object.keys(config).length > 0;
 
@@ -271,30 +294,26 @@ export function handleCreateWorktreeSession(
 		return;
 	}
 
-	if (!ctx.callbacks.createWorktreeSession) {
-		ctx.sendError(client, 'Worktree session creation not configured');
-		return;
-	}
-
 	const config = {
 		branchName: branchName.trim(),
 		baseBranch: (message.baseBranch as string | undefined)?.trim() || undefined,
 	};
 
-	ctx.callbacks
-		.createWorktreeSession(parentSessionId, config, readBackgroundField(message))
-		.then((result) => {
-			ctx.send(client, {
-				type: 'create_worktree_session_result',
-				success: result.success,
-				sessionId: result.sessionId,
-				error: result.error,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to create worktree session: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'createWorktreeSession',
+		notConfigured: 'Worktree session creation not configured',
+		replyType: 'create_worktree_session_result',
+		invoke: (cb) => cb(parentSessionId, config, readBackgroundField(message)),
+		formatReply: (result) => ({
+			success: result.success,
+			sessionId: result.sessionId,
+			error: result.error,
+		}),
+		errorPrefix: 'Failed to create worktree session',
+	});
 }
 
 /**
@@ -306,30 +325,21 @@ export function handleDeleteSession(
 	message: WebClientMessage
 ): void {
 	const sessionId = message.sessionId as string;
-
 	if (!sessionId) {
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
-	if (!ctx.callbacks.deleteSession) {
-		ctx.sendError(client, 'Session deletion not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.deleteSession(sessionId)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'delete_session_result',
-				success,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to delete session: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'deleteSession',
+		notConfigured: 'Session deletion not configured',
+		replyType: 'delete_session_result',
+		invoke: (cb) => cb(sessionId),
+		formatReply: (result) => ({ ...result, sessionId }),
+		errorPrefix: 'Failed to delete session',
+	});
 }
 
 /**
@@ -347,44 +357,30 @@ export function handleRenameSession(
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
 	if (!newName || typeof newName !== 'string' || newName.length === 0) {
 		ctx.sendError(client, 'Missing or empty newName');
 		return;
 	}
-
 	if (newName.length > 100) {
 		ctx.sendError(client, 'newName must be 100 characters or less');
 		return;
 	}
 
-	if (!ctx.callbacks.renameSession) {
-		ctx.sendError(client, 'Session renaming not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.renameSession(sessionId, newName)
-		.then((success) => {
-			ctx.send(client, {
-				type: 'rename_session_result',
-				success,
-				sessionId,
-				newName,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to rename session: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'renameSession',
+		notConfigured: 'Session renaming not configured',
+		replyType: 'rename_session_result',
+		invoke: (cb) => cb(sessionId, newName),
+		formatReply: (success) => ({ success, sessionId, newName }),
+		errorPrefix: 'Failed to rename session',
+	});
 }
 
 /**
  * Handle update_session_cwd message - update an agent's working directory.
- * The renderer moves `cwd`, `fullPath`, `shellCwd`, `projectRoot`, and an
- * Auto Run folder under the old root together (#1565). Renderer-side
- * validation rejects updates while an agent process is alive - the PTY's cwd
- * is fixed at spawn time.
  */
 export function handleUpdateSessionCwd(
 	ctx: MessageHandlerContext,
@@ -398,40 +394,26 @@ export function handleUpdateSessionCwd(
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
 	if (!newCwd || typeof newCwd !== 'string' || newCwd.trim() === '') {
 		ctx.sendError(client, 'Missing or empty newCwd');
 		return;
 	}
 
-	if (!ctx.callbacks.updateSessionCwd) {
-		ctx.sendError(client, 'Session cwd updates not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.updateSessionCwd(sessionId, newCwd)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'update_session_cwd_result',
-				success: result.success,
-				error: result.error,
-				sessionId,
-				newCwd,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to update session cwd: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'updateSessionCwd',
+		notConfigured: 'Session cwd updates not configured',
+		replyType: 'update_session_cwd_result',
+		invoke: (cb) => cb(sessionId, newCwd),
+		formatReply: (result) => ({ success: result.success, error: result.error, sessionId, newCwd }),
+		errorPrefix: 'Failed to update session cwd',
+	});
 }
 
 /**
- * Handle update_session_ssh message - update an agent's SSH execution config
- * (remote selection, working-dir override, history-sync flags). Only the
- * fields present in `sshPatch` are merged onto the existing config. Like
- * cwd updates, the renderer refuses while the agent process is alive because
- * the spawn target is fixed at launch time.
+ * Handle update_session_ssh message - update an agent's SSH execution config.
  */
 export function handleUpdateSessionSsh(
 	ctx: MessageHandlerContext,
@@ -445,50 +427,26 @@ export function handleUpdateSessionSsh(
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
 	if (!sshPatch || typeof sshPatch !== 'object') {
 		ctx.sendError(client, 'Missing or invalid sshPatch');
 		return;
 	}
 
-	if (!ctx.callbacks.updateSessionSsh) {
-		ctx.sendError(client, 'Session SSH updates not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.updateSessionSsh(sessionId, sshPatch)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'update_session_ssh_result',
-				success: result.success,
-				error: result.error,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to update session SSH config: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'updateSessionSsh',
+		notConfigured: 'Session SSH updates not configured',
+		replyType: 'update_session_ssh_result',
+		invoke: (cb) => cb(sessionId, sshPatch),
+		formatReply: (result) => ({ success: result.success, error: result.error, sessionId }),
+		errorPrefix: 'Failed to update session SSH config',
+	});
 }
 
 /**
- * Handle update_session_config message - update an agent's editable
- * per-session config (nudge / new-session message, custom path / args / env
- * vars, model, effort, context window, Claude token-source tri-state) or its
- * Left Bar bookmark. Only the keys present in `configPatch` are applied; a key
- * with value `null` clears that field. The spawn-time settings take effect on
- * the next launch, so unlike cwd/SSH the renderer applies them even while the
- * agent process is alive.
- *
- * A `configPatch.tabId` retargets the patch at one AI tab inside the agent
- * (starred / hasUnread / saveToHistory / readOnlyMode / showThinking /
- * customModel / customEffort / enterToSend - the composer chips). The
- * renderer owns both allowlists and type-checks the tab values.
- *
- * A `configPatch.fileTreeRoot` (string or null) switches which directory the
- * agent's Files panel lists (`maestro-cli files-root`); the renderer accepts
- * only one of the agent's Additional Directories.
+ * Handle update_session_config message - update editable per-session or per-tab config.
  */
 export function handleUpdateSessionConfig(
 	ctx: MessageHandlerContext,
@@ -505,33 +463,28 @@ export function handleUpdateSessionConfig(
 		ctx.sendError(client, 'Missing sessionId');
 		return;
 	}
-
 	if (!configPatch || typeof configPatch !== 'object') {
 		ctx.sendError(client, 'Missing or invalid configPatch');
 		return;
 	}
 
-	if (!ctx.callbacks.updateSessionConfig) {
-		ctx.sendError(client, 'Session config updates not configured');
-		return;
-	}
-
-	ctx.callbacks
-		.updateSessionConfig(sessionId, configPatch)
-		.then((result) => {
-			ctx.send(client, {
-				type: responseType,
-				success: result.success,
-				error: result.error,
-				plan: result.plan,
-				result: result.result,
-				sessionId,
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.sendError(client, `Failed to update session config: ${error.message}`);
-		});
+	invokeCallbackReply({
+		ctx,
+		client,
+		message,
+		callbackKey: 'updateSessionConfig',
+		notConfigured: 'Session config updates not configured',
+		replyType: responseType,
+		invoke: (cb) => cb(sessionId, configPatch),
+		formatReply: (result) => ({
+			success: result.success,
+			error: result.error,
+			plan: result.plan,
+			result: result.result,
+			sessionId,
+		}),
+		errorPrefix: 'Failed to update session config',
+	});
 }
 
 /** Dedicated verb: older desktops reject it instead of applying a destructive toolType patch. */
@@ -724,3 +677,18 @@ export function handleGetSessionHistory(
 		requestId: message.requestId,
 	});
 }
+
+export const SESSIONS_HANDLERS: Record<string, MessageHandlerFn> = {
+	get_sessions: (ctx, client, message) => handleGetSessions(ctx, client, message),
+	create_session: handleCreateSession,
+	import_agent: handleImportAgent,
+	create_worktree_session: handleCreateWorktreeSession,
+	delete_session: handleDeleteSession,
+	rename_session: handleRenameSession,
+	update_session_cwd: handleUpdateSessionCwd,
+	update_session_ssh: handleUpdateSessionSsh,
+	update_session_config: (ctx, client, message) => handleUpdateSessionConfig(ctx, client, message),
+	provider_translation: handleProviderTranslation,
+	list_desktop_sessions: handleListDesktopSessions,
+	get_session_history: handleGetSessionHistory,
+};

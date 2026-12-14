@@ -123,6 +123,7 @@ export interface InputAreaProps {
 	currentEffort?: string;
 	availableModels?: string[];
 	availableEfforts?: string[];
+	loadingModelOptions?: boolean;
 	onModelChange?: (model: string) => void;
 	onEffortChange?: (effort: string) => void;
 	/** Re-run model discovery past the cache; omit to hide the dropdown's Refresh. */

@@ -11,7 +11,7 @@
 //
 // `agents` lists every agent the peers' hosts run and which ones the Left Bar shows; `add
 // <peer:agent>` adds one to the Left Bar, the same as the Add Hosted Agent modal. A host's agents
-// stay out of the Left Bar until someone adds them.
+// stay out of the Left Bar until someone adds them or links a station.
 //
 // A headless host (`maestro-cli host`) mirrors no peers, so it does not serve this message.
 
@@ -21,6 +21,7 @@ import {
 	type FederationCommandAction,
 	type FederationCommandRequest,
 	type FederationCommandResult,
+	type FederationStationRequest,
 	type HostedAgentListing,
 	type HostedSettingsConflictSummary,
 } from '../../shared/federationCommands';
@@ -50,7 +51,7 @@ export const FEDERATION_RECONNECT_TIMEOUT_MS = 120_000;
 type FederationCommandExtra = Partial<
 	Pick<
 		FederationCommandRequest,
-		'peer' | 'agent' | 'field' | 'take' | 'value' | 'group' | 'background'
+		'peer' | 'remoteId' | 'agent' | 'field' | 'take' | 'value' | 'group' | 'background'
 	>
 >;
 
@@ -81,6 +82,29 @@ async function request(
 			failCommand(FEDERATION_HEADLESS_MESSAGE, options.json);
 		}
 		failFromError(error, options.json);
+	}
+}
+
+/** List or change the station groups in this desktop's Left Bar. */
+export async function federationStation(
+	station: FederationStationRequest,
+	options: FederationOptions
+): Promise<void> {
+	const extra = station.action === 'stations' ? undefined : { remoteId: station.remoteId };
+	const reply = await request(station.action, options, extra);
+	if (!reply.success || !reply.stations) {
+		failCommand(reply.error || 'The desktop did not report its linked stations', options.json);
+	}
+	if (options.json) {
+		console.log(JSON.stringify(reply.stations, null, 2));
+		return;
+	}
+	if (reply.stations.length === 0) {
+		console.log('No linked stations.');
+		return;
+	}
+	for (const { name, remoteId, connection, collapsed } of reply.stations) {
+		console.log(`${name} (${remoteId})  ${connection}  ${collapsed ? 'collapsed' : 'expanded'}`);
 	}
 }
 
@@ -278,7 +302,7 @@ export function formatSettingsConflicts(sets: HostedSettingsConflictSummary[]): 
 	}
 	lines.push('');
 	lines.push(
-		'Settle one with: maestro-cli federation resolve <peer:agent> <field> --take host|local (or --value <merged text>)'
+		'Settle one using its listed target: maestro-cli federation resolve <agent> <field> --take host|local (or --value <merged text>)'
 	);
 	return lines.join('\n');
 }
@@ -306,8 +330,8 @@ export interface FederationResolveOptions extends FederationOptions {
 }
 
 /**
- * `maestro-cli federation resolve <peer:agent> <field>`: settle one conflict the way the modal's
- * buttons do. `--take host` keeps the host's value, `--take local` sends this machine's, and
+ * `maestro-cli federation resolve <agent> <field>`: settle a conflict using the listed target. The
+ * modal uses the same decision. `--take host` keeps the host's value, `--take local` sends this machine's, and
  * `--value <text>` sends a merged text (free-text fields only).
  */
 export async function federationResolve(

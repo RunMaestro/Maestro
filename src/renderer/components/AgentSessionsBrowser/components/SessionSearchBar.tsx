@@ -1,5 +1,6 @@
 import React, { RefObject } from 'react';
 import { BarChart3, Search, X } from 'lucide-react';
+import { GhostIconButton } from '../../ui/GhostIconButton';
 import { Spinner } from '../../ui/Spinner';
 import { SessionActivityGraph } from '../../SessionActivityGraph';
 import type { ActivityEntry } from '../../SessionActivityGraph';
@@ -75,18 +76,20 @@ export const SessionSearchBar = React.memo(function SessionSearchBar({
 				className={`flex items-center gap-3 rounded-lg ${phone ? 'flex-wrap px-3 py-2' : 'px-4 py-2.5'}`}
 				style={{ backgroundColor: theme.colors.bgActivity }}
 			>
-				<button
+				<GhostIconButton
 					onClick={onToggleSearchPanel}
-					className="p-1.5 rounded hover:bg-white/10 transition-colors shrink-0"
-					style={{ color: theme.colors.textDim }}
+					padding="p-1.5"
+					className="shrink-0"
+					color={theme.colors.textDim}
 					title={
 						showSearchPanel
 							? 'Show activity graph'
 							: `Search sessions (${formatShortcutKeys(['Meta', 'f'])})`
 					}
+					ariaLabel={showSearchPanel ? 'Show activity graph' : 'Search sessions'}
 				>
 					{showSearchPanel ? <BarChart3 className="w-4 h-4" /> : <Search className="w-4 h-4" />}
-				</button>
+				</GhostIconButton>
 
 				<div className="flex-1 min-w-0 flex items-center" style={{ height: '38px' }}>
 					{showSearchPanel ? (
@@ -102,13 +105,14 @@ export const SessionSearchBar = React.memo(function SessionSearchBar({
 							/>
 							{isSearching && <Spinner size={16} color={theme.colors.textDim} />}
 							{search && !isSearching && (
-								<button
+								<GhostIconButton
 									onClick={() => onSearchChange('')}
-									className="p-0.5 rounded hover:bg-white/10"
-									style={{ color: theme.colors.textDim }}
+									padding="p-0.5"
+									color={theme.colors.textDim}
+									ariaLabel="Clear search"
 								>
 									<X className="w-3 h-3" />
-								</button>
+								</GhostIconButton>
 							)}
 						</div>
 					) : (

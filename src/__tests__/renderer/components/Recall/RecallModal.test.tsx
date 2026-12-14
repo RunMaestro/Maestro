@@ -1,6 +1,7 @@
 /**
- * Tests for RecallModal (Encore: recall, Cmd+Shift+/): search across agents,
- * facet filtering, Enter to jump, Cmd+Enter for the actions menu.
+ * Tests for RecallModal (Encore: recall, Opt+Cmd+A): search across agents,
+ * facet filtering, Enter to jump, Cmd+Enter for the actions menu, the markdown
+ * preview, and the resizable columns.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act, within } from '@testing-library/react';
@@ -22,6 +23,11 @@ import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { createMockAITab, createMockSession, resetAllStores } from '../../../helpers';
 import type { LogEntry } from '../../../../renderer/types';
+import {
+	RECALL_FACET_BOUNDS,
+	RECALL_PREVIEW_BOUNDS,
+	RECALL_PREVIEW_WIDTH_KEY,
+} from '../../../../renderer/components/Recall/recallColumns';
 
 function log(id: string, text: string, overrides: Partial<LogEntry> = {}): LogEntry {
 	return { id, text, timestamp: Date.now() - 60_000, source: 'ai', ...overrides } as LogEntry;
@@ -77,6 +83,7 @@ describe('RecallModal', () => {
 		vi.useFakeTimers();
 		resetAllStores();
 		vi.clearAllMocks();
+		localStorage.clear();
 		seed();
 	});
 	afterEach(() => {
@@ -156,6 +163,53 @@ describe('RecallModal', () => {
 		const hits = screen.getAllByTestId('recall-hit');
 		expect(hits[1].textContent).toContain('Alpha Agent');
 		expect(hits[1].getAttribute('aria-selected')).toBe('true');
+	});
+
+	it('renders the selected message as markdown in the preview', () => {
+		useSessionStore.setState((state) => ({
+			sessions: state.sessions.map((session) =>
+				session.id === 'alpha'
+					? {
+							...session,
+							aiTabs: [
+								createMockAITab({
+									id: 'ta',
+									name: 'Alpha tab',
+									logs: [log('a1', 'the **loud** haystack')],
+								}),
+							],
+						}
+					: session
+			),
+		}));
+		renderModal();
+		typeQuery('haystack');
+		const preview = screen.getByTestId('recall-preview-message');
+		expect(within(preview).getByText('loud').tagName).toBe('STRONG');
+		expect(preview.textContent).not.toContain('**');
+	});
+
+	it('closes from the ESC pill in the header, whatever the query holds', () => {
+		const { onClose } = renderModal();
+		typeQuery('needle');
+		fireEvent.click(screen.getByRole('button', { name: 'Close (Esc)' }));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('restores a remembered column width, and a double-click on its edge resets it', () => {
+		// The shared setup reports every element 1000px wide, so the preview has
+		// 1000 - results minimum (280) - filters (224) = 496px of room. A width
+		// under that is restored as stored; a wider one is capped (recallColumns).
+		localStorage.setItem(RECALL_PREVIEW_WIDTH_KEY, '480');
+		renderModal();
+		const preview = screen.getByTestId('recall-preview');
+		expect(preview.style.width).toBe('480px');
+		expect(screen.getByTestId('recall-facets').style.width).toBe(
+			`${RECALL_FACET_BOUNDS.defaultWidth}px`
+		);
+		fireEvent.doubleClick(screen.getByTestId('recall-preview-resize'));
+		expect(preview.style.width).toBe(`${RECALL_PREVIEW_BOUNDS.defaultWidth}px`);
+		expect(localStorage.getItem(RECALL_PREVIEW_WIDTH_KEY)).toBeNull();
 	});
 
 	it('a clicked row leaves the caret in the search box, so Enter still jumps', () => {

@@ -10,6 +10,10 @@ import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startHostedAgentSync } from '../../../renderer/services/hostedAgentSync';
 import {
+	startFederationStationSync,
+	useFederationStationStore,
+} from '../../../renderer/services/federationStations';
+import {
 	HOST_TAB_EDIT_ECHO_MS,
 	pruneHostedTabBooks,
 	renameHostedTab,
@@ -64,6 +68,7 @@ const tabOf = () => useSessionStore.getState().sessions[0].aiTabs[0];
 
 describe('a tab edited here is drawn once in every mode (L36)', () => {
 	let stop: () => void = () => {};
+	let stopStations: () => void = () => {};
 	let names: Array<string | null | undefined>;
 	let stars: Array<boolean | undefined>;
 	let writes: number;
@@ -96,7 +101,7 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 	}
 
 	beforeEach(() => {
-		resetStores(usePeerMirrorStore, useSessionStore);
+		resetStores(usePeerMirrorStore, useSessionStore, useFederationStationStore);
 		pruneHostedTabBooks([]);
 		useSettingsStore.setState({ federationHostedAgents: true });
 		act$.mockReset();
@@ -106,6 +111,7 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 
 	afterEach(() => {
 		unsubscribe();
+		stopStations();
 		stop();
 		pruneHostedTabBooks([]);
 		vi.useRealTimers();
@@ -143,6 +149,40 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 		renameHostedTab(useSessionStore.getState().sessions[0], 't1', 'Named');
 		await flush();
 		await flush();
+		expect(tabOf().name).toBe('Main');
+	});
+
+	it('keeps a pending name edit on a reused station row through link, peer rename and unlink', async () => {
+		vi.useFakeTimers();
+		await setUp('hosted');
+		useSessionStore.setState({ sessionsLoaded: true, sessionsReadOk: true });
+		stopStations = startFederationStationSync();
+		let answer!: (value: unknown) => void;
+		act$.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+		updateAiTab('row', 't1', (tab) => ({ ...tab, name: 'Named' }));
+		renameHostedTab(useSessionStore.getState().sessions[0], 't1', 'Named');
+		useFederationStationStore.setState({
+			links: [{ remoteId: 'r1', peerId: 'box', name: 'Box', linked: true }],
+		});
+		await flush();
+		expect(useSessionStore.getState().sessions[0].liftedTo?.hostRemoteId).toBe('r1');
+		const { box } = usePeerMirrorStore.getState().peers;
+		const renamed = { ...box, peerId: 'new-box' };
+		const replacement = {
+			...box,
+			remoteId: 'r2',
+			agents: [hostAgent({ id: 't1', name: 'Other' })],
+		};
+		usePeerMirrorStore.getState().hydrate([renamed, replacement]);
+		await flush();
+		expect.soft(tabOf().name).toBe('Named');
+		useFederationStationStore.setState({ links: [] });
+		answer({ ok: true, result: { kind: 'rename-tab', tabId: 't1' } });
+		await flush();
+		expect.soft(tabOf().name).toBe('Named');
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(HOST_TAB_EDIT_ECHO_MS + 1);
+		});
 		expect(tabOf().name).toBe('Main');
 	});
 

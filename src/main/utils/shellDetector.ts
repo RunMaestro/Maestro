@@ -27,14 +27,7 @@ export async function detectShells(): Promise<ShellInfo[]> {
 				{ id: 'tcsh', name: 'Tcsh' },
 			];
 
-	const shellInfos: ShellInfo[] = [];
-
-	for (const shell of shells) {
-		const info = await detectShell(shell.id, shell.name);
-		shellInfos.push(info);
-	}
-
-	return shellInfos;
+	return Promise.all(shells.map((shell) => detectShell(shell.id, shell.name)));
 }
 
 /**

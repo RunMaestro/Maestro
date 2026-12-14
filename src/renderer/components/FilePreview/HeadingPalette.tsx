@@ -1,16 +1,8 @@
 /**
  * HeadingPalette - a Cmd+K style jump list over a markdown document's headings.
  *
- * Opened with a bare `#` while reading a markdown preview. It is the same list
- * the Table of Contents overlay shows, in the same document order, with a fuzzy
- * filter on top: type a few characters of a section name, press Enter, land
- * there. Long documents (the archives this was built for run to hundreds of
- * headings) are what make the filter worth having - scanning a 55-entry ToC by
- * eye is slower than typing three letters.
- *
- * Entries stay in DOCUMENT order rather than re-sorting by match score. The list
- * doubles as a map of the file, and a map that reshuffles under you stops being
- * one.
+ * Opened with a bare `#` while reading a markdown preview. Entries stay in
+ * document order rather than re-sorting by match score.
  */
 
 import React, { useMemo, useRef, useState } from 'react';
@@ -26,7 +18,8 @@ import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { isImeComposing } from '../../utils/ime';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
-import { EscCloseButton } from '../ui/EscCloseButton';
+import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { SearchPaletteModal } from '../ui/SearchPaletteModal';
 
 interface HeadingPaletteProps {
 	theme: any;
@@ -92,9 +85,6 @@ export const HeadingPalette = React.memo(function HeadingPalette({
 
 	const onInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
 		if (isImeComposing(e)) return;
-		// Everything typed here belongs to the palette. Without this the preview
-		// container underneath also sees the key and scrolls the document, and a
-		// bare `-` or `0` would zoom the pane out from under the search box.
 		e.stopPropagation();
 		if (e.key === 'Escape') {
 			e.preventDefault();
@@ -107,109 +97,39 @@ export const HeadingPalette = React.memo(function HeadingPalette({
 			jumpTo(selectedIndex);
 			return;
 		}
-		// Home/End belong to the text field while there is text to move through.
 		if ((e.key === 'Home' || e.key === 'End') && query) return;
 		handleKeyDown(e);
 	};
 
 	return (
-		<div
-			className="absolute inset-0 z-30 flex justify-center pt-[12vh] px-4 select-none"
-			style={{ backgroundColor: 'rgba(0, 0, 0, 0.45)' }}
-			onMouseDown={(e) => {
-				// Backdrop only - a mousedown that started on the panel must not close it.
-				if (e.target === e.currentTarget) onClose();
+		<SearchPaletteModal
+			theme={theme}
+			title="Jump to Heading"
+			priority={MODAL_PRIORITIES.FUZZY_FILE_SEARCH}
+			onClose={onClose}
+			portal
+			closeOnBackdropClick
+			surfaceColor="bgSidebar"
+			width={576}
+			maxHeight="70vh"
+			query={query}
+			onQueryChange={(value) => {
+				setQuery(value);
+				setSelectedIndex(0);
 			}}
-			onWheel={(e) => e.stopPropagation()}
-		>
-			<div
-				className="w-full max-w-xl max-h-[70%] rounded-lg shadow-2xl overflow-hidden flex flex-col animate-in fade-in slide-in-from-top-2 duration-150"
-				style={{
-					backgroundColor: theme.colors.bgSidebar,
-					border: `1px solid ${theme.colors.border}`,
-				}}
-			>
-				{/* Query row */}
-				<div
-					className="flex items-center gap-2 px-3 py-2.5 border-b flex-shrink-0"
-					style={{ borderColor: theme.colors.border }}
-				>
-					<Hash className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.accent }} />
-					<input
-						ref={inputRef}
-						value={query}
-						onChange={(e) => {
-							setQuery(e.target.value);
-							setSelectedIndex(0);
-						}}
-						onKeyDown={onInputKeyDown}
-						placeholder="Jump to heading..."
-						spellCheck={false}
-						className="flex-1 bg-transparent border-none outline-none text-sm"
-						style={{ color: theme.colors.textMain }}
-						data-testid="heading-palette-input"
-					/>
-					<span className="text-2xs flex-shrink-0" style={{ color: theme.colors.textDim }}>
-						{filtered.length} of {entries.length}
-					</span>
-					<EscCloseButton onClose={onClose} theme={theme} />
-				</div>
-
-				{/* Results */}
-				<div
-					className="overflow-y-auto flex-1 min-h-0 py-1"
-					style={{ overscrollBehavior: 'contain' }}
-				>
-					{filtered.length === 0 ? (
-						<div className="px-3 py-6 text-center text-sm" style={{ color: theme.colors.textDim }}>
-							No heading matches "{query}"
-						</div>
-					) : (
-						filtered.map(({ entry, matchIndices }, index) => {
-							const isSelected = index === selectedIndex;
-							return (
-								<button
-									key={`${entry.slug}-${index}`}
-									ref={(el) => {
-										itemRefs.current[index] = el;
-									}}
-									type="button"
-									data-testid="heading-palette-row"
-									onMouseMove={() => setSelectedIndex(index)}
-									onClick={() => jumpTo(index)}
-									className="w-full px-3 py-1.5 text-left flex items-baseline gap-2 focus:outline-none"
-									style={{
-										color: headingLevelColor(theme, entry.level),
-										// Indent by level so the list reads as an outline, exactly
-										// like the ToC overlay it mirrors.
-										paddingLeft: `${(entry.level - 1) * 12 + 12}px`,
-										fontSize:
-											entry.level === 1 ? '0.875rem' : entry.level === 2 ? '0.8125rem' : '0.75rem',
-										opacity: entry.level > 3 ? 0.85 : 1,
-										backgroundColor: isSelected ? `${theme.colors.accent}25` : undefined,
-										boxShadow: isSelected ? `inset 2px 0 0 ${theme.colors.accent}` : undefined,
-									}}
-									title={entry.text}
-								>
-									<span
-										className="text-2xs flex-shrink-0 font-mono"
-										style={{ color: theme.colors.textDim }}
-									>
-										{'#'.repeat(entry.level)}
-									</span>
-									<span className="truncate">
-										{renderFuzzyHighlight(entry.text, matchIndices, {
-											match: { fontWeight: 700, color: theme.colors.accent },
-											rest: {},
-										})}
-									</span>
-								</button>
-							);
-						})
-					)}
-				</div>
-
-				{/* Hints */}
+			onInputKeyDown={onInputKeyDown}
+			placeholder="Jump to heading..."
+			inputRef={inputRef}
+			inputClassName="flex-1 bg-transparent border-none outline-none text-sm"
+			inputTestId="heading-palette-input"
+			spellCheck={false}
+			searchIcon={<Hash className="w-4 h-4 flex-shrink-0" style={{ color: theme.colors.accent }} />}
+			headerRight={
+				<span className="text-2xs flex-shrink-0" style={{ color: theme.colors.textDim }}>
+					{filtered.length} of {entries.length}
+				</span>
+			}
+			paletteFooter={
 				<div
 					className="px-3 py-1.5 border-t flex items-center gap-3 text-2xs flex-shrink-0"
 					style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
@@ -218,7 +138,60 @@ export const HeadingPalette = React.memo(function HeadingPalette({
 					<span>Enter to jump</span>
 					<span>PgUp/PgDn to skip</span>
 				</div>
+			}
+		>
+			{/* Results */}
+			<div
+				className="overflow-y-auto flex-1 min-h-0 py-1"
+				style={{ overscrollBehavior: 'contain' }}
+				onWheel={(e) => e.stopPropagation()}
+			>
+				{filtered.length === 0 ? (
+					<div className="px-3 py-6 text-center text-sm" style={{ color: theme.colors.textDim }}>
+						No heading matches "{query}"
+					</div>
+				) : (
+					filtered.map(({ entry, matchIndices }, index) => {
+						const isSelected = index === selectedIndex;
+						return (
+							<button
+								key={`${entry.slug}-${index}`}
+								ref={(el) => {
+									itemRefs.current[index] = el;
+								}}
+								type="button"
+								data-testid="heading-palette-row"
+								onMouseMove={() => setSelectedIndex(index)}
+								onClick={() => jumpTo(index)}
+								className="w-full px-3 py-1.5 text-left flex items-baseline gap-2 focus:outline-none"
+								style={{
+									color: headingLevelColor(theme, entry.level),
+									paddingLeft: `${(entry.level - 1) * 12 + 12}px`,
+									fontSize:
+										entry.level === 1 ? '0.875rem' : entry.level === 2 ? '0.8125rem' : '0.75rem',
+									opacity: entry.level > 3 ? 0.85 : 1,
+									backgroundColor: isSelected ? `${theme.colors.accent}25` : undefined,
+									boxShadow: isSelected ? `inset 2px 0 0 ${theme.colors.accent}` : undefined,
+								}}
+								title={entry.text}
+							>
+								<span
+									className="text-2xs flex-shrink-0 font-mono"
+									style={{ color: theme.colors.textDim }}
+								>
+									{'#'.repeat(entry.level)}
+								</span>
+								<span className="truncate">
+									{renderFuzzyHighlight(entry.text, matchIndices, {
+										match: { fontWeight: 700, color: theme.colors.accent },
+										rest: {},
+									})}
+								</span>
+							</button>
+						);
+					})
+				)}
 			</div>
-		</div>
+		</SearchPaletteModal>
 	);
 });

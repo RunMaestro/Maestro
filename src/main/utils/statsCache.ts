@@ -11,11 +11,13 @@
 import { app } from 'electron';
 import path from 'path';
 import fs from 'fs/promises';
+import { constants as fsConstants } from 'fs';
 import { createHash } from 'crypto';
 import { logger } from './logger';
 import { encodeClaudeProjectPath } from '../../shared/pathUtils';
 import { mergeUsageCost, usageCostUsd } from '../../shared/maestro-lib/streaming/usage-totals';
 import type { StatsCostCoverage, UsageAccounting, UsageCost } from '../../shared/types';
+import type { ModelTokenSplit } from '../../shared/modelPricing';
 import { captureException } from './sentry';
 import { atomicWriteFile } from './atomic-json-store';
 
@@ -232,8 +234,17 @@ export interface CachedSessionStats {
 	 * Per-model cost (USD) computed at parse time. Optional for backward
 	 * compatibility with cache entries written before per-model pricing; absent
 	 * entries fall back to flat-rate pricing derived from the token counts.
+	 * Ignored when `byModel` is present: it is only what the split cost when parsed.
 	 */
 	costUsd?: number;
+	/**
+	 * Per model, the tokens as the provider reported them (with the 1-hour share of
+	 * cache writes). When present the cost is DERIVED from it at today's rate table
+	 * (`priceModelSplits`), so a price correction reaches the entry without a
+	 * re-parse. Absent on entries derived before it was kept (v9) and on archived
+	 * ones whose transcript was gone by then: those keep the price they were parsed at.
+	 */
+	byModel?: ModelTokenSplit[];
 	/**
 	 * The session's own cost observation, copied from its stored usage ledger
 	 * (`UsageAccounting.cost`, e.g. Grok's `usage.json`). When present it GOVERNS:
@@ -257,9 +268,53 @@ export interface CachedSessionStats {
 	archived?: boolean;
 	/**
 	 * `GLOBAL_STATS_CACHE_VERSION` this entry was derived under. Absent means the
-	 * cache file's own `version`. Claude entries only; see `isDerivationStale`.
+	 * cache file's own `version`. Claude and Codex entries; see `isDerivationStale`
+	 * and `GLOBAL_STATS_DERIVATION_VERSIONS`.
 	 */
 	derivedVersion?: number;
+	/**
+	 * Recovered from a per-project stats cache (`stats-cache/<project>.json`) for a
+	 * session this cache had lost, after its transcript was gone. Its numbers are
+	 * that cache's, rescaled to the current derivation when it was older.
+	 */
+	backfilled?: boolean;
+}
+
+/**
+ * One conversation the Usage Dashboard counted, kept so lifetime totals hold it
+ * after its source goes away (a removed agent, a computer that is offline, a
+ * provider this cache does not scan itself). Field for field the dashboard's
+ * `SessionTokenBreakdown` totals: input is fresh input, cost as the dashboard
+ * priced it.
+ */
+export interface ObservedSessionStats {
+	provider: string;
+	/** The provider's own session ID. */
+	sessionId: string;
+	/** Counted on this computer, or on another one (an SSH or hosted agent's). */
+	origin: 'local' | 'remote';
+	/** The SSH remote the conversation is on, for `origin: 'remote'`. */
+	remoteId?: string;
+	projectPath: string;
+	accountKey: string;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheCreationTokens: number;
+	/** As the dashboard priced it; with `byModel`, only that split's price when last seen. */
+	costUsd: number;
+	/**
+	 * The dashboard's per-model split, with input as the provider reported it, when
+	 * every bucket's cost was the rate table's and could be derived again: the
+	 * lifetime cost of the record is then derived from it at today's table.
+	 */
+	byModel?: ModelTokenSplit[];
+	/** The session's own cost observation, when its provider keeps one (Grok). */
+	cost?: UsageCost;
+	/** The conversation's last activity (the dashboard's `timestampMs`); 0 when unknown. */
+	lastActiveMs: number;
+	/** When this computer last saw these numbers. */
+	observedAt: number;
 }
 
 /**
@@ -352,6 +407,35 @@ export interface GlobalStatsCache {
 	version: number;
 	/** Present while a Claude derivation upgrade is part way done - see `DerivationUpgrade`. */
 	upgrade?: DerivationUpgrade;
+	/**
+	 * The conversations the Usage Dashboard counted, by `observedSessionKey`, so a
+	 * lifetime total never drops what a range once showed. See `ObservedSessionStats`.
+	 */
+	observed?: Record<string, ObservedSessionStats>;
+	/**
+	 * `GLOBAL_STATS_CACHE_VERSION` under which the per-project caches were read for
+	 * the Claude sessions this cache had lost (`backfillClaudeHistory`). Absent: not yet.
+	 */
+	projectCachesBackfilledAt?: number;
+	/**
+	 * Claude Code's own daily usage counters (`<config dir>/stats-cache.json`), per
+	 * local calendar day, the larger reading of every copy ever read. Kept here
+	 * because Claude Code rewrites (and may stop writing) that file, while it is the
+	 * only record of usage whose transcripts were pruned. See `claude-usage-counters.ts`.
+	 */
+	claudeCounters?: Record<string, ClaudeCounterDay>;
+}
+
+/**
+ * One day of Claude Code's own usage counters. The file keeps each model's
+ * lifetime token split and, per day, only its input plus output; a day's split is
+ * the model's lifetime split in that day's share of its input plus output.
+ */
+export interface ClaudeCounterDay {
+	/** Per model that day; priced at today's table like every other split. */
+	byModel: ModelTokenSplit[];
+	/** Sessions Claude Code counted that day. */
+	sessions: number;
 }
 
 /**
@@ -362,13 +446,45 @@ export interface GlobalStatsCache {
  * v5: Claude usage counted once per API response instead of once per JSONL line.
  * v6: Claude subagent transcripts priced into their parent session.
  * v7: Claude messages counted as prompts and responses, not transcript lines.
+ * v9: Claude and Codex entries keep their per-model split (`byModel`), so their
+ *     cost is derived at today's rate table. The tokens are counted as before.
  *
  * The optional `cost`, `usageSource`, `usageCompleteness` and `identity` entry
  * fields (and any new provider key such as `grok`) are additive, not a bump: no
  * existing entry's derivation changed, a v4-v7 cache simply has none of them,
  * and a reader that predates them ignores both the fields and the provider.
  */
-export const GLOBAL_STATS_CACHE_VERSION = 7;
+export const GLOBAL_STATS_CACHE_VERSION = 9;
+
+/**
+ * The version each provider's entries were last re-derived at. An entry is stale
+ * only when its provider's derivation moved past it, so a bump for one provider
+ * never re-parses every transcript of another.
+ * v8: Codex priced per model (it was counted at $0) and its input made fresh
+ *     input, the cached part moved to `cacheReadTokens` (it was counted twice).
+ *     Also added, not derivation changes: `observed`, the backfill
+ *     from the per-project caches, every account's transcript pool, and Codex
+ *     rollouts Codex compressed to `.jsonl.zst`.
+ * v9: Claude and Codex keep their per-model split, priced at read time. Only the
+ *     COST moved: see `GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS`.
+ */
+export const GLOBAL_STATS_DERIVATION_VERSIONS = {
+	'claude-code': 9,
+	codex: 9,
+} as const;
+
+/**
+ * The version each provider's TOKEN counting last changed. An entry derived at or
+ * after it has the right tokens and needs no rescale or reshape, only a re-parse
+ * for its split when its transcript still exists: an archived one keeps the cost
+ * it was parsed at (no model is known to price it by), and a derivation upgrade
+ * that moved only prices must never rescale it by a ratio of other sessions'
+ * prices, since those ran other models.
+ */
+export const GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS = {
+	'claude-code': 7,
+	codex: 8,
+} as const;
 
 /**
  * Oldest global cache version with the current shape whose CLAUDE entries can be
@@ -404,6 +520,86 @@ export async function loadGlobalStatsCache(): Promise<GlobalStatsCache | null> {
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Copy `global-stats.json` aside, once per older version, before the first
+ * rewrite that would replace it: an upgrade changes entries whose transcripts are
+ * gone, so the file as it was is the only way back. A copy already there is kept.
+ */
+export async function backupGlobalStatsCache(fromVersion: number): Promise<string | null> {
+	const cachePath = getGlobalStatsCachePath();
+	const backupPath = path.join(
+		path.dirname(cachePath),
+		`global-stats.v${Number.isFinite(fromVersion) ? fromVersion : 'unknown'}.backup.json`
+	);
+	try {
+		await fs.copyFile(cachePath, backupPath, fsConstants.COPYFILE_EXCL);
+		logger.info('Copied the global stats cache aside before upgrading it', 'ClaudeSessions', {
+			backupPath,
+		});
+		return backupPath;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException)?.code;
+		// No file yet (nothing to keep), or a copy already kept.
+		if (code === 'ENOENT' || code === 'EEXIST') return null;
+		throw error;
+	}
+}
+
+/** The version recorded in `global-stats.json`, or null when there is no readable file. */
+export async function readGlobalStatsCacheVersion(): Promise<number | null> {
+	try {
+		const parsed = JSON.parse(await fs.readFile(getGlobalStatsCachePath(), 'utf-8')) as {
+			version?: unknown;
+		};
+		return typeof parsed.version === 'number' ? parsed.version : Number.NaN;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException)?.code === 'ENOENT' ? null : Number.NaN;
+	}
+}
+
+/** One per-project stats cache file, read raw for the history backfill. */
+export interface ProjectStatsCacheFile {
+	/** File name without `.json`: the Claude project folder, plus `--<scope>` for another pool. */
+	stem: string;
+	version: number;
+	sessions: Record<string, Partial<PerProjectSessionStats>>;
+}
+
+/**
+ * Every per-project stats cache file, at ANY version, including the ones
+ * `loadStatsCache` refuses (v1): the backfill reads them on purpose, as the only
+ * record left of sessions whose transcripts are gone. Unreadable files are skipped.
+ */
+export async function readProjectStatsCacheFiles(): Promise<ProjectStatsCacheFile[]> {
+	const dir = path.dirname(getGlobalStatsCachePath());
+	let names: string[];
+	try {
+		names = await fs.readdir(dir);
+	} catch {
+		return [];
+	}
+	const files: ProjectStatsCacheFile[] = [];
+	for (const name of names) {
+		if (!name.endsWith('.json') || name.startsWith('global-stats')) continue;
+		try {
+			const parsed = JSON.parse(await fs.readFile(path.join(dir, name), 'utf-8')) as {
+				version?: unknown;
+				sessions?: unknown;
+			};
+			if (typeof parsed.version !== 'number' || !parsed.sessions) continue;
+			if (typeof parsed.sessions !== 'object') continue;
+			files.push({
+				stem: name.slice(0, -'.json'.length),
+				version: parsed.version,
+				sessions: parsed.sessions as ProjectStatsCacheFile['sessions'],
+			});
+		} catch {
+			// A damaged or partly written file holds nothing this can trust.
+		}
+	}
+	return files;
 }
 
 /**

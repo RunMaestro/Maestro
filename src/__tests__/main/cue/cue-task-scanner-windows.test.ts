@@ -10,76 +10,7 @@ vi.mock('path', async () => {
 	return { ...actual.win32, default: actual.win32 };
 });
 
-vi.mock('fs', () => {
-	const readdirSync = vi.fn();
-	const readFileSync = vi.fn();
-	const statSync = vi.fn((targetPath: unknown) => {
-		if (String(targetPath).includes('CACHEDIR.TAG')) {
-			throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-		}
-		return { size: 64 };
-	});
-	let nextFd = 100;
-	const fds = new Map<number, { targetPath: unknown; data: Buffer | null; offset: number }>();
-	const mod = {
-		readdirSync,
-		readFileSync,
-		statSync,
-		openSync: (targetPath: unknown) => {
-			const fd = nextFd++;
-			fds.set(fd, { targetPath, data: null, offset: 0 });
-			return fd;
-		},
-		fstatSync: (fd: number) => {
-			const entry = fds.get(fd);
-			if (!entry) throw Object.assign(new Error('EBADF'), { code: 'EBADF' });
-			return statSync(entry.targetPath);
-		},
-		readSync: (fd: number, buffer: Buffer, offset: number, length: number) => {
-			const entry = fds.get(fd);
-			if (!entry) throw Object.assign(new Error('EBADF'), { code: 'EBADF' });
-			if (entry.data === null) {
-				const raw = readFileSync(entry.targetPath, 'utf-8');
-				entry.data = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf-8');
-			}
-			const remaining = entry.data.length - entry.offset;
-			if (remaining <= 0) return 0;
-			const toCopy = Math.min(length, remaining);
-			entry.data.copy(buffer, offset, entry.offset, entry.offset + toCopy);
-			entry.offset += toCopy;
-			return toCopy;
-		},
-		closeSync: (fd: number) => {
-			fds.delete(fd);
-		},
-		promises: {
-			readdir: (...args: unknown[]) => Promise.resolve(readdirSync(...args)),
-			readFile: (...args: unknown[]) => Promise.resolve(readFileSync(...args)),
-			stat: (targetPath: unknown) => Promise.resolve(statSync(targetPath)),
-			open: async (targetPath: unknown) => {
-				let data: Buffer | null = null;
-				let offset = 0;
-				return {
-					stat: () => Promise.resolve(statSync(targetPath)),
-					read: async (buffer: Buffer, bufOffset: number, length: number) => {
-						if (data === null) {
-							const raw = readFileSync(targetPath, 'utf-8');
-							data = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf-8');
-						}
-						const remaining = data.length - offset;
-						if (remaining <= 0) return { bytesRead: 0, buffer };
-						const toCopy = Math.min(length, remaining);
-						data.copy(buffer, bufOffset, offset, offset + toCopy);
-						offset += toCopy;
-						return { bytesRead: toCopy, buffer };
-					},
-					close: async () => {},
-				};
-			},
-		},
-	};
-	return { ...mod, default: mod };
-});
+vi.mock('fs', async () => (await import('../../helpers/mockFs')).createFdBackedFsMock());
 
 describe('Cue task scanning with Windows paths', () => {
 	const root = 'C:\\repo';

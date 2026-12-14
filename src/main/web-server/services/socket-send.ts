@@ -1,16 +1,59 @@
 import { WebSocket } from 'ws';
-import { chunkBrowserRelayText } from '../../../shared/browserRelay';
 
 export const WEB_CLIENT_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
-export const WEB_CLIENT_CHUNK_WINDOW_BYTES = 256 * 1024;
+export const WEB_CLIENT_CHUNK_SIZE = 65_536;
+export const WEB_CLIENT_CHUNK_WINDOW_BYTES = 1024 * 1024;
 const CHUNK_ACK_TIMEOUT_MS = 30_000;
 const closing = new WeakSet<WebSocket>();
 const FRAGMENT_CHARACTERS = 256 * 1024;
 const FRAGMENT_BURST = 16;
+
+/** Split wire text into chunks without splitting UTF-16 surrogate pairs. */
+function* chunkSocketText(text: string, maxChars = WEB_CLIENT_CHUNK_SIZE): Generator<string> {
+	for (let start = 0; start < text.length; ) {
+		let end = Math.min(start + maxChars, text.length);
+		if (
+			end < text.length &&
+			text.charCodeAt(end - 1) >= 0xd800 &&
+			text.charCodeAt(end - 1) <= 0xdbff &&
+			text.charCodeAt(end) >= 0xdc00 &&
+			text.charCodeAt(end) <= 0xdfff
+		) {
+			end--;
+		}
+		yield text.slice(start, end);
+		start = end;
+	}
+}
+
+export interface SendBoundedOptions {
+	priority?: boolean;
+	/** Optional explicit permessage-deflate hint (`false` skips zlib; `true` skips prefix sniffing). */
+	compress?: boolean;
+}
+
+const COMPRESSION_SNIFF_MIN_BYTES = 1024;
+const COMPRESSION_SNIFF_PREFIX_CHARS = 512;
+const COMPRESSED_IMAGE_DATA_URL_PREFIX_RE = /data:image\/(?:jpeg|jpg|png|webp|gif|avif);base64,/i;
+
+/**
+ * Skip per-message zlib deflation on already-compressed image frames using an O(1)
+ * bounded prefix check gated on the permessage-deflate size threshold.
+ */
+function shouldSkipCompression(data: string, bytes: number): boolean {
+	if (bytes < COMPRESSION_SNIFF_MIN_BYTES) return false;
+	const prefix =
+		data.length > COMPRESSION_SNIFF_PREFIX_CHARS
+			? data.slice(0, COMPRESSION_SNIFF_PREFIX_CHARS)
+			: data;
+	return COMPRESSED_IMAGE_DATA_URL_PREFIX_RE.test(prefix);
+}
+
 interface PendingMessage {
 	data: string;
 	bytes: number;
 	offset: number;
+	compress?: boolean;
 	chunks?: Generator<string>;
 	nextChunk?: string;
 	finished?: boolean;
@@ -23,7 +66,8 @@ interface UnacknowledgedChunk {
 interface FragmentedOutput {
 	current?: PendingMessage;
 	queue: PendingMessage[];
-	queuedBytes: number;
+	normalQueuedBytes: number;
+	oversizedQueued: number;
 	writePending?: boolean;
 	continuation?: ReturnType<typeof setImmediate>;
 	burst: number;
@@ -88,16 +132,19 @@ function sendFragment(socket: WebSocket, output: FragmentedOutput): void {
 	if (current.finished) {
 		if (output.unacknowledged.length > 0) return;
 		output.current = output.queue.shift();
-		output.queuedBytes -= output.current?.bytes ?? 0;
+		if (output.current) {
+			if (output.current.bytes > WEB_CLIENT_MAX_BUFFERED_BYTES) output.oversizedQueued--;
+			else output.normalQueuedBytes -= output.current.bytes;
+		}
 		output.acknowledgedOffset = 0;
 		sendFragment(socket, output);
 		return;
 	}
-	const applicationChunks = chunked.has(socket) && current.bytes > 16_384;
+	const applicationChunks = chunked.has(socket) && current.bytes > WEB_CLIENT_CHUNK_SIZE;
 	let end: number;
 	let fragment: string;
 	if (applicationChunks) {
-		current.chunks ??= chunkBrowserRelayText(current.data);
+		current.chunks ??= chunkSocketText(current.data);
 		fragment = current.nextChunk ?? (current.chunks.next().value as string);
 		end = current.offset + fragment.length;
 	} else {
@@ -141,7 +188,11 @@ function sendFragment(socket: WebSocket, output: FragmentedOutput): void {
 		if (output.unacknowledged.length === 1) armChunkDeadline(socket, output);
 	}
 	try {
-		socket.send(wireData, { fin: applicationChunks || fin, binary: false }, (error) => {
+		const sendOptions =
+			current.compress === false
+				? { fin: applicationChunks || fin, binary: false, compress: false }
+				: { fin: applicationChunks || fin, binary: false };
+		socket.send(wireData, sendOptions, (error) => {
 			output.writePending = false;
 			if (error) {
 				disconnectSlowClient(socket);
@@ -177,29 +228,60 @@ export function sendBounded(
 	socket: WebSocket,
 	data: string,
 	bytes = Buffer.byteLength(data),
-	priority = false
+	priorityOrOptions: boolean | SendBoundedOptions = false
 ): boolean {
 	if (socket.readyState !== WebSocket.OPEN || closing.has(socket)) return false;
+	const priority =
+		typeof priorityOrOptions === 'boolean'
+			? priorityOrOptions
+			: priorityOrOptions.priority === true;
+	const compressHint =
+		typeof priorityOrOptions === 'boolean' ? undefined : priorityOrOptions.compress;
 	let output = fragmented.get(socket);
+	const compress =
+		compressHint !== undefined
+			? compressHint
+				? undefined
+				: false
+			: shouldSkipCompression(data, bytes)
+				? false
+				: undefined;
 	// Only small replies/control packets may pass a chunked transfer. Events
 	// retain their original order and sequence; legacy native fragments cannot
 	// be interleaved with another data message at all.
-	const interleave = chunked.has(socket) && priority && bytes <= 16_384;
+	const interleave = chunked.has(socket) && priority && bytes <= WEB_CLIENT_CHUNK_SIZE;
 	if (output?.current && !interleave) {
-		if (output.queuedBytes + (socket.bufferedAmount ?? 0) > WEB_CLIENT_MAX_BUFFERED_BYTES - bytes) {
+		const buffered = socket.bufferedAmount ?? 0;
+		if (bytes > WEB_CLIENT_MAX_BUFFERED_BYTES) {
+			// Only chunked sockets enforce CHUNK_ACK_TIMEOUT_MS on active transfers; legacy
+			// sockets keep the strict 8 MiB ceiling so a stalled peer cannot pin >8 MiB.
+			if (
+				!chunked.has(socket) ||
+				output.oversizedQueued >= 1 ||
+				buffered >= WEB_CLIENT_MAX_BUFFERED_BYTES
+			) {
+				disconnectSlowClient(socket);
+				return false;
+			}
+			output.queue.push({ data, bytes, offset: 0, compress });
+			output.oversizedQueued++;
+			return true;
+		}
+		if (output.normalQueuedBytes + buffered > WEB_CLIENT_MAX_BUFFERED_BYTES - bytes) {
 			disconnectSlowClient(socket);
 			return false;
 		}
-		output.queue.push({ data, bytes, offset: 0 });
-		output.queuedBytes += bytes;
+		output.queue.push({ data, bytes, offset: 0, compress });
+		output.normalQueuedBytes += bytes;
 		return true;
 	}
-	if (bytes > (chunked.has(socket) ? 16_384 : WEB_CLIENT_MAX_BUFFERED_BYTES)) {
+	if (bytes > (chunked.has(socket) ? WEB_CLIENT_CHUNK_SIZE : WEB_CLIENT_MAX_BUFFERED_BYTES)) {
 		if (!output) {
 			output = {
 				queue: [],
 				burst: 0,
-				queuedBytes: 0,
+				normalQueuedBytes: 0,
+				oversizedQueued: 0,
 				acknowledgedOffset: 0,
 				unacknowledged: [],
 				unacknowledgedBytes: 0,
@@ -212,7 +294,7 @@ export function sendBounded(
 			});
 		}
 		// Keep one result, at most 8 MiB queued behind it and a bounded wire window.
-		output.current = { data, bytes, offset: 0 };
+		output.current = { data, bytes, offset: 0, compress };
 		sendFragment(socket, output);
 		return !closing.has(socket);
 	}
@@ -221,7 +303,11 @@ export function sendBounded(
 		return false;
 	}
 	try {
-		socket.send(data);
+		if (compress === false) {
+			socket.send(data, { compress: false });
+		} else {
+			socket.send(data);
+		}
 		return true;
 	} catch {
 		disconnectSlowClient(socket);

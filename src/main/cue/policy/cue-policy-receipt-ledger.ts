@@ -13,7 +13,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
 	CuePolicyError,
@@ -26,6 +26,14 @@ import {
 	type CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
 import type { Anchor, AnchorStore } from '../../utils/keyring-anchor';
+import {
+	assertPrivatePath,
+	MerkleCheckpointLedger,
+	type MerkleCheckpoint,
+	type MerkleEntryRow,
+	type MerkleErrorFactory,
+	type MerkleSession,
+} from '../../utils/merkle-checkpoint-ledger';
 import { installCueReceiptReaderFloor } from '../cue-receipt-schema';
 
 export const CUE_POLICY_KEYRING_SERVICE = 'com.maestro.cue-policy-receipts';
@@ -137,20 +145,6 @@ export interface CuePolicyReceiptLedgerOptions {
 	limits?: Partial<CuePolicyReceiptLedgerLimits>;
 }
 
-interface EntryRow {
-	key: string;
-	kind: string;
-	value: string;
-	proof: string;
-	bucket: number;
-}
-
-interface Checkpoint {
-	key: string;
-	root: string;
-	pending?: { root: string; epoch: number };
-}
-
 interface AuditHeadState {
 	seq: number;
 	lastHash: string;
@@ -164,29 +158,30 @@ interface CountsState {
 	meta: number;
 }
 
+const POLICY_SCHEMA_SQL = `
+	CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, proof TEXT NOT NULL, bucket INTEGER NOT NULL);
+	CREATE INDEX IF NOT EXISTS policy_bucket ON entries(bucket);
+`;
+
+const policyErrorFactory: MerkleErrorFactory = (kind, message) =>
+	new CuePolicyError(
+		kind === 'unavailable' ? 'CUE_ANCHOR_UNAVAILABLE' : 'CUE_SAFETY_FLOOR_VIOLATION',
+		message
+	);
+
 function computeKeyFingerprint(hmacKey: string): string {
 	return createHash('sha256').update(`cue-policy-key-fp-v1:${hmacKey}`).digest('hex');
 }
 
-function assertPrivatePath(candidate: string, expectDir: boolean): void {
-	try {
-		const stat = fs.lstatSync(candidate);
-		if (stat.isSymbolicLink() || (expectDir ? !stat.isDirectory() : !stat.isFile())) {
-			throw new CuePolicyError(
-				'CUE_SAFETY_FLOOR_VIOLATION',
-				`Policy receipt path must be a private ${expectDir ? 'directory' : 'regular file'}: ${path.basename(candidate)}`
-			);
-		}
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-	}
+function assertPolicyPrivatePath(candidate: string, expectDir: boolean): void {
+	assertPrivatePath(candidate, expectDir, policyErrorFactory, 'Policy receipt');
 }
 
 function atomicWritePrivateFile(filePath: string, content: string, mode = 0o600): void {
 	const dir = path.dirname(filePath);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	assertPrivatePath(dir, true);
-	assertPrivatePath(filePath, false);
+	assertPolicyPrivatePath(dir, true);
+	assertPolicyPrivatePath(filePath, false);
 	const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
 	const fd = fs.openSync(tmpPath, 'wx', mode);
 	try {
@@ -213,7 +208,7 @@ function atomicWritePrivateFile(filePath: string, content: string, mode = 0o600)
 }
 
 function assertStrictPrivateKeyFile(candidate: string): void {
-	assertPrivatePath(candidate, false);
+	assertPolicyPrivatePath(candidate, false);
 	if (process.platform === 'win32') return;
 	try {
 		const stat = fs.lstatSync(candidate);
@@ -237,7 +232,7 @@ export function createLocalFileAnchor(keyFilePath: string): AnchorStore {
 	return {
 		available: () => {
 			try {
-				assertPrivatePath(path.dirname(resolved), true);
+				assertPolicyPrivatePath(path.dirname(resolved), true);
 				assertStrictPrivateKeyFile(resolved);
 				return true;
 			} catch {
@@ -272,7 +267,7 @@ export function createLocalFileAnchor(keyFilePath: string): AnchorStore {
 		},
 		clear: () => {
 			try {
-				assertPrivatePath(resolved, false);
+				assertPolicyPrivatePath(resolved, false);
 				fs.rmSync(resolved, { force: true });
 			} catch {
 				/* best-effort */
@@ -295,7 +290,7 @@ function prefixUpperBound(prefix: string): string | null {
 }
 
 function readAnchorMeta(metaPath: string): CuePolicyAnchorMeta | null {
-	assertPrivatePath(metaPath, false);
+	assertPolicyPrivatePath(metaPath, false);
 	if (!fs.existsSync(metaPath)) return null;
 	let parsed: unknown;
 	try {
@@ -326,8 +321,8 @@ function readAnchorMeta(metaPath: string): CuePolicyAnchorMeta | null {
 function writeAnchorMetaExclusive(metaPath: string, meta: CuePolicyAnchorMeta): void {
 	const dir = path.dirname(metaPath);
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-	assertPrivatePath(dir, true);
-	assertPrivatePath(metaPath, false);
+	assertPolicyPrivatePath(dir, true);
+	assertPolicyPrivatePath(metaPath, false);
 	const payload = canonicalJson(meta);
 	const tmpPath = `${metaPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
 	const fd = fs.openSync(tmpPath, 'wx', 0o600);
@@ -383,20 +378,15 @@ function writeAnchorMetaExclusive(metaPath: string, meta: CuePolicyAnchorMeta): 
 export class CuePolicyReceiptLedger {
 	private readonly baseDir: string;
 	private readonly cueDbPath?: string;
-	private readonly file: string;
-	private readonly lockFile: string;
 	private readonly metaFile: string;
 	private readonly limits: CuePolicyReceiptLedgerLimits;
-	private readonly empty: string[] = [];
 	private readonly options: CuePolicyReceiptLedgerOptions;
-	private failed = false;
+	private readonly core: MerkleCheckpointLedger<CuePolicyAnchorInfo>;
 
 	constructor(options: CuePolicyReceiptLedgerOptions) {
 		this.options = options;
 		this.baseDir = path.resolve(options.baseDir);
 		this.cueDbPath = options.cueDbPath;
-		this.file = path.join(this.baseDir, LEDGER_DB_FILENAME);
-		this.lockFile = path.join(this.baseDir, LEDGER_LOCK_FILENAME);
 		this.metaFile = path.join(this.baseDir, ANCHOR_META_FILENAME);
 		this.limits = { ...CUE_POLICY_RECEIPT_LEDGER_LIMITS, ...options.limits };
 
@@ -406,26 +396,108 @@ export class CuePolicyReceiptLedger {
 			}
 		}
 
-		this.empty[16] = createHash('sha256').update('cue-policy-empty-leaf-v1').digest('hex');
-		for (let depth = 15; depth >= 0; depth--) {
-			this.empty[depth] = this.node(this.empty[depth + 1], this.empty[depth + 1]);
-		}
-	}
+		this.core = new MerkleCheckpointLedger<CuePolicyAnchorInfo>({
+			baseDir: this.baseDir,
+			dbFilename: LEDGER_DB_FILENAME,
+			lockFilename: LEDGER_LOCK_FILENAME,
+			extraPrivateFiles: [this.metaFile],
+			pages: this.limits.pages,
+			bucketEntries: this.limits.bucketEntries,
+			label: 'Policy receipt',
+			tags: {
+				emptyLeaf: 'cue-policy-empty-leaf-v1',
+				nodePrefix: 'cue-policy-node-v1:',
+				entry: 'cue-policy-ledger-v1',
+				bucket: 'cue-policy-bucket-v1',
+			},
+			schemaSql: POLICY_SCHEMA_SQL,
+			createError: policyErrorFactory,
+			resolveAnchor: ({ dbFile, emptyRoot, createInitialAnchor }) => {
+				let existingMeta = readAnchorMeta(this.metaFile);
+				if (!existingMeta && fs.existsSync(dbFile)) {
+					throw new CuePolicyError(
+						'CUE_SAFETY_FLOOR_VIOLATION',
+						'Policy receipt database exists without anchor.meta.json; refusing unauthenticated open'
+					);
+				}
 
-	private digest(checkpoint: Checkpoint, key: string, kind: string, value: string): string {
-		return createHmac('sha256', checkpoint.key)
-			.update(canonicalJson(['cue-policy-ledger-v1', key, kind, value]))
-			.digest('hex');
-	}
+				const { anchor, anchorKind, explicitPolicyKeyFile } =
+					this.resolveAnchorForOpen(existingMeta);
 
-	private node(left: string, right: string): string {
-		return createHash('sha256').update(`cue-policy-node-v1:${left}${right}`).digest('hex');
-	}
+				const priorAnchor = anchor.read();
+				if (!priorAnchor) {
+					if (existingMeta || fs.existsSync(dbFile)) {
+						throw new CuePolicyError(
+							'CUE_ANCHOR_UNAVAILABLE',
+							`Policy receipt anchor checkpoint is missing for existing '${existingMeta?.anchorKind ?? anchorKind}' ledger.`
+						);
+					}
+					const { anchor: initial, key } = createInitialAnchor();
+					anchor.write(initial);
+					const meta: CuePolicyAnchorMeta = {
+						version: 1,
+						anchorKind,
+						keyFingerprint: computeKeyFingerprint(key),
+						createdAt: Date.now(),
+					};
+					writeAnchorMetaExclusive(this.metaFile, meta);
+					existingMeta = meta;
+				} else if (!existingMeta) {
+					// Anchor exists (e.g. reused keyring slot) while baseDir is fresh; bind meta if DB is still empty.
+					if (fs.existsSync(dbFile)) {
+						throw new CuePolicyError(
+							'CUE_SAFETY_FLOOR_VIOLATION',
+							'Policy receipt database exists without anchor.meta.json'
+						);
+					}
+					const parsedSecret = JSON.parse(priorAnchor.installSecret) as MerkleCheckpoint;
+					if (priorAnchor.epoch !== 0 || parsedSecret.root !== emptyRoot) {
+						throw new CuePolicyError(
+							'CUE_SAFETY_FLOOR_VIOLATION',
+							'Policy receipt database was removed after checkpoint advanced'
+						);
+					}
+					const meta: CuePolicyAnchorMeta = {
+						version: 1,
+						anchorKind,
+						keyFingerprint: computeKeyFingerprint(parsedSecret.key),
+						createdAt: Date.now(),
+					};
+					writeAnchorMetaExclusive(this.metaFile, meta);
+					existingMeta = meta;
+				} else if (
+					!fs.existsSync(dbFile) &&
+					!(priorAnchor.epoch === 0 && JSON.parse(priorAnchor.installSecret).root === emptyRoot)
+				) {
+					throw new CuePolicyError(
+						'CUE_SAFETY_FLOOR_VIOLATION',
+						'Policy receipt database was removed'
+					);
+				}
 
-	private route(key: string): string {
-		return [...createHash('sha256').update(key).digest().subarray(0, 2)]
-			.map((n) => n.toString(2).padStart(8, '0'))
-			.join('');
+				const expectedFingerprint = existingMeta.keyFingerprint;
+				const anchorInfo: CuePolicyAnchorInfo = {
+					anchorKind,
+					keyFingerprint: expectedFingerprint,
+					allowsTier3:
+						anchorKind === 'keyring' || anchorKind === 'managed-host' || explicitPolicyKeyFile,
+					explicitPolicyKeyFile,
+				};
+
+				return {
+					anchor,
+					context: anchorInfo,
+					validateCheckpoint: (checkpoint) => {
+						if (computeKeyFingerprint(checkpoint.key) !== expectedFingerprint) {
+							throw new CuePolicyError(
+								'CUE_SAFETY_FLOOR_VIOLATION',
+								'Policy receipt anchor key fingerprint does not match anchor.meta.json'
+							);
+						}
+					},
+				};
+			},
+		});
 	}
 
 	private resolveAnchorForOpen(existingMeta: CuePolicyAnchorMeta | null): {
@@ -567,307 +639,8 @@ export class CuePolicyReceiptLedger {
 		);
 	}
 
-	private bucketHash(db: Database.Database, checkpoint: Checkpoint, bucket: number): string {
-		const rows = db
-			.prepare('SELECT key,kind,value,proof FROM entries WHERE bucket=? ORDER BY key LIMIT ?')
-			.all(bucket, this.limits.bucketEntries + 1) as EntryRow[];
-		if (rows.length > this.limits.bucketEntries) {
-			throw new CuePolicyError(
-				'CUE_SAFETY_FLOOR_VIOLATION',
-				'Policy receipt index bucket capacity reached'
-			);
-		}
-		if (rows.length === 0) return this.empty[16];
-		for (const row of rows) {
-			if (
-				parseInt(this.route(row.key), 2) !== bucket ||
-				this.digest(checkpoint, row.key, row.kind, row.value) !== row.proof
-			) {
-				throw new CuePolicyError(
-					'CUE_SAFETY_FLOOR_VIOLATION',
-					'Policy receipt entry integrity failure'
-				);
-			}
-		}
-		return createHash('sha256')
-			.update(canonicalJson(['cue-policy-bucket-v1', rows.map((r) => [r.key, r.proof])]))
-			.digest('hex');
-	}
-
-	private verifyKey(
-		db: Database.Database,
-		checkpoint: Checkpoint,
-		key: string,
-		verifiedBuckets?: Set<number>
-	): EntryRow | undefined {
-		const row = db
-			.prepare('SELECT key,kind,value,proof,bucket FROM entries WHERE key=?')
-			.get(key) as EntryRow | undefined;
-		if (row && this.digest(checkpoint, row.key, row.kind, row.value) !== row.proof) {
-			this.failed = true;
-			throw new CuePolicyError(
-				'CUE_SAFETY_FLOOR_VIOLATION',
-				'Policy receipt HMAC verification failed'
-			);
-		}
-		const route = this.route(key);
-		const bucketNum = parseInt(route, 2);
-		if (verifiedBuckets?.has(bucketNum)) {
-			return row;
-		}
-		let root = this.bucketHash(db, checkpoint, bucketNum);
-		for (let depth = 15; depth >= 0; depth--) {
-			const bit = route[depth];
-			const sibling = route.slice(0, depth) + (bit === '0' ? '1' : '0');
-			const other = db.prepare('SELECT hash FROM tree WHERE prefix=?').get(sibling) as
-				| { hash: string }
-				| undefined;
-			const hash = other?.hash ?? this.empty[depth + 1];
-			root = bit === '0' ? this.node(root, hash) : this.node(hash, root);
-		}
-		if (root !== checkpoint.root) {
-			this.failed = true;
-			throw new CuePolicyError(
-				'CUE_SAFETY_FLOOR_VIOLATION',
-				'Policy receipt Merkle rollback or deletion detected'
-			);
-		}
-		verifiedBuckets?.add(bucketNum);
-		return row;
-	}
-
-	private updateTree(db: Database.Database, checkpoint: Checkpoint, key: string): string {
-		const route = this.route(key);
-		let root = this.bucketHash(db, checkpoint, parseInt(route, 2));
-		const writeNode = (prefix: string, hash: string, depth: number) => {
-			if (hash === this.empty[depth]) {
-				db.prepare('DELETE FROM tree WHERE prefix=?').run(prefix);
-			} else {
-				db.prepare(
-					'INSERT INTO tree VALUES (?,?) ON CONFLICT(prefix) DO UPDATE SET hash=excluded.hash'
-				).run(prefix, hash);
-			}
-		};
-		writeNode(route, root, 16);
-		for (let depth = 15; depth >= 0; depth--) {
-			const bit = route[depth];
-			const sibling = route.slice(0, depth) + (bit === '0' ? '1' : '0');
-			const other = db.prepare('SELECT hash FROM tree WHERE prefix=?').get(sibling) as
-				| { hash: string }
-				| undefined;
-			const hash = other?.hash ?? this.empty[depth + 1];
-			root = bit === '0' ? this.node(root, hash) : this.node(hash, root);
-			writeNode(route.slice(0, depth), root, depth);
-		}
-		return root;
-	}
-
-	private use<T>(
-		action: (ctx: {
-			db: Database.Database;
-			checkpoint: Checkpoint;
-			epoch: number;
-			anchor: AnchorStore;
-			anchorInfo: CuePolicyAnchorInfo;
-		}) => T
-	): T {
-		if (this.failed) {
-			throw new CuePolicyError(
-				'CUE_SAFETY_FLOOR_VIOLATION',
-				'Policy receipt ledger failed prior integrity verification'
-			);
-		}
-		let db: Database.Database | undefined;
-		let lock: Database.Database | undefined;
-		try {
-			assertPrivatePath(this.baseDir, true);
-			for (const candidate of [
-				this.file,
-				`${this.file}-wal`,
-				`${this.file}-shm`,
-				`${this.file}-journal`,
-				this.lockFile,
-				`${this.lockFile}-wal`,
-				`${this.lockFile}-shm`,
-				`${this.lockFile}-journal`,
-				this.metaFile,
-			]) {
-				assertPrivatePath(candidate, false);
-			}
-
-			fs.mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
-			lock = new Database(this.lockFile, { timeout: 5000 });
-			lock.exec('BEGIN EXCLUSIVE');
-
-			let existingMeta = readAnchorMeta(this.metaFile);
-			if (!existingMeta && fs.existsSync(this.file)) {
-				throw new CuePolicyError(
-					'CUE_SAFETY_FLOOR_VIOLATION',
-					'Policy receipt database exists without anchor.meta.json; refusing unauthenticated open'
-				);
-			}
-
-			const { anchor, anchorKind, explicitPolicyKeyFile } = this.resolveAnchorForOpen(existingMeta);
-
-			const priorAnchor = anchor.read();
-			if (!priorAnchor) {
-				if (existingMeta || fs.existsSync(this.file)) {
-					throw new CuePolicyError(
-						'CUE_ANCHOR_UNAVAILABLE',
-						`Policy receipt anchor checkpoint is missing for existing '${existingMeta?.anchorKind ?? anchorKind}' ledger.`
-					);
-				}
-				const key = randomBytes(32).toString('hex');
-				const initial: Anchor = {
-					installSecret: JSON.stringify({ key, root: this.empty[0] }),
-					epoch: 0,
-				};
-				anchor.write(initial);
-				const meta: CuePolicyAnchorMeta = {
-					version: 1,
-					anchorKind,
-					keyFingerprint: computeKeyFingerprint(key),
-					createdAt: Date.now(),
-				};
-				writeAnchorMetaExclusive(this.metaFile, meta);
-				existingMeta = meta;
-			} else if (!existingMeta) {
-				// Anchor exists (e.g. reused keyring slot) while baseDir is fresh; bind meta if DB is still empty.
-				if (fs.existsSync(this.file)) {
-					throw new CuePolicyError(
-						'CUE_SAFETY_FLOOR_VIOLATION',
-						'Policy receipt database exists without anchor.meta.json'
-					);
-				}
-				const parsedSecret = JSON.parse(priorAnchor.installSecret) as Checkpoint;
-				if (priorAnchor.epoch !== 0 || parsedSecret.root !== this.empty[0]) {
-					throw new CuePolicyError(
-						'CUE_SAFETY_FLOOR_VIOLATION',
-						'Policy receipt database was removed after checkpoint advanced'
-					);
-				}
-				const meta: CuePolicyAnchorMeta = {
-					version: 1,
-					anchorKind,
-					keyFingerprint: computeKeyFingerprint(parsedSecret.key),
-					createdAt: Date.now(),
-				};
-				writeAnchorMetaExclusive(this.metaFile, meta);
-				existingMeta = meta;
-			} else if (
-				!fs.existsSync(this.file) &&
-				!(priorAnchor.epoch === 0 && JSON.parse(priorAnchor.installSecret).root === this.empty[0])
-			) {
-				throw new CuePolicyError(
-					'CUE_SAFETY_FLOOR_VIOLATION',
-					'Policy receipt database was removed'
-				);
-			}
-
-			const current = anchor.read();
-			if (!current) {
-				throw new CuePolicyError('CUE_ANCHOR_UNAVAILABLE', 'Policy receipt checkpoint unavailable');
-			}
-			const checkpoint = JSON.parse(current.installSecret) as Checkpoint;
-			if (
-				!/^[0-9a-f]{64}$/.test(checkpoint.key) ||
-				!/^[0-9a-f]{64}$/.test(checkpoint.root) ||
-				!Number.isSafeInteger(current.epoch) ||
-				current.epoch < 0 ||
-				(checkpoint.pending !== undefined &&
-					(!/^[0-9a-f]{64}$/.test(checkpoint.pending.root) ||
-						checkpoint.pending.epoch !== current.epoch + 1))
-			) {
-				throw new CuePolicyError('CUE_SAFETY_FLOOR_VIOLATION', 'Policy receipt checkpoint invalid');
-			}
-
-			const fingerprint = computeKeyFingerprint(checkpoint.key);
-			if (fingerprint !== existingMeta.keyFingerprint) {
-				throw new CuePolicyError(
-					'CUE_SAFETY_FLOOR_VIOLATION',
-					'Policy receipt anchor key fingerprint does not match anchor.meta.json'
-				);
-			}
-
-			db = new Database(this.file);
-			if (db.pragma('page_size', { simple: true }) !== 4096) {
-				throw new CuePolicyError(
-					'CUE_SAFETY_FLOOR_VIOLATION',
-					'Policy receipt database page size unsupported'
-				);
-			}
-			db.pragma('journal_mode = WAL');
-			db.pragma('synchronous = FULL');
-			db.pragma(`max_page_count = ${this.limits.pages}`);
-			db.exec(`
-				CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY CHECK(id=1), epoch INTEGER NOT NULL, root TEXT NOT NULL);
-				CREATE TABLE IF NOT EXISTS entries (key TEXT PRIMARY KEY, kind TEXT NOT NULL, value TEXT NOT NULL, proof TEXT NOT NULL, bucket INTEGER NOT NULL);
-				CREATE INDEX IF NOT EXISTS policy_bucket ON entries(bucket);
-				CREATE TABLE IF NOT EXISTS tree (prefix TEXT PRIMARY KEY, hash TEXT NOT NULL);
-			`);
-
-			const metaRow = db.prepare('SELECT epoch,root FROM meta WHERE id=1').get() as
-				| { epoch: number; root: string }
-				| undefined;
-			if (!metaRow && current.epoch === 0 && checkpoint.root === this.empty[0]) {
-				db.prepare('INSERT INTO meta VALUES (1,0,?)').run(checkpoint.root);
-			} else if (
-				!metaRow ||
-				!(
-					(metaRow.epoch === current.epoch && metaRow.root === checkpoint.root) ||
-					(checkpoint.pending &&
-						metaRow.epoch === checkpoint.pending.epoch &&
-						metaRow.root === checkpoint.pending.root)
-				)
-			) {
-				throw new CuePolicyError('CUE_SAFETY_FLOOR_VIOLATION', 'Policy receipt rollback detected');
-			}
-
-			let activeCheckpoint = checkpoint;
-			let activeEpoch = current.epoch;
-			if (checkpoint.pending) {
-				const recovered = metaRow ?? { epoch: current.epoch, root: checkpoint.root };
-				const stable: Anchor = {
-					installSecret: JSON.stringify({ key: checkpoint.key, root: recovered.root }),
-					epoch: recovered.epoch,
-				};
-				anchor.write(stable);
-				if (canonicalJson(anchor.read()) !== canonicalJson(stable)) {
-					throw new CuePolicyError(
-						'CUE_ANCHOR_UNAVAILABLE',
-						'Policy receipt checkpoint recovery failed'
-					);
-				}
-				activeCheckpoint = { key: checkpoint.key, root: recovered.root };
-				activeEpoch = recovered.epoch;
-			}
-
-			const anchorInfo: CuePolicyAnchorInfo = {
-				anchorKind,
-				keyFingerprint: fingerprint,
-				allowsTier3:
-					anchorKind === 'keyring' || anchorKind === 'managed-host' || explicitPolicyKeyFile,
-				explicitPolicyKeyFile,
-			};
-
-			return action({
-				db,
-				checkpoint: activeCheckpoint,
-				epoch: activeEpoch,
-				anchor,
-				anchorInfo,
-			});
-		} finally {
-			try {
-				db?.close();
-			} finally {
-				lock?.close();
-			}
-		}
-	}
-
-	private readCounts(db: Database.Database, checkpoint: Checkpoint): CountsState {
-		const row = this.verifyKey(db, checkpoint, CUE_POLICY_META_COUNTS_KEY);
+	private readCounts(db: Database.Database, checkpoint: MerkleCheckpoint): CountsState {
+		const row = this.core.verifyKey(db, checkpoint, CUE_POLICY_META_COUNTS_KEY);
 		if (!row) {
 			return { total: 0, waiver: 0, audit: 0, meta: 0 };
 		}
@@ -875,18 +648,10 @@ export class CuePolicyReceiptLedger {
 	}
 
 	private commitChanges(
-		db: Database.Database,
-		checkpoint: Checkpoint,
-		epoch: number,
-		anchor: AnchorStore,
+		session: MerkleSession<CuePolicyAnchorInfo>,
 		changes: Array<{ key: string; kind: 'waiver' | 'audit' | 'meta'; value: string | null }>
 	): void {
-		if (epoch >= Number.MAX_SAFE_INTEGER) {
-			throw new CuePolicyError(
-				'CUE_SAFETY_FLOOR_VIOLATION',
-				'Policy receipt checkpoint epoch exhausted'
-			);
-		}
+		const { db, checkpoint } = session;
 		const counts = this.readCounts(db, checkpoint);
 		const preparedRows = changes.map(({ key, kind, value }) => {
 			if (value !== null && Buffer.byteLength(value, 'utf-8') > this.limits.valueBytes) {
@@ -895,7 +660,7 @@ export class CuePolicyReceiptLedger {
 					`Policy receipt entry exceeds ${this.limits.valueBytes} byte limit`
 				);
 			}
-			const existing = this.verifyKey(db, checkpoint, key);
+			const existing = this.core.verifyKey(db, checkpoint, key);
 			if (existing) {
 				counts.total -= 1;
 				if (existing.kind === 'waiver') counts.waiver -= 1;
@@ -916,41 +681,27 @@ export class CuePolicyReceiptLedger {
 			);
 		}
 
-		let root = checkpoint.root;
-		db.transaction(() => {
-			const current = anchor.read();
-			const metaRow = db.prepare('SELECT epoch,root FROM meta WHERE id=1').get() as {
-				epoch: number;
-				root: string;
-			};
-			if (
-				!current ||
-				current.epoch !== epoch ||
-				canonicalJson(JSON.parse(current.installSecret)) !== canonicalJson(checkpoint) ||
-				metaRow.epoch !== epoch ||
-				metaRow.root !== checkpoint.root
-			) {
-				throw new CuePolicyError(
-					'CUE_SAFETY_FLOOR_VIOLATION',
-					'Policy receipt writer changed before commit'
-				);
-			}
-
+		this.core.commitTransaction(session, () => {
 			for (const { key, kind, value } of preparedRows) {
 				if (value === null) {
 					db.prepare('DELETE FROM entries WHERE key=?').run(key);
 				} else {
-					const proof = this.digest(checkpoint, key, kind, value);
-					const bucket = parseInt(this.route(key), 2);
+					const proof = this.core.digest(checkpoint, key, kind, value);
+					const bucket = this.core.bucketOf(key);
 					db.prepare(
 						'INSERT INTO entries VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET kind=excluded.kind,value=excluded.value,proof=excluded.proof,bucket=excluded.bucket'
 					).run(key, kind, value, proof, bucket);
 				}
-				root = this.updateTree(db, checkpoint, key);
+				this.core.updateTree(db, checkpoint, key);
 			}
 
 			const countsJson = canonicalJson(counts);
-			const countsProof = this.digest(checkpoint, CUE_POLICY_META_COUNTS_KEY, 'system', countsJson);
+			const countsProof = this.core.digest(
+				checkpoint,
+				CUE_POLICY_META_COUNTS_KEY,
+				'system',
+				countsJson
+			);
 			db.prepare(
 				'INSERT INTO entries VALUES (?,?,?,?,?) ON CONFLICT(key) DO UPDATE SET kind=excluded.kind,value=excluded.value,proof=excluded.proof,bucket=excluded.bucket'
 			).run(
@@ -958,39 +709,10 @@ export class CuePolicyReceiptLedger {
 				'system',
 				countsJson,
 				countsProof,
-				parseInt(this.route(CUE_POLICY_META_COUNTS_KEY), 2)
+				this.core.bucketOf(CUE_POLICY_META_COUNTS_KEY)
 			);
-			root = this.updateTree(db, checkpoint, CUE_POLICY_META_COUNTS_KEY);
-
-			db.prepare('UPDATE meta SET epoch=?,root=? WHERE id=1').run(epoch + 1, root);
-			const preparedAnchor: Anchor = {
-				installSecret: JSON.stringify({
-					key: checkpoint.key,
-					root: checkpoint.root,
-					pending: { root, epoch: epoch + 1 },
-				}),
-				epoch,
-			};
-			anchor.write(preparedAnchor);
-			if (canonicalJson(anchor.read()) !== canonicalJson(preparedAnchor)) {
-				throw new CuePolicyError(
-					'CUE_ANCHOR_UNAVAILABLE',
-					'Policy receipt checkpoint write failed'
-				);
-			}
-		})();
-
-		const finalized: Anchor = {
-			installSecret: JSON.stringify({ key: checkpoint.key, root }),
-			epoch: epoch + 1,
-		};
-		anchor.write(finalized);
-		if (canonicalJson(anchor.read()) !== canonicalJson(finalized)) {
-			throw new CuePolicyError(
-				'CUE_ANCHOR_UNAVAILABLE',
-				'Policy receipt checkpoint finalize failed'
-			);
-		}
+			return this.core.updateTree(db, checkpoint, CUE_POLICY_META_COUNTS_KEY);
+		});
 	}
 
 	private waiverKey(waiverId: string): string {
@@ -1001,14 +723,14 @@ export class CuePolicyReceiptLedger {
 	}
 
 	anchorInfo(): CuePolicyAnchorInfo {
-		return this.use(({ anchorInfo }) => anchorInfo);
+		return this.core.use(({ context }) => context);
 	}
 
 	putWaiver(record: CueWaiverRecord): CueWaiverRecord {
 		const key = this.waiverKey(record.waiverId);
 		const serialized = canonicalJson(record);
-		return this.use(({ db, checkpoint, epoch, anchor }) => {
-			const existing = this.verifyKey(db, checkpoint, key);
+		return this.core.use((session) => {
+			const existing = this.core.verifyKey(session.db, session.checkpoint, key);
 			if (existing) {
 				if (canonicalJson(JSON.parse(existing.value)) === serialized) {
 					return JSON.parse(existing.value) as CueWaiverRecord;
@@ -1018,17 +740,15 @@ export class CuePolicyReceiptLedger {
 					`Waiver ${record.waiverId} already exists with different payload`
 				);
 			}
-			this.commitChanges(db, checkpoint, epoch, anchor, [
-				{ key, kind: 'waiver', value: serialized },
-			]);
+			this.commitChanges(session, [{ key, kind: 'waiver', value: serialized }]);
 			return JSON.parse(serialized) as CueWaiverRecord;
 		});
 	}
 
 	getWaiver(waiverId: string): CueWaiverRecord | null {
 		const key = this.waiverKey(waiverId);
-		return this.use(({ db, checkpoint }) => {
-			const row = this.verifyKey(db, checkpoint, key);
+		return this.core.use(({ db, checkpoint }) => {
+			const row = this.core.verifyKey(db, checkpoint, key);
 			return row ? (JSON.parse(row.value) as CueWaiverRecord) : null;
 		});
 	}
@@ -1041,8 +761,8 @@ export class CuePolicyReceiptLedger {
 		const key = this.waiverKey(waiverId);
 		const expectedJson = expected === null ? null : canonicalJson(expected);
 		const nextJson = next === null ? null : canonicalJson(next);
-		return this.use(({ db, checkpoint, epoch, anchor }) => {
-			const existing = this.verifyKey(db, checkpoint, key);
+		return this.core.use((session) => {
+			const existing = this.core.verifyKey(session.db, session.checkpoint, key);
 			const actualJson = existing ? canonicalJson(JSON.parse(existing.value)) : null;
 			if (actualJson !== expectedJson) {
 				throw new CuePolicyError(
@@ -1050,14 +770,15 @@ export class CuePolicyReceiptLedger {
 					`Waiver ${waiverId} compare-and-set conflict`
 				);
 			}
-			this.commitChanges(db, checkpoint, epoch, anchor, [{ key, kind: 'waiver', value: nextJson }]);
+			this.commitChanges(session, [{ key, kind: 'waiver', value: nextJson }]);
 			return nextJson ? (JSON.parse(nextJson) as CueWaiverRecord) : null;
 		});
 	}
 
 	appendAudit(input: CuePolicyAuditAppendInput): CuePolicyAuditEvent {
-		return this.use(({ db, checkpoint, epoch, anchor, anchorInfo }) => {
-			const headRow = this.verifyKey(db, checkpoint, CUE_POLICY_META_AUDIT_HEAD_KEY);
+		return this.core.use((session) => {
+			const { db, checkpoint, context: anchorInfo } = session;
+			const headRow = this.core.verifyKey(db, checkpoint, CUE_POLICY_META_AUDIT_HEAD_KEY);
 			const head: AuditHeadState = headRow
 				? (JSON.parse(headRow.value) as AuditHeadState)
 				: { seq: 0, lastHash: '0'.repeat(64), count: 0 };
@@ -1127,7 +848,7 @@ export class CuePolicyReceiptLedger {
 				count: head.count + 1,
 			};
 
-			this.commitChanges(db, checkpoint, epoch, anchor, [
+			this.commitChanges(session, [
 				{ key: auditKey, kind: 'audit', value: eventJson },
 				{ key: CUE_POLICY_META_AUDIT_HEAD_KEY, kind: 'meta', value: canonicalJson(nextHead) },
 			]);
@@ -1146,7 +867,7 @@ export class CuePolicyReceiptLedger {
 		const cursor = options.cursor;
 		const upper = prefixUpperBound(prefix);
 
-		return this.use(({ db, checkpoint }) => {
+		return this.core.use(({ db, checkpoint }) => {
 			// Verify counts entry so whole-table truncation cannot masquerade as an empty prefix.
 			const counts = this.readCounts(db, checkpoint);
 			const actualNonSystemCount = (
@@ -1155,7 +876,7 @@ export class CuePolicyReceiptLedger {
 				}
 			).n;
 			if (actualNonSystemCount !== counts.total) {
-				this.failed = true;
+				this.core.markFailed();
 				throw new CuePolicyError(
 					'CUE_SAFETY_FLOOR_VIOLATION',
 					'Policy receipt entry count mismatch detected'
@@ -1186,14 +907,14 @@ export class CuePolicyReceiptLedger {
 				.prepare(
 					`SELECT key, kind, value, proof, bucket FROM entries ${whereSql} ${orderSql} LIMIT ?`
 				)
-				.all(...params) as EntryRow[];
+				.all(...params) as MerkleEntryRow[];
 
 			const hasMore = rows.length > limit;
 			const slice = hasMore ? rows.slice(0, limit) : rows;
 			const verifiedBuckets = new Set<number>();
 
 			const items = slice.map((row) => {
-				const verified = this.verifyKey(db, checkpoint, row.key, verifiedBuckets);
+				const verified = this.core.verifyKey(db, checkpoint, row.key, verifiedBuckets);
 				if (!verified || verified.value !== row.value) {
 					throw new CuePolicyError(
 						'CUE_SAFETY_FLOOR_VIOLATION',
@@ -1224,7 +945,7 @@ export class CuePolicyReceiptLedger {
 			`${targetPath}-shm`,
 			`${targetPath}-journal`,
 		]) {
-			assertPrivatePath(candidate, false);
+			assertPolicyPrivatePath(candidate, false);
 		}
 		const cueDb = new Database(targetPath, { fileMustExist: true, timeout: 5000 });
 		try {
@@ -1238,22 +959,22 @@ export class CuePolicyReceiptLedger {
 	}
 
 	verifyIntegrity(): CuePolicyIntegrityReport {
-		return this.use(({ db, checkpoint, epoch, anchorInfo }) => {
+		return this.core.use(({ db, checkpoint, epoch, context: anchorInfo }) => {
 			const counts = this.readCounts(db, checkpoint);
 			const allRows = db
 				.prepare('SELECT key, kind, value, proof, bucket FROM entries ORDER BY bucket ASC, key ASC')
-				.all() as EntryRow[];
+				.all() as MerkleEntryRow[];
 
 			const observed: CountsState = { total: 0, waiver: 0, audit: 0, meta: 0 };
-			const byBucket = new Map<number, EntryRow[]>();
+			const byBucket = new Map<number, MerkleEntryRow[]>();
 
 			for (const row of allRows) {
-				const expectedBucket = parseInt(this.route(row.key), 2);
+				const expectedBucket = this.core.bucketOf(row.key);
 				if (
 					row.bucket !== expectedBucket ||
-					this.digest(checkpoint, row.key, row.kind, row.value) !== row.proof
+					this.core.digest(checkpoint, row.key, row.kind, row.value) !== row.proof
 				) {
-					this.failed = true;
+					this.core.markFailed();
 					throw new CuePolicyError(
 						'CUE_SAFETY_FLOOR_VIOLATION',
 						'Policy receipt entry HMAC or bucket routing integrity failure'
@@ -1281,7 +1002,7 @@ export class CuePolicyReceiptLedger {
 				observed.audit !== counts.audit ||
 				observed.meta !== counts.meta
 			) {
-				this.failed = true;
+				this.core.markFailed();
 				throw new CuePolicyError(
 					'CUE_SAFETY_FLOOR_VIOLATION',
 					'Policy receipt entry count integrity failure'
@@ -1290,50 +1011,16 @@ export class CuePolicyReceiptLedger {
 
 			// Reconstruct the full 16-level sparse Merkle tree from all verified entries
 			// instead of trusting stored intermediate nodes in the `tree` table.
-			let level = new Map<number, string>();
-			for (const [bucket, bucketRows] of byBucket) {
-				if (bucketRows.length > this.limits.bucketEntries) {
-					this.failed = true;
-					throw new CuePolicyError(
-						'CUE_SAFETY_FLOOR_VIOLATION',
-						'Policy receipt index bucket capacity exceeded'
-					);
-				}
-				const leafHash = createHash('sha256')
-					.update(canonicalJson(['cue-policy-bucket-v1', bucketRows.map((r) => [r.key, r.proof])]))
-					.digest('hex');
-				if (leafHash !== this.empty[16]) {
-					level.set(bucket, leafHash);
-				}
-			}
-
-			for (let depth = 15; depth >= 0; depth--) {
-				const nextLevel = new Map<number, string>();
-				const parents = new Set<number>();
-				for (const idx of level.keys()) {
-					parents.add(idx >> 1);
-				}
-				for (const parent of parents) {
-					const left = level.get(parent << 1) ?? this.empty[depth + 1];
-					const right = level.get((parent << 1) | 1) ?? this.empty[depth + 1];
-					const hash = this.node(left, right);
-					if (hash !== this.empty[depth]) {
-						nextLevel.set(parent, hash);
-					}
-				}
-				level = nextLevel;
-			}
-
-			const reconstructedRoot = level.get(0) ?? this.empty[0];
+			const reconstructedRoot = this.core.reconstructRoot(byBucket);
 			if (reconstructedRoot !== checkpoint.root) {
-				this.failed = true;
+				this.core.markFailed();
 				throw new CuePolicyError(
 					'CUE_SAFETY_FLOOR_VIOLATION',
 					'Policy receipt full Merkle root reconstruction mismatch'
 				);
 			}
 
-			const headRow = this.verifyKey(db, checkpoint, CUE_POLICY_META_AUDIT_HEAD_KEY);
+			const headRow = this.core.verifyKey(db, checkpoint, CUE_POLICY_META_AUDIT_HEAD_KEY);
 			const head: AuditHeadState = headRow
 				? (JSON.parse(headRow.value) as AuditHeadState)
 				: { seq: 0, lastHash: '0'.repeat(64), count: 0 };

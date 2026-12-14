@@ -26,10 +26,6 @@ vi.mock('electron', () => ({
 	}),
 }));
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 let isMac = true;
 vi.mock('../../shared/platformDetection', () => ({
 	isMacOS: () => isMac,

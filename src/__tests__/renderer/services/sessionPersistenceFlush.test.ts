@@ -10,27 +10,27 @@ import type { Session } from '../../../renderer/types';
 describe('sessionPersistenceFlush', () => {
 	afterEach(() => registerSessionPersistenceFlush(null));
 
-	it('resolves at once when nothing is registered', async () => {
-		await expect(flushSessionPersistenceNow()).resolves.toBeUndefined();
+	it('resolves true at once when nothing is registered', async () => {
+		await expect(flushSessionPersistenceNow()).resolves.toBe(true);
 	});
 
-	it('hands the snapshot to the registered flush and waits for it', async () => {
-		let release!: () => void;
-		const flush = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+	it('hands the snapshot to the registered flush, waits for it, and forwards its result', async () => {
+		let release!: (saved: boolean) => void;
+		const flush = vi.fn(() => new Promise<boolean>((resolve) => (release = resolve)));
 		registerSessionPersistenceFlush(flush);
 		const sessions = [{ id: 'a' }] as Session[];
 
-		let done = false;
-		const pending = flushSessionPersistenceNow(sessions).then(() => {
-			done = true;
+		let result: boolean | undefined;
+		const pending = flushSessionPersistenceNow(sessions).then((saved) => {
+			result = saved;
 		});
 		await Promise.resolve();
 
 		expect(flush).toHaveBeenCalledWith(sessions);
-		expect(done).toBe(false);
-		release();
+		expect(result).toBeUndefined();
+		release(false);
 		await pending;
-		expect(done).toBe(true);
+		expect(result).toBe(false);
 	});
 
 	it('lands the batched output through the registered flush, and does nothing once it is gone (R29)', () => {

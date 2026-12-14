@@ -61,10 +61,6 @@ vi.mock('../../../main/maestro-run', () => ({
 	),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import {
 	buildMaestroSystemPromptForSession,
 	buildPluginSystemPromptSections,

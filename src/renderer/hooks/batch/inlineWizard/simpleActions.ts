@@ -37,6 +37,18 @@ export function useInlineWizardSimpleActions({
 		[getEffectiveTabId, setTabState]
 	);
 
+	const setCrewCompatible = useCallback(
+		(enabled: boolean, explicitTabId?: string) => {
+			const requestedTabId = typeof explicitTabId === 'string' ? explicitTabId : undefined;
+			const tabId = requestedTabId || getEffectiveTabId();
+			setTabState(tabId, (prev) => ({
+				...prev,
+				crewCompatible: enabled,
+			}));
+		},
+		[getEffectiveTabId, setTabState]
+	);
+
 	const setGeneratingDocs = useCallback(
 		(generating: boolean) => {
 			const tabId = getEffectiveTabId();
@@ -96,6 +108,7 @@ export function useInlineWizardSimpleActions({
 	return {
 		setConfidence,
 		setGoal,
+		setCrewCompatible,
 		setGeneratingDocs,
 		setGeneratedDocuments,
 		setExistingDocuments,

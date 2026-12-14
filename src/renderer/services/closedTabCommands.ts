@@ -19,6 +19,10 @@ import type {
 	ReopenedContentState,
 } from '../../shared/closedTabCommands';
 import { readBackgroundField } from '../../shared/focusPlacement';
+import {
+	matchesNativeSessionBinding,
+	type NativeSessionBinding,
+} from '../../shared/maestro-lib/agents/providerSwap';
 import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { getTabDisplayName } from '../utils/tabHelpers';
 import { reopenClosedTabWithTiling } from '../utils/panelLayout';
@@ -26,7 +30,12 @@ import { getParkedTabLabel } from '../utils/snoozeHelpers';
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { loadReopenedTabContent } from './reopenedTabContent';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
-import { hostedTargetOf, reopenHostedClosedTab, type HostedTarget } from './hostedTurns';
+import {
+	hostedTargetOf,
+	hostTabKey,
+	reopenHostedClosedTab,
+	type HostedTarget,
+} from './hostedTurns';
 import { readMirrorClosedTabs } from './peerMirror';
 
 /**
@@ -59,6 +68,9 @@ export function toClosedTabSummary(entry: ClosedTabEntry, index: number): Closed
 		...(entry.type === 'ai' && entry.tab.agentSessionId
 			? { agentSessionId: entry.tab.agentSessionId }
 			: {}),
+		...(entry.type === 'ai' && entry.tab.nativeSessionBinding?.state === 'bound'
+			? { nativeSessionBinding: entry.tab.nativeSessionBinding }
+			: {}),
 	};
 }
 
@@ -78,6 +90,8 @@ function resolveEntryIndex(
 		const ref = request.tabId;
 		const exact = history.findIndex((entry) => entry.tab.id === ref);
 		if (exact !== -1) return { ok: true, index: exact };
+		if (request.expectedNativeSessionBinding)
+			return { ok: false, error: `No closed tab with id ${ref}` };
 		const matches = history
 			.map((entry, index) => ({ entry, index }))
 			.filter(({ entry }) => entry.tab.id.startsWith(ref));
@@ -136,8 +150,14 @@ async function awaitContent(read: Promise<ReopenedContentState>): Promise<Reopen
 	}
 }
 
-/** Hosted agents with a reopen on the way to their host: a second press waits for the first. */
+/** Retained host tabs with a reopen in flight. Other tabs can reopen independently. */
 const pendingHostedReopens = new Set<string>();
+
+interface HostedClosedEntryOptions {
+	background?: boolean;
+	expectedNativeSessionBinding?: NativeSessionBinding;
+	onRefused?: (message: string) => void;
+}
 
 /**
  * Reopen a hosted agent's closed AI tab on its host, so its conversation continues there, as a
@@ -146,18 +166,28 @@ const pendingHostedReopens = new Set<string>();
  * the tab back. A host that cannot reopen it says so in a red toast and the entry stays.
  */
 export async function reopenHostedClosedEntry(
-	session: Pick<Session, 'id' | 'liftedTo'>,
+	session: Pick<Session, 'id' | 'liftedTo' | 'sessionSshRemoteConfig'>,
 	entry: ClosedTabEntry,
-	options: { background?: boolean } = {}
+	options: HostedClosedEntryOptions = {}
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
-	if (entry.type !== 'ai' || pendingHostedReopens.has(session.id)) return null;
-	pendingHostedReopens.add(session.id);
+	if (entry.type !== 'ai') return null;
+	const host = hostedTargetOf(session);
+	if (!host) return null;
+	const key = hostTabKey(host, entry.tab.id);
+	if (pendingHostedReopens.has(key)) return null;
+	pendingHostedReopens.add(key);
 	try {
 		// Back in its old slot, as a local reopen restores it (`restoreClosedAiTab()`).
 		const reopened = await reopenHostedClosedTab(
 			session,
-			{ tabId: entry.tab.id },
-			{ slot: entry.unifiedIndex, ...(options.background ? { background: true } : {}) }
+			{
+				tabId: entry.tab.id,
+				...(options.expectedNativeSessionBinding
+					? { expectedNativeSessionBinding: options.expectedNativeSessionBinding }
+					: {}),
+			},
+			{ slot: entry.unifiedIndex, ...(options.background ? { background: true } : {}) },
+			options.onRefused
 		);
 		if (reopened) {
 			// The draft and staged images were this machine's, as a local tab's are: they come back
@@ -183,7 +213,7 @@ export async function reopenHostedClosedEntry(
 		}
 		return reopened;
 	} finally {
-		pendingHostedReopens.delete(session.id);
+		pendingHostedReopens.delete(key);
 	}
 }
 
@@ -227,8 +257,8 @@ async function reopenNewestOnHost(
 	host: HostedTarget,
 	options: { background?: boolean; tabId?: string }
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
-	const stack = await readMirrorClosedTabs(host.peerId, host.agentId);
-	const entry = stack.find(
+	const stack = await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId);
+	const entry = stack?.find(
 		(candidate) =>
 			candidate.type === 'ai' &&
 			(!options.tabId ||
@@ -263,7 +293,12 @@ export async function runRemoteClosedTabCommand(
 	const history = session.unifiedClosedTabHistory ?? [];
 	const picked = resolveEntryIndex(history, request);
 	// A hosted agent's tab closed on its host (or from another machine) is only in the host's stack.
-	if (!picked.ok && hostedTargetOf(session) && request.index === undefined) {
+	if (
+		!picked.ok &&
+		!request.expectedNativeSessionBinding &&
+		hostedTargetOf(session) &&
+		request.index === undefined
+	) {
 		const hosted = await reopenNewestHostClosedTab(session, {
 			background: readBackgroundField(request),
 			...(request.tabId ? { tabId: request.tabId } : {}),
@@ -281,12 +316,30 @@ export async function runRemoteClosedTabCommand(
 	}
 	if (!picked.ok) return { success: false, error: picked.error };
 	const entry = history[picked.index];
+	const expected = request.expectedNativeSessionBinding;
+	if (
+		expected &&
+		(expected.state !== 'bound' ||
+			!request.tabId ||
+			session.toolType !== expected.provider ||
+			entry.type !== 'ai' ||
+			entry.tab.agentSessionId !== expected.nativeSessionId ||
+			!matchesNativeSessionBinding(entry.tab.nativeSessionBinding, expected))
+	) {
+		return {
+			success: false,
+			error: 'The retained conversation no longer matches its History entry.',
+		};
+	}
 	const summary = toClosedTabSummary(entry, picked.index);
 	const background = readBackgroundField(request);
 
 	// A hosted agent's AI tab reopens on its host, where its conversation runs.
 	if (entry.type === 'ai' && hostedTargetOf(session)) {
-		const hosted = await reopenHostedClosedEntry(session, entry, { background });
+		const hosted = await reopenHostedClosedEntry(session, entry, {
+			background,
+			expectedNativeSessionBinding: expected,
+		});
 		if (!hosted) return { success: false, error: `The host did not reopen ${entry.tab.id}` };
 		if (!background) deps.selectAgent?.(sessionId);
 		return {

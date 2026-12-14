@@ -1,23 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Download, FlaskConical } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { Download, FlaskConical, RefreshCw } from 'lucide-react';
 import { formatCalendarDay } from '../../../../../../shared/formatters';
 import { harnessRulesInactiveText } from '../../../../../../shared/harness-rules/status';
 import type { HarnessRulesStatus } from '../../../../../../shared/harness-rules/status';
 import { toLocalYmd } from '../../../../../../shared/localDay';
-import { ToggleSwitch } from '../../../../ui/ToggleSwitch';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { ToggleSettingRow } from '../../DisplayTab/components/ToggleSettingRow';
-
-interface UpdatesSectionProps {
-	theme: Theme;
-	checkForUpdatesOnStartup: boolean;
-	setCheckForUpdatesOnStartup: (enabled: boolean) => void;
-	enableBetaUpdates: boolean;
-	setEnableBetaUpdates: (enabled: boolean) => void;
-	harnessRuleUpdates: boolean;
-	setHarnessRuleUpdates: (enabled: boolean) => void;
-}
+import { NumberSettingRow, SectionCard, ToggleSettingRow } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
 /** The one line under the Claude dialog fixes toggle: what is in force right now. */
 export function harnessRulesStatusLine(status: HarnessRulesStatus): string {
@@ -49,8 +39,6 @@ function useHarnessRulesStatusLine(enabled: boolean): string | null {
 				if (!cancelled) setLine(harnessRulesStatusLine(status));
 			})
 			.catch(() => {
-				// Expected when the host cannot answer (an older host over the web
-				// bridge, the service not started yet): show no status line.
 				if (!cancelled) setLine(null);
 			});
 		return () => {
@@ -60,88 +48,88 @@ function useHarnessRulesStatusLine(enabled: boolean): string | null {
 	return line;
 }
 
-export function UpdatesSection({
-	theme,
-	checkForUpdatesOnStartup,
-	setCheckForUpdatesOnStartup,
-	enableBetaUpdates,
-	setEnableBetaUpdates,
-	harnessRuleUpdates,
-	setHarnessRuleUpdates,
-}: UpdatesSectionProps) {
+export function UpdatesSection({ theme }: SettingsSectionProps) {
+	const {
+		checkForUpdatesOnStartup,
+		setCheckForUpdatesOnStartup,
+		autoInstallUpdates,
+		setAutoInstallUpdates,
+		autoInstallUpdatesMaxWaitHours,
+		setAutoInstallUpdatesMaxWaitHours,
+		enableBetaUpdates,
+		setEnableBetaUpdates,
+		harnessRuleUpdates,
+		setHarnessRuleUpdates,
+	} = useSettingsValues();
 	const harnessStatusLine = useHarnessRulesStatusLine(harnessRuleUpdates);
+
 	return (
 		<div>
 			<SettingsSectionHeading icon={Download}>Updates</SettingsSectionHeading>
-			<div
-				className="p-3 rounded border space-y-3"
-				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
-			>
-				<div
+			<SectionCard theme={theme}>
+				<ToggleSettingRow
 					data-setting-id="general-updates"
-					className="flex items-center justify-between cursor-pointer"
-					onClick={() => setCheckForUpdatesOnStartup(!checkForUpdatesOnStartup)}
-					role="button"
-					tabIndex={0}
-					onKeyDown={(e) => {
-						if (e.key === 'Enter' || e.key === ' ') {
-							e.preventDefault();
-							setCheckForUpdatesOnStartup(!checkForUpdatesOnStartup);
-						}
-					}}
-				>
-					<div className="flex-1 pr-3">
-						<div className="font-medium" style={{ color: theme.colors.textMain }}>
-							Check for updates automatically
-						</div>
-						<div className="text-xs opacity-70 mt-0.5">
-							Check for new Maestro versions on startup and once per day while the app is running.
-							Also sends an anonymous check-in (a random install ID, app version, OS, and theme) so
-							we can count active installs. Turning this off disables both.
-						</div>
-					</div>
-					<ToggleSwitch
-						checked={checkForUpdatesOnStartup}
-						onChange={setCheckForUpdatesOnStartup}
-						theme={theme}
-						ariaLabel="Check for updates automatically"
-					/>
-				</div>
+					theme={theme}
+					title="Check for updates automatically"
+					titleClassName="font-medium"
+					description="Check for new Maestro versions on startup and once per day while the app is running. Also sends an anonymous check-in (a random install ID, app version, OS, and theme) so we can count active installs. Turning this off disables both."
+					checked={checkForUpdatesOnStartup}
+					onChange={setCheckForUpdatesOnStartup}
+					ariaLabel="Check for updates automatically"
+					clickableRow
+				/>
 
-				<div
+				{checkForUpdatesOnStartup && (
+					<div
+						data-setting-id="general-auto-install-updates"
+						className="pt-3 border-t space-y-3"
+						style={{ borderColor: theme.colors.border }}
+					>
+						<ToggleSettingRow
+							theme={theme}
+							title={
+								<span className="flex items-center gap-2">
+									<RefreshCw className="w-4 h-4" />
+									Install updates automatically
+								</span>
+							}
+							titleClassName="font-medium"
+							description="Download a new version and restart into it on its own, once no work would be lost. Agents finish their turns first. An Auto Run that will finish within the wait below finishes first; a longer one is saved and resumes after the restart with its elapsed time and stats intact."
+							checked={autoInstallUpdates}
+							onChange={setAutoInstallUpdates}
+							ariaLabel="Install updates automatically"
+							clickableRow
+						/>
+						{autoInstallUpdates && (
+							<NumberSettingRow
+								theme={theme}
+								id="auto-install-updates-max-wait"
+								label="Wait for Auto Runs that finish within (hours)"
+								min={0}
+								value={autoInstallUpdatesMaxWaitHours}
+								onChange={setAutoInstallUpdatesMaxWaitHours}
+							/>
+						)}
+					</div>
+				)}
+
+				<ToggleSettingRow
 					data-setting-id="general-beta-updates"
-					className="flex items-center justify-between cursor-pointer pt-3 border-t"
-					style={{ borderColor: theme.colors.border }}
-					onClick={() => setEnableBetaUpdates(!enableBetaUpdates)}
-					role="button"
-					tabIndex={0}
-					onKeyDown={(e) => {
-						if (e.key === 'Enter' || e.key === ' ') {
-							e.preventDefault();
-							setEnableBetaUpdates(!enableBetaUpdates);
-						}
-					}}
-				>
-					<div className="flex-1 pr-3">
-						<div
-							className="font-medium flex items-center gap-2"
-							style={{ color: theme.colors.textMain }}
-						>
+					theme={theme}
+					title={
+						<span className="flex items-center gap-2">
 							<FlaskConical className="w-4 h-4" />
 							Include beta and release candidate updates
-						</div>
-						<div className="text-xs opacity-70 mt-0.5">
-							Opt-in to receive pre-release versions (e.g., v0.11.1-rc, v0.12.0-beta). These may
-							contain experimental features and bugs.
-						</div>
-					</div>
-					<ToggleSwitch
-						checked={enableBetaUpdates}
-						onChange={setEnableBetaUpdates}
-						theme={theme}
-						ariaLabel="Include beta and release candidate updates"
-					/>
-				</div>
+						</span>
+					}
+					titleClassName="font-medium"
+					description="Opt-in to receive pre-release versions (e.g., v0.11.1-rc, v0.12.0-beta). These may contain experimental features and bugs."
+					checked={enableBetaUpdates}
+					onChange={setEnableBetaUpdates}
+					ariaLabel="Include beta and release candidate updates"
+					borderTop
+					clickableRow
+				/>
 
 				<div data-setting-id="general-harness-rule-updates">
 					<ToggleSettingRow
@@ -156,7 +144,7 @@ export function UpdatesSection({
 					/>
 					{harnessStatusLine && <p className="text-xs-plus opacity-55 mt-1">{harnessStatusLine}</p>}
 				</div>
-			</div>
+			</SectionCard>
 		</div>
 	);
 }

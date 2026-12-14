@@ -12,11 +12,18 @@
  */
 
 import { useEffect, useRef, useCallback, useState } from 'react';
+import { Users } from 'lucide-react';
 import type { Theme } from '../../types';
-import { WizardMessageBubble, type WizardMessageBubbleMessage } from './WizardMessageBubble';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { getNextFillerPhrase } from '../Wizard/services/fillerPhrases';
 import { TypingIndicator } from '../Wizard/shared/TypingIndicator';
-import { formatAgentName, getToolDetail } from '../Wizard/shared/wizardHelpers';
+import { ThinkingDisplay } from '../Wizard/shared/ThinkingDisplay';
+import { StreamingResponseBubble } from '../Wizard/shared/StreamingResponseBubble';
+import {
+	WizardMessageBubble,
+	type WizardMessageBubbleMessage,
+} from '../Wizard/shared/WizardMessageBubble';
+import { ReadyToProceedPanel } from '../Wizard/shared/ReadyToProceedPanel';
 
 /**
  * Ready confidence threshold for "Let's Go" button (matches READY_CONFIDENCE_THRESHOLD)
@@ -61,166 +68,16 @@ export interface WizardConversationViewProps {
 	toolExecutions?: Array<{ toolName: string; state?: unknown; timestamp: number }>;
 	/** Whether document generation has started (to hide Let's Go button once generation begins) */
 	hasStartedGenerating?: boolean;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled */
+	crewCompatible?: boolean;
+	/** Callback to toggle Crew-compatible Auto Run Playbook mode */
+	onToggleCrewCompatible?: () => void;
 	/** Callback to open the lightbox for an image */
 	setLightboxImage?: (
 		image: string | null,
 		contextImages?: string[],
 		source?: 'staged' | 'history'
 	) => void;
-}
-
-/**
- * ToolExecutionEntry - Individual tool execution item in thinking display
- */
-function ToolExecutionEntry({
-	tool,
-	theme,
-}: {
-	tool: { toolName: string; state?: unknown; timestamp: number };
-	theme: Theme;
-}): JSX.Element {
-	const state = tool.state as { status?: string; input?: unknown } | undefined;
-	const status = state?.status || 'running';
-	const toolDetail = getToolDetail(state?.input);
-
-	return (
-		<div
-			className="flex items-start gap-2 py-1 text-xs font-mono"
-			style={{ color: theme.colors.textDim }}
-		>
-			<span
-				className="px-1.5 py-0.5 rounded text-2xs shrink-0"
-				style={{
-					backgroundColor:
-						status === 'complete' ? `${theme.colors.success}30` : `${theme.colors.accent}30`,
-					color: status === 'complete' ? theme.colors.success : theme.colors.accent,
-				}}
-			>
-				{tool.toolName}
-			</span>
-			{status === 'complete' ? (
-				<span className="shrink-0 pt-0.5" style={{ color: theme.colors.success }}>
-					✓
-				</span>
-			) : (
-				<span className="animate-pulse shrink-0 pt-0.5" style={{ color: theme.colors.warning }}>
-					●
-				</span>
-			)}
-			{toolDetail && (
-				<span
-					className="opacity-70 break-all whitespace-pre-wrap"
-					style={{ color: theme.colors.textMain }}
-				>
-					{toolDetail}
-				</span>
-			)}
-		</div>
-	);
-}
-
-/**
- * ThinkingDisplay - Shows AI thinking content when showThinking is enabled.
- * Displays raw thinking content and tool executions similar to the normal AI terminal.
- */
-function ThinkingDisplay({
-	theme,
-	agentName,
-	thinkingContent,
-	toolExecutions = [],
-}: {
-	theme: Theme;
-	agentName: string;
-	thinkingContent: string;
-	toolExecutions?: Array<{ toolName: string; state?: unknown; timestamp: number }>;
-}): JSX.Element {
-	return (
-		<div className="flex justify-start mb-4" data-testid="wizard-thinking-display">
-			<div
-				className="max-w-[80%] rounded-lg rounded-bl-none px-4 py-3 border-l-2"
-				style={{
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.accent,
-				}}
-			>
-				<div className="flex items-center gap-2 mb-2">
-					<span className="text-xs font-medium" style={{ color: theme.colors.accent }}>
-						{formatAgentName(agentName)}
-					</span>
-					<span
-						className="text-2xs px-1.5 py-0.5 rounded"
-						style={{
-							backgroundColor: `${theme.colors.accent}30`,
-							color: theme.colors.accent,
-						}}
-					>
-						thinking
-					</span>
-				</div>
-
-				{/* Tool executions - show what agent is doing */}
-				{toolExecutions.length > 0 && (
-					<div className="mb-2 border-b pb-2" style={{ borderColor: `${theme.colors.border}60` }}>
-						{toolExecutions.map((tool, idx) => (
-							<ToolExecutionEntry
-								key={`${tool.toolName}-${tool.timestamp}-${idx}`}
-								tool={tool}
-								theme={theme}
-							/>
-						))}
-					</div>
-				)}
-
-				{/* Thinking content or fallback */}
-				<div
-					className="text-sm whitespace-pre-wrap font-mono"
-					style={{ color: theme.colors.textDim, opacity: 0.85 }}
-					data-testid="thinking-display-content"
-				>
-					{thinkingContent || (toolExecutions.length === 0 ? 'Reasoning...' : '')}
-					<span className="animate-pulse ml-1" data-testid="thinking-cursor">
-						▊
-					</span>
-				</div>
-			</div>
-		</div>
-	);
-}
-
-/**
- * StreamingResponse - Shows streaming text from the AI as it arrives
- */
-function StreamingResponse({
-	theme,
-	agentName,
-	streamingText,
-}: {
-	theme: Theme;
-	agentName: string;
-	streamingText: string;
-}): JSX.Element {
-	return (
-		<div className="flex justify-start mb-4" data-testid="wizard-streaming-response">
-			<div
-				className="max-w-[80%] rounded-lg rounded-bl-none px-4 py-3"
-				style={{ backgroundColor: theme.colors.bgActivity }}
-			>
-				<div className="text-xs font-medium mb-2" style={{ color: theme.colors.accent }}>
-					{formatAgentName(agentName)}
-				</div>
-				<div
-					className="text-sm whitespace-pre-wrap"
-					style={{ color: theme.colors.textMain }}
-					data-testid="streaming-response-text"
-				>
-					{streamingText}
-					<span className="animate-pulse" data-testid="streaming-cursor">
-						▊
-					</span>
-				</div>
-			</div>
-		</div>
-	);
 }
 
 /**
@@ -418,8 +275,10 @@ export function WizardConversationView({
 	thinkingContent = '',
 	toolExecutions = [],
 	hasStartedGenerating = false,
+	crewCompatible = false,
 	setLightboxImage,
 }: WizardConversationViewProps): JSX.Element {
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const messagesEndRef = useRef<HTMLDivElement>(null);
 	const [fillerPhrase, setFillerPhrase] = useState(() => getNextFillerPhrase());
@@ -613,7 +472,11 @@ export function WizardConversationView({
 			{isLoading &&
 				!error &&
 				(streamingText ? (
-					<StreamingResponse theme={theme} agentName={agentName} streamingText={streamingText} />
+					<StreamingResponseBubble
+						theme={theme}
+						agentName={agentName}
+						streamingText={streamingText}
+					/>
 				) : showThinking && (thinkingContent || toolExecutions.length > 0) ? (
 					// When showThinking is enabled and we have thinking content or tool executions, show it
 					<ThinkingDisplay
@@ -651,33 +514,27 @@ export function WizardConversationView({
 				!isLoading &&
 				!hasStartedGenerating &&
 				onLetsGo && (
-					<div
-						className="mx-auto max-w-md mb-4 p-4 rounded-lg text-center"
-						style={{
-							backgroundColor: `${theme.colors.success}15`,
-							border: `1px solid ${theme.colors.success}40`,
-						}}
-						data-testid="wizard-lets-go-container"
-					>
-						<p className="text-sm font-medium mb-3" style={{ color: theme.colors.success }}>
-							I think I have a good understanding of your project. Ready to create your Playbook?
-						</p>
-						<button
-							onClick={onLetsGo}
-							className="px-6 py-2.5 rounded-lg text-sm font-bold transition-all hover:scale-105"
-							style={{
-								backgroundColor: theme.colors.success,
-								color: theme.colors.bgMain,
-								boxShadow: `0 4px 12px ${theme.colors.success}40`,
-							}}
-							data-testid="wizard-lets-go-button"
-						>
-							Let's create your Playbook! 🚀
-						</button>
-						<p className="text-xs mt-3" style={{ color: theme.colors.textDim }}>
-							Or continue chatting below to add more details
-						</p>
-					</div>
+					<ReadyToProceedPanel
+						theme={theme}
+						onLetsGo={onLetsGo}
+						buttonLabel="Let's create your Playbook! 🚀"
+						badge={
+							crewEnabled && crewCompatible ? (
+								<div
+									className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full mb-3"
+									style={{
+										backgroundColor: `${theme.colors.accent}20`,
+										color: theme.colors.accent,
+										border: `1px solid ${theme.colors.accent}40`,
+									}}
+									data-testid="inline-wizard-crew-playbook-status"
+								>
+									<Users className="w-3.5 h-3.5" />
+									<span>Crew-compatible Auto Run Playbook</span>
+								</div>
+							) : undefined
+						}
+					/>
 				)}
 
 			{/* Scroll anchor */}

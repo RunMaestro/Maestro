@@ -6,7 +6,8 @@
  * the agent lookup is mocked.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -64,24 +65,16 @@ const review = {
 
 describe('cue model', () => {
 	let projectRoot = '';
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
 
 	/** The single JSON object the command printed. */
 	function jsonOutput(): Record<string, unknown> {
-		return JSON.parse(consoleSpy.mock.calls[consoleSpy.mock.calls.length - 1][0] as string);
+		return JSON.parse(
+			spies.consoleSpy.mock.calls[spies.consoleSpy.mock.calls.length - 1][0] as string
+		);
 	}
 
-	beforeEach(() => {
-		vi.clearAllMocks();
+	const spies = useCliProcessSpies({}, () => {
 		projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-model-'));
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		// The real exit never returns; throwing reproduces that for the code under test.
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-			throw new Error(`process.exit(${code})`);
-		}) as never);
 		mockReadSessions.mockReturnValue([session({ projectRoot })]);
 	});
 
@@ -156,7 +149,7 @@ describe('cue model', () => {
 
 		await cueModel('review', { tier: 'high' });
 
-		const lines = consoleSpy.mock.calls.map((call) => call[0] as string);
+		const lines = spies.consoleSpy.mock.calls.map((call) => call[0] as string);
 		expect(lines[0]).toBe("Set 'review' on agent Alpha: tier high");
 		expect(lines[1]).toMatch(/runs as: model opus, effort provider default/);
 	});
@@ -178,7 +171,7 @@ describe('cue model', () => {
 		expect(jsonOutput()).toMatchObject({ ok: false, code: 'CLEAR_AND_SET_MODEL' });
 
 		expect(readSub(projectRoot, 'review')).toEqual(review);
-		expect(processExitSpy).toHaveBeenCalledTimes(3);
+		expect(spies.processExitSpy).toHaveBeenCalledTimes(3);
 	});
 
 	it('refuses a command subscription', async () => {
@@ -226,7 +219,7 @@ describe('cue model', () => {
 			await cueModel('review', { tier: 'high', agent: 'Bravo', json: true });
 			expect(readSub(otherRoot, 'review')).toMatchObject({ tier: 'high' });
 			expect(readSub(projectRoot, 'review')).not.toHaveProperty('tier');
-			expect(consoleErrorSpy).not.toHaveBeenCalled();
+			expect(spies.consoleErrorSpy).not.toHaveBeenCalled();
 		} finally {
 			fs.rmSync(otherRoot, { recursive: true, force: true });
 		}

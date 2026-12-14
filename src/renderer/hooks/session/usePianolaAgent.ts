@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
-import type { AITab, EncoreFeatureFlags, Session } from '../../types';
+import type { EncoreFeatureFlags, Session } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import { generateId } from '../../utils/ids';
 import { getHomeDirAsync } from '../../utils/homeDir';
-import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
+import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { captureException } from '../../utils/sentry';
 import { logger } from '../../utils/logger';
 
@@ -87,73 +87,23 @@ export function usePianolaAgent(encoreFeatures: EncoreFeatureFlags): void {
 					if (prev.some((s) => s.isPianola)) return prev;
 
 					const currentDefaults = useSettingsStore.getState();
-					const newId = generateId();
-					const initialTabId = generateId();
-					const initialTab: AITab = {
-						id: initialTabId,
-						agentSessionId: null,
-						name: null,
-						starred: false,
-						logs: [],
-						inputValue: '',
-						stagedImages: [],
-						createdAt: Date.now(),
-						state: 'idle',
-						saveToHistory: currentDefaults.defaultSaveToHistory,
-						showThinking: currentDefaults.defaultShowThinking,
-					};
+					const baseRecord = buildNewAgentRecord(
+						{
+							id: generateId(),
+							name: 'Pianola',
+							toolType: 'claude-code',
+							cwd: workingDir,
+							saveToHistory: currentDefaults.defaultSaveToHistory,
+							showThinking: currentDefaults.defaultShowThinking,
+						},
+						{ generateId }
+					);
 
 					const pianolaSession: Session = {
-						id: newId,
-						name: 'Pianola',
+						...baseRecord,
 						toolType: 'claude-code',
-						state: 'idle',
-						cwd: workingDir,
-						fullPath: workingDir,
-						projectRoot: workingDir,
-						createdAt: Date.now(),
 						isGitRepo: false,
-						aiLogs: [],
-						shellLogs: [
-							{
-								id: generateId(),
-								timestamp: Date.now(),
-								source: 'system',
-								text: 'Shell Session Ready.',
-							},
-						],
-						workLog: [],
-						contextUsage: 0,
-						inputMode: 'ai',
-						aiPid: 0,
-						terminalPid: 0,
-						port: 3000 + Math.floor(Math.random() * 100),
-						isLive: false,
-						changedFiles: [],
-						fileTree: [],
-						fileExplorerExpanded: [],
-						fileExplorerScrollPos: 0,
-						fileTreeAutoRefreshInterval: 180,
-						shellCwd: workingDir,
-						aiCommandHistory: [],
-						shellCommandHistory: [],
-						executionQueue: [],
-						activeTimeMs: 0,
-						aiTabs: [initialTab],
-						activeTabId: initialTabId,
-						closedTabHistory: [],
-						filePreviewTabs: [],
-						activeFileTabId: null,
-						browserTabs: [],
-						activeBrowserTabId: null,
-						terminalTabs: [],
-						activeTerminalTabId: null,
-						unifiedTabOrder: [{ type: 'ai' as const, id: initialTabId }],
-						unifiedClosedTabHistory: [],
-						tabGroups: [],
-						activeGroupId: null,
-						autoRunFolderPath: `${workingDir}/${PLAYBOOKS_DIR}`,
-						claudeInteractive: { mode: 'api', modeReason: 'auto' },
+						claudeInteractive: newAgentClaudeInteractive('claude-code'),
 						isPianola: true,
 					};
 

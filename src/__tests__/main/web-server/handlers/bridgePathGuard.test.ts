@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -117,6 +117,72 @@ describe('findProtectedPathArg', () => {
 		expect(
 			findProtectedPathArg('fs:readFile', [path.join(userData, 'computer-history-old', 'x')], ctx)
 		).toBeNull();
+	});
+
+	it('skips non-path prose/UUIDs on non-fs channels while still catching protected paths and symlinks', () => {
+		const link = path.join(userData, 'alias-link');
+		fs.symlinkSync(store(), link, process.platform === 'win32' ? 'junction' : 'dir');
+		expect(
+			findProtectedPathArg(
+				'sessions:setMany',
+				[
+					{
+						id: '550e8400-e29b-41d4-a716-446655440000',
+						name: 'Just a regular chat title without path separators',
+						status: 'idle',
+					},
+				],
+				ctx
+			)
+		).toBeNull();
+		expect(
+			findProtectedPathArg('sessions:setMany', [{ cwd: path.join(link, 'index.jsonl') }], ctx)
+		).not.toBeNull();
+		expect(
+			findProtectedPathArg(
+				'sessions:setMany',
+				[{ cwd: path.join(userData, 'cli-server.json') }],
+				ctx
+			)
+		).not.toBeNull();
+	});
+
+	it('keeps realpath syscalls bounded per invocation and sees symlink swaps immediately with zero cross-call cache', () => {
+		const sessionsPayload = Array.from({ length: 100 }, (_, i) => ({
+			id: `550e8400-e29b-41d4-a716-44665544${String(i).padStart(4, '0')}`,
+			name: `Agent session ${i}`,
+			state: 'idle',
+			inputMode: 'ai',
+			timestamp: '2026-12-13T18:16:01.000Z',
+		}));
+
+		const realpathSpy = vi.spyOn(fs.realpathSync, 'native');
+		try {
+			expect(findProtectedPathArg('sessions:setMany', [sessionsPayload], ctx)).toBeNull();
+			// Only the live per-call protected roots/files + cwd are resolved (~6-8 syscalls),
+			// NOT O(strings) syscalls across the 100-session payload.
+			expect(realpathSpy.mock.calls.length).toBeGreaterThan(0);
+			expect(realpathSpy.mock.calls.length).toBeLessThanOrEqual(12);
+		} finally {
+			realpathSpy.mockRestore();
+		}
+
+		// Retargeting a symlink from a safe dir to the protected store must be caught immediately
+		// on the very next call (zero cross-call stale-cache window).
+		const safeDir = path.join(userData, 'safe-dir');
+		fs.mkdirSync(safeDir);
+		const swapLink = path.join(userData, 'swap-link');
+		const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+		fs.symlinkSync(safeDir, swapLink, linkType);
+		expect(
+			findProtectedPathArg('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).toBeNull();
+
+		fs.rmSync(swapLink, { recursive: true, force: true });
+		fs.symlinkSync(store(), swapLink, linkType);
+		expect(
+			findProtectedPathArg('fs:readFile', [path.join(swapLink, 'index.jsonl')], ctx)
+		).not.toBeNull();
 	});
 });
 

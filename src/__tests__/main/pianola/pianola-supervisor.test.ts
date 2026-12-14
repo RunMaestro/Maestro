@@ -30,13 +30,9 @@ vi.mock('../../../main/pianola/pianola-store-main', () => ({
 vi.mock('../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/fake/maestro-cli.js',
 }));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('fs', () => ({
 	existsSync: vi.fn(() => true),
 	watch: vi.fn(() => ({ on: vi.fn(), close: vi.fn() })),
-}));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 // Force the POSIX kill path so killProcess uses child.kill (our spy) instead of
 // shelling out to taskkill against a fake pid on Windows.

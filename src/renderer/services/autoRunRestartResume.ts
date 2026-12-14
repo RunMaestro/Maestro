@@ -133,8 +133,9 @@ export function buildRestartEntries(
 			config: launch.config,
 			resumeFrom: { documentIndex, loopIteration, ...(workingCopyPath && { workingCopyPath }) },
 			...(state.goalMode && {
-				// `goalIteration` is the 1-based iteration in flight, which did not finish.
-				goalIterationsCompleted: Math.max(0, (state.goalIteration ?? 1) - 1),
+				// The runner sets `goalIteration` only after a loop finishes, so it
+				// already counts finished loops (0 while the first loop runs).
+				goalIterationsCompleted: Math.max(0, state.goalIteration ?? 0),
 			}),
 			elapsedMs,
 			...(launch.statsAutoRunId && { statsAutoRunId: launch.statsAutoRunId }),

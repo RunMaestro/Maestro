@@ -1,13 +1,14 @@
 import { useCallback } from 'react';
 import type { MutableRefObject } from 'react';
-import type { BatchRunState, HistoryEntry } from '../../../types';
+import type { BatchRunState } from '../../../types';
 import { formatElapsedTime } from '../../../../shared/formatters';
 import { logger } from '../../../utils/logger';
+import { generateId } from '../../../utils/ids';
 import { isMirroredBatchRun } from '../../../stores/batchStore';
 import type { BatchAction } from '../batchReducer';
 import { claimFlushState, type AutoRunFlushStateRefs } from './batchFlushState';
 import type { ErrorResolutionEntry } from './useBatchControlActions';
-import type { BatchCompleteInfo } from '../useBatchProcessor';
+import type { BatchCompleteInfo, NewAutoRunHistoryEntry } from '../useBatchProcessor';
 import { aggregateAutoRunHistoryTotals, mergeFinalSummaryTotals } from './batchFinalSummary';
 import { abortAutoRunTurns } from './autoRunTurnAbort';
 
@@ -25,7 +26,7 @@ export interface UseBatchKillActionDeps {
 	errorResolutionRefs: MutableRefObject<Record<string, ErrorResolutionEntry>>;
 	stopRequestedRefs: MutableRefObject<Record<string, boolean>>;
 	isMountedRef: MutableRefObject<boolean>;
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 }
 
@@ -132,8 +133,11 @@ export function useBatchKillAction({
 						);
 					}
 				}
+				const autoRunProgramme = flushState.getProgramme?.();
+				const programmeEntryId = autoRunProgramme ? generateId() : undefined;
 				try {
 					await onAddHistoryEntry({
+						...(programmeEntryId ? { id: programmeEntryId, autoRunProgramme } : {}),
 						type: 'AUTO',
 						timestamp: Date.now(),
 						summary: `Auto Run killed: ${finalTotals.totalCompletedTasks} task${finalTotals.totalCompletedTasks !== 1 ? 's' : ''} in ${formatElapsedTime(finalTotals.totalElapsedMs)}`,
@@ -194,6 +198,7 @@ export function useBatchKillAction({
 							totalTasks: Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks),
 							wasStopped: true,
 							elapsedTimeMs: finalTotals.totalElapsedMs,
+							carriedElapsedMs: flushState.carriedElapsedMs,
 							inputTokens: finalTotals.totalInputTokens,
 							outputTokens: finalTotals.totalOutputTokens,
 							totalCostUsd: finalTotals.totalCost,
@@ -202,6 +207,7 @@ export function useBatchKillAction({
 							// handler counts a missing kind as spec-driven.
 							kind: flushState.kind,
 							result: `Auto Run stopped: completed ${finalTotals.totalCompletedTasks} of ${Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks)} tasks across ${flushState.getDocumentsProcessed()} document(s).`,
+							...(programmeEntryId ? { programmeEntryId } : {}),
 						});
 					} catch (completeError) {
 						logger.error(

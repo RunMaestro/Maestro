@@ -11,7 +11,7 @@
  * one place the Overview states the peak hour; the tooltip carries exact counts.
  */
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useMemo } from 'react';
 import type { Theme } from '../../types';
 import type { StatsAggregation } from '../../hooks/stats/useStats';
 import {
@@ -22,6 +22,8 @@ import {
 import { parseLocalYmd } from '../../../shared/localDay';
 import { COLORBLIND_LINE_COLORS } from '../../constants/colorblindPalettes';
 import { ChartTooltip } from '../widgets';
+import { ChartCard } from './primitives';
+import { useBarChartFocus } from './useBarChartFocus';
 
 type RadialMode = 'hours' | 'weekday';
 
@@ -81,9 +83,6 @@ export const RadialActivityChart = memo(function RadialActivityChart({
 	theme,
 	colorBlindMode = false,
 }: RadialActivityChartProps) {
-	const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-	const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
-
 	const accent = colorBlindMode ? COLORBLIND_LINE_COLORS.primary : theme.colors.accent;
 
 	const slices = useMemo<SliceDatum[]>(() => {
@@ -176,138 +175,121 @@ export const RadialActivityChart = memo(function RadialActivityChart({
 	const heroValue = peak ? peak.label : '-';
 	const heroSuffix = mode === 'hours' ? 'peak hour' : 'peak day';
 
-	const hovered = hoveredIndex != null ? slices[hoveredIndex] : null;
-
-	const handleMouseEnter = (index: number, e: React.MouseEvent<SVGPathElement>) => {
-		setHoveredIndex(index);
-		setTooltipPos({ x: e.clientX, y: e.clientY });
-	};
-	const handleMouseMove = (e: React.MouseEvent<SVGPathElement>) => {
-		setTooltipPos({ x: e.clientX, y: e.clientY });
-	};
-	const handleMouseLeave = () => {
-		setHoveredIndex(null);
-		setTooltipPos(null);
-	};
+	const {
+		activeIndex: hoveredIndex,
+		anchor: tooltipPos,
+		barProps,
+	} = useBarChartFocus(slices.length);
+	const hovered = hoveredIndex !== null ? slices[hoveredIndex] : null;
 
 	return (
-		<div
-			className="p-4 rounded-lg"
-			style={{ backgroundColor: theme.colors.bgMain }}
+		<ChartCard
+			theme={theme}
+			title={mode === 'hours' ? 'Activity by Hour (Local Time)' : 'Activity by Day of Week'}
+			headingClassName="text-xs font-medium uppercase tracking-wide"
+			headingStyle={{ color: theme.colors.textDim, animation: 'card-enter 0.4s ease both' }}
+			headerClassName="mb-2"
+			empty={totalCount === 0}
+			emptyMessage="No queries in this range"
+			emptyHeight={192}
 			role="figure"
-			aria-label={
+			ariaLabel={
 				mode === 'hours'
 					? 'Activity distribution across the 24-hour clock'
 					: 'Activity distribution across days of the week'
 			}
 		>
-			<h3
-				className="text-xs font-medium uppercase tracking-wide mb-2"
-				style={{ color: theme.colors.textDim, animation: 'card-enter 0.4s ease both' }}
-			>
-				{mode === 'hours' ? 'Activity by Hour (Local Time)' : 'Activity by Day of Week'}
-			</h3>
 			<div className="relative flex items-center justify-center">
-				{totalCount === 0 ? (
-					<div className="h-48 flex items-center justify-center">
-						<span className="text-sm" style={{ color: theme.colors.textDim }}>
-							No queries in this range
-						</span>
-					</div>
-				) : (
-					<svg
-						width="100%"
-						viewBox={`0 0 ${viewBoxSize} ${viewBoxSize}`}
-						style={{ maxWidth: 320 }}
-						role="img"
-						aria-label={`${mode === 'hours' ? 'Hourly' : 'Weekday'} activity radial chart`}
+				<svg
+					width="100%"
+					viewBox={`0 0 ${viewBoxSize} ${viewBoxSize}`}
+					style={{ maxWidth: 320 }}
+					role="img"
+					aria-label={`${mode === 'hours' ? 'Hourly' : 'Weekday'} activity radial chart`}
+				>
+					{/* Background rim - gives structure when most slots are near zero. */}
+					<circle
+						cx={cx}
+						cy={cy}
+						r={outerRadius}
+						fill="none"
+						stroke={theme.colors.border}
+						strokeOpacity={0.25}
+						strokeDasharray="2 4"
+					/>
+
+					{slices.map((slice) => {
+						const isPeak = peak && slice.index === peak.index;
+						const isHovered = hoveredIndex === slice.index;
+						const opacity = slice.count === 0 ? 0.15 : isPeak ? 1 : isHovered ? 0.95 : 0.55;
+						return (
+							<path
+								key={slice.index}
+								d={sectorPath(slice.index, slice.count)}
+								fill={accent}
+								opacity={opacity}
+								stroke={theme.colors.bgActivity}
+								strokeWidth={1.5}
+								strokeLinejoin="round"
+								{...barProps(slice.index)}
+								style={{ transition: 'opacity 0.2s ease' }}
+							/>
+						);
+					})}
+
+					{/* Outer slot labels. Hours show only N/E/S/W cardinals to avoid clutter; weekdays show all 7. */}
+					{(mode === 'hours'
+						? HOUR_LABELS
+						: WEEKDAY_FULL.map((label, i) => ({ angleSlot: i, label }))
+					).map((entry) => {
+						const pos = labelPosition(entry.angleSlot);
+						return (
+							<text
+								key={entry.label}
+								x={pos.x}
+								y={pos.y}
+								textAnchor="middle"
+								dominantBaseline="middle"
+								fontSize={11}
+								fill={theme.colors.textDim}
+							>
+								{entry.label}
+							</text>
+						);
+					})}
+
+					{/* Center disc + hero callout. */}
+					<circle
+						cx={cx}
+						cy={cy}
+						r={innerRadius - 4}
+						fill={theme.colors.bgActivity}
+						stroke={theme.colors.border}
+						strokeOpacity={0.3}
+					/>
+					<text
+						x={cx}
+						y={cy - 4}
+						textAnchor="middle"
+						dominantBaseline="middle"
+						fontSize={mode === 'hours' ? 24 : 20}
+						fontWeight={700}
+						fill={accent}
 					>
-						{/* Background rim - gives structure when most slots are near zero. */}
-						<circle
-							cx={cx}
-							cy={cy}
-							r={outerRadius}
-							fill="none"
-							stroke={theme.colors.border}
-							strokeOpacity={0.25}
-							strokeDasharray="2 4"
-						/>
-
-						{slices.map((slice) => {
-							const isPeak = peak && slice.index === peak.index;
-							const isHovered = hoveredIndex === slice.index;
-							const opacity = slice.count === 0 ? 0.15 : isPeak ? 1 : isHovered ? 0.95 : 0.55;
-							return (
-								<path
-									key={slice.index}
-									d={sectorPath(slice.index, slice.count)}
-									fill={accent}
-									opacity={opacity}
-									stroke={theme.colors.bgActivity}
-									strokeWidth={1.5}
-									strokeLinejoin="round"
-									onMouseEnter={(e) => handleMouseEnter(slice.index, e)}
-									onMouseMove={handleMouseMove}
-									onMouseLeave={handleMouseLeave}
-									style={{ transition: 'opacity 0.2s ease' }}
-								/>
-							);
-						})}
-
-						{/* Outer slot labels. Hours show only N/E/S/W cardinals to avoid clutter; weekdays show all 7. */}
-						{(mode === 'hours'
-							? HOUR_LABELS
-							: WEEKDAY_FULL.map((label, i) => ({ angleSlot: i, label }))
-						).map((entry) => {
-							const pos = labelPosition(entry.angleSlot);
-							return (
-								<text
-									key={entry.label}
-									x={pos.x}
-									y={pos.y}
-									textAnchor="middle"
-									dominantBaseline="middle"
-									fontSize={11}
-									fill={theme.colors.textDim}
-								>
-									{entry.label}
-								</text>
-							);
-						})}
-
-						{/* Center disc + hero callout. */}
-						<circle
-							cx={cx}
-							cy={cy}
-							r={innerRadius - 4}
-							fill={theme.colors.bgActivity}
-							stroke={theme.colors.border}
-							strokeOpacity={0.3}
-						/>
-						<text
-							x={cx}
-							y={cy - 4}
-							textAnchor="middle"
-							dominantBaseline="middle"
-							fontSize={mode === 'hours' ? 24 : 20}
-							fontWeight={700}
-							fill={accent}
-						>
-							{heroValue}
-						</text>
-						<text
-							x={cx}
-							y={cy + 18}
-							textAnchor="middle"
-							dominantBaseline="middle"
-							fontSize={10}
-							fill={theme.colors.textDim}
-							style={{ letterSpacing: '0.04em' }}
-						>
-							{heroSuffix}
-						</text>
-					</svg>
-				)}
+						{heroValue}
+					</text>
+					<text
+						x={cx}
+						y={cy + 18}
+						textAnchor="middle"
+						dominantBaseline="middle"
+						fontSize={10}
+						fill={theme.colors.textDim}
+						style={{ letterSpacing: '0.04em' }}
+					>
+						{heroSuffix}
+					</text>
+				</svg>
 
 				{hovered && (
 					<ChartTooltip anchor={tooltipPos} theme={theme} width={220} height={60}>
@@ -323,7 +305,7 @@ export const RadialActivityChart = memo(function RadialActivityChart({
 					</ChartTooltip>
 				)}
 			</div>
-		</div>
+		</ChartCard>
 	);
 });
 

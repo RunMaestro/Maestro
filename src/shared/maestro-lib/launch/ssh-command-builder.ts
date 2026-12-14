@@ -177,10 +177,15 @@ function buildNodeVersionManagerPathSnippet(): string {
  * untouched. Shared by every one-shot SSH command that must find a binary the
  * user installed (agent spawns, Federation's remote host discovery).
  */
-export function wrapRemoteCommandWithPath(remoteCommand: string): string {
+export function wrapRemoteCommandWithPath(
+	remoteCommand: string,
+	options?: { includeNodeVersionManagers?: boolean }
+): string {
 	const pathSetup = `export PATH="${BASE_SSH_PATH_DIRS.join(':')}:$PATH"`;
-	const versionManagerSetup = buildNodeVersionManagerPathSnippet();
-	const fullBashCommand = `${pathSetup}; ${versionManagerSetup}; ${MAESTRO_INSTALL_PATH_LINE}; ${remoteCommand}`;
+	const fullBashCommand =
+		options?.includeNodeVersionManagers === false
+			? `${pathSetup}; ${MAESTRO_INSTALL_PATH_LINE}; ${remoteCommand}`
+			: `${pathSetup}; ${buildNodeVersionManagerPathSnippet()}; ${MAESTRO_INSTALL_PATH_LINE}; ${remoteCommand}`;
 	return `/bin/bash --norc --noprofile -c ${shellEscape(fullBashCommand)}`;
 }
 
@@ -219,6 +224,14 @@ export interface RemoteCommandOptions {
 	useStdin?: boolean;
 	/** Private file plan. Its remote PID/stop owner must bind the returned script before spawn. */
 	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
+	/**
+	 * Whether to run the dynamic Node version-manager PATH scan (`nvm`/`fnm` `ls | sort -rV`).
+	 * Defaults to `true` for agent spawns; pass `false` for hot-path system commands
+	 * (`git`, `find`, `sh` probes) that never need nvm/fnm and should avoid subshell forks.
+	 */
+	includeNodeVersionManagers?: boolean;
+	/** Optional POSIX ControlPath socket from `sshControlPool` for OpenSSH multiplexing. */
+	controlPath?: string;
 }
 
 /**
@@ -750,7 +763,12 @@ export async function buildSshCommand(
 	// overrides. These are always needed to ensure BatchMode behavior. When
 	// `forceTty` is true RequestTTY becomes `force` so SSH allocates a TTY even
 	// in non-interactive contexts.
-	args.push(...buildSshOptionArgs(config.sshOptions, { forceTty }));
+	args.push(
+		...buildSshOptionArgs(config.sshOptions, {
+			forceTty,
+			...(remoteOptions.controlPath ? { controlPath: remoteOptions.controlPath } : {}),
+		})
+	);
 
 	// Port specification - only add if not default and not using SSH config
 	// (when using SSH config, let SSH config handle the port)
@@ -816,10 +834,16 @@ export async function buildSshCommand(
 	// Single quotes are parsed literally by zsh - it just passes the content to bash as-is.
 	//
 	// The inner command uses shellEscape() which handles embedded single quotes via '\'' pattern.
-	const wrappedCommand = wrapRemoteCommandWithPath(remoteCommand);
+	const wrapOpts =
+		remoteOptions.includeNodeVersionManagers === false
+			? { includeNodeVersionManagers: false }
+			: undefined;
+	const wrappedCommand = wrapRemoteCommandWithPath(remoteCommand, wrapOpts);
 	args.push(wrappedCommand);
 
-	// Log the command being built - use info level so it appears in system logs.
+	// Log the command being built - use debug level for hot-path non-agent calls
+	// (git/fs probes where includeNodeVersionManagers is false) and info level for
+	// agent spawns so they appear in system logs.
 	// Env values are masked: an agent's custom vars can carry a credential
 	// (ANTHROPIC_API_KEY), and the log is kept in memory, on the console, and on disk.
 	const loggedRemoteCommand =
@@ -834,9 +858,13 @@ export async function buildSshCommand(
 	const loggedWrappedCommand =
 		loggedRemoteCommand === remoteCommand
 			? wrappedCommand
-			: wrapRemoteCommandWithPath(loggedRemoteCommand);
+			: wrapRemoteCommandWithPath(loggedRemoteCommand, wrapOpts);
 	const loggedArgs = [...args.slice(0, -1), loggedWrappedCommand];
-	logger.info('SSH command built for remote execution', '[ssh-command-builder]', {
+	const logBuild =
+		remoteOptions.includeNodeVersionManagers === false
+			? logger.debug.bind(logger)
+			: logger.info.bind(logger);
+	logBuild('SSH command built for remote execution', '[ssh-command-builder]', {
 		host: config.host,
 		username: config.username || '(using SSH config/system default)',
 		port: config.port,

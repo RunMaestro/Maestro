@@ -332,6 +332,30 @@ export const ADD_DIR_SETTLE_MS = 250;
 // read fails the run through 'ready-timeout' instead of guessing at Enter.
 export const TRUST_MAX_DOWNS = 4;
 
+// A resumed run (`--resume`, `--continue`) paints the conversation before
+// anything else, and every past user message draws as `❯ <text>`, which
+// READY_REGEX matches long before claude reaches its input editor or paints a
+// startup dialog below the conversation (2026-12-10: `ready` fired on an old
+// message, the runner typed the prompt, and its Enter confirmed the
+// account-switch dialog's "Exit Claude Code"). So on a resumed run `ready`
+// needs the input editor box on the replayed startup grid. A replay of the full
+// capture costs ~9 ms, so it runs once output has paused this long, and at
+// least this often (RESUME_READY_MAX_WAIT_MS) under output that never pauses.
+export const RESUME_READY_QUIET_MS = 50;
+export const RESUME_READY_MAX_WAIT_MS = 250;
+
+/** Whether claude's args resume a conversation, which it repaints on the startup screen. */
+export function resumesConversation(args: readonly string[]): boolean {
+	return args.some(
+		(arg) =>
+			arg === '--resume' ||
+			arg.startsWith('--resume=') ||
+			arg === '-r' ||
+			arg === '--continue' ||
+			arg === '-c'
+	);
+}
+
 /**
  * A startup dialog the driver answers, one per harness rule in force (see
  * src/shared/harness-rules/): the built-in workspace-trust and add-dir prompts
@@ -436,6 +460,14 @@ const ARROW_DOWN = '\x1b[B';
 // ceiling; callers pass `readyTimeoutMs` to raise it.
 export const READY_TAP_INTERVAL_MS = 1500;
 export const READY_MAX_TAPS = 3;
+// How long after the driver answers a held dialog the blind tap stays silent.
+// Answering one dialog can reveal the next (claude 2.1.341 follows the
+// account-switch dialog with a copy confirmation whose selector starts on
+// "Go Back"), and a tap that lands in that window confirms the new dialog's
+// default before its rule has read it. One full tap interval means the tick
+// right after an answer never taps; the next one may, if ready still has not
+// fired. Fresh runs only: resumed runs never tap at all (see tryUnblockTap).
+export const DIALOG_ANSWER_TAP_QUIET_MS = READY_TAP_INTERVAL_MS;
 export const READY_TIMEOUT_MS = 8000;
 
 export type TuiDriverEvent =
@@ -512,8 +544,15 @@ export class TuiDriver extends EventEmitter {
 	/** send()'s pending submit taps; see cancelSubmitRetries(). */
 	private submitTapTimers: Array<ReturnType<typeof setTimeout>> = [];
 	private tapsSent = 0;
+	/** Date.now() when confirmHeldDialog last answered a dialog; see DIALOG_ANSWER_TAP_QUIET_MS. */
+	private lastDialogAnswerAt: number | null = null;
 	private tapTimer: ReturnType<typeof setInterval> | null = null;
 	private readyTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+	/** See RESUME_READY_QUIET_MS. */
+	private readonly resumed: boolean;
+	private resumeReadyTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Date.now() past which a pending resume ready check is no longer pushed back. */
+	private resumeReadyDeadline = 0;
 
 	/** The dialogs this run answers, in rule order. See HeldDialogRule. */
 	private readonly heldDialogRules: HeldDialogRule[];
@@ -521,6 +560,7 @@ export class TuiDriver extends EventEmitter {
 	constructor(options: TuiDriverOptions) {
 		super();
 		this.options = options;
+		this.resumed = resumesConversation(options.args);
 		this.heldDialogRules = (options.dialogRules ?? BUILT_IN_HARNESS_RULES).map((rule) => ({
 			rule,
 			prompt: looseHeadingRegex(rule.shape.heading),
@@ -606,6 +646,21 @@ export class TuiDriver extends EventEmitter {
 		// not know, and an Enter would end the run with nothing to say why (claude
 		// 2.1.326's add-dir prompt did exactly that). Stop and name it instead.
 		if (this.blockRefusingDialog(false)) return false;
+		// A resumed run never taps blind. Every dialog claude shows on a resume
+		// (workspace trust, add-dir, account switch and its copy confirmation) is
+		// answered by a rule, so an unexplained hold is a dialog no rule knows: it
+		// must stay on screen and end the run as ready-timeout, which is what makes
+		// the harness rules pack get re-checked, rather than have its default
+		// confirmed by a guess.
+		if (this.resumed) return false;
+		// A fresh run keeps the fallback, but not right after a dialog answer: the
+		// screen may already show the next dialog, which its rule has not read yet.
+		if (
+			this.lastDialogAnswerAt !== null &&
+			Date.now() - this.lastDialogAnswerAt < DIALOG_ANSWER_TAP_QUIET_MS
+		) {
+			return false;
+		}
 		try {
 			this.ptyProcess?.write('\r');
 		} catch {
@@ -665,8 +720,7 @@ export class TuiDriver extends EventEmitter {
 	// selectedRefusalOption). `requireFooter` is for the READY check, where the
 	// `❯` could also be the input prompt or an old conversation line. Returns
 	// whether the run was stopped.
-	private blockRefusingDialog(requireFooter: boolean): boolean {
-		const screen = this.startupScreen();
+	private blockRefusingDialog(requireFooter: boolean, screen = this.startupScreen()): boolean {
 		const refusal = selectedRefusalOption(screen);
 		if (refusal === null) return false;
 		if (requireFooter && !DIALOG_FOOTER_REGEX.test(screen)) return false;
@@ -846,6 +900,7 @@ export class TuiDriver extends EventEmitter {
 			return;
 		}
 		selection.confirmed = true;
+		this.lastDialogAnswerAt = Date.now();
 		// The dialog's own `❯` must not satisfy READY_REGEX afterward, and its
 		// heading must not read as the next held dialog.
 		this.rollingBuffer = '';
@@ -875,6 +930,14 @@ export class TuiDriver extends EventEmitter {
 			this.readyTimeoutTimer = null;
 		}
 		this.clearHeldDialogSettleTimer();
+		this.clearResumeReadyTimer();
+	}
+
+	private clearResumeReadyTimer(): void {
+		if (this.resumeReadyTimer) {
+			clearTimeout(this.resumeReadyTimer);
+			this.resumeReadyTimer = null;
+		}
 	}
 
 	// Wake everything waiting on evidence that claude read what we typed.
@@ -1543,11 +1606,48 @@ export class TuiDriver extends EventEmitter {
 			this.trustRefused ||
 			this.heldDialog !== null ||
 			this.isSelectingTrust() ||
-			!READY_REGEX.test(this.rollingBuffer) ||
-			this.blockRefusingDialog(true)
+			!READY_REGEX.test(this.rollingBuffer)
 		) {
 			return;
 		}
+		if (this.resumed) {
+			this.scheduleResumeReadyCheck();
+			return;
+		}
+		if (this.blockRefusingDialog(true)) return;
+		this.emitReady();
+	}
+
+	// A resumed run's `❯ ` may be an old message (see RESUME_READY_QUIET_MS), so
+	// `ready` waits for the input editor box on the replayed startup grid. The
+	// box is an allowlist: every startup dialog replaces it, so a dialog painted
+	// under the conversation (account-switch, add-dir, workspace trust, or one
+	// this driver does not know) holds `ready` by construction. Each chunk pushes
+	// the check back to a pause in output, never past RESUME_READY_MAX_WAIT_MS.
+	private scheduleResumeReadyCheck(): void {
+		const now = Date.now();
+		if (!this.resumeReadyTimer) this.resumeReadyDeadline = now + RESUME_READY_MAX_WAIT_MS;
+		this.clearResumeReadyTimer();
+		const delay = Math.max(0, Math.min(RESUME_READY_QUIET_MS, this.resumeReadyDeadline - now));
+		this.resumeReadyTimer = setTimeout(() => {
+			this.resumeReadyTimer = null;
+			if (
+				this.exited ||
+				this.readyEmitted ||
+				this.trustRefused ||
+				this.heldDialog !== null ||
+				this.isSelectingTrust()
+			) {
+				return;
+			}
+			const screen = replayTerminalScreen(this.startupCapture);
+			if (this.blockRefusingDialog(true, screen)) return;
+			if (!editorIsAcceptingInput(screen)) return;
+			this.emitReady();
+		}, delay);
+	}
+
+	private emitReady(): void {
 		this.readyEmitted = true;
 		this.startupCapture = '';
 		this.clearReadyTimers();

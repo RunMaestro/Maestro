@@ -18,6 +18,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resetStore } from '../../helpers/resetStores';
 import { renderHook, act, cleanup } from '@testing-library/react';
 
 // ============================================================================
@@ -43,6 +44,8 @@ import type { UseInterruptHandlerDeps } from '../../../renderer/hooks/agent/useI
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
 import type { Session, AITab } from '../../../renderer/types';
+import { createMockSession } from '../../helpers/mockSession';
+import { createMockAITab } from '../../helpers/mockTab';
 
 // ============================================================================
 // Window mock
@@ -50,17 +53,15 @@ import type { Session, AITab } from '../../../renderer/types';
 
 const mockMaestro = {
 	process: {
-		interrupt: vi.fn().mockResolvedValue(undefined),
-		kill: vi.fn().mockResolvedValue(undefined),
-		getActiveProcesses: vi.fn().mockResolvedValue([]),
-		cancelCommand: vi.fn().mockResolvedValue(false),
+		interrupt: vi.mocked(window.maestro.process.interrupt),
+		kill: vi.mocked(window.maestro.process.kill),
+		getActiveProcesses: vi.mocked(window.maestro.process.getActiveProcesses),
+		cancelCommand: vi.mocked(window.maestro.process.cancelCommand),
 	},
 	crossAgent: {
-		cancel: vi.fn().mockResolvedValue({ canceled: 0 }),
+		cancel: vi.mocked(window.maestro.crossAgent.cancel),
 	},
 };
-
-(window as any).maestro = mockMaestro;
 
 // Mock confirm for force-kill dialog
 const originalConfirm = window.confirm;
@@ -69,67 +70,26 @@ const originalConfirm = window.confirm;
 // Helpers
 // ============================================================================
 
-function createTab(overrides: Partial<AITab> = {}): AITab {
-	return {
-		id: 'tab-1',
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle',
-		saveToHistory: false,
-		showThinking: false,
-		...overrides,
-	} as AITab;
-}
+const createTab = (overrides: Partial<AITab> = {}): AITab =>
+	createMockAITab({ saveToHistory: false, showThinking: false, ...overrides });
 
 function createSession(overrides: Partial<Session> = {}): Session {
 	const tab = createTab(overrides.aiTabs?.[0] ? overrides.aiTabs[0] : {});
-	return {
+	return createMockSession({
 		id: 'sess-1',
-		name: 'Test Session',
-		toolType: 'claude-code' as any,
-		state: 'idle',
-		cwd: '/test/project',
-		fullPath: '/test/project',
-		projectRoot: '/test/project',
-		isGitRepo: false,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		inputMode: 'ai',
 		aiPid: 1234,
-		terminalPid: 0,
 		port: 3001,
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
 		fileTreeAutoRefreshInterval: 180,
 		shellCwd: '/test/project',
 		aiCommandHistory: [],
 		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
 		aiTabs: [tab],
 		activeTabId: tab.id,
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
 		unifiedTabOrder: [{ type: 'ai' as const, id: tab.id }],
-		unifiedClosedTabHistory: [],
 		autoRunFolderPath: '/test/project/.maestro/playbooks',
-		terminalTabs: [],
-		activeTerminalTabId: null,
 		...overrides,
-		// Ensure aiTabs uses proper tab objects
 		...(overrides.aiTabs ? { aiTabs: overrides.aiTabs } : {}),
-	} as Session;
+	});
 }
 
 function createDeps(overrides: Partial<UseInterruptHandlerDeps> = {}): UseInterruptHandlerDeps {
@@ -149,11 +109,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	window.confirm = originalConfirm;
 
-	useSessionStore.setState({
-		sessions: [],
-		groups: [],
-		activeSessionId: '',
-	});
+	resetStore(useSessionStore);
 });
 
 afterEach(() => {
@@ -269,7 +225,7 @@ describe('useInterruptHandler', () => {
 			expect(lastLog.text).toBe('Canceled by user');
 		});
 
-		it('clears thinking and tool logs from interrupted tab', async () => {
+		it('clears thinking logs while keeping tool logs from interrupted tab', async () => {
 			const tab = createTab({
 				id: 'tab-thinking',
 				state: 'busy',
@@ -302,7 +258,7 @@ describe('useInterruptHandler', () => {
 			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
 			const sources = updatedTab.logs.map((l: any) => l.source);
 			expect(sources).not.toContain('thinking');
-			expect(sources).not.toContain('tool');
+			expect(sources).toContain('tool');
 			expect(sources).toContain('user');
 			expect(sources).toContain('ai');
 			expect(sources).toContain('system'); // "Canceled by user"
@@ -991,7 +947,7 @@ describe('useInterruptHandler', () => {
 			consoleError.mockRestore();
 		});
 
-		it('clears thinking/tool logs even when kill fails', async () => {
+		it('clears thinking logs while keeping tool logs even when kill fails', async () => {
 			mockMaestro.process.interrupt.mockRejectedValueOnce(new Error('fail'));
 			mockMaestro.process.kill.mockRejectedValueOnce(new Error('fail'));
 			window.confirm = vi.fn().mockReturnValue(true);
@@ -1028,7 +984,7 @@ describe('useInterruptHandler', () => {
 			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
 			const sources = updatedTab.logs.map((l: any) => l.source);
 			expect(sources).not.toContain('thinking');
-			expect(sources).not.toContain('tool');
+			expect(sources).toContain('tool');
 			consoleError.mockRestore();
 		});
 	});

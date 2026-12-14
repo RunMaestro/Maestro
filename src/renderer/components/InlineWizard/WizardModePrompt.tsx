@@ -13,12 +13,13 @@
  */
 
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Wand2, FileText, RefreshCw } from 'lucide-react';
+import { Wand2, FileText, RefreshCw, Users } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { InlineWizardMode } from '../../hooks/batch/useInlineWizard';
 import { Modal } from '../ui/Modal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { isImeComposing } from '../../utils/ime';
+import { useSettingsStore } from '../../stores/settingsStore';
 
 export interface WizardModePromptProps {
 	/** Theme for styling */
@@ -33,6 +34,10 @@ export interface WizardModePromptProps {
 	onClose: () => void;
 	/** Number of existing documents (for context) */
 	existingDocCount?: number;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled */
+	crewCompatible?: boolean;
+	/** Callback when user toggles Crew-compatible Auto Run Playbook mode */
+	onToggleCrewCompatible?: (enabled: boolean) => void;
 }
 
 /**
@@ -50,19 +55,33 @@ export function WizardModePrompt({
 	onSetGoal,
 	onClose,
 	existingDocCount = 0,
+	crewCompatible,
+	onToggleCrewCompatible,
 }: WizardModePromptProps): JSX.Element | null {
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	const [selectedOption, setSelectedOption] = useState<'new' | 'iterate' | null>(null);
 	const [iterateGoal, setIterateGoal] = useState('');
+	const [localCrewCompatible, setLocalCrewCompatible] = useState(Boolean(crewCompatible));
 	const goalInputRef = useRef<HTMLInputElement>(null);
 	const newButtonRef = useRef<HTMLButtonElement>(null);
+
+	const effectiveCrewCompatible =
+		crewCompatible !== undefined ? crewCompatible : localCrewCompatible;
 
 	// Reset state when modal opens
 	useEffect(() => {
 		if (isOpen) {
 			setSelectedOption(null);
 			setIterateGoal('');
+			setLocalCrewCompatible(Boolean(crewCompatible));
 		}
-	}, [isOpen]);
+	}, [isOpen, crewCompatible]);
+
+	const handleToggleCrewCompatible = useCallback(() => {
+		const next = !effectiveCrewCompatible;
+		setLocalCrewCompatible(next);
+		onToggleCrewCompatible?.(next);
+	}, [effectiveCrewCompatible, onToggleCrewCompatible]);
 
 	// Focus goal input when iterate is selected
 	useEffect(() => {
@@ -255,6 +274,67 @@ export function WizardModePrompt({
 						)}
 					</div>
 				</div>
+
+				{/* Crew-compatible Auto Run Playbook option (only when Crew Encore feature is enabled) */}
+				{crewEnabled && (
+					<button
+						type="button"
+						role="switch"
+						aria-checked={effectiveCrewCompatible}
+						onClick={handleToggleCrewCompatible}
+						className="w-full p-3.5 rounded-lg border text-left transition-all focus:outline-none focus:ring-2 focus:ring-offset-1"
+						style={{
+							borderColor: effectiveCrewCompatible ? theme.colors.accent : theme.colors.border,
+							backgroundColor: effectiveCrewCompatible
+								? `${theme.colors.accent}12`
+								: theme.colors.bgMain,
+						}}
+						data-testid="wizard-mode-crew-playbook-toggle"
+					>
+						<div className="flex items-start gap-3">
+							<div
+								className="p-2 rounded-lg shrink-0"
+								style={{
+									backgroundColor: effectiveCrewCompatible
+										? `${theme.colors.accent}25`
+										: `${theme.colors.border}40`,
+								}}
+							>
+								<Users
+									className="w-4 h-4"
+									style={{
+										color: effectiveCrewCompatible ? theme.colors.accent : theme.colors.textDim,
+									}}
+								/>
+							</div>
+							<div className="flex-1 min-w-0">
+								<div className="flex items-center justify-between gap-2">
+									<span className="font-semibold text-sm" style={{ color: theme.colors.textMain }}>
+										Crew-compatible Auto Run Playbook
+									</span>
+									<span
+										className="text-2xs font-medium px-2 py-0.5 rounded-full shrink-0"
+										style={{
+											backgroundColor: effectiveCrewCompatible
+												? `${theme.colors.accent}25`
+												: theme.colors.bgSidebar,
+											color: effectiveCrewCompatible ? theme.colors.accent : theme.colors.textDim,
+											border: `1px solid ${
+												effectiveCrewCompatible ? `${theme.colors.accent}60` : theme.colors.border
+											}`,
+										}}
+									>
+										{effectiveCrewCompatible ? 'On' : 'Off'}
+									</span>
+								</div>
+								<p className="text-xs mt-1" style={{ color: theme.colors.textDim }}>
+									Use Crew personas for planning, decomposition, implementation waves, and
+									adversarial verification.
+								</p>
+							</div>
+						</div>
+					</button>
+				)}
 
 				{/* Cancel button */}
 				<div className="flex justify-end pt-2">

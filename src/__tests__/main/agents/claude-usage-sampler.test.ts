@@ -38,14 +38,11 @@ const {
 	fetchOAuthUsageMock: vi.fn(),
 }));
 
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
-		default: { ...actual, execFile: mockExecFile },
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		execFile: mockExecFile,
-	};
-});
+	})
+);
 
 vi.mock('util', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('util')>();

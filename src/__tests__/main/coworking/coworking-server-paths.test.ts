@@ -42,10 +42,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => USER_DATA },
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 /** Fresh module instance so the module-level `resolvedNode` cache resets. A
  *  static import would share one cached runtime across every test, making the
  *  polarity and caching assertions meaningless. */

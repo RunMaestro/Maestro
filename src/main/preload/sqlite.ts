@@ -12,7 +12,7 @@
  * one cell, insert or delete one row, close the handle.
  */
 
-import { ipcRenderer } from 'electron';
+import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import { SQLITE_STATEMENT_LOGGED_CHANNEL } from '../../shared/sqlite/statementLog';
 import type {
 	SqliteBlobRequest,
@@ -52,200 +52,107 @@ import type {
 	SqliteUndoResult,
 } from '../../shared/sqlite/types';
 
+const invoke = bindInvoke('sqlite');
+
 export function createSqliteApi() {
 	return {
-		/**
-		 * Open a local SQLite database read-only. Returns a handle used by every
-		 * subsequent call. Rejects with a readable message for a file that is not
-		 * SQLite, is encrypted, or is damaged.
-		 */
-		open: (filePath: string): Promise<SqliteDatabaseInfo> =>
-			ipcRenderer.invoke('sqlite:open', filePath),
+		/** Open a local SQLite database read-only. Returns a handle used by every subsequent call. */
+		open: invoke<[filePath: string], SqliteDatabaseInfo>('open'),
 
-		/**
-		 * Database-wide facts from the header: page size and count, free pages,
-		 * encoding, journal mode, user_version, application_id.
-		 */
-		readSummary: (handle: string): Promise<SqliteDatabaseSummary> =>
-			ipcRenderer.invoke('sqlite:readSummary', handle),
+		/** Database-wide facts from the header: page size and count, free pages, encoding, journal mode, user_version, application_id. */
+		readSummary: invoke<[handle: string], SqliteDatabaseSummary>('readSummary'),
 
-		/**
-		 * Run `PRAGMA quick_check` (`quick`) or `PRAGMA integrity_check`
-		 * (`full`) in a child process. Resolves with the verdict; rejects when
-		 * the check could not run or the database closed first.
-		 */
-		checkIntegrity: (handle: string, mode: SqliteIntegrityMode): Promise<SqliteIntegrityResult> =>
-			ipcRenderer.invoke('sqlite:checkIntegrity', handle, mode),
+		/** Run `PRAGMA quick_check` (`quick`) or `PRAGMA integrity_check` (`full`) in a child process. */
+		checkIntegrity: invoke<[handle: string, mode: SqliteIntegrityMode], SqliteIntegrityResult>(
+			'checkIntegrity'
+		),
 
 		/** Every table, view, index, and trigger in the main schema. */
-		listObjects: (handle: string): Promise<SqliteObjectList> =>
-			ipcRenderer.invoke('sqlite:listObjects', handle),
+		listObjects: invoke<[handle: string], SqliteObjectList>('listObjects'),
 
-		/**
-		 * Row counts and on-disk sizes for the named objects. Answers for a
-		 * prefix of `names` (at least one) within a time budget: ask again with
-		 * the rest until every name has come back.
-		 */
-		readObjectStats: (handle: string, names: string[]): Promise<SqliteObjectStats[]> =>
-			ipcRenderer.invoke('sqlite:readObjectStats', handle, names),
+		/** Row counts and on-disk sizes for the named objects, within a time budget. */
+		readObjectStats: invoke<[handle: string, names: string[]], SqliteObjectStats[]>(
+			'readObjectStats'
+		),
 
-		/**
-		 * One object's columns (type, affinity, nullability, default, primary
-		 * key, foreign-key targets), index key columns, and CREATE SQL. `kind`
-		 * picks between a trigger and a table that share a name.
-		 */
-		readSchema: (
-			handle: string,
-			name: string,
-			kind?: SqliteObjectKind
-		): Promise<SqliteObjectSchema> => ipcRenderer.invoke('sqlite:readSchema', handle, name, kind),
+		/** One object's columns, index key columns, and CREATE SQL. */
+		readSchema: invoke<[handle: string, name: string, kind?: SqliteObjectKind], SqliteObjectSchema>(
+			'readSchema'
+		),
 
-		/**
-		 * Every table's and view's column names, for the SQL editor's
-		 * schema-aware completion. An object whose columns cannot be read is
-		 * listed with none.
-		 */
-		readColumns: (handle: string): Promise<SqliteColumnCatalog> =>
-			ipcRenderer.invoke('sqlite:readColumns', handle),
+		/** Every table's and view's column names, for the SQL editor's schema-aware completion. */
+		readColumns: invoke<[handle: string], SqliteColumnCatalog>('readColumns'),
 
-		/**
-		 * One window of a table's or view's rows (`LIMIT`/`OFFSET`), sorted in
-		 * SQLite when `sort` is set. `hasMore` says whether another page exists.
-		 */
-		readRows: (request: SqliteRowsRequest): Promise<SqliteRowsPage> =>
-			ipcRenderer.invoke('sqlite:readRows', request),
+		/** One window of a table's or view's rows (`LIMIT`/`OFFSET`), sorted in SQLite when `sort` is set. */
+		readRows: invoke<[request: SqliteRowsRequest], SqliteRowsPage>('readRows'),
 
-		/**
-		 * Count the rows a filter matches, a time budget at a time. While
-		 * `complete` is false the count is a lower bound: ask again with the
-		 * returned `cursor` to continue it.
-		 */
-		countRows: (request: SqliteCountRequest): Promise<SqliteRowCount> =>
-			ipcRenderer.invoke('sqlite:countRows', request),
+		/** Count the rows a filter matches, a time budget at a time. */
+		countRows: invoke<[request: SqliteCountRequest], SqliteRowCount>('countRows'),
 
-		/**
-		 * Run one read-only statement (SELECT, WITH, VALUES, EXPLAIN, read
-		 * PRAGMA) and return a window of its result. Rejects with a refusal for
-		 * anything that would write, with SQLite's message for a failure, and
-		 * when the run is stopped or times out. With the tab's live
-		 * `editToken`, a statement that changes the database runs too, once,
-		 * behind the write gate and the backup; its result carries `write`.
-		 */
-		runQuery: (request: SqliteQueryRequest): Promise<SqliteQueryResult> =>
-			ipcRenderer.invoke('sqlite:runQuery', request),
+		/** Run one statement and return a window of its result (writes require a live `editToken`). */
+		runQuery: invoke<[request: SqliteQueryRequest], SqliteQueryResult>('runQuery'),
 
 		/** Stop the run or export started under `queryId`. Resolves whether one was running. */
-		cancelQuery: (queryId: string): Promise<boolean> =>
-			ipcRenderer.invoke('sqlite:cancelQuery', queryId),
+		cancelQuery: invoke<[queryId: string], boolean>('cancelQuery'),
 
-		/**
-		 * Write every row of one read-only statement to `destPath` as CSV or
-		 * JSON Lines, whole, in a child process. Rejects as `runQuery` does,
-		 * and for a statement that returns no rows; a failed export leaves no
-		 * file behind.
-		 */
-		exportQuery: (request: SqliteQueryExportRequest): Promise<SqliteQueryExported> =>
-			ipcRenderer.invoke('sqlite:exportQuery', request),
+		/** Write every row of one read-only statement to `destPath` as CSV or JSON Lines in a child process. */
+		exportQuery: invoke<[request: SqliteQueryExportRequest], SqliteQueryExported>('exportQuery'),
 
 		/** The statements run against this database, newest first. */
-		readQueryHistory: (handle: string): Promise<SqliteQueryHistory> =>
-			ipcRenderer.invoke('sqlite:readQueryHistory', handle),
+		readQueryHistory: invoke<[handle: string], SqliteQueryHistory>('readQueryHistory'),
 
 		/** Forget one history entry, or all of them with `entryId` null. Resolves the history left. */
-		forgetQueryHistory: (handle: string, entryId: string | null): Promise<SqliteQueryHistory> =>
-			ipcRenderer.invoke('sqlite:forgetQueryHistory', handle, entryId),
+		forgetQueryHistory: invoke<[handle: string, entryId: string | null], SqliteQueryHistory>(
+			'forgetQueryHistory'
+		),
 
 		/** Every write made to this database (any tab, the CLI), newest first. */
-		readStatementLog: (handle: string): Promise<SqliteStatementLog> =>
-			ipcRenderer.invoke('sqlite:readStatementLog', handle),
+		readStatementLog: invoke<[handle: string], SqliteStatementLog>('readStatementLog'),
 
 		/** Forget this database's whole statement log. Resolves the (empty) log left. */
-		clearStatementLog: (handle: string): Promise<SqliteStatementLog> =>
-			ipcRenderer.invoke('sqlite:clearStatementLog', handle),
+		clearStatementLog: invoke<[handle: string], SqliteStatementLog>('clearStatementLog'),
 
-		/**
-		 * Hear each database whose statement log changed, by path (the one
-		 * `open` reported as `displayPath`). Returns the unsubscribe.
-		 */
-		onStatementLogged: (callback: (databasePath: string) => void): (() => void) => {
-			const handler = (_event: unknown, databasePath: string) => callback(databasePath);
-			ipcRenderer.on(SQLITE_STATEMENT_LOGGED_CHANNEL, handler);
-			return () => ipcRenderer.removeListener(SQLITE_STATEMENT_LOGGED_CHANNEL, handler);
-		},
+		/** Hear each database whose statement log changed, by path. Returns the unsubscribe. */
+		onStatementLogged: (callback: (databasePath: string) => void): (() => void) =>
+			subscribeIpc(SQLITE_STATEMENT_LOGGED_CHANNEL, callback),
 
-		/**
-		 * Write one BLOB cell to `destPath`, whole. The row is named by its rowid
-		 * (from `readRows`) or its position; rejects when the stored value no
-		 * longer matches `expected`.
-		 */
-		saveBlob: (request: SqliteBlobRequest): Promise<SqliteBlobSaved> =>
-			ipcRenderer.invoke('sqlite:saveBlob', request),
+		/** Write one BLOB cell to `destPath`, whole. */
+		saveBlob: invoke<[request: SqliteBlobRequest], SqliteBlobSaved>('saveBlob'),
 
-		/**
-		 * Turn editing on for this tab. Resolves the tab's grant; rejects with
-		 * the reason when the file cannot be written.
-		 */
-		enableEditing: (handle: string): Promise<SqliteEditingGrant> =>
-			ipcRenderer.invoke('sqlite:enableEditing', handle),
+		/** Turn editing on for this tab. Resolves the tab's grant. */
+		enableEditing: invoke<[handle: string], SqliteEditingGrant>('enableEditing'),
 
 		/** Turn this tab's editing off again. Resolves whether a live grant was revoked. */
-		disableEditing: (handle: string, editToken: string): Promise<boolean> =>
-			ipcRenderer.invoke('sqlite:disableEditing', handle, editToken),
+		disableEditing: invoke<[handle: string, editToken: string], boolean>('disableEditing'),
 
-		/**
-		 * Change one cell: a single-row UPDATE keyed on the row's rowid or
-		 * primary key. Needs this tab's editing token; resolves the row as
-		 * stored after the change and its key (new when a key column changed).
-		 * Rejects with SQLite's message when it refuses the value.
-		 */
-		updateCell: (request: SqliteCellUpdateRequest): Promise<SqliteCellUpdateResult> =>
-			ipcRenderer.invoke('sqlite:updateCell', request),
+		/** Change one cell: a single-row UPDATE keyed on the row's rowid or primary key. */
+		updateCell: invoke<[request: SqliteCellUpdateRequest], SqliteCellUpdateResult>('updateCell'),
 
-		/**
-		 * Add one row: a single-row INSERT, columns left out taking their
-		 * DEFAULT. Needs this tab's editing token; resolves the row as stored
-		 * and its key. Rejects with SQLite's message when a constraint fails.
-		 */
-		insertRow: (request: SqliteRowInsertRequest): Promise<SqliteRowInsertResult> =>
-			ipcRenderer.invoke('sqlite:insertRow', request),
+		/** Add one row: a single-row INSERT, columns left out taking their DEFAULT. */
+		insertRow: invoke<[request: SqliteRowInsertRequest], SqliteRowInsertResult>('insertRow'),
 
-		/**
-		 * Remove one row: a single-row DELETE keyed on its rowid or primary key.
-		 * Needs this tab's editing token; resolves the key removed and how many
-		 * rows foreign-key actions and triggers changed beside it.
-		 */
-		deleteRow: (request: SqliteRowDeleteRequest): Promise<SqliteRowDeleteResult> =>
-			ipcRenderer.invoke('sqlite:deleteRow', request),
+		/** Remove one row: a single-row DELETE keyed on its rowid or primary key. */
+		deleteRow: invoke<[request: SqliteRowDeleteRequest], SqliteRowDeleteResult>('deleteRow'),
 
-		/**
-		 * Take back one write: the `undo` step its result returned, applied as
-		 * one single-row write. Needs this tab's editing token; rejects, with
-		 * nothing written, when the row changed since the write.
-		 */
-		undoEdit: (request: SqliteUndoRequest): Promise<SqliteUndoResult> =>
-			ipcRenderer.invoke('sqlite:undoEdit', request),
+		/** Take back one write using the `undo` step its result returned. */
+		undoEdit: invoke<[request: SqliteUndoRequest], SqliteUndoResult>('undoEdit'),
 
-		/**
-		 * Begin an explicit transaction for this tab (needs its editing token):
-		 * the write gate and backup, then `BEGIN IMMEDIATE` held open. Run
-		 * statements in it with `runQuery({ transactionId })`. Resolves its state,
-		 * with `backup` when Begin took the session's backup.
-		 */
-		beginTransaction: (request: SqliteTransactionRequest): Promise<SqliteTransactionState> =>
-			ipcRenderer.invoke('sqlite:beginTransaction', request),
+		/** Begin an explicit transaction for this tab (`BEGIN IMMEDIATE`). */
+		beginTransaction: invoke<[request: SqliteTransactionRequest], SqliteTransactionState>(
+			'beginTransaction'
+		),
 
 		/** This tab's open transaction, if any, and how its last one ended. */
-		readTransaction: (request: SqliteTransactionRequest): Promise<SqliteTransactionStatus> =>
-			ipcRenderer.invoke('sqlite:readTransaction', request),
+		readTransaction: invoke<[request: SqliteTransactionRequest], SqliteTransactionStatus>(
+			'readTransaction'
+		),
 
-		/**
-		 * Commit or roll back this tab's open transaction. Resolves how it ended;
-		 * a Commit SQLite refuses rejects with its words, the transaction kept.
-		 */
-		endTransaction: (request: SqliteTransactionEndRequest): Promise<SqliteTransactionEnd> =>
-			ipcRenderer.invoke('sqlite:endTransaction', request),
+		/** Commit or roll back this tab's open transaction. */
+		endTransaction: invoke<[request: SqliteTransactionEndRequest], SqliteTransactionEnd>(
+			'endTransaction'
+		),
 
 		/** Release the read-only connection. */
-		close: (handle: string): Promise<void> => ipcRenderer.invoke('sqlite:close', handle),
+		close: invoke<[handle: string], void>('close'),
 	};
 }

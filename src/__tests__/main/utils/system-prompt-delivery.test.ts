@@ -16,14 +16,6 @@ vi.mock('fs/promises', () => ({
 	unlink: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 import * as fsp from 'fs/promises';
 import { isWindows } from '../../../shared/platformDetection';
 import {

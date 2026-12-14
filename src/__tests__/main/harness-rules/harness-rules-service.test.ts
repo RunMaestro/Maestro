@@ -27,10 +27,6 @@ vi.mock('../../../shared/harness-rules/contract', async (importOriginal) => {
 	return { ...actual, HARNESS_RULES_PUBLIC_KEYS: { k1: x, k2: null } };
 });
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import {
 	HARNESS_RULES_CHECK_INTERVAL_MS,
 	HARNESS_RULES_CHECK_JITTER_MS,

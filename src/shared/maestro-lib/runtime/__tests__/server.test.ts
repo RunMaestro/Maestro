@@ -162,6 +162,55 @@ describe('runtime server', () => {
 		]);
 	});
 
+	it('returns unchanged: true with the exact matching version on get_sessions cache hit', async () => {
+		const ws = new WebSocket(`ws://127.0.0.1:${server.port}/${TOKEN}/ws`, {
+			headers: { [CLI_SECRET_HEADER]: SECRET },
+		});
+		const nextFrame = (requestId: string): Promise<Record<string, unknown>> =>
+			new Promise((resolve, reject) => {
+				const onMessage = (data: WebSocket.RawData) => {
+					const parsed = JSON.parse(data.toString()) as Record<string, unknown>;
+					if (parsed.requestId === requestId) {
+						ws.off('message', onMessage);
+						resolve(parsed);
+					}
+				};
+				ws.on('message', onMessage);
+				ws.once('error', reject);
+			});
+		try {
+			await new Promise<void>((resolve, reject) => {
+				ws.once('open', () => resolve());
+				ws.once('error', reject);
+			});
+			const firstPromise = nextFrame('req-1');
+			ws.send(JSON.stringify({ type: 'get_sessions', requestId: 'req-1' }));
+			const first = await firstPromise;
+			expect(first.type).toBe('sessions_list');
+			expect(Array.isArray(first.sessions)).toBe(true);
+			expect((first.sessions as unknown[]).length).toBe(1);
+			expect(typeof first.version).toBe('string');
+
+			const secondPromise = nextFrame('req-2');
+			ws.send(
+				JSON.stringify({
+					type: 'get_sessions',
+					requestId: 'req-2',
+					ifNoneMatchVersion: first.version,
+				})
+			);
+			const second = await secondPromise;
+			expect(second).toEqual({
+				type: 'sessions_list',
+				requestId: 'req-2',
+				unchanged: true,
+				version: first.version,
+			});
+		} finally {
+			ws.close();
+		}
+	});
+
 	it('creates, edits, and removes an agent through the runtime', async () => {
 		value(await client.connection.connect());
 		const { agentId } = value(

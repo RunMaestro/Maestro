@@ -38,6 +38,7 @@ export function DirectorySelectionScreen({
 		setDirectoryError,
 		setHasExistingAutoRunDocs,
 		setExistingDocsChoice,
+		setCrewCompatible,
 		nextStep,
 		previousStep,
 		canProceedToNext,
@@ -214,6 +215,8 @@ export function DirectorySelectionScreen({
 				isSkipping={skipPlaybook.isSkipping}
 				skipError={skipPlaybook.skipError}
 				onSkip={skipPlaybook.handleSkipPlaybook}
+				crewCompatible={Boolean(state.crewCompatible)}
+				onToggleCrewCompatible={setCrewCompatible}
 			/>
 
 			<div className="flex-1" />

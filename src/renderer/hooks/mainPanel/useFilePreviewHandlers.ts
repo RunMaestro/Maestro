@@ -100,7 +100,15 @@ export function useFilePreviewHandlers({
 			// Unsaved edits are typed for ONE file. If the tab shows another by now
 			// (Back, then Cmd+S, once wrote the draft over the file just opened),
 			// refuse before any dialog or write: the caller's catch raises the toast.
-			const draftFile = draftWrittenElsewhere(readStoreTab(), path);
+			const currentStoreTab = readStoreTab();
+			if (
+				currentStoreTab &&
+				(currentStoreTab.loadError ||
+					(currentStoreTab.contentEvicted === true && currentStoreTab.editContent === undefined))
+			) {
+				throw new Error('Cannot save while file content has not been loaded from disk.');
+			}
+			const draftFile = draftWrittenElsewhere(currentStoreTab, path);
 			if (draftFile !== undefined) {
 				throw new Error(
 					`These edits were made in ${fileLabel(draftFile)}, not in ${fileLabel(path)}. Nothing was saved.`

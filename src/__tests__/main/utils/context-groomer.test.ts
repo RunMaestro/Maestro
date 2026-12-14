@@ -49,24 +49,14 @@ vi.mock('../../../shared/platformDetection', () => ({
 }));
 
 // Mock uuid to return predictable values
-vi.mock('uuid', () => ({
-	v4: vi.fn(() => 'test-uuid'),
+vi.mock('../../../shared/uuid', () => ({
+	generateUUID: vi.fn(() => 'test-uuid'),
 }));
 
 // Keep the real SSH wrapping logic, but pin the resolved ssh binary so the
 // built command is deterministic (and no PATH probing happens in tests).
 vi.mock('../../../shared/maestro-lib/launch/ssh-path', () => ({
 	resolveSshPath: vi.fn().mockResolvedValue('ssh'),
-}));
-
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
 }));
 
 import {

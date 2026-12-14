@@ -10,9 +10,6 @@
 
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
-import { ensureCoworkingServerScript } from './coworking-server-paths';
-import { startCoworkingBridge, stopCoworkingBridge } from './coworking-bridge';
-import { resolveSessionFromPidWalk } from './pid-resolution';
 
 /** The slice of ProcessManager the bridge needs to bind a connection to an agent. */
 export interface CoworkingProcessLookup {
@@ -27,6 +24,15 @@ export async function startCoworkingService(
 	getProcessManager: () => CoworkingProcessLookup | null
 ): Promise<void> {
 	try {
+		const [
+			{ ensureCoworkingServerScript },
+			{ startCoworkingBridge },
+			{ resolveSessionFromPidWalk },
+		] = await Promise.all([
+			import('./coworking-server-paths'),
+			import('./coworking-bridge'),
+			import('./pid-resolution'),
+		]);
 		await ensureCoworkingServerScript();
 		await startCoworkingBridge({
 			resolveSessionFromPid: (pid) =>
@@ -54,6 +60,7 @@ export async function startCoworkingService(
 /** Stop the bridge and drop its live connections. Idempotent. */
 export async function stopCoworkingService(): Promise<void> {
 	try {
+		const { stopCoworkingBridge } = await import('./coworking-bridge');
 		await stopCoworkingBridge();
 	} catch (err) {
 		void captureException(err instanceof Error ? err : new Error(String(err)), {

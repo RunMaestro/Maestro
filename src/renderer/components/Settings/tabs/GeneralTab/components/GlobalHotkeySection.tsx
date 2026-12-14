@@ -1,20 +1,12 @@
 import { Keyboard } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { formatShortcutKeys } from '../../../../../utils/shortcutFormatter';
 import { KeyCaptureButton } from '../../../../ui/KeyCaptureButton';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
 
-interface GlobalHotkeySectionProps {
-	theme: Theme;
-	globalShowHotkey: string[];
-	setGlobalShowHotkey: (keys: string[]) => void;
-}
-
-export function GlobalHotkeySection({
-	theme,
-	globalShowHotkey,
-	setGlobalShowHotkey,
-}: GlobalHotkeySectionProps) {
+export function GlobalHotkeySection({ theme }: SettingsSectionProps) {
+	const { globalShowHotkey, setGlobalShowHotkey } = useSettingsValues();
 	return (
 		<div data-setting-id="general-global-show-hotkey">
 			<SettingsSectionHeading icon={Keyboard}>Global Hotkey to Show Maestro</SettingsSectionHeading>

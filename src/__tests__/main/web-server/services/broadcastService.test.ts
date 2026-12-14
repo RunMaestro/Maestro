@@ -21,6 +21,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { WebSocket } from 'ws';
 import {
 	BroadcastService,
+	RESUME_GRACE_WINDOW_MS,
 	type WebClientInfo,
 	type SessionBroadcastData,
 	type AITabData,
@@ -30,16 +31,6 @@ import type { Theme } from '../../../../shared/theme-types';
 
 import { createMockTheme } from '../../../helpers/mockTheme';
 import { WEB_CLIENT_MAX_BUFFERED_BYTES } from '../../../../main/web-server/services/socket-send';
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
 
 /**
  * Create a mock WebSocket client
@@ -597,6 +588,7 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 	});
 
 	it('replays exactly the frames after lastSeq for the same server run', () => {
+		service.noteClientConnected();
 		service.broadcastToAll({ type: 'a' });
 		service.broadcastToAll({ type: 'b' });
 		service.broadcastToAll({ type: 'c' });
@@ -607,7 +599,21 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 3)).toEqual([]);
 	});
 
+	it('keeps browser-only frames out of the CLI live stream and its replay', () => {
+		const browser = createMockClient('browser');
+		const cli = { ...createMockClient('cli'), cliAuthenticated: true };
+		clients.set('browser', browser);
+		clients.set('cli', cli);
+		service.broadcastToBrowsers({ type: 'browser-session' });
+
+		expect(browser.socket.send).toHaveBeenCalledTimes(1);
+		expect(cli.socket.send).not.toHaveBeenCalled();
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0)).toHaveLength(1);
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true)).toEqual([]);
+	});
+
 	it('replays only what the reconnecting client would have received live', () => {
+		service.noteClientConnected();
 		service.broadcastToAll({ type: 'everyone' });
 		service.broadcastToSession('session-a', { type: 'for-a' });
 		service.broadcastToSession('session-b', { type: 'for-b' });
@@ -689,6 +695,7 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 	});
 
 	it('keeps CLI-only frames out of a browser replay budget, so queue traffic never forces a browser reload (Greptile on #2160)', () => {
+		service.noteClientConnected();
 		service.broadcastToAll({ type: 'before' });
 		// Far more CLI-only traffic than the browser replay could hold.
 		const big = 'x'.repeat(64 * 1024);
@@ -723,6 +730,7 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 	});
 
 	it('budgets the replay buffer in UTF-8 bytes, not UTF-16 code units', () => {
+		service.noteClientConnected();
 		// 1.5M copies of a 3-byte character: 4.5 MiB on the wire but 1.5M code
 		// units. Two of them exceed the 8 MiB cap in bytes while counting units
 		// would have kept both (and the eviction they should trigger never fires).
@@ -738,6 +746,7 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 	});
 
 	it('refuses to resume across server runs, ahead of the counter, or past the buffer', () => {
+		service.noteClientConnected();
 		service.broadcastToAll({ type: 'a' });
 		expect(service.resumeBridgeClient('some-other-run', 1)).toBeNull();
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 5)).toBeNull();
@@ -749,5 +758,321 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 0)).toBeNull();
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toHaveLength(2000);
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 2000)).toHaveLength(1);
+	});
+
+	it('skips legacy-only frames for bridge clients and keeps legacy storms from evicting bridge replay', () => {
+		const legacyClient = createMockClient('legacy-1');
+		const bridgeClient: WebClientInfo = { ...createMockClient('bridge-1'), bridgeClient: true };
+		const clients = new Map<string, WebClientInfo>([
+			['legacy-1', legacyClient],
+			['bridge-1', bridgeClient],
+		]);
+		service.setGetWebClientsCallback(() => clients);
+
+		service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: ['hello'] });
+		const afterFirst = service.getBridgeSeq();
+		// Flood >2000 legacy-only frames (e.g., raw terminal_data / session_output).
+		for (let i = 0; i < 2100; i++) {
+			service.broadcastToSession('s1', { type: 'terminal_data', sessionId: 's1', data: 'x' });
+		}
+		service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: ['world'] });
+
+		// Bridge client only received the 2 bridge.event frames, never the 2100 legacy frames.
+		expect(bridgeClient.socket.send).toHaveBeenCalledTimes(2);
+		expect(legacyClient.socket.send).toHaveBeenCalledTimes(2102);
+
+		// Bridge replay still holds the second bridge.event even though legacy replay evicted past afterFirst.
+		expect(service.resumeBridgeClient(service.bridgeEpoch, afterFirst)).toBeNull();
+		const bridgeResumed = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			afterFirst,
+			undefined,
+			false,
+			false,
+			true
+		);
+		expect(bridgeResumed?.map((f) => JSON.parse(f).args[0])).toEqual(['world']);
+	});
+
+	it('skips serialization and replay buffering when 0 clients are active or resumable, and clears rings after grace expires', () => {
+		vi.useFakeTimers();
+		try {
+			const stringifySpy = vi.spyOn(JSON, 'stringify');
+			expect(service.hasActiveOrResumableClients()).toBe(false);
+			service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: ['idle'] });
+			expect(stringifySpy).not.toHaveBeenCalled();
+			expect(service.getBridgeSeq()).toBe(1);
+			// A stale client trying to resume across skipped frames gets null (clean reload).
+			expect(service.resumeBridgeClient(service.bridgeEpoch, 0)).toBeNull();
+			// A fresh client starting at the current seq resumes cleanly with [].
+			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toEqual([]);
+
+			// Connect a client, then disconnect -> grace window keeps replay warm.
+			const client = createMockClient('c1');
+			clients.set('c1', client);
+			service.noteClientConnected(client);
+			expect(service.hasActiveOrResumableClients()).toBe(true);
+			clients.delete('c1');
+			service.noteClientDisconnected(client);
+			expect(service.hasActiveOrResumableClients()).toBe(true);
+
+			service.broadcastToAll({
+				type: 'bridge.event',
+				channel: 'process:data',
+				args: ['during-grace'],
+			});
+			expect(stringifySpy).toHaveBeenCalledTimes(1);
+			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)?.length).toBe(1);
+
+			// Advance past the 10-minute grace window: replay rings are cleared and serialization stops.
+			vi.advanceTimersByTime(RESUME_GRACE_WINDOW_MS + 1);
+			expect(service.hasActiveOrResumableClients()).toBe(false);
+			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toBeNull();
+			stringifySpy.mockClear();
+			service.broadcastToAll({
+				type: 'bridge.event',
+				channel: 'process:data',
+				args: ['after-grace'],
+			});
+			expect(stringifySpy).not.toHaveBeenCalled();
+			expect(service.getBridgeSeq()).toBe(3);
+			stringifySpy.mockRestore();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('skips sparseData serialization when no sparseLifecycle client is active/resumable and counts sparseBytes in budget', () => {
+		const regular = createMockClient('regular');
+		clients.set('regular', regular);
+		const stringifySpy = vi.spyOn(JSON, 'stringify');
+		try {
+			service.broadcastToAll(
+				{ type: 'bridge.event', channel: 'sessions:lifecycleSync', args: [{ full: true }] },
+				{ type: 'bridge.event', channel: 'sessions:lifecycleSync', args: [{ sparse: true }] }
+			);
+			// Only the full frame was serialized because no sparseLifecycle client is active.
+			expect(stringifySpy).toHaveBeenCalledTimes(1);
+
+			// Connect a sparseLifecycle client: now both full and sparse frames are serialized.
+			const sparse: WebClientInfo = {
+				...createMockClient('sparse'),
+				bridgeClient: true,
+				sparseLifecycle: true,
+			};
+			clients.set('sparse', sparse);
+			stringifySpy.mockClear();
+			const big = 'x'.repeat(3 * 1024 * 1024);
+			service.broadcastToAll(
+				{ type: 'bridge.event', channel: 'sessions:lifecycleSync', args: [big] },
+				{ type: 'bridge.event', channel: 'sessions:lifecycleSync', args: [big] }
+			);
+			expect(stringifySpy).toHaveBeenCalledTimes(2);
+			// Frame 2 accounts for ~6 MiB (full + sparse). Pushing a second ~6 MiB frame exceeds 8 MiB
+			// and evicts frame 2 even though full alone would only be 6 MiB total.
+			const afterSecond = service.getBridgeSeq();
+			service.broadcastToAll(
+				{ type: 'bridge.event', channel: 'sessions:lifecycleSync', args: [big] },
+				{ type: 'bridge.event', channel: 'sessions:lifecycleSync', args: [big] }
+			);
+			expect(
+				service.resumeBridgeClient(
+					service.bridgeEpoch,
+					afterSecond - 1,
+					undefined,
+					false,
+					false,
+					true,
+					true
+				)
+			).toBeNull();
+		} finally {
+			stringifySpy.mockRestore();
+		}
+	});
+
+	it('reports hasNonBridgeClients accurately for bridge vs legacy/CLI clients', () => {
+		expect(service.hasNonBridgeClients()).toBe(false);
+		clients.set('bridge', { ...createMockClient('bridge'), bridgeClient: true });
+		expect(service.hasNonBridgeClients()).toBe(false);
+		clients.set(
+			'closed-legacy',
+			createMockClient('closed-legacy', { readyState: WebSocket.CLOSED })
+		);
+		expect(service.hasNonBridgeClients()).toBe(false);
+		clients.set('cli', { ...createMockClient('cli'), cliAuthenticated: true });
+		expect(service.hasNonBridgeClients()).toBe(true);
+	});
+
+	it('keeps hasNonBridgeClients true during a disconnected legacy client resume grace window while returning false for bridge-only clients', () => {
+		vi.useFakeTimers();
+		try {
+			// Bridge-only client connect/disconnect never activates non-bridge grace.
+			const bridge: WebClientInfo = { ...createMockClient('bridge-1'), bridgeClient: true };
+			clients.set('bridge-1', bridge);
+			service.noteClientConnected(bridge);
+			expect(service.hasNonBridgeClients()).toBe(false);
+			clients.delete('bridge-1');
+			service.noteClientDisconnected(bridge);
+			expect(service.hasNonBridgeClients()).toBe(false);
+
+			// Legacy client connects and disconnects while a bridge client stays connected.
+			clients.set('bridge-1', bridge);
+			const legacy = createMockClient('legacy-1');
+			clients.set('legacy-1', legacy);
+			service.noteClientConnected(legacy);
+			expect(service.hasNonBridgeClients()).toBe(true);
+
+			clients.delete('legacy-1');
+			service.noteClientDisconnected(legacy);
+			expect(service.hasNonBridgeClients()).toBe(true);
+
+			// Once the 10-minute resume grace window elapses, non-bridge grace expires even with bridge open.
+			vi.advanceTimersByTime(RESUME_GRACE_WINDOW_MS + 1);
+			expect(service.hasNonBridgeClients()).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('notifies connected-client 0 <-> >0 transitions immediately even during replay grace', () => {
+		const transitions: boolean[] = [];
+		const unsubscribe = service.onConnectedClientsChanged((connected) => {
+			transitions.push(connected);
+		});
+		try {
+			const c1 = createMockClient('c1');
+			const c2 = createMockClient('c2');
+			expect(service.hasConnectedClients()).toBe(false);
+
+			// 0 -> 1 fires true
+			clients.set('c1', c1);
+			service.noteClientConnected(c1);
+			expect(transitions).toEqual([true]);
+
+			// 1 -> 2 does not duplicate
+			clients.set('c2', c2);
+			service.noteClientConnected(c2);
+			expect(transitions).toEqual([true]);
+
+			// 2 -> 1 still connected, does not fire
+			clients.delete('c2');
+			service.noteClientDisconnected(c2);
+			expect(transitions).toEqual([true]);
+
+			// 1 -> 0 fires false even while replay grace stays active
+			clients.delete('c1');
+			service.noteClientDisconnected(c1);
+			expect(service.hasActiveOrResumableClients()).toBe(true);
+			expect(service.hasConnectedClients()).toBe(false);
+			expect(transitions).toEqual([true, false]);
+
+			// 0 -> 1 reconnect within replay grace fires true again
+			clients.set('c1', c1);
+			service.noteClientConnected(c1);
+			expect(service.hasConnectedClients()).toBe(true);
+			expect(transitions).toEqual([true, false, true]);
+		} finally {
+			unsubscribe();
+		}
+	});
+
+	it('skips non-bridge serialization and full payload serialization when only sparse bridge clients exist', () => {
+		const sparseBridge: WebClientInfo = {
+			...createMockClient('sparse-bridge'),
+			bridgeClient: true,
+			sparseLifecycle: true,
+		};
+		clients.set('sparse-bridge', sparseBridge);
+		service.noteClientConnected(sparseBridge);
+		const stringifySpy = vi.spyOn(JSON, 'stringify');
+		try {
+			// Legacy-only non-bridge frame skips JSON.stringify completely.
+			service.broadcastSessionStateChange('s1', 'busy', { name: 'Agent' });
+			expect(stringifySpy).not.toHaveBeenCalled();
+
+			// Sparse-capable bridge event serializes ONLY sparseMessage (not full message).
+			const fullThrowing = {
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				get args() {
+					throw new Error('full lifecycle payload must not be serialized for sparse-only clients');
+				},
+			};
+			const sparseMsg = {
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [], updated: [{ id: 's1', name: 'Renamed' }] }],
+			};
+			service.broadcastToAll(fullThrowing, sparseMsg);
+			expect(stringifySpy).toHaveBeenCalledTimes(1);
+			expect(sparseBridge.socket.send).toHaveBeenCalledTimes(1);
+			const sent = JSON.parse((sparseBridge.socket.send as any).mock.calls[0][0]);
+			expect(sent.args[0].updated).toEqual([{ id: 's1', name: 'Renamed' }]);
+
+			// A non-sparse client attempting to resume across sparse-only frames gets null (clean reload).
+			expect(
+				service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, false, false, true, false)
+			).toBeNull();
+			// A sparse client resumes cleanly from bridgeReplay.
+			const resumed = service.resumeBridgeClient(
+				service.bridgeEpoch,
+				0,
+				undefined,
+				false,
+				false,
+				true,
+				true
+			);
+			expect(resumed).toHaveLength(1);
+		} finally {
+			stringifySpy.mockRestore();
+		}
+	});
+
+	it('never moves replay evictedThrough backward when evicting older frames past a known skipped gap', () => {
+		vi.useFakeTimers();
+		try {
+			const bridge: WebClientInfo = { ...createMockClient('bridge-only'), bridgeClient: true };
+			const legacy = createMockClient('legacy-client');
+			clients.set('bridge-only', bridge);
+			clients.set('legacy-client', legacy);
+			service.noteClientConnected(bridge);
+			service.noteClientConnected(legacy);
+
+			// Push two early frames (seq 1, 2) into the legacy replay ring.
+			service.broadcastSessionStateChange('s1', 'busy', { name: 'A' });
+			const seqEarly = service.getBridgeSeq();
+			service.broadcastSessionStateChange('s1', 'idle', { name: 'A' });
+
+			// Disconnect legacy client and let its non-bridge resume grace expire while bridge stays open.
+			clients.delete('legacy-client');
+			service.noteClientDisconnected(legacy);
+			vi.advanceTimersByTime(RESUME_GRACE_WINDOW_MS + 1);
+
+			// Bridge-only broadcast skips legacy replay, advancing replay.evictedThrough past seqEarly.
+			service.broadcastToAll({
+				type: 'bridge.event',
+				channel: 'sessions:lifecycleSync',
+				args: [{ added: [], removedIds: [] }],
+			});
+			const seqSkipped = service.getBridgeSeq();
+			expect(seqSkipped).toBeGreaterThan(seqEarly + 1);
+			expect(service.resumeBridgeClient(service.bridgeEpoch, seqEarly)).toBeNull();
+
+			// Legacy client reconnects and fills replay until seq 1 (older than seqSkipped) is evicted.
+			clients.set('legacy-client', legacy);
+			service.noteClientConnected(legacy);
+			const bigPayload = 'x'.repeat(256 * 1024);
+			for (let i = 0; i < 12; i++) {
+				service.broadcastSessionStateChange('s1', 'busy', { name: bigPayload });
+			}
+
+			// Evicting seq 1 must NOT move evictedThrough backward below seqSkipped!
+			expect(service.resumeBridgeClient(service.bridgeEpoch, seqEarly)).toBeNull();
+			expect(service.resumeBridgeClient(service.bridgeEpoch, seqSkipped - 1)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

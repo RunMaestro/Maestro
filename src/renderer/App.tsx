@@ -18,7 +18,11 @@ import { AppModals } from './components/AppModals';
 import { AppStandaloneModals } from './components/AppStandaloneModals';
 import { AppShell } from './components/AppShell';
 import { initializeRendererPrompts } from './services/promptInit';
-import { useWizard, type SerializableWizardState, type WizardStep } from './components/Wizard';
+import {
+	useWizard,
+	type SerializableWizardState,
+	type WizardStep,
+} from './components/Wizard/WizardContext';
 import type { MainPanelHandle } from './components/MainPanel';
 import type { RightPanelHandle } from './components/RightPanel';
 
@@ -31,18 +35,22 @@ import { captureException } from './utils/sentry';
 
 // SymphonyContributionData type moved to useSymphonyContribution hook
 
-// Group Chat Components
-import { GroupChatPanel } from './components/GroupChatPanel';
+// Group Chat Components (lazy-loaded: only needed when a group chat is active)
+const GroupChatPanel = lazy(() =>
+	import('./components/GroupChatPanel').then((m) => ({ default: m.GroupChatPanel }))
+);
 import {
 	canModeratorReadImages,
 	flashModeratorCannotReadImages,
 } from './components/ChatComposer/capabilities';
-import { GroupChatRightPanel } from './components/GroupChatRightPanel';
+const GroupChatRightPanel = lazy(() =>
+	import('./components/GroupChatRightPanel').then((m) => ({ default: m.GroupChatRightPanel }))
+);
 
 // Import custom hooks
 import { useBatchHandlers } from './hooks/batch/useBatchHandlers';
 import { useBatchedSessionUpdates } from './hooks/session/useBatchedSessionUpdates';
-import { useSettings } from './hooks/settings/useSettings';
+import { useSettingsLifecycle } from './hooks/settings/useSettings';
 import { useDebouncedPersistence } from './hooks/utils/useDebouncedPersistence';
 import { useActivityTracker } from './hooks/session/useActivityTracker';
 import { useWindowScopedActiveSession } from './hooks/session/useWindowScopedActiveSession';
@@ -88,11 +96,16 @@ import { useSessionRestoration } from './hooks/session/useSessionRestoration';
 import { useAppInitialization } from './hooks/ui/useAppInitialization';
 import { useSessionLifecycle } from './hooks/session/useSessionLifecycle';
 import { useSessionCrud } from './hooks/session/useSessionCrud';
+import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from './stores/ompWorkbenchStore';
+import { getHarnessWorkbenchCapabilities, type OmpSlashCommand } from '../shared/ompWorkbench';
+
+const EMPTY_WORKBENCH_COMMANDS: OmpSlashCommand[] = [];
 import { useWizardHandlers } from './hooks/wizard/useWizardHandlers';
 import { useInterruptHandler } from './hooks/agent/useInterruptHandler';
 import { useTourActions } from './hooks/ui/useTourActions';
 import { useIdleNotification } from './hooks/ui/useIdleNotification';
 import { useRestartWhenIdle } from './hooks/ui/useRestartWhenIdle';
+import { useAutoInstallUpdates } from './hooks/ui/useAutoInstallUpdates';
 import { useQueueHandlers } from './hooks/agent/useQueueHandlers';
 import { useQueueProcessing } from './hooks/agent/useQueueProcessing';
 import { useTabExportHandlers } from './hooks/tabs/useTabExportHandlers';
@@ -104,6 +117,7 @@ import { useCycleSession } from './hooks/session/useCycleSession';
 import { useInputMode } from './hooks/input/useInputMode';
 import { useLiveMode } from './hooks/remote/useLiveMode';
 import { useSessionSwitchCallbacks } from './hooks/session/useSessionSwitchCallbacks';
+import { useStudioLayout } from './hooks/ui/useStudioLayout';
 import { SidebarNavSync } from './hooks/session/SidebarNavSync';
 import { usePluginFocusRequestListener } from './hooks/session/usePluginFocusRequestListener';
 import { useSidebarNavStore } from './stores/sidebarNavStore';
@@ -129,8 +143,19 @@ import { useCuePolicyNotifications } from './hooks/cue/useCuePolicyNotifications
 import { useLayerStack } from './contexts/LayerStackContext';
 import { notifyToast } from './stores/notificationStore';
 import { notifyCenterFlash } from './stores/centerFlashStore';
+import { toggleChatRawTextMode } from './services/chatRawTextMode';
 import { useComposerInputStore } from './stores/composerInputStore';
-import { getModalActions, useModalActions, useModalStore } from './stores/modalStore';
+import {
+	modalCloser,
+	modalOpener,
+	modalSetter,
+	selectModalData,
+	selectModalOpen,
+	useModalStore,
+	type GitDiffTarget,
+	type ModalId,
+	type RenameTabModalData,
+} from './stores/modalStore';
 import { GitStatusProvider } from './contexts/GitStatusContext';
 import {
 	WindowProvider,
@@ -145,7 +170,7 @@ import {
 	selectActiveGroupChatStagedImages,
 } from './stores/groupChatStore';
 import { useBatchStore } from './stores/batchStore';
-import { registerBatchResumer } from './services/batchResumer';
+import { registerAutoRunLauncher, registerBatchResumer } from './services/batchResumer';
 import { registerMaestroBuiltinCommandHandlers } from './services/maestroBuiltinCommands';
 import {
 	registerBatchedOutputFlush,
@@ -171,10 +196,13 @@ import { dispatchShellCommand } from './services/shellCommand';
 import {
 	useSessionStore,
 	selectActiveSession,
+	getActiveSession,
 	updateSessionWith,
 	updateAiTab,
+	updateBrowserTab,
 } from './stores/sessionStore';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
+import { shallow } from 'zustand/shallow';
 import {
 	gitPollSessionEquality,
 	projectRootSessionEquality,
@@ -195,8 +223,11 @@ import { PluginModalPanelMount } from './components/plugins/PluginModalPanelMoun
 // Import types and constants
 // Note: GroupChat, GroupChatState are imported from types (re-exported from shared)
 import type {
+	AutoRunStats,
+	KeyboardMasteryStats,
 	RightPanelTab,
 	Session,
+	SettingsTab,
 	QueuedItem,
 	CustomAICommand,
 	QueuedItemEditPatch,
@@ -237,7 +268,11 @@ import {
 // formatLogsForClipboard moved to useTabExportHandlers hook
 // getSlashCommandDescription moved to useWizardHandlers
 import { useUIStore } from './stores/uiStore';
-import { useSettingsStore } from './stores/settingsStore';
+import {
+	useSettingsStore,
+	selectIsLeaderboardRegistered,
+	type SettingsStore,
+} from './stores/settingsStore';
 import { filterLiveAgents } from '../shared/agentVisibility';
 import { useTabStore } from './stores/tabStore';
 import { useFileExplorerStore } from './stores/fileExplorerStore';
@@ -245,162 +280,208 @@ import { usePeerMirrorBridge } from './hooks/federation/usePeerMirrorBridge';
 import { useLiftedAgentSettingsSync } from './hooks/federation/useLiftedAgentSettingsSync';
 import { showComeHomeNotice, useComeHome } from './hooks/federation/useComeHome';
 
+function toBuiltInCommands(
+	prefix: string,
+	commands: ReadonlyArray<{ id: string; command: string; description: string; prompt: string }>
+): CustomAICommand[] {
+	return commands.map((cmd) => ({
+		id: `${prefix}-${cmd.id}`,
+		command: cmd.command,
+		description: cmd.description,
+		prompt: cmd.prompt,
+		isBuiltIn: true,
+	}));
+}
+
+const EMPTY_STRING_ARRAY: string[] = [];
+const RENAME_TAB_DEFAULT: RenameTabModalData = { tabId: '', initialName: '' };
+const EMPTY_KEYBOARD_MASTERY_STATS: KeyboardMasteryStats = {
+	usedShortcuts: EMPTY_STRING_ARRAY,
+	currentLevel: 0,
+	lastLevelUpTimestamp: 0,
+	lastAcknowledgedLevel: 0,
+};
+const EMPTY_AUTO_RUN_STATS: AutoRunStats = {
+	cumulativeTimeMs: 0,
+	cueTimeMs: 0,
+	longestRunMs: 0,
+	longestRunTimestamp: 0,
+	totalRuns: 0,
+	currentBadgeLevel: 0,
+	lastBadgeUnlockLevel: 0,
+	lastAcknowledgedBadgeLevel: 0,
+	badgeHistory: [],
+};
+
+/**
+ * Narrow slice of settingsStore that MaestroConsoleInner directly consumes.
+ * Excludes high-frequency or unrelated settings (totalActiveTimeMs,
+ * keyboardMasteryStats, autoRunStats, usageStats, modalSizes, textareaHeights,
+ * leftSidebarWidth, typography, notifications, etc.) so those mutations do not
+ * re-render the console root.
+ */
+const selectAppSettings = (s: SettingsStore) => ({
+	settingsLoaded: s.settingsLoaded,
+	webInterfaceAutoStart: s.webInterfaceAutoStart,
+	conductorProfile: s.conductorProfile,
+	enterToSendAI: s.enterToSendAI,
+	enterToSendAIExpanded: s.enterToSendAIExpanded,
+	defaultSaveToHistory: s.defaultSaveToHistory,
+	defaultShowThinking: s.defaultShowThinking,
+	markdownEditMode: s.markdownEditMode,
+	chatRawTextMode: s.chatRawTextMode,
+	maxOutputLines: s.maxOutputLines,
+	enableBetaUpdates: s.enableBetaUpdates,
+	shortcuts: s.shortcuts,
+	tabShortcuts: s.tabShortcuts,
+	customAICommands: s.customAICommands,
+	leaderboardRegistration: s.leaderboardRegistration,
+	contextManagementSettings: s.contextManagementSettings,
+	colorBlindMode: s.colorBlindMode,
+	themeGloss: s.themeGloss,
+	defaultStatsTimeRange: s.defaultStatsTimeRange,
+	documentGraphShowExternalLinks: s.documentGraphShowExternalLinks,
+	documentGraphConfirmClose: s.documentGraphConfirmClose,
+	documentGraphMaxNodes: s.documentGraphMaxNodes,
+	documentGraphPreviewCharLimit: s.documentGraphPreviewCharLimit,
+	documentGraphLayoutType: s.documentGraphLayoutType,
+	fileTabAutoRefreshEnabled: s.fileTabAutoRefreshEnabled,
+	useNativeTitleBar: s.useNativeTitleBar,
+	encoreFeatures: s.encoreFeatures,
+	sshRemoteIgnorePatterns: s.sshRemoteIgnorePatterns,
+	sshRemoteHonorGitignore: s.sshRemoteHonorGitignore,
+	localIgnorePatterns: s.localIgnorePatterns,
+	localHonorGitignore: s.localHonorGitignore,
+	fileExplorerMaxDepth: s.fileExplorerMaxDepth,
+	fileExplorerMaxEntries: s.fileExplorerMaxEntries,
+	sshReduceEntryCapEnabled: s.sshReduceEntryCapEnabled,
+	sshReduceEntryCapFraction: s.sshReduceEntryCapFraction,
+	forcedParallelExecution: s.forcedParallelExecution,
+});
+
+const setSettingsModalOpen = (open: boolean) => {
+	const store = useModalStore.getState();
+	if (open) store.openModal('settings', { tab: undefined });
+	else store.closeModal('settings');
+};
+const setSettingsTab = (tab: SettingsTab) =>
+	useModalStore.getState().updateModalData('settings', { tab });
+const setQuickActionOpen = (open: boolean, mode?: 'main' | 'move-to-group' | 'agents') => {
+	const store = useModalStore.getState();
+	if (open) store.openModal('quickAction', { initialMode: mode ?? 'main' });
+	else store.closeModal('quickAction');
+};
+const setQuickActionInitialMode = (initialMode: 'main' | 'move-to-group' | 'agents') =>
+	useModalStore.getState().updateModalData('quickAction', { initialMode });
+const setEditAgentSession = (session: Session | null) => {
+	const store = useModalStore.getState();
+	if (session) store.openModal('editAgent', { session });
+	else store.closeModal('editAgent');
+};
+const setConfirmModalMessage = (message: string) =>
+	useModalStore.getState().updateModalData('confirm', { message });
+const setConfirmModalOnConfirm = (onConfirm: (() => void) | null) => {
+	if (onConfirm) useModalStore.getState().updateModalData('confirm', { onConfirm });
+};
+const setRenameInstanceValue = (value: string) => {
+	const store = useModalStore.getState();
+	if (store.getData('renameInstance')) store.updateModalData('renameInstance', { value });
+	else store.openModal('renameInstance', { sessionId: '', value });
+};
+const setRenameTabId = (tabId: string | null) => {
+	if (!tabId) return;
+	const store = useModalStore.getState();
+	const current = store.getData('renameTab');
+	store.openModal('renameTab', { tabId, initialName: current?.initialName ?? '' });
+};
+const setRenameTabInitialName = (initialName: string) => {
+	const store = useModalStore.getState();
+	if (store.getData('renameTab')) store.updateModalData('renameTab', { initialName });
+	else store.openModal('renameTab', { ...RENAME_TAB_DEFAULT, initialName });
+};
+const setRenameTabModalOpen = (open: boolean) => {
+	const store = useModalStore.getState();
+	if (!open) store.closeModal('renameTab');
+	else store.openModal('renameTab', store.getData('renameTab') ?? RENAME_TAB_DEFAULT);
+};
+const patchRenameGroup = (
+	patch: Partial<{ value: string; emoji: string; icon?: string; color?: string }>
+) => {
+	const store = useModalStore.getState();
+	if (store.getData('renameGroup')) store.updateModalData('renameGroup', patch);
+	else store.openModal('renameGroup', { groupId: '', value: '', emoji: '📂', ...patch });
+};
+const setRenameGroupValue = (value: string) => patchRenameGroup({ value });
+const setRenameGroupEmoji = (emoji: string) => patchRenameGroup({ emoji });
+const setRenameGroupIcon = (icon: string | undefined) => patchRenameGroup({ icon });
+const setRenameGroupColor = (color: string | undefined) => patchRenameGroup({ color });
+const setAgentSessionsOpen = (open: boolean) => {
+	const store = useModalStore.getState();
+	if (open) store.openModal('agentSessions', { activeAgentSessionId: null });
+	else store.closeModal('agentSessions');
+};
+const setActiveAgentSessionId = (activeAgentSessionId: string | null) =>
+	useModalStore.getState().updateModalData('agentSessions', { activeAgentSessionId });
+const setGitDiffPreview = (diff: string | null, target?: GitDiffTarget) => {
+	const store = useModalStore.getState();
+	if (diff) store.openModal('gitDiff', { diff, ...target });
+	else store.closeModal('gitDiff');
+};
+
 /** Coordinates the desktop workspace, shared listeners, and app-level surfaces. */
 function MaestroConsoleInner() {
 	// --- LAYER STACK (for blocking shortcuts when modals are open) ---
 	const { hasOpenLayers, hasOpenModal } = useLayerStack();
 
-	// --- MODAL STATE (from modalStore, replaces ModalContext) ---
-	const {
-		// Settings Modal
-		settingsModalOpen,
-		setSettingsModalOpen,
-		// settingsTab - now self-sourced in AppStandaloneModals
-		setSettingsTab,
-		// New Instance Modal
-		newInstanceModalOpen,
-		duplicatingSessionId,
-		newInstancePresetGroupId,
-		newInstancePresetWorkingDir,
-		newInstancePresetSshRemoteId,
-		// Edit Agent Modal
-		setEditAgentModalOpen,
-		editAgentSession,
-		setEditAgentSession,
-		// Delete Agent Modal - open state and session now self-sourced in AppStandaloneModals
-		// Shortcuts Help Modal
-		shortcutsHelpOpen,
-		setShortcutsHelpOpen,
-		// Quick Actions Modal
-		quickActionOpen,
-		setQuickActionOpen,
-		quickActionInitialMode,
-		setQuickActionInitialMode,
-		// Lightbox Modal
-		lightboxImage,
-		lightboxImages,
-		lightboxAllowDelete,
-		// About Modal
-		aboutModalOpen,
-		setAboutModalOpen,
-		feedbackModalOpen,
-		setFeedbackModalOpen,
-		// Update Check Modal
-		setUpdateCheckModalOpen,
-		// standingOvationData, firstRunCelebrationData - now self-sourced in AppOverlays (Tier 1A)
-		// Log Viewer
-		logViewerOpen,
-		setLogViewerOpen,
-		// Process Monitor
-		processMonitorOpen,
-		setProcessMonitorOpen,
-		// Usage Dashboard
-		setUsageDashboardOpen,
-		setAgentRunDashboardOpen,
-		// pendingKeyboardMasteryLevel - now self-sourced in AppOverlays (Tier 1A)
-		// Playground Panel - playgroundOpen now self-sourced in AppStandaloneModals
-		setPlaygroundOpen,
-		// Debug Package Modal - debugPackageModalOpen now self-sourced in AppStandaloneModals
-		setDebugPackageModalOpen,
-		// Debug Application Stats Modal - self-sourced in AppStandaloneModals
-		setDebugApplicationStatsOpen,
-		// Windows Warning Modal - windowsWarningModalOpen now self-sourced in AppStandaloneModals
-		// Confirmation Modal
-		confirmModalOpen,
-		setConfirmModalOpen,
-		confirmModalMessage,
-		setConfirmModalMessage,
-		confirmModalOnConfirm,
-		setConfirmModalOnConfirm,
-		confirmModalTitle,
-		confirmModalDestructive,
-		// Rename Instance Modal
-		renameInstanceModalOpen,
-		setRenameInstanceModalOpen,
-		renameInstanceValue,
-		setRenameInstanceValue,
-		renameInstanceSessionId,
-		// Rename Tab Modal
-		setRenameTabModalOpen,
-		renameTabId,
-		setRenameTabId,
-		renameTabInitialName,
-		setRenameTabInitialName,
-		// Rename Group Modal
-		renameGroupModalOpen,
-		setRenameGroupModalOpen,
-		renameGroupId,
-		setRenameGroupId,
-		renameGroupValue,
-		setRenameGroupValue,
-		renameGroupEmoji,
-		setRenameGroupEmoji,
-		renameGroupIcon,
-		setRenameGroupIcon,
-		renameGroupColor,
-		setRenameGroupColor,
-		// Agent Sessions Browser
-		agentSessionsOpen,
-		setAgentSessionsOpen,
-		activeAgentSessionId,
-		setActiveAgentSessionId,
-		// Memory Viewer (Claude Code per-project memory)
-		memoryViewerOpen,
-		setMemoryViewerOpen,
-		// Batch Runner Modal
-		setBatchRunnerModalOpen,
-		// Auto Run Setup Modal
-		setAutoRunSetupModalOpen,
-		// Marketplace Modal - marketplaceModalOpen now self-sourced in AppStandaloneModals
-		setMarketplaceModalOpen,
-		// Wizard Resume Modal - open state and resume state now self-sourced in AppStandaloneModals
-		// setWizardResumeModalOpen, setWizardResumeState - now used in useWizardHandlers (Tier 3D)
-		// Agent Error Modal
-		// Worktree Modals
-		createWorktreeSession,
-		createPRSession,
-		createPRSourceBranch,
-		deleteWorktreeSession,
-		// Tab Switcher Modal
-		setTabSwitcherOpen,
-		// Fuzzy File Search Modal
-		setFuzzyFileSearchOpen,
-		// Prompt Composer Modal
-		setPromptComposerOpen,
-		// Merge Session Modal
-		setMergeSessionModalOpen,
-		// Send to Agent Modal
-		setSendToAgentModalOpen,
-		// Group Chat Modals
-		setShowNewGroupChatModal,
-		showDeleteGroupChatModal,
-		showRenameGroupChatModal,
-		showEditGroupChatModal,
-		// Git Diff Viewer
-		gitDiffPreview,
-		setGitDiffPreview,
-		// Git Log Viewer
-		gitLogOpen,
-		setGitLogOpen,
-		// Tour Overlay - tourOpen, tourFromWizard now self-sourced in AppStandaloneModals
-		// setTourFromWizard now used in useWizardHandlers via getModalActions()
-		// Symphony Modal - symphonyModalOpen now self-sourced in AppStandaloneModals
-		setSymphonyModalOpen,
-		// Director's Notes Modal - directorNotesOpen now self-sourced in AppStandaloneModals
-		setDirectorNotesOpen,
-		// Maestro Cue Modal - cueModalOpen now self-sourced in AppStandaloneModals
-		setCueModalOpen,
-		// Pianola Modal - pianolaModalOpen now self-sourced in AppStandaloneModals
-		setPianolaModalOpen,
-		// Maestro Cue YAML Editor - open state, sessionId, projectRoot self-sourced in AppStandaloneModals
-		closeCueYamlEditor,
-	} = useModalActions();
+	// --- MODAL STATE (granular subscriptions from modalStore) ---
+	const settingsModalOpen = useModalStore(selectModalOpen('settings'));
+	const newInstanceModalOpen = useModalStore(selectModalOpen('newInstance'));
+	const newInstanceData = useModalStore(selectModalData('newInstance'));
+	const editAgentSession = useModalStore(selectModalData('editAgent'))?.session ?? null;
+	const shortcutsHelpOpen = useModalStore(selectModalOpen('shortcutsHelp'));
+	const quickActionOpen = useModalStore(selectModalOpen('quickAction'));
+	const quickActionInitialMode =
+		useModalStore(selectModalData('quickAction'))?.initialMode ?? 'main';
+	const lightboxData = useModalStore(selectModalData('lightbox'));
+	const lightboxImage = lightboxData?.image ?? null;
+	const lightboxImages = lightboxData?.images ?? EMPTY_STRING_ARRAY;
+	const lightboxAllowDelete = lightboxData?.allowDelete ?? false;
+	const aboutModalOpen = useModalStore(selectModalOpen('about'));
+	const feedbackModalOpen = useModalStore(selectModalOpen('feedback'));
+	const logViewerOpen = useModalStore(selectModalOpen('logViewer'));
+	const processMonitorOpen = useModalStore(selectModalOpen('processMonitor'));
+	const confirmModalOpen = useModalStore(selectModalOpen('confirm'));
+	const confirmData = useModalStore(selectModalData('confirm'));
+	const renameInstanceModalOpen = useModalStore(selectModalOpen('renameInstance'));
+	const renameInstanceData = useModalStore(selectModalData('renameInstance'));
+	const renameTabData = useModalStore(selectModalData('renameTab'));
+	const renameGroupModalOpen = useModalStore(selectModalOpen('renameGroup'));
+	const renameGroupData = useModalStore(selectModalData('renameGroup'));
+	const agentSessionsOpen = useModalStore(selectModalOpen('agentSessions'));
+	const activeAgentSessionId =
+		useModalStore(selectModalData('agentSessions'))?.activeAgentSessionId ?? null;
+	const memoryViewerOpen = useModalStore(selectModalOpen('memoryViewer'));
+	const createWorktreeSession = useModalStore(selectModalData('createWorktree'))?.session ?? null;
+	const createPRData = useModalStore(selectModalData('createPR'));
+	const deleteWorktreeSession = useModalStore(selectModalData('deleteWorktree'))?.session ?? null;
+	const showDeleteGroupChatModal =
+		useModalStore(selectModalData('deleteGroupChat'))?.groupChatId ?? null;
+	const showRenameGroupChatModal =
+		useModalStore(selectModalData('renameGroupChat'))?.groupChatId ?? null;
+	const showEditGroupChatModal =
+		useModalStore(selectModalData('editGroupChat'))?.groupChatId ?? null;
+	const gitDiffPreview = useModalStore(selectModalData('gitDiff'))?.diff ?? null;
+	const gitLogOpen = useModalStore(selectModalOpen('gitLog'));
 
 	// --- MOBILE LANDSCAPE MODE (reading-only view) ---
 	const isMobileLandscape = useMobileLandscape();
 
 	// --- RESPONSIVE BREAKPOINT (drives drawer-mode sidebars on narrow viewports) ---
-	const { isNarrow: isNarrowViewport, isMdDown: isMdDownViewport } = useViewportBreakpoint();
+	const {
+		isNarrow: isNarrowViewport,
+		isRightDrawer: isMdDownViewport,
+		isPhone: isPhoneViewport,
+	} = useViewportBreakpoint();
 	// Auto-collapse / mutual-exclusion effects live further down, after
 	// leftSidebarOpen / rightPanelOpen are pulled from the UI store.
 
@@ -457,37 +538,46 @@ function MaestroConsoleInner() {
 		}
 		_baseOpenWizardModal();
 	}, [_baseOpenWizardModal]);
-	// --- SETTINGS (from useSettings hook) ---
-	const settings = useSettings();
+	// --- SETTINGS (lifecycle effects + granular store selectors) ---
+	useSettingsLifecycle();
+	const appSettings = useStoreWithEqualityFn(useSettingsStore, selectAppSettings, shallow);
+	const isLeaderboardRegistered = useSettingsStore(selectIsLeaderboardRegistered);
+	// Modal-gated subscriptions for hot-mutating settings (30s totalActiveTimeMs
+	// ticks, per-shortcut keyboardMasteryStats, autoRun/usage stats, panel resize,
+	// log viewer filters): 0 root re-renders while their consumer surfaces are closed.
+	const usageDashboardOpen = useModalStore(selectModalOpen('usageDashboard'));
+	const standingOvationOpen = useModalStore(selectModalOpen('standingOvation'));
+	const leaderboardModalOpen = useModalStore(selectModalOpen('leaderboard'));
+	const hasActiveGroupChat = useGroupChatStore((s) => s.activeGroupChatId !== null);
+	const totalActiveTimeMs = useSettingsStore((s) =>
+		aboutModalOpen || usageDashboardOpen ? s.totalActiveTimeMs : 0
+	);
+	const keyboardMasteryStats = useSettingsStore((s) =>
+		shortcutsHelpOpen || leaderboardModalOpen
+			? s.keyboardMasteryStats
+			: EMPTY_KEYBOARD_MASTERY_STATS
+	);
+	const usageStats = useSettingsStore((s) =>
+		aboutModalOpen || usageDashboardOpen ? s.usageStats : null
+	);
+	const autoRunStats = useSettingsStore((s) =>
+		aboutModalOpen || usageDashboardOpen || standingOvationOpen || leaderboardModalOpen
+			? s.autoRunStats
+			: EMPTY_AUTO_RUN_STATS
+	);
+	const rightPanelWidth = useSettingsStore((s) => (hasActiveGroupChat ? s.rightPanelWidth : 384));
+	const logLevel = useSettingsStore((s) => (logViewerOpen ? s.logLevel : 'info'));
+	const logViewerSelectedLevels = useSettingsStore((s) =>
+		logViewerOpen ? s.logViewerSelectedLevels : EMPTY_STRING_ARRAY
+	);
 	const {
-		conductorProfile,
-		enterToSendAI,
 		setEnterToSendAI,
-		enterToSendAIExpanded,
-		defaultSaveToHistory,
-		defaultShowThinking,
-		rightPanelWidth,
 		setRightPanelWidth,
-		markdownEditMode,
 		setMarkdownEditMode,
-		chatRawTextMode,
 		setChatRawTextMode,
-		showHiddenFiles: _showHiddenFiles,
-		setShowHiddenFiles: _setShowHiddenFiles,
-		logLevel,
-		logViewerSelectedLevels,
 		setLogViewerSelectedLevels,
-		maxOutputLines,
-		enableBetaUpdates,
 		setEnableBetaUpdates,
-		shortcuts,
-		tabShortcuts,
-		customAICommands,
-		totalActiveTimeMs,
 		addTotalActiveTimeMs,
-		autoRunStats,
-		usageStats,
-		tourCompleted: _tourCompleted,
 		setTourCompleted,
 		recordWizardStart,
 		recordWizardComplete,
@@ -496,12 +586,27 @@ function MaestroConsoleInner() {
 		recordTourStart,
 		recordTourComplete,
 		recordTourSkip,
-		leaderboardRegistration,
-		isLeaderboardRegistered,
-		contextManagementSettings,
-		updateContextManagementSettings: _updateContextManagementSettings,
-		keyboardMasteryStats,
 		recordShortcutUsage,
+		setSuppressWindowsWarning,
+		setDocumentGraphShowExternalLinks,
+		setDocumentGraphPreviewCharLimit,
+		setDocumentGraphLayoutType,
+	} = useMemo(() => useSettingsStore.getState(), []);
+	const {
+		conductorProfile,
+		enterToSendAI,
+		enterToSendAIExpanded,
+		defaultSaveToHistory,
+		defaultShowThinking,
+		markdownEditMode,
+		chatRawTextMode,
+		maxOutputLines,
+		enableBetaUpdates,
+		shortcuts,
+		tabShortcuts,
+		customAICommands,
+		leaderboardRegistration,
+		contextManagementSettings,
 		colorBlindMode,
 		themeGloss,
 		defaultStatsTimeRange,
@@ -510,53 +615,56 @@ function MaestroConsoleInner() {
 		documentGraphMaxNodes,
 		documentGraphPreviewCharLimit,
 		documentGraphLayoutType,
-
-		// Rendering settings
-		disableConfetti: _disableConfetti,
-
-		// File tab refresh settings
 		fileTabAutoRefreshEnabled,
 		useNativeTitleBar,
-		setSuppressWindowsWarning,
 		encoreFeatures,
-	} = settings;
+	} = appSettings;
 
 	// Reset modal-open flags when their Encore Feature toggle is disabled
 	useEffect(() => {
-		if (!encoreFeatures.symphony) setSymphonyModalOpen(false);
-	}, [encoreFeatures.symphony, setSymphonyModalOpen]);
-
-	useEffect(() => {
-		if (!encoreFeatures.usageStats) setUsageDashboardOpen(false);
-	}, [encoreFeatures.usageStats, setUsageDashboardOpen]);
-
-	useEffect(() => {
-		if (!encoreFeatures.maestroCue) {
-			setCueModalOpen(false);
-			closeCueYamlEditor();
-		}
-	}, [encoreFeatures.maestroCue, setCueModalOpen, closeCueYamlEditor]);
-
-	useEffect(() => {
-		if (!encoreFeatures.pianola) {
-			setPianolaModalOpen(false);
+		const { closeModal } = useModalStore.getState();
+		const gatedModals: Array<[boolean | undefined, ModalId[]]> = [
+			[encoreFeatures.symphony, ['symphony']],
+			[encoreFeatures.usageStats, ['usageDashboard']],
+			[encoreFeatures.maestroCue, ['cueModal', 'cueYamlEditor']],
 			// The AgentRun Dashboard is Pianola's ledger view: its cancel / retry /
 			// merge actions are refused by main without this flag.
-			setAgentRunDashboardOpen(false);
+			[encoreFeatures.pianola, ['pianolaModal', 'agentRunDashboard']],
+			[encoreFeatures.directorNotes, ['directorNotes']],
+			[encoreFeatures.computerHistory, ['computerHistory']],
+			[encoreFeatures.concerto, ['concertoStage']],
+		];
+		for (const [enabled, ids] of gatedModals) {
+			if (!enabled) ids.forEach(closeModal);
 		}
-	}, [encoreFeatures.pianola, setPianolaModalOpen, setAgentRunDashboardOpen]);
+	}, [
+		encoreFeatures.symphony,
+		encoreFeatures.usageStats,
+		encoreFeatures.maestroCue,
+		encoreFeatures.pianola,
+		encoreFeatures.directorNotes,
+		encoreFeatures.computerHistory,
+		encoreFeatures.concerto,
+	]);
 
 	useEffect(() => {
-		if (!encoreFeatures.directorNotes) setDirectorNotesOpen(false);
-	}, [encoreFeatures.directorNotes, setDirectorNotesOpen]);
+		if (!encoreFeatures.crew) useModalStore.getState().closeModal('crewHq');
+	}, [encoreFeatures.crew]);
 
 	useEffect(() => {
-		if (!encoreFeatures.computerHistory) getModalActions().setComputerHistoryOpen(false);
-	}, [encoreFeatures.computerHistory]);
-
-	useEffect(() => {
-		if (!encoreFeatures.concerto) getModalActions().setConcertoStageOpen(false);
-	}, [encoreFeatures.concerto]);
+		if (!encoreFeatures.ompWorkbench) {
+			useOmpWorkbenchStore.getState().clearAll();
+			return;
+		}
+		const store = useOmpWorkbenchStore.getState();
+		void store.hydrate();
+		const unsubscribe = window.maestro?.ompWorkbench?.onEvent((event) => {
+			useOmpWorkbenchStore.getState().applyEvent(event);
+		});
+		return () => {
+			unsubscribe?.();
+		};
+	}, [encoreFeatures.ompWorkbench]);
 
 	// --- KEYBOARD SHORTCUT HELPERS ---
 	const { isShortcut, isTabShortcut, isPaneShortcut } = useKeyboardShortcutHelpers({
@@ -573,8 +681,8 @@ function MaestroConsoleInner() {
 	// Live agents only: a dormant Pianola (flag off) does not count, so the
 	// empty state still shows when it is the only stored agent.
 	const pianolaEnabled = encoreFeatures.pianola;
-	const hasSessions = useSessionStore(
-		(s) => filterLiveAgents(s.sessions, { pianola: pianolaEnabled }).length > 0
+	const hasSessions = useSessionStore((s) =>
+		s.sessions.some((ses) => pianolaEnabled || !ses.isPianola)
 	);
 	const hasNoAgents = !hasSessions;
 	const groups = useSessionStore((s) => s.groups);
@@ -668,16 +776,20 @@ function MaestroConsoleInner() {
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
 
-	// Auto-collapse both sidebars when the viewport is narrow (fresh load OR
-	// transition). MainPanel needs the full width. Users can still toggle
-	// either drawer open; on narrow widths opening one auto-closes the other
-	// (the mutual-exclusion effect right below).
+	// Auto-collapse sidebars on narrow/tablet viewports so MainPanel gets generous
+	// width: left collapses below 768px (or phone landscape); right floats as an
+	// overlay drawer below 1024px (xs, sm, md).
 	useEffect(() => {
-		if (isNarrowViewport) {
+		if (isNarrowViewport || isPhoneViewport) {
 			useUIStore.getState().setLeftSidebarOpen(false);
+		}
+	}, [isNarrowViewport, isPhoneViewport]);
+
+	useEffect(() => {
+		if (isMdDownViewport) {
 			useUIStore.getState().setRightPanelOpen(false);
 		}
-	}, [isNarrowViewport]);
+	}, [isMdDownViewport]);
 
 	// Mutual exclusion on narrow: opening one drawer closes the OTHER one.
 	// Track previous values so we react to the transition that just opened a
@@ -822,6 +934,10 @@ function MaestroConsoleInner() {
 	// Reactive reads from groupChatStore (granular subscriptions)
 	const groupChats = useGroupChatStore((s) => s.groupChats);
 	const activeGroupChatId = useGroupChatStore((s) => s.activeGroupChatId);
+	const activeGroupChat = useMemo(
+		() => (activeGroupChatId ? groupChats.find((c) => c.id === activeGroupChatId) : undefined),
+		[groupChats, activeGroupChatId]
+	);
 	const groupChatMessages = useGroupChatStore((s) => s.groupChatMessages);
 	const groupChatState = useGroupChatStore((s) => s.groupChatState);
 	const groupChatStagedImages = useGroupChatStore(selectActiveGroupChatStagedImages);
@@ -838,9 +954,7 @@ function MaestroConsoleInner() {
 	// The room's Prompt Composer stages into the SAME image list as the room
 	// composer, so it has to obey the same moderator gate. `canModeratorReadImages`
 	// is the one rule; the state lets a later capability load take effect.
-	const activeGroupChatModeratorAgentId = groupChats.find(
-		(c) => c.id === activeGroupChatId
-	)?.moderatorAgentId;
+	const activeGroupChatModeratorAgentId = activeGroupChat?.moderatorAgentId;
 	const {
 		capabilities: roomModeratorCapabilities,
 		loading: roomModeratorCapabilitiesLoading,
@@ -952,14 +1066,13 @@ function MaestroConsoleInner() {
 	// Note: Renaming state (editingGroupId/editingSessionId) and drag state (draggingSessionId)
 	// are now destructured from useUIStore() above
 
-	// Note: All modal states are now managed by modalStore (Zustand)
-	// See useModalActions() destructuring above for modal states
+	// Note: All modal states are managed by modalStore (Zustand) via granular selectors above
 
 	// Note: Modal close/open handlers are now provided by useModalHandlers() hook
 	// See the destructured handlers below (handleCloseGitDiff, handleCloseGitLog, etc.)
 
 	// Note: All modal states (confirmation, rename, queue browser, batch runner, etc.)
-	// are now managed by modalStore - see useModalActions() destructuring above
+	// are managed by modalStore via granular selectors above
 
 	// NOTE: showSessionJumpNumbers state is now provided by useMainKeyboardHandler hook
 
@@ -971,7 +1084,7 @@ function MaestroConsoleInner() {
 
 	// Global Live Mode - extracted to useLiveMode hook (Tier 3B)
 	const { isLiveMode, webInterfaceUrl, toggleGlobalLive, restartWebServer } = useLiveMode(
-		settings.settingsLoaded && settings.webInterfaceAutoStart && !isWebDesktop()
+		appSettings.settingsLoaded && appSettings.webInterfaceAutoStart && !isWebDesktop()
 	);
 
 	// Auto Run document management state (from batchStore)
@@ -990,13 +1103,6 @@ function MaestroConsoleInner() {
 	// update check, leaderboard sync, SpecKit/OpenSpec/BMAD loading, SSH configs, stats DB check,
 	// notification settings sync, playground debug) - provided by useAppInitialization hook
 
-	// Expose debug helpers to window for console access
-	// No dependency array - always keep functions fresh
-	(window as any).__maestroDebug = {
-		openCommandK: () => setQuickActionOpen(true),
-		openWizard: () => openWizardModal(),
-		openSettings: () => setSettingsModalOpen(true),
-	};
 	usePluginCommandBridge();
 
 	// Note: Standing ovation and keyboard mastery startup checks are now in useModalHandlers
@@ -1048,9 +1154,12 @@ function MaestroConsoleInner() {
 	// (`maestro-cli support-package`, Feedback's support package).
 	useEffect(() => installAutoRunSnapshotResponder(), []);
 
-	// Expose notifyToast to window for debugging/testing
+	// Expose debug helpers and toast testers on window for console debugging
 	useEffect(() => {
 		(window as any).__maestroDebug = {
+			openCommandK: () => setQuickActionOpen(true),
+			openWizard: () => openWizardModal(),
+			openSettings: () => setSettingsModalOpen(true),
 			addToast: (
 				type: 'success' | 'info' | 'warning' | 'error',
 				title: string,
@@ -1071,7 +1180,7 @@ function MaestroConsoleInner() {
 		return () => {
 			delete (window as any).__maestroDebug;
 		};
-	}, []);
+	}, [openWizardModal]);
 
 	// Keyboard navigation state
 	// Note: selectedSidebarIndex/setSelectedSidebarIndex are destructured from useUIStore() above
@@ -1204,67 +1313,49 @@ function MaestroConsoleInner() {
 	const { handleOpenTerminalTab, handleSelectTerminalTab, handleCloseTerminalTab } =
 		useTerminalTabHandlers();
 
-	// Opens the rename modal for a terminal tab (1-arg wrapper for useMainPanelProps)
+	// Opens the rename modal for a terminal, browser, or file preview tab.
+	const requestNonAiTabRename = useCallback(
+		(kind: 'terminal' | 'browser' | 'file', tabId: string) => {
+			const session = getActiveSession();
+			if (!session) return;
+			let initialName: string | null = null;
+			if (kind === 'terminal') {
+				const tab = session.terminalTabs?.find((t) => t.id === tabId);
+				if (tab) initialName = tab.name ?? '';
+			} else if (kind === 'browser') {
+				const tab = session.browserTabs?.find((t) => t.id === tabId);
+				if (tab) initialName = tab.customTitle ?? '';
+			} else {
+				const tab = session.filePreviewTabs?.find((t) => t.id === tabId);
+				if (tab) initialName = tab.customName ?? '';
+			}
+			if (initialName === null) return;
+			setRenameTabId(tabId);
+			setRenameTabInitialName(initialName);
+			setRenameTabModalOpen(true);
+		},
+		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+	);
+
 	const handleRequestTerminalTabRename = useCallback(
-		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
-			if (!session) return;
-			const tab = session.terminalTabs?.find((t) => t.id === tabId);
-			if (!tab) return;
-			setRenameTabId(tabId);
-			setRenameTabInitialName(tab.name ?? '');
-			setRenameTabModalOpen(true);
-		},
-		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+		(tabId: string) => requestNonAiTabRename('terminal', tabId),
+		[requestNonAiTabRename]
 	);
-
-	// Opens the rename modal for a browser tab. Pre-fills with any existing
-	// user-assigned name (empty when the tab is still using the page-set title).
 	const handleRequestBrowserTabRename = useCallback(
-		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
-			if (!session) return;
-			const tab = session.browserTabs?.find((t) => t.id === tabId);
-			if (!tab) return;
-			setRenameTabId(tabId);
-			setRenameTabInitialName(tab.customTitle ?? '');
-			setRenameTabModalOpen(true);
-		},
-		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+		(tabId: string) => requestNonAiTabRename('browser', tabId),
+		[requestNonAiTabRename]
 	);
-
-	// Opens the rename modal for a file preview tab. Pre-fills with any existing
-	// user-assigned name (empty when the tab still shows the filename).
 	const handleRequestFileTabRename = useCallback(
-		(tabId: string) => {
-			const session = selectActiveSession(useSessionStore.getState());
-			if (!session) return;
-			const tab = session.filePreviewTabs?.find((t) => t.id === tabId);
-			if (!tab) return;
-			setRenameTabId(tabId);
-			setRenameTabInitialName(tab.customName ?? '');
-			setRenameTabModalOpen(true);
-		},
-		[setRenameTabId, setRenameTabInitialName, setRenameTabModalOpen]
+		(tabId: string) => requestNonAiTabRename('file', tabId),
+		[requestNonAiTabRename]
 	);
 
 	// Clears a browser tab's user-assigned name, letting the website set the
 	// tab title again on the next navigation/title update.
 	const handleResetBrowserTabName = useCallback((tabId: string) => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session) return;
-		useSessionStore.getState().setSessions((prev) =>
-			prev.map((s) =>
-				s.id === session.id
-					? {
-							...s,
-							browserTabs: (s.browserTabs || []).map((t) =>
-								t.id === tabId ? { ...t, customTitle: undefined } : t
-							),
-						}
-					: s
-			)
-		);
+		updateBrowserTab(session.id, tabId, (t) => ({ ...t, customTitle: undefined }));
 	}, []);
 
 	// Opens the startup-command modal for a terminal tab. Captures sessionId at
@@ -1324,9 +1415,7 @@ function MaestroConsoleInner() {
 	} = useGroupChatHandlers();
 
 	const handleToggleGroupChatMarkdownMode = useCallback(() => {
-		const { chatRawTextMode: currentMode, setChatRawTextMode: setCurrentMode } =
-			useSettingsStore.getState();
-		setCurrentMode(!currentMode);
+		toggleChatRawTextMode();
 	}, []);
 
 	const handleGroupChatFlashNotification = useCallback((message: string) => {
@@ -1347,47 +1436,18 @@ function MaestroConsoleInner() {
 		effectiveAgentError,
 		recoveryActions,
 		handleJumpToFailingAgent,
-		handleCloseGitDiff,
-		handleCloseGitLog,
-		handleCloseSettings,
-		handleCloseDebugPackage,
-		handleCloseShortcutsHelp,
-		handleCloseAboutModal,
-		handleCloseFeedbackModal,
-		handleCloseUpdateCheckModal,
-		handleCloseProcessMonitor,
-		handleCloseLogViewer,
-		handleCloseConfirmModal,
-		handleCloseDeleteAgentModal,
-		handleCloseNewInstanceModal,
-		handleCloseEditAgentModal,
-		handleCloseRenameSessionModal,
-		handleCloseRenameTabModal,
 		handleConfirmQuit,
 		handleCancelQuit,
 		handleQuitWhenIdle,
 		onKeyboardMasteryLevelUp,
 		handleKeyboardMasteryCelebrationClose,
 		handleStandingOvationClose,
-		handleFirstRunCelebrationClose,
-		handleOpenLeaderboardRegistration,
 		handleOpenLeaderboardRegistrationFromAbout,
-		handleCloseLeaderboardRegistration,
 		handleSaveLeaderboardRegistration,
 		handleLeaderboardOptOut,
-		handleCloseAgentErrorModal,
 		handleShowAgentErrorModal,
 		handleClearAgentError,
-		handleOpenQueueBrowser,
-		handleOpenTabSearch,
-		handleOpenCrossTabSearch,
-		handleOpenPromptComposer,
-		handleOpenFuzzySearch,
-		handleOpenCreatePR,
-		handleOpenAboutModal,
 		handleOpenFeedbackModal,
-		handleOpenBatchRunner,
-		handleOpenMarketplace,
 		handleEditAgent,
 		handleOpenCreatePRSession,
 		handleConfigureCue,
@@ -1397,23 +1457,10 @@ function MaestroConsoleInner() {
 		handleNavigateLightbox,
 		handleDeleteLightboxImage,
 		handleUpdateLightboxImage,
-		handleCloseAutoRunSetup,
-		handleCloseBatchRunner,
-		handleCloseTabSwitcher,
-		handleCloseCrossTabSearch,
-		handleCloseFileSearch,
 		handleClosePromptComposer,
-		handleCloseCreatePRModal,
 		handleCloseSendToAgent,
-		handleCloseQueueBrowser,
-		handleCloseRenameGroupModal,
 		handleQuickActionsRenameTab,
 		handleQuickActionsOpenTabSwitcher,
-		handleQuickActionsStartTour,
-		handleQuickActionsEditAgent,
-		handleQuickActionsOpenMergeSession,
-		handleQuickActionsOpenSendToAgent,
-		handleQuickActionsOpenCreatePR,
 		handleLogViewerShortcutUsed,
 		handleViewGitDiff,
 		handleDirectorNotesResumeSession,
@@ -1462,7 +1509,7 @@ function MaestroConsoleInner() {
 		setActiveFocus,
 		setConfirmModalMessage,
 		setConfirmModalOnConfirm,
-		setConfirmModalOpen,
+		setConfirmModalOpen: modalSetter('confirm'),
 		onOpenFileTab: handleOpenFileTab,
 	});
 
@@ -1568,7 +1615,10 @@ function MaestroConsoleInner() {
 		themeColors: theme.colors,
 		themeMode: theme.mode,
 		glossLevel: themeGloss,
+		studio: encoreFeatures.studio === true,
 	});
+	// Studio folds the Right Bar (on enable, and in a narrow window); off = no-op.
+	useStudioLayout(encoreFeatures.studio === true);
 
 	// Get capabilities for the active session's agent type
 	const { hasCapability: hasActiveSessionCapability } = useAgentCapabilities(
@@ -1621,37 +1671,22 @@ function MaestroConsoleInner() {
 
 	// Fresh store snapshot - chrome equality ignores contextUsage / logs.
 	const computeCanSummarizeActiveTab = () => {
-		const session = selectActiveSession(useSessionStore.getState());
+		const session = getActiveSession();
 		if (!session?.activeTabId) return false;
 		const tab = session.aiTabs.find((t) => t.id === session.activeTabId);
 		return canSummarize(session.contextUsage, tab?.logs);
 	};
 
 	// Combine custom AI commands with bundled methodology commands for input processing.
-	const allCustomCommands = useMemo((): CustomAICommand[] => {
-		const speckitAsCustom: CustomAICommand[] = speckitCommands.map((cmd) => ({
-			id: `speckit-${cmd.id}`,
-			command: cmd.command,
-			description: cmd.description,
-			prompt: cmd.prompt,
-			isBuiltIn: true,
-		}));
-		const openspecAsCustom: CustomAICommand[] = openspecCommands.map((cmd) => ({
-			id: `openspec-${cmd.id}`,
-			command: cmd.command,
-			description: cmd.description,
-			prompt: cmd.prompt,
-			isBuiltIn: true,
-		}));
-		const bmadAsCustom: CustomAICommand[] = bmadCommands.map((cmd) => ({
-			id: `bmad-${cmd.id}`,
-			command: cmd.command,
-			description: cmd.description,
-			prompt: cmd.prompt,
-			isBuiltIn: true,
-		}));
-		return [...customAICommands, ...speckitAsCustom, ...openspecAsCustom, ...bmadAsCustom];
-	}, [customAICommands, speckitCommands, openspecCommands, bmadCommands]);
+	const allCustomCommands = useMemo(
+		(): CustomAICommand[] => [
+			...customAICommands,
+			...toBuiltInCommands('speckit', speckitCommands),
+			...toBuiltInCommands('openspec', openspecCommands),
+			...toBuiltInCommands('bmad', bmadCommands),
+		],
+		[customAICommands, speckitCommands, openspecCommands, bmadCommands]
+	);
 
 	const canAttachImages = useMemo(() => {
 		if (!activeSession || activeSession.inputMode !== 'ai') return false;
@@ -1762,6 +1797,13 @@ function MaestroConsoleInner() {
 		registerBatchResumer(resumeAutoRunAfterError);
 		return () => registerBatchResumer(null);
 	}, [resumeAutoRunAfterError]);
+
+	// The programme's "Finish the last task" starts a run through the same launch.
+	// Every window registers its own: the click happens in whichever window shows it.
+	useEffect(() => {
+		registerAutoRunLauncher(startBatchRun);
+		return () => registerAutoRunLauncher(null);
+	}, [startBatchRun]);
 
 	// One dialog per unreachable SSH remote (SshUnreachableModal reads the store).
 	useSshReachability();
@@ -1875,7 +1917,6 @@ function MaestroConsoleInner() {
 	const {
 		clearError: clearInlineWizardError,
 		retryLastMessage: retryInlineWizardMessage,
-		generateDocuments: generateInlineWizardDocuments,
 		cancelTurn: cancelInlineWizardTurn,
 		isWizardActiveForTab,
 	} = inlineWizardContext;
@@ -1934,6 +1975,28 @@ function MaestroConsoleInner() {
 		return () => registerMaestroBuiltinCommandHandlers(null);
 	}, [handleHistoryCommand, handleSkillsCommand]);
 
+	useEffect(() => {
+		if (!encoreFeatures.ompWorkbench || !activeSession?.toolType) return;
+		const toolType = activeSession.toolType;
+		const caps = getHarnessWorkbenchCapabilities(toolType);
+		if (!caps.liveCommands) return;
+		const store = useOmpWorkbenchStore.getState();
+		if (!store.commandsByProvider[toolType]?.length) {
+			void store.preloadCommands(toolType, activeSession.cwd);
+		}
+	}, [encoreFeatures.ompWorkbench, activeSession?.toolType, activeSession?.cwd]);
+
+	const activeOmpSlashCommands = useOmpWorkbenchStore((state) => {
+		if (!encoreFeatures.ompWorkbench || !activeSession?.toolType) return undefined;
+		const tabCommands = selectOmpRuntimeForTab(
+			state.sessions,
+			activeSession.id,
+			activeSession.activeTabId
+		)?.commands;
+		if (tabCommands && tabCommands.length > 0) return tabCommands;
+		return state.commandsByProvider[activeSession.toolType] ?? EMPTY_WORKBENCH_COMMANDS;
+	});
+
 	// Combine built-in slash commands with custom AI commands, bundled methodology
 	// commands, and agent-specific commands for autocomplete.
 	const allSlashCommands = useMemo(
@@ -1949,6 +2012,7 @@ function MaestroConsoleInner() {
 				],
 				agentCommands: activeSession?.agentCommands,
 				grokDiscovery: grokCommandDiscovery,
+				ompWorkbenchCommands: activeOmpSlashCommands,
 			}),
 		[
 			grokCommandDiscovery,
@@ -1959,6 +2023,7 @@ function MaestroConsoleInner() {
 			activeSession?.agentCommands,
 			activeSession?.toolType,
 			hasActiveSessionCapability,
+			activeOmpSlashCommands,
 		]
 	);
 
@@ -2007,8 +2072,8 @@ function MaestroConsoleInner() {
 
 	const handleOpenGroupChatPromptComposer = useCallback(() => {
 		flushGroupChatDraft();
-		setPromptComposerOpen(true);
-	}, [flushGroupChatDraft, setPromptComposerOpen]);
+		useModalStore.getState().openModal('promptComposer');
+	}, [flushGroupChatDraft]);
 
 	const handlePromptImageAttachBlocked = useCallback(() => {
 		flashModeratorCannotReadImages();
@@ -2113,7 +2178,7 @@ function MaestroConsoleInner() {
 	}, [activeSession?.id, activeSession?.activeTabId, activeAiTabAutoSend]);
 
 	// Initialize activity tracker for per-session time tracking
-	useActivityTracker(activeSessionId, setSessions);
+	useActivityTracker(activeSessionId);
 
 	// Multi-window: keep this window's active agent to one it owns, so a restored
 	// window never shows the false "No agents" empty state while it holds agents.
@@ -2143,10 +2208,10 @@ function MaestroConsoleInner() {
 	// Handler for switching to autorun tab - shows setup modal if no folder configured
 	const handleSetActiveRightTab = useCallback(
 		(tab: RightPanelTab) => {
-			if (tab === 'autorun' && settings.autoRunDisabled) return;
+			if (tab === 'autorun' && useSettingsStore.getState().autoRunDisabled) return;
 			if (tab === 'autorun' && activeSession && !activeSession.autoRunFolderPath) {
 				// No folder configured - show setup modal
-				setAutoRunSetupModalOpen(true);
+				useModalStore.getState().openModal('autoRunSetup');
 				// Still switch to the tab (it will show an empty state or the modal)
 				setActiveRightTab(tab);
 			} else {
@@ -2173,8 +2238,8 @@ function MaestroConsoleInner() {
 		setAutoRunDocumentList,
 		setAutoRunDocumentTree,
 		setAutoRunIsLoadingDocuments,
-		setAutoRunSetupModalOpen,
-		setBatchRunnerModalOpen,
+		setAutoRunSetupModalOpen: modalSetter('autoRunSetup'),
+		setBatchRunnerModalOpen: modalSetter('batchRunner'),
 		setActiveRightTab,
 		setRightPanelOpen,
 		setActiveFocus,
@@ -2236,7 +2301,7 @@ function MaestroConsoleInner() {
 	// replays menu clicks as keystrokes through the handler above.
 	useAppMenuBridge();
 
-	// Federation: follow the main-process peer mirror (memory only; nothing while the feature is off).
+	// Federation: follow the peer mirror and reconcile the membership of linked stations.
 	usePeerMirrorBridge();
 	// Federation: a lifted agent's settings changed here reach its host, and the host's come back.
 	useLiftedAgentSettingsSync(isLifecycleOwner);
@@ -2369,33 +2434,23 @@ function MaestroConsoleInner() {
 
 			// Clear current agent's unread tabs
 			if (result.clearedCurrent) {
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== currentActiveId) return s;
-						return {
-							...s,
-							aiTabs: s.aiTabs.map((t) => (t.hasUnread ? { ...t, hasUnread: false } : t)),
-						};
-					})
-				);
+				updateSessionWith(currentActiveId, (s) => ({
+					...s,
+					aiTabs: s.aiTabs.map((t) => (t.hasUnread ? { ...t, hasUnread: false } : t)),
+				}));
 			}
 
 			if (result.jumped && result.targetSessionId) {
 				setActiveSessionId(result.targetSessionId);
 				const targetTabId = result.targetTabId;
 				if (targetTabId) {
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== result.targetSessionId) return s;
-							return { ...s, activeTabId: targetTabId };
-						})
-					);
+					updateSessionWith(result.targetSessionId, (s) => ({ ...s, activeTabId: targetTabId }));
 				}
 			} else {
 				showSuccessFlash('No unread or draft tabs');
 			}
 		},
-		[setSessions, setActiveSessionId, showSuccessFlash, isWizardActiveForTab]
+		[setActiveSessionId, showSuccessFlash, isWizardActiveForTab]
 	);
 
 	const goToNextUnreadTab = useCallback(() => goToUnreadTab('next'), [goToUnreadTab]);
@@ -2445,6 +2500,8 @@ function MaestroConsoleInner() {
 
 	// Restart-when-idle - installs a downloaded update once the app is idle
 	useRestartWhenIdle();
+	// Automatic updates (opt-in) - restarts into a downloaded update once no work would be lost
+	useAutoInstallUpdates();
 
 	// Queue processing - narrow idle-queue signature (not full sessions) so
 	// streaming updates do not re-render MaestroConsoleInner
@@ -2474,14 +2531,14 @@ function MaestroConsoleInner() {
 			// PERF: Omit activeSession - hook self-sources fileTree. Chrome equality
 			// deliberately excludes fileTree; passing that slice would stale the panel.
 			rightPanelRef,
-			sshRemoteIgnorePatterns: settings.sshRemoteIgnorePatterns,
-			sshRemoteHonorGitignore: settings.sshRemoteHonorGitignore,
-			localIgnorePatterns: settings.localIgnorePatterns,
-			localHonorGitignore: settings.localHonorGitignore,
-			fileExplorerMaxDepth: settings.fileExplorerMaxDepth,
-			fileExplorerMaxEntries: settings.fileExplorerMaxEntries,
-			sshReduceEntryCapEnabled: settings.sshReduceEntryCapEnabled,
-			sshReduceEntryCapFraction: settings.sshReduceEntryCapFraction,
+			sshRemoteIgnorePatterns: appSettings.sshRemoteIgnorePatterns,
+			sshRemoteHonorGitignore: appSettings.sshRemoteHonorGitignore,
+			localIgnorePatterns: appSettings.localIgnorePatterns,
+			localHonorGitignore: appSettings.localHonorGitignore,
+			fileExplorerMaxDepth: appSettings.fileExplorerMaxDepth,
+			fileExplorerMaxEntries: appSettings.fileExplorerMaxEntries,
+			sshReduceEntryCapEnabled: appSettings.sshReduceEntryCapEnabled,
+			sshReduceEntryCapFraction: appSettings.sshReduceEntryCapFraction,
 		});
 
 	// --- FILE EXPLORER EFFECTS ---
@@ -2534,9 +2591,19 @@ function MaestroConsoleInner() {
 	 * re-sends a failed prompt, so the dispatch cannot drift to another tab
 	 * between here and the spawn.
 	 */
-	useEventListener(CODEX_FOLLOWUP_EVENT, (event) => {
+	const handleTargetedTabAction = (
+		request: CodexFollowupRequest | undefined,
+		options: {
+			draftMode: 'off' | 'shell';
+			movedDetail: string;
+			onSend: (
+				resolution: { sessionId: string; tabId: string; prompt: string },
+				session: Session | undefined
+			) => void;
+		}
+	) => {
 		const session = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
-		const resolution = resolveCodexFollowup((event as CustomEvent<CodexFollowupRequest>).detail, {
+		const resolution = resolveCodexFollowup(request, {
 			activeSessionId: session?.id ?? null,
 			activeTabId: session ? (getActiveTab(session)?.id ?? null) : null,
 		});
@@ -2544,45 +2611,49 @@ function MaestroConsoleInner() {
 		if (resolution.action === 'ignore') return;
 
 		if (resolution.action === 'send') {
-			processInputRef.current(resolution.prompt, {
-				sessionId: resolution.sessionId,
-				tabId: resolution.tabId,
-			});
+			options.onSend(resolution, session);
 			return;
 		}
 
 		// `loadAiDraft` writes the text, the command mode and the owning tab in one
-		// go, which is what this has to use: the same string is a message, a shell
-		// command or a request for one depending on the mode, so prefilling the
-		// text alone would drop an agent prompt into a bang composer and Enter
-		// would run it as a shell command.
-		useComposerInputStore.getState().loadAiDraft(resolution.tabId, resolution.prompt, 'off');
+		// go, so prefilling never drops an agent prompt into a bang composer or vice versa.
+		useComposerInputStore
+			.getState()
+			.loadAiDraft(resolution.tabId, resolution.prompt, options.draftMode);
 		inputRef.current?.focus();
 
 		if (resolution.movedAway) {
 			notifyCenterFlash({
 				message: 'Conversation moved',
-				detail: 'The follow-up is in the composer, not sent.',
+				detail: options.movedDetail,
 				color: 'yellow',
 			});
 		}
+	};
+
+	useEventListener(CODEX_FOLLOWUP_EVENT, (event) => {
+		handleTargetedTabAction((event as CustomEvent<CodexFollowupRequest>).detail, {
+			draftMode: 'off',
+			movedDetail: 'The follow-up is in the composer, not sent.',
+			onSend: (resolution) => {
+				processInputRef.current(resolution.prompt, {
+					sessionId: resolution.sessionId,
+					tabId: resolution.tabId,
+				});
+			},
+		});
 	});
 
 	/*
 	 * --- CODE FENCE RUN BUTTONS ---
 	 *
 	 * A shell fence's Run button in an agent's reply. Same targeting rule as the
-	 * follow-up chips above, through the same resolver: the command is
-	 * agent-authored, so it runs only in the conversation it was drawn in, and a
-	 * click that arrives after the user moved away degrades to a command-mode
-	 * prefill in the composer on screen. A run goes through
-	 * `dispatchShellCommand`, the exact path a typed `!command` takes, so it
-	 * lands as the same card and in the same recall history.
+	 * follow-up chips above, through the same resolver: runs via `dispatchShellCommand`,
+	 * or degrades to a command-mode prefill if the user moved away.
 	 */
 	useEventListener(CODE_FENCE_COMMAND_EVENT, (event) => {
 		const request = (event as CustomEvent<CodeFenceCommandRequest>).detail;
-		const session = sessionsRef.current.find((s) => s.id === activeSessionIdRef.current);
-		const resolution = resolveCodexFollowup(
+		handleTargetedTabAction(
 			request && {
 				prompt: request.command,
 				sessionId: request.sessionId,
@@ -2590,29 +2661,19 @@ function MaestroConsoleInner() {
 				mode: request.mode === 'run' ? 'send' : 'prefill',
 			},
 			{
-				activeSessionId: session?.id ?? null,
-				activeTabId: session ? (getActiveTab(session)?.id ?? null) : null,
+				draftMode: 'shell',
+				movedDetail: 'The command is in the composer, not run.',
+				onSend: (resolution, session) => {
+					if (session) {
+						void dispatchShellCommand({
+							session,
+							tabId: resolution.tabId,
+							command: resolution.prompt,
+						});
+					}
+				},
 			}
 		);
-
-		if (resolution.action === 'ignore') return;
-
-		if (resolution.action === 'send' && session) {
-			void dispatchShellCommand({ session, tabId: resolution.tabId, command: resolution.prompt });
-			return;
-		}
-
-		if (resolution.action !== 'prefill') return;
-		useComposerInputStore.getState().loadAiDraft(resolution.tabId, resolution.prompt, 'shell');
-		inputRef.current?.focus();
-
-		if (resolution.movedAway) {
-			notifyCenterFlash({
-				message: 'Conversation moved',
-				detail: 'The command is in the composer, not run.',
-				color: 'yellow',
-			});
-		}
 	});
 
 	// Plugin `sessions.focus` writes main's store,
@@ -2768,7 +2829,7 @@ function MaestroConsoleInner() {
 		shortcuts,
 		activeFocus,
 		activeRightTab,
-		handleOpenBatchRunner,
+		handleOpenBatchRunner: modalOpener('batchRunner'),
 		selectedSidebarIndex,
 		activeSessionId,
 		quickActionOpen,
@@ -2816,7 +2877,7 @@ function MaestroConsoleInner() {
 		setQuickActionOpen,
 		cycleSession,
 		toggleInputMode,
-		setShortcutsHelpOpen,
+		setShortcutsHelpOpen: modalSetter('shortcutsHelp'),
 		setSettingsModalOpen,
 		setSettingsTab,
 		setActiveRightTab,
@@ -2827,13 +2888,13 @@ function MaestroConsoleInner() {
 		setSelectedSidebarIndex,
 		setActiveSessionId,
 		handleViewGitDiff,
-		setGitLogOpen,
+		setGitLogOpen: modalSetter('gitLog'),
 		setActiveAgentSessionId,
 		setAgentSessionsOpen,
-		setMemoryViewerOpen,
-		setLogViewerOpen,
-		setProcessMonitorOpen,
-		setUsageDashboardOpen,
+		setMemoryViewerOpen: modalSetter('memoryViewer'),
+		setLogViewerOpen: modalSetter('logViewer'),
+		setProcessMonitorOpen: modalSetter('processMonitor'),
+		setUsageDashboardOpen: modalSetter('usageDashboard'),
 		handleQuickActionsRefreshGitFileState,
 		logsEndRef,
 		inputRef,
@@ -2848,7 +2909,7 @@ function MaestroConsoleInner() {
 		// Wizard tab close support - for confirmation modal before closing wizard tabs
 		hasActiveWizard,
 		performTabClose,
-		setConfirmModalOpen,
+		setConfirmModalOpen: modalSetter('confirm'),
 		setConfirmModalMessage,
 		setConfirmModalOnConfirm,
 		setRenameTabModalOpen,
@@ -2869,8 +2930,8 @@ function MaestroConsoleInner() {
 		handleNavBack,
 		handleNavForward,
 		toggleUnreadFilter,
-		setTabSwitcherOpen,
-		handleOpenCrossTabSearch,
+		setTabSwitcherOpen: modalSetter('tabSwitcher'),
+		handleOpenCrossTabSearch: modalOpener('crossTabSearch'),
 		showUnreadOnly,
 		stagedImages,
 		handleSetLightboxImage,
@@ -2878,16 +2939,16 @@ function MaestroConsoleInner() {
 		setChatRawTextMode,
 		toggleTabStar,
 		toggleTabUnread,
-		setPromptComposerOpen,
+		setPromptComposerOpen: modalSetter('promptComposer'),
 		openWizardModal,
 		rightPanelRef,
-		setFuzzyFileSearchOpen,
-		setMarketplaceModalOpen,
-		setSymphonyModalOpen,
-		setDirectorNotesOpen,
-		setCueModalOpen,
+		setFuzzyFileSearchOpen: modalSetter('fuzzyFileSearch'),
+		setMarketplaceModalOpen: modalSetter('marketplace'),
+		setSymphonyModalOpen: modalSetter('symphony'),
+		setDirectorNotesOpen: modalSetter('directorNotes'),
+		setCueModalOpen: modalSetter('cueModal'),
 		encoreFeatures,
-		setShowNewGroupChatModal,
+		setShowNewGroupChatModal: modalSetter('newGroupChat'),
 		deleteGroupChatWithConfirmation,
 		// Group chat context
 		activeGroupChatId,
@@ -2905,8 +2966,8 @@ function MaestroConsoleInner() {
 		hasActiveSessionCapability,
 
 		// Merge session modal and send to agent modal
-		setMergeSessionModalOpen,
-		setSendToAgentModalOpen,
+		setMergeSessionModalOpen: modalSetter('mergeSession'),
+		setSendToAgentModalOpen: modalSetter('sendToAgent'),
 		// Summarize and continue (getter: evaluated lazily only when shortcut fires)
 		get canSummarizeActiveTab() {
 			return computeCanSummarizeActiveTab();
@@ -2919,10 +2980,10 @@ function MaestroConsoleInner() {
 
 		// Edit agent modal
 		setEditAgentSession,
-		setEditAgentModalOpen,
+		setEditAgentModalOpen: modalSetter('editAgent'),
 
 		// Execution queue browser (Cmd+Shift+X)
-		handleOpenQueueBrowser,
+		handleOpenQueueBrowser: modalOpener('queueBrowser'),
 
 		// Auto Run state for keyboard handler
 		activeBatchRunState,
@@ -2999,12 +3060,11 @@ function MaestroConsoleInner() {
 	}, []);
 
 	const mainPanelProps = useMainPanelProps({
-		// Core state
 		logViewerOpen,
 		agentSessionsOpen,
 		memoryViewerOpen,
 		activeAgentSessionId,
-		activeSession,
+		activeTabId: activeSession?.activeTabId,
 		theme,
 		isMobileLandscape,
 		stagedImages,
@@ -3014,14 +3074,10 @@ function MaestroConsoleInner() {
 		slashCommandOpen,
 		slashCommands: allSlashCommands,
 		selectedSlashCommandIndex,
-
-		// Tab completion state
 		tabCompletionOpen,
 		tabCompletionSuggestions,
 		selectedTabCompletionIndex,
 		tabCompletionFilter,
-
-		// @ mention completion state (unified picker: files + dirs + agents + groups)
 		atMentionOpen,
 		atMentionFilter,
 		atMentionStartIndex,
@@ -3029,40 +3085,27 @@ function MaestroConsoleInner() {
 		atMentionCounts,
 		atMentionCategory,
 		selectedAtMentionIndex,
-
-		// Batch run state (convert null to undefined for component props)
 		currentSessionBatchState: currentSessionBatchState ?? undefined,
-
-		// File tree
 		fileTree: stableFileTree,
-
-		// Worktree
 		isWorktreeChild: !!activeSession?.parentSessionId,
-
-		// Summarization progress
 		summarizeProgress,
 		summarizeResult,
 		summarizeStartTime: startTime,
 		isSummarizing: summarizeState === 'summarizing',
-
-		// Merge progress
 		mergeProgress,
 		mergeStartTime,
 		isMerging: mergeState === 'merging',
 		mergeSourceName,
 		mergeTargetName,
-
-		// Gist publishing
 		ghCliAvailable,
-
-		// Setters
 		setGitDiffPreview,
-		setLogViewerOpen,
+		setLogViewerOpen: modalSetter('logViewer'),
 		setAgentSessionsOpen,
-		setMemoryViewerOpen,
+		setMemoryViewerOpen: modalSetter('memoryViewer'),
 		setActiveAgentSessionId,
 		setInputValue,
 		setStagedImages,
+		setLightboxImage: handleSetLightboxImage,
 		setCommandHistoryOpen,
 		setCommandHistoryFilter,
 		setCommandHistorySelectedIndex,
@@ -3076,172 +3119,127 @@ function MaestroConsoleInner() {
 		setAtMentionStartIndex,
 		setSelectedAtMentionIndex,
 		setAtMentionCategory,
-		setGitLogOpen,
-
-		// Refs
+		setGitLogOpen: modalSetter('gitLog'),
 		inputRef,
 		logsEndRef,
 		terminalOutputRef,
-
-		// Handlers
-		handleResumeSession,
-		handleNewAgentSession,
+		onResumeAgentSession: handleResumeSession,
+		onNewAgentSession: handleNewAgentSession,
 		toggleInputMode,
 		processInput,
 		handleInterrupt,
 		handleInputKeyDown,
 		handlePaste,
 		handleDrop,
-		handleUploadFiles,
+		onUploadFiles: handleUploadFiles,
 		getContextColor: boundGetContextColor,
 		setActiveSessionId,
-		handleStopBatchRun,
-		handleDeleteLog,
-		handleRemoveQueuedItem,
-		handleToggleQueuedItemPause,
-		handleMergeQueuedItem,
-		handleEditQueuedItem,
-		handleReorderQueuedItem,
-		handleForceSendQueuedItem,
-		forcedParallelEnabled: settings.forcedParallelExecution,
+		onStopBatchRun: handleStopBatchRun,
+		onDeleteLog: handleDeleteLog,
+		onRemoveQueuedItem: handleRemoveQueuedItem,
+		onTogglePauseQueuedItem: handleToggleQueuedItemPause,
+		onMergeQueuedItem: handleMergeQueuedItem,
+		onEditQueuedItem: handleEditQueuedItem,
+		onReorderQueuedItem: handleReorderQueuedItem,
+		onForceSendQueuedItem: handleForceSendQueuedItem,
+		forcedParallelEnabled: appSettings.forcedParallelExecution,
 		getForceSendContext,
 		getSteerContext,
-		handleSteerQueuedItem,
-		handleOpenQueueBrowser,
-
-		// Tab management handlers
-		handleTabSelect,
-		handleTabClose,
-		handleNewTab,
-		handleRequestTabRename,
-		handleTabReorder,
-		handleUnifiedTabReorder,
-		handleUpdateTabByClaudeSessionId,
-		handleTabStar,
-		handleTabMarkUnread,
-		handleToggleTabReadOnlyMode,
-		handleToggleTabSaveToHistory,
-		handleToggleTabShowThinking,
-		handleToggleTabEnterToSend,
-		toggleUnreadFilter,
-		handleOpenTabSearch,
-		handleOpenOutputSearch,
-		handleOpenCrossTabSearch,
-		handleCloseAllTabs,
-		handleCloseOtherTabs,
-		handleCloseTabsLeft,
-		handleCloseTabsRight,
-		handleCloseTabGroup,
-
-		// Unified tab system handlers (Phase 4) - paint self-sourced in MainPanel
-		handleFileTabSelect: handleSelectFileTab,
-		handleFileTabClose: handleCloseFileTab,
-		handleFileTabRename: handleRequestFileTabRename,
-		handleNewFileTab,
-		handleNewBrowserTab,
-		handleBrowserTabSelect: handleSelectBrowserTab,
-		handleBrowserTabClose: handleCloseBrowserTab,
-		handleBrowserTabRename: handleRequestBrowserTabRename,
-		handleBrowserTabResetName: handleResetBrowserTabName,
-		handleBrowserTabUpdate: handleUpdateBrowserTab,
-
-		// Terminal tab callbacks (Phase 8)
-		handleOpenTerminalTab,
-		handleTerminalTabSelect: handleSelectTerminalTab,
-		handleTerminalTabClose: handleCloseTerminalTab,
-		handleTerminalTabRename: handleRequestTerminalTabRename,
-		handleTerminalTabConfigureStartupCommand: handleRequestTerminalTabConfigureStartupCommand,
-		handleFileTabEditModeChange,
-		handleFileTabEditContentChange,
-		handleFileTabScrollPositionChange,
-		handleFileTabSearchQueryChange,
-		handleReloadFileTab,
-
-		handleScrollPositionChange,
-		handleAtBottomChange,
-		handleMainPanelInputBlur,
-		handleMainPanelInputFocus,
-		handleOpenPromptComposer,
-		handleReplayMessage,
-		handleForkConversation,
-		handleSessionRecover,
+		onSteerQueuedItem: handleSteerQueuedItem,
+		onOpenQueueBrowser: modalOpener('queueBrowser'),
+		onTabSelect: handleTabSelect,
+		onTabClose: handleTabClose,
+		onNewTab: handleNewTab,
+		onRequestTabRename: handleRequestTabRename,
+		onTabReorder: handleTabReorder,
+		onUnifiedTabReorder: handleUnifiedTabReorder,
+		onUpdateTabByClaudeSessionId: handleUpdateTabByClaudeSessionId,
+		onTabStar: handleTabStar,
+		onTabMarkUnread: handleTabMarkUnread,
+		onToggleTabReadOnlyMode: handleToggleTabReadOnlyMode,
+		onToggleTabSaveToHistory: handleToggleTabSaveToHistory,
+		onToggleTabShowThinking: handleToggleTabShowThinking,
+		onToggleTabEnterToSend: handleToggleTabEnterToSend,
+		onToggleUnreadFilter: toggleUnreadFilter,
+		onOpenTabSearch: modalOpener('tabSwitcher'),
+		onOpenOutputSearch: handleOpenOutputSearch,
+		onOpenCrossTabSearch: modalOpener('crossTabSearch'),
+		onCloseAllTabs: handleCloseAllTabs,
+		onCloseOtherTabs: handleCloseOtherTabs,
+		onCloseTabsLeft: handleCloseTabsLeft,
+		onCloseTabsRight: handleCloseTabsRight,
+		onCloseTabGroup: handleCloseTabGroup,
+		onFileTabSelect: handleSelectFileTab,
+		onFileTabClose: handleCloseFileTab,
+		onFileTabRename: handleRequestFileTabRename,
+		onNewFileTab: handleNewFileTab,
+		onNewBrowserTab: handleNewBrowserTab,
+		onBrowserTabSelect: handleSelectBrowserTab,
+		onBrowserTabClose: handleCloseBrowserTab,
+		onBrowserTabRename: handleRequestBrowserTabRename,
+		onBrowserTabResetName: handleResetBrowserTabName,
+		onBrowserTabUpdate: handleUpdateBrowserTab,
+		onNewTerminalTab: handleOpenTerminalTab,
+		onTerminalTabSelect: handleSelectTerminalTab,
+		onTerminalTabClose: handleCloseTerminalTab,
+		onTerminalTabRename: handleRequestTerminalTabRename,
+		onTerminalTabConfigureStartupCommand: handleRequestTerminalTabConfigureStartupCommand,
+		onFileTabEditModeChange: handleFileTabEditModeChange,
+		onFileTabEditContentChange: handleFileTabEditContentChange,
+		onFileTabScrollPositionChange: handleFileTabScrollPositionChange,
+		onFileTabSearchQueryChange: handleFileTabSearchQueryChange,
+		onReloadFileTab: handleReloadFileTab,
+		onScrollPositionChange: handleScrollPositionChange,
+		onAtBottomChange: handleAtBottomChange,
+		onInputBlur: handleMainPanelInputBlur,
+		onComposerFocus: handleMainPanelInputFocus,
+		onOpenPromptComposer: modalOpener('promptComposer'),
+		onReplayMessage: handleReplayMessage,
+		onForkConversation: handleForkConversation,
+		onSessionRecover: handleSessionRecover,
 		isRecoveringSession,
 		sessionRecoveryError,
-		handleMainPanelFileClick,
-		handleNavigateBack: handleFileTabNavigateBack,
-		handleNavigateForward: handleFileTabNavigateForward,
-		handleNavigateToIndex: handleFileTabNavigateToIndex,
-		handleClearFilePreviewHistory,
-		handleClearAgentErrorForMainPanel,
-		handleShowAgentErrorModal,
-		showSuccessFlash,
-		handleOpenFuzzySearch,
-		handleOpenWorktreeConfig,
-		handleOpenCreatePR,
-		handleSummarizeAndContinue,
-		handleMergeWith,
-		handleOpenSendToAgentModal,
-		handleCopyContext,
-		handleExportHtml,
-		handlePublishTabGist,
-		handleCopyText,
-		handlePublishTextAsGist,
-		handleSendTextToAgent,
+		onFileClick: handleMainPanelFileClick,
+		onNavigateBack: handleFileTabNavigateBack,
+		onNavigateForward: handleFileTabNavigateForward,
+		onNavigateToIndex: handleFileTabNavigateToIndex,
+		onClearFilePreviewHistory: handleClearFilePreviewHistory,
+		onClearAgentError: handleClearAgentErrorForMainPanel,
+		onShowAgentErrorModal: handleShowAgentErrorModal,
+		showFlashNotification: showSuccessFlash,
+		onOpenFuzzySearch: modalOpener('fuzzyFileSearch'),
+		onOpenWorktreeConfig: handleOpenWorktreeConfig,
+		onOpenCreatePR: modalOpener('createPR'),
+		onSummarizeAndContinue: handleSummarizeAndContinue,
+		onMergeWith: handleMergeWith,
+		onSendToAgent: handleOpenSendToAgentModal,
+		onCopyContext: handleCopyContext,
+		onExportHtml: handleExportHtml,
+		onPublishTabGist: handlePublishTabGist,
+		onCopyText: handleCopyText,
+		onPublishTextAsGist: handlePublishTextAsGist,
+		onSendTextToAgent: handleSendTextToAgent,
 		cancelTab,
 		cancelMergeTab,
-		recordShortcutUsage,
-		onKeyboardMasteryLevelUp,
-		handleSetLightboxImage,
-
-		// Gist publishing
 		setGistPublishModalOpen,
-
-		// Document Graph (from fileExplorerStore)
-		setGraphFocusFilePath: useFileExplorerStore.getState().focusFileInGraph,
-		setLastGraphFocusFilePath: () => {}, // no-op: focusFileInGraph sets both atomically
-		setIsGraphViewOpen: useFileExplorerStore.getState().setIsGraphViewOpen,
-
-		// "Open in Maestro Browser" toolbar button on FilePreview routes through
-		// the same handler the file-tree context menu uses.
 		handleOpenBrowserTabAt,
-
-		// Wizard callbacks
-		generateInlineWizardDocuments,
-		retryInlineWizardMessage,
-		clearInlineWizardError,
 		handleExitWizard,
 		cancelInlineWizardTurn,
-		handleAutoRunRefresh,
-
-		// Complex wizard handlers
 		onWizardComplete: handleWizardComplete,
 		onWizardCompleteAndStartAutoRun: handleWizardCompleteAndStartAutoRun,
 		onWizardLetsGo: handleWizardLetsGo,
 		onWizardRetry: retryInlineWizardMessage,
 		onWizardClearError: clearInlineWizardError,
 		onToggleWizardShowThinking: handleToggleWizardShowThinking,
-
-		// File tree refresh
 		refreshFileTree,
-
-		// Open saved file in tab
 		onOpenSavedFileInTab: handleOpenFileTab,
-
-		// Helper functions
-		getActiveTab,
 	});
 	const sessionListProps = useSessionListProps({
-		// Theme (computed externally from settingsStore + themeId)
 		theme,
-
 		isLiveMode,
 		webInterfaceUrl,
 		showSessionJumpNumbers,
-
-		// Ref
 		sidebarContainerRef,
-
-		// Domain handlers
 		toggleGlobalLive,
 		restartWebServer,
 		toggleGroup,
@@ -3257,44 +3255,35 @@ function MaestroConsoleInner() {
 		showConfirmation,
 		createNewGroup,
 		setGroupParent,
-		handleCreateGroupAndMove,
+		onCreateGroupAndMove: handleCreateGroupAndMove,
 		addNewSession,
-		deleteSession,
-		deleteWorktreeGroup,
-		handleEditAgent,
-		handleOpenCreatePRSession,
-		handleQuickCreateWorktree,
-		handleOpenWorktreeConfigSession,
-		handleDeleteWorktreeSession,
-		handleToggleWorktreeExpanded,
+		onDeleteSession: deleteSession,
+		onDeleteWorktreeGroup: deleteWorktreeGroup,
+		onEditAgent: handleEditAgent,
+		onOpenCreatePR: handleOpenCreatePRSession,
+		onQuickCreateWorktree: handleQuickCreateWorktree,
+		onOpenWorktreeConfig: handleOpenWorktreeConfigSession,
+		onDeleteWorktree: handleDeleteWorktreeSession,
+		onToggleWorktreeExpanded: handleToggleWorktreeExpanded,
 		handleConfigureCue,
 		maestroCueEnabled: encoreFeatures.maestroCue,
-		openWizardModal,
-		handleOpenFeedbackModal,
-		handleStartTour,
-
-		// Group Chat handlers
-		handleOpenGroupChat,
-		handleNewGroupChat,
-		handleEditGroupChat,
-		handleOpenRenameGroupChatModal,
-		handleOpenDeleteGroupChatModal,
-		handleArchiveGroupChat,
-		handleDeleteAllArchivedGroupChats,
+		openWizard: openWizardModal,
+		openFeedback: handleOpenFeedbackModal,
+		startTour: handleStartTour,
+		onOpenGroupChat: handleOpenGroupChat,
+		onNewGroupChat: handleNewGroupChat,
+		onEditGroupChat: handleEditGroupChat,
+		onRenameGroupChat: handleOpenRenameGroupChatModal,
+		onDeleteGroupChat: handleOpenDeleteGroupChatModal,
+		onArchiveGroupChat: handleArchiveGroupChat,
+		onDeleteAllArchivedGroupChats: handleDeleteAllArchivedGroupChats,
 	});
 
 	const rightPanelProps = useRightPanelProps({
-		// Theme (computed externally from settingsStore + themeId)
 		theme,
-
-		// Refs
 		fileTreeContainerRef,
 		fileTreeFilterInputRef,
-
-		// Tab handler (custom logic: checks autorun folder before switching)
-		handleSetActiveRightTab,
-
-		// File explorer handlers
+		setActiveRightTab: handleSetActiveRightTab,
 		toggleFolder,
 		toggleFolderRecursive,
 		handleFileClick,
@@ -3303,42 +3292,30 @@ function MaestroConsoleInner() {
 		updateSessionWorkingDirectory,
 		refreshFileTree,
 		cancelFileTreeLoad,
-		handleAutoRefreshChange,
-		showSuccessFlash,
-
-		// Auto Run handlers
-		handleAutoRunContentChange,
-		handleAutoRunModeChange,
-		handleAutoRunStateChange,
-		handleAutoRunSelectDocument,
-		handleAutoRunCreateDocument,
-		handleAutoRunRefresh,
-		handleAutoRunOpenSetup,
-
-		// Batch processing (computed by useBatchHandlers, not a raw store field)
+		onAutoRefreshChange: handleAutoRefreshChange,
+		onShowFlash: showSuccessFlash,
+		onAutoRunContentChange: handleAutoRunContentChange,
+		onAutoRunModeChange: handleAutoRunModeChange,
+		onAutoRunStateChange: handleAutoRunStateChange,
+		onAutoRunSelectDocument: handleAutoRunSelectDocument,
+		onAutoRunCreateDocument: handleAutoRunCreateDocument,
+		onAutoRunRefresh: handleAutoRunRefresh,
+		onAutoRunOpenSetup: handleAutoRunOpenSetup,
 		currentSessionBatchState: currentSessionBatchState ?? undefined,
-		handleOpenBatchRunner,
-		handleStopBatchRun,
-		handleKillBatchRun,
-		handleSkipCurrentDocument,
-		handleAbortBatchOnError,
-		handleResumeAfterError,
-		handleJumpToAgentSession,
-		handleResumeSession,
-
-		// Modal handlers
-		handleOpenAboutModal,
-		handleOpenMarketplace,
-		handleLaunchWizardTab,
-
-		// File linking
-		handleMainPanelFileClick,
-
-		// Document Graph handlers
-		handleFocusFileInGraph,
-
-		// Browser tab handler (used by file-tree "Open in Maestro Browser")
-		handleOpenBrowserTabAt,
+		onOpenBatchRunner: modalOpener('batchRunner'),
+		onStopBatchRun: handleStopBatchRun,
+		onKillBatchRun: handleKillBatchRun,
+		onSkipCurrentDocument: handleSkipCurrentDocument,
+		onAbortBatchOnError: handleAbortBatchOnError,
+		onResumeAfterError: handleResumeAfterError,
+		onJumpToAgentSession: handleJumpToAgentSession,
+		onResumeSession: handleResumeSession,
+		onOpenAboutModal: modalOpener('about'),
+		onOpenMarketplace: modalOpener('marketplace'),
+		onLaunchWizard: handleLaunchWizardTab,
+		onFileClick: handleMainPanelFileClick,
+		onFocusFileInGraph: handleFocusFileInGraph,
+		onOpenBrowserTabAt: handleOpenBrowserTabAt,
 	});
 
 	// Chat-attach drop zone for the group chat view (parity with the main panel).
@@ -3359,14 +3336,12 @@ function MaestroConsoleInner() {
 		projectRootSessionEquality
 	);
 	const participantSessionPaths = useMemo(() => {
-		if (!activeGroupChatId) return new Map<string, string>();
-		const chat = groupChats.find((c) => c.id === activeGroupChatId);
-		if (!chat) return new Map<string, string>();
-		const ids = new Set(chat.participants.map((p) => p.sessionId));
+		if (!activeGroupChat) return new Map<string, string>();
+		const ids = new Set(activeGroupChat.participants.map((p) => p.sessionId));
 		return new Map(
 			sessionsForProjectRoots.filter((s) => ids.has(s.id)).map((s) => [s.id, s.projectRoot])
 		);
-	}, [activeGroupChatId, groupChats, sessionsForProjectRoots]);
+	}, [activeGroupChat, sessionsForProjectRoots]);
 
 	return (
 		<>
@@ -3393,9 +3368,9 @@ function MaestroConsoleInner() {
 					onNewAgent: addNewSession,
 					onOpenWizard: openWizardModal,
 					onOpenSettings: () => setSettingsModalOpen(true),
-					onOpenShortcutsHelp: () => setShortcutsHelpOpen(true),
-					onOpenAbout: () => setAboutModalOpen(true),
-					onCheckForUpdates: () => setUpdateCheckModalOpen(true),
+					onOpenShortcutsHelp: modalOpener('shortcutsHelp'),
+					onOpenAbout: modalOpener('about'),
+					onCheckForUpdates: modalOpener('updateCheck'),
 				}}
 				sessionListProps={sessionListProps}
 				mainPanelRef={mainPanelRef}
@@ -3419,13 +3394,13 @@ function MaestroConsoleInner() {
 							<Suspense fallback={null}>
 								<LogViewer
 									theme={theme}
-									onClose={handleCloseLogViewer}
+									onClose={modalCloser('logViewer')}
 									logLevel={logLevel}
 									savedSelectedLevels={logViewerSelectedLevels}
 									onSelectedLevelsChange={setLogViewerSelectedLevels}
 									onShortcutUsed={handleLogViewerShortcutUsed}
 									onSessionClick={(sessionId, tabId) => {
-										handleCloseLogViewer();
+										useModalStore.getState().closeModal('logViewer');
 										handleToastSessionClick(sessionId, tabId);
 									}}
 								/>
@@ -3435,10 +3410,9 @@ function MaestroConsoleInner() {
 				}
 				groupChatView={
 					!logViewerOpen &&
-					activeGroupChatId &&
-					isGroupChatVisibleInWindow(groupChatInitiatorWindowId, currentWindowId) &&
-					groupChats.find((c) => c.id === activeGroupChatId) ? (
-						<>
+					activeGroupChat &&
+					isGroupChatVisibleInWindow(groupChatInitiatorWindowId, currentWindowId) ? (
+						<Suspense fallback={null}>
 							<div
 								className="flex-1 flex flex-col min-w-0 relative"
 								{...groupChatDropZone.dragHandlers}
@@ -3446,14 +3420,13 @@ function MaestroConsoleInner() {
 								{groupChatDropZone.overlay}
 								<GroupChatPanel
 									theme={theme}
-									groupChat={groupChats.find((c) => c.id === activeGroupChatId)!}
+									groupChat={activeGroupChat}
 									messages={groupChatMessages}
 									state={groupChatState}
 									groups={groups}
 									onStopAll={handleGroupChatStopAll}
 									totalCost={(() => {
-										const chat = groupChats.find((c) => c.id === activeGroupChatId);
-										const participantsCost = (chat?.participants || []).reduce(
+										const participantsCost = (activeGroupChat.participants || []).reduce(
 											(sum, p) => sum + (p.totalCost || 0),
 											0
 										);
@@ -3461,8 +3434,7 @@ function MaestroConsoleInner() {
 										return participantsCost + modCost;
 									})()}
 									costIncomplete={(() => {
-										const chat = groupChats.find((c) => c.id === activeGroupChatId);
-										const participants = chat?.participants || [];
+										const participants = activeGroupChat.participants || [];
 										const anyParticipantMissingCost = participants.some(
 											(p) => p.totalCost === undefined || p.totalCost === null
 										);
@@ -3471,9 +3443,7 @@ function MaestroConsoleInner() {
 										return anyParticipantMissingCost || moderatorMissingCost;
 									})()}
 									onSendMessage={handleSendGroupChatMessage}
-									onRename={() =>
-										activeGroupChatId && handleOpenRenameGroupChatModal(activeGroupChatId)
-									}
+									onRename={() => handleOpenRenameGroupChatModal(activeGroupChat.id)}
 									onShowInfo={() => useModalStore.getState().openModal('groupChatInfo')}
 									rightPanelOpen={rightPanelOpen}
 									onToggleRightPanel={() => setRightPanelOpen(!rightPanelOpen)}
@@ -3490,7 +3460,7 @@ function MaestroConsoleInner() {
 									handleDrop={handleGroupChatDrop}
 									onUploadFiles={handleUploadFiles}
 									onOpenLightbox={handleSetLightboxImage}
-									queueState={activeGroupChatId ? groupChatQueues[activeGroupChatId] : undefined}
+									queueState={groupChatQueues[activeGroupChat.id]}
 									onRemoveQueuedItem={handleRemoveGroupChatQueueItem}
 									onResumeQueue={handleResumeGroupChatQueue}
 									onSteerQueuedItem={handleSteerGroupChatQueueItem}
@@ -3512,10 +3482,8 @@ function MaestroConsoleInner() {
 							</div>
 							<GroupChatRightPanel
 								theme={theme}
-								groupChatId={activeGroupChatId}
-								participants={
-									groupChats.find((c) => c.id === activeGroupChatId)?.participants || []
-								}
+								groupChatId={activeGroupChat.id}
+								participants={activeGroupChat.participants || []}
 								participantStates={participantStates}
 								participantSessionPaths={participantSessionPaths}
 								sessionSshRemoteNames={sessionSshRemoteNames}
@@ -3524,16 +3492,9 @@ function MaestroConsoleInner() {
 								width={rightPanelWidth}
 								setWidthState={setRightPanelWidth}
 								shortcuts={shortcuts}
-								moderatorAgentId={
-									groupChats.find((c) => c.id === activeGroupChatId)?.moderatorAgentId ||
-									'claude-code'
-								}
-								moderatorSessionId={
-									groupChats.find((c) => c.id === activeGroupChatId)?.moderatorSessionId || ''
-								}
-								moderatorAgentSessionId={
-									groupChats.find((c) => c.id === activeGroupChatId)?.moderatorAgentSessionId
-								}
+								moderatorAgentId={activeGroupChat.moderatorAgentId || 'claude-code'}
+								moderatorSessionId={activeGroupChat.moderatorSessionId || ''}
+								moderatorAgentSessionId={activeGroupChat.moderatorAgentSessionId}
 								moderatorState={groupChatState === 'moderator-thinking' ? 'busy' : 'idle'}
 								moderatorUsage={moderatorUsage}
 								activeTab={groupChatRightTab}
@@ -3542,7 +3503,7 @@ function MaestroConsoleInner() {
 								onColorsComputed={setGroupChatParticipantColors}
 								moderatorOnly={groupChatModeratorOnly}
 							/>
-						</>
+						</Suspense>
 					) : null
 				}
 				modals={
@@ -3552,54 +3513,54 @@ function MaestroConsoleInner() {
 						shortcuts={shortcuts}
 						tabShortcuts={tabShortcuts}
 						// AppInfoModals props
-						onCloseShortcutsHelp={handleCloseShortcutsHelp}
+						onCloseShortcutsHelp={modalCloser('shortcutsHelp')}
 						hasNoAgents={hasNoAgents}
 						keyboardMasteryStats={keyboardMasteryStats}
-						onCloseAboutModal={handleCloseAboutModal}
+						onCloseAboutModal={modalCloser('about')}
 						feedbackModalOpen={feedbackModalOpen}
-						onCloseFeedbackModal={handleCloseFeedbackModal}
+						onCloseFeedbackModal={modalCloser('feedback')}
 						autoRunStats={autoRunStats}
 						usageStats={usageStats}
 						handsOnTimeMs={totalActiveTimeMs}
 						onOpenLeaderboardRegistration={handleOpenLeaderboardRegistrationFromAbout}
 						onSwitchToSession={setActiveSessionId}
 						isLeaderboardRegistered={isLeaderboardRegistered}
-						onCloseUpdateCheckModal={handleCloseUpdateCheckModal}
-						onCloseProcessMonitor={handleCloseProcessMonitor}
+						onCloseUpdateCheckModal={modalCloser('updateCheck')}
+						onCloseProcessMonitor={modalCloser('processMonitor')}
 						onNavigateToSession={handleProcessMonitorNavigateToSession}
 						onNavigateToGroupChat={handleProcessMonitorNavigateToGroupChat}
-						onCloseUsageDashboard={() => setUsageDashboardOpen(false)}
-						onCloseAgentRunDashboard={() => setAgentRunDashboardOpen(false)}
+						onCloseUsageDashboard={modalCloser('usageDashboard')}
+						onCloseAgentRunDashboard={modalCloser('agentRunDashboard')}
 						defaultStatsTimeRange={defaultStatsTimeRange}
 						colorBlindMode={colorBlindMode}
 						// AppConfirmModals props
-						confirmModalMessage={confirmModalMessage}
-						confirmModalOnConfirm={confirmModalOnConfirm}
-						confirmModalTitle={confirmModalTitle}
-						confirmModalDestructive={confirmModalDestructive}
-						onCloseConfirmModal={handleCloseConfirmModal}
+						confirmModalMessage={confirmData?.message ?? ''}
+						confirmModalOnConfirm={confirmData?.onConfirm ?? null}
+						confirmModalTitle={confirmData?.title}
+						confirmModalDestructive={confirmData?.destructive}
+						onCloseConfirmModal={modalCloser('confirm')}
 						onConfirmQuit={handleConfirmQuit}
 						onCancelQuit={handleCancelQuit}
 						onQuitWhenIdle={handleQuitWhenIdle}
 						activeBatchSessionIds={activeBatchSessionIds}
 						// AppSessionModals props
-						onCloseNewInstanceModal={handleCloseNewInstanceModal}
+						onCloseNewInstanceModal={modalCloser('newInstance')}
 						onCreateSession={createNewSession}
-						duplicatingSessionId={duplicatingSessionId}
-						newInstancePresetGroupId={newInstancePresetGroupId}
-						newInstancePresetWorkingDir={newInstancePresetWorkingDir}
-						newInstancePresetSshRemoteId={newInstancePresetSshRemoteId}
-						onCloseEditAgentModal={handleCloseEditAgentModal}
+						duplicatingSessionId={newInstanceData?.duplicatingSessionId ?? null}
+						newInstancePresetGroupId={newInstanceData?.presetGroupId ?? null}
+						newInstancePresetWorkingDir={newInstanceData?.presetWorkingDir ?? null}
+						newInstancePresetSshRemoteId={newInstanceData?.presetSshRemoteId ?? null}
+						onCloseEditAgentModal={modalCloser('editAgent')}
 						onSaveEditAgent={handleSaveEditAgent}
 						editAgentSession={editAgentSession}
-						renameSessionValue={renameInstanceValue}
+						renameSessionValue={renameInstanceData?.value ?? ''}
 						setRenameSessionValue={setRenameInstanceValue}
-						onCloseRenameSessionModal={handleCloseRenameSessionModal}
-						renameSessionTargetId={renameInstanceSessionId}
+						onCloseRenameSessionModal={modalCloser('renameInstance')}
+						renameSessionTargetId={renameInstanceData?.sessionId ?? null}
 						onAfterRename={flushSessionPersistence}
-						renameTabId={renameTabId}
-						renameTabInitialName={renameTabInitialName}
-						onCloseRenameTabModal={handleCloseRenameTabModal}
+						renameTabId={renameTabData?.tabId ?? null}
+						renameTabInitialName={renameTabData?.initialName ?? ''}
+						onCloseRenameTabModal={modalCloser('renameTab')}
 						onRenameTab={handleRenameTab}
 						onAutoNameTab={handleAutoNameTab}
 						// AppGroupModals props
@@ -3607,16 +3568,16 @@ function MaestroConsoleInner() {
 						createGroupParentId={createGroupParentId}
 						onCloseCreateGroupModal={handleCloseGroupCreation}
 						onGroupCreated={handleGroupCreated}
-						renameGroupId={renameGroupId}
-						renameGroupValue={renameGroupValue}
+						renameGroupId={renameGroupData?.groupId ?? null}
+						renameGroupValue={renameGroupData?.value ?? ''}
 						setRenameGroupValue={setRenameGroupValue}
-						renameGroupEmoji={renameGroupEmoji}
+						renameGroupEmoji={renameGroupData?.emoji ?? '📂'}
 						setRenameGroupEmoji={setRenameGroupEmoji}
-						renameGroupIcon={renameGroupIcon}
+						renameGroupIcon={renameGroupData?.icon}
 						setRenameGroupIcon={setRenameGroupIcon}
-						renameGroupColor={renameGroupColor}
+						renameGroupColor={renameGroupData?.color}
 						setRenameGroupColor={setRenameGroupColor}
-						onCloseRenameGroupModal={handleCloseRenameGroupModal}
+						onCloseRenameGroupModal={modalCloser('renameGroup')}
 						// AppWorktreeModals props
 						onCloseWorktreeConfigModal={handleCloseWorktreeConfigModal}
 						onSaveWorktreeConfig={handleSaveWorktreeConfig}
@@ -3625,9 +3586,9 @@ function MaestroConsoleInner() {
 						createWorktreeSession={createWorktreeSession}
 						onCloseCreateWorktreeModal={handleCloseCreateWorktreeModal}
 						onCreateWorktree={handleCreateWorktree}
-						createPRSession={createPRSession}
-						createPRSourceBranch={createPRSourceBranch}
-						onCloseCreatePRModal={handleCloseCreatePRModal}
+						createPRSession={createPRData?.session ?? null}
+						createPRSourceBranch={createPRData?.sourceBranch}
+						onCloseCreatePRModal={modalCloser('createPR')}
 						onPRCreated={handlePRCreated}
 						deleteWorktreeSession={deleteWorktreeSession}
 						onCloseDeleteWorktreeModal={handleCloseDeleteWorktreeModal}
@@ -3635,35 +3596,11 @@ function MaestroConsoleInner() {
 						onConfirmAndDeleteWorktreeOnDisk={handleConfirmAndDeleteWorktreeOnDisk}
 						// AppUtilityModals props
 						quickActionInitialMode={quickActionInitialMode}
-						setQuickActionOpen={setQuickActionOpen}
 						setActiveSessionId={setActiveSessionId}
 						addNewSession={addNewSession}
-						setRenameInstanceValue={setRenameInstanceValue}
-						setRenameInstanceModalOpen={setRenameInstanceModalOpen}
-						setRenameGroupId={setRenameGroupId}
-						setRenameGroupValueForQuickActions={setRenameGroupValue}
-						setRenameGroupEmojiForQuickActions={setRenameGroupEmoji}
-						setRenameGroupIconForQuickActions={setRenameGroupIcon}
-						setRenameGroupColorForQuickActions={setRenameGroupColor}
-						setRenameGroupModalOpenForQuickActions={setRenameGroupModalOpen}
-						setCreateGroupModalOpenForQuickActions={setCreateGroupModalOpen}
-						setLeftSidebarOpen={setLeftSidebarOpen}
-						setRightPanelOpen={setRightPanelOpen}
+						setCreateGroupModalOpen={setCreateGroupModalOpen}
 						toggleInputMode={toggleInputMode}
 						deleteSession={deleteSession}
-						setSettingsModalOpen={setSettingsModalOpen}
-						setSettingsTab={setSettingsTab}
-						setShortcutsHelpOpen={setShortcutsHelpOpen}
-						setAboutModalOpen={setAboutModalOpen}
-						setFeedbackModalOpen={setFeedbackModalOpen}
-						setLogViewerOpen={setLogViewerOpen}
-						setProcessMonitorOpen={setProcessMonitorOpen}
-						setUsageDashboardOpen={encoreFeatures.usageStats ? setUsageDashboardOpen : undefined}
-						setAgentRunDashboardOpen={encoreFeatures.pianola ? setAgentRunDashboardOpen : undefined}
-						setActiveRightTab={setActiveRightTab}
-						setAgentSessionsOpen={setAgentSessionsOpen}
-						setMemoryViewerOpen={setMemoryViewerOpen}
-						setActiveAgentSessionId={setActiveAgentSessionId}
 						isAiMode={activeSession?.inputMode === 'ai'}
 						onQuickActionsRenameTab={handleQuickActionsRenameTab}
 						onQuickActionsToggleReadOnlyMode={handleQuickActionsToggleReadOnlyMode}
@@ -3675,28 +3612,23 @@ function MaestroConsoleInner() {
 						onCloseTabsLeft={handleCloseTabsLeft}
 						onCloseTabsRight={handleCloseTabsRight}
 						onCloseTabGroup={handleCloseTabGroup}
-						setPlaygroundOpen={setPlaygroundOpen}
 						onQuickActionsRefreshGitFileState={handleQuickActionsRefreshGitFileState}
 						onQuickActionsDebugReleaseQueuedItem={handleQuickActionsDebugReleaseQueuedItem}
 						markdownEditMode={activeSession?.activeFileTabId ? markdownEditMode : chatRawTextMode}
 						onQuickActionsToggleMarkdownEditMode={handleQuickActionsToggleMarkdownEditMode}
-						setUpdateCheckModalOpenForQuickActions={setUpdateCheckModalOpen}
 						openWizard={openWizardModal}
 						wizardGoToStep={wizardGoToStep}
-						setDebugPackageModalOpen={setDebugPackageModalOpen}
-						setDebugApplicationStatsOpen={setDebugApplicationStatsOpen}
-						startTour={handleQuickActionsStartTour}
-						setFuzzyFileSearchOpen={setFuzzyFileSearchOpen}
-						onEditAgent={handleQuickActionsEditAgent}
+						startTour={handleStartTour}
+						onEditAgent={handleEditAgent}
 						onNewGroupChat={handleNewGroupChat}
 						onOpenGroupChat={handleOpenGroupChat}
 						onCloseGroupChat={handleCloseGroupChat}
 						onDeleteGroupChat={deleteGroupChatWithConfirmation}
 						hasActiveSessionCapability={hasActiveSessionCapability}
-						onOpenMergeSession={handleQuickActionsOpenMergeSession}
-						onOpenSendToAgent={handleQuickActionsOpenSendToAgent}
+						onOpenMergeSession={modalOpener('mergeSession')}
+						onOpenSendToAgent={modalOpener('sendToAgent')}
 						onQuickCreateWorktree={handleQuickCreateWorktree}
-						onOpenCreatePR={handleQuickActionsOpenCreatePR}
+						onOpenCreatePR={handleOpenCreatePRSession}
 						onSummarizeAndContinue={handleQuickActionsSummarizeAndContinue}
 						onRunPromptMacro={handleRunPromptMacro}
 						canSummarizeActiveTab={computeCanSummarizeActiveTab()}
@@ -3730,12 +3662,12 @@ function MaestroConsoleInner() {
 						onUpdateLightboxImage={lightboxAllowDelete ? handleUpdateLightboxImage : undefined}
 						gitDiffPreview={gitDiffPreview}
 						gitViewerCwd={gitViewerCwd}
-						onCloseGitDiff={handleCloseGitDiff}
-						onCloseGitLog={handleCloseGitLog}
+						onCloseGitDiff={modalCloser('gitDiff')}
+						onCloseGitLog={modalCloser('gitLog')}
 						onOpenGitFile={handleOpenGitFile}
-						onCloseAutoRunSetup={handleCloseAutoRunSetup}
+						onCloseAutoRunSetup={modalCloser('autoRunSetup')}
 						onAutoRunFolderSelected={handleAutoRunFolderSelected}
-						onCloseBatchRunner={handleCloseBatchRunner}
+						onCloseBatchRunner={modalCloser('batchRunner')}
 						onStartBatchRun={handleStartBatchRun}
 						onSaveBatchPrompt={handleSaveBatchPrompt}
 						showConfirmation={showConfirmation}
@@ -3743,16 +3675,16 @@ function MaestroConsoleInner() {
 						autoRunDocumentTree={autoRunDocumentTree}
 						getDocumentTaskCount={getDocumentTaskCount}
 						onAutoRunRefresh={handleAutoRunRefresh}
-						onOpenMarketplace={handleOpenMarketplace}
-						onOpenSymphony={encoreFeatures.symphony ? () => setSymphonyModalOpen(true) : undefined}
+						onOpenMarketplace={modalOpener('marketplace')}
+						onOpenSymphony={encoreFeatures.symphony ? modalOpener('symphony') : undefined}
 						onOpenDirectorNotes={
-							encoreFeatures.directorNotes ? () => setDirectorNotesOpen(true) : undefined
+							encoreFeatures.directorNotes ? modalOpener('directorNotes') : undefined
 						}
-						onOpenMaestroCue={encoreFeatures.maestroCue ? () => setCueModalOpen(true) : undefined}
-						onOpenPianola={encoreFeatures.pianola ? () => setPianolaModalOpen(true) : undefined}
+						onOpenMaestroCue={encoreFeatures.maestroCue ? modalOpener('cueModal') : undefined}
+						onOpenPianola={encoreFeatures.pianola ? modalOpener('pianolaModal') : undefined}
 						onConfigureCue={encoreFeatures.maestroCue ? handleConfigureCue : undefined}
-						onCloseTabSwitcher={handleCloseTabSwitcher}
-						onCloseCrossTabSearch={handleCloseCrossTabSearch}
+						onCloseTabSwitcher={modalCloser('tabSwitcher')}
+						onCloseCrossTabSearch={modalCloser('crossTabSearch')}
 						onCrossTabSearchJump={handleCrossTabSearchJump}
 						onTabSelect={handleUtilityTabSelect}
 						onFileTabSelect={handleUtilityFileTabSelect}
@@ -3760,16 +3692,12 @@ function MaestroConsoleInner() {
 						onBrowserTabSelect={handleSelectBrowserTab}
 						onNamedSessionSelect={handleNamedSessionSelect}
 						filteredFileTree={filteredFileTree}
-						onCloseFileSearch={handleCloseFileSearch}
+						onCloseFileSearch={modalCloser('fuzzyFileSearch')}
 						onFileSearchSelect={handleFileSearchSelect}
 						onClosePromptComposer={handleClosePromptComposer}
 						onPromptComposerSubmit={handlePromptComposerSubmit}
 						onPromptComposerSend={handlePromptComposerSend}
-						promptComposerSessionName={
-							activeGroupChatId
-								? groupChats.find((c) => c.id === activeGroupChatId)?.name
-								: activeSession?.name
-						}
+						promptComposerSessionName={activeGroupChat?.name ?? activeSession?.name}
 						promptComposerStagedImages={
 							activeGroupChatId ? groupChatStagedImages : canAttachImages ? stagedImages : []
 						}
@@ -3803,8 +3731,8 @@ function MaestroConsoleInner() {
 						}
 						promptEnterToSend={enterToSendAIExpanded}
 						onPromptToggleEnterToSend={handlePromptToggleEnterToSend}
-						onOpenQueueBrowser={handleOpenQueueBrowser}
-						onCloseQueueBrowser={handleCloseQueueBrowser}
+						onOpenQueueBrowser={modalOpener('queueBrowser')}
+						onCloseQueueBrowser={modalCloser('queueBrowser')}
 						onQuickActionsNewTab={handleNewTab}
 						onQuickActionsNewFileTab={handleNewFileTab}
 						onQuickActionsNewBrowserTab={handleNewBrowserTab}
@@ -3836,7 +3764,7 @@ function MaestroConsoleInner() {
 						onCloseGroupChatInfo={handleCloseGroupChatInfo}
 						onOpenModeratorSession={handleOpenModeratorSession}
 						// AppAgentModals props
-						onCloseLeaderboardRegistration={handleCloseLeaderboardRegistration}
+						onCloseLeaderboardRegistration={modalCloser('leaderboard')}
 						leaderboardRegistration={leaderboardRegistration}
 						onSaveLeaderboardRegistration={handleSaveLeaderboardRegistration}
 						onLeaderboardOptOut={handleLeaderboardOptOut}
@@ -3844,7 +3772,7 @@ function MaestroConsoleInner() {
 						errorSession={errorSession}
 						effectiveAgentError={effectiveAgentError}
 						recoveryActions={recoveryActions}
-						onDismissAgentError={handleCloseAgentErrorModal}
+						onDismissAgentError={modalCloser('agentError')}
 						onJumpToAgent={handleJumpToFailingAgent}
 						groupChatError={groupChatError}
 						groupChatRecoveryActions={groupChatRecoveryActions}
@@ -3865,16 +3793,16 @@ function MaestroConsoleInner() {
 					<AppStandaloneModals
 						theme={theme}
 						// Debug / Playground
-						onCloseDebugPackage={handleCloseDebugPackage}
+						onCloseDebugPackage={modalCloser('debugPackage')}
 						setSuppressWindowsWarning={setSuppressWindowsWarning}
 						enableBetaUpdates={enableBetaUpdates}
 						setEnableBetaUpdates={setEnableBetaUpdates}
 						// AppOverlays
 						autoRunStats={autoRunStats}
 						onStandingOvationClose={handleStandingOvationClose}
-						onOpenLeaderboardRegistration={handleOpenLeaderboardRegistration}
+						onOpenLeaderboardRegistration={modalOpener('leaderboard')}
 						isLeaderboardRegistered={isLeaderboardRegistered}
-						onFirstRunCelebrationClose={handleFirstRunCelebrationClose}
+						onFirstRunCelebrationClose={modalCloser('firstRunCelebration')}
 						onKeyboardMasteryCelebrationClose={handleKeyboardMasteryCelebrationClose}
 						// Marketplace
 						onMarketplaceImportComplete={handleMarketplaceImportComplete}
@@ -3898,17 +3826,17 @@ function MaestroConsoleInner() {
 						mainPanelRef={mainPanelRef}
 						documentGraphShowExternalLinks={documentGraphShowExternalLinks}
 						documentGraphConfirmClose={documentGraphConfirmClose}
-						onExternalLinksChange={settings.setDocumentGraphShowExternalLinks}
+						onExternalLinksChange={setDocumentGraphShowExternalLinks}
 						documentGraphMaxNodes={documentGraphMaxNodes}
 						documentGraphPreviewCharLimit={documentGraphPreviewCharLimit}
-						onPreviewCharLimitChange={settings.setDocumentGraphPreviewCharLimit}
+						onPreviewCharLimitChange={setDocumentGraphPreviewCharLimit}
 						documentGraphLayoutType={documentGraphLayoutType}
-						onLayoutTypeChange={settings.setDocumentGraphLayoutType}
+						onLayoutTypeChange={setDocumentGraphLayoutType}
 						// DeleteAgent
 						onPerformDeleteSession={performDeleteSession}
-						onCloseDeleteAgentModal={handleCloseDeleteAgentModal}
+						onCloseDeleteAgentModal={modalCloser('deleteAgent')}
 						// Settings
-						onCloseSettings={handleCloseSettings}
+						onCloseSettings={modalCloser('settings')}
 						hasNoAgents={hasNoAgents}
 						setFlashNotification={setFlashNotification}
 						// Wizard
@@ -3978,22 +3906,23 @@ function GitStatusProviderFromStore({ children }: { children: ReactNode }) {
  * InlineWizardProvider - inline /wizard command state management
  */
 export default function MaestroConsole() {
-	const [promptsReady, setPromptsReady] = useState(false);
-
 	useEffect(() => {
-		initializeRendererPrompts()
-			.then(() => setPromptsReady(true))
-			.catch((err) => {
-				captureException(err instanceof Error ? err : new Error(String(err)), {
-					extra: { context: 'MaestroConsole.initializeRendererPrompts' },
+		// Load prompts shortly after first paint so the 19 prompt IPC round-trips
+		// never contend with settings:getAll / sessions:getAll during splash boot.
+		// Over the web-desktop bridge (5G/Tailscale), give the active thread extra
+		// breathing room before downloading wizard/groomer prompt templates.
+		const timer = setTimeout(
+			() => {
+				void initializeRendererPrompts().catch((err) => {
+					captureException(err instanceof Error ? err : new Error(String(err)), {
+						extra: { context: 'MaestroConsole.initializeRendererPrompts' },
+					});
 				});
-				setPromptsReady(true); // Allow app to render; features degrade gracefully
-			});
+			},
+			isWebDesktop() ? 3000 : 150
+		);
+		return () => clearTimeout(timer);
 	}, []);
-
-	if (!promptsReady) {
-		return null;
-	}
 
 	return (
 		<WindowProvider>

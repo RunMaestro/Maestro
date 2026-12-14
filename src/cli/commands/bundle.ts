@@ -21,6 +21,8 @@ import { ExitCode } from '../exit-codes';
 import { isCliServerRunning } from '../../shared/cli-server-discovery';
 import { withMaestroClient } from '../services/maestro-client';
 import { formatSize } from '../../shared/formatters';
+import { errorText } from '../../shared/serializeError';
+import { pluralize } from '../../shared/stringUtils';
 import {
 	enforceConfigPolicyWithInlineFlags,
 	type InlineCuePolicyOptions,
@@ -145,12 +147,7 @@ export async function bundleExport(
 			assertUserDataDirExists(dataDir);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code) throw error;
-			fail(
-				error instanceof Error ? error.message : String(error),
-				options,
-				ExitCode.GeneralError,
-				'DATA_DIR_NOT_FOUND'
-			);
+			fail(errorText(error), options, ExitCode.GeneralError, 'DATA_DIR_NOT_FOUND');
 		}
 
 		const { exportCueBundle, CueBundleExportInvalidError } =
@@ -240,7 +237,7 @@ export async function bundleExport(
 		const { manifest } = result;
 		const lines = [
 			`Exported ${manifest.kind === 'maestro-pipeline' ? 'pipeline' : 'agent'} "${manifest.name}" to ${result.outputPath}`,
-			`  ${manifest.agents.length} agent${manifest.agents.length === 1 ? '' : 's'}, ${manifest.workspaces.length} workspace${manifest.workspaces.length === 1 ? '' : 's'}, ${manifest.files.length} file${manifest.files.length === 1 ? '' : 's'}`,
+			`  ${pluralize(manifest.agents.length, 'agent')}, ${pluralize(manifest.workspaces.length, 'workspace')}, ${pluralize(manifest.files.length, 'file')}`,
 			`  sha256 ${result.sha256}`,
 		];
 		if (manifest.local) {
@@ -253,7 +250,7 @@ export async function bundleExport(
 		}
 		console.log(lines.join('\n'));
 	} catch (error) {
-		fail(error instanceof Error ? error.message : String(error), options);
+		fail(errorText(error), options);
 	}
 }
 
@@ -284,10 +281,6 @@ function formatSecretCheck(check: CueBundleSecretCheck): string {
 	return `  ${check.name}  ${status}`;
 }
 
-function plural(count: number, noun: string): string {
-	return `${count} ${noun}${count === 1 ? '' : 's'}`;
-}
-
 /**
  * Check a bundle's integrity, completeness, and compatibility with this CLI.
  * Exits 1 when the bundle has errors or cannot be read, 0 when it is valid.
@@ -308,10 +301,7 @@ export async function bundleValidate(
 			checkEnv: options.checkEnv,
 		});
 	} catch (error) {
-		fail(
-			`Could not read bundle ${resolved}: ${error instanceof Error ? error.message : String(error)}`,
-			options
-		);
+		fail(`Could not read bundle ${resolved}: ${errorText(error)}`, options);
 	}
 
 	if (options.json) {
@@ -330,7 +320,7 @@ export async function bundleValidate(
 		);
 	} else {
 		const lines = [
-			`${result.valid ? 'PASS' : 'FAIL'}  ${resolved}  (${plural(result.errors.length, 'error')}, ${plural(result.warnings.length, 'warning')})`,
+			`${result.valid ? 'PASS' : 'FAIL'}  ${resolved}  (${pluralize(result.errors.length, 'error')}, ${pluralize(result.warnings.length, 'warning')})`,
 		];
 		if (result.errors.length > 0) lines.push('Errors:', ...result.errors.map(formatIssue));
 		if (result.warnings.length > 0) lines.push('Warnings:', ...result.warnings.map(formatIssue));
@@ -367,7 +357,7 @@ export async function bundleInspect(
 		if (!manifestEntry) problem = 'The archive has no manifest.json';
 		else manifest = JSON.parse(manifestEntry.getData().toString('utf-8')) as CueBundleManifest;
 	} catch (error) {
-		problem = `Could not read bundle ${resolved}: ${error instanceof Error ? error.message : String(error)}`;
+		problem = `Could not read bundle ${resolved}: ${errorText(error)}`;
 	}
 	if (!manifest) fail(problem ?? 'The archive has no manifest.json', options);
 
@@ -385,7 +375,7 @@ export async function bundleInspect(
 		`  Format v${manifest.bundleVersion}, exported by Maestro ${manifest.producer?.version ?? 'unknown'}, needs Cue engine ${manifest.minEngineVersion} or newer`,
 	];
 	if (manifest.createdAt) lines.push(`  Created ${manifest.createdAt}`);
-	lines.push(`  ${plural(files.length, 'file')}, ${formatSize(totalSize)}`, '', 'Agents:');
+	lines.push(`  ${pluralize(files.length, 'file')}, ${formatSize(totalSize)}`, '', 'Agents:');
 	for (const agent of manifest.agents ?? []) {
 		lines.push(`  ${agent.name} (${agent.toolType}) in workspace ${agent.workspace}`);
 	}
@@ -689,12 +679,7 @@ export async function bundleImport(
 		workspaces = parsePairs(options.workspace, '--workspace', resolveCliPath);
 		agentPaths = parsePairs(options.agentPath, '--agent-path', resolveCliPath);
 	} catch (error) {
-		fail(
-			error instanceof Error ? error.message : String(error),
-			options,
-			ExitCode.InvalidUsage,
-			'INVALID_OPTIONS'
-		);
+		fail(errorText(error), options, ExitCode.InvalidUsage, 'INVALID_OPTIONS');
 	}
 	const dataDir = options.dataDir ? resolveCliPath(options.dataDir) : resolveUserDataDir();
 	let groupId: string | undefined;
@@ -796,7 +781,7 @@ export async function bundleImport(
 			try {
 				outcome = await viaApp<CueBundleImportOutcome>('cue_bundle_import', req);
 			} catch (error) {
-				fail(error instanceof Error ? error.message : String(error), options);
+				fail(errorText(error), options);
 			}
 			if (!outcome.ok) {
 				reportImportFailure(outcome.code, outcome.message, outcome.details ?? {}, options);
@@ -888,7 +873,7 @@ export async function bundleImport(
 		});
 	} catch (error) {
 		if (!(error instanceof CueBundleImportError)) {
-			fail(error instanceof Error ? error.message : String(error), options);
+			fail(errorText(error), options);
 		}
 		reportImportFailure(error.code, error.message, error.details, options);
 	}

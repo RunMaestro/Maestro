@@ -12,28 +12,14 @@ import { useAgentConfiguration } from '../../../renderer/hooks/agent/useAgentCon
 import type { AgentDiscoveryResult } from '../../../shared/types';
 import type { AgentConfig } from '../../../renderer/types';
 
-// Mock window.maestro
-const mockDetect = vi.fn();
-const mockGetConfig = vi.fn();
-const mockSetConfig = vi.fn();
-const mockGetModels = vi.fn();
-const mockGetConfigOptions = vi.fn();
-const mockRefresh = vi.fn();
-const mockGetSshConfigs = vi.fn();
-
-(window as any).maestro = {
-	agents: {
-		detect: mockDetect,
-		getConfig: mockGetConfig,
-		setConfig: mockSetConfig,
-		getModels: mockGetModels,
-		getConfigOptions: mockGetConfigOptions,
-		refresh: mockRefresh,
-	},
-	sshRemote: {
-		getConfigs: mockGetSshConfigs,
-	},
-};
+// Targeted mocks on the global window.maestro bridge
+const mockDetect = vi.mocked(window.maestro.agents.detect);
+const mockGetConfig = vi.mocked(window.maestro.agents.getConfig);
+const mockSetConfig = vi.mocked(window.maestro.agents.setConfig);
+const mockGetModels = vi.mocked(window.maestro.agents.getModels);
+const mockGetConfigOptions = vi.mocked(window.maestro.agents.getConfigOptions);
+const mockRefresh = vi.mocked(window.maestro.agents.refresh);
+const mockGetSshConfigs = vi.mocked(window.maestro.sshRemote.getConfigs);
 
 function makeAgent(overrides: Partial<AgentConfig> = {}): AgentConfig {
 	return {

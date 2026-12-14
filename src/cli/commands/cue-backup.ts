@@ -23,14 +23,13 @@ import {
 	restoreCueBackupAll,
 	restoreCueBackupFile,
 } from '../../main/cue/backup/cue-backup-manager';
-import { ExitCode } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
-import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
 import { readSessions } from '../services/storage';
 import {
-	reportPolicyErrorAndExit,
+	callCueBridgeOrOffline,
+	failUsage,
 	resolvePolicyDataDir,
-	shouldUseDesktopPolicyBridge,
+	runCueAction,
 } from '../services/cue-policy-cli';
 
 const WS_TIMEOUT_MS = 30_000;
@@ -70,15 +69,6 @@ interface DeletePayload {
 	fileName: string;
 }
 
-function failUsage(message: string, options: { json?: boolean }): never {
-	if (options.json) {
-		console.log(JSON.stringify({ ok: false, code: 'INVALID_USAGE', error: message }, null, 2));
-	} else {
-		console.error(`Error: ${message}`);
-	}
-	process.exit(ExitCode.InvalidUsage);
-}
-
 function backupsDirFor(options: CueBackupCommonOptions): string {
 	const dataDir = resolvePolicyDataDir({
 		dataDir: options.dataDir,
@@ -88,7 +78,7 @@ function backupsDirFor(options: CueBackupCommonOptions): string {
 	return path.join(dataDir, 'cue-backups');
 }
 
-async function callBackupBackend<T>(
+function callBackupBackend<T>(
 	action:
 		| 'cue_backup_create'
 		| 'cue_backup_list'
@@ -100,157 +90,139 @@ async function callBackupBackend<T>(
 	offlineFn: (backupsDir: string) => Promise<T> | T,
 	options: CueBackupCommonOptions
 ): Promise<{ data: T; via: 'app' | 'offline' }> {
-	if (shouldUseDesktopPolicyBridge({ dataDir: options.dataDir, json: options.json })) {
-		try {
-			const response = await withMaestroClient((client) =>
-				client.sendCommand<{
-					type: string;
-					ok: boolean;
-					data?: T;
-					error?: string;
-				}>({ type: action, ...wsPayload }, `${action}_result`, WS_TIMEOUT_MS)
-			);
-			if (!response.ok) {
-				throw new Error(response.error || `Cue backup action "${action}" failed`);
-			}
-			return { data: response.data as T, via: 'app' };
-		} catch (error) {
-			if (!(error instanceof MaestroNotRunningError)) {
-				throw error;
-			}
-		}
-	}
-	const backupsDir = backupsDirFor(options);
-	const data = await offlineFn(backupsDir);
-	return { data, via: 'offline' };
+	return callCueBridgeOrOffline(action, wsPayload, () => offlineFn(backupsDirFor(options)), {
+		dataDir: options.dataDir,
+		json: options.json,
+		timeoutMs: WS_TIMEOUT_MS,
+		fallbackError: `Cue backup action "${action}" failed`,
+	});
 }
 
 /** `maestro-cli cue backup create [--data-dir <path>] [--json]` */
 export async function cueBackupCreate(options: CueBackupCommonOptions): Promise<void> {
-	try {
-		const { data: summary, via } = await callBackupBackend<CueBackupSummary>(
-			'cue_backup_create',
-			{},
-			async (backupsDir) => {
-				const sessions = readSessions();
-				return createCueBackup(sessions, { backupsDir });
+	await runCueAction(
+		options,
+		() =>
+			callBackupBackend<CueBackupSummary>(
+				'cue_backup_create',
+				{},
+				(backupsDir) => createCueBackup(readSessions(), { backupsDir }),
+				options
+			),
+		{
+			json: (summary, via) => ({ ok: true, via, backup: summary }),
+			text: (summary) => {
+				const totalFiles = summary.manifest.workspaces.reduce((acc, w) => acc + w.files.length, 0);
+				console.log(
+					`Created backup ${summary.fileName} (${formatSize(summary.size)}, ${summary.manifest.workspaces.length} workspace(s), ${totalFiles} file(s)).`
+				);
 			},
-			options
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, backup: summary }, null, 2));
-			return;
 		}
-		const totalFiles = summary.manifest.workspaces.reduce((acc, w) => acc + w.files.length, 0);
-		console.log(
-			`Created backup ${summary.fileName} (${formatSize(summary.size)}, ${summary.manifest.workspaces.length} workspace(s), ${totalFiles} file(s)).`
-		);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue backup list [--data-dir <path>] [--json]` */
 export async function cueBackupList(options: CueBackupCommonOptions): Promise<void> {
-	try {
-		const { data: backups, via } = await callBackupBackend<CueBackupSummary[]>(
-			'cue_backup_list',
-			{},
-			(backupsDir) => listCueBackups({ backupsDir }),
-			options
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, count: backups.length, backups }, null, 2));
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callBackupBackend<CueBackupSummary[]>(
+				'cue_backup_list',
+				{},
+				(backupsDir) => listCueBackups({ backupsDir }),
+				options
+			),
+		{
+			json: (backups, via) => ({ ok: true, via, count: backups.length, backups }),
+			text: (backups) => {
+				if (backups.length === 0) {
+					console.log('No Cue backups found.');
+					return;
+				}
+				const rows = backups.map((b) => {
+					const fileCount = b.manifest.workspaces.reduce((acc, w) => acc + w.files.length, 0);
+					return [
+						b.fileName,
+						b.manifest.createdAt,
+						formatSize(b.size),
+						String(b.manifest.workspaces.length),
+						String(fileCount),
+					];
+				});
+				console.log(formatTextTable(['BACKUP', 'CREATED', 'SIZE', 'WORKSPACES', 'FILES'], rows));
+			},
 		}
-		if (backups.length === 0) {
-			console.log('No Cue backups found.');
-			return;
-		}
-		const rows = backups.map((b) => {
-			const fileCount = b.manifest.workspaces.reduce((acc, w) => acc + w.files.length, 0);
-			return [
-				b.fileName,
-				b.manifest.createdAt,
-				formatSize(b.size),
-				String(b.manifest.workspaces.length),
-				String(fileCount),
-			];
-		});
-		console.log(formatTextTable(['BACKUP', 'CREATED', 'SIZE', 'WORKSPACES', 'FILES'], rows));
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue backup inspect <id> [--data-dir <path>] [--json]` */
 export async function cueBackupInspect(id: string, options: CueBackupCommonOptions): Promise<void> {
-	try {
-		const { data, via } = await callBackupBackend<InspectPayload>(
-			'cue_backup_inspect',
-			{ id },
-			(backupsDir) => {
-				const filePath = resolveCueBackupIdentifier(id, { backupsDir });
-				const manifest = inspectCueBackup(filePath, { backupsDir });
-				return { filePath, fileName: path.basename(filePath), manifest };
+	await runCueAction(
+		options,
+		() =>
+			callBackupBackend<InspectPayload>(
+				'cue_backup_inspect',
+				{ id },
+				(backupsDir) => {
+					const filePath = resolveCueBackupIdentifier(id, { backupsDir });
+					const manifest = inspectCueBackup(filePath, { backupsDir });
+					return { filePath, fileName: path.basename(filePath), manifest };
+				},
+				options
+			),
+		{
+			json: (data, via) => ({ ok: true, via, ...data }),
+			text: (data) => {
+				console.log(`Backup: ${data.fileName}`);
+				console.log(`Created: ${data.manifest.createdAt} (app ${data.manifest.appVersion})`);
+				if (data.manifest.workspaces.length === 0) {
+					console.log('Workspaces: 0 (empty backup)');
+					return;
+				}
+				const rows = data.manifest.workspaces.flatMap((ws) =>
+					ws.files.map((file) => [ws.id, ws.cwd, file.relativePath, formatSize(file.size)])
+				);
+				console.log(formatTextTable(['WORKSPACE', 'CWD', 'FILE', 'SIZE'], rows));
 			},
-			options
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, ...data }, null, 2));
-			return;
 		}
-		console.log(`Backup: ${data.fileName}`);
-		console.log(`Created: ${data.manifest.createdAt} (app ${data.manifest.appVersion})`);
-		if (data.manifest.workspaces.length === 0) {
-			console.log('Workspaces: 0 (empty backup)');
-			return;
-		}
-		const rows: string[][] = [];
-		for (const ws of data.manifest.workspaces) {
-			for (const file of ws.files) {
-				rows.push([ws.id, ws.cwd, file.relativePath, formatSize(file.size)]);
-			}
-		}
-		console.log(formatTextTable(['WORKSPACE', 'CWD', 'FILE', 'SIZE'], rows));
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue backup diff <id> [--data-dir <path>] [--json]` */
 export async function cueBackupDiff(id: string, options: CueBackupCommonOptions): Promise<void> {
-	try {
-		const { data, via } = await callBackupBackend<DiffPayload>(
-			'cue_backup_diff',
-			{ id },
-			(backupsDir) => {
-				const filePath = resolveCueBackupIdentifier(id, { backupsDir });
-				const manifest = inspectCueBackup(filePath, { backupsDir });
-				const diffStatus = getCueBackupDiffStatus(filePath, { backupsDir });
-				return { filePath, fileName: path.basename(filePath), manifest, diffStatus };
+	await runCueAction(
+		options,
+		() =>
+			callBackupBackend<DiffPayload>(
+				'cue_backup_diff',
+				{ id },
+				(backupsDir) => {
+					const filePath = resolveCueBackupIdentifier(id, { backupsDir });
+					const manifest = inspectCueBackup(filePath, { backupsDir });
+					const diffStatus = getCueBackupDiffStatus(filePath, { backupsDir });
+					return { filePath, fileName: path.basename(filePath), manifest, diffStatus };
+				},
+				options
+			),
+		{
+			json: (data, via) => ({ ok: true, via, ...data }),
+			text: (data) => {
+				const rows = data.manifest.workspaces.flatMap((ws) =>
+					ws.files.map((file) => [
+						ws.id,
+						file.relativePath,
+						data.diffStatus[cueBackupStatusKey(ws.id, file.relativePath)] ?? 'unknown',
+						ws.cwd,
+					])
+				);
+				if (rows.length === 0) {
+					console.log(`Backup ${data.fileName} contains no files.`);
+					return;
+				}
+				console.log(formatTextTable(['WORKSPACE', 'FILE', 'STATUS', 'CWD'], rows));
 			},
-			options
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, ...data }, null, 2));
-			return;
 		}
-		const rows: string[][] = [];
-		for (const ws of data.manifest.workspaces) {
-			for (const file of ws.files) {
-				const status = data.diffStatus[cueBackupStatusKey(ws.id, file.relativePath)] ?? 'unknown';
-				rows.push([ws.id, file.relativePath, status, ws.cwd]);
-			}
-		}
-		if (rows.length === 0) {
-			console.log(`Backup ${data.fileName} contains no files.`);
-			return;
-		}
-		console.log(formatTextTable(['WORKSPACE', 'FILE', 'STATUS', 'CWD'], rows));
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue backup restore <id> [--file <rel>|--all] [--workspace <id>] [--data-dir <path>] [--json]` */
@@ -269,97 +241,97 @@ export async function cueBackupRestore(
 		);
 	}
 
-	try {
-		const { data, via } = await callBackupBackend<RestorePayload>(
-			'cue_backup_restore',
-			{
-				id,
-				...(relativePath ? { relativePath } : {}),
-				...(options.workspace ? { workspaceId: options.workspace.trim() } : {}),
-			},
-			async (backupsDir) => {
-				const filePath = resolveCueBackupIdentifier(id, { backupsDir });
-				if (relativePath) {
-					const manifest = inspectCueBackup(filePath, { backupsDir });
-					let workspaceId = options.workspace?.trim();
-					if (!workspaceId) {
-						const matching = manifest.workspaces.filter((ws) =>
-							ws.files.some((f) => f.relativePath === relativePath)
-						);
-						if (matching.length === 0) {
-							throw new Error(
-								`File "${relativePath}" not found in backup ${path.basename(filePath)}`
+	await runCueAction(
+		options,
+		() =>
+			callBackupBackend<RestorePayload>(
+				'cue_backup_restore',
+				{
+					id,
+					...(relativePath ? { relativePath } : {}),
+					...(options.workspace ? { workspaceId: options.workspace.trim() } : {}),
+				},
+				async (backupsDir) => {
+					const filePath = resolveCueBackupIdentifier(id, { backupsDir });
+					if (relativePath) {
+						const manifest = inspectCueBackup(filePath, { backupsDir });
+						let workspaceId = options.workspace?.trim();
+						if (!workspaceId) {
+							const matching = manifest.workspaces.filter((ws) =>
+								ws.files.some((f) => f.relativePath === relativePath)
 							);
+							if (matching.length === 0) {
+								throw new Error(
+									`File "${relativePath}" not found in backup ${path.basename(filePath)}`
+								);
+							}
+							if (matching.length > 1) {
+								const ids = matching.map((ws) => `${ws.id} (${ws.cwd})`).join(', ');
+								throw new Error(
+									`File "${relativePath}" exists in multiple workspaces (${ids}); pass --workspace <id>`
+								);
+							}
+							workspaceId = matching[0].id;
 						}
-						if (matching.length > 1) {
-							const ids = matching.map((ws) => `${ws.id} (${ws.cwd})`).join(', ');
-							throw new Error(
-								`File "${relativePath}" exists in multiple workspaces (${ids}); pass --workspace <id>`
-							);
-						}
-						workspaceId = matching[0].id;
+						await restoreCueBackupFile(filePath, workspaceId, relativePath, { backupsDir });
+						return {
+							mode: 'file' as const,
+							filePath,
+							fileName: path.basename(filePath),
+							workspaceId,
+							relativePath,
+							written: 1,
+							skipped: [],
+						};
 					}
-					await restoreCueBackupFile(filePath, workspaceId, relativePath, { backupsDir });
+					const restored = await restoreCueBackupAll(filePath, { backupsDir });
 					return {
-						mode: 'file' as const,
+						mode: 'all' as const,
 						filePath,
 						fileName: path.basename(filePath),
-						workspaceId,
-						relativePath,
-						written: 1,
-						skipped: [],
+						...restored,
 					};
+				},
+				options
+			),
+		{
+			json: (data, via) => ({ ok: true, via, ...data }),
+			text: (data) => {
+				if (data.mode === 'file') {
+					console.log(
+						`Restored ${data.relativePath} (workspace ${data.workspaceId}) from ${data.fileName}.`
+					);
+					return;
 				}
-				const restored = await restoreCueBackupAll(filePath, { backupsDir });
-				return {
-					mode: 'all' as const,
-					filePath,
-					fileName: path.basename(filePath),
-					...restored,
-				};
+				console.log(
+					`Restored ${data.written} file(s) from ${data.fileName}${data.skipped.length > 0 ? ` (${data.skipped.length} skipped)` : ''}.`
+				);
+				for (const skip of data.skipped) {
+					console.log(`  skipped ${skip.workspaceId}/${skip.relativePath}: ${skip.reason}`);
+				}
 			},
-			options
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, ...data }, null, 2));
-			return;
 		}
-		if (data.mode === 'file') {
-			console.log(
-				`Restored ${data.relativePath} (workspace ${data.workspaceId}) from ${data.fileName}.`
-			);
-			return;
-		}
-		console.log(
-			`Restored ${data.written} file(s) from ${data.fileName}${data.skipped.length > 0 ? ` (${data.skipped.length} skipped)` : ''}.`
-		);
-		for (const skip of data.skipped) {
-			console.log(`  skipped ${skip.workspaceId}/${skip.relativePath}: ${skip.reason}`);
-		}
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }
 
 /** `maestro-cli cue backup delete <id> [--data-dir <path>] [--json]` */
 export async function cueBackupDelete(id: string, options: CueBackupCommonOptions): Promise<void> {
-	try {
-		const { data, via } = await callBackupBackend<DeletePayload>(
-			'cue_backup_delete',
-			{ id },
-			(backupsDir) => {
-				const filePath = resolveCueBackupIdentifier(id, { backupsDir });
-				deleteCueBackup(filePath, { backupsDir });
-				return { deleted: true, filePath, fileName: path.basename(filePath) };
-			},
-			options
-		);
-		if (options.json) {
-			console.log(JSON.stringify({ ok: true, via, ...data }, null, 2));
-			return;
+	await runCueAction(
+		options,
+		() =>
+			callBackupBackend<DeletePayload>(
+				'cue_backup_delete',
+				{ id },
+				(backupsDir) => {
+					const filePath = resolveCueBackupIdentifier(id, { backupsDir });
+					deleteCueBackup(filePath, { backupsDir });
+					return { deleted: true, filePath, fileName: path.basename(filePath) };
+				},
+				options
+			),
+		{
+			json: (data, via) => ({ ok: true, via, ...data }),
+			text: (data) => console.log(`Deleted backup ${data.fileName}.`),
 		}
-		console.log(`Deleted backup ${data.fileName}.`);
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
-	}
+	);
 }

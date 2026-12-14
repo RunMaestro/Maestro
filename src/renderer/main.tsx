@@ -1,26 +1,28 @@
 // IMPORTANT: wdyr must be imported BEFORE React
 import './wdyr';
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import ReactDOM from 'react-dom/client';
-import * as Sentry from '@sentry/electron/renderer';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
 import { isExpectedBridgeError } from '../shared/bridgeError';
 import { sentryUserForInstallation } from '../shared/sentryContext';
-import MaestroConsole from './App';
-import { CadenzaHudRoot } from './cadenzaHud';
-import { QuickChatRoot } from './quickChat/QuickChatRoot';
-import {
-	FLOATING_WIDGET_QUERY_PARAM,
-	FloatingWidgetRoot,
-} from './floatingWidget/FloatingWidgetRoot';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { LayerStackProvider } from './contexts/LayerStackContext';
-// ToastProvider removed - notification state now managed by notificationStore (Zustand)
-// ModalProvider removed - modal state now managed by modalStore (Zustand)
-import { WizardProvider } from './components/Wizard';
 import { logger } from './utils/logger';
 import { installMotionPause } from './utils/motionPause';
+import { isWebDesktop } from './utils/runtimeContext';
+import { captureException, initRendererSentry } from './utils/sentry';
 import './index.css';
+
+const FLOATING_WIDGET_QUERY_PARAM = 'floatingWidget';
+const MainAppRoot = lazy(() => import('./MainAppRoot').then((m) => ({ default: m.MainAppRoot })));
+const CadenzaHudRoot = lazy(() =>
+	import('./cadenzaHud').then((m) => ({ default: m.CadenzaHudRoot }))
+);
+const QuickChatRoot = lazy(() =>
+	import('./quickChat/QuickChatRoot').then((m) => ({ default: m.QuickChatRoot }))
+);
+const FloatingWidgetRoot = lazy(() =>
+	import('./floatingWidget/FloatingWidgetRoot').then((m) => ({ default: m.FloatingWidgetRoot }))
+);
 
 // Initialize Sentry for renderer process
 // Uses IPCMode.Classic in main process to avoid "sentry-ipc://" protocol conflicts
@@ -31,27 +33,22 @@ const isDevelopment = process.env.NODE_ENV === 'development';
 // This mirrors the main process check for consistency
 const initSentry = async () => {
 	try {
-		const crashReportingEnabled =
-			(await window.maestro?.settings?.get('crashReportingEnabled')) ?? true;
-		// __CRASH_REPORTING_BUILD__ is false in any build from source. The main process
-		// holds the DSN and the renderer reports through it over Classic IPC, so an
-		// un-provisioned build already has nowhere to send events - this check just makes
-		// that explicit instead of relying on the IPC channel being absent.
-		if (crashReportingEnabled && !isDevelopment && __CRASH_REPORTING_BUILD__) {
-			// The install GUID main generates on first run. It becomes `user.id` so
-			// Sentry counts affected installs (its Users column was always 0); main
-			// sets the same id, this keeps the renderer's own scope in agreement. A
-			// failed read only costs the id, never crash reporting itself.
-			const installationId = await Promise.resolve(
-				window.maestro?.settings?.get('installationId')
-			).catch(() => undefined);
-			Sentry.init({
+		// In web-desktop, `@sentry/electron/renderer` resolves to the browser logger
+		// shim and is wired independently of `__CRASH_REPORTING_BUILD__`. In Electron
+		// desktop, `__CRASH_REPORTING_BUILD__` is false in builds from source, so the
+		// SDK is only dynamically imported in provisioned production builds.
+		await initRendererSentry({
+			isWebDesktop: isWebDesktop(),
+			isDevelopment,
+			crashReportingBuild: __CRASH_REPORTING_BUILD__,
+			appVersion: __APP_VERSION__,
+			getSetting: (key) => window.maestro?.settings?.get(key),
+			loadSdk: () => import('@sentry/electron/renderer'),
+			buildDesktopInitOptions: (installationId) => ({
 				// Set release version for filtering errors by app version
 				release: __APP_VERSION__,
 				initialScope: {
-					user: sentryUserForInstallation(
-						typeof installationId === 'string' ? installationId : undefined
-					),
+					user: sentryUserForInstallation(installationId),
 				},
 				// Only send errors, not performance data
 				tracesSampleRate: 0,
@@ -61,12 +58,16 @@ const initSentry = async () => {
 				// largest JS CPU consumer. We already retain console output via our own
 				// logger, file logs, and the LogViewer, so nothing diagnostic is lost;
 				// exception/crash reporting is unaffected.
-				beforeBreadcrumb(breadcrumb) {
+				beforeBreadcrumb(breadcrumb: { category?: string }) {
 					return breadcrumb.category === 'console' ? null : breadcrumb;
 				},
 				// Filter out sensitive data + unfixable OS / Chromium / user-env noise.
 				// See src/shared/sentryFilters.ts for the full classification.
-				beforeSend(event) {
+				beforeSend(
+					event: Parameters<typeof shouldDropSentryEvent>[0] & {
+						user?: { ip_address?: string; email?: string };
+					}
+				) {
 					if (shouldDropSentryEvent(event)) {
 						return null;
 					}
@@ -76,10 +77,8 @@ const initSentry = async () => {
 					}
 					return event;
 				},
-			});
-			// Tag release channel (rc vs stable) based on version string
-			Sentry.setTag('channel', __APP_VERSION__.includes('-RC') ? 'rc' : 'stable');
-		}
+			}),
+		});
 	} catch {
 		// Settings not available yet, Sentry will be initialized by main process
 	}
@@ -100,7 +99,7 @@ window.addEventListener('error', (event: ErrorEvent) => {
 	});
 	// Report to Sentry
 	if (event.error) {
-		Sentry.captureException(event.error, {
+		captureException(event.error, {
 			extra: {
 				filename: event.filename,
 				lineno: event.lineno,
@@ -126,7 +125,7 @@ window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => 
 		}
 	);
 	// Report to Sentry
-	Sentry.captureException(event.reason || new Error('Unhandled Promise Rejection'), {
+	captureException(event.reason || new Error('Unhandled Promise Rejection'), {
 		extra: {
 			type: 'unhandledrejection',
 		},
@@ -157,7 +156,9 @@ if (isFloatingWidget) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<FloatingWidgetRoot />
+				<Suspense fallback={null}>
+					<FloatingWidgetRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);
@@ -168,7 +169,9 @@ if (isFloatingWidget) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<QuickChatRoot />
+				<Suspense fallback={null}>
+					<QuickChatRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);
@@ -181,7 +184,9 @@ if (isFloatingWidget) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<CadenzaHudRoot />
+				<Suspense fallback={null}>
+					<CadenzaHudRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);
@@ -191,11 +196,9 @@ if (isFloatingWidget) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<LayerStackProvider>
-					<WizardProvider>
-						<MaestroConsole />
-					</WizardProvider>
-				</LayerStackProvider>
+				<Suspense fallback={null}>
+					<MainAppRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);

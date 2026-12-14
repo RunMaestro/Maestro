@@ -15,6 +15,7 @@
  */
 
 import { create } from 'zustand';
+import { isBridgeRecoverableReadError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { isWebDesktop } from '../utils/runtimeContext';
 import type { ToastClickAction } from '../../shared/toastClickAction';
@@ -472,6 +473,15 @@ export function notifyToast(input: NotifyToastInput): string {
 					? 'error'
 					: 'info');
 
+	// Defense-in-depth: never leak raw internal bridge disconnect strings into
+	// user-facing error or warning toasts when a phone briefly drops its socket.
+	const normalizedMessage =
+		(legacyType === 'error' || legacyType === 'warning') &&
+		typeof toast.message === 'string' &&
+		isBridgeRecoverableReadError(toast.message)
+			? 'Connection to the Maestro host was interrupted. Waiting to reconnect...'
+			: toast.message;
+
 	// Dismissible toasts have no auto-dismiss - duration is forced to 0.
 	// Otherwise: explicit duration wins, then config default, then 0.
 	const durationMs = toast.dismissible
@@ -484,6 +494,7 @@ export function notifyToast(input: NotifyToastInput): string {
 
 	const newToast: Toast = {
 		...toast,
+		message: normalizedMessage,
 		id,
 		color,
 		type: legacyType,

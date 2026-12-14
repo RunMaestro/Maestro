@@ -4,8 +4,16 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveUserDataDir } from '../../shared/userDataDir';
-import { readSessionsStoreFile } from '../../main/stores/sessions-store-file';
-import { readAgentConfigsStoreFile } from '../../main/stores/agent-configs-store-file';
+import {
+	readSessionsStoreFile,
+	SESSIONS_STORE_FILENAME,
+	type SessionsStoreFile,
+} from '../../main/stores/sessions-store-file';
+import {
+	readAgentConfigsStoreFile,
+	AGENT_CONFIGS_STORE_FILENAME,
+	type AgentConfigsStoreFile,
+} from '../../main/stores/agent-configs-store-file';
 import type { Group, SessionInfo, HistoryEntry, SshRemoteConfig } from '../../shared/types';
 import {
 	HISTORY_JSONL_EXT,
@@ -13,10 +21,7 @@ import {
 	parseHistoryJsonl,
 	serializeHistoryEntryLine,
 	HistoryFileData,
-	PaginationOptions,
-	PaginatedResult,
 	sanitizeSessionId,
-	paginateEntries,
 	sortEntriesByTimestamp,
 	normalizeHistoryEntries,
 } from '../../shared/history';
@@ -81,7 +86,7 @@ export function readSessionsWithSyncResolution(): {
 	const resolved = resolveMaestroPaths();
 	const syncDir = resolved.syncDir;
 	return {
-		sessions: readSessionsStoreFile(syncDir).sessions,
+		sessions: readCachedSessionsStoreFile(syncDir).sessions,
 		syncDir,
 		fallbackReason: resolved.customSyncPathRejection,
 	};
@@ -123,18 +128,174 @@ export function getStoreFilePath(filename: string): string {
 	return path.join(getStoreFileDir(filename), filename);
 }
 
+interface StatSignature {
+	mtimeMs: number;
+	size: number;
+	ino: number;
+}
+
+interface CachedStoreEntry<T> {
+	sig: StatSignature;
+	value: T;
+}
+
+// Stat-validated in-process caches keyed by normalized absolute file path.
+// Avoids re-reading and re-parsing multi-megabyte store files (like
+// `maestro-sessions.json` and `maestro-settings.json`) multiple times during a
+// single CLI command while staying coherent with external writes via (mtimeMs, size, ino).
+const jsonStoreCache = new Map<string, CachedStoreEntry<unknown>>();
+const sessionsStoreCache = new Map<string, CachedStoreEntry<SessionsStoreFile>>();
+const agentConfigsStoreCache = new Map<string, CachedStoreEntry<AgentConfigsStoreFile>>();
+
+function readStatSignature(filePath: string): StatSignature | null {
+	try {
+		const stat = fs.statSync(filePath);
+		if (
+			!stat ||
+			typeof stat.mtimeMs !== 'number' ||
+			typeof stat.size !== 'number' ||
+			typeof stat.ino !== 'number'
+		) {
+			return null;
+		}
+		return { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino };
+	} catch {
+		return null;
+	}
+}
+
+function statSignatureMatches(a: StatSignature, b: StatSignature): boolean {
+	return a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino;
+}
+
+function cloneStoreContainer<T>(value: T): T {
+	if (Array.isArray(value)) {
+		return [...value] as unknown as T;
+	}
+	if (value && typeof value === 'object') {
+		const copy: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+			if (Array.isArray(v)) {
+				copy[k] = [...v];
+			} else if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+				copy[k] = { ...(v as Record<string, unknown>) };
+			} else {
+				copy[k] = v;
+			}
+		}
+		return copy as T;
+	}
+	return value;
+}
+
+function invalidateCachePath(filePath: string): void {
+	const key = path.resolve(filePath);
+	jsonStoreCache.delete(key);
+	sessionsStoreCache.delete(key);
+	agentConfigsStoreCache.delete(key);
+}
+
+/** Clear all in-process CLI store caches (primarily for tests). */
+export function clearStorageCache(): void {
+	jsonStoreCache.clear();
+	sessionsStoreCache.clear();
+	agentConfigsStoreCache.clear();
+}
+
+function readCachedSessionsStoreFile(syncDir: string): SessionsStoreFile {
+	const filePath = path.join(syncDir, SESSIONS_STORE_FILENAME);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+	if (sig) {
+		const cached = sessionsStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			return {
+				data: cached.value.data ? { ...cached.value.data } : undefined,
+				sessions: [...cached.value.sessions],
+			};
+		}
+	} else {
+		sessionsStoreCache.delete(key);
+	}
+
+	const fresh = readSessionsStoreFile(syncDir);
+	if (sig && fresh.data !== undefined) {
+		sessionsStoreCache.set(key, {
+			sig,
+			value: {
+				data: { ...fresh.data },
+				sessions: [...fresh.sessions],
+			},
+		});
+	}
+	return fresh;
+}
+
+function readCachedAgentConfigsStoreFile(configDir: string): AgentConfigsStoreFile {
+	const filePath = path.join(configDir, AGENT_CONFIGS_STORE_FILENAME);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+	if (sig) {
+		const cached = agentConfigsStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			const configsCopy: Record<string, Record<string, unknown>> = {};
+			for (const [k, v] of Object.entries(cached.value.configs)) {
+				configsCopy[k] = { ...v };
+			}
+			return {
+				data: cached.value.data ? { ...cached.value.data } : undefined,
+				configs: configsCopy,
+			};
+		}
+	} else {
+		agentConfigsStoreCache.delete(key);
+	}
+
+	const fresh = readAgentConfigsStoreFile(configDir);
+	if (sig && fresh.data !== undefined) {
+		const configsCopy: Record<string, Record<string, unknown>> = {};
+		for (const [k, v] of Object.entries(fresh.configs)) {
+			configsCopy[k] = { ...v };
+		}
+		agentConfigsStoreCache.set(key, {
+			sig,
+			value: {
+				data: { ...fresh.data },
+				configs: configsCopy,
+			},
+		});
+	}
+	return fresh;
+}
+
 /**
  * Read and parse an Electron Store JSON file
  * Returns undefined if file doesn't exist
  */
 function readStoreFile<T>(filename: string, dir = getStoreFileDir(filename)): T | undefined {
 	const filePath = path.join(dir, filename);
+	const key = path.resolve(filePath);
+	const sig = readStatSignature(filePath);
+
+	if (sig) {
+		const cached = jsonStoreCache.get(key);
+		if (cached && statSignatureMatches(cached.sig, sig)) {
+			return cloneStoreContainer(cached.value as T);
+		}
+	} else {
+		jsonStoreCache.delete(key);
+	}
 
 	try {
 		const content = fs.readFileSync(filePath, 'utf-8');
-		return JSON.parse(content) as T;
+		const parsed = JSON.parse(content) as T;
+		if (sig) {
+			jsonStoreCache.set(key, { sig, value: cloneStoreContainer(parsed) });
+		}
+		return parsed;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+			jsonStoreCache.delete(key);
 			return undefined;
 		}
 		throw error;
@@ -154,6 +315,7 @@ function writeStoreFile<T>(
 		fs.mkdirSync(dirPath, { recursive: true });
 	}
 	const filePath = path.join(dirPath, filename);
+	invalidateCachePath(filePath);
 	fs.writeFileSync(filePath, JSON.stringify(data, null, '\t'), 'utf-8');
 }
 
@@ -179,7 +341,7 @@ interface AgentConfigsStore {
  * Read all sessions from storage
  */
 export function readSessions(): SessionInfo[] {
-	return readSessionsStoreFile(getSyncDir()).sessions;
+	return readCachedSessionsStoreFile(getSyncDir()).sessions;
 }
 
 /**
@@ -215,7 +377,7 @@ function refersToDormantAgent(ref: string): boolean {
  * themselves, so this is the same read `readSessions` already does.
  */
 export function readActiveAgentId(): string | null {
-	const id = readSessionsStoreFile(getSyncDir()).data?.activeSessionId;
+	const id = readCachedSessionsStoreFile(getSyncDir()).data?.activeSessionId;
 	return typeof id === 'string' && id.length > 0 ? id : null;
 }
 
@@ -377,21 +539,6 @@ export function readHistory(projectPath?: string, sessionId?: string): HistoryEn
 	return entries;
 }
 
-/**
- * Read history entries from storage with pagination support
- * Supports both legacy single-file and new per-session format.
- * Optionally filter by project path or session ID.
- */
-export function readHistoryPaginated(options?: {
-	projectPath?: string;
-	sessionId?: string;
-	pagination?: PaginationOptions;
-}): PaginatedResult<HistoryEntry> {
-	const { projectPath, sessionId, pagination } = options || {};
-	const entries = readHistory(projectPath, sessionId);
-	return paginateEntries(entries, pagination);
-}
-
 // ============================================================================
 // User Journey
 // ============================================================================
@@ -534,7 +681,7 @@ function deleteNestedValue(obj: Record<string, unknown>, path: string): boolean 
  * This includes custom paths set by the user in the desktop app
  */
 export function readAgentConfigs(): Record<string, Record<string, unknown>> {
-	return readAgentConfigsStoreFile(getConfigDir()).configs;
+	return readCachedAgentConfigsStoreFile(getConfigDir()).configs;
 }
 
 /**
@@ -571,7 +718,7 @@ export function readAgentConfigValue(agentId: string, key: string): unknown {
  * Write a single agent config value.
  */
 export function writeAgentConfigValue(agentId: string, key: string, value: unknown): boolean {
-	const file = readAgentConfigsStoreFile(getConfigDir());
+	const file = readCachedAgentConfigsStoreFile(getConfigDir());
 	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
 	if (!data.configs[agentId]) {
 		data.configs[agentId] = {};
@@ -586,7 +733,7 @@ export function writeAgentConfigValue(agentId: string, key: string, value: unkno
  * Returns true if the key existed and was removed.
  */
 export function deleteAgentConfigValue(agentId: string, key: string): boolean {
-	const file = readAgentConfigsStoreFile(getConfigDir());
+	const file = readCachedAgentConfigsStoreFile(getConfigDir());
 	const data: AgentConfigsStore = { ...file.data, configs: file.configs };
 	if (!data.configs[agentId] || !(key in data.configs[agentId])) {
 		return false;
@@ -907,6 +1054,7 @@ export function addHistoryEntry(entry: HistoryEntry): void {
 
 			data.entries.unshift(entry); // Add to beginning (most recent first)
 
+			invalidateCachePath(filePath);
 			fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
 		}
 	} catch (error) {

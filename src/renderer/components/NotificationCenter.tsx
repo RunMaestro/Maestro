@@ -26,6 +26,7 @@ import type { Theme } from '../types';
 import { selectUnreadNotificationCount, useNotificationStore } from '../stores/notificationStore';
 import {
 	activateNotification,
+	hasNotificationLink,
 	openNotificationLink,
 	performNotificationInboxAction,
 } from '../services/notificationInbox';
@@ -437,7 +438,7 @@ function NotificationCenterPopover({ theme, anchorRef, onClose }: NotificationCe
 										)}
 									</div>
 								)}
-								{record.actionUrl && (
+								{hasNotificationLink(record) && (
 									<button
 										type="button"
 										className="mx-3 mb-2 text-xs hover:underline break-all text-left"

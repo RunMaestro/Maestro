@@ -7,7 +7,7 @@
  * secrets from every free-text field and re-applies the byte caps.
  */
 
-import { SECRET_PLACEHOLDERS, redactSecrets } from '../redactSecrets';
+import { SCREEN_REDACTION_OPTIONS, SECRET_PLACEHOLDERS, redactSecrets } from '../redactSecrets';
 import { MAX_SNAPSHOT_BYTES, MAX_TEXT_BYTES } from './config';
 import { OBSERVED_EVENT_KINDS } from './types';
 import type {
@@ -214,9 +214,6 @@ export function truncateUtf8(text: string, maxBytes: number): { text: string; tr
 	return { text: text.slice(0, end), truncated: true };
 }
 
-/** Screen text carries SMS and email, so one-time codes are redacted too. */
-const SCREEN_REDACTION = { oneTimeCodes: true } as const;
-
 /**
  * Labels of fields that take a one-time code. They are plain text fields
  * (not secure), so the helper reads them like any other.
@@ -261,14 +258,14 @@ export function redactObservedEvent(
 	if (event.window) {
 		out.window = { ...event.window };
 		if (out.window.title) {
-			out.window.title = redactSecrets(out.window.title, SCREEN_REDACTION).text;
+			out.window.title = redactSecrets(out.window.title, SCREEN_REDACTION_OPTIONS).text;
 		}
 		if (out.window.url) out.window.url = redactUrl(out.window.url);
 	}
 	if (event.element?.label) {
 		out.element = {
 			...event.element,
-			label: redactSecrets(event.element.label, SCREEN_REDACTION).text,
+			label: redactSecrets(event.element.label, SCREEN_REDACTION_OPTIONS).text,
 		};
 	}
 	if (
@@ -289,7 +286,7 @@ export function redactObservedEvent(
 		// secret that straddles the cap whole for the patterns to see. Then cut
 		// to the cap (placeholders can change the length).
 		const pre = truncateUtf8(event.text, cap + REDACTION_SLACK_BYTES);
-		const cut = truncateUtf8(redactSecrets(pre.text, SCREEN_REDACTION).text, cap);
+		const cut = truncateUtf8(redactSecrets(pre.text, SCREEN_REDACTION_OPTIONS).text, cap);
 		out.text = cut.text;
 		if (cut.truncated || pre.truncated) out.truncated = true;
 	}

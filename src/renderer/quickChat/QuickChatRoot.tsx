@@ -45,6 +45,8 @@ import { FontScaleControl } from '../components/ui/FontScaleControl';
 import type { UseFontScaleReturn } from '../hooks/ui/useFontScale';
 import { FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN } from '../../shared/scaleRange';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
+import { DataviewSourceProvider } from '../components/Markdown/components/DataviewSourceContext';
+import { openAgentFileInMainWindow } from '../services/openAgentFile';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { CenterFlash } from '../components/CenterFlash';
@@ -1160,27 +1162,33 @@ function QuickChatWindow() {
 					className="quick-chat-messages flex-1 overflow-y-auto px-5 pb-3 flex flex-col gap-4"
 					style={{ ...NO_DRAG_REGION, fontSize: messagesFontSize }}
 				>
-					{snapshot.messages.map((message, index) => {
-						// A reply being written gets its counter at the end of its own
-						// turn: after its last message, before the next one the user sent.
-						const next = snapshot.messages[index + 1];
-						const endsTurn = !next || next.role === 'user';
-						const turn = endsTurn ? turnRoute(snapshot.messages, index) : undefined;
-						return (
-							<Fragment key={message.id}>
-								<MessageView
-									message={message}
-									theme={theme}
-									onOpenTab={openMessageTab}
-									onMoveToNewTab={moveMessageToNewTab}
-									onSteer={steerMessage}
-								/>
-								{turn?.status === 'running' && (
-									<QuickChatWorkingLine since={turn.since} theme={theme} />
-								)}
-							</Fragment>
-						);
-					})}
+					<DataviewSourceProvider
+						agentId={snapshot.agentId}
+						openFile={openAgentFileInMainWindow}
+						scripts={false}
+					>
+						{snapshot.messages.map((message, index) => {
+							// A reply being written gets its counter at the end of its own
+							// turn: after its last message, before the next one the user sent.
+							const next = snapshot.messages[index + 1];
+							const endsTurn = !next || next.role === 'user';
+							const turn = endsTurn ? turnRoute(snapshot.messages, index) : undefined;
+							return (
+								<Fragment key={message.id}>
+									<MessageView
+										message={message}
+										theme={theme}
+										onOpenTab={openMessageTab}
+										onMoveToNewTab={moveMessageToNewTab}
+										onSteer={steerMessage}
+									/>
+									{turn?.status === 'running' && (
+										<QuickChatWorkingLine since={turn.since} theme={theme} />
+									)}
+								</Fragment>
+							);
+						})}
+					</DataviewSourceProvider>
 				</div>
 			)}
 			{shownError && (

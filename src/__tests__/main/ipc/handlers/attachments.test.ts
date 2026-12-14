@@ -1,17 +1,12 @@
 import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-// Track registered handlers
-const registeredHandlers = new Map<string, Function>();
-
-// Mock ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn((channel: string, handler: Function) => {
-			registeredHandlers.set(channel, handler);
-		}),
-	},
-}));
+// Mock electron
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock app
 const mockApp = {
@@ -19,35 +14,22 @@ const mockApp = {
 };
 
 // Mock fs/promises module
-vi.mock('fs/promises', () => ({
-	default: {
-		mkdir: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		unlink: vi.fn(),
-		readdir: vi.fn(),
-		realpath: vi.fn(async (filePath: string) => filePath),
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises({
 		lstat: vi.fn(async () => null),
-	},
-}));
-
-// Mock logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		warn: vi.fn(),
-		error: vi.fn(),
-		info: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+	})
+);
 
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';
 import fs from 'fs/promises';
 
 describe('attachments handlers', () => {
+	const ipc = createIpcMainHarness(ipcMain);
+	const registeredHandlers = ipc.handlers;
+
 	beforeEach(() => {
 		vi.clearAllMocks();
-		registeredHandlers.clear();
+		ipc.clear();
 		registerAttachmentsHandlers({ app: mockApp as any });
 	});
 

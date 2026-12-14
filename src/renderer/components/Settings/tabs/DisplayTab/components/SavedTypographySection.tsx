@@ -1,46 +1,25 @@
 import { useCallback, useState } from 'react';
 import { BookmarkCheck, Save, Undo2 } from 'lucide-react';
-import type { Theme } from '../../../../../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
-import { SectionCard } from './SectionCard';
+import { SectionCard } from '../../../primitives';
+import type { SettingsSectionProps } from '../../../settingsSections';
 import { formatRelativeTime } from '../../../../../../shared/formatters';
-import type { TypographySnapshot } from '../../../../../../shared/typographySnapshot';
-
-interface SavedTypographySectionProps {
-	theme: Theme;
-	/** The saved setup, or null when nothing has been saved yet. */
-	snapshot: TypographySnapshot | null;
-	/** Whether the live fonts and sizes already equal the saved ones. */
-	isCurrent: boolean;
-	onSave: () => void;
-	onRestore: () => void;
-}
+import { typographySnapshotMatches } from '../../../../../../shared/typographySnapshot';
 
 /**
- * Save / Restore Customizations - the escape hatch that makes the two controls
- * around it safe to use.
- *
- * Factory Reset overwrites every font and size at once, so a user who had spent
- * ten picker changes arriving at something they liked could not try Default or
- * Hacker without losing it. Saving first turns that from a decision into an
- * experiment.
- *
- * Sits above the pickers rather than below them because it is about the whole
- * set: read top to bottom the tab now goes reset-to-a-preset, keep-your-own,
- * then the individual controls those two operate on.
- *
- * Save asks for a second click ONLY when it would overwrite an existing save -
- * that is the one action here with nothing behind it. Restore does not: the
- * button says exactly what it does, and needing two clicks to get back to your
- * own fonts would defeat the point of having them one click away.
+ * Save / Restore Customizations - the escape hatch that makes the presets
+ * above safe to try.
  */
-export function SavedTypographySection({
-	theme,
-	snapshot,
-	isCurrent,
-	onSave,
-	onRestore,
-}: SavedTypographySectionProps) {
+export function SavedTypographySection({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	const snapshot = settings.typographySnapshot ?? null;
+	const isCurrent = typographySnapshotMatches(
+		snapshot,
+		settings as unknown as Record<string, unknown>
+	);
+	const onSave = settings.saveTypographySnapshot;
+	const onRestore = settings.restoreTypographySnapshot;
 	const [confirmingSave, setConfirmingSave] = useState(false);
 	// An existing save that already matches the live settings is not at risk:
 	// re-saving it writes the same values back, so the confirmation would ask

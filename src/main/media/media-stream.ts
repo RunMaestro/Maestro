@@ -22,10 +22,73 @@ import { stat } from 'fs/promises';
 import { Readable } from 'stream';
 
 import {
+	MEDIA_SCHEME,
+	MEDIA_STREAM_HOST,
 	buildMediaStreamUrl,
 	getMediaMimeType,
 	parseMediaStreamUrl,
 } from '../../shared/mediaTypes';
+import { getImageMimeType, isImageFile } from '../../shared/gitUtils';
+import { hexToUtf8 } from '../../shared/previewMarker';
+
+function getFileExtension(filePath: string): string | null {
+	const lastSlash = Math.max(filePath.lastIndexOf('/'), filePath.lastIndexOf('\\'));
+	const name = filePath.slice(lastSlash + 1);
+	const dot = name.lastIndexOf('.');
+	if (dot <= 0 || dot === name.length - 1) return null;
+	return name.slice(dot + 1).toLowerCase();
+}
+
+/**
+ * MIME type for a local raster image servable over `maestro-media://`, or `null`.
+ *
+ * Reuses the shared `isImageFile()` classification while intentionally excluding
+ * `.svg`: SVGs can carry active script/markup and stay on the existing
+ * data-URL/sanitized rendering path.
+ */
+export function getStreamableImageMimeType(filePath: string): string | null {
+	const ext = getFileExtension(filePath);
+	if (!ext || ext === 'svg') return null;
+	if (!isImageFile(`.${ext}`)) return null;
+	return getImageMimeType(ext);
+}
+
+/** Whether a local file path is a raster image servable over `maestro-media://`. */
+export function isStreamableImageFile(filePath: string): boolean {
+	return getStreamableImageMimeType(filePath) !== null;
+}
+
+/** MIME type for any audio, video, or raster image servable over `maestro-media://`. */
+export function getStreamableMediaMimeType(filePath: string): string | null {
+	return getMediaMimeType(filePath) ?? getStreamableImageMimeType(filePath);
+}
+
+/**
+ * Validate a `maestro-media://` URL for audio, video, or streamable raster images
+ * and recover the absolute file path.
+ */
+export function parseStreamableMediaUrl(url: string, expectedToken: string): string | null {
+	const mediaPath = parseMediaStreamUrl(url, expectedToken);
+	if (mediaPath) return mediaPath;
+
+	if (!expectedToken) return null;
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return null;
+	}
+	if (parsed.protocol !== `${MEDIA_SCHEME}:` || parsed.host !== MEDIA_STREAM_HOST) return null;
+
+	const segments = parsed.pathname.replace(/^\//, '').split('/');
+	if (segments.length !== 2) return null;
+	const [token, hex] = segments;
+	if (token !== expectedToken) return null;
+
+	const filePath = hexToUtf8(hex);
+	if (!filePath || !isStreamableImageFile(filePath)) return null;
+	return filePath;
+}
 
 /**
  * Per-boot capability token embedded in every media stream URL. Regenerated on
@@ -34,9 +97,16 @@ import {
  */
 const MEDIA_STREAM_TOKEN = randomBytes(16).toString('hex');
 
-/** Build the renderer-facing stream URL for a local media file. */
-export function buildLocalMediaStreamUrl(absolutePath: string): string {
-	return buildMediaStreamUrl(MEDIA_STREAM_TOKEN, absolutePath);
+/**
+ * Build the renderer-facing stream URL for a local media file.
+ *
+ * Optional `revision` appends a cache-busting `?v=` query parameter (e.g.
+ * `${Math.trunc(stat.mtimeMs)}-${stat.size}`) so rewriting a raster image on
+ * disk changes `<img src>` and forces Chromium/React to reload pixels.
+ */
+export function buildLocalMediaStreamUrl(absolutePath: string, revision?: string): string {
+	const base = buildMediaStreamUrl(MEDIA_STREAM_TOKEN, absolutePath);
+	return revision ? `${base}?v=${encodeURIComponent(revision)}` : base;
 }
 
 type ParsedRange = { start: number; end: number };
@@ -81,10 +151,10 @@ export function parseRangeHeader(
  * src/main/index.ts.
  */
 export async function handleMediaStreamRequest(request: Request): Promise<Response> {
-	const filePath = parseMediaStreamUrl(request.url, MEDIA_STREAM_TOKEN);
+	const filePath = parseStreamableMediaUrl(request.url, MEDIA_STREAM_TOKEN);
 	if (!filePath) return new Response('bad request', { status: 400 });
 
-	const mimeType = getMediaMimeType(filePath);
+	const mimeType = getStreamableMediaMimeType(filePath);
 	if (!mimeType) return new Response('unsupported media type', { status: 415 });
 
 	let size: number;

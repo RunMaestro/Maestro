@@ -4,381 +4,600 @@
  * settingsSections.ts).
  */
 
+import {
+	AlertTriangle,
+	AtSign,
+	Brain,
+	Bug,
+	Clock,
+	Footprints,
+	Globe2,
+	Lightbulb,
+	Monitor,
+	PartyPopper,
+	RotateCcw,
+	ScrollText,
+	SpellCheck as SpellCheckIcon,
+	Tag,
+	Timer,
+	Volume2,
+} from 'lucide-react';
 import { useSettingsValues } from '../../../../hooks/settings/useSettings';
-import { isWebDesktop } from '../../../../utils/runtimeContext';
+import { notifyToast } from '../../../../stores/notificationStore';
+import {
+	ChoiceSettingRow,
+	DeclarativeSettingsSection,
+	NumberSettingRow,
+	SectionCard,
+	ToggleSettingRow,
+	type SettingsSectionSpec,
+} from '../../primitives';
+import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import {
-	AutoRunInactivitySection,
-	AutoResumeSection,
 	BrowserSection,
 	ConductorProfileSection,
-	CrossAgentMentionsSection,
 	GitHubCliSection,
 	GlobalHotkeySection,
 	HistorySection,
 	InputBehaviorSection,
-	LogLevelSection,
 	MaestroCliSection,
 	PowerSection,
 	PrimaryAgentSection,
-	PrivacySection,
-	RenderingSection,
-	DiscoverySection,
 	ShellSettingsSection,
-	SpellCheckSection,
 	StorageLocationSection,
-	TabBehaviorSection,
-	ThinkingModeSection,
 	UpdatesSection,
 	UtilityAgentSection,
-	WebInterfaceSection,
 } from './components';
-import {
-	useForcedParallelWarningState,
-	useMaestroCliState,
-	useShellSettingsState,
-	useSyncStorageState,
-} from './hooks';
 
-function GlobalHotkey({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
+const LOG_LEVEL_SPEC: SettingsSectionSpec = {
+	kind: 'choice',
+	icon: ScrollText,
+	heading: 'System Log Level',
+	options: [
+		{ value: 'debug', label: 'Debug', activeColor: '#6366f1' },
+		{ value: 'info', label: 'Info', activeColor: '#3b82f6' },
+		{ value: 'warn', label: 'Warn', activeColor: '#f59e0b' },
+		{ value: 'error', label: 'Error', activeColor: '#ef4444' },
+	],
+	getValue: (s) => s.logLevel,
+	setValue: (s, v) => void s.setLogLevel(String(v)),
+	footer: 'Higher levels show fewer logs. Debug shows all logs, Error shows only errors.',
+};
+
+const WEB_INTERFACE_SPEC: SettingsSectionSpec = {
+	kind: 'card',
+	icon: Globe2,
+	heading: 'Web Interface',
+	rows: [
+		{
+			kind: 'toggle',
+			key: 'webInterfaceAutoStart',
+			title: 'Turn on web interface at launch',
+			description:
+				"Automatically make Maestro's full UI available in a browser. Enabling this also turns it on now.",
+			getValue: (s) => s.webInterfaceAutoStart,
+			setValue: (s, v) => s.setWebInterfaceAutoStart(v),
+			ariaLabel: 'Turn on web interface at launch',
+			clickableRow: true,
+		},
+	],
+};
+
+const SPELL_CHECK_SPEC: SettingsSectionSpec = {
+	kind: 'checkbox',
+	icon: SpellCheckIcon,
+	sectionLabel: 'Spell Check',
+	title: 'Enable spell checking',
+	description:
+		'Show spell check suggestions in input areas (prompt input, group chat, file editor). Disabled by default.',
+	getValue: (s) => s.spellCheck,
+	setValue: (s, v) => s.setSpellCheck(v),
+};
+
+const RENDERING_SPEC: SettingsSectionSpec = {
+	kind: 'card',
+	icon: Monitor,
+	heading: 'Rendering Options',
+	rows: [
+		{
+			kind: 'toggle',
+			key: 'disableGpuAcceleration',
+			title: 'Disable GPU acceleration',
+			titleClassName: 'font-medium',
+			description: 'Use software rendering instead of GPU. Requires restart to take effect.',
+			getValue: (s) => s.disableGpuAcceleration,
+			setValue: (s, v) => s.setDisableGpuAcceleration(v),
+			ariaLabel: 'Disable GPU acceleration',
+			clickableRow: true,
+		},
+		{
+			kind: 'toggle',
+			key: 'disableConfetti',
+			title: (
+				<span className="flex items-center gap-2">
+					<PartyPopper className="w-4 h-4" />
+					Disable confetti animations
+				</span>
+			),
+			titleClassName: 'font-medium',
+			description: 'Skip celebratory confetti effects on achievements and milestones',
+			getValue: (s) => s.disableConfetti,
+			setValue: (s, v) => s.setDisableConfetti(v),
+			ariaLabel: 'Disable confetti animations',
+			borderTop: true,
+			clickableRow: true,
+		},
+	],
+};
+
+/** The credit the recording's licence (CC BY-SA 4.0) asks for, shown where it is switched on. */
+export const APPLAUSE_CREDIT =
+	'Applause: "2023-06-03 Ronacher Wien Schlussaplaus Publikum-Musical" by DrTrumpet, Wikimedia Commons, CC BY-SA 4.0.';
+
+const APPLAUSE_SPEC: SettingsSectionSpec = {
+	kind: 'checkbox',
+	icon: Volume2,
+	sectionLabel: 'Applause',
+	title: 'Applause on level-up',
+	description: `Play a short recording of real applause, once, when the Standing Ovation celebrates a new conductor level. Off by default. ${APPLAUSE_CREDIT}`,
+	getValue: (s) => s.applauseOnLevelUp,
+	setValue: (s, v) => s.setApplauseOnLevelUp(v),
+};
+
+const CRASH_REPORTING_SPEC: SettingsSectionSpec = {
+	kind: 'checkbox',
+	icon: Bug,
+	sectionLabel: 'Privacy',
+	title: 'Send anonymous crash reports',
+	description:
+		'Help improve Maestro by automatically sending crash reports. No personal data is collected. Changes take effect after restart.',
+	getValue: (s) => s.crashReportingEnabled,
+	setValue: (s, v) => s.setCrashReportingEnabled(v),
+};
+
+const USER_JOURNEY_SPEC: SettingsSectionSpec = {
+	kind: 'checkbox',
+	icon: Footprints,
+	sectionLabel: 'User Journey',
+	title: 'Record the files and pages you open in Maestro',
+	description:
+		'Agents read it with maestro-cli timeline to follow references like the file you just saved. Only names, paths, and page addresses are kept, on this computer, for 90 days. Turning it off stops recording.',
+	getValue: (s) => s.userJourneyEnabled,
+	setValue: (s, v) => s.setUserJourneyEnabled(v),
+};
+
+const AUTORUN_INACTIVITY_SPEC: SettingsSectionSpec = {
+	kind: 'choice',
+	icon: Clock,
+	heading: 'Auto Run Inactivity Timeout',
+	options: [
+		{ value: 30, label: '30 min' },
+		{ value: 60, label: '1 hr' },
+		{ value: 240, label: '4 hr' },
+		{ value: 480, label: '8 hr' },
+		{ value: 0, label: 'Unlimited' },
+	],
+	getValue: (s) => s.autoRunInactivityTimeoutMin,
+	setValue: (s, v) => s.setAutoRunInactivityTimeoutMin(Number(v)),
+	footer:
+		'Auto Run force-kills a task if the agent produces no output for this long. Increase for long refactors, heavy test runs, or web-research tasks driving a browser. Choose Unlimited to disable the inactivity watchdog; the Max Task Duration cap below still applies unless it is also set to Unlimited.',
+};
+
+const AUTORUN_MAX_TASK_DURATION_SPEC: SettingsSectionSpec = {
+	kind: 'choice',
+	icon: Timer,
+	heading: 'Auto Run Max Task Duration',
+	options: [
+		{ value: 60, label: '1 hr' },
+		{ value: 240, label: '4 hr' },
+		{ value: 480, label: '8 hr' },
+		{ value: 720, label: '12 hr' },
+		{ value: 0, label: 'Unlimited' },
+	],
+	getValue: (s) => s.autoRunMaxTaskDurationMin,
+	setValue: (s, v) => s.setAutoRunMaxTaskDurationMin(Number(v)),
+	footer:
+		'Absolute cap on how long a single task may run, regardless of output. Unlike the inactivity timeout, this also catches an agent that keeps emitting output but never finishes - which would otherwise hang the whole multi-document run. Choose Unlimited to disable the cap.',
+};
+
+const READ_WRITE_OPTIONS = [
+	{ value: 'readonly' as const, label: 'Read-Only' },
+	{ value: 'readwrite' as const, label: 'Read/Write' },
+];
+
+const TAB_PLACEMENT_OPTIONS = [
+	{ value: 'end' as const, label: 'End of list' },
+	{ value: 'after-current' as const, label: 'After current tab' },
+];
+
+const LogLevel = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-log-level"
+		theme={theme}
+		spec={LOG_LEVEL_SPEC}
+	/>
+);
+
+const WebInterface = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-web-interface-auto-start"
+		theme={theme}
+		spec={WEB_INTERFACE_SPEC}
+	/>
+);
+
+const SpellCheck = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-spell-check"
+		theme={theme}
+		spec={SPELL_CHECK_SPEC}
+	/>
+);
+
+const Rendering = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-rendering"
+		theme={theme}
+		spec={RENDERING_SPEC}
+	/>
+);
+
+const Applause = ({ theme }: SettingsSectionProps) => (
+	<DeclarativeSettingsSection
+		data-setting-id="general-applause"
+		theme={theme}
+		spec={APPLAUSE_SPEC}
+	/>
+);
+
+function Privacy({ theme }: SettingsSectionProps) {
 	return (
-		<GlobalHotkeySection
-			theme={theme}
-			globalShowHotkey={settings.globalShowHotkey}
-			setGlobalShowHotkey={settings.setGlobalShowHotkey}
-		/>
-	);
-}
-
-function ConductorProfile({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<ConductorProfileSection
-			theme={theme}
-			conductorProfile={settings.conductorProfile}
-			setConductorProfile={settings.setConductorProfile}
-		/>
-	);
-}
-
-function MaestroCli({ theme, isOpen }: SettingsSectionProps) {
-	// A browser client reaches the host's install over the bridge; installing
-	// the CLI or moving storage is the host desktop's business.
-	const remote = isWebDesktop();
-	const appVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : 'unknown';
-	const maestroCli = useMaestroCliState({ isOpen: isOpen && !remote });
-	if (remote) {
-		return (
-			<p className="text-xs" style={{ color: theme.colors.textDim }}>
-				CLI installation and storage location are managed on the host desktop.
-			</p>
-		);
-	}
-	return <MaestroCliSection theme={theme} appVersion={appVersion} maestroCli={maestroCli} />;
-}
-
-function ShellSettings({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	const shellState = useShellSettingsState({ setDefaultShell: settings.setDefaultShell });
-	return (
-		<ShellSettingsSection
-			theme={theme}
-			defaultShell={settings.defaultShell}
-			customShellPath={settings.customShellPath}
-			setCustomShellPath={settings.setCustomShellPath}
-			shellArgs={settings.shellArgs}
-			setShellArgs={settings.setShellArgs}
-			shellState={shellState}
-		/>
-	);
-}
-
-function LogLevel({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<LogLevelSection
-			theme={theme}
-			logLevel={settings.logLevel}
-			setLogLevel={settings.setLogLevel}
-		/>
-	);
-}
-
-function GitHubCli({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return <GitHubCliSection theme={theme} ghPath={settings.ghPath} setGhPath={settings.setGhPath} />;
-}
-
-function WebInterface({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<WebInterfaceSection
-			theme={theme}
-			webInterfaceAutoStart={settings.webInterfaceAutoStart}
-			setWebInterfaceAutoStart={settings.setWebInterfaceAutoStart}
-		/>
-	);
-}
-
-function InputBehavior({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	const forcedParallelWarning = useForcedParallelWarningState({
-		forcedParallelExecution: settings.forcedParallelExecution,
-		forcedParallelAcknowledged: settings.forcedParallelAcknowledged,
-		setForcedParallelExecution: settings.setForcedParallelExecution,
-		setForcedParallelAcknowledged: settings.setForcedParallelAcknowledged,
-	});
-	return (
-		<InputBehaviorSection
-			theme={theme}
-			enterToSendAI={settings.enterToSendAI}
-			setEnterToSendAI={settings.setEnterToSendAI}
-			enterToSendAIExpanded={settings.enterToSendAIExpanded}
-			setEnterToSendAIExpanded={settings.setEnterToSendAIExpanded}
-			forcedParallelExecution={settings.forcedParallelExecution}
-			forcedParallelAlways={settings.forcedParallelAlways}
-			setForcedParallelAlways={settings.setForcedParallelAlways}
-			sendButtonMenu={settings.sendButtonMenu}
-			setSendButtonMenu={settings.setSendButtonMenu}
-			shortcuts={settings.shortcuts}
-			forcedParallelWarning={forcedParallelWarning}
-		/>
-	);
-}
-
-function CrossAgentMentions({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<CrossAgentMentionsSection
-			theme={theme}
-			crossAgentMentionsWritable={settings.crossAgentMentionsWritable}
-			setCrossAgentMentionsWritable={settings.setCrossAgentMentionsWritable}
-			crossAgentHandoffsWritable={settings.crossAgentHandoffsWritable}
-			setCrossAgentHandoffsWritable={settings.setCrossAgentHandoffsWritable}
-		/>
+		<>
+			<DeclarativeSettingsSection
+				data-setting-id="general-crash-reporting"
+				theme={theme}
+				spec={CRASH_REPORTING_SPEC}
+			/>
+			<DeclarativeSettingsSection
+				data-setting-id="general-user-journey"
+				theme={theme}
+				spec={USER_JOURNEY_SPEC}
+			/>
+		</>
 	);
 }
 
 function AutoRunInactivity({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
 	return (
-		<AutoRunInactivitySection
-			theme={theme}
-			autoRunInactivityTimeoutMin={settings.autoRunInactivityTimeoutMin}
-			setAutoRunInactivityTimeoutMin={settings.setAutoRunInactivityTimeoutMin}
-			autoRunMaxTaskDurationMin={settings.autoRunMaxTaskDurationMin}
-			setAutoRunMaxTaskDurationMin={settings.setAutoRunMaxTaskDurationMin}
-		/>
+		<>
+			<DeclarativeSettingsSection
+				data-setting-id="general-autorun-inactivity-timeout"
+				theme={theme}
+				spec={AUTORUN_INACTIVITY_SPEC}
+			/>
+			<DeclarativeSettingsSection
+				data-setting-id="general-autorun-max-task-duration"
+				theme={theme}
+				spec={AUTORUN_MAX_TASK_DURATION_SPEC}
+			/>
+		</>
 	);
 }
 
 function AutoResume({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
+	const {
+		autoResumeOnLimit,
+		setAutoResumeOnLimit,
+		autoResumeCheckIntervalHours,
+		setAutoResumeCheckIntervalHours,
+		autoResumeGiveUpDays,
+		setAutoResumeGiveUpDays,
+	} = useSettingsValues();
 	return (
-		<AutoResumeSection
-			theme={theme}
-			autoResumeOnLimit={settings.autoResumeOnLimit}
-			setAutoResumeOnLimit={settings.setAutoResumeOnLimit}
-			autoResumeCheckIntervalHours={settings.autoResumeCheckIntervalHours}
-			setAutoResumeCheckIntervalHours={settings.setAutoResumeCheckIntervalHours}
-			autoResumeGiveUpDays={settings.autoResumeGiveUpDays}
-			setAutoResumeGiveUpDays={settings.setAutoResumeGiveUpDays}
-		/>
+		<div>
+			<SettingsSectionHeading icon={RotateCcw}>Auto-Resume on Limit</SettingsSectionHeading>
+			<SectionCard theme={theme}>
+				<ToggleSettingRow
+					data-setting-id="general-auto-resume"
+					theme={theme}
+					title="Resume paused sessions when token/API credits are available"
+					titleClassName="font-medium"
+					description="Maestro probes every provider on a fixed interval and automatically resumes any queued work once the limit window reopens. Probing is cheap, so the give-up window is intentionally long."
+					checked={autoResumeOnLimit}
+					onChange={setAutoResumeOnLimit}
+					ariaLabel="Resume paused sessions when token/API credits are available"
+					clickableRow
+				/>
+				{autoResumeOnLimit && (
+					<div
+						data-setting-id="general-auto-resume-interval"
+						className="pt-3 border-t flex flex-wrap items-center gap-4"
+						style={{ borderColor: theme.colors.border }}
+					>
+						<NumberSettingRow
+							theme={theme}
+							label="Check for availability every (hours)"
+							min={1}
+							value={autoResumeCheckIntervalHours}
+							onChange={setAutoResumeCheckIntervalHours}
+						/>
+						<NumberSettingRow
+							theme={theme}
+							label="Give up after (days)"
+							min={1}
+							value={autoResumeGiveUpDays}
+							onChange={setAutoResumeGiveUpDays}
+						/>
+					</div>
+				)}
+			</SectionCard>
+		</div>
 	);
 }
 
-function History({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
+function CrossAgentMentions({ theme }: SettingsSectionProps) {
+	const {
+		crossAgentMentionsWritable,
+		setCrossAgentMentionsWritable,
+		crossAgentHandoffsWritable,
+		setCrossAgentHandoffsWritable,
+	} = useSettingsValues();
 	return (
-		<HistorySection
-			theme={theme}
-			defaultSaveToHistory={settings.defaultSaveToHistory}
-			setDefaultSaveToHistory={settings.setDefaultSaveToHistory}
-			synopsisDebounceSeconds={settings.synopsisDebounceSeconds}
-			setSynopsisDebounceSeconds={settings.setSynopsisDebounceSeconds}
-			groupCueEntries={settings.groupCueEntries}
-			setGroupCueEntries={settings.setGroupCueEntries}
-		/>
+		<div data-setting-id="general-cross-agent-mentions">
+			<SettingsSectionHeading icon={AtSign}>Cross-Agent Mentions</SettingsSectionHeading>
+			<p className="text-xs opacity-70 mb-3">
+				When you @-mention another agent, it answers from its own workspace. Read-Only makes that a{' '}
+				<span className="font-medium">consult</span>: it reads and replies. Read/Write makes it a{' '}
+				<span className="font-medium">delegation</span>: it can also change files. A{' '}
+				<span className="font-medium">hand-off</span> (&quot;then send what you find to
+				@agent&quot;) has its own switch below.
+			</p>
+			<SectionCard theme={theme} className="">
+				<ChoiceSettingRow
+					theme={theme}
+					title="Consult or Delegate"
+					description={
+						crossAgentMentionsWritable
+							? 'Delegate: mentioned agents may modify files in their own workspace while answering.'
+							: 'Consult: mentioned agents read to inform their answer but never modify files (the default and safest choice).'
+					}
+					warning={
+						crossAgentMentionsWritable ? (
+							<div
+								className="flex items-start gap-1.5 text-xs mb-2"
+								style={{ color: theme.colors.warning }}
+							>
+								<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+								<span>
+									Every mention is now a delegation: the agent can change files on its own. Enable
+									this only when you trust the mentioned agent to edit its workspace unattended.
+								</span>
+							</div>
+						) : undefined
+					}
+					options={READ_WRITE_OPTIONS}
+					value={crossAgentMentionsWritable ? 'readwrite' : 'readonly'}
+					onChange={(value) => setCrossAgentMentionsWritable(value === 'readwrite')}
+				/>
+			</SectionCard>
+			<SectionCard theme={theme} className="mt-3">
+				<ChoiceSettingRow
+					theme={theme}
+					title="Hand-offs"
+					description={
+						crossAgentHandoffsWritable
+							? 'Read/Write: an agent handed a result ("then send what you find to @agent") may save it and change files in its own workspace (the default).'
+							: 'Read-Only: an agent handed a result reads it and replies, but never modifies files.'
+					}
+					warning={
+						crossAgentHandoffsWritable ? (
+							<div
+								className="flex items-start gap-1.5 text-xs mb-2"
+								style={{ color: theme.colors.warning }}
+							>
+								<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+								<span>
+									A hand-off forwards another agent&apos;s output, which can include text from the
+									web. The receiving agent acts on it unattended.
+								</span>
+							</div>
+						) : undefined
+					}
+					options={READ_WRITE_OPTIONS}
+					value={crossAgentHandoffsWritable ? 'readwrite' : 'readonly'}
+					onChange={(value) => setCrossAgentHandoffsWritable(value === 'readwrite')}
+				/>
+			</SectionCard>
+		</div>
 	);
 }
 
 function ThinkingMode({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
+	const { defaultShowThinking, setDefaultShowThinking, showToolCalls, setShowToolCalls } =
+		useSettingsValues();
 	return (
-		<ThinkingModeSection
-			theme={theme}
-			defaultShowThinking={settings.defaultShowThinking}
-			setDefaultShowThinking={settings.setDefaultShowThinking}
-			showToolCalls={settings.showToolCalls}
-			setShowToolCalls={settings.setShowToolCalls}
-		/>
+		<div data-setting-id="general-thinking-mode">
+			<SettingsSectionHeading icon={Brain}>Default Thinking Mode</SettingsSectionHeading>
+			<SectionCard theme={theme} className="mb-4">
+				<ChoiceSettingRow
+					theme={theme}
+					title="Show AI thinking/reasoning content for new tabs"
+					description={
+						defaultShowThinking === 'off'
+							? 'Thinking hidden, only final responses shown'
+							: defaultShowThinking === 'on'
+								? 'Thinking streams live, clears on completion'
+								: 'Thinking streams live and stays visible'
+					}
+					options={[
+						{ value: 'off' as const, label: 'Off' },
+						{ value: 'on' as const, label: 'On' },
+						{ value: 'sticky' as const, label: 'Sticky' },
+					]}
+					value={defaultShowThinking}
+					onChange={setDefaultShowThinking}
+				/>
+			</SectionCard>
+			<SectionCard theme={theme} data-setting-id="general-tool-calls">
+				<ToggleSettingRow
+					theme={theme}
+					title="Show tool calls in responses"
+					titleClassName="font-medium"
+					description="Display tool-call activity (tool badges and their input/output) in AI responses. Independent of the thinking mode above, so you can watch the reasoning chain without the tool noise. Agents still run tools normally either way."
+					checked={showToolCalls}
+					onChange={setShowToolCalls}
+					ariaLabel="Show tool calls in responses"
+					clickableRow
+				/>
+			</SectionCard>
+		</div>
 	);
 }
 
 function TabBehavior({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<TabBehaviorSection
-			theme={theme}
-			automaticTabNamingEnabled={settings.automaticTabNamingEnabled}
-			setAutomaticTabNamingEnabled={settings.setAutomaticTabNamingEnabled}
-			shortenLongTabNames={settings.shortenLongTabNames}
-			setShortenLongTabNames={settings.setShortenLongTabNames}
-			newTabPlacement={settings.newTabPlacement}
-			setNewTabPlacement={settings.setNewTabPlacement}
-			newBrowserTabPlacement={settings.newBrowserTabPlacement}
-			setNewBrowserTabPlacement={settings.setNewBrowserTabPlacement}
-			newTerminalPlacement={settings.newTerminalPlacement}
-			setNewTerminalPlacement={settings.setNewTerminalPlacement}
-			openedFilePlacement={settings.openedFilePlacement}
-			setOpenedFilePlacement={settings.setOpenedFilePlacement}
-		/>
-	);
-}
+	const s = useSettingsValues();
+	const placements = [
+		{
+			key: 'ai',
+			title: 'New tab placement',
+			description: 'Where new AI tabs appear in the tab bar.',
+			value: s.newTabPlacement,
+			onChange: s.setNewTabPlacement,
+		},
+		{
+			key: 'browser',
+			title: 'New browser tab placement',
+			description: 'Where new browser tabs appear in the tab bar.',
+			value: s.newBrowserTabPlacement,
+			onChange: s.setNewBrowserTabPlacement,
+		},
+		{
+			key: 'terminal',
+			title: 'New terminal placement',
+			description: 'Where new terminal tabs appear in the tab bar.',
+			value: s.newTerminalPlacement,
+			onChange: s.setNewTerminalPlacement,
+		},
+		{
+			key: 'file',
+			title: 'Opened file placement',
+			description: 'Where opened file preview tabs appear in the tab bar.',
+			value: s.openedFilePlacement,
+			onChange: s.setOpenedFilePlacement,
+		},
+	];
 
-function PrimaryAgent({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
 	return (
-		<PrimaryAgentSection
-			theme={theme}
-			primaryAgentId={settings.primaryAgentId}
-			setPrimaryAgentId={settings.setPrimaryAgentId}
-		/>
-	);
-}
-
-function UtilityAgent({ theme, isOpen }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<UtilityAgentSection
-			theme={theme}
-			isOpen={isOpen}
-			utilityAgentId={settings.utilityAgentId}
-			setUtilityAgentId={settings.setUtilityAgentId}
-			utilityModelId={settings.utilityModelId}
-			setUtilityModelId={settings.setUtilityModelId}
-		/>
-	);
-}
-
-function SpellCheck({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<SpellCheckSection
-			theme={theme}
-			spellCheck={settings.spellCheck}
-			setSpellCheck={settings.setSpellCheck}
-		/>
-	);
-}
-
-function Power({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<PowerSection
-			theme={theme}
-			preventSleepEnabled={settings.preventSleepEnabled}
-			setPreventSleepEnabled={settings.setPreventSleepEnabled}
-			preventDisplaySleepEnabled={settings.preventDisplaySleepEnabled}
-			setPreventDisplaySleepEnabled={settings.setPreventDisplaySleepEnabled}
-		/>
-	);
-}
-
-function Rendering({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<RenderingSection
-			theme={theme}
-			disableGpuAcceleration={settings.disableGpuAcceleration}
-			setDisableGpuAcceleration={settings.setDisableGpuAcceleration}
-			disableConfetti={settings.disableConfetti}
-			setDisableConfetti={settings.setDisableConfetti}
-		/>
+		<div data-setting-id="general-tab-behavior">
+			<SettingsSectionHeading icon={Tag}>Tab Behavior</SettingsSectionHeading>
+			<SectionCard theme={theme}>
+				<ToggleSettingRow
+					theme={theme}
+					title="Automatically name tabs based on first message"
+					titleClassName="font-medium"
+					description="When you send your first message to a new tab, an AI will analyze it and generate a descriptive tab name. The naming request runs in parallel and leaves no history."
+					checked={s.automaticTabNamingEnabled}
+					onChange={s.setAutomaticTabNamingEnabled}
+					ariaLabel="Automatically name tabs based on first message"
+					clickableRow
+				/>
+				<ToggleSettingRow
+					data-setting-id="general-shorten-tab-names"
+					theme={theme}
+					title="Shorten long tab names"
+					titleClassName="font-medium"
+					description="Cut an automatic tab name longer than 40 characters at the last whole word. When off, the full name is kept and shown in the tab bar."
+					checked={s.shortenLongTabNames}
+					onChange={s.setShortenLongTabNames}
+					ariaLabel="Shorten long tab names"
+					style={{ opacity: s.automaticTabNamingEnabled ? 1 : 0.5 }}
+					clickableRow
+				/>
+				{placements.map((item) => (
+					<ChoiceSettingRow
+						key={item.key}
+						theme={theme}
+						title={item.title}
+						description={item.description}
+						options={TAB_PLACEMENT_OPTIONS}
+						value={item.value}
+						onChange={item.onChange}
+					/>
+				))}
+			</SectionCard>
+		</div>
 	);
 }
 
 function Discovery({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
+	const { didYouKnowEnabled, setDidYouKnowEnabled, didYouKnowSeenTipIds, setDidYouKnowSeenTipIds } =
+		useSettingsValues();
 	return (
-		<DiscoverySection
-			theme={theme}
-			didYouKnowEnabled={settings.didYouKnowEnabled}
-			setDidYouKnowEnabled={settings.setDidYouKnowEnabled}
-			didYouKnowSeenTipIds={settings.didYouKnowSeenTipIds}
-			setDidYouKnowSeenTipIds={settings.setDidYouKnowSeenTipIds}
-		/>
+		<div>
+			<SettingsSectionHeading icon={Lightbulb}>Discovery</SettingsSectionHeading>
+			<SectionCard theme={theme}>
+				<ToggleSettingRow
+					data-setting-id="general-did-you-know"
+					theme={theme}
+					title="Show 'Did You Know?' on launch"
+					description="Learn one Maestro feature each time you start the app. Open one any time from the command palette."
+					checked={didYouKnowEnabled}
+					onChange={setDidYouKnowEnabled}
+					ariaLabel="Show 'Did You Know?' on launch"
+					clickableRow
+				/>
+				<div
+					data-setting-id="general-did-you-know-reset"
+					className="pt-3 border-t"
+					style={{ borderColor: theme.colors.border }}
+				>
+					<div className="font-medium" style={{ color: theme.colors.textMain }}>
+						Show all tips again
+					</div>
+					<div className="text-xs opacity-70 mt-0.5 mb-2">
+						Clears the list of tips you have already seen, so the rotation starts over.
+					</div>
+					<button
+						type="button"
+						onClick={() => {
+							setDidYouKnowSeenTipIds([]);
+							notifyToast({
+								color: 'green',
+								title: 'Tip rotation reset',
+								message: 'All Did You Know? tips are ready to show again.',
+							});
+						}}
+						disabled={didYouKnowSeenTipIds.length === 0}
+						className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
+						style={{
+							backgroundColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+					>
+						Show all tips again
+					</button>
+				</div>
+			</SectionCard>
+		</div>
 	);
-}
-
-function Updates({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<UpdatesSection
-			theme={theme}
-			checkForUpdatesOnStartup={settings.checkForUpdatesOnStartup}
-			setCheckForUpdatesOnStartup={settings.setCheckForUpdatesOnStartup}
-			enableBetaUpdates={settings.enableBetaUpdates}
-			setEnableBetaUpdates={settings.setEnableBetaUpdates}
-			harnessRuleUpdates={settings.harnessRuleUpdates}
-			setHarnessRuleUpdates={settings.setHarnessRuleUpdates}
-		/>
-	);
-}
-
-function Privacy({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<PrivacySection
-			theme={theme}
-			crashReportingEnabled={settings.crashReportingEnabled}
-			setCrashReportingEnabled={settings.setCrashReportingEnabled}
-			userJourneyEnabled={settings.userJourneyEnabled}
-			setUserJourneyEnabled={settings.setUserJourneyEnabled}
-		/>
-	);
-}
-
-function Browser({ theme }: SettingsSectionProps) {
-	const settings = useSettingsValues();
-	return (
-		<BrowserSection
-			theme={theme}
-			useSystemBrowser={settings.useSystemBrowser}
-			setUseSystemBrowser={settings.setUseSystemBrowser}
-			browserHomeUrl={settings.browserHomeUrl}
-			setBrowserHomeUrl={settings.setBrowserHomeUrl}
-			htmlDoubleClickOpensInBrowser={settings.htmlDoubleClickOpensInBrowser}
-			setHtmlDoubleClickOpensInBrowser={settings.setHtmlDoubleClickOpensInBrowser}
-			browserTabKeepAlive={settings.browserTabKeepAlive}
-			setBrowserTabKeepAlive={settings.setBrowserTabKeepAlive}
-			browserTabKeepAliveLimit={settings.browserTabKeepAliveLimit}
-			setBrowserTabKeepAliveLimit={settings.setBrowserTabKeepAliveLimit}
-			designModeCollapsePanels={settings.designModeCollapsePanels}
-			setDesignModeCollapsePanels={settings.setDesignModeCollapsePanels}
-		/>
-	);
-}
-
-function StorageLocation({ theme, isOpen }: SettingsSectionProps) {
-	const remote = isWebDesktop();
-	const syncStorage = useSyncStorageState({ isOpen: isOpen && !remote });
-	if (remote) return null;
-	return <StorageLocationSection theme={theme} syncStorage={syncStorage} />;
 }
 
 export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
-	{ key: 'globalHotkey', settingIds: ['general-global-show-hotkey'], Component: GlobalHotkey },
+	{
+		key: 'globalHotkey',
+		settingIds: ['general-global-show-hotkey'],
+		Component: GlobalHotkeySection,
+	},
 	{
 		key: 'conductorProfile',
 		settingIds: ['general-conductor-profile'],
-		Component: ConductorProfile,
+		Component: ConductorProfileSection,
 	},
-	{ key: 'maestroCli', settingIds: ['general-maestro-cli'], Component: MaestroCli },
-	{ key: 'shell', settingIds: ['general-default-shell'], Component: ShellSettings },
+	{ key: 'maestroCli', settingIds: ['general-maestro-cli'], Component: MaestroCliSection },
+	{ key: 'shell', settingIds: ['general-default-shell'], Component: ShellSettingsSection },
 	{ key: 'logLevel', settingIds: ['general-log-level'], Component: LogLevel },
-	{ key: 'githubCli', settingIds: ['general-gh-path'], Component: GitHubCli },
+	{ key: 'githubCli', settingIds: ['general-gh-path'], Component: GitHubCliSection },
 	{
 		key: 'webInterface',
 		settingIds: ['general-web-interface-auto-start'],
@@ -387,7 +606,7 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	{
 		key: 'inputBehavior',
 		settingIds: ['general-input-behavior', 'general-forced-parallel', 'general-send-button-menu'],
-		Component: InputBehavior,
+		Component: InputBehaviorSection,
 	},
 	{
 		key: 'crossAgentMentions',
@@ -412,7 +631,7 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 			'general-synopsis-debounce',
 			'general-relay-archive',
 		],
-		Component: History,
+		Component: HistorySection,
 	},
 	{
 		key: 'thinkingMode',
@@ -424,11 +643,20 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		settingIds: ['general-tab-behavior', 'general-shorten-tab-names'],
 		Component: TabBehavior,
 	},
-	{ key: 'primaryAgent', settingIds: ['general-primary-agent'], Component: PrimaryAgent },
-	{ key: 'utilityAgent', settingIds: ['general-utility-agent'], Component: UtilityAgent },
+	{
+		key: 'primaryAgent',
+		settingIds: ['general-primary-agent'],
+		Component: PrimaryAgentSection,
+	},
+	{
+		key: 'utilityAgent',
+		settingIds: ['general-utility-agent'],
+		Component: UtilityAgentSection,
+	},
 	{ key: 'spellCheck', settingIds: ['general-spell-check'], Component: SpellCheck },
-	{ key: 'power', settingIds: ['general-power', 'general-display-sleep'], Component: Power },
+	{ key: 'power', settingIds: ['general-power', 'general-display-sleep'], Component: PowerSection },
 	{ key: 'rendering', settingIds: ['general-rendering'], Component: Rendering },
+	{ key: 'applause', settingIds: ['general-applause'], Component: Applause },
 	{
 		key: 'discovery',
 		settingIds: ['general-did-you-know', 'general-did-you-know-reset'],
@@ -436,8 +664,13 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{
 		key: 'updates',
-		settingIds: ['general-updates', 'general-beta-updates', 'general-harness-rule-updates'],
-		Component: Updates,
+		settingIds: [
+			'general-updates',
+			'general-auto-install-updates',
+			'general-beta-updates',
+			'general-harness-rule-updates',
+		],
+		Component: UpdatesSection,
 	},
 	{
 		key: 'privacy',
@@ -452,7 +685,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 			'general-browser-keepalive',
 			'general-design-mode-collapse-panels',
 		],
-		Component: Browser,
+		Component: BrowserSection,
 	},
-	{ key: 'storageLocation', settingIds: ['general-storage'], Component: StorageLocation },
+	{
+		key: 'storageLocation',
+		settingIds: ['general-storage'],
+		Component: StorageLocationSection,
+	},
 ];

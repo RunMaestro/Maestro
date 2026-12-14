@@ -31,11 +31,11 @@ The merge is three-way per field against the last value both sides agreed on: a 
 
 Every setting has one of three scopes, recorded in code:
 
-| Scope      | Meaning                                                                                                | Examples                                                                                 |
-| ---------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| `shared`   | On the host; every conductor sees it; the sync sends and takes it                                      | model, effort, nudge, env, working directory, tab name                                   |
-| `personal` | Each conductor's own; sent with that conductor's messages as `TurnOverrides`, never stored on the host | a tab's model, effort, read-only, save to History; thinking display, Enter to send, star |
-| `machine`  | Means something on one machine only; never sent                                                        | Left Bar group, SSH settings, the maestro-p binary path                                  |
+| Scope      | Meaning                                                                                                | Examples                                                                           |
+| ---------- | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| `shared`   | On the host; every conductor sees it; the sync sends and takes it                                      | model, effort, nudge, env, working directory, tab name, tab star                   |
+| `personal` | Each conductor's own; sent with that conductor's messages as `TurnOverrides`, never stored on the host | a tab's model, effort, read-only, save to History; thinking display, Enter to send |
+| `machine`  | Means something on one machine only; never sent                                                        | Left Bar group, SSH settings, the maestro-p binary path                            |
 
 The tables are `AGENT_PATCH_FEDERATION`, `TAB_PATCH_FEDERATION`, and `TURN_OVERRIDE_FIELDS` in `src/shared/maestro-lib/agents/lift-settings-sync.ts`. They are `Record`s over `AgentPatchField`, `keyof TabPatch`, and `keyof TurnOverrides`, so a new field does not compile until someone decides its scope, and a test checks that every `shared` agent field is actually synced.
 
@@ -63,8 +63,29 @@ A hosted agent's state is not in `sessionStore`; it is in the peer mirror, and i
 
 - **Does it make sense on a hosted agent?** If yes, it needs a peer action (`PeerAgentAction` and `runPeerAgentAction()`), a host-side handler, a route at the existing control's choke point (`src/renderer/services/hostedTurns.ts`), and the CLI's `peer:agent` routing (`routeAgentTarget()`), all the same change. Never a second, hosted-only control.
 - **Does it read the agent's settings?** Read the host record for a hosted agent, never the pointer's copy.
-- **Does it start a turn?** A turn of a hosted agent runs on the host, never here: the renderer routes it (`sendHostedTurn()`), and main's spawn and the CLI refuse a lifted agent (`liftedSendRefusal()`), unless hosted agents are switched off (`federationHostedAgents`).
+- **Does it start a turn?** The renderer routes hosted turns through `sendHostedTurn()`. The CLI routes a local hosted-agent ID through `liftedPeerTarget()`, and direct provider launch paths use the hosted launch guards. Station rows stay remote-only when `federationHostedAgents` is off or the host is unavailable. Existing unmarked rows keep their prior behavior when hosting is off.
 - **Does it name another agent by id?** Ids differ across machines: a lifted agent's id on the host is not its local id (`liftedTo.agentId`). See the peers section below.
+- **Does it remove transcript entries?** The host deletes them and writes their ids on the tab record (`deletedEntryIds`, see `withDeletedEntryIds()`). Every client filters them in `projectHostedSession()`. Never infer a delete from an entry missing from a host read: the read is a tail, and a desktop host persists only part of a tab. Message delete (`deleteTabMessage()`, the `delete-message` peer action) is the reference.
+
+A station-created row stores its origin on the local pointer as `liftedTo.stationRemoteId`. This machine-only value binds the row to the SSH configuration ID. Use it with the exact `liftedTo.agentId` for station actions. Peer labels can change. Station rows use the normal hosted settings and turn overrides, and their host owns move and export operations.
+
+## Linked stations
+
+Station links live in the desktop profile, keyed by SSH configuration ID. The lifecycle owner reconciles membership only after local sessions have loaded successfully and `hostReportIsCurrent()` accepts the peer's full report. The shared hosted row builder creates missing pointers. Existing hosted rows retain their IDs and group assignments.
+
+A hosted row uses its explicit station binding or previously confirmed host ID. An unbound legacy row resolves its saved Federation peer label. A current linked roster that lists the agent confirms that association, and the row saves the SSH ID for future renames. Competing label claims leave an unbound row outside the station group and suspend its hosted actions. When hosting is off, a lifted agent's sends wait for the return to complete. The return contacts the Federation owner, and subsequent SSH execution uses the agent's editable SSH configuration.
+
+The renderer tracks pending creation, opening, close, and tab edits by SSH remote, host agent, and tab ID. Linking or unlinking a station keeps those operations on the same host. Closing a tab during creation can leave a close owed to the original host. Sync retries an uncertain owed close at most once per 30 seconds while a current roster still lists the tab. A current roster settles the retry when the tab had already been listed and is now absent, or when the host confirms the agent's removal.
+
+Settings sync waits for a current report before applying changes in either direction. For a linked station, pending settings work and conflict decisions follow the SSH ID and host agent ID through label changes. Use the target printed by `maestro-cli federation conflicts` when resolving a conflict from the CLI.
+
+Opening a host-owned History entry requires a current roster from its owning host. The History panel focuses the host's open tab or reopens a tab from the host's retained stack. For scoped requests the client requires the `scoped-tab-reopen` host capability before dispatch, and the host checks the native-session binding again. Unscoped tab reopen remains available on older hosts.
+
+When a conversation has no matching open or retained tab, its entry stays in History and the panel shows a refusal.
+
+A disconnect or removal of the SSH configuration leaves the last known rows in place. Unlink persists the local decision first so the next startup can finish cleanup if the session write was interrupted. Only station-created rows are removed. A desktop host excludes those rows from its CLI roster and lifecycle reports so reciprocal links cannot forward pointers as new agents.
+
+Station-created rows show read-only SSH ownership in Edit Agent. Change their working directory on the owning station. Use **Unlink Station** to remove those rows from this desktop. Independently added or lifted rows keep their individual controls, including when a linked station displays them.
 
 ## For acappella: consult, delegation, peers, and the other branch-only settings
 
@@ -75,6 +96,16 @@ acappella carries settings rc does not have yet: agent peers and their grants (`
 - **Model and provider pickers** list what this machine finds. For a hosted agent, prefer the host's list (`providers.models` on the client) wherever the pick is `shared`.
 - **System One, Local Models, Ensemble**: decide per setting whether it configures the agent (`shared`, the host needs it) or this conductor's tools (`personal` or `machine`). A local model path is `machine`.
 - **Edit Agent tabs and panels acappella adds**: each field in them is a row in `AGENT_PATCH_FEDERATION` (or `HOSTED_SETTINGS_NOT_YET_SYNCED`), and the hosted agent's normal Edit Agent saves them onto its record for the settings sync to send.
+
+## Maestro Crew settings & hosted mirror
+
+Maestro Crew (`encoreFeatures.crew`, documented in [docs/crew.md](../crew.md)) keeps its configuration out of `Session` patches and classifies settings across the same three Federation scopes:
+
+| Scope      | Crew Settings & State                                                                                                                                                                                                                                                                                    | Why                                                                                                                                                                                                                                                       |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `machine`  | `configDirOverride`, `reposDirOverride`, `localInference` (loopback endpoint/model), local setup/install paths, `crew-cache.sqlite` / optional `ledger.db` / `crew-hq.sqlite` read handles, and desktop-only `model-profiles.json` harness overrides                                                     | Machine-local paths, loopback runtimes, and desktop-only harness profile overrides; never synced across hosts                                                                                                                                             |
+| `personal` | `workspaceScope`, `defaultWindowMode`, `defaultBanterLevel`, `banterMode`, `spotlightAiPolishEnabled`, `spotlightProvider`, `powerUserMode`, `customDraftDirectiveTemplate`, `showLiveStatusBarChip`, `notifyOnGateRejection`, `sanitizedShareMode`, visual stage layout (`maestro.crew.txVisualLayout`) | Conductor-specific presentation, privacy, and workflow defaults; each conductor can choose independently without conflict                                                                                                                                 |
+| `shared`   | Remote workspace Crew tasks, `[CREW-PUSHBACK]` cards, rigor/autonomy posture badges, and audited telemetry living on a peer host                                                                                                                                                                         | Owned by the peer host and surfaced to conductors strictly via the read-only, memory-only **Hosted Remote Peer Crew Mirror** (`HOSTED` pill / `maestro-cli crew federation peers`), with regulated enclaves quarantined and all remote mutations disabled |
 
 ## Known gaps on rc
 

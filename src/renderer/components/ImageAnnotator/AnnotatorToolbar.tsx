@@ -142,13 +142,11 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 	// defensive: the main keyboard handler already early-returns when the
 	// annotator's modal layer is open, but we don't want to depend on that
 	// invariant - annotator shortcuts should be self-contained.
-	const undoRef = useRef(undo);
-	undoRef.current = undo;
-	const onSaveRef = useRef(onSave);
-	onSaveRef.current = onSave;
 	const handleCopyRef = useRef<() => Promise<void>>(() => Promise.resolve());
-	useEffect(() => {
-		const onKeyDown = (event: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(rawEvent) => {
+			const event = rawEvent as KeyboardEvent;
 			// Only the annotator's OWN text fields get to keep these chords. A text
 			// field underneath the overlay is stale focus, not an editing session -
 			// deferring to it made Cmd+Z undo the user's chat message.
@@ -159,11 +157,11 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 			if (key === 'z') {
 				event.preventDefault();
 				event.stopImmediatePropagation();
-				undoRef.current();
+				undo();
 			} else if (key === 's') {
 				event.preventDefault();
 				event.stopImmediatePropagation();
-				void onSaveRef.current();
+				void onSave();
 			} else if (key === 'c') {
 				// In annotation mode there's no selectable text to copy, so we
 				// hijack Cmd/Ctrl+C to copy the annotated composite - matching
@@ -172,36 +170,33 @@ export const AnnotatorToolbar = memo(function AnnotatorToolbar({
 				event.stopImmediatePropagation();
 				void handleCopyRef.current();
 			}
-		};
-		window.addEventListener('keydown', onKeyDown, { capture: true });
-		return () => window.removeEventListener('keydown', onKeyDown, { capture: true });
-	}, []);
+		},
+		{ capture: true }
+	);
 
-	useEffect(() => {
-		if (!confirmingClear) return;
-		const onMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (confirmWrapRef.current && !confirmWrapRef.current.contains(e.target as Node)) {
 				setConfirmingClear(false);
 			}
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		return () => document.removeEventListener('mousedown', onMouseDown);
-	}, [confirmingClear]);
+		},
+		{ target: document, enabled: confirmingClear }
+	);
 
 	useEffect(() => {
 		if (!hasDrawables && confirmingClear) setConfirmingClear(false);
 	}, [hasDrawables, confirmingClear]);
 
-	useEffect(() => {
-		if (!colorPickerOpen) return;
-		const onMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (colorWrapRef.current && !colorWrapRef.current.contains(e.target as Node)) {
 				setColorPickerOpen(false);
 			}
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		return () => document.removeEventListener('mousedown', onMouseDown);
-	}, [colorPickerOpen]);
+		},
+		{ target: document, enabled: colorPickerOpen }
+	);
 
 	const handleConfirmClear = useCallback(() => {
 		clear();

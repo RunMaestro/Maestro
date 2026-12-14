@@ -236,6 +236,109 @@ export async function findLatestSessionId(configDir: string, cwd: string): Promi
 	return latest?.sessionId ?? null;
 }
 
+// How much of a candidate transcript findForkedSession reads. The copied rows
+// open the file (the first one carrying `forkedFrom` is the third row, about
+// 1 KB in on claude 2.1.341), so the head is enough.
+const FORK_HEAD_BYTES = 64 * 1024;
+
+/** True when a transcript row was copied from `fromSessionId` (claude's `forkedFrom`). */
+export function isForkedFromRow(entry: unknown, fromSessionId?: string): boolean {
+	if (!entry || typeof entry !== 'object') return false;
+	const forkedFrom = (entry as { forkedFrom?: unknown }).forkedFrom;
+	if (!forkedFrom || typeof forkedFrom !== 'object') return false;
+	const sessionId = (forkedFrom as { sessionId?: unknown }).sessionId;
+	return (
+		typeof sessionId === 'string' && (fromSessionId === undefined || sessionId === fromSessionId)
+	);
+}
+
+async function transcriptForkedFrom(jsonlPath: string, fromSessionId: string): Promise<boolean> {
+	let head: string;
+	try {
+		const handle = await fsp.open(jsonlPath, 'r');
+		try {
+			const buffer = Buffer.alloc(FORK_HEAD_BYTES);
+			const { bytesRead } = await handle.read(buffer, 0, FORK_HEAD_BYTES, 0);
+			head = buffer.subarray(0, bytesRead).toString('utf-8');
+		} finally {
+			await handle.close();
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
+	}
+	for (const line of head.split('\n')) {
+		if (!line.includes('"forkedFrom"')) continue;
+		try {
+			if (isForkedFromRow(JSON.parse(line), fromSessionId)) return true;
+		} catch {
+			// A row cut by the head limit, or one still being written.
+		}
+	}
+	return false;
+}
+
+export interface FindForkedSessionOptions {
+	configDir: string;
+	cwd: string;
+	/** The session the run resumed. */
+	fromSessionId: string;
+	/** Only transcripts created at or after this Date.now() are considered. */
+	since: number;
+	timeoutMs?: number;
+	pollIntervalMs?: number;
+}
+
+/**
+ * The session claude copied a resumed conversation into, or null when none
+ * appears in time. Claude 2.1.341 answers "Copy to <account> and continue" on
+ * the account-switch dialog by writing the conversation to a NEW transcript
+ * (each copied row carries `forkedFrom: { sessionId: <resumed id> }`) and runs
+ * the turn there, so a run that keeps tailing the resumed transcript never sees
+ * the turn. Matching on `forkedFrom` rather than "the newest file" keeps a
+ * concurrent spawn in the same folder from being mistaken for the copy.
+ */
+export async function findForkedSession(
+	options: FindForkedSessionOptions
+): Promise<DiscoverSessionIdResult | null> {
+	const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
+	const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_DISCOVERY_POLL_INTERVAL_MS;
+	const projectsDir = path.join(options.configDir, 'projects', cwdSlug(options.cwd));
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		let entries: string[] = [];
+		try {
+			entries = await fsp.readdir(projectsDir);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+		}
+		let best: Candidate | null = null;
+		for (const name of entries) {
+			if (!SESSION_JSONL.test(name)) continue;
+			const sessionId = name.slice(0, -'.jsonl'.length);
+			if (sessionId === options.fromSessionId) continue;
+			const jsonlPath = path.join(projectsDir, name);
+			let stat;
+			try {
+				stat = await fsp.stat(jsonlPath);
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+				throw err;
+			}
+			if (!stat.isFile()) continue;
+			const createdMs = stat.birthtimeMs && stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
+			if (createdMs < options.since) continue;
+			if (best && createdMs <= best.createdMs) continue;
+			if (await transcriptForkedFrom(jsonlPath, options.fromSessionId)) {
+				best = { sessionId, jsonlPath, createdMs };
+			}
+		}
+		if (best) return { sessionId: best.sessionId, jsonlPath: best.jsonlPath };
+		if (Date.now() >= deadline) return null;
+		await sleep(pollIntervalMs);
+	}
+}
+
 function sleep(ms: number): Promise<void> {
 	return new Promise<void>((resolve) => setTimeout(resolve, ms));
 }

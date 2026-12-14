@@ -571,6 +571,25 @@ describe('error-patterns', () => {
 					expect(result).not.toBeNull();
 					expect(result?.type).toBe('auth_expired');
 				});
+
+				// Real Codex 0.175 outputs from a host whose ChatGPT sign-in lapsed.
+				it('names an expired ChatGPT sign-in, not an API key', () => {
+					const result = matchErrorPattern(
+						CODEX_ERROR_PATTERNS,
+						'Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.'
+					);
+					expect(result?.type).toBe('auth_expired');
+					expect(result?.message).toMatch(/sign-in expired.*codex login/i);
+				});
+
+				it.each([
+					'unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: a67f30f24b8ac0e5-DFW',
+					'workspace routing discovery unauthorized (401)',
+				])('names a signed-out Codex for %s', (line) => {
+					const result = matchErrorPattern(CODEX_ERROR_PATTERNS, line);
+					expect(result?.type).toBe('auth_expired');
+					expect(result?.message).toMatch(/not signed in.*codex login/i);
+				});
 			});
 
 			describe('rate_limited patterns', () => {

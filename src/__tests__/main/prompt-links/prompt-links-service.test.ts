@@ -10,10 +10,6 @@ const { settings, sessions, requestNewTab, safeSend } = vi.hoisted(() => ({
 	safeSend: vi.fn(),
 }));
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 vi.mock('../../../main/stores/getters', () => ({
 	getSettingsStore: () => ({ get: (key: string) => settings[key as keyof typeof settings] }),
 	getSessionsStore: () => ({ get: () => sessions.list }),

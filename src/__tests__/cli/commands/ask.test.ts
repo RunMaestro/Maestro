@@ -9,7 +9,8 @@
  */
 
 import * as os from 'os';
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 import { buildRemoteAskerKey, CROSS_AGENT_ASK_TAB_ID } from '../../../shared/crossAgentTypes';
 import type * as MaestroClientModule from '../../../cli/services/maestro-client';
 
@@ -74,15 +75,7 @@ describe('ask command', () => {
 	// runs in whatever shell launched it - inside a Maestro agent that is a real id.
 	isolateAgentEnv([CALLER_AGENT_ID_ENV_VAR, CALLER_TAB_ID_ENV_VAR]);
 
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' }, () => {
 		vi.mocked(resolveAgentId).mockImplementation((id: string) => `resolved-${id}`);
 	});
 
@@ -104,8 +97,8 @@ describe('ask command', () => {
 			fromSessionId: 'resolved-kensho',
 			withContext: false,
 		});
-		expect(logSpy).toHaveBeenCalledWith('HMAC-signed cookie, no session table.');
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.consoleSpy).toHaveBeenCalledWith('HMAC-signed cookie, no session table.');
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	it('sends a fresh context by default and forwards the transcript only with --with-context', async () => {
@@ -118,8 +111,10 @@ describe('ask command', () => {
 		const sendCommand = mockClient({ success: true, answer: 'ok' });
 		await ask('kensho', 'q', { from: 'kensho' });
 		expect(sendCommand).not.toHaveBeenCalled();
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('cannot consult itself'));
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('cannot consult itself')
+		);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	// Addressed by its local id, a hosted agent answers where it runs: the question goes to its
@@ -153,12 +148,12 @@ describe('ask command', () => {
 			sessionId: 'host-agent-1',
 			question: 'Where is the gate?',
 		});
-		expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+		expect(spies.getJsonOutput()).toMatchObject({
 			success: true,
 			answer: 'in main',
 			peer: 'build-box',
 		});
-		expect(exitSpy).not.toHaveBeenCalled();
+		expect(spies.processExitSpy).not.toHaveBeenCalled();
 	});
 
 	// G2: from an agent's own shell, a hosted ask names its asker as a local ask does, so the host
@@ -201,7 +196,7 @@ describe('ask command', () => {
 		const sendCommand = mockClient({ success: true });
 		await ask('pedtome', '   ', {});
 		expect(sendCommand).not.toHaveBeenCalled();
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('waits longer than the desktop does so the desktop timeout is the one reported', async () => {
@@ -219,7 +214,7 @@ describe('ask command', () => {
 		const sendCommand = mockClient({ success: true });
 		await ask('pedtome', 'q', { timeout: '99999' });
 		expect(sendCommand).not.toHaveBeenCalled();
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('keeps a partial answer on stdout while reporting the failure on stderr', async () => {
@@ -232,15 +227,17 @@ describe('ask command', () => {
 
 		await ask('pedtome', 'q', {});
 
-		expect(logSpy).toHaveBeenCalledWith('Half an answer');
-		expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('the agent timed out'));
-		expect(exitSpy).toHaveBeenCalledWith(1);
+		expect(spies.consoleSpy).toHaveBeenCalledWith('Half an answer');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
+			expect.stringContaining('the agent timed out')
+		);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('names a stopped consult as stopped, not as a failure of the target', async () => {
 		mockClient({ success: false, canceled: true, targetAgentName: 'PedTome' });
 		await ask('pedtome', 'q', {});
-		expect(errorSpy).toHaveBeenCalledWith('Consult with PedTome was stopped');
+		expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Consult with PedTome was stopped');
 	});
 
 	it('emits a single JSON object with --json', async () => {
@@ -253,7 +250,7 @@ describe('ask command', () => {
 
 		await ask('pedtome', 'q', { json: true });
 
-		expect(JSON.parse(logSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			success: true,
 			answer: 'Signed cookie.',
 			error: undefined,
@@ -281,7 +278,7 @@ describe('ask command', () => {
 				sideQuestion: true,
 				targetTabId: 'tab-7',
 			});
-			expect(logSpy).toHaveBeenCalledWith('teal');
+			expect(spies.consoleSpy).toHaveBeenCalledWith('teal');
 		});
 
 		it('lets an agent ask a side question about its own conversation', async () => {
@@ -294,7 +291,7 @@ describe('ask command', () => {
 			await ask('kensho', 'what did I just do?', { btw: true, from: 'kensho' });
 
 			expect(sendCommand).toHaveBeenCalledTimes(1);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('refuses --tab without --btw and --with-context with it', async () => {
@@ -304,7 +301,7 @@ describe('ask command', () => {
 			await ask('pedtome', 'q', { btw: true, withContext: true });
 
 			expect(sendCommand).not.toHaveBeenCalled();
-			expect(exitSpy).toHaveBeenCalledTimes(2);
+			expect(spies.processExitSpy).toHaveBeenCalledTimes(2);
 		});
 
 		it('asks a peer agent the same side question, which its host forks its own tab for', async () => {
@@ -331,8 +328,8 @@ describe('ask command', () => {
 				sideQuestion: true,
 				targetTabId: 'tab-7',
 			});
-			expect(logSpy).toHaveBeenCalledWith('teal');
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.consoleSpy).toHaveBeenCalledWith('teal');
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('refuses --tab without --btw for a peer agent too', async () => {
@@ -347,8 +344,8 @@ describe('ask command', () => {
 			}
 
 			expect(peerSend).not.toHaveBeenCalled();
-			expect(errorSpy).toHaveBeenCalledWith('Error: --tab only applies to --btw');
-			expect(exitSpy).toHaveBeenCalledTimes(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: --tab only applies to --btw');
+			expect(spies.processExitSpy).toHaveBeenCalledTimes(1);
 		});
 	});
 
@@ -384,7 +381,7 @@ describe('ask command', () => {
 			await ask('pedtome', 'q', {});
 
 			expect(sendCommand).not.toHaveBeenCalled();
-			expect(errorSpy).toHaveBeenCalledWith('Error: an agent cannot consult itself');
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: an agent cannot consult itself');
 		});
 	});
 });

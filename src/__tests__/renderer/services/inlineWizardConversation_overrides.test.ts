@@ -7,21 +7,8 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-// Mock window.maestro
-const mockMaestro = {
-	agents: {
-		get: vi.fn(),
-	},
-	process: {
-		spawn: vi.fn(),
-		onData: vi.fn(() => vi.fn()),
-		onExit: vi.fn(() => vi.fn()),
-		onThinkingChunk: vi.fn(() => vi.fn()),
-		onToolExecution: vi.fn(() => vi.fn()),
-	},
-};
-
-vi.stubGlobal('window', { maestro: mockMaestro });
+// Use global window.maestro from setup-maestro-mock
+const mockMaestro = window.maestro as any;
 
 // Import after mocking
 import {

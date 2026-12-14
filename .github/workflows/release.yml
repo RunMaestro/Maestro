@@ -59,12 +59,17 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
-    # Windows builds from a release tag sign through Azure Artifact Signing. The
-    # `windows-signing` environment holds the Azure IDs (no secrets: login is
-    # GitHub OIDC) and only accepts release tags, and the Azure app trusts only
-    # that environment. Every other leg, and a manual dispatch from a branch, runs
-    # with no environment and ships unsigned as before.
-    environment: ${{ (matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/')) && 'windows-signing' || '' }}
+    # Signing material lives in environments that accept only release tags, never
+    # in repo-level secrets: any account with write access can push a branch whose
+    # workflow reads every repo-level secret, and nothing has to be merged for it
+    # to run. Release tags are admin-only (tag ruleset), so a branch workflow that
+    # asks for one of these environments is refused before it starts.
+    # - `windows-signing` (win leg): the Azure IDs (no secrets: login is GitHub
+    #   OIDC), and the Azure app trusts only that environment.
+    # - `release-signing` (every other leg): the Apple signing and notarization
+    #   secrets.
+    # A manual dispatch from a branch gets no environment and builds unsigned.
+    environment: ${{ startsWith(github.ref, 'refs/tags/') && (matrix.platform == 'win' && 'windows-signing' || 'release-signing') || '' }}
     permissions:
       contents: write
       id-token: write
@@ -144,7 +149,7 @@ jobs:
       # Windows: Setup for native module compilation
       - name: Setup Windows build tools
         if: matrix.platform == 'win'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
 
       # Windows: Setup Python 3.11 for node-gyp (Python 3.12+ removed distutils)
       - name: Setup Python for node-gyp (Windows)
@@ -163,15 +168,20 @@ jobs:
       # Rust for the Computer History helper (native/maestro-computer-history). macOS
       # builds both arches on the one runner; every other runner builds for its
       # own arch, so the host target is enough there.
+      # Pinned to a commit: this job holds signing secrets. The action reads the
+      # toolchain from its ref (@stable), so a SHA pin must name it explicitly.
       - name: Setup Rust (macOS, both arches)
         if: matrix.platform == 'mac'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: x86_64-apple-darwin,aarch64-apple-darwin
 
       - name: Setup Rust
         if: matrix.platform != 'mac'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
 
       # Extract version from git tag for use in build steps
       - name: Set version from tag
@@ -300,6 +310,7 @@ jobs:
       - name: Sign bundled plugins
         env:
           MAESTRO_PLUGIN_SIGNING_KEY: ${{ secrets.MAESTRO_PLUGIN_SIGNING_KEY }}
+          REF_TYPE: ${{ github.ref_type }}
         shell: bash
         run: |
           set -euo pipefail
@@ -319,6 +330,16 @@ jobs:
           # degrades gracefully and stays fail-closed where it matters.
           if [ -z "$ANCHOR" ]; then
             echo "::warning::No publisher key baked (MAESTRO_PUBLISHER_KEYS empty); shipping unsigned bundled plugins. They will not be seeded at runtime until a key is baked."
+            exit 0
+          fi
+
+          # Every leg signs, and a job holds one environment, so the key is set
+          # in both tag-gated environments (`release-signing`, and
+          # `windows-signing` for the win leg) and nowhere else. A manual
+          # dispatch from a branch never has it. That build is not a release: ship the bundled
+          # plugins unsigned (not seeded at runtime) instead of failing it.
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "::warning::Not a release tag build; bundled plugins ship unsigned."
             exit 0
           fi
 
@@ -437,13 +458,20 @@ jobs:
         run: mkdir -p release
         shell: bash
 
-      # Import Apple certificate for code signing
+      # Import Apple certificate for code signing. Release tags only: the secrets
+      # live in the `release-signing` environment, which a branch run never gets.
       - name: Import Apple certificate
-        if: matrix.platform == 'mac'
+        if: matrix.platform == 'mac' && startsWith(github.ref, 'refs/tags/')
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
+          # A release must never ship unsigned because a secret went missing.
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD" ]; then
+            echo "::error::APPLE_CERTIFICATE or APPLE_CERTIFICATE_PASSWORD is empty. They must be set in the release-signing environment."
+            exit 1
+          fi
+
           # Create temporary keychain
           KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
           KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
@@ -471,6 +499,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # 'false' off a release tag: package unsigned, and scripts/notarize.js
+          # skips notarization on the same flag.
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}
           npm_config_arch: x64
           npm_config_target_arch: x64
           npm_config_build_from_source: true
@@ -486,6 +517,9 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # 'false' off a release tag: package unsigned, and scripts/notarize.js
+          # skips notarization on the same flag.
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}
           npm_config_arch: arm64
           npm_config_target_arch: arm64
           npm_config_build_from_source: true
@@ -493,6 +527,23 @@ jobs:
         run: |
           .github/scripts/rebuild-and-verify-native.sh arm64
           npx electron-builder --mac --arm64 --publish never --config.extraMetadata.version="$BUILD_VERSION"
+
+      # Prove a release build is Developer ID signed and carries a stapled
+      # notarization ticket. Without this a release whose signing secrets went
+      # missing or wrong could ship unsigned with every step green.
+      - name: Verify macOS signature and notarization
+        if: matrix.platform == 'mac' && startsWith(github.ref, 'refs/tags/')
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for app in release/mac/Maestro.app release/mac-arm64/Maestro.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            details=$(codesign -dv --verbose=4 "$app" 2>&1)
+            grep -qx "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details" \
+              || { echo "::error::$app is not signed by team $APPLE_TEAM_ID"; exit 1; }
+            xcrun stapler validate "$app"
+          done
 
       # The macos-15 runner is arm64, so only the arm64 package can run here.
       - name: Smoke test packaged app (macOS arm64)
@@ -503,10 +554,21 @@ jobs:
       # The x64 package runs under Rosetta 2 on this arm64 runner. Install Rosetta
       # only when the image lacks it. Rosetta's first launch takes about 115 s to
       # open the window, so the default 120 s ready timeout is too short here.
+      # Each smoke run must start like a fresh install. The arm64 run above
+      # leaves the app's safeStorage key ("maestro Safe Storage", named after app.name) in the login
+      # keychain, trusted only for the arm64 binary: an unsigned branch build is
+      # identified by its cdhash, which differs per arch. The x64 app reads that
+      # item at startup, macOS raises an access prompt no one can answer here,
+      # and the main thread blocks until the ready timeout. Release builds pass
+      # either way (both arches share one Developer ID requirement). The runner
+      # is ephemeral; this delete must never run on a machine with a real install.
       - name: Smoke test packaged app (macOS x64)
         if: matrix.platform == 'mac'
         timeout-minutes: 10
         run: |
+          if security delete-generic-password -s "maestro Safe Storage" >/dev/null 2>&1; then
+            echo "Removed the arm64 run's maestro Safe Storage keychain item."
+          fi
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             sudo softwareupdate --install-rosetta --agree-to-license
           fi
@@ -517,7 +579,7 @@ jobs:
       # DefaultAzureCredential, so no client secret exists anywhere.
       - name: Azure login for Windows signing
         if: matrix.platform == 'win' && startsWith(github.ref, 'refs/tags/')
-        uses: azure/login@v2
+        uses: azure/login@7184910d9eb2b1c5e48f7073824a90609bb9b6d6 # v2.3.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}

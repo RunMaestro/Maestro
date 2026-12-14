@@ -24,23 +24,25 @@ import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { formatElapsedTime } from '../utils/formatters';
-import { formatTimestamp } from '../../shared/formatters';
+import { formatElapsedTime, formatTimestamp } from '../../shared/formatters';
 import { humanizeCueEventType } from '../../shared/cue/cue-summary';
 import { getTokenSourcePill } from '../../shared/claudeTokenModeLabel';
 import { stripAnsiCodes } from '../../shared/stringUtils';
 import { stripMaestroMarkers } from '../../shared/goalDriven/goalMarkers';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { DataviewSourceProvider } from './Markdown/components/DataviewSourceContext';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import { calculateContextDisplay, calculateDisplayInputTokens } from '../utils/contextUsage';
 import { getContextColor } from '../utils/theme';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
 import { HoverTooltip } from './ui/HoverTooltip';
+import { GhostIconButton } from './ui/GhostIconButton';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { useSettingsStore } from '../stores/settingsStore';
+import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { HistoryEntryItemProps } from './History/HistoryEntryItem';
 import { clampHistoryEntry } from '../../shared/history';
 
@@ -219,6 +221,8 @@ export function HistoryDetailModal({
 	const rawResponse = shown.fullResponse || shown.summary || '';
 	// Strip ANSI, then the internal `<!-- maestro:... -->` control markers the Auto
 	// Run engine reads (progress/goal-complete/deadlock/halt) - users shouldn't see them.
+	// An entry can outlive its agent, or come from another machine's shared History: no vault to query then.
+	const dataviewAgentId = useSessionStore((s) => selectSessionById(entry.sessionId ?? '')(s)?.id);
 	const cleanResponse = stripMaestroMarkers(stripAnsiCodes(rawResponse));
 	const resizableModal = useResizableModal({
 		resizeKey: 'history-detail',
@@ -272,12 +276,14 @@ export function HistoryDetailModal({
 					style={{ borderColor: theme.colors.border }}
 				>
 					{/* Close button - absolute top right */}
-					<button
+					<GhostIconButton
 						onClick={onClose}
-						className="absolute top-4 right-4 p-1 rounded hover:bg-white/10 transition-colors"
+						ariaLabel="Close"
+						color={theme.colors.textDim}
+						className="absolute top-4 right-4"
 					>
-						<X className="w-5 h-5" style={{ color: theme.colors.textDim }} />
-					</button>
+						<X className="w-5 h-5" />
+					</GhostIconButton>
 
 					<div className="flex flex-col gap-3 pr-8">
 						{/* Agent Name - shown as prominent header when available (from Director's Notes) */}
@@ -646,18 +652,20 @@ export function HistoryDetailModal({
 							This run produced no captured output.
 						</p>
 					) : (
-						<MarkdownRenderer
-							content={cleanResponse}
-							theme={theme}
-							onCopy={copyTextWithFlash}
-							fileTree={fileTree}
-							cwd={cwd}
-							projectRoot={projectRoot}
-							onFileClick={onFileClick}
-							enableBionifyReadingMode={bionifyReadingMode}
-							chatLineBreaks
-							chatMath
-						/>
+						<DataviewSourceProvider agentId={dataviewAgentId}>
+							<MarkdownRenderer
+								content={cleanResponse}
+								theme={theme}
+								onCopy={copyTextWithFlash}
+								fileTree={fileTree}
+								cwd={cwd}
+								projectRoot={projectRoot}
+								onFileClick={onFileClick}
+								enableBionifyReadingMode={bionifyReadingMode}
+								chatLineBreaks
+								chatMath
+							/>
+						</DataviewSourceProvider>
 					)}
 				</div>
 

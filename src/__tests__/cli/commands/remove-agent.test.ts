@@ -3,7 +3,8 @@
  * @description Tests for the remove-agent CLI command
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 // Mock maestro-client
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -16,10 +17,9 @@ vi.mock('../../../cli/services/storage', () => ({
 }));
 
 // Mock formatter
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 // The peer route: the real router, with the host connection stood in for.
 vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => ({
@@ -34,16 +34,7 @@ import { resolveAgentId } from '../../../cli/services/storage';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 
 describe('remove-agent command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	it('should remove an agent successfully', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
@@ -76,7 +67,7 @@ describe('remove-agent command', () => {
 
 		await removeAgent('agent-123', { json: true });
 
-		const output = consoleSpy.mock.calls[0][0];
+		const output = spies.consoleSpy.mock.calls[0][0];
 		const parsed = JSON.parse(output);
 		expect(parsed.success).toBe(true);
 		expect(parsed.agentId).toBe('agent-123');
@@ -90,7 +81,7 @@ describe('remove-agent command', () => {
 		await removeAgent('xyz', {});
 
 		expect(formatError).toHaveBeenCalledWith('Agent not found: xyz');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('should handle server failure', async () => {
@@ -109,7 +100,7 @@ describe('remove-agent command', () => {
 		await removeAgent('agent-id', {});
 
 		expect(formatError).toHaveBeenCalledWith('Session in use');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	it('should handle connection error', async () => {
@@ -119,7 +110,7 @@ describe('remove-agent command', () => {
 		await removeAgent('agent-id', {});
 
 		expect(formatError).toHaveBeenCalledWith('App not running');
-		expect(processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 	});
 
 	// T5: the copy a Move Back left on a host (a headless one too) is removed from this machine.
@@ -150,14 +141,14 @@ describe('remove-agent command', () => {
 			expect(get).toHaveBeenCalledWith('host-1');
 			expect(remove).toHaveBeenCalledWith('host-1');
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: 'host-1',
 				peer: 'build-box',
 				removed:
 					'its 1 tab, closed tabs and playbooks are gone and its processes stopped; its History, provider sessions and working directory are kept',
 			});
-			expect(processExitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it("reports the host's refusal and exits non-zero", async () => {
@@ -182,10 +173,10 @@ describe('remove-agent command', () => {
 
 			await removeAgent('build-box:host-1', { json: true });
 
-			const out = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const out = spies.getJsonOutput();
 			expect(out).toMatchObject({ success: false });
 			expect(out.error).toContain('disk full');
-			expect(processExitSpy).toHaveBeenCalled();
+			expect(spies.processExitSpy).toHaveBeenCalled();
 		});
 	});
 
@@ -232,41 +223,41 @@ describe('remove-agent command', () => {
 			const remove = peerWith(busyAgent);
 			await removeAgent('build-box:host-1', { json: true });
 			expect(remove).not.toHaveBeenCalled();
-			const out = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const out = spies.getJsonOutput();
 			expect(out.success).toBe(false);
 			expect(out.error).toBe(
 				'"Docs" on peer "build-box" is running a turn in tab "Main". Removing it stops the turn and loses its answer: wait for it to finish, or stop it, or pass --force to remove it anyway.'
 			);
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('refuses an agent the host reads busy as a whole, as a desktop host reports it (T8)', async () => {
 			const remove = peerWith({ id: 'host-1', name: 'Docs', state: 'busy', aiTabs: [] });
 			await removeAgent('build-box:host-1', { json: true });
 			expect(remove).not.toHaveBeenCalled();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).error).toMatch(/is running a turn\./);
+			expect(spies.getJsonOutput().error).toMatch(/is running a turn\./);
 		});
 
 		it('removes it anyway with --force (T8)', async () => {
 			const remove = peerWith(busyAgent);
 			await removeAgent('build-box:host-1', { json: true, force: true });
 			expect(remove).toHaveBeenCalledWith('host-1');
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).success).toBe(true);
+			expect(spies.getJsonOutput().success).toBe(true);
 		});
 
 		it('refuses a local agent that runs a turn the same way, and removes it with --force (T8)', async () => {
 			const sendCommand = localWith([busyAgent]);
 			await removeAgent('host-1', { json: true });
 			expect(sendCommand.mock.calls.map(([m]) => m.type)).toEqual(['get_sessions']);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).error).toBe(
+			expect(spies.getJsonOutput().error).toBe(
 				'Agent host-1 is running a turn in tab "Main". Removing it stops the turn and loses its answer: wait for it to finish, or stop it, or pass --force to remove it anyway.'
 			);
 
-			consoleSpy.mockClear();
+			spies.consoleSpy.mockClear();
 			const forced = localWith([busyAgent]);
 			await removeAgent('host-1', { json: true, force: true });
 			expect(forced.mock.calls.map(([m]) => m.type)).toEqual(['get_sessions', 'delete_session']);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: true,
 				removed: expect.stringContaining('its 2 tabs'),
 			});

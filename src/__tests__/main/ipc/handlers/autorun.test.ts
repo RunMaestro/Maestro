@@ -16,6 +16,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain, BrowserWindow, App } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { registerAutorunHandlers } from '../../../../main/ipc/handlers/autorun';
 import fs from 'fs/promises';
 import path from 'path';
@@ -23,38 +24,16 @@ import Store from 'electron-store';
 import type { SshRemoteConfig } from '../../../../shared/types';
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-	BrowserWindow: vi.fn(),
-	App: vi.fn(),
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron({
+		App: vi.fn(),
+	})
+);
 
 // Mock fs/promises - use named exports to match how vitest handles the module
-vi.mock('fs/promises', () => ({
-	readdir: vi.fn(),
-	readFile: vi.fn(),
-	writeFile: vi.fn(),
-	stat: vi.fn(),
-	access: vi.fn(),
-	mkdir: vi.fn(),
-	unlink: vi.fn(),
-	rm: vi.fn(),
-	copyFile: vi.fn(),
-	default: {
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-		mkdir: vi.fn(),
-		unlink: vi.fn(),
-		rm: vi.fn(),
-		copyFile: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Don't mock path - use the real Node.js implementation
 
@@ -76,14 +55,9 @@ vi.mock('chokidar', () => ({
 }));
 
 // Mock electron-store
-vi.mock('electron-store', () => {
-	return {
-		default: vi.fn().mockImplementation(() => ({
-			get: vi.fn(),
-			set: vi.fn(),
-		})),
-	};
-});
+vi.mock('electron-store', async () =>
+	(await import('../../../helpers/mockElectronStore')).createElectronStoreMock()
+);
 
 // Mock store instances so the real getSshRemoteById() in stores/getters.ts
 // runs against this test's mockSettingsStore.
@@ -129,23 +103,9 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	statRemote: vi.fn(),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
-// Mock Sentry so malformed-STATUS.json reporting has no real side effects
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 describe('autorun IPC handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockMainWindow: Partial<BrowserWindow>;
 	let mockApp: Partial<App>;
 	let appEventHandlers: Map<string, Function>;
@@ -163,12 +123,7 @@ describe('autorun IPC handlers', () => {
 	beforeEach(() => {
 		// Clear mocks
 		vi.clearAllMocks();
-
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Create mock BrowserWindow
 		mockMainWindow = {

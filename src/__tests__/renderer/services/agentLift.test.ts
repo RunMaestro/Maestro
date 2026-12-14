@@ -17,14 +17,17 @@ vi.mock('../../../renderer/services/sessionPersistenceFlush', () => ({
 
 import {
 	moveAgentToHost,
+	notifyMovedToHost,
 	planMoveToHost,
 	requestMoveToHost,
 	setupRemoteHostFromWindow,
 	startPeerHost,
+	turnOnHostingForRemote,
 } from '../../../renderer/services/agentLift';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	createMirroredPeer,
 	replacePeerAgents,
@@ -39,7 +42,7 @@ const okAnswer = {
 	planText: 'Lifting "Docs"',
 	result: {
 		dryRun: false,
-		plan: { agent: { name: 'Docs' }, peer: 'box' },
+		plan: { agent: { name: 'Docs' }, peer: 'box', remote: { id: 'r1', name: 'box' } },
 		target: 'box:h1',
 		notices: ['image refs stayed'],
 	},
@@ -67,17 +70,35 @@ describe('planMoveToHost / moveAgentToHost', () => {
 		expect(notifyToast).not.toHaveBeenCalled();
 	});
 
-	it('lifts and toasts the notices and where to send from now on', async () => {
+	it('lifts, and leaves showing the outcome to the caller', async () => {
 		lift.mockResolvedValue(okAnswer);
 		const answer = await moveAgentToHost('s1', false);
 		expect(lift).toHaveBeenCalledWith('s1', { dryRun: false, withEnv: false });
 		expect(answer.ok).toBe(true);
-		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({ color: 'yellow', message: 'image refs stayed' })
-		);
-		expect(notifyToast).toHaveBeenLastCalledWith(
-			expect.objectContaining({ color: 'green', message: expect.stringContaining('box:h1') })
-		);
+		expect(notifyToast).not.toHaveBeenCalled();
+	});
+
+	it('pops the notices and the move up only when the window is gone', () => {
+		const result = okAnswer.result as unknown as Parameters<typeof notifyMovedToHost>[0];
+		for (const popup of [true, false]) {
+			vi.mocked(notifyToast).mockClear();
+			notifyMovedToHost(result, { popup });
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({
+					color: 'yellow',
+					message: 'image refs stayed',
+					historyOnly: !popup,
+				})
+			);
+			expect(notifyToast).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					color: 'green',
+					message: expect.stringContaining('keeps working'),
+					historyOnly: !popup,
+					flashWhenToastsOff: true,
+				})
+			);
+		}
 	});
 
 	it('answers a refusal and a rejected IPC call without a success toast', async () => {
@@ -137,5 +158,69 @@ describe('setupRemoteHostFromWindow / startPeerHost', () => {
 			'Starting the host on box',
 			'Host running on box',
 		]);
+	});
+});
+
+describe('turnOnHostingForRemote', () => {
+	const remote = {
+		id: 'r1',
+		name: 'box',
+		host: 'box.local',
+		port: 22,
+		username: 'me',
+		privateKeyPath: '',
+		enabled: true,
+		sshOptions: { ServerAliveInterval: '30' },
+	};
+	const settingsSet = vi.fn(async () => undefined);
+	const getConfigs = vi.fn();
+	const saveConfig = vi.fn();
+
+	beforeEach(() => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		settingsSet.mockClear();
+		getConfigs.mockReset();
+		saveConfig.mockReset();
+		const maestro = (window as unknown as { maestro: Record<string, unknown> }).maestro;
+		maestro.settings = { ...(maestro.settings as object), set: settingsSet };
+		maestro.sshRemote = { getConfigs, saveConfig };
+	});
+
+	it('turns hosted agents on and the remote back into Federation, keeping its other fields', async () => {
+		getConfigs.mockResolvedValue({ success: true, configs: [{ ...remote, federation: false }] });
+		saveConfig.mockResolvedValue({ success: true, config: remote });
+		expect(await turnOnHostingForRemote('r1')).toEqual({ ok: true });
+		expect(useSettingsStore.getState().federationHostedAgents).toBe(true);
+		expect(settingsSet).toHaveBeenCalledWith('federationHostedAgents', true);
+		expect(saveConfig).toHaveBeenCalledWith({ ...remote, enabled: true, federation: undefined });
+	});
+
+	it('enables a disabled remote', async () => {
+		getConfigs.mockResolvedValue({ success: true, configs: [{ ...remote, enabled: false }] });
+		saveConfig.mockResolvedValue({ success: true, config: remote });
+		await turnOnHostingForRemote('r1');
+		expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1', enabled: true }));
+	});
+
+	it('writes nothing that is already on', async () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		getConfigs.mockResolvedValue({ success: true, configs: [remote] });
+		expect(await turnOnHostingForRemote('r1')).toEqual({ ok: true });
+		expect(settingsSet).not.toHaveBeenCalled();
+		expect(saveConfig).not.toHaveBeenCalled();
+	});
+
+	it('answers a missing remote or a refused save as a failure', async () => {
+		getConfigs.mockResolvedValue({ success: true, configs: [] });
+		expect(await turnOnHostingForRemote('r1')).toEqual({
+			ok: false,
+			error: 'SSH remote not found',
+		});
+		getConfigs.mockResolvedValue({ success: true, configs: [{ ...remote, federation: false }] });
+		saveConfig.mockResolvedValue({ success: false, error: 'Invalid configuration' });
+		expect(await turnOnHostingForRemote('r1')).toEqual({
+			ok: false,
+			error: 'Invalid configuration',
+		});
 	});
 });

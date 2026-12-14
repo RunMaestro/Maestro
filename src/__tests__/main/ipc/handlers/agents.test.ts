@@ -7,6 +7,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'path';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 import { capabilitySnapshots } from '../../../../main/agents/capability-snapshot';
 import {
 	registerAgentsHandlers,
@@ -30,7 +31,6 @@ import { captureException } from '../../../../main/utils/sentry';
 import { logger } from '../../../../main/utils/logger';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../../shared/types';
 
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 // Translation is registered but never invoked here.
 vi.mock('../../../../main/provider-translation-service', () => ({
 	ProviderTranslationService: class {},
@@ -50,12 +50,9 @@ vi.mock('../../../../shared/maestro-lib/launch/spawn-path', async (importOrigina
 }));
 
 // Mock electron's ipcMain
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-		removeHandler: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock agents module (capabilities exports)
 vi.mock('../../../../main/agents', async () => {
@@ -100,16 +97,6 @@ vi.mock('../../../../main/agents', async () => {
 	};
 });
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock execFileNoThrow
 vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
@@ -121,17 +108,7 @@ vi.mock('../../../../main/stores', () => ({
 }));
 
 // Mock fs
-vi.mock('fs', () => ({
-	existsSync: vi.fn(),
-	readdirSync: vi.fn(),
-	accessSync: vi.fn(),
-	constants: { F_OK: 0, R_OK: 4 },
-	promises: {
-		access: vi.fn(),
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-	},
-}));
+vi.mock('fs', async () => (await import('../../../helpers/mockFs')).createMockFsSync());
 
 // Mock ssh-command-builder for remote model discovery tests
 vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => ({
@@ -139,6 +116,12 @@ vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => 
 	...(await importOriginal<typeof import('../../../../main/utils/ssh-command-builder')>()),
 	buildSshCommand: vi.fn().mockResolvedValue({ command: 'ssh', args: ['mock'] }),
 	buildSshCommandWithStdin: vi.fn(),
+}));
+
+// Mock stripAnsiCodes (pass through by default)
+vi.mock('../../../../shared/stringUtils', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../shared/stringUtils')>()),
+	stripAnsiCodes: vi.fn((str: string) => str),
 }));
 
 import { execFileNoThrow } from '../../../../main/utils/execFile';
@@ -149,7 +132,8 @@ import * as fs from 'fs';
 import { getCodexSkillDirs, getCodexPromptDirs } from '../../../../main/agents/codex-config';
 
 describe('agents IPC handlers', () => {
-	let handlers: Map<string, (...args: never[]) => unknown>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 	let mockAgentDetector: {
 		detectAgents: ReturnType<typeof vi.fn>;
 		getAgent: ReturnType<typeof vi.fn>;
@@ -203,11 +187,7 @@ describe('agents IPC handlers', () => {
 			agentConfigsStore: mockAgentConfigsStore as any,
 		};
 
-		// Capture all registered handlers
-		handlers = new Map();
-		vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		// Register handlers
 		registerAgentsHandlers(deps);
@@ -218,6 +198,68 @@ describe('agents IPC handlers', () => {
 	afterEach(() => {
 		handlers.clear();
 	});
+
+	const invoke = (channel: string, ...args: unknown[]): Promise<any> =>
+		(handlers.get(channel) as unknown as (...a: unknown[]) => Promise<any>)({}, ...args);
+
+	const registerWith = (overrides: Partial<AgentsHandlerDependencies>) => {
+		handlers.clear();
+		registerAgentsHandlers({ ...deps, ...overrides });
+	};
+
+	const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+
+	const makeSshRemote = (overrides: Record<string, unknown> = {}) => ({
+		id: 'remote-1',
+		host: 'dev.example.com',
+		username: 'dev',
+		port: 22,
+		enabled: true,
+		...overrides,
+	});
+
+	const makeCapabilities = (overrides: Record<string, boolean> = {}) => ({
+		supportsResume: false,
+		supportsReadOnlyMode: false,
+		supportsJsonOutput: false,
+		supportsSessionId: false,
+		supportsImageInput: false,
+		supportsImageInputOnResume: false,
+		supportsSlashCommands: false,
+		supportsSessionStorage: false,
+		supportsCostTracking: false,
+		supportsUsageStats: false,
+		supportsBatchMode: false,
+		requiresPromptToStart: false,
+		supportsStreaming: false,
+		supportsResultMessages: false,
+		supportsModelSelection: false,
+		supportsStreamJsonInput: false,
+		supportsThinkingDisplay: false,
+		supportsContextMerge: false,
+		supportsContextExport: false,
+		supportsWizard: false,
+		supportsGroupChatModeration: false,
+		usesJsonLineOutput: false,
+		usesCombinedContextWindow: false,
+		supportsAppendSystemPrompt: false,
+		supportsProjectMemory: false,
+		...overrides,
+	});
+
+	const CLAUDE_AGENT = {
+		id: 'claude-code',
+		available: true,
+		path: '/usr/bin/claude',
+		command: 'claude',
+	};
+	const OPENCODE_AGENT = {
+		id: 'opencode',
+		available: true,
+		path: '/usr/bin/opencode',
+	};
+	const claudeInitStdout = (slash_commands: string[]) =>
+		JSON.stringify({ type: 'system', subtype: 'init', slash_commands }) + '\n';
 
 	describe('registration', () => {
 		it('should register all agents handlers', () => {
@@ -278,32 +320,39 @@ describe('agents IPC handlers', () => {
 	});
 
 	it('reports a missing translation host without mutating configuration', async () => {
-		const handler = handlers.get('agents:translateProvider')!;
 		expect(
-			await (handler as any)({}, { agentId: 'agent', destination: 'codex', action: 'apply' })
+			await invoke('agents:translateProvider', {
+				agentId: 'agent',
+				destination: 'codex',
+				action: 'apply',
+			})
 		).toEqual({ success: false, error: 'Provider translation host unavailable' });
 	});
+
 	describe('agents:getKnownAuthDirs', () => {
-		it('returns canonical local auth paths from agent and session env vars', async () => {
-			mockAgentConfigsStore.get.mockImplementation((key: string, fallback?: unknown) => {
-				if (key !== 'configs') return fallback;
-				return {
-					'claude-code': {
-						customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-agent' },
-					},
-					codex: {
-						customEnvVars: { CODEX_HOME: '/Users/me/.codex-agent' },
-					},
-				};
+		const runKnownAuthDirs = async (configs: Record<string, unknown>, sessions: unknown[]) => {
+			mockAgentConfigsStore.get.mockImplementation((key: string, fallback?: unknown) =>
+				key === 'configs' ? configs : fallback
+			);
+			registerWith({
+				sessionsStore: { get: vi.fn().mockReturnValue(sessions) } as unknown as NonNullable<
+					AgentsHandlerDependencies['sessionsStore']
+				>,
 			});
-			const sessionsStore = {
-				get: vi.fn().mockReturnValue([
+			return invoke('agents:getKnownAuthDirs');
+		};
+
+		it('returns canonical local auth paths from agent and session env vars', async () => {
+			const result = await runKnownAuthDirs(
+				{
+					'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-agent' } },
+					codex: { customEnvVars: { CODEX_HOME: '/Users/me/.codex-agent' } },
+				},
+				[
 					{
 						toolType: 'claude-code',
 						cwd: '/Users/me/project',
-						customEnvVars: {
-							CLAUDE_CONFIG_DIR: '/Users/me/work/../.claude-session',
-						},
+						customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/work/../.claude-session' },
 					},
 					{
 						toolType: 'codex',
@@ -322,20 +371,8 @@ describe('agents IPC handlers', () => {
 						sessionSshRemoteConfig: { enabled: true },
 						customEnvVars: { CODEX_HOME: '/remote/.codex' },
 					},
-				]),
-			};
-			// The handler accepts electron-store's full Store shape, but reads only get().
-			registerAgentsHandlers({
-				...deps,
-				sessionsStore: sessionsStore as unknown as NonNullable<
-					AgentsHandlerDependencies['sessionsStore']
-				>,
-			});
-
-			const handler = handlers.get('agents:getKnownAuthDirs');
-			expect(handler).toBeDefined();
-			const result = await handler?.({});
-
+				]
+			);
 			expect(result).toEqual({
 				claudeConfigDirs: [
 					path.resolve('/Users/me/.claude-agent'),
@@ -350,16 +387,12 @@ describe('agents IPC handlers', () => {
 		});
 
 		it('excludes sessions whose migrated SSH enabled value explicitly enables SSH', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': {
-					customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-agent' },
+			const result = await runKnownAuthDirs(
+				{
+					'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-agent' } },
+					codex: { customEnvVars: { CODEX_HOME: '/Users/me/.codex-agent' } },
 				},
-				codex: {
-					customEnvVars: { CODEX_HOME: '/Users/me/.codex-agent' },
-				},
-			});
-			const sessionsStore = {
-				get: vi.fn().mockReturnValue([
+				[
 					{
 						toolType: 'claude-code',
 						cwd: '/Users/me/project',
@@ -378,18 +411,8 @@ describe('agents IPC handlers', () => {
 						sessionSshRemoteConfig: { enabled: 1 },
 						customEnvVars: { CODEX_HOME: '/remote/.codex-migrated' },
 					},
-				]),
-			};
-			registerAgentsHandlers({
-				...deps,
-				sessionsStore: sessionsStore as unknown as NonNullable<
-					AgentsHandlerDependencies['sessionsStore']
-				>,
-			});
-
-			const handler = handlers.get('agents:getKnownAuthDirs');
-			const result = await handler?.({});
-
+				]
+			);
 			expect(result).toEqual({
 				claudeConfigDirs: [path.resolve('/Users/me/.claude-agent')],
 				codexHomes: [path.resolve('/Users/me/.codex-agent')],
@@ -398,31 +421,17 @@ describe('agents IPC handlers', () => {
 		});
 
 		it('includes session auth paths when a migrated SSH enabled value explicitly disables SSH', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': {
-					customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-agent' },
-				},
-			});
-			const sessionsStore = {
-				get: vi.fn().mockReturnValue([
+			const result = await runKnownAuthDirs(
+				{ 'claude-code': { customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-agent' } } },
+				[
 					{
 						toolType: 'claude-code',
 						cwd: '/Users/me/project',
 						sessionSshRemoteConfig: { enabled: 'false' },
 						customEnvVars: { CLAUDE_CONFIG_DIR: '/Users/me/.claude-migrated' },
 					},
-				]),
-			};
-			registerAgentsHandlers({
-				...deps,
-				sessionsStore: sessionsStore as unknown as NonNullable<
-					AgentsHandlerDependencies['sessionsStore']
-				>,
-			});
-
-			const handler = handlers.get('agents:getKnownAuthDirs');
-			const result = await handler?.({});
-
+				]
+			);
 			expect(result).toEqual({
 				claudeConfigDirs: [
 					path.resolve('/Users/me/.claude-agent'),
@@ -433,16 +442,10 @@ describe('agents IPC handlers', () => {
 			});
 		});
 
-		// Pins: Grok homes come from configured GROK_HOME values only,
-		// through the same walk as the comparators, never from the implicit ~/.grok.
-		// Keys are the provider-profile keys (resolveAgentAccountKey), so two agents
-		// on one home collapse to one suggestion.
 		it('collects configured Grok homes from provider settings and local Grok agents', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				grok: { customEnvVars: { GROK_HOME: '/Users/me/.grok-provider' } },
-			});
-			const sessionsStore = {
-				get: vi.fn().mockReturnValue([
+			const result = await runKnownAuthDirs(
+				{ grok: { customEnvVars: { GROK_HOME: '/Users/me/.grok-provider' } } },
+				[
 					{
 						toolType: 'grok',
 						cwd: '/Users/me/project',
@@ -464,60 +467,27 @@ describe('agents IPC handlers', () => {
 						cwd: '/Users/me/project',
 						customEnvVars: { GROK_HOME: '/Users/me/.grok-on-codex' },
 					},
-				]),
-			};
-			registerAgentsHandlers({
-				...deps,
-				sessionsStore: sessionsStore as unknown as NonNullable<
-					AgentsHandlerDependencies['sessionsStore']
-				>,
-			});
-
-			const result = await handlers.get('agents:getKnownAuthDirs')?.({});
-
+				]
+			);
 			expect(result).toEqual({
 				claudeConfigDirs: [],
 				codexHomes: [],
-				// The provider-profile account key (the configured value, trailing
-				// separators stripped), not path.resolve: on Windows that would
-				// prefix a drive the profile picker never sees.
 				grokHomes: ['/Users/me/.grok-agent', '/Users/me/.grok-provider'],
 			});
 		});
 
 		it('offers no Grok home when GROK_HOME is unset or blank', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				grok: { customEnvVars: { GROK_HOME: '   ' } },
-			});
-			const sessionsStore = {
-				get: vi.fn().mockReturnValue([
-					{ toolType: 'grok', cwd: '/Users/me/project', customEnvVars: {} },
-					{
-						toolType: 'grok',
-						cwd: '/Users/me/project',
-						customEnvVars: { GROK_HOME: '' },
-					},
-				]),
-			};
-			registerAgentsHandlers({
-				...deps,
-				sessionsStore: sessionsStore as unknown as NonNullable<
-					AgentsHandlerDependencies['sessionsStore']
-				>,
-			});
-
-			const result = (await handlers.get('agents:getKnownAuthDirs')?.({})) as {
-				grokHomes: string[];
-			};
-
-			// Not the implicit ~/.grok default, and not a blank value resolved to a path.
+			const result = await runKnownAuthDirs({ grok: { customEnvVars: { GROK_HOME: '   ' } } }, [
+				{ toolType: 'grok', cwd: '/Users/me/project', customEnvVars: {} },
+				{ toolType: 'grok', cwd: '/Users/me/project', customEnvVars: { GROK_HOME: '' } },
+			]);
 			expect(result.grokHomes).toEqual([]);
 		});
 	});
 
 	describe('agents:detect', () => {
 		it('should return array of detected agents', async () => {
-			const mockAgents = [
+			mockAgentDetector.detectAgents.mockResolvedValue([
 				{
 					id: 'claude-code',
 					name: 'Claude Code',
@@ -536,13 +506,8 @@ describe('agents IPC handlers', () => {
 					available: true,
 					path: '/usr/local/bin/opencode',
 				},
-			];
-
-			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
-
-			const handler = handlers.get('agents:detect');
-			const result = await handler!({} as any);
-
+			]);
+			const result = await invoke('agents:detect');
 			expect(mockAgentDetector.detectAgents).toHaveBeenCalled();
 			expect(result).toHaveLength(2);
 			expect(result[0].id).toBe('claude-code');
@@ -551,17 +516,10 @@ describe('agents IPC handlers', () => {
 
 		it('should return empty array when no agents found', async () => {
 			mockAgentDetector.detectAgents.mockResolvedValue([]);
-
-			const handler = handlers.get('agents:detect');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual([]);
+			expect(await invoke('agents:detect')).toEqual([]);
 		});
 
 		it('should strip every arg-builder function so the payload survives IPC', async () => {
-			// A definition carries arg builders (including ones added after this test was
-			// written). Leaving even one behind makes the whole response fail to structured
-			// clone, which strands the agent pickers on "Loading agents..." forever.
 			mockAgentDetector.detectAgents.mockResolvedValue([
 				{
 					id: 'claude-code',
@@ -573,16 +531,13 @@ describe('agents IPC handlers', () => {
 					configOptions: [{ id: 'model', argBuilder: (v: string) => ['--model', v] }],
 				},
 			]);
-
-			const handler = handlers.get('agents:detect');
-			const result = await handler!({} as any);
-
+			const result = await invoke('agents:detect');
 			expect(() => structuredClone(result)).not.toThrow();
 			expect(result[0].id).toBe('claude-code');
 		});
 
 		it('should include agent id and path for each detected agent', async () => {
-			const mockAgents = [
+			mockAgentDetector.detectAgents.mockResolvedValue([
 				{
 					id: 'claude-code',
 					name: 'Claude Code',
@@ -592,19 +547,14 @@ describe('agents IPC handlers', () => {
 					available: true,
 					path: '/opt/homebrew/bin/claude',
 				},
-			];
-
-			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
-
-			const handler = handlers.get('agents:detect');
-			const result = await handler!({} as any);
-
+			]);
+			const result = await invoke('agents:detect');
 			expect(result[0].id).toBe('claude-code');
 			expect(result[0].path).toBe('/opt/homebrew/bin/claude');
 		});
 
 		it('should strip function properties from agent config before returning', async () => {
-			const mockAgents = [
+			mockAgentDetector.detectAgents.mockResolvedValue([
 				{
 					id: 'claude-code',
 					name: 'Claude Code',
@@ -613,11 +563,10 @@ describe('agents IPC handlers', () => {
 					args: [],
 					available: true,
 					path: '/usr/local/bin/claude',
-					// Function properties that should be stripped
 					resumeArgs: (sessionId: string) => ['--resume', sessionId],
 					modelArgs: (modelId: string) => ['--model', modelId],
 					workingDirArgs: (dir: string) => ['-C', dir],
-					imageArgs: (path: string) => ['-i', path],
+					imageArgs: (p: string) => ['-i', p],
 					promptArgs: (prompt: string) => ['-p', prompt],
 					configOptions: [
 						{
@@ -630,185 +579,110 @@ describe('agents IPC handlers', () => {
 						},
 					],
 				},
-			];
-
-			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
-
-			const handler = handlers.get('agents:detect');
-			const result = await handler!({} as any);
-
-			// Verify function properties are stripped
-			expect(result[0].resumeArgs).toBeUndefined();
-			expect(result[0].modelArgs).toBeUndefined();
-			expect(result[0].workingDirArgs).toBeUndefined();
-			expect(result[0].imageArgs).toBeUndefined();
-			expect(result[0].promptArgs).toBeUndefined();
-			// configOptions should still exist but without argBuilder
+			]);
+			const result = await invoke('agents:detect');
+			for (const fnKey of [
+				'resumeArgs',
+				'modelArgs',
+				'workingDirArgs',
+				'imageArgs',
+				'promptArgs',
+			]) {
+				expect(result[0][fnKey]).toBeUndefined();
+			}
 			expect(result[0].configOptions[0].argBuilder).toBeUndefined();
 			expect(result[0].configOptions[0].key).toBe('test');
 		});
 
 		describe('SSH remote detection (issue #878)', () => {
-			let mockSettingsStore: {
-				get: ReturnType<typeof vi.fn>;
-				set: ReturnType<typeof vi.fn>;
-			};
-
 			beforeEach(() => {
-				mockSettingsStore = {
-					get: vi.fn().mockReturnValue([]),
-					set: vi.fn(),
-				};
-
 				vi.mocked(getSshRemoteById).mockImplementation((id) =>
-					id === 'remote-1'
-						? ({
-								id: 'remote-1',
-								host: 'dev.example.com',
-								username: 'dev',
-								port: 22,
-								enabled: true,
-							} as any)
-						: undefined
+					id === 'remote-1' ? (makeSshRemote() as any) : undefined
 				);
-
-				handlers.clear();
-				registerAgentsHandlers({
-					...deps,
-					settingsStore: mockSettingsStore as any,
+				registerWith({
+					settingsStore: { get: vi.fn().mockReturnValue([]), set: vi.fn() } as any,
 				});
-
 				vi.mocked(buildSshCommand).mockResolvedValue({
 					command: 'ssh',
 					args: ['-o', 'BatchMode=yes', 'dev@dev.example.com', 'mock'],
 				});
 			});
 
-			it("uses POSIX 'command -v' (not 'which') to probe each agent binary", async () => {
+			it("uses POSIX 'command -v' (not 'which') in a single batched sh probe for all agents", async () => {
+				const batchedStdout = agentCapabilities.AGENT_DEFINITIONS.map(
+					(a) => `${a.id}\t/home/dev/.local/bin/${a.binaryName}`
+				).join('\n');
 				vi.mocked(execFileNoThrow).mockResolvedValue({
 					exitCode: 0,
-					stdout: '/home/dev/.local/bin/claude\n',
+					stdout: `${batchedStdout}\n`,
 					stderr: '',
 				});
-
-				const handler = handlers.get('agents:detect');
-				await handler!({} as any, 'remote-1');
-
-				// The remote detection piggybacks one extra maestro-p launch test
-				// (`maestro-p --version`) on top of the per-agent binary probes, and,
-				// when Grok is found, one read of its account catalog (`sh -c cat ...`)
-				// for the context gauge, so the total is AGENT_DEFINITIONS.length + 2.
+				await invoke('agents:detect', 'remote-1');
 				const calls = vi.mocked(buildSshCommand).mock.calls;
 				const hasGrok = agentCapabilities.AGENT_DEFINITIONS.some((a) => a.id === 'grok');
-				expect(calls.length).toBe(
-					agentCapabilities.AGENT_DEFINITIONS.length + 1 + (hasGrok ? 1 : 0)
-				);
-				expect(calls.filter(([, o]) => o.command === 'sh')).toHaveLength(hasGrok ? 1 : 0);
-
-				// The maestro-p availability check is a LAUNCH test, not a path check:
-				// it runs `maestro-p --version` (which loads node + node-pty) rather
-				// than `command -v maestro-p`, so a host with no node fails it. The
-				// trailing `--capabilities` asks whether it can relay a steer.
+				// 1 batched agent probe + 1 maestro-p probe + (1 grok context probe if grok is present)
+				expect(calls.length).toBe(1 + 1 + (hasGrok ? 1 : 0));
 				const maestroPProbe = calls.find(([, o]) => o.command === 'maestro-p');
 				expect(maestroPProbe).toBeDefined();
 				expect(maestroPProbe![1].args).toEqual(['--version', '--capabilities']);
-
-				// Every other (per-agent) probe should invoke 'command -v <binary>',
-				// never 'which'. Asserting one such call per AGENT_DEFINITION catches
-				// regressions that silently skip agents instead of just dropping to zero.
-				const agentProbes = calls.filter(
-					([, o]) => o.command !== 'maestro-p' && o.command !== 'sh'
-				);
-				expect(agentProbes.length).toBe(agentCapabilities.AGENT_DEFINITIONS.length);
-				for (const [, options] of agentProbes) {
-					expect(options.command).toBe('command');
-					expect(options.args[0]).toBe('-v');
+				const agentProbe = calls[0][1];
+				expect(agentProbe.command).toBe('sh');
+				expect(agentProbe.args[0]).toBe('-c');
+				const probeScript = agentProbe.args[1];
+				expect(probeScript).not.toContain('which ');
+				for (const agentDef of agentCapabilities.AGENT_DEFINITIONS) {
+					expect(probeScript).toContain(`command -v ${agentDef.binaryName}`);
 				}
 			});
 
-			it('marks the agent available and records the resolved remote path', async () => {
-				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 0,
-					stdout: '/home/dev/.claude/local/claude\n',
-					stderr: '',
-				});
-
-				const handler = handlers.get('agents:detect');
-				const result = await handler!({} as any, 'remote-1');
-
+			it.each([
+				[
+					'available with resolved path',
+					0,
+					'claude-code\t/home/dev/.claude/local/claude\n',
+					true,
+					'/home/dev/.claude/local/claude',
+				],
+				['unavailable when command -v exits non-zero', 0, 'claude-code\t\n', false, undefined],
+			])('marks the agent %s', async (_label, exitCode, stdout, available, expectedPath) => {
+				vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode, stdout, stderr: '' });
+				const result = await invoke('agents:detect', 'remote-1');
 				const claude = result.find((a: any) => a.id === 'claude-code');
-				expect(claude.available).toBe(true);
-				expect(claude.path).toBe('/home/dev/.claude/local/claude');
-			});
-
-			it('marks the agent unavailable when command -v exits non-zero', async () => {
-				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 1,
-					stdout: '',
-					stderr: '',
-				});
-
-				const handler = handlers.get('agents:detect');
-				const result = await handler!({} as any, 'remote-1');
-
-				const claude = result.find((a: any) => a.id === 'claude-code');
-				expect(claude.available).toBe(false);
-				expect(claude.path).toBeUndefined();
+				expect(claude.available).toBe(available);
+				expect(claude.path).toBe(expectedPath);
 			});
 		});
 	});
 
 	describe('agents:get', () => {
 		it('should return specific agent config by id', async () => {
-			const mockAgent = {
-				id: 'claude-code',
+			mockAgentDetector.getAgent.mockResolvedValue({
+				...CLAUDE_AGENT,
 				name: 'Claude Code',
 				binaryName: 'claude',
-				command: 'claude',
 				args: ['--print'],
-				available: true,
 				path: '/usr/local/bin/claude',
 				version: '1.0.0',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const handler = handlers.get('agents:get');
-			const result = await handler!({} as any, 'claude-code');
-
+			});
+			const result = await invoke('agents:get', 'claude-code');
 			expect(mockAgentDetector.getAgent).toHaveBeenCalledWith('claude-code');
-			expect(result.id).toBe('claude-code');
-			expect(result.name).toBe('Claude Code');
-			expect(result.path).toBe('/usr/local/bin/claude');
+			expect(result).toMatchObject({
+				id: 'claude-code',
+				name: 'Claude Code',
+				path: '/usr/local/bin/claude',
+			});
 		});
 
 		it('should return null for unknown agent id', async () => {
 			mockAgentDetector.getAgent.mockResolvedValue(null);
-
-			const handler = handlers.get('agents:get');
-			const result = await handler!({} as any, 'unknown-agent');
-
+			expect(await invoke('agents:get', 'unknown-agent')).toBeNull();
 			expect(mockAgentDetector.getAgent).toHaveBeenCalledWith('unknown-agent');
-			expect(result).toBeNull();
 		});
 
 		describe('on an SSH remote', () => {
 			beforeEach(() => {
-				handlers.clear();
-				registerAgentsHandlers({
-					...deps,
-					settingsStore: {
-						get: vi.fn().mockReturnValue([
-							{
-								id: 'remote-1',
-								host: 'dev.example.com',
-								username: 'dev',
-								port: 22,
-								enabled: true,
-							},
-						]),
-						set: vi.fn(),
-					} as any,
+				registerWith({
+					settingsStore: { get: vi.fn().mockReturnValue([makeSshRemote()]), set: vi.fn() } as any,
 				});
 				vi.mocked(buildSshCommand).mockImplementation(async (_remote, options) => ({
 					command: 'ssh',
@@ -829,8 +703,7 @@ describe('agents IPC handlers', () => {
 					exitCode: 0,
 					stdout: '/home/dev/.nvm/bin/codex\n/home/dev/.local/bin/codex\n',
 				});
-				const result = await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
-
+				const result = await invoke('agents:get', 'codex', 'remote-1');
 				expect(result.path).toBe('/home/dev/.local/bin/codex');
 				expect(result.allPaths).toEqual(['/home/dev/.local/bin/codex', '/home/dev/.nvm/bin/codex']);
 				expect(buildSshCommand).toHaveBeenCalledWith(expect.objectContaining({ id: 'remote-1' }), {
@@ -850,9 +723,8 @@ describe('agents IPC handlers', () => {
 					}
 					return { exitCode: 0, stdout: '/home/dev/.order/bin/codex\n', stderr: '' };
 				});
-				const pending = handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
+				const pending = invoke('agents:get', 'codex', 'remote-1');
 				await started;
-				// A second request that answers first must not be overwritten by this one.
 				expect(capabilitySnapshots.get('codex', 'remote-1')?.path).toBe(
 					'/home/dev/.order/bin/codex'
 				);
@@ -862,8 +734,7 @@ describe('agents IPC handlers', () => {
 
 			it('bounds the installation list with a timeout that ends ssh itself', async () => {
 				remoteAnswers('/home/dev/.local/bin/codex\n', { exitCode: 0, stdout: '' });
-				await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
-
+				await invoke('agents:get', 'codex', 'remote-1');
 				expect(execFileNoThrow).toHaveBeenCalledWith(
 					'ssh',
 					['type', '-a', '-p', 'codex'],
@@ -877,28 +748,22 @@ describe('agents IPC handlers', () => {
 					exitCode: 0,
 					stdout: '/home/dev/.local/bin/codex\n',
 				});
-				const single = await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
-				expect(single.allPaths).toBeUndefined();
+				expect((await invoke('agents:get', 'codex', 'remote-1')).allPaths).toBeUndefined();
 
 				remoteAnswers('/home/dev/.local/bin/codex\n', { exitCode: 1, stdout: '' });
-				const failed = await handlers.get('agents:get')!({} as any, 'codex', 'remote-1');
+				const failed = await invoke('agents:get', 'codex', 'remote-1');
 				expect(failed.available).toBe(true);
 				expect(failed.allPaths).toBeUndefined();
 			});
 		});
 
 		it('should strip function properties from returned agent', async () => {
-			const mockAgent = {
+			mockAgentDetector.getAgent.mockResolvedValue({
 				id: 'claude-code',
 				name: 'Claude Code',
 				resumeArgs: (id: string) => ['--resume', id],
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const handler = handlers.get('agents:get');
-			const result = await handler!({} as any, 'claude-code');
-
+			});
+			const result = await invoke('agents:get', 'claude-code');
 			expect(result.resumeArgs).toBeUndefined();
 			expect(result.id).toBe('claude-code');
 		});
@@ -906,7 +771,7 @@ describe('agents IPC handlers', () => {
 
 	describe('agents:getCapabilities', () => {
 		it('should return capabilities for known agent', async () => {
-			const mockCapabilities = {
+			const mockCapabilities = makeCapabilities({
 				supportsResume: true,
 				supportsReadOnlyMode: true,
 				supportsJsonOutput: true,
@@ -918,153 +783,74 @@ describe('agents IPC handlers', () => {
 				supportsCostTracking: true,
 				supportsUsageStats: true,
 				supportsBatchMode: true,
-				requiresPromptToStart: false,
 				supportsStreaming: true,
 				supportsResultMessages: true,
-				supportsModelSelection: false,
 				supportsStreamJsonInput: true,
-				supportsThinkingDisplay: false,
-				supportsContextMerge: false,
-				supportsContextExport: false,
-				supportsWizard: false,
-				supportsGroupChatModeration: false,
-				usesJsonLineOutput: false,
-				usesCombinedContextWindow: false,
-				supportsAppendSystemPrompt: false,
-				supportsProjectMemory: false,
-			};
-
+			});
 			vi.mocked(agentCapabilities.getAgentCapabilities).mockReturnValue(mockCapabilities);
-
-			const handler = handlers.get('agents:getCapabilities');
-			const result = await handler!({} as any, 'claude-code');
-
+			const result = await invoke('agents:getCapabilities', 'claude-code');
 			expect(agentCapabilities.getAgentCapabilities).toHaveBeenCalledWith('claude-code');
 			expect(result).toEqual(mockCapabilities);
 		});
 
 		it('should return default capabilities for unknown agent', async () => {
-			const defaultCaps = {
-				supportsResume: false,
-				supportsReadOnlyMode: false,
-				supportsJsonOutput: false,
-				supportsSessionId: false,
-				supportsImageInput: false,
-				supportsImageInputOnResume: false,
-				supportsSlashCommands: false,
-				supportsSessionStorage: false,
-				supportsCostTracking: false,
-				supportsUsageStats: false,
-				supportsBatchMode: false,
-				requiresPromptToStart: false,
-				supportsStreaming: false,
-				supportsResultMessages: false,
-				supportsModelSelection: false,
-				supportsStreamJsonInput: false,
-				supportsThinkingDisplay: false,
-				supportsContextMerge: false,
-				supportsContextExport: false,
-				supportsWizard: false,
-				supportsGroupChatModeration: false,
-				usesJsonLineOutput: false,
-				usesCombinedContextWindow: false,
-				supportsAppendSystemPrompt: false,
-				supportsProjectMemory: false,
-			};
-
-			vi.mocked(agentCapabilities.getAgentCapabilities).mockReturnValue(defaultCaps);
-
-			const handler = handlers.get('agents:getCapabilities');
-			const result = await handler!({} as any, 'unknown-agent');
-
+			vi.mocked(agentCapabilities.getAgentCapabilities).mockReturnValue(makeCapabilities());
+			const result = await invoke('agents:getCapabilities', 'unknown-agent');
 			expect(result.supportsResume).toBe(false);
 			expect(result.supportsJsonOutput).toBe(false);
 		});
 
 		it('should include all expected capability fields', async () => {
-			const mockCapabilities = {
-				supportsResume: true,
-				supportsReadOnlyMode: true,
-				supportsJsonOutput: true,
-				supportsSessionId: true,
-				supportsImageInput: true,
-				supportsImageInputOnResume: false,
-				supportsSlashCommands: true,
-				supportsSessionStorage: true,
-				supportsCostTracking: true,
-				supportsUsageStats: true,
-				supportsBatchMode: true,
-				requiresPromptToStart: false,
-				supportsStreaming: true,
-				supportsResultMessages: true,
-				supportsModelSelection: true,
-				supportsStreamJsonInput: true,
-				supportsThinkingDisplay: false,
-				supportsContextMerge: false,
-				supportsContextExport: false,
-				supportsWizard: false,
-				supportsGroupChatModeration: false,
-				usesJsonLineOutput: false,
-				usesCombinedContextWindow: false,
-				supportsAppendSystemPrompt: false,
-				supportsProjectMemory: false,
-			};
-
-			vi.mocked(agentCapabilities.getAgentCapabilities).mockReturnValue(mockCapabilities);
-
-			const handler = handlers.get('agents:getCapabilities');
-			const result = await handler!({} as any, 'opencode');
-
-			expect(result).toHaveProperty('supportsResume');
-			expect(result).toHaveProperty('supportsReadOnlyMode');
-			expect(result).toHaveProperty('supportsJsonOutput');
-			expect(result).toHaveProperty('supportsSessionId');
-			expect(result).toHaveProperty('supportsImageInput');
-			expect(result).toHaveProperty('supportsImageInputOnResume');
-			expect(result).toHaveProperty('supportsSlashCommands');
-			expect(result).toHaveProperty('supportsSessionStorage');
-			expect(result).toHaveProperty('supportsCostTracking');
-			expect(result).toHaveProperty('supportsUsageStats');
-			expect(result).toHaveProperty('supportsBatchMode');
-			expect(result).toHaveProperty('requiresPromptToStart');
-			expect(result).toHaveProperty('supportsStreaming');
-			expect(result).toHaveProperty('supportsResultMessages');
-			expect(result).toHaveProperty('supportsModelSelection');
-			expect(result).toHaveProperty('supportsStreamJsonInput');
+			vi.mocked(agentCapabilities.getAgentCapabilities).mockReturnValue(
+				makeCapabilities({ supportsResume: true, supportsModelSelection: true })
+			);
+			const result = await invoke('agents:getCapabilities', 'opencode');
+			for (const field of [
+				'supportsResume',
+				'supportsReadOnlyMode',
+				'supportsJsonOutput',
+				'supportsSessionId',
+				'supportsImageInput',
+				'supportsImageInputOnResume',
+				'supportsSlashCommands',
+				'supportsSessionStorage',
+				'supportsCostTracking',
+				'supportsUsageStats',
+				'supportsBatchMode',
+				'requiresPromptToStart',
+				'supportsStreaming',
+				'supportsResultMessages',
+				'supportsModelSelection',
+				'supportsStreamJsonInput',
+			]) {
+				expect(result).toHaveProperty(field);
+			}
 		});
 	});
 
 	describe('agents:getAllCapabilities', () => {
-		it('should return an entry for every known agent definition', async () => {
-			// Delegate to the REAL capability table so the assertions below are
-			// about shipped values, not values this test invented.
+		beforeEach(async () => {
 			const real = await import('../../../../main/agents/capabilities');
 			vi.mocked(agentCapabilities.getAgentCapabilities).mockImplementation(
 				real.getAgentCapabilities
 			);
+		});
 
-			const handler = handlers.get('agents:getAllCapabilities');
-			const result = (await handler!({} as any)) as Record<string, { supportsBatchMode: boolean }>;
-
+		it('should return an entry for every known agent definition', async () => {
+			const result = (await invoke('agents:getAllCapabilities')) as Record<
+				string,
+				{ supportsBatchMode: boolean }
+			>;
 			const expectedIds = agentCapabilities.AGENT_DEFINITIONS.map((def) => def.id);
 			expect(Object.keys(result).sort()).toEqual([...expectedIds].sort());
-			for (const id of expectedIds) {
-				expect(result[id]).toBeDefined();
-			}
+			for (const id of expectedIds) expect(result[id]).toBeDefined();
 		});
 
 		it('should report the two poles of the dispatch capability bug', async () => {
-			// opencode IS batch-capable and terminal is NOT. A background CLI
-			// dispatch to opencode used to be dropped purely because nothing had
-			// ever primed the renderer cache for it (finding V1).
-			const real = await import('../../../../main/agents/capabilities');
-			vi.mocked(agentCapabilities.getAgentCapabilities).mockImplementation(
-				real.getAgentCapabilities
-			);
-
-			const handler = handlers.get('agents:getAllCapabilities');
-			const result = (await handler!({} as any)) as Record<string, { supportsBatchMode: boolean }>;
-
+			const result = (await invoke('agents:getAllCapabilities')) as Record<
+				string,
+				{ supportsBatchMode: boolean }
+			>;
 			expect(result['opencode'].supportsBatchMode).toBe(true);
 			expect(result['terminal'].supportsBatchMode).toBe(false);
 		});
@@ -1072,15 +858,10 @@ describe('agents IPC handlers', () => {
 
 	describe('agents:refresh', () => {
 		it('should clear cache and return updated agent list', async () => {
-			const mockAgents = [
+			mockAgentDetector.detectAgents.mockResolvedValue([
 				{ id: 'claude-code', name: 'Claude Code', available: true, path: '/bin/claude' },
-			];
-
-			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
-
-			const handler = handlers.get('agents:refresh');
-			const result = await handler!({} as any);
-
+			]);
+			const result = await invoke('agents:refresh');
 			expect(mockAgentDetector.clearCache).toHaveBeenCalled();
 			expect(mockAgentDetector.detectAgents).toHaveBeenCalled();
 			expect(result.agents).toHaveLength(1);
@@ -1088,29 +869,25 @@ describe('agents IPC handlers', () => {
 		});
 
 		it('should return detailed debug info when specific agent requested', async () => {
-			const mockAgents = [
+			mockAgentDetector.detectAgents.mockResolvedValue([
 				{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
-			];
-
-			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
+			]);
 			vi.mocked(execFileNoThrow).mockResolvedValue({
 				stdout: '',
 				stderr: 'claude: not found',
 				exitCode: 1,
 			});
-
-			const handler = handlers.get('agents:refresh');
-			const result = await handler!({} as any, 'claude-code');
-
+			const result = await invoke('agents:refresh', 'claude-code');
 			expect(mockAgentDetector.clearCache).toHaveBeenCalled();
-			expect(result.debugInfo).not.toBeNull();
-			expect(result.debugInfo.agentId).toBe('claude-code');
-			expect(result.debugInfo.available).toBe(false);
-			expect(result.debugInfo.error).toContain('failed');
+			expect(result.debugInfo).toMatchObject({
+				agentId: 'claude-code',
+				available: false,
+				error: expect.stringContaining('failed'),
+			});
 		});
 
 		it('should return debug info without error for available agent', async () => {
-			const mockAgents = [
+			mockAgentDetector.detectAgents.mockResolvedValue([
 				{
 					id: 'claude-code',
 					name: 'Claude Code',
@@ -1118,35 +895,21 @@ describe('agents IPC handlers', () => {
 					path: '/bin/claude',
 					binaryName: 'claude',
 				},
-			];
-
-			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
-
-			const handler = handlers.get('agents:refresh');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result.debugInfo).not.toBeNull();
-			expect(result.debugInfo.agentId).toBe('claude-code');
-			expect(result.debugInfo.available).toBe(true);
-			expect(result.debugInfo.path).toBe('/bin/claude');
-			expect(result.debugInfo.error).toBeNull();
+			]);
+			const result = await invoke('agents:refresh', 'claude-code');
+			expect(result.debugInfo).toMatchObject({
+				agentId: 'claude-code',
+				available: true,
+				path: '/bin/claude',
+				error: null,
+			});
 		});
 
-		// Parity (docs/parity/agent-ux-parity.md): the New Agent modal's per-agent refresh
-		// re-detects where the agent will run. A local agent asks this machine; an SSH agent and
-		// a hosted agent (which keeps its SSH remote) ask the remote, never this machine.
 		describe('re-detects where the agent runs (local, SSH, hosted)', () => {
 			beforeEach(() => {
-				const settingsStore = {
-					get: vi
-						.fn()
-						.mockReturnValue([
-							{ id: 'remote-1', host: 'dev.example.com', username: 'dev', port: 22, enabled: true },
-						]),
-					set: vi.fn(),
-				};
-				handlers.clear();
-				registerAgentsHandlers({ ...deps, settingsStore: settingsStore as any });
+				registerWith({
+					settingsStore: { get: vi.fn().mockReturnValue([makeSshRemote()]), set: vi.fn() } as any,
+				});
 				vi.mocked(buildSshCommand).mockClear();
 				vi.mocked(buildSshCommand).mockResolvedValue({ command: 'ssh', args: ['mock'] });
 				mockAgentDetector.detectAgents.mockResolvedValue([
@@ -1155,7 +918,6 @@ describe('agents IPC handlers', () => {
 			});
 
 			const refreshIn = async (mode: AgentMode) => {
-				// Every remote probe finds nothing; the debug-facts script answers with the host facts.
 				vi.mocked(execFileNoThrow).mockImplementation(async (_cmd, args) => {
 					const text = (args ?? []).join(' ');
 					if (text.includes('uname -s')) {
@@ -1167,8 +929,7 @@ describe('agents IPC handlers', () => {
 					command: 'ssh',
 					args: ['dev@dev.example.com', options.command, ...(options.args ?? [])],
 				}));
-				const handler = handlers.get('agents:refresh');
-				return handler!({} as any, 'claude-code', mode === 'local' ? undefined : 'remote-1');
+				return invoke('agents:refresh', 'claude-code', mode === 'local' ? undefined : 'remote-1');
 			};
 
 			it.each(AGENT_MODES)('%s: returns the same debug fields', async (mode) => {
@@ -1189,9 +950,14 @@ describe('agents IPC handlers', () => {
 					expect(mockAgentDetector.detectAgents).not.toHaveBeenCalled();
 					expect(mockAgentDetector.clearCache).not.toHaveBeenCalled();
 					const probes = vi.mocked(buildSshCommand).mock.calls.map(([, o]) => o);
-					expect(probes).toContainEqual(
-						expect.objectContaining({ command: 'command', args: ['-v', 'claude'] })
-					);
+					expect(
+						probes.some(
+							(o) =>
+								o.command === 'sh' &&
+								o.args?.[0] === '-c' &&
+								String(o.args?.[1] ?? '').includes('command -v claude')
+						)
+					).toBe(true);
 					expect(result.debugInfo).toMatchObject({
 						binaryName: 'claude',
 						platform: 'linux',
@@ -1200,20 +966,17 @@ describe('agents IPC handlers', () => {
 						whichCommand: REMOTE_WHICH_COMMAND,
 					});
 					expect(result.debugInfo.error).toContain('command -v claude');
-					// The facts probe's ssh child has the same bound as the wait for it.
 					const factsCall = vi
 						.mocked(execFileNoThrow)
 						.mock.calls.find(([, args]) => (args ?? []).join(' ').includes('uname -s'));
 					expect(factsCall?.[3]).toMatchObject({ timeout: expect.any(Number) });
-					// The agents come back tagged with the remote they were detected on.
 					expect(result.agents.find((a: any) => a.id === 'claude-code')).toBeDefined();
 				}
 			);
 
 			it('an unknown remote returns every agent unavailable with the reason, never this machine', async () => {
 				mockAgentDetector.detectAgents.mockClear();
-				const handler = handlers.get('agents:refresh');
-				const result = await handler!({} as any, 'claude-code', 'gone-remote');
+				const result = await invoke('agents:refresh', 'claude-code', 'gone-remote');
 				expect(mockAgentDetector.detectAgents).not.toHaveBeenCalled();
 				expect(result.agents.every((a: any) => a.available === false)).toBe(true);
 				expect(result.debugInfo.error).toBe('SSH remote configuration not found: gone-remote');
@@ -1223,115 +986,89 @@ describe('agents IPC handlers', () => {
 	});
 
 	describe('agents:getConfig', () => {
-		it('should return configuration for agent', async () => {
-			const mockConfigs = {
-				'claude-code': { customPath: '/custom/path', model: 'gpt-4' },
-			};
-
-			mockAgentConfigsStore.get.mockReturnValue(mockConfigs);
-
-			const handler = handlers.get('agents:getConfig');
-			const result = await handler!({} as any, 'claude-code');
-
+		it.each([
+			[
+				'return configuration for agent',
+				{ 'claude-code': { customPath: '/custom/path', model: 'gpt-4' } },
+				'claude-code',
+				{ customPath: '/custom/path', model: 'gpt-4' },
+			],
+			['return empty object for agent without config', {}, 'unknown-agent', {}],
+		])('should %s', async (_label, stored, agentId, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getConfig', agentId)).toEqual(expected);
 			expect(mockAgentConfigsStore.get).toHaveBeenCalledWith('configs', {});
-			expect(result).toEqual({ customPath: '/custom/path', model: 'gpt-4' });
-		});
-
-		it('should return empty object for agent without config', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getConfig');
-			const result = await handler!({} as any, 'unknown-agent');
-
-			expect(result).toEqual({});
 		});
 	});
 
 	describe('agents:setConfig', () => {
-		it('should set configuration for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:setConfig');
-			const result = await handler!({} as any, 'claude-code', { model: 'gpt-4', theme: 'dark' });
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { model: 'gpt-4', theme: 'dark' },
-			});
-			expect(result).toBe(true);
-		});
-
-		it('should merge with existing configs for other agents', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				opencode: { model: 'ollama/qwen3' },
-			});
-
-			const handler = handlers.get('agents:setConfig');
-			await handler!({} as any, 'claude-code', { customPath: '/custom' });
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				opencode: { model: 'ollama/qwen3' },
-				'claude-code': { customPath: '/custom' },
-			});
+		it.each([
+			[
+				'set configuration for agent',
+				{},
+				'claude-code',
+				{ model: 'gpt-4', theme: 'dark' },
+				{ 'claude-code': { model: 'gpt-4', theme: 'dark' } },
+			],
+			[
+				'merge with existing configs for other agents',
+				{ opencode: { model: 'ollama/qwen3' } },
+				'claude-code',
+				{ customPath: '/custom' },
+				{ opencode: { model: 'ollama/qwen3' }, 'claude-code': { customPath: '/custom' } },
+			],
+		])('should %s', async (_label, initial, agentId, next, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(initial);
+			expect(await invoke('agents:setConfig', agentId, next)).toBe(true);
+			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', expected);
 		});
 	});
 
 	describe('agents:getConfigValue', () => {
-		it('should return specific config value for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customPath: '/custom/path', model: 'gpt-4' },
-			});
-
-			const handler = handlers.get('agents:getConfigValue');
-			const result = await handler!({} as any, 'claude-code', 'customPath');
-
-			expect(result).toBe('/custom/path');
-		});
-
-		it('should return undefined for non-existent config key', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customPath: '/custom/path' },
-			});
-
-			const handler = handlers.get('agents:getConfigValue');
-			const result = await handler!({} as any, 'claude-code', 'nonExistent');
-
-			expect(result).toBeUndefined();
-		});
-
-		it('should return undefined for agent without config', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getConfigValue');
-			const result = await handler!({} as any, 'unknown-agent', 'model');
-
-			expect(result).toBeUndefined();
+		it.each([
+			[
+				'return specific config value for agent',
+				{ 'claude-code': { customPath: '/custom/path', model: 'gpt-4' } },
+				'claude-code',
+				'customPath',
+				'/custom/path',
+			],
+			[
+				'return undefined for non-existent config key',
+				{ 'claude-code': { customPath: '/custom/path' } },
+				'claude-code',
+				'nonExistent',
+				undefined,
+			],
+			['return undefined for agent without config', {}, 'unknown-agent', 'model', undefined],
+		])('should %s', async (_label, stored, agentId, key, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getConfigValue', agentId, key)).toBe(expected);
 		});
 	});
 
 	describe('agents:setConfigValue', () => {
-		it('should set specific config value for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { existing: 'value' },
-			});
-
-			const handler = handlers.get('agents:setConfigValue');
-			const result = await handler!({} as any, 'claude-code', 'newKey', 'newValue');
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { existing: 'value', newKey: 'newValue' },
-			});
-			expect(result).toBe(true);
-		});
-
-		it('should create agent config if it does not exist', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:setConfigValue');
-			await handler!({} as any, 'new-agent', 'key', 'value');
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'new-agent': { key: 'value' },
-			});
+		it.each([
+			[
+				'set specific config value for agent',
+				{ 'claude-code': { existing: 'value' } },
+				'claude-code',
+				'newKey',
+				'newValue',
+				{ 'claude-code': { existing: 'value', newKey: 'newValue' } },
+			],
+			[
+				'create agent config if it does not exist',
+				{},
+				'new-agent',
+				'key',
+				'value',
+				{ 'new-agent': { key: 'value' } },
+			],
+		])('should %s', async (_label, initial, agentId, key, value, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(initial);
+			expect(await invoke('agents:setConfigValue', agentId, key, value)).toBe(true);
+			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', expected);
 		});
 	});
 
@@ -1355,9 +1092,6 @@ describe('agents IPC handlers', () => {
 			EDITOR: '[redacted, 3 chars]',
 		};
 		const everyValue = [...Object.values(customEnvVars), ...Object.values(customEnvVarsDisabled)];
-
-		const invoke = (channel: string, ...args: unknown[]) =>
-			(handlers.get(channel) as unknown as (...a: unknown[]) => Promise<unknown>)({}, ...args);
 
 		const everythingLogged = () =>
 			JSON.stringify([
@@ -1568,284 +1302,199 @@ describe('agents IPC handlers', () => {
 	});
 
 	describe('agents:setCustomPath', () => {
-		it('should set custom path for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:setCustomPath');
-			const result = await handler!({} as any, 'claude-code', '/custom/bin/claude');
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { customPath: '/custom/bin/claude' },
-			});
-			expect(mockAgentDetector.setCustomPaths).toHaveBeenCalledWith({
-				'claude-code': '/custom/bin/claude',
-			});
-			expect(result).toBe(true);
-		});
-
-		it('should clear custom path when null is passed', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customPath: '/old/path', otherConfig: 'value' },
-			});
-
-			const handler = handlers.get('agents:setCustomPath');
-			const result = await handler!({} as any, 'claude-code', null);
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { otherConfig: 'value' },
-			});
-			expect(mockAgentDetector.setCustomPaths).toHaveBeenCalledWith({});
-			expect(result).toBe(true);
-		});
-
-		it('should update agent detector with all custom paths', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				opencode: { customPath: '/custom/opencode' },
-			});
-
-			const handler = handlers.get('agents:setCustomPath');
-			await handler!({} as any, 'claude-code', '/custom/claude');
-
-			expect(mockAgentDetector.setCustomPaths).toHaveBeenCalledWith({
-				opencode: '/custom/opencode',
-				'claude-code': '/custom/claude',
-			});
-		});
+		it.each([
+			[
+				'set custom path for agent',
+				{},
+				'claude-code',
+				'/custom/bin/claude',
+				{ 'claude-code': { customPath: '/custom/bin/claude' } },
+				{ 'claude-code': '/custom/bin/claude' },
+			],
+			[
+				'clear custom path when null is passed',
+				{ 'claude-code': { customPath: '/old/path', otherConfig: 'value' } },
+				'claude-code',
+				null,
+				{ 'claude-code': { otherConfig: 'value' } },
+				{},
+			],
+			[
+				'update agent detector with all custom paths',
+				{ opencode: { customPath: '/custom/opencode' } },
+				'claude-code',
+				'/custom/claude',
+				{
+					opencode: { customPath: '/custom/opencode' },
+					'claude-code': { customPath: '/custom/claude' },
+				},
+				{ opencode: '/custom/opencode', 'claude-code': '/custom/claude' },
+			],
+		])(
+			'should %s',
+			async (_label, initial, agentId, customPath, expectedConfigs, expectedPaths) => {
+				mockAgentConfigsStore.get.mockReturnValue(initial);
+				expect(await invoke('agents:setCustomPath', agentId, customPath)).toBe(true);
+				expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', expectedConfigs);
+				expect(mockAgentDetector.setCustomPaths).toHaveBeenCalledWith(expectedPaths);
+			}
+		);
 	});
 
 	describe('agents:getCustomPath', () => {
-		it('should return custom path for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customPath: '/custom/bin/claude' },
-			});
-
-			const handler = handlers.get('agents:getCustomPath');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result).toBe('/custom/bin/claude');
-		});
-
-		it('should return null when no custom path set', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getCustomPath');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result).toBeNull();
-		});
-
-		it('should return null for agent without config', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				opencode: { customPath: '/custom/opencode' },
-			});
-
-			const handler = handlers.get('agents:getCustomPath');
-			const result = await handler!({} as any, 'unknown-agent');
-
-			expect(result).toBeNull();
+		it.each([
+			[
+				'return custom path for agent',
+				{ 'claude-code': { customPath: '/custom/bin/claude' } },
+				'claude-code',
+				'/custom/bin/claude',
+			],
+			['return null when no custom path set', {}, 'claude-code', null],
+			[
+				'return null for agent without config',
+				{ opencode: { customPath: '/custom/opencode' } },
+				'unknown-agent',
+				null,
+			],
+		])('should %s', async (_label, stored, agentId, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getCustomPath', agentId)).toBe(expected);
 		});
 	});
 
 	describe('agents:getAllCustomPaths', () => {
-		it('should return all custom paths', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customPath: '/custom/claude' },
-				opencode: { customPath: '/custom/opencode' },
-				codex: { model: 'gpt-4' }, // No customPath
-			});
-
-			const handler = handlers.get('agents:getAllCustomPaths');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({
-				'claude-code': '/custom/claude',
-				opencode: '/custom/opencode',
-			});
-		});
-
-		it('should return empty object when no custom paths set', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getAllCustomPaths');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({});
+		it.each([
+			[
+				'return all custom paths',
+				{
+					'claude-code': { customPath: '/custom/claude' },
+					opencode: { customPath: '/custom/opencode' },
+					codex: { model: 'gpt-4' },
+				},
+				{ 'claude-code': '/custom/claude', opencode: '/custom/opencode' },
+			],
+			['return empty object when no custom paths set', {}, {}],
+		])('should %s', async (_label, stored, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getAllCustomPaths')).toEqual(expected);
 		});
 	});
 
 	describe('agents:setCustomArgs', () => {
-		it('should set custom args for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:setCustomArgs');
-			const result = await handler!({} as any, 'claude-code', '--verbose --debug');
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { customArgs: '--verbose --debug' },
-			});
-			expect(result).toBe(true);
-		});
-
-		it('should clear custom args when null or empty string passed', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customArgs: '--old-args', otherConfig: 'value' },
-			});
-
-			const handler = handlers.get('agents:setCustomArgs');
-			await handler!({} as any, 'claude-code', null);
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { otherConfig: 'value' },
-			});
-		});
-
-		it('should trim whitespace from custom args', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:setCustomArgs');
-			await handler!({} as any, 'claude-code', '  --verbose  ');
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { customArgs: '--verbose' },
-			});
+		it.each([
+			[
+				'set custom args for agent',
+				{},
+				'--verbose --debug',
+				{ 'claude-code': { customArgs: '--verbose --debug' } },
+			],
+			[
+				'clear custom args when null or empty string passed',
+				{ 'claude-code': { customArgs: '--old-args', otherConfig: 'value' } },
+				null,
+				{ 'claude-code': { otherConfig: 'value' } },
+			],
+			[
+				'trim whitespace from custom args',
+				{},
+				'  --verbose  ',
+				{ 'claude-code': { customArgs: '--verbose' } },
+			],
+		])('should %s', async (_label, initial, customArgs, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(initial);
+			expect(await invoke('agents:setCustomArgs', 'claude-code', customArgs)).toBe(true);
+			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', expected);
 		});
 	});
 
 	describe('agents:getCustomArgs', () => {
-		it('should return custom args for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customArgs: '--verbose --debug' },
-			});
-
-			const handler = handlers.get('agents:getCustomArgs');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result).toBe('--verbose --debug');
-		});
-
-		it('should return null when no custom args set', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getCustomArgs');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result).toBeNull();
+		it.each([
+			[
+				'return custom args for agent',
+				{ 'claude-code': { customArgs: '--verbose --debug' } },
+				'--verbose --debug',
+			],
+			['return null when no custom args set', {}, null],
+		])('should %s', async (_label, stored, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getCustomArgs', 'claude-code')).toBe(expected);
 		});
 	});
 
 	describe('agents:getAllCustomArgs', () => {
-		it('should return all custom args', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customArgs: '--verbose' },
-				opencode: { customArgs: '--debug' },
-				codex: { model: 'gpt-4' }, // No customArgs
-			});
-
-			const handler = handlers.get('agents:getAllCustomArgs');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({
-				'claude-code': '--verbose',
-				opencode: '--debug',
-			});
-		});
-
-		it('should return empty object when no custom args set', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getAllCustomArgs');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({});
+		it.each([
+			[
+				'return all custom args',
+				{
+					'claude-code': { customArgs: '--verbose' },
+					opencode: { customArgs: '--debug' },
+					codex: { model: 'gpt-4' },
+				},
+				{ 'claude-code': '--verbose', opencode: '--debug' },
+			],
+			['return empty object when no custom args set', {}, {}],
+		])('should %s', async (_label, stored, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getAllCustomArgs')).toEqual(expected);
 		});
 	});
 
 	describe('agents:setCustomEnvVars', () => {
-		it('should set custom env vars for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:setCustomEnvVars');
-			const result = await handler!({} as any, 'claude-code', { API_KEY: 'secret', DEBUG: 'true' });
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { customEnvVars: { API_KEY: 'secret', DEBUG: 'true' } },
-			});
-			expect(result).toBe(true);
-		});
-
-		it('should clear custom env vars when null passed', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customEnvVars: { OLD: 'value' }, otherConfig: 'value' },
-			});
-
-			const handler = handlers.get('agents:setCustomEnvVars');
-			await handler!({} as any, 'claude-code', null);
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { otherConfig: 'value' },
-			});
-		});
-
-		it('should clear custom env vars when empty object passed', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customEnvVars: { OLD: 'value' }, otherConfig: 'value' },
-			});
-
-			const handler = handlers.get('agents:setCustomEnvVars');
-			await handler!({} as any, 'claude-code', {});
-
-			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', {
-				'claude-code': { otherConfig: 'value' },
-			});
+		it.each([
+			[
+				'set custom env vars for agent',
+				{},
+				{ API_KEY: 'secret', DEBUG: 'true' },
+				{ 'claude-code': { customEnvVars: { API_KEY: 'secret', DEBUG: 'true' } } },
+			],
+			[
+				'clear custom env vars when null passed',
+				{ 'claude-code': { customEnvVars: { OLD: 'value' }, otherConfig: 'value' } },
+				null,
+				{ 'claude-code': { otherConfig: 'value' } },
+			],
+			[
+				'clear custom env vars when empty object passed',
+				{ 'claude-code': { customEnvVars: { OLD: 'value' }, otherConfig: 'value' } },
+				{},
+				{ 'claude-code': { otherConfig: 'value' } },
+			],
+		])('should %s', async (_label, initial, envVars, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(initial);
+			expect(await invoke('agents:setCustomEnvVars', 'claude-code', envVars)).toBe(true);
+			expect(mockAgentConfigsStore.set).toHaveBeenCalledWith('configs', expected);
 		});
 	});
 
 	describe('agents:getCustomEnvVars', () => {
-		it('should return custom env vars for agent', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customEnvVars: { API_KEY: 'secret' } },
-			});
-
-			const handler = handlers.get('agents:getCustomEnvVars');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result).toEqual({ API_KEY: 'secret' });
-		});
-
-		it('should return null when no custom env vars set', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getCustomEnvVars');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result).toBeNull();
+		it.each([
+			[
+				'return custom env vars for agent',
+				{ 'claude-code': { customEnvVars: { API_KEY: 'secret' } } },
+				{ API_KEY: 'secret' },
+			],
+			['return null when no custom env vars set', {}, null],
+		])('should %s', async (_label, stored, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getCustomEnvVars', 'claude-code')).toEqual(expected);
 		});
 	});
 
 	describe('agents:getAllCustomEnvVars', () => {
-		it('should return all custom env vars', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({
-				'claude-code': { customEnvVars: { KEY1: 'val1' } },
-				opencode: { customEnvVars: { KEY2: 'val2' } },
-				codex: { model: 'gpt-4' }, // No customEnvVars
-			});
-
-			const handler = handlers.get('agents:getAllCustomEnvVars');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({
-				'claude-code': { KEY1: 'val1' },
-				opencode: { KEY2: 'val2' },
-			});
-		});
-
-		it('should return empty object when no custom env vars set', async () => {
-			mockAgentConfigsStore.get.mockReturnValue({});
-
-			const handler = handlers.get('agents:getAllCustomEnvVars');
-			const result = await handler!({} as any);
-
-			expect(result).toEqual({});
+		it.each([
+			[
+				'return all custom env vars',
+				{
+					'claude-code': { customEnvVars: { KEY1: 'val1' } },
+					opencode: { customEnvVars: { KEY2: 'val2' } },
+					codex: { model: 'gpt-4' },
+				},
+				{ 'claude-code': { KEY1: 'val1' }, opencode: { KEY2: 'val2' } },
+			],
+			['return empty object when no custom env vars set', {}, {}],
+		])('should %s', async (_label, stored, expected) => {
+			mockAgentConfigsStore.get.mockReturnValue(stored);
+			expect(await invoke('agents:getAllCustomEnvVars')).toEqual(expected);
 		});
 	});
 
@@ -2482,25 +2131,30 @@ describe('agents IPC handlers', () => {
 	});
 
 	describe('agents:getModels', () => {
-		it('should return models for agent', async () => {
-			const mockModels = ['opencode/gpt-5-nano', 'ollama/qwen3:8b', 'anthropic/claude-sonnet'];
-
+		it.each([
+			[
+				'return models for agent',
+				'opencode',
+				undefined,
+				['opencode/gpt-5-nano', 'ollama/qwen3:8b', 'anthropic/claude-sonnet'],
+				false,
+			],
+			['pass forceRefresh flag to detector', 'opencode', true, [], true],
+			[
+				'return empty array when agent does not support model selection',
+				'claude-code',
+				undefined,
+				[],
+				false,
+			],
+		])('should %s', async (_label, agentId, forceRefresh, mockModels, expectedForce) => {
 			mockAgentDetector.discoverModels.mockResolvedValue(mockModels);
-
-			const handler = handlers.get('agents:getModels');
-			const result = await handler!({} as any, 'opencode');
-
-			expect(mockAgentDetector.discoverModels).toHaveBeenCalledWith('opencode', false);
+			const result =
+				forceRefresh === undefined
+					? await invoke('agents:getModels', agentId)
+					: await invoke('agents:getModels', agentId, forceRefresh);
+			expect(mockAgentDetector.discoverModels).toHaveBeenCalledWith(agentId, expectedForce);
 			expect(result).toEqual(mockModels);
-		});
-
-		it('should pass forceRefresh flag to detector', async () => {
-			mockAgentDetector.discoverModels.mockResolvedValue([]);
-
-			const handler = handlers.get('agents:getModels');
-			await handler!({} as any, 'opencode', true);
-
-			expect(mockAgentDetector.discoverModels).toHaveBeenCalledWith('opencode', true);
 		});
 
 		describe('refreshed-models broadcast', () => {
@@ -2513,10 +2167,7 @@ describe('agents IPC handlers', () => {
 
 			it('pushes the fresh list to every open picker on a forced refresh', async () => {
 				mockAgentDetector.discoverModels.mockResolvedValue(['ollama/qwen3:8b', 'ollama/new']);
-
-				const handler = handlers.get('agents:getModels');
-				await handler!({} as any, 'opencode', true);
-
+				await invoke('agents:getModels', 'opencode', true);
 				expect(broadcast).toHaveBeenCalledWith(MODELS_REFRESHED_CHANNEL, {
 					agentId: 'opencode',
 					sshRemoteId: null,
@@ -2526,10 +2177,7 @@ describe('agents IPC handlers', () => {
 
 			it('stays quiet on a cached read', async () => {
 				mockAgentDetector.discoverModels.mockResolvedValue(['ollama/qwen3:8b']);
-
-				const handler = handlers.get('agents:getModels');
-				await handler!({} as any, 'opencode', false);
-
+				await invoke('agents:getModels', 'opencode', false);
 				expect(broadcast).not.toHaveBeenCalled();
 			});
 
@@ -2538,204 +2186,109 @@ describe('agents IPC handlers', () => {
 					throw new Error('window gone');
 				});
 				mockAgentDetector.discoverModels.mockResolvedValue(['ollama/qwen3:8b']);
-
-				const handler = handlers.get('agents:getModels');
-				await expect(handler!({} as any, 'opencode', true)).resolves.toEqual(['ollama/qwen3:8b']);
+				await expect(invoke('agents:getModels', 'opencode', true)).resolves.toEqual([
+					'ollama/qwen3:8b',
+				]);
 			});
-		});
-
-		it('should return empty array when agent does not support model selection', async () => {
-			mockAgentDetector.discoverModels.mockResolvedValue([]);
-
-			const handler = handlers.get('agents:getModels');
-			const result = await handler!({} as any, 'claude-code');
-
-			expect(result).toEqual([]);
 		});
 
 		describe('SSH remote model discovery', () => {
-			let mockSettingsStore: {
-				get: ReturnType<typeof vi.fn>;
-				set: ReturnType<typeof vi.fn>;
-			};
-
 			beforeEach(() => {
-				mockSettingsStore = {
-					get: vi.fn().mockReturnValue([]),
-					set: vi.fn(),
-				};
-
 				vi.mocked(getSshRemoteById).mockReset();
-
-				// Re-register handlers with settingsStore
-				handlers.clear();
-				registerAgentsHandlers({
-					...deps,
-					settingsStore: mockSettingsStore as any,
+				registerWith({
+					settingsStore: { get: vi.fn().mockReturnValue([]), set: vi.fn() } as any,
 				});
 			});
 
-			it('should discover models on SSH remote when sshRemoteId is provided', async () => {
-				vi.mocked(getSshRemoteById).mockImplementation((id) =>
-					id === 'remote-1'
-						? ({
-								id: 'remote-1',
-								host: 'dev.example.com',
-								user: 'dev',
-								enabled: true,
-							} as any)
-						: undefined
-				);
-
-				vi.mocked(buildSshCommand).mockResolvedValue({
-					command: 'ssh',
-					args: ['-o', 'BatchMode=yes', 'dev@dev.example.com', 'opencode models'],
-				});
-
-				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 0,
-					stdout: 'opencode/gpt-5-nano\nollama/qwen3:8b\n',
-					stderr: '',
-				});
-
-				const handler = handlers.get('agents:getModels');
-				const result = await handler!({} as any, 'opencode', false, 'remote-1');
-
-				expect(buildSshCommand).toHaveBeenCalledWith(
-					expect.objectContaining({ id: 'remote-1', host: 'dev.example.com' }),
-					expect.objectContaining({ command: 'opencode', args: ['models'] })
-				);
-				expect(result).toEqual(['opencode/gpt-5-nano', 'ollama/qwen3:8b']);
-				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
-			});
-
-			it('should still use disabled SSH remote (does not check enabled status)', async () => {
-				vi.mocked(getSshRemoteById).mockImplementation((id) =>
-					id === 'remote-disabled'
-						? ({
-								id: 'remote-disabled',
-								host: 'dev.example.com',
-								user: 'dev',
-								enabled: false,
-							} as any)
-						: undefined
-				);
-
-				vi.mocked(buildSshCommand).mockResolvedValue({
-					command: 'ssh',
-					args: ['-o', 'BatchMode=yes', 'dev@dev.example.com', 'opencode models'],
-				});
-
-				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 0,
-					stdout: 'opencode/gpt-5-nano\n',
-					stderr: '',
-				});
-
-				const handler = handlers.get('agents:getModels');
-				const result = await handler!({} as any, 'opencode', true, 'remote-disabled');
-
-				expect(buildSshCommand).toHaveBeenCalledWith(
-					expect.objectContaining({ id: 'remote-disabled', enabled: false }),
-					expect.objectContaining({ command: 'opencode', args: ['models'] })
-				);
-				expect(result).toEqual(['opencode/gpt-5-nano']);
-			});
-
-			it('should discover omp models over SSH via models --json', async () => {
-				vi.mocked(getSshRemoteById).mockImplementation((id) =>
-					id === 'remote-1'
-						? ({
-								id: 'remote-1',
-								host: 'dev.example.com',
-								user: 'dev',
-								enabled: true,
-							} as any)
-						: undefined
-				);
-
-				vi.mocked(buildSshCommand).mockResolvedValue({
-					command: 'ssh',
-					args: ['-o', 'BatchMode=yes', 'dev@dev.example.com', 'omp models --json'],
-				});
-
-				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 0,
-					stdout: JSON.stringify({
+			it.each([
+				[
+					'discover models on SSH remote when sshRemoteId is provided',
+					'opencode',
+					false,
+					makeSshRemote({ id: 'remote-1', user: 'dev', enabled: true }),
+					{ command: 'opencode', args: ['models'] },
+					'opencode/gpt-5-nano\nollama/qwen3:8b\n',
+					['opencode/gpt-5-nano', 'ollama/qwen3:8b'],
+				],
+				[
+					'still use disabled SSH remote (does not check enabled status)',
+					'opencode',
+					true,
+					makeSshRemote({ id: 'remote-disabled', user: 'dev', enabled: false }),
+					{ command: 'opencode', args: ['models'] },
+					'opencode/gpt-5-nano\n',
+					['opencode/gpt-5-nano'],
+				],
+				[
+					'discover omp models over SSH via models --json',
+					'omp',
+					false,
+					makeSshRemote({ id: 'remote-1', user: 'dev', enabled: true }),
+					{ command: 'omp', args: ['models', '--json'] },
+					JSON.stringify({
 						models: [
 							{ id: 'claude-opus-4-8', selector: 'anthropic/claude-opus-4-8' },
 							{ id: 'gpt-5.2', selector: 'openai-codex/gpt-5.2' },
 						],
 					}),
-					stderr: '',
-				});
-
-				const handler = handlers.get('agents:getModels');
-				const result = await handler!({} as any, 'omp', false, 'remote-1');
-
-				expect(buildSshCommand).toHaveBeenCalledWith(
-					expect.objectContaining({ id: 'remote-1', host: 'dev.example.com' }),
-					expect.objectContaining({ command: 'omp', args: ['models', '--json'] })
-				);
-				expect(result).toEqual(['anthropic/claude-opus-4-8', 'openai-codex/gpt-5.2']);
-			});
+					['anthropic/claude-opus-4-8', 'openai-codex/gpt-5.2'],
+				],
+			])(
+				'should %s',
+				async (_label, agentId, forceRefresh, remote, expectedCmd, stdout, expectedModels) => {
+					vi.mocked(getSshRemoteById).mockImplementation((id) =>
+						id === remote.id ? (remote as any) : undefined
+					);
+					vi.mocked(buildSshCommand).mockResolvedValue({
+						command: 'ssh',
+						args: ['-o', 'BatchMode=yes', 'dev@dev.example.com', 'mock'],
+					});
+					vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 0, stdout, stderr: '' });
+					const result = await invoke('agents:getModels', agentId, forceRefresh, remote.id);
+					expect(buildSshCommand).toHaveBeenCalledWith(
+						expect.objectContaining({ id: remote.id, enabled: remote.enabled }),
+						expect.objectContaining(expectedCmd)
+					);
+					expect(result).toEqual(expectedModels);
+					expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+				}
+			);
 
 			it('should throw when SSH remote not found', async () => {
 				vi.mocked(getSshRemoteById).mockImplementation((id) =>
-					id === 'remote-1'
-						? ({ id: 'remote-1', host: 'dev.example.com', enabled: true } as any)
-						: undefined
+					id === 'remote-1' ? (makeSshRemote() as any) : undefined
 				);
-
-				const handler = handlers.get('agents:getModels');
-				await expect(handler!({} as any, 'opencode', false, 'nonexistent-remote')).rejects.toThrow(
-					'SSH remote not found: nonexistent-remote'
-				);
+				await expect(
+					invoke('agents:getModels', 'opencode', false, 'nonexistent-remote')
+				).rejects.toThrow('SSH remote not found: nonexistent-remote');
 				expect(buildSshCommand).not.toHaveBeenCalled();
 				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
 			});
 
 			it('should fall through to local discovery when no sshRemoteId', async () => {
-				const mockModels = ['model-a', 'model-b'];
-				mockAgentDetector.discoverModels.mockResolvedValue(mockModels);
-
-				const handler = handlers.get('agents:getModels');
-				const result = await handler!({} as any, 'opencode', false);
-
+				mockAgentDetector.discoverModels.mockResolvedValue(['model-a', 'model-b']);
+				const result = await invoke('agents:getModels', 'opencode', false);
 				expect(mockAgentDetector.discoverModels).toHaveBeenCalledWith('opencode', false);
-				expect(result).toEqual(mockModels);
+				expect(result).toEqual(['model-a', 'model-b']);
 				expect(buildSshCommand).not.toHaveBeenCalled();
 			});
 		});
 	});
 
 	describe('agents:discoverSlashCommands', () => {
-		it('should return slash commands for Claude Code', async () => {
-			const mockAgent = {
-				id: 'claude-code',
-				available: true,
-				path: '/usr/bin/claude',
-				command: 'claude',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const initMessage = JSON.stringify({
-				type: 'system',
-				subtype: 'init',
-				slash_commands: ['/help', '/compact', '/clear'],
-			});
-
+		const setupClaudeProbe = (slashCommands: string[]) => {
+			mockAgentDetector.getAgent.mockResolvedValue(CLAUDE_AGENT);
 			vi.mocked(fs.existsSync).mockReturnValue(true);
 			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: initMessage + '\n',
+				stdout: claudeInitStdout(slashCommands),
 				stderr: '',
 				exitCode: 0,
 			});
+		};
 
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'claude-code', '/test/project');
-
+		it('should return slash commands for Claude Code', async () => {
+			setupClaudeProbe(['/help', '/compact', '/clear']);
+			const result = await invoke('agents:discoverSlashCommands', 'claude-code', '/test/project');
 			expect(mockAgentDetector.getAgent).toHaveBeenCalledWith('claude-code');
 			expect(execFileNoThrow).toHaveBeenCalledWith(
 				'/usr/bin/claude',
@@ -2754,431 +2307,185 @@ describe('agents IPC handlers', () => {
 			expect(result).toEqual([{ name: '/help' }, { name: '/compact' }, { name: '/clear' }]);
 		});
 
-		it('enriches Claude skill commands with descriptions from SKILL.md frontmatter', async () => {
-			const mockAgent = {
-				id: 'claude-code',
-				available: true,
-				path: '/usr/bin/claude',
-				command: 'claude',
-			};
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const initMessage = JSON.stringify({
-				type: 'system',
-				subtype: 'init',
-				slash_commands: ['/Research', '/help'],
-			});
-
-			vi.mocked(fs.existsSync).mockReturnValue(true);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: initMessage + '\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			// Project-level skill directory lists Research; user-level has nothing.
+		it.each([
+			[
+				'enriches Claude skill commands with descriptions from SKILL.md frontmatter',
+				['/Research', '/help'],
+				'---\nname: Research\ndescription: Deep literature review\n---\n\nBody',
+				[{ name: '/Research', description: 'Deep literature review' }, { name: '/help' }],
+			],
+			[
+				'ignores a "description:" line that appears in the body (not the frontmatter)',
+				['/Research'],
+				'---\nname: Research\n---\n\nSee description: this is body text.',
+				[{ name: '/Research' }],
+			],
+		])('%s', async (_label, slashCommands, skillMd, expected) => {
+			setupClaudeProbe(slashCommands);
 			vi.mocked(fs.promises.readdir).mockImplementation(async (dir: any) => {
 				if (String(dir).replace(/\\/g, '/') === '/test/project/.claude/skills') {
 					return [{ name: 'Research', isDirectory: () => true }] as any;
 				}
-				const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-				throw enoent;
+				throw enoent();
 			});
 			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath: any) => {
-				const p = String(filePath).replace(/\\/g, '/');
-				// Canonical uppercase SKILL.md is what Claude Code actually writes.
-				if (p === '/test/project/.claude/skills/Research/SKILL.md') {
-					return '---\nname: Research\ndescription: Deep literature review\n---\n\nBody';
+				if (
+					String(filePath).replace(/\\/g, '/') === '/test/project/.claude/skills/Research/SKILL.md'
+				) {
+					return skillMd;
 				}
-				const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-				throw enoent;
+				throw enoent();
 			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'claude-code', '/test/project');
-
-			expect(result).toEqual([
-				{ name: '/Research', description: 'Deep literature review' },
-				{ name: '/help' }, // built-in, no skill file → no description
-			]);
-		});
-
-		it('ignores a "description:" line that appears in the body (not the frontmatter)', async () => {
-			const mockAgent = {
-				id: 'claude-code',
-				available: true,
-				path: '/usr/bin/claude',
-				command: 'claude',
-			};
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			vi.mocked(fs.existsSync).mockReturnValue(true);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout:
-					JSON.stringify({
-						type: 'system',
-						subtype: 'init',
-						slash_commands: ['/Research'],
-					}) + '\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			vi.mocked(fs.promises.readdir).mockImplementation(async (dir: any) => {
-				if (String(dir) === '/test/project/.claude/skills') {
-					return [{ name: 'Research', isDirectory: () => true }] as any;
-				}
-				const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-				throw enoent;
-			});
-			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath: any) => {
-				const p = String(filePath);
-				// Frontmatter has no description; body contains a misleading
-				// "description:" line that must NOT be picked up.
-				if (p === '/test/project/.claude/skills/Research/SKILL.md') {
-					return '---\nname: Research\n---\n\nSee description: this is body text.';
-				}
-				const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-				throw enoent;
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'claude-code', '/test/project');
-
-			expect(result).toEqual([{ name: '/Research' }]);
+			expect(await invoke('agents:discoverSlashCommands', 'claude-code', '/test/project')).toEqual(
+				expected
+			);
 		});
 
 		it('falls back to names-only when skill enrichment fails, preserving slash commands', async () => {
-			const mockAgent = {
-				id: 'claude-code',
-				available: true,
-				path: '/usr/bin/claude',
-				command: 'claude',
-			};
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			vi.mocked(fs.existsSync).mockReturnValue(true);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout:
-					JSON.stringify({ type: 'system', subtype: 'init', slash_commands: ['/x', '/y'] }) + '\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			// An unexpected failure on the skills dir (e.g. EACCES) should
-			// NOT tear down the slash-command list - enrichment is
-			// best-effort. The error is still captured by Sentry inside
-			// discoverSlashCommands; the list itself survives.
+			setupClaudeProbe(['/x', '/y']);
 			vi.mocked(fs.promises.readdir).mockImplementation(async () => {
 				throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
 			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'claude-code', '/test/project');
-			expect(result).toEqual([{ name: '/x' }, { name: '/y' }]);
+			expect(await invoke('agents:discoverSlashCommands', 'claude-code', '/test/project')).toEqual([
+				{ name: '/x' },
+				{ name: '/y' },
+			]);
 		});
 
 		it('should use custom path if provided', async () => {
-			const mockAgent = {
-				id: 'claude-code',
-				available: true,
-				path: '/usr/bin/claude',
-				command: 'claude',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const initMessage = JSON.stringify({
-				type: 'system',
-				subtype: 'init',
-				slash_commands: ['/help'],
-			});
-
-			vi.mocked(fs.existsSync).mockReturnValue(true);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: initMessage + '\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			await handler!({} as any, 'claude-code', '/test', '/custom/claude');
-
+			setupClaudeProbe(['/help']);
+			await invoke('agents:discoverSlashCommands', 'claude-code', '/test', '/custom/claude');
 			expect(execFileNoThrow).toHaveBeenCalledWith('/custom/claude', expect.any(Array), '/test');
 		});
 
 		it('should return null for unsupported agents', async () => {
-			const mockAgent = {
+			mockAgentDetector.getAgent.mockResolvedValue({
 				id: 'terminal',
 				available: true,
 				path: '/bin/bash',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'terminal', '/test');
-
-			expect(result).toBeNull();
+			});
+			expect(await invoke('agents:discoverSlashCommands', 'terminal', '/test')).toBeNull();
 			expect(execFileNoThrow).not.toHaveBeenCalled();
 		});
 
 		it('should return empty array when no custom commands exist for opencode', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			// All disk reads return ENOENT (no custom commands)
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			vi.mocked(fs.promises.readdir).mockRejectedValue(enoent);
-			vi.mocked(fs.promises.readFile).mockRejectedValue(enoent);
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			// No built-in commands - only custom .md commands are discoverable
-			expect(result).toEqual([]);
+			mockAgentDetector.getAgent.mockResolvedValue(OPENCODE_AGENT);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(enoent());
+			vi.mocked(fs.promises.readFile).mockRejectedValue(enoent());
+			expect(await invoke('agents:discoverSlashCommands', 'opencode', '/test')).toEqual([]);
 			expect(execFileNoThrow).not.toHaveBeenCalled();
 		});
 
-		it('should discover opencode commands from project .opencode/commands/*.md with prompt content', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			// Project commands dir has custom .md files
+		it.each([
+			[
+				'discover opencode commands from project .opencode/commands/*.md with prompt content',
+				(dir: string) => dir.includes('/test/.opencode/commands'),
+				['deploy.md', 'lint.md', 'README.txt'],
+				{
+					'deploy.md': 'Deploy the application to production',
+					'lint.md': 'Run linting on the codebase',
+				},
+				(result: any[]) => {
+					const names = result.map((c) => c.name);
+					expect(names).toEqual(expect.arrayContaining(['deploy', 'lint']));
+					expect(names).not.toContain('README.txt');
+					expect(result.find((c) => c.name === 'deploy').prompt).toBe(
+						'Deploy the application to production'
+					);
+				},
+			],
+			[
+				'discover opencode commands from ~/.opencode/commands/ (home directory)',
+				(dir: string) =>
+					dir === `${String(require('os').homedir()).replace(/\\/g, '/')}/.opencode/commands`,
+				['octest.md'],
+				{ 'octest.md': 'Report your status.' },
+				(result: any[]) => {
+					expect(result.find((c) => c.name === 'octest')?.prompt).toBe('Report your status.');
+				},
+			],
+			[
+				'strip YAML frontmatter from command .md files',
+				(dir: string) => dir.includes('/test/.opencode/commands'),
+				['deploy.md'],
+				{ 'deploy.md': '---\ndescription: Deploy cmd\nagent: build\n---\n\nDeploy the app.' },
+				(result: any[]) => {
+					expect(result.find((c) => c.name === 'deploy')?.prompt).toBe('Deploy the app.');
+				},
+			],
+		])('should %s', async (_label, matchDir, files, contents, assertResult) => {
+			mockAgentDetector.getAgent.mockResolvedValue(OPENCODE_AGENT);
 			vi.mocked(fs.promises.readdir).mockImplementation(async (dir) => {
-				if (String(dir).replace(/\\/g, '/').includes('/test/.opencode/commands')) {
-					return ['deploy.md', 'lint.md', 'README.txt'] as any;
-				}
-				throw enoent;
+				if (matchDir(String(dir).replace(/\\/g, '/'))) return files as any;
+				throw enoent();
 			});
 			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
 				const p = String(filePath);
-				if (p.endsWith('deploy.md')) return 'Deploy the application to production';
-				if (p.endsWith('lint.md')) return 'Run linting on the codebase';
-				throw enoent;
+				for (const [suffix, body] of Object.entries(contents)) {
+					if (p.endsWith(suffix)) return body;
+				}
+				throw enoent();
 			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			const names = result.map((c: any) => c.name);
-			expect(names).toContain('deploy');
-			expect(names).toContain('lint');
-			// Non-.md files should be ignored
-			expect(names).not.toContain('README.txt');
-			// Custom commands should have prompt content
-			const deployCmd = result.find((c: any) => c.name === 'deploy');
-			expect(deployCmd.prompt).toBe('Deploy the application to production');
+			assertResult(await invoke('agents:discoverSlashCommands', 'opencode', '/test'));
 		});
 
-		it('should discover opencode commands from ~/.opencode/commands/ (home directory)', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			const homeDir = require('os').homedir();
-			vi.mocked(fs.promises.readdir).mockImplementation(async (dir) => {
-				if (
-					String(dir).replace(/\\/g, '/') ===
-					`${String(homeDir).replace(/\\/g, '/')}/.opencode/commands`
-				) {
-					return ['octest.md'] as any;
-				}
-				throw enoent;
-			});
+		it.each([
+			[
+				'discover opencode commands from opencode.json config',
+				JSON.stringify({ command: { 'my-cmd': { prompt: 'Do the thing' } } }),
+				(result: any[]) =>
+					expect(result.find((c) => c.name === 'my-cmd')?.prompt).toBe('Do the thing'),
+			],
+			[
+				'ignore array values in opencode.json command property',
+				JSON.stringify({ command: ['not', 'an', 'object'] }),
+				(result: any[]) => expect(result).toEqual([]),
+			],
+			[
+				'gracefully handle malformed opencode.json and return empty array',
+				'{ invalid json, }',
+				(result: any[]) => expect(result).toEqual([]),
+			],
+		])('should %s', async (_label, jsonContent, assertResult) => {
+			mockAgentDetector.getAgent.mockResolvedValue(OPENCODE_AGENT);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(enoent());
 			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
-				const p = String(filePath);
-				if (p.endsWith('octest.md')) return 'Report your status.';
-				throw enoent;
+				if (String(filePath).replace(/\\/g, '/').includes('/test/opencode.json'))
+					return jsonContent;
+				throw enoent();
 			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			const names = result.map((c: any) => c.name);
-			expect(names).toContain('octest');
-			const octest = result.find((c: any) => c.name === 'octest');
-			expect(octest.prompt).toBe('Report your status.');
-		});
-
-		it('should strip YAML frontmatter from command .md files', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			vi.mocked(fs.promises.readdir).mockImplementation(async (dir) => {
-				if (String(dir).replace(/\\/g, '/').includes('/test/.opencode/commands')) {
-					return ['deploy.md'] as any;
-				}
-				throw enoent;
-			});
-			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
-				const p = String(filePath);
-				if (p.endsWith('deploy.md'))
-					return '---\ndescription: Deploy cmd\nagent: build\n---\n\nDeploy the app.';
-				throw enoent;
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			const deployCmd = result.find((c: any) => c.name === 'deploy');
-			expect(deployCmd.prompt).toBe('Deploy the app.');
-		});
-
-		it('should discover opencode commands from opencode.json config', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			vi.mocked(fs.promises.readdir).mockRejectedValue(enoent);
-			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
-				if (String(filePath).replace(/\\/g, '/').includes('/test/opencode.json')) {
-					return JSON.stringify({ command: { 'my-cmd': { prompt: 'Do the thing' } } });
-				}
-				throw enoent;
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			const names = result.map((c: any) => c.name);
-			expect(names).toContain('my-cmd');
-			// Config commands should have prompt content
-			const myCmd = result.find((c: any) => c.name === 'my-cmd');
-			expect(myCmd.prompt).toBe('Do the thing');
-		});
-
-		it('should ignore array values in opencode.json command property', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			vi.mocked(fs.promises.readdir).mockRejectedValue(enoent);
-			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
-				if (String(filePath).includes('/test/opencode.json')) {
-					return JSON.stringify({ command: ['not', 'an', 'object'] });
-				}
-				throw enoent;
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			// Array config ignored, no built-ins - result should be empty
-			expect(result).toEqual([]);
-		});
-
-		it('should gracefully handle malformed opencode.json and return empty array', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			vi.mocked(fs.promises.readdir).mockRejectedValue(enoent);
-			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
-				if (String(filePath).includes('/test/opencode.json')) {
-					return '{ invalid json, }';
-				}
-				throw enoent;
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			// Malformed JSON skipped gracefully, no built-ins - empty result
-			expect(result).toEqual([]);
+			assertResult(await invoke('agents:discoverSlashCommands', 'opencode', '/test'));
 		});
 
 		it('should honor OPENCODE_CONFIG env var for config discovery', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
+			mockAgentDetector.getAgent.mockResolvedValue(OPENCODE_AGENT);
 			const originalEnv = process.env.OPENCODE_CONFIG;
 			process.env.OPENCODE_CONFIG = '/custom/path/opencode.json';
-
-			const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			vi.mocked(fs.promises.readdir).mockRejectedValue(enoent);
-			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
-				if (String(filePath) === '/custom/path/opencode.json') {
-					return JSON.stringify({ command: { 'env-cmd': { prompt: 'From env config' } } });
-				}
-				throw enoent;
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'opencode', '/test');
-
-			const envCmd = result.find((c: any) => c.name === 'env-cmd');
-			expect(envCmd).toBeDefined();
-			expect(envCmd.prompt).toBe('From env config');
-
-			// Restore env
-			if (originalEnv === undefined) {
-				delete process.env.OPENCODE_CONFIG;
-			} else {
-				process.env.OPENCODE_CONFIG = originalEnv;
+			try {
+				vi.mocked(fs.promises.readdir).mockRejectedValue(enoent());
+				vi.mocked(fs.promises.readFile).mockImplementation(async (filePath) => {
+					if (String(filePath) === '/custom/path/opencode.json') {
+						return JSON.stringify({ command: { 'env-cmd': { prompt: 'From env config' } } });
+					}
+					throw enoent();
+				});
+				const result = await invoke('agents:discoverSlashCommands', 'opencode', '/test');
+				expect(result.find((c: any) => c.name === 'env-cmd')?.prompt).toBe('From env config');
+			} finally {
+				if (originalEnv === undefined) delete process.env.OPENCODE_CONFIG;
+				else process.env.OPENCODE_CONFIG = originalEnv;
 			}
 		});
 
 		it('should rethrow non-ENOENT errors for opencode discovery', async () => {
-			const mockAgent = {
-				id: 'opencode',
-				available: true,
-				path: '/usr/bin/opencode',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-
-			// Permission error (not ENOENT)
-			const permError = Object.assign(new Error('EACCES'), { code: 'EACCES' });
-			vi.mocked(fs.promises.readdir).mockRejectedValue(permError);
-			vi.mocked(fs.promises.readFile).mockRejectedValue(
-				Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+			mockAgentDetector.getAgent.mockResolvedValue(OPENCODE_AGENT);
+			vi.mocked(fs.promises.readdir).mockRejectedValue(
+				Object.assign(new Error('EACCES'), { code: 'EACCES' })
 			);
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			await expect(handler!({} as any, 'opencode', '/test')).rejects.toThrow('EACCES');
+			vi.mocked(fs.promises.readFile).mockRejectedValue(enoent());
+			await expect(invoke('agents:discoverSlashCommands', 'opencode', '/test')).rejects.toThrow(
+				'EACCES'
+			);
 		});
 
 		// ---- Codex (issue #1434) -------------------------------------------
@@ -3586,10 +2893,10 @@ describe('agents IPC handlers', () => {
 
 			it('asks a remote Codex once per window, and again after an unreachable answer', async () => {
 				clearRemoteCodexCommandCache();
-				// The remote has no prompt folders (what `ls` answers for a missing folder).
+				// The remote has no prompt folders (batched script reaches DONE with no entries).
 				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 1,
-					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					exitCode: 0,
+					stdout: '___CODEX_DONE___\n',
 					stderr: '',
 				});
 				const handler = handlers.get('agents:discoverSlashCommands');
@@ -3626,13 +2933,52 @@ describe('agents IPC handlers', () => {
 
 				// Folders that are simply missing give a complete list, which is kept.
 				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 1,
-					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					exitCode: 0,
+					stdout: '___CODEX_DONE___\n',
 					stderr: '',
 				});
 				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
 				await handler!({} as any, 'codex', '/srv/partial', undefined, 'remote-1');
 				expect(vi.mocked(discoverCodexSkills).mock.calls.length).toBe(calls + 2);
+			});
+
+			it('batches remote Codex skill and prompt discovery into a single SSH invocation with base64 framing', async () => {
+				clearRemoteCodexCommandCache();
+				vi.mocked(discoverCodexSkills).mockRejectedValueOnce(new Error('rpc unavailable'));
+				vi.mocked(execFileNoThrow).mockClear();
+				const encodeEntry = (name: string, body: string) =>
+					[
+						'___CODEX_B64_START___',
+						Buffer.from(name, 'utf-8').toString('base64'),
+						'___CODEX_B64_BODY___',
+						Buffer.from(body, 'utf-8').toString('base64'),
+						'___CODEX_B64_END___',
+					].join('\n');
+				const markerHeavyBody = [
+					'Review the diff carefully',
+					'Literal markers inside docs must survive:',
+					'___CODEX_B64_END___',
+					'___CODEX_ERR___',
+					'___CODEX_DONE___',
+				].join('\n');
+				vi.mocked(execFileNoThrow).mockResolvedValueOnce({
+					exitCode: 0,
+					stdout: [
+						encodeEntry('deploy', '---\ndescription: Deploy app\n---\nRun deploy script'),
+						encodeEntry('review', markerHeavyBody),
+						'___CODEX_DONE___',
+						'',
+					].join('\n'),
+					stderr: '',
+				});
+				const handler = handlers.get('agents:discoverSlashCommands');
+				const result = await handler!({} as any, 'codex', '/srv/batch', undefined, 'remote-1');
+
+				expect(execFileNoThrow).toHaveBeenCalledTimes(1);
+				expect(result).toEqual([
+					{ name: 'deploy', prompt: 'Run deploy script', description: 'Deploy app' },
+					{ name: 'review', prompt: markerHeavyBody, description: undefined },
+				]);
 			});
 
 			it("lets a blank CODEX_HOME cancel the remote's for both Codex and the disk scan", async () => {
@@ -3647,8 +2993,8 @@ describe('agents IPC handlers', () => {
 				});
 				vi.mocked(discoverCodexSkills).mockResolvedValue([]);
 				vi.mocked(execFileNoThrow).mockResolvedValue({
-					exitCode: 1,
-					stdout: '__LS_ERROR__\n__SYMDIR__\n',
+					exitCode: 0,
+					stdout: '___CODEX_DONE___\n',
 					stderr: '',
 				});
 				await handlers.get('agents:discoverSlashCommands')!(
@@ -3711,53 +3057,18 @@ describe('agents IPC handlers', () => {
 			await expect(handler!({} as any, 'codex', '/test')).rejects.toThrow('EACCES');
 		});
 
-		it('should return null when agent is not available', async () => {
-			mockAgentDetector.getAgent.mockResolvedValue({ id: 'claude-code', available: false });
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'claude-code', '/test');
-
-			expect(result).toBeNull();
-		});
-
-		it('should return null when command fails', async () => {
-			const mockAgent = {
-				id: 'claude-code',
-				available: true,
-				path: '/usr/bin/claude',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'Error',
-				exitCode: 1,
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'claude-code', '/test');
-
-			expect(result).toBeNull();
-		});
-
-		it('should return null when no init message found in output', async () => {
-			const mockAgent = {
-				id: 'claude-code',
-				available: true,
-				path: '/usr/bin/claude',
-			};
-
-			mockAgentDetector.getAgent.mockResolvedValue(mockAgent);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: 'some non-json output\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const handler = handlers.get('agents:discoverSlashCommands');
-			const result = await handler!({} as any, 'claude-code', '/test');
-
-			expect(result).toBeNull();
+		it.each([
+			['agent is not available', { id: 'claude-code', available: false }, undefined],
+			['command fails', CLAUDE_AGENT, { stdout: '', stderr: 'Error', exitCode: 1 }],
+			[
+				'no init message found in output',
+				CLAUDE_AGENT,
+				{ stdout: 'some non-json output\n', stderr: '', exitCode: 0 },
+			],
+		])('should return null when %s', async (_label, agent, execResult) => {
+			mockAgentDetector.getAgent.mockResolvedValue(agent);
+			if (execResult) vi.mocked(execFileNoThrow).mockResolvedValue(execResult);
+			expect(await invoke('agents:discoverSlashCommands', 'claude-code', '/test')).toBeNull();
 		});
 
 		describe('OpenCode over SSH', () => {
@@ -4013,10 +3324,7 @@ describe('agents IPC handlers', () => {
 			});
 
 			// Re-register with the full dep set so the handler can delegate.
-			handlers.clear();
-			vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-				handlers.set(channel, handler);
-			});
+			ipc.clear();
 			registerAgentsHandlers({
 				getAgentDetector: () => mockAgentDetector as any,
 				agentConfigsStore: mockAgentConfigsStore as any,

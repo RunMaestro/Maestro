@@ -41,7 +41,8 @@ export interface CueEngineLifecycle {
  * there is nothing running to reconcile or stop.
  */
 export function createCueSupervisorHooks(
-	getEngine: () => CueEngineLifecycle | null
+	getEngine: () => CueEngineLifecycle | null,
+	getExistingEngine: () => CueEngineLifecycle | null = getEngine
 ): FirstPartySupervisorHooks {
 	return {
 		reconcile: () => {
@@ -54,7 +55,7 @@ export function createCueSupervisorHooks(
 			});
 		},
 		stopAll: () => {
-			getEngine()?.stop();
+			getExistingEngine()?.stop();
 		},
 	};
 }

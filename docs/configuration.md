@@ -77,6 +77,12 @@ Type the family name exactly as the system reports it. A name that is not instal
 You are offered the Default and Hacker presets once, on first run, so you do not have to find this screen to make Maestro readable. Nothing there is permanent - every choice is a setting you can change here later. See [First run](./getting-started#first-run).
 </Tip>
 
+## Curtains
+
+**Settings** -> **Display** -> **Curtains** -> **Curtain up at launch** (on by default) hangs a theatre curtain while Maestro loads and opens it once the app is ready. It opens at the moment the app would have appeared anyway, so it adds no time to startup, and it never takes a click or a key. It plays in the main window on a cold start only, not when a window reloads. Turn it off here, or run `maestro-cli settings set curtainUpAtLaunch false`.
+
+You can also close the curtains yourself: run **Curtains** from Quick Actions (`Cmd+K`), bind it a shortcut, or run `maestro-cli curtains close`. See [Keyboard Shortcuts](./keyboard-shortcuts#global-shortcuts).
+
 ## Maestro Prompts
 
 Maestro ships with 23 core system prompts that control wizard conversations, Auto Run behavior, group chat moderation, context management, and more. You can customize any of them via the **Maestro Prompts** tab in Settings.
@@ -343,6 +349,18 @@ You do not have to wait for an Auto Run to finish before you update. When you cl
 The same applies when you quit Maestro with an Auto Run going. Confirm the quit, and the next time you open Maestro each run continues where it stopped. A run saved by a quit stays resumable for 7 days; one saved by an update restart, for 1 hour.
 
 The quit dialog has a **Resume Auto Runs on next launch** checkbox, on by default. Clear it to use the quit as an emergency stop: every Auto Run stops and none of them comes back. This is the fastest way to stop a batch of runs you started by mistake. Press `Cmd+Q` / `Ctrl+Q`, clear the box, and choose **Quit Anyway**.
+
+### Installing Updates Automatically
+
+Turn on Settings → General → **Install updates automatically** (shown while update checks are on) and Maestro downloads a new version and restarts into it on its own, at a moment when no work is lost. It is off by default.
+
+- Nothing running: Maestro restarts into the update once it has downloaded.
+- An agent mid-reply, queued messages, or a Cue run in flight: Maestro waits until they finish. A reply cut off mid-turn could not be continued safely.
+- An Auto Run projected to finish within **Wait for Auto Runs that finish within (hours)** (default 6): Maestro waits for it to finish. The projection is the run's remaining tasks times its own average time per task so far, with each remaining loop pass added.
+- An Auto Run projected to take longer, or one with no projected finish (a goal-driven run, an endless loop, a run paused on an error): Maestro saves it, restarts, and continues it as described in [Updating During an Auto Run](#updating-during-an-auto-run), with its clock and Usage Dashboard row intact.
+- An Auto Run this window cannot save (one started from another Maestro window or a browser) holds the update until it finishes.
+
+Set the wait to `0` to never wait for an Auto Run that can resume. Automatic updates never install a rollback you downloaded, but they do bring you forward again from an earlier release, so turn them off to stay on one. From the CLI: `maestro-cli settings set autoInstallUpdates true` and `maestro-cli settings set autoInstallUpdatesMaxWaitHours 6`.
 
 ### Rolling Back to an Earlier Version
 

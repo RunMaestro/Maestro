@@ -445,6 +445,7 @@ window.addEventListener('DOMContentLoaded', () => {
 				if (row.state === 'paired') void action('close');
 				else {
 					selectedRequest = undefined;
+					el('announcer').textContent = '';
 					showPage('connect');
 				}
 			};

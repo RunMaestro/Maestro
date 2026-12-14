@@ -28,9 +28,16 @@ import type { Session } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
-import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import {
+	mergeSessionPersistenceChanges,
+	samePersistedValue,
+} from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getValidTabSelection } from '../../utils/tabHelpers';
+import {
+	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+	type SessionPersistenceBaselineSwapDetail,
+} from '../utils/useDebouncedPersistence';
 import { useSessionTranscriptSync } from './useSessionTranscriptSync';
 
 export interface SessionLifecycleSyncPayload {
@@ -38,6 +45,20 @@ export interface SessionLifecycleSyncPayload {
 	removedIds?: string[];
 	updated?: Session[];
 	baselines?: Session[];
+}
+
+function sessionChanged(a: Session, b: Session): boolean {
+	if (a === b) return false;
+	const aRec = a as unknown as Record<string, unknown>;
+	const bRec = b as unknown as Record<string, unknown>;
+	const keys = new Set([...Object.keys(aRec), ...Object.keys(bRec)]);
+	for (const key of keys) {
+		const av = aRec[key];
+		const bv = bRec[key];
+		if (av === bv) continue;
+		if (!samePersistedValue(av, bv)) return true;
+	}
+	return false;
 }
 
 /**
@@ -89,6 +110,56 @@ export function useSessionLifecycleSync(
 		// the agent the user just closed.
 		let queue: Promise<void> = Promise.resolve();
 		let queueGeneration = useSessionStore.getState().sessionReconciliationGeneration;
+		interface QueuedLifecycleEntry {
+			payload: SessionLifecycleSyncPayload;
+			resolve: () => void;
+			reject: (err: unknown) => void;
+		}
+		const pendingPayloads: QueuedLifecycleEntry[] = [];
+		let drainingGeneration = -1;
+		const isUpdateOnlyPayload = (p: SessionLifecycleSyncPayload): boolean =>
+			!p.added?.length && !p.removedIds?.length && Boolean(p.updated?.length);
+		const coalescePendingBatch = ():
+			| { payload: SessionLifecycleSyncPayload; entries: QueuedLifecycleEntry[] }
+			| undefined => {
+			const first = pendingPayloads.shift();
+			if (!first) return undefined;
+			if (!isUpdateOnlyPayload(first.payload)) {
+				return { payload: first.payload, entries: [first] };
+			}
+			const entries: QueuedLifecycleEntry[] = [first];
+			const updateById = new Map<string, Session>();
+			const baselineById = new Map<string, Session>();
+			const absorb = (p: SessionLifecycleSyncPayload) => {
+				for (const base of p.baselines ?? []) {
+					baselineById.set(base.id, { ...base });
+				}
+				for (const upd of p.updated ?? []) {
+					updateById.set(upd.id, { ...upd });
+				}
+			};
+			absorb(first.payload);
+			// Only batch updates to distinct session IDs so repeated updates to the same session
+			// keep their exact intermediate baselines during three-way merge.
+			while (
+				pendingPayloads.length > 0 &&
+				isUpdateOnlyPayload(pendingPayloads[0].payload) &&
+				!(pendingPayloads[0].payload.updated ?? []).some((u) => updateById.has(u.id))
+			) {
+				const next = pendingPayloads.shift()!;
+				entries.push(next);
+				absorb(next.payload);
+			}
+			return {
+				payload: {
+					added: [],
+					removedIds: [],
+					updated: [...updateById.values()],
+					baselines: [...baselineById.values()],
+				},
+				entries,
+			};
+		};
 		void whenSessionsLoaded().then(() => {
 			if (!disposed) resumeDeferredProviderTranslations(useSessionStore.getState().sessions);
 		});
@@ -117,7 +188,14 @@ export function useSessionLifecycleSync(
 
 			const removeSet = new Set(removedIds);
 			useSessionStore.getState().setSessions((prev) => {
-				const kept = prev.filter((s) => !removeSet.has(s.id));
+				const removedSessions = new Set<Session>();
+				const kept = prev.filter((s) => {
+					if (removeSet.has(s.id)) {
+						removedSessions.add(s);
+						return false;
+					}
+					return true;
+				});
 				// Re-check against the live list: the await above gives the local UI
 				// room to have created or closed something in the meantime.
 				const present = new Set(kept.map((s) => s.id));
@@ -127,6 +205,7 @@ export function useSessionLifecycleSync(
 				);
 				const updateMap = new Map((payload.updated ?? []).map((session) => [session.id, session]));
 				let changed = kept.length !== prev.length || additions.length > 0;
+				const peerSwaps = new Map<Session, Session>();
 				const updated = kept.map((session) => {
 					const update = updateMap.get(session.id);
 					const baseline = baselineMap.get(session.id);
@@ -153,11 +232,29 @@ export function useSessionLifecycleSync(
 								},
 							};
 					}
-					if (JSON.stringify(merged) === JSON.stringify(session)) return session;
+					if (!sessionChanged(merged, session)) return session;
 					changed = true;
+					peerSwaps.set(session, merged);
 					return merged;
 				});
-				return changed ? [...updated, ...additions] : prev;
+				if (!changed) return prev;
+				// Advance clean persistence baselines synchronously before Zustand notifies
+				// subscribers so peer-originated updates/removals are not echoed back via setMany.
+				if (peerSwaps.size > 0 || removedSessions.size > 0) {
+					window.dispatchEvent(
+						new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+							SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+							{
+								detail: {
+									mode: 'peer-sync',
+									candidates: peerSwaps,
+									removedSessions,
+								},
+							}
+						)
+					);
+				}
+				return [...updated, ...additions];
 			});
 
 			// The agent this client was looking at may be the one that closed.
@@ -178,26 +275,57 @@ export function useSessionLifecycleSync(
 			);
 		};
 
+		const drainQueue = async (generation: number): Promise<void> => {
+			if (drainingGeneration === generation) return;
+			drainingGeneration = generation;
+			try {
+				while (pendingPayloads.length > 0) {
+					if (
+						disposed ||
+						generation !== useSessionStore.getState().sessionReconciliationGeneration
+					) {
+						for (const entry of pendingPayloads.splice(0)) entry.resolve();
+						return;
+					}
+					const batch = coalescePendingBatch();
+					if (!batch) return;
+					try {
+						await applyDelta(batch.payload, generation);
+						for (const entry of batch.entries) entry.resolve();
+					} catch (err) {
+						captureException(err instanceof Error ? err : new Error(String(err)), {
+							extra: { operation: 'useSessionLifecycleSync.applyDelta' },
+						});
+						for (const entry of batch.entries) entry.reject(err);
+					}
+				}
+			} finally {
+				if (drainingGeneration === generation) drainingGeneration = -1;
+			}
+		};
+
 		const unsubscribe = api.onLifecycleSync((payload: SessionLifecycleSyncPayload) => {
 			const generation = useSessionStore.getState().sessionReconciliationGeneration;
 			if (generation !== queueGeneration) {
 				queueGeneration = generation;
+				for (const stale of pendingPayloads.splice(0)) stale.resolve();
+				drainingGeneration = -1;
 				queue = Promise.resolve();
 			}
-			// Report a failed delta but keep the chain alive: it is what preserves
-			// arrival order for every delta behind it, and a rejected link would
-			// silently stop this client following its peers for the rest of the run.
-			const applied = queue.then(() => applyDelta(payload, generation));
-			queue = applied.catch((err) => {
-				captureException(err instanceof Error ? err : new Error(String(err)), {
-					extra: { operation: 'useSessionLifecycleSync.applyDelta' },
-				});
+			const applied = new Promise<void>((resolve, reject) => {
+				pendingPayloads.push({ payload, resolve, reject });
+				queue = queue.then(() => drainQueue(generation));
 			});
+			// Keep the promise observed so desktop ipcRenderer.on callers that ignore the
+			// return value never emit unhandledRejection, while bridge callers awaiting
+			// `applied` still observe the rejection and trigger authoritative recovery.
+			applied.catch(() => {});
 			return applied;
 		});
 
 		return () => {
 			disposed = true;
+			for (const entry of pendingPayloads.splice(0)) entry.resolve();
 			unsubscribe();
 		};
 	}, [restoreSession, reattachLiveTurns]);

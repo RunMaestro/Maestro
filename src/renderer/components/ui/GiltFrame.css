@@ -1,0 +1,221 @@
+/* ---- The gilt frame -----------------------------------------------------
+ * The ornate gold picture frame of the Did You Know art, cut into sixteen
+ * pieces so it fits any size without stretching an ornament: four corners, a
+ * cartouche in the middle of each edge, and a rail tile on each side of each
+ * cartouche that rounds to fill whatever is left.
+ *
+ * The pieces come from scripts/cut-gilt-frame.py, which explains how they
+ * join without a seam. Every size below is a count of the script's grid units
+ * (the frame laid out at a 48px top rail) times --gilt-s. The pieces are cut
+ * at 2 device pixels per unit, so at --gilt-fr: 48px each image is drawn 1:1
+ * on a 2x screen and every piece lands on whole CSS pixels. Keep those counts
+ * in step with the script.
+ */
+
+.gilt,
+.gilt-frame {
+	--gilt-s: calc(var(--gilt-fr, 22px) / 48);
+	--gilt-fr-t: calc(48 * var(--gilt-s));
+	--gilt-fr-l: calc(64 * var(--gilt-s));
+	--gilt-fr-r: calc(64 * var(--gilt-s));
+	--gilt-fr-b: calc(48 * var(--gilt-s));
+}
+
+/* The wrapper form: the frame takes room inside the element, the body sits in
+   the opening. */
+.gilt {
+	position: relative;
+	padding: var(--gilt-fr-t) var(--gilt-fr-r) var(--gilt-fr-b) var(--gilt-fr-l);
+}
+
+.gilt-body {
+	position: relative;
+	height: 100%;
+}
+
+.gilt-frame {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	user-select: none;
+	filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.4));
+}
+
+/* The hung form: the frame sits around the outside of its positioned parent,
+   so the opening is exactly the parent's box and nothing inside is covered. */
+.gilt-frame--outside {
+	inset: calc(-1 * var(--gilt-fr-t)) calc(-1 * var(--gilt-fr-r)) calc(-1 * var(--gilt-fr-b))
+		calc(-1 * var(--gilt-fr-l));
+}
+
+/* A hung frame that stays on screen: the wrapper is the parent's box as a
+   size container, so 100cqw x 100cqh is the opening, and the rail shrinks to
+   what the viewport leaves around it (two rails tall, 8/3 of a rail wide,
+   with a few pixels to spare) between --gilt-fr-min and --gilt-fr-max. */
+.gilt-fit {
+	position: absolute;
+	inset: 0;
+	container-type: size;
+	pointer-events: none;
+}
+.gilt-fit > .gilt-frame {
+	--gilt-fr: clamp(
+		var(--gilt-fr-min),
+		min((100vh - 100cqh) / 2 - 4px, (100vw - 100cqw) * 3 / 8 - 4px),
+		var(--gilt-fr-max)
+	);
+}
+
+.gilt-edge {
+	position: absolute;
+	display: flex;
+}
+
+.gilt-edge--t {
+	left: 0;
+	right: 0;
+	top: 0;
+	height: var(--gilt-fr-t);
+}
+.gilt-edge--b {
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: var(--gilt-fr-b);
+}
+.gilt-edge--l {
+	top: 0;
+	bottom: 0;
+	left: 0;
+	width: var(--gilt-fr-l);
+	flex-direction: column;
+}
+.gilt-edge--r {
+	top: 0;
+	bottom: 0;
+	right: 0;
+	width: var(--gilt-fr-r);
+	flex-direction: column;
+}
+
+.gilt-edge > i {
+	display: block;
+	flex: none;
+	background-repeat: no-repeat;
+	background-size: 100% 100%;
+}
+
+/* The two rails of an edge split what the corners and the cartouche leave.
+   Each repeats its own tile (cut next to its own joins), rounded to a whole
+   number of tiles so both ends meet their neighbours at the same phase. */
+.gilt-edge > .gilt-rail {
+	flex: 1 1 0;
+	min-width: 0;
+	min-height: 0;
+	background-repeat: round;
+}
+.gilt-edge--t > .gilt-rail,
+.gilt-edge--b > .gilt-rail {
+	background-size: calc(8 * var(--gilt-s)) 100%;
+}
+.gilt-edge--l > .gilt-rail,
+.gilt-edge--r > .gilt-rail {
+	background-size: 100% calc(11 * var(--gilt-s));
+}
+
+/* Top: corner spacer, rail, cartouche, rail, corner spacer. */
+.gilt-edge--t > .gilt-sp:first-child {
+	width: calc(98 * var(--gilt-s));
+}
+.gilt-edge--t > .gilt-sp:last-child {
+	width: calc(104 * var(--gilt-s));
+}
+.gilt-edge--t > .gilt-orn {
+	width: calc(100 * var(--gilt-s));
+	background-image: url('../../assets/gilt-frame/e-t.webp');
+}
+.gilt-edge--t > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-t-a.webp');
+}
+.gilt-edge--t > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-t-b.webp');
+}
+
+.gilt-edge--b > .gilt-sp:first-child {
+	width: calc(96 * var(--gilt-s));
+}
+.gilt-edge--b > .gilt-sp:last-child {
+	width: calc(102 * var(--gilt-s));
+}
+.gilt-edge--b > .gilt-orn {
+	width: calc(104 * var(--gilt-s));
+	background-image: url('../../assets/gilt-frame/e-b.webp');
+}
+.gilt-edge--b > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-b-a.webp');
+}
+.gilt-edge--b > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-b-b.webp');
+}
+
+/* Sides: the corners reach 70 down (and up) each side, the cartouche is 36. */
+.gilt-edge--l > .gilt-sp,
+.gilt-edge--r > .gilt-sp {
+	height: calc(70 * var(--gilt-s));
+}
+.gilt-edge--l > .gilt-orn,
+.gilt-edge--r > .gilt-orn {
+	height: calc(36 * var(--gilt-s));
+}
+.gilt-edge--l > .gilt-orn {
+	background-image: url('../../assets/gilt-frame/e-l.webp');
+}
+.gilt-edge--r > .gilt-orn {
+	background-image: url('../../assets/gilt-frame/e-r.webp');
+}
+.gilt-edge--l > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-l-a.webp');
+}
+.gilt-edge--l > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-l-b.webp');
+}
+.gilt-edge--r > .gilt-rail:nth-child(2) {
+	background-image: url('../../assets/gilt-frame/r-r-a.webp');
+}
+.gilt-edge--r > .gilt-rail:nth-child(4) {
+	background-image: url('../../assets/gilt-frame/r-r-b.webp');
+}
+
+/* The corners sit over the edges' spacers; their inner quarter is the
+   opening, kept clear. */
+.gilt-corner {
+	position: absolute;
+	height: calc(70 * var(--gilt-s));
+	background-repeat: no-repeat;
+	background-size: 100% 100%;
+}
+
+.gilt-corner--tl {
+	left: 0;
+	top: 0;
+	width: calc(98 * var(--gilt-s));
+	background-image: url('../../assets/gilt-frame/c-tl.webp');
+}
+.gilt-corner--tr {
+	right: 0;
+	top: 0;
+	width: calc(104 * var(--gilt-s));
+	background-image: url('../../assets/gilt-frame/c-tr.webp');
+}
+.gilt-corner--bl {
+	left: 0;
+	bottom: 0;
+	width: calc(96 * var(--gilt-s));
+	background-image: url('../../assets/gilt-frame/c-bl.webp');
+}
+.gilt-corner--br {
+	right: 0;
+	bottom: 0;
+	width: calc(102 * var(--gilt-s));
+	background-image: url('../../assets/gilt-frame/c-br.webp');
+}

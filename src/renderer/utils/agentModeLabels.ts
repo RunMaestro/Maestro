@@ -5,7 +5,7 @@
  * surface spells a mode any other way ("SSH Remote", "remote agent").
  */
 
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostedPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 
 /** An agent's mode, as the pill names it. */
 export type AgentModeKind = 'local' | 'remote' | 'hosted';
@@ -37,7 +37,7 @@ export interface AgentModeFields {
  * remote path), else `local`.
  */
 export function agentModeKind(agent: AgentModeFields, hostingOn: boolean): AgentModeKind {
-	if (hostingOn && readLiftedTo(agent.liftedTo)) return 'hosted';
+	if (hostedPointer(agent, hostingOn)) return 'hosted';
 	if (agent.sessionSshRemoteConfig?.enabled || agent.sshRemoteId || agent.cwd?.includes('://')) {
 		return 'remote';
 	}

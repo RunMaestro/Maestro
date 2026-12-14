@@ -12,7 +12,7 @@
 
 import type { Session } from '../types';
 
-type SessionPersistenceFlush = (latestSessions?: Session[]) => Promise<void>;
+type SessionPersistenceFlush = (latestSessions?: Session[]) => Promise<boolean | void>;
 
 let flush: SessionPersistenceFlush | null = null;
 
@@ -40,12 +40,15 @@ export function registerSessionPersistenceFlush(fn: SessionPersistenceFlush | nu
 }
 
 /**
- * Persist `latestSessions` (or whatever is pending) now and resolve once the
- * write has finished. Resolves at once when nothing is registered (tests, or
- * before App's effect runs); the debounce then persists the change as usual.
+ * Persist `latestSessions` (or whatever is pending) now and resolve with `true`
+ * once the write reaches disk, or `false` if the write failed or could not run.
+ * Resolves `true` when nothing is registered (tests, or before App's effect
+ * runs); the debounce then persists the change as usual.
  */
-export function flushSessionPersistenceNow(latestSessions?: Session[]): Promise<void> {
-	return flush ? flush(latestSessions) : Promise.resolve();
+export async function flushSessionPersistenceNow(latestSessions?: Session[]): Promise<boolean> {
+	if (!flush) return true;
+	const result = await flush(latestSessions);
+	return result !== false;
 }
 
 type BatchedOutputFlush = () => void;

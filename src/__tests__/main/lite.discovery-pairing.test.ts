@@ -16,6 +16,7 @@ import { PairingClient } from '../../main/lite/pairing/client';
 import { registerPairingRoutes } from '../../main/lite/pairing/routes';
 import {
 	PIN_TTL,
+	CONFIRM_TTL,
 	GRANT_TTL,
 	PAIR_PATH,
 	token,
@@ -257,11 +258,11 @@ describe('production discovery adapters with synthetic inputs', () => {
 		}
 	});
 	it('requires peer-probe consent and a real manifest even when named Services are unavailable', async () => {
-		let finish!: (row: ReturnType<typeof candidate>) => void;
+		const finishes = new Map<string, (row: ReturnType<typeof candidate>) => void>();
 		const probe = vi.fn(
 			(row: ReturnType<typeof candidate>) =>
 				new Promise<ReturnType<typeof candidate>>((resolve) => {
-					finish = resolve;
+					finishes.set(row.endpoint, resolve);
 				})
 		);
 		const manager = new DiscoveryManager(
@@ -292,11 +293,17 @@ describe('production discovery adapters with synthetic inputs', () => {
 			expect(probe).not.toHaveBeenCalled();
 			expect(manager.snapshot().candidates).toEqual([]);
 			await manager.start({ lan: false, tailscalePeers: true });
-			expect(probe).toHaveBeenCalledTimes(1);
+			expect(probe).toHaveBeenCalledTimes(4);
 			expect(manager.snapshot().candidates).toEqual([]);
 			const hint = probe.mock.calls[0][0];
 			expect(hint.endpoint).toBe('http://100.64.0.10:56036');
-			finish(
+			expect(probe.mock.calls.map(([row]) => row.endpoint)).toEqual([
+				'http://100.64.0.10:56036',
+				'http://100.64.0.10:56037',
+				'http://100.64.0.10:56038',
+				'http://100.64.0.10:56039',
+			]);
+			finishes.get(hint.endpoint)!(
 				validateManifest(hint, {
 					protocol: 'maestro-discovery',
 					version: 1,
@@ -314,25 +321,50 @@ describe('production discovery adapters with synthetic inputs', () => {
 					},
 				})
 			);
+			const devHint = probe.mock.calls[1][0];
+			finishes.get(devHint.endpoint)!(
+				validateManifest(devHint, {
+					protocol: 'maestro-discovery',
+					version: 1,
+					instanceId: 'aster-dev-id',
+					name: 'Aster (Dev)',
+					appVersion: appVersion,
+					setupRevision: 6,
+					pairing: { protocol: 'maestro-device-pairing/1', scope: SCOPE, enabled: true },
+					capabilities: [SCOPE],
+					connection: {
+						path: '/.well-known/maestro/connect',
+						authentication: 'device-pairing',
+						admission: 'device',
+						capabilities: ['sessions', 'terminal', 'files', 'browserRelay'],
+					},
+				})
+			);
 			await vi.waitFor(() =>
 				expect(manager.snapshot().candidates).toEqual([
 					expect.objectContaining({ id: 'aster-id', availability: 'ready' }),
+					expect.objectContaining({ id: 'aster-dev-id', availability: 'ready' }),
 				])
 			);
 			expect(
 				manager.select(manager.snapshot().candidates[0].key, manager.snapshot().generation).id
 			).toBe('aster-id');
+			expect(
+				manager.select(manager.snapshot().candidates[1].key, manager.snapshot().generation).id
+			).toBe('aster-dev-id');
 			await manager.start({ lan: false, tailscale: false, tailscalePeers: true });
-			expect(probe).toHaveBeenCalledTimes(1);
+			expect(probe).toHaveBeenCalledTimes(4);
 			await manager.start({ lan: false, tailscalePeers: true });
-			const secondHint = probe.mock.calls[1][0];
-			finish({ ...secondHint, availability: 'auth-required' });
+			const secondHint = probe.mock.calls[4][0];
+			finishes.get(secondHint.endpoint)!({ ...secondHint, availability: 'auth-required' });
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			expect(manager.snapshot().candidates).toEqual([]);
 			await manager.start({ lan: false, tailscalePeers: true });
-			const lateHint = probe.mock.calls[2][0];
+			const lateHint = probe.mock.calls.at(-1)![0];
 			manager.stop();
-			finish(validateManifest(lateHint, { protocol: 'unrelated-service' }));
+			finishes.get(lateHint.endpoint)!(
+				validateManifest(lateHint, { protocol: 'unrelated-service' })
+			);
 			await new Promise((resolve) => setTimeout(resolve, 0));
 			manager.stop();
 			expect(manager.snapshot().candidates).toEqual([]);
@@ -387,22 +419,29 @@ describe('production discovery adapters with synthetic inputs', () => {
 			try {
 				await manager.start({ tailscalePeers: true });
 				await vi.advanceTimersByTimeAsync(0);
-				expect(probe).toHaveBeenCalledTimes(1);
+				expect(probe).toHaveBeenCalledTimes(4);
 				expect(networkChanged).not.toHaveBeenCalled();
 				if (change === 'tailnet') suffix = 'second.ts.net';
 				else address = '192.0.2.11';
 				await vi.advanceTimersByTimeAsync(30000);
 				expect(manager.snapshot().candidates).toEqual([]);
 				expect(networkChanged).toHaveBeenCalledTimes(1);
-				expect(probe.mock.calls.every(([row]) => row.endpoint === 'http://100.64.0.10:56036')).toBe(
-					true
-				);
+				expect(
+					probe.mock.calls.every(([row]) =>
+						/^http:\/\/100\.64\.0\.10:5603[6-9]$/.test(row.endpoint)
+					)
+				).toBe(true);
 				const count = probe.mock.calls.length;
 				await vi.advanceTimersByTimeAsync(30000);
 				expect(probe).toHaveBeenCalledTimes(count);
 				await manager.start({ tailscalePeers: true });
 				await vi.advanceTimersByTimeAsync(0);
-				expect(probe.mock.calls.at(-1)![0].endpoint).toBe('http://100.64.0.10:56036');
+				expect(probe.mock.calls.slice(-4).map(([row]) => row.endpoint)).toEqual([
+					'http://100.64.0.10:56036',
+					'http://100.64.0.10:56037',
+					'http://100.64.0.10:56038',
+					'http://100.64.0.10:56039',
+				]);
 			} finally {
 				manager.stop();
 				vi.useRealTimers();
@@ -563,6 +602,83 @@ describe('separated roles through existing-server HTTP injection', () => {
 		expect(client.snapshot().phase).toBe('cancelled');
 		expect(f.host.localRequests()[0].state).toBe('cancelled');
 	});
+	it('tolerates arbitrary clock skew in both directions during pairing and up to 60s on invitations', async () => {
+		const f = await fixture();
+		// Client clock 10 minutes behind host clock
+		const behindClient = new PairingClient(
+			f.transport,
+			route,
+			'Skewed Behind',
+			() => 1000000 - 600000
+		);
+		await behindClient.begin('aster-id');
+		const behindId = f.host.localRequests().at(-1)!.requestId;
+		f.host.approvePin(behindId);
+		const behindPin = f.host.localRequests().find((r) => r.requestId === behindId)!.pin!;
+		await behindClient.poll();
+		await behindClient.submit(behindPin);
+		f.host.confirm(behindId);
+		await behindClient.poll();
+		expect((await behindClient.read()).instanceId).toBe('aster-id');
+
+		// Client clock 10 minutes ahead of host clock
+		const aheadClient = new PairingClient(
+			f.transport,
+			route,
+			'Skewed Ahead',
+			() => 1000000 + 600000
+		);
+		await aheadClient.begin('aster-id');
+		const aheadId = f.host.localRequests().at(-1)!.requestId;
+		f.host.approvePin(aheadId);
+		const aheadPin = f.host.localRequests().find((r) => r.requestId === aheadId)!.pin!;
+		await aheadClient.poll();
+		await aheadClient.submit(aheadPin);
+		f.host.confirm(aheadId);
+		await aheadClient.poll();
+		expect((await aheadClient.read()).instanceId).toBe('aster-id');
+
+		// Invitation with +45s host clock ahead is accepted; +90s is rejected
+		const invite = issueInvitation(
+			{ id: 'aster-id', name: 'Synthetic Aster', endpoint: route.endpoint },
+			1000000
+		);
+		expect(parseInvitation(invite, 1000000 - 45000).id).toBe('aster-id');
+		expect(() => parseInvitation(invite, 1000000 - 90000)).toThrow();
+	});
+	it('maintains wire compatibility with older Lite clients that do not opt into issuedAt', async () => {
+		const f = await fixture();
+		const legacyTransport: PairingTransport = {
+			call<T>(operation: string, payload: unknown) {
+				if (operation === 'begin' && payload && typeof payload === 'object') {
+					const { supportsIssuedAt: _omitted, ...legacyPayload } = payload as Record<
+						string,
+						unknown
+					>;
+					return f.transport.call<T>(operation, legacyPayload);
+				}
+				return f.transport.call<T>(operation, payload);
+			},
+		};
+		const legacyClient = new PairingClient(legacyTransport, route, 'Older Lite', () => 1000000);
+		await legacyClient.begin('aster-id');
+		const id = f.host.localRequests().at(-1)!.requestId;
+		f.host.approvePin(id);
+		const pin = f.host.localRequests().find((r) => r.requestId === id)!.pin!;
+		await legacyClient.poll();
+		await legacyClient.submit(pin);
+		f.host.confirm(id);
+		await legacyClient.poll();
+		expect((await legacyClient.read()).instanceId).toBe('aster-id');
+		const beginTrace = JSON.parse(
+			f.traces.find((t) => t.operation === 'begin')!.response
+		) as Record<string, unknown>;
+		const claimTrace = JSON.parse(f.traces.find((t) => t.operation === 'claim')!.response) as {
+			grant: Record<string, unknown>;
+		};
+		expect(beginTrace.issuedAt).toBeUndefined();
+		expect(claimTrace.grant.issuedAt).toBeUndefined();
+	});
 	it('bounds concurrent requests and rate limits independently of client labels', async () => {
 		const f = await fixture();
 		const descriptor = f.host.describe(route);
@@ -664,5 +780,100 @@ describe('executable adapters with mocked operating-system I/O', () => {
 		expect(captured.headers).not.toHaveProperty('cookie');
 		expect(captured.headers).not.toHaveProperty('authorization');
 		expect(() => pairingTransport({ ...route, endpoint: 'http://aster.test' }, send)).toThrow();
+	});
+	it('keeps verified Tailscale peer hosts visible while re-probing past the 20s cache TTL', async () => {
+		vi.useFakeTimers();
+		let now = 1_000_000;
+		let probeCalls = 0;
+		let releaseSecondProbe: (() => void) | undefined;
+		const statusJson = JSON.stringify({
+			BackendState: 'Running',
+			CurrentTailnet: { MagicDNSSuffix: 'synthetic.ts.net' },
+			Self: { ID: 'self', DNSName: 'self.synthetic.ts.net.' },
+			Peer: {
+				dev: {
+					ID: 'n-dev',
+					DNSName: 'sapphire.synthetic.ts.net.',
+					Online: true,
+					TailscaleIPs: ['100.64.0.10'],
+				},
+			},
+		});
+		const manager = new DiscoveryManager(
+			() => {},
+			() => {},
+			{
+				now: () => now,
+				interfaces: () => [],
+				status: async () => statusJson,
+				services: async () => '[]',
+				probe: async (row) => {
+					if (row.endpoint !== 'http://100.64.0.10:56037') {
+						return { ...row, availability: 'unreachable' };
+					}
+					probeCalls++;
+					if (probeCalls === 2) {
+						await new Promise<void>((resolve) => {
+							releaseSecondProbe = resolve;
+						});
+					}
+					return {
+						...row,
+						id: 'sapphire-dev-id',
+						name: 'SapphireOS (Dev)',
+						version: 1,
+						availability: 'ready',
+					};
+				},
+			}
+		);
+		await manager.start({ lan: false, tailscale: true, tailscalePeers: true });
+		await vi.waitFor(() =>
+			expect(manager.snapshot().candidates.map((c) => c.name)).toEqual(['SapphireOS (Dev)'])
+		);
+		expect(manager.isSearchingTailscalePeers()).toBe(true);
+		// Advance past the 20s probe cache TTL so a background re-probe starts while in flight.
+		now += 21_000;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(probeCalls).toBe(2);
+		// Verified host must remain visible (stale-while-revalidate) while the second probe is in flight.
+		expect(manager.snapshot().candidates.map((c) => c.name)).toEqual(['SapphireOS (Dev)']);
+		releaseSecondProbe?.();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(manager.snapshot().candidates.map((c) => c.name)).toEqual(['SapphireOS (Dev)']);
+		manager.stop();
+		expect(manager.isSearchingTailscalePeers()).toBe(false);
+	});
+	it('grants a fresh confirmation window after PIN verification without breaking grant binding', async () => {
+		const f = await fixture();
+		const id = await f.request();
+		f.host.approvePin(id);
+		await f.client.poll();
+		const pin = f.host.localRequests()[0].pin!;
+		// Submit the correct PIN right before the original PIN_TTL expires.
+		f.advance(PIN_TTL - 5_000);
+		await f.client.submit(pin);
+		expect(f.client.snapshot().phase).toBe('awaiting-confirmation');
+		// Advance past the original PIN_TTL (by 30s) while still inside CONFIRM_TTL.
+		f.advance(30_000);
+		await f.client.poll();
+		expect(f.client.snapshot().phase).toBe('awaiting-confirmation');
+		// Host confirms and client claims + reads cleanly using the original challenge binding.
+		f.host.confirm(id);
+		await f.client.poll();
+		expect(f.client.snapshot().phase).toBe('paired');
+		const meta = await f.client.read();
+		expect(meta.instanceId).toBe('aster-id');
+
+		// Also verify confirmation still expires after CONFIRM_TTL if never confirmed.
+		const g = await fixture();
+		const id2 = await g.request();
+		g.host.approvePin(id2);
+		await g.client.poll();
+		g.advance(PIN_TTL - 5_000);
+		await g.client.submit(g.host.localRequests()[0].pin!);
+		g.advance(CONFIRM_TTL + 1);
+		await g.client.poll();
+		expect(g.client.snapshot().phase).toBe('expired');
 	});
 });

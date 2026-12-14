@@ -23,6 +23,7 @@ import type { GroupChatSteerResult } from '../../shared/groupChatSteering';
 import type { GroupChatQueueEditOutcome } from '../../shared/groupChatQueueModel';
 import type { DesktopTabEntry, DesktopSessionsSnapshot } from '../../shared/desktopTabs';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../../shared/snoozeCommands';
+import type { DraftCommandRequest, DraftCommandResult } from '../../shared/draftCommands';
 import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
@@ -33,14 +34,23 @@ import type {
 	MessagePinCommandResult,
 } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
+import type { MessageDeleteRequest, MessageDeleteResult } from '../../shared/messageDeletion';
 import type {
 	AccountCommandRequest,
 	AccountCommandResult,
 } from '../../shared/agentAccountCommands';
 import type {
+	ChatShellCommandRequest,
+	ChatShellCommandResult,
+} from '../../shared/chatShellCommands';
+import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
 } from '../../shared/autoRunSteeringCommands';
+import type {
+	ProgrammeCommandRequest,
+	ProgrammeCommandResult,
+} from '../../shared/autoRunProgrammeCommands';
 import type {
 	DiffReviewCommandRequest,
 	DiffReviewCommandResult,
@@ -56,7 +66,7 @@ import type {
 } from '../../shared/designPickCommands';
 import type { BrowserPickTarget } from '../../shared/coworkingBrowser';
 import type { BrowserViewportPreset } from '../../shared/browserViewport';
-import type { AdditionalDirectory, UsageStats } from '../../shared/types';
+import type { AdditionalDirectory, TaskSelectionMode, UsageStats } from '../../shared/types';
 import type { CodexTransport } from '../../shared/codexTransport';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { RemoteGroupChatMessage, RemoteGroupChatState } from '../../shared/groupChatRemote';
@@ -78,6 +88,7 @@ import type {
 	MovementDesignerInspection,
 } from '../../shared/concerto-html';
 import type { MediaOpenMode } from '../../shared/mediaTypes';
+import type { SynopsisResult } from '../../shared/directorNotesTypes';
 import type { DebugPackageDependencies } from '../debug-package';
 
 // Re-export Theme for convenience
@@ -126,6 +137,8 @@ export interface AITabData {
 	thinkingStartTime?: number | null;
 	/** This desktop's own Agent Resilience holds the tab's failed turn for a resend (R56). */
 	retryPending?: boolean;
+	/** Entry ids a delete removed from the tab, so a Federation client drops them too. */
+	deletedEntryIds?: string[];
 	hasUnread?: boolean;
 }
 
@@ -280,6 +293,18 @@ export interface WebClient {
 	/** Set only from the verified per-boot CLI secret on WebSocket upgrade. */
 	cliAuthenticated?: boolean;
 	/**
+	 * True when the client negotiated the web-desktop/Lite bridge protocol (`?bridgeChunks=1`).
+	 * Bridge clients consume `bridge.event`, `tabs_changed`, and `autorun_state` frames; legacy
+	 * pre-bridge broadcast types are skipped so they neither burn bandwidth nor evict bridge replay.
+	 */
+	bridgeClient?: boolean;
+	/**
+	 * True when a bridge client explicitly opted into sparse `sessions:lifecycleSync` delta pairs
+	 * (`?sparseLifecycle=1`). Federation peers, CLI clients, and older Lite/web-desktop clients
+	 * omit this flag and continue receiving full projected session records.
+	 */
+	sparseLifecycle?: boolean;
+	/**
 	 * The upgrade said this client reads queue changes (`QUEUE_CHANGES_QUERY_PARAM`, M28): its
 	 * `queue_changed` frames carry the change only. Read only for a client the CLI secret admitted.
 	 */
@@ -356,7 +381,7 @@ export interface WebClientMessage {
 /**
  * Callback type for fetching sessions data.
  */
-export type GetSessionsCallback = () => SessionData[];
+export type GetSessionsCallback = (hostRoster?: boolean) => SessionData[];
 
 /**
  * Callback type for fetching single session details.
@@ -495,10 +520,20 @@ export type StarTabCallback = (
  * thrown error there reads as a broken command instead of "no such snooze".
  */
 export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<SnoozeCommandResult>;
+/**
+ * One draft verb (`maestro-cli drafts`), forwarded to the renderer that owns
+ * the drafts. Resolves rather than rejects on a miss, for the same reason
+ * `SnoozeCommandCallback` does.
+ */
+export type DraftCommandCallback = (request: DraftCommandRequest) => Promise<DraftCommandResult>;
 /** `maestro-cli account` - list an agent's provider accounts, or switch it to one. Resolves on a miss. */
 export type AccountCommandCallback = (
 	request: AccountCommandRequest
 ) => Promise<AccountCommandResult>;
+/** `maestro-cli dispatch --shell` / `shell` - command mode in an AI chat. Resolves on a miss. */
+export type ChatShellCommandCallback = (
+	request: ChatShellCommandRequest
+) => Promise<ChatShellCommandResult>;
 /**
  * One closed-tab verb (`maestro-cli tab closed` / `tab reopen`), forwarded to
  * the renderer that owns the agent - it holds the live closed-tab stack - and
@@ -524,6 +559,11 @@ export type MessagePinCommandCallback = (
 	request: MessagePinCommandRequest
 ) => Promise<MessagePinCommandResult>;
 /**
+ * A message's Delete (`delete_message`), forwarded to the renderer that owns the agent, which runs
+ * the same delete as the message's Delete button. Resolves rather than rejects on a miss.
+ */
+export type MessageDeleteCallback = (request: MessageDeleteRequest) => Promise<MessageDeleteResult>;
+/**
  * One Auto Run steering verb, forwarded to the renderer - which holds the notes
  * its run loop reads - and answered with whatever it did. Resolves rather than
  * rejects on a miss, for the same reason `SnoozeCommandCallback` does.
@@ -531,6 +571,15 @@ export type MessagePinCommandCallback = (
 export type AutoRunSteeringCommandCallback = (
 	request: SteeringCommandRequest
 ) => Promise<SteeringCommandResult>;
+
+/**
+ * Draw an Auto Run programme as a PNG (`maestro-cli autorun programme --output`),
+ * forwarded to the renderer that owns the agent: only a renderer has a canvas.
+ * Resolves rather than rejects on a miss.
+ */
+export type AutoRunProgrammeCommandCallback = (
+	request: ProgrammeCommandRequest
+) => Promise<ProgrammeCommandResult>;
 
 /**
  * One Git Diff review verb, forwarded to the renderer - which holds the pending
@@ -601,7 +650,7 @@ export type OpenDocumentGraphCallback = (params: OpenDocumentGraphParams) => Pro
  * registry). `surface` is a `UiSurface.id`; `tab` is an optional tab id within
  * it, already validated against that surface.
  */
-export type OpenModalParams = { surface: string; tab?: string };
+export type OpenModalParams = { surface: string; tab?: string; params?: Record<string, string> };
 export type OpenModalCallback = (params: OpenModalParams) => Promise<boolean>;
 /**
  * Callback type for atomically creating a new AI tab and dispatching a prompt into it.
@@ -1140,6 +1189,13 @@ export type ConfigureAutoRunCallback = (
 		 */
 		model?: string;
 		effort?: string;
+		ignoreModelHints?: boolean;
+		/** `document` works a whole document per turn (`--per-document`). */
+		taskSelectionMode?: TaskSelectionMode;
+		/** Auto-resume after an error, this run only (`AutoResumeConfigFields`). */
+		autoResumeOnError?: boolean;
+		autoResumeAfterMin?: number;
+		maxAutoResumes?: number;
 		worktree?: {
 			enabled: boolean;
 			path: string;
@@ -1408,18 +1464,6 @@ export interface GitDiffResult {
 }
 
 /**
- * Notification preferences configuration.
- */
-export interface NotificationPreferences {
-	agentComplete: boolean;
-	agentError: boolean;
-	autoRunComplete: boolean;
-	autoRunTaskComplete: boolean;
-	contextWarning: boolean;
-	soundEnabled: boolean;
-}
-
-/**
  * Notification broadcast payload.
  */
 export interface NotificationEvent {
@@ -1505,6 +1549,8 @@ export interface CreateSessionConfig {
 	codexTransport?: CodexTransport;
 	/** Optional native protocol mode. Absent means current. */
 	harnessControlMode?: HarnessControlMode;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = lightweight thread. */
+	sessionKind?: 'agent' | 'conversation';
 }
 
 export type CreateSessionCallback = (
@@ -1528,7 +1574,12 @@ export type CreateWorktreeSessionCallback = (
 	},
 	background?: boolean
 ) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
-export type DeleteSessionCallback = (sessionId: string) => Promise<boolean>;
+export interface DeleteSessionResult {
+	success: boolean;
+	error?: string;
+}
+
+export type DeleteSessionCallback = (sessionId: string) => Promise<DeleteSessionResult>;
 export type RenameSessionCallback = (sessionId: string, newName: string) => Promise<boolean>;
 export type UpdateSessionCwdCallback = (
 	sessionId: string,
@@ -1597,11 +1648,6 @@ export type UpdatePlaybookCallback = (
 	}>
 ) => Promise<WebPlaybook | null>;
 export type DeletePlaybookCallback = (sessionId: string, playbookId: string) => Promise<boolean>;
-export type GetFileTreeCallback = (sessionId: string, subPath?: string) => Promise<FileTreeNode[]>;
-export type GetFileContentCallback = (
-	sessionId: string,
-	filePath: string
-) => Promise<FileContentResult>;
 export type GetGitStatusCallback = (sessionId: string) => Promise<GitStatusResult>;
 export type GetGitDiffCallback = (sessionId: string, filePath?: string) => Promise<GitDiffResult>;
 
@@ -1844,17 +1890,7 @@ export type GetAchievementsCallback = () => Promise<AchievementData[]>;
 // Director's Notes Callback Types
 // =============================================================================
 
-export interface DirectorNotesSynopsisResult {
-	success: boolean;
-	synopsis: string;
-	generatedAt?: number;
-	stats?: {
-		agentCount: number;
-		entryCount: number;
-		durationMs: number;
-	};
-	error?: string;
-}
+export type DirectorNotesSynopsisResult = SynopsisResult;
 
 export type GenerateDirectorNotesSynopsisCallback = (
 	lookbackDays: number,

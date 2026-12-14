@@ -42,16 +42,6 @@ vi.mock('../../../../main/web-server/auth/web-login-policy', () => ({
 		!auth.required || auth.cli || auth.user !== undefined,
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 /**
  * Mock Fastify instance with route registration tracking
  */
@@ -465,7 +455,7 @@ describe('StaticRoutes', () => {
 	 */
 	describe('Web Login gate', () => {
 		/** Serve the index from a throwaway bundle and return the mock reply. */
-		function serveIndex(request: unknown = { headers: {} }) {
+		async function serveIndex(request: unknown = { headers: {} }) {
 			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-login-gate-'));
 			const tempDesktopPath = path.join(tempRoot, 'web-desktop');
 			mkdirSync(tempDesktopPath, { recursive: true });
@@ -484,7 +474,7 @@ describe('StaticRoutes', () => {
 				const fastify = createMockFastify();
 				routes.registerRoutes(fastify as any);
 				const reply = createMockReply();
-				void fastify
+				await fastify
 					.getRoute('GET', `/${securityToken}/session/:sessionId`)!
 					.handler(request, reply);
 				return reply;
@@ -493,11 +483,11 @@ describe('StaticRoutes', () => {
 			}
 		}
 
-		it('redirects an unauthorized document request to the login page, carrying the URL it asked for', () => {
+		it('redirects an unauthorized document request to the login page, carrying the URL it asked for', async () => {
 			webLogin.required = true;
 			const asked = `/${securityToken}/session/abc`;
 
-			const reply = serveIndex({ headers: {}, url: asked });
+			const reply = await serveIndex({ headers: {}, url: asked });
 
 			expect(reply.redirect).toHaveBeenCalledWith(
 				`/${securityToken}/${WEB_LOGIN_PATHS.page}?next=${encodeURIComponent(asked)}`,
@@ -507,45 +497,109 @@ describe('StaticRoutes', () => {
 			expect(reply.send).not.toHaveBeenCalled();
 		});
 
-		it('serves the bundle to maestro-cli with no session', () => {
+		it('serves the bundle to maestro-cli with no session', async () => {
 			webLogin.required = true;
 			webLogin.cli = true;
 
-			const reply = serveIndex();
+			const reply = await serveIndex();
 
 			expect(reply.redirect).not.toHaveBeenCalled();
 			expect(reply.send).toHaveBeenCalled();
 		});
 
-		it('injects who the page was served to so the renderer can draw it', () => {
+		it('injects who the page was served to so the renderer can draw it', async () => {
 			webLogin.required = true;
 			webLogin.user = { id: 'u1', username: 'ada', displayName: 'Ada L' };
 
-			const html = serveIndex().send.mock.calls[0][0] as string;
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).toContain('webLoginRequired: true');
 			expect(html).toContain('"username":"ada"');
 			expect(html).toContain('"displayName":"Ada L"');
 		});
 
-		it('reports a null user and a false flag when Web Login is off', () => {
-			const html = serveIndex().send.mock.calls[0][0] as string;
+		it('reports a null user and a false flag when Web Login is off', async () => {
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).toContain('webLoginRequired: false');
 			expect(html).toContain('webLoginUser: null');
 		});
 
-		it('escapes a display name that would close the config script element', () => {
+		it('escapes a display name that would close the config script element', async () => {
 			// The only value in the injected config a person types. JSON.stringify
 			// does not escape `<`, so without the guard this ends the <script> and
 			// the rest lands in the document as markup.
 			webLogin.required = true;
 			webLogin.user = { id: 'u1', username: 'ada', displayName: '</script><img src=x>' };
 
-			const html = serveIndex().send.mock.calls[0][0] as string;
+			const html = (await serveIndex()).send.mock.calls[0][0] as string;
 
 			expect(html).not.toContain('</script><img src=x>');
 			expect(html).toContain('\\u003c/script>');
+		});
+	});
+
+	describe('BREACH-safe compression and ETag on PWA static assets only', () => {
+		it('serves br/gzip + Vary + ETag/304 for sw.js and manifest.json while leaving token-injected index HTML uncompressed', async () => {
+			const { brotliDecompressSync, gunzipSync } = await import('node:zlib');
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-pwa-compress-'));
+			const swContent = `// service worker\n${'self.addEventListener("fetch", () => {});\n'.repeat(60)}`;
+			const manifestContent = JSON.stringify({
+				name: 'Maestro',
+				description: 'x'.repeat(1500),
+			});
+			const indexContent = `<!doctype html><html><head><title>Maestro</title></head><body>${'x'.repeat(2000)}</body></html>`;
+			let server: FastifyInstance | null = null;
+			try {
+				writeFileSync(path.join(tempRoot, 'sw.js'), swContent, 'utf8');
+				writeFileSync(path.join(tempRoot, 'manifest.json'), manifestContent, 'utf8');
+				writeFileSync(path.join(tempRoot, 'index.html'), indexContent, 'utf8');
+
+				server = Fastify();
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(server);
+				await server.ready();
+
+				const swBr = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br, gzip' },
+				});
+				expect(swBr.statusCode).toBe(200);
+				expect(swBr.headers['content-encoding']).toBe('br');
+				expect(swBr.headers.vary).toBe('Accept-Encoding');
+				expect(swBr.headers.etag).toMatch(/^W\/"/);
+				expect(brotliDecompressSync(swBr.rawPayload).toString('utf8')).toBe(swContent);
+
+				const sw304 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'if-none-match': String(swBr.headers.etag) },
+				});
+				expect(sw304.statusCode).toBe(304);
+
+				const manifestGzip = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/manifest.json`,
+					headers: { 'accept-encoding': 'gzip' },
+				});
+				expect(manifestGzip.statusCode).toBe(200);
+				expect(manifestGzip.headers['content-encoding']).toBe('gzip');
+				expect(manifestGzip.headers.vary).toBe('Accept-Encoding');
+				expect(gunzipSync(manifestGzip.rawPayload).toString('utf8')).toBe(manifestContent);
+
+				// BREACH guard: token-injected desktop index HTML must NEVER be compressed.
+				const indexRes = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/`,
+					headers: { 'accept-encoding': 'br, gzip' },
+				});
+				expect(indexRes.statusCode).toBe(200);
+				expect(indexRes.headers['content-encoding']).toBeUndefined();
+				expect(indexRes.body).toContain(securityToken);
+			} finally {
+				await server?.close();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
 		});
 	});
 });

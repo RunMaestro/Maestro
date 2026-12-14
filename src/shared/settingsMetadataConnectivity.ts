@@ -105,6 +105,20 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: true,
 		category: 'updates',
 	},
+	autoInstallUpdates: {
+		description:
+			'Install a downloaded update and restart Maestro on its own, once nothing would be lost: interactive turns and Cue runs finish first, Auto Runs projected to finish within autoInstallUpdatesMaxWaitHours finish first, and longer Auto Runs resume after the restart with their elapsed time and stats row. Needs checkForUpdatesOnStartup.',
+		type: 'boolean',
+		default: false,
+		category: 'updates',
+	},
+	autoInstallUpdatesMaxWaitHours: {
+		description:
+			'With autoInstallUpdates on: the longest an Auto Run may still need for the update to wait for it to finish. A run projected to take longer is saved and resumed after the restart instead. 0 never waits for a run that can resume.',
+		type: 'number',
+		default: 6,
+		category: 'updates',
+	},
 	autoResumeOnLimit: {
 		description:
 			'Automatically resume agents that paused on a token, API, or credit limit once the provider window reopens.',
@@ -167,10 +181,25 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		category: 'web',
 	},
 	persistentWebLink: {
-		description: 'Reuse the same web link token across app restarts.',
+		description:
+			'Keep the same web link across app restarts and updates: same token, same port, and Live Mode back on if it was on.',
 		type: 'boolean',
 		default: false,
 		category: 'web',
+	},
+	webInterfaceWasLive: {
+		description:
+			'Whether Live Mode was on when Maestro last ran. With a persistent web link, launch turns it back on.',
+		type: 'boolean',
+		default: false,
+		category: 'internal',
+	},
+	webInterfaceLastPort: {
+		description:
+			'The port Live Mode last bound. With a persistent web link and no custom port, it is bound again.',
+		type: 'number',
+		default: null,
+		category: 'internal',
 	},
 	webInterfaceAutoStart: {
 		description: 'Turn on the full web interface automatically when Maestro starts.',

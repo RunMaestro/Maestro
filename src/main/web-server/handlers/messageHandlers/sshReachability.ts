@@ -9,6 +9,7 @@
  */
 
 import { checkRemoteLink, getUnreachableSshRemotes } from '../../../ssh-reachability';
+import type { MessageHandlerFn } from './shared';
 import type { WebClient, WebClientMessage, MessageHandlerContext } from './types';
 
 /** Handle ssh_reachability_status - list the remotes currently unreachable. */
@@ -50,3 +51,8 @@ export async function handleSshReachabilityCheck(
 		requestId: message.requestId,
 	});
 }
+
+export const SSH_REACHABILITY_HANDLERS: Record<string, MessageHandlerFn> = {
+	ssh_reachability_status: handleSshReachabilityStatus,
+	ssh_reachability_check: handleSshReachabilityCheck,
+};

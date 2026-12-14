@@ -20,10 +20,10 @@
  * and the file-preview actions sheet cannot drift on tap-target heights.
  */
 
-import { memo, useState, type ReactNode } from 'react';
-import { Brain, Eye, Gauge, History, Sparkles } from 'lucide-react';
-import type { Theme, ThinkingMode } from '../../../types';
-import { getPermissionModeLabel } from '../../../../shared/agentMetadata';
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Brain, Eye, Gauge, History, Search, Sparkles, Terminal } from 'lucide-react';
+import type { Theme, ThinkingMode, ToolType } from '../../../types';
+import { getAgentDisplayName, getPermissionModeLabel } from '../../../../shared/agentMetadata';
 import { THINKING_MODES } from '../../../../shared/types';
 import { PhoneBottomSheet } from '../../ui/PhoneBottomSheet';
 import {
@@ -34,10 +34,25 @@ import {
 
 export type PermissionMode = 'full' | 'standard' | 'readonly';
 
+export type ComposerOptionsSectionKey = 'cli' | 'access' | 'thinking' | 'effort' | 'model';
+
+export interface ComposerProviderOptionConfig {
+	current: ToolType;
+	choices: ToolType[];
+	parkedIds: Set<ToolType>;
+	blocker: string | null;
+	hasPriorTurns: boolean;
+	onSelect: (destination: ToolType) => void;
+}
+
 interface ComposerOptionsSheetProps {
 	open: boolean;
 	onClose: () => void;
 	theme: Theme;
+	/** Optional section to auto-expand when the sheet opens from a direct status pill tap. */
+	initialSection?: ComposerOptionsSectionKey | null;
+	/** Studio inline CLI switcher for existing threads. */
+	provider?: ComposerProviderOptionConfig;
 	/** Provider id, so read-only reads as the agent's own word for it. */
 	agentId?: string;
 	tabSaveToHistory: boolean;
@@ -74,6 +89,8 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	open,
 	onClose,
 	theme,
+	initialSection = null,
+	provider,
 	agentId,
 	tabSaveToHistory,
 	onToggleTabSaveToHistory,
@@ -92,8 +109,36 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 	onEffortChange,
 	extraRows,
 }: ComposerOptionsSheetProps) {
-	const [expanded, setExpanded] = useState<string | null>(null);
-	const toggle = (key: string) => setExpanded((prev) => (prev === key ? null : key));
+	const [expanded, setExpanded] = useState<string | null>(initialSection);
+	const [modelFilter, setModelFilter] = useState('');
+	const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+	useEffect(() => {
+		if (!open) return;
+		setExpanded(initialSection ?? null);
+		setModelFilter('');
+		if (initialSection) {
+			requestAnimationFrame(() => {
+				sectionRefs.current[initialSection]?.scrollIntoView({
+					block: 'start',
+					behavior: 'auto',
+				});
+			});
+		}
+	}, [open, initialSection]);
+	const toggle = (key: string) =>
+		setExpanded((prev) => {
+			const next = prev === key ? null : key;
+			if (next) {
+				requestAnimationFrame(() => {
+					sectionRefs.current[next]?.scrollIntoView({
+						block: 'nearest',
+						behavior: 'smooth',
+					});
+				});
+			}
+			return next;
+		});
 
 	// `standard` is hidden for an agent with no working relay: offering it would
 	// let the user pick a mode whose tool approvals never arrive.
@@ -102,7 +147,37 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 		: ['full', 'readonly'];
 
 	// A leading '' is the "(default)" entry - the agent's own configured model.
-	const modelOptions = availableModels.includes('') ? availableModels : ['', ...availableModels];
+	const modelOptions = useMemo(
+		() => (availableModels.includes('') ? availableModels : ['', ...availableModels]),
+		[availableModels]
+	);
+	const filteredModels = useMemo(() => {
+		const q = modelFilter.trim().toLowerCase();
+		if (!q) return modelOptions;
+		return modelOptions.filter((m) => (m || '(default)').toLowerCase().includes(q));
+	}, [modelOptions, modelFilter]);
+	const MODEL_DISPLAY_CAP = 60;
+	const displayedModels = useMemo(() => {
+		if (filteredModels.length <= MODEL_DISPLAY_CAP) return filteredModels;
+		const head = filteredModels.slice(0, MODEL_DISPLAY_CAP);
+		if (currentModel && filteredModels.includes(currentModel) && !head.includes(currentModel)) {
+			return [currentModel, ...head.slice(0, MODEL_DISPLAY_CAP - 1)];
+		}
+		return head;
+	}, [filteredModels, currentModel]);
+
+	const sheetTitle =
+		expanded === 'cli'
+			? 'Switch CLI'
+			: expanded === 'model'
+				? 'Select Model'
+				: expanded === 'access'
+					? 'Access Mode'
+					: expanded === 'thinking'
+						? 'Thinking'
+						: expanded === 'effort'
+							? 'Effort Level'
+							: 'Composer Options';
 
 	return (
 		<PhoneBottomSheet
@@ -110,14 +185,67 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 			onClose={onClose}
 			theme={theme}
 			ariaLabel="Composer options"
-			// Half the screen, per the brief: enough that an expanded model list is
-			// usable without the sheet swallowing the conversation behind it.
-			maxHeight="50dvh"
+			title={sheetTitle}
+			// Give model search generous vertical space (82dvh) and keep effort/CLI
+			// sheets tall enough (72dvh) so all options stay reachable without clipping.
+			maxHeight={expanded === 'model' ? '82dvh' : expanded ? '74dvh' : provider ? '68dvh' : '58dvh'}
 			// Opened by a plain tap, so no synthesized click trails the gesture and
 			// the scrim can be live immediately.
 			scrimArmMs={0}
 			testId="composer-options-sheet"
 		>
+			{provider && provider.choices.length > 0 && (
+				<div
+					ref={(el) => {
+						sectionRefs.current.cli = el;
+					}}
+				>
+					<PhoneSheetSection
+						icon={Terminal}
+						label="CLI"
+						value={getAgentDisplayName(provider.current)}
+						accent={theme.colors.accent}
+						expanded={expanded === 'cli'}
+						onToggle={() => toggle('cli')}
+						theme={theme}
+						testId="composer-options-cli"
+					>
+						{provider.blocker ? (
+							<div className="px-11 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+								{provider.blocker}
+							</div>
+						) : (
+							<>
+								{provider.choices.map((choice) => {
+									const isCurrent = choice === provider.current;
+									const isParked = !isCurrent && provider.parkedIds.has(choice);
+									return (
+										<PhoneSheetOptionRow
+											key={choice}
+											label={getAgentDisplayName(choice)}
+											description={isParked ? 'Resumes parked session' : undefined}
+											selected={isCurrent}
+											accent={theme.colors.accent}
+											onSelect={() => {
+												provider.onSelect(choice);
+												onClose();
+											}}
+											theme={theme}
+											testId={`composer-options-cli-${choice}`}
+										/>
+									);
+								})}
+								{provider.hasPriorTurns && (
+									<div className="px-11 pt-1 pb-1 text-2xs" style={{ color: theme.colors.textDim }}>
+										Mid-thread switches hand off context to the next turn.
+									</div>
+								)}
+							</>
+						)}
+					</PhoneSheetSection>
+				</div>
+			)}
+
 			{onToggleTabSaveToHistory && (
 				<PhoneSheetSwitchRow
 					icon={History}
@@ -131,99 +259,163 @@ export const ComposerOptionsSheet = memo(function ComposerOptionsSheet({
 			)}
 
 			{hasReadOnlyCapability && (
-				<PhoneSheetSection
-					icon={Eye}
-					label="Access"
-					value={getPermissionModeLabel(permissionMode, agentId)}
-					accent={permissionMode === 'readonly' ? theme.colors.warning : theme.colors.accent}
-					expanded={expanded === 'access'}
-					onToggle={() => toggle('access')}
-					theme={theme}
-					testId="composer-options-access"
+				<div
+					ref={(el) => {
+						sectionRefs.current.access = el;
+					}}
 				>
-					{permissionModes.map((mode) => (
-						<PhoneSheetOptionRow
-							key={mode}
-							label={getPermissionModeLabel(mode, agentId)}
-							selected={mode === permissionMode}
-							accent={mode === 'readonly' ? theme.colors.warning : theme.colors.accent}
-							onSelect={() => onPermissionModeChange(mode)}
-							theme={theme}
-						/>
-					))}
-				</PhoneSheetSection>
+					<PhoneSheetSection
+						icon={Eye}
+						label="Access"
+						value={getPermissionModeLabel(permissionMode, agentId)}
+						accent={permissionMode === 'readonly' ? theme.colors.warning : theme.colors.accent}
+						expanded={expanded === 'access'}
+						onToggle={() => toggle('access')}
+						theme={theme}
+						testId="composer-options-access"
+					>
+						{permissionModes.map((mode) => (
+							<PhoneSheetOptionRow
+								key={mode}
+								label={getPermissionModeLabel(mode, agentId)}
+								selected={mode === permissionMode}
+								accent={mode === 'readonly' ? theme.colors.warning : theme.colors.accent}
+								onSelect={() => onPermissionModeChange(mode)}
+								theme={theme}
+							/>
+						))}
+					</PhoneSheetSection>
+				</div>
 			)}
 
 			{supportsThinking && onThinkingModeChange && (
-				<PhoneSheetSection
-					icon={Brain}
-					label="Thinking"
-					value={THINKING_LABELS[tabShowThinking]}
-					accent={tabShowThinking === 'sticky' ? theme.colors.warning : theme.colors.accentText}
-					expanded={expanded === 'thinking'}
-					onToggle={() => toggle('thinking')}
-					theme={theme}
-					testId="composer-options-thinking"
+				<div
+					ref={(el) => {
+						sectionRefs.current.thinking = el;
+					}}
 				>
-					{THINKING_MODES.map((mode) => (
-						<PhoneSheetOptionRow
-							key={mode}
-							label={THINKING_LABELS[mode]}
-							selected={mode === tabShowThinking}
-							accent={mode === 'sticky' ? theme.colors.warning : theme.colors.accentText}
-							onSelect={() => onThinkingModeChange(mode)}
-							theme={theme}
-						/>
-					))}
-				</PhoneSheetSection>
+					<PhoneSheetSection
+						icon={Brain}
+						label="Thinking"
+						value={THINKING_LABELS[tabShowThinking]}
+						accent={tabShowThinking === 'sticky' ? theme.colors.warning : theme.colors.accentText}
+						expanded={expanded === 'thinking'}
+						onToggle={() => toggle('thinking')}
+						theme={theme}
+						testId="composer-options-thinking"
+					>
+						{THINKING_MODES.map((mode) => (
+							<PhoneSheetOptionRow
+								key={mode}
+								label={THINKING_LABELS[mode]}
+								selected={mode === tabShowThinking}
+								accent={mode === 'sticky' ? theme.colors.warning : theme.colors.accentText}
+								onSelect={() => onThinkingModeChange(mode)}
+								theme={theme}
+							/>
+						))}
+					</PhoneSheetSection>
+				</div>
 			)}
 
 			{onEffortChange && availableEfforts.some((e) => e !== '') && (
-				<PhoneSheetSection
-					icon={Gauge}
-					label="Effort"
-					value={currentEffort || 'default'}
-					accent={theme.colors.warning}
-					expanded={expanded === 'effort'}
-					onToggle={() => toggle('effort')}
-					theme={theme}
-					testId="composer-options-effort"
+				<div
+					ref={(el) => {
+						sectionRefs.current.effort = el;
+					}}
 				>
-					{availableEfforts.map((effort) => (
-						<PhoneSheetOptionRow
-							key={effort || '__default__'}
-							label={effort || '(default)'}
-							selected={effort === currentEffort}
-							accent={theme.colors.warning}
-							onSelect={() => onEffortChange(effort)}
-							theme={theme}
-						/>
-					))}
-				</PhoneSheetSection>
+					<PhoneSheetSection
+						icon={Gauge}
+						label="Effort"
+						value={currentEffort || 'default'}
+						accent={theme.colors.warning}
+						expanded={expanded === 'effort'}
+						onToggle={() => toggle('effort')}
+						theme={theme}
+						testId="composer-options-effort"
+					>
+						{availableEfforts.map((effort) => (
+							<PhoneSheetOptionRow
+								key={effort || '__default__'}
+								label={effort || '(default)'}
+								selected={effort === currentEffort}
+								accent={theme.colors.warning}
+								onSelect={() => onEffortChange(effort)}
+								theme={theme}
+							/>
+						))}
+					</PhoneSheetSection>
+				</div>
 			)}
 
 			{onModelChange && availableModels.length > 0 && (
-				<PhoneSheetSection
-					icon={Sparkles}
-					label="Model"
-					value={currentModel || 'default'}
-					accent={theme.colors.accent}
-					expanded={expanded === 'model'}
-					onToggle={() => toggle('model')}
-					theme={theme}
-					testId="composer-options-model"
+				<div
+					ref={(el) => {
+						sectionRefs.current.model = el;
+					}}
 				>
-					{modelOptions.map((model) => (
-						<PhoneSheetOptionRow
-							key={model || '__default__'}
-							label={model || '(default)'}
-							selected={model === currentModel}
-							accent={theme.colors.accent}
-							onSelect={() => onModelChange(model)}
-							theme={theme}
-						/>
-					))}
-				</PhoneSheetSection>
+					<PhoneSheetSection
+						icon={Sparkles}
+						label="Model"
+						value={currentModel || 'default'}
+						accent={theme.colors.accent}
+						expanded={expanded === 'model'}
+						onToggle={() => toggle('model')}
+						theme={theme}
+						testId="composer-options-model"
+					>
+						{modelOptions.length > 15 && (
+							<div className="px-4 pb-2">
+								<div
+									className="flex items-center gap-2 px-3 py-1.5 rounded-lg border"
+									style={{
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgMain,
+									}}
+								>
+									<Search
+										className="w-3.5 h-3.5 shrink-0"
+										style={{ color: theme.colors.textDim }}
+									/>
+									<input
+										type="search"
+										value={modelFilter}
+										onChange={(e) => setModelFilter(e.target.value)}
+										placeholder={`Filter ${modelOptions.length} models...`}
+										aria-label="Filter models"
+										data-testid="composer-options-model-search"
+										className="w-full bg-transparent text-xs outline-none"
+										style={{ color: theme.colors.textMain }}
+									/>
+								</div>
+							</div>
+						)}
+						{displayedModels.map((model) => (
+							<PhoneSheetOptionRow
+								key={model || '__default__'}
+								label={model || '(default)'}
+								selected={model === currentModel}
+								accent={theme.colors.accent}
+								onSelect={() => {
+									onModelChange(model);
+									onClose();
+								}}
+								theme={theme}
+							/>
+						))}
+						{filteredModels.length > displayedModels.length && (
+							<div className="px-11 py-2 text-2xs" style={{ color: theme.colors.textDim }}>
+								Showing {displayedModels.length} of {filteredModels.length} models. Type above to
+								filter.
+							</div>
+						)}
+						{filteredModels.length === 0 && (
+							<div className="px-11 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+								No models match "{modelFilter.trim()}"
+							</div>
+						)}
+					</PhoneSheetSection>
+				</div>
 			)}
 
 			{extraRows}

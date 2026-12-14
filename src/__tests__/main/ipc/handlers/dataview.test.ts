@@ -8,23 +8,19 @@
  */
 
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { ipcMain } from 'electron';
 import type { DataviewChangeEvent } from '../../../../shared/dataview';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 const h = vi.hoisted(() => ({
-	handlers: new Map<string, (...args: unknown[]) => unknown>(),
 	changeListeners: [] as Array<(event: unknown) => void>,
 	trustListeners: [] as Array<(roots: string[]) => void>,
 	service: null as Record<string, ReturnType<typeof vi.fn>> | null,
 }));
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: (channel: string, fn: (...args: unknown[]) => unknown) => h.handlers.set(channel, fn),
-	},
-}));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../main/dataview/dataview-service', () => ({
 	getDataviewService: () => h.service,
 }));
@@ -54,12 +50,14 @@ const status = {
 	watchMode: 'chokidar',
 };
 
-const invoke = (channel: string, ...args: unknown[]) => h.handlers.get(channel)!({}, ...args);
+const invoke = (channel: string, ...args: unknown[]) => ipc.handlers.get(channel)!({}, ...args);
 
 let safeSend: Mock<(channel: string, ...args: unknown[]) => void>;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 beforeEach(() => {
-	h.handlers.clear();
+	ipc.clear();
 	h.changeListeners = [];
 	h.trustListeners = [];
 	h.service = {
@@ -96,7 +94,7 @@ beforeEach(() => {
 
 describe('dataview IPC', () => {
 	it('registers the four DQL channels, the DataviewJS channels, and the trust channels', () => {
-		expect([...h.handlers.keys()].sort()).toEqual([
+		expect([...ipc.handlers.keys()].sort()).toEqual([
 			'dataview:jsRoot',
 			'dataview:jsRunOnce',
 			'dataview:jsSnapshot',
@@ -132,7 +130,13 @@ describe('dataview IPC', () => {
 		expect(h.service!.untrustRoot).toHaveBeenCalledWith({ root: '/vault' });
 	});
 
-	it('tells every window to reload settings after a trust edit', () => {
+	it('defers DataviewService instantiation until first IPC call', () => {
+		expect(h.changeListeners).toHaveLength(0);
+		expect(h.trustListeners).toHaveLength(0);
+	});
+
+	it('tells every window to reload settings after a trust edit', async () => {
+		await invoke('dataview:trustedRoots');
 		expect(h.trustListeners).toHaveLength(1);
 		h.trustListeners[0](['/vault']);
 		expect(safeSend).toHaveBeenCalledWith('settings:externalChange');
@@ -156,7 +160,8 @@ describe('dataview IPC', () => {
 		);
 	});
 
-	it('wires the guest host to ask the service whether DataviewJS may run', () => {
+	it('wires the guest host to ask the service whether DataviewJS may run', async () => {
+		await invoke('dataview:status');
 		expect(isDataviewJsServing()).toBe(true);
 		h.service!.jsServing.mockReturnValue(false);
 		expect(isDataviewJsServing()).toBe(false);
@@ -200,7 +205,8 @@ describe('dataview IPC', () => {
 		await expect(invoke('dataview:query', queryRequest)).rejects.toThrow(/SSH remote execution/);
 	});
 
-	it('sends every index change to all windows as dataview:changed', () => {
+	it('sends every index change to all windows as dataview:changed', async () => {
+		await invoke('dataview:status');
 		const event: DataviewChangeEvent = {
 			root: '/vault',
 			sshRemoteId: null,

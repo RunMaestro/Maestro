@@ -23,6 +23,7 @@ describe('dataviewJsRunPolicy', () => {
 		trustedRoots: ['/Users/me/Vault'],
 		root: '/Users/me/Vault',
 		isWebDesktop: false,
+		inNote: true,
 	};
 
 	it('runs in a trusted vault on the desktop', () => {
@@ -52,6 +53,10 @@ describe('dataviewJsRunPolicy', () => {
 		expect(dataviewJsRunPolicy({ ...trusted, trustedRoots: [] })).toBe('ask');
 		expect(dataviewJsRunPolicy({ ...trusted, root: '/Users/me/Other' })).toBe('ask');
 		expect(dataviewJsRunPolicy({ ...trusted, root: '/Users/me/Vault/Sub' })).toBe('ask');
+	});
+
+	it('asks for a script in a message, even in a trusted vault', () => {
+		expect(dataviewJsRunPolicy({ ...trusted, inNote: false })).toBe('ask');
 	});
 
 	it('asks while the root is not known yet', () => {

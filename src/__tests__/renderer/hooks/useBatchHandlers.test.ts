@@ -14,8 +14,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import type { Session, BatchRunState, AgentError } from '../../../renderer/types';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import { resetStores } from '../../helpers/resetStores';
 
 // ============================================================================
 // Mock useBatchProcessor BEFORE importing useBatchHandlers
@@ -74,7 +76,10 @@ import {
 	useBatchHandlers,
 	type UseBatchHandlersDeps,
 } from '../../../renderer/hooks/batch/useBatchHandlers';
-import { useBatchProcessor } from '../../../renderer/hooks/batch/useBatchProcessor';
+import {
+	useBatchProcessor,
+	type BatchCompleteInfo,
+} from '../../../renderer/hooks/batch/useBatchProcessor';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
@@ -114,22 +119,10 @@ function createDefaultBatchState(overrides: Partial<BatchRunState> = {}): BatchR
 // Thin wrapper: pre-populates an AI tab so batch handlers have something
 // to operate on. Delegates to the shared factory for baseline fields.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		id: 'session-1',
-		name: 'Test Agent',
-		aiTabs: [
-			{
-				id: 'tab-1',
-				label: 'AI',
-				type: 'ai',
-				logs: [],
-				state: 'idle',
-			},
-		] as any,
-		activeTabId: 'tab-1',
-		createdAt: Date.now(),
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{ id: 'session-1', name: 'Test Agent', createdAt: Date.now(), ...overrides },
+		{ label: 'AI', type: 'ai' } as any
+	);
 }
 
 const mockSpawnAgentForSession = vi.fn().mockResolvedValue({ success: true });
@@ -158,57 +151,23 @@ beforeEach(() => {
 	mockGetBatchState.mockReturnValue(createDefaultBatchState());
 
 	// Reset stores to clean state
-	useSessionStore.setState({
-		sessions: [],
-		activeSessionId: '',
-		groups: [],
-		sessionsLoaded: false,
-		initialLoadComplete: false,
-	});
+	resetStores(useSessionStore, useSettingsStore, useModalStore, useBatchStore);
 
-	useSettingsStore.setState({
-		audioFeedbackEnabled: false,
-		audioFeedbackCommand: '',
-		autoRunStats: {
-			cumulativeTimeMs: 0,
-			totalRuns: 0,
-			currentBadgeLevel: 0,
-			longestRunMs: 0,
-			longestRunTimestamp: 0,
-			lastBadgeUnlockLevel: 0,
-			lastAcknowledgedBadgeLevel: 0,
-		},
-	});
-
-	useModalStore.setState({
-		modals: new Map(),
-	});
-
-	useBatchStore.setState({
-		batchRunStates: {},
-	});
-
-	// Ensure window.maestro.app is available for quit confirmation
-	(window as any).maestro = {
-		...((window as any).maestro || {}),
-		app: {
-			onQuitConfirmationRequest: vi.fn().mockReturnValue(vi.fn()),
-			confirmQuit: vi.fn(),
-			cancelQuit: vi.fn(),
-		},
-		history: {
-			add: vi.fn().mockResolvedValue(undefined),
-		},
-		groupChat: {
-			reportAutoRunComplete: vi.fn().mockResolvedValue(undefined),
-		},
-		leaderboard: {
-			submit: vi.fn().mockResolvedValue({ success: false }),
-		},
-		process: {
-			getActiveProcesses: vi.fn().mockResolvedValue([]),
-		},
-	};
+	vi.mocked(window.maestro.app.onQuitConfirmationRequest).mockReset().mockReturnValue(vi.fn());
+	vi.mocked(window.maestro.app.confirmQuit).mockReset();
+	vi.mocked(window.maestro.app.cancelQuit).mockReset();
+	vi.mocked(window.maestro.history.add)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.groupChat.reportAutoRunComplete)
+		.mockReset()
+		.mockResolvedValue(undefined as never);
+	vi.mocked(window.maestro.leaderboard.submit)
+		.mockReset()
+		.mockResolvedValue({ success: false } as never);
+	vi.mocked(window.maestro.process.getActiveProcesses)
+		.mockReset()
+		.mockResolvedValue([] as never);
 });
 
 afterEach(() => {
@@ -741,6 +700,38 @@ describe('useBatchHandlers', () => {
 			});
 
 			expect(window.maestro.app.confirmQuit).toHaveBeenCalled();
+		});
+
+		it('saves a reply the debounce still holds before it confirms the quit', async () => {
+			const session = createMockSession({ id: 'session-1', state: 'idle' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+			mockGetBatchState.mockReturnValue(createDefaultBatchState({ isRunning: false }));
+
+			let finishSave: () => void = () => {};
+			const save = vi.fn(() => new Promise<void>((resolve) => (finishSave = resolve)));
+			registerSessionPersistenceFlush(save);
+
+			let quitCallback: () => Promise<void> = async () => {};
+			(window.maestro.app.onQuitConfirmationRequest as any).mockImplementation(
+				(cb: () => Promise<void>) => {
+					quitCallback = cb;
+					return vi.fn();
+				}
+			);
+
+			try {
+				renderHook(() => useBatchHandlers(createDeps()));
+
+				const quitting = quitCallback();
+				await vi.waitFor(() => expect(save).toHaveBeenCalledWith([session]), { interval: 5 });
+				expect(window.maestro.app.confirmQuit).not.toHaveBeenCalled();
+
+				finishSave();
+				await quitting;
+				expect(window.maestro.app.confirmQuit).toHaveBeenCalledTimes(1);
+			} finally {
+				registerSessionPersistenceFlush(null);
+			}
 		});
 
 		it('opens quit confirm modal when agents are busy', async () => {
@@ -1971,7 +1962,7 @@ describe('useBatchHandlers', () => {
 
 		function completeRun(
 			overrides: Record<string, unknown> = {},
-			info: { kind?: 'goal-driven' | 'spec-driven'; elapsedTimeMs?: number } = {}
+			info: Partial<BatchCompleteInfo> = {}
 		) {
 			const session = createMockSession({ id: 'session-1', name: 'My Agent' });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
@@ -2119,6 +2110,83 @@ describe('useBatchHandlers', () => {
 			// The 60s timer already credited this time locally; the completion now
 			// owns the delta, so the crash-recovery counter must give it back.
 			expect(mockNoteAutoRunCreditSettled).toHaveBeenCalledWith(60000);
+		});
+
+		describe('a run resumed after a quit or update restart', () => {
+			// Before the quit, the 60s achievement timer accrued the pre-quit time
+			// into the uncommitted counter, and the next launch's
+			// recoverUncommittedAutoRunCredit shipped it as its own delta. The
+			// resumed run's clock is seeded with that same time (carriedElapsedMs),
+			// so its completion must ship only what it added after the relaunch.
+			const CARRIED_MS = 10 * 60 * 60 * 1000;
+			const NEW_MS = 30 * 60 * 1000;
+			const resumed = {
+				elapsedTimeMs: CARRIED_MS + NEW_MS,
+				carriedElapsedMs: CARRIED_MS,
+			};
+
+			it('submits only the time added after the relaunch as the delta', async () => {
+				vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({
+					success: true,
+				} as never);
+
+				await completeRun({ leaderboardRegistration: REGISTRATION }, resumed);
+
+				expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+					expect.objectContaining({
+						deltaMs: NEW_MS,
+						deltaRuns: 1,
+						// Still one continuous run for the longest-run record.
+						currentRunMs: CARRIED_MS + NEW_MS,
+						longestRunMs: CARRIED_MS + NEW_MS,
+					})
+				);
+			});
+
+			it('retires only the post-relaunch time from the uncommitted counter', async () => {
+				await completeRun({ leaderboardRegistration: REGISTRATION }, resumed);
+
+				expect(mockNoteAutoRunCreditSettled).toHaveBeenCalledWith(NEW_MS);
+			});
+
+			it.each([
+				['the auth token has not arrived yet', { ...REGISTRATION, authToken: undefined }, 'none'],
+				['the server rejects the submission', REGISTRATION, 'reject'],
+				['the submission throws', REGISTRATION, 'throw'],
+			] as const)(
+				'queues only the post-relaunch time when %s',
+				async (_label, registration, mode) => {
+					if (mode === 'reject') {
+						vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({
+							success: false,
+							error: 'rate limited',
+						} as never);
+					} else if (mode === 'throw') {
+						vi.mocked(window.maestro.leaderboard.submit).mockRejectedValue(new Error('offline'));
+					}
+
+					await completeRun({ leaderboardRegistration: registration }, resumed);
+
+					expect(mockQueueLeaderboardDelta).toHaveBeenCalledWith({
+						deltaMs: NEW_MS,
+						deltaRuns: 1,
+						source: 'auto-run',
+					});
+				}
+			);
+
+			it('still records the full elapsed time locally', async () => {
+				const recordAutoRunComplete = vi
+					.fn()
+					.mockReturnValue({ newBadgeLevel: null, isNewRecord: false });
+
+				await completeRun(
+					{ leaderboardRegistration: REGISTRATION, recordAutoRunComplete },
+					resumed
+				);
+
+				expect(recordAutoRunComplete).toHaveBeenCalledWith(CARRIED_MS + NEW_MS);
+			});
 		});
 	});
 });

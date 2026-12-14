@@ -18,7 +18,7 @@ interface TipCardProps {
 
 /**
  * The placard painted inside the frame, over the quiet side of the artwork.
- * Its colors are fixed (styled in tipTransition.css): it always sits on dark velvet.
+ * Its colors come from the gallery tone in tipTransition.css: dark velvet or ivory.
  */
 export function TipCard({ tip, theme, shortcuts, tabShortcuts, encoreFeatures }: TipCardProps) {
 	const shortcut = tip.shortcutId

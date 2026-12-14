@@ -8,6 +8,7 @@ import type { LiftedToPointer } from './maestro-lib/agents/lift-pointer';
 import type { CodexTransport } from './codexTransport';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
 import type { NativeSessionBinding } from './maestro-lib/agents/providerSwap';
+import type { AutoRunProgrammeRecord } from './autoRunProgramme';
 
 /**
  * Union type of all valid agent IDs.
@@ -58,23 +59,24 @@ export function asThinkingMode(value: unknown): ThinkingMode | undefined {
 
 /**
  * The exit clearing point of {@link ThinkingMode}: what a tab's transcript keeps once its turn
- * ends. 'sticky' keeps the `thinking` and `tool` entries; 'on' and 'off' drop them. One rule for
- * the desktop's exit cleanup (`cleanupExitedTabLogs()`) and a headless host's turn record
- * (`buildTurnTranscript()`), so a sticky tab reads the same in every mode. Returns `logs` itself
- * when nothing is dropped.
+ * ends. 'sticky' keeps `thinking` entries; 'on' and 'off' drop them. Tool calls (`source: 'tool'`)
+ * are retained independently of `ThinkingMode` (their visibility is a pure render switch via
+ * `showToolCalls`). One rule for the desktop's exit cleanup (`cleanupExitedTabLogs()`), Stop
+ * (`turnInterrupt.ts`), and a headless host's turn record (`buildTurnTranscript()`). Returns
+ * `logs` itself when nothing is dropped.
  */
 export function logsKeptAtTurnEnd<T extends { source: string }>(logs: T[], mode: unknown): T[] {
 	if (mode === 'sticky') return logs;
-	const kept = logs.filter((log) => log.source !== 'thinking' && log.source !== 'tool');
+	const kept = logs.filter((log) => log.source !== 'thinking');
 	return kept.length === logs.length ? logs : kept;
 }
 
 /**
  * The mid-turn clearing points of {@link ThinkingMode}: what a turn that is still running shows.
  * 'off' shows no `thinking` entry (the desktop drops the chunk, `useAgentThinkingListener`); once
- * answer text arrived, 'on' and 'off' show no `thinking` or `tool` entry from before it (the
- * inline clear point of `useBatchedSessionUpdates`); 'sticky' shows them all. For the live tail of
- * a turn another Maestro runs (`projectHostedSession()`), so it draws what a local turn draws.
+ * answer text arrived, 'on' and 'off' drop `thinking` entries from before it (the inline clear
+ * point of `useBatchedSessionUpdates`); 'sticky' keeps them all. Tool entries are retained
+ * regardless of thinking mode so `showToolCalls` stays independent of `showThinking`.
  * Returns `logs` itself when nothing is dropped.
  */
 export function logsShownMidTurn<T extends { source: string }>(logs: T[], mode: unknown): T[] {
@@ -88,9 +90,9 @@ export function logsShownMidTurn<T extends { source: string }>(logs: T[], mode: 
 		}
 	}
 	const kept = logs.filter((log, i) => {
-		if (log.source !== 'thinking' && log.source !== 'tool') return true;
+		if (log.source !== 'thinking') return true;
 		if (i < answerAt) return false;
-		return log.source === 'tool' || showsThinking;
+		return showsThinking;
 	});
 	return kept.length === logs.length ? logs : kept;
 }
@@ -343,6 +345,10 @@ export interface SessionInfo {
 	worktreeConfig?: SessionWorktreeConfig;
 	/** Left Bar bookmark - pins the agent to the Bookmarks section at the top. */
 	bookmarked?: boolean;
+	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */
+	sessionKind?: 'agent' | 'conversation';
+	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
+	archivedAt?: number;
 	/** The pinned Pianola manager agent; its system prompt gets the Pianola role section. */
 	isPianola?: boolean;
 	/** Per-session model override (wins over agent-level `model` config option). */
@@ -416,9 +422,11 @@ export interface SessionInfo {
 	codexAutoResetOnExhaustion?: boolean;
 	/** Per-session SSH remote config - when enabled, CLI spawns via SSH. */
 	sessionSshRemoteConfig?: AgentSshRemoteConfig;
+	/** Runtime SSH target persisted by older desktop agents. */
+	sshRemoteId?: string;
 	/**
-	 * Federation: set once this SSH agent was lifted onto its remote's host. The agent keeps every
-	 * tab and transcript, but its sends are refused with a pointer at `peer:agentId`. Read it
+	 * Federation: local pointer to an agent on a host. Station rows also carry their stable
+	 * SSH remote ID here. Read it
 	 * through `readLiftedTo()` / `liftedSendRefusal()` in `src/shared/maestro-lib/agents/lift-pointer.ts`.
 	 */
 	liftedTo?: LiftedToPointer;
@@ -709,6 +717,11 @@ export interface HistoryEntry {
 	 * run" is a worse row than the run itself.
 	 */
 	cueGroup?: CueHistoryGroupSummary;
+	/**
+	 * Set on an Auto Run's final summary entry: the run's acts (one per document,
+	 * or one per goal pass), for the printed programme. See `autoRunProgramme.ts`.
+	 */
+	autoRunProgramme?: AutoRunProgrammeRecord;
 }
 
 /**
@@ -884,6 +897,8 @@ export interface WorktreeRunTarget {
 export interface BatchRunConfig {
 	documents: BatchDocumentEntry[];
 	prompt: string;
+	/** Playbook the run was launched from, when one was loaded: titles the run's programme. */
+	playbookName?: string;
 	loopEnabled: boolean;
 	maxLoops?: number | null;
 	taskSelectionMode?: TaskSelectionMode;
@@ -1109,6 +1124,16 @@ export interface AgentError {
 	 * setting, NOT a raw attempt count.
 	 */
 	limitPausedAt?: number;
+
+	/**
+	 * Set when Maestro itself ended the turn because something outside the
+	 * provider cut it off. `'system-sleep'`: the turn's connection died while
+	 * the machine slept and it never resumed (see
+	 * `src/main/process-manager/wake-stall-guard.ts`). The work the turn already
+	 * did is still in the provider session, so a resend asks the agent to
+	 * continue rather than start over.
+	 */
+	interruption?: 'system-sleep';
 }
 
 /**
@@ -1452,6 +1477,34 @@ export interface GlobalAgentStats {
 	costCoverage?: StatsCostCoverage;
 	/** Per-provider breakdown */
 	byProvider: Record<string, ProviderStats>;
+	/**
+	 * The first use of Maestro on this computer (ms). The totals leave out
+	 * conversations last active before it, so both describe the same period.
+	 */
+	firstUsedMs?: number;
+	/** Where the counted conversations come from (`LifetimeUsageSource`). */
+	bySource?: Partial<Record<LifetimeUsageSource, { sessions: number; costUsd: number }>>;
+	/** Agents on other computers the totals leave out or hold only in part. */
+	uncounted?: LifetimeUncounted;
+}
+
+/**
+ * Where a lifetime conversation was counted: from a transcript on this computer,
+ * recovered from an older per-project cache after its transcript was deleted, or
+ * on another computer (an SSH or hosted agent's). `estimated` is not counted
+ * conversations: the Claude usage Claude Code's own counters hold above them in
+ * months whose transcripts are gone (`claude-usage-counters.ts`).
+ */
+export type LifetimeUsageSource = 'local' | 'recovered' | 'remote' | 'estimated';
+
+/** The agents on other computers a lifetime total cannot fully vouch for, by name. */
+export interface LifetimeUncounted {
+	/** Never counted: their computer has not answered, and no earlier count is kept. */
+	notCounted: string[];
+	/** Their computer did not answer now: their last known numbers are in the totals. */
+	lastKnown: string[];
+	/** Still being asked for the first time. */
+	pending: string[];
 }
 
 // ============================================================================

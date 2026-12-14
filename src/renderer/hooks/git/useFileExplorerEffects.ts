@@ -221,13 +221,15 @@ export function useFileExplorerEffects(
 
 	useEffect(() => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
-		if (
-			activeSession &&
-			fileTreeContainerRef.current &&
-			activeSession.fileExplorerScrollPos !== undefined
-		) {
-			fileTreeContainerRef.current.scrollTop = activeSession.fileExplorerScrollPos;
-		}
+		const target = activeSession?.fileExplorerScrollPos;
+		if (target === undefined) return;
+		const rafId = requestAnimationFrame(() => {
+			const el = fileTreeContainerRef.current;
+			if (el && el.scrollTop !== target) {
+				el.scrollTop = target;
+			}
+		});
+		return () => cancelAnimationFrame(rafId);
 	}, [activeSessionId]); // Only restore on session switch
 
 	// ====================================================================
@@ -235,22 +237,37 @@ export function useFileExplorerEffects(
 	// ====================================================================
 
 	useEffect(() => {
-		if (!fileExplorerExpanded) {
-			setFilteredFileTree([]);
-			setFlatFileList([]);
+		if (!fileExplorerExpanded || filteredFileTree.length === 0) {
+			const cur = useFileExplorerStore.getState();
+			if (cur.filteredFileTree.length > 0) setFilteredFileTree([]);
+			if (cur.flatFileList.length > 0) setFlatFileList([]);
 			return;
 		}
 		const expandedSet = new Set(fileExplorerExpanded);
 
-		// Apply hidden files filter to match FileExplorerPanel's display
+		// Structural-sharing hidden file filter: only allocate a new array/node
+		// when a directory actually contains a hidden child to omit.
 		const filterHiddenFiles = (nodes: FileNode[]): FileNode[] => {
 			if (showHiddenFiles) return nodes;
-			return nodes
-				.filter((node) => !node.name.startsWith('.') || node.name === '.maestro')
-				.map((node) => ({
-					...node,
-					children: node.children ? filterHiddenFiles(node.children) : undefined,
-				}));
+			let changed = false;
+			const out: FileNode[] = [];
+			for (let i = 0; i < nodes.length; i++) {
+				const node = nodes[i];
+				if (node.name.startsWith('.') && node.name !== '.maestro') {
+					changed = true;
+					continue;
+				}
+				if (node.children) {
+					const filteredChildren = filterHiddenFiles(node.children);
+					if (filteredChildren !== node.children) {
+						changed = true;
+						out.push({ ...node, children: filteredChildren });
+						continue;
+					}
+				}
+				out.push(node);
+			}
+			return changed ? out : nodes;
 		};
 
 		const displayTree = filterHiddenFiles(filteredFileTree);

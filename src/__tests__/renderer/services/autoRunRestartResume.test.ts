@@ -164,7 +164,7 @@ describe('buildRestartEntries', () => {
 	it('counts finished goal iterations, not the one in flight', () => {
 		trackAutoRunLaunch('agent-a', goalConfig, '/folder');
 		setRuns({ 'agent-a': runState({ goalMode: true, goalIteration: 4 }) });
-		expect(buildRestartEntries('update')[0].goalIterationsCompleted).toBe(3);
+		expect(buildRestartEntries('update')[0].goalIterationsCompleted).toBe(4);
 	});
 });
 

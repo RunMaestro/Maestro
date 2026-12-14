@@ -103,29 +103,31 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 		server = new WebServer(0);
 
 		// Set up required data callbacks
-		server.setGetSessionsCallback(() => [
-			{
-				id: 'session-1',
+		server.registerCallbacks({
+			getSessions: () => [
+				{
+					id: 'session-1',
+					name: 'Test Session',
+					toolType: 'claude-code',
+					state: 'idle',
+					inputMode: 'ai' as const,
+					cwd: '/test/project',
+					groupId: null,
+					groupName: null,
+					groupEmoji: null,
+				},
+			],
+			getSessionDetail: (sessionId) => ({
+				id: sessionId,
 				name: 'Test Session',
 				toolType: 'claude-code',
 				state: 'idle',
-				inputMode: 'ai' as const,
+				inputMode: 'ai',
 				cwd: '/test/project',
-				groupId: null,
-				groupName: null,
-				groupEmoji: null,
-			},
-		]);
-		server.setGetSessionDetailCallback((sessionId) => ({
-			id: sessionId,
-			name: 'Test Session',
-			toolType: 'claude-code',
-			state: 'idle',
-			inputMode: 'ai',
-			cwd: '/test/project',
-		}));
-		server.setGetThemeCallback(() => TEST_THEME);
-		server.setGetCustomCommandsCallback(() => []);
+			}),
+			getTheme: () => TEST_THEME,
+			getCustomCommands: () => [],
+		});
 
 		// Start server
 		const { port, token } = await server.start();
@@ -206,7 +208,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 	describe('Web → Desktop: Command Execution', () => {
 		it('should deliver commands from web to desktop callback', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setExecuteCommandCallback(desktopCallback);
+			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -239,7 +241,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should handle command execution failure gracefully', async () => {
 			const desktopCallback = vi.fn().mockRejectedValue(new Error('Desktop error'));
-			server.setExecuteCommandCallback(desktopCallback);
+			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -263,7 +265,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should handle terminal mode commands', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setExecuteCommandCallback(desktopCallback);
+			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -289,7 +291,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 	describe('Web → Desktop: Session Selection', () => {
 		it('should notify desktop when web selects a session', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setSelectSessionCallback(desktopCallback);
+			server.registerCallbacks({ selectSession: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -313,7 +315,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 			// This test verifies the fix: selecting a session should automatically
 			// subscribe the client to that session's output broadcasts
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setSelectSessionCallback(desktopCallback);
+			server.registerCallbacks({ selectSession: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -345,7 +347,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should NOT receive output for other sessions after selecting a specific session', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setSelectSessionCallback(desktopCallback);
+			server.registerCallbacks({ selectSession: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -393,7 +395,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 	describe('Web → Desktop: Tab Operations', () => {
 		it('should notify desktop when web selects a tab', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setSelectTabCallback(desktopCallback);
+			server.registerCallbacks({ selectTab: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -416,7 +418,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should notify desktop when web creates a new tab', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue({ tabId: 'new-tab' });
-			server.setNewTabCallback(desktopCallback);
+			server.registerCallbacks({ newTab: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -438,7 +440,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should notify desktop when web closes a tab', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setCloseTabCallback(desktopCallback);
+			server.registerCallbacks({ closeTab: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -461,7 +463,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should notify desktop when web renames a tab', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setRenameTabCallback(desktopCallback);
+			server.registerCallbacks({ renameTab: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -487,7 +489,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 	describe('Web → Desktop: Mode Switching', () => {
 		it('should notify desktop when web switches to terminal mode', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setSwitchModeCallback(desktopCallback);
+			server.registerCallbacks({ switchMode: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -510,7 +512,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should notify desktop when web switches to AI mode', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setSwitchModeCallback(desktopCallback);
+			server.registerCallbacks({ switchMode: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -757,7 +759,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 					return true;
 				});
-			server.setExecuteCommandCallback(desktopCallback);
+			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			// Connect two web clients
 			const client1 = await createWebClient();
@@ -798,7 +800,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 					server.broadcastTabsChange(sessionId, updatedTabs, tabId);
 					return true;
 				});
-			server.setSelectTabCallback(desktopCallback);
+			server.registerCallbacks({ selectTab: desktopCallback });
 
 			const client1 = await createWebClient();
 			const client2 = await createWebClient();
@@ -959,7 +961,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 	describe('Latency and Performance', () => {
 		it('should deliver messages with minimal latency', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setExecuteCommandCallback(desktopCallback);
+			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const client = await createWebClient();
 			await waitForConnection(client);
@@ -985,7 +987,7 @@ describe.skipIf(!runTests)('Remote Control Integration Tests', () => {
 
 		it('should handle concurrent messages from multiple clients', async () => {
 			const desktopCallback = vi.fn().mockResolvedValue(true);
-			server.setExecuteCommandCallback(desktopCallback);
+			server.registerCallbacks({ executeCommand: desktopCallback });
 
 			const clients = await Promise.all([createWebClient(), createWebClient(), createWebClient()]);
 

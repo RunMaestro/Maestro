@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -8,14 +9,7 @@ import { cueStatus } from '../../../cli/commands/cue-status';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 
 describe('cueStatus command', () => {
-	let consoleSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		vi.spyOn(console, 'error').mockImplementation(() => {});
-		vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	it('prints running when the engine is enabled', async () => {
 		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
@@ -29,7 +23,7 @@ describe('cueStatus command', () => {
 		);
 
 		await cueStatus({});
-		expect(consoleSpy).toHaveBeenCalledWith('Cue engine: running');
+		expect(spies.consoleSpy).toHaveBeenCalledWith('Cue engine: running');
 	});
 
 	it('prints blocked and the reason when the lease is held or unreadable', async () => {
@@ -44,7 +38,7 @@ describe('cueStatus command', () => {
 		);
 
 		await cueStatus({});
-		expect(consoleSpy).toHaveBeenCalledWith(
+		expect(spies.consoleSpy).toHaveBeenCalledWith(
 			'Cue engine: blocked (Could not read the Cue engine lease (EBUSY), retrying)'
 		);
 	});
@@ -61,7 +55,7 @@ describe('cueStatus command', () => {
 		);
 
 		await cueStatus({});
-		expect(consoleSpy).toHaveBeenCalledWith('Cue engine: stopped');
+		expect(spies.consoleSpy).toHaveBeenCalledWith('Cue engine: stopped');
 	});
 
 	it('outputs structured JSON with --json', async () => {
@@ -76,7 +70,7 @@ describe('cueStatus command', () => {
 		);
 
 		await cueStatus({ json: true });
-		expect(JSON.parse(consoleSpy.mock.calls[0][0] as string)).toEqual({
+		expect(spies.getJsonOutput()).toEqual({
 			enabled: false,
 			leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 123)',
 		});

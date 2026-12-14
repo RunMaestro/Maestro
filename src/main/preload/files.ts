@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { HistoryEntryType } from '../../shared/types';
 import type { GraphBucket } from '../../shared/history';
 
@@ -167,11 +168,8 @@ export function createHistoryApi() {
 				types
 			),
 
-		onExternalChange: (handler: () => void) => {
-			const wrappedHandler = () => handler();
-			ipcRenderer.on('history:externalChange', wrappedHandler);
-			return () => ipcRenderer.removeListener('history:externalChange', wrappedHandler);
-		},
+		onExternalChange: (handler: () => void) =>
+			subscribeIpc('history:externalChange', () => handler()),
 
 		reload: () => ipcRenderer.invoke('history:reload'),
 	};
@@ -183,11 +181,7 @@ export function createHistoryApi() {
 export function createCliApi() {
 	return {
 		getActivity: () => ipcRenderer.invoke('cli:getActivity'),
-		onActivityChange: (handler: () => void) => {
-			const wrappedHandler = () => handler();
-			ipcRenderer.on('cli:activityChange', wrappedHandler);
-			return () => ipcRenderer.removeListener('cli:activityChange', wrappedHandler);
-		},
+		onActivityChange: (handler: () => void) => subscribeIpc('cli:activityChange', () => handler()),
 	};
 }
 

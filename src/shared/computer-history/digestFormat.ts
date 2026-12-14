@@ -28,6 +28,13 @@ export const MAX_ROLLUP_BULLETS = 20;
  */
 export const PREVIOUS_DIGEST_LOOKBACK_WINDOWS = 4;
 
+/**
+ * A window with fewer events than this gets no previous digest. It is a
+ * glance (one app switch, one notification), and a small model handed a
+ * fuller digest "for continuity" restates that digest instead of the glance.
+ */
+export const MIN_EVENTS_FOR_PREVIOUS_DIGEST = 10;
+
 /** The headings a digest uses, in order. */
 export const DIGEST_SECTIONS = {
 	threads: 'Threads',
@@ -48,6 +55,8 @@ export const DIGEST_ACCURACY_RULES = [
 	'A name in a chat, message list, or email is a person or a conversation, not an app or a window.',
 	'Say an action finished only when the record shows it finished. A form that was filled in but not seen to submit is open, not done.',
 	'Never repeat a password, key, token, card number, one-time code, or anything that looks like one.',
+	'Do not name the account, email address, or username used to sign in to anything, and do not mention sign-in, two-factor, or verification steps. Name the service only.',
+	'Copy names, dates, times, and numbers exactly as the record shows them. When the record shows two versions of one, give both; do not pick one or correct it.',
 ].join('\n');
 
 /**
@@ -84,7 +93,7 @@ export function digestFormatInstructions(kind: '15m' | '6h'): string {
 		'',
 		`${threadNote} Name a thread by the work (a project, a deal, an email thread), not by the app it happened in. Group short unrelated moments (a quick message, a glance at a feed) into one "Other" bullet.`,
 		`Under "${DIGEST_SECTIONS.open}": ${openNote} Write "- None seen." when there are none.`,
-		`Under "${DIGEST_SECTIONS.context}": facts a later reader needs that are not obvious, such as a project or file name, an account, a collaborator's role, or a tool the person relies on. Leave the section out when there are none.`,
+		`Under "${DIGEST_SECTIONS.context}": facts a later reader needs that are not obvious, such as a project or file name, a collaborator's role, or a tool the person relies on. Leave the section out when there are none.`,
 		`Use at most ${bullets} bullets in all.`,
 	].join('\n');
 }
@@ -95,7 +104,7 @@ export function digestFormatInstructions(kind: '15m' | '6h'): string {
  * open, never something to summarize again.
  */
 export const PREVIOUS_DIGEST_RULE =
-	'The digest of the window before this one is given for continuity only. Use the same thread names when the work continues. Do not summarize it again; report only what happened in this window, and drop an open item from it only when this window shows it finished.';
+	'The digest of the window before this one is given for continuity only. Use the same thread names when the work continues. Do not summarize it again: never copy its sentence or its bullets, and report only what happened in this window. When this window shows little, write a short digest about that little; one event is one bullet. Drop an open item from it only when this window shows it finished.';
 
 /**
  * The `Sources` footer a roll-up file ends with: the 15-minute digests it was

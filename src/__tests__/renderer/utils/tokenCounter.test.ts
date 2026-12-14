@@ -3,16 +3,12 @@ import {
 	countTokens,
 	estimateTokens,
 	formatTokenCount,
-	getEncoder,
 } from '../../../renderer/utils/tokenCounter';
 
 describe('tokenCounter', () => {
-	it('loads the encoder on demand and reuses it', async () => {
-		const first = getEncoder();
-		const second = getEncoder();
-
-		expect(second).toBe(first);
-		expect(await countTokens('hello')).toBe(1);
+	it('falls back to estimateTokens when Web Workers are unavailable', async () => {
+		expect(await countTokens('hello')).toBe(estimateTokens('hello'));
+		expect(await countTokens('12345678')).toBe(2);
 	});
 
 	it('keeps the lightweight estimate and display helpers synchronous', () => {

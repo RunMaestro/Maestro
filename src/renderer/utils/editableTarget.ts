@@ -22,11 +22,3 @@ export function isEditingTextTarget(target: EventTarget | null): boolean {
 		(target instanceof HTMLElement && target.isContentEditable)
 	);
 }
-
-/**
- * Same question asked of whatever currently holds focus, for handlers bound to
- * `window`/`document` where the event target is the body rather than the field.
- */
-export function isEditingTextFocused(doc: Document = document): boolean {
-	return isEditingTextTarget(doc.activeElement);
-}

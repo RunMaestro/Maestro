@@ -110,7 +110,9 @@ describe('renderer vite config: source maps', () => {
 			renderChunk(code: string, chunk: { name: string }): null;
 			generateBundle(options: unknown, bundle: Record<string, unknown>): void;
 		}
-		const plugins = resolveConfig().build?.rollupOptions?.plugins as unknown as Hooks[];
+		const build = resolveConfig().build;
+		const plugins = (build?.rolldownOptions?.plugins ??
+			build?.rollupOptions?.plugins) as unknown as Hooks[];
 		const plugin = plugins.find((p) => p.name === 'skip-xterm-minify');
 		expect(plugin).toBeDefined();
 

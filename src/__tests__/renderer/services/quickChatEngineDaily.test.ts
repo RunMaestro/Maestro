@@ -36,7 +36,6 @@ vi.mock('../../../renderer/services/tabAutoNaming', async (original) => ({
 	requestTabAutoName: vi.fn(),
 }));
 import { requestTabAutoName } from '../../../renderer/services/tabAutoNaming';
-vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
 
 /** A local wall-clock time. */
 const at = (y: number, m: number, d: number, h = 0, min = 0) =>

@@ -30,15 +30,6 @@ vi.mock('node-pty', () => ({
 	},
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../main/utils/terminalFilter', () => ({
 	stripControlSequences: vi.fn((data: string) => data),
 }));
@@ -371,10 +362,27 @@ describe('PtySpawner', () => {
 		});
 
 		it('ignores late data from the superseded PTY', () => {
-			const { bufferManager, firstOnData } = spawnTwoGenerations();
+			const { emitter, bufferManager, firstOnData } = spawnTwoGenerations();
+			const onData = vi.fn();
+			emitter.on('data', onData);
 
 			firstOnData('stale terminal output');
 
+			expect(onData).not.toHaveBeenCalled();
+			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
+		});
+
+		it('emits live PTY data directly on emitter without redundant 50ms DataBufferManager delay', () => {
+			const { emitter, bufferManager, spawner } = createTestContext();
+			const onData = vi.fn();
+			emitter.on('data', onData);
+
+			spawner.spawn(createBaseConfig({ sessionId: 'sess-1-terminal-tab-1', shell: 'zsh' }));
+			const onPtyData = mockPtyProcess.onData.mock.calls.at(-1)![0] as (data: string) => void;
+
+			onPtyData('echo hi\r\n');
+
+			expect(onData).toHaveBeenCalledWith('sess-1-terminal-tab-1', 'echo hi\r\n');
 			expect(bufferManager.emitDataBuffered).not.toHaveBeenCalled();
 		});
 

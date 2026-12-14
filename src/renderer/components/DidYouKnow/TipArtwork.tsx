@@ -85,6 +85,12 @@ export const TIP_ART: Record<string, string> = {
 	'usage-dashboard': usageDashboardArt,
 };
 
+/**
+ * Light-theme twins of TIP_ART: the same subject on ivory, its left side pale so
+ * dark text reads on it. A tip missing here shows its dark painting in light themes.
+ */
+export const TIP_ART_LIGHT: Record<string, string> = {};
+
 export const TIP_ICONS: Record<string, LucideIcon> = {
 	AlarmClock,
 	ArrowRightLeft,
@@ -112,10 +118,27 @@ export const TIP_ICONS: Record<string, LucideIcon> = {
 	Zap,
 };
 
-// The plate stands in for a painting, so it keeps the paintings' dark velvet in
-// every theme: the placard's light text sits on it the same way.
-const PLATE_VELVET = '#1c1030';
-const PLATE_VELVET_DEEP = '#0c0716';
+/** The gallery's two tones: dark velvet, or ivory for a light theme. */
+export type GalleryTone = 'dark' | 'light';
+
+/** A light theme gets the ivory gallery; dark and vibe themes keep the velvet. */
+export function galleryTone(theme: Theme): GalleryTone {
+	return theme.mode === 'light' ? 'light' : 'dark';
+}
+
+/** The painting for a tip in a tone. A tip without a light painting keeps its dark one. */
+export function resolveTipArt(tipId: string, tone: GalleryTone): string | undefined {
+	const own = (map: Record<string, string>) =>
+		Object.prototype.hasOwnProperty.call(map, tipId) ? map[tipId] : undefined;
+	return (tone === 'light' ? own(TIP_ART_LIGHT) : undefined) ?? own(TIP_ART);
+}
+
+// The plate stands in for a painting, so it takes the gallery's tone: the
+// placard's text sits on it the same way it sits on a painting's quiet side.
+const PLATE_COLORS: Record<GalleryTone, { base: string; deep: string }> = {
+	dark: { base: '#1c1030', deep: '#0c0716' },
+	light: { base: '#f6efe1', deep: '#e6dac3' },
+};
 
 interface TipArtworkProps {
 	tip: DidYouKnowTip;
@@ -124,9 +147,8 @@ interface TipArtworkProps {
 
 /** Fills the aperture; OrnateFrame alone owns the artwork's aspect ratio. */
 export function TipArtwork({ tip, theme }: TipArtworkProps) {
-	const artSrc = Object.prototype.hasOwnProperty.call(TIP_ART, tip.id)
-		? TIP_ART[tip.id]
-		: undefined;
+	const tone = galleryTone(theme);
+	const artSrc = resolveTipArt(tip.id, tone);
 	if (artSrc) {
 		// Decorative: the placard beside it carries the tip's words.
 		return (
@@ -143,12 +165,13 @@ export function TipArtwork({ tip, theme }: TipArtworkProps) {
 	const Icon = Object.prototype.hasOwnProperty.call(TIP_ICONS, tip.icon)
 		? TIP_ICONS[tip.icon]
 		: Lightbulb;
+	const plate = PLATE_COLORS[tone];
 	return (
 		<div
 			aria-hidden
 			className="dyk-plate w-full h-full flex items-center justify-end"
 			style={{
-				backgroundImage: `radial-gradient(ellipse at 75% 50%, color-mix(in srgb, ${theme.colors.accent} 35%, ${PLATE_VELVET}) 0%, ${PLATE_VELVET} 55%, ${PLATE_VELVET_DEEP} 100%)`,
+				backgroundImage: `radial-gradient(ellipse at 75% 50%, color-mix(in srgb, ${theme.colors.accent} 35%, ${plate.base}) 0%, ${plate.base} 55%, ${plate.deep} 100%)`,
 				color: theme.colors.accent,
 			}}
 		>

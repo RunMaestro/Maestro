@@ -158,6 +158,8 @@ export interface InlineWizardState {
 	conductorProfile?: string;
 	/** History file path for task recall (fetched once during startWizard) */
 	historyFilePath?: string;
+	/** Whether to generate a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 export type SetInlineWizardTabState = (
@@ -203,6 +205,8 @@ export interface UseInlineWizardReturn {
 	wizardTabId: string | null;
 	/** The Claude agent session ID (from session_id in output) - used to switch tab after wizard completes */
 	agentSessionId: string | null;
+	/** Whether Crew-compatible Auto Run Playbook mode is enabled for the active wizard tab */
+	crewCompatible: boolean;
 	/** Full wizard state (for the current active tab) */
 	state: InlineWizardState;
 	/** Get wizard state for a specific tab (returns undefined if no wizard on that tab) */
@@ -268,6 +272,8 @@ export interface UseInlineWizardReturn {
 	setMode: (mode: InlineWizardMode) => void;
 	/** Set the goal for iterate mode */
 	setGoal: (goal: string | null) => void;
+	/** Toggle Crew-compatible Auto Run Playbook mode for the specified (or active) tab */
+	setCrewCompatible: (enabled: boolean, explicitTabId?: string) => void;
 	/** Set whether documents are being generated */
 	setGeneratingDocs: (generating: boolean) => void;
 	/** Set generated documents */

@@ -8,7 +8,7 @@ interface MaxLevelCelebrationProps {
 export function MaxLevelCelebration({ theme }: MaxLevelCelebrationProps) {
 	return (
 		<div
-			className="mt-4 p-3 rounded-lg text-center"
+			className="mt-2 px-3 py-1.5 rounded-lg text-center"
 			style={{
 				background: `linear-gradient(135deg, ${theme.colors.accent}20 0%, #FFD70020 100%)`,
 				border: `1px solid #FFD700`,

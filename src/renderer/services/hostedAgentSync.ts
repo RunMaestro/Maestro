@@ -23,7 +23,7 @@
 
 import type { AutoRunBroadcastState } from '../../shared/autoRunBroadcast';
 import type { QueueExit } from '../../shared/maestro-lib/client/types';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
 import type { MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
 import type { Session } from '../types';
@@ -56,8 +56,10 @@ import {
 } from './hostedQueuedTurn';
 import {
 	closingHostTabIds,
+	openingHostTabIds,
 	hostTabEditsOf,
 	createPendingHostTabs,
+	hostedTargetOf,
 	hostingEnabled,
 	nextPendingHostTabRetryAt,
 	pruneHostedTabBooks,
@@ -89,7 +91,7 @@ import {
 } from '../utils/hostedTabLine';
 
 /** The mirror's view of the agent a record points at, or undefined when it holds none. */
-function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session['aiTabs'] }):
+function hostedInput(session: Session):
 	| {
 			peerId: string;
 			agentId: string;
@@ -103,19 +105,20 @@ function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session[
 			queueReads: number;
 	  }
 	| undefined {
-	const pointer = readLiftedTo(session.liftedTo);
-	if (!pointer) return undefined;
+	const target = hostedTargetOf(session);
+	if (!target?.agent) return undefined;
+	const { agent, peerId } = target;
 	const mirror = usePeerMirrorStore.getState();
-	const peer = mirror.peers[pointer.peer];
-	const agent = peer?.agents.find((candidate) => candidate.id === pointer.agentId);
-	if (!peer || !agent) return undefined;
+	const peer = mirror.peers[peerId];
+	if (!peer) return undefined;
 	const now = Date.now();
 	return {
-		peerId: pointer.peer,
+		peerId,
 		agentId: agent.id,
 		connected: peer.connection === 'connected',
 		link: {
-			peerId: pointer.peer,
+			peerId,
+			address: target.address,
 			agentId: agent.id,
 			remoteId: peer.remoteId,
 			remoteName: peer.name,
@@ -127,11 +130,12 @@ function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session[
 		queueReads: peer.queueReads?.[agent.id] ?? 0,
 		input: {
 			agent,
-			transcripts: mirror.transcripts[pointer.peer],
+			transcripts: mirror.transcripts[peerId],
 			liveTurns: peer.liveTurns,
 			queue: peer.queues[agent.id],
-			closing: closingHostTabIds({ peerId: pointer.peer, agentId: agent.id, agent }, session),
-			editing: hostTabEditsOf({ peerId: pointer.peer, agentId: agent.id, agent }),
+			closing: closingHostTabIds(target, session),
+			opening: openingHostTabIds(target),
+			editing: hostTabEditsOf(target),
 			handingOver: hostedTabsHandingOver(session.id),
 			now,
 			handOverClock: hostHandOverClock(session.id, now),
@@ -335,7 +339,7 @@ export function syncHostedAgents(): void {
 				const slot = slotOf(tabId);
 				if (!hosted.connected || slot?.loading || slot?.error) return;
 				if (!slot || slot.stale || !slot.loaded) {
-					void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId);
+					void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
 				}
 			},
 			isCurrent: (tabId) => {
@@ -356,7 +360,8 @@ export function syncHostedAgents(): void {
 				liveTurnKey(hosted.agentId, tabId)
 			];
 		const needsRead = !slot?.loading && (!slot || slot.stale || (!slot.loaded && !slot.error));
-		if (needsRead) void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId);
+		if (needsRead)
+			void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
 	}
 	dropStaleAutoRuns(hostedIds);
 	// A deleted agent, one moved back, or one whose peer was removed lets go of its cut turns.
@@ -375,6 +380,7 @@ export function syncHostedAgents(): void {
 export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {}): () => void {
 	announcesRunEnds = options.announcesRunEnds === true;
 	let scheduled = false;
+	let stopped = false;
 	// A consult or hand-off waiting on a host start runs out of time with no change from the host
 	// to run the sync (a quiet host, an idle user): one timer runs it again at the soonest limit.
 	let recheck: ReturnType<typeof setTimeout> | undefined;
@@ -384,7 +390,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 		const deadlines = [
 			nextHostStartDeadline(),
 			nextHostedHandoffDeadline(useSessionStore.getState().sessions),
-			// A pending tab whose making failed is asked again when its wait ends (R15).
+			// Pending tab creations and owed closes retry without waiting for another mirror update.
 			nextPendingHostTabRetryAt(useSessionStore.getState().sessions),
 			// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
 			nextHostHandOverDeadline(),
@@ -401,6 +407,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 		scheduled = true;
 		queueMicrotask(() => {
 			scheduled = false;
+			if (stopped) return;
 			syncHostedAgents();
 			armRecheck();
 		});
@@ -422,6 +429,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 	});
 	schedule();
 	return () => {
+		stopped = true;
 		announcesRunEnds = false;
 		if (recheck !== undefined) clearTimeout(recheck);
 		recheck = undefined;
@@ -442,10 +450,12 @@ let hostedThoughts: ThoughtCoalescer | null = null;
 /** The record a host's agent is drawn as, while hosted agents are on. */
 function hostedRecordIdOf(peerId: string, agentId: string): string | undefined {
 	if (!hostingEnabled()) return undefined;
-	return useSessionStore.getState().sessions.find((session) => {
-		const pointer = readLiftedTo(session.liftedTo);
-		return pointer?.peer === peerId && pointer.agentId === agentId;
-	})?.id;
+	return findLiftedAgent(
+		useSessionStore.getState().sessions,
+		peerId,
+		agentId,
+		usePeerMirrorStore.getState().peers[peerId]?.remoteId
+	)?.id;
 }
 
 /**
