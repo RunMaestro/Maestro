@@ -61,6 +61,10 @@ const LOG_CONTEXT = 'BroadcastService';
 // reload it replaced; raise both if that bites.
 const REPLAY_MAX_FRAMES = 2000;
 const REPLAY_MAX_BYTES = 8 * 1024 * 1024;
+/** Bounded replay budget for bridge-mode clients (`?bridgeChunks=1`) so mobile resumes stay fast. */
+export const BRIDGE_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
+/** Hard per-frame safety cap for non-subscribed legacy broadcast frames (256 KiB). */
+export const LEGACY_BROADCAST_MAX_FRAME_BYTES = 256 * 1024;
 // The `cli` frames (`queue_changed`) keep their own, smaller replay, so they never push a
 // browser's frames out of its replay: a client the CLI secret admitted that misses more than this
 // resyncs from scratch, and reads the queues again.
@@ -99,6 +103,99 @@ function isBridgeConsumedMessage(message: object): boolean {
 	return typeof type === 'string' && BRIDGE_CONSUMED_TYPES.has(type);
 }
 
+function isBridgeEventMessage(message: object): boolean {
+	return (message as { type?: unknown }).type === 'bridge.event';
+}
+
+interface LifecycleCoalesceInfo {
+	coalesceKey: string;
+	sparseCoalesceKeys?: ReadonlySet<string> | null;
+}
+
+/**
+ * Extract a coalescing key for single-session update-only `sessions:lifecycleSync`
+ * bridge events so repeated consecutive updates for the same session collapse to
+ * the latest entry in `bridgeReplay` instead of filling mobile resume buffers.
+ */
+function extractLifecycleCoalesceInfo(
+	sourceMessage: object,
+	scope: BridgeScope,
+	sparseMessage?: object
+): LifecycleCoalesceInfo | undefined {
+	const candidate = sourceMessage as { type?: unknown; channel?: unknown; args?: unknown };
+	if (candidate.type !== 'bridge.event' || candidate.channel !== 'sessions:lifecycleSync') {
+		return undefined;
+	}
+	if (!Array.isArray(candidate.args) || candidate.args.length !== 1) return undefined;
+	const payload = candidate.args[0] as {
+		added?: unknown;
+		removedIds?: unknown;
+		updated?: unknown;
+	} | null;
+	if (!payload || typeof payload !== 'object') return undefined;
+	if (Array.isArray(payload.added) && payload.added.length > 0) return undefined;
+	if (Array.isArray(payload.removedIds) && payload.removedIds.length > 0) return undefined;
+	if (!Array.isArray(payload.updated) || payload.updated.length !== 1) return undefined;
+	const firstUpdated = payload.updated[0] as { id?: unknown } | null;
+	if (!firstUpdated || typeof firstUpdated !== 'object' || typeof firstUpdated.id !== 'string') {
+		return undefined;
+	}
+
+	const coalesceKey = `${scope.kind}:sessions:lifecycleSync:${firstUpdated.id}`;
+	if (!sparseMessage) {
+		return { coalesceKey };
+	}
+
+	// For sparse deltas, only coalesce consecutive frames when every field updated
+	// by the earlier frame is also updated by the later frame (and no nested array
+	// row deltas are involved), preventing dropped field-level diffs.
+	const sparseCandidate = sparseMessage as { args?: unknown };
+	const sparsePayload =
+		Array.isArray(sparseCandidate.args) && sparseCandidate.args.length === 1
+			? (sparseCandidate.args[0] as {
+					added?: unknown;
+					removedIds?: unknown;
+					updated?: unknown;
+				} | null)
+			: null;
+	if (
+		!sparsePayload ||
+		typeof sparsePayload !== 'object' ||
+		(Array.isArray(sparsePayload.added) && sparsePayload.added.length > 0) ||
+		(Array.isArray(sparsePayload.removedIds) && sparsePayload.removedIds.length > 0) ||
+		!Array.isArray(sparsePayload.updated) ||
+		sparsePayload.updated.length !== 1
+	) {
+		return { coalesceKey, sparseCoalesceKeys: null };
+	}
+	const sparseUpdated = sparsePayload.updated[0] as Record<string, unknown> | null;
+	if (!sparseUpdated || typeof sparseUpdated !== 'object' || sparseUpdated.id !== firstUpdated.id) {
+		return { coalesceKey, sparseCoalesceKeys: null };
+	}
+	const keys = new Set<string>();
+	for (const [k, v] of Object.entries(sparseUpdated)) {
+		if (Array.isArray(v)) {
+			return { coalesceKey, sparseCoalesceKeys: null };
+		}
+		keys.add(k);
+	}
+	return { coalesceKey, sparseCoalesceKeys: keys };
+}
+
+function canCoalesceReplayFrame(prev: ReplayFrame, next: ReplayFrame): boolean {
+	if (!next.coalesceKey || prev.coalesceKey !== next.coalesceKey) return false;
+	if (prev.sparseData === undefined && next.sparseData === undefined) {
+		return true;
+	}
+	if (!prev.sparseCoalesceKeys || !next.sparseCoalesceKeys) {
+		return false;
+	}
+	for (const key of prev.sparseCoalesceKeys) {
+		if (!next.sparseCoalesceKeys.has(key)) return false;
+	}
+	return true;
+}
+
 interface ReplayFrame {
 	seq: number;
 	data: string;
@@ -110,6 +207,12 @@ interface ReplayFrame {
 	scope: BridgeScope;
 	/** True when `electron-shim.ts` handles this frame type. */
 	bridgeConsumed: boolean;
+	/** True when `message.type === 'bridge.event'` (Electron IPC mirror frame). */
+	isBridgeEvent: boolean;
+	/** Optional coalescing key for consecutive same-session `sessions:lifecycleSync` frames. */
+	coalesceKey?: string;
+	/** Top-level changed keys for sparse lifecycle coalescing (`null` = not safely coalescable). */
+	sparseCoalesceKeys?: ReadonlySet<string> | null;
 }
 
 function frameReaches(
@@ -152,7 +255,8 @@ class ReplayBuffer {
 
 	constructor(
 		private readonly maxFrames: number,
-		private readonly maxBytes: number
+		private readonly maxBytes: number,
+		private readonly coalesceConsecutive = false
 	) {}
 
 	get length(): number {
@@ -165,6 +269,32 @@ class ReplayBuffer {
 
 	push(frame: ReplayFrame): void {
 		const frameBytes = frame.bytes + (frame.sparseBytes ?? 0);
+		if (this.coalesceConsecutive && this.count > 0 && frame.coalesceKey) {
+			const tailIdx = this.buffer.length - 1;
+			const prev = this.buffer[tailIdx];
+			if (prev && canCoalesceReplayFrame(prev, frame)) {
+				this.bytes -= prev.bytes + (prev.sparseBytes ?? 0);
+				this.buffer[tailIdx] = frame;
+				this.bytes += frameBytes;
+				while (this.count > this.maxFrames || this.bytes > this.maxBytes) {
+					const dropped = this.buffer[this.head];
+					this.buffer[this.head] = undefined;
+					this.head++;
+					this.count--;
+					if (!dropped) break;
+					this.bytes -= dropped.bytes + (dropped.sparseBytes ?? 0);
+					this.evictedThrough = Math.max(this.evictedThrough, dropped.seq);
+				}
+				if (
+					this.head > 0 &&
+					(this.count === 0 || (this.head >= 256 && this.head * 2 >= this.buffer.length))
+				) {
+					this.buffer = this.count === 0 ? [] : this.buffer.slice(this.head);
+					this.head = 0;
+				}
+				return;
+			}
+		}
 		this.buffer.push(frame);
 		this.count++;
 		this.bytes += frameBytes;
@@ -252,7 +382,7 @@ export class BroadcastService {
 	private bridgeSeq = 0;
 	private replay = new ReplayBuffer(REPLAY_MAX_FRAMES, REPLAY_MAX_BYTES);
 	/** Dedicated replay ring for bridge-mode clients (`?bridgeChunks=1`) so legacy unbatched frames cannot evict bridge events. */
-	private bridgeReplay = new ReplayBuffer(REPLAY_MAX_FRAMES, REPLAY_MAX_BYTES);
+	private bridgeReplay = new ReplayBuffer(REPLAY_MAX_FRAMES, BRIDGE_REPLAY_MAX_BYTES, true);
 	private cliReplay = new ReplayBuffer(CLI_REPLAY_MAX_FRAMES, CLI_REPLAY_MAX_BYTES);
 	/** Wall-clock deadline until which replay rings stay warm after the last client disconnects. */
 	private resumeGraceUntil = 0;
@@ -455,6 +585,7 @@ export class BroadcastService {
 			return null;
 		}
 		const seq = ++this.bridgeSeq;
+		const isBridgeEvent = isBridgeEventMessage(message);
 		const sparseData =
 			sparseMessage && activity.sparseActiveOrResumable
 				? JSON.stringify({ ...sparseMessage, seq })
@@ -464,6 +595,13 @@ export class BroadcastService {
 			!sparseData || activity.nonSparseActiveOrResumable || scope.kind === 'cli';
 		const data = needsFullData ? JSON.stringify({ ...message, seq }) : '';
 		const bytes = needsFullData ? Buffer.byteLength(data) : 0;
+		const coalesceInfo = isBridgeEvent
+			? extractLifecycleCoalesceInfo(
+					needsFullData ? message : (sparseMessage ?? message),
+					scope,
+					sparseData !== undefined ? sparseMessage : undefined
+				)
+			: undefined;
 		const frame: ReplayFrame = {
 			seq,
 			data,
@@ -471,6 +609,8 @@ export class BroadcastService {
 			...(sparseData !== undefined ? { sparseData, sparseBytes } : {}),
 			scope,
 			bridgeConsumed,
+			isBridgeEvent,
+			...(coalesceInfo ? coalesceInfo : {}),
 		};
 		if (scope.kind === 'cli') {
 			this.cliReplay.push(frame);
@@ -495,6 +635,7 @@ export class BroadcastService {
 		// This context expires with this synchronous pass; client authorization remains live.
 		const policy: WebLoginPolicyContext = {};
 		let delivered = false;
+		let loggedOversizedLegacyDrop = false;
 		for (const client of clients.values()) {
 			if (client.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
 				continue;
@@ -509,6 +650,30 @@ export class BroadcastService {
 					client.readsQueueChanges === true
 				)
 			) {
+				const isLegacyClient =
+					client.bridgeClient !== true && client.cli !== true && client.cliAuthenticated !== true;
+				if (isLegacyClient) {
+					// Legacy pre-bridge clients do not consume Electron IPC `bridge.event` frames.
+					if (frame.isBridgeEvent) {
+						continue;
+					}
+					// Hard per-frame safety cap for non-subscribed legacy broadcast frames.
+					// Never drop frames scoped to the client's explicitly subscribed session.
+					const isSubscribedSessionFrame =
+						client.subscribedSessionId !== undefined &&
+						(frame.scope.kind === 'session' || frame.scope.kind === 'subscribers') &&
+						frame.scope.sessionId === client.subscribedSessionId;
+					if (!isSubscribedSessionFrame && frame.bytes > LEGACY_BROADCAST_MAX_FRAME_BYTES) {
+						if (!loggedOversizedLegacyDrop) {
+							loggedOversizedLegacyDrop = true;
+							logger.warn(
+								`Skipped oversized legacy broadcast frame (${frame.bytes} bytes > ${LEGACY_BROADCAST_MAX_FRAME_BYTES} byte cap) for non-subscribed client ${client.id}`,
+								LOG_CONTEXT
+							);
+						}
+						continue;
+					}
+				}
 				const useSparse = client.sparseLifecycle === true && frame.sparseData !== undefined;
 				const payload = useSparse ? frame.sparseData! : frame.data;
 				if (!payload) continue;

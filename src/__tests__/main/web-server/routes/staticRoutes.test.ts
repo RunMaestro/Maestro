@@ -17,7 +17,12 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { StaticRoutes } from '../../../../main/web-server/routes/staticRoutes';
+import {
+	clearStaticRouteCaches,
+	getStaticRouteCacheStats,
+	StaticRoutes,
+} from '../../../../main/web-server/routes/staticRoutes';
+import { registerResponseCompression } from '../../../../main/web-server/asset-compression';
 import { WEB_LOGIN_PATHS } from '../../../../shared/webLogin';
 
 // Web Login. The policy itself is exercised in its own suite; here it is a
@@ -587,7 +592,8 @@ describe('StaticRoutes', () => {
 				expect(manifestGzip.headers.vary).toBe('Accept-Encoding');
 				expect(gunzipSync(manifestGzip.rawPayload).toString('utf8')).toBe(manifestContent);
 
-				// BREACH guard: token-injected desktop index HTML must NEVER be compressed.
+				// BREACH guard: bare StaticRoutes without response compression leaves HTML uncompressed
+				// while still embedding a random 16-32 byte hex HTML comment mask.
 				const indexRes = await server.inject({
 					method: 'GET',
 					url: `/${securityToken}/`,
@@ -596,6 +602,43 @@ describe('StaticRoutes', () => {
 				expect(indexRes.statusCode).toBe(200);
 				expect(indexRes.headers['content-encoding']).toBeUndefined();
 				expect(indexRes.body).toContain(securityToken);
+				expect(indexRes.body).toMatch(/<!--[0-9a-f]{16,32}--><\/head>/);
+
+				// With registerResponseCompression wired (as in WebServer / Lite), /desktop/ HTML
+				// compresses with br/gzip + Vary while preserving the BREACH mask comment.
+				const compressedServer = Fastify();
+				registerResponseCompression(compressedServer);
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(
+					compressedServer
+				);
+				await compressedServer.ready();
+				try {
+					const desktopBr = await compressedServer.inject({
+						method: 'GET',
+						url: `/${securityToken}/desktop/`,
+						headers: { 'accept-encoding': 'br, gzip' },
+					});
+					expect(desktopBr.statusCode).toBe(200);
+					expect(desktopBr.headers['content-encoding']).toBe('br');
+					expect(desktopBr.headers.vary).toContain('Accept-Encoding');
+					const decodedHtml = brotliDecompressSync(desktopBr.rawPayload).toString('utf8');
+					expect(decodedHtml).toContain(securityToken);
+					expect(decodedHtml).toMatch(/<!--[0-9a-f]{16,32}--><\/head>/);
+				} finally {
+					await compressedServer.close();
+				}
+
+				// clearStaticRouteCaches drops all cached static buffers cleanly (UF-8).
+				expect(getStaticRouteCacheStats().fileEntries).toBeGreaterThan(0);
+				clearStaticRouteCaches();
+				expect(getStaticRouteCacheStats()).toEqual({
+					fileEntries: 0,
+					fileBytes: 0,
+					ogImageEntries: 0,
+					ogImageBytes: 0,
+					indexTemplateEntries: 0,
+					indexTemplateBytes: 0,
+				});
 			} finally {
 				await server?.close();
 				rmSync(tempRoot, { recursive: true, force: true });

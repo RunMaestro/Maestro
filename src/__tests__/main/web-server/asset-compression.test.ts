@@ -6,8 +6,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import {
+	clearSharedCompressedCache,
+	getSharedCompressedCacheStats,
+	MAX_CACHE_BYTES,
+	MAX_CACHEABLE_ASSET_BYTES,
 	negotiateAssetEncoding,
 	registerAssetCompression,
+	registerResponseCompression,
 } from '../../../main/web-server/asset-compression';
 
 describe('negotiateAssetEncoding', () => {
@@ -156,6 +161,150 @@ describe('registerAssetCompression', () => {
 		} finally {
 			await app.close();
 			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('respects the 2 MiB sharedCompressedCache cap and clears on clearSharedCompressedCache (UF-8)', async () => {
+		clearSharedCompressedCache();
+		expect(MAX_CACHE_BYTES).toBe(2 * 1024 * 1024);
+		expect(MAX_CACHEABLE_ASSET_BYTES).toBe(1 * 1024 * 1024);
+
+		const app = Fastify({ logger: false });
+		// Build high-entropy JS payloads so each compressed buffer is ~750 KiB (cacheable individually,
+		// but 3 distinct entries exceed 2 MiB and force LRU eviction).
+		const makeIncompressibleJs = (seed: number, bytes: number) => {
+			const buf = Buffer.alloc(bytes);
+			let x = (seed + 1) >>> 0;
+			for (let i = 0; i < bytes; i++) {
+				x ^= x << 13;
+				x ^= x >>> 17;
+				x ^= x << 5;
+				buf[i] = 33 + (Math.abs(x) % 90);
+			}
+			return buf.toString('ascii');
+		};
+		const payloads = [
+			makeIncompressibleJs(1, 750 * 1024),
+			makeIncompressibleJs(2, 750 * 1024),
+			makeIncompressibleJs(3, 750 * 1024),
+		];
+		await app.register(async (scope) => {
+			registerAssetCompression(scope);
+			for (let i = 0; i < payloads.length; i++) {
+				scope.get(`/assets/chunk${i}-AbCd1234.js`, async (_req, reply) => {
+					reply.header('Content-Type', 'application/javascript; charset=utf-8');
+					reply.header('ETag', `"etag-${i}"`);
+					return payloads[i];
+				});
+			}
+		});
+		try {
+			for (let i = 0; i < payloads.length; i++) {
+				const res = await app.inject({
+					url: `/assets/chunk${i}-AbCd1234.js`,
+					headers: { 'accept-encoding': 'br' },
+				});
+				expect(res.statusCode).toBe(200);
+				expect(res.headers['content-encoding']).toBe('br');
+			}
+			const stats = getSharedCompressedCacheStats();
+			expect(stats.bytes).toBeLessThanOrEqual(MAX_CACHE_BYTES);
+			expect(stats.entries).toBeGreaterThan(0);
+
+			clearSharedCompressedCache();
+			expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });
+		} finally {
+			clearSharedCompressedCache();
+			await app.close();
+		}
+	});
+});
+
+describe('registerResponseCompression (UF-7)', () => {
+	it('compresses GET 200 /api/* JSON and /desktop/ HTML with br/gzip + Vary, and excludes /auth/* and errors', async () => {
+		const app = Fastify({ logger: false });
+		registerResponseCompression(app);
+		const bigJson = {
+			sessions: Array.from({ length: 20 }, (_, i) => ({
+				id: `session-${i}`,
+				name: `Agent Session ${i}`,
+				cwd: `/workspace/project-${i}/subdir`,
+				state: 'idle',
+			})),
+		};
+		const bigHtml = `<!doctype html><html><head><title>Maestro</title></head><body>${'<p>Maestro Desktop</p>'.repeat(120)}</body></html>`;
+		app.get('/tok/api/sessions', async (_req, reply) => {
+			reply.header('ETag', '"strong-etag"');
+			return bigJson;
+		});
+		app.get('/tok/api/not-modified', async (_req, reply) => {
+			reply.header('ETag', 'W/"rev1"');
+			return reply.code(304).send();
+		});
+		app.get('/tok/desktop/', async (_req, reply) => {
+			return reply.type('text/html; charset=utf-8').send(bigHtml);
+		});
+		app.get('/tok/auth/login', async (_req, reply) => {
+			return reply.type('text/html; charset=utf-8').send(bigHtml);
+		});
+		app.get('/tok/api/error', async (_req, reply) => {
+			return reply.code(500).send({ error: 'boom', detail: 'x'.repeat(2000) });
+		});
+		app.get('/tok/api/tiny', async () => ({ ok: true }));
+
+		try {
+			const brJson = await app.inject({
+				url: '/tok/api/sessions',
+				headers: { 'accept-encoding': 'gzip, br' },
+			});
+			expect(brJson.statusCode).toBe(200);
+			expect(brJson.headers['content-encoding']).toBe('br');
+			expect(brJson.headers.vary).toContain('Accept-Encoding');
+			expect(brJson.headers.etag).toBe('W/"strong-etag"');
+			expect(Number(brJson.headers['content-length'])).toBe(brJson.rawPayload.length);
+			expect(JSON.parse(brotliDecompressSync(brJson.rawPayload).toString('utf8'))).toEqual(bigJson);
+
+			const gzHtml = await app.inject({
+				url: '/tok/desktop/',
+				headers: { 'accept-encoding': 'gzip' },
+			});
+			expect(gzHtml.statusCode).toBe(200);
+			expect(gzHtml.headers['content-encoding']).toBe('gzip');
+			expect(gzHtml.headers.vary).toContain('Accept-Encoding');
+			expect(gunzipSync(gzHtml.rawPayload).toString('utf8')).toBe(bigHtml);
+
+			// 304 keeps Vary: Accept-Encoding with no Content-Encoding.
+			const notMod = await app.inject({
+				url: '/tok/api/not-modified',
+				headers: { 'accept-encoding': 'br, gzip' },
+			});
+			expect(notMod.statusCode).toBe(304);
+			expect(notMod.headers.vary).toContain('Accept-Encoding');
+			expect(notMod.headers['content-encoding']).toBeUndefined();
+
+			// /auth/* and errors >= 300 and tiny payloads are never compressed.
+			const authRes = await app.inject({
+				url: '/tok/auth/login',
+				headers: { 'accept-encoding': 'br, gzip' },
+			});
+			expect(authRes.statusCode).toBe(200);
+			expect(authRes.headers['content-encoding']).toBeUndefined();
+
+			const errRes = await app.inject({
+				url: '/tok/api/error',
+				headers: { 'accept-encoding': 'br, gzip' },
+			});
+			expect(errRes.statusCode).toBe(500);
+			expect(errRes.headers['content-encoding']).toBeUndefined();
+
+			const tinyRes = await app.inject({
+				url: '/tok/api/tiny',
+				headers: { 'accept-encoding': 'br, gzip' },
+			});
+			expect(tinyRes.statusCode).toBe(200);
+			expect(tinyRes.headers['content-encoding']).toBeUndefined();
+		} finally {
+			await app.close();
 		}
 	});
 });

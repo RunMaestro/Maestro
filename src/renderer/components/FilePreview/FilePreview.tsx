@@ -773,8 +773,11 @@ export const FilePreview = React.memo(
 			if (!file?.content || isImage || isBinary) return 'rich' as const;
 			const bytes = file.content.length;
 			const { lines, maxLineLength } = scanLineStats(file.content);
-			return pickPreviewTier(bytes, lines, maxLineLength, isMarkdown);
-		}, [file?.path, file?.content, isImage, isBinary, isMarkdown]);
+			return pickPreviewTier(bytes, lines, maxLineLength, {
+				isMarkdown,
+				isCode: !isMarkdown && !isDataViewer && !isReadableText,
+			});
+		}, [file?.path, file?.content, isImage, isBinary, isMarkdown, isDataViewer, isReadableText]);
 
 		// Effective tier respects the user's per-tab override, falling back to
 		// the auto-picked tier. The PreviewTierChip in the header lets the user
@@ -1492,7 +1495,7 @@ export const FilePreview = React.memo(
 			// Rich markdown renders into markdownContainerRef inside contentRef;
 			// rehypeSourceLine tags each block so we can map render ⇄ source line.
 			if (isMarkdown) return 'markdown-dom';
-			if (isReadableText && previewTier === 'fast') return 'text-fast';
+			if (previewTier === 'fast' && !isImage && !isBinary) return 'text-fast';
 			if (isReadableText) return 'text-dom';
 			return null;
 		};
@@ -1567,6 +1570,57 @@ export const FilePreview = React.memo(
 					where = { source: 'tagged', container: markdownContainerRef.current };
 				} else if (sync === 'text-dom') {
 					where = { source: 'text', container: markdownContainerRef.current };
+				} else if (sync === 'text-fast') {
+					const pageEl = (
+						target.nodeType === Node.ELEMENT_NODE ? (target as Element) : target.parentElement
+					)?.closest<HTMLElement>('[data-source-line]');
+					if (pageEl) {
+						const pageStartLine = Number(pageEl.getAttribute('data-source-line'));
+						const pageEndLine = Number(pageEl.getAttribute('data-source-line-end'));
+						if (Number.isInteger(pageStartLine) && pageStartLine >= 1) {
+							const pageContent = pageEl.querySelector<HTMLElement>('.text-fast-content');
+							const relativeSpan =
+								pageContent && pageContent.contains(target)
+									? previewLinesAtPoint('text', pageContent, target, e.clientX, e.clientY)
+									: null;
+							if (relativeSpan) {
+								const startLine = pageStartLine + relativeSpan.startLine - 1;
+								const endLine = pageStartLine + relativeSpan.endLine - 1;
+								e.preventDefault();
+								setLineCtxMenu({
+									lineNumber: startLine,
+									endLine:
+										Number.isInteger(pageEndLine) && pageEndLine >= startLine
+											? Math.min(endLine, pageEndLine)
+											: endLine,
+									x: e.clientX,
+									y: e.clientY,
+								});
+								return;
+							}
+							const rect = pageEl.getBoundingClientRect();
+							const lineSpan =
+								Number.isInteger(pageEndLine) && pageEndLine >= pageStartLine
+									? pageEndLine - pageStartLine + 1
+									: 1;
+							const lineIdx =
+								rect.height > 0 && lineSpan > 1
+									? Math.min(
+											lineSpan - 1,
+											Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * lineSpan))
+										)
+									: 0;
+							const lineNumber = pageStartLine + lineIdx;
+							e.preventDefault();
+							setLineCtxMenu({
+								lineNumber,
+								endLine: lineNumber,
+								x: e.clientX,
+								y: e.clientY,
+							});
+							return;
+						}
+					}
 				}
 			}
 			if (!where) return;

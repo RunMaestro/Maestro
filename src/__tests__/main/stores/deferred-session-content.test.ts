@@ -1,9 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
+	keepHostFileTabContent,
 	keepHostTabLogs,
 	mergeDeferredSessionContent,
+	projectDesktopSession,
 	projectWebSession,
 	readDeferredContent,
+	readDeferredFileTabContent,
 } from '../../../main/stores/deferred-session-content';
 import type { StoredSession } from '../../../main/stores/types';
 
@@ -77,6 +80,255 @@ describe('projectWebSession', () => {
 	it('derives createdAt for a legacy agent from the oldest log it is about to drop', () => {
 		const projected = projectWebSession(storedAgent({ createdAt: undefined }));
 		expect(projected.createdAt).toBe(1);
+	});
+
+	it('strips clean open and snoozed file preview tab contents while preserving dirty tabs', () => {
+		const projected = projectWebSession(
+			storedAgent({
+				filePreviewTabs: [
+					{
+						id: 'f-clean',
+						path: '/p/a.md',
+						name: 'a',
+						extension: '.md',
+						content: 'A'.repeat(205_000),
+						editMode: false,
+					},
+					{
+						id: 'f-dirty',
+						path: '/p/b.md',
+						name: 'b',
+						extension: '.md',
+						content: 'original',
+						editMode: true,
+						editContent: 'unsaved draft',
+					},
+				],
+				snoozedTabs: [
+					{
+						type: 'file',
+						tab: {
+							id: 'f-snoozed',
+							path: '/p/c.md',
+							content: 'C'.repeat(50_000),
+							editMode: false,
+						},
+					},
+				],
+			})
+		);
+		expect(projected.filePreviewTabs[0]).toMatchObject({
+			id: 'f-clean',
+			path: '/p/a.md',
+			content: '',
+			contentEvicted: true,
+		});
+		expect(projected.filePreviewTabs[1]).toMatchObject({
+			id: 'f-dirty',
+			content: 'original',
+			editMode: true,
+			editContent: 'unsaved draft',
+		});
+		expect(projected.snoozedTabs[0].tab).toMatchObject({
+			id: 'f-snoozed',
+			content: '',
+			contentEvicted: true,
+		});
+	});
+});
+
+describe('projectDesktopSession', () => {
+	it('returns the original session reference when no file preview tabs need projection', () => {
+		const session = storedAgent({
+			filePreviewTabs: [{ id: 'f-empty', path: '/p/empty.md', content: '', editMode: false }],
+		});
+		expect(projectDesktopSession(session)).toBe(session);
+	});
+
+	it('strips clean file tab contents while keeping dirty, untitled, and protocol-pointer tabs intact', () => {
+		const session = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-clean',
+					path: '/p/doc.md',
+					name: 'doc',
+					extension: '.md',
+					content: 'hello world'.repeat(10_000),
+					editMode: false,
+				},
+				{
+					id: 'f-edit-mode',
+					path: '/p/editing.md',
+					content: 'editing body',
+					editMode: true,
+				},
+				{
+					id: 'f-dirty-draft',
+					path: '/p/draft.md',
+					content: 'disk body',
+					editMode: false,
+					editContent: 'draft body',
+				},
+				{
+					id: 'f-untitled',
+					path: '',
+					content: 'scratch notes',
+					editMode: false,
+				},
+				{
+					id: 'f-media',
+					path: '/p/photo.png',
+					content: 'maestro-media://stream/tok/2f702f70686f746f2e706e67',
+					editMode: false,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'group',
+					members: [
+						{
+							type: 'file',
+							tab: {
+								id: 'f-grouped',
+								path: '/p/group.md',
+								content: 'grouped body',
+								editMode: false,
+							},
+						},
+					],
+				},
+			],
+		});
+
+		const projected = projectDesktopSession(session);
+		expect(projected.aiTabs[0].logs).toEqual(session.aiTabs[0].logs);
+		expect(projected.filePreviewTabs[0]).toMatchObject({
+			id: 'f-clean',
+			content: '',
+			contentEvicted: true,
+		});
+		expect(projected.filePreviewTabs[1].content).toBe('editing body');
+		expect(projected.filePreviewTabs[1].contentEvicted).toBeUndefined();
+		expect(projected.filePreviewTabs[2].content).toBe('disk body');
+		expect(projected.filePreviewTabs[2].editContent).toBe('draft body');
+		expect(projected.filePreviewTabs[3].content).toBe('scratch notes');
+		expect(projected.filePreviewTabs[4].content).toBe(
+			'maestro-media://stream/tok/2f702f70686f746f2e706e67'
+		);
+		expect(projected.snoozedTabs[0].members[0].tab).toMatchObject({
+			id: 'f-grouped',
+			content: '',
+			contentEvicted: true,
+		});
+	});
+});
+
+describe('readDeferredFileTabContent', () => {
+	it('reads open and snoozed file tab content and returns null when missing', () => {
+		const session = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-open',
+					path: '/p/open.md',
+					content: 'open content',
+					lastModified: 1234,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'file',
+					tab: {
+						id: 'f-snoozed',
+						path: '/p/snoozed.md',
+						content: 'snoozed content',
+						editContent: 'snoozed draft',
+						lastModified: 5678,
+					},
+				},
+				{
+					type: 'group',
+					members: [
+						{
+							type: 'file',
+							tab: {
+								id: 'f-group',
+								path: '/p/group.md',
+								content: 'group content',
+								lastModified: 9999,
+							},
+						},
+					],
+				},
+			],
+		});
+
+		expect(readDeferredFileTabContent(session, 'f-open')).toEqual({
+			content: 'open content',
+			lastModified: 1234,
+			path: '/p/open.md',
+		});
+		expect(readDeferredFileTabContent(session, 'f-snoozed')).toEqual({
+			content: 'snoozed content',
+			editContent: 'snoozed draft',
+			lastModified: 5678,
+			path: '/p/snoozed.md',
+		});
+		expect(readDeferredFileTabContent(session, 'f-group')).toEqual({
+			content: 'group content',
+			lastModified: 9999,
+			path: '/p/group.md',
+		});
+		expect(readDeferredFileTabContent(session, 'missing')).toBeNull();
+		expect(readDeferredFileTabContent(undefined, 'f-open')).toBeNull();
+	});
+});
+
+describe('keepHostFileTabContent', () => {
+	it('restores host file content for projected/evicted tabs without disturbing explicit clears or path moves', () => {
+		const stored = storedAgent({
+			filePreviewTabs: [
+				{ id: 'f-projected', path: '/p/a.md', content: 'host-a', scrollTop: 0 },
+				{ id: 'f-cleared', path: '/p/b.md', content: 'host-b', scrollTop: 0 },
+				{ id: 'f-moved', path: '/p/old.md', content: 'host-old', scrollTop: 0 },
+				{ id: 'f-sparse', path: '/p/sparse.md', content: 'host-sparse', scrollTop: 0 },
+			],
+		});
+		const incoming: StoredSession = {
+			id: stored.id,
+			filePreviewTabs: [
+				{ id: 'f-projected', path: '/p/a.md', content: '', contentEvicted: true, scrollTop: 42 },
+				{ id: 'f-cleared', path: '/p/b.md', content: '', contentEvicted: false, scrollTop: 0 },
+				{ id: 'f-moved', path: '/p/new.md', content: '', contentEvicted: true, scrollTop: 0 },
+				{ id: 'f-sparse', scrollTop: 99, __sparseRow: true },
+			],
+		};
+
+		const kept = keepHostFileTabContent(incoming, stored);
+		expect(kept.filePreviewTabs[0]).toEqual({
+			id: 'f-projected',
+			path: '/p/a.md',
+			content: 'host-a',
+			scrollTop: 42,
+		});
+		expect(kept.filePreviewTabs[1]).toEqual({
+			id: 'f-cleared',
+			path: '/p/b.md',
+			content: '',
+			contentEvicted: false,
+			scrollTop: 0,
+		});
+		expect(kept.filePreviewTabs[2]).toEqual({
+			id: 'f-moved',
+			path: '/p/new.md',
+			content: '',
+			contentEvicted: true,
+			scrollTop: 0,
+		});
+		expect(kept.filePreviewTabs[3]).toEqual({
+			id: 'f-sparse',
+			scrollTop: 99,
+			__sparseRow: true,
+		});
 	});
 });
 

@@ -758,9 +758,10 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		[]
 	);
 
-	// Idle-prefetch keyboard-first utility modals after cold start settles so
-	// Cmd+P, Cmd+Shift+F, tab switcher, and model effort open immediately on
-	// first keypress without dropping muscle-memory keystrokes into the input.
+	// Prefetch QuickActionsModal right after first paint (and on Ctrl/Meta
+	// keydown intent), then idle-prefetch the remaining keyboard-first utility
+	// modals after cold start settles so Cmd+K / Cmd+P / Cmd+Shift+F open
+	// immediately on first keypress without dynamic chunk fetch latency.
 	useEffect(() => {
 		if (
 			typeof window === 'undefined' ||
@@ -768,14 +769,52 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		) {
 			return;
 		}
+		let quickActionsPrefetched = false;
+		const prefetchQuickActions = () => {
+			if (quickActionsPrefetched) return;
+			quickActionsPrefetched = true;
+			void import('../QuickActionsModal').catch(() => {
+				quickActionsPrefetched = false;
+			});
+		};
+
+		let idleHandle: number | null = null;
+		let fallbackTimer: number | null = null;
+		const rafId = window.requestAnimationFrame(() => {
+			if (typeof window.requestIdleCallback === 'function') {
+				idleHandle = window.requestIdleCallback(() => prefetchQuickActions(), { timeout: 250 });
+			} else {
+				fallbackTimer = window.setTimeout(prefetchQuickActions, 50);
+			}
+		});
+
+		const onModifierKeyDown = (e: KeyboardEvent) => {
+			if (e.metaKey || e.ctrlKey || e.key === 'Meta' || e.key === 'Control') {
+				prefetchQuickActions();
+				window.removeEventListener('keydown', onModifierKeyDown, true);
+			}
+		};
+		window.addEventListener('keydown', onModifierKeyDown, true);
+
 		const timer = window.setTimeout(() => {
-			void import('../QuickActionsModal').catch(() => {});
+			prefetchQuickActions();
 			void import('../FileSearchModal').catch(() => {});
 			void import('../TabSwitcherModal').catch(() => {});
 			void import('../CrossTabSearchModal').catch(() => {});
 			void import('../ModelEffortModal').catch(() => {});
 		}, 1500);
-		return () => window.clearTimeout(timer);
+
+		return () => {
+			window.cancelAnimationFrame(rafId);
+			if (idleHandle !== null && typeof window.cancelIdleCallback === 'function') {
+				window.cancelIdleCallback(idleHandle);
+			}
+			if (fallbackTimer !== null) {
+				window.clearTimeout(fallbackTimer);
+			}
+			window.removeEventListener('keydown', onModifierKeyDown, true);
+			window.clearTimeout(timer);
+		};
 	}, []);
 
 	return (

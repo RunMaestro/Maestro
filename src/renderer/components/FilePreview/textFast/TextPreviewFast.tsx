@@ -9,7 +9,12 @@ import {
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { paginate, DEFAULT_LINES_PER_PAGE } from './pagination';
-import { createLazyShikiObserver } from '../shared/lazyShikiObserver';
+import {
+	createLazyShikiObserver,
+	HIGHLIGHTED_ATTR,
+	HIGHLIGHTED_THEME_ATTR,
+	type LazyShikiObserverHandle,
+} from '../shared/lazyShikiObserver';
 import { findTextHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
 import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
@@ -139,21 +144,54 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 		}, [pageHeightPx, virtualizer]);
 
 		// Lazy Shiki for code pages only. Plain-text Fast tier never loads Shiki.
+		// Recreate the observer on theme-mode changes and clear stale highlight
+		// markers so visible pages re-highlight cleanly with the new theme instead
+		// of keeping old theme colors.
+		const highlighterRef = useRef<LazyShikiObserverHandle | null>(null);
 		useEffect(() => {
-			if (!isCode) return;
+			if (!isCode) {
+				highlighterRef.current?.disconnect();
+				highlighterRef.current = null;
+				return;
+			}
 			const root = scrollRef.current;
 			if (!root) return;
+			// Clear any previous-theme markers so currently mounted pages re-observe.
+			for (const el of root.querySelectorAll<HTMLElement>(`code[${HIGHLIGHTED_ATTR}]`)) {
+				el.removeAttribute(HIGHLIGHTED_ATTR);
+				el.removeAttribute(HIGHLIGHTED_THEME_ATTR);
+			}
 			const highlighter = createLazyShikiObserver({
 				theme,
 				componentName: 'textFast/codeHighlighter',
 			});
+			highlighterRef.current = highlighter;
 			highlighter.observe(root);
 			const rafId = requestAnimationFrame(() => highlighter.observe(root));
 			return () => {
 				cancelAnimationFrame(rafId);
 				highlighter.disconnect();
+				if (highlighterRef.current === highlighter) {
+					highlighterRef.current = null;
+				}
 			};
-		}, [theme, pages, isCode]);
+		}, [theme.mode, pages, isCode, language]);
+
+		const totalSize = virtualizer.getTotalSize();
+		const virtualItems = virtualizer.getVirtualItems();
+		const virtualRangeKey =
+			virtualItems.length > 0
+				? `${virtualItems[0].index}:${virtualItems[virtualItems.length - 1].index}`
+				: '';
+
+		// Observe newly mounted virtual pages as the user scrolls through the file.
+		useEffect(() => {
+			if (!isCode || !virtualRangeKey) return;
+			const root = scrollRef.current;
+			const highlighter = highlighterRef.current;
+			if (!root || !highlighter) return;
+			highlighter.observe(root);
+		}, [isCode, virtualRangeKey, pages, theme.mode, language]);
 
 		useImperativeHandle(
 			ref,
@@ -258,9 +296,6 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 			);
 		};
 
-		const totalSize = virtualizer.getTotalSize();
-		const virtualItems = virtualizer.getVirtualItems();
-
 		return (
 			<div
 				ref={setContainer}
@@ -284,6 +319,8 @@ export const TextPreviewFast = forwardRef<TextPreviewFastHandle, TextPreviewFast
 								<div
 									key={page.id}
 									data-virtual-page={item.index}
+									data-source-line={page.startLine + 1}
+									data-source-line-end={page.endLine}
 									className={TEXT_PAGE_CLASS}
 									style={{
 										position: 'absolute',

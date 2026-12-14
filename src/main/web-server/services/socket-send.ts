@@ -2,8 +2,8 @@ import { WebSocket } from 'ws';
 
 export const WEB_CLIENT_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 export const WEB_CLIENT_CHUNK_SIZE = 65_536;
-export const WEB_CLIENT_CHUNK_WINDOW_BYTES = 1024 * 1024;
-const CHUNK_ACK_TIMEOUT_MS = 30_000;
+export const WEB_CLIENT_CHUNK_WINDOW_BYTES = 256 * 1024;
+export const CHUNK_ACK_TIMEOUT_MS = 45_000;
 const closing = new WeakSet<WebSocket>();
 const FRAGMENT_CHARACTERS = 256 * 1024;
 const FRAGMENT_BURST = 16;
@@ -169,7 +169,11 @@ function sendFragment(socket: WebSocket, output: FragmentedOutput): void {
 			})
 		: fragment;
 	const wireBytes = Buffer.byteLength(wireData);
-	if (applicationChunks && output.unacknowledgedBytes + wireBytes > WEB_CLIENT_CHUNK_WINDOW_BYTES) {
+	if (
+		applicationChunks &&
+		output.unacknowledged.length > 0 &&
+		output.unacknowledgedBytes + wireBytes > WEB_CLIENT_CHUNK_WINDOW_BYTES
+	) {
 		current.nextChunk = fragment;
 		return;
 	}

@@ -49,7 +49,7 @@ import { setChatRawTextModeFromUser } from '../../services/chatRawTextMode';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
 import { useToastAvoidZone } from '../../hooks/ui/useToastAvoidZone';
 import { useTabStore } from '../../stores/tabStore';
-import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useLayerSnapshot } from '../../contexts/LayerStackContext';
 import { outputSearchKeyFor } from '../../utils/outputSearch';
 import type { BrowserTab } from '../../../shared/browserPage';
 import {
@@ -730,11 +730,6 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			{ intervalMs: PANE_FOCUS_DELAY_MS }
 		);
 	}, [focusRequest, activeGroup, activeSession.id, terminalViewRefs, inputRef]);
-	// Passive layers (such as docked tips) leave the browser interactive. Check
-	// every layer so a passive top layer cannot hide a blocking modal beneath it.
-	// Read on each context render: layer options can change without a count change.
-	const { getLayers } = useLayerStack();
-	const isBrowserFocusBlocked = getLayers().some((layer) => layer.blocksLowerLayers !== false);
 	// Toasts lift above the composer instead of covering it (Right Bar closed).
 	const inputAreaAvoidRef = useToastAvoidZone();
 	// Per-tab BrowserTabView handles. The single browserViewRef passed from MainPanel must
@@ -1409,13 +1404,12 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 					? activeSession.inputMode === 'ai'
 					: activeSession.inputMode === 'ai' && activeSession.activeBrowserTabId === tabId;
 				// Hold keyboard focus only when no blocking layer is above the
-				// page. The tab stays visually rendered (visibility/zIndex below are
-				// driven by isBrowserVisible), but the webview yields input focus to an
-				// open layer so its keyboard navigation works (e.g. the Tab Switcher).
-				// When tiled, only the group's focused browser pane holds webview input.
-				const isBrowserFocusActive = isBrowserTiled
-					? groupFocusedBrowserTabId === tabId && !isBrowserFocusBlocked
-					: isBrowserVisible && !isBrowserFocusBlocked;
+				// page. Layer blocking is subscribed inside BrowserTabFocusGate so
+				// opening/closing modals only re-renders mounted browser overlays,
+				// never MainPanelContent, FilePreview, or TerminalOutput.
+				const wantsBrowserFocus = isBrowserTiled
+					? groupFocusedBrowserTabId === tabId
+					: isBrowserVisible;
 				// The browser tab the user is looking at, whether or not a dialog is open
 				// over it: visible, and when tiled the group's focused browser pane.
 				const isBrowserCurrent =
@@ -1451,41 +1445,45 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 						}
 					>
 						<React.Suspense fallback={null}>
-							<BrowserTabView
-								ref={(handle) => {
-									if (handle) browserViewRefs.current.set(tabId, handle);
-									else browserViewRefs.current.delete(tabId);
-									if (
-										browserViewRef &&
-										activeSession.inputMode === 'ai' &&
-										activeSession.activeBrowserTabId === tabId
-									) {
-										browserViewRef.current = handle;
-									}
-								}}
-								tab={browserTab}
-								theme={theme}
-								isActive={isBrowserFocusActive}
-								isCurrent={isBrowserCurrent}
-								onUpdateTab={(tid, updates) =>
-									handleBrowserTabUpdate?.(activeSession.id, tid, updates)
-								}
-								onDesignPick={async (capture) =>
-									!!(await deliverDesignPick({
-										...capture,
-										sessionId: activeSession.id,
-										browserTabId: tabId,
-									}))
-								}
-								onDesignQueue={(capture) =>
-									queueDesignPick({
-										...capture,
-										sessionId: activeSession.id,
-										browserTabId: tabId,
-									})
-								}
-								designTargets={browserDesignTargets}
-							/>
+							<BrowserTabFocusGate wantsFocus={wantsBrowserFocus}>
+								{(isBrowserFocusActive) => (
+									<BrowserTabView
+										ref={(handle) => {
+											if (handle) browserViewRefs.current.set(tabId, handle);
+											else browserViewRefs.current.delete(tabId);
+											if (
+												browserViewRef &&
+												activeSession.inputMode === 'ai' &&
+												activeSession.activeBrowserTabId === tabId
+											) {
+												browserViewRef.current = handle;
+											}
+										}}
+										tab={browserTab}
+										theme={theme}
+										isActive={isBrowserFocusActive}
+										isCurrent={isBrowserCurrent}
+										onUpdateTab={(tid, updates) =>
+											handleBrowserTabUpdate?.(activeSession.id, tid, updates)
+										}
+										onDesignPick={async (capture) =>
+											!!(await deliverDesignPick({
+												...capture,
+												sessionId: activeSession.id,
+												browserTabId: tabId,
+											}))
+										}
+										onDesignQueue={(capture) =>
+											queueDesignPick({
+												...capture,
+												sessionId: activeSession.id,
+												browserTabId: tabId,
+											})
+										}
+										designTargets={browserDesignTargets}
+									/>
+								)}
+							</BrowserTabFocusGate>
 						</React.Suspense>
 					</div>
 				);
@@ -1493,3 +1491,20 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 		</div>
 	);
 });
+
+/**
+ * Isolates reactive layer-stack subscription to mounted browser `<webview>` overlays
+ * so opening/closing modals never forces MainPanelContent / FilePreview / TerminalOutput
+ * to re-render while still yielding webview keyboard focus immediately.
+ */
+function BrowserTabFocusGate({
+	wantsFocus,
+	children,
+}: {
+	wantsFocus: boolean;
+	children: (isFocusActive: boolean) => React.ReactNode;
+}) {
+	const layers = useLayerSnapshot();
+	const isBrowserFocusBlocked = layers.some((layer) => layer.blocksLowerLayers !== false);
+	return <>{children(wantsFocus && !isBrowserFocusBlocked)}</>;
+}

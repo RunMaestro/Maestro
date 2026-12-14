@@ -4,6 +4,16 @@ import type { ThemeMode } from '../../../shared/theme-types';
 import type { GlossLevel } from '../../../shared/themeGloss';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
 
+let studioCssPromise: Promise<unknown> | null = null;
+
+function loadStudioCss(): Promise<unknown> {
+	studioCssPromise ??= import('../../studio.css').catch((error) => {
+		studioCssPromise = null;
+		throw error;
+	});
+	return studioCssPromise;
+}
+
 /**
  * The light source the gloss rules mix, as an `R G B` triple for `rgb(... / a%)`.
  *
@@ -356,19 +366,33 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 	]);
 
 	// Publish the theme mode, the gloss level, and the Studio switch as
-	// attributes. Kept in one effect so they are always written in the same
-	// commit: the gloss and Studio rules key off the theme mode, and updating
-	// them out of step paints a light theme with dark highlights until the
-	// second effect catches up.
+	// attributes. Theme mode and gloss stay synchronous in one commit. Studio
+	// CSS is lazy-loaded only when the Studio feature is enabled, and
+	// `data-studio` is published once the sheet resolves so Classic boots do not
+	// parse Studio CSS and Studio users avoid an unstyled frame.
 	useEffect(() => {
 		const root = document.documentElement;
 		root.dataset.themeMode = themeMode;
 		root.dataset.gloss = glossLevel;
-		if (studio) {
-			root.dataset.studio = '';
-		} else {
+		if (!studio) {
 			delete root.dataset.studio;
+			return;
 		}
+		let cancelled = false;
+		loadStudioCss().then(
+			() => {
+				if (!cancelled) root.dataset.studio = '';
+			},
+			(error) => {
+				if (!cancelled) {
+					root.dataset.studio = '';
+					console.error('[studio] failed to load studio.css', error);
+				}
+			}
+		);
+		return () => {
+			cancelled = true;
+		};
 	}, [themeMode, glossLevel, studio]);
 
 	// Add scroll listeners to highlight scrollbars during active scrolling

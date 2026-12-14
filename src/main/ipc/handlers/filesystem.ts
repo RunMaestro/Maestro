@@ -800,6 +800,351 @@ async function runLocalOrRemoteFs<T>(
 	}
 }
 
+interface ReadDirEntry {
+	name: string;
+	isDirectory: boolean;
+	isFile: boolean;
+	isSymlink?: boolean;
+	path: string;
+}
+
+interface StatFileResult {
+	size: number;
+	createdAt: string;
+	modifiedAt: string;
+	isDirectory: boolean;
+	isFile: boolean;
+}
+
+/**
+ * Local hot path for `fs:readDir`.
+ * Handles non-symlinks inline synchronously without allocating a Promise per
+ * entry; only follows actual symlinks via `resolveDirentType`. Broken symlinks
+ * are shown as files so they still appear in the browser.
+ */
+async function readLocalDir(dirPath: string): Promise<ReadDirEntry[]> {
+	const entries = await fs.readdir(dirPath, { withFileTypes: true });
+	const results: ReadDirEntry[] = new Array(entries.length);
+	const symlinkIndices: number[] = [];
+
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		const fullPath = path.join(dirPath, entry.name);
+		if (entry.isSymbolicLink?.() === true) {
+			symlinkIndices.push(i);
+			results[i] = {
+				name: normalizeNfcFast(entry.name),
+				isDirectory: false,
+				isFile: false,
+				isSymlink: true,
+				path: fullPath,
+			};
+		} else {
+			results[i] = {
+				name: normalizeNfcFast(entry.name),
+				isDirectory: entry.isDirectory(),
+				isFile: entry.isFile(),
+				// Preserve raw filesystem name in path for correct local operations
+				path: fullPath,
+			};
+		}
+	}
+
+	if (symlinkIndices.length > 0) {
+		await Promise.all(
+			symlinkIndices.map(async (idx) => {
+				const entry = entries[idx];
+				const item = results[idx];
+				const resolved = await resolveDirentType(entry, item.path);
+				item.isDirectory = resolved.isDirectory;
+				item.isFile = resolved.isFile || resolved.isBrokenSymlink;
+			})
+		);
+	}
+
+	return results;
+}
+
+/** Remote SSH path for `fs:readDir`. */
+async function readRemoteDir(dirPath: string, sshRemoteId: string): Promise<ReadDirEntry[]> {
+	const sshConfig = sshConfigOrThrow(sshRemoteId);
+	const entries = unwrapRemoteFsResult(
+		await readDirRemote(dirPath, sshConfig),
+		'Failed to read remote directory'
+	);
+	// Map remote entries to match local format.
+	// `readDirRemote` already classifies symlink targets in its single SSH
+	// round trip (`symlinkTarget`), avoiding N per-symlink `statRemote` dials.
+	// Fall back to `statRemote` only if an older/mocked entry omitted `symlinkTarget`.
+	return Promise.all(
+		entries.map(async (entry) => {
+			const fullPath = dirPath.endsWith('/')
+				? `${dirPath}${entry.name}`
+				: `${dirPath}/${entry.name}`;
+			let isDirectory = entry.isDirectory;
+			let isFile = !entry.isDirectory && !entry.isSymlink;
+			if (entry.isSymlink) {
+				if (entry.symlinkTarget === 'directory') {
+					isDirectory = true;
+					isFile = false;
+				} else if (entry.symlinkTarget === 'file') {
+					isDirectory = false;
+					isFile = true;
+				} else if (entry.symlinkTarget === 'broken') {
+					isDirectory = false;
+					isFile = false;
+				} else if (entry.isDirectory) {
+					isDirectory = true;
+					isFile = false;
+				} else {
+					const statResult = await statRemote(fullPath, sshConfig);
+					if (statResult.success && statResult.data) {
+						isDirectory = statResult.data.isDirectory;
+						isFile = !statResult.data.isDirectory;
+					} else {
+						// Broken symlink or inaccessible target: keep entry visible as symlink
+						isDirectory = false;
+						isFile = false;
+					}
+				}
+			}
+			return {
+				name: entry.name.normalize('NFC'),
+				isDirectory,
+				isFile,
+				...(entry.isSymlink ? { isSymlink: true } : {}),
+				// Preserve raw filesystem name in path for correct remote operations
+				path: fullPath,
+			};
+		})
+	);
+}
+
+/**
+ * Local hot path for `fs:readFile`.
+ * Preserves Parquet, SQLite, image (stream URL vs base64), media stream URL,
+ * UTF-8 text reads, and the ENOENT/EISDIR return-null contracts.
+ */
+async function readLocalFile(
+	event: Electron.IpcMainInvokeEvent | undefined,
+	filePath: string
+): Promise<string | null> {
+	try {
+		// Parquet is binary, columnar, and routinely larger than RAM.
+		// Reading it as text would corrupt it and blow up the IPC
+		// payload for a file the viewer only ever reads a window of, so
+		// hand back a marker and let the ParquetViewer query it through
+		// the `parquet:*` handlers instead.
+		if (isParquetFile(filePath)) {
+			return buildParquetPreviewMarker(filePath);
+		}
+
+		// SQLite is binary, can be far larger than RAM, and may be a live
+		// app database, so a proven one hands back a marker for the SQLite
+		// viewer instead of its bytes. The extension only decides whether
+		// to sniff; the 16-byte header decides (`.db` is not a format), and
+		// a candidate that fails it falls through to the text read below,
+		// which is the binary card it always got. Local only: remote
+		// databases are out of scope, since a copied database is a stale
+		// one. A vanished file throws ENOENT here and returns null below.
+		if (await isSqliteDatabaseFile(filePath)) {
+			return buildSqlitePreviewMarker(filePath);
+		}
+
+		// Check if file is an image
+		if (isImageFile(filePath)) {
+			// Local desktop raster images stream over `maestro-media://` instead
+			// of allocating multi-MB Node buffers and base64-encoding over IPC.
+			// Keep `.svg` as base64 data URL (XSS safety) and keep base64 for
+			// web-desktop bridge callers whose browser cannot load custom schemes.
+			if (!isBridgeEvent(event) && isStreamableImageFile(filePath)) {
+				const fileStat = await fs.stat(filePath);
+				if (fileStat?.isDirectory?.()) {
+					return null;
+				}
+				const revision =
+					typeof fileStat?.mtimeMs === 'number' &&
+					Number.isFinite(fileStat.mtimeMs) &&
+					typeof fileStat?.size === 'number' &&
+					Number.isFinite(fileStat.size)
+						? `${Math.trunc(fileStat.mtimeMs)}-${fileStat.size}`
+						: undefined;
+				return buildLocalMediaStreamUrl(filePath, revision);
+			}
+			// Read image as buffer and convert to base64 data URL
+			const ext = filePath.split('.').pop()?.toLowerCase() || '';
+			const buffer = await fs.readFile(filePath);
+			const base64 = buffer.toString('base64');
+			return `data:${getImageMimeType(ext)};base64,${base64}`;
+		}
+
+		if (isMediaFile(filePath)) {
+			// Audio/video never gets inlined the way images do - a long
+			// recording would blow up the IPC payload and pin the whole file
+			// in the renderer heap for as long as the tab is open. Hand back a
+			// stream URL instead; the <audio>/<video> element range-requests
+			// the bytes over the maestro-media:// protocol.
+			//
+			// Stat first so a missing file returns null like every other read
+			// here. Minting the URL is pure string work, so without this a
+			// deleted file handed back a perfectly valid URL, the protocol
+			// 404'd, and the player blamed the codec for a file that was
+			// simply gone.
+			await fs.stat(filePath);
+			return buildLocalMediaStreamUrl(filePath);
+		}
+
+		// Read text files as UTF-8
+		return await fs.readFile(filePath, 'utf-8');
+	} catch (error: any) {
+		// Return null for missing files instead of throwing.
+		// Prevents noisy Electron IPC error logging when callers
+		// expect files that may not exist (e.g., .gitignore).
+		if (error?.code === 'ENOENT') {
+			return null;
+		}
+		// EISDIR happens when a caller passes a directory path (e.g., user
+		// clicks an entry that resolved to a folder). Treat like ENOENT -
+		// return null so the renderer can handle the absence cleanly instead
+		// of surfacing an unhandled IPC rejection. Fixes MAESTRO-JP.
+		if (error?.code === 'EISDIR') {
+			return null;
+		}
+		throw new Error(`Failed to read file: ${error}`);
+	}
+}
+
+/** Remote SSH path for `fs:readFile`. */
+async function readRemoteFile(
+	filePath: string,
+	sshRemoteId: string,
+	requestId: string | undefined,
+	inflightReads: Map<string, AbortController>
+): Promise<string | null> {
+	try {
+		// Parquet marker applies to remote files too: the parquet reader fetches
+		// those into a local cache itself.
+		if (isParquetFile(filePath)) {
+			return buildParquetPreviewMarker(filePath);
+		}
+
+		const sshConfig = sshConfigOrThrow(sshRemoteId);
+
+		// Images must be read as base64 ON THE REMOTE: a `cat`-over-SSH read
+		// returns stdout decoded as text, which mangles binary bytes beyond
+		// local recovery (the old "binary images may have issues" path). The
+		// remote `base64` output is pure ASCII and survives the text channel.
+		if (isImageFile(filePath)) {
+			const imgExt = filePath.split('.').pop()?.toLowerCase() || '';
+			const imgResult = await readBinaryFileRemoteAsBase64(filePath, sshConfig);
+			if (!imgResult.success) {
+				if (imgResult.error?.startsWith('File not found:')) {
+					return null;
+				}
+				throw new Error(imgResult.error || 'Failed to read remote image');
+			}
+			return `data:${getImageMimeType(imgExt)};base64,${imgResult.data}`;
+		}
+
+		let result: Awaited<ReturnType<typeof readFileRemote>>;
+		if (requestId) {
+			const controller = new AbortController();
+			inflightReads.set(requestId, controller);
+			try {
+				result = await readFileRemoteAbortable(filePath, sshConfig, controller.signal);
+			} finally {
+				inflightReads.delete(requestId);
+			}
+			if (controller.signal.aborted) {
+				// Surface cancellation as null so the renderer can ignore
+				// the result without it being a generic error.
+				return null;
+			}
+		} else {
+			result = await readFileRemote(filePath, sshConfig);
+		}
+		if (!result.success) {
+			// Missing remote files mirror the local ENOENT path below: return
+			// null instead of throwing so callers can handle absence cleanly
+			// without surfacing an unhandled IPC rejection. (MAESTRO-MG/MF)
+			if (result.error?.startsWith('File not found:')) {
+				return null;
+			}
+			throw new Error(result.error || 'Failed to read remote file');
+		}
+		return result.data!;
+	} catch (error: any) {
+		if (error?.code === 'ENOENT' || error?.code === 'EISDIR') {
+			return null;
+		}
+		throw new Error(`Failed to read file: ${error}`);
+	}
+}
+
+/**
+ * Local hot path for `fs:stat`.
+ * Returns null on ENOENT/ENOTDIR (matching `fs:readFile` null contract).
+ */
+async function statLocalFile(filePath: string): Promise<StatFileResult | null> {
+	try {
+		const stats = await fs.stat(filePath);
+		return {
+			size: stats.size,
+			createdAt: stats.birthtime.toISOString(),
+			modifiedAt: stats.mtime.toISOString(),
+			isDirectory: stats.isDirectory(),
+			isFile: stats.isFile(),
+		};
+	} catch (error: any) {
+		// Return null for missing files/paths instead of throwing, matching the
+		// fs:readFile handler's ENOENT contract. Callers stat phantom targets
+		// routinely (e.g. the Document Graph following unresolved [[wiki]] links),
+		// and a missing target is an expected, benign condition - not an error.
+		// ENOTDIR covers links that treat a file as a directory (e.g. `[[file.md/sub]]`).
+		// Mirrors fs:readFile so callers avoid an unhandled IPC rejection reaching
+		// Sentry. (MAESTRO-MH/ME)
+		if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+			return null;
+		}
+		throw new Error(`Failed to get file stats: ${error}`);
+	}
+}
+
+/** Remote SSH path for `fs:stat`. */
+async function statRemoteFile(
+	filePath: string,
+	sshRemoteId: string
+): Promise<StatFileResult | null> {
+	try {
+		const sshConfig = sshConfigOrThrow(sshRemoteId);
+		const result = await statRemote(filePath, sshConfig);
+		if (!result.success) {
+			// Missing remote paths return null instead of throwing (mirrors the
+			// local ENOENT handling and fs:readFile) so callers can handle
+			// absence without an unhandled IPC rejection. (MAESTRO-MH/ME)
+			if (result.error?.startsWith('Path not found:')) {
+				return null;
+			}
+			throw new Error(result.error || 'Failed to get remote file stats');
+		}
+		// Map remote stat result to match local format
+		// Note: remote stat doesn't provide createdAt (birthtime), use mtime as fallback
+		const mtimeDate = new Date(result.data!.mtime);
+		return {
+			size: result.data!.size,
+			createdAt: mtimeDate.toISOString(), // Fallback: use mtime for createdAt
+			modifiedAt: mtimeDate.toISOString(),
+			isDirectory: result.data!.isDirectory,
+			isFile: !result.data!.isDirectory,
+		};
+	} catch (error: any) {
+		if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+			return null;
+		}
+		throw new Error(`Failed to get file stats: ${error}`);
+	}
+}
+
 /**
  * The write-back for remote copies opened in another app (`fs:watchRemoteCopy`).
  * Its watchers do not keep the app alive, and each watches one file.
@@ -899,114 +1244,12 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	ipcMain.handle('fs:directoryInfo', (_event, input?: string) => getHostDirectoryInfo(input));
 
 	// Read directory contents (supports SSH remote)
-	ipcMain.handle('fs:readDir', async (_, dirPath: string, sshRemoteId?: string) =>
-		runLocalOrRemoteFs(sshRemoteId, {
-			remote: async (sshConfig) => {
-				const entries = unwrapRemoteFsResult(
-					await readDirRemote(dirPath, sshConfig),
-					'Failed to read remote directory'
-				);
-				// Map remote entries to match local format.
-				// `readDirRemote` already classifies symlink targets in its single SSH
-				// round trip (`symlinkTarget`), avoiding N per-symlink `statRemote` dials.
-				// Fall back to `statRemote` only if an older/mocked entry omitted `symlinkTarget`.
-				return Promise.all(
-					entries.map(async (entry) => {
-						const fullPath = dirPath.endsWith('/')
-							? `${dirPath}${entry.name}`
-							: `${dirPath}/${entry.name}`;
-						let isDirectory = entry.isDirectory;
-						let isFile = !entry.isDirectory && !entry.isSymlink;
-						if (entry.isSymlink) {
-							if (entry.symlinkTarget === 'directory') {
-								isDirectory = true;
-								isFile = false;
-							} else if (entry.symlinkTarget === 'file') {
-								isDirectory = false;
-								isFile = true;
-							} else if (entry.symlinkTarget === 'broken') {
-								isDirectory = false;
-								isFile = false;
-							} else if (entry.isDirectory) {
-								isDirectory = true;
-								isFile = false;
-							} else {
-								const statResult = await statRemote(fullPath, sshConfig);
-								if (statResult.success && statResult.data) {
-									isDirectory = statResult.data.isDirectory;
-									isFile = !statResult.data.isDirectory;
-								} else {
-									// Broken symlink or inaccessible target: keep entry visible as symlink
-									isDirectory = false;
-									isFile = false;
-								}
-							}
-						}
-						return {
-							name: entry.name.normalize('NFC'),
-							isDirectory,
-							isFile,
-							...(entry.isSymlink ? { isSymlink: true } : {}),
-							// Preserve raw filesystem name in path for correct remote operations
-							path: fullPath,
-						};
-					})
-				);
-			},
-			local: async () => {
-				const entries = await fs.readdir(dirPath, { withFileTypes: true });
-				// Convert Dirent objects to plain objects for IPC serialization.
-				// Handle non-symlinks inline synchronously without allocating a Promise
-				// per entry; only follow actual symlinks via resolveDirentType.
-				// Broken symlinks are shown as files so they still appear in the browser.
-				const results: Array<{
-					name: string;
-					isDirectory: boolean;
-					isFile: boolean;
-					isSymlink?: boolean;
-					path: string;
-				}> = new Array(entries.length);
-				const symlinkIndices: number[] = [];
-
-				for (let i = 0; i < entries.length; i++) {
-					const entry = entries[i];
-					const fullPath = path.join(dirPath, entry.name);
-					if (entry.isSymbolicLink?.() === true) {
-						symlinkIndices.push(i);
-						results[i] = {
-							name: normalizeNfcFast(entry.name),
-							isDirectory: false,
-							isFile: false,
-							isSymlink: true,
-							path: fullPath,
-						};
-					} else {
-						results[i] = {
-							name: normalizeNfcFast(entry.name),
-							isDirectory: entry.isDirectory(),
-							isFile: entry.isFile(),
-							// Preserve raw filesystem name in path for correct local operations
-							path: fullPath,
-						};
-					}
-				}
-
-				if (symlinkIndices.length > 0) {
-					await Promise.all(
-						symlinkIndices.map(async (idx) => {
-							const entry = entries[idx];
-							const item = results[idx];
-							const resolved = await resolveDirentType(entry, item.path);
-							item.isDirectory = resolved.isDirectory;
-							item.isFile = resolved.isFile || resolved.isBrokenSymlink;
-						})
-					);
-				}
-
-				return results;
-			},
-		})
-	);
+	ipcMain.handle('fs:readDir', (_, dirPath: string, sshRemoteId?: string) => {
+		if (!sshRemoteId) {
+			return readLocalDir(dirPath);
+		}
+		return readRemoteDir(dirPath, sshRemoteId);
+	});
 
 	// Walk a local directory tree in one round-trip.
 	//
@@ -1041,142 +1284,11 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	// requestId is optional; when present, the read is cancellable via fs:cancelReadFile.
 	ipcMain.handle(
 		'fs:readFile',
-		async (event, filePath: string, sshRemoteId?: string, requestId?: string) => {
-			try {
-				// Parquet is binary, columnar, and routinely larger than RAM.
-				// Reading it as text would corrupt it and blow up the IPC
-				// payload for a file the viewer only ever reads a window of, so
-				// hand back a marker and let the ParquetViewer query it through
-				// the `parquet:*` handlers instead. Applies to remote files too:
-				// the parquet reader fetches those into a local cache itself.
-				if (isParquetFile(filePath)) {
-					return buildParquetPreviewMarker(filePath);
-				}
-
-				// SSH remote: dispatch to remote fs operations
-				if (sshRemoteId) {
-					const sshConfig = sshConfigOrThrow(sshRemoteId);
-
-					// Images must be read as base64 ON THE REMOTE: a `cat`-over-SSH read
-					// returns stdout decoded as text, which mangles binary bytes beyond
-					// local recovery (the old "binary images may have issues" path). The
-					// remote `base64` output is pure ASCII and survives the text channel.
-					if (isImageFile(filePath)) {
-						const imgExt = filePath.split('.').pop()?.toLowerCase() || '';
-						const imgResult = await readBinaryFileRemoteAsBase64(filePath, sshConfig);
-						if (!imgResult.success) {
-							if (imgResult.error?.startsWith('File not found:')) {
-								return null;
-							}
-							throw new Error(imgResult.error || 'Failed to read remote image');
-						}
-						return `data:${getImageMimeType(imgExt)};base64,${imgResult.data}`;
-					}
-
-					let result: Awaited<ReturnType<typeof readFileRemote>>;
-					if (requestId) {
-						const controller = new AbortController();
-						inflightReads.set(requestId, controller);
-						try {
-							result = await readFileRemoteAbortable(filePath, sshConfig, controller.signal);
-						} finally {
-							inflightReads.delete(requestId);
-						}
-						if (controller.signal.aborted) {
-							// Surface cancellation as null so the renderer can ignore
-							// the result without it being a generic error.
-							return null;
-						}
-					} else {
-						result = await readFileRemote(filePath, sshConfig);
-					}
-					if (!result.success) {
-						// Missing remote files mirror the local ENOENT path below: return
-						// null instead of throwing so callers can handle absence cleanly
-						// without surfacing an unhandled IPC rejection. (MAESTRO-MG/MF)
-						if (result.error?.startsWith('File not found:')) {
-							return null;
-						}
-						throw new Error(result.error || 'Failed to read remote file');
-					}
-					return result.data!;
-				}
-
-				// SQLite is binary, can be far larger than RAM, and may be a live
-				// app database, so a proven one hands back a marker for the SQLite
-				// viewer instead of its bytes. The extension only decides whether
-				// to sniff; the 16-byte header decides (`.db` is not a format), and
-				// a candidate that fails it falls through to the text read below,
-				// which is the binary card it always got. Local only: remote
-				// databases are out of scope, since a copied database is a stale
-				// one. A vanished file throws ENOENT here and returns null below.
-				if (await isSqliteDatabaseFile(filePath)) {
-					return buildSqlitePreviewMarker(filePath);
-				}
-
-				// Local: use standard fs operations
-				// Check if file is an image
-				if (isImageFile(filePath)) {
-					// Local desktop raster images stream over `maestro-media://` instead
-					// of allocating multi-MB Node buffers and base64-encoding over IPC.
-					// Keep `.svg` as base64 data URL (XSS safety) and keep base64 for
-					// web-desktop bridge callers whose browser cannot load custom schemes.
-					if (!isBridgeEvent(event) && isStreamableImageFile(filePath)) {
-						const fileStat = await fs.stat(filePath);
-						if (fileStat?.isDirectory?.()) {
-							return null;
-						}
-						const revision =
-							typeof fileStat?.mtimeMs === 'number' &&
-							Number.isFinite(fileStat.mtimeMs) &&
-							typeof fileStat?.size === 'number' &&
-							Number.isFinite(fileStat.size)
-								? `${Math.trunc(fileStat.mtimeMs)}-${fileStat.size}`
-								: undefined;
-						return buildLocalMediaStreamUrl(filePath, revision);
-					}
-					// Read image as buffer and convert to base64 data URL
-					const ext = filePath.split('.').pop()?.toLowerCase() || '';
-					const buffer = await fs.readFile(filePath);
-					const base64 = buffer.toString('base64');
-					return `data:${getImageMimeType(ext)};base64,${base64}`;
-				} else if (isMediaFile(filePath)) {
-					// Audio/video never gets inlined the way images do - a long
-					// recording would blow up the IPC payload and pin the whole file
-					// in the renderer heap for as long as the tab is open. Hand back a
-					// stream URL instead; the <audio>/<video> element range-requests
-					// the bytes over the maestro-media:// protocol. Remote files fall
-					// through to the text read below and keep the existing binary
-					// download path - there is no SSH-backed range server.
-					//
-					// Stat first so a missing file returns null like every other read
-					// here. Minting the URL is pure string work, so without this a
-					// deleted file handed back a perfectly valid URL, the protocol
-					// 404'd, and the player blamed the codec for a file that was
-					// simply gone.
-					await fs.stat(filePath);
-					return buildLocalMediaStreamUrl(filePath);
-				} else {
-					// Read text files as UTF-8
-					const content = await fs.readFile(filePath, 'utf-8');
-					return content;
-				}
-			} catch (error: any) {
-				// Return null for missing files instead of throwing.
-				// Prevents noisy Electron IPC error logging when callers
-				// expect files that may not exist (e.g., .gitignore).
-				if (error?.code === 'ENOENT') {
-					return null;
-				}
-				// EISDIR happens when a caller passes a directory path (e.g., user
-				// clicks an entry that resolved to a folder). Treat like ENOENT -
-				// return null so the renderer can handle the absence cleanly instead
-				// of surfacing an unhandled IPC rejection. Fixes MAESTRO-JP.
-				if (error?.code === 'EISDIR') {
-					return null;
-				}
-				throw new Error(`Failed to read file: ${error}`);
+		(event, filePath: string, sshRemoteId?: string, requestId?: string) => {
+			if (!sshRemoteId) {
+				return readLocalFile(event, filePath);
 			}
+			return readRemoteFile(filePath, sshRemoteId, requestId, inflightReads);
 		}
 	);
 
@@ -1348,55 +1460,11 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 	});
 
 	// Get file/directory statistics (supports SSH remote)
-	ipcMain.handle('fs:stat', async (_, filePath: string, sshRemoteId?: string) => {
-		try {
-			return await runLocalOrRemoteFs(sshRemoteId, {
-				remote: async (sshConfig) => {
-					const result = await statRemote(filePath, sshConfig);
-					if (!result.success) {
-						// Missing remote paths return null instead of throwing (mirrors the
-						// local ENOENT handling below and fs:readFile) so callers can handle
-						// absence without an unhandled IPC rejection. (MAESTRO-MH/ME)
-						if (result.error?.startsWith('Path not found:')) {
-							return null;
-						}
-						throw new Error(result.error || 'Failed to get remote file stats');
-					}
-					// Map remote stat result to match local format
-					// Note: remote stat doesn't provide createdAt (birthtime), use mtime as fallback
-					const mtimeDate = new Date(result.data!.mtime);
-					return {
-						size: result.data!.size,
-						createdAt: mtimeDate.toISOString(), // Fallback: use mtime for createdAt
-						modifiedAt: mtimeDate.toISOString(),
-						isDirectory: result.data!.isDirectory,
-						isFile: !result.data!.isDirectory,
-					};
-				},
-				local: async () => {
-					const stats = await fs.stat(filePath);
-					return {
-						size: stats.size,
-						createdAt: stats.birthtime.toISOString(),
-						modifiedAt: stats.mtime.toISOString(),
-						isDirectory: stats.isDirectory(),
-						isFile: stats.isFile(),
-					};
-				},
-			});
-		} catch (error: any) {
-			// Return null for missing files/paths instead of throwing, matching the
-			// fs:readFile handler's ENOENT contract. Callers stat phantom targets
-			// routinely (e.g. the Document Graph following unresolved [[wiki]] links),
-			// and a missing target is an expected, benign condition - not an error.
-			// ENOTDIR covers links that treat a file as a directory (e.g. `[[file.md/sub]]`).
-			// Mirrors fs:readFile so callers avoid an unhandled IPC rejection reaching
-			// Sentry. (MAESTRO-MH/ME)
-			if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
-				return null;
-			}
-			throw new Error(`Failed to get file stats: ${error}`);
+	ipcMain.handle('fs:stat', (_, filePath: string, sshRemoteId?: string) => {
+		if (!sshRemoteId) {
+			return statLocalFile(filePath);
 		}
+		return statRemoteFile(filePath, sshRemoteId);
 	});
 
 	// Local directory totals: walked on a worker thread and remembered, to the

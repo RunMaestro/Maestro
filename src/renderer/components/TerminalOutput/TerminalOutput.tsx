@@ -66,10 +66,210 @@ import {
 
 const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
 const EMPTY_LOGS: LogEntry[] = [];
+const EMPTY_DURATIONS_MAP = new Map<string, number>();
+const EMPTY_CHILDREN_BY_PARENT = new Map<string, LogEntry[]>();
 const EMPTY_SHORTCUT_KEYS: string[] = [];
 /** Tail window kept mounted after being idle at bottom for >= 2s. */
 const RECOLLAPSE_TAIL_LOG_COUNT = 50;
 const RECOLLAPSE_IDLE_MS = 2000;
+
+/**
+ * Maximum number of conversation transcripts retained in the module-level
+ * derivation LRU cache. Keeps memory strictly bounded while making agent and
+ * AI tab switches instant across remounts of `TerminalOutput`.
+ */
+export const TRANSCRIPT_DERIVATION_LRU_MAX = 20;
+
+export interface TranscriptDerivationResult {
+	collapsedAll: LogEntry[];
+	responseDurationByLogId: Map<string, number>;
+	collapsedLogs: LogEntry[];
+	filteredLogs: LogEntry[];
+	childrenByParentId: Map<string, LogEntry[]>;
+}
+
+interface TranscriptDerivationLruEntry {
+	logsRef: LogEntry[];
+	logsLength: number;
+	firstLogRef: LogEntry | undefined;
+	firstLogId: string;
+	lastLogRef: LogEntry | undefined;
+	lastLogId: string;
+	lastLogTextLen: number;
+	lastLogTimestamp: number;
+	lastLogToolStatus: string;
+	toolsVisible: boolean;
+	result: TranscriptDerivationResult;
+	collapseCache: CollapseAiLogsCache;
+	durationsCache: TurnDurationsCache;
+	subagentCache: SubagentToolLogsCache;
+}
+
+const EMPTY_TRANSCRIPT_DERIVATION: TranscriptDerivationResult = {
+	collapsedAll: EMPTY_LOGS,
+	responseDurationByLogId: EMPTY_DURATIONS_MAP,
+	collapsedLogs: EMPTY_LOGS,
+	filteredLogs: EMPTY_LOGS,
+	childrenByParentId: EMPTY_CHILDREN_BY_PARENT,
+};
+
+const transcriptDerivationLru = new Map<string, TranscriptDerivationLruEntry>();
+let transcriptDerivationHits = 0;
+let transcriptDerivationMisses = 0;
+
+function logsAreShallowEqual(a: LogEntry[], b: LogEntry[]): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 1; i < a.length - 1; i++) {
+		if (a[i] !== b[i]) return false;
+	}
+	return true;
+}
+
+function touchLruEntry(key: string, entry: TranscriptDerivationLruEntry): void {
+	transcriptDerivationLru.delete(key);
+	transcriptDerivationLru.set(key, entry);
+	while (transcriptDerivationLru.size > TRANSCRIPT_DERIVATION_LRU_MAX) {
+		const oldestKey = transcriptDerivationLru.keys().next().value;
+		if (oldestKey === undefined) break;
+		transcriptDerivationLru.delete(oldestKey);
+	}
+}
+
+/**
+ * Resolve derived transcript structures (`collapseAiResponseLogs`,
+ * `computeTurnDurations`, tool filtering, `groupSubagentToolLogs`) through a
+ * bounded module-level LRU keyed by `${sessionId}:${tabId}`.
+ *
+ * Strictly validated against array length, head/tail entry references and IDs,
+ * tail text length/timestamp/tool status, element reference equality on cloned
+ * arrays, and `toolsVisible` so edits, deletes, tool toggles, and streaming
+ * updates never return stale results.
+ */
+export function resolveTranscriptDerivation(
+	lruKey: string,
+	effectiveLogs: LogEntry[],
+	toolsVisible: boolean
+): TranscriptDerivationResult {
+	const len = effectiveLogs.length;
+	if (len === 0) {
+		transcriptDerivationLru.delete(lruKey);
+		return EMPTY_TRANSCRIPT_DERIVATION;
+	}
+
+	const firstLog = effectiveLogs[0];
+	const lastLog = effectiveLogs[len - 1];
+	const firstLogId = firstLog.id;
+	const lastLogId = lastLog.id;
+	const lastLogTextLen = lastLog.text.length;
+	const lastLogTimestamp = lastLog.timestamp;
+	const lastLogToolStatus = lastLog.metadata?.toolState?.status ?? '';
+
+	const existing = transcriptDerivationLru.get(lruKey);
+	const tailAndHeadMatch =
+		existing !== undefined &&
+		existing.logsLength === len &&
+		existing.firstLogRef === firstLog &&
+		existing.lastLogRef === lastLog &&
+		existing.firstLogId === firstLogId &&
+		existing.lastLogId === lastLogId &&
+		existing.lastLogTextLen === lastLogTextLen &&
+		existing.lastLogTimestamp === lastLogTimestamp &&
+		existing.lastLogToolStatus === lastLogToolStatus;
+
+	const logsUnchanged =
+		tailAndHeadMatch &&
+		(effectiveLogs === existing.logsRef || logsAreShallowEqual(effectiveLogs, existing.logsRef));
+
+	if (logsUnchanged && existing.toolsVisible === toolsVisible) {
+		transcriptDerivationHits++;
+		existing.logsRef = effectiveLogs;
+		touchLruEntry(lruKey, existing);
+		return existing.result;
+	}
+
+	transcriptDerivationMisses++;
+
+	const collapseCache = existing?.collapseCache ?? createCollapseAiLogsCache();
+	const durationsCache = existing?.durationsCache ?? createTurnDurationsCache();
+	const subagentCache = existing?.subagentCache ?? createSubagentToolLogsCache();
+
+	// If logs are unchanged and only `toolsVisible` flipped, reuse collapsedAll
+	// and responseDurationByLogId without re-running collapse/duration passes.
+	let collapsedAll: LogEntry[];
+	let responseDurationByLogId: Map<string, number>;
+	if (logsUnchanged) {
+		collapsedAll = existing.result.collapsedAll;
+		responseDurationByLogId = existing.result.responseDurationByLogId;
+	} else {
+		// Defensive guard against in-place mutation of the same array reference:
+		// clear incremental caches and pass a fresh array copy so WeakMap caches
+		// keyed by array reference cannot return stale results.
+		const mutatedInPlace = existing !== undefined && effectiveLogs === existing.logsRef;
+		const inputLogs = mutatedInPlace ? effectiveLogs.slice() : effectiveLogs;
+		if (mutatedInPlace) {
+			collapseCache.last = null;
+			durationsCache.last = null;
+			subagentCache.last = null;
+		}
+		collapsedAll = collapseAiResponseLogs(inputLogs, collapseCache);
+		responseDurationByLogId = computeTurnDurations(inputLogs, durationsCache);
+	}
+
+	const collapsedLogs = toolsVisible
+		? collapsedAll
+		: collapsedAll.filter((l) => l.source !== 'tool');
+	const { logs: filteredLogs, childrenByParentId } = groupSubagentToolLogs(
+		collapsedLogs,
+		subagentCache
+	);
+
+	const result: TranscriptDerivationResult = {
+		collapsedAll,
+		responseDurationByLogId,
+		collapsedLogs,
+		filteredLogs,
+		childrenByParentId,
+	};
+
+	const entry: TranscriptDerivationLruEntry = {
+		logsRef: effectiveLogs,
+		logsLength: len,
+		firstLogRef: firstLog,
+		firstLogId,
+		lastLogRef: lastLog,
+		lastLogId,
+		lastLogTextLen,
+		lastLogTimestamp,
+		lastLogToolStatus,
+		toolsVisible,
+		result,
+		collapseCache,
+		durationsCache,
+		subagentCache,
+	};
+	touchLruEntry(lruKey, entry);
+	return result;
+}
+
+/** Test-only helper to clear the module-level transcript derivation LRU cache. */
+export function __resetTranscriptDerivationCacheForTests(): void {
+	transcriptDerivationLru.clear();
+	transcriptDerivationHits = 0;
+	transcriptDerivationMisses = 0;
+}
+
+/** Test-only helper to inspect transcript derivation LRU cache stats. */
+export function __getTranscriptDerivationCacheStatsForTests(): {
+	entries: number;
+	hits: number;
+	misses: number;
+} {
+	return {
+		entries: transcriptDerivationLru.size,
+		hits: transcriptDerivationHits,
+		misses: transcriptDerivationMisses,
+	};
+}
 
 /**
  * Equality comparator for TerminalOutput's narrow subscription to the live
@@ -442,52 +642,6 @@ export const TerminalOutput = memo(
 		const isConversationLoading =
 			(transcriptDeferred && effectiveLogs.length === 0) ||
 			(externalSyncRefreshing && effectiveLogs.length === 0);
-		// Per-instance incremental transcript caches so closed tabs are never
-		// strongly retained at module scope. Cleared on conversation switch,
-		// transcript clear (inside each util), and component unmount.
-		const transcriptCachesRef = useRef<{
-			key: string;
-			collapse: CollapseAiLogsCache;
-			durations: TurnDurationsCache;
-			subagent: SubagentToolLogsCache;
-		}>({
-			key: '',
-			collapse: createCollapseAiLogsCache(),
-			durations: createTurnDurationsCache(),
-			subagent: createSubagentToolLogsCache(),
-		});
-		if (transcriptCachesRef.current.key !== cacheKey) {
-			transcriptCachesRef.current.key = cacheKey;
-			transcriptCachesRef.current.collapse.last = null;
-			transcriptCachesRef.current.durations.last = null;
-			transcriptCachesRef.current.subagent.last = null;
-		}
-		useEffect(() => {
-			const caches = transcriptCachesRef.current;
-			return () => {
-				caches.collapse.last = null;
-				caches.durations.last = null;
-				caches.subagent.last = null;
-			};
-		}, []);
-
-		// Collapse FIRST so tool logs still act as response boundaries
-		// (collapseAiResponseLogs treats source:'tool' as a boundary between
-		// assistant segments); only THEN hide them. Tool visibility is a pure render
-		// concern: tool events are always recorded (useAgentToolExecutionListener),
-		// so hiding here keeps toggling from mutating log storage (the flicker bug)
-		// and preserves running->completed correlation.
-		const collapsedAll = useMemo(
-			() => collapseAiResponseLogs(effectiveLogs, transcriptCachesRef.current.collapse),
-			[effectiveLogs]
-		);
-		// Per-turn elapsed time for the badge under each reply's clock. Derived from
-		// the RAW logs (not the collapsed ones) because the tool and thinking entries
-		// that mark when the agent stopped working can be filtered out below.
-		const responseDurationByLogId = useMemo(
-			() => computeTurnDurations(effectiveLogs, transcriptCachesRef.current.durations),
-			[effectiveLogs]
-		);
 		// Tool visibility is independent of the Thinking toggle. Reading the
 		// reasoning chain and watching tool activity are separate appetites: a tab
 		// can show thinking with a clean, tool-free transcript, or show tools with
@@ -495,15 +649,15 @@ export const TerminalOutput = memo(
 		const toolsVisible = useSettingsStore((s) => s.showToolCalls);
 		const studio = useSettingsStore(selectStudioEnabled);
 		const showProviderModePill = useSettingsStore((s) => s.showProviderModePill);
-		const collapsedLogs = useMemo(
-			() => (toolsVisible ? collapsedAll : collapsedAll.filter((l) => l.source !== 'tool')),
-			[collapsedAll, toolsVisible]
-		);
-		// Nest subagent tool badges (claude-code Task) under the tool entry that
-		// spawned them; orphans and non-claude agents pass through untouched.
-		const { logs: filteredLogs, childrenByParentId } = useMemo(
-			() => groupSubagentToolLogs(collapsedLogs, transcriptCachesRef.current.subagent),
-			[collapsedLogs]
+
+		// Resolve transcript collapse, turn durations, tool filtering, and subagent
+		// grouping through the bounded module-level LRU cache keyed by
+		// `${session.id}:${activeTabIdForCache}` so remounts on agent/tab switches
+		// hit cache instantly without recomputing over the full transcript.
+		const derivationLruKey = `${session.id}:${activeTabIdForCache}`;
+		const { collapsedAll, responseDurationByLogId, filteredLogs, childrenByParentId } = useMemo(
+			() => resolveTranscriptDerivation(derivationLruKey, effectiveLogs, toolsVisible),
+			[derivationLruKey, effectiveLogs, toolsVisible]
 		);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);
 

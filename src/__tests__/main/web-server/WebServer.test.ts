@@ -5,7 +5,11 @@ import { PassThrough } from 'stream';
 import path from 'path';
 import { once } from 'node:events';
 import WebSocket from 'ws';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { WebServer } from '../../../main/web-server/WebServer';
+import { getSharedCompressedCacheStats } from '../../../main/web-server/asset-compression';
+import { registerSessionCallbacks } from '../../../main/web-server/callbacks/sessionCallbacks';
+import { getStaticRouteCacheStats } from '../../../main/web-server/routes/staticRoutes';
 import { MEDIA_PATH_PARAM_MAX_LENGTH } from '../../../main/web-server/routes/mediaRoutes';
 import {
 	WebUserStore,
@@ -440,5 +444,166 @@ describe('WebServer origin policy', () => {
 			origin: 'https://abc-def.trycloudflare.com',
 		});
 		expect(res.statusCode).toBe(200);
+	});
+});
+
+describe('WebServer Perf Round 4: compression, fast ETag 304, and cache cleanup (UF-6/UF-7/UF-8)', () => {
+	let tempRoot: string;
+
+	beforeEach(() => {
+		tempRoot = mkdtempSync(path.join(os.tmpdir(), 'maestro-ws-perf4-'));
+		vi.spyOn(process, 'cwd').mockReturnValue(tempRoot);
+		const bundleDir = path.join(tempRoot, 'dist', 'web-desktop');
+		const assetsDir = path.join(bundleDir, 'assets');
+		mkdirSync(assetsDir, { recursive: true });
+		writeFileSync(
+			path.join(bundleDir, 'index.html'),
+			`<!doctype html><html><head><title>Maestro</title></head><body>${'<div>Maestro</div>'.repeat(120)}</body></html>`
+		);
+		writeFileSync(path.join(bundleDir, 'manifest.json'), JSON.stringify({ name: 'Maestro' }));
+		writeFileSync(
+			path.join(assetsDir, 'main-AbCd1234.js'),
+			`export const data = ${JSON.stringify('perf-cache-'.repeat(400))};`
+		);
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		rmSync(tempRoot, { recursive: true, force: true });
+	});
+
+	it('compresses /api/sessions and /desktop/ with br/gzip, short-circuits 304 on unchanged state, invalidates on mutation, and clears caches on stop()', async () => {
+		let storedSessions: Array<Record<string, unknown>> = Array.from({ length: 12 }, (_, i) => ({
+			id: `s-${i}`,
+			name: `Agent Session ${i}`,
+			toolType: 'claude-code',
+			state: 'idle',
+			inputMode: 'ai',
+			cwd: `/workspace/project-${i}`,
+			aiTabs: [{ id: `t-${i}`, state: 'idle', logs: [] }],
+			activeTabId: `t-${i}`,
+		}));
+		const sessionListeners: Array<() => void> = [];
+		const groupListeners: Array<() => void> = [];
+		let sessionsReadCount = 0;
+		const sessionsStore = {
+			get: vi.fn((_key: string, fallback: unknown) => {
+				sessionsReadCount++;
+				return storedSessions ?? fallback;
+			}),
+			onDidChange: vi.fn((_key: string, cb: () => void) => {
+				sessionListeners.push(cb);
+				return () => {};
+			}),
+		};
+		const groupsStore = {
+			get: vi.fn(() => []),
+			onDidChange: vi.fn((_key: string, cb: () => void) => {
+				groupListeners.push(cb);
+				return () => {};
+			}),
+		};
+
+		const users = new WebUserStore(path.join(isolated.directory, 'web-users.json'));
+		setWebUserStoreForTests(users);
+		const server = new WebServer(0);
+		registerSessionCallbacks(server, {
+			sessionsStore: sessionsStore as never,
+			groupsStore: groupsStore as never,
+			getProcessManager: () => null,
+		});
+
+		try {
+			const started = await server.start();
+			const fastify = server.getServer();
+			const token = started.token;
+
+			// 1. /desktop/ HTML compresses with brotli + Vary and carries BREACH comment mask.
+			const desktopRes = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/desktop/`,
+				headers: { 'accept-encoding': 'br, gzip' },
+			});
+			expect(desktopRes.statusCode).toBe(200);
+			expect(desktopRes.headers['content-encoding']).toBe('br');
+			expect(desktopRes.headers.vary).toContain('Accept-Encoding');
+			const decodedDesktop = brotliDecompressSync(desktopRes.rawPayload).toString('utf8');
+			expect(decodedDesktop).toContain(token);
+			expect(decodedDesktop).toMatch(/<!--[0-9a-f]{16,32}--><\/head>/);
+
+			// 2. /api/sessions compresses with gzip + Vary and emits versioned weak ETag.
+			const apiRes1 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'accept-encoding': 'gzip' },
+			});
+			expect(apiRes1.statusCode).toBe(200);
+			expect(apiRes1.headers['content-encoding']).toBe('gzip');
+			expect(apiRes1.headers.vary).toContain('Accept-Encoding');
+			const etag1 = String(apiRes1.headers.etag);
+			expect(etag1).toMatch(/^W\/"[A-Za-z0-9_-]+"$/);
+			const parsed1 = JSON.parse(gunzipSync(apiRes1.rawPayload).toString('utf8'));
+			expect(parsed1.count).toBe(12);
+			const readsAfterFirst = sessionsReadCount;
+
+			// 3. Conditional poll with matching If-None-Match returns 304 WITHOUT calling sessionsStore.get!
+			const api304 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'accept-encoding': 'br, gzip', 'if-none-match': etag1 },
+			});
+			expect(api304.statusCode).toBe(304);
+			expect(api304.headers.etag).toBe(etag1);
+			expect(api304.headers.vary).toContain('Accept-Encoding');
+			expect(sessionsReadCount).toBe(readsAfterFirst);
+
+			// 4. Live-state change invalidates ETag immediately.
+			server.setSessionLive('s-0', 'agent-0');
+			const apiAfterLive = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'accept-encoding': 'br', 'if-none-match': etag1 },
+			});
+			expect(apiAfterLive.statusCode).toBe(200);
+			expect(apiAfterLive.headers['content-encoding']).toBe('br');
+			const etag2 = String(apiAfterLive.headers.etag);
+			expect(etag2).not.toBe(etag1);
+
+			// 5. Store mutation invalidates ETag immediately.
+			storedSessions = [...storedSessions, { ...storedSessions[0], id: 's-new', name: 'New' }];
+			for (const cb of sessionListeners) cb();
+			const apiAfterStore = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'accept-encoding': 'br', 'if-none-match': etag2 },
+			});
+			expect(apiAfterStore.statusCode).toBe(200);
+			const parsedAfterStore = JSON.parse(
+				brotliDecompressSync(apiAfterStore.rawPayload).toString('utf8')
+			);
+			expect(parsedAfterStore.count).toBe(13);
+			expect(String(apiAfterStore.headers.etag)).not.toBe(etag2);
+
+			// 6. Populate sharedCompressedCache via hashed static asset, then verify stop() clears all caches.
+			const assetRes = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/desktop/assets/main-AbCd1234.js`,
+				headers: { 'accept-encoding': 'br' },
+			});
+			expect(assetRes.statusCode).toBe(200);
+			expect(assetRes.headers['content-encoding']).toBe('br');
+			expect(getSharedCompressedCacheStats().entries).toBeGreaterThan(0);
+		} finally {
+			await server.stop();
+			await users.flush();
+			setWebUserStoreForTests(null);
+		}
+
+		expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });
+		expect(getStaticRouteCacheStats()).toMatchObject({
+			fileEntries: 0,
+			ogImageEntries: 0,
+			indexTemplateEntries: 0,
+		});
 	});
 });

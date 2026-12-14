@@ -5426,6 +5426,155 @@ describe('persistence IPC handlers', () => {
 			);
 			expect(mockSessionsStore.set).toHaveBeenCalledWith('sessions', result);
 		});
+
+		it('projects clean filePreviewTabs content out of sessions:getAll while keeping dirty tabs and stored data intact', async () => {
+			const largeBody = 'L'.repeat(205 * 1024);
+			const seededSessions = Array.from({ length: 8 }, (_, idx) => ({
+				id: `agent-${idx + 1}`,
+				name: `Agent ${idx + 1}`,
+				toolType: 'claude-code',
+				cwd: `/repo/agent-${idx + 1}`,
+				projectRoot: `/repo/agent-${idx + 1}`,
+				activeTabId: `ai-${idx + 1}`,
+				aiTabs: [{ id: `ai-${idx + 1}`, logs: [{ id: `l-${idx + 1}`, text: 'hello' }] }],
+				filePreviewTabs:
+					idx < 2
+						? Array.from({ length: 5 }, (__, fileIdx) => ({
+								id: `file-${idx}-${fileIdx}`,
+								path: `/repo/agent-${idx + 1}/file-${fileIdx}.md`,
+								name: `file-${fileIdx}`,
+								extension: '.md',
+								content: largeBody,
+								scrollTop: 12,
+								searchQuery: '',
+								editMode: false,
+								lastModified: 1_700_000_000_000,
+								createdAt: 1_700_000_000_000,
+							}))
+						: idx === 2
+							? [
+									{
+										id: 'dirty-file',
+										path: '/repo/agent-3/dirty.md',
+										name: 'dirty',
+										extension: '.md',
+										content: 'original dirty content',
+										editMode: true,
+										editContent: 'unsaved edits',
+										scrollTop: 0,
+										searchQuery: '',
+										lastModified: 1_700_000_000_000,
+										createdAt: 1_700_000_000_000,
+									},
+								]
+							: [],
+			}));
+			const rawBytes = Buffer.byteLength(JSON.stringify(seededSessions), 'utf8');
+			expect(rawBytes).toBeGreaterThan(2 * 1024 * 1024);
+
+			mockSessionsStore.get.mockReturnValue(seededSessions);
+			const projected = (await invoke('sessions:getAll')) as any[];
+			const projectedBytes = Buffer.byteLength(JSON.stringify(projected), 'utf8');
+
+			expect(projectedBytes).toBeLessThan(350 * 1024);
+			expect(projected[0].filePreviewTabs[0]).toMatchObject({
+				id: 'file-0-0',
+				content: '',
+				contentEvicted: true,
+			});
+			expect(projected[2].filePreviewTabs[0]).toMatchObject({
+				id: 'dirty-file',
+				content: 'original dirty content',
+				editMode: true,
+				editContent: 'unsaved edits',
+			});
+			// Original stored sessions keep their full content untouched.
+			expect(seededSessions[0].filePreviewTabs[0].content.length).toBe(205 * 1024);
+
+			// Fallback IPC reader returns persisted content from the store.
+			await expect(invoke('sessions:getFileTabContent', 'agent-1', 'file-0-0')).resolves.toEqual({
+				content: largeBody,
+				lastModified: 1_700_000_000_000,
+				path: '/repo/agent-1/file-0.md',
+			});
+			await expect(invoke('sessions:getFileTabContent', 'agent-1', 'missing')).resolves.toBeNull();
+		});
+
+		it('preserves stored host file tab content on sparse and full saves of projected sessions while honoring explicit edits', async () => {
+			const storedSession = {
+				...BASE_SESSION,
+				id: 'proj-save-1',
+				name: 'Before',
+				filePreviewTabs: [
+					{
+						id: 'f-1',
+						path: '/repo/doc.md',
+						name: 'doc',
+						extension: '.md',
+						content: 'persisted host body',
+						scrollTop: 0,
+						searchQuery: '',
+						editMode: false,
+						lastModified: 1000,
+						createdAt: 1000,
+					},
+				],
+			};
+			const store = backSessionsStore([storedSession], 'proj-save-1');
+			const [projected] = (await invoke('sessions:getAll')) as any[];
+			expect(projected.filePreviewTabs[0]).toMatchObject({
+				id: 'f-1',
+				content: '',
+				contentEvicted: true,
+			});
+
+			// Saving a projected session (even without a baseline) must never wipe stored file content.
+			await invoke('sessions:setMany', [{ ...projected, name: 'Renamed' }], []);
+			expect(store.get()[0].name).toBe('Renamed');
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('persisted host body');
+			expect(store.get()[0].filePreviewTabs[0].contentEvicted).toBeUndefined();
+
+			// Sparse row update from projected baseline must also preserve stored host file content.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						id: 'proj-save-1',
+						filePreviewTabs: [{ id: 'f-1', scrollTop: 88, __sparseRow: true }],
+					},
+				],
+				[],
+				[
+					{
+						id: 'proj-save-1',
+						filePreviewTabs: [{ id: 'f-1', scrollTop: 0, __sparseRow: true }],
+					},
+				]
+			);
+			expect(store.get()[0].filePreviewTabs[0].scrollTop).toBe(88);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('persisted host body');
+
+			// Explicit edit after hydration updates stored host content cleanly.
+			await invoke(
+				'sessions:setMany',
+				[
+					{
+						...projected,
+						name: 'Renamed',
+						filePreviewTabs: [
+							{
+								...projected.filePreviewTabs[0],
+								content: 'updated by user',
+								contentEvicted: false,
+							},
+						],
+					},
+				],
+				[],
+				[{ ...projected, name: 'Renamed' }]
+			);
+			expect(store.get()[0].filePreviewTabs[0].content).toBe('updated by user');
+		});
 	});
 
 	describe('browser session bootstrap', () => {
@@ -7732,32 +7881,57 @@ describe('persistence IPC handlers', () => {
 				);
 
 				// Reconnecting a web client during replay grace (when hasBridgeSubscribers stays true)
-				// still notifies the renderer on both 1 -> 0 and 0 -> 1 live client transitions.
-				mockSettingsStore.get.mockReturnValue(undefined);
-				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
-				mockWebServer.getWebClientCount.mockReturnValue(1);
-				appWindow.webContents.send.mockClear();
-				for (const listener of bridgeConnectedClientsListeners) listener(true);
-				expect(appWindow.webContents.send).toHaveBeenCalledWith(
-					'sessions:transcriptSubscribersChanged',
-					true
-				);
+				// coalesces rapid flaps via a 75ms debounce and still notifies on settled 1 -> 0 and 0 -> 1 transitions.
+				vi.useFakeTimers();
+				try {
+					mockSettingsStore.get.mockReturnValue(undefined);
+					vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
+					mockWebServer.getWebClientCount.mockReturnValue(1);
+					appWindow.webContents.send.mockClear();
+					for (const listener of bridgeConnectedClientsListeners) listener(true);
+					expect(appWindow.webContents.send).not.toHaveBeenCalled();
+					vi.advanceTimersByTime(75);
+					expect(appWindow.webContents.send).toHaveBeenCalledWith(
+						'sessions:transcriptSubscribersChanged',
+						true
+					);
 
-				appWindow.webContents.send.mockClear();
-				mockWebServer.getWebClientCount.mockReturnValue(0);
-				for (const listener of bridgeConnectedClientsListeners) listener(false);
-				expect(appWindow.webContents.send).toHaveBeenCalledWith(
-					'sessions:transcriptSubscribersChanged',
-					true
-				);
+					// Rapid mobile sleep/wake flap (1 -> 0 -> 1 within <75ms) coalesces with zero storm.
+					appWindow.webContents.send.mockClear();
+					mockWebServer.getWebClientCount.mockReturnValue(0);
+					for (const listener of bridgeConnectedClientsListeners) listener(false);
+					vi.advanceTimersByTime(30);
+					mockWebServer.getWebClientCount.mockReturnValue(1);
+					for (const listener of bridgeConnectedClientsListeners) listener(true);
+					vi.advanceTimersByTime(75);
+					expect(appWindow.webContents.send).not.toHaveBeenCalled();
 
-				appWindow.webContents.send.mockClear();
-				mockWebServer.getWebClientCount.mockReturnValue(1);
-				for (const listener of bridgeConnectedClientsListeners) listener(true);
-				expect(appWindow.webContents.send).toHaveBeenCalledWith(
-					'sessions:transcriptSubscribersChanged',
-					true
-				);
+					// Settled 1 -> 0 transition fires once after 75ms.
+					appWindow.webContents.send.mockClear();
+					mockWebServer.getWebClientCount.mockReturnValue(0);
+					for (const listener of bridgeConnectedClientsListeners) listener(false);
+					vi.advanceTimersByTime(74);
+					expect(appWindow.webContents.send).not.toHaveBeenCalled();
+					vi.advanceTimersByTime(1);
+					expect(appWindow.webContents.send).toHaveBeenCalledTimes(1);
+					expect(appWindow.webContents.send).toHaveBeenCalledWith(
+						'sessions:transcriptSubscribersChanged',
+						true
+					);
+
+					// Settled 0 -> 1 transition fires once after 75ms.
+					appWindow.webContents.send.mockClear();
+					mockWebServer.getWebClientCount.mockReturnValue(1);
+					for (const listener of bridgeConnectedClientsListeners) listener(true);
+					vi.advanceTimersByTime(75);
+					expect(appWindow.webContents.send).toHaveBeenCalledTimes(1);
+					expect(appWindow.webContents.send).toHaveBeenCalledWith(
+						'sessions:transcriptSubscribersChanged',
+						true
+					);
+				} finally {
+					vi.useRealTimers();
+				}
 			} finally {
 				vi.mocked(hasBridgeSubscribers).mockReturnValue(true);
 			}

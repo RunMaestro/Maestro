@@ -414,12 +414,16 @@ describe('browser conversation operations through the bridge', () => {
 
 	it.each([true, false])('waits for the owner close acknowledgement %s', async (closed) => {
 		let acknowledge!: (result: boolean) => void;
-		const handler = vi.fn(
-			() =>
-				new Promise<boolean>((resolve) => {
-					acknowledge = resolve;
-				})
-		);
+		let handlerEntered!: () => void;
+		const entered = new Promise<void>((resolve) => {
+			handlerEntered = resolve;
+		});
+		const handler = vi.fn(() => {
+			handlerEntered();
+			return new Promise<boolean>((resolve) => {
+				acknowledge = resolve;
+			});
+		});
 		invokeHandlers.set('web:requestCloseTab', handler);
 
 		let settled = false;
@@ -432,7 +436,7 @@ describe('browser conversation operations through the bridge', () => {
 			.finally(() => {
 				settled = true;
 			});
-		await Promise.resolve();
+		await entered;
 		expect(handler).toHaveBeenCalledTimes(1);
 		expect(handler.mock.calls[0].slice(1)).toEqual(['agent-1', 'inactive-tab']);
 		expect(settled).toBe(false);
@@ -497,7 +501,7 @@ describe('broadcastBridgeEvent', () => {
 
 	it('delivers and replays the right lifecycle projection for each client', () => {
 		const service = new BroadcastService();
-		const legacyBrowser = makeClient();
+		const legacyBrowser = { ...makeClient(), bridgeClient: true };
 		const sparseBrowser = { ...makeClient(), bridgeClient: true, sparseLifecycle: true };
 		const cli = { ...makeClient(), cliAuthenticated: true };
 		service.setGetWebClientsCallback(

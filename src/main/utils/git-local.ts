@@ -1,0 +1,390 @@
+import fs from 'fs/promises';
+import * as path from 'path';
+
+const MAX_PARENT_WALK_DEPTH = 64;
+const WORKTREE_CACHE_TTL_MS = 5_000;
+const MAX_WORKTREE_CACHE_ENTRIES = 256;
+
+export interface LocalGitDirInfo {
+	/** True when `cwd` is inside a git working tree (mirrors `git rev-parse --is-inside-work-tree`). */
+	isWorkTree: boolean;
+	/** Absolute path to this worktree's git directory (`.git` dir or resolved `gitdir:` target). */
+	gitDir: string | null;
+	/** Absolute path to the shared common git directory (differs from `gitDir` for linked worktrees). */
+	commonDir: string | null;
+	/** Worktree root directory where `.git` was found, if `isWorkTree` is true. */
+	workTreeRoot: string | null;
+}
+
+export interface LocalGitConfigStat {
+	configPath: string;
+	mtimeMs: number;
+	size: number;
+}
+
+const NOT_A_WORK_TREE: LocalGitDirInfo = {
+	isWorkTree: false,
+	gitDir: null,
+	commonDir: null,
+	workTreeRoot: null,
+};
+
+/** Positive-only short-TTL cache for `isLocalGitWorkTree(cwd)`. Negative results are never cached. */
+const workTreeCache = new Map<string, number>();
+
+/** Listeners notified whenever `invalidateLocalGitCache` is called (e.g. branch/tag caches). */
+const cacheInvalidationListeners = new Set<(cwd?: string) => void>();
+
+export function onLocalGitCacheInvalidate(listener: (cwd?: string) => void): () => void {
+	cacheInvalidationListeners.add(listener);
+	return () => {
+		cacheInvalidationListeners.delete(listener);
+	};
+}
+
+function isCaseInsensitivePlatform(): boolean {
+	return process.platform === 'win32' || process.platform === 'darwin';
+}
+
+function isDotGitBasename(name: string): boolean {
+	return isCaseInsensitivePlatform() ? name.toLowerCase() === '.git' : name === '.git';
+}
+
+function normalizeCachePath(p: string): string {
+	const resolved = path.resolve(p);
+	return isCaseInsensitivePlatform() ? resolved.toLowerCase() : resolved;
+}
+
+function pathsOverlap(a: string, b: string): boolean {
+	if (a === b) return true;
+	const aWithSep = a.endsWith(path.sep) ? a : `${a}${path.sep}`;
+	const bWithSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
+	return a.startsWith(bWithSep) || b.startsWith(aWithSep);
+}
+
+function isStatDirectory(st: unknown): boolean {
+	return (
+		typeof st === 'object' &&
+		st !== null &&
+		typeof (st as { isDirectory?: unknown }).isDirectory === 'function' &&
+		(st as { isDirectory: () => boolean }).isDirectory()
+	);
+}
+
+function isStatFile(st: unknown): boolean {
+	return (
+		typeof st === 'object' &&
+		st !== null &&
+		typeof (st as { isFile?: unknown }).isFile === 'function' &&
+		(st as { isFile: () => boolean }).isFile()
+	);
+}
+
+async function safeStat(target: string): Promise<Awaited<ReturnType<typeof fs.stat>> | null> {
+	try {
+		return await fs.stat(target);
+	} catch {
+		return null;
+	}
+}
+
+async function isBareGitDirectory(dir: string): Promise<boolean> {
+	// Fast check: ordinary directories almost never contain a `HEAD` file.
+	const headStat = await safeStat(path.join(dir, 'HEAD'));
+	if (!isStatFile(headStat)) return false;
+	const [objectsStat, refsStat] = await Promise.all([
+		safeStat(path.join(dir, 'objects')),
+		safeStat(path.join(dir, 'refs')),
+	]);
+	return isStatDirectory(objectsStat) && isStatDirectory(refsStat);
+}
+
+/**
+ * Walk up from `cwd` (capped at 64 parent levels, safe on Windows drive roots
+ * and UNC shares) to discover the enclosing local git repository layout.
+ *
+ * Mirrors `git rev-parse --is-inside-work-tree`:
+ * - Returns `{ isWorkTree: true, gitDir, commonDir, workTreeRoot }` for a normal
+ *   repo root/subdirectory, linked worktree (`.git` file + `commondir`), or submodule.
+ * - Returns `{ isWorkTree: false, ... }` when `cwd` is inside a `.git` directory,
+ *   inside a bare repository, does not exist, or has no enclosing git repo.
+ */
+export async function resolveLocalGitDir(cwd: string): Promise<LocalGitDirInfo> {
+	if (!cwd || typeof cwd !== 'string') {
+		return NOT_A_WORK_TREE;
+	}
+
+	let dir = path.resolve(cwd);
+	for (let depth = 0; depth < MAX_PARENT_WALK_DEPTH; depth++) {
+		// Inside a `.git` directory (e.g. `<repo>/.git` or `<repo>/.git/objects`):
+		// git considers this NOT inside a working tree.
+		if (isDotGitBasename(path.basename(dir))) {
+			return {
+				isWorkTree: false,
+				gitDir: dir,
+				commonDir: dir,
+				workTreeRoot: null,
+			};
+		}
+
+		const dotGit = path.join(dir, '.git');
+		const dotGitStat = await safeStat(dotGit);
+		if (isStatDirectory(dotGitStat)) {
+			return {
+				isWorkTree: true,
+				gitDir: dotGit,
+				commonDir: dotGit,
+				workTreeRoot: dir,
+			};
+		}
+
+		if (isStatFile(dotGitStat)) {
+			try {
+				if (typeof fs.readFile !== 'function') {
+					return NOT_A_WORK_TREE;
+				}
+				const text = await fs.readFile(dotGit, 'utf-8');
+				const match = /^gitdir:\s*(.+)$/m.exec(text);
+				if (!match) return NOT_A_WORK_TREE;
+
+				const gitDir = path.resolve(dir, match[1].trim());
+				const gitDirStat = await safeStat(gitDir);
+				if (!isStatDirectory(gitDirStat)) {
+					return NOT_A_WORK_TREE;
+				}
+
+				// Linked worktrees store shared refs/config in `<commondir>`.
+				let commonDir = gitDir;
+				try {
+					const common = (await fs.readFile(path.join(gitDir, 'commondir'), 'utf-8')).trim();
+					if (common) {
+						commonDir = path.resolve(gitDir, common);
+					}
+				} catch {
+					// Not a linked worktree (e.g. submodule): config and refs live directly in gitDir.
+				}
+
+				return {
+					isWorkTree: true,
+					gitDir,
+					commonDir,
+					workTreeRoot: dir,
+				};
+			} catch {
+				return NOT_A_WORK_TREE;
+			}
+		}
+
+		// At depth 0, if `.git` was not found directly inside `dir`, verify that `dir`
+		// itself exists and is a directory before checking bare layout or walking up.
+		// This avoids false positives for nonexistent paths inside an existing repo
+		// while keeping the repo-root fast path at a single `stat` syscall.
+		if (depth === 0) {
+			const cwdStat = await safeStat(dir);
+			if (!isStatDirectory(cwdStat)) {
+				return NOT_A_WORK_TREE;
+			}
+		}
+
+		// Bare repositories have `HEAD` + `objects/` + `refs/` directly without `.git`.
+		// Stop walking up here so a bare repo nested inside a worktree is not misclassified.
+		if (await isBareGitDirectory(dir)) {
+			return {
+				isWorkTree: false,
+				gitDir: dir,
+				commonDir: dir,
+				workTreeRoot: null,
+			};
+		}
+
+		const parent = path.dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+
+	return NOT_A_WORK_TREE;
+}
+
+/**
+ * Fast local equivalent of `git rev-parse --is-inside-work-tree` without
+ * spawning a git child process.
+ *
+ * Uses a 5 s positive-only TTL cache: negative results are never cached so
+ * `git init` is reflected immediately.
+ */
+export async function isLocalGitWorkTree(cwd: string): Promise<boolean> {
+	if (!cwd || typeof cwd !== 'string') return false;
+	const key = normalizeCachePath(cwd);
+	const now = Date.now();
+	const cachedExpiresAt = workTreeCache.get(key);
+	if (cachedExpiresAt !== undefined) {
+		if (cachedExpiresAt > now) {
+			return true;
+		}
+		workTreeCache.delete(key);
+	}
+
+	try {
+		const info = await resolveLocalGitDir(cwd);
+		if (info.isWorkTree) {
+			workTreeCache.set(key, Date.now() + WORKTREE_CACHE_TTL_MS);
+			if (workTreeCache.size > MAX_WORKTREE_CACHE_ENTRIES) {
+				const cutoff = Date.now();
+				for (const [k, expiresAt] of workTreeCache) {
+					if (expiresAt <= cutoff) workTreeCache.delete(k);
+				}
+				while (workTreeCache.size > MAX_WORKTREE_CACHE_ENTRIES) {
+					const oldest = workTreeCache.keys().next().value;
+					if (oldest === undefined) break;
+					workTreeCache.delete(oldest);
+				}
+			}
+			return true;
+		}
+		workTreeCache.delete(key);
+		return false;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Invalidate local git discovery caches (and registered branch/tag caches).
+ * Call with no arguments to clear all entries, or with `cwd` to clear matching
+ * and overlapping repo paths.
+ */
+export function invalidateLocalGitCache(cwd?: string): void {
+	if (!cwd) {
+		workTreeCache.clear();
+	} else {
+		const target = normalizeCachePath(cwd);
+		for (const key of [...workTreeCache.keys()]) {
+			if (pathsOverlap(key, target)) {
+				workTreeCache.delete(key);
+			}
+		}
+	}
+	for (const listener of cacheInvalidationListeners) {
+		listener(cwd);
+	}
+}
+
+/**
+ * Read the current branch name directly from `<gitDir>/HEAD`:
+ * - `ref: refs/heads/<branch>` -> `<branch>`
+ * - detached 40-char (SHA-1) or 64-char (SHA-256) hex commit -> `'HEAD'`
+ * - Any unexpected format, reftable sentinel, non-worktree, or read error -> `null`
+ *   (caller falls back to `execGitReadOnly(['rev-parse', '--abbrev-ref', 'HEAD'])`).
+ */
+export async function readLocalGitBranch(cwd: string): Promise<string | null> {
+	try {
+		if (typeof fs.readFile !== 'function') return null;
+		const info = await resolveLocalGitDir(cwd);
+		if (!info.isWorkTree || !info.gitDir) return null;
+
+		const raw = await fs.readFile(path.join(info.gitDir, 'HEAD'), 'utf-8');
+		if (typeof raw !== 'string') return null;
+		const content = raw.trim();
+		if (!content) return null;
+
+		const refMatch = /^ref:\s+refs\/heads\/([^\r\n]+)$/.exec(content);
+		if (refMatch) {
+			const branch = refMatch[1].trim();
+			// Reject reftable dummy ref (`refs/heads/.invalid`) so git resolves it.
+			if (!branch || branch === '.invalid') return null;
+			return branch;
+		}
+
+		if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(content)) {
+			return 'HEAD';
+		}
+
+		return null;
+	} catch {
+		return null;
+	}
+}
+
+async function statEntrySignature(target: string): Promise<string | null> {
+	const st = await safeStat(target);
+	if (
+		!st ||
+		typeof (st as { mtimeMs?: unknown }).mtimeMs !== 'number' ||
+		typeof (st as { size?: unknown }).size !== 'number'
+	) {
+		return null;
+	}
+	const ctimePart =
+		typeof (st as { ctimeMs?: unknown }).ctimeMs === 'number'
+			? `:${(st as { ctimeMs: number }).ctimeMs}`
+			: '';
+	return `${st.mtimeMs}${ctimePart}:${st.size}`;
+}
+
+/**
+ * Fast parallel `stat` signature across `HEAD`, `FETCH_HEAD`, `packed-refs`,
+ * `refs/heads`, `refs/tags`, and `refs/remotes` (covering both `gitDir` and
+ * `commonDir` for linked worktrees).
+ *
+ * Returns `null` when `cwd` is not a local git worktree or no metadata can be
+ * stat'd, signaling callers to bypass cross-call ref caching.
+ */
+export async function statLocalGitRefsSignature(cwd: string): Promise<string | null> {
+	const info = await resolveLocalGitDir(cwd);
+	if (!info.isWorkTree || !info.gitDir || !info.commonDir) {
+		return null;
+	}
+
+	const targets: string[] = [path.join(info.gitDir, 'HEAD'), path.join(info.gitDir, 'FETCH_HEAD')];
+	if (info.commonDir !== info.gitDir) {
+		targets.push(path.join(info.commonDir, 'HEAD'));
+	}
+	targets.push(
+		path.join(info.commonDir, 'packed-refs'),
+		path.join(info.commonDir, 'refs', 'heads'),
+		path.join(info.commonDir, 'refs', 'tags'),
+		path.join(info.commonDir, 'refs', 'remotes')
+	);
+
+	const results = await Promise.all(targets.map(statEntrySignature));
+	let foundAny = false;
+	const parts = results.map((sig) => {
+		if (sig !== null) {
+			foundAny = true;
+			return sig;
+		}
+		return '-';
+	});
+
+	if (!foundAny) return null;
+	return `${info.gitDir}|${info.commonDir}|${parts.join('|')}`;
+}
+
+/**
+ * Stat `<commonDir>/config` for mtime + size revalidation of cached `git:remote`
+ * and `git:info` origin URL lookups.
+ */
+export async function statLocalGitConfig(
+	cwd: string,
+	knownConfigPath?: string
+): Promise<LocalGitConfigStat | null> {
+	let configPath = knownConfigPath;
+	if (!configPath) {
+		const info = await resolveLocalGitDir(cwd);
+		if (!info.isWorkTree || !info.commonDir) return null;
+		configPath = path.join(info.commonDir, 'config');
+	}
+	const st = await safeStat(configPath);
+	if (
+		!isStatFile(st) ||
+		typeof (st as { mtimeMs?: unknown }).mtimeMs !== 'number' ||
+		typeof (st as { size?: unknown }).size !== 'number'
+	) {
+		return null;
+	}
+	return {
+		configPath,
+		mtimeMs: (st as { mtimeMs: number }).mtimeMs,
+		size: (st as { size: number }).size,
+	};
+}

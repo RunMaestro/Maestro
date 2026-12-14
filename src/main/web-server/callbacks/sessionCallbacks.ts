@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { sameCurrentTurnCursor } from '../../../shared/currentTurn';
 import { getPendingQuestionsSnapshot } from '../../permission-relay/registry';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
@@ -6,9 +7,10 @@ import type { WebServerFactoryDependencies } from '../web-server-factory';
 import type { StoredSession } from '../../stores/types';
 import type { Group } from '../../../shared/types';
 import { asThinkingMode } from '../../../shared/types';
-import { getSessionIdsBusyWithCli } from '../../../shared/cli-activity';
+import { getCliBusyFingerprint, getSessionIdsBusyWithCli } from '../../../shared/cli-activity';
 import { isAgentBusy, isAiTabProcessActive } from '../../utils/agent-busy';
 import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
+import { getHeadlessAgentActivity } from '../../utils/headless-agent-activity';
 import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-store';
 import { findStoredAiTab } from '../../stores/deferred-session-content';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
@@ -36,9 +38,113 @@ export function registerSessionCallbacks(
 			settingsStore?.get('encoreFeatures')
 		);
 
+	// Track store revisions + cached (sessionId, tabId) pairs so `/api/sessions`
+	// can validate `If-None-Match` and return `304 Not Modified` without rebuilding
+	// or hashing the full session list on every poll.
+	let storeRevision = 1;
+	let cachedTabPairs: Array<[string, string]> | null = null;
+	const unsubscribers: Array<() => void> = [];
+	const sessionsOnChange = (
+		sessionsStore as { onDidChange?: (key: string, cb: () => void) => () => void }
+	).onDidChange;
+	const groupsOnChange = (
+		groupsStore as { onDidChange?: (key: string, cb: () => void) => () => void }
+	).onDidChange;
+	const settingsOnChange = (
+		settingsStore as { onDidChange?: (key: string, cb: () => void) => () => void } | undefined
+	)?.onDidChange;
+	const canTrackStoreRevisions =
+		typeof sessionsOnChange === 'function' &&
+		typeof groupsOnChange === 'function' &&
+		(!settingsStore || typeof settingsOnChange === 'function');
+
+	if (canTrackStoreRevisions && typeof server.setSessionsRevisionProvider === 'function') {
+		unsubscribers.push(
+			sessionsOnChange.call(sessionsStore, 'sessions', () => {
+				storeRevision++;
+				cachedTabPairs = null;
+			})
+		);
+		unsubscribers.push(
+			groupsOnChange.call(groupsStore, 'groups', () => {
+				storeRevision++;
+			})
+		);
+		if (settingsStore && typeof settingsOnChange === 'function') {
+			unsubscribers.push(
+				settingsOnChange.call(settingsStore, 'encoreFeatures', () => {
+					storeRevision++;
+					cachedTabPairs = null;
+				})
+			);
+		}
+		server.setSessionsRevisionProvider(
+			() => {
+				const cliFp = getCliBusyFingerprint();
+				const headlessRev = getHeadlessAgentActivity().revision;
+				const processManager = getProcessManager() as {
+					getAll?: () => Array<{ sessionId: string; isTerminal?: boolean }>;
+				} | null;
+				let procIds: string[] | null = null;
+				if (processManager && typeof processManager.getAll === 'function') {
+					const allProcs = processManager.getAll();
+					for (let i = 0; i < allProcs.length; i++) {
+						const p = allProcs[i];
+						if (!p.isTerminal) {
+							procIds ??= [];
+							procIds.push(p.sessionId);
+						}
+					}
+				}
+				let retryIds: string[] | null = null;
+				if (cachedTabPairs) {
+					for (let i = 0; i < cachedTabPairs.length; i++) {
+						const [sid, tid] = cachedTabPairs[i];
+						if (isAiTabRetryPending(sid, tid)) {
+							retryIds ??= [];
+							retryIds.push(`${sid}:${tid}`);
+						}
+					}
+				}
+				if (cliFp === '0' && !procIds && !retryIds) {
+					return `s${storeRevision}-h${headlessRev}-d0`;
+				}
+				const procPart = procIds ? procIds.sort().join(',') : '';
+				const retryPart = retryIds ? retryIds.join(',') : '';
+				const digest = createHash('sha256')
+					.update(`${cliFp}|${procPart}|${retryPart}`)
+					.digest('base64url')
+					.slice(0, 12);
+				return `s${storeRevision}-h${headlessRev}-d${digest}`;
+			},
+			() => {
+				for (const unsub of unsubscribers.splice(0)) {
+					try {
+						unsub();
+					} catch {
+						// Ignore cleanup errors during shutdown
+					}
+				}
+			}
+		);
+	}
+
 	server.registerCallbacks({
 		getSessions: (hostRoster) => {
 			const live = readLiveSessions();
+			if (!hostRoster && canTrackStoreRevisions) {
+				const pairs: Array<[string, string]> = [];
+				for (const s of live) {
+					if (Array.isArray(s.aiTabs)) {
+						for (const tab of s.aiTabs as Array<{ id?: unknown }>) {
+							if (tab && typeof tab.id === 'string') {
+								pairs.push([s.id, tab.id]);
+							}
+						}
+					}
+				}
+				cachedTabPairs = pairs;
+			}
 			const sessions = hostRoster ? live.filter((s) => !isStationPointer(s.liftedTo)) : live;
 			const groups = groupsStore.get<Group[]>('groups', []);
 			const groupById = new Map<string, Group>();

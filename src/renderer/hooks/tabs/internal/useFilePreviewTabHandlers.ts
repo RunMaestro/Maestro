@@ -364,8 +364,37 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 			reqId: number
 		) => {
 			try {
-				const disk = await readFilePreviewContent(expectedPath, expectedSshRemoteId);
+				let disk: Awaited<ReturnType<typeof readFilePreviewContent>> = null;
+				let diskError: unknown = null;
+				try {
+					disk = await readFilePreviewContent(expectedPath, expectedSshRemoteId);
+				} catch (error) {
+					diskError = error;
+				}
 				if (rehydrateReqIdsRef.current.get(tabId) !== reqId) return;
+
+				if (!disk && typeof window.maestro?.sessions?.getFileTabContent === 'function') {
+					try {
+						const persisted = await window.maestro.sessions.getFileTabContent(sessionId, tabId);
+						if (rehydrateReqIdsRef.current.get(tabId) !== reqId) return;
+						if (
+							persisted &&
+							typeof persisted.content === 'string' &&
+							persisted.content.length > 0 &&
+							(!persisted.path || persisted.path === expectedPath)
+						) {
+							disk = {
+								content: persisted.content,
+								lastModified: persisted.lastModified ?? Date.now(),
+							};
+						}
+					} catch {
+						// Preserve original disk error when fallback lookup fails.
+					}
+				}
+				if (!disk && diskError) {
+					throw diskError;
+				}
 
 				if (disk) {
 					updateSessionWith(sessionId, (s) => {

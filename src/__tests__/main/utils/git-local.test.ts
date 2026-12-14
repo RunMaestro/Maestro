@@ -1,0 +1,326 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+	invalidateLocalGitCache,
+	isLocalGitWorkTree,
+	readLocalGitBranch,
+	resolveLocalGitDir,
+	statLocalGitConfig,
+	statLocalGitRefsSignature,
+} from '../../../main/utils/git-local';
+
+function createGitDir(gitDir: string, headContent = 'ref: refs/heads/main\n'): void {
+	fs.mkdirSync(path.join(gitDir, 'objects'), { recursive: true });
+	fs.mkdirSync(path.join(gitDir, 'refs', 'heads'), { recursive: true });
+	fs.mkdirSync(path.join(gitDir, 'refs', 'tags'), { recursive: true });
+	fs.writeFileSync(path.join(gitDir, 'HEAD'), headContent, 'utf-8');
+	fs.writeFileSync(
+		path.join(gitDir, 'config'),
+		'[core]\n\trepositoryformatversion = 0\n\tbare = false\n',
+		'utf-8'
+	);
+}
+
+describe('git-local', () => {
+	let tempRoot: string;
+
+	beforeEach(() => {
+		invalidateLocalGitCache();
+		tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-git-local-')));
+	});
+
+	afterEach(() => {
+		invalidateLocalGitCache();
+		vi.useRealTimers();
+		fs.rmSync(tempRoot, { recursive: true, force: true });
+	});
+
+	describe('resolveLocalGitDir & isLocalGitWorkTree', () => {
+		it('detects a normal repository root and nested subdirectories', async () => {
+			const repoDir = path.join(tempRoot, 'repo');
+			const nestedDir = path.join(repoDir, 'src', 'components', 'deep');
+			fs.mkdirSync(nestedDir, { recursive: true });
+			createGitDir(path.join(repoDir, '.git'));
+
+			const rootInfo = await resolveLocalGitDir(repoDir);
+			expect(rootInfo).toEqual({
+				isWorkTree: true,
+				gitDir: path.join(repoDir, '.git'),
+				commonDir: path.join(repoDir, '.git'),
+				workTreeRoot: repoDir,
+			});
+			expect(await isLocalGitWorkTree(repoDir)).toBe(true);
+
+			const nestedInfo = await resolveLocalGitDir(nestedDir);
+			expect(nestedInfo).toEqual({
+				isWorkTree: true,
+				gitDir: path.join(repoDir, '.git'),
+				commonDir: path.join(repoDir, '.git'),
+				workTreeRoot: repoDir,
+			});
+			expect(await isLocalGitWorkTree(nestedDir)).toBe(true);
+		});
+
+		it('detects a linked worktree with .git file and commondir', async () => {
+			const mainRepo = path.join(tempRoot, 'main-repo');
+			const mainGitDir = path.join(mainRepo, '.git');
+			const worktreeGitDir = path.join(mainGitDir, 'worktrees', 'feat-1');
+			const linkedWorktree = path.join(tempRoot, 'wt-feat-1');
+			const linkedSubdir = path.join(linkedWorktree, 'packages', 'app');
+
+			createGitDir(mainGitDir, 'ref: refs/heads/main\n');
+			fs.mkdirSync(worktreeGitDir, { recursive: true });
+			fs.writeFileSync(path.join(worktreeGitDir, 'HEAD'), 'ref: refs/heads/feat-1\n', 'utf-8');
+			fs.writeFileSync(path.join(worktreeGitDir, 'commondir'), '../..\n', 'utf-8');
+
+			fs.mkdirSync(linkedSubdir, { recursive: true });
+			fs.writeFileSync(path.join(linkedWorktree, '.git'), `gitdir: ${worktreeGitDir}\n`, 'utf-8');
+
+			const info = await resolveLocalGitDir(linkedSubdir);
+			expect(info).toEqual({
+				isWorkTree: true,
+				gitDir: worktreeGitDir,
+				commonDir: mainGitDir,
+				workTreeRoot: linkedWorktree,
+			});
+			expect(await isLocalGitWorkTree(linkedWorktree)).toBe(true);
+			expect(await isLocalGitWorkTree(linkedSubdir)).toBe(true);
+		});
+
+		it('detects a submodule with relative gitdir and no commondir', async () => {
+			const parentRepo = path.join(tempRoot, 'parent');
+			const submoduleGitDir = path.join(parentRepo, '.git', 'modules', 'sub');
+			const submoduleWorkTree = path.join(parentRepo, 'libs', 'sub');
+
+			createGitDir(path.join(parentRepo, '.git'));
+			createGitDir(submoduleGitDir, 'ref: refs/heads/sub-main\n');
+			fs.mkdirSync(submoduleWorkTree, { recursive: true });
+			fs.writeFileSync(
+				path.join(submoduleWorkTree, '.git'),
+				'gitdir: ../../.git/modules/sub\n',
+				'utf-8'
+			);
+
+			const info = await resolveLocalGitDir(submoduleWorkTree);
+			expect(info).toEqual({
+				isWorkTree: true,
+				gitDir: submoduleGitDir,
+				commonDir: submoduleGitDir,
+				workTreeRoot: submoduleWorkTree,
+			});
+			expect(await isLocalGitWorkTree(submoduleWorkTree)).toBe(true);
+		});
+
+		it('returns isWorkTree=false when cwd is inside a .git directory', async () => {
+			const repoDir = path.join(tempRoot, 'repo-dotgit');
+			const dotGit = path.join(repoDir, '.git');
+			createGitDir(dotGit);
+
+			expect((await resolveLocalGitDir(dotGit)).isWorkTree).toBe(false);
+			expect(await isLocalGitWorkTree(dotGit)).toBe(false);
+
+			const objectsDir = path.join(dotGit, 'objects');
+			expect((await resolveLocalGitDir(objectsDir)).isWorkTree).toBe(false);
+			expect(await isLocalGitWorkTree(objectsDir)).toBe(false);
+
+			const refsHeadsDir = path.join(dotGit, 'refs', 'heads');
+			expect((await resolveLocalGitDir(refsHeadsDir)).isWorkTree).toBe(false);
+			expect(await isLocalGitWorkTree(refsHeadsDir)).toBe(false);
+		});
+
+		it('returns isWorkTree=false for a bare repository and its subdirectories', async () => {
+			const bareRepo = path.join(tempRoot, 'bare.git');
+			createGitDir(bareRepo);
+
+			expect((await resolveLocalGitDir(bareRepo)).isWorkTree).toBe(false);
+			expect(await isLocalGitWorkTree(bareRepo)).toBe(false);
+
+			expect((await resolveLocalGitDir(path.join(bareRepo, 'objects'))).isWorkTree).toBe(false);
+			expect(await isLocalGitWorkTree(path.join(bareRepo, 'refs', 'heads'))).toBe(false);
+		});
+
+		it('returns isWorkTree=false for a bare repo nested inside a normal worktree', async () => {
+			const outerRepo = path.join(tempRoot, 'outer');
+			createGitDir(path.join(outerRepo, '.git'));
+			const nestedBare = path.join(outerRepo, 'fixtures', 'nested.git');
+			createGitDir(nestedBare);
+
+			expect(await isLocalGitWorkTree(outerRepo)).toBe(true);
+			expect(await isLocalGitWorkTree(nestedBare)).toBe(false);
+			expect(await isLocalGitWorkTree(path.join(nestedBare, 'objects'))).toBe(false);
+		});
+
+		it('returns isWorkTree=false for non-repos, nonexistent dirs, and malformed .git files', async () => {
+			const plainDir = path.join(tempRoot, 'not-a-repo');
+			fs.mkdirSync(plainDir, { recursive: true });
+			expect(await isLocalGitWorkTree(plainDir)).toBe(false);
+
+			// Nonexistent subdirectory inside a real repo must still return false
+			const realRepo = path.join(tempRoot, 'real-repo');
+			createGitDir(path.join(realRepo, '.git'));
+			expect(await isLocalGitWorkTree(path.join(realRepo, 'does-not-exist'))).toBe(false);
+
+			// Corrupt .git file without gitdir:
+			const badGitFileRepo = path.join(tempRoot, 'bad-gitfile');
+			fs.mkdirSync(badGitFileRepo, { recursive: true });
+			fs.writeFileSync(path.join(badGitFileRepo, '.git'), 'not a valid gitfile\n', 'utf-8');
+			expect(await isLocalGitWorkTree(badGitFileRepo)).toBe(false);
+
+			// .git file pointing to nonexistent gitdir target
+			const danglingGitFile = path.join(tempRoot, 'dangling-gitfile');
+			fs.mkdirSync(danglingGitFile, { recursive: true });
+			fs.writeFileSync(
+				path.join(danglingGitFile, '.git'),
+				'gitdir: ./missing-target-dir\n',
+				'utf-8'
+			);
+			expect(await isLocalGitWorkTree(danglingGitFile)).toBe(false);
+
+			// Root drive termination does not hang or throw
+			const rootDir = path.parse(tempRoot).root;
+			await expect(resolveLocalGitDir(rootDir)).resolves.toBeDefined();
+		});
+
+		it('caches positive results for 5s, never caches false, and respects invalidation', async () => {
+			vi.useFakeTimers();
+			vi.setSystemTime(new Date('2026-12-14T12:00:00Z'));
+
+			const dir = path.join(tempRoot, 'init-later');
+			fs.mkdirSync(dir, { recursive: true });
+
+			// Negative result is NOT cached: creating .git immediately flips result to true.
+			expect(await isLocalGitWorkTree(dir)).toBe(false);
+			createGitDir(path.join(dir, '.git'));
+			expect(await isLocalGitWorkTree(dir)).toBe(true);
+
+			// Positive result IS cached for 5s: removing .git stays cached until TTL or invalidation.
+			fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
+			expect(await isLocalGitWorkTree(dir)).toBe(true);
+
+			// Explicit invalidation clears cached positive entry immediately.
+			invalidateLocalGitCache(dir);
+			expect(await isLocalGitWorkTree(dir)).toBe(false);
+
+			// Re-create .git, warm cache, and verify TTL expiry after 5s.
+			createGitDir(path.join(dir, '.git'));
+			expect(await isLocalGitWorkTree(dir)).toBe(true);
+			fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
+			vi.advanceTimersByTime(5_001);
+			expect(await isLocalGitWorkTree(dir)).toBe(false);
+		});
+	});
+
+	describe('readLocalGitBranch', () => {
+		it('reads standard, slash-named, detached SHA-1/SHA-256, and linked worktree HEADs', async () => {
+			const repoDir = path.join(tempRoot, 'branch-repo');
+			const gitDir = path.join(repoDir, '.git');
+			createGitDir(gitDir, 'ref: refs/heads/main\n');
+			expect(await readLocalGitBranch(repoDir)).toBe('main');
+
+			fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/feature/perf-r4\r\n', 'utf-8');
+			expect(await readLocalGitBranch(repoDir)).toBe('feature/perf-r4');
+
+			// Detached SHA-1 (40 hex)
+			fs.writeFileSync(
+				path.join(gitDir, 'HEAD'),
+				'0123456789abcdef0123456789abcdef01234567\n',
+				'utf-8'
+			);
+			expect(await readLocalGitBranch(repoDir)).toBe('HEAD');
+
+			// Detached SHA-256 (64 hex)
+			fs.writeFileSync(
+				path.join(gitDir, 'HEAD'),
+				'0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n',
+				'utf-8'
+			);
+			expect(await readLocalGitBranch(repoDir)).toBe('HEAD');
+
+			// Linked worktree reads its own HEAD, not the main repo's HEAD
+			const wtGitDir = path.join(gitDir, 'worktrees', 'wt-a');
+			const wtDir = path.join(tempRoot, 'wt-a');
+			fs.mkdirSync(wtGitDir, { recursive: true });
+			fs.mkdirSync(wtDir, { recursive: true });
+			fs.writeFileSync(path.join(wtGitDir, 'HEAD'), 'ref: refs/heads/wt-branch\n', 'utf-8');
+			fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n', 'utf-8');
+			fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`, 'utf-8');
+			expect(await readLocalGitBranch(wtDir)).toBe('wt-branch');
+		});
+
+		it('returns null for unexpected HEAD formats, reftable sentinel, or non-repos', async () => {
+			const repoDir = path.join(tempRoot, 'weird-head');
+			const gitDir = path.join(repoDir, '.git');
+			createGitDir(gitDir, 'ref: refs/heads/.invalid\n');
+			expect(await readLocalGitBranch(repoDir)).toBeNull();
+
+			fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/tags/v1.0.0\n', 'utf-8');
+			expect(await readLocalGitBranch(repoDir)).toBeNull();
+
+			fs.writeFileSync(path.join(gitDir, 'HEAD'), 'corrupt-content\n', 'utf-8');
+			expect(await readLocalGitBranch(repoDir)).toBeNull();
+
+			const nonRepo = path.join(tempRoot, 'non-repo-branch');
+			fs.mkdirSync(nonRepo, { recursive: true });
+			expect(await readLocalGitBranch(nonRepo)).toBeNull();
+		});
+	});
+
+	describe('statLocalGitRefsSignature & statLocalGitConfig', () => {
+		it('produces a signature that changes when refs/heads, refs/tags, packed-refs, or HEAD mutate', async () => {
+			const repoDir = path.join(tempRoot, 'refs-repo');
+			const gitDir = path.join(repoDir, '.git');
+			createGitDir(gitDir, 'ref: refs/heads/main\n');
+
+			const sig1 = await statLocalGitRefsSignature(repoDir);
+			expect(sig1).toBeTruthy();
+			expect(await statLocalGitRefsSignature(repoDir)).toBe(sig1);
+
+			// Mutate HEAD content/size -> signature changes
+			fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/feature/new-branch\n', 'utf-8');
+			const sig2 = await statLocalGitRefsSignature(repoDir);
+			expect(sig2).not.toBe(sig1);
+
+			// Add packed-refs -> signature changes
+			fs.writeFileSync(
+				path.join(gitDir, 'packed-refs'),
+				'# pack-refs with: peeled\n0123456789abcdef0123456789abcdef01234567 refs/tags/v1.0.0\n',
+				'utf-8'
+			);
+			const sig3 = await statLocalGitRefsSignature(repoDir);
+			expect(sig3).not.toBe(sig2);
+
+			// Non-repo returns null
+			const nonRepo = path.join(tempRoot, 'plain');
+			fs.mkdirSync(nonRepo, { recursive: true });
+			expect(await statLocalGitRefsSignature(nonRepo)).toBeNull();
+		});
+
+		it('resolves shared commondir config and refs signature for linked worktrees', async () => {
+			const mainRepo = path.join(tempRoot, 'wt-main');
+			const mainGitDir = path.join(mainRepo, '.git');
+			const wtGitDir = path.join(mainGitDir, 'worktrees', 'linked');
+			const wtDir = path.join(tempRoot, 'wt-linked');
+
+			createGitDir(mainGitDir);
+			fs.mkdirSync(wtGitDir, { recursive: true });
+			fs.mkdirSync(wtDir, { recursive: true });
+			fs.writeFileSync(path.join(wtGitDir, 'HEAD'), 'ref: refs/heads/linked\n', 'utf-8');
+			fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n', 'utf-8');
+			fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`, 'utf-8');
+
+			const cfg = await statLocalGitConfig(wtDir);
+			expect(cfg).not.toBeNull();
+			expect(cfg!.configPath).toBe(path.join(mainGitDir, 'config'));
+
+			const sigBefore = await statLocalGitRefsSignature(wtDir);
+			expect(sigBefore).toBeTruthy();
+
+			// Updating shared packed-refs in mainGitDir changes linked worktree's signature
+			fs.writeFileSync(path.join(mainGitDir, 'packed-refs'), '# packed\n', 'utf-8');
+			const sigAfter = await statLocalGitRefsSignature(wtDir);
+			expect(sigAfter).not.toBe(sigBefore);
+		});
+	});
+});

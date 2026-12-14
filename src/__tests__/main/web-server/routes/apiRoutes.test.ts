@@ -220,6 +220,106 @@ describe('ApiRoutes', () => {
 			await route!.handler({ headers: { 'if-none-match': etag } }, reply2);
 			expect(reply2.code).toHaveBeenCalledWith(304);
 		});
+
+		it('short-circuits 304 BEFORE calling getSessions when getSessionsRevision matches, and invalidates on revision bump (UF-6)', async () => {
+			let rev = 's1-h0-d0-l0';
+			const getSessions = vi.fn().mockReturnValue([
+				{
+					id: 'session-1',
+					name: 'Session 1',
+					toolType: 'claude-code',
+					state: 'idle',
+					inputMode: 'ai',
+					cwd: '/test/project',
+					groupId: null,
+				},
+			]);
+			apiRoutes.setCallbacks({
+				...callbacks,
+				getSessions,
+				getSessionsRevision: () => rev,
+			});
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/sessions`)!;
+
+			const headers1 = new Map<string, string>();
+			const reply1: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				getHeader: (k: string) => headers1.get(k.toLowerCase()),
+				header: vi.fn((k: string, v: string) => {
+					headers1.set(k.toLowerCase(), v);
+					return reply1;
+				}),
+			};
+			const firstResult = await route.handler({ headers: {} }, reply1);
+			expect(firstResult.count).toBe(1);
+			expect(getSessions).toHaveBeenCalledTimes(1);
+			expect(headers1.get('etag')).toBe('W/"s1-h0-d0-l0"');
+			expect(headers1.get('cache-control')).toBe('no-cache');
+			expect(headers1.get('vary')).toBe('Accept-Encoding');
+
+			// Matching If-None-Match returns 304 without calling getSessions again!
+			const headers2 = new Map<string, string>();
+			const reply2: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				getHeader: (k: string) => headers2.get(k.toLowerCase()),
+				header: vi.fn((k: string, v: string) => {
+					headers2.set(k.toLowerCase(), v);
+					return reply2;
+				}),
+			};
+			await route.handler({ headers: { 'if-none-match': 'W/"s1-h0-d0-l0"' } }, reply2);
+			expect(reply2.code).toHaveBeenCalledWith(304);
+			expect(getSessions).toHaveBeenCalledTimes(1);
+			expect(headers2.get('etag')).toBe('W/"s1-h0-d0-l0"');
+			expect(headers2.get('vary')).toBe('Accept-Encoding');
+
+			// State mutation bumps revision -> stale ETag no longer returns 304.
+			rev = 's2-h0-d0-l1';
+			const headers3 = new Map<string, string>();
+			const reply3: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				getHeader: (k: string) => headers3.get(k.toLowerCase()),
+				header: vi.fn((k: string, v: string) => {
+					headers3.set(k.toLowerCase(), v);
+					return reply3;
+				}),
+			};
+			const thirdResult = await route.handler(
+				{ headers: { 'if-none-match': 'W/"s1-h0-d0-l0"' } },
+				reply3
+			);
+			expect(reply3.code).not.toHaveBeenCalledWith(304);
+			expect(thirdResult.count).toBe(1);
+			expect(getSessions).toHaveBeenCalledTimes(2);
+			expect(headers3.get('etag')).toBe('W/"s2-h0-d0-l1"');
+		});
+
+		it('does not throw when fallback ETag payload contains undefined array elements (UF-6)', async () => {
+			(callbacks.getSessions as any).mockReturnValue([
+				{
+					id: 'session-1',
+					name: 'Session 1',
+					toolType: 'claude-code',
+					state: 'idle',
+					inputMode: 'ai',
+					cwd: '/test/project',
+					groupId: null,
+					aiTabs: [undefined],
+				},
+			]);
+			const route = mockFastify.getRoute('GET', `/${securityToken}/api/sessions`)!;
+			const reply: any = {
+				code: vi.fn().mockReturnThis(),
+				send: vi.fn().mockReturnThis(),
+				header: vi.fn().mockReturnThis(),
+			};
+			const result = await route.handler({ headers: {} }, reply);
+			expect(result.count).toBe(1);
+			expect(reply.header).toHaveBeenCalledWith('ETag', expect.stringMatching(/^W\/"/));
+		});
 	});
 
 	describe('GET /api/session/:id', () => {

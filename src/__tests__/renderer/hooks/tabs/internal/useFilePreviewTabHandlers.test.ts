@@ -1669,6 +1669,45 @@ describe('useFilePreviewTabHandlers', () => {
 			expect(recovered.isLoading).toBe(false);
 		});
 
+		it('falls back to persisted sessions:getFileTabContent when disk read fails for a projected tab', async () => {
+			const evictedTab = createMockFileTab({
+				id: 'file-fallback',
+				path: '/repo/offline.md',
+				name: 'offline',
+				content: '',
+				contentEvicted: true,
+			});
+			setupSession({
+				aiTabs: [createMockAITab({ id: 'ai-1' })],
+				filePreviewTabs: [evictedTab],
+				activeFileTabId: null,
+			});
+			vi.mocked(window.maestro.fs.readFile).mockRejectedValueOnce(new Error('ENOENT'));
+			const getFileTabContent = vi.fn().mockResolvedValueOnce({
+				content: 'persisted-fallback-body',
+				lastModified: 12_345,
+				path: '/repo/offline.md',
+			});
+			(window.maestro.sessions as any).getFileTabContent = getFileTabContent;
+
+			try {
+				const { result } = renderHook(() => useFilePreviewTabHandlers());
+
+				await act(async () => {
+					await result.current.handleSelectFileTab('file-fallback');
+				});
+
+				expect(getFileTabContent).toHaveBeenCalledWith('test-session', 'file-fallback');
+				const hydrated = getSession().filePreviewTabs.find((t) => t.id === 'file-fallback')!;
+				expect(hydrated.content).toBe('persisted-fallback-body');
+				expect(hydrated.lastModified).toBe(12_345);
+				expect(hydrated.contentEvicted).toBe(false);
+				expect(hydrated.loadError).toBeUndefined();
+			} finally {
+				delete (window.maestro.sessions as any).getFileTabContent;
+			}
+		});
+
 		it('prevents a late rehydration read from overwriting a newer preview or clearing its isLoading', async () => {
 			const evictedTab = createMockFileTab({
 				id: 'file-race',

@@ -11,14 +11,13 @@
  * surface in `MODAL_PRIORITIES`, so the comparison is exact.
  */
 
-import { useLayerStack } from '../../contexts/LayerStackContext';
+import { useLayerSnapshot } from '../../contexts/LayerStackContext';
 
 /**
  * @param priority the surface's own `MODAL_PRIORITIES` entry.
  * @returns true while that surface is the top layer in the stack.
  */
 export function useIsTopLayer(priority: number): boolean {
-	const { getLayers } = useLayerStack();
-	const layers = getLayers();
+	const layers = useLayerSnapshot();
 	return layers[layers.length - 1]?.priority === priority;
 }
