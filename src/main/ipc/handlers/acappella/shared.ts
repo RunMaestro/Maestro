@@ -204,6 +204,9 @@ export function toVoiceSessionView(snapshot: VoiceSessionSnapshot | null): Voice
 		origin: snapshot.origin,
 		windowId: snapshot.windowId,
 		listenPaused: snapshot.listenPaused,
+		listenMode: snapshot.listenMode,
+		awake: snapshot.awake,
+		wakePhrase: snapshot.wakePhrase,
 		startedAt: snapshot.startedAt,
 		providerIds: snapshot.providerIds,
 	};

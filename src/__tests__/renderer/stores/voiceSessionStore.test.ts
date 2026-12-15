@@ -15,6 +15,7 @@ import {
 	useVoiceSessionStore,
 	VOICE_FEED_LIMIT,
 } from '../../../renderer/stores/voiceSessionStore';
+import { useVoiceUiStore } from '../../../renderer/stores/voiceUiStore';
 
 const SESSION = 'voice-session-1';
 
@@ -407,6 +408,57 @@ describe('voiceSessionStore snapshot catch-up', () => {
 		apply(wake(), listenStart());
 		useVoiceSessionStore.getState().applySnapshot(null);
 		expect(useVoiceSessionStore.getState().state).toBe('listening');
+	});
+});
+
+describe('voiceSessionStore listen mode', () => {
+	it('shows the phrase a sleeping Wake word session waits for, and clears it when it wakes', () => {
+		apply(
+			wake(),
+			listenStart(),
+			event('listen-mode', { mode: 'wake-word', awake: false, wakePhrase: 'Hey Jarvis' })
+		);
+		expect(useVoiceSessionStore.getState().wakeWait).toBe('Hey Jarvis');
+
+		apply(event('listen-mode', { mode: 'wake-word', awake: true, wakePhrase: 'Hey Jarvis' }));
+		expect(useVoiceSessionStore.getState().wakeWait).toBeNull();
+	});
+
+	it('mirrors a mode switched by voice into every picker, without writing it again', () => {
+		useVoiceUiStore.setState({ listenMode: 'hands-free' });
+
+		apply(
+			wake(),
+			listenStart(),
+			event('listen-mode', { mode: 'push-to-talk', awake: true, wakePhrase: 'Hey Jarvis' })
+		);
+
+		expect(useVoiceUiStore.getState().listenMode).toBe('push-to-talk');
+		expect(useVoiceSessionStore.getState().wakeWait).toBeNull();
+	});
+
+	it('does not carry a wait for the phrase past the session', () => {
+		apply(
+			wake(),
+			listenStart(),
+			event('listen-mode', { mode: 'wake-word', awake: false, wakePhrase: 'Hey Jarvis' }),
+			event('listen-stop', { reason: 'stopped' })
+		);
+		expect(useVoiceSessionStore.getState().wakeWait).toBeNull();
+	});
+
+	it('takes the wait from a snapshot, for a window that joined late', () => {
+		useVoiceSessionStore.getState().applySnapshot({
+			sessionId: SESSION,
+			state: 'listening',
+			scope: { kind: 'conductor' },
+			seq: 4,
+			providerIds: { stt: 'a', tts: 'b', brain: 'c' },
+			listenMode: 'wake-word',
+			awake: false,
+			wakePhrase: 'Hey Jarvis',
+		});
+		expect(useVoiceSessionStore.getState().wakeWait).toBe('Hey Jarvis');
 	});
 });
 

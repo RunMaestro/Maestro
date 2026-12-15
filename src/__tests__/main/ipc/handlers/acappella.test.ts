@@ -492,6 +492,7 @@ describe('A Cappella IPC handlers - registration', () => {
 				'acappella:submit-utterance',
 				'acappella:interrupt',
 				'acappella:set-listening',
+				'acappella:set-listen-mode',
 				'acappella:set-force-send',
 				'acappella:get-send-wait',
 				'acappella:set-send-wait',
@@ -1436,6 +1437,70 @@ describe('A Cappella IPC handlers - microphone gate', () => {
 		await expect(handlerFor('acappella:set-listening')({}, { listening: true })).rejects.toThrow(
 			'ACappellaDisabled'
 		);
+	});
+});
+
+describe('A Cappella IPC handlers - listen mode', () => {
+	// The shared store is read-only; this block needs the write a real store has.
+	const store = settingsStore as typeof settingsStore & {
+		set?: (key: string, value: unknown) => void;
+	};
+	beforeEach(() => {
+		store.set = (key, value) => {
+			(settings as Record<string, unknown>)[key] = value;
+		};
+	});
+	afterEach(() => {
+		delete store.set;
+	});
+
+	const storedMode = () =>
+		(settings.acappella as { ui?: { listenMode?: string } } | undefined)?.ui?.listenMode;
+
+	it('stores the mode with no session, keeps the rest of the ui section, and reports false', async () => {
+		settings.acappella = { ui: { hudPosition: 'top' } };
+
+		await expect(handlerFor('acappella:set-listen-mode')({}, 'wake-word')).resolves.toBe(false);
+
+		expect(storedMode()).toBe('wake-word');
+		expect((settings.acappella as { ui: { hudPosition: string } }).ui.hudPosition).toBe('top');
+		expect(voiceEvents().map((event) => event.type)).not.toContain('listen-mode');
+	});
+
+	it('switches a live session and tells every client the mode and the phrase', async () => {
+		await handlerFor('acappella:start-session')({});
+		broadcasts = [];
+
+		await expect(handlerFor('acappella:set-listen-mode')({}, 'wake-word')).resolves.toBe(true);
+
+		expect(storedMode()).toBe('wake-word');
+		const event = voiceEvents().find((entry) => entry.type === 'listen-mode');
+		// Entering Wake word mode starts asleep: the next request needs the phrase.
+		expect(event).toMatchObject({ mode: 'wake-word', awake: false });
+		expect(getVoiceSessionService()?.getSnapshot()).toMatchObject({
+			listenMode: 'wake-word',
+			awake: false,
+		});
+	});
+
+	it('shuts the microphone for push-to-talk and opens it again on the way out', async () => {
+		await handlerFor('acappella:start-session')({});
+
+		await handlerFor('acappella:set-listen-mode')({}, 'push-to-talk');
+		expect(getVoiceSessionService()?.getSnapshot().listenPaused).toBe(true);
+
+		await handlerFor('acappella:set-listen-mode')({}, 'hands-free');
+		expect(getVoiceSessionService()?.getSnapshot().listenPaused).toBe(false);
+	});
+
+	it('rejects anything that is not a listen mode, and stores nothing', async () => {
+		await expect(handlerFor('acappella:set-listen-mode')({}, 'whisper')).rejects.toThrow(
+			'InvalidListenMode'
+		);
+		await expect(handlerFor('acappella:set-listen-mode')({}, undefined)).rejects.toThrow(
+			'InvalidListenMode'
+		);
+		expect(storedMode()).toBeUndefined();
 	});
 });
 

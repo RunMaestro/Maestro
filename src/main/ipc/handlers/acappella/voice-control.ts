@@ -143,6 +143,7 @@ export interface VoiceControlSessionActions {
 	setScope: (rawScope: unknown) => boolean;
 	sendNow: () => void;
 	setListening: (payload: unknown) => boolean;
+	setListenMode: (mode: unknown) => boolean;
 	setSendWait: (waitMs: unknown) => VoiceSendWait;
 	applyVolume: (volume: unknown) => Promise<boolean>;
 	readInputDevices: () => Promise<{ devices: AudioDeviceInfo[]; selectedId: string }>;
@@ -218,6 +219,7 @@ export function registerVoiceControl(
 			applied: actions.setListening({ listening, send }),
 			listening,
 		}),
+		'listen-mode': async ({ mode }) => ({ applied: actions.setListenMode(mode), mode }),
 		send: async () => {
 			actions.sendNow();
 			return { session: sessionView() };

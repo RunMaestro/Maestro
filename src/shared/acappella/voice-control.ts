@@ -18,7 +18,7 @@
  */
 
 import type { AudioDeviceInfo } from './audio-host';
-import type { VoiceSendWait } from './listen-mode';
+import { VOICE_LISTEN_MODES, type VoiceListenMode, type VoiceSendWait } from './listen-mode';
 import type { VoiceOrigin, VoiceScope } from './protocol';
 import { QUICK_CHAT_VOICE_SCOPE } from './quick-chat-scope';
 import { VOICE_CREDENTIAL_SERVICES, type VoiceCredentialService } from './provider-catalog';
@@ -45,6 +45,7 @@ export type VoiceControlRequest =
 	| { action: 'start'; scope: VoiceScope; paused?: boolean }
 	| { action: 'stop' }
 	| { action: 'listen'; listening: boolean; send?: boolean }
+	| { action: 'listen-mode'; mode: VoiceListenMode }
 	| { action: 'send' }
 	| { action: 'stop-reply' }
 	| { action: 'scope'; scope: VoiceScope }
@@ -84,6 +85,12 @@ export interface VoiceSessionView {
 	origin: VoiceOrigin;
 	windowId: string | null;
 	listenPaused: boolean;
+	/** Open mic (`hands-free`), Wake word, or Push-to-talk. */
+	listenMode: VoiceListenMode;
+	/** Wake word mode: whether the next request needs no phrase. True in the other modes. */
+	awake: boolean;
+	/** The phrase that wakes the session in Wake word mode. */
+	wakePhrase: string;
 	startedAt: number | null;
 	providerIds: { stt: string; tts: string; brain: string };
 }
@@ -153,6 +160,8 @@ export interface VoiceControlResults {
 	stop: { session: VoiceSessionView | null };
 	/** `applied` is false when there is no live session to gate. */
 	listen: { applied: boolean; listening: boolean };
+	/** `applied` is false when no session was live; the mode is stored either way. */
+	'listen-mode': { applied: boolean; mode: VoiceListenMode };
 	send: { session: VoiceSessionView | null };
 	/** `interrupted` is false when nothing was being spoken. */
 	'stop-reply': { interrupted: boolean };
@@ -315,6 +324,11 @@ export function parseVoiceControlRequest(raw: unknown): VoiceControlRequest | nu
 		case 'listen':
 			return typeof raw.listening === 'boolean'
 				? { action: 'listen', listening: raw.listening, send: raw.send === true }
+				: null;
+		case 'listen-mode':
+			return typeof raw.mode === 'string' &&
+				(VOICE_LISTEN_MODES as readonly string[]).includes(raw.mode)
+				? { action: 'listen-mode', mode: raw.mode as VoiceListenMode }
 				: null;
 		case 'wait':
 			if (raw.waitMs === null) return { action: 'wait', waitMs: null };

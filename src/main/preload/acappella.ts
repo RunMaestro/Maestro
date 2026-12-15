@@ -16,7 +16,7 @@ import { ipcRenderer } from 'electron';
 import type { TtsVoice } from '../../shared/acappella/providers';
 import type { RosterAgent, VoiceEvent, VoiceScope } from '../../shared/acappella/protocol';
 import type { VoiceReadiness } from '../../shared/acappella/readiness';
-import type { VoiceSendWait } from '../../shared/acappella/listen-mode';
+import type { VoiceListenMode, VoiceSendWait } from '../../shared/acappella/listen-mode';
 import type {
 	WakeEnrollmentEvent,
 	WakeEnrollmentReply,
@@ -516,6 +516,16 @@ export function createVoiceApi() {
 			hold?: boolean;
 			send?: boolean;
 		}): Promise<boolean> => ipcRenderer.invoke('acappella:set-listening', payload),
+
+		/**
+		 * Switch Open mic, Wake word, or Push-to-talk. Stored either way, and
+		 * applied to a live session (the microphone follows, and Wake word mode
+		 * starts asleep).
+		 *
+		 * @returns false when no session is running to apply it to.
+		 */
+		setListenMode: (mode: VoiceListenMode): Promise<boolean> =>
+			ipcRenderer.invoke('acappella:set-listen-mode', mode),
 
 		/** Opt this voice session into Force Send, subject to the existing setting. */
 		setForceSend: (enabled: boolean): Promise<boolean> =>

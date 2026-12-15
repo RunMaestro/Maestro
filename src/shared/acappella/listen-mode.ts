@@ -1,45 +1,167 @@
 /**
- * How the HUD's talk button holds the microphone, and how long a finished
- * sentence waits before it is sent.
+ * How a voice session holds the microphone, what speech it acts on, and how
+ * long a finished sentence waits before it is sent.
  *
- *   - **Hands-free.** One click opens the microphone and it stays open. A
- *     request goes when you say a send phrase, or after the wait.
+ *   - **Open mic** (`hands-free`). One click opens the microphone and it stays
+ *     open. Everything said is a request: it goes when you say a send phrase,
+ *     or after the wait.
+ *   - **Wake word.** The microphone stays open, and speech is heard but not
+ *     acted on until it opens with the wake phrase ("hey jarvis, next unread").
+ *     The phrase on its own wakes the session for one request. Each request
+ *     puts it back to sleep, so a conversation in the room is never a prompt.
  *   - **Push-to-talk.** The microphone is open exactly while the button is held.
  *     Letting go IS the send, so neither the wait nor a send phrase is needed.
  *
- * Both are the same session. What differs is the gate in front of the
- * microphone (`VoiceSessionService.setListening`) and what ends a thought, so
- * switching between them never ends a conversation.
+ * All three are the same session. What differs is the gate in front of the
+ * microphone (`VoiceSessionService.setListening`), which speech counts, and
+ * what ends a thought, so switching between them never ends a conversation.
+ * The switch can be spoken: "wake word mode", "open mic", "push to talk".
  *
  * Pure and shared: the HUD draws the picker from these, and main clamps what the
  * picker sends against the same numbers.
  */
 
 import { formatDurationDecimal, humanizeDuration } from '../duration';
+import { normalizeSpokenPhrase } from './speech-text';
 import { MAX_SEND_HOLD_MS, MIN_TURN_SETTLE_MS } from './voice-controls';
 
-export type VoiceListenMode = 'hands-free' | 'push-to-talk';
+export type VoiceListenMode = 'hands-free' | 'wake-word' | 'push-to-talk';
 
-export const VOICE_LISTEN_MODES: readonly VoiceListenMode[] = ['hands-free', 'push-to-talk'];
+/** In the order the HUD's mode button cycles through them. */
+export const VOICE_LISTEN_MODES: readonly VoiceListenMode[] = [
+	'hands-free',
+	'wake-word',
+	'push-to-talk',
+];
 
 /** Holding a button for a whole request is a choice, not something to impose. */
 export const DEFAULT_VOICE_LISTEN_MODE: VoiceListenMode = 'hands-free';
 
 /** Anything unrecognised reads as the default. */
 export function asVoiceListenMode(value: unknown): VoiceListenMode {
-	return value === 'push-to-talk' ? 'push-to-talk' : DEFAULT_VOICE_LISTEN_MODE;
+	return typeof value === 'string' && (VOICE_LISTEN_MODES as readonly string[]).includes(value)
+		? (value as VoiceListenMode)
+		: DEFAULT_VOICE_LISTEN_MODE;
 }
 
-/** The other mode. Two today, written as a cycle so a third does not need a new caller. */
+/** The next mode in the cycle. What the HUD's mode button does. */
 export function nextVoiceListenMode(mode: VoiceListenMode): VoiceListenMode {
 	const index = VOICE_LISTEN_MODES.indexOf(mode);
 	return VOICE_LISTEN_MODES[(index + 1) % VOICE_LISTEN_MODES.length];
 }
 
 export const VOICE_LISTEN_MODE_LABELS: Record<VoiceListenMode, string> = {
-	'hands-free': 'Hands-free',
+	'hands-free': 'Open mic',
+	'wake-word': 'Wake word',
 	'push-to-talk': 'Push-to-talk',
 };
+
+// ---------------------------------------------------------------------------
+// Wake word mode
+// ---------------------------------------------------------------------------
+
+/**
+ * How long the phrase on its own keeps a Wake word session awake, waiting for
+ * the request. Counted in silence: it never runs out while you are talking or
+ * while a reply is being spoken.
+ */
+export const WAKE_LISTEN_WINDOW_MS = 10_000;
+
+/** What the HUD and the dock say while a Wake word session waits for its phrase. */
+export function wakeWaitLabel(phrase: string): string {
+	return `Say "${phrase.trim()}"`;
+}
+
+// ---------------------------------------------------------------------------
+// Switching by voice
+// ---------------------------------------------------------------------------
+
+/**
+ * Spoken ways to pick each mode, after the normaliser (lower case, no
+ * punctuation) and with any "switch to" / "use" / trailing "mode" taken off.
+ * Whole utterances only: "open mic" switches, "open the mic settings" does not.
+ */
+const MODE_PHRASES: Record<VoiceListenMode, readonly string[]> = {
+	'wake-word': [
+		'wake word',
+		'wakeword',
+		'wake phrase',
+		'wait for the wake word',
+		'listen for the wake word',
+		'only listen for the wake word',
+		'only listen when i call you',
+		'only listen when i say your name',
+	],
+	'hands-free': [
+		'open mic',
+		'open microphone',
+		'open talking',
+		'open listening',
+		'hands free',
+		'handsfree',
+		'listen to everything',
+		'always listen',
+	],
+	'push-to-talk': ['push to talk', 'push talk'],
+};
+
+/**
+ * Asks for a mode only when framed as a switch ("open mode", "switch to open"):
+ * a bare "open" is the Operator's verb, or the start of a request.
+ */
+const FRAMED_ONLY_PHRASES: Partial<Record<VoiceListenMode, readonly string[]>> = {
+	'hands-free': ['open'],
+};
+
+/** Toggles between Wake word and Open mic, whichever is not on now. */
+const TOGGLE_PHRASES: readonly string[] = ['toggle wake word', 'toggle the wake word'];
+
+const SWITCH_PREFIX =
+	/^(?:(?:please|ok|okay|now)\s+)?(?:(?:switch|change|go|swap|flip)(?:\s+(?:over|back))?\s+(?:to|into)|use|enter|turn\s+on|put\s+(?:yourself|it)\s+in(?:to)?)\s+/;
+const SWITCH_SUFFIX = /\s+(?:mode|please|now)$/;
+
+/**
+ * The listen mode an utterance asks for, or null when it asks for none.
+ *
+ * @param current The mode in force, for "toggle wake word".
+ */
+export function matchListenModeCommand(
+	utterance: string,
+	current: VoiceListenMode
+): VoiceListenMode | null {
+	const spoken = normalizeSpokenPhrase(utterance);
+	if (!spoken) return null;
+	// Twice for the suffix: "wake word mode please".
+	const text = spoken
+		.replace(SWITCH_PREFIX, '')
+		.replace(SWITCH_SUFFIX, '')
+		.replace(SWITCH_SUFFIX, '')
+		.replace(/^the\s+/, '');
+	const framed = text !== spoken;
+	if (TOGGLE_PHRASES.includes(text)) {
+		return current === 'wake-word' ? 'hands-free' : 'wake-word';
+	}
+	for (const mode of VOICE_LISTEN_MODES) {
+		if (MODE_PHRASES[mode].includes(text)) return mode;
+		if (framed && FRAMED_ONLY_PHRASES[mode]?.includes(text)) return mode;
+	}
+	return null;
+}
+
+/**
+ * What the session says after a spoken switch: which mode, and what to do in
+ * it, because a mode you cannot see the HUD for has to tell you how to use it.
+ */
+export function listenModeSwitchLine(mode: VoiceListenMode, wakePhrase: string): string {
+	switch (mode) {
+		case 'wake-word':
+			return `Wake word mode. Say ${wakePhrase.trim()} when you need me.`;
+		case 'push-to-talk':
+			return 'Push to talk. Hold the button while you speak.';
+		default:
+			return 'Open mic. I am listening.';
+	}
+}
 
 // ---------------------------------------------------------------------------
 // The send wait

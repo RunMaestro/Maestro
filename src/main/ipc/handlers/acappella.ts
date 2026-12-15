@@ -207,6 +207,11 @@ export function registerACappellaHandlers(deps: ACappellaHandlerDependencies): v
 		return session.setListening(payload);
 	});
 
+	ipcMain.handle('acappella:set-listen-mode', async (_event, mode: unknown): Promise<boolean> => {
+		requireEnabled(settingsStore);
+		return session.setListenMode(mode);
+	});
+
 	// Ungated read: the HUD draws the wait chip from it, and a chip that threw
 	// while the feature was being switched off would blank the control row.
 	ipcMain.handle('acappella:get-send-wait', async (): Promise<VoiceSendWait> => readSendWait(deps));
@@ -331,6 +336,7 @@ export function registerACappellaHandlers(deps: ACappellaHandlerDependencies): v
 		setScope: session.setScope,
 		sendNow: session.sendNow,
 		setListening: session.setListening,
+		setListenMode: session.setListenMode,
 		setSendWait: session.setSendWait,
 		applyVolume: audio.applyVolume,
 		readInputDevices: audio.readInputDevices,

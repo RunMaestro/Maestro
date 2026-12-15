@@ -137,21 +137,24 @@ export function closeVoiceMic(
 }
 
 /**
- * Switch between hands-free and push-to-talk, and make a live microphone agree.
+ * Switch Open mic, Wake word, or Push-to-talk, and make a live session agree.
  *
- * Remembering the mode is half of it. The other half is the device: switching
- * to push-to-talk with the microphone open would leave it open with no button
- * down, and switching back to hands-free would leave a live session deaf until
- * the next click. Neither starts a session - picking a mode is not asking to
- * talk.
+ * Main does both halves (`VoiceSessionService.setListenMode`): it stores the
+ * mode and moves the device, because the same switch also arrives by voice
+ * ("wake word mode") and from `maestro-cli voice listen-mode`, and three copies
+ * of "push-to-talk shuts the microphone" would drift. Shown here at once; the
+ * session's `listen-mode` event confirms it. Never starts a session - picking a
+ * mode is not asking to talk.
  */
 export async function setVoiceListenMode(mode: VoiceListenMode): Promise<void> {
-	await useVoiceUiStore.getState().setListenMode(mode);
-	if (!isVoiceSessionActive(useVoiceSessionStore.getState().state)) return;
+	useVoiceUiStore.setState({ listenMode: mode });
 	await queue.enqueue(MIC_KEY, async () => {
-		await window.maestro.voice
-			.setListening({ listening: mode === 'hands-free' })
-			.catch(() => undefined);
+		const reached = await window.maestro.voice.setListenMode(mode).then(
+			() => true,
+			() => false
+		);
+		// Voice switched off, or main unreachable: still remember the choice.
+		if (!reached) await useVoiceUiStore.getState().setListenMode(mode);
 	});
 }
 

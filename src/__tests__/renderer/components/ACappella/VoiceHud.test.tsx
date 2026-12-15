@@ -1179,23 +1179,20 @@ describe('VoiceHud controls', () => {
 		expect(window.maestro.voice.start).toHaveBeenCalledTimes(1);
 	});
 
-	it('the hand button switches to push-to-talk, remembers it, and shuts a live microphone', async () => {
+	it('the mode button steps to the next listen mode and hands it to main', async () => {
+		useVoiceUiStore.setState({ listenMode: 'wake-word' });
 		renderHud();
 		startSession();
 
 		await act(async () => {
 			fireEvent.click(screen.getByTestId('voice-hud-listen-mode'));
 		});
-		// The preference is written before the live microphone is told.
 		await flushLayout();
 
 		expect(useVoiceUiStore.getState().listenMode).toBe('push-to-talk');
-		expect(window.maestro.settings.set).toHaveBeenCalledWith(
-			'acappella',
-			expect.objectContaining({ ui: expect.objectContaining({ listenMode: 'push-to-talk' }) })
-		);
-		// Push-to-talk with the button up is a closed microphone, starting now.
-		expect(window.maestro.voice.setListening).toHaveBeenCalledWith({ listening: false });
+		// Main stores it and shuts the microphone; the HUD does neither itself.
+		expect(window.maestro.voice.setListenMode).toHaveBeenCalledWith('push-to-talk');
+		expect(window.maestro.voice.setListening).not.toHaveBeenCalled();
 		// The label follows main's answer, never the request: the gate is announced.
 		emit(event('listen-gate', { paused: true }));
 		expect(screen.getByTestId('voice-hud-talk').textContent).toContain('Hold to talk');

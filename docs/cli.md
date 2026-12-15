@@ -2680,6 +2680,7 @@ Both commands support `--json` for scripting. Toasts respect the user's notifica
 | See whether voice is ready, and what blocks it | `voice status`                                                                                                                                      |
 | Start or end a session                         | `voice start [--conductor \| --agent <id> [--tab <id>] \| --agent <id> --document <path> \| --quick-chat] [--paused]`, `voice stop`                 |
 | Open or shut the microphone, send now          | `voice listen on\|off [--send]`, `voice send`, `voice stop-reply`                                                                                   |
+| Open mic, wake word, or push-to-talk           | `voice listen-mode open\|wake-word\|push-to-talk`                                                                                                   |
 | Re-aim, change the pause, volume, mute         | `voice scope conductor\|agent\|tab [--agent <id>] [--tab <id>]`, `voice wait [<ms>\|default]`, `voice volume <0.1-1>`, `voice mute`, `voice unmute` |
 | Choose the microphone                          | `voice input list`, `voice input set <device-id>\|default`                                                                                          |
 | Choose providers and the voice                 | `voice providers list\|set <slot> <id>`, `voice voices list\|set <id>\|preview [<id>]`                                                              |

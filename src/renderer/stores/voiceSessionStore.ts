@@ -46,6 +46,7 @@ import {
 	isDocumentScope,
 	voiceScopeAgentId,
 } from '../../shared/acappella/document-scope';
+import type { VoiceListenMode } from '../../shared/acappella/listen-mode';
 import { QUICK_CHAT_VOICE_LABEL, isQuickChatScope } from '../../shared/acappella/quick-chat-scope';
 import { isVoiceSessionActive, type VoiceSessionState } from '../../shared/acappella/session-state';
 import { useVoiceDiagnosticsStore } from './voiceDiagnosticsStore';
@@ -70,6 +71,10 @@ export interface VoiceSnapshotLike {
 	windowId?: VoiceWindowId;
 	/** Whether the microphone is gated shut. Optional for the same reason. */
 	listenPaused?: boolean;
+	/** The listen mode, and whether a Wake word session is awake. Optional for the same reason. */
+	listenMode?: VoiceListenMode;
+	awake?: boolean;
+	wakePhrase?: string;
 	sendState?: VoiceSendState;
 }
 
@@ -151,6 +156,7 @@ const EMPTY_STATE: VoiceSessionStoreState = {
 	feed: [],
 	dismissed: false,
 	listenPaused: false,
+	wakeWait: null,
 	surfaced: false,
 };
 
@@ -179,6 +185,8 @@ function freshSessionFields(sessionId: string): Partial<VoiceSessionStoreState> 
 		dismissed: false,
 		// A new session opens hot unless its own `listen-gate` says otherwise.
 		listenPaused: false,
+		// And awake: the first request of a Wake word session needs no phrase.
+		wakeWait: null,
 	};
 }
 
@@ -260,6 +268,15 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						patch.heldUtterance = null;
 					}
 					break;
+				case 'listen-mode':
+					patch.wakeWait = event.mode === 'wake-word' && !event.awake ? event.wakePhrase : null;
+					// The mode is a stored preference the session reads live, and it can
+					// be switched by voice or from the CLI. Mirrored here (not persisted:
+					// main stored it) so every picker shows what is really in force.
+					if (useVoiceUiStore.getState().listenMode !== event.mode) {
+						useVoiceUiStore.setState({ listenMode: event.mode });
+					}
+					break;
 				case 'scope-change':
 					// Switched from the HUD mid-session: the header and the switch
 					// follow, and the next utterance goes where this says.
@@ -287,6 +304,7 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 						patch.state = 'idle';
 						// The gate belongs to the session that just ended.
 						patch.listenPaused = false;
+						patch.wakeWait = null;
 						// An error describes the session that carried it. A refusal from a
 						// session the user has since ended is describing nothing, and the
 						// HUD renders whenever `error` is set - so keeping it here left a
@@ -460,6 +478,10 @@ export const useVoiceSessionStore = create<VoiceSessionStore>()((set) => ({
 				state: snapshot.state,
 				scope: snapshot.scope,
 				listenPaused: snapshot.listenPaused === true,
+				wakeWait:
+					snapshot.listenMode === 'wake-word' && snapshot.awake === false
+						? (snapshot.wakePhrase ?? null)
+						: null,
 				sendState: snapshot.sendState ?? { forceSend: false, pending: [] },
 				surfaced: prev.surfaced || isVoiceSessionActive(snapshot.state),
 				windowId: snapshot.windowId ?? null,

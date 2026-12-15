@@ -14,6 +14,7 @@
 
 import type { VoiceProviderRole, VoiceProviderTier } from './providers';
 import type { RouteDecision } from './route-decision';
+import type { VoiceListenMode } from './listen-mode';
 
 /**
  * A conversation about one file, held with the agent whose workspace it is in.
@@ -584,6 +585,30 @@ export interface ListenGateEvent extends VoiceEventBase {
 	paused: boolean;
 }
 
+/**
+ * Which speech the session acts on, and whether it is waiting for its phrase.
+ *
+ * Separate from `listen-gate`, which is about the DEVICE: a Wake word session
+ * has its microphone open (it has to, to hear the phrase) and still ignores
+ * everything until the phrase is said. A client that showed only the gate would
+ * tell someone talking to the room that Maestro is taking it all down.
+ *
+ * Sent when the session opens, when the mode is switched (from the HUD, the
+ * CLI, or by saying "wake word mode"), and in Wake word mode each time the
+ * session wakes or goes back to sleep.
+ */
+export interface ListenModeEvent extends VoiceEventBase {
+	type: 'listen-mode';
+	mode: VoiceListenMode;
+	/**
+	 * Wake word mode: true while the next request needs no phrase (just woken,
+	 * or a question was asked). Meaningless in the other modes, where it is true.
+	 */
+	awake: boolean;
+	/** The phrase that wakes the session, as the user wrote it. */
+	wakePhrase: string;
+}
+
 /** Roster snapshot, sent on subscribe and on change. */
 export interface AgentRosterEvent extends VoiceEventBase {
 	type: 'agent-roster';
@@ -629,6 +654,7 @@ export type VoiceEvent =
 	| TabStateEvent
 	| ScopeChangeEvent
 	| ListenGateEvent
+	| ListenModeEvent
 	| AgentRosterEvent
 	| SendStateEvent;
 
@@ -677,6 +703,7 @@ export const VOICE_EVENT_DIRECTIONS: Record<VoiceEventType, VoiceEventDirection>
 	'tab-state': 'service-to-client',
 	'scope-change': 'service-to-client',
 	'listen-gate': 'service-to-client',
+	'listen-mode': 'service-to-client',
 	'agent-roster': 'service-to-client',
 	'send-state': 'service-to-client',
 };

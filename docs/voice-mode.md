@@ -345,7 +345,7 @@ Rebind either one under **Hotkeys** in **Voice Controls** or in the **Shortcuts*
 	to close it. Electron reports key presses but not key releases, so true press-and-hold on a global
 	hotkey would need a native module Maestro does not ship. Rather than fake it, Voice Controls says
 	which behaviour you are getting. The HUD's talk button and a paired phone's button do have a real
-	release event, so press-and-hold works there: switch the HUD to push-to-talk with its hand button.
+	release event, so press-and-hold works there: switch the HUD to push-to-talk with its mode button, or say "push to talk".
 </Note>
 
 ![Stop word, hotkeys, and the tap-versus-hold threshold](./screenshots/acappella-stop-word-hotkeys.png)
@@ -403,19 +403,19 @@ The indicator has six states, told apart by shape and motion as well as colour: 
 
 ### The control row
 
-| Control         | What it does                                                                                                                                                                                                                              | Command line                                          |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| **Talk button** | Hands-free (**Listening** / **Not listening**): click to open the microphone, click again to shut it. Push-to-talk (**Hold to talk**): hold while you speak, release to send. `Enter` and `Space` also hold it. It never ends the session | `voice listen on`, `voice listen off [--send]`        |
-| **Hand**        | Switches between **Hands-free** and **Push-to-talk**. The choice is remembered                                                                                                                                                            | `settings set acappella.ui.listenMode push-to-talk`   |
-| **Timer chip**  | Shows the send wait and opens the send panel: a slider for the wait and a field for the send phrase. Hands-free only                                                                                                                      | `voice wait <ms>` (0 to 120000), `voice wait default` |
-| **Stop square** | Cuts off a reply that is being spoken and keeps the session. Available only while the assistant is speaking                                                                                                                               | `voice stop-reply`                                    |
-| **Transcript**  | Shows or hides the scrollback. The latest line stays visible when it is hidden                                                                                                                                                            | Palette: **Show Voice Transcript**                    |
-| **Speaker**     | Mutes spoken replies for this session. They still appear in the transcript. Not saved across restarts                                                                                                                                     | `voice mute`, `voice unmute`                          |
-| **Microphone**  | Picks the input device (**System default** or a named microphone)                                                                                                                                                                         | `voice input list`, `voice input set <id>`            |
+| Control         | What it does                                                                                                                                                                                                                                          | Command line                                          |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **Talk button** | Open mic and Wake word (**Listening** / **Not listening**): click to open the microphone, click again to shut it. Push-to-talk (**Hold to talk**): hold while you speak, release to send. `Enter` and `Space` also hold it. It never ends the session | `voice listen on`, `voice listen off [--send]`        |
+| **Mode**        | Cycles **Open mic**, **Wake word** and **Push-to-talk**. You can also say the switch (see [Listen modes](#listen-modes)). The choice is remembered                                                                                                    | `voice listen-mode <open\|wake-word\|push-to-talk>`   |
+| **Timer chip**  | Shows the send wait and opens the send panel: a slider for the wait and a field for the send phrase. Hands-free only                                                                                                                                  | `voice wait <ms>` (0 to 120000), `voice wait default` |
+| **Stop square** | Cuts off a reply that is being spoken and keeps the session. Available only while the assistant is speaking                                                                                                                                           | `voice stop-reply`                                    |
+| **Transcript**  | Shows or hides the scrollback. The latest line stays visible when it is hidden                                                                                                                                                                        | Palette: **Show Voice Transcript**                    |
+| **Speaker**     | Mutes spoken replies for this session. They still appear in the transcript. Not saved across restarts                                                                                                                                                 | `voice mute`, `voice unmute`                          |
+| **Microphone**  | Picks the input device (**System default** or a named microphone)                                                                                                                                                                                     | `voice input list`, `voice input set <id>`            |
 
 Every command in the table is a `maestro-cli` verb. `maestro-cli voice volume <0.1-1>` sets the reply volume, and `maestro-cli voice send` sends what you said now, as the **Send now** button does.
 
-**Hands-free** keeps the microphone open. A request is sent when you end it with a send phrase ("go maestro" by default) or when you pause for the **send wait**. The wait's default comes from **Voice Controls** (the settle window, or the long backstop when requests are held for a send phrase). The timer chip opens a slider that changes it for the conversation you are in without touching that default: drag from 1s to 2m, and drag back onto the default stop, or click **Default**, to return to it. The wait you picked is dropped when you close the HUD. While a request is held you see _Say "go maestro" to send, or it sends in_ a countdown, and a **Send now** button (`maestro-cli voice send`).
+**Open mic** keeps the microphone open. A request is sent when you end it with a send phrase ("go maestro" by default) or when you pause for the **send wait**. The wait's default comes from **Voice Controls** (the settle window, or the long backstop when requests are held for a send phrase). The timer chip opens a slider that changes it for the conversation you are in without touching that default: drag from 1s to 2m, and drag back onto the default stop, or click **Default**, to return to it. The wait you picked is dropped when you close the HUD. While a request is held you see _Say "go maestro" to send, or it sends in_ a countdown, and a **Send now** button (`maestro-cli voice send`).
 
 Three settings under **Timing** in **Voice Controls** shape when a request is sent:
 
@@ -426,6 +426,20 @@ Three settings under **Timing** in **Voice Controls** shape when a request is se
 The same panel has the **send phrase** field. "go maestro" is the only phrase that ships, because it is not something you say by accident; everyday phrases such as "send it" or "go ahead" end ordinary sentences and would send a request early. Type your own phrase, or several separated by commas, and press `Enter`. Unlike the wait this is the stored setting, the same list as **Send phrases** in **Voice Controls**, so it stays after the HUD closes. A phrase is heard only at the end of a sentence and is removed before the request is sent. Empty the field to send on the pause alone.
 
 **Push-to-talk** opens the microphone only while the talk button is held. A pause in the middle of the sentence sends nothing; letting go sends all of it. A session started some other way in this mode (the composer microphone, the palette) opens with the microphone closed and waits for the first hold.
+
+### Listen modes
+
+The session listens in one of three modes:
+
+| Mode             | What it hears                                                                                                         |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **Open mic**     | Everything you say is a request. The default                                                                          |
+| **Wake word**    | The microphone stays open, but only a sentence that starts with the wake phrase ("Hey Jarvis" by default) is acted on |
+| **Push-to-talk** | Only what you say while the talk button is held                                                                       |
+
+In **Wake word** mode, start a request with the phrase: "Hey Jarvis, open settings". The phrase is removed before the request is sent. Say the phrase alone and the session wakes for one request: speak it within 10 seconds of silence. Each request puts the session back to sleep. A button press, a session start and a question the Conductor asks you wake it too. While it sleeps the HUD shows _Say "Hey Jarvis"_, other speech is ignored, and talking over a reply does not interrupt it. The phrase is the one set under **Wake word** in **Voice Controls**; the always-on wake word does not have to be switched on.
+
+Switch modes by voice in any of them. Say "wake word mode", "switch to open mic", "open talking", "push to talk" or "toggle wake word". In **Wake word** mode, start the switch with the phrase: "Hey Jarvis, open mic". The session confirms the switch out loud. From a script, `maestro-cli voice listen-mode <open|wake-word|push-to-talk>` does the same, with or without a session running.
 
 **Hold while busy** pauses microphone input while the conversation is working and resumes it when the destination is free. It is on by default and applies to agent conversations and Group Chat. Change it with the toggle in the HUD or on the **Voice session** card. While it holds, the HUD shows **Paused**. A microphone you closed yourself, including a push-to-talk microphone after release, stays closed.
 
@@ -547,7 +561,7 @@ All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of th
 | **Voice and Speed** | **Background completions**                                             | Auto                             |
 | **Voice session**   | **Hold while busy**                                                    | On                               |
 | **Voice session**   | **Default voice mode**                                                 | Conductor                        |
-| **Voice session**   | **Listening mode**                                                     | Hands-free                       |
+| **Voice session**   | **Listening mode** (Open mic, Wake word, Push-to-talk)                 | Open mic                         |
 | **Voice session**   | **Live transcript**                                                    | Off                              |
 | **Voice session**   | **Minimize the HUD**                                                   | Only when I ask                  |
 | **Captions**        | **Live captions**                                                      | On                               |

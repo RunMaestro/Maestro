@@ -63,6 +63,7 @@ import {
 } from './shared';
 import { sharedState } from './state';
 import { recordRoutingOutcome } from './routing';
+import { readVoiceListenMode, readVoiceWakePhrase, writeVoiceListenMode } from './listen-mode';
 
 let activeSubstitutions: VoiceProviderSubstitution[] = [];
 let agentOutputTap: AgentOutputTap | null = null;
@@ -183,6 +184,13 @@ async function buildService(
 			readVoiceUiPrefs(
 				(deps.settingsStore.get('acappella', {}) as { ui?: Record<string, unknown> }).ui
 			).holdWhileBusy,
+		// Open mic, Wake word, or Push-to-talk, read live so a switch applies to
+		// the next thing heard. Every switch is stored through the session
+		// (`setListenMode`), so the next session opens in it too.
+		getListenMode: () => readVoiceListenMode(deps.settingsStore),
+		persistListenMode: (mode) => writeVoiceListenMode(deps.settingsStore, mode),
+		// The same phrase the wake word listens for: one phrase to learn.
+		getWakePhrase: () => readVoiceWakePhrase(deps.settingsStore),
 		isScopeBusy: (scope) => {
 			if (scope.kind === 'group-chat') return getGroupChatState(scope.groupChatId) !== 'idle';
 			const id = voiceScopeAgentId(scope);

@@ -18,7 +18,11 @@
 
 import { ToggleSettingRow } from '../tabs/DisplayTab/components/ToggleSettingRow';
 import { setVoiceListenMode } from '../../../services/voiceListening';
-import type { VoiceListenMode } from '../../../../shared/acappella/listen-mode';
+import {
+	VOICE_LISTEN_MODE_LABELS,
+	VOICE_LISTEN_MODES,
+	type VoiceListenMode,
+} from '../../../../shared/acappella/listen-mode';
 import type { TtsVoice } from '../../../../shared/acappella/providers';
 import type { SwitchableVoiceMode } from '../../../../shared/acappella/voice-mode';
 import { useCallback, useEffect, useState } from 'react';
@@ -508,16 +512,18 @@ export function VoiceOutputPanel({ theme, enabled, selectionVersion }: VoiceOutp
 					<div>
 						<div className="font-medium mb-1">Listening mode</div>
 						<p className="text-xs opacity-70 mb-2">
-							Hands-free keeps the microphone open. Push-to-talk opens it only while you hold the
-							talk button.
+							Open mic keeps the microphone open and takes everything said. Wake word keeps it open
+							too, but only takes speech that starts with the wake phrase, one request at a time.
+							Push-to-talk opens it only while you hold the talk button. Say "wake word mode" or
+							"open mic" to switch mid-session.
 						</p>
 						<ToggleButtonGroup
 							theme={theme}
 							value={ui.listenMode}
-							options={[
-								{ value: 'hands-free', label: 'Hands-free' },
-								{ value: 'push-to-talk', label: 'Push-to-talk' },
-							]}
+							options={VOICE_LISTEN_MODES.map((mode) => ({
+								value: mode,
+								label: VOICE_LISTEN_MODE_LABELS[mode],
+							}))}
 							disabled={!enabled}
 							onChange={(value) => void setVoiceListenMode(value as VoiceListenMode)}
 						/>

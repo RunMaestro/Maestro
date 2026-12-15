@@ -61,6 +61,15 @@ import {
 	routeTargetSessionId,
 } from '../../shared/acappella/route-decision';
 import { liveDefaultVoiceAgentId } from '../../shared/acappella/voice-settings-schema';
+import {
+	DEFAULT_VOICE_LISTEN_MODE,
+	listenModeSwitchLine,
+	matchListenModeCommand,
+	WAKE_LISTEN_WINDOW_MS,
+	type VoiceListenMode,
+} from '../../shared/acappella/listen-mode';
+import { DEFAULT_WAKE_PHRASE } from '../../shared/acappella/voice-controls';
+import { findWakeAddress } from '../../shared/acappella/wake-address';
 import { isCorrectionUtterance, planCorrection } from './router/conductor-router';
 import type {
 	SttCallbacks,
@@ -280,6 +289,19 @@ export interface VoiceSessionServiceOptions {
 	getHoldWhileBusy?: () => boolean;
 	isScopeBusy?: (scope: VoiceScope) => boolean;
 	/**
+	 * The listen mode in force (Open mic, Wake word, Push-to-talk). Read live, so
+	 * a switch from Settings, the HUD, the CLI or the voice applies to the next
+	 * thing heard. Absent reads as Open mic.
+	 */
+	getListenMode?: () => VoiceListenMode;
+	/**
+	 * Store a listen mode. Called by {@link VoiceSessionService.setListenMode},
+	 * which every switch goes through, so {@link getListenMode} returns it next.
+	 */
+	persistListenMode?: (mode: VoiceListenMode) => void;
+	/** The phrase that addresses the session in Wake word mode, read live. */
+	getWakePhrase?: () => string;
+	/**
 	 * The live tap on a dispatched agent's output.
 	 *
 	 * Present means a reply is spoken AS IT IS WRITTEN: the tap hands over a
@@ -371,6 +393,12 @@ export interface VoiceSessionSnapshot {
 	 * joined after the event went out. False while idle.
 	 */
 	listenPaused: boolean;
+	/** The listen mode in force (`listen-mode`), for a client that joined late. */
+	listenMode: VoiceListenMode;
+	/** Wake word mode: whether the next request needs no phrase. True while idle. */
+	awake: boolean;
+	/** The phrase that wakes the session in Wake word mode. */
+	wakePhrase: string;
 	startedAt: number | null;
 	providerIds: { stt: string; tts: string; brain: string };
 	/**
@@ -468,6 +496,18 @@ export class VoiceSessionService {
 	private routeAbort: AbortController | null = null;
 	private readonly getHoldWhileBusy: () => boolean;
 	private readonly isScopeBusy: (scope: VoiceScope) => boolean;
+	private readonly getListenMode: () => VoiceListenMode;
+	private readonly persistListenMode?: (mode: VoiceListenMode) => void;
+	private readonly getWakePhrase: () => string;
+	/**
+	 * Wake word mode: the next request needs no phrase. Set by the phrase, a
+	 * button press, a session start, and a question the session asked; cleared
+	 * by each request and by {@link WAKE_LISTEN_WINDOW_MS} of silence. Kept in
+	 * every mode, and only read in Wake word mode, so switching into it mid-turn
+	 * finds an honest value.
+	 */
+	private awake = true;
+	private awakeTimer: ReturnType<typeof setTimeout> | null = null;
 	private sessionId: string | null = null;
 	private scope: VoiceScope | null = null;
 	/**
@@ -518,6 +558,9 @@ export class VoiceSessionService {
 
 	constructor(options: VoiceSessionServiceOptions) {
 		this.getHoldWhileBusy = options.getHoldWhileBusy ?? (() => false);
+		this.getListenMode = options.getListenMode ?? (() => DEFAULT_VOICE_LISTEN_MODE);
+		this.persistListenMode = options.persistListenMode;
+		this.getWakePhrase = () => options.getWakePhrase?.()?.trim() || DEFAULT_WAKE_PHRASE;
 		this.isScopeBusy = options.isScopeBusy ?? (() => false);
 		this.getForceSendAllowed = options.getForceSendAllowed ?? (() => false);
 		this.providers = options.providers;
@@ -695,6 +738,9 @@ export class VoiceSessionService {
 			windowId: this.windowId,
 			seq: this.seq,
 			listenPaused: this.listenPaused,
+			listenMode: this.getListenMode(),
+			awake: this.getListenMode() !== 'wake-word' || this.awake,
+			wakePhrase: this.getWakePhrase(),
 			startedAt: this.startedAt,
 			providerIds: {
 				stt: this.providers.stt.id,
@@ -789,6 +835,10 @@ export class VoiceSessionService {
 		this.lastDecision = null;
 		this.lastDispatch = null;
 		this.turn += 1;
+		// Starting a session IS asking to talk, whatever started it: a press, a
+		// hotkey, or the wake word itself. The first request needs no phrase.
+		this.clearAwakeTimer();
+		this.awake = true;
 
 		this.transition('arming');
 		this.emit('wake', {
@@ -887,6 +937,10 @@ export class VoiceSessionService {
 		// Immediately after the floor opens, so a client that joined mid-session
 		// never has to guess which engines it is actually talking to.
 		this.publishProviderState();
+		// Which speech counts. In Wake word mode the first request is free, and
+		// silence after it puts the session to sleep like any other request.
+		this.emitListenMode();
+		if (this.getListenMode() === 'wake-word') this.armAwakeWindow();
 		await this.publishRoster();
 
 		return this.getSnapshot();
@@ -939,6 +993,8 @@ export class VoiceSessionService {
 		// The gate belongs to the session it was closed in. Carried over, the next
 		// session would open deaf with nothing on screen having asked for that.
 		this.listenPaused = false;
+		this.clearAwakeTimer();
+		this.awake = true;
 		this.startedAt = null;
 		this.recentUtterances = [];
 		// A question nobody answered, and a dispatch nobody can correct any more:
@@ -972,6 +1028,9 @@ export class VoiceSessionService {
 	 *          no-op rather than an error.
 	 */
 	interrupt(source: InterruptSource = 'voice'): boolean {
+		// A Wake word session asleep is not being talked to: a conversation in the
+		// room must not cut its reply off. Saying the phrase wakes it first.
+		if (source === 'voice' && !this.acceptsVoiceBargeIn()) return false;
 		// Force Send keeps the microphone usable while an accepted request is
 		// still running. Never interrupt a renderer delivery that has no receipt.
 		if (
@@ -1188,6 +1247,7 @@ export class VoiceSessionService {
 	/** Stop the session and drop every subscriber. Called on app shutdown. */
 	async dispose(): Promise<void> {
 		this.disposed = true;
+		this.clearAwakeTimer();
 		await this.stopSession('shutdown');
 		while (this.activeStarts.size > 0) {
 			await Promise.all([...this.activeStarts]);
@@ -1218,14 +1278,29 @@ export class VoiceSessionService {
 
 	private sttCallbacks(): SttCallbacks {
 		return {
-			onPartial: (text, stability) => {
+			onPartial: (rawText, stability) => {
+				// Asleep in Wake word mode, only speech that opens with the phrase is
+				// shown, and without the phrase. A partial never wakes the session: it
+				// is a guess the recogniser may still take back.
+				const admitted = this.admitSpeech(rawText, false);
+				if (!admitted) return;
+				const text = admitted.text;
 				if (this.state === 'dispatching') this.interrupt('voice');
 				if (this.state !== 'listening') return;
 				this.partialInFlight = text.trim().length > 0;
 				this.timer?.mark('firstPartial');
 				this.emit('partial-transcript', { text, stability });
 			},
-			onFinal: (text, confidence, durationMs) => {
+			onFinal: (rawText, confidence, durationMs) => {
+				const admitted = this.admitSpeech(rawText, true);
+				if (!admitted) {
+					this.partialInFlight = false;
+					return;
+				}
+				const text = admitted.text;
+				// The phrase said over a reply is talking over it, the same as speech
+				// is in Open mic.
+				if (admitted.woke && this.state === 'speaking') this.interrupt('voice');
 				if (this.state === 'dispatching') this.interrupt('voice');
 				this.partialInFlight = false;
 				if (this.state !== 'listening') {
@@ -1244,6 +1319,8 @@ export class VoiceSessionService {
 					void this.runTurn(text, confidence, durationMs);
 					return;
 				}
+				// The phrase on its own: awake, and waiting for the request.
+				if (admitted.woke && !text.trim()) return;
 				this.composer.add(text, confidence, durationMs);
 			},
 			onError: (error) => {
@@ -1291,6 +1368,19 @@ export class VoiceSessionService {
 				this.emitListenStart();
 				return;
 			}
+
+			// One phrase, one request: the next one needs the phrase again.
+			if (this.getListenMode() === 'wake-word') this.setAwake(false);
+
+			// "Wake word mode" is said to Maestro in every scope. In an agent's tab it
+			// would otherwise become a prompt that agent cannot do anything with.
+			if (
+				this.providers.stt.acceptsAudio &&
+				(await this.switchListenModeBySpeech(utterance, turn))
+			) {
+				return;
+			}
+			if (!this.isCurrentTurn(turn)) return;
 
 			// Keep adding to the collected request in this scope. Its target was
 			// resolved by the first delivery attempt and cannot drift with focus.
@@ -1490,6 +1580,8 @@ export class VoiceSessionService {
 		}
 
 		if (open) {
+			// A press is the user asking to talk: it wakes a Wake word session.
+			this.setAwake(true, { window: true });
 			if (this.state === 'speaking') this.interrupt('client-button');
 			if (options.hold) this.composer.holdOpen();
 			// A resume has nothing buffered to keep (the pause dropped it), and what it
@@ -1512,6 +1604,145 @@ export class VoiceSessionService {
 	/** Whether the microphone is gated shut. False while idle. */
 	isListenPaused(): boolean {
 		return this.listenPaused;
+	}
+
+	// -- Listen mode ---------------------------------------------------------
+
+	/**
+	 * Switch between Open mic, Wake word and Push-to-talk, keeping the session.
+	 *
+	 * The one path every switch takes: the HUD's mode button, the Settings
+	 * picker, `maestro-cli voice listen-mode`, and saying "wake word mode". It
+	 * stores the mode (so the next session opens in it too) and makes a live
+	 * session agree: Push-to-talk shuts the microphone until a button is held,
+	 * leaving it opens it again, and entering Wake word mode starts asleep,
+	 * because whoever asked for it is about to talk to someone else.
+	 *
+	 * @returns false when there is no live session; the mode is stored anyway.
+	 */
+	setListenMode(mode: VoiceListenMode): boolean {
+		const previous = this.getListenMode();
+		this.persistListenMode?.(mode);
+		if (!this.sessionId || this.state === 'idle' || this.state === 'error' || this.stopping) {
+			return false;
+		}
+		if (mode === 'push-to-talk' && previous !== 'push-to-talk') this.setListening(false);
+		else if (mode !== 'push-to-talk' && previous === 'push-to-talk') this.setListening(true);
+		// After the gate: opening it counts as a press, which would wake.
+		this.clearAwakeTimer();
+		this.awake = mode !== 'wake-word';
+		this.emitListenMode();
+		return true;
+	}
+
+	/**
+	 * Whether speech over a reply may cut it off. False only while a Wake word
+	 * session is asleep. The audio pipeline asks before it flushes playback, so
+	 * a voice across the room never even ducks the reply.
+	 */
+	acceptsVoiceBargeIn(): boolean {
+		return !this.waitingForWake();
+	}
+
+	/** Asleep in Wake word mode: speech is heard, and only the phrase is acted on. */
+	private waitingForWake(): boolean {
+		return !this.awake && this.providers.stt.acceptsAudio && this.getListenMode() === 'wake-word';
+	}
+
+	/**
+	 * What a recogniser heard, as the session should take it.
+	 *
+	 * Null means ignore it: a Wake word session asleep, and speech that does not
+	 * open with the phrase. Otherwise the phrase is taken off the front in every
+	 * mode, so "hey jarvis, next unread" is "next unread" whether or not the
+	 * session needed waking (a session the wake word opened hears its own
+	 * phrase at the start of the first request).
+	 *
+	 * @param final Only a final transcript wakes the session; `woke` says it did.
+	 */
+	private admitSpeech(text: string, final: boolean): { text: string; woke: boolean } | null {
+		if (!this.providers.stt.acceptsAudio) return { text, woke: false };
+		const address = findWakeAddress(text, this.getWakePhrase());
+		if (!this.waitingForWake()) return { text: address ? address.rest : text, woke: false };
+		if (!address) {
+			if (final) {
+				logger.info(
+					`Wake word mode: speech without the phrase ignored (${text.length} chars)`,
+					LOG_CONTEXT
+				);
+			}
+			return null;
+		}
+		if (!final) return { text: address.rest, woke: false };
+		this.setAwake(true, { window: true });
+		return { text: address.rest, woke: true };
+	}
+
+	/**
+	 * "Wake word mode", "open mic", "push to talk": a switch, said out loud.
+	 *
+	 * @returns true when the utterance was a switch and the turn is over.
+	 */
+	private async switchListenModeBySpeech(utterance: string, turn: number): Promise<boolean> {
+		const mode = matchListenModeCommand(utterance, this.getListenMode());
+		if (!mode) return false;
+		logger.info(`Listen mode switched by voice to '${mode}'`, LOG_CONTEXT);
+		this.setListenMode(mode);
+		await this.speakLine(
+			listenModeSwitchLine(mode, this.getWakePhrase()),
+			turn,
+			'acappella.listenMode'
+		);
+		return true;
+	}
+
+	/**
+	 * Wake (with the silence window, when asked) or put to sleep. Announced only
+	 * on a change, and only in Wake word mode, where it is something to show.
+	 */
+	private setAwake(awake: boolean, options: { window?: boolean } = {}): void {
+		this.clearAwakeTimer();
+		if (awake && options.window && this.getListenMode() === 'wake-word') this.armAwakeWindow();
+		if (this.awake === awake) return;
+		this.awake = awake;
+		if (this.getListenMode() === 'wake-word') this.emitListenMode();
+	}
+
+	private armAwakeWindow(): void {
+		this.clearAwakeTimer();
+		this.awakeTimer = setTimeout(() => this.onAwakeWindowEnd(), WAKE_LISTEN_WINDOW_MS);
+		this.awakeTimer.unref?.();
+	}
+
+	/**
+	 * The phrase was said and nothing followed it. Not while the user is still
+	 * talking, a thought is being composed, or a turn is running: the window is
+	 * for silence, and a request in progress puts the session to sleep itself.
+	 */
+	private onAwakeWindowEnd(): void {
+		this.awakeTimer = null;
+		if (!this.sessionId || this.getListenMode() !== 'wake-word' || !this.awake) return;
+		if (this.state !== 'listening' || this.partialInFlight || this.composer.composing) {
+			this.armAwakeWindow();
+			return;
+		}
+		this.setAwake(false);
+	}
+
+	private clearAwakeTimer(): void {
+		if (!this.awakeTimer) return;
+		clearTimeout(this.awakeTimer);
+		this.awakeTimer = null;
+	}
+
+	private emitListenMode(): void {
+		if (!this.sessionId) return;
+		const mode = this.getListenMode();
+		this.emit('listen-mode', {
+			mode,
+			awake: mode !== 'wake-word' || this.awake,
+			wakePhrase: this.getWakePhrase(),
+		});
 	}
 
 	private refreshListeningGate(): void {
@@ -1774,6 +2005,8 @@ export class VoiceSessionService {
 			// A clarification of a clarification is still about the ORIGINAL request.
 			utterance: context.clarification?.utterance ?? utterance,
 		};
+		// A question asked is a question the answer to needs no phrase.
+		this.setAwake(true, { window: true });
 
 		this.transition('speaking');
 		try {

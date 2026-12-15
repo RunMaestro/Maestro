@@ -93,9 +93,9 @@ interface VoiceUiActions {
 	setMinimized: (minimized: boolean) => void;
 	setMuted: (muted: boolean) => void;
 	/**
-	 * Remember hands-free or push-to-talk. Persists only: what the choice does to
-	 * a live microphone is `setVoiceListenMode` in `services/voiceListening.ts`,
-	 * which is what every surface should call.
+	 * Remember a listen mode without main. Only the fallback for when main cannot
+	 * be reached: every surface calls `setVoiceListenMode` in
+	 * `services/voiceListening.ts`, which has main store it and move the device.
 	 */
 	setListenMode: (mode: VoiceListenMode) => Promise<void>;
 	setHoldWhileBusy: (enabled: boolean) => Promise<void>;

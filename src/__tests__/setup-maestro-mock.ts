@@ -553,6 +553,7 @@ export function createMockMaestro() {
 			// True means "there was a live session to gate". A test that wants the
 			// start-a-session branch overrides it with false.
 			setListening: vi.fn().mockResolvedValue(true),
+			setListenMode: vi.fn().mockResolvedValue(true),
 			setForceSend: vi.fn().mockResolvedValue(true),
 			getSendWait: vi.fn().mockResolvedValue({
 				waitMs: 900,

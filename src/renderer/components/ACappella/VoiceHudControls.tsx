@@ -39,19 +39,48 @@
  */
 
 import { useCallback } from 'react';
-import { Hand, Mic, MicOff, ScrollText, Square, Timer, Volume2, VolumeX } from 'lucide-react';
+import {
+	Ear,
+	Hand,
+	Mic,
+	MicOff,
+	Radio,
+	ScrollText,
+	Square,
+	Timer,
+	Volume2,
+	VolumeX,
+} from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Theme } from '../../types';
 import { readableTextOn } from '../../../shared/colorContrast';
 import type { VoiceHudVisualState } from '../../../shared/acappella/hud-state';
 import {
 	formatSendWait,
+	nextVoiceListenMode,
+	VOICE_LISTEN_MODE_LABELS,
 	type VoiceListenMode,
 	type VoiceSendWait,
 } from '../../../shared/acappella/listen-mode';
 import { usePressAndHold } from '../../hooks/utils/usePressAndHold';
 import { Z_LAYERS } from '../../constants/zLayers';
 import { HoverTooltip } from '../ui/HoverTooltip';
+
+/** The mode button's face, and what each mode means, in the words of its tooltip. */
+const LISTEN_MODE_FACE: Record<VoiceListenMode, { icon: LucideIcon; hint: string }> = {
+	'hands-free': {
+		icon: Radio,
+		hint: 'Open mic: the microphone stays open and everything said is a request. A pause or a send phrase sends.',
+	},
+	'wake-word': {
+		icon: Ear,
+		hint: 'Wake word: the microphone stays open, and only speech that starts with the wake phrase is taken down.',
+	},
+	'push-to-talk': {
+		icon: Hand,
+		hint: 'Push-to-talk: hold the button while you speak, release to send.',
+	},
+};
 
 /** Wide enough for a two-clause hint, narrow enough to stay beside a 320px HUD. */
 const TOOLTIP_MAX_WIDTH = 240;
@@ -206,14 +235,10 @@ export function VoiceHudControls({
 			<IconControl
 				theme={theme}
 				testId="voice-hud-listen-mode"
-				icon={Hand}
-				label={pushToTalk ? 'Switch to hands-free listening' : 'Switch to push-to-talk'}
-				hint={
-					pushToTalk
-						? 'Push-to-talk is on: hold the button while you speak, release to send. Click for hands-free.'
-						: 'Hands-free is on: the microphone stays open and a pause or a send phrase sends. Click for push-to-talk.'
-				}
-				pressed={pushToTalk}
+				icon={LISTEN_MODE_FACE[listenMode].icon}
+				label={`Listen mode: ${VOICE_LISTEN_MODE_LABELS[listenMode]}. Switch to ${VOICE_LISTEN_MODE_LABELS[nextVoiceListenMode(listenMode)]}`}
+				hint={`${LISTEN_MODE_FACE[listenMode].hint} Click for ${VOICE_LISTEN_MODE_LABELS[nextVoiceListenMode(listenMode)]}, or say "${VOICE_LISTEN_MODE_LABELS[nextVoiceListenMode(listenMode)].toLowerCase()} mode".`}
+				pressed={listenMode !== 'hands-free'}
 				onClick={onToggleListenMode}
 			/>
 

@@ -74,6 +74,14 @@ describe('VoiceDock', () => {
 		expect(toggle.getAttribute('aria-label')).toContain('Listening');
 	});
 
+	it('says the phrase to use while a Wake word session sleeps, not "Listening"', () => {
+		useVoiceSessionStore.setState({ wakeWait: 'Hey Jarvis' });
+		render(<VoiceDock theme={mockTheme} />);
+		const toggle = screen.getByTestId('voice-dock-toggle');
+		expect(toggle.textContent).toContain('Say "Hey Jarvis"');
+		expect(toggle.getAttribute('aria-label')).not.toContain('Listening');
+	});
+
 	it('names the agent when the session is bound to one', () => {
 		seed({ scope: { kind: 'agent', sessionId: 'agent-1' } });
 		render(<VoiceDock theme={mockTheme} />);

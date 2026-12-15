@@ -628,6 +628,10 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'voice stop': ['maestro-cli voice stop'],
 	'voice listen': ['maestro-cli voice listen on', 'maestro-cli voice listen off --send'],
+	'voice listen-mode': [
+		'maestro-cli voice listen-mode wake-word',
+		'maestro-cli voice listen-mode open',
+	],
 	'voice send': ['maestro-cli voice send'],
 	'voice stop-reply': ['maestro-cli voice stop-reply'],
 	'voice scope': ['maestro-cli voice scope agent --agent <agent-id>'],

@@ -65,6 +65,7 @@ import type {
 import type { VoiceReadiness, VoiceSlotReadiness } from '../../../shared/acappella/readiness';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
 import { splitIntoSpokenSentences } from '../../../shared/acappella/sentences';
+import { WAKE_LISTEN_WINDOW_MS, type VoiceListenMode } from '../../../shared/acappella/listen-mode';
 import {
 	InvalidVoiceStateTransitionError,
 	VOICE_STATE_TRANSITIONS,
@@ -229,6 +230,9 @@ function makeHarness(
 		isScopeBusy?: () => boolean;
 		/** Roster override, for the tests that need more than one agent running. */
 		getRoster?: () => RosterAgent[];
+		getListenMode?: () => VoiceListenMode;
+		persistListenMode?: (mode: VoiceListenMode) => void;
+		getWakePhrase?: () => string;
 		getVocabulary?: () => readonly string[];
 		refineTranscript?: (
 			text: string,
@@ -277,6 +281,9 @@ function makeHarness(
 		getConversationalMode: overrides.getConversationalMode,
 		getHoldWhileBusy: overrides.getHoldWhileBusy,
 		isScopeBusy: overrides.isScopeBusy,
+		getListenMode: overrides.getListenMode,
+		persistListenMode: overrides.persistListenMode,
+		getWakePhrase: overrides.getWakePhrase,
 	});
 
 	const events: VoiceEvent[] = [];
@@ -773,6 +780,159 @@ describe('VoiceSessionService Operator', () => {
 	});
 });
 
+describe('VoiceSessionService listen modes', () => {
+	/**
+	 * A session that hears a room (so the gate applies), with an Operator so a
+	 * request ends quickly and the floor comes back, and a listen mode stored
+	 * where `setListenMode` writes it, as Settings does in the app.
+	 */
+	function modeHarness(initial: VoiceListenMode = 'hands-free') {
+		let mode = initial;
+		const persistListenMode = vi.fn((next: VoiceListenMode) => {
+			mode = next;
+		});
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+			ok: false,
+			spoken: 'Nothing unread.',
+		}));
+		const h = makeHarness({
+			operate,
+			getUtteranceComposerConfig: () => ({ settleMs: 0 }),
+			getListenMode: () => mode,
+			persistListenMode,
+			getWakePhrase: () => 'Hey Jarvis',
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		const final = (text: string) => h.stt.callbacks?.onFinal(text, 0.9);
+		const lastListenMode = () => {
+			const event = [...h.events].reverse().find((e) => e.type === 'listen-mode');
+			return event?.type === 'listen-mode' ? event : null;
+		};
+		return { h, operate, persistListenMode, final, lastListenMode };
+	}
+
+	it('announces the mode and the phrase when the session opens', async () => {
+		const { h } = modeHarness('wake-word');
+		await h.service.startSession({ scope: { kind: 'conductor' }, source: 'hotkey' });
+
+		// The first request of a session needs no phrase: starting it was the ask.
+		expect(h.events.find((e) => e.type === 'listen-mode')).toMatchObject({
+			mode: 'wake-word',
+			awake: true,
+			wakePhrase: 'Hey Jarvis',
+		});
+		expect(h.service.getSnapshot()).toMatchObject({ listenMode: 'wake-word', awake: true });
+	});
+
+	it('takes one request, then ignores speech until the phrase', async () => {
+		const { h, operate, final, lastListenMode } = modeHarness('wake-word');
+		await start(h);
+
+		final('next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		expect(lastListenMode()).toMatchObject({ mode: 'wake-word', awake: false });
+
+		// A conversation in the room: heard, not taken down.
+		final('next unread');
+		expect(h.types()).not.toContain('final-transcript');
+		await Promise.resolve();
+		expect(operate).toHaveBeenCalledTimes(1);
+
+		final('Hey Jarvis, next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+		expect(operate.mock.calls[1][0]).toEqual({ kind: 'unread', direction: 'next' });
+	});
+
+	it('wakes on the phrase alone and takes the next thing said', async () => {
+		const { h, operate, final, lastListenMode } = modeHarness('hands-free');
+		await start(h);
+		h.service.setListenMode('wake-word');
+		expect(h.service.getSnapshot().awake).toBe(false);
+
+		final('hey jarvis');
+		expect(lastListenMode()).toMatchObject({ awake: true });
+		expect(operate).not.toHaveBeenCalled();
+
+		final('next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+	});
+
+	it('goes back to sleep when nothing follows the phrase', async () => {
+		vi.useFakeTimers();
+		try {
+			const { h, final, lastListenMode } = modeHarness('hands-free');
+			await start(h);
+			h.service.setListenMode('wake-word');
+			final('hey jarvis');
+			expect(h.service.getSnapshot().awake).toBe(true);
+
+			vi.advanceTimersByTime(WAKE_LISTEN_WINDOW_MS);
+
+			expect(h.service.getSnapshot().awake).toBe(false);
+			expect(lastListenMode()).toMatchObject({ awake: false });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('never lets the room cut a reply off while asleep, and a press still wakes it', async () => {
+		const { h } = modeHarness('hands-free');
+		await start(h);
+		h.service.setListenMode('wake-word');
+
+		expect(h.service.acceptsVoiceBargeIn()).toBe(false);
+
+		h.service.setListening(true);
+		expect(h.service.acceptsVoiceBargeIn()).toBe(true);
+		expect(h.service.getSnapshot().awake).toBe(true);
+	});
+
+	it('takes the phrase off the front in open mic too', async () => {
+		const { h, operate, final } = modeHarness('hands-free');
+		await start(h);
+
+		final('Hey Jarvis, next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
+		expect(operate.mock.calls[0][0]).toEqual({ kind: 'unread', direction: 'next' });
+	});
+
+	it('switches by voice in any scope, stores it, and says so', async () => {
+		const { h, persistListenMode, final } = modeHarness('hands-free');
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+
+		final('switch to wake word mode');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+
+		expect(persistListenMode).toHaveBeenCalledWith('wake-word');
+		// Not a prompt for the agent the session is bound to.
+		expect(h.executor).not.toHaveBeenCalled();
+		expect(h.service.getSnapshot()).toMatchObject({ listenMode: 'wake-word', awake: false });
+	});
+
+	it('shuts the microphone for push-to-talk and opens it again on the way out', async () => {
+		const { h } = modeHarness('hands-free');
+		await start(h);
+
+		h.service.setListenMode('push-to-talk');
+		expect(h.service.isListenPaused()).toBe(true);
+
+		h.service.setListenMode('hands-free');
+		expect(h.service.isListenPaused()).toBe(false);
+	});
+
+	it('stores a mode picked with no session, and reports it was not applied', () => {
+		const { h, persistListenMode } = modeHarness('hands-free');
+
+		expect(h.service.setListenMode('wake-word')).toBe(false);
+		expect(persistListenMode).toHaveBeenCalledWith('wake-word');
+		expect(h.types()).not.toContain('listen-mode');
+	});
+});
+
 describe('VoiceSessionService bound to Quick Chat', () => {
 	async function startQuickChat(h: Harness): Promise<void> {
 		await h.service.startSession({ scope: { kind: 'quick-chat' }, source: 'client-button' });
@@ -863,7 +1023,7 @@ describe('VoiceSessionService lifecycle', () => {
 		expect(snapshot.state).toBe('listening');
 		expect(snapshot.sessionId).toBeTruthy();
 		expect(h.stt.started).toBe(true);
-		expect(h.types()).toEqual(['wake', 'listen-start', 'agent-roster']);
+		expect(h.types()).toEqual(['wake', 'listen-start', 'listen-mode', 'agent-roster']);
 
 		const listenStart = h.events[1];
 		expect(listenStart.type === 'listen-start' && listenStart.sttProviderId).toBe('fake-stt');

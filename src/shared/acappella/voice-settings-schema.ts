@@ -367,7 +367,8 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		kind: 'enum',
 		default: DEFAULT_VOICE_LISTEN_MODE,
 		values: () => VOICE_LISTEN_MODES,
-		description: 'Hands-free or push-to-talk.',
+		description:
+			'How the session listens: hands-free (open mic), wake-word (only speech that starts with the wake phrase), or push-to-talk.',
 	},
 	'ice.stunUrls': {
 		kind: 'string-list',

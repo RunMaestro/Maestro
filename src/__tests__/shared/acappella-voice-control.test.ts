@@ -93,6 +93,12 @@ describe('parseVoiceControlRequest', () => {
 			send: true,
 		});
 		expect(parseVoiceControlRequest({ action: 'listen', listening: 'off' })).toBeNull();
+		expect(parseVoiceControlRequest({ action: 'listen-mode', mode: 'wake-word' })).toEqual({
+			action: 'listen-mode',
+			mode: 'wake-word',
+		});
+		expect(parseVoiceControlRequest({ action: 'listen-mode', mode: 'loud' })).toBeNull();
+		expect(parseVoiceControlRequest({ action: 'listen-mode' })).toBeNull();
 		expect(parseVoiceControlRequest({ action: 'wait', waitMs: null })).toEqual({
 			action: 'wait',
 			waitMs: null,
@@ -213,6 +219,7 @@ describe('voiceControlActionNeedsVoice', () => {
 		const gated: VoiceControlAction[] = [
 			'start',
 			'listen',
+			'listen-mode',
 			'send',
 			'stop-reply',
 			'scope',

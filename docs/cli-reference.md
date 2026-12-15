@@ -5365,6 +5365,19 @@ maestro-cli voice listen on
 maestro-cli voice listen off --send
 ```
 
+## `maestro-cli voice listen-mode <mode>`
+
+Open mic (open), wake word (wake-word), or push-to-talk: the HUD mode button. Stored for the next session too; a live one follows at once
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli voice listen-mode wake-word
+maestro-cli voice listen-mode open
+```
+
 ## `maestro-cli voice send`
 
 Send what was said now, without waiting out the pause: the HUD "Send now" button

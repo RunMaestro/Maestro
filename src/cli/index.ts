@@ -364,6 +364,7 @@ const voiceInputList = lazyFn('models', 'voiceInputList');
 const voiceInputSet = lazyFn('models', 'voiceInputSet');
 const voiceLatency = lazyFn('models', 'voiceLatency');
 const voiceListen = lazyFn('models', 'voiceListen');
+const voiceListenMode = lazyFn('models', 'voiceListenMode');
 const voiceMute = lazyFn('models', 'voiceMute');
 const voiceScope = lazyFn('models', 'voiceScope');
 const voiceSelfTest = lazyFn('models', 'voiceSelfTest');
@@ -4290,6 +4291,14 @@ voice
 	.option('--send', 'With "off": send what was said, as releasing push-to-talk does')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(voiceListen);
+
+voice
+	.command('listen-mode <mode>')
+	.description(
+		'Open mic (open), wake word (wake-word), or push-to-talk: the HUD mode button. Stored for the next session too; a live one follows at once'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(voiceListenMode);
 
 voice
 	.command('send')

@@ -19,6 +19,8 @@ import {
 import {
 	clampSendWaitOverrideMs,
 	resolveSendWait,
+	VOICE_LISTEN_MODES,
+	type VoiceListenMode,
 	type VoiceSendWait,
 } from '../../../../shared/acappella/listen-mode';
 import { DEFAULT_SEND_PHRASES } from '../../../../shared/acappella/voice-controls';
@@ -50,6 +52,7 @@ import {
 } from './shared';
 import { captureEnableFence, sharedState } from './state';
 import { stopWakeTest } from './wake';
+import { applyVoiceListenMode, readVoiceListenMode, readVoiceWakePhrase } from './listen-mode';
 
 /**
  * The send wait the HUD picked, or null to use the stored default.
@@ -67,7 +70,9 @@ export function cancelPendingVoiceStart(): void {
 	pendingVoiceStart = null;
 }
 
-function idleVoiceSessionSnapshot(): VoiceSessionSnapshot {
+function idleVoiceSessionSnapshot(
+	settingsStore: ACappellaHandlerDependencies['settingsStore']
+): VoiceSessionSnapshot {
 	return (
 		getVoiceSessionService()?.getSnapshot() ?? {
 			sessionId: null,
@@ -77,6 +82,9 @@ function idleVoiceSessionSnapshot(): VoiceSessionSnapshot {
 			windowId: null,
 			seq: 0,
 			listenPaused: false,
+			listenMode: readVoiceListenMode(settingsStore),
+			awake: true,
+			wakePhrase: readVoiceWakePhrase(settingsStore),
 			startedAt: null,
 			providerIds: { stt: '', tts: '', brain: '' },
 			lastDecision: null,
@@ -253,7 +261,7 @@ export function createSessionHandlers(deps: ACappellaHandlerDependencies) {
 		pendingVoiceStart = attempt;
 		const stillRequested = (): boolean => pendingVoiceStart === attempt && stillEnabled();
 		const cancelledResult = (): VoiceStartSessionResult => ({
-			snapshot: idleVoiceSessionSnapshot(),
+			snapshot: idleVoiceSessionSnapshot(deps.settingsStore),
 			substitutions: [],
 		});
 		// The microphone is asked for HERE and nowhere earlier. Not at app
@@ -403,6 +411,16 @@ export function createSessionHandlers(deps: ACappellaHandlerDependencies) {
 		return service.setListening(listening, { hold: hold === true, send: send === true });
 	};
 
+	// Open mic, Wake word, or Push-to-talk: the HUD's mode button and the
+	// Settings picker. Applied to a live session (which stores it and makes the
+	// microphone agree) or just stored; the answer is whether a session took it.
+	const setListenMode = (rawMode: unknown): boolean => {
+		if (!(VOICE_LISTEN_MODES as readonly unknown[]).includes(rawMode)) {
+			throw new Error('InvalidListenMode');
+		}
+		return applyVoiceListenMode(deps.settingsStore, rawMode as VoiceListenMode);
+	};
+
 	// The HUD's quick wait picker. Null (or anything malformed) returns to the
 	// stored default. Applies from the next fragment: the composer reads it live.
 	const setSendWait = (waitMs: unknown): VoiceSendWait => {
@@ -433,6 +451,7 @@ export function createSessionHandlers(deps: ACappellaHandlerDependencies) {
 		setScope,
 		sendNow,
 		setListening,
+		setListenMode,
 		setSendWait,
 		floorSession,
 		wrappedStart,

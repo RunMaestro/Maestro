@@ -61,7 +61,7 @@ import {
 	type VoiceHudPosition,
 } from '../../../shared/acappella/ui-prefs';
 import { DEFAULT_TTS_VOLUME } from '../../../shared/acappella/voice-controls';
-import { VOICE_LISTEN_MODE_LABELS } from '../../../shared/acappella/listen-mode';
+import { VOICE_LISTEN_MODE_LABELS, wakeWaitLabel } from '../../../shared/acappella/listen-mode';
 import type { MicIssue } from '../../../shared/acappella/protocol';
 import { micSettingsLabel, micSettingsUrl } from '../../../shared/acappella/mic-settings';
 import { getPlatform } from '../../utils/platformUtils';
@@ -194,6 +194,7 @@ export function VoiceHud({
 	const lostEvents = useVoiceSessionStore((s) => s.lostEvents);
 	const dismissed = useVoiceSessionStore((s) => s.dismissed);
 	const listenPaused = useVoiceSessionStore((s) => s.listenPaused);
+	const wakeWait = useVoiceSessionStore((s) => s.wakeWait);
 	const surfaced = useVoiceSessionStore((s) => s.surfaced);
 	/**
 	 * The paired device holding the floor, or null for this machine's own
@@ -731,9 +732,13 @@ export function VoiceHud({
 	// put the identical sentence on screen twice, one of them in red.
 	const showError = error && !(micIssue && error.code === 'audio-capture-failed');
 
-	const stateLabel = remoteDevice
-		? `${VOICE_HUD_STATE_LABELS[visualState]} on ${remoteDevice}`
-		: VOICE_HUD_STATE_LABELS[visualState];
+	// Asleep in Wake word mode the microphone is open and nothing said is taken
+	// down until the phrase: "Say hey jarvis", never "Listening".
+	const baseStateLabel =
+		wakeWait && visualState === 'listening'
+			? wakeWaitLabel(wakeWait)
+			: VOICE_HUD_STATE_LABELS[visualState];
+	const stateLabel = remoteDevice ? `${baseStateLabel} on ${remoteDevice}` : baseStateLabel;
 	const placement = position ?? { top: 0, left: 0 };
 
 	/*
@@ -1010,7 +1015,7 @@ export function VoiceHud({
 				{/* The send panel (wait slider and send phrase), opened from the chip in
 				    the row below it. Hands-free only: in push-to-talk the release is
 				    the send. */}
-				{waitPickerOpen && sendWait && listenMode === 'hands-free' && (
+				{waitPickerOpen && sendWait && listenMode !== 'push-to-talk' && (
 					<VoiceWaitPicker
 						theme={theme}
 						sendWait={sendWait}
