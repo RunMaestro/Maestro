@@ -32,7 +32,7 @@ import { killPty } from '../shared/ptyKill';
 import { showsApiUsageBilling } from './billing-mode';
 import { BUILT_IN_HARNESS_RULES } from '../shared/harness-rules/builtInRules';
 import { looseHeadingRegex, type HarnessDialogRule } from '../shared/harness-rules/rules';
-import { readDialogSelection, readDialogShape } from './dialog-shape';
+import { readDialogSelection, readDialogShape, readDialogTargetDirection } from './dialog-shape';
 import { replayTerminalScreen } from './screen-replay';
 import {
 	describeBlockingDialog,
@@ -448,6 +448,9 @@ const BYPASS_PROMPT_REGEX = /Bypass\s*Permissions\s*mode|Yes,?\s*I\s*accept/i;
 // Down-arrow escape sequence: moves the menu selection from the default
 // `1. No, exit` to `2. Yes, I accept` before we confirm with Enter.
 const ARROW_DOWN = '\x1b[B';
+// Up-arrow escape sequence: a held dialog whose target is drawn above the
+// selector (see readDialogTargetDirection).
+const ARROW_UP = '\x1b[A';
 
 // Periodic blind-Enter taps that accept the highlighted default of any
 // startup-blocking modal Claude renders. Text-agnostic: works for the
@@ -867,8 +870,15 @@ export class TuiDriver extends EventEmitter {
 			if (selection.confirmTimer) clearTimeout(selection.confirmTimer);
 			selection.confirmTimer = null;
 			if (selection.downs >= TRUST_MAX_DOWNS) return;
+			const held = this.heldDialogRule(selection.dialog);
+			const key =
+				held &&
+				readDialogTargetDirection(replayTerminalScreen(this.startupCapture), held.rule.shape) ===
+					'up'
+					? ARROW_UP
+					: ARROW_DOWN;
 			try {
-				this.ptyProcess?.write(ARROW_DOWN);
+				this.ptyProcess?.write(key);
 			} catch {
 				return; // PTY tearing down; exit / ready-timeout will surface it.
 			}

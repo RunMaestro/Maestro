@@ -10,7 +10,11 @@ import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 
-import { readDialogSelection, readDialogShape } from '../../maestro-p/dialog-shape';
+import {
+	readDialogSelection,
+	readDialogShape,
+	readDialogTargetDirection,
+} from '../../maestro-p/dialog-shape';
 import type { HarnessRuleWire } from '../../shared/harness-rules/contract';
 import {
 	looseHeadingRegex,
@@ -41,8 +45,8 @@ describe('rules.source.json', () => {
 });
 
 describe('account-switch-copy-confirm', () => {
-	// Claude 2.1.341, resumed under a second account after the account-switch
-	// dialog was answered with "Copy to ... and continue".
+	// Claude 2.1.341 and 2.1.347, resumed under a second account after the
+	// account-switch dialog was answered with "Copy to ... and continue".
 	const dialog = (selected: 'Continue' | 'Go Back') => [
 		'  Copy this session to me@example.com?',
 		'',
@@ -70,6 +74,14 @@ describe('account-switch-copy-confirm', () => {
 		const screen = ['❯ An earlier prompt.', '', '⏺ ok', '', ...dialog('Go Back')].join('\n');
 		expect(readDialogShape(screen, rule.shape).kind).toBe('shown');
 		expect(readDialogSelection(screen, rule.shape)).toBe('other');
+	});
+
+	it('moves the selector UP to Continue, drawn above Go Back (2.1.347 does not wrap a Down)', () => {
+		expect(readDialogTargetDirection(dialog('Go Back').join('\n'), rule.shape)).toBe('up');
+		const below = dialog('Go Back');
+		[below[4], below[5]] = ['  ❯ Go Back', '    Continue'];
+		expect(readDialogSelection(below.join('\n'), rule.shape)).toBe('other');
+		expect(readDialogTargetDirection(below.join('\n'), rule.shape)).toBe('down');
 	});
 
 	it('confirms only once the selector sits on Continue', () => {
