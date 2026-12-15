@@ -26,6 +26,7 @@ import {
 import { renameHostedTab } from './hostedTurns';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName } from '../utils/tabHelpers';
+import { codifyTurnSettings } from '../utils/providerTabSessions';
 import {
 	deriveConversationTitle,
 	isConversationSession,
@@ -223,6 +224,11 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 			sessionCustomEnvVars: session.customEnvVars,
 			// And the agent's own binary, so naming runs the program the chat runs.
 			sessionCustomPath: session.customPath,
+			// And the model the chat runs on (tab, then agent), which the main
+			// process uses when the provider has no cheap model of its own.
+			sessionCustomModel: codifyTurnSettings(tab, session).turnModel,
+			// And its own arguments, which go with that model.
+			sessionCustomArgs: session.customArgs,
 			// Honor the agent's Claude token source for the naming spawn. Shared
 			// extractor guarantees the SAME complete triple the chat spawn forwards -
 			// no partial/drifting forward possible.
