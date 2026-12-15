@@ -5174,6 +5174,14 @@ Show lifetime usage (About's Global Statistics): cost, tokens and sessions per p
 | -------- | --------------------------------------------- | ------- |
 | `--json` | Output the full lifetime usage object as JSON | -       |
 
+## `maestro-cli leaderboard-standing`
+
+Show your leaderboard standing (About's standing strip): your rank, and the conductors directly ahead and behind with the time between you
+
+| Option   | Description                        | Default |
+| -------- | ---------------------------------- | ------- |
+| `--json` | Output the standing object as JSON | -       |
+
 ## `maestro-cli stats-project-tokens`
 
 Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)

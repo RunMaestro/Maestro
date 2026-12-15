@@ -202,6 +202,8 @@ describe('system IPC handlers', () => {
 				'tunnel:start',
 				'tunnel:stop',
 				'tunnel:getStatus',
+				// App handlers
+				'app:getDiagnostics',
 				// DevTools handlers
 				'devtools:open',
 				'devtools:close',

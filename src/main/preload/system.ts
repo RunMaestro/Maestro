@@ -8,6 +8,7 @@ import { ipcRenderer } from 'electron';
 import { subscribeIpc } from './ipc-helpers';
 import type { ParsedDeepLink, ShellInfo, UpdateStatus } from '../../shared/types';
 import type { RollbackTargetsResult } from '../../shared/updateRollback';
+import type { AppDiagnostics } from '../../shared/appDiagnostics';
 export type { ShellInfo, UpdateStatus } from '../../shared/types';
 
 /**
@@ -189,6 +190,8 @@ export function createUpdatesApi() {
  */
 export function createAppApi() {
 	return {
+		/** Version, build commit, OS and architecture, for a bug report. */
+		getDiagnostics: (): Promise<AppDiagnostics> => ipcRenderer.invoke('app:getDiagnostics'),
 		onQuitConfirmationRequest: (callback: () => void) =>
 			subscribeIpc('app:requestQuitConfirmation', () => callback()),
 		confirmQuit: () => {

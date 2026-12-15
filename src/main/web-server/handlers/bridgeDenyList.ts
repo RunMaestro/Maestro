@@ -12,6 +12,8 @@ const METHODS: Record<string, string> = {
 	agents:
 		'translateProvider consumeCodexResetCredit detect discoverSlashCommands get getAllCapabilities getAllCustomArgs getAllCustomEnvVars getAllCustomPaths getAllSnapshots getCapabilities getClaudeUsageAccountKeys getClaudeUsageSnapshots getCodexResetCredits getCodexUsageAccountKeys getCodexUsageSnapshots getConfig getConfigOptions getConfigValue getCustomArgs getCustomEnvVars getCustomPath getKnownAuthDirs getKnownEnvVarKeys getLimitResetAt getMaestroPDetectedPath getModels getRemoteMaestroPAvailable getSnapshot refresh reprobe setConfig setConfigValue setCustomArgs setCustomPath',
 	aiCommand: 'suggest',
+	// Read-only: what a bug report says about the host (version, commit, OS).
+	app: 'getDiagnostics',
 	attachments: 'delete getPath list load save',
 	autorun:
 		'createBackup createWorkingCopy deleteBackups deleteFolder deleteImage hasDocuments listDocs listImages readDoc replaceImage restoreBackup saveImage unwatchFolder unwatchStatus watchFolder watchStatus writeDoc',
@@ -67,7 +69,7 @@ const METHODS: Record<string, string> = {
 	images: 'resolve',
 	// The browser records what its user opens and browses, and reads it back for the prompt.
 	journey: 'append path read',
-	leaderboard: 'get getInstallationId getLongestRuns',
+	leaderboard: 'get getInstallationId getLongestRuns getStanding',
 	logger: 'getLogLevel log',
 	// Read-only: a browser-spawned agent needs it to build the same system prompt.
 	maestroRun: 'readyPath',
