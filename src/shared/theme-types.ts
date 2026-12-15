@@ -26,6 +26,7 @@ export type ThemeId =
 	| 'gruvbox-dark'
 	| 'olive-nights'
 	| 'indigo-blue'
+	| 'maesbro'
 	| 'catppuccin-latte'
 	| 'ayu-light'
 	| 'pedurple'
@@ -176,6 +177,7 @@ export function isValidThemeId(id: string): id is ThemeId {
 		'gruvbox-dark',
 		'olive-nights',
 		'indigo-blue',
+		'maesbro',
 		'catppuccin-latte',
 		'ayu-light',
 		'pedurple',

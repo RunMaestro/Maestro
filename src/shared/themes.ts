@@ -389,6 +389,27 @@ const winampAnsi: AnsiPalette = {
 	selection: 'rgba(255, 137, 36, 0.3)',
 };
 
+/** Maesbro (dark) - warm espresso ANSI palette */
+const maesbroAnsi: AnsiPalette = {
+	ansiBlack: '#573b30',
+	ansiRed: '#f0705f',
+	ansiGreen: '#8bcb7a',
+	ansiYellow: '#f2c25a',
+	ansiBlue: '#7fb0e0',
+	ansiMagenta: '#d49bd0',
+	ansiCyan: '#6cc7c0',
+	ansiWhite: '#f3e6da',
+	ansiBrightBlack: '#bca394',
+	ansiBrightRed: '#f79486',
+	ansiBrightGreen: '#a8db98',
+	ansiBrightYellow: '#f7d47f',
+	ansiBrightBlue: '#9fc6ee',
+	ansiBrightMagenta: '#e3b4df',
+	ansiBrightCyan: '#8fd9d2',
+	ansiBrightWhite: '#fff6ec',
+	selection: 'rgba(238, 139, 94, 0.28)',
+};
+
 export const THEMES: Record<ThemeId, Theme> = {
 	// Dark themes
 	dracula: {
@@ -584,6 +605,28 @@ export const THEMES: Record<ThemeId, Theme> = {
 			success: '#a5b0ca',
 			warning: '#d0a795',
 			error: '#ff5555',
+		},
+	},
+	maesbro: {
+		id: 'maesbro',
+		name: 'Maesbro',
+		mode: 'dark',
+		colors: {
+			bgMain: '#33221c',
+			bgTitleBar: '#2a1b16',
+			bgSidebar: '#2a1b16',
+			bgActivity: '#402b23',
+			border: '#573b30',
+			textMain: '#f3e6da',
+			textDim: '#bca394',
+			accent: '#ee8b5e',
+			accentDim: 'rgba(238, 139, 94, 0.18)',
+			accentText: '#ee8b5e',
+			accentForeground: '#33221c',
+			success: '#8fcc7a',
+			warning: '#f5be55',
+			error: '#f46a6a',
+			...maesbroAnsi,
 		},
 	},
 	// Light themes
