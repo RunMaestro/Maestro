@@ -22,7 +22,8 @@
  * legitimately shows an empty timeline. Disk persistence is a follow-up.
  */
 
-import type { UsageStats } from './types';
+import { REGEX_BATCH_SESSION, REGEX_SYNOPSIS_SESSION } from '../constants';
+import { GROUP_CHAT_PREFIX, type UsageStats } from './types';
 
 /**
  * Max captures retained per raw session id. Mirrors `MAX_POINTS_PER_SESSION`
@@ -37,7 +38,7 @@ export interface UsageCapture {
 	seq: number;
 	/** When main received the event. */
 	timestamp: number;
-	/** The RAW session id (may be `{base}-ai-{tab}`, `{base}-synopsis-{ts}`, ...). */
+	/** The RAW session id (`{base}`, `{base}-ai`, or `{base}-ai-{tab}`). */
 	sessionId: string;
 	/** The unmodified usage payload that went out on `process:usage`. */
 	usageStats: UsageStats;
@@ -67,14 +68,33 @@ const logsByRawSessionId = new Map<string, SessionCaptureLog>();
 let nextSeq = 1;
 
 /**
+ * True for raw ids whose usage can never become a timeline point. The renderer
+ * replay (`buildContextTimelinePoint`) records interactive runs only and drops
+ * Auto Run batch and synopsis events, and a group-chat process belongs to no
+ * agent. Each of these mints a NEW raw id per run (`{base}-batch-{ts}` is one
+ * per Auto Run task), so keeping them added a map entry per task for the life of
+ * the app, and in a long looping Auto Run their captures filled the merged
+ * window in {@link getUsageCaptures} and pushed out every interactive turn.
+ */
+function isNeverOnTimeline(sessionId: string): boolean {
+	return (
+		sessionId.startsWith(GROUP_CHAT_PREFIX) ||
+		REGEX_BATCH_SESSION.test(sessionId) ||
+		REGEX_SYNOPSIS_SESSION.test(sessionId)
+	);
+}
+
+/**
  * Record one raw usage event.
  *
  * @returns the monotonic `seq` assigned to it, so the caller can stamp the same
  * number onto the outgoing live event and give the renderer an exact dedup key.
+ * Every event gets a seq, including the ones {@link isNeverOnTimeline} keeps out
+ * of the log.
  */
 export function appendUsageCapture(sessionId: string, usageStats: UsageStats): number {
 	const seq = nextSeq++;
-	if (!sessionId) return seq;
+	if (!sessionId || isNeverOnTimeline(sessionId)) return seq;
 
 	let log = logsByRawSessionId.get(sessionId);
 	if (!log) {
