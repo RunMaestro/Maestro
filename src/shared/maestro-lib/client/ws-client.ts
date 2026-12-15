@@ -433,6 +433,9 @@ class WsMaestroClient implements MaestroClient {
 	private readonly mirror: ClientMirror;
 	private readonly bus = createEventBus(LOG_CONTEXT);
 	private readonly turnStates = new Map<string, TurnState>();
+	/** Counts turn ends on this client; `turnEndSeqByKey` holds the count at each tab's last end. */
+	private turnEndSeq = 0;
+	private readonly turnEndSeqByKey = new Map<string, number>();
 	/** Group chats this client has read or heard about: each gets a `gap` when a connection could not resume. */
 	private readonly knownGroupChats = new Set<string>();
 
@@ -1510,6 +1513,7 @@ class WsMaestroClient implements MaestroClient {
 			sessionId: `${agentId}-ai-${tabId}`,
 		});
 		this.turnStates.delete(this.turnKey(agentId, tabId));
+		this.turnEndSeqByKey.set(this.turnKey(agentId, tabId), ++this.turnEndSeq);
 		this.emitTurn(agentId, tabId, {
 			kind: 'outcome',
 			at,
@@ -2256,6 +2260,7 @@ class WsMaestroClient implements MaestroClient {
 		const entryId = readTurnEntryId(input.entryId);
 		if (entryId) message.entryId = entryId;
 
+		const turnEndSeqAtSend = this.turnEndSeq;
 		const sent = await this.send('turns.send', message, 'enqueue_command_result');
 		if (!sent.ok)
 			return {
@@ -2313,7 +2318,11 @@ class WsMaestroClient implements MaestroClient {
 		if (reply.retrying === true) return ok({ status: 'retrying' });
 		// The message it named already ran on the host (`TurnSendReceipt` `answered`): nothing began.
 		if (reply.answered === true) return ok({ status: 'answered' });
-		this.beginTurn(agentId, asString(reply.tabId) ?? tabId);
+		// A short turn can exit before its admission reply lands. Starting it again here would
+		// leave the tab busy with no exit to come, and `withRunningTurns()` keeps re-marking it.
+		const startedTabId = asString(reply.tabId) ?? tabId;
+		const lastEnd = this.turnEndSeqByKey.get(this.turnKey(agentId, startedTabId)) ?? 0;
+		if (lastEnd <= turnEndSeqAtSend) this.beginTurn(agentId, startedTabId);
 		return ok({ status: 'started' });
 	}
 
