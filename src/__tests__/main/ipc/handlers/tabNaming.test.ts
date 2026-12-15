@@ -1584,11 +1584,33 @@ describe('Tab Naming IPC Handlers', () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
 			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
 
-			// Sent as the session model too, so no later model flag can replace it.
+			// Sent once, as the session model, so no later model flag can replace it.
 			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
 				'gpt-4o-mini'
 			);
-			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
+			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBeUndefined();
+		});
+
+		// Codex refuses `-m` given twice ("cannot be used multiple times"), so the
+		// command line the real builders make from these inputs has one model flag.
+		it('puts one model flag on the command line for a chosen utility model', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+			await nameWith({ agentType: 'claude-code' });
+
+			const actual = await vi.importActual<
+				typeof import('../../../../shared/maestro-lib/launch/agent-args')
+			>('../../../../shared/maestro-lib/launch/agent-args');
+			const codex = getAgentDefinition('codex')!;
+			const built = actual.buildAgentArgs(codex, (buildAgentArgs as Mock).mock.calls[0][1]);
+			const argv = actual.applyAgentConfigOverrides(
+				codex,
+				built,
+				(applyAgentConfigOverrides as Mock).mock.calls[0][2]
+			).args;
+
+			expect(argv.filter((arg) => arg === '-m')).toHaveLength(1);
+			expect(argv[argv.indexOf('-m') + 1]).toBe('gpt-4o-mini');
 		});
 	});
 
@@ -1637,7 +1659,7 @@ describe('Tab Naming IPC Handlers', () => {
 
 				const { model } = await nameWith({ agentType, sessionCustomModel: 'gpt-5.5-mini' });
 				expect(model).toBe('sonnet');
-				expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('sonnet');
+				expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBeUndefined();
 			}
 		);
 	});

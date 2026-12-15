@@ -209,8 +209,9 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						projectRoot,
 						agentType: effectiveAgentType,
 						prompt,
-						// Only apply the model override when a utility agent is actually in use.
-						modelId: utilityAgentId ? (utilityModelId ?? undefined) : undefined,
+						// No `modelId`: a chosen utility model goes in once, as
+						// `sessionCustomModel` below. Both paths append a model flag, and
+						// Codex refuses `-m` given twice.
 						// Pass SSH and custom config for remote execution support.
 						// The store lets groomContext resolve `remoteId` and actually
 						// wrap the spawn with ssh - without it grooming would run the
@@ -228,8 +229,8 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						// cheap turn's tier model when the provider has one, otherwise the
 						// model the agent's chat turns use. The tier is the utility agent's
 						// own, so it applies to a utility agent too; the chat model does
-						// not (see `chatModel`). Sent here as well as through `modelId`,
-						// because a later model flag from the overrides would replace it.
+						// not (see `chatModel`). This is the one model flag the turn gets,
+						// so the agent's configured model cannot follow and replace it.
 						sessionCustomModel:
 							(utilityAgentId && utilityModelId) || (cheapTurn?.model ?? chatModel),
 						sessionCustomEffort: cheapTurn?.effort,

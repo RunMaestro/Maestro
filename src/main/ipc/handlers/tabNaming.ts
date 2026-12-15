@@ -296,8 +296,9 @@ export async function generateTabName(
 			prompt: fullPrompt,
 			cwd: effectiveCwd,
 			readOnlyMode,
-			// Only apply the model override when a utility agent is actually in use.
-			modelId: utilityAgentId ? (utilityModelId ?? undefined) : undefined,
+			// No `modelId`: a chosen utility model goes in once, as
+			// `sessionCustomModel` below. Both paths append a model flag, and Codex
+			// refuses `-m` given twice.
 		});
 
 		// Apply config overrides from store.
@@ -327,8 +328,8 @@ export async function generateTabName(
 			agentConfigValues,
 			readOnlyMode,
 			// A utility model the user chose always decides, for every provider: a
-			// cheap tier never replaces it, and it is sent here as well as through
-			// `modelId` because a later model flag from the overrides would win.
+			// cheap tier never replaces it, and this is the one model flag the turn
+			// gets, so the agent's configured model cannot follow and replace it.
 			sessionCustomModel: utilityModelId || (cheapNaming.model ?? chatModel),
 			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
 				? { sessionCustomArgs: config.sessionCustomArgs }

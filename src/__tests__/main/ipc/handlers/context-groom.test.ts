@@ -161,8 +161,8 @@ describe('context:groomContext', () => {
 				'groom',
 				{ customModel: 'gpt-6-luna' }
 			);
-			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
-			// Sent as the session model too, so no later model flag can replace it.
+			// Sent once, as the session model: `modelId` would add a second model flag.
+			expect(groomContext.mock.calls[0][0].modelId).toBeUndefined();
 			expect(modelOf()).toBe('gpt-5.5-mini');
 		});
 	});
@@ -207,9 +207,9 @@ describe('context:groomContext', () => {
 				);
 				expect(optionsOf()).toMatchObject({
 					agentType: 'claude-code',
-					modelId: 'sonnet',
 					sessionCustomModel: 'sonnet',
 				});
+				expect(optionsOf().modelId).toBeUndefined();
 			}
 		);
 	});
