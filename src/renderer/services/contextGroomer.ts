@@ -15,7 +15,8 @@
 import type { ToolType } from '../../shared/types';
 import { getAgentDisplayName as getDisplayName } from '../../shared/agentMetadata';
 import type { ContextSource, MergeRequest, GroomingProgress } from '../types/contextMerge';
-import type { LogEntry, Session } from '../types';
+import type { AITab, LogEntry, Session } from '../types';
+import { codifyTurnSettings } from '../utils/providerTabSessions';
 import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
@@ -302,17 +303,35 @@ export interface GroomingConfig {
  * the process-global account and locally, even for an agent on a remote.
  */
 export function groomingIdentityOf(
-	session: Pick<Session, 'sessionSshRemoteConfig' | 'customPath' | 'customArgs' | 'customEnvVars'> &
-		ClaudeTokenSourceFields
+	session: Pick<
+		Session,
+		| 'sessionSshRemoteConfig'
+		| 'customPath'
+		| 'customArgs'
+		| 'customEnvVars'
+		| 'customModel'
+		| 'customEffort'
+		| 'toolType'
+	> &
+		ClaudeTokenSourceFields,
+	tab?: Pick<AITab, 'customModel' | 'customEffort'>
 ): Pick<
 	MergeRequest,
-	'sshRemoteConfig' | 'customPath' | 'customArgs' | 'customEnvVars' | 'claudeTokenSource'
+	| 'sshRemoteConfig'
+	| 'customPath'
+	| 'customArgs'
+	| 'customEnvVars'
+	| 'customModel'
+	| 'claudeTokenSource'
 > {
 	return {
 		sshRemoteConfig: session.sessionSshRemoteConfig,
 		customPath: session.customPath,
 		customArgs: session.customArgs,
 		customEnvVars: session.customEnvVars,
+		// The model the tab's chat turns run on (the agent's without a tab), so grooming runs
+		// on it rather than on a CLI default the account may refuse.
+		customModel: codifyTurnSettings(tab, session).turnModel,
 		claudeTokenSource: getClaudeTokenSourceFields(session),
 	};
 }
@@ -334,6 +353,7 @@ function groomingTurnOptions(
 		customPath: request.customPath,
 		customArgs: request.customArgs,
 		customEnvVars: request.customEnvVars,
+		customModel: request.customModel,
 		claudeTokenSource: request.claudeTokenSource,
 	};
 }

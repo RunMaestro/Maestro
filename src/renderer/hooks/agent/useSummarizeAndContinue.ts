@@ -27,6 +27,7 @@ import { notifyToast } from '../../stores/notificationStore';
 import type { SummarizeState, TabSummarizeState } from '../../stores/operationStore';
 import { logger } from '../../utils/logger';
 import { getClaudeTokenSourceFields } from '../../../shared/claudeTokenMode';
+import { codifyTurnSettings } from '../../utils/providerTabSessions';
 import type { TabContextOpResult } from '../../../shared/tabContextOps';
 import { hostedTargetOf, startHostedConversation } from '../../services/hostedTurns';
 
@@ -233,6 +234,8 @@ export function useSummarizeAndContinue(): UseSummarizeAndContinueResult {
 						customPath: session.customPath,
 						customArgs: session.customArgs,
 						customEnvVars: session.customEnvVars,
+						// The model this tab's chat turns run on, for a provider with no cheap model.
+						customModel: codifyTurnSettings(sourceTab, session).turnModel,
 						claudeTokenSource: getClaudeTokenSourceFields(session),
 					},
 					sourceTab.logs,

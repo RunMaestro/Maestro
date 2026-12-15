@@ -170,6 +170,8 @@ describe('ContextGroomingService', () => {
 	// grooming agent's own account and host, and a refusal is a failed result.
 	describe('Grok merge grooming invariants', () => {
 		const grokAgent = {
+			toolType: 'grok' as const,
+			customModel: 'grok-agent-model',
 			customEnvVars: { GROK_HOME: '/accounts/source-home' },
 			customPath: '/bin/grok-source',
 			customArgs: '--source-arg',
@@ -198,6 +200,20 @@ describe('ContextGroomingService', () => {
 					sshRemoteConfig: grokAgent.sessionSshRemoteConfig,
 				})
 			);
+		});
+
+		it.each([
+			['the tab has one', { customModel: 'grok-tab-model' }, 'grok-tab-model'],
+			['the tab has none', {}, 'grok-agent-model'],
+			['there is no tab', undefined, 'grok-agent-model'],
+		])('groomingIdentityOf takes the model the tab chats on when %s', (_label, tab, expected) => {
+			expect(groomingIdentityOf(grokAgent, tab).customModel).toBe(expected);
+		});
+
+		it('grooms on the model the source agent chats on', async () => {
+			await service.groomContexts(grokRequest(), () => {});
+
+			expect(mockGroomContext.mock.calls[0][3].customModel).toBe('grok-agent-model');
 		});
 
 		it('passes readOnly, the selected account env and SSH config, and no disableTools', async () => {
