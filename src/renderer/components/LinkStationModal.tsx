@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-	AlertTriangle,
-	Loader2,
-	Network,
-	RefreshCw,
-	ShieldCheck,
-	Trash2,
-	Wifi,
-} from 'lucide-react';
+import { AlertTriangle, Network, RefreshCw, ShieldCheck, Trash2, Wifi } from 'lucide-react';
 import type {
 	Candidate,
 	DiscoveryPairingState,
@@ -30,6 +22,7 @@ import {
 	useFederationStationStore,
 } from '../services/federationStations';
 import { Modal, ModalFooter } from './ui/Modal';
+import { Spinner } from './ui/Spinner';
 import { ThemedSelect } from './shared/ThemedSelect';
 
 export interface PairedStationConfig {
@@ -572,7 +565,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 							className="flex items-center gap-2 text-sm"
 							style={{ color: theme.colors.textDim }}
 						>
-							<Loader2 className="w-4 h-4 animate-spin" />
+							<Spinner size={16} decorative />
 							<span>Connecting to host...</span>
 						</div>
 					)}
@@ -582,10 +575,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 							className="flex items-center gap-2 text-sm"
 							style={{ color: theme.colors.textMain }}
 						>
-							<Loader2
-								className="w-4 h-4 animate-spin shrink-0"
-								style={{ color: theme.colors.accent }}
-							/>
+							<Spinner size={16} color={theme.colors.accent} decorative />
 							<span>Approve on the other computer to show its 6-digit code</span>
 						</div>
 					)}
@@ -638,10 +628,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 							className="flex items-center gap-2 text-sm"
 							style={{ color: theme.colors.textMain }}
 						>
-							<Loader2
-								className="w-4 h-4 animate-spin shrink-0"
-								style={{ color: theme.colors.accent }}
-							/>
+							<Spinner size={16} color={theme.colors.accent} decorative />
 							<span>Confirm access on the other computer</span>
 						</div>
 					)}
@@ -705,7 +692,11 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 									color: theme.colors.textMain,
 								}}
 							>
-								<RefreshCw className={`w-3 h-3 ${refreshingDiscovery ? 'animate-spin' : ''}`} />
+								{refreshingDiscovery ? (
+									<Spinner icon={RefreshCw} size={12} decorative />
+								) : (
+									<RefreshCw className="w-3 h-3" />
+								)}
 								<span>Refresh</span>
 							</button>
 						</div>

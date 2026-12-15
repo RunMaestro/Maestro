@@ -477,6 +477,10 @@ export class PeerMirrorService {
 
 	/** Every peer with its agents, live turns, and monotonic watermarks, for a window that just loaded. */
 	snapshot(): PeerMirrorSnapshot {
+		// Flush buffered turn pushes before capturing the watermark so snapshot().revision
+		// covers every chunk already folded into entry.state and no delayed flush can
+		// re-emit that chunk later with a newer revision.
+		this.flushTurns();
 		return {
 			peers: [...this.entries.values()].map((entry) => entry.state),
 			revision: this.revision,

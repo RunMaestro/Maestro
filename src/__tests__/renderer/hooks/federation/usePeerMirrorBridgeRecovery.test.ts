@@ -377,6 +377,45 @@ describe('usePeerMirrorBridge authoritative reconnect recovery', () => {
 		await expect(work[0]).rejects.toThrow('bridge lost during recovery');
 		unmount();
 	});
+
+	it('stops handling WEB_BRIDGE_RECONCILE_EVENT after unmount', async () => {
+		const snapshot = vi.fn().mockResolvedValue({
+			peers: [peerWith('box', [agent('a1')])],
+			revision: 1,
+			generation: 1,
+		});
+
+		maestro.federation = {
+			status: vi.fn(),
+			peers: vi.fn(),
+			snapshot,
+			transcript: vi.fn(),
+			reconnect: vi.fn(),
+			onEvent: vi.fn(() => () => {}),
+			onReset: vi.fn(() => () => {}),
+		};
+
+		const { unmount } = renderHook(() => usePeerMirrorBridge());
+		await flush();
+		expect(snapshot).toHaveBeenCalledTimes(1);
+
+		unmount();
+
+		const work: Promise<void>[] = [];
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent<WebBridgeReconcileDetail>(WEB_BRIDGE_RECONCILE_EVENT, {
+					detail: {
+						authoritative: true,
+						waitUntil: (promise) => work.push(promise),
+					},
+				})
+			);
+		});
+
+		expect(work).toHaveLength(0);
+		expect(snapshot).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe('startHostedAgentSync readOnlyProjection mode', () => {

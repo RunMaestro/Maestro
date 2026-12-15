@@ -62,6 +62,7 @@ function makeTempDir(): string {
 const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
+	vi.useRealTimers();
 	for (const fn of cleanups.splice(0).reverse()) {
 		await fn();
 	}
@@ -257,6 +258,7 @@ describe('BridgeConnection with PairedHostEndpoint', () => {
 
 describe('WsMaestroClient paired revocation, transient reconnect, and 60s create timeout', () => {
 	it('stops reconnecting on close 4403 and emits host.lost with pairing-revoked', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 		await new Promise<void>((resolve) => wss.once('listening', resolve));
 		cleanups.push(() => new Promise<void>((resolve) => wss.close(() => resolve())));
@@ -289,6 +291,10 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 		});
 
 		const events: MaestroEvent[] = [];
+		let resolveRevoked!: () => void;
+		const revokedPromise = new Promise<void>((resolve) => {
+			resolveRevoked = resolve;
+		});
 		const client = createWsMaestroClient({
 			endpoint: {
 				kind: 'paired',
@@ -301,25 +307,33 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 			reconnect: { initialDelayMs: 10, maxDelayMs: 20 },
 		});
 		cleanups.push(() => client.connection.close());
-		client.events.subscribe((e) => events.push(e));
+		client.events.subscribe((e) => {
+			events.push(e);
+			if (e.type === 'host.lost' && e.code === 'pairing-revoked') {
+				resolveRevoked();
+			}
+		});
 
 		const connected = await client.connection.connect();
 		expect(connected.ok).toBe(true);
 		expect(sockets).toHaveLength(1);
 
 		sockets[0].close(PAIRING_REVOKED_CLOSE_CODE, 'Revoked by host');
-		await vi.waitFor(() =>
-			expect(events.some((e) => e.type === 'host.lost' && e.code === 'pairing-revoked')).toBe(true)
-		);
+		await revokedPromise;
 		expect(client.connection.state()).toBe('idle');
-		// Wait past reconnect backoff and verify no reconnect attempt was scheduled.
-		await new Promise((r) => setTimeout(r, 80));
+		// Advance fake timers well past reconnect backoff and verify no reconnect attempt was scheduled.
+		await vi.advanceTimersByTimeAsync(200);
 		expect(sockets).toHaveLength(1);
 		expect(events.some((e) => e.type === 'host.reconnecting')).toBe(false);
 	});
 
 	it('treats close code 1012 and HTTP 503 as transient and reconnects', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		let rejectWith503 = false;
+		let resolveSaw503!: () => void;
+		const saw503 = new Promise<void>((resolve) => {
+			resolveSaw503 = resolve;
+		});
 		const server = http.createServer((_req, res) => {
 			res.writeHead(404);
 			res.end();
@@ -331,6 +345,7 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 			if (rejectWith503) {
 				rejectWith503 = false;
 				socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+				resolveSaw503();
 				return;
 			}
 			wss.handleUpgrade(req, socket, head, (ws) => {
@@ -367,6 +382,21 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 		});
 		const port = (server.address() as AddressInfo).port;
 
+		let resolveReconnecting1!: () => void;
+		const reconnecting1 = new Promise<void>((resolve) => {
+			resolveReconnecting1 = resolve;
+		});
+		let resolveReconnecting2!: () => void;
+		const reconnecting2 = new Promise<void>((resolve) => {
+			resolveReconnecting2 = resolve;
+		});
+		let resolveReconnected!: () => void;
+		const reconnected = new Promise<void>((resolve) => {
+			resolveReconnected = resolve;
+		});
+		let reconnectingCount = 0;
+		let connectedCount = 0;
+
 		const client = createWsMaestroClient({
 			endpoint: {
 				kind: 'paired',
@@ -379,6 +409,16 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 			reconnect: { initialDelayMs: 15, maxDelayMs: 30 },
 		});
 		cleanups.push(() => client.connection.close());
+		client.events.subscribe((e) => {
+			if (e.type === 'host.reconnecting') {
+				reconnectingCount++;
+				if (reconnectingCount === 1) resolveReconnecting1();
+				if (reconnectingCount === 2) resolveReconnecting2();
+			} else if (e.type === 'host.connected') {
+				connectedCount++;
+				if (connectedCount === 2) resolveReconnected();
+			}
+		});
 
 		expect((await client.connection.connect()).ok).toBe(true);
 		expect(connections).toBe(1);
@@ -387,15 +427,28 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 		rejectWith503 = true;
 		sockets[0].close(1012, 'Service restarting');
 
-		await vi.waitFor(() => expect(connections).toBe(2), { timeout: 2000 });
+		await reconnecting1;
+		await vi.advanceTimersByTimeAsync(50);
+		await saw503;
+		await reconnecting2;
+		await vi.advanceTimersByTimeAsync(50);
+		await reconnected;
+
+		expect(connections).toBe(2);
 		expect(client.connection.state()).toBe('connected');
 	});
 
 	it('allows agents.create to succeed beyond a short requestTimeoutMs using the 60s create timeout', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 		const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 });
 		await new Promise<void>((resolve) => wss.once('listening', resolve));
 		cleanups.push(() => new Promise<void>((resolve) => wss.close(() => resolve())));
 		const port = (wss.address() as AddressInfo).port;
+
+		let resolveCreateReceived!: () => void;
+		const createReceived = new Promise<void>((resolve) => {
+			resolveCreateReceived = resolve;
+		});
 
 		wss.on('connection', (socket) => {
 			socket.send(
@@ -424,6 +477,7 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 							})
 						);
 					}, 120);
+					resolveCreateReceived();
 				}
 			});
 		});
@@ -441,11 +495,17 @@ describe('WsMaestroClient paired revocation, transient reconnect, and 60s create
 		cleanups.push(() => client.connection.close());
 		expect((await client.connection.connect()).ok).toBe(true);
 
-		const created = await client.agents.create({
+		const createPromise = client.agents.create({
 			name: 'Slow Create Agent',
 			provider: 'claude-code',
 			cwd: '/workspace/app',
 		});
+		await createReceived;
+		// Advance past requestTimeoutMs (50ms) first, then past the 120ms server delay.
+		await vi.advanceTimersByTimeAsync(60);
+		await vi.advanceTimersByTimeAsync(100);
+
+		const created = await createPromise;
 		expect(created).toEqual({ ok: true, value: { agentId: 'created-agent-1' } });
 	});
 });

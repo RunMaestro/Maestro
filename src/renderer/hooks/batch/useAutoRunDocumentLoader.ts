@@ -17,6 +17,7 @@ import { useUIStore } from '../../stores/uiStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { captureException } from '../../utils/sentry';
 import { isExpectedBridgeError } from '../../../shared/bridgeError';
+import { isPairedStationRemoteId, isPairedStationSession } from '../../../shared/executionTarget';
 import { countMarkdownTasks } from './batchUtils';
 
 // ============================================================================
@@ -65,6 +66,9 @@ export async function readTaskCountsAndContent(
 	const counts = new Map<string, { completed: number; total: number }>();
 	let capturedContent: string | undefined;
 	const captureInList = !!captureContentFor && documents.includes(captureContentFor);
+	if (isPairedStationRemoteId(sshRemoteId)) {
+		return { counts, capturedContent, captureInList };
+	}
 
 	await Promise.all(
 		documents.map(async (docPath) => {
@@ -113,9 +117,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	const activeSessionId = useSessionStore((s) => selectActiveSession(s)?.id);
 	const autoRunFolderPath = useSessionStore((s) => selectActiveSession(s)?.autoRunFolderPath);
 	const autoRunSelectedFile = useSessionStore((s) => selectActiveSession(s)?.autoRunSelectedFile);
+	const isPairedStation = useSessionStore((s) => isPairedStationSession(selectActiveSession(s)));
 	const autoRunSshRemoteId = useSessionStore((s) => {
 		const session = selectActiveSession(s);
-		return session?.sshRemoteId || session?.sessionSshRemoteConfig?.remoteId || undefined;
+		if (!session || isPairedStationSession(session)) return undefined;
+		return session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
 	});
 
 	// --- Store actions (stable via getState) ---
@@ -129,6 +135,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	// Public API: load task counts for all documents (back-compat signature)
 	const loadTaskCounts = useCallback(
 		async (folderPath: string, documents: string[], sshRemoteId?: string) => {
+			if (isPairedStationRemoteId(sshRemoteId)) return new Map();
 			const { counts } = await readTaskCountsAndContent(folderPath, documents, sshRemoteId);
 			return counts;
 		},
@@ -161,7 +168,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 	useEffect(() => {
 		const currentLoadSequence = ++loadSequenceRef.current;
 
-		if (!autoRunFolderPath || !activeSessionId || !shouldLoadAutoRunDocs) {
+		if (!autoRunFolderPath || !activeSessionId || !shouldLoadAutoRunDocs || isPairedStation) {
 			loadedStructureKeyRef.current = null;
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
@@ -260,6 +267,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		autoRunFolderPath,
 		autoRunSelectedFile,
 		autoRunSshRemoteId,
+		isPairedStation,
 		shouldLoadAutoRunDocs,
 	]);
 
@@ -272,8 +280,9 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		const folderPath = autoRunFolderPath;
 		const sshRemoteId = autoRunSshRemoteId;
 
-		// Only watch if folder is set and Auto Run is active (avoiding 40+ doc reads per switch on web/mobile)
-		if (!folderPath || !sessionId || !shouldLoadAutoRunDocs) return;
+		// Only watch if folder is set and Auto Run is active (avoiding 40+ doc reads per switch on web/mobile).
+		// Paired Zero-SSH station sessions never watch the hub's local disk.
+		if (!folderPath || !sessionId || !shouldLoadAutoRunDocs || isPairedStation) return;
 
 		let disposed = false;
 		let unsubscribe = () => {};
@@ -498,6 +507,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		activeSessionId,
 		autoRunFolderPath,
 		autoRunSshRemoteId,
+		isPairedStation,
 		shouldLoadAutoRunDocs,
 		applySelectedContent,
 	]);

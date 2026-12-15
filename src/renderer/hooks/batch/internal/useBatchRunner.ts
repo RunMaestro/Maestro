@@ -46,6 +46,10 @@ import { getBasename } from '../../../../shared/formatters';
 import { generateId } from '../../../utils/ids';
 import { getClientInstanceId } from '../../../utils/clientInstance';
 import {
+	isPairedStationSession,
+	PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+} from '../../../../shared/executionTarget';
+import {
 	noteAutoRunWorkingCopy,
 	noteAutoRunStatsId,
 	trackAutoRunLaunch,
@@ -235,6 +239,22 @@ export function useBatchRunner({
 						availableSessionIds: getSessions().map((s) => s.id),
 					}
 				);
+				return;
+			}
+			if (isPairedStationSession(session)) {
+				window.maestro.logger.log(
+					'warn',
+					'Refusing local Auto Run runner for paired Zero-SSH station session',
+					'BatchProcessor',
+					{ sessionId }
+				);
+				notifyToast({
+					color: 'orange',
+					title: 'Unavailable for paired station',
+					message: PAIRED_STATION_LOCAL_OP_UNAVAILABLE,
+					project: session.name,
+					sessionId,
+				});
 				return;
 			}
 			const { documents, prompt, loopEnabled, maxLoops, taskSelectionMode, worktree } = config;

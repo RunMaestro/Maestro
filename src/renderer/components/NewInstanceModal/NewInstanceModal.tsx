@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Folder, AlertTriangle, Loader2, Network, RefreshCw } from 'lucide-react';
+import { Folder, AlertTriangle, Network, RefreshCw } from 'lucide-react';
 import type { AdditionalDirectory, AgentConfig, AITab, Session, ToolType } from '../../types';
 import type {
 	SshRemoteConfig,
@@ -27,6 +27,7 @@ import { FormInput } from '../ui/FormInput';
 import { AdditionalDirectoriesSection } from '../shared/AdditionalDirectoriesSection';
 import { AgentResilienceSection } from './AgentResilienceSection';
 import { Modal, ModalFooter } from '../ui/Modal';
+import { Spinner } from '../ui/Spinner';
 import { SshRemoteSelector } from '../shared/SshRemoteSelector';
 import { ThemedSelect } from '../shared/ThemedSelect';
 import { useModalStore } from '../../stores/modalStore';
@@ -210,6 +211,9 @@ export function NewInstanceModal({
 
 	const nameInputRef = useRef<HTMLInputElement>(null);
 	const agentLoadSequence = useRef(0);
+	const targetStationRef = useRef<string>('');
+	const stationProvidersSeqRef = useRef(0);
+	const stationModelsSeqRef = useRef(0);
 	const initialSeedPending = useRef(false);
 	/**
 	 * The open's seeding finished (configs loaded, the draft marked ready). A first load that stops
@@ -327,6 +331,9 @@ export function NewInstanceModal({
 			: (sshRemoteId ??
 				(sourceSshConfig?.enabled ? (sourceSshConfig.remoteId ?? undefined) : undefined));
 		const sequence = ++agentLoadSequence.current;
+		const isCurrentLocalLoad = () =>
+			sequence === agentLoadSequence.current && !targetStationRef.current;
+		if (!isCurrentLocalLoad()) return;
 		if (!redetect) {
 			initialSeedPending.current = true;
 			setReadyDraftSource(undefined);
@@ -336,7 +343,7 @@ export function NewInstanceModal({
 		setSshConnectionError(null);
 		try {
 			const detectedAgents = await window.maestro.agents.detect(selectedSshRemoteId);
-			if (sequence !== agentLoadSequence.current) return;
+			if (!isCurrentLocalLoad()) return;
 
 			// Check if all agents have connection errors (indicates SSH connection failure)
 			if (selectedSshRemoteId) {
@@ -389,7 +396,7 @@ export function NewInstanceModal({
 
 			for (const agent of detectedAgents) {
 				const config = await window.maestro.agents.getConfig(agent.id);
-				if (sequence !== agentLoadSequence.current) return;
+				if (!isCurrentLocalLoad()) return;
 				configs[agent.id] = { ...config };
 
 				// Extract per-agent settings from the loaded config
@@ -536,7 +543,7 @@ export function NewInstanceModal({
 		} catch (error) {
 			logger.error('Failed to load agents:', undefined, error);
 		} finally {
-			if (sequence === agentLoadSequence.current) {
+			if (isCurrentLocalLoad()) {
 				initialSeedPending.current = false;
 				setLoading(false);
 			}
@@ -640,11 +647,14 @@ export function NewInstanceModal({
 	const handleRefreshAgent = React.useCallback(
 		async (agentId: string) => {
 			const sequence = ++agentLoadSequence.current;
+			const isCurrentLocalLoad = () =>
+				sequence === agentLoadSequence.current && !targetStationRef.current;
+			if (!isCurrentLocalLoad()) return;
 			setRefreshingAgent(agentId);
 			setDebugInfo(null);
 			try {
 				const result = await window.maestro.agents.refresh(agentId, effectiveSshRemoteId);
-				if (sequence !== agentLoadSequence.current) return;
+				if (!isCurrentLocalLoad()) return;
 				setAgents(result.agents);
 				setDetectedSshRemoteId(effectiveSshRemoteId ?? null);
 				if (result.debugInfo && !result.debugInfo.available) {
@@ -653,7 +663,7 @@ export function NewInstanceModal({
 			} catch (error) {
 				logger.error('Failed to refresh agent:', undefined, error);
 			} finally {
-				if (sequence === agentLoadSequence.current) setRefreshingAgent(null);
+				if (isCurrentLocalLoad()) setRefreshingAgent(null);
 			}
 		},
 		[effectiveSshRemoteId]
@@ -1059,7 +1069,9 @@ export function NewInstanceModal({
 		setSshConnectionError(null);
 		setGitRepoStatus('unknown');
 		setInitRepoError(null);
+		setRefreshingAgent(null);
 		setStationProviders([]);
+		setStationProvidersLoading(false);
 		setStationProvidersError(null);
 		setStationModels({});
 		setStationLoadingModels({});
@@ -1068,16 +1080,23 @@ export function NewInstanceModal({
 	}, []);
 
 	const loadStationProviders = React.useCallback(async (remoteId: string) => {
+		const seq = ++stationProvidersSeqRef.current;
+		const isCurrent = () =>
+			seq === stationProvidersSeqRef.current && targetStationRef.current === remoteId;
 		const api = getStationFederationBridge();
 		if (!api?.listProviders) {
+			if (!isCurrent()) return;
 			setStationProviders([]);
 			setStationProvidersError('Station provider discovery is unavailable.');
+			setStationProvidersLoading(false);
 			return;
 		}
+		if (!isCurrent()) return;
 		setStationProvidersLoading(true);
 		setStationProvidersError(null);
 		try {
 			const res = await api.listProviders({ remoteId });
+			if (!isCurrent()) return;
 			if (res.ok) {
 				const list = res.providers.filter((provider) => provider.id !== 'terminal');
 				setStationProviders(list);
@@ -1090,34 +1109,48 @@ export function NewInstanceModal({
 				setStationProvidersError(res.error || 'Could not load providers from station.');
 			}
 		} catch (error) {
+			if (!isCurrent()) return;
 			setStationProviders([]);
 			setStationProvidersError(
 				error instanceof Error ? error.message : 'Could not load providers from station.'
 			);
 		} finally {
-			setStationProvidersLoading(false);
+			if (isCurrent()) {
+				setStationProvidersLoading(false);
+			}
 		}
 	}, []);
 
 	const loadStationModels = React.useCallback(
 		async (remoteId: string, providerId: string, refresh = false) => {
+			const seq = ++stationModelsSeqRef.current;
+			const isCurrent = () =>
+				seq === stationModelsSeqRef.current && targetStationRef.current === remoteId;
 			const api = getStationFederationBridge();
 			if (!api?.listModels || !providerId) return;
-			if (!refresh && stationModels[providerId]?.length) return;
-			setStationLoadingModels((prev) => ({ ...prev, [providerId]: true }));
+			if (!refresh && stationModels[providerId]?.length) {
+				if (isCurrent()) setStationLoadingModels({});
+				return;
+			}
+			if (!isCurrent()) return;
+			setStationLoadingModels({ [providerId]: true });
 			try {
 				const res = await api.listModels({ remoteId }, providerId, refresh);
+				if (!isCurrent()) return;
 				if (res.ok) {
 					setStationModels((prev) => ({ ...prev, [providerId]: res.models }));
 				}
 			} catch (error) {
+				if (!isCurrent()) return;
 				logger.warn(
 					`Failed to load models on station ${remoteId} for ${providerId}:`,
 					undefined,
 					error
 				);
 			} finally {
-				setStationLoadingModels((prev) => ({ ...prev, [providerId]: false }));
+				if (isCurrent()) {
+					setStationLoadingModels((prev) => ({ ...prev, [providerId]: false }));
+				}
 			}
 		},
 		[stationModels]
@@ -1126,10 +1159,17 @@ export function NewInstanceModal({
 	const handleTargetMachineChange = React.useCallback(
 		(nextRemoteId: string) => {
 			if (nextRemoteId === selectedStationRemoteId) return;
+			agentLoadSequence.current++;
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
+			targetStationRef.current = nextRemoteId;
 			resetDraftOnTargetChange();
 			setSelectedStationRemoteId(nextRemoteId);
 			if (!nextRemoteId) {
 				void loadAgents(undefined, undefined);
+			} else {
+				initialSeedPending.current = false;
+				setLoading(false);
 			}
 		},
 		[selectedStationRemoteId, resetDraftOnTargetChange]
@@ -1283,13 +1323,20 @@ export function NewInstanceModal({
 			const initialStationRemoteId = !sourceSession
 				? (targetStationRemoteIdProp ?? modalTargetStationRemoteId ?? '')
 				: '';
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
+			targetStationRef.current = initialStationRemoteId;
 			setSelectedStationRemoteId(initialStationRemoteId);
 			if (initialStationRemoteId) {
+				agentLoadSequence.current++;
 				resetDraftOnTargetChange();
 				setSelectedGroupId('');
+				initialSeedPending.current = false;
 				setLoading(false);
 				return () => {
 					agentLoadSequence.current++;
+					stationProvidersSeqRef.current++;
+					stationModelsSeqRef.current++;
 				};
 			}
 			// A folder on an SSH remote ("New Agent Here" in an SSH or hosted agent's
@@ -1323,11 +1370,14 @@ export function NewInstanceModal({
 			}
 		} else {
 			setReadyDraftSource(undefined);
+			targetStationRef.current = '';
 			setSelectedStationRemoteId('');
 			setStationCreateError(null);
 		}
 		return () => {
 			agentLoadSequence.current++;
+			stationProvidersSeqRef.current++;
+			stationModelsSeqRef.current++;
 		};
 	}, [
 		isOpen,
@@ -1565,9 +1615,11 @@ export function NewInstanceModal({
 										color: theme.colors.textMain,
 									}}
 								>
-									<RefreshCw
-										className={`w-3 h-3 ${stationProvidersLoading ? 'animate-spin' : ''}`}
-									/>
+									{stationProvidersLoading ? (
+										<Spinner icon={RefreshCw} size={12} decorative />
+									) : (
+										<RefreshCw className="w-3 h-3" />
+									)}
 									<span>Refresh</span>
 								</button>
 							</div>
@@ -1581,7 +1633,7 @@ export function NewInstanceModal({
 										color: theme.colors.textDim,
 									}}
 								>
-									<Loader2 className="w-4 h-4 animate-spin" />
+									<Spinner size={16} decorative />
 									<span>Loading providers from {targetStation?.name ?? 'station'}...</span>
 								</div>
 							) : stationProvidersError ? (
@@ -1668,7 +1720,11 @@ export function NewInstanceModal({
 											color: theme.colors.textDim,
 										}}
 									>
-										<RefreshCw className={`w-3 h-3 ${stationModelsBusy ? 'animate-spin' : ''}`} />
+										{stationModelsBusy ? (
+											<Spinner icon={RefreshCw} size={12} decorative />
+										) : (
+											<RefreshCw className="w-3 h-3" />
+										)}
 										<span>Refresh models</span>
 									</button>
 								</div>
@@ -1723,10 +1779,7 @@ export function NewInstanceModal({
 									color: theme.colors.textMain,
 								}}
 							>
-								<Loader2
-									className="w-3.5 h-3.5 animate-spin"
-									style={{ color: theme.colors.accent }}
-								/>
+								<Spinner size={14} color={theme.colors.accent} decorative />
 								<span>Creating agent on {targetStation?.name ?? 'Station'}...</span>
 							</div>
 						)}

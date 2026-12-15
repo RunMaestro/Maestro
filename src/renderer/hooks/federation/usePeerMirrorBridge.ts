@@ -13,7 +13,7 @@
  * owner also reconciles the membership of locally linked stations.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import type { MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
 import {
 	WEB_BRIDGE_RECONCILE_EVENT,
@@ -34,9 +34,16 @@ import {
 	startFederationStationSync,
 } from '../../services/federationStations';
 import { clearHostReportRequests } from '../../services/peerMirror';
+import { useEventListener } from '../utils/useEventListener';
 
 export function usePeerMirrorBridge(): void {
 	const isLifecycleOwner = useIsLifecycleOwner();
+	const reconcileRef = useRef<((event: Event) => void) | null>(null);
+
+	useEventListener(WEB_BRIDGE_RECONCILE_EVENT, (event) => {
+		reconcileRef.current?.(event);
+	});
+
 	useEffect(() => {
 		const store = usePeerMirrorStore.getState();
 		const api = window.maestro?.federation;
@@ -151,13 +158,13 @@ export function usePeerMirrorBridge(): void {
 				void reconcilePromise;
 			}
 		};
-		window.addEventListener(WEB_BRIDGE_RECONCILE_EVENT, handleReconcile);
+		reconcileRef.current = handleReconcile;
 
 		void reloadSnapshot({ initial: true });
 
 		return () => {
 			disposed = true;
-			window.removeEventListener(WEB_BRIDGE_RECONCILE_EVENT, handleReconcile);
+			reconcileRef.current = null;
 			offEvent();
 			offReset();
 			offAuto?.();

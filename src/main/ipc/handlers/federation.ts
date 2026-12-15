@@ -32,7 +32,13 @@ import type {
 	PairedStationConfig,
 	PairedStationsStore,
 } from '../../federation/paired-stations-store';
-import type { FederationPairingSession } from '../../federation/pairing-session';
+import {
+	ensureSharedFederationPairingSession,
+	setSharedFederationPairingSession,
+	setSharedFederationPairingSessionFactory,
+	setSharedFederationSafeSend,
+	type FederationPairingSession,
+} from '../../federation/pairing-session';
 import type { DeviceCredentials } from '../../lite/device-credentials';
 import { markDesktopOnlyChannel } from '../desktop-only-channels';
 import { isBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
@@ -926,39 +932,38 @@ export function registerFederationHandlers(deps: FederationHandlerDeps): void {
 	// -------------------------------------------------------------------------
 	markDesktopOnlyChannel(FEDERATION_PAIR_STATE_CHANNEL);
 
-	let pairingSession: FederationPairingSession | null = deps.pairingSession ?? null;
-	let pairingSessionPromise: Promise<FederationPairingSession> | null = null;
-	const ensurePairingSession = async (): Promise<FederationPairingSession> => {
-		if (pairingSession) return pairingSession;
-		if (!pairingSessionPromise) {
-			pairingSessionPromise = Promise.all([
+	setSharedFederationSafeSend(deps.safeSend ?? null);
+	if (deps.pairingSession) {
+		setSharedFederationPairingSession(deps.pairingSession);
+		setSharedFederationPairingSessionFactory(null);
+	} else {
+		setSharedFederationPairingSession(null);
+		setSharedFederationPairingSessionFactory(async () => {
+			const [mod, pairedStationsStore, stationsStore] = await Promise.all([
 				import('../../federation/pairing-session'),
 				resolvePairedStationsStore(),
 				resolveStationsStore(),
-			])
-				.then(([mod, pairedStationsStore, stationsStore]) => {
-					const session = new mod.FederationPairingSession({
-						pairedStationsStore,
-						stationsStore,
-						credentials: deps.deviceCredentials ?? mod.getFederationDeviceCredentials(),
-						selfInstanceId: deps.getSelfInstanceId,
-						safeSend: deps.safeSend,
-						reconcilePeerMirror: () => getPeerMirrorService()?.reconcile(),
-					});
-					pairingSession = session;
-					if (typeof app?.once === 'function') {
-						app.once('will-quit', () => {
-							session.close();
-						});
-					}
-					return session;
-				})
-				.catch((error) => {
-					pairingSessionPromise = null;
-					throw error;
+			]);
+			const session = new mod.FederationPairingSession({
+				pairedStationsStore,
+				stationsStore,
+				credentials: deps.deviceCredentials ?? mod.getFederationDeviceCredentials(),
+				selfInstanceId: deps.getSelfInstanceId,
+				safeSend: deps.safeSend,
+				reconcilePeerMirror: () => getPeerMirrorService()?.reconcile(),
+			});
+			if (typeof app?.once === 'function') {
+				app.once('will-quit', () => {
+					session.close();
 				});
-		}
-		return pairingSessionPromise;
+			}
+			return session;
+		});
+	}
+
+	const ensurePairingSession = (): Promise<FederationPairingSession> => {
+		if (deps.pairingSession) return Promise.resolve(deps.pairingSession);
+		return ensureSharedFederationPairingSession();
 	};
 
 	const handleDesktopOnly = <TArgs extends unknown[], TResult>(
