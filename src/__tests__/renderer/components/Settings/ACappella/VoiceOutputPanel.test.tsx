@@ -282,7 +282,9 @@ describe('VoiceOutputPanel', () => {
 	it('says plainly that minimize and close are different actions', async () => {
 		render(<VoiceOutputPanel theme={mockTheme} enabled />);
 		expect(
-			await screen.findByText(/Minimizing collapses the HUD .* Closing it ends the session\./)
+			await screen.findByText(
+				/Minimizing docks the HUD into the voice button .* Closing the HUD ends the session\./
+			)
 		).toBeInTheDocument();
 	});
 
