@@ -1595,7 +1595,7 @@ src/cli/
 ### Output Formats
 
 - **Human-readable**: Formatted tables and text (default)
-- **JSON**: `--json` on list and show commands prints one JSON document
+- **JSON**: `--json` on list and show commands prints one JSON document (`list ssh-remotes --json` is the exception: one JSON object per remote, one per line)
 - **JSONL**: `--json` on run commands (`playbook <id>`, `goal-run`) streams one JSON event per line
 
 ---
