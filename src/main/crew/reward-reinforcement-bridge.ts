@@ -16,7 +16,7 @@
  * - Strictly preserves `INV-CREW-FUN-01`: NEVER mutates VV, CIS, or audited run metrics.
  * - Never `require()`s external repo code inside Electron main: runs an async isolated `node`
  *   child process via `execFile` with `shell: false`, strictly allowlisted child env,
- *   `AbortSignal.timeout(4000)`, full ancestor containment (`validateSafeReposDir` +
+ *   bounded `REWARD_BRIDGE_TIMEOUT_MS` timeout, full ancestor containment (`validateSafeReposDir` +
  *   `assertPathContainedInRoot`), FD-pinned `readBoundedFileSync` (`O_NOFOLLOW`) + SHA-256
  *   TOCTOU verification inside the child loader, and DLP-redacted output receipts.
  * - Fails cleanly (`not_installed` / `error`) when Crew repos are absent without failing the award.
@@ -36,7 +36,7 @@ import {
 } from './path-safety';
 import { buildScrubbedSubprocessEnv, runBoundedSubprocess } from './subprocess-runner';
 
-export const REWARD_BRIDGE_TIMEOUT_MS = 4000;
+export const REWARD_BRIDGE_TIMEOUT_MS = 10_000;
 const REWARD_BRIDGE_MAX_BUFFER = 64 * 1024;
 const MAX_MEMORY_MODULE_BYTES = 512 * 1024;
 
@@ -199,7 +199,7 @@ export interface CrewRewardBridgeInput {
 	reposDir?: string | null;
 	configDirOverride?: string | null;
 	homeDir?: string;
-	/** Optional timeout cap in ms (clamped strictly to `<= 4000ms`). */
+	/** Optional timeout cap in ms (clamped strictly to `<= REWARD_BRIDGE_TIMEOUT_MS`). */
 	timeoutMs?: number;
 	/** Optional injectable child runner for deterministic unit testing. */
 	runNodeScript?: (input: {
@@ -352,6 +352,34 @@ function redactBridgeOutput(raw: string, maxChars = 140): string {
 	return redactAndClipSingleLine(raw, maxChars);
 }
 
+/**
+ * Resolve the Node.js binary used to execute the isolated reward-bridge child.
+ *
+ * When running inside a regular Node.js host (`maestro-cli`, Vitest, standalone Node),
+ * reuse `process.execPath` directly instead of bare `'node'` via `buildExpandedPath()`:
+ * on Windows, `buildExpandedPath()` prepends `C:\Program Files\nodejs` ahead of the
+ * active toolchain PATH (such as `actions/setup-node`), which can cold-boot a different,
+ * uncached `node.exe` and trigger multi-second Windows Defender cold-scan stalls.
+ *
+ * When running inside Electron (`versions.electron` present), `process.execPath` is the
+ * Electron binary rather than Node, so keep `'node'` resolved from the scrubbed PATH
+ * without spawning Electron or setting `ELECTRON_RUN_AS_NODE`.
+ */
+export function resolveRewardBridgeNodeExecutable(
+	execPath: string = process.execPath,
+	versions: NodeJS.ProcessVersions | { electron?: string } = process.versions
+): string {
+	if (!versions.electron && typeof execPath === 'string' && execPath.trim().length > 0) {
+		const trimmed = execPath.trim();
+		const isLocalAbsolute = path.posix.isAbsolute(trimmed) || /^[a-zA-Z]:[\\/]/.test(trimmed);
+		const base = path.win32.basename(trimmed).toLowerCase();
+		if (isLocalAbsolute && (base === 'node' || base === 'node.exe')) {
+			return trimmed;
+		}
+	}
+	return 'node';
+}
+
 async function runAsyncNodeScript(input: {
 	script: string;
 	stdinJson: string;
@@ -362,7 +390,7 @@ async function runAsyncNodeScript(input: {
 	const killGraceMs = Math.min(500, Math.max(50, Math.floor(clampedTimeout / 2)));
 
 	const res = await runBoundedSubprocess({
-		command: 'node',
+		command: resolveRewardBridgeNodeExecutable(),
 		args: ['-e', input.script],
 		env: input.env,
 		timeoutMs: clampedTimeout,
