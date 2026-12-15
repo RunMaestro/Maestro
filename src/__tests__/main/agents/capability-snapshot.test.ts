@@ -188,6 +188,8 @@ describe('CapabilitySnapshotManager', () => {
 			'ssh: connect to host example.com port 22: Connection refused',
 			'ssh: Could not resolve hostname badhost',
 			'ssh: connect to host 10.0.0.1 port 22: No route to host',
+			'Unable to connect to "pedtome" over SSH.',
+			'Permission denied (publickey).',
 		];
 		for (const error of expectedFailures) {
 			const result = manager.markFailed('claude-code', error, 'remote-1');

@@ -37,7 +37,7 @@ const LOG_CONTEXT = 'CapabilitySnapshot';
  * Fixes MAESTRO-RA.
  */
 function isExpectedConnectionFailure(error: string): boolean {
-	return /connection timed out|operation timed out|connection refused|connection reset|connection closed|network is unreachable|no route to host|could not resolve hostname|host key verification failed|timed out after \d+s/i.test(
+	return /connection timed out|operation timed out|connection refused|connection reset|connection closed|network is unreachable|no route to host|could not resolve hostname|host key verification failed|permission denied|timed out after \d+s|unable to connect to .+ over ssh/i.test(
 		error
 	);
 }

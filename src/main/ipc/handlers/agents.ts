@@ -35,6 +35,7 @@ import {
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
 import { stripAnsi } from '../../utils/stripAnsi';
+import { describeSshUnreachable, isSshConnectionFailure } from '../../../shared/sshConnection';
 import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import { discoverAgentModels, SSH_MODEL_TIMEOUT_MS } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
@@ -577,6 +578,48 @@ function stripAgentFunctions(agent: any, sshRemoteId?: string) {
 	};
 }
 
+/** stderr text that means the SSH connection itself failed, whatever the exit code. */
+const SSH_CONNECTION_ERROR_PATTERNS = [
+	'Connection refused',
+	'Connection timed out',
+	'No route to host',
+	'Could not resolve hostname',
+	'Permission denied',
+];
+
+/**
+ * Classify one remote `command -v <binary>` probe. Only exit 0 (found) or 1 (not
+ * found) means the probe ran to completion; any other exit (255 from ssh itself,
+ * 127 when the remote shell is missing, a spawn error code) means the binary was
+ * never checked, so the caller must report a probe error instead of `not_installed`.
+ *
+ * The error never carries the SSH argv or remote env values: when the command
+ * exits non-zero with empty stderr, `execFileNoThrow` falls back to Node's
+ * `Command failed: ssh ...` message, which echoes the full argv including
+ * `remoteEnv` as `NAME='value'`. Remote stderr from a non-ssh failure is also
+ * left out, because the remote shell may echo the command line it was given.
+ */
+function classifyRemoteBinaryProbe(
+	sshRemote: Pick<SshRemoteConfig, 'name' | 'host'>,
+	result: { exitCode: number | string; stderr: string }
+): { completed: true } | { completed: false; error: string } {
+	const safeStderr = /^Command failed:/i.test(result.stderr.trim()) ? '' : result.stderr;
+	if (safeStderr && SSH_CONNECTION_ERROR_PATTERNS.some((p) => safeStderr.includes(p))) {
+		return { completed: false, error: safeStderr.trim().split('\n')[0] };
+	}
+	if (result.exitCode === 0 || result.exitCode === 1) {
+		return { completed: true };
+	}
+	if (isSshConnectionFailure(result.exitCode)) {
+		return { completed: false, error: describeSshUnreachable(sshRemote, safeStderr) };
+	}
+	const label = sshRemote.name?.trim() || sshRemote.host;
+	return {
+		completed: false,
+		error: `Provider probe on "${label}" failed (exit code ${result.exitCode}).`,
+	};
+}
+
 /**
  * Detect agents on a remote SSH host.
  * Uses POSIX 'command -v' over SSH to check for agent binaries.
@@ -616,19 +659,14 @@ async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 
 			const result = await Promise.race([resultPromise, timeoutPromise]);
 
-			// Check for SSH connection errors in stderr
-			if (
-				result.stderr &&
-				(result.stderr.includes('Connection refused') ||
-					result.stderr.includes('Connection timed out') ||
-					result.stderr.includes('No route to host') ||
-					result.stderr.includes('Could not resolve hostname') ||
-					result.stderr.includes('Permission denied'))
-			) {
-				connectionError = result.stderr.trim().split('\n')[0];
-				logger.warn(`SSH connection error for ${sshRemote.host}: ${connectionError}`, LOG_CONTEXT);
-			} else if (result.exitCode === 0 || result.exitCode === 1) {
-				// Exit code 0 = found, 1 = not found (both indicate successful connection)
+			// Exit code 0 = found, 1 = not found (both mean the probe ran). Anything
+			// else, or a connection error in stderr, means the binary was never checked.
+			const probe = classifyRemoteBinaryProbe(sshRemote, result);
+			const probeError = probe.completed ? undefined : probe.error;
+			if (probeError) {
+				connectionError = probeError;
+				logger.warn(`SSH provider probe failed for ${sshRemote.host}: ${probeError}`, LOG_CONTEXT);
+			} else {
 				connectionSucceeded = true;
 			}
 
@@ -648,7 +686,7 @@ async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 				available,
 				path,
 				capabilities: getAgentCapabilities(agentDef.id),
-				error: connectionError,
+				error: probeError,
 			});
 
 			// Mirror remote detection into the snapshot store, keyed by the
@@ -664,14 +702,17 @@ async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 					} else if (existing?.status !== 'ok' || existing.path !== path) {
 						capabilitySnapshots.markOk(agentDef.id, { path }, sshRemote.id);
 					}
-				} else if (!connectionError && existing?.status !== 'not_installed') {
+				} else if (!probeError && existing?.status !== 'not_installed') {
 					capabilitySnapshots.markNotInstalled(agentDef.id, sshRemote.id);
-				} else if (connectionError && existing?.status !== 'failed') {
-					// In-band SSH connection failure: stderr matched a connection
-					// error without throwing, so the catch below never runs. Resolve
-					// a pending `probing` snapshot (from an `agents:reprobe`) to
+				} else if (
+					probeError &&
+					(existing?.status !== 'failed' || existing.lastError !== probeError)
+				) {
+					// In-band probe failure (a connection error in stderr, or an exit
+					// other than 0/1) without throwing, so the catch below never runs.
+					// Resolve a pending `probing` snapshot (from an `agents:reprobe`) to
 					// `failed` instead of leaving the status pill spinning forever.
-					capabilitySnapshots.markFailed(agentDef.id, connectionError, sshRemote.id);
+					capabilitySnapshots.markFailed(agentDef.id, probeError, sshRemote.id);
 				}
 			}
 		} catch (error) {
@@ -1034,19 +1075,13 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						stderr: result.stderr,
 					});
 
-					// Check for SSH connection errors
-					let connectionError: string | undefined;
-					if (
-						result.stderr &&
-						(result.stderr.includes('Connection refused') ||
-							result.stderr.includes('Connection timed out') ||
-							result.stderr.includes('No route to host') ||
-							result.stderr.includes('Could not resolve hostname') ||
-							result.stderr.includes('Permission denied'))
-					) {
-						connectionError = result.stderr.trim().split('\n')[0];
+					// A connection error, or an exit other than 0/1, means the binary was
+					// never checked: report the probe error, not `not_installed`.
+					const probe = classifyRemoteBinaryProbe(sshConfig, result);
+					const connectionError = probe.completed ? undefined : probe.error;
+					if (connectionError) {
 						logger.warn(
-							`SSH connection error for ${sshConfig.host}: ${connectionError}`,
+							`SSH provider probe failed for ${sshConfig.host}: ${connectionError}`,
 							LOG_CONTEXT
 						);
 					}
@@ -1070,6 +1105,8 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 							}
 						} else if (!connectionError) {
 							capabilitySnapshots.markNotInstalled(agentDef.id, sshConfig.id);
+						} else {
+							capabilitySnapshots.markFailed(agentDef.id, connectionError, sshConfig.id);
 						}
 					}
 
