@@ -22,10 +22,14 @@
  * - Antigravity answers both signals the same way: it ends the running
  *   command, writes a result with `status: "ERROR"` and `error: "interrupted"`,
  *   prints `error: interrupted` to stderr and exits 1.
+ * - Codex (`codex exec --json`) also answers both signals the same way: it
+ *   ends its own shell tool and exits 1 without a terminal event (no
+ *   turn.completed or turn.failed), so a stopped turn reports no usage.
  *
- * Captured on macOS, 2026-09-28, Claude Code 2.1.282 and OpenCode 1.18.23, and
- * on Linux, 2026-12-07, Antigravity CLI (agy) 1.5.25, with the args Maestro
- * passes (see `command` in each file). New captures are
+ * Captured on macOS, 2026-09-28, Claude Code 2.1.282 and OpenCode 1.18.23, on
+ * Linux, 2026-12-07, Antigravity CLI (agy) 1.5.25, and on macOS, 2026-12-09,
+ * Codex CLI 0.175.0, with the args Maestro passes (see `command` in each file;
+ * the Codex turns name their model with `-m`). New captures are
  * made with `scripts/record-provider-turn.mjs`, which does the trimming below
  * and refuses to write a file that still names the capturing machine. To keep the
  * capturing machine out of the repo, the Claude init event is trimmed: `cwd`
@@ -51,6 +55,10 @@ import antigravityNormal from './captured/antigravity-normal.json';
 import antigravityResumed from './captured/antigravity-resumed.json';
 import antigravityStoppedSigint from './captured/antigravity-stopped-sigint.json';
 import antigravityStoppedSigterm from './captured/antigravity-stopped-sigterm.json';
+import codexNormal from './captured/codex-normal.json';
+import codexResumed from './captured/codex-resumed.json';
+import codexStoppedSigint from './captured/codex-stopped-sigint.json';
+import codexStoppedSigterm from './captured/codex-stopped-sigterm.json';
 
 interface CapturedTurn {
 	provider: string;
@@ -63,6 +71,7 @@ interface CapturedTurn {
 export const CAPTURED_CLAUDE_CODE_SESSION_ID = '45d40dd0-9d71-4dce-ac14-9e613684200b';
 export const CAPTURED_OPENCODE_SESSION_ID = 'ses_f16769d8cffe7rc1MP406tiARM';
 export const CAPTURED_ANTIGRAVITY_CONVERSATION_ID = '1bc4606c-eed8-403e-89aa-f814dc4c9a07';
+export const CAPTURED_CODEX_THREAD_ID = '01a25b67-5d7f-7b63-ab2d-6015becb0124';
 
 /**
  * Every provider with an output parser. A capture of any of them, made with
@@ -177,6 +186,29 @@ export const CAPTURED_RECORDINGS: Record<string, TurnRecording> = {
 		antigravityStoppedSigterm,
 		{ interrupted: true }
 	),
+	'captured-codex-normal': fromCapture(
+		'captured-codex-normal',
+		'Real Codex `exec --json` turn: thread.started, turn.started, one agent_message item, turn.completed with usage. Exit 0.',
+		codexNormal
+	),
+	'captured-codex-resumed': fromCapture(
+		'captured-codex-resumed',
+		"Real Codex turn spawned with `exec resume` against the normal turn. The thread id is unchanged, and turn.completed.usage is the THREAD total: input 33435 is the first turn's 16702 plus this turn's 16733, as Codex's own token log for the thread shows.",
+		codexResumed,
+		{ agentSessionIdBeforeStart: CAPTURED_CODEX_THREAD_ID }
+	),
+	'captured-codex-stopped-sigint': fromCapture(
+		'captured-codex-stopped-sigint',
+		'Real Codex turn stopped with SIGINT (the desktop Stop button) while its shell tool ran `sleep 41`, after a short agent_message. Codex ends the tool, writes neither turn.completed nor turn.failed, and exits 1.',
+		codexStoppedSigint,
+		{ interrupted: true }
+	),
+	'captured-codex-stopped-sigterm': fromCapture(
+		'captured-codex-stopped-sigterm',
+		'Real Codex turn stopped with SIGTERM (a CLI stop) while its shell tool ran `sleep 41`. Codex answers SIGTERM as it answers SIGINT: it ends the tool, writes no terminal event and exits 1.',
+		codexStoppedSigterm,
+		{ interrupted: true }
+	),
 
 	// The same SIGTERM bytes with nobody pressing Stop: a shutdown, a container
 	// stop, or anything else outside Maestro that kills the agent mid-turn. The
@@ -195,5 +227,10 @@ export const CAPTURED_RECORDINGS: Record<string, TurnRecording> = {
 		'captured-antigravity-killed-sigterm',
 		'The captured Antigravity SIGTERM turn, but NOT stopped by the user. agy wrote an interrupted ERROR result and exited 1.',
 		antigravityStoppedSigterm
+	),
+	'captured-codex-killed-sigterm': fromCapture(
+		'captured-codex-killed-sigterm',
+		'The captured Codex SIGTERM turn, but NOT stopped by the user. Exit 1 with no terminal event must read as a crash.',
+		codexStoppedSigterm
 	),
 };
