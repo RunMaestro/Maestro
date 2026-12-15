@@ -27,6 +27,8 @@ import {
 	checkCustomPath,
 	findAllBinaryPaths,
 	getExpandedEnv,
+	type BinaryDetectionResult,
+	type BinaryLookupAttempt,
 } from './path-prober';
 import { AGENT_DEFINITIONS, type AgentConfig } from './definitions';
 import { resolveConfigDirKeyFromEnv } from './claudeSpawnCore';
@@ -499,6 +501,10 @@ export class AgentDetector {
 	/** Bumped whenever customPaths or caches are invalidated so stale in-flight probes cannot publish. */
 	private detectionGeneration = 0;
 	private customPaths: Record<string, string> = {};
+	// The which/where lookup each agent's last detection ran, keyed by agent id.
+	// Lets a refresh diagnostic report what detection searched instead of
+	// re-running a second lookup against a different PATH.
+	private lookupAttempts: Map<string, BinaryLookupAttempt> = new Map();
 	// Model discovery: provider ID, or Grok's ephemeral selected-context key.
 	private modelCache: Map<string, { models: string[]; timestamp: number }> = new Map();
 	// Cache for config option discovery: "agentId:optionKey" -> { options, timestamp }
@@ -590,7 +596,7 @@ export class AgentDetector {
 
 		const work = (async (): Promise<AgentConfig> => {
 			const customPath = this.customPaths[agentDef.id];
-			let detection: { exists: boolean; path?: string };
+			let detection: BinaryDetectionResult;
 			let resolvedCustomPath: string | undefined;
 
 			// If user has specified a custom path, check that first
@@ -622,7 +628,7 @@ export class AgentDetector {
 					// Don't log bash as missing since it's always present, log others as warnings
 					logger.warn(
 						`Agent "${agentDef.name}" (binary: ${agentDef.binaryName}) not found. ` +
-							`Searched in PATH: ${expandedEnv.PATH}`,
+							`Searched in PATH: ${detection.lookup?.searchedPath ?? expandedEnv.PATH}`,
 						LOG_CONTEXT
 					);
 				}
@@ -703,6 +709,11 @@ export class AgentDetector {
 			}
 
 			this.singleAgentCache.set(agentDef.id, result);
+			if (detection.lookup) {
+				this.lookupAttempts.set(agentDef.id, detection.lookup);
+			} else {
+				this.lookupAttempts.delete(agentDef.id);
+			}
 			return result;
 		})();
 
@@ -803,6 +814,16 @@ export class AgentDetector {
 		this.detectionInProgress = null;
 		this.singleAgentCache.clear();
 		this.singleAgentInProgress.clear();
+		this.lookupAttempts = new Map();
+	}
+
+	/**
+	 * The `which` / `where` lookup the last detection ran for an agent, or
+	 * undefined when detection did not need one (found by direct probe or at a
+	 * valid custom path). Its `searchedPath` includes login-shell additions.
+	 */
+	getLookupAttempt(agentId: string): BinaryLookupAttempt | undefined {
+		return this.lookupAttempts.get(agentId);
 	}
 
 	/**

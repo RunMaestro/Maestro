@@ -188,6 +188,7 @@ describe('agents IPC handlers', () => {
 			setCustomPaths: vi.fn(),
 			discoverModels: vi.fn(),
 			discoverGrokOptions: vi.fn(),
+			getLookupAttempt: vi.fn(),
 		};
 
 		// Create mock config store
@@ -667,6 +668,116 @@ describe('agents IPC handlers', () => {
 				expect(claude.available).toBe(available);
 				expect(claude.path).toBe(expectedPath);
 			});
+
+			// Issue #2338: a probe that never ran must not mark providers not_installed.
+			describe('failed probes (issue #2338)', () => {
+				const SECRET = 'sk-remote-env-secret';
+				let markNotInstalled: ReturnType<typeof vi.spyOn>;
+				let markFailed: ReturnType<typeof vi.spyOn>;
+
+				beforeEach(() => {
+					vi.mocked(buildSshCommand).mockResolvedValue({
+						command: 'ssh',
+						args: [
+							'-o',
+							'BatchMode=yes',
+							'dev@dev.example.com',
+							`ANTHROPIC_API_KEY='${SECRET}' cmd`,
+						],
+					});
+					capabilitySnapshots.__resetForTests();
+					markNotInstalled = vi.spyOn(capabilitySnapshots, 'markNotInstalled');
+					markFailed = vi.spyOn(capabilitySnapshots, 'markFailed');
+				});
+
+				afterEach(() => {
+					markNotInstalled.mockRestore();
+					markFailed.mockRestore();
+				});
+
+				it('reports ssh exit 255 (host key verification) as a probe error, not not_installed', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 255,
+						stdout: '',
+						stderr: 'Host key verification failed.\n',
+					});
+
+					const result = await invoke('agents:detect', 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBe(
+						'Unable to connect to "dev.example.com" over SSH. Host key verification failed.'
+					);
+					expect(markNotInstalled).not.toHaveBeenCalled();
+					expect(markFailed).toHaveBeenCalledWith('claude-code', claude.error, 'remote-1');
+				});
+
+				it('never surfaces the SSH argv echo when stderr is the execFile fallback', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 255,
+						stdout: '',
+						stderr: `Command failed: ssh -o BatchMode=yes dev@dev.example.com ANTHROPIC_API_KEY='${SECRET}' cmd`,
+					});
+
+					const result = await invoke('agents:detect', 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.error).toBe('Unable to connect to "dev.example.com" over SSH.');
+					expect(JSON.stringify(result)).not.toContain(SECRET);
+				});
+
+				it('reports a non-ssh exit (127) without remote stderr', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 127,
+						stdout: '',
+						stderr: `bash: line 1: ANTHROPIC_API_KEY='${SECRET}': command not found`,
+					});
+
+					const result = await invoke('agents:detect', 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBe('Provider probe on "dev.example.com" failed (exit code 127).');
+					expect(JSON.stringify(result)).not.toContain(SECRET);
+				});
+
+				it('still marks a provider not_installed when the probe completes with exit 1', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 1,
+						stdout: '',
+						stderr: `Command failed: ssh dev@dev.example.com ANTHROPIC_API_KEY='${SECRET}' cmd`,
+					});
+
+					const result = await invoke('agents:detect', 'remote-1');
+
+					const claude = result.find((a: any) => a.id === 'claude-code');
+					expect(claude.available).toBe(false);
+					expect(claude.error).toBeUndefined();
+					expect(markNotInstalled).toHaveBeenCalledWith('claude-code', 'remote-1');
+				});
+
+				it('replaces the error a failed provider shows when the next scan fails differently', async () => {
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 255,
+						stdout: '',
+						stderr: 'ssh: connect to host dev.example.com port 22: Connection refused',
+					});
+					await invoke('agents:detect', 'remote-1');
+					vi.mocked(execFileNoThrow).mockResolvedValue({
+						exitCode: 255,
+						stdout: '',
+						stderr: 'ssh: connect to host dev.example.com port 22: Connection timed out',
+					});
+
+					await invoke('agents:detect', 'remote-1');
+
+					expect(capabilitySnapshots.get('claude-code', 'remote-1')).toMatchObject({
+						status: 'failed',
+						lastError: 'ssh: connect to host dev.example.com port 22: Connection timed out',
+					});
+				});
+			});
 		});
 	});
 
@@ -757,6 +868,40 @@ describe('agents IPC handlers', () => {
 					undefined,
 					{ timeout: 10000 }
 				);
+			});
+
+			// Issue #2338: a lookup that never ran must not mark the provider not_installed.
+			it('reports exit 255 as a probe error and marks the snapshot failed', async () => {
+				const markFailed = vi.spyOn(capabilitySnapshots, 'markFailed');
+				const markNotInstalled = vi.spyOn(capabilitySnapshots, 'markNotInstalled');
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 255,
+					stdout: '',
+					stderr: 'Host key verification failed.\n',
+				});
+
+				const codex = await invoke('agents:get', 'codex', 'remote-1');
+
+				expect(codex.available).toBe(false);
+				expect(codex.error).toBe(
+					'Unable to connect to "dev.example.com" over SSH. Host key verification failed.'
+				);
+				expect(markNotInstalled).not.toHaveBeenCalled();
+				expect(markFailed).toHaveBeenCalledWith('codex', codex.error, 'remote-1');
+				markFailed.mockRestore();
+				markNotInstalled.mockRestore();
+			});
+
+			it('still marks the provider not_installed when the lookup completes with exit 1', async () => {
+				const markNotInstalled = vi.spyOn(capabilitySnapshots, 'markNotInstalled');
+				vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 1, stdout: '', stderr: '' });
+
+				const codex = await invoke('agents:get', 'codex', 'remote-1');
+
+				expect(codex.available).toBe(false);
+				expect(codex.error).toBeUndefined();
+				expect(markNotInstalled).toHaveBeenCalledWith('codex', 'remote-1');
+				markNotInstalled.mockRestore();
 			});
 
 			it('offers no list when the remote has one installation or the list fails', async () => {
@@ -884,22 +1029,51 @@ describe('agents IPC handlers', () => {
 			expect(result.debugInfo).toBeNull();
 		});
 
-		it('should return detailed debug info when specific agent requested', async () => {
-			mockAgentDetector.detectAgents.mockResolvedValue([
+		it('should report the PATH and lookup result from the detection attempt', async () => {
+			const mockAgents = [
 				{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
-			]);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'claude: not found',
+			];
+			// Detection searched a login-shell PATH the process PATH does not hold.
+			const loginShellPath = ['/Users/me/.login-shell/bin', process.env.PATH || ''].join(
+				path.delimiter
+			);
+			expect(loginShellPath).not.toBe(process.env.PATH);
+
+			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
+			mockAgentDetector.getLookupAttempt.mockReturnValue({
+				command: 'which',
+				searchedPath: loginShellPath,
 				exitCode: 1,
+				stderr: 'claude not found (from detection)',
 			});
 			const result = await invoke('agents:refresh', 'claude-code');
 			expect(mockAgentDetector.clearCache).toHaveBeenCalled();
-			expect(result.debugInfo).toMatchObject({
-				agentId: 'claude-code',
-				available: false,
-				error: expect.stringContaining('failed'),
-			});
+			expect(mockAgentDetector.getLookupAttempt).toHaveBeenCalledWith('claude-code');
+			expect(result.debugInfo).not.toBeNull();
+			expect(result.debugInfo.agentId).toBe('claude-code');
+			expect(result.debugInfo.available).toBe(false);
+			expect(result.debugInfo.envPath).toBe(loginShellPath);
+			expect(result.debugInfo.whichCommand).toBe('which');
+			expect(result.debugInfo.error).toBe(
+				'which claude failed (exit code 1): claude not found (from detection)'
+			);
+			// No second which/where lookup.
+			expect(execFileNoThrow).not.toHaveBeenCalled();
+		});
+
+		it('should say so when detection never reached a lookup', async () => {
+			const mockAgents = [
+				{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
+			];
+
+			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
+			mockAgentDetector.getLookupAttempt.mockReturnValue(undefined);
+
+			const result = await invoke('agents:refresh', 'claude-code');
+
+			expect(result.debugInfo.envPath).toBe(process.env.PATH || '');
+			expect(result.debugInfo.error).toContain('Detection did not reach');
+			expect(execFileNoThrow).not.toHaveBeenCalled();
 		});
 
 		it('should return debug info without error for available agent', async () => {

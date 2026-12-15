@@ -19,6 +19,13 @@ vi.mock('../../../shared/pathUtils', () => ({
 	detectNodeVersionManagerBinPaths: vi.fn(() => []),
 }));
 
+// Real login-shell PATH by default; a test can substitute one with mockResolvedValueOnce.
+vi.mock('../../../shared/maestro-lib/launch/getShellPath', async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import('../../../shared/maestro-lib/launch/getShellPath')>();
+	return { ...actual, getShellPath: vi.fn(actual.getShellPath) };
+});
+
 // Import after mocking
 import {
 	getExpandedEnv,
@@ -34,6 +41,7 @@ import { execFileNoThrow } from '../../../main/utils/execFile';
 import { logger } from '../../../main/utils/logger';
 import { captureException } from '../../../main/utils/sentry';
 import { detectNodeVersionManagerBinPaths } from '../../../shared/pathUtils';
+import { getShellPath } from '../../../shared/maestro-lib/launch/getShellPath';
 import { setMaestroLibLogger, setMaestroLibErrorReporter } from '../../../shared/maestro-lib/host';
 
 // The library logs and reports through its host (shared/maestro-lib/host.ts),
@@ -863,7 +871,11 @@ describe('path-prober', () => {
 				});
 
 				const result = await checkBinaryExists('opencode');
-				expect(result).toEqual({ exists: true, path: cmdShim });
+				expect(result).toEqual({
+					exists: true,
+					path: cmdShim,
+					lookup: expect.objectContaining({ command: 'where', exitCode: 0 }),
+				});
 			} finally {
 				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
 			}
@@ -887,6 +899,80 @@ describe('path-prober', () => {
 				expect(result.path).toBe('C:\\path\\to\\binary.exe');
 				// Path should not contain \r
 				expect(result.path).not.toContain('\r');
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report the login-shell PATH and result of the lookup it ran', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const loginShellDir = '/Users/testuser/.login-shell-only/bin';
+
+			try {
+				accessMock.mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(getShellPath).mockResolvedValueOnce(loginShellDir);
+				execMock.mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'non-existent not found' });
+
+				const result = await checkBinaryExists('non-existent');
+
+				expect(process.env.PATH ?? '').not.toContain(loginShellDir);
+				const searchedPath = result.lookup?.searchedPath ?? '';
+				expect(searchedPath.split(path.delimiter)[0]).toBe(loginShellDir);
+				// The reported PATH is the one handed to the lookup, not a second one.
+				expect(execMock).toHaveBeenCalledTimes(1);
+				expect(execMock.mock.calls[0][3]).toMatchObject({ PATH: searchedPath });
+				expect(result.lookup).toEqual({
+					command: 'which',
+					searchedPath,
+					exitCode: 1,
+					stderr: 'non-existent not found',
+				});
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report the lookup on a successful which, including the PATH it searched', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const loginShellDir = '/Users/testuser/.login-shell-only/bin';
+
+			try {
+				accessMock.mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(getShellPath).mockResolvedValueOnce(loginShellDir);
+				execMock.mockResolvedValue({
+					exitCode: 0,
+					stdout: `${loginShellDir}/non-existent\n`,
+					stderr: '',
+				});
+
+				const result = await checkBinaryExists('non-existent');
+
+				expect(result.exists).toBe(true);
+				expect(result.path).toBe(`${loginShellDir}/non-existent`);
+				const searchedPath = result.lookup?.searchedPath ?? '';
+				expect(searchedPath.split(path.delimiter)[0]).toBe(loginShellDir);
+				expect(result.lookup).toEqual({
+					command: 'which',
+					searchedPath,
+					exitCode: 0,
+					stderr: '',
+				});
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report no lookup when a direct probe finds the binary', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+
+			try {
+				accessMock.mockResolvedValueOnce(undefined);
+				const result = await checkBinaryExists('claude');
+				expect(result.exists).toBe(true);
+				expect(result.lookup).toBeUndefined();
 			} finally {
 				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
 			}
