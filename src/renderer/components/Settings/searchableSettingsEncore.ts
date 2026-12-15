@@ -853,6 +853,26 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-a-cappella-captions',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Voice captions',
+		description:
+			'Large live captions of what you say and what A Cappella says back, floating over the app, with their font, size, backdrop opacity and position',
+		keywords: [
+			'captions',
+			'subtitles',
+			'live captions',
+			'caption font',
+			'caption size',
+			'caption opacity',
+			'see-through',
+			'transparency',
+			'caption position',
+			'floating transcript',
+		],
+	},
+	{
 		id: 'encore-a-cappella-idle-timeout',
 		tab: 'encore',
 		tabLabel: 'Plugins',

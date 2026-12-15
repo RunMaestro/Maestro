@@ -36,6 +36,11 @@ describe('VoiceOutputPanel', () => {
 			holdWhileBusy: true,
 			defaultMode: 'agent',
 			listenMode: 'hands-free',
+			captionsEnabled: true,
+			captionsPosition: 'center',
+			captionsSize: 'large',
+			captionsFont: 'interface',
+			captionsOpacity: 0.7,
 			minimized: false,
 			muted: false,
 			loaded: true,
@@ -211,6 +216,44 @@ describe('VoiceOutputPanel', () => {
 			holdWhileBusy: false,
 			defaultMode: 'conductor',
 		});
+	});
+
+	it('persists each caption option on its own', async () => {
+		render(<VoiceOutputPanel theme={mockTheme} enabled />);
+
+		fireEvent.click(await screen.findByRole('button', { name: 'Top', exact: true }));
+		await waitFor(() =>
+			expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+				ui: { captionsPosition: 'top' },
+			})
+		);
+		fireEvent.click(screen.getByRole('button', { name: 'Serif', exact: true }));
+		fireEvent.click(screen.getByRole('button', { name: 'Huge', exact: true }));
+		fireEvent.change(screen.getByLabelText('Backdrop'), { target: { value: '0.25' } });
+
+		await waitFor(() =>
+			expect(useVoiceUiStore.getState()).toMatchObject({
+				captionsPosition: 'top',
+				captionsFont: 'serif',
+				captionsSize: 'huge',
+				captionsOpacity: 0.25,
+			})
+		);
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+			ui: { captionsOpacity: 0.25 },
+		});
+	});
+
+	it('turns captions off, and greys their options out with them', async () => {
+		render(<VoiceOutputPanel theme={mockTheme} enabled />);
+
+		fireEvent.click(await screen.findByRole('switch', { name: 'Live captions' }));
+
+		await waitFor(() => expect(useVoiceUiStore.getState().captionsEnabled).toBe(false));
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+			ui: { captionsEnabled: false },
+		});
+		expect(screen.getByLabelText('Backdrop')).toBeDisabled();
 	});
 
 	it('persists the transcript toggle', async () => {

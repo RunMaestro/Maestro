@@ -57,7 +57,7 @@ const CadenzaLayer = createRetryableLazy(async () => ({
 const ConcertoStageModal = createRetryableLazy(async () => ({
 	default: (await import('./Concerto/ConcertoStageModal')).ConcertoStageModal,
 }));
-import { VoiceHud } from './ACappella';
+import { VoiceCaptions, VoiceHud } from './ACappella';
 import { useCadenzaStore } from '../stores/cadenzaStore';
 import { useMovementStore } from '../stores/movementStore';
 import { selectModalOpen, useModalStore } from '../stores/modalStore';
@@ -584,6 +584,8 @@ export function AppShell({
 			    protocol event twice. Renders nothing, and subscribes to nothing,
 			    while the Encore Feature is off. */}
 			<VoiceHud theme={theme} enabled={aCappellaEnabled} />
+			{/* Live voice captions over the workspace; gated on the same flag. */}
+			<VoiceCaptions theme={theme} />
 			{/* Native protocol interactions are opt-in and independent of the current relay. */}
 			<HarnessInteractionPrompt theme={theme} />
 			{/* --- USAGE DATA SCAN PROGRESS (single, app-wide) ---

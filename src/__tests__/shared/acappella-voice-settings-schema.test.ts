@@ -79,6 +79,20 @@ describe('voiceSettingProblem', () => {
 		expect(voiceSettingProblem('ice.stunUrls', [])).toBeNull();
 	});
 
+	it('takes the caption options a script sets, and refuses what the panel cannot show', () => {
+		expect(voiceSettingProblem('ui.defaultMode', 'conductor')).toBeNull();
+		expect(voiceSettingProblem('ui.defaultMode', 'group-chat')).not.toBeNull();
+		expect(voiceSettingProblem('ui.captionsEnabled', false)).toBeNull();
+		expect(voiceSettingProblem('ui.captionsPosition', 'top')).toBeNull();
+		expect(voiceSettingProblem('ui.captionsPosition', 'left')).not.toBeNull();
+		expect(voiceSettingProblem('ui.captionsSize', 'huge')).toBeNull();
+		expect(voiceSettingProblem('ui.captionsFont', 'serif')).toBeNull();
+		expect(voiceSettingProblem('ui.captionsFont', 'comic')).not.toBeNull();
+		expect(voiceSettingProblem('ui.captionsOpacity', 0)).toBeNull();
+		expect(voiceSettingProblem('ui.captionsOpacity', 1)).toBeNull();
+		expect(voiceSettingProblem('ui.captionsOpacity', 1.2)).not.toBeNull();
+	});
+
 	it('refuses a number outside the bounds the panel has, and names them', () => {
 		const problem = voiceSettingProblem('controls.turnSettleMs', MAX_TURN_SETTLE_MS + 1);
 		expect(problem).toContain('acappella.controls.turnSettleMs');

@@ -46,6 +46,7 @@ import {
 	type AgentReplyStream,
 	type VoiceDispatchResult,
 	type VoiceFocusTarget,
+	type VoiceOperatorExecutor,
 	type VoiceRouteExecutor,
 } from '../../../main/acappella/voice-session-service';
 import type { AgentOutputChunk } from '../../../main/acappella/speech';
@@ -212,6 +213,8 @@ interface Harness {
 function makeHarness(
 	overrides: {
 		executeRoute?: VoiceRouteExecutor;
+		/** The Operator's executor; absent means a session wired without one. */
+		operate?: VoiceOperatorExecutor;
 		getForceSendAllowed?: () => boolean;
 		onSpeechChunk?: (chunk: TtsChunk) => void;
 		flushPlayback?: () => void;
@@ -255,6 +258,7 @@ function makeHarness(
 		getVocabulary: overrides.getVocabulary,
 		refineTranscript: overrides.refineTranscript,
 		executeRoute: overrides.executeRoute ?? (executor as unknown as VoiceRouteExecutor),
+		operate: overrides.operate,
 		onSpeechChunk: overrides.onSpeechChunk,
 		flushPlayback: overrides.flushPlayback,
 		checkReadiness: overrides.checkReadiness,
@@ -635,6 +639,137 @@ describe('VoiceSessionService modes (Tab, Agent, Conductor)', () => {
 		const [decision] = h.executor.mock.calls[0] as [RouteDecision];
 		// Routed as the Conductor turn it was, not re-pinned halfway through.
 		expect(decision.tabAction).toBe('new');
+	});
+});
+
+describe('VoiceSessionService Operator', () => {
+	function operatorHarness(result?: Awaited<ReturnType<VoiceOperatorExecutor>>) {
+		const operate = vi.fn<VoiceOperatorExecutor>(
+			async () =>
+				result ?? {
+					ok: true,
+					spoken: 'Backend, Auth.',
+					landing: {
+						agentSessionId: 'agent-backend',
+						agentName: 'Backend',
+						tabId: 'tab-1',
+						tabName: 'Auth',
+						action: 'focused',
+					},
+				}
+		);
+		return { h: makeHarness({ operate }), operate };
+	}
+
+	it('performs a spoken command in Conductor mode without waiting on the Brain', async () => {
+		const { h, operate } = operatorHarness();
+		await start(h);
+
+		h.service.submitUtterance('go to the backend agent');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'go-to', sessionId: 'agent-backend' },
+			{ roster: makeRoster() }
+		);
+		expect(h.brain.contexts).toHaveLength(0);
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('reports the landing as a dispatch that sent nothing', async () => {
+		const { h } = operatorHarness();
+		await start(h);
+
+		h.service.submitUtterance('next unread');
+		await vi.waitFor(() => expect(h.types()).toContain('dispatch'));
+
+		expect(h.events.find((e) => e.type === 'dispatch')).toMatchObject({
+			agentSessionId: 'agent-backend',
+			tabId: 'tab-1',
+			tabName: 'Auth',
+			action: 'focused',
+			promptSent: false,
+		});
+	});
+
+	it('says so when there is nowhere to go, and emits no landing', async () => {
+		const { h } = operatorHarness({ ok: false, spoken: 'Nothing unread.' });
+		await start(h);
+
+		h.service.submitUtterance('next unread');
+		await vi.waitFor(() => expect(h.types()).toContain('speak-start'));
+
+		expect(h.types()).not.toContain('dispatch');
+	});
+
+	it('sends the words on in an agent session, where they are a message', async () => {
+		const { h, operate } = operatorHarness();
+		await h.service.startSession({
+			scope: { kind: 'agent', sessionId: 'agent-backend' },
+			source: 'hotkey',
+		});
+
+		h.service.submitUtterance('go to the backend agent');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(operate).not.toHaveBeenCalled();
+	});
+
+	it('leaves a compound request to the Brain', async () => {
+		const { h, operate } = operatorHarness();
+		await start(h);
+
+		h.service.submitUtterance('go to backend and tell it to run the tests');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(operate).not.toHaveBeenCalled();
+		expect(h.brain.contexts).toHaveLength(1);
+	});
+
+	it('lands on what a navigate decision names, and sends nothing to it', async () => {
+		const { h, operate } = operatorHarness();
+		h.brain.decision = {
+			target: { sessionId: 'agent-backend' },
+			tabAction: 'recall',
+			tabId: 'tab-1',
+			prompt: 'back to the conversation about auth',
+			confidence: 0.9,
+			intent: 'navigate',
+		};
+		await start(h);
+
+		h.service.submitUtterance('back to the conversation about auth');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'go-to', sessionId: 'agent-backend', tabId: 'tab-1' },
+			{ roster: makeRoster() }
+		);
+		expect(h.executor).not.toHaveBeenCalled();
+	});
+
+	it('fails the turn by name when the move cannot be made', async () => {
+		const { h, operate } = operatorHarness();
+		operate.mockRejectedValueOnce(new VoiceDispatchError('The tab is gone'));
+		await start(h);
+
+		h.service.submitUtterance('go to backend');
+		await vi.waitFor(() => expect(h.types()).toContain('session-error'));
+
+		expect(h.events.find((e) => e.type === 'session-error')).toMatchObject({
+			code: 'dispatch-failed',
+			message: 'The tab is gone',
+		});
+	});
+
+	it('routes a command through the Brain when the session has no Operator', async () => {
+		const h = makeHarness();
+		await start(h);
+
+		h.service.submitUtterance('go to backend');
+		await vi.waitFor(() => expect(h.executor).toHaveBeenCalled());
+
+		expect(h.brain.contexts).toHaveLength(1);
 	});
 });
 

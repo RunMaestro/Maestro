@@ -19,6 +19,15 @@
 
 import { DEFAULT_BACKGROUND_ANNOUNCEMENT_SETTING } from './announcements';
 import { DEFAULT_VOICE_LISTEN_MODE, VOICE_LISTEN_MODES } from './listen-mode';
+import {
+	DEFAULT_VOICE_UI_PREFS,
+	MAX_CAPTION_OPACITY,
+	MIN_CAPTION_OPACITY,
+	VOICE_CAPTION_FONTS,
+	VOICE_CAPTION_POSITIONS,
+	VOICE_CAPTION_SIZES,
+} from './ui-prefs';
+import { SWITCHABLE_VOICE_MODES } from './voice-mode';
 import { LOCAL_PROVIDER_IDS, voiceProvidersForRole } from './provider-catalog';
 import type { VoiceProviderRole } from './providers';
 import {
@@ -320,9 +329,39 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 	},
 	'ui.defaultMode': {
 		kind: 'enum',
-		default: 'agent',
-		values: () => ['tab', 'agent', 'conductor'],
+		default: DEFAULT_VOICE_UI_PREFS.defaultMode,
+		values: () => SWITCHABLE_VOICE_MODES,
 		description: 'Default mode for an agent composer microphone.',
+	},
+	'ui.captionsEnabled': {
+		kind: 'boolean',
+		default: DEFAULT_VOICE_UI_PREFS.captionsEnabled,
+		description: 'Whether live captions float over the workspace during a voice session.',
+	},
+	'ui.captionsPosition': {
+		kind: 'enum',
+		default: DEFAULT_VOICE_UI_PREFS.captionsPosition,
+		values: () => VOICE_CAPTION_POSITIONS,
+		description: 'Where live captions sit: top, center, or bottom of the window.',
+	},
+	'ui.captionsSize': {
+		kind: 'enum',
+		default: DEFAULT_VOICE_UI_PREFS.captionsSize,
+		values: () => VOICE_CAPTION_SIZES,
+		description: 'Live caption text size.',
+	},
+	'ui.captionsFont': {
+		kind: 'enum',
+		default: DEFAULT_VOICE_UI_PREFS.captionsFont,
+		values: () => VOICE_CAPTION_FONTS,
+		description: 'Live caption typeface: the interface font, monospace, or serif.',
+	},
+	'ui.captionsOpacity': {
+		kind: 'number',
+		default: DEFAULT_VOICE_UI_PREFS.captionsOpacity,
+		min: MIN_CAPTION_OPACITY,
+		max: MAX_CAPTION_OPACITY,
+		description: 'Live caption backdrop opacity, 0 (see-through) to 1 (solid).',
 	},
 	'ui.listenMode': {
 		kind: 'enum',

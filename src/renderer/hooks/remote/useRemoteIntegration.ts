@@ -6,6 +6,7 @@ import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
 import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
 import { dispatchToastClickAction } from '../../services/toastClickActions';
 import { jumpToAgent } from '../../services/agentNavigation';
+import { goToUnread } from '../../services/unreadNavigation';
 import { startNotificationHistorySync } from '../../stores/notificationStore';
 import { performNotificationInboxAction } from '../../services/notificationInbox';
 import { useEffect, useRef } from 'react';
@@ -2375,6 +2376,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			// The main process has already validated the surface, tab, group and agent
 			// scope, so this is a straight hand-off to the shared opener.
 			proc?.onRemoteOpenModal?.((params) => openUiSurface(params)),
+			// The voice Operator's "next unread": the shortcut's own walk, answered
+			// with where it landed so the Operator can say it out loud.
+			proc?.onRemoteGoToUnread?.((direction, responseChannel) =>
+				proc.sendRemoteGoToUnreadResponse(responseChannel, goToUnread(direction))
+			),
 			proc?.onRemoteRefreshFileTree?.((sessionId: string) => requestFileTreeRefresh(sessionId)),
 			proc?.onRemoteNotifyCenterFlash?.((params) =>
 				notifyCenterFlash({

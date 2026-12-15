@@ -15,7 +15,7 @@ import { render, screen, cleanup, act, fireEvent, within } from '@testing-librar
 import {
 	DEV_HARNESS_STORAGE_KEY,
 	VoiceHud,
-	VoiceStatusIndicator,
+	VoiceDock,
 } from '../../../../renderer/components/ACappella';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../../../renderer/stores/voiceUiStore';
@@ -84,19 +84,19 @@ function renderHud(
 		showDevHarness?: boolean;
 		transcript?: boolean;
 		/**
-		 * Also mount the Left Bar indicator, which is where a minimized HUD lives.
+		 * Also mount the Left Bar voice dock, which is where a minimized HUD lives.
 		 * Off by default so the HUD's own tests render only the HUD.
 		 */
-		withStatusIndicator?: boolean;
+		withDock?: boolean;
 		children?: React.ReactNode;
 	} = {}
 ) {
 	// The transcript is off by default and lives behind the toggle, so a test
 	// that wants to read the scrollback has to open it - exactly as a user does.
 	useVoiceUiStore.setState({ transcriptVisible: props.transcript === true, loaded: true });
-	// The HUD takes the Encore flag as a prop; the Left Bar indicator reads it
-	// from the store, the way every other Left Bar surface does.
-	if (props.withStatusIndicator) {
+	// The HUD takes the Encore flag as a prop; the Left Bar dock reads it from
+	// the store, the way every other Left Bar surface does.
+	if (props.withDock) {
 		useSettingsStore.setState((state) => ({
 			encoreFeatures: { ...state.encoreFeatures, aCappella: props.enabled ?? true },
 		}));
@@ -108,7 +108,7 @@ function renderHud(
 				enabled={props.enabled ?? true}
 				showDevHarness={props.showDevHarness ?? false}
 			/>
-			{props.withStatusIndicator && <VoiceStatusIndicator theme={mockTheme} />}
+			{props.withDock && <VoiceDock theme={mockTheme} />}
 			{props.children}
 		</LayerStackProvider>
 	);
@@ -594,6 +594,25 @@ describe('VoiceHud rendering', () => {
 		expect(screen.getByTestId('voice-hud-error')).toBeTruthy();
 	});
 
+	it('opens a docked HUD on its own when something goes wrong, and only then', () => {
+		// Sessions start docked in the Left Bar. A problem the user has to act on
+		// must not stay hidden behind the dock's small glyph.
+		renderHud();
+		act(() => useVoiceUiStore.getState().setMinimized(true));
+		startSession();
+		expect(screen.queryByTestId('voice-hud')).toBeNull();
+
+		emit(
+			event('session-error', {
+				code: 'provider-unavailable',
+				message: 'The speech engine is not installed',
+				recoverable: false,
+			})
+		);
+		expect(useVoiceUiStore.getState().minimized).toBe(false);
+		expect(screen.getByTestId('voice-hud-error')).toBeTruthy();
+	});
+
 	it('offers setup in the HUD when a missing speech engine blocks a start', async () => {
 		const entry = getLocalModel(PARAKEET_TDT_V2_ID)!;
 		vi.mocked(window.maestro.localModels.list).mockResolvedValueOnce([
@@ -853,7 +872,7 @@ describe('VoiceHud dismissal', () => {
 
 describe('VoiceHud minimize versus close', () => {
 	it('minimize leaves the session running behind a restore affordance', async () => {
-		renderHud({ withStatusIndicator: true });
+		renderHud({ withDock: true });
 		startSession();
 
 		await act(async () => {
@@ -861,39 +880,41 @@ describe('VoiceHud minimize versus close', () => {
 		});
 
 		// The widget is gone from the workspace and nothing touched the floor. The
-		// restore affordance is the Left Bar indicator, not a floating pill parked
+		// restore affordance is the Left Bar voice dock, not a floating pill parked
 		// over the work the user just asked to see.
 		expect(screen.queryByTestId('voice-hud')).toBeNull();
-		expect(screen.getByTestId('voice-status-indicator')).toBeTruthy();
+		expect(screen.getByTestId('voice-dock-expand')).toBeTruthy();
 		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
 		expect(useVoiceSessionStore.getState().state).toBe('listening');
 	});
 
-	it('restores from the Left Bar indicator', async () => {
-		renderHud({ withStatusIndicator: true });
+	it('restores from the Left Bar voice dock', async () => {
+		renderHud({ withDock: true });
 		startSession();
 		await act(async () => {
 			fireEvent.click(screen.getByTestId('voice-hud-minimize'));
 		});
 		await act(async () => {
-			fireEvent.click(screen.getByTestId('voice-status-indicator'));
+			fireEvent.click(screen.getByTestId('voice-dock-expand'));
 		});
 		expect(screen.getByTestId('voice-hud')).toBeTruthy();
 	});
 
-	it('leaves no indicator anywhere once the session is closed', async () => {
-		// The pair that matters: minimize must leave something visible, and close
-		// must not. An indicator that outlived the session would claim an open
-		// microphone that is not there.
-		renderHud({ withStatusIndicator: true });
+	it('leaves nothing reading as live once the session is closed', async () => {
+		// The pair that matters: minimize must leave something live, and close
+		// must not. A dock that still read as live after the session ended would
+		// claim an open microphone that is not there.
+		renderHud({ withDock: true });
 		startSession();
 
 		await act(async () => {
 			fireEvent.click(screen.getByTestId('voice-hud-close'));
 		});
+		emit(event('listen-stop', { reason: 'stopped' }));
 
 		expect(screen.queryByTestId('voice-hud')).toBeNull();
-		expect(screen.queryByTestId('voice-status-indicator')).toBeNull();
+		expect(screen.queryByTestId('voice-dock-expand')).toBeNull();
+		expect(screen.getByTestId('voice-dock-toggle').getAttribute('aria-pressed')).toBe('false');
 	});
 
 	it('close ends the session, unlike minimize', async () => {

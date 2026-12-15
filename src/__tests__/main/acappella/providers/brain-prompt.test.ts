@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 
 import {
+	NAVIGATE_WHERE_QUESTION,
 	buildRouteUserPrompt,
 	limitSpokenReply,
 	parseRouteDecision,
@@ -144,6 +145,53 @@ describe('parseRouteDecision', () => {
 
 		expect(decision.target).toBe('conductor');
 		expect(decision.prompt).toBe('open the auth tab');
+	});
+
+	describe('intent', () => {
+		it('keeps a navigate intent on a decision for a running agent', () => {
+			const decision = parseRouteDecision(
+				JSON.stringify({
+					target: { sessionId: 'agent-backend' },
+					tabAction: 'recall',
+					tabId: 'tab-auth',
+					prompt: '',
+					intent: 'navigate',
+				}),
+				CONTEXT,
+				'back to the auth tab'
+			);
+
+			expect(decision.intent).toBe('navigate');
+			expect(decision.tabId).toBe('tab-auth');
+			expect(decision.clarify).toBeUndefined();
+		});
+
+		it('reads a missing, "send" or unknown intent as an ordinary send', () => {
+			for (const intent of [undefined, 'send', 'teleport']) {
+				const decision = parseRouteDecision(
+					JSON.stringify({
+						target: { sessionId: 'agent-backend' },
+						tabAction: 'current',
+						prompt: 'run the tests',
+						intent,
+					}),
+					CONTEXT,
+					'run the tests'
+				);
+				expect(decision.intent).toBeUndefined();
+			}
+		});
+
+		it('turns "take me there" with nowhere to go into a question', () => {
+			// A navigation to the Conductor is not a place: asking beats guessing.
+			const decision = parseRouteDecision(
+				JSON.stringify({ target: 'conductor', tabAction: 'current', intent: 'navigate' }),
+				CONTEXT,
+				'take me to the thing'
+			);
+
+			expect(decision.clarify).toBe(NAVIGATE_WHERE_QUESTION);
+		});
 	});
 });
 

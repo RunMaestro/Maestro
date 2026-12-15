@@ -9,8 +9,12 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+	DEFAULT_CAPTION_OPACITY,
 	DEFAULT_VOICE_UI_PREFS,
+	MAX_CAPTION_OPACITY,
+	MIN_CAPTION_OPACITY,
 	VOICE_HUD_EDGE_MARGIN,
+	clampCaptionOpacity,
 	clampVoiceHudPosition,
 	defaultVoiceHudPosition,
 	readVoiceHudPosition,
@@ -46,8 +50,52 @@ describe('readVoiceUiPrefs', () => {
 		});
 		expect(readVoiceUiPrefs({ holdWhileBusy: 'no', defaultMode: 'group-chat' })).toMatchObject({
 			holdWhileBusy: true,
-			defaultMode: 'agent',
+			defaultMode: 'conductor',
 		});
+	});
+
+	it('starts in the Operator (Conductor) mode', () => {
+		expect(DEFAULT_VOICE_UI_PREFS.defaultMode).toBe('conductor');
+	});
+
+	it('reads caption options, falling back per field on anything unrecognised', () => {
+		expect(
+			readVoiceUiPrefs({
+				captionsEnabled: false,
+				captionsPosition: 'top',
+				captionsSize: 'huge',
+				captionsFont: 'serif',
+				captionsOpacity: 0.25,
+			})
+		).toMatchObject({
+			captionsEnabled: false,
+			captionsPosition: 'top',
+			captionsSize: 'huge',
+			captionsFont: 'serif',
+			captionsOpacity: 0.25,
+		});
+		expect(
+			readVoiceUiPrefs({
+				captionsEnabled: 'no',
+				captionsPosition: 'left',
+				captionsSize: 'giant',
+				captionsFont: 'comic',
+				captionsOpacity: 'half',
+			})
+		).toMatchObject({
+			captionsEnabled: DEFAULT_VOICE_UI_PREFS.captionsEnabled,
+			captionsPosition: DEFAULT_VOICE_UI_PREFS.captionsPosition,
+			captionsSize: DEFAULT_VOICE_UI_PREFS.captionsSize,
+			captionsFont: DEFAULT_VOICE_UI_PREFS.captionsFont,
+			captionsOpacity: DEFAULT_VOICE_UI_PREFS.captionsOpacity,
+		});
+	});
+
+	it('clamps caption opacity into 0..1', () => {
+		expect(clampCaptionOpacity(-1)).toBe(MIN_CAPTION_OPACITY);
+		expect(clampCaptionOpacity(4)).toBe(MAX_CAPTION_OPACITY);
+		expect(clampCaptionOpacity(0.4)).toBe(0.4);
+		expect(clampCaptionOpacity(Number.NaN)).toBe(DEFAULT_CAPTION_OPACITY);
 	});
 	it('reads an empty blob as the shipped defaults', () => {
 		expect(readVoiceUiPrefs(undefined)).toEqual(DEFAULT_VOICE_UI_PREFS);

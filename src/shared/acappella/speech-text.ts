@@ -30,3 +30,20 @@ export function prepareSpeechText(text: string): string {
 		.trim();
 	return /[\p{L}\p{N}]/u.test(plain) ? plain : '';
 }
+
+/**
+ * A spoken phrase with casing, punctuation and spacing removed, for matching.
+ *
+ * Recognisers differ on all three - "That's it." and "thats it" are the same
+ * intent - and the apostrophe is the one that matters most, because whether a
+ * transcript contains one is a property of the engine rather than of the
+ * speaker. Shared by the send phrases and the operator commands, so a phrase
+ * that matches one matches the other the same way.
+ */
+export function normalizeSpokenPhrase(text: string): string {
+	return text
+		.toLowerCase()
+		.replace(/[‘’']/g, '')
+		.replace(/[^a-z0-9]+/g, ' ')
+		.trim();
+}

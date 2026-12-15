@@ -18,7 +18,7 @@ It is a **front end for the agents you already have**, not a second assistant. I
 
 1. Open **Settings** (`Cmd+,` / `Ctrl+,`) and go to the **Plugins** tab.
 2. Find the **A Cappella** card and enable it. A confirmation sheet lists what the feature reads before anything is switched on. When you confirm, the **Set up voice** dialog opens (see [Downloading the models](#downloading-the-models)).
-3. Select the card to open its detail pane. It has three sub-tabs: **Help**, **Settings**, and **Permissions**. The **Settings** sub-tab holds, in order, **Microphone**, **Voice setup**, **Voice Controls**, **Voice and Speed**, **Voice session**, **Idle timeout**, **Paired Devices**, **Voice diagnostics**, **Voice self-test**, and **Turn latency**. Manage voice model files in **Settings -> Models -> Library -> Speech**.
+3. Select the card to open its detail pane. It has three sub-tabs: **Help**, **Settings**, and **Permissions**. The **Settings** sub-tab holds, in order, **Microphone**, **Voice setup**, **Voice Controls**, **Voice and Speed**, **Voice session**, **Captions**, **Idle timeout**, **Paired Devices**, **Voice diagnostics**, **Voice self-test**, and **Turn latency**. Manage voice model files in **Settings -> Models -> Library -> Speech**.
 
 From the command line: `maestro-cli encore enable aCappella` (or `disable`). The aliases `a-cappella`, `acappella`, `voice`, and `voice-mode` also work.
 
@@ -267,11 +267,11 @@ A session is in one of three modes, shown as **Tab / Agent / Conductor** under t
 
 Tab and Agent need an agent to talk to. With none open, the switch flashes _Open an agent first_. If the tab a Tab session is talking to is closed, the session says: _The tab this voice session is talking to no longer exists. Switch to Agent mode or pick another tab._
 
-| Mode          | Where your words go                                                                                                                                | Who decides                                                                   |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| **Tab**       | One tab, word for word. Naming another agent is just part of the message.                                                                          | Nobody: the Conductor is skipped entirely, which also makes it the fastest    |
-| **Agent**     | One agent. The current tab, a new tab ("open a new tab about the auth bug"), or a tab you name ("back to the migration tab"). Never another agent. | The Conductor picks the tab, never the agent, and never answers for the agent |
-| **Conductor** | Any agent and any tab. "Ask the backend agent to run the tests" goes to the backend agent.                                                         | The Conductor picks both, and asks when it is unsure                          |
+| Mode          | Where your words go                                                                                                                                                                  | Who decides                                                                   |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| **Tab**       | One tab, word for word. Naming another agent is just part of the message.                                                                                                            | Nobody: the Conductor is skipped entirely, which also makes it the fastest    |
+| **Agent**     | One agent. The current tab, a new tab ("open a new tab about the auth bug"), or a tab you name ("back to the migration tab"). Never another agent.                                   | The Conductor picks the tab, never the agent, and never answers for the agent |
+| **Conductor** | Any agent and any tab. "Ask the backend agent to run the tests" goes to the backend agent. It also drives Maestro itself: see [Driving Maestro by voice](#driving-maestro-by-voice). | The Conductor picks both, and asks when it is unsure                          |
 
 Switching binds to what is on screen: **Agent** means the agent you are looking at, and **Tab** means the tab in front of it. Clicking the mode that is already on does the same thing, which is how you point a session at what you are looking at when it was opened somewhere else. The header always names where the next sentence will land.
 
@@ -281,9 +281,25 @@ A session started from the [Quick Chat](./quick-chat#talking-to-it) window's mic
 
 The **Talk to group chat** button in a Group Chat binds voice to that room's moderator. Spoken requests use the same queue and read-only choice as typed messages. Only the moderator's final reply is spoken; participant replies remain in the chat. The HUD shows **Group Chat** and names the room, and keeps that destination fixed. If the room cannot take the request you hear why: _This group chat no longer exists._, _The group chat queue is paused. Resume it in Group Chat._, or, after 30 minutes, _The group chat is still working. Its reply remains in the chat._
 
-How a session starts decides its first mode: the **Talk to Maestro** hotkey, the wake word, and the HUD's **Talk** button on a fresh start open in **Conductor** mode; the **Talk to Current Agent** hotkey and the Left Bar menu open in **Agent** mode. The agent composer microphone uses **Default voice mode** on the **Voice session** card, which defaults to **Agent**. After that, the HUD's talk button reopens in whatever mode you last used.
+How a session starts decides its first mode: the **A Cappella** button at the foot of the Left Bar, the **Talk to Maestro** hotkey, the wake word, and the HUD's **Talk** button on a fresh start open in **Conductor** mode; the **Talk to Current Agent** hotkey and the Left Bar right-click menu open in **Agent** mode. The agent composer microphone uses **Default voice mode** on the **Voice session** card, which defaults to **Conductor**. After that, the HUD's talk button reopens in whatever mode you last used.
 
 From the command line, `maestro-cli voice start` opens a session on the Conductor by default. Add `--agent <id>` for an agent, `--tab <id>` for one tab (`active` for the selected tab), `--conductor`, `--document <path> --agent <id>` for a document, or `--quick-chat`. Add `--paused` to open with the microphone shut, as push-to-talk does.
+
+### Driving Maestro by voice
+
+In **Conductor** mode A Cappella is also an operator for Maestro itself. Ask it to take you somewhere and it moves the screen, the way a click or `maestro-cli` would, and says back where you landed. Nothing is sent to any agent.
+
+| Say                                                                   | What happens                                                                                                         |
+| --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| "go to the backend agent", "switch to frontend", "take me to backend" | Selects that agent and its current tab. Says _Backend, Auth bug._                                                    |
+| "go to the auth bug tab"                                              | Selects the tab with that name, on whichever agent has it                                                            |
+| "next unread", "previous unread", "what's next"                       | The **Next Unread Tab** / **Previous Unread Tab** shortcut. Says where it landed, or _Nothing unread._               |
+| "open the usage dashboard", "show me settings", "pull up Maestro Cue" | Opens that dashboard or modal, by the same names `maestro-cli open` takes. A switched-off feature is refused by name |
+| "back to the conversation about the migration", "new tab on backend"  | The Conductor finds the tab (or opens a new one) and lands you on it without sending anything                        |
+
+Short commands with an exact agent, tab, or panel name are performed at once, without waiting on the Conductor. Anything longer, or a name two agents share, goes to the Conductor, which decides whether you meant "take me there" or "send this". A sentence that does both, such as "go to backend and tell it to run the tests", is a request: it is sent to that agent. "Open settings" means the Settings modal even when an agent is called Settings; "go to settings" means the agent.
+
+In **Tab** and **Agent** mode these sentences are ordinary messages to the agent you are talking to.
 
 ### Things you can say
 
@@ -336,6 +352,7 @@ Rebind either one under **Hotkeys** in **Voice Controls** or in the **Shortcuts*
 
 You can also start a session from:
 
+- The **A Cappella** button at the foot of the Left Bar, just above the sidebar toggle. One click starts a Conductor session and the same click ends it. It stays on the collapsed sidebar too, as a round microphone button.
 - The microphone under the **Send** button in the composer (**Talk to this agent**). It uses **Default voice mode**. Tab mode needs an open AI tab, or it says _Open an AI tab before starting Tab voice mode._ With A Cappella off there is no microphone under **Send**; [Dictation](./local-models#dictation) has its own microphone in the composer toolbar once you assign it a model.
 - The **command palette** (`Cmd+K` / `Ctrl+K`): **Talk to** the agent you are looking at (its subtext names your wake phrase), or **Talk to the Conductor**.
 - Right-clicking an agent in the **Left Bar**: **Talk to this agent**, or **End voice session** while one is bound to it.
@@ -372,13 +389,15 @@ A document conversation is an ordinary AI tab, tagged with the file it is about,
 
 ## While a session is running
 
-A small voice HUD appears without taking focus. It is its own window, floating over other apps on every desktop, even while Maestro is minimized. It appears over a full-screen app only when the session starts while that app is in front, and it leaves full-screen spaces again once you switch to another space. Drag its title strip to move it; resize its edges to change its size. Both position and size are remembered, and **Reset HUD position** on the **Voice session** card puts it back at the bottom right. The header names where the next sentence goes (the agent and tab, the file, **Quick Chat**, the group chat, or **Conductor**) and, while a long reply is spoken, how far through it is.
+A session starts **docked**: the **A Cappella** button at the foot of the Left Bar lights up with the live state and says where your next sentence goes (for example _Listening · Conductor_), and nothing else covers your work. Click the button's expand control to bring up the full voice HUD, with its mode switch, transcript, and controls; click it again to dock the HUD. The HUD also opens on its own when something needs your attention, such as a microphone problem or a session error.
+
+The voice HUD appears without taking focus. It is its own window, floating over other apps on every desktop, even while Maestro is minimized. It appears over a full-screen app only when the session starts while that app is in front, and it leaves full-screen spaces again once you switch to another space. Drag its title strip to move it; resize its edges to change its size. Both position and size are remembered, and **Reset HUD position** on the **Voice session** card puts it back at the bottom right. The header names where the next sentence goes (the agent and tab, the file, **Quick Chat**, the group chat, or **Conductor**) and, while a long reply is spoken, how far through it is.
 
 `maestro-cli voice status` reports whether A Cappella is on, the live session's state and where it is talking to, whether the microphone is open, the send wait, and whether each slot is ready.
 
 Opening a blocking dialog temporarily hides the HUD without ending the session or closing the microphone. The HUD returns when the last blocking dialog closes.
 
-A filled microphone marks where your next sentence goes: the pinned tab and its agent in **Tab** mode, the agent in **Agent** mode, or the Maestro wordmark in **Conductor** mode. A separate marker shows the tab where the last voice prompt landed.
+A filled microphone marks where your next sentence goes: the pinned tab and its agent in **Tab** mode, the agent in **Agent** mode, or the **A Cappella** button at the foot of the Left Bar in **Conductor** mode. A separate marker shows the tab where the last voice prompt landed.
 
 The indicator has six states, told apart by shape and motion as well as colour: **idle**, **paused** (the session is open and the microphone is closed), **listening** (with a live input level), **thinking**, **speaking**, and **error**. Under `prefers-reduced-motion` all of it goes static.
 
@@ -413,9 +432,25 @@ The same panel has the **send phrase** field. "go maestro" is the only phrase th
 With **Hold while busy** off, the HUD can keep a request pending for the exact destination tab while you speak additions in the same scope. Maestro retries when the destination is free. Group Chat accepts another spoken message into its submission queue. The HUD says _Session is busy, send is pending._ **Force Send** allows delivery beside other working tabs when **forced parallel execution** is enabled in Settings. It still waits if the destination tab itself is busy. The toggle resets when the voice session ends.
 
 - **Close ends the session.** Press `Esc` or the HUD's ESC pill (**End voice session (Esc)**), or run `maestro-cli voice stop`. Shutting the microphone with the talk button keeps the session, its transcript, and its mode. A session that ends on its own (the idle timeout) leaves the HUD where it was, showing a closed microphone one click from open.
-- **Minimize hides the HUD and leaves the session running**, microphone included. The Left Bar shows a voice indicator in its place; click it, the composer microphone, or **Show Voice HUD** in the palette to bring the HUD back. None of them ends the session. **Minimize the HUD** on the **Voice session** card picks when it minimizes: **Only when I ask** (the default) or **When the turn ends**.
+- **Minimize hides the HUD and leaves the session running**, microphone included. The **A Cappella** button at the foot of the Left Bar holds it; click its expand control, the composer microphone, or **Show Voice HUD** in the palette to bring the HUD back. None of them ends the session. **Minimize the HUD** on the **Voice session** card picks when it minimizes: **Only when I ask** (the default) or **When the turn ends**.
 - The **transcript** panel shows what was heard, what was sent, and which agent and tab each turn landed in, with each line marked **You**, **Agent**, or **Maestro**. Route chips (**new tab**, **back to tab**, **current tab**) jump you straight to that tab, reopening it if you had closed or snoozed it. **Live transcript** on the **Voice session** card (off by default) shows it from the start.
 - A session that hears nothing goes cold on its own. **Idle timeout** defaults to **60 seconds** and goes from 5 seconds to 30 minutes (`maestro-cli settings set acappella.controls.idleTimeoutMs 120000`).
+
+### Live captions
+
+While a session runs, what you say and what A Cappella says back float over Maestro in large type, so you can read along without opening the HUD. Your words show while they are recognised and while the request is handled; A Cappella's show sentence by sentence as they are spoken. A caption stays for a moment after the speech ends, then fades. Captions never take a click: everything under them keeps working.
+
+The **Captions** card sets how they look:
+
+| Setting           | Choices                                    | Default   | Command line                                        |
+| ----------------- | ------------------------------------------ | --------- | --------------------------------------------------- |
+| **Live captions** | On / Off                                   | On        | `settings set acappella.ui.captionsEnabled false`   |
+| **Position**      | **Top**, **Center**, **Bottom**            | Center    | `settings set acappella.ui.captionsPosition bottom` |
+| **Size**          | **Small**, **Medium**, **Large**, **Huge** | Large     | `settings set acappella.ui.captionsSize huge`       |
+| **Font**          | **Interface**, **Serif**, **Mono**         | Interface | `settings set acappella.ui.captionsFont serif`      |
+| **Backdrop**      | 0% (words only) to 100% (solid panel)      | 70%       | `settings set acappella.ui.captionsOpacity 0.4`     |
+
+Captions appear only in the window that owns the session, and only while A Cappella is on.
 
 **Voice and Speed** controls what the assistant sounds like: **Voice**, **Speed** (1.00x, from 0.7x to 1.4x), and **Volume** (100%, down to 10%), separate from the system volume (`maestro-cli voice volume <0.1-1>`). Every one of them applies to the **next spoken sentence**, so you can audition a change without restarting a conversation.
 
@@ -492,32 +527,34 @@ If you already run an overlay network such as Tailscale, that is the whole answe
 
 All of these are in **Settings -> Plugins -> A Cappella -> Settings**. Any of them can also be read and written with `maestro-cli settings get` / `settings set acappella.<path>` (see the [CLI guide](./cli#voice)).
 
-| Card                | Setting                                                                | Default                        |
-| ------------------- | ---------------------------------------------------------------------- | ------------------------------ |
-| **Microphone**      | **Microphone**                                                         | System default                 |
-| **Voice setup**     | Preset (**On this Mac** / **On this computer**, **Cloud**, **Custom**) | On this Mac / On this computer |
-| **Voice Controls**  | **Wake word**                                                          | Off                            |
-| **Voice Controls**  | **Phrase**                                                             | Hey Jarvis                     |
-| **Voice Controls**  | **Detection**                                                          | Trained model                  |
-| **Voice Controls**  | **Sensitivity**                                                        | 0.5                            |
-| **Voice Controls**  | **Stop word** / **Stop phrase**                                        | On / maestro stop              |
-| **Voice Controls**  | **Talk to Maestro** / **Talk to Current Agent** hotkeys                | `Opt+Cmd+V` / `Opt+Cmd+A`      |
-| **Voice Controls**  | **Tap vs hold**                                                        | 300 ms                         |
-| **Voice Controls**  | **Talk it through first**                                              | Off                            |
-| **Voice Controls**  | **Wait for me to say send** / **Send after**                           | Off / 30 s                     |
-| **Voice Controls**  | **Send phrases**                                                       | go maestro                     |
-| **Voice Controls**  | **Finish my thought**                                                  | 900 ms                         |
-| **Voice and Speed** | **Voice**                                                              | The engine's default voice     |
-| **Voice and Speed** | **Speed** / **Volume**                                                 | 1.00x / 100%                   |
-| **Voice and Speed** | **Background completions**                                             | Auto                           |
-| **Voice session**   | **Hold while busy**                                                    | On                             |
-| **Voice session**   | **Default voice mode**                                                 | Agent                          |
-| **Voice session**   | **Listening mode**                                                     | Hands-free                     |
-| **Voice session**   | **Live transcript**                                                    | Off                            |
-| **Voice session**   | **Minimize the HUD**                                                   | Only when I ask                |
-| **Idle timeout**    | **Idle timeout**                                                       | 60 s                           |
-| **Paired Devices**  | **Advertise on the local network**                                     | Off                            |
-| **Paired Devices**  | **TURN relay**                                                         | Off                            |
+| Card                | Setting                                                                | Default                          |
+| ------------------- | ---------------------------------------------------------------------- | -------------------------------- |
+| **Microphone**      | **Microphone**                                                         | System default                   |
+| **Voice setup**     | Preset (**On this Mac** / **On this computer**, **Cloud**, **Custom**) | On this Mac / On this computer   |
+| **Voice Controls**  | **Wake word**                                                          | Off                              |
+| **Voice Controls**  | **Phrase**                                                             | Hey Jarvis                       |
+| **Voice Controls**  | **Detection**                                                          | Trained model                    |
+| **Voice Controls**  | **Sensitivity**                                                        | 0.5                              |
+| **Voice Controls**  | **Stop word** / **Stop phrase**                                        | On / maestro stop                |
+| **Voice Controls**  | **Talk to Maestro** / **Talk to Current Agent** hotkeys                | `Opt+Cmd+V` / `Opt+Cmd+A`        |
+| **Voice Controls**  | **Tap vs hold**                                                        | 300 ms                           |
+| **Voice Controls**  | **Talk it through first**                                              | Off                              |
+| **Voice Controls**  | **Wait for me to say send** / **Send after**                           | Off / 30 s                       |
+| **Voice Controls**  | **Send phrases**                                                       | go maestro                       |
+| **Voice Controls**  | **Finish my thought**                                                  | 900 ms                           |
+| **Voice and Speed** | **Voice**                                                              | The engine's default voice       |
+| **Voice and Speed** | **Speed** / **Volume**                                                 | 1.00x / 100%                     |
+| **Voice and Speed** | **Background completions**                                             | Auto                             |
+| **Voice session**   | **Hold while busy**                                                    | On                               |
+| **Voice session**   | **Default voice mode**                                                 | Conductor                        |
+| **Voice session**   | **Listening mode**                                                     | Hands-free                       |
+| **Voice session**   | **Live transcript**                                                    | Off                              |
+| **Voice session**   | **Minimize the HUD**                                                   | Only when I ask                  |
+| **Captions**        | **Live captions**                                                      | On                               |
+| **Captions**        | **Position** / **Size** / **Font** / **Backdrop**                      | Center / Large / Interface / 70% |
+| **Idle timeout**    | **Idle timeout**                                                       | 60 s                             |
+| **Paired Devices**  | **Advertise on the local network**                                     | Off                              |
+| **Paired Devices**  | **TURN relay**                                                         | Off                              |
 
 ## Troubleshooting
 

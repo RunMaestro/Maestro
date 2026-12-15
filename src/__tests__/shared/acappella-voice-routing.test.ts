@@ -147,21 +147,21 @@ describe('the voice-routing assignment as the Brain', () => {
 
 describe('the route decision schema a grammar is compiled from', () => {
 	it('lets every optional field be null, and nothing else', () => {
-		const nullable = { oneOf: [{ type: 'null' }, { type: 'string' }] };
 		const required = new Set<string>(ROUTE_DECISION_JSON_SCHEMA.required);
 
 		for (const [name, schema] of Object.entries(ROUTE_DECISION_GRAMMAR_SCHEMA.properties)) {
+			const plain =
+				ROUTE_DECISION_JSON_SCHEMA.properties[
+					name as keyof typeof ROUTE_DECISION_JSON_SCHEMA.properties
+				];
 			if (required.has(name)) {
 				// A required field is the same shape a server is held to.
-				expect(schema).toBe(
-					ROUTE_DECISION_JSON_SCHEMA.properties[
-						name as keyof typeof ROUTE_DECISION_JSON_SCHEMA.properties
-					]
-				);
+				expect(schema).toBe(plain);
 			} else {
 				// A grammar emits every listed property, so an optional one that could
-				// only be a string would be written on every turn.
-				expect(schema).toEqual(nullable);
+				// only be a value would be written on every turn. Null, or exactly the
+				// shape the plain schema allows (an enum stays an enum).
+				expect(schema).toEqual({ oneOf: [{ type: 'null' }, plain] });
 			}
 		}
 	});

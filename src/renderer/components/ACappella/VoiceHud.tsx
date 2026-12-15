@@ -9,7 +9,7 @@
  *
  * **Minimize and close are different actions, and must stay that way.**
  * Minimize hides the widget and leaves the session running, handing the
- * indicator to `VoiceStatusIndicator` in the Left Bar header; close ENDS the
+ * indicator to `VoiceDock` at the foot of the Left Bar; close ENDS the
  * session. That pairing is the opposite of the media player's, and deliberately
  * so: there, sound is the evidence that something is still running, so hiding
  * the widget is safe. Here, silence is - a microphone with no visible surface is
@@ -411,6 +411,15 @@ export function VoiceHud({
 	const micIssue = mic?.issue ?? null;
 	const { hasOpenModal } = useLayerStack();
 
+	// A session lives in the Left Bar dock until asked for, and the dock can show
+	// that something is wrong but not explain it. A refusal or a microphone
+	// problem therefore brings the full widget up on its own: the one case where
+	// the HUD is worth the space without being asked.
+	const hasProblem = !!error || !!micIssue;
+	useEffect(() => {
+		if (enabled && !floatingWindow && hasProblem) setMinimized(false);
+	}, [enabled, floatingWindow, hasProblem, setMinimized]);
+
 	/**
 	 * Every reason the widget is on screen, in one place.
 	 *
@@ -538,6 +547,11 @@ export function VoiceHud({
 						listenMode: u.listenMode,
 						holdWhileBusy: u.holdWhileBusy,
 						defaultMode: u.defaultMode,
+						captionsEnabled: u.captionsEnabled,
+						captionsPosition: u.captionsPosition,
+						captionsSize: u.captionsSize,
+						captionsFont: u.captionsFont,
+						captionsOpacity: u.captionsOpacity,
 						loaded: u.loaded,
 						minimized: u.minimized,
 						muted: u.muted,
@@ -743,7 +757,7 @@ export function VoiceHud({
 	);
 
 	// Minimized: the widget leaves the workspace entirely and its indicator is
-	// `VoiceStatusIndicator` in the Left Bar header, next to the media player's.
+	// `VoiceDock` at the foot of the Left Bar, where every session starts.
 	// It used to collapse to a floating pill parked at the HUD's own position,
 	// which is the one place a "get it out of the way" control must not leave
 	// something - the pill sat over the same work the widget was covering. The

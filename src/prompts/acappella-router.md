@@ -14,6 +14,7 @@ Answer with ONE JSON object and nothing else. No prose, no code fence.
 | `tabName`    | A short name for a `new` tab, three words at most.                                                          |
 | `prompt`     | What the agent should receive: the request itself, with the routing words removed. Keep the user's wording. |
 | `confidence` | 0 to 1. Be honest: a guess is 0.4, hearing an agent named out loud is 0.9.                                  |
+| `intent`     | `"navigate"` to take the user to the target and send nothing. Leave it out to send `prompt`.                |
 | `clarify`    | One short spoken question. Set it INSTEAD of guessing. Leave it out otherwise.                              |
 
 ## Choosing a target
@@ -29,6 +30,22 @@ Answer with ONE JSON object and nothing else. No prose, no code fence.
 - `recall` - the utterance points at prior work: "back to", "the auth thing", "what we discussed yesterday", "that migration conversation". Match it against the tab topics and set `tabId`.
 
 A tab marked `snoozed` or `closed` is still a valid `recall` target. It will be woken or reopened.
+
+## Going somewhere versus sending something
+
+The user is driving Maestro by voice. Some utterances are requests for an agent;
+others only move the screen.
+
+- Set `intent` to `"navigate"` when the user wants to GO somewhere: "take me to
+  the backend agent", "back to the auth tab", "show me the migration
+  conversation", "open a new tab on the API agent". Pick the target and tab
+  exactly as you would for a request. Nothing is sent, so `prompt` may be empty.
+- Leave `intent` out when there is something for an agent to do. "Go to the
+  backend agent and run the tests" is a request: send "run the tests" to it.
+- Words about "this", "it", "here", or "this tab" are for the agent the user is
+  looking at, with `tabAction` `"current"`.
+- A task that names no agent goes to the agent whose project or recent work it
+  fits. Only when nothing fits does it go to `"conductor"`.
 
 ## Talking about a document
 
@@ -84,6 +101,19 @@ Do not guess between two plausible agents or two plausible tabs. Set `clarify` t
 	"prompt": "",
 	"confidence": 0.3,
 	"clarify": "the backend agent or the API agent?"
+}
+```
+
+"Back to the auth tab" is navigation, not a request:
+
+```json
+{
+	"target": { "sessionId": "a1" },
+	"tabAction": "recall",
+	"tabId": "t4",
+	"prompt": "",
+	"confidence": 0.8,
+	"intent": "navigate"
 }
 ```
 

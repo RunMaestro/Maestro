@@ -22,6 +22,19 @@ export const ROUTE_TAB_ACTIONS = ['current', 'new', 'recall'] as const;
 
 export type RouteTabAction = (typeof ROUTE_TAB_ACTIONS)[number];
 
+/**
+ * What the decision asks for once the agent and tab are picked:
+ *   send     - deliver `prompt` to that tab (the default when absent)
+ *   navigate - take the user there and send nothing ("go to the auth tab")
+ *
+ * Navigation rides on the route decision rather than a shape of its own because
+ * picking an agent and a tab IS the hard part, and every Brain already does it
+ * under one grammar. A navigation is a route whose prompt is not sent.
+ */
+export const ROUTE_INTENTS = ['send', 'navigate'] as const;
+
+export type RouteIntent = (typeof ROUTE_INTENTS)[number];
+
 export interface RouteDecision {
 	target: RouteTarget;
 	tabAction: RouteTabAction;
@@ -33,6 +46,8 @@ export interface RouteDecision {
 	prompt: string;
 	/** 0 to 1. A low-confidence decision may be confirmed out loud before dispatch. */
 	confidence: number;
+	/** `navigate` lands the user on the target without sending anything. Absent means `send`. */
+	intent?: RouteIntent;
 	/**
 	 * When set, this is NOT a dispatch: it is one spoken line the user has to
 	 * answer before anything is sent ("the backend agent or the API agent?").
@@ -130,6 +145,7 @@ export const ROUTE_DECISION_JSON_SCHEMA = {
 		tabName: { type: 'string' },
 		prompt: { type: 'string' },
 		confidence: { type: 'number', minimum: 0, maximum: 1 },
+		intent: { type: 'string', enum: ROUTE_INTENTS },
 		clarify: { type: 'string' },
 		reply: { type: 'string' },
 	},
@@ -147,7 +163,7 @@ const NULLABLE_STRING = { oneOf: [{ type: 'null' }, { type: 'string' }] } as con
  * every listed property is emitted, in order. Held to the schema above, a local
  * model therefore HAS to write a `clarify` and a `reply` on every turn, and a
  * non-empty one turns the decision into a question (see {@link holdsTheFloor}),
- * so no utterance could ever reach an agent. Here the four optional fields may
+ * so no utterance could ever reach an agent. Here the five optional fields may
  * be `null`, which `parseRouteDecision` reads as absent.
  *
  * A server that takes the schema as a response format honors `required`, so an
@@ -159,6 +175,7 @@ export const ROUTE_DECISION_GRAMMAR_SCHEMA = {
 		...ROUTE_DECISION_JSON_SCHEMA.properties,
 		tabId: NULLABLE_STRING,
 		tabName: NULLABLE_STRING,
+		intent: { oneOf: [{ type: 'null' }, { type: 'string', enum: ROUTE_INTENTS }] },
 		clarify: NULLABLE_STRING,
 		reply: NULLABLE_STRING,
 	},

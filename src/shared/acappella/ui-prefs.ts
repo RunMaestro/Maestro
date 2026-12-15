@@ -34,6 +34,35 @@ export interface VoiceHudPosition {
  */
 export type VoiceHudMinimizeBehavior = 'manual' | 'auto-idle';
 
+/**
+ * Live captions: the words floating over the workspace while you talk and while
+ * A Cappella talks back, so a glance confirms what was heard and what is being
+ * said without opening the HUD.
+ */
+export const VOICE_CAPTION_POSITIONS = ['top', 'center', 'bottom'] as const;
+export type VoiceCaptionPosition = (typeof VOICE_CAPTION_POSITIONS)[number];
+
+export const VOICE_CAPTION_SIZES = ['small', 'medium', 'large', 'huge'] as const;
+export type VoiceCaptionSize = (typeof VOICE_CAPTION_SIZES)[number];
+
+export const VOICE_CAPTION_FONTS = ['interface', 'mono', 'serif'] as const;
+export type VoiceCaptionFont = (typeof VOICE_CAPTION_FONTS)[number];
+
+/** Backdrop opacity: 0 is text on the workspace, 1 a solid panel. */
+export const MIN_CAPTION_OPACITY = 0;
+export const MAX_CAPTION_OPACITY = 1;
+export const DEFAULT_CAPTION_OPACITY = 0.7;
+
+function oneOf<T extends string>(values: readonly T[], value: unknown, fallback: T): T {
+	return values.includes(value as T) ? (value as T) : fallback;
+}
+
+/** A stored caption opacity, clamped into range; anything unreadable is the default. */
+export function clampCaptionOpacity(value: unknown): number {
+	if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_CAPTION_OPACITY;
+	return Math.min(MAX_CAPTION_OPACITY, Math.max(MIN_CAPTION_OPACITY, value));
+}
+
 export interface VoiceUiPrefs {
 	/** Whether the live transcript panel is open. Off by default. */
 	transcriptVisible: boolean;
@@ -50,8 +79,18 @@ export interface VoiceUiPrefs {
 	listenMode: VoiceListenMode;
 	/** Pause capture while the addressed conversation is working. */
 	holdWhileBusy: boolean;
-	/** Mode used by an agent composer's microphone. Explicit scopes stay explicit. */
+	/**
+	 * Mode used by an agent composer's microphone. Explicit scopes stay explicit.
+	 * Conductor by default: the Operator, which drives Maestro and routes work.
+	 */
 	defaultMode: SwitchableVoiceMode;
+	/** Whether live captions float over the workspace during a session. */
+	captionsEnabled: boolean;
+	captionsPosition: VoiceCaptionPosition;
+	captionsSize: VoiceCaptionSize;
+	captionsFont: VoiceCaptionFont;
+	/** Backdrop opacity, {@link MIN_CAPTION_OPACITY} to {@link MAX_CAPTION_OPACITY}. */
+	captionsOpacity: number;
 }
 
 export const DEFAULT_VOICE_UI_PREFS: VoiceUiPrefs = {
@@ -63,7 +102,14 @@ export const DEFAULT_VOICE_UI_PREFS: VoiceUiPrefs = {
 	minimizeBehavior: 'manual',
 	listenMode: DEFAULT_VOICE_LISTEN_MODE,
 	holdWhileBusy: true,
-	defaultMode: 'agent',
+	// The Operator is the front door: one voice that moves around Maestro and
+	// sends work where it belongs. Agent and Tab mode are opt-in narrowings.
+	defaultMode: 'conductor',
+	captionsEnabled: true,
+	captionsPosition: 'center',
+	captionsSize: 'large',
+	captionsFont: 'interface',
+	captionsOpacity: DEFAULT_CAPTION_OPACITY,
 };
 
 /** A position is only usable if both numbers are real. Half a position is none. */
@@ -84,9 +130,16 @@ export function readVoiceUiPrefs(stored: Record<string, unknown> | undefined): V
 		minimizeBehavior: raw.minimizeBehavior === 'auto-idle' ? 'auto-idle' : 'manual',
 		listenMode: asVoiceListenMode(raw.listenMode),
 		holdWhileBusy: raw.holdWhileBusy !== false,
-		defaultMode: SWITCHABLE_VOICE_MODES.includes(raw.defaultMode as SwitchableVoiceMode)
-			? (raw.defaultMode as SwitchableVoiceMode)
-			: 'agent',
+		defaultMode: oneOf(SWITCHABLE_VOICE_MODES, raw.defaultMode, DEFAULT_VOICE_UI_PREFS.defaultMode),
+		captionsEnabled: raw.captionsEnabled !== false,
+		captionsPosition: oneOf(
+			VOICE_CAPTION_POSITIONS,
+			raw.captionsPosition,
+			DEFAULT_VOICE_UI_PREFS.captionsPosition
+		),
+		captionsSize: oneOf(VOICE_CAPTION_SIZES, raw.captionsSize, DEFAULT_VOICE_UI_PREFS.captionsSize),
+		captionsFont: oneOf(VOICE_CAPTION_FONTS, raw.captionsFont, DEFAULT_VOICE_UI_PREFS.captionsFont),
+		captionsOpacity: clampCaptionOpacity(raw.captionsOpacity),
 	};
 }
 

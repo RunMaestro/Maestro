@@ -89,6 +89,8 @@ describe('searchableSettings', () => {
 			['hold while busy', 'encore-a-cappella-hud'],
 			['default voice mode', 'encore-a-cappella-hud'],
 			['listening mode', 'encore-a-cappella-hud'],
+			['captions', 'encore-a-cappella-captions'],
+			['caption opacity', 'encore-a-cappella-captions'],
 			['hey jarvis', 'encore-a-cappella-wake-word'],
 			['detection light', 'encore-a-cappella-wake-word'],
 			['manage voice models', 'encore-a-cappella-models'],

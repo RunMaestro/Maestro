@@ -67,6 +67,8 @@ export const ROUTE_SYSTEM_PROMPT = [
 	'- "tabAction" is "current" (use the active tab), "new" (open a fresh tab), or "recall" (go back to an existing tab, and then "tabId" is required and must come from that agent\'s tabs).',
 	'- "prompt" is what the agent should receive: the request itself, with the routing words removed. Keep the user\'s own wording.',
 	'- "confidence" is 0 to 1. Be honest: a guess is 0.4, hearing an agent name by name is 0.9.',
+	'- "intent" is "navigate" when the user wants to GO somewhere ("take me to the backend agent", "back to the auth tab", "show me the migration conversation") and nothing should be sent. Leave it out to send "prompt".',
+	'- Words about "this", "it", "here", or "this tab" are for the agent the user is looking at, with tabAction "current".',
 	'',
 	'Talking versus sending (only when the conversation section below says you may reply):',
 	'- "reply" is one short spoken line back to the user. Setting it means you are TALKING: no agent is contacted, and the floor stays with the user.',
@@ -270,6 +272,8 @@ export function parseRouteDecision(
 
 	const prompt = asNonEmptyString(parsed?.prompt) ?? fallbackPrompt.trim();
 	const tabName = tabAction === 'new' ? asNonEmptyString(parsed?.tabName) : undefined;
+	const navigate = parsed?.intent === 'navigate';
+	const clarify = asSpokenLine(parsed?.clarify);
 
 	return {
 		target: agent ? { sessionId: agent.sessionId } : 'conductor',
@@ -278,14 +282,22 @@ export function parseRouteDecision(
 		tabName,
 		prompt,
 		confidence: clampConfidence(parsed?.confidence),
+		...(navigate ? { intent: 'navigate' as const } : {}),
 		// A model that asked a question instead of guessing did the right thing, so
 		// the question survives parsing. Everything else on the decision is still
 		// filled in: if the user answers, the answer routes; if the turn is
 		// abandoned, nothing was dispatched.
-		clarify: asSpokenLine(parsed?.clarify),
+		//
+		// "Take me there" with no agent named is a navigation with nowhere to go.
+		// Sent as it stands, its empty prompt would reach whatever agent the
+		// conductor falls back to, so it becomes the question instead.
+		clarify: clarify ?? (navigate && !agent ? NAVIGATE_WHERE_QUESTION : undefined),
 		reply: asSpokenLine(parsed?.reply),
 	};
 }
+
+/** Asked when a Brain wants to navigate but named no agent. */
+export const NAVIGATE_WHERE_QUESTION = 'Which agent should I go to?';
 
 /** The roster agent a target names, or null for the conductor and for junk. */
 function resolveAgent(target: unknown, roster: RosterAgent[]): RosterAgent | null {

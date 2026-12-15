@@ -32,10 +32,18 @@ export {
 export {
 	buildAgentRoster,
 	createRendererVoiceBridge,
+	createVoiceNavigator,
 	createVoiceRouteExecutor,
 	executeRouteDecision,
 	readAgentRoster,
 } from './dispatch/route-executor';
+export {
+	createRendererOperatorBridge,
+	createVoiceOperatorExecutor,
+	type UnreadJumpResult,
+	type VoiceOperatorBridge,
+	type VoiceOperatorExecutorOptions,
+} from './dispatch/operator-executor';
 export type {
 	CommandReceipt,
 	DispatchReplayCache,
@@ -49,6 +57,7 @@ export * from './speech';
 export type {
 	VoiceDispatchResult,
 	VoiceEventListener,
+	VoiceOperatorExecutor,
 	VoiceRouteExecutor,
 	VoiceSessionServiceOptions,
 	VoiceSessionSnapshot,

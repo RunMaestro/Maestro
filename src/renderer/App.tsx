@@ -123,6 +123,7 @@ import { useStudioLayout } from './hooks/ui/useStudioLayout';
 import { SidebarNavSync } from './hooks/session/SidebarNavSync';
 import { usePluginFocusRequestListener } from './hooks/session/usePluginFocusRequestListener';
 import { useSidebarNavStore } from './stores/sidebarNavStore';
+import { registerGoToUnread, type UnreadJump } from './services/unreadNavigation';
 import { useChatFileDropZone } from './hooks/ui/useChatFileDropZone';
 import { useMainPanelProps, useSessionListProps, useRightPanelProps } from './hooks/props';
 import { useAgentListeners } from './hooks/agent/useAgentListeners';
@@ -2424,7 +2425,7 @@ function MaestroConsoleInner() {
 	// chord (Opt+Cmd+Down) and the backward one (second press of Opt+Cmd+Up)
 	// cannot drift on ordering or clear semantics.
 	const goToUnreadTab = useCallback(
-		(direction: UnreadNavDirection) => {
+		(direction: UnreadNavDirection): UnreadJump => {
 			const currentActiveId = useSessionStore.getState().activeSessionId;
 			// Read the order at EVENT time rather than closing over it: the Left Bar
 			// re-sorts as agents go busy, and a captured list walks to whatever was
@@ -2454,12 +2455,23 @@ function MaestroConsoleInner() {
 				if (targetTabId) {
 					updateSessionWith(result.targetSessionId, (s) => ({ ...s, activeTabId: targetTabId }));
 				}
-			} else {
-				showSuccessFlash('No unread or draft tabs');
+				return {
+					jumped: true,
+					agentSessionId: result.targetSessionId,
+					...(targetTabId ? { tabId: targetTabId } : {}),
+				};
 			}
+			showSuccessFlash('No unread or draft tabs');
+			return { jumped: false };
 		},
 		[setActiveSessionId, showSuccessFlash, isWizardActiveForTab]
 	);
+
+	// The voice Operator's "next unread" walks the same way as the shortcut.
+	useEffect(() => {
+		registerGoToUnread(goToUnreadTab);
+		return () => registerGoToUnread(null);
+	}, [goToUnreadTab]);
 
 	const goToNextUnreadTab = useCallback(() => goToUnreadTab('next'), [goToUnreadTab]);
 	const goToPreviousUnreadTab = useCallback(() => goToUnreadTab('previous'), [goToUnreadTab]);

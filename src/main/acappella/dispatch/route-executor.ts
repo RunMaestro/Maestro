@@ -394,6 +394,38 @@ export function createVoiceRouteExecutor(options: VoiceRouteExecutorOptions): Vo
 }
 
 /**
+ * Land on an agent and tab without sending anything: the Operator's `go-to`.
+ *
+ * The same executor as a dispatch, run with an empty prompt, because an empty
+ * prompt already means "focus, wake, reopen, or create the tab and stop there".
+ * A second navigation path would have to re-learn snoozed and closed tabs and
+ * the multi-window owner. Two differences, both on purpose:
+ *
+ *   - **No replay guard.** It exists so a retried dispatch cannot send a prompt
+ *     twice. A navigation sends none, and "go to backend" said again after the
+ *     user clicked away must move the screen again, not replay the last move.
+ *   - **Conductor scope.** A navigation is never delivered into a Quick Chat or
+ *     group chat conversation, whatever binding the session holds.
+ */
+export function createVoiceNavigator(
+	options: VoiceRouteExecutorOptions
+): (decision: RouteDecision, roster: RosterAgent[]) => Promise<VoiceDispatchResult> {
+	const deps: ResolvedExecutorDeps = {
+		bridge: options.bridge,
+		getSessions: options.getSessions ?? readStoredSessions,
+		getActiveSessionId: options.getActiveSessionId ?? readActiveSessionId,
+		getDefaultAgentSessionId: options.getDefaultAgentSessionId ?? (() => null),
+		getProcessManager: options.getProcessManager,
+	};
+	return (decision, roster) =>
+		executeRouteDecision(
+			{ ...decision, prompt: '' },
+			{ roster, scope: { kind: 'conductor' } },
+			deps
+		);
+}
+
+/**
  * Perform one decision and report what actually happened. The result becomes the
  * `dispatch` event, so every field has to describe the real outcome rather than
  * the request: "opened a new tab named Auth Refactor on agent Backend" is only

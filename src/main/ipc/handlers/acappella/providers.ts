@@ -18,7 +18,10 @@ import { correctSpeechVocabulary } from '../../../local-models/speech-vocabulary
 import { withSystemOneRouting } from '../../../acappella/providers/system-one-brain';
 import { createConductorRouter } from '../../../acappella/router/conductor-router';
 import {
+	createRendererOperatorBridge,
 	createRendererVoiceBridge,
+	createVoiceNavigator,
+	createVoiceOperatorExecutor,
 	createVoiceRouteExecutor,
 	ensureAcappellaAudioHostWindow,
 	getVoiceSessionService,
@@ -151,6 +154,17 @@ async function buildService(
 	// Read per call, so a default chosen in Voice Controls applies to the next turn.
 	const readDefaultAgentSessionId = () =>
 		readVoiceProviderSettings(deps.settingsStore).defaultAgentSessionId ?? null;
+	// One set of options for dispatch and navigation, so the Operator lands on
+	// agents through exactly the window, default and liveness rules a send does.
+	const routeExecutorOptions = {
+		bridge: createRendererVoiceBridge(deps.getMainWindow, deps.getWindowForSession),
+		getDefaultAgentSessionId: readDefaultAgentSessionId,
+		getQuickChat: deps.getQuickChat,
+		getProcessManager: () => {
+			const manager = deps.getProcessManager?.();
+			return manager?.get ? { get: manager.get.bind(manager) } : null;
+		},
+	};
 	const service = await initVoiceSessionService({
 		providers: {
 			...resolution.providers,
@@ -213,14 +227,14 @@ async function buildService(
 		// The same reader for both halves: the router decides not to ask because a
 		// default exists, and the executor must then land on that same agent.
 		getDefaultAgentSessionId: readDefaultAgentSessionId,
-		executeRoute: createVoiceRouteExecutor({
-			bridge: createRendererVoiceBridge(deps.getMainWindow, deps.getWindowForSession),
-			getDefaultAgentSessionId: readDefaultAgentSessionId,
-			getQuickChat: deps.getQuickChat,
-			getProcessManager: () => {
-				const manager = deps.getProcessManager?.();
-				return manager?.get ? { get: manager.get.bind(manager) } : null;
-			},
+		executeRoute: createVoiceRouteExecutor(routeExecutorOptions),
+		// The Operator: Conductor mode driving the interface. Navigation is the
+		// dispatch executor with nothing to send; unread and surfaces go over the
+		// channels the shortcut and `maestro-cli open` already use.
+		operate: createVoiceOperatorExecutor({
+			navigate: createVoiceNavigator(routeExecutorOptions),
+			bridge: createRendererOperatorBridge(deps.getMainWindow),
+			getEncoreFeatures: () => deps.settingsStore.get('encoreFeatures'),
 		}),
 		// Read through the module variable rather than captured: the bridge cannot
 		// exist yet (it takes the service), and the two are replaced together.

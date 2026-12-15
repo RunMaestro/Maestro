@@ -76,6 +76,26 @@ export function createTabRemoteApi() {
 		},
 
 		/**
+		 * Subscribe to the voice Operator's "next unread": walk the Left Bar the
+		 * way the Next / Previous Unread Tab shortcut does, and answer where it
+		 * landed so the Operator can say so.
+		 */
+		onRemoteGoToUnread: (
+			callback: (direction: 'next' | 'previous', responseChannel: string) => void
+		): (() => void) =>
+			subscribeIpc('remote:goToUnread', (direction: unknown, responseChannel: string) =>
+				callback(direction === 'previous' ? 'previous' : 'next', responseChannel)
+			),
+
+		/** Send the answer for `remote:goToUnread`. */
+		sendRemoteGoToUnreadResponse: (
+			responseChannel: string,
+			result: { jumped: boolean; agentSessionId?: string; tabId?: string }
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
 		 * Send response for a remote AI tab focus
 		 */
 		sendRemoteFocusAiTabResponse: (

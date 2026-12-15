@@ -39,6 +39,12 @@ import {
 	voiceScopeAgentId,
 } from '../../shared/acappella/document-scope';
 import type { RouteDecision } from '../../shared/acappella/route-decision';
+import {
+	matchOperatorCommand,
+	navigationAction,
+	type OperatorAction,
+	type OperatorResult,
+} from '../../shared/acappella/operator';
 import { isQuickChatScope, scopeRebindBlocker } from '../../shared/acappella/quick-chat-scope';
 import {
 	applyAgentScope,
@@ -179,6 +185,18 @@ export type VoiceRouteExecutor = (
  * constructs the tap with `pushAgentOutput` as its sink and hands the two verbs
  * over. See `src/main/ipc/handlers/acappella.ts`.
  */
+/**
+ * Performs an Operator action: moves the interface, sends nothing.
+ *
+ * Injected like {@link VoiceRouteExecutor}, and for the same reason: the turn
+ * rules are worth testing without a window. Throws {@link VoiceDispatchError}
+ * for a failure the user should hear about; anything else is a bug.
+ */
+export type VoiceOperatorExecutor = (
+	action: OperatorAction,
+	context: { roster: RosterAgent[] }
+) => Promise<OperatorResult>;
+
 export interface AgentReplyStream {
 	watch(params: { agentSessionId: string; tabId: string }): void;
 	unwatch(params: { agentSessionId: string; tabId: string }): void;
@@ -213,6 +231,12 @@ export interface VoiceSessionServiceOptions {
 	) => Promise<string>;
 	/** Executes route decisions. Absent until the executor is wired. */
 	executeRoute?: VoiceRouteExecutor;
+	/**
+	 * Drives the interface for the Operator: navigation, Next Unread, opening a
+	 * surface. Absent, a navigation is refused by name rather than sent as a
+	 * prompt.
+	 */
+	operate?: VoiceOperatorExecutor;
 	/** Read at every send, including retries, so revoking the setting takes effect. */
 	getForceSendAllowed?: () => boolean;
 	/** Spoken-form budget handed to the translator for one rewritten chunk. */
@@ -383,6 +407,7 @@ export class VoiceSessionService {
 	private vocabulary: string[] = [];
 	private transcriptAbort: AbortController | null = null;
 	private readonly executeRoute?: VoiceRouteExecutor;
+	private readonly operate?: VoiceOperatorExecutor;
 	private readonly maxSpokenSentences: number;
 	private readonly maxSentencesPerTurn?: number;
 	private readonly getSpeechOptions?: () => { voiceId?: string; rate?: number };
@@ -500,6 +525,7 @@ export class VoiceSessionService {
 		this.getVocabulary = options.getVocabulary;
 		this.refineTranscript = options.refineTranscript;
 		this.executeRoute = options.executeRoute;
+		this.operate = options.operate;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
 		this.maxSentencesPerTurn = options.maxSentencesPerTurn;
 		this.getSpeechOptions = options.getSpeechOptions;
@@ -1326,6 +1352,19 @@ export class VoiceSessionService {
 				return;
 			}
 
+			// The Operator's short commands ("next unread", "go to backend", "open
+			// settings") are read before any Brain runs: moving the screen must not
+			// wait on a model. Conductor mode only, because it is the one that
+			// addresses Maestro itself; every other binding sends its words on. A
+			// session wired without an Operator leaves them to the Brain.
+			if (scope.kind === 'conductor' && this.operate) {
+				const command = matchOperatorCommand(utterance, roster);
+				if (command) {
+					await this.runOperatorAction(command, roster, turn);
+					return;
+				}
+			}
+
 			const startedAt = Date.now();
 			const context = this.routeContext(roster, scope);
 			let decision: RouteDecision;
@@ -1380,6 +1419,15 @@ export class VoiceSessionService {
 			// said continues the same exchange rather than starting a new one.
 			if (isConversationalReply(decision)) {
 				await this.speakConversationalReply(decision.reply ?? '', turn);
+				return;
+			}
+
+			// Going, not sending: the Brain picked an agent and a tab for the user to
+			// land on. Checked after the two floor-holding outcomes and before
+			// dispatch, so a navigation can never deliver its (empty) prompt.
+			const navigation = navigationAction(decision);
+			if (navigation) {
+				await this.runOperatorAction(navigation, roster, turn);
 				return;
 			}
 
@@ -1529,8 +1577,23 @@ export class VoiceSessionService {
 	 */
 	private async speakConversationalReply(reply: string, turn: number): Promise<void> {
 		const line = reply.trim();
-		if (!line) {
-			// A reply with nothing in it would strand the session in `routing` with
+		// Recorded before it is spoken: speech can be interrupted, and what the
+		// Conductor MEANT to say is still what the user heard it start saying.
+		if (line) this.conversation.add('conductor', line);
+		await this.speakLine(line, turn, 'acappella.speakConversationalReply');
+	}
+
+	/**
+	 * Say one line in the Conductor's own voice and give the floor back.
+	 *
+	 * The one speak path for everything the Conductor says for itself (a reply, an
+	 * Operator acknowledgement), so the barge-in guard, the volume and the voice
+	 * cannot drift between them.
+	 */
+	private async speakLine(line: string, turn: number, context: string): Promise<void> {
+		const text = line.trim();
+		if (!text) {
+			// A line with nothing in it would strand the session in `routing` with
 			// the microphone shut. Treat it as a turn that produced nothing and give
 			// the floor back.
 			this.transition('listening');
@@ -1538,17 +1601,59 @@ export class VoiceSessionService {
 			return;
 		}
 
-		// Recorded before it is spoken: speech can be interrupted, and what the
-		// Conductor MEANT to say is still what the user heard it start saying.
-		this.conversation.add('conductor', line);
-
 		this.transition('speaking');
 		try {
-			await this.speechOutput.speak(line, turn);
+			await this.speechOutput.speak(text, turn);
 		} catch (error) {
 			if (isVoiceProviderError(error)) this.failFromProvider(error, error.providerId);
-			else this.closeFloorOnUnexpectedError(error as Error, 'acappella.speakConversationalReply');
+			else this.closeFloorOnUnexpectedError(error as Error, context);
 		}
+	}
+
+	/**
+	 * Perform an Operator action and say where it left the user.
+	 *
+	 * The turn does NOT stay open for a reply the way a dispatch does: nothing
+	 * was sent, so nothing will answer. A landing is announced as a `dispatch`
+	 * with `promptSent: false` - the event already means "the session is now
+	 * looking at this agent and tab", which is exactly what happened - so every
+	 * client shows the move without learning a second event. It is deliberately
+	 * NOT remembered as the last dispatch: "no, the other one" moves a prompt,
+	 * and a navigation has none.
+	 */
+	private async runOperatorAction(
+		action: OperatorAction,
+		roster: RosterAgent[],
+		turn: number
+	): Promise<void> {
+		if (!this.operate) {
+			this.fail('dispatch-failed', 'Voice navigation is not available in this session');
+			return;
+		}
+
+		this.transition('dispatching');
+		let result: OperatorResult;
+		try {
+			result = await this.operate(action, { roster });
+		} catch (error) {
+			if (!this.isCurrentTurn(turn)) return;
+			if (!(error instanceof VoiceDispatchError)) throw error;
+			this.fail('dispatch-failed', error.message);
+			return;
+		}
+		if (!this.isCurrentTurn(turn)) return;
+
+		if (result.landing) {
+			this.emit('dispatch', {
+				agentSessionId: result.landing.agentSessionId,
+				agentName: result.landing.agentName,
+				tabId: result.landing.tabId,
+				...(result.landing.tabName ? { tabName: result.landing.tabName } : {}),
+				action: result.landing.action,
+				promptSent: false,
+			});
+		}
+		await this.speakLine(result.spoken, turn, 'acappella.runOperatorAction');
 	}
 
 	/**
