@@ -68,21 +68,29 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
+const { MOCK_AGENT_DEFINITIONS } = vi.hoisted(() => ({
+	MOCK_AGENT_DEFINITIONS: [
+		{ id: 'claude-code', name: 'Claude Code', binaryName: 'claude', configOptions: [] },
+		{ id: 'codex', name: 'Codex', binaryName: 'codex', configOptions: [] },
+		{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
+		{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
+		{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
+		{ id: 'antigravity', name: 'Antigravity CLI', binaryName: 'agy', configOptions: [] },
+		{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
+	],
+}));
+
+vi.mock('../../../../main/agents/definitions', () => ({
+	AGENT_DEFINITIONS: MOCK_AGENT_DEFINITIONS,
+}));
+
 // Mock agents module (capabilities exports)
 vi.mock('../../../../main/agents', async () => {
 	const opencodeConfig = await import('../../../../main/agents/opencode-config');
 	const codexConfig = await import('../../../../main/agents/codex-config');
 	return {
 		getAgentCapabilities: vi.fn(),
-		AGENT_DEFINITIONS: [
-			{ id: 'claude-code', name: 'Claude Code', binaryName: 'claude', configOptions: [] },
-			{ id: 'codex', name: 'Codex', binaryName: 'codex', configOptions: [] },
-			{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
-			{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
-			{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
-			{ id: 'antigravity', name: 'Antigravity CLI', binaryName: 'agy', configOptions: [] },
-			{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
-		],
+		AGENT_DEFINITIONS: MOCK_AGENT_DEFINITIONS,
 		DEFAULT_CAPABILITIES: {
 			supportsResume: false,
 			supportsReadOnlyMode: false,
