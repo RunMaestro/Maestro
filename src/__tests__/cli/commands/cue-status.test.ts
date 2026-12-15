@@ -6,6 +6,7 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 
 import { cueStatus } from '../../../cli/commands/cue-status';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
+import { formatCueStartFailureReason } from '../../../shared/cue/lease-reason';
 
 describe('cueStatus command', () => {
 	let consoleSpy: MockInstance;
@@ -47,6 +48,24 @@ describe('cueStatus command', () => {
 		expect(consoleSpy).toHaveBeenCalledWith(
 			'Cue engine: blocked (Could not read the Cue engine lease (EBUSY), retrying)'
 		);
+	});
+
+	it('prints failed to start when the database would not open', async () => {
+		const reason = formatCueStartFailureReason(
+			new Error('no such function: maestro_cue_receipt_reader')
+		);
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({
+				sendCommand: vi.fn().mockResolvedValue({
+					type: 'cue_status',
+					enabled: false,
+					leaseBlockedReason: reason,
+				}),
+			} as any)
+		);
+
+		await cueStatus({});
+		expect(consoleSpy).toHaveBeenCalledWith(`Cue engine: failed to start. ${reason}.`);
 	});
 
 	it('prints stopped when disabled with no lease block', async () => {

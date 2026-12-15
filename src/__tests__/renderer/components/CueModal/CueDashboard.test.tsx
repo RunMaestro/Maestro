@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { CueDashboard } from '../../../../renderer/components/CueModal/CueDashboard';
-import { formatUnreadableLeaseReason } from '../../../../shared/cue/lease-reason';
+import {
+	formatCueStartFailureReason,
+	formatUnreadableLeaseReason,
+} from '../../../../shared/cue/lease-reason';
 import type { Theme } from '../../../../renderer/types';
 
 // Stub child components to isolate CueDashboard behavior
@@ -253,6 +256,17 @@ describe('CueDashboard', () => {
 		render(<CueDashboard {...makeProps({ leaseBlockedReason: reason })} />);
 		const notice = screen.getByTestId('cue-lease-blocked-notice');
 		expect(notice).toHaveTextContent(reason);
+		expect(notice.textContent).not.toContain('when that process stops');
+	});
+
+	it('shows a database start failure as-is, without promising a takeover', () => {
+		const reason = formatCueStartFailureReason(
+			new Error('no such function: maestro_cue_receipt_reader')
+		);
+		render(<CueDashboard {...makeProps({ leaseBlockedReason: reason })} />);
+		const notice = screen.getByTestId('cue-lease-blocked-notice');
+		expect(notice).toHaveTextContent(`${reason}.`);
+		expect(notice.textContent).toContain('upgraded by a newer Maestro build');
 		expect(notice.textContent).not.toContain('when that process stops');
 	});
 });

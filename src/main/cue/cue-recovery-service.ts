@@ -26,6 +26,10 @@ import {
 	pruneCueEvents,
 	quarantineCorruptCueDb,
 } from './cue-db';
+import {
+	formatCueStartFailureReason,
+	isCueDbFromNewerBuildError,
+} from '../../shared/cue/lease-reason';
 import { reconcileMissedTimeEvents, type ReconcileSessionInfo } from './cue-reconciler';
 import { captureException } from '../utils/sentry';
 import type { CueConfig, CueEvent, CueSubscription } from './cue-types';
@@ -120,6 +124,13 @@ export function createCueRecoveryService(deps: CueRecoveryServiceDeps): CueRecov
 			return { ok: true };
 		} catch (error) {
 			const err = error instanceof Error ? error : new Error(String(error));
+			if (isCueDbFromNewerBuildError(err)) {
+				// An expected state after going back from a Release Candidate, not a
+				// bug: the newer build fenced cue.db on purpose. Say so in words the
+				// user can act on, and keep it out of Sentry.
+				deps.onLog('warn', `[CUE] ${formatCueStartFailureReason(err)} (${err.message})`);
+				return { ok: false, error: err };
+			}
 			deps.onLog(
 				'error',
 				`[CUE] Failed to initialize Cue database - engine will not start: ${err.message}`

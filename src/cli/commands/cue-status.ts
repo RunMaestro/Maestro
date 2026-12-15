@@ -1,6 +1,8 @@
-// Cue status command - report whether the Cue engine is running or blocked by a lease
+// Cue status command - report whether the Cue engine is running, blocked by a
+// lease, or failed to start (its database would not open)
 
 import { withMaestroClient } from '../services/maestro-client';
+import { isCueStartFailureReason } from '../../shared/cue/lease-reason';
 
 interface CueStatusOptions {
 	json?: boolean;
@@ -30,6 +32,8 @@ export async function cueStatus(options: CueStatusOptions): Promise<void> {
 			console.log(JSON.stringify({ enabled, leaseBlockedReason }, null, 2));
 		} else if (enabled) {
 			console.log('Cue engine: running');
+		} else if (leaseBlockedReason && isCueStartFailureReason(leaseBlockedReason)) {
+			console.log(`Cue engine: failed to start. ${leaseBlockedReason}.`);
 		} else if (leaseBlockedReason) {
 			console.log(`Cue engine: blocked (${leaseBlockedReason})`);
 		} else {

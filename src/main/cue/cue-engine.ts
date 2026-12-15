@@ -99,6 +99,7 @@ import {
 } from '../../shared/cue/subscription-id';
 import { triggerGroupKey } from '../../shared/cue/trigger-group-key';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import { formatCueStartFailureReason } from '../../shared/cue/lease-reason';
 
 const MAX_CHAIN_DEPTH = 10;
 /**
@@ -630,6 +631,9 @@ export class CueEngine {
 		const initResult = this.recoveryService.init();
 		if (!initResult.ok) {
 			this.deps.engineLease?.release();
+			// Without a reason the dashboard shows Cue switched on with nothing
+			// running and nothing said, the same as a healthy idle engine.
+			this.leaseBlockedReason = formatCueStartFailureReason(initResult.error);
 			return;
 		}
 		this.clearLeaseRetry();
@@ -779,7 +783,11 @@ export class CueEngine {
 		this.leaseRetryTimer = null;
 	}
 
-	/** Why the engine is idle while Cue is on, or `null` when it is not idle. */
+	/**
+	 * Why the engine is idle while Cue is on, or `null` when it is not idle:
+	 * another process holds the lease, or the database would not open (see
+	 * `isCueStartFailureReason`).
+	 */
 	getLeaseBlockedReason(): string | null {
 		return this.enabled ? null : this.leaseBlockedReason;
 	}

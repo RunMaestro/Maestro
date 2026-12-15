@@ -18,6 +18,7 @@ import * as yaml from 'js-yaml';
 import type { CueConfig, CueEvent, CueRunResult } from '../../../main/cue/cue-types';
 import type { CueFailureStreakRecord } from '../../../main/cue/cue-db';
 import { ORPHANED_RUN_MESSAGE } from '../../../main/cue/cue-recovery-service';
+import { isCueStartFailureReason } from '../../../shared/cue/lease-reason';
 
 // Mock the yaml loader
 const mockLoadCueConfig = vi.fn<(projectRoot: string) => CueConfig | null>();
@@ -250,6 +251,22 @@ describe('CueEngine', () => {
 			engine.start();
 			// Engine is not enabled, so getStatus should return empty
 			expect(engine.getStatus()).toEqual([]);
+		});
+
+		it('reports why it is idle when the database would not open', () => {
+			mockInitCueDb.mockImplementation(() => {
+				throw new Error('no such function: maestro_cue_receipt_reader');
+			});
+			const deps = createMockDeps();
+			const engine = new CueEngine(deps);
+			engine.start();
+			const reason = engine.getLeaseBlockedReason();
+			expect(reason).toContain('upgraded by a newer Maestro build');
+			expect(isCueStartFailureReason(reason ?? '')).toBe(true);
+
+			// Switching Cue off clears it, so nothing stale is shown afterwards.
+			engine.stop();
+			expect(engine.getLeaseBlockedReason()).toBeNull();
 		});
 
 		it('can retry start after DB failure', () => {

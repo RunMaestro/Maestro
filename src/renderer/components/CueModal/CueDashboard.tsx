@@ -13,7 +13,7 @@ import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-
 import type { CueRunResult } from '../../../shared/cue/contracts';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
-import { isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
+import { isCueStartFailureReason, isUnreadableLeaseReason } from '../../../shared/cue/lease-reason';
 import { SessionsTable } from './SessionsTable';
 import { ActiveRunsList } from './ActiveRunsList';
 import { CueDashboardStats } from './CueDashboardStats';
@@ -137,6 +137,9 @@ export function CueDashboard({
 		return ids.size;
 	}, [dashboardPipelines]);
 
+	const isStartFailure = leaseBlockedReason !== null && isCueStartFailureReason(leaseBlockedReason);
+	const leaseNoticeColor = isStartFailure ? theme.colors.error : theme.colors.warning;
+
 	if (loading) {
 		return (
 			<div className="text-center py-12 text-sm" style={{ color: theme.colors.textDim }}>
@@ -168,25 +171,29 @@ export function CueDashboard({
 				</div>
 			)}
 
-			{/* Cue is on, but another Maestro process owns the engine. Without this
-			    the dashboard looks identical to a broken one: nothing running, no
-			    reason given. Not an error - this app takes over on its own once the
-			    other one quits, so it reads as a warning. */}
+			{/* Cue is on, but the engine is idle. Without this the dashboard looks
+			    identical to a healthy idle one: nothing running, no reason given.
+			    Another process owning the engine is not an error - this app takes
+			    over on its own once the other one quits - so it reads as a warning.
+			    A database that would not open never clears by itself, so it reads
+			    as an error and promises nothing. */}
 			{leaseBlockedReason && (
 				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs"
+					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs select-text"
 					style={{
-						backgroundColor: `${theme.colors.warning}15`,
-						border: `1px solid ${theme.colors.warning}40`,
-						color: theme.colors.warning,
+						backgroundColor: `${leaseNoticeColor}15`,
+						border: `1px solid ${leaseNoticeColor}40`,
+						color: leaseNoticeColor,
 					}}
 					data-testid="cue-lease-blocked-notice"
 				>
 					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
 					<span className="flex-1">
-						{isUnreadableLeaseReason(leaseBlockedReason)
-							? leaseBlockedReason
-							: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
+						{isStartFailure
+							? `${leaseBlockedReason}.`
+							: isUnreadableLeaseReason(leaseBlockedReason)
+								? leaseBlockedReason
+								: `${leaseBlockedReason}. This window will take over automatically when that process stops.`}
 					</span>
 				</div>
 			)}
