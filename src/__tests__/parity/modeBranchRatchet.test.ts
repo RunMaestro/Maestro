@@ -63,6 +63,10 @@ const ALLOWED: Record<string, Array<{ line: string; why: string }>> = {
 			line: 'const posix = !!sshRemoteId;',
 			why: 'Transport: a path on a remote always uses POSIX separators.',
 		},
+		{
+			line: 'prevProps.sshRemoteId === nextProps.sshRemoteId &&',
+			why: 'React.memo comparator: re-render when the transport remote ID prop changes.',
+		},
 	],
 	'Wizard/WizardResumeModal.tsx': [
 		{

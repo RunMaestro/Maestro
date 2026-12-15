@@ -21,11 +21,7 @@ import {
 import { requestFederationWindow } from '../../../federation/federation-window';
 import { getPairedStationsStore } from '../../../federation/paired-stations-store';
 import { getFederationStationsStore } from '../../../federation/stations-store';
-import {
-	broadcastFederationStationsChanged,
-	ensureSharedFederationPairingSession,
-	getFederationDeviceCredentials,
-} from '../../../federation/pairing-session';
+const loadPairingSession = () => import('../../../federation/pairing-session');
 import {
 	findMirrorPeer,
 	type MirroredPeerAddress,
@@ -141,6 +137,8 @@ export async function handleFederationCommand(
 			if (removed) {
 				const stationsStore = getFederationStationsStore();
 				const currentLinks = await stationsStore.list();
+				const { broadcastFederationStationsChanged, getFederationDeviceCredentials } =
+					await loadPairingSession();
 				if (currentLinks.some((item) => item.remoteId === id && item.linked)) {
 					await stationsStore.unlink(id);
 					const updatedLinks = await stationsStore.list();
@@ -161,11 +159,13 @@ export async function handleFederationCommand(
 			return;
 		}
 		if (action === 'pair-status') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
 			const session = await ensureSharedFederationPairingSession();
 			reply({ success: true, pairState: session.status() });
 			return;
 		}
 		if (action === 'pair-start') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
 			const session = await ensureSharedFederationPairingSession();
 			const pairState = await session.start({
 				...(raw.tailscale !== undefined ? { tailscale: Boolean(raw.tailscale) } : {}),
@@ -175,6 +175,7 @@ export async function handleFederationCommand(
 			return;
 		}
 		if (action === 'pair-stop') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
 			const session = await ensureSharedFederationPairingSession();
 			await session.stop();
 			reply({ success: true, pairState: session.status() });
@@ -186,6 +187,7 @@ export async function handleFederationCommand(
 				reply({ success: false, error: 'Host invitation required' });
 				return;
 			}
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
 			const session = await ensureSharedFederationPairingSession();
 			const pairState = await session.importInvitation(invitation);
 			reply({ success: true, pairState });
@@ -201,6 +203,7 @@ export async function handleFederationCommand(
 				reply({ success: false, error: 'Missing discovery generation' });
 				return;
 			}
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
 			const session = await ensureSharedFederationPairingSession();
 			const pairState = await session.request({
 				key: key.trim(),
@@ -217,12 +220,14 @@ export async function handleFederationCommand(
 				reply({ success: false, error: 'PIN required' });
 				return;
 			}
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
 			const session = await ensureSharedFederationPairingSession();
 			const pairState = await session.submit(pin.trim());
 			reply({ success: true, pairState });
 			return;
 		}
 		if (action === 'pair-cancel') {
+			const { ensureSharedFederationPairingSession } = await loadPairingSession();
 			const session = await ensureSharedFederationPairingSession();
 			const pairState = await session.cancel();
 			reply({ success: true, pairState });

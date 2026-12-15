@@ -37,8 +37,8 @@ import {
 	setSharedFederationPairingSession,
 	setSharedFederationPairingSessionFactory,
 	setSharedFederationSafeSend,
-	type FederationPairingSession,
-} from '../../federation/pairing-session';
+} from '../../federation/pairing-registry';
+import type { FederationPairingSession } from '../../federation/pairing-session';
 import type { DeviceCredentials } from '../../lite/device-credentials';
 import { markDesktopOnlyChannel } from '../desktop-only-channels';
 import { isBridgeInvokeEvent } from '../../web-server/handlers/bridgeHandlers';
