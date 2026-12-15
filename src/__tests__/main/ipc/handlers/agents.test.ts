@@ -146,6 +146,7 @@ describe('agents IPC handlers', () => {
 			clearCache: vi.fn(),
 			setCustomPaths: vi.fn(),
 			discoverModels: vi.fn(),
+			getLookupAttempt: vi.fn(),
 		};
 
 		// Create mock config store
@@ -983,26 +984,55 @@ describe('agents IPC handlers', () => {
 			expect(result.debugInfo).toBeNull();
 		});
 
-		it('should return detailed debug info when specific agent requested', async () => {
+		it('should report the PATH and lookup result from the detection attempt', async () => {
 			const mockAgents = [
 				{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
 			];
+			// Detection searched a login-shell PATH the process PATH does not hold.
+			const loginShellPath = ['/Users/me/.login-shell/bin', process.env.PATH || ''].join(
+				path.delimiter
+			);
+			expect(loginShellPath).not.toBe(process.env.PATH);
 
 			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
-			vi.mocked(execFileNoThrow).mockResolvedValue({
-				stdout: '',
-				stderr: 'claude: not found',
+			mockAgentDetector.getLookupAttempt.mockReturnValue({
+				command: 'which',
+				searchedPath: loginShellPath,
 				exitCode: 1,
+				stderr: 'claude not found (from detection)',
 			});
 
 			const handler = handlers.get('agents:refresh');
 			const result = await handler!({} as any, 'claude-code');
 
 			expect(mockAgentDetector.clearCache).toHaveBeenCalled();
+			expect(mockAgentDetector.getLookupAttempt).toHaveBeenCalledWith('claude-code');
 			expect(result.debugInfo).not.toBeNull();
 			expect(result.debugInfo.agentId).toBe('claude-code');
 			expect(result.debugInfo.available).toBe(false);
-			expect(result.debugInfo.error).toContain('failed');
+			expect(result.debugInfo.envPath).toBe(loginShellPath);
+			expect(result.debugInfo.whichCommand).toBe('which');
+			expect(result.debugInfo.error).toBe(
+				'which claude failed (exit code 1): claude not found (from detection)'
+			);
+			// No second which/where lookup.
+			expect(execFileNoThrow).not.toHaveBeenCalled();
+		});
+
+		it('should say so when detection never reached a lookup', async () => {
+			const mockAgents = [
+				{ id: 'claude-code', name: 'Claude Code', available: false, binaryName: 'claude' },
+			];
+
+			mockAgentDetector.detectAgents.mockResolvedValue(mockAgents);
+			mockAgentDetector.getLookupAttempt.mockReturnValue(undefined);
+
+			const handler = handlers.get('agents:refresh');
+			const result = await handler!({} as any, 'claude-code');
+
+			expect(result.debugInfo.envPath).toBe(process.env.PATH || '');
+			expect(result.debugInfo.error).toContain('Detection did not reach');
+			expect(execFileNoThrow).not.toHaveBeenCalled();
 		});
 
 		it('should return debug info without error for available agent', async () => {

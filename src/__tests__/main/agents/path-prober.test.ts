@@ -32,6 +32,12 @@ vi.mock('../../../main/utils/sentry', () => ({
 	captureException: vi.fn(),
 }));
 
+// Real login-shell PATH by default; a test can substitute one with mockResolvedValueOnce.
+vi.mock('../../../main/runtime/getShellPath', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../main/runtime/getShellPath')>();
+	return { ...actual, getShellPath: vi.fn(actual.getShellPath) };
+});
+
 // Import after mocking
 import {
 	getExpandedEnv,
@@ -46,6 +52,7 @@ import {
 import { execFileNoThrow } from '../../../main/utils/execFile';
 import { logger } from '../../../main/utils/logger';
 import { captureException } from '../../../main/utils/sentry';
+import { getShellPath } from '../../../main/runtime/getShellPath';
 
 describe('path-prober', () => {
 	beforeEach(() => {
@@ -742,6 +749,80 @@ describe('path-prober', () => {
 				const result = await checkBinaryExists('non-existent');
 				expect(result.exists).toBe(false);
 				expect(result.path).toBeUndefined();
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report the login-shell PATH and result of the lookup it ran', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const loginShellDir = '/Users/testuser/.login-shell-only/bin';
+
+			try {
+				accessMock.mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(getShellPath).mockResolvedValueOnce(loginShellDir);
+				execMock.mockResolvedValue({ exitCode: 1, stdout: '', stderr: 'non-existent not found' });
+
+				const result = await checkBinaryExists('non-existent');
+
+				expect(process.env.PATH ?? '').not.toContain(loginShellDir);
+				const searchedPath = result.lookup?.searchedPath ?? '';
+				expect(searchedPath.split(path.delimiter)[0]).toBe(loginShellDir);
+				// The reported PATH is the one handed to the lookup, not a second one.
+				expect(execMock).toHaveBeenCalledTimes(1);
+				expect(execMock.mock.calls[0][3]).toMatchObject({ PATH: searchedPath });
+				expect(result.lookup).toEqual({
+					command: 'which',
+					searchedPath,
+					exitCode: 1,
+					stderr: 'non-existent not found',
+				});
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report the lookup on a successful which, including the PATH it searched', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const loginShellDir = '/Users/testuser/.login-shell-only/bin';
+
+			try {
+				accessMock.mockRejectedValue(new Error('ENOENT'));
+				vi.mocked(getShellPath).mockResolvedValueOnce(loginShellDir);
+				execMock.mockResolvedValue({
+					exitCode: 0,
+					stdout: `${loginShellDir}/non-existent\n`,
+					stderr: '',
+				});
+
+				const result = await checkBinaryExists('non-existent');
+
+				expect(result.exists).toBe(true);
+				expect(result.path).toBe(`${loginShellDir}/non-existent`);
+				const searchedPath = result.lookup?.searchedPath ?? '';
+				expect(searchedPath.split(path.delimiter)[0]).toBe(loginShellDir);
+				expect(result.lookup).toEqual({
+					command: 'which',
+					searchedPath,
+					exitCode: 0,
+					stderr: '',
+				});
+			} finally {
+				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+			}
+		});
+
+		it('should report no lookup when a direct probe finds the binary', async () => {
+			const originalPlatform = process.platform;
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+
+			try {
+				accessMock.mockResolvedValueOnce(undefined);
+				const result = await checkBinaryExists('claude');
+				expect(result.exists).toBe(true);
+				expect(result.lookup).toBeUndefined();
 			} finally {
 				Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
 			}

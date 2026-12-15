@@ -31,9 +31,26 @@ const WHICH_LOOKUP_TIMEOUT_MS = 5000;
 
 // ============ Types ============
 
+/**
+ * The `which` / `where` lookup one detection attempt ran, as it ran. Kept so a
+ * diagnostic can report what detection searched instead of re-running a
+ * second lookup against a different PATH.
+ */
+export interface BinaryLookupAttempt {
+	/** `which` on Unix-like systems, `where` on Windows. */
+	command: string;
+	/** The PATH handed to the lookup: expanded PATH plus login-shell additions. */
+	searchedPath: string;
+	/** Exit code, or a spawn error code ('ENOENT', ...) when the lookup could not run. */
+	exitCode: number | string;
+	stderr: string;
+}
+
 export interface BinaryDetectionResult {
 	exists: boolean;
 	path?: string;
+	/** Present when detection fell through to a `which` / `where` lookup. */
+	lookup?: BinaryLookupAttempt;
 }
 
 function getCodexDesktopBinRoot(): string {
@@ -699,15 +716,17 @@ export async function checkBinaryExists(binaryName: string): Promise<BinaryDetec
 		logger.debug(`Direct probe failed for ${binaryName}, falling back to which`, LOG_CONTEXT);
 	}
 
+	// Use 'which' on Unix-like systems, 'where' on Windows
+	const command = getWhichCommand();
+	let lookup: BinaryLookupAttempt | undefined;
 	try {
-		// Use 'which' on Unix-like systems, 'where' on Windows
-		const command = getWhichCommand();
-
 		// Use expanded PATH to find binaries in common installation locations.
 		// Prefer shell-provided PATH entries when available (they should be
 		// prioritized). This helps packaged apps locate user-installed tools.
 		const env = await getExpandedEnvWithShell();
+		const searchedPath = env.PATH || '';
 		const result = await execFileNoThrow(command, [binaryName], undefined, env);
+		lookup = { command, searchedPath, exitCode: result.exitCode, stderr: result.stderr };
 
 		if (result.exitCode === 0 && result.stdout.trim()) {
 			// Get all matches (Windows 'where' can return multiple)
@@ -769,18 +788,21 @@ export async function checkBinaryExists(binaryName: string): Promise<BinaryDetec
 				return {
 					exists: true,
 					path: bestMatch,
+					lookup,
 				};
 			}
 
 			return {
 				exists: true,
 				path: matches[0], // First match for Unix
+				lookup,
 			};
 		}
 
-		return { exists: false };
+		return { exists: false, lookup };
 	} catch {
-		return { exists: false };
+		// `lookup` stays undefined when the failure came before the lookup ran.
+		return { exists: false, lookup };
 	}
 }
 

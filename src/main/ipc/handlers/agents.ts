@@ -20,7 +20,6 @@ import { capabilitySnapshots } from '../../agents/capability-snapshot';
 import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
-import { execFileNoThrow } from '../../utils/execFile';
 import { probeClaudeSlashCommands } from '../../agents/claude-slash-command-probe';
 import { logger } from '../../utils/logger';
 import { getWhichCommand } from '../../../shared/platformDetection';
@@ -961,7 +960,6 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			agentDetector.clearCache();
 
 			// Get environment info for debugging
-			const envPath = process.env.PATH || '';
 			const homeDir = process.env.HOME || '';
 
 			// Detect all agents fresh
@@ -970,28 +968,28 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			// If a specific agent was requested, return detailed debug info
 			if (agentId) {
 				const agent = agents.find((a) => a.id === agentId);
-				const command = getWhichCommand();
+				const binaryName = agent?.binaryName || agentId;
+				// Report the lookup this detection ran, not a second one: detection
+				// searches the expanded PATH plus login-shell additions, which
+				// process.env.PATH in a packaged app does not hold.
+				const lookup = agentDetector.getLookupAttempt(agentId);
 
-				// Try to find the binary manually to get error info
 				const debugInfo = {
 					agentId,
 					available: agent?.available || false,
 					path: agent?.path || null,
-					binaryName: agent?.binaryName || agentId,
-					envPath,
+					binaryName,
+					envPath: lookup?.searchedPath ?? (process.env.PATH || ''),
 					homeDir,
 					platform: process.platform,
-					whichCommand: command,
+					whichCommand: lookup?.command ?? getWhichCommand(),
 					error: null as string | null,
 				};
 
 				if (!agent?.available) {
-					// Try running which/where to get error output
-					const result = await execFileNoThrow(command, [agent?.binaryName || agentId]);
-					debugInfo.error =
-						result.exitCode !== 0
-							? `${command} ${agent?.binaryName || agentId} failed (exit code ${result.exitCode}): ${result.stderr || 'Binary not found in PATH'}`
-							: null;
+					debugInfo.error = lookup
+						? `${lookup.command} ${binaryName} failed (exit code ${lookup.exitCode}): ${lookup.stderr || 'Binary not found in PATH'}`
+						: `Detection did not reach a ${debugInfo.whichCommand} lookup for ${binaryName}`;
 				}
 
 				logger.info(`Agent refresh debug info for ${agentId}`, LOG_CONTEXT, debugInfo);

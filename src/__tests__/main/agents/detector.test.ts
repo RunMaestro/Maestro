@@ -766,6 +766,36 @@ describe('agent-detector', () => {
 	});
 
 	describe('binary detection', () => {
+		it('should keep the which lookup each missing agent ran', async () => {
+			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
+			const unixDetector = new AgentDetector();
+			mockExecFileNoThrow.mockImplementation(async (_cmd, args) => ({
+				stdout: '',
+				stderr: `${(args ?? []).join(' ')} not found`,
+				exitCode: 1,
+			}));
+
+			await unixDetector.detectAgents();
+
+			const call = mockExecFileNoThrow.mock.calls.find(
+				([cmd, args]) => cmd === 'which' && args?.[0] === 'claude'
+			);
+			const env = call?.[3] as NodeJS.ProcessEnv;
+			const callsAfterDetection = mockExecFileNoThrow.mock.calls.length;
+
+			expect(unixDetector.getLookupAttempt('claude-code')).toEqual({
+				command: 'which',
+				searchedPath: env.PATH,
+				exitCode: 1,
+				stderr: 'claude not found',
+			});
+			// Reading it back runs no second lookup.
+			expect(mockExecFileNoThrow.mock.calls.length).toBe(callsAfterDetection);
+
+			unixDetector.clearCache();
+			expect(unixDetector.getLookupAttempt('claude-code')).toBeUndefined();
+		});
+
 		it('should use which command on Unix', async () => {
 			const originalPlatform = process.platform;
 			Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true });
