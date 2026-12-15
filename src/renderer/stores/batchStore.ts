@@ -16,6 +16,7 @@ import { create } from 'zustand';
 import type { BatchRunState } from '../types';
 import type { AutoRunTreeNode } from '../hooks/batch/useAutoRunHandlers';
 import { batchReducer, type BatchAction } from '../hooks/batch/batchReducer';
+import type { AutoRunDocumentListTruncation } from '../../shared/autoRunDocumentLimit';
 
 // ============================================================================
 // Types
@@ -43,6 +44,11 @@ export interface BatchStoreState {
 	documentTree: AutoRunTreeNode[];
 	isLoadingDocuments: boolean;
 	documentTaskCounts: Map<string, TaskCountEntry>;
+	/**
+	 * Set when the Auto Run folder holds more documents than one listing carries
+	 * (`MAX_AUTO_RUN_DOCUMENTS`), so the panel can say so. Null otherwise.
+	 */
+	documentListTruncation: AutoRunDocumentListTruncation | null;
 
 	// --- Batch run state ---
 	batchRunStates: BatchState;
@@ -66,7 +72,8 @@ export interface BatchStoreActions {
 	 * entry, the same as after a full count pass, so `total === 0` removes it.
 	 */
 	updateTaskCount: (filename: string, completed: number, total: number) => void;
-	/** Reset documentList, documentTree, and documentTaskCounts */
+	setDocumentListTruncation: (v: AutoRunDocumentListTruncation | null) => void;
+	/** Reset documentList, documentTree, documentTaskCounts, and documentListTruncation */
 	clearDocumentList: () => void;
 
 	// --- Batch run actions ---
@@ -138,6 +145,7 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 	documentTree: [],
 	isLoadingDocuments: false,
 	documentTaskCounts: new Map(),
+	documentListTruncation: null,
 	batchRunStates: {},
 	customPrompts: {},
 
@@ -175,11 +183,20 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 			return { documentTaskCounts: next };
 		}),
 
+	setDocumentListTruncation: (v) =>
+		set((s) => {
+			const prev = s.documentListTruncation;
+			if (prev === v) return {};
+			if (prev && v && prev.totalFound === v.totalFound && prev.shown === v.shown) return {};
+			return { documentListTruncation: v };
+		}),
+
 	clearDocumentList: () =>
 		set({
 			documentList: [],
 			documentTree: [],
 			documentTaskCounts: new Map(),
+			documentListTruncation: null,
 		}),
 
 	// --- Batch run actions ---

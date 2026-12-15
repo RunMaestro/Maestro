@@ -1193,37 +1193,43 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			);
 			const filePaths: string[] = listResult.success ? listResult.files || [] : [];
 
+			// Task counts for every listed document in ONE main-process call (the
+			// listing is capped at MAX_AUTO_RUN_DOCUMENTS). A `readDoc` per document
+			// froze the app on a folder of thousands of them. If counting fails the
+			// documents are still returned, with zero counts.
+			let counts: Record<string, { completed: number; total: number }> = {};
+			if (filePaths.length > 0) {
+				try {
+					const countResult = await window.maestro.autorun.countTasks(
+						session.autoRunFolderPath,
+						filePaths,
+						sshRemoteId
+					);
+					counts = countResult.success ? countResult.counts || {} : {};
+				} catch {
+					// Leave counts at 0
+				}
+			}
+
 			// Transform file paths into AutoRunDocument objects with task counts.
 			// `folder` is the directory portion of the relative path (empty for root)
 			// so the mobile UI can group documents by subfolder. We normalize
 			// backslash-separated paths (Windows sessions can return `subdir\\doc.md`)
 			// to forward slashes before splitting so the tree view works cross-platform.
-			const docs = await Promise.all(
-				filePaths.map(async (filePath) => {
-					const normalizedPath = filePath.replace(/\\/g, '/');
-					const lastSlash = normalizedPath.lastIndexOf('/');
-					const filename = lastSlash >= 0 ? normalizedPath.slice(lastSlash + 1) : normalizedPath;
-					const folder = lastSlash >= 0 ? normalizedPath.slice(0, lastSlash) : '';
-					let taskCount = 0;
-					let completedCount = 0;
-					try {
-						const result = await window.maestro.autorun.readDoc(
-							session.autoRunFolderPath!,
-							filePath,
-							sshRemoteId
-						);
-						if (result?.content) {
-							const unchecked = result.content.match(/^[\s]*-\s*\[\s*\]\s*.+$/gm);
-							const checked = result.content.match(/^[\s]*-\s*\[x\]\s*.+$/gim);
-							taskCount = (unchecked?.length || 0) + (checked?.length || 0);
-							completedCount = checked?.length || 0;
-						}
-					} catch {
-						// If reading fails, leave counts at 0
-					}
-					return { filename, path: normalizedPath, taskCount, completedCount, folder };
-				})
-			);
+			const docs = filePaths.map((filePath) => {
+				const normalizedPath = filePath.replace(/\\/g, '/');
+				const lastSlash = normalizedPath.lastIndexOf('/');
+				const filename = lastSlash >= 0 ? normalizedPath.slice(lastSlash + 1) : normalizedPath;
+				const folder = lastSlash >= 0 ? normalizedPath.slice(0, lastSlash) : '';
+				const count = counts[filePath];
+				return {
+					filename,
+					path: normalizedPath,
+					taskCount: count?.total ?? 0,
+					completedCount: count?.completed ?? 0,
+					folder,
+				};
+			});
 			window.maestro.process.sendRemoteGetAutoRunDocsResponse(responseChannel, docs);
 		} catch (error) {
 			logger.error('[Remote] Failed to get auto-run docs:', undefined, error);

@@ -14,6 +14,7 @@ import type { Session } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { useBatchStore } from '../../../../renderer/stores/batchStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { countMarkdownTasks } from '../../../../shared/markdownTaskScan';
 
 const createSession = (overrides: Partial<Session> = {}): Session =>
 	createMockSession({
@@ -53,12 +54,20 @@ describe('handleAutoRunRefresh', () => {
 				['Phase 2', { completed: 0, total: 2 }],
 			])
 		);
-		vi.mocked(window.maestro.autorun.readDoc).mockImplementation(
-			async (_folder: string, file: string) => ({
+		// The main process counts tasks; stand in for it over DOC_CONTENT.
+		vi.mocked(window.maestro.autorun.countTasks).mockImplementation(
+			async (_folder: string, docs: string[]) => ({
 				success: true,
-				content: DOC_CONTENT[file] ?? '',
+				counts: Object.fromEntries(
+					docs.map((doc) => {
+						const c = countMarkdownTasks(DOC_CONTENT[`${doc}.md`] ?? '');
+						return [doc, { completed: c.checked, total: c.total }];
+					})
+				),
+				unreadable: [],
 			})
 		);
+		useBatchStore.getState().setDocumentListTruncation(null);
 	});
 
 	it('re-reads the task counts from disk so edited documents show fresh counts', async () => {
@@ -75,11 +84,15 @@ describe('handleAutoRunRefresh', () => {
 		});
 
 		expect(deps.setAutoRunDocumentList).toHaveBeenCalledWith(['Phase 1', 'Phase 2']);
-		expect(window.maestro.autorun.readDoc).toHaveBeenCalledWith(
+		// One main-process call for every document, not a readDoc per document.
+		expect(window.maestro.autorun.countTasks).toHaveBeenCalledTimes(1);
+		expect(window.maestro.autorun.countTasks).toHaveBeenCalledWith(
 			'/projects/autorun-docs',
-			'Phase 1.md',
+			['Phase 1', 'Phase 2'],
+			undefined,
 			undefined
 		);
+		expect(window.maestro.autorun.readDoc).not.toHaveBeenCalled();
 		const counts = useBatchStore.getState().documentTaskCounts;
 		expect(counts.get('Phase 1')).toEqual({ completed: 1, total: 3 });
 		expect(counts.get('Phase 2')).toEqual({ completed: 2, total: 2 });
@@ -99,7 +112,7 @@ describe('handleAutoRunRefresh', () => {
 		});
 
 		expect(deps.setAutoRunDocumentList).not.toHaveBeenCalled();
-		expect(window.maestro.autorun.readDoc).not.toHaveBeenCalled();
+		expect(window.maestro.autorun.countTasks).not.toHaveBeenCalled();
 		expect(useBatchStore.getState().documentTaskCounts.get('Phase 1')).toEqual({
 			completed: 1,
 			total: 4,
@@ -166,11 +179,32 @@ describe('handleAutoRunRefresh', () => {
 		});
 
 		expect(deps.setAutoRunDocumentList).not.toHaveBeenCalled();
-		expect(window.maestro.autorun.readDoc).not.toHaveBeenCalled();
+		expect(window.maestro.autorun.countTasks).not.toHaveBeenCalled();
 		expect(useBatchStore.getState().documentTaskCounts.get('Phase 1')).toEqual({
 			completed: 1,
 			total: 4,
 		});
 		expect(deps.setAutoRunIsLoadingDocuments).toHaveBeenLastCalledWith(false);
+	});
+
+	it('records that the folder held more documents than the listing carries', async () => {
+		vi.mocked(window.maestro.autorun.listDocs).mockResolvedValueOnce({
+			success: true,
+			files: ['Phase 1', 'Phase 2'],
+			tree: [],
+			truncated: true,
+			totalFound: 6279,
+		});
+		const deps = createDeps();
+		const { result } = renderHook(() => useAutoRunHandlers(deps));
+
+		await act(async () => {
+			await result.current.handleAutoRunRefresh({ silent: true });
+		});
+
+		expect(useBatchStore.getState().documentListTruncation).toEqual({
+			totalFound: 6279,
+			shown: 2,
+		});
 	});
 });

@@ -22,6 +22,13 @@ import {
 	listTreeRemote,
 } from '../../utils/remote-fs';
 import { PLAYBOOKS_DIR, LEGACY_PLAYBOOKS_DIR, STATUS_PATH } from '../../../shared/maestro-paths';
+import { capAutoRunDocumentTree } from '../../../shared/autoRunDocumentLimit';
+import { countMarkdownTasks } from '../../../shared/markdownTaskScan';
+import {
+	mapWithConcurrency,
+	LOCAL_SESSION_READ_CONCURRENCY,
+	REMOTE_SESSION_READ_CONCURRENCY,
+} from '../../utils/concurrency';
 
 const LOG_CONTEXT = '[AutoRun]';
 
@@ -292,25 +299,61 @@ async function scanDirectoryRemote(
 }
 
 /**
- * Flatten tree structure to flat list of paths.
- *
- * Note: This is intentionally NOT using shared/treeUtils.getAllFilePaths because:
- * - autorun.ts TreeNode has a pre-computed `path` property from scanDirectory
- * - shared TreeNode builds paths on-the-fly from `name` properties
- * The shared utility would re-construct paths we already have, duplicating work.
- *
- * @internal
+ * Log an `autorun:listDocs` result. The payload itself comes from
+ * `capAutoRunDocumentTree`: at most `MAX_AUTO_RUN_DOCUMENTS` documents plus how
+ * many the folder really holds. Local and SSH scans both go through it, so an
+ * over-cap folder keeps the same documents either way.
  */
-function flattenTree(nodes: TreeNode[]): string[] {
-	const files: string[] = [];
-	for (const node of nodes) {
-		if (node.type === 'file') {
-			files.push(node.path);
-		} else if (node.children) {
-			files.push(...flattenTree(node.children));
-		}
+function logListing(
+	listing: { files: string[]; truncated: boolean; totalFound: number },
+	folderPath: string,
+	where: 'remote ' | ''
+): void {
+	if (listing.truncated) {
+		logger.warn(
+			`${LOG_CONTEXT} Auto Run folder ${folderPath} holds ${listing.totalFound} ${where}markdown files; listing the first ${listing.files.length}`,
+			LOG_CONTEXT
+		);
+		return;
 	}
-	return files;
+	logger.info(
+		`Listed ${listing.files.length} ${where}markdown files in ${folderPath} (with subfolders)`,
+		LOG_CONTEXT
+	);
+}
+
+/** Task counts for one Auto Run document, as `autorun:countTasks` returns them. */
+interface DocumentTaskCount {
+	completed: number;
+	total: number;
+}
+
+/**
+ * Read one Auto Run document for task counting. Returns null when it cannot be
+ * read; a local document that does not exist reads as empty, the same as
+ * `autorun:readDoc` (deleted and renamed documents are expected).
+ */
+async function readDocumentForCount(
+	folderPath: string,
+	docPath: string,
+	sshRemote: SshRemoteConfig | null
+): Promise<string | null> {
+	if (docPath.includes('..')) return null;
+	const fullFilename = docPath.endsWith('.md') ? docPath : `${docPath}.md`;
+
+	if (sshRemote) {
+		const result = await readFileRemote(`${folderPath}/${fullFilename}`, sshRemote);
+		return result.success && result.data !== undefined ? result.data : null;
+	}
+
+	const filePath = path.join(folderPath, fullFilename);
+	if (!validatePathWithinFolder(filePath, folderPath)) return null;
+	try {
+		return await fs.readFile(filePath, 'utf-8');
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return '';
+		return null;
+	}
 }
 
 /**
@@ -402,14 +445,9 @@ export function registerAutorunHandlers(
 				}
 				logger.debug(`${LOG_CONTEXT} listDocs via SSH: ${folderPath}`, LOG_CONTEXT);
 
-				const tree = await scanDirectoryRemote(folderPath, sshConfig);
-				const files = flattenTree(tree);
-
-				logger.info(
-					`Listed ${files.length} remote markdown files in ${folderPath} (with subfolders)`,
-					LOG_CONTEXT
-				);
-				return { files, tree };
+				const listing = capAutoRunDocumentTree(await scanDirectoryRemote(folderPath, sshConfig));
+				logListing(listing, folderPath, 'remote ');
+				return listing;
 			}
 
 			// Local: Validate the folder path exists
@@ -418,15 +456,66 @@ export function registerAutorunHandlers(
 				throw new Error('Path is not a directory');
 			}
 
-			const tree = await scanDirectory(folderPath);
-			const files = flattenTree(tree);
-
-			logger.info(
-				`Listed ${files.length} markdown files in ${folderPath} (with subfolders)`,
-				LOG_CONTEXT
-			);
-			return { files, tree };
+			const listing = capAutoRunDocumentTree(await scanDirectory(folderPath));
+			logListing(listing, folderPath, '');
+			return listing;
 		})
+	);
+
+	// Count the tasks of many Auto Run documents in ONE round trip. The renderer
+	// used to call `autorun:readDoc` once per document and count in the renderer,
+	// which for a big folder meant thousands of IPC calls, every file's content
+	// crossing to the renderer, and two log lines per read, all repeated on each
+	// refresh. Reads here run with bounded concurrency and only the counts come
+	// back, plus the content of the one document the caller has open
+	// (`captureContentFor`) so it does not need a second read.
+	ipcMain.handle(
+		'autorun:countTasks',
+		createIpcHandler(
+			handlerOpts('countTasks', false),
+			async (
+				folderPath: string,
+				documents: string[],
+				sshRemoteId?: string,
+				captureContentFor?: string
+			) => {
+				let sshConfig: SshRemoteConfig | null = null;
+				if (sshRemoteId) {
+					sshConfig = getSshRemoteById(sshRemoteId) ?? null;
+					if (!sshConfig) {
+						throw new Error(`SSH remote not found: ${sshRemoteId}`);
+					}
+				}
+
+				const counts: Record<string, DocumentTaskCount> = {};
+				const unreadable: string[] = [];
+				let capturedContent: string | undefined;
+
+				await mapWithConcurrency(
+					documents,
+					sshConfig ? REMOTE_SESSION_READ_CONCURRENCY : LOCAL_SESSION_READ_CONCURRENCY,
+					async (docPath) => {
+						let content: string | null;
+						try {
+							content = await readDocumentForCount(folderPath, docPath, sshConfig);
+						} catch {
+							content = null;
+						}
+						if (content === null) {
+							unreadable.push(docPath);
+							return;
+						}
+						const taskCount = countMarkdownTasks(content);
+						counts[docPath] = { completed: taskCount.checked, total: taskCount.total };
+						if (captureContentFor !== undefined && docPath === captureContentFor) {
+							capturedContent = content;
+						}
+					}
+				);
+
+				return { counts, unreadable, capturedContent };
+			}
+		)
 	);
 
 	// Quick check if Auto Run Docs folder exists and contains any .md files

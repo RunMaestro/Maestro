@@ -501,6 +501,7 @@ const mockMaestro = {
 	},
 	autorun: {
 		readDoc: vi.fn().mockResolvedValue({ success: true, content: '' }),
+		countTasks: vi.fn().mockResolvedValue({ success: true, counts: {}, unreadable: [] }),
 		writeDoc: vi.fn().mockResolvedValue({ success: true }),
 		saveImage: vi.fn().mockResolvedValue({ success: true, path: 'images/test.png' }),
 		deleteImage: vi.fn().mockResolvedValue({ success: true }),

@@ -51,6 +51,7 @@ import { AutoRunLightbox } from './AutoRunLightbox';
 import { AutoRunSearchBar } from './AutoRunSearchBar';
 import { AutoRunToolbar } from './AutoRunToolbar';
 import { AutoRunErrorBanner } from './AutoRunErrorBanner';
+import { AutoRunFolderSizeBanner } from './AutoRunFolderSizeBanner';
 import { AutoRunHumanStepBanner } from './AutoRunHumanStepBanner';
 import { AutoRunBottomPanel } from './AutoRunBottomPanel';
 import { NoFolderState, EmptyFolderState } from './AutoRunEmptyStates';
@@ -758,6 +759,9 @@ const AutoRunInner = forwardRef<AutoRunHandle, AutoRunProps>(function AutoRunInn
 					/>
 				</div>
 			)}
+
+			{/* Folder-size warning - the folder holds more documents than one listing carries */}
+			{folderPath && <AutoRunFolderSizeBanner theme={theme} onChangeFolder={onOpenSetup} />}
 
 			{/* Error Banner (Phase 5.10) - shown when batch is paused due to agent error */}
 			{isErrorPaused && batchError && (

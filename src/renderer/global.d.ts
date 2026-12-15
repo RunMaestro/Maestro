@@ -2842,6 +2842,27 @@ interface MaestroAPI {
 			success: boolean;
 			files: string[];
 			tree?: AutoRunTreeNode[];
+			/** True when the folder holds more than `MAX_AUTO_RUN_DOCUMENTS` documents and only the first ones are listed. */
+			truncated?: boolean;
+			/** How many documents the folder holds, listed or not. */
+			totalFound?: number;
+			error?: string;
+		}>;
+		/**
+		 * Count the markdown tasks of many documents in one call. Only counts
+		 * come back, plus the content of `captureContentFor` when it is one of
+		 * `documents`. `unreadable` lists documents that could not be read.
+		 */
+		countTasks: (
+			folderPath: string,
+			documents: string[],
+			sshRemoteId?: string,
+			captureContentFor?: string
+		) => Promise<{
+			success: boolean;
+			counts?: Record<string, { completed: number; total: number }>;
+			unreadable?: string[];
+			capturedContent?: string;
 			error?: string;
 		}>;
 		readDoc: (

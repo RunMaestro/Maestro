@@ -13,7 +13,8 @@
 import { useEffect, useCallback, useRef } from 'react';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
-import { countMarkdownTasks } from './batchUtils';
+import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
+import type { AutoRunTreeNode } from './useAutoRunHandlers';
 
 // ============================================================================
 // Return type
@@ -38,11 +39,35 @@ const REMOTE_POLL_INTERVAL_MS = 20000;
 // ============================================================================
 
 /**
- * Reads each Auto Run document once, counts its markdown tasks, and optionally
+ * Store a `listDocs` result: the document list, its tree, and whether the
+ * folder held more documents than the listing carries (the Auto Run panel
+ * warns when it did). Every place that loads the list for the active agent
+ * goes through this so the warning never describes another folder.
+ */
+export function applyAutoRunListing(listResult: {
+	files?: string[];
+	tree?: AutoRunTreeNode[];
+	truncated?: boolean;
+	totalFound?: number;
+}): void {
+	const { setDocumentList, setDocumentTree, setDocumentListTruncation } = useBatchStore.getState();
+	setDocumentList(listResult.files || []);
+	setDocumentTree(listResult.tree || []);
+	setDocumentListTruncation(autoRunListingTruncation(listResult));
+}
+
+/**
+ * Counts the markdown tasks of every Auto Run document, and optionally
  * captures the content of a single document so callers don't have to re-read
  * it. `captureInList` tells the caller whether the requested capture target
  * was part of the documents list (so they can decide whether to fall back to
  * an explicit read for a stale selectedFile).
+ *
+ * One `autorun:countTasks` call: the main process reads the documents with
+ * bounded concurrency and sends back only the counts. Reading each document
+ * over its own `readDoc` call cost one IPC round trip per document and carried
+ * every file's content into the renderer, which froze the UI on a folder of
+ * thousands of documents.
  *
  * Shared by the document loader (initial load, file watcher, SSH poll) and
  * the manual "Refresh document list" handler so both refresh the per-document
@@ -59,36 +84,27 @@ export async function readTaskCountsAndContent(
 	captureInList: boolean;
 }> {
 	const counts = new Map<string, { completed: number; total: number }>();
-	let capturedContent: string | undefined;
 	const captureInList = !!captureContentFor && documents.includes(captureContentFor);
+	if (documents.length === 0) {
+		return { counts, capturedContent: undefined, captureInList };
+	}
 
-	await Promise.all(
-		documents.map(async (docPath) => {
-			try {
-				const result = await window.maestro.autorun.readDoc(
-					folderPath,
-					docPath + '.md',
-					sshRemoteId
-				);
-				if (result.success && result.content) {
-					const taskCount = countMarkdownTasks(result.content);
-					if (taskCount.total > 0) {
-						counts.set(docPath, {
-							completed: taskCount.checked,
-							total: taskCount.total,
-						});
-					}
-					if (captureContentFor && captureContentFor === docPath) {
-						capturedContent = result.content;
-					}
-				}
-			} catch {
-				// Ignore errors for individual documents
-			}
-		})
+	const result = await window.maestro.autorun.countTasks(
+		folderPath,
+		documents,
+		sshRemoteId,
+		captureInList ? captureContentFor : undefined
 	);
-
-	return { counts, capturedContent, captureInList };
+	if (!result.success) {
+		return { counts, capturedContent: undefined, captureInList };
+	}
+	for (const [docPath, count] of Object.entries(result.counts ?? {})) {
+		// A document with no tasks has no entry (see batchStore.updateTaskCount).
+		if (count.total > 0) counts.set(docPath, count);
+	}
+	// An empty document reads as no capture, the same as before: callers fall
+	// back to ''.
+	return { counts, capturedContent: result.capturedContent || undefined, captureInList };
 }
 
 export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
@@ -121,6 +137,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		setDocumentTree: setAutoRunDocumentTree,
 		setIsLoadingDocuments: setAutoRunIsLoadingDocuments,
 		setDocumentTaskCounts: setAutoRunDocumentTaskCounts,
+		setDocumentListTruncation: setAutoRunDocumentListTruncation,
 	} = useBatchStore.getState();
 
 	// Public API: load task counts for all documents (back-compat signature)
@@ -163,6 +180,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			setAutoRunDocumentList([]);
 			setAutoRunDocumentTree([]);
 			setAutoRunDocumentTaskCounts(new Map());
+			setAutoRunDocumentListTruncation(null);
 			setAutoRunIsLoadingDocuments(false);
 			return;
 		}
@@ -182,13 +200,13 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				setAutoRunDocumentList([]);
 				setAutoRunDocumentTree([]);
 				setAutoRunDocumentTaskCounts(new Map());
+				setAutoRunDocumentListTruncation(null);
 				try {
 					const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
 					if (currentLoadSequence !== loadSequenceRef.current) return;
 					if (listResult.success) {
 						const files = listResult.files || [];
-						setAutoRunDocumentList(files);
-						setAutoRunDocumentTree(listResult.tree || []);
+						applyAutoRunListing(listResult);
 
 						const { counts, capturedContent, captureInList } = await readTaskCountsAndContent(
 							folderPath,
@@ -287,8 +305,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			if (!listResult.success) return;
 
 			const files = listResult.files || [];
-			setAutoRunDocumentList(files);
-			setAutoRunDocumentTree(listResult.tree || []);
+			applyAutoRunListing(listResult);
 
 			// Re-read selectedFile from the store at refresh time (the user may
 			// have switched docs since this effect was set up).
@@ -326,34 +343,36 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		// An edit to a document already in the list changes only that document's
 		// task count and, when it is the open one, its content. Re-reading the whole
 		// folder for it cost one IPC read per document: 317 reads for every checkbox
-		// an Auto Run ticked in a large playbooks folder. A document that cannot be
-		// read (removed mid-flight) falls back to a full pass.
+		// an Auto Run ticked in a large playbooks folder. The changed documents are
+		// counted in one `countTasks` call. A document that cannot be read (removed
+		// mid-flight) falls back to a full pass.
 		const refreshChangedDocuments = async (filenames: string[]) => {
 			const currentSelected = useSessionStore
 				.getState()
 				.sessions.find((s) => s.id === sessionId)?.autoRunSelectedFile;
-			const { updateTaskCount } = useBatchStore.getState();
+			const selectedChanged = !!currentSelected && filenames.includes(currentSelected);
 
-			await Promise.all(
-				filenames.map(async (filename) => {
-					const result = await window.maestro.autorun.readDoc(
-						folderPath,
-						filename + '.md',
-						sshRemoteId
-					);
-					if (disposed) return;
-					if (!result.success) {
-						fullRefreshQueued = true;
-						return;
-					}
-					const content = result.content || '';
-					const taskCount = countMarkdownTasks(content);
-					updateTaskCount(filename, taskCount.checked, taskCount.total);
-					if (filename === currentSelected) {
-						applySelectedContent(sessionId, content);
-					}
-				})
+			const result = await window.maestro.autorun.countTasks(
+				folderPath,
+				filenames,
+				sshRemoteId,
+				selectedChanged ? currentSelected : undefined
 			);
+			if (disposed) return;
+			if (!result.success) {
+				fullRefreshQueued = true;
+				return;
+			}
+			if (result.unreadable && result.unreadable.length > 0) {
+				fullRefreshQueued = true;
+			}
+			const { updateTaskCount } = useBatchStore.getState();
+			for (const [filename, count] of Object.entries(result.counts ?? {})) {
+				updateTaskCount(filename, count.completed, count.total);
+			}
+			if (selectedChanged && currentSelected && result.counts?.[currentSelected]) {
+				applySelectedContent(sessionId, result.capturedContent || '');
+			}
 		};
 
 		(async () => {
@@ -423,11 +442,16 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				if (disposed) return;
 				if (data.folderPath !== folderPath) return;
 
-				const isListedEdit =
-					data.eventType === 'change' &&
-					useBatchStore.getState().documentList.includes(data.filename);
+				const { documentList, documentListTruncation } = useBatchStore.getState();
+				const isEdit = data.eventType === 'change';
+				const isListedEdit = isEdit && documentList.includes(data.filename);
 				if (isListedEdit) {
 					changedDocsQueued.add(data.filename);
+				} else if (isEdit && documentListTruncation) {
+					// An edit to a document past the listing cap changes nothing the
+					// panel shows. Rescanning a folder of thousands of documents for it
+					// is exactly the work the cap exists to avoid.
+					return;
 				} else {
 					fullRefreshQueued = true;
 				}

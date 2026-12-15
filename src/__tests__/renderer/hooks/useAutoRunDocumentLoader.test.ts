@@ -25,6 +25,7 @@ import { createMockSession as baseCreateMockSession } from '../../helpers/mockSe
 import { useAutoRunDocumentLoader } from '../../../renderer/hooks/batch/useAutoRunDocumentLoader';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { countMarkdownTasks } from '../../../shared/markdownTaskScan';
 
 // ============================================================================
 // Helpers
@@ -56,6 +57,7 @@ function createMockSession(overrides: Partial<Session> = {}): Session {
 
 const mockListDocs = vi.fn();
 const mockReadDoc = vi.fn();
+const mockCountTasks = vi.fn();
 const mockWatchFolder = vi.fn();
 const mockOnFileChanged = vi.fn();
 const mockUnwatchFolder = vi.fn();
@@ -81,6 +83,7 @@ beforeEach(() => {
 		documentTree: [],
 		isLoadingDocuments: false,
 		documentTaskCounts: new Map(),
+		documentListTruncation: null,
 		batchRunStates: {},
 		customPrompts: {},
 	});
@@ -88,6 +91,33 @@ beforeEach(() => {
 	// Default mock implementations
 	mockListDocs.mockResolvedValue({ success: true, files: [], tree: [] });
 	mockReadDoc.mockResolvedValue({ success: true, content: '' });
+	// `autorun:countTasks` stands in for the main process: it reads each
+	// document (through mockReadDoc, so tests keep describing file contents
+	// there) and returns only the counts, plus the captured document's content.
+	mockCountTasks.mockImplementation(
+		async (folder: string, docs: string[], sshRemoteId?: string, capture?: string) => {
+			const counts: Record<string, { completed: number; total: number }> = {};
+			const unreadable: string[] = [];
+			let capturedContent: string | undefined;
+			for (const doc of docs) {
+				let result: { success: boolean; content?: string | null } | undefined;
+				try {
+					result = await mockReadDoc(folder, doc + '.md', sshRemoteId);
+				} catch {
+					result = undefined;
+				}
+				if (!result?.success) {
+					unreadable.push(doc);
+					continue;
+				}
+				const content = result.content || '';
+				const c = countMarkdownTasks(content);
+				counts[doc] = { completed: c.checked, total: c.total };
+				if (doc === capture) capturedContent = content;
+			}
+			return { success: true, counts, unreadable, capturedContent };
+		}
+	);
 	mockWatchFolder.mockResolvedValue(undefined);
 	mockOnFileChanged.mockReturnValue(vi.fn()); // returns unsubscribe fn
 	mockUnwatchFolder.mockResolvedValue(undefined);
@@ -97,6 +127,7 @@ beforeEach(() => {
 		autorun: {
 			listDocs: mockListDocs,
 			readDoc: mockReadDoc,
+			countTasks: mockCountTasks,
 			watchFolder: mockWatchFolder,
 			onFileChanged: mockOnFileChanged,
 			unwatchFolder: mockUnwatchFolder,
@@ -1486,6 +1517,134 @@ describe('useAutoRunDocumentLoader', () => {
 			await waitFor(() => {
 				expect(mockListDocs).toHaveBeenCalledWith('/new/path', undefined);
 			});
+		});
+	});
+
+	// ========================================================================
+	// Large folders (a field report: 6,279 documents froze the UI)
+	// ========================================================================
+
+	describe('large Auto Run folders', () => {
+		it('counts every document in ONE countTasks call, not one readDoc call each', async () => {
+			const { result } = renderHook(() => useAutoRunDocumentLoader());
+
+			await act(async () => result.current.loadTaskCounts('/docs', ['alpha', 'beta'], 'remote-1'));
+
+			expect(mockCountTasks).toHaveBeenCalledTimes(1);
+			expect(mockCountTasks).toHaveBeenCalledWith(
+				'/docs',
+				['alpha', 'beta'],
+				'remote-1',
+				undefined
+			);
+		});
+
+		it('asks countTasks for the selected document content instead of reading it again', async () => {
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a', 'doc-b'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Pending' });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/docs',
+				autoRunSelectedFile: 'doc-b',
+				autoRunContent: '',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				const updated = useSessionStore.getState().sessions.find((s) => s.id === 'session-1');
+				expect(updated?.autoRunContent).toBe('- [ ] Pending');
+			});
+			expect(mockCountTasks).toHaveBeenCalledWith('/docs', ['doc-a', 'doc-b'], undefined, 'doc-b');
+			// One read per document, made by the (simulated) main process.
+			expect(mockReadDoc).toHaveBeenCalledTimes(2);
+		});
+
+		it('stores the truncation a capped listing reports, and clears it for a smaller folder', async () => {
+			mockListDocs.mockResolvedValue({
+				success: true,
+				files: ['doc-a', 'doc-b'],
+				tree: [],
+				truncated: true,
+				totalFound: 6279,
+			});
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/huge' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(useBatchStore.getState().documentListTruncation).toEqual({
+					totalFound: 6279,
+					shown: 2,
+				});
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['small'], tree: [] });
+			act(() => {
+				useSessionStore.setState({
+					sessions: [{ ...session, autoRunFolderPath: '/small' }],
+					activeSessionId: 'session-1',
+				});
+			});
+
+			await waitFor(() => {
+				expect(useBatchStore.getState().documentList).toEqual(['small']);
+			});
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+		});
+
+		it('does not rescan a capped folder for an edit to a document past the cap', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({
+				success: true,
+				files: ['doc-a'],
+				tree: [],
+				truncated: true,
+				totalFound: 5000,
+			});
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/huge' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentListTruncation).not.toBeNull();
+			});
+
+			const listCallsBefore = mockListDocs.mock.calls.length;
+			const countCallsBefore = mockCountTasks.mock.calls.length;
+
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/huge',
+					filename: 'doc-4999',
+					eventType: 'change',
+				});
+			});
+
+			expect(mockListDocs.mock.calls.length).toBe(listCallsBefore);
+			expect(mockCountTasks.mock.calls.length).toBe(countCallsBefore);
+
+			// An add or removal can still move documents across the cap: full pass.
+			await act(async () => {
+				await fileChangedCallback!({
+					folderPath: '/huge',
+					filename: 'doc-0000',
+					eventType: 'rename',
+				});
+			});
+			expect(mockListDocs.mock.calls.length - listCallsBefore).toBe(1);
 		});
 	});
 });

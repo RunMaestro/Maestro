@@ -62,6 +62,7 @@ describe('batchStore', () => {
 			documentTree: [],
 			isLoadingDocuments: false,
 			documentTaskCounts: new Map(),
+			documentListTruncation: null,
 			batchRunStates: {},
 			customPrompts: {},
 		});
@@ -137,6 +138,30 @@ describe('batchStore', () => {
 				.getState()
 				.setDocumentTree((prev) => [...prev, createTreeNode({ name: 'b.md' })]);
 			expect(useBatchStore.getState().documentTree).toHaveLength(2);
+		});
+	});
+
+	describe('document list truncation', () => {
+		it('starts null and records an over-cap folder', () => {
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 6279, shown: 1000 });
+			expect(useBatchStore.getState().documentListTruncation).toEqual({
+				totalFound: 6279,
+				shown: 1000,
+			});
+		});
+
+		it('keeps the same reference for an unchanged value', () => {
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			const before = useBatchStore.getState().documentListTruncation;
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			expect(useBatchStore.getState().documentListTruncation).toBe(before);
+		});
+
+		it('is cleared with the document list', () => {
+			useBatchStore.getState().setDocumentListTruncation({ totalFound: 5000, shown: 1000 });
+			useBatchStore.getState().clearDocumentList();
+			expect(useBatchStore.getState().documentListTruncation).toBeNull();
 		});
 	});
 

@@ -452,6 +452,14 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     does not need a model to turn a request into a command line: it writes the
     command and runs it with `dispatch --shell`. Deleting a card shares its path
     with deleting a chat message, which has no verb either.
+18. **List an agent's Auto Run documents, and the over-cap warning.** The
+    document selector and the Auto Run panel's "Auto Run Folder Too Large"
+    banner (a folder with more than `MAX_AUTO_RUN_DOCUMENTS` documents) have
+    no read verb: `refresh-auto-run` reports only success. The data is behind
+    the `get_auto_run_docs` WS message, which returns the capped list with
+    task counts but not `truncated` / `totalFound`. Closing it means returning
+    those two fields from that message and adding a verb over it
+    (`auto-run docs <agent> --json`).
 
 ### Audit backlog (2026-09-27)
 

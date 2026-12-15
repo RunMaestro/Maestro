@@ -58,6 +58,22 @@ describe('Autorun Preload API', () => {
 			});
 		});
 
+		describe('countTasks', () => {
+			it('should invoke autorun:countTasks with the documents and capture target', async () => {
+				mockInvoke.mockResolvedValue({ success: true, counts: {}, unreadable: [] });
+
+				await api.countTasks('/project/.maestro', ['a', 'b'], 'remote-1', 'a');
+
+				expect(mockInvoke).toHaveBeenCalledWith(
+					'autorun:countTasks',
+					'/project/.maestro',
+					['a', 'b'],
+					'remote-1',
+					'a'
+				);
+			});
+		});
+
 		describe('hasDocuments', () => {
 			it('should invoke autorun:hasDocuments', async () => {
 				mockInvoke.mockResolvedValue({ hasDocuments: true });

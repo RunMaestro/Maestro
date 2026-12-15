@@ -21,6 +21,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import Store from 'electron-store';
 import type { SshRemoteConfig } from '../../../../shared/types';
+import { MAX_AUTO_RUN_DOCUMENTS } from '../../../../shared/autoRunDocumentLimit';
 
 // Mock electron's ipcMain
 vi.mock('electron', () => ({
@@ -226,6 +227,7 @@ describe('autorun IPC handlers', () => {
 		it('should register all autorun handlers', () => {
 			const expectedChannels = [
 				'autorun:listDocs',
+				'autorun:countTasks',
 				'autorun:hasDocuments',
 				'autorun:readDoc',
 				'autorun:writeDoc',
@@ -778,6 +780,151 @@ describe('autorun IPC handlers', () => {
 			expect(result.success).toBe(true);
 			expect(result.files).toEqual([]);
 			expect(result.tree).toEqual([]);
+		});
+	});
+
+	describe('autorun:listDocs document cap', () => {
+		const mdFile = (name: string) => ({
+			name,
+			isDirectory: () => false,
+			isFile: () => true,
+			isSymbolicLink: () => false,
+		});
+		const docNames = (count: number) =>
+			Array.from({ length: count }, (_, i) => `doc-${String(i).padStart(4, '0')}`);
+
+		it('lists the first MAX_AUTO_RUN_DOCUMENTS documents of a huge local folder and says so', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			const names = docNames(MAX_AUTO_RUN_DOCUMENTS + 5);
+			vi.mocked(fs.readdir).mockResolvedValue(names.map((n) => mdFile(`${n}.md`)) as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/huge');
+
+			expect(result.success).toBe(true);
+			expect(result.truncated).toBe(true);
+			expect(result.totalFound).toBe(MAX_AUTO_RUN_DOCUMENTS + 5);
+			expect(result.files).toHaveLength(MAX_AUTO_RUN_DOCUMENTS);
+			expect(result.files[0]).toBe('doc-0000');
+			expect(result.files[MAX_AUTO_RUN_DOCUMENTS - 1]).toBe(names[MAX_AUTO_RUN_DOCUMENTS - 1]);
+			expect(result.tree).toHaveLength(MAX_AUTO_RUN_DOCUMENTS);
+		});
+
+		it('reports a folder under the cap as complete', async () => {
+			vi.mocked(fs.stat).mockResolvedValue({
+				isDirectory: () => true,
+				isFile: () => false,
+			} as any);
+			vi.mocked(fs.readdir).mockResolvedValue([mdFile('a.md'), mdFile('b.md')] as any);
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/test/folder');
+
+			expect(result.truncated).toBe(false);
+			expect(result.totalFound).toBe(2);
+		});
+
+		it('caps a huge remote folder the same way', async () => {
+			const names = docNames(MAX_AUTO_RUN_DOCUMENTS + 3);
+			mockListTreeRemote.mockResolvedValue({
+				success: true,
+				data: { files: names.map((n) => `${n}.md`).reverse(), directories: [], truncated: false },
+			});
+
+			const handler = handlers.get('autorun:listDocs');
+			const result = await handler!({} as any, '/remote/huge', 'ssh-remote-1');
+
+			expect(result.truncated).toBe(true);
+			expect(result.totalFound).toBe(MAX_AUTO_RUN_DOCUMENTS + 3);
+			expect(result.files).toEqual(names.slice(0, MAX_AUTO_RUN_DOCUMENTS));
+		});
+	});
+
+	describe('autorun:countTasks', () => {
+		it('counts the tasks of every document in one call and returns no contents', async () => {
+			vi.mocked(fs.readFile).mockImplementation(async (p: any) => {
+				if (p === path.join('/test/folder', 'alpha.md')) return '- [x] one\n- [ ] two\n';
+				if (p === path.join('/test/folder', 'sub/beta.md')) return '- [ ] only\n';
+				return 'no tasks\n';
+			});
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!({} as any, '/test/folder', ['alpha', 'sub/beta', 'plain']);
+
+			expect(result.success).toBe(true);
+			expect(result.counts).toEqual({
+				alpha: { completed: 1, total: 2 },
+				'sub/beta': { completed: 0, total: 1 },
+				plain: { completed: 0, total: 0 },
+			});
+			expect(result.unreadable).toEqual([]);
+			expect(result.capturedContent).toBeUndefined();
+		});
+
+		it('returns the content of the captured document only', async () => {
+			vi.mocked(fs.readFile).mockImplementation(async (p: any) =>
+				p === path.join('/test/folder', 'open.md') ? '- [ ] open doc' : '- [x] other'
+			);
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!(
+				{} as any,
+				'/test/folder',
+				['open', 'other'],
+				undefined,
+				'open'
+			);
+
+			expect(result.capturedContent).toBe('- [ ] open doc');
+		});
+
+		it('reads a missing document as empty and reports one that cannot be read', async () => {
+			vi.mocked(fs.readFile).mockImplementation(async (p: any) => {
+				if (p === path.join('/test/folder', 'gone.md')) {
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				}
+				throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+			});
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!({} as any, '/test/folder', ['gone', 'locked', '../escape']);
+
+			expect(result.counts).toEqual({ gone: { completed: 0, total: 0 } });
+			expect(result.unreadable.sort()).toEqual(['../escape', 'locked']);
+		});
+
+		it('reads remote documents over SSH', async () => {
+			mockReadFileRemote.mockImplementation(async (remotePath: string) =>
+				remotePath === '/remote/folder/doc.md'
+					? { success: true, data: '- [x] done\n- [ ] todo' }
+					: { success: false, error: 'No such file' }
+			);
+
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!(
+				{} as any,
+				'/remote/folder',
+				['doc', 'missing'],
+				'ssh-remote-1',
+				'doc'
+			);
+
+			expect(result.counts).toEqual({ doc: { completed: 1, total: 2 } });
+			expect(result.unreadable).toEqual(['missing']);
+			expect(result.capturedContent).toBe('- [x] done\n- [ ] todo');
+			expect(mockReadFileRemote).toHaveBeenCalledWith('/remote/folder/doc.md', sampleSshRemote);
+			expect(fs.readFile).not.toHaveBeenCalled();
+		});
+
+		it('fails when the SSH remote is unknown', async () => {
+			const handler = handlers.get('autorun:countTasks');
+			const result = await handler!({} as any, '/remote/folder', ['doc'], 'no-such-remote');
+
+			expect(result.success).toBe(false);
+			expect(result.error).toContain('SSH remote not found');
 		});
 	});
 
