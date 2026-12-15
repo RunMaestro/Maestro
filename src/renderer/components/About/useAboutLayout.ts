@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
+import { useEventListener } from '../../hooks/utils/useEventListener';
 import { ABOUT_COMPACT_LAYOUT, planAboutLayout, type AboutLayout } from './aboutLayout';
 
 interface AboutLayoutControl {
@@ -8,9 +9,18 @@ interface AboutLayoutControl {
 	toggleTimeline: () => void;
 }
 
+/** How much taller the card may still grow, px: its `max-height` cap (the
+    card fits its content up to it) less the height it has now. */
+function cardRoom(card: HTMLElement | null): number {
+	if (!card) return 0;
+	const cap = parseFloat(getComputedStyle(card).maxHeight);
+	return Number.isFinite(cap) ? Math.max(0, cap - card.offsetHeight) : 0;
+}
+
 /**
- * Fits About Maestro's layout to its window: measures the scrolling body and the
- * stack under the hall, and asks `planAboutLayout` what the spare height buys.
+ * Fits About Maestro's layout to its window: measures the scrolling body, the
+ * stack under the hall and the room the card has left under its cap, and asks
+ * `planAboutLayout` what the spare height buys.
  *
  * A measurement is only good with the layout it was taken under, so both are
  * read together, straight from the DOM, after a commit and when either element
@@ -20,6 +30,7 @@ interface AboutLayoutControl {
 export function useAboutLayout(
 	bodyRef: RefObject<HTMLElement | null>,
 	stackRef: RefObject<HTMLElement | null>,
+	cardRef: RefObject<HTMLElement | null>,
 	timelineHeight: number
 ): AboutLayoutControl {
 	const [fitted, setFitted] = useState<AboutLayout>(ABOUT_COMPACT_LAYOUT);
@@ -40,6 +51,7 @@ export function useAboutLayout(
 		if (!body || !stack) return;
 		const next = planAboutLayout({
 			bodyHeight: body.clientHeight,
+			bodyRoom: cardRoom(cardRef.current),
 			stackHeight: stack.offsetHeight,
 			current: shown.current,
 			timelineHeight,
@@ -47,7 +59,7 @@ export function useAboutLayout(
 		setFitted((prev) =>
 			prev.medallion === next.medallion && prev.timelineOpen === next.timelineOpen ? prev : next
 		);
-	}, [bodyRef, stackRef, timelineHeight]);
+	}, [bodyRef, stackRef, cardRef, timelineHeight]);
 
 	useLayoutEffect(() => {
 		shown.current = layout;
@@ -64,6 +76,15 @@ export function useAboutLayout(
 		observer.observe(stack);
 		return () => observer.disconnect();
 	}, [bodyRef, stackRef, refit]);
+
+	// A taller window raises the card's cap without resizing anything observed.
+	// The Modal applies the new cap after this event, so measure a frame later.
+	const resizeFrame = useRef(0);
+	useEventListener('resize', () => {
+		cancelAnimationFrame(resizeFrame.current);
+		resizeFrame.current = requestAnimationFrame(refit);
+	});
+	useEffect(() => () => cancelAnimationFrame(resizeFrame.current), []);
 
 	const toggleTimeline = useCallback(() => setTimelineChoice(!timelineOpen), [timelineOpen]);
 
