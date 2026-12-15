@@ -90,6 +90,7 @@ export function PlannerModelPicker({
 				onRefreshModels={onRefreshModels}
 				refreshingModels={refreshingModels}
 				menuPlacement="below"
+				showModelPillWhenEmpty
 				modelPillTitle="Plan with another model, for this wizard run only (the agent keeps its own model)"
 				{...menus}
 			/>

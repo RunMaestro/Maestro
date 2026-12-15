@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useConversationAnnouncements } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAnnouncements';
+import { useConversationAttachments } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAttachments';
 import { useConversationAutoContinue } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationAutoContinue';
 import { useConversationBootstrap } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useConversationBootstrap';
 import { useWizardConversationSend } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/hooks/useWizardConversationSend';
@@ -85,6 +86,7 @@ function renderSendHook({
 	inputValue = 'Build a dashboard',
 	stagedAttachments = [],
 	clearStagedAttachments = vi.fn(),
+	isReadingAttachments = false,
 	showInitialQuestion = true,
 	refs = createRefs(),
 	setters = createSetters(),
@@ -100,6 +102,7 @@ function renderSendHook({
 	inputValue: string;
 	stagedAttachments: StagedPromptAttachment[];
 	clearStagedAttachments: ReturnType<typeof vi.fn>;
+	isReadingAttachments: boolean;
 	showInitialQuestion: boolean;
 	refs: ConversationRefs;
 	setters: SendStateSetters;
@@ -117,6 +120,7 @@ function renderSendHook({
 			inputValue,
 			stagedAttachments,
 			clearStagedAttachments,
+			isReadingAttachments,
 			showInitialQuestion,
 			initialQuestion: 'Initial question?',
 			refs,
@@ -349,6 +353,50 @@ describe('ConversationScreen hooks', () => {
 		});
 	});
 
+	describe('useConversationAttachments', () => {
+		it('reports files as being read until they are staged', async () => {
+			const { result } = renderHook(() =>
+				useConversationAttachments({ selectedAgent: 'claude-code' })
+			);
+			expect(result.current.isReadingAttachments).toBe(false);
+
+			let pending: Promise<void> = Promise.resolve();
+			act(() => {
+				pending = result.current.addFiles([
+					new File(['# Spec'], 'spec.md', { type: 'text/markdown' }),
+				]);
+			});
+			expect(result.current.isReadingAttachments).toBe(true);
+			expect(result.current.attachments).toHaveLength(0);
+
+			await act(async () => {
+				await pending;
+			});
+			expect(result.current.isReadingAttachments).toBe(false);
+			expect(result.current.attachments).toMatchObject([
+				{ kind: 'text', name: 'spec.md', content: '# Spec' },
+			]);
+		});
+
+		it('clears the reading state when every file is refused', async () => {
+			const { result } = renderHook(() =>
+				useConversationAttachments({
+					selectedAgent: 'claude-code',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+				})
+			);
+
+			await act(async () => {
+				await result.current.addFiles([
+					new File([new Uint8Array([0, 1, 2])], 'blob.bin', { type: 'application/octet-stream' }),
+				]);
+			});
+			expect(result.current.isReadingAttachments).toBe(false);
+			expect(result.current.attachments).toHaveLength(0);
+			expect(result.current.notice).toContain('blob.bin was not attached');
+		});
+	});
+
 	describe('useWizardConversationSend', () => {
 		it('sends a normal message, streams callbacks, and marks ready', async () => {
 			const response = {
@@ -428,6 +476,18 @@ describe('ConversationScreen hooks', () => {
 				attachments,
 				images: ['data:image/png;base64,AA'],
 			});
+		});
+
+		it('holds the send while attached files are still being read', async () => {
+			const hook = renderSendHook({ isReadingAttachments: true });
+
+			await act(async () => {
+				await hook.result.current.handleSendMessage();
+			});
+
+			expect(conversationMocks.sendMessage).not.toHaveBeenCalled();
+			expect(hook.setters.setInputValue).not.toHaveBeenCalled();
+			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
 		});
 
 		it('sends nothing with no text and no attachments', async () => {

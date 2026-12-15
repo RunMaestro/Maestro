@@ -45,6 +45,8 @@ interface WizardConversationSendParams {
 	/** Files staged in the composer; they go with the next typed message. */
 	stagedAttachments: StagedPromptAttachment[];
 	clearStagedAttachments: () => void;
+	/** Files are still being read: hold the send so they go with this message. */
+	isReadingAttachments?: boolean;
 	showInitialQuestion: boolean;
 	initialQuestion: string;
 	refs: {
@@ -237,6 +239,7 @@ export function useWizardConversationSend({
 	inputValue,
 	stagedAttachments,
 	clearStagedAttachments,
+	isReadingAttachments = false,
 	showInitialQuestion,
 	initialQuestion,
 	refs,
@@ -257,6 +260,7 @@ export function useWizardConversationSend({
 		// Attachments alone are a message too ("here is the spec").
 		if (
 			(!trimmedInput && stagedAttachments.length === 0) ||
+			isReadingAttachments ||
 			state.isConversationLoading ||
 			refs.isSendingRef.current
 		) {
@@ -352,6 +356,7 @@ export function useWizardConversationSend({
 		inputValue,
 		stagedAttachments,
 		clearStagedAttachments,
+		isReadingAttachments,
 		state.plannerModel,
 		showInitialQuestion,
 		state.isConversationLoading,

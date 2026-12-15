@@ -322,12 +322,52 @@ describe('ConversationScreen components', () => {
 			expect(props.onAddFiles).toHaveBeenLastCalledWith([file]);
 
 			const textarea = screen.getByPlaceholderText('Describe your project...');
-			fireEvent.paste(textarea, { clipboardData: { files: [file] } });
+			fireEvent.paste(textarea, { clipboardData: { files: [file], getData: () => '' } });
 			expect(props.onAddFiles).toHaveBeenCalledTimes(2);
 
 			const panel = textarea.closest('.border-t') as HTMLElement;
 			fireEvent.drop(panel, { dataTransfer: { types: ['Files'], files: [file] } });
 			expect(props.onAddFiles).toHaveBeenCalledTimes(3);
+		});
+
+		it('keeps the text of a paste that also carries files', () => {
+			const inputRef: React.MutableRefObject<HTMLTextAreaElement | null> = { current: null };
+			let value = 'See  please';
+			const setInputValue = vi.fn((next: string | ((prev: string) => string)) => {
+				value = typeof next === 'function' ? next(value) : next;
+			});
+			const props = renderPanel({ inputRef, inputValue: value, setInputValue });
+			const textarea = screen.getByPlaceholderText(
+				'Describe your project...'
+			) as HTMLTextAreaElement;
+			textarea.setSelectionRange(4, 4);
+			const file = new File(['x'], 'shot.png', { type: 'image/png' });
+
+			fireEvent.paste(textarea, {
+				clipboardData: { files: [file], getData: () => 'this mockup' },
+			});
+
+			expect(props.onAddFiles).toHaveBeenCalledWith([file]);
+			expect(value).toBe('See this mockup please');
+		});
+
+		it('does not paste a copied file name as text next to its chip', () => {
+			const setInputValue = vi.fn();
+			renderPanel({ setInputValue });
+			const file = new File(['# Spec'], 'spec.md', { type: 'text/markdown' });
+
+			fireEvent.paste(screen.getByPlaceholderText('Describe your project...'), {
+				clipboardData: { files: [file], getData: () => 'spec.md' },
+			});
+
+			expect(setInputValue).not.toHaveBeenCalled();
+		});
+
+		it('holds Send while attached files are still being read', () => {
+			renderPanel({ inputValue: 'Here is the spec', isReadingAttachments: true });
+
+			expect(screen.getByRole('button', { name: /Send/i })).toBeDisabled();
+			expect(screen.getByRole('status')).toHaveTextContent('Reading attachments');
 		});
 
 		it('leaves a plain-text paste alone', () => {

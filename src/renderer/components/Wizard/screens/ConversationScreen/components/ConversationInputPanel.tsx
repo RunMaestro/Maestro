@@ -33,6 +33,7 @@ export function ConversationInputPanel({
 	onSendMessage,
 	attachments = [],
 	attachmentNotice = null,
+	isReadingAttachments = false,
 	canAttachImages = false,
 	onAddFiles,
 	onRemoveAttachment,
@@ -51,6 +52,8 @@ export function ConversationInputPanel({
 	attachments?: StagedPromptAttachment[];
 	/** Why the last file(s) could not be attached. */
 	attachmentNotice?: string | null;
+	/** Attached files are still being read; Send waits for them. */
+	isReadingAttachments?: boolean;
 	/** Whether images go to this provider natively (only changes the tooltip). */
 	canAttachImages?: boolean;
 	/** Omit to hide every attach affordance (button, paste, drop). */
@@ -69,20 +72,45 @@ export function ConversationInputPanel({
 		maxHeight: MAX_TEXTAREA_HEIGHT,
 	});
 
-	const canSend = (!!inputValue.trim() || attachments.length > 0) && !isConversationLoading;
+	// Held while attached files are still being read: sending now would leave
+	// them off this message and drop them onto the next one.
+	const canSend =
+		(!!inputValue.trim() || attachments.length > 0) &&
+		!isConversationLoading &&
+		!isReadingAttachments;
 	const canAttach = !!onAddFiles && !isConversationLoading;
 	const attachTitle = canAttachImages
 		? 'Attach files or images (you can also paste or drop them here)'
 		: 'Attach files (you can also paste or drop them here)';
 
-	// Pasted files (a screenshot, a file copied in Finder) are attachments; any
-	// plain text in the same paste still lands in the box as usual.
+	// Pasted files (a screenshot, a file copied in Finder) are attachments. The
+	// default paste has to be cancelled to keep the files out of the box, so any
+	// text in the same paste is inserted at the caret by hand. Finder's own text
+	// for a copied file is just its name, which the chip already shows, so that
+	// is the one text this skips.
 	const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
 		if (!canAttach) return;
 		const files = Array.from(e.clipboardData?.files ?? []);
 		if (files.length === 0) return;
 		e.preventDefault();
 		onAddFiles?.(files);
+
+		const text = e.clipboardData.getData('text/plain') ?? '';
+		const fileNames = files.map((f) => f.name);
+		const isJustFileNames = text
+			.trim()
+			.split(/\r?\n/)
+			.every((line) => fileNames.includes(line.trim()));
+		if (!text || isJustFileNames) return;
+
+		const textarea = e.currentTarget;
+		const start = textarea.selectionStart ?? inputValue.length;
+		const end = textarea.selectionEnd ?? start;
+		setInputValue((prev) => prev.slice(0, start) + text + prev.slice(end));
+		requestAnimationFrame(() => {
+			const caret = start + text.length;
+			inputRef.current?.setSelectionRange(caret, caret);
+		});
 	};
 
 	const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
@@ -150,6 +178,11 @@ export function ConversationInputPanel({
 						inputRef.current?.focus();
 					}}
 				/>
+			)}
+			{isReadingAttachments && (
+				<div className="mb-2 text-xs" role="status" style={{ color: theme.colors.textDim }}>
+					Reading attachments... Send is available once they are ready.
+				</div>
 			)}
 			{attachmentNotice && (
 				<div className="mb-2 text-xs" role="status" style={{ color: theme.colors.warning }}>

@@ -169,6 +169,7 @@ export function ConversationScreen({
 		inputValue,
 		stagedAttachments: conversationAttachments.attachments,
 		clearStagedAttachments: conversationAttachments.clearAttachments,
+		isReadingAttachments: conversationAttachments.isReadingAttachments,
 		showInitialQuestion,
 		initialQuestion,
 		refs: conversationRefs,
@@ -237,16 +238,13 @@ export function ConversationScreen({
 			}
 			// The chord that retunes a tab's model and effort elsewhere opens the
 			// planner's model dropdown here: the same question, asked of this run.
-			if (
-				modelOptions.models.length > 0 &&
-				eventMatchesShortcutKeys(e.nativeEvent, modelShortcutKeys)
-			) {
+			if (eventMatchesShortcutKeys(e.nativeEvent, modelShortcutKeys)) {
 				e.preventDefault();
 				e.stopPropagation();
 				setModelMenuOpen((open) => !open);
 			}
 		},
-		[previousStep, modelOptions.models.length, modelShortcutKeys, setModelMenuOpen]
+		[previousStep, modelShortcutKeys, setModelMenuOpen]
 	);
 
 	const handleLetsGo = useCallback(() => {
@@ -378,6 +376,7 @@ export function ConversationScreen({
 				onSendMessage={handleSendMessage}
 				attachments={conversationAttachments.attachments}
 				attachmentNotice={conversationAttachments.notice}
+				isReadingAttachments={conversationAttachments.isReadingAttachments}
 				canAttachImages={conversationAttachments.canAttachImages}
 				onAddFiles={conversationAttachments.addFiles}
 				onRemoveAttachment={conversationAttachments.removeAttachment}

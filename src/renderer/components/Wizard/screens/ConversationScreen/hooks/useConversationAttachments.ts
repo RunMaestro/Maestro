@@ -21,6 +21,12 @@ export interface ConversationAttachments {
 	notice: string | null;
 	/** True when the provider takes images natively. */
 	canAttachImages: boolean;
+	/**
+	 * True while picked, pasted or dropped files are still being read. Send is
+	 * held until they land, so a message never goes out without files the user
+	 * attached to it (and they never turn up on the NEXT message instead).
+	 */
+	isReadingAttachments: boolean;
 	addFiles: (files: readonly File[]) => Promise<void>;
 	removeAttachment: (id: string) => void;
 	clearAttachments: () => void;
@@ -40,6 +46,7 @@ export function useConversationAttachments({
 }: UseConversationAttachmentsParams): ConversationAttachments {
 	const [attachments, setAttachments] = useState<StagedPromptAttachment[]>([]);
 	const [notice, setNotice] = useState<string | null>(null);
+	const [pendingReads, setPendingReads] = useState(0);
 	const { hasCapability } = useAgentCapabilities(selectedAgent);
 	// The wizard always starts a fresh provider session per message, so the
 	// new-session capability is the one that applies (never the resume one).
@@ -49,29 +56,34 @@ export function useConversationAttachments({
 	const addFiles = useCallback(
 		async (files: readonly File[]) => {
 			if (files.length === 0) return;
-			const refusals: string[] = [];
-			const read: StagedPromptAttachment[] = [];
-			for (const file of files) {
-				try {
-					const result = await readPromptAttachment(file, { remote, canAttachImages });
-					if (result.ok) read.push({ ...result.attachment, id: generateId() });
-					else refusals.push(result.reason);
-				} catch (error) {
-					logger.warn('Failed to read a wizard attachment:', undefined, error);
-					refusals.push(`${file.name || 'A file'} could not be read.`);
-				}
-			}
-			setNotice(refusals.length > 0 ? refusals.join(' ') : null);
-			if (read.length === 0) return;
-			setAttachments((prev) => {
-				const next = [...prev];
-				for (const candidate of read) {
-					if (!next.some((existing) => isSamePromptAttachment(existing, candidate))) {
-						next.push(candidate);
+			setPendingReads((n) => n + 1);
+			try {
+				const refusals: string[] = [];
+				const read: StagedPromptAttachment[] = [];
+				for (const file of files) {
+					try {
+						const result = await readPromptAttachment(file, { remote, canAttachImages });
+						if (result.ok) read.push({ ...result.attachment, id: generateId() });
+						else refusals.push(result.reason);
+					} catch (error) {
+						logger.warn('Failed to read a wizard attachment:', undefined, error);
+						refusals.push(`${file.name || 'A file'} could not be read.`);
 					}
 				}
-				return next;
-			});
+				setNotice(refusals.length > 0 ? refusals.join(' ') : null);
+				if (read.length === 0) return;
+				setAttachments((prev) => {
+					const next = [...prev];
+					for (const candidate of read) {
+						if (!next.some((existing) => isSamePromptAttachment(existing, candidate))) {
+							next.push(candidate);
+						}
+					}
+					return next;
+				});
+			} finally {
+				setPendingReads((n) => n - 1);
+			}
 		},
 		[remote, canAttachImages]
 	);
@@ -89,6 +101,7 @@ export function useConversationAttachments({
 		attachments,
 		notice,
 		canAttachImages,
+		isReadingAttachments: pendingReads > 0,
 		addFiles,
 		removeAttachment,
 		clearAttachments,

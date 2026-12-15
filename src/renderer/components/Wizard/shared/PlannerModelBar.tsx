@@ -15,8 +15,9 @@ interface PlannerModelBarProps {
 	onUseTopTier?: () => void;
 	onUseAgentDefault?: () => void;
 	/**
-	 * Pick any model for the rest of this run. Omit for a read-only line; the
-	 * picker also stays hidden while the provider's model list is empty.
+	 * Pick any model for the rest of this run. Omit for a read-only line. An
+	 * empty model list still shows the picker: its default row, Refresh, and
+	 * typed model ID are exactly what a failed or remote-only discovery needs.
 	 */
 	modelPicker?: Omit<PlannerModelPickerProps, 'theme' | 'currentModel'>;
 }
@@ -44,7 +45,7 @@ export function PlannerModelBar({
 }: PlannerModelBarProps): JSX.Element {
 	const providerName = getConversationProviderName(selectedAgent) || 'Your agent';
 	const canOfferTopTier = !!onUseTopTier && !!topTierModel && topTierModel !== effectiveModel;
-	const showPicker = !!modelPicker && modelPicker.availableModels.length > 0;
+	const showPicker = !!modelPicker;
 
 	return (
 		<div className="flex items-center gap-2 text-xs" style={{ color: theme.colors.textDim }}>

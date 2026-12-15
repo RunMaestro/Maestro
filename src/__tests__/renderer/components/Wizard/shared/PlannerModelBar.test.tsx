@@ -10,10 +10,12 @@ function BarWithPicker({
 	models,
 	effectiveModel,
 	onSelectModel,
+	onRefreshModels,
 }: {
 	models: string[];
 	effectiveModel: string | null;
 	onSelectModel: (model: string) => void;
+	onRefreshModels?: () => void;
 }) {
 	const menus = useModelEffortMenus();
 	return (
@@ -28,6 +30,7 @@ function BarWithPicker({
 					onSelectModel(model);
 					menus.setModelMenuOpen(false);
 				},
+				onRefreshModels,
 				menus,
 			}}
 		/>
@@ -173,10 +176,26 @@ describe('PlannerModelBar', () => {
 			expect(screen.getByRole('button', { name: '(default)' })).toHaveFocus();
 		});
 
-		it('falls back to the plain model name when the provider lists no models', () => {
-			renderWithPicker({ models: [], effectiveModel: 'gpt-6.1-sol', onSelectModel: vi.fn() });
-			expect(screen.getByText('gpt-6.1-sol')).toBeInTheDocument();
-			expect(screen.queryByRole('button')).not.toBeInTheDocument();
+		it('keeps the default row, Refresh, and a typed model ID when discovery lists nothing', () => {
+			const onSelectModel = vi.fn();
+			const onRefreshModels = vi.fn();
+			renderWithPicker({
+				models: [],
+				effectiveModel: 'gpt-6.1-sol',
+				onSelectModel,
+				onRefreshModels,
+			});
+
+			fireEvent.click(screen.getByRole('button', { name: 'gpt-6.1-sol' }));
+			expect(screen.getByRole('button', { name: '(default)' })).toBeInTheDocument();
+
+			fireEvent.click(screen.getByRole('button', { name: 'Refresh model list' }));
+			expect(onRefreshModels).toHaveBeenCalled();
+
+			const typed = screen.getByLabelText('Use a model ID that is not listed');
+			fireEvent.change(typed, { target: { value: 'remote-only-model' } });
+			fireEvent.keyDown(typed, { key: 'Enter' });
+			expect(onSelectModel).toHaveBeenCalledWith('remote-only-model');
 		});
 	});
 });

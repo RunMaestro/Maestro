@@ -41,6 +41,13 @@ interface ModelEffortPillsProps {
 	menuPlacement?: 'above' | 'below';
 	/** Tooltip for the model pill, where "Change model" undersells what it changes. */
 	modelPillTitle?: string;
+	/**
+	 * Show the model pill even when discovery listed nothing (it failed, or the
+	 * agent lives only on an SSH host). The dropdown then still offers the
+	 * default row, Refresh, and the typed model ID. The composer hides it, since
+	 * an agent with no model list there usually has no model selection at all.
+	 */
+	showModelPillWhenEmpty?: boolean;
 	modelMenuOpen: boolean;
 	setModelMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
 	modelMenuRef: React.RefObject<HTMLDivElement>;
@@ -63,6 +70,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	refreshingModels = false,
 	menuPlacement = 'above',
 	modelPillTitle = 'Change model',
+	showModelPillWhenEmpty = false,
 	modelMenuOpen,
 	setModelMenuOpen,
 	modelMenuRef,
@@ -79,7 +87,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 
 	return (
 		<>
-			{onModelChange && availableModels.length > 0 && (
+			{onModelChange && (availableModels.length > 0 || showModelPillWhenEmpty) && (
 				<div className="relative" ref={modelMenuRef} data-tour="model-selector">
 					<button
 						onClick={() => {
