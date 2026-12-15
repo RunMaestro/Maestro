@@ -88,6 +88,22 @@ export function codexTurnCyberAccessProgram(
 	return program ? { cyberAccessProgram: TURN_CYBER_ACCESS_PROGRAM[program] } : {};
 }
 
+/**
+ * The `thread/start` params for the invocation's program: `daybreakEnabled:
+ * true` under a Daybreak program, else nothing (`standard` and no flag leave
+ * the thread's Daybreak choice to config.toml). It is the thread's initial
+ * Daybreak choice and grants nothing; the turn's program still rides
+ * `turn/start`. `thread/resume` has no such field (codex 0.177.4), and
+ * `daybreakProgramPropagationEnrolled` is not sent: its feature is off by
+ * default there, so its effect cannot be verified.
+ */
+export function codexThreadStartDaybreak(
+	invocation: Pick<CodexAppServerInvocation, 'cyberAccessProgram'>
+): { daybreakEnabled?: true } {
+	const program = invocation.cyberAccessProgram;
+	return program === 'daybreak_blue' || program === 'daybreak_red' ? { daybreakEnabled: true } : {};
+}
+
 export type CodexAppServerInvocationResult =
 	| { ok: true; invocation: CodexAppServerInvocation }
 	| { ok: false; reason: string };

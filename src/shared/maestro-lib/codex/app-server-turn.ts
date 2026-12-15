@@ -54,6 +54,7 @@ import {
 import { CodexAppServerEventTranslator, type CodexExecLine } from './event-translator';
 import {
 	codexThreadPolicyMismatch,
+	codexThreadStartDaybreak,
 	codexTurnCyberAccessProgram,
 	type CodexAppServerInvocation,
 } from './invocation';
@@ -741,7 +742,7 @@ export function startCodexAppServerTurn(
 				threadMethod,
 				invocation.resumeId
 					? { ...threadParams, threadId: invocation.resumeId, excludeTurns: true }
-					: threadParams
+					: { ...threadParams, ...codexThreadStartDaybreak(invocation) }
 			);
 			if (cancelled || phase !== 'setup') return;
 			holdLines(translator.translateResponse(threadMethod, threadResult));

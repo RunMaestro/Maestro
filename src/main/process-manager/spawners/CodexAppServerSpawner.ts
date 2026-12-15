@@ -75,6 +75,7 @@ import type { CodexAppServerRequest } from '../../../shared/maestro-lib/codex/pr
 import type { CodexServerRequestAnswer } from '../../../shared/maestro-lib/codex/server-requests';
 import {
 	codexThreadPolicyMismatch,
+	codexThreadStartDaybreak,
 	codexTurnCyberAccessProgram,
 	parseCodexAppServerInvocation,
 	type CodexAppServerInvocation,
@@ -382,7 +383,7 @@ class CodexAppServerTurn extends ChildNativeTurnBase<TurnContext> {
 				threadMethod,
 				invocation.resumeId
 					? { ...threadParams, threadId: invocation.resumeId, excludeTurns: true }
-					: threadParams
+					: { ...threadParams, ...codexThreadStartDaybreak(invocation) }
 			);
 			if (this.cancelled || this.phase !== 'setup') return;
 			this.hold(this.translator.translateResponse(threadMethod, threadResult));
