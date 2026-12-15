@@ -8,6 +8,11 @@ import {
 	checkWorkingDirectoryDeleteSafety,
 	type DirectoryDeleteGuardVerdict,
 } from '../../shared/ompWorkbench';
+import {
+	contrastForegroundOn,
+	getStatusForeground,
+	transparentize,
+} from '../../shared/colorContrast';
 
 interface DeleteAgentConfirmModalProps {
 	theme: Theme;
@@ -162,8 +167,11 @@ export function DeleteAgentConfirmModal({
 						onKeyDown={(e) => handleKeyDown(e, handleConfirm)}
 						className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap"
 						style={{
-							backgroundColor: `${theme.colors.error}99`,
-							color: '#ffffff',
+							backgroundColor: transparentize(theme.colors.error, theme.colors.bgSidebar, 0.6),
+							color: contrastForegroundOn(
+								transparentize(theme.colors.error, theme.colors.bgSidebar, 0.6),
+								theme.colors
+							),
 						}}
 					>
 						Agent Only
@@ -181,7 +189,7 @@ export function DeleteAgentConfirmModal({
 							}`}
 							style={{
 								backgroundColor: theme.colors.error,
-								color: '#ffffff',
+								color: getStatusForeground(theme.colors, 'error'),
 							}}
 						>
 							Agent + Working Directory

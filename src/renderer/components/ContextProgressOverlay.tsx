@@ -16,6 +16,7 @@ import { GhostIconButton } from './ui/GhostIconButton';
 import { Spinner } from './ui/Spinner';
 import { ElapsedTimeDisplay } from './ui/ElapsedTimeDisplay';
 import type { Theme } from '../types';
+import { getStatusForeground } from '../../shared/colorContrast';
 
 export interface ContextProgressStage {
 	id: string;
@@ -99,7 +100,7 @@ export function ProgressCancelConfirmOverlay({
 						className={`${isModal ? 'px-3 py-1.5' : 'px-2 py-1'} rounded text-xs font-medium transition-colors`}
 						style={{
 							backgroundColor: theme.colors.error,
-							color: '#fff',
+							color: getStatusForeground(theme.colors, 'error'),
 						}}
 					>
 						{confirmLabel}
@@ -248,7 +249,10 @@ export function ProgressStageList({
 										className="w-5 h-5 rounded-full flex items-center justify-center"
 										style={{ backgroundColor: theme.colors.success }}
 									>
-										<Check className="w-3 h-3" style={{ color: '#fff' }} />
+										<Check
+											className="w-3 h-3"
+											style={{ color: getStatusForeground(theme.colors, 'success') }}
+										/>
 									</div>
 								) : isActive ? (
 									<Spinner size={20} color={theme.colors.accent} />

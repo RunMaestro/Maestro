@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import type { Theme } from '../../../../../types';
+import { getStatusForeground } from '../../../../../../shared/colorContrast';
 
 interface ImagePreviewProps {
 	src: string;
@@ -25,7 +26,7 @@ export function ImagePreview({ src, filename, theme, onRemove }: ImagePreviewPro
 				className="absolute -top-2 -right-2 w-5 h-5 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 transition-opacity focus:outline-none focus:ring-2 focus:ring-offset-1"
 				style={{
 					backgroundColor: theme.colors.error,
-					color: 'white',
+					color: getStatusForeground(theme.colors, 'error'),
 					['--tw-ring-color' as any]: theme.colors.error,
 					['--tw-ring-offset-color' as any]: theme.colors.bgMain,
 				}}

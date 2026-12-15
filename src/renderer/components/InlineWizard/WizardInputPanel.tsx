@@ -34,6 +34,7 @@ import {
 	Users,
 } from 'lucide-react';
 import type { Session, StagedDesignPick, Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { WizardPill } from './WizardPill';
 import { DesignPickChips } from '../InputArea/components/DesignPickChips';
 import { WizardConfidenceIndicator } from '../Wizard/shared/WizardConfidenceIndicator';
@@ -484,7 +485,10 @@ export const WizardInputPanel = React.memo(function WizardInputPanel({
 							type="button"
 							onClick={handleStopTurn}
 							className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
-							style={{ backgroundColor: theme.colors.error, color: 'white' }}
+							style={{
+								backgroundColor: theme.colors.error,
+								color: getStatusForeground(theme.colors, 'error'),
+							}}
 							title="Stop this turn (Esc)"
 							aria-label="Stop this turn"
 							data-testid="wizard-stop-turn-button"

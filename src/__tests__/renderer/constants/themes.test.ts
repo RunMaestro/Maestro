@@ -3,7 +3,14 @@ import { THEMES } from '../../../renderer/constants/themes';
 import type { ThemeColors } from '../../../shared/theme-types';
 import { isValidThemeId } from '../../../shared/theme-types';
 import { isStrictCssColor } from '../../../shared/cssColor';
-import { contrastRatio, hexToRgb } from '../../../shared/colorContrast';
+import {
+	AA_CONTRAST,
+	contrastForegroundOn,
+	contrastRatio,
+	getStatusForeground,
+	hexToRgb,
+	transparentize,
+} from '../../../shared/colorContrast';
 
 /**
  * Tests for the THEMES constant
@@ -127,6 +134,33 @@ describe('THEMES constant', () => {
 
 		it('should have at least one light theme', () => {
 			expect(themes.some((t) => t.mode === 'light')).toBe(true);
+		});
+	});
+
+	describe('derived status foreground contrast', () => {
+		it('clears WCAG AA (4.5:1) for success, warning, and error across every built-in theme', () => {
+			for (const theme of themes) {
+				for (const role of ['success', 'warning', 'error'] as const) {
+					const fg = getStatusForeground(theme.colors, role);
+					const ratio = contrastRatio(fg, theme.colors[role]);
+					expect(
+						ratio,
+						`${theme.id}.${role} (${theme.colors[role]}) with derived fg ${fg}`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+				}
+			}
+		});
+
+		it('clears WCAG AA (4.5:1) on soft error fills composited over bgSidebar across every built-in theme', () => {
+			for (const theme of themes) {
+				const softBg = transparentize(theme.colors.error, theme.colors.bgSidebar, 0.6);
+				const fg = contrastForegroundOn(softBg, theme.colors);
+				const ratio = contrastRatio(fg, softBg);
+				expect(
+					ratio,
+					`${theme.id} soft error (${softBg}) with derived fg ${fg}`
+				).toBeGreaterThanOrEqual(AA_CONTRAST);
+			}
 		});
 	});
 });

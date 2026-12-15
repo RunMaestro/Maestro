@@ -4,6 +4,7 @@ import { Spinner } from '../ui/Spinner';
 import { imageCache } from '../../hooks/batch/useAutoRunImageHandling';
 import { safeDecodeURIComponent } from '../../../shared/stringUtils';
 import { isMediaStreamUrl } from '../../../shared/mediaTypes';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import type { Theme } from '../../types';
 
 // Helper to compute initial image state synchronously from cache
@@ -321,7 +322,7 @@ export function ImagePreview({
 				className="absolute -top-2 -right-2 w-5 h-5 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
 				style={{
 					backgroundColor: theme.colors.error,
-					color: 'white',
+					color: getStatusForeground(theme.colors, 'error'),
 				}}
 				title="Remove image"
 			>

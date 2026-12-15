@@ -657,7 +657,10 @@ export function SessionContextMenu({
 							/>
 						) : (
 							gitActions.behind > 0 && (
-								<span className="flex items-center gap-0.5 text-2xs text-red-500">
+								<span
+									className="flex items-center gap-0.5 text-2xs"
+									style={{ color: theme.colors.error }}
+								>
 									<ArrowDown className="w-3 h-3" />
 									{gitActions.behind}
 								</span>
@@ -686,7 +689,10 @@ export function SessionContextMenu({
 							/>
 						) : (
 							gitActions.ahead > 0 && (
-								<span className="flex items-center gap-0.5 text-2xs text-green-500">
+								<span
+									className="flex items-center gap-0.5 text-2xs"
+									style={{ color: theme.colors.success }}
+								>
 									<ArrowUp className="w-3 h-3" />
 									{gitActions.ahead}
 								</span>

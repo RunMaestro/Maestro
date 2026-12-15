@@ -708,7 +708,9 @@ export const GitLogViewer = memo(function GitLogViewer({
 							</div>
 						) : graphError ? (
 							<div className="flex items-center justify-center h-full p-6">
-								<p className="text-sm text-red-500">{graphError}</p>
+								<p className="text-sm" style={{ color: theme.colors.error }}>
+									{graphError}
+								</p>
 							</div>
 						) : visibleGraphNodes.length === 0 ? (
 							<div className="flex items-center justify-center h-full p-6">
@@ -734,7 +736,9 @@ export const GitLogViewer = memo(function GitLogViewer({
 						</div>
 					) : error ? (
 						<div className="flex items-center justify-center h-full p-6">
-							<p className="text-sm text-red-500">{error}</p>
+							<p className="text-sm" style={{ color: theme.colors.error }}>
+								{error}
+							</p>
 						</div>
 					) : visibleEntries.length === 0 ? (
 						<div className="flex items-center justify-center h-full p-6">

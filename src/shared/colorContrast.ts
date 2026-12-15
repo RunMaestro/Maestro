@@ -174,3 +174,66 @@ export function readableTextOn(
 	}
 	return towardWhite ? '#ffffff' : '#000000';
 }
+
+export type StatusColorRole = 'success' | 'warning' | 'error';
+
+/**
+ * Pick a WCAG AA-compliant foreground color for a solid `background` fill.
+ *
+ * Chooses whichever of the theme's own `bgMain` or `textMain` poles contrasts
+ * better against `background`, then nudges it through `readableTextOn` if it
+ * still falls short of `threshold`. That preserves the theme's palette harmony
+ * instead of snapping to raw black or white, while guaranteeing legible text
+ * on every dark, light, vibe, custom, and plugin theme.
+ *
+ * Non-hex opaque CSS colors (`rgb(...)`, `#rgb`) are normalized via
+ * `cssColorToHex` first. Unparseable colors (`oklch(...)`, `var(...)`) fall
+ * back to `accentForeground ?? bgMain`.
+ */
+export function contrastForegroundOn(
+	background: string,
+	colors: { bgMain: string; textMain: string; accentForeground?: string },
+	threshold = AA_CONTRAST
+): string {
+	const normalizedBg = cssColorToHex(background);
+	if (!normalizedBg) {
+		return colors.accentForeground ?? colors.bgMain;
+	}
+	const bgMainHex = cssColorToHex(colors.bgMain) ?? '#000000';
+	const textMainHex = cssColorToHex(colors.textMain) ?? '#ffffff';
+	const preferred =
+		contrastRatio(bgMainHex, normalizedBg) >= contrastRatio(textMainHex, normalizedBg)
+			? bgMainHex
+			: textMainHex;
+	return readableTextOn(preferred, [normalizedBg], threshold);
+}
+
+/**
+ * Resolve the WCAG AA-compliant foreground color for a theme's `success`,
+ * `warning`, or `error` fill. Honors an explicit `successForeground` /
+ * `warningForeground` / `errorForeground` override when the theme declares one;
+ * otherwise derives it via `contrastForegroundOn`.
+ */
+export function getStatusForeground(
+	colors: {
+		bgMain: string;
+		textMain: string;
+		accentForeground?: string;
+		success: string;
+		warning: string;
+		error: string;
+		successForeground?: string;
+		warningForeground?: string;
+		errorForeground?: string;
+	},
+	role: StatusColorRole
+): string {
+	const override =
+		role === 'success'
+			? colors.successForeground
+			: role === 'warning'
+				? colors.warningForeground
+				: colors.errorForeground;
+	if (override) return override;
+	return contrastForegroundOn(colors[role], colors);
+}

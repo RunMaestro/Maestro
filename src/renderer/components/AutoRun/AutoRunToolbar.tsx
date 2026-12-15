@@ -5,6 +5,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { RIGHT_PANEL_COMPACT_THRESHOLD } from '../../constants/rightPanel';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
@@ -83,7 +84,7 @@ export const AutoRunToolbar = memo(function AutoRunToolbar({
 					} ${stopDisabled ? 'cursor-not-allowed' : ''}`}
 					style={{
 						backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-						color: isStopping ? theme.colors.bgMain : 'white',
+						color: getStatusForeground(theme.colors, isStopping ? 'warning' : 'error'),
 						border: `1px solid ${isStopping ? theme.colors.warning : theme.colors.error}`,
 						opacity: isMirroredRun ? 0.6 : 1,
 					}}

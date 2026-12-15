@@ -2,6 +2,7 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockTheme } from '../../../helpers/mockTheme';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { Modal, ModalFooter } from '../../../../renderer/components/ui/Modal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
@@ -391,7 +392,10 @@ describe('Modal', () => {
 			const button = screen.getByRole('button', { name: 'Remove' });
 
 			expect(button.className).toContain('text-sm');
-			expect(button).toHaveStyle({ backgroundColor: mockTheme.colors.error });
+			expect(button).toHaveStyle({
+				backgroundColor: mockTheme.colors.error,
+				color: getStatusForeground(mockTheme.colors, 'error'),
+			});
 		});
 
 		it('tightens the vertical padding to match', () => {

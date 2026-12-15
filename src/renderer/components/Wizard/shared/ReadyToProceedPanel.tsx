@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react';
 import type { Theme } from '../../../types';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 
 export interface ReadyToProceedPanelProps {
 	theme: Theme;
@@ -33,7 +34,7 @@ export function ReadyToProceedPanel({
 				style={
 					{
 						backgroundColor: theme.colors.success,
-						color: theme.colors.bgMain,
+						color: getStatusForeground(theme.colors, 'success'),
 						boxShadow: `0 4px 12px ${theme.colors.success}40`,
 						'--tw-ring-color': theme.colors.success,
 						'--tw-ring-offset-color': theme.colors.bgMain,

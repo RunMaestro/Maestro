@@ -13,6 +13,7 @@
  */
 
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 
 interface StopTurnButtonProps {
 	theme: Theme;
@@ -34,7 +35,10 @@ export function StopTurnButton({
 			type="button"
 			onClick={onClick}
 			className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-colors hover:opacity-80"
-			style={{ backgroundColor: theme.colors.error, color: 'white' }}
+			style={{
+				backgroundColor: theme.colors.error,
+				color: getStatusForeground(theme.colors, 'error'),
+			}}
 			title={title}
 		>
 			{/* Filled square: the universal transport "stop", and the one glyph that

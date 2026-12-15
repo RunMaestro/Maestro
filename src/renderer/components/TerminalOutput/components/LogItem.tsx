@@ -31,6 +31,7 @@ import { linkifyNode } from '../../../utils/linkify';
 import { formatDurationWords, formatTurnDuration } from '../../../../shared/duration';
 import { sessionImageThumbnailSrc } from '../../../../shared/sessionImageRefs';
 import { withoutFailureScreen } from '../../../../shared/failureScreen';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { displayImageSrc } from '../../../utils/sessionImageSrc';
 import { RetryStatusCard } from '../../RetryStatusCard';
 import { SnoozeReturnCard } from '../../SnoozeReturnCard';
@@ -844,7 +845,7 @@ const LogItemInner = memo(
 								className="px-2 py-1 rounded text-xs font-bold uppercase tracking-wide"
 								style={{
 									backgroundColor: theme.colors.error,
-									color: '#fff',
+									color: getStatusForeground(theme.colors, 'error'),
 								}}
 							>
 								STDERR
@@ -1440,7 +1441,10 @@ const LogItemInner = memo(
 											}
 										}}
 										className="px-2 py-0.5 rounded text-xs font-medium hover:opacity-80"
-										style={{ backgroundColor: theme.colors.error, color: '#fff' }}
+										style={{
+											backgroundColor: theme.colors.error,
+											color: getStatusForeground(theme.colors, 'error'),
+										}}
 									>
 										Yes
 									</button>

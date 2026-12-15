@@ -14,6 +14,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { Users } from 'lucide-react';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getNextFillerPhrase } from '../Wizard/services/fillerPhrases';
 import { TypingIndicator } from '../Wizard/shared/TypingIndicator';
@@ -205,7 +206,7 @@ function ErrorDisplay({
 									className="px-3 py-1.5 rounded text-xs font-medium transition-all hover:scale-105"
 									style={{
 										backgroundColor: theme.colors.error,
-										color: 'white',
+										color: getStatusForeground(theme.colors, 'error'),
 									}}
 									data-testid="error-retry-button"
 								>
