@@ -8,7 +8,7 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 
 > **Note:** This `agent-guides` branch does not include the underlying `SCAN-*.md` evidence files (they live on the companion `docs/codebase-dedup-guides` branch). The tracker below references them by name for cross-reference; counts here were grep-verified as of the "Refreshed" date at the top. To re-verify against current code, grep the patterns described in each finding.
 
-**Status markers (as of 2026-12-14 verification against rc 51f5092cef):**
+**Status markers (as of 2026-12-14 verification against rc 51f5092cef, plus the removals in #2303):**
 
 - Re-grepped all open findings (P0 to P3) after dedup rounds #2319 (`a3a8c990d5`), #2320, and #2323 (`d6087e9dd1`, `b092053226`). Findings that could not be re-verified from grep alone are explicitly marked "not re-verified".
 - Component decomposition PARTIALLY RESOLVED: `MainPanel/`, `TabBar/`, `FilePreview/`, `AutoRun/`, `NewInstanceModal/`, `CueModal/` all exist as decomposed directories. Over-800-line files have grown since April: `AutoRun/AutoRun.tsx` (1,064), `NewInstanceModal/NewInstanceModal.tsx` (1,250), `FilePreview/FilePreview.tsx` (2,622). `DocumentGraphView.tsx` is 2,239.
@@ -286,10 +286,10 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 ### 24. formatNumber Re-definitions (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-FORMATTERS.md, "formatNumber / formatSize / formatFileSize definitions"
-- **Count (2026-12-09):** All 5 UsageDashboard copies (`AgentComparisonChart.tsx`, `AutoRunStats.tsx`, `LocationDistributionChart.tsx`, `SourceDistributionChart.tsx`, `SummaryCards.tsx`) and `symphony.ts:928` are gone. 1 local `formatNumber` remains (`src/main/ipc/handlers/symphony/lifecycle.ts:83`), which uses `n.toLocaleString('en-US')`.
-- **RESOLVED 2026-12-10:** Kept as intentional; `src/main/ipc/handlers/symphony/lifecycle.ts:83` formats token counts in a GitHub PR comment body (`gh pr comment ... --body`) where locale-invariant `en-US` grouping is required, whereas `formatCount()` uses the user's locale.
-- **KEEP:** `src/shared/formatters.ts:138` (`formatNumber`) and `src/shared/formatters.ts:157` (`formatCount`)
-- **Estimated savings:** 0 lines (remaining 1 is intentional; ~38 lines already realized)
+- **Count (2026-12-09):** All 5 UsageDashboard copies (`AgentComparisonChart.tsx`, `AutoRunStats.tsx`, `LocationDistributionChart.tsx`, `SourceDistributionChart.tsx`, `SummaryCards.tsx`) and `symphony.ts:928` are gone. No local `formatNumber` remains.
+- **RESOLVED 2026-12-10:** `src/main/ipc/handlers/symphony/lifecycle.ts` no longer has its own `formatNumber`. Its GitHub PR comment body formats token counts with `formatCount()`, so the grouping follows the user's locale.
+- **KEEP:** `src/shared/formatters.ts:139` (`formatNumber`) and `src/shared/formatters.ts:158` (`formatCount`)
+- **Estimated savings:** ~38 lines (realized)
 
 ### 25. Catch-Console.error Without Sentry (252 blocks, 118 files)
 
@@ -383,7 +383,7 @@ Numbered out of document order like #41: found while back-merging main into rc o
 ### 32. stripAnsi Duplication (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-FORMATTERS.md, "stripAnsi definitions"
-- **RESOLVED 2026-12-10:** Removed the main-process `stripAnsi` wrapper and its test file (all 12 cases already covered in `src/__tests__/shared/stringUtils.test.ts`). Migrated the 4 main-process callers (`claude-slash-command-probe.ts`, `model-discovery.ts`, `probeRemoteMaestroP.ts`, `ipc/handlers/agents.ts`) to import `stripAnsiCodes` directly from `src/shared/stringUtils.ts`, and dropped the pass-through mock in `agents.test.ts`.
+- **RESOLVED 2026-12-10:** Removed the main-process `stripAnsi` wrapper. Migrated the 4 main-process callers (`claude-slash-command-probe.ts`, `model-discovery.ts`, `probeRemoteMaestroP.ts`, `ipc/handlers/agents.ts`) to import `stripAnsiCodes` directly from `src/shared/stringUtils.ts`. Kept `src/__tests__/main/utils/stripAnsi.test.ts`, which now tests `stripAnsiCodes` directly. The pass-through `stripAnsiCodes` mock in `src/__tests__/main/ipc/handlers/agents.test.ts` remains.
 - **KEEP:** `src/shared/stringUtils.ts` (`stripAnsiCodes`)
 - **Estimated savings:** ~30 lines (realized)
 
