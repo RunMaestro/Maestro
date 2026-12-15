@@ -411,6 +411,7 @@ describe('searchableSettings', () => {
 			['final response', 'general-thinking-mode'],
 			['spell check', 'general-spell-check'],
 			['spelling', 'general-spell-check'],
+			['quit confirmation', 'general-confirm-quit-while-busy'],
 			['typo', 'general-spell-check'],
 			['applause', 'general-applause'],
 			['standing ovation', 'general-applause'],

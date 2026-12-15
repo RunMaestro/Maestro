@@ -520,7 +520,7 @@ export const MainPanel = React.memo(
 			loaded: discoveryLoaded,
 			modelStatus,
 			effortStatus,
-		} = useAgentModelEffortOptions(activeSession?.toolType, discoveryContext);
+		} = useAgentModelEffortOptions(activeSession?.toolType, discoveryContext, activeSession);
 		const setSessions = useSessionStore((s) => s.setSessions);
 
 		// Navigate to agent/tab when clicking an agent pill in the log viewer

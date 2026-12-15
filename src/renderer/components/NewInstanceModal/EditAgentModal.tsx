@@ -61,6 +61,11 @@ import {
 	type CodexTransport,
 } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import {
+	extractCodexCyberAccessFromArgs,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
 
 /**
  * EditAgentModal - Modal for editing an existing agent's settings
@@ -137,6 +142,8 @@ export function EditAgentModal({
 	// Codex transport. `exec` is the default; app-server is an experimental opt-in.
 	const [codexTransport, setCodexTransport] = useState<CodexTransport | undefined>(undefined);
 	const [harnessControlMode, setHarnessControlMode] = useState<HarnessControlMode>('current');
+	// Codex Daybreak program. '' is Off.
+	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -440,7 +447,18 @@ export function EditAgentModal({
 		// Load per-session config (stored on the session/agent instance). The
 		// provider-specific overrides come from `overrides` above.
 		setCustomPath(overrides.customPath ?? '');
-		setCustomArgs(overrides.customArgs ?? '');
+		// An agent set up before the typed field enabled Daybreak with
+		// `--cyber-access-program` in Custom Arguments, where it is invisible
+		// and unvalidated. Move it into the field; Save makes it stick. A
+		// provider switch starts the new provider with no program.
+		const legacy =
+			!isProviderSwitch && session.toolType === 'codex' && !session.cyberAccessProgram
+				? extractCodexCyberAccessFromArgs(overrides.customArgs ?? '')
+				: null;
+		setCustomArgs(legacy?.found ? legacy.rest : (overrides.customArgs ?? ''));
+		setCyberAccessProgram(
+			isProviderSwitch ? '' : (session.cyberAccessProgram ?? legacy?.program ?? '')
+		);
 		setCustomEnvVars(overrides.customEnvVars ?? {});
 		setCustomEnvVarsDisabled(overrides.customEnvVarsDisabled ?? {});
 		// Preserve the tri-state (undefined stays undefined) so an unconfigured
@@ -615,6 +633,9 @@ export function EditAgentModal({
 		if (folder) setWorkingDir(folder);
 	}, [pickerRemoteId, workingDir]);
 
+	// The agent's own account's model access list (Daybreak compatibility).
+	const codexModelAccess = useCodexModelAccess(selectedToolType, customEnvVars, !!isSshEnabled);
+
 	/**
 	 * Advisory note for the context-window control when the stored value is NOT
 	 * the one in use (#1370, following finding AD1).
@@ -782,6 +803,7 @@ export function EditAgentModal({
 				saveArguments[26] = migrationPlan?.id;
 				saveArguments[27] = true;
 			}
+			if (cyberAccessProgram) saveArguments[28] = cyberAccessProgram;
 			const saved = onSave(...saveArguments);
 			if (saved) await saved;
 			onClose();
@@ -820,6 +842,7 @@ export function EditAgentModal({
 		codexAutoReset,
 		codexTransport,
 		harnessControlMode,
+		cyberAccessProgram,
 		agent,
 		agentConfig,
 		sshRemoteConfig,
@@ -1357,6 +1380,9 @@ export function EditAgentModal({
 							onCodexTransportChange={setCodexTransport}
 							harnessControlMode={harnessControlMode}
 							onHarnessControlModeChange={setHarnessControlMode}
+							cyberAccessProgram={cyberAccessProgram}
+							onCyberAccessProgramChange={setCyberAccessProgram}
+							codexModelAccess={codexModelAccess}
 						/>
 					</div>
 				)}

@@ -649,6 +649,8 @@ No real host dialog is exercised by the fixture composition tests.
 | Switch Account modal (list provider accounts, switch the agent to one) | `account list --agent`, `account switch --agent --to` |
 | Codex visualization frame: Open in browser | `open-visualization <path> [--agent] [-o <file>] [--no-open] [--json]` (read: the written path) |
 | Cue dashboard: engine status and lease-blocked notice | `cue status [--json]` (also shown in `cue list` text output) |
+| Codex Cyber Access Program (Daybreak), New / Edit Agent | `create-agent`, `update-agent --cyber-access-program`; read: `show agent` |
+| Confirm before quitting while agents are working (Settings -> General -> Quit Confirmation; a setting, no new verb) | `settings set confirmQuitWhileBusy true\|false`; read: `settings get confirmQuitWhileBusy` |
 
 ## Open gaps
 
@@ -754,6 +756,14 @@ pipeline` reaches the graph but cannot name what it shows. Pure view state
     does not need a model to turn a request into a command line: it writes the
     command and runs it with `dispatch --shell`. Deleting a card shares its path
     with deleting a chat message, which has no verb either.
+12. **List an agent's Auto Run documents, and the over-cap warning.** The
+    document selector and the Auto Run panel's "Auto Run Folder Too Large"
+    banner (a folder with more than `MAX_AUTO_RUN_DOCUMENTS` documents) have
+    no read verb: `refresh-auto-run` reports only success. The data is behind
+    the `get_auto_run_docs` WS message, which returns the capped list with
+    task counts but not `truncated` / `totalFound`. Closing it means returning
+    those two fields from that message and adding a verb over it
+    (`auto-run docs <agent> --json`).
 
 ### Federation: remaining gaps
 

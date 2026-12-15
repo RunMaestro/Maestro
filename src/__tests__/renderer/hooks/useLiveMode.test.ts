@@ -178,7 +178,7 @@ describe('useLiveMode', () => {
 		const { result } = renderHook(() => useLiveMode(true));
 
 		await waitFor(() => expect(result.current.isLiveMode).toBe(true));
-		expect(mockLive.set).toHaveBeenCalledWith(true);
+		expect(mockLive.set).toHaveBeenCalledWith(true, { restoreRemoteControl: true });
 		// Idempotent: nothing restarted, so the URL (and its token) is unchanged.
 		expect(mainState.revision).toBe(1);
 		expect(result.current.webInterfaceUrl).toBe('http://localhost:31999/secure');
@@ -190,7 +190,8 @@ describe('useLiveMode', () => {
 		await waitFor(() => expect(result.current.isLiveMode).toBe(true));
 
 		expect(mockLive.set).toHaveBeenCalledOnce();
-		expect(mockLive.set).toHaveBeenCalledWith(true);
+		// Start-at-launch is a launch path: it may bring Remote Control back.
+		expect(mockLive.set).toHaveBeenCalledWith(true, { restoreRemoteControl: true });
 		expect(result.current.webInterfaceUrl).toBe('http://localhost:3000');
 	});
 
@@ -293,6 +294,7 @@ describe('useLiveMode', () => {
 			await result.current.toggleGlobalLive();
 		});
 
+		// The LIVE pill never asks for Remote Control: no public tunnel as a side effect.
 		expect(mockLive.set).toHaveBeenCalledWith(true);
 		expect(mockLive.startServer).not.toHaveBeenCalled();
 		expect(result.current.isLiveMode).toBe(true);

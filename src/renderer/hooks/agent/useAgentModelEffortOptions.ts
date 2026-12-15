@@ -16,9 +16,14 @@
  * wins. That keeps this correct as agents are added without touching callers.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentDiscoveryRequest, AgentDiscoveryResult } from '../../../shared/types';
 import { readEffortFromConfig } from '../../utils/agentEffort';
+import {
+	filterModelsForCyberProgram,
+	isCodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
 import { useDebouncedValue } from '../utils/useThrottle';
@@ -59,11 +64,21 @@ export interface AgentModelEffortOptions {
  * agent's list.
  *
  * @param agentId - The agent's tool type, or undefined when no agent is active.
+ * @param agent - The agent's own fields that narrow the model list. A Codex
+ *   agent with a Daybreak program is offered only the models its account's
+ *   `models_cache.json` says accept that program: any other model fails every
+ *   turn ("Daybreak is unavailable for model ...").
  */
 export function useAgentModelEffortOptions(
 	agentId?: string,
 	/** Memoized selected context. Grok never discovers from a provider ID alone. */
-	context?: AgentDiscoveryRequest['context']
+	context?: AgentDiscoveryRequest['context'],
+	/** The agent whose Codex Cyber Access setting narrows the model list. */
+	agent?: {
+		cyberAccessProgram?: string;
+		customEnvVars?: Record<string, string>;
+		sessionSshRemoteConfig?: { enabled?: boolean } | null;
+	} | null
 ): AgentModelEffortOptions {
 	const scopedContext = agentId === 'grok' ? context : undefined;
 	const debouncedContext = useDebouncedValue(scopedContext, 300);
@@ -231,11 +246,32 @@ export function useAgentModelEffortOptions(
 		}
 	}, [agentId, scopedContext]);
 
+	const program = isCodexCyberAccessProgram(agent?.cyberAccessProgram)
+		? agent.cyberAccessProgram
+		: null;
+	// Unset still needs the read: config.toml's `daybreak = true` decides then.
+	const codexAccess = useCodexModelAccess(
+		agentId === 'codex' ? agentId : null,
+		agent?.customEnvVars,
+		!!agent?.sessionSshRemoteConfig?.enabled
+	);
+	const offeredModels = useMemo(
+		() =>
+			filterModelsForCyberProgram(
+				models,
+				codexAccess?.models,
+				program,
+				undefined,
+				codexAccess?.daybreakDefault ?? false
+			),
+		[models, codexAccess, program]
+	);
+
 	// Hide the previous account's lists on the render that changes context,
 	// before the effect has a chance to clear them or a consumer validates a pick.
 	const current = resolvedFor?.agentId === agentId && resolvedFor?.context === scopedContext;
 	return {
-		models: current ? models : [],
+		models: current ? offeredModels : [],
 		efforts: current ? efforts : [],
 		defaultModel: current ? defaultModel : '',
 		defaultEffort: current ? defaultEffort : '',

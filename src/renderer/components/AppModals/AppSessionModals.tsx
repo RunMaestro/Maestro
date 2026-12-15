@@ -1,6 +1,13 @@
 import { lazy, memo } from 'react';
 import { LazyBoundary } from '../LazyBoundary';
-import type { AdditionalDirectory, ModalSaveOutcome, Theme, Session, ToolType } from '../../types';
+import type {
+	AdditionalDirectory,
+	AITab,
+	ModalSaveOutcome,
+	Theme,
+	Session,
+	ToolType,
+} from '../../types';
 
 // Lazy-loaded Session Management Modal Components (never open at cold start)
 const NewInstanceModal = lazy(() =>
@@ -32,6 +39,7 @@ import { useTabStore } from '../../stores/tabStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import type { CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 
 /** Shared callback signature for creating a new agent session. */
 export type CreateSessionHandler = (
@@ -63,7 +71,11 @@ export type CreateSessionHandler = (
 	codexAutoResetOnExhaustion?: boolean,
 	/** Codex only: which transport chat turns use. `undefined` means `exec`. */
 	codexTransport?: CodexTransport,
-	harnessControlMode?: HarnessControlMode
+	harnessControlMode?: HarnessControlMode,
+	/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
+	permissionMode?: AITab['permissionMode'],
+	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+	cyberAccessProgram?: CodexCyberAccessProgram
 ) => void;
 
 /** Shared callback signature for saving edits to an existing agent session. */
@@ -99,8 +111,15 @@ export type SaveEditAgentHandler = (
 	codexAutoResetOnExhaustion?: boolean,
 	/** Codex only: which transport chat turns use. `undefined` means `exec`. */
 	codexTransport?: CodexTransport,
-	harnessControlMode?: HarnessControlMode
-) => void;
+	harnessControlMode?: HarnessControlMode,
+	acceptTranslationLimitations?: boolean,
+	selectedUserResources?: string[],
+	migrationPlanId?: string,
+	/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
+	convertProviderHistory?: boolean,
+	/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+	cyberAccessProgram?: CodexCyberAccessProgram
+) => void | Promise<void>;
 
 /** Shared callback signature for saving a renamed tab. */
 export type RenameTabHandler = (newName: string) => Promise<ModalSaveOutcome>;

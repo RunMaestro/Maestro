@@ -146,7 +146,7 @@ export function QueuedItemEditModal({
 			turnSettings.effort,
 		]
 	);
-	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext);
+	const providerOptions = useAgentModelEffortOptions(session?.toolType, discoveryContext, session);
 	const menus = useModelEffortMenus();
 	// Currently-viewed image in the local carousel; null when the carousel is closed.
 	const [lightboxImage, setLightboxImage] = useState<string | null>(null);

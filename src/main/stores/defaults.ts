@@ -140,6 +140,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	concertoStagePosition: null,
 	spellCheck: false,
 	userJourneyEnabled: true,
+	confirmQuitWhileBusy: true,
 	usageRefreshIntervals: {},
 	pianolaAutoWatchNewAgents: false,
 	pianolaAutoFixEnabled: false,

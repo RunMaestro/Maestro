@@ -48,21 +48,22 @@ import {
 	type TokenUsageOrigin,
 } from '../token-usage/token-usage-events';
 import {
-	accumulateUpgradeBaseline,
 	backupGlobalStatsCache,
+	beginDerivationUpgrade,
 	finishDerivationUpgrade,
 	GLOBAL_STATS_CACHE_VERSION,
 	GLOBAL_STATS_DERIVATION_VERSIONS,
 	GLOBAL_STATS_TOKEN_DERIVATION_VERSIONS,
 	isDerivationStale,
+	isUnchangedPricingSample,
 	loadGlobalStatsCache,
 	qualifiedGlobalStatsSessionKey,
 	readGlobalStatsCacheVersion,
 	readProjectStatsCacheFiles,
+	recordUpgradeBaseline,
 	saveGlobalStatsCache,
 	type CachedSessionIdentity,
 	type CachedSessionStats,
-	type DerivationUpgrade,
 	type GlobalStatsCache,
 	type ObservedSessionStats,
 } from '../../utils/statsCache';
@@ -881,12 +882,7 @@ async function scanInto(cache: GlobalStatsCache): Promise<GlobalAgentStats> {
 	// counted. A derivation that moved only the cost (v9 keeps the split) leaves
 	// them as they are: a ratio of other sessions' prices would price them by
 	// models they never ran.
-	const upgrade: DerivationUpgrade | undefined =
-		loadedVersion < claudeTokenTarget
-			? cache.upgrade?.toVersion === claudeTokenTarget
-				? cache.upgrade
-				: { toVersion: claudeTokenTarget, baseline: {} }
-			: undefined;
+	const upgrade = beginDerivationUpgrade(cache, claudeTokenTarget);
 	cache.upgrade = upgrade;
 	const upgrading = loadedVersion < GLOBAL_STATS_CACHE_VERSION;
 
@@ -1066,7 +1062,7 @@ async function scanInto(cache: GlobalStatsCache): Promise<GlobalAgentStats> {
 			claudeSessions,
 			loadedVersion,
 			claudeTokenTarget,
-			upgrade.baseline,
+			upgrade,
 			GLOBAL_STATS_UPGRADE_FIELDS,
 			['costUsd']
 		);
@@ -1154,8 +1150,22 @@ async function scanInto(cache: GlobalStatsCache): Promise<GlobalAgentStats> {
 				archived: false,
 				derivedVersion: GLOBAL_STATS_DERIVATION_VERSIONS[provider],
 			};
-			if (provider === 'claude-code' && upgrade && previous && isClaudeTokenStale(previous)) {
-				accumulateUpgradeBaseline(upgrade.baseline, previous, next, GLOBAL_STATS_UPGRADE_FIELDS);
+			// Only an unchanged transcript is a pricing sample: one whose mtime differs
+			// from the cache or whose mtime/size moved during the parse mixes new spend
+			// into the ratio.
+			if (
+				provider === 'claude-code' &&
+				upgrade &&
+				previous &&
+				isClaudeTokenStale(previous) &&
+				(await isUnchangedPricingSample({
+					filePath: file.filePath,
+					cachedMtimeMs: previous.fileMtimeMs,
+					mtimeMs: file.mtimeMs,
+					sizeBytes: file.sizeBytes,
+				}))
+			) {
+				recordUpgradeBaseline(upgrade, previous, next, loadedVersion, GLOBAL_STATS_UPGRADE_FIELDS);
 			}
 			sessions[file.sessionKey] = next;
 		} catch (error) {

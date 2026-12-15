@@ -1526,6 +1526,8 @@ export interface CreateSessionConfig {
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber access program (Daybreak). Validated by the renderer. */
+	cyberAccessProgram?: string;
 	customContextWindow?: number;
 	/**
 	 * Provenance of {@link customContextWindow} (finding AD1). `'user-edited'`

@@ -85,6 +85,8 @@ export interface CueExecutionConfig {
 	requiredSecrets?: string[];
 	customModel?: string;
 	customEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Legacy Adaptive Mode opt-in (maestro-p TUI). Off/absent means pure API. */
 	enableMaestroP?: boolean;
 	/** Refinement of the opt-in. Absent defaults to `dynamic` (legacy behavior). */

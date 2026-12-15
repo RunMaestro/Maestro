@@ -680,6 +680,39 @@ useEffect(() => {
 
 It no-ops without `ResizeObserver`, so jsdom component tests render without a polyfill (and both flags read `false`, since jsdom reports zero for every measurement).
 
+### Position Rail on a Scrolling Strip (`ScrollPositionRail`)
+
+`<ScrollPositionRail>` (`components/ui/ScrollPositionRail.tsx`) is the quiet affordance for a strip that overflows: a 2px line on the strip's bottom edge that spans the visible share of the strip and sits where the view sits. A gap at either end of the line means items are hidden on that side. The tab bar is the first rider. Reach for it when arrow buttons and fades would cost more room or attention than the strip can spare; reach for `useHorizontalScroll`'s flags when the user needs something to click.
+
+```tsx
+<div ref={stripRef} className="flex gap-0.5 overflow-x-auto">
+	<div ref={pinnedStartRef} className="sticky left-0">
+		...
+	</div>
+	{items}
+	<div ref={pinnedEndRef} className="sticky right-0">
+		...
+	</div>
+	<ScrollPositionRail
+		scrollRef={stripRef}
+		insetStartRef={pinnedStartRef}
+		insetEndRef={pinnedEndRef}
+		color={theme.colors.accent}
+		className="-ml-0.5"
+	/>
+</div>
+```
+
+Rules it encodes:
+
+- **It goes INSIDE the scroller, as the last child.** It anchors itself with a zero-width `sticky right-0` box instead of asking for a positioned wrapper. That keeps the strip's root element (tests, tour selectors and `closest()` lookups key on it) and puts the rail in the strip's own paint order: above resting items, below anything the strip raises with a `z-index`, so it passes BEHIND the active tab and the pinned controls instead of drawing a line across them.
+- **Cancel the strip's `gap` on the anchor.** A zero-width flex child still earns a gap. Pass the matching negative margin through `className` (`-ml-0.5` for `gap-0.5`), or the row grows by one gap.
+- **The track is the part of the viewport no pinned control covers.** Pass the sticky controls as `insetStartRef` / `insetEndRef`. Measured against the whole viewport, the rail's ends park underneath those controls, and the first hidden item at either end moves the rail without anything on screen changing. The pure `computeScrollRail()` beside the component holds this math.
+- **The ends taper.** A hard-ended accent line one item wide is exactly how a selected tab is underlined, and the rail shrinks to about that width once a strip holds many items. Do not square the ends off.
+- **It is decoration for a scroll position, not a control.** `pointer-events-none` and `aria-hidden`: it takes no click, so it needs no CLI verb, and it must never sit in the way of a drag onto the strip.
+
+Its measurements come from `useScrollMeasure(ref, measure, resetKey?)` (`hooks/ui/useScrollMeasure.ts`), which `useHorizontalScroll` also runs on. It calls `measure(element)` when the strip scrolls (coalesced to one per frame), when its box is resized, and when its content changes size: it observes the strip's direct children and re-subscribes as children come and go, because a tab that opens, closes or is renamed moves `scrollWidth` without any event of the strip's own. Do NOT pair a scroll listener with a `window` resize listener by hand; that combination misses the content case.
+
 ### Two Shapes for One Tile Set (`agentGridLayout`)
 
 The New Agent Wizard draws the same provider tiles two ways, and which one it

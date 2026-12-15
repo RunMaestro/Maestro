@@ -639,7 +639,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 #### Main process: stores, persistence, platform
 
-- **A cache derivation upgrade that survives being killed:** `isDerivationStale()`, `accumulateUpgradeBaseline()`, `finishDerivationUpgrade()` in `src/main/utils/statsCache.ts`; `createCacheCheckpointer()` in `src/main/utils/cache-checkpointer.ts`
+- **A cache derivation upgrade that survives being killed:** `isDerivationStale()`, `beginDerivationUpgrade()`, `recordUpgradeBaseline()`, `shouldFinalizeDerivationUpgrade()`, `finishDerivationUpgrade()` in `src/main/utils/statsCache.ts`.
 - **Showing the progress of a long scan:** `withStatsIndexing()` in `src/main/stats/stats-indexing.ts`, `summarizeStatsIndexing()` in `src/shared/statsIndexing.ts`, drawn by `<StatsIndexingHost>`
 - **Writing lifetime counters that must never go down:** `mergeUsagePeaks()` in `src/shared/usagePeaks.ts`, `mergeAutoRunStats()` in `src/shared/autoRunStatsMerge.ts`, enforced by `settings:set` in `src/main/ipc/handlers/persistence.ts`
 

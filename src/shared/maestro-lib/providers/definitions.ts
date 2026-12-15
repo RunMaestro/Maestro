@@ -11,6 +11,7 @@ import type {
 	AgentConfig as BaseAgentConfig,
 } from '../../types';
 import { isWindows } from '../../platformDetection';
+import { codexCyberAccessArgs } from '../../codexCyberAccess';
 import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../opencodePermissions';
 import { dirsWithAnyAccess, dirsWithWriteAccess, repeatDirFlag } from '../../additionalDirectories';
 export type { AgentCapabilities } from '../../types';
@@ -151,6 +152,14 @@ export interface AgentConfig extends BaseAgentConfig {
 	readOnlyArgs?: string[]; // Args for read-only/plan mode (e.g., ['--agent', 'plan'])
 	noToolsArgs?: string[]; // Args that disable ALL tool use, forcing a pure text response (e.g., ['--tools', ''] for Claude). Used by tab naming so a task-like first message produces a name instead of triggering a real agentic investigation.
 	modelArgs?: (modelId: string) => string[]; // Function to build model selection args (e.g., ['--model', modelId])
+	/**
+	 * Build the args that request a Cyber access program (Codex Daybreak) for a
+	 * turn. Set only on providers whose CLI takes one; the session's typed
+	 * `cyberAccessProgram` field is applied through it by
+	 * `applyAgentConfigOverrides()`, so every spawn path (desktop, CLI, Cue,
+	 * group chat, consults) emits the same flag.
+	 */
+	cyberAccessProgramArgs?: (program: string) => string[];
 	workingDirArgs?: (dir: string) => string[]; // Function to build working directory args (e.g., ['-C', dir])
 	/**
 	 * Build the CLI args that grant the agent access to directories outside its
@@ -483,6 +492,11 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		workingDirArgs: (dir: string) => ['-C', dir], // Set working directory
 		imageArgs: (imagePath: string) => ['-i', imagePath], // Image attachment: codex exec -i /path/to/image.png
 		modelArgs: (modelId: string) => ['-m', modelId], // Model selection: codex exec -m gpt-5.3-codex
+		// Daybreak: `--cyber-access-program <program>` is accepted by `codex`,
+		// `codex exec` and `codex exec resume`, so it is safe after the resume
+		// selector where config options land. Off (unset) emits nothing. On the
+		// app-server transport, the invocation parser carries it onto turn/start.
+		cyberAccessProgramArgs: (program: string) => codexCyberAccessArgs(program),
 		// Agent-specific configuration options shown in UI
 		configOptions: [
 			textModelOption(

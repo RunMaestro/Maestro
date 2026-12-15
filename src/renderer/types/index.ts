@@ -26,6 +26,7 @@ import type {
 import type { AgentDelegationKind } from '../../shared/agentDelegation';
 import type { MentionRouting } from '../../shared/crossAgentContext';
 import type { CodexTransport } from '../../shared/codexTransport';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import type { LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { HostCopyLeft } from '../../shared/maestro-lib/agents/lift-return-record';
@@ -1888,6 +1889,12 @@ export interface Session {
 	// `shouldAutoSpendCredit` in shared/codexResetCredits for the (deliberately
 	// narrow) conditions under which the automation actually fires.
 	codexAutoResetOnExhaustion?: boolean;
+
+	// Codex only. The Cyber access program (Daybreak) every turn of this agent
+	// requests, sent as `--cyber-access-program`. Unset is Off: the flag is
+	// omitted and the server default applies. Only some models accept a
+	// program, per account; see shared/codexCyberAccess.
+	cyberAccessProgram?: CodexCyberAccessProgram;
 
 	// Last resolved Claude headless-mode state (only meaningful for Claude Code
 	// sessions with `enableMaestroP === true`). The spawner writes this after

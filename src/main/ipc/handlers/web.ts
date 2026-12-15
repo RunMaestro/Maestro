@@ -38,7 +38,11 @@ import {
 	parseCliServerInfo,
 } from '../../../shared/cli-server-discovery';
 import { getCliSecret } from '../../web-server/auth/cli-secret';
-import { createLiveModeController, setLiveModeController } from '../../web-server/live-mode';
+import {
+	createLiveModeController,
+	setLiveModeController,
+	type MachineLocalStore,
+} from '../../web-server/live-mode';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import type { tunnelManager } from '../../tunnel-manager';
 
@@ -51,7 +55,9 @@ export interface WebHandlerDependencies {
 	createWebServer: (options?: WebServerOptions) => WebServer;
 	settingsStore: SettingsStoreInterface;
 	/** Remote Control (the tunnel). Live off stops it first, as the pill always did. */
-	tunnelManager?: Pick<typeof tunnelManager, 'start' | 'stop' | 'getStatus'>;
+	tunnelManager?: Pick<typeof tunnelManager, 'start' | 'stop' | 'getStatus' | 'onEstablished'>;
+	/** Machine-local store (`maestro-bootstrap`) holding Remote Control's restart memory. */
+	machineLocalStore?: MachineLocalStore;
 }
 
 export interface EnsureCliServerDependencies extends WebHandlerDependencies {
@@ -495,7 +501,11 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 			stop: () => deps.tunnelManager?.stop() ?? Promise.resolve(),
 			getStatus: () =>
 				deps.tunnelManager?.getStatus() ?? { isRunning: false, url: null, error: null },
+			onEstablished: (listener) => deps.tunnelManager?.onEstablished(listener) ?? (() => {}),
 		},
+		// userData, never the synced Storage Location: Remote Control's restart
+		// memory must stay on the machine that turned it on.
+		machineLocalStore: deps.machineLocalStore,
 		onStateChanged: (state) => {
 			// Each window draws its own Left Bar with its own LIVE pill.
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -510,7 +520,17 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	ipcMain.handle('live:getState', async () => liveMode.getStatus());
 
 	// The LIVE pill and auto-start. Idempotent: `on` while on keeps the token.
-	ipcMain.handle('live:set', async (_, live: unknown) => liveMode.set(live === true));
+	// Only the renderer's start-at-launch passes `restoreRemoteControl`; the
+	// pill does not. The controller honors it only when auto-start was on when
+	// this process began.
+	ipcMain.handle(
+		'live:set',
+		async (_, live: unknown, options?: { restoreRemoteControl?: boolean }) =>
+			liveMode.set(
+				live === true,
+				options?.restoreRemoteControl === true ? { restoreRemoteControl: 'auto-start' } : undefined
+			)
+	);
 
 	// Start web server (creates if needed, starts if not running). Used by the
 	// port-change restart, which wants a fresh server even while Live is on.
