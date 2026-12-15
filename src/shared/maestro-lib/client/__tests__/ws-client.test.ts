@@ -2187,6 +2187,21 @@ describe('createWsMaestroClient', () => {
 				tabs = await client.tabs.list(A1);
 				expect(tabs.ok && tabs.value[0].state).toBe('busy');
 
+				// `agents.get()` (and the reconcile poll) folds a `get_sessions` projection whose tab
+				// states come from the same stored records, so it reads the running tab idle too.
+				bridge.typed.set('get_sessions', () => ({
+					type: 'sessions_list',
+					sessions: [
+						{ id: A1, state: 'busy', aiTabs: [{ id: A1_TAB, state: 'idle' }] },
+						{ id: 'a2', state: 'idle' },
+						{ id: 'a3', state: 'idle' },
+					],
+				}));
+				const got = await client.agents.get(A1);
+				expect(got.ok && got.value.aiTabs?.[0].state).toBe('busy');
+				tabs = await client.tabs.list(A1);
+				expect(tabs.ok && tabs.value[0].state).toBe('busy');
+
 				bridge.pushBridgeEvent('process:exit', PID, 0, null);
 				await vi.waitFor(() => expect(turnKinds()).toContain('outcome'));
 				tabs = await client.tabs.list(A1);

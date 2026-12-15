@@ -1463,9 +1463,13 @@ class WsMaestroClient implements MaestroClient {
 	 * A desktop host stores each tab idle (it persists no runtime state) and pushes those records
 	 * mid-turn, on a usage or name write; folded as they are, they would draw a working tab idle
 	 * until its turn ended, since `beginTurn()` marks it busy once (#2358). Only adds busy: a tab a
-	 * host reports busy (a headless host's `withLiveTabState()`) stays as reported.
+	 * host reports busy (a headless host's `withLiveTabState()`) stays as reported. The same holds
+	 * for a `get_sessions` projection: its tab states come from the stored records too, so a reply
+	 * folded by `reconcile()` would clear the tab just as a stored record would.
 	 */
-	private withRunningTurns(agent: AgentRecord): AgentRecord {
+	private withRunningTurns<
+		A extends { id: string; aiTabs?: ReadonlyArray<{ id: string; state?: string }> },
+	>(agent: A): A {
 		if (!Array.isArray(agent.aiTabs)) return agent;
 		let changed = false;
 		const aiTabs = agent.aiTabs.map((tab) => {
@@ -1614,7 +1618,9 @@ class WsMaestroClient implements MaestroClient {
 					}
 				} else if (Array.isArray(sessions.value.sessions)) {
 					const result = this.mirror.reconcile(
-						sessions.value.sessions as ProjectedAgent[],
+						(sessions.value.sessions as ProjectedAgent[]).map((agent) =>
+							this.withRunningTurns(agent)
+						),
 						requestedAt
 					);
 					if (result.events.length > 0 || result.needsRead) changed = true;
@@ -1788,7 +1794,10 @@ class WsMaestroClient implements MaestroClient {
 		if (live.ok && Array.isArray(live.value.sessions)) {
 			// The reconcile poll's own fold (section 6.3), so the mirror reads the same either way.
 			this.emitAll(
-				this.mirror.reconcile(live.value.sessions as ProjectedAgent[], requestedAt).events
+				this.mirror.reconcile(
+					(live.value.sessions as ProjectedAgent[]).map((agent) => this.withRunningTurns(agent)),
+					requestedAt
+				).events
 			);
 		}
 		const found = this.mirror.getAgent(agentId) ?? all.find((agent) => agent.id === agentId);
