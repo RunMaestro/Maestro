@@ -779,10 +779,18 @@ describe('host-local consent, interface selection and invitation lifecycle', () 
 		);
 		await expect(invoke('enable', enable)).rejects.toThrow('Disable Cloudflare Tunnel');
 
-		// Closing the Remote Desktop Access window keeps managed Cloudflare Tunnel access active.
+		// Closing the Remote Desktop Access window keeps managed Cloudflare Tunnel access active
+		// without an 8-hour hard cutoff (invitation expiry remains tracked separately).
 		window.close();
 		expect(active.host).toBeDefined();
 		expect(active.host?.isPublishedRequest('maple-leaf.trycloudflare.com', '127.0.0.1')).toBe(true);
+		const realNow = Date.now;
+		Date.now = () => realNow() + 24 * 60 * 60 * 1000;
+		try {
+			expect(active.host).toBeDefined();
+		} finally {
+			Date.now = realNow;
+		}
 
 		// Stopping or rotating the tunnel URL immediately revokes access on the next check.
 		tunnelRunning = false;

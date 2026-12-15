@@ -414,8 +414,9 @@ export class HostPairingWindow {
 						this.knownOrigin = true;
 						this.cloudflareMode = true;
 						this.invitation = invitation;
-						this.expiresAt = Date.now() + GRANT_TTL;
-						this.expiry = setTimeout(() => this.stopTemporary(), GRANT_TTL);
+						// Cloudflare mode stays active while the managed tunnel keeps running on the
+						// same origin (or until disabled); invitation expiry stays tracked separately.
+						this.expiresAt = undefined;
 					} finally {
 						this.busy = false;
 					}

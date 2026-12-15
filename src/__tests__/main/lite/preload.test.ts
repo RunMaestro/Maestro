@@ -767,7 +767,9 @@ describe('Host connection transport controls', () => {
 			'open-cloudflared-install',
 			undefined
 		);
-		await vi.waitFor(() => expect(field('install-cloudflared').disabled).toBe(false));
+		await vi.waitFor(() => expect(field('install-cloudflared').disabled).toBe(false), {
+			interval: 5,
+		});
 
 		// Installed, tunnel off -> Start Cloudflare tunnel button.
 		cfState.cloudflare = {
@@ -777,12 +779,12 @@ describe('Host connection transport controls', () => {
 			message: 'Start the Cloudflare tunnel to connect Maestro Lite over HTTPS from anywhere.',
 		};
 		field('refresh').click();
-		await vi.waitFor(() => expect(field('start-tunnel').hidden).toBe(false));
+		await vi.waitFor(() => expect(field('start-tunnel').hidden).toBe(false), { interval: 5 });
 		expect(field('install-cloudflared').hidden).toBe(true);
 		ipc.invoke.mockClear();
 		field('start-tunnel').click();
 		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'start-tunnel', undefined);
-		await vi.waitFor(() => expect(field('start-tunnel').disabled).toBe(false));
+		await vi.waitFor(() => expect(field('start-tunnel').disabled).toBe(false), { interval: 5 });
 
 		// Tunnel running -> requires consent, then 1-click enable-cloudflare.
 		cfState.cloudflare = {
@@ -794,7 +796,7 @@ describe('Host connection transport controls', () => {
 		};
 		cfState.endpoints = ['https://pine-tree.trycloudflare.com'];
 		field('refresh').click();
-		await vi.waitFor(() => expect(field('enable-direct').hidden).toBe(false));
+		await vi.waitFor(() => expect(field('enable-direct').hidden).toBe(false), { interval: 5 });
 		expect(field('enable-direct').textContent).toBe('Turn on access and show invitation');
 		expect(field('status').textContent).toContain('pine-tree.trycloudflare.com');
 		ipc.invoke.mockClear();
@@ -806,7 +808,7 @@ describe('Host connection transport controls', () => {
 		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'enable-cloudflare', {
 			consent: true,
 		});
-		await vi.waitFor(() => expect(field('enable-direct').disabled).toBe(false));
+		await vi.waitFor(() => expect(field('enable-direct').disabled).toBe(false), { interval: 5 });
 
 		// Enabled with auto-generated invitation -> waiting step shows invitation + QR + Copy + New invitation.
 		cfState.enabled = true;
@@ -821,18 +823,22 @@ describe('Host connection transport controls', () => {
 			expiresAt: Date.now() + 300000,
 		};
 		field('refresh').click();
-		await vi.waitFor(() => expect(field('waiting-step').hidden).toBe(false));
+		await vi.waitFor(() => expect(field('waiting-step').hidden).toBe(false), { interval: 5 });
 		expect(field('waiting-cloudflare-panel').hidden).toBe(false);
 		expect(field('waiting-direct-copy').hidden).toBe(true);
 		expect(field('cf-invitation').value).toBe(cfState.invitation.text);
 		ipc.invoke.mockClear();
 		field('cf-copy-invitation').click();
 		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'copy-invitation', undefined);
-		await vi.waitFor(() => expect(field('cf-copy-invitation').disabled).toBe(false));
+		await vi.waitFor(() => expect(field('cf-copy-invitation').disabled).toBe(false), {
+			interval: 5,
+		});
 		ipc.invoke.mockClear();
 		field('cf-refresh-invitation').click();
 		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'invite', { name: 'Office' });
-		await vi.waitFor(() => expect(field('cf-refresh-invitation').disabled).toBe(false));
+		await vi.waitFor(() => expect(field('cf-refresh-invitation').disabled).toBe(false), {
+			interval: 5,
+		});
 
 		// Manage access shows Access over Cloudflare Tunnel, blocks legacy HTTPS, and turns off Cloudflare access.
 		field('manage-access').click();
@@ -847,6 +853,8 @@ describe('Host connection transport controls', () => {
 		ipc.invoke.mockClear();
 		field('disable-cloudflare').click();
 		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'disable-cloudflare', undefined);
-		await vi.waitFor(() => expect(field('disable-cloudflare').disabled).toBe(false));
+		await vi.waitFor(() => expect(field('disable-cloudflare').disabled).toBe(false), {
+			interval: 5,
+		});
 	});
 });

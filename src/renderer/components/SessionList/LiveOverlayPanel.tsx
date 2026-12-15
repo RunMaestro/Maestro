@@ -564,7 +564,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							</div>
 							<button
 								type="button"
-								aria-label="Remote Desktop Access"
+								aria-label="Pair for Remote Desktop Access"
 								disabled={isOpeningPairing}
 								onClick={() => void handleOpenLitePairing()}
 								className="px-2.5 py-1 rounded text-2xs font-medium border flex items-center gap-1.5 shrink-0 transition-colors hover:bg-white/10 disabled:opacity-50"
