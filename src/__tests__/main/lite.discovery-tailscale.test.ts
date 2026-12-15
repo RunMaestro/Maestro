@@ -374,4 +374,16 @@ describe('bounded same-tailnet peer locations, not service identities', () => {
 		for (const CurrentTailnet of [{}, { MagicDNSSuffix: 'evil.test' }])
 			expect(tailscalePeerDiscovery(metadata(peers, { CurrentTailnet })).candidates).toEqual([]);
 	});
+
+	it('honors TAILSCALE_BIN when set and present on disk before platform candidates', () => {
+		const previous = process.env.TAILSCALE_BIN;
+		process.env.TAILSCALE_BIN = '/custom/bin/tailscale';
+		existsSync.mockImplementation((candidate) => candidate === '/custom/bin/tailscale');
+		try {
+			expect(tailscaleExecutable()).toBe('/custom/bin/tailscale');
+		} finally {
+			if (previous === undefined) delete process.env.TAILSCALE_BIN;
+			else process.env.TAILSCALE_BIN = previous;
+		}
+	});
 });

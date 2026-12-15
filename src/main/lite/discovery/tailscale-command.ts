@@ -4,6 +4,8 @@ import path from 'node:path';
 
 /** Re-resolve after installation: the running app's PATH may predate the installer. */
 export function tailscaleExecutable(): string {
+	const override = process.env.TAILSCALE_BIN?.trim();
+	if (override && existsSync(override)) return override;
 	if (process.platform === 'win32') {
 		const installed = path.join(
 			process.env.ProgramFiles || 'C:\\Program Files',
