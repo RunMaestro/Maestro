@@ -124,7 +124,8 @@ const CREATE_CUE_EVENTS_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_events_created ON cue_events(created_at);
   CREATE INDEX IF NOT EXISTS idx_cue_events_session ON cue_events(session_id);
   CREATE INDEX IF NOT EXISTS idx_cue_events_pipeline ON cue_events(pipeline_id);
-  CREATE INDEX IF NOT EXISTS idx_cue_events_chain_root ON cue_events(chain_root_id)
+  CREATE INDEX IF NOT EXISTS idx_cue_events_chain_root ON cue_events(chain_root_id);
+  CREATE INDEX IF NOT EXISTS idx_cue_events_trigger_stats ON cue_events(session_id, subscription_name, status, created_at)
 `;
 
 const CREATE_CUE_HEARTBEAT_SQL = `
@@ -949,6 +950,12 @@ const CUE_EVENT_DROPPED_FROM_QUEUE_SQL = `(payload IS NOT NULL AND json_valid(pa
  *
  * Returns `[]` when the DB is not initialized, so `cue list` falls back to
  * "never triggered" instead of throwing.
+ *
+ * Both cleanup paths write dropped rows as `status = 'timeout'`, so the
+ * `status != 'timeout'` guard lets SQLite answer every other row from
+ * `idx_cue_events_trigger_stats` and fetch (and JSON-parse) the payload only
+ * for timeout rows. Without it, every `cue list` read the whole table and
+ * parsed every payload: about 600ms of main-process block on a 200k-row DB.
  */
 export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 	if (!db) return [];
@@ -958,7 +965,7 @@ export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
 				COUNT(*) AS trigger_count,
 				MAX(created_at) AS last_triggered
 			FROM cue_events
-			WHERE NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
+			WHERE status != 'timeout' OR NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
 			GROUP BY session_id, subscription_name`
 		)
 		.all() as Array<{

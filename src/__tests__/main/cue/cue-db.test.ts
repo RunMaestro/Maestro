@@ -228,6 +228,14 @@ describe('cue-db lifecycle', () => {
 		).toBe(true);
 		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_created'))).toBe(true);
 		expect(prepareCalls.some((sql) => sql.includes('idx_cue_events_session'))).toBe(true);
+		// `cue list` trigger stats scan this index instead of every payload.
+		expect(
+			prepareCalls.some((sql) =>
+				sql.includes(
+					'idx_cue_events_trigger_stats ON cue_events(session_id, subscription_name, status, created_at)'
+				)
+			)
+		).toBe(true);
 		expect(
 			prepareCalls.some((sql) => sql.includes('CREATE TABLE IF NOT EXISTS cue_github_seen'))
 		).toBe(true);
@@ -635,6 +643,9 @@ describe('cue-db event journal', () => {
 		expect(sql).toContain(
 			"NOT (payload IS NOT NULL AND json_valid(payload) AND json_extract(payload, '$.droppedFromQueue') IS 1)"
 		);
+		// Dropped rows are always `timeout`; the guard keeps every other row on
+		// the covering index so the payload is never read for it.
+		expect(sql).toContain("WHERE status != 'timeout' OR NOT (");
 		expect(stats).toEqual([
 			{
 				sessionId: 'session-1',
