@@ -14,6 +14,7 @@ export { PrivacySection } from './PrivacySection';
 export { RenderingSection } from './RenderingSection';
 export { ShellSettingsSection } from './ShellSettingsSection';
 export { SpellCheckSection } from './SpellCheckSection';
+export { QuitConfirmationSection } from './QuitConfirmationSection';
 export { StorageLocationSection } from './StorageLocationSection';
 export { TabBehaviorSection } from './TabBehaviorSection';
 export { ThinkingModeSection } from './ThinkingModeSection';
