@@ -189,7 +189,11 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 
 				// Only summarization opts in (see `cheapTurn` above). Left undefined
 				// for grooming and transfer, which keep the agent's configured model.
-				const cheapTurn = options?.cheapTurn ? cheapTurnSettings(agentType as ToolType) : undefined;
+				// The tier belongs to the provider that runs the turn: a utility
+				// agent of another provider would get a model name it does not know.
+				const cheapTurn = options?.cheapTurn
+					? cheapTurnSettings(effectiveAgentType as ToolType)
+					: undefined;
 				// The model the agent's chat turns use, by the same rule as its binary
 				// and arguments above, and never over a utility model the user chose.
 				const chatModel = helperTurnChatModel({

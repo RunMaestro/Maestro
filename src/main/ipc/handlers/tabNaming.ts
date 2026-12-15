@@ -311,11 +311,10 @@ export async function generateTabName(
 		// the provider's own default (for Codex, the model in config.toml),
 		// which the account may refuse, and every tab name failed. An unmapped
 		// effort still falls through to the agent's configured value.
-		// File turns must use the selected utility provider's ladder, never a
-		// model or effort inherited from a different triggering provider.
-		const cheapSettings = cheapTurnSettings(
-			(agent.promptFile ? effectiveAgentType : config.agentType) as ToolType
-		);
+		// The ladder is the provider's that runs the turn (a utility agent's when
+		// one is set), never a model or effort from the provider of the agent
+		// being named.
+		const cheapSettings = cheapTurnSettings(effectiveAgentType as ToolType);
 		// The cheap effort is a value MAESTRO picked off a static ladder, and
 		// a provider can retire a rung without notice. When it has refused
 		// this one, the retry below runs again with the effort left to the

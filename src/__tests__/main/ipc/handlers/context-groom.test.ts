@@ -165,4 +165,30 @@ describe('context:groomContext', () => {
 			expect(modelOf()).toBeUndefined();
 		});
 	});
+
+	describe('the cheap tier of a summary', () => {
+		const optionsOf = () => groomContext.mock.calls[0][0];
+
+		it('comes from the utility agent that runs it, not the calling agent', async () => {
+			await register({ utilityAgentId: 'opencode' })({}, '/project', 'claude-code', 'summarize', {
+				cheapTurn: true,
+			});
+			expect(optionsOf()).toMatchObject({ agentType: 'opencode' });
+			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
+			expect(optionsOf().sessionCustomModel).toBeUndefined();
+			expect(optionsOf().sessionCustomEffort).toBeUndefined();
+		});
+
+		it('gives a Claude Code utility agent its own cheap model when the agent runs Codex', async () => {
+			await register({ utilityAgentId: 'claude-code' })({}, '/project', 'codex', 'summarize', {
+				cheapTurn: true,
+				customModel: 'gpt-6-luna',
+			});
+			expect(optionsOf()).toMatchObject({
+				agentType: 'claude-code',
+				sessionCustomModel: 'haiku',
+				sessionCustomEffort: 'low',
+			});
+		});
+	});
 });

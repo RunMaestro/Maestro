@@ -1300,13 +1300,16 @@ describe('Tab Naming IPC Handlers', () => {
 				);
 			}
 
-			it('a Grok utility agent refusing the requested provider cheap effort keeps the failure with one spawn', async () => {
+			it("a Grok utility agent's effort refusal keeps the failure with one spawn", async () => {
 				useGrokUtility();
 				const turn = await h.startTurn(SLACK_REQ);
 
-				expect((applyAgentConfigOverrides as Mock).mock.calls[0][2]).toMatchObject({
-					sessionCustomEffort: 'low',
-				});
+				// Grok's own ladder, not the requesting provider's `low`. With no
+				// advertised menu it sends no cheap effort, so the refused value is
+				// the agent's own and the failure stands.
+				expect(
+					(applyAgentConfigOverrides as Mock).mock.calls[0][2].sessionCustomEffort
+				).toBeUndefined();
 				expect((h.mockProcessManager.spawn.mock.calls[0][0] as ProcessConfig).toolType).toBe(
 					'grok'
 				);
@@ -1585,6 +1588,42 @@ describe('Tab Naming IPC Handlers', () => {
 				await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })
 			).toBeUndefined();
 			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
+		});
+	});
+
+	describe('cheap tier with a utility agent of another provider', () => {
+		async function nameWith(request: Partial<TabNamingRequest>) {
+			const turn = await h.startTurn(request);
+			const { sessionCustomModel, sessionCustomEffort } = (applyAgentConfigOverrides as Mock).mock
+				.calls[0][2];
+			turn.finish('Login Form', 0);
+			await turn.resultPromise;
+			return { model: sessionCustomModel, effort: sessionCustomEffort };
+		}
+
+		it('takes it from the utility agent that runs the turn', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({
+				...BASE_CLAUDE_AGENT,
+				id: 'opencode',
+				name: 'OpenCode',
+				command: 'opencode',
+			});
+			h.setSettings({ utilityAgentId: 'opencode' });
+
+			// Claude's `haiku` and `low` mean nothing to OpenCode, which has no cheap tier.
+			expect(await nameWith({ agentType: 'claude-code' })).toEqual({
+				model: undefined,
+				effort: undefined,
+			});
+		});
+
+		it('gives a Claude Code utility agent its own cheap model when the chat runs on Codex', async () => {
+			h.setSettings({ utilityAgentId: 'claude-code' });
+
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toEqual({
+				model: 'haiku',
+				effort: 'low',
+			});
 		});
 	});
 
