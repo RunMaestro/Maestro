@@ -371,6 +371,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			if (!listResult.success) return;
 
 			const files = listResult.files || [];
+			const previouslyListed = new Set(useBatchStore.getState().documentList);
 			setAutoRunDocumentList(files);
 			setAutoRunDocumentTree(listResult.tree || []);
 
@@ -390,8 +391,16 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			const currentSelected = useSessionStore
 				.getState()
 				.sessions.find((s) => s.id === sessionId)?.autoRunSelectedFile;
-			const toRead = touched.filter((name) => present.has(name) || name === currentSelected);
-			if (toRead.length > 0) await refreshChangedDocuments(toRead);
+			const toRead = new Set(
+				touched.filter((name) => present.has(name) || name === currentSelected)
+			);
+			// A document can enter the list under a path no event named: the
+			// scanner lists one path per real directory, so removing one of two
+			// symlinks to a folder surfaces its documents under the other.
+			for (const name of files) {
+				if (!previouslyListed.has(name)) toRead.add(name);
+			}
+			if (toRead.size > 0) await refreshChangedDocuments([...toRead]);
 		};
 
 		(async () => {

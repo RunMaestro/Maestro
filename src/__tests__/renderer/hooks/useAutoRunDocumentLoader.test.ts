@@ -1416,6 +1416,42 @@ describe('useAutoRunDocumentLoader', () => {
 			expect(counts.get('doc-a')).toEqual({ completed: 0, total: 1 });
 		});
 
+		it('reads a document that enters the list under a path no event named', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			// Two symlinks to one folder: the scanner lists only the first path.
+			mockListDocs.mockResolvedValue({ success: true, files: ['a/doc'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Pending' });
+
+			const session = createMockSession({ id: 'session-1', autoRunFolderPath: '/docs' });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+				expect(useBatchStore.getState().documentTaskCounts.size).toBe(1);
+			});
+
+			mockReadDoc.mockClear();
+			// Removing `a` reports only its unlink; the document now lists under `b`.
+			mockListDocs.mockResolvedValue({ success: true, files: ['b/doc'], tree: [] });
+
+			await act(async () => {
+				await fileChangedCallback!({ folderPath: '/docs', filename: 'a/doc', eventType: 'rename' });
+			});
+
+			expect(mockReadDoc).toHaveBeenCalledTimes(1);
+			expect(mockReadDoc).toHaveBeenCalledWith('/docs', 'b/doc.md', undefined);
+			const counts = useBatchStore.getState().documentTaskCounts;
+			expect(counts.has('a/doc')).toBe(false);
+			expect(counts.get('b/doc')).toEqual({ completed: 0, total: 1 });
+		});
+
 		it('empties the open document when it is removed from the folder', async () => {
 			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
 			mockOnFileChanged.mockImplementation((cb) => {
