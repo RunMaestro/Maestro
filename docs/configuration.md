@@ -355,12 +355,18 @@ The quit dialog has a **Resume Auto Runs on next launch** checkbox, on by defaul
 Turn on Settings → General → **Install updates automatically** (shown while update checks are on) and Maestro downloads a new version and restarts into it on its own, at a moment when no work is lost. It is off by default.
 
 - Nothing running: Maestro restarts into the update once it has downloaded.
-- An agent mid-reply, queued messages, or a Cue run in flight: Maestro waits until they finish. A reply cut off mid-turn could not be continued safely.
+- An agent mid-reply, queued messages, a busy group chat, or a Cue run in flight: Maestro waits until they finish. A reply cut off mid-turn could not be continued safely.
 - An Auto Run projected to finish within **Wait for Auto Runs that finish within (hours)** (default 6): Maestro waits for it to finish. The projection is the run's remaining tasks times its own average time per task so far, with each remaining loop pass added.
 - An Auto Run projected to take longer, or one with no projected finish (a goal-driven run, an endless loop, a run paused on an error): Maestro saves it, restarts, and continues it as described in [Updating During an Auto Run](#updating-during-an-auto-run), with its clock and Usage Dashboard row intact.
 - An Auto Run this window cannot save (one started from another Maestro window or a browser) holds the update until it finishes.
 
 Set the wait to `0` to never wait for an Auto Run that can resume. Automatic updates never install a rollback you downloaded, but they do bring you forward again from an earlier release, so turn them off to stay on one. From the CLI: `maestro-cli settings set autoInstallUpdates true` and `maestro-cli settings set autoInstallUpdatesMaxWaitHours 6`.
+
+### Restarting Into a Local Build When Idle
+
+If you build and package Maestro yourself and install the new build over the running one, open the Command Palette or the hamburger menu and choose **Restart Maestro When Idle**. Maestro waits using the same rules as [Installing Updates Automatically](#installing-updates-automatically): interactive turns, queued messages, busy group chats, and active Cue runs hold the restart; Auto Runs projected to finish within your wait limit finish first; longer or unbounded resumable Auto Runs are saved and resumed after the relaunch.
+
+While armed, a pill above the composer shows **Restarting Maestro When Idle** with a **Cancel** button, and the menu and palette switch to **Cancel Pending Restart**. This action is available only in the lifecycle-owner desktop window and refuses in unpackaged dev builds. On Linux AppImages, Maestro relaunches `$APPIMAGE` rather than the mounted squashfs path.
 
 ### Rolling Back to an Earlier Version
 

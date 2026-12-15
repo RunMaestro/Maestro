@@ -875,6 +875,13 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   `collectActiveOperations`, including busy group chats, and calls
   `confirmQuit` once everything goes idle); a CLI agent never quits the host
   desktop app.
+- **Restart Maestro When Idle** (Command Palette and hamburger menu, sharing
+  the `QuitWhenIdleIndicator` pill with its Cancel button above the composers).
+  Reuses `evaluateAutoUpdateRestart` (`useRestartWhenIdle` saves long
+  resumable Auto Runs and asks main to spawn a detached replacement into the
+  build on disk once allowed). A CLI agent never quits or restarts the host
+  desktop app, and an agent calling it is itself active work that would hold
+  the restart.
 - **Turn browser Design Mode on or off** (address-bar pointer button,
   Cmd+Shift+C, palette "Design Mode: Pick an Element"). The mode only arms
   a hover overlay for a person's pointer; there is nothing for a script to
