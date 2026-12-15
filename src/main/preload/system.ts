@@ -194,6 +194,13 @@ export function createAppApi() {
 		confirmQuit: () => {
 			ipcRenderer.send('app:quitConfirmed');
 		},
+		/**
+		 * Request a clean relaunch into the build currently on disk. Returns
+		 * `{ success: false, error }` in unpackaged dev builds or if shutdown is
+		 * already underway.
+		 */
+		relaunch: (): Promise<{ success: boolean; error?: string }> =>
+			ipcRenderer.invoke('app:relaunch'),
 		cancelQuit: () => {
 			ipcRenderer.send('app:quitCancelled');
 		},

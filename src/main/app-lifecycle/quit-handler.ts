@@ -3,6 +3,7 @@
  * Manages quit confirmation flow and cleanup on application exit.
  */
 
+import { spawn } from 'child_process';
 import { app, ipcMain, BrowserWindow } from 'electron';
 import type Store from 'electron-store';
 import { logger } from '../utils/logger';
@@ -111,6 +112,66 @@ function hardExit(): void {
 	}
 }
 
+/** Result returned by `app:relaunch` IPC handler. */
+export interface RelaunchResult {
+	success: boolean;
+	error?: string;
+}
+
+/** One-shot flags stripped when relaunching the app. */
+const ONE_SHOT_LAUNCH_FLAGS = new Set([
+	'--updated',
+	'--squirrel-install',
+	'--squirrel-updated',
+	'--squirrel-uninstall',
+	'--squirrel-obsolete',
+	'--squirrel-firstrun',
+]);
+
+/**
+ * Resolve the executable and arguments used to launch a fresh instance of
+ * Maestro after cleanup and before `hardExit()`.
+ *
+ * - Linux AppImage: `process.env.APPIMAGE` (because `process.execPath` points
+ *   into the ephemeral `/tmp/.mount_...` squashfs mount).
+ * - macOS `.app` bundle: `open -n <bundle.app>` so LaunchServices activates the
+ *   new instance properly, refreshes Dock/window association, and handles a
+ *   bundle replaced in place. Falls back to `process.execPath` if not inside a
+ *   standard `.app/Contents/MacOS/` layout.
+ * - Linux deb/rpm & Windows: `process.execPath`.
+ */
+export function resolveRelaunchCommand(
+	options: {
+		platform?: NodeJS.Platform;
+		execPath?: string;
+		argv?: string[];
+		appImage?: string;
+	} = {}
+): { command: string; args: string[] } {
+	const platform = options.platform ?? process.platform;
+	const execPath = options.execPath ?? process.execPath;
+	const rawArgs = options.argv ?? process.argv.slice(1);
+	const appImage = options.appImage ?? process.env.APPIMAGE;
+	const args = rawArgs.filter((arg) => !ONE_SHOT_LAUNCH_FLAGS.has(arg));
+
+	if (platform === 'linux' && appImage) {
+		return { command: appImage, args };
+	}
+
+	if (platform === 'darwin') {
+		const match = execPath.match(/^(.+\.app)\/Contents\/MacOS\/[^/]+$/);
+		if (match) {
+			const bundlePath = match[1];
+			return {
+				command: '/usr/bin/open',
+				args: args.length > 0 ? ['-n', bundlePath, '--args', ...args] : ['-n', bundlePath],
+			};
+		}
+	}
+
+	return { command: execPath, args };
+}
+
 /** Dependencies for quit handler */
 export interface QuitHandlerDependencies {
 	/** Function to get the main window */
@@ -163,6 +224,10 @@ export interface QuitHandlerDependencies {
 	 * waiting: those changes stay only in the copies on this machine.
 	 */
 	listPendingRemoteWrites?: () => string[];
+	/**
+	 * Optional override for spawning the relaunched process (used by tests).
+	 */
+	spawnRelaunch?: () => void;
 }
 
 /** Quit handler state */
@@ -194,6 +259,12 @@ interface QuitHandlerState {
 	 * a re-entrant before-quit is held too, then the quit goes on.
 	 */
 	awaitingRemoteWrites: boolean;
+	/**
+	 * Whether this quit was requested as a restart into the build on disk.
+	 * Launches a detached replacement after cleanup and lock release, just
+	 * before `hardExit()`.
+	 */
+	relaunchOnExit: boolean;
 }
 
 /** Quit handler instance */
@@ -238,6 +309,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		getWindowRegistry,
 		flushPendingRemoteWrites,
 		listPendingRemoteWrites,
+		spawnRelaunch,
 	} = deps;
 
 	/**
@@ -313,6 +385,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		cleanupStarted: false,
 		controlledExit: false,
 		awaitingRemoteWrites: false,
+		relaunchOnExit: false,
 	};
 
 	return {
@@ -325,6 +398,33 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				state.isSavingForQuit = false;
 				state.quitConfirmed = true;
 				app.quit();
+			});
+
+			// Relaunch into the build currently on disk (local/manual builds).
+			// Refuses in dev builds where spawning a detached replacement would
+			// not come back cleanly under the dev watcher.
+			ipcMain.handle('app:relaunch', (): RelaunchResult => {
+				if (!app.isPackaged) {
+					logger.info('Refusing app:relaunch in unpackaged dev build', 'Window');
+					return {
+						success: false,
+						error: 'Restarting Maestro into a new build is only available in packaged builds.',
+					};
+				}
+				if (state.quitConfirmed || state.cleanupStarted) {
+					return {
+						success: false,
+						error: 'Maestro is already shutting down.',
+					};
+				}
+				logger.info('Relaunch confirmed by renderer', 'Window');
+				clearConfirmationTimeout();
+				state.isRequestingConfirmation = false;
+				state.isSavingForQuit = false;
+				state.relaunchOnExit = true;
+				state.quitConfirmed = true;
+				app.quit();
+				return { success: true };
 			});
 
 			// Handle quit cancellation (user declined)
@@ -472,10 +572,30 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				event.preventDefault();
 				const graceMs = state.installingUpdate ? UPDATE_EXIT_GRACE_MS : FORCE_EXIT_GRACE_MS;
 				const exit = () => {
+					if (state.relaunchOnExit) {
+						try {
+							app.releaseSingleInstanceLock();
+							if (spawnRelaunch) {
+								spawnRelaunch();
+							} else {
+								const { command, args } = resolveRelaunchCommand();
+								logger.info(`Spawning relaunched instance: ${command}`, 'Shutdown', { args });
+								const child = spawn(command, args, {
+									detached: true,
+									stdio: 'ignore',
+								});
+								child.unref();
+							}
+						} catch (err) {
+							logger.error(`Failed to spawn relaunched instance: ${err}`, 'Shutdown');
+						}
+					}
 					logger.info(
 						forceExitOnInstall
 							? 'Hard-exiting after update-install grace window (installer handoff armed; dodging teardown deadlock)'
-							: 'Hard-exiting after cleanup grace window',
+							: state.relaunchOnExit
+								? 'Hard-exiting after relaunch spawn and cleanup grace window'
+								: 'Hard-exiting after cleanup grace window',
 						'Shutdown'
 					);
 					hardExit();

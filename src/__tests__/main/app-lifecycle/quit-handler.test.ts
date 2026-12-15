@@ -14,10 +14,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // Track event handlers
 let beforeQuitHandler: ((event: { preventDefault: () => void }) => void) | null = null;
 const ipcHandlers = new Map<string, (...args: unknown[]) => void>();
+const ipcInvokeHandlers = new Map<string, (...args: unknown[]) => unknown>();
 
 // Mock app
 const mockQuit = vi.fn();
 const mockExit = vi.fn();
+const mockReleaseSingleInstanceLock = vi.fn();
+let mockIsPackaged = true;
 const mockAppOn = vi.fn((event: string, handler: (e: { preventDefault: () => void }) => void) => {
 	if (event === 'before-quit') {
 		beforeQuitHandler = handler;
@@ -28,15 +31,23 @@ const mockAppOn = vi.fn((event: string, handler: (e: { preventDefault: () => voi
 const mockIpcMainOn = vi.fn((channel: string, handler: (...args: unknown[]) => void) => {
 	ipcHandlers.set(channel, handler);
 });
+const mockIpcMainHandle = vi.fn((channel: string, handler: (...args: unknown[]) => unknown) => {
+	ipcInvokeHandlers.set(channel, handler);
+});
 
 vi.mock('electron', () => ({
 	app: {
+		get isPackaged() {
+			return mockIsPackaged;
+		},
 		on: (...args: unknown[]) => mockAppOn(...args),
 		quit: () => mockQuit(),
 		exit: (...args: unknown[]) => mockExit(...args),
+		releaseSingleInstanceLock: () => mockReleaseSingleInstanceLock(),
 	},
 	ipcMain: {
 		on: (...args: unknown[]) => mockIpcMainOn(...args),
+		handle: (...args: unknown[]) => mockIpcMainHandle(...args),
 	},
 	BrowserWindow: vi.fn(),
 }));
@@ -1147,6 +1158,115 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(quitHandler.isQuitConfirmed()).toBe(false);
 			quitHandler.confirmQuit();
 			expect(quitHandler.isQuitConfirmed()).toBe(true);
+		});
+	});
+
+	describe('resolveRelaunchCommand', () => {
+		it('uses APPIMAGE on Linux when running as an AppImage', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/tmp/.mount_Maestro123/maestro',
+					appImage: '/home/user/Applications/Maestro.AppImage',
+					argv: ['--foo', '--updated'],
+				})
+			).toEqual({
+				command: '/home/user/Applications/Maestro.AppImage',
+				args: ['--foo'],
+			});
+		});
+
+		it('uses execPath on Linux when not running as an AppImage', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'linux',
+					execPath: '/usr/bin/maestro',
+					appImage: '',
+					argv: ['--flag'],
+				})
+			).toEqual({
+				command: '/usr/bin/maestro',
+				args: ['--flag'],
+			});
+		});
+
+		it('uses open -n on the .app bundle on macOS', async () => {
+			const { resolveRelaunchCommand } = await import('../../../main/app-lifecycle/quit-handler');
+			expect(
+				resolveRelaunchCommand({
+					platform: 'darwin',
+					execPath: '/Applications/Maestro.app/Contents/MacOS/Maestro',
+					argv: [],
+				})
+			).toEqual({
+				command: '/usr/bin/open',
+				args: ['-n', '/Applications/Maestro.app'],
+			});
+			expect(
+				resolveRelaunchCommand({
+					platform: 'darwin',
+					execPath: '/Applications/Maestro.app/Contents/MacOS/Maestro',
+					argv: ['--updated', '--debug'],
+				})
+			).toEqual({
+				command: '/usr/bin/open',
+				args: ['-n', '/Applications/Maestro.app', '--args', '--debug'],
+			});
+		});
+	});
+
+	describe('app:relaunch', () => {
+		beforeEach(() => {
+			mockIsPackaged = true;
+			mockReleaseSingleInstanceLock.mockReset();
+			ipcInvokeHandlers.clear();
+		});
+
+		it('refuses to relaunch in an unpackaged dev build', async () => {
+			mockIsPackaged = false;
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({
+				success: false,
+				error: 'Restarting Maestro into a new build is only available in packaged builds.',
+			});
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+		});
+
+		it('releases the single-instance lock, spawns the replacement, then hard-exits', async () => {
+			vi.useFakeTimers();
+			const order: string[] = [];
+			mockReleaseSingleInstanceLock.mockImplementation(() => order.push('release-lock'));
+			const spawnRelaunch = vi.fn(() => order.push('spawn'));
+			vi.mocked(process.kill).mockImplementation(() => {
+				order.push('hard-exit');
+				return true;
+			});
+
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				spawnRelaunch,
+			});
+			quitHandler.setup();
+
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toEqual({ success: true });
+			expect(mockQuit).toHaveBeenCalledTimes(1);
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(spawnRelaunch).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(750);
+			expect(order).toEqual(['release-lock', 'spawn', 'hard-exit']);
+
+			vi.useRealTimers();
 		});
 	});
 });
