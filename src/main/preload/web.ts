@@ -133,7 +133,8 @@ export function createLiveApi() {
 		broadcastActiveSession: (sessionId: string) =>
 			ipcRenderer.invoke('live:broadcastActiveSession', sessionId),
 		disableAll: () => ipcRenderer.invoke('live:disableAll'),
-		startServer: () => ipcRenderer.invoke('live:startServer'),
+		startServer: (options?: { restoreRemoteControl?: boolean }) =>
+			ipcRenderer.invoke('live:startServer', options),
 		stopServer: () => ipcRenderer.invoke('live:stopServer'),
 		persistCurrentToken: () => ipcRenderer.invoke('live:persistCurrentToken'),
 

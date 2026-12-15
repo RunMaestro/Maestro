@@ -106,6 +106,8 @@ describe('useLiveMode', () => {
 		// Once for the mount-time state sync, once for the auto-start check.
 		expect(mockLive.getDashboardUrl).toHaveBeenCalledTimes(2);
 		expect(mockLive.startServer).toHaveBeenCalledOnce();
+		// Start-at-launch is a launch path: it may bring Remote Control back.
+		expect(mockLive.startServer).toHaveBeenCalledWith({ restoreRemoteControl: true });
 		expect(result.current.webInterfaceUrl).toBe('http://localhost:3000');
 	});
 
@@ -158,6 +160,8 @@ describe('useLiveMode', () => {
 		});
 
 		expect(mockLive.startServer).toHaveBeenCalledOnce();
+		// The LIVE toggle never asks for Remote Control: no public tunnel as a side effect.
+		expect(mockLive.startServer).toHaveBeenCalledWith();
 		expect(result.current.isLiveMode).toBe(true);
 		expect(result.current.webInterfaceUrl).toBe('http://localhost:3000');
 	});

@@ -222,8 +222,10 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 	// tunnel.start() promise, and restartTunnel's own stop pushes "not running".
 	const tunnelStatusRef = useRef(tunnelStatus);
 	tunnelStatusRef.current = tunnelStatus;
+	const tunnelPushSeqRef = useRef(0);
 	useEffect(() => {
 		const unsubscribe = window.maestro?.live?.onStateChanged?.(({ live, tunnel }) => {
+			tunnelPushSeqRef.current += 1;
 			// Live going off is handled by the isLiveMode reset above.
 			if (!live) return;
 			if (tunnel.isRunning && tunnel.url) {
@@ -240,6 +242,40 @@ export function useLiveOverlay(isLiveMode: boolean): UseLiveOverlayReturn {
 		});
 		return () => unsubscribe?.();
 	}, []);
+
+	// A tunnel restored at launch can be up before this window mounts, so its push
+	// is already gone. Read it once while Live is on. A push that lands during the
+	// read is newer than the snapshot, so it wins.
+	useEffect(() => {
+		if (!isLiveMode) return;
+		let cancelled = false;
+		const seqAtRead = tunnelPushSeqRef.current;
+		window.maestro?.tunnel
+			?.getStatus?.()
+			.then((status) => {
+				if (cancelled || tunnelPushSeqRef.current !== seqAtRead) return;
+				if (tunnelStatusRef.current === 'starting') return;
+				if (!status.isRunning || !status.url) {
+					// A failed restore reports its error here; show it, so the polling
+					// above (which runs while the state is 'error') can see a later reconnect.
+					if (status.error) {
+						setTunnelStatus('error');
+						setTunnelError(status.error);
+						setTunnelUrl(null);
+					}
+					return;
+				}
+				setTunnelStatus('connected');
+				setTunnelUrl(status.url);
+				setTunnelError(null);
+			})
+			.catch((error: unknown) => {
+				logger.error('[useLiveOverlay] Failed to read tunnel status:', undefined, error);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [isLiveMode]);
 
 	// Restart the tunnel by tearing down any existing (or half-dead) cloudflared
 	// process and starting fresh. Used both when the underlying web server changes

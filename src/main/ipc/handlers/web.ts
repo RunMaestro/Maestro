@@ -313,8 +313,14 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	});
 
 	// Start web server (creates if needed, starts if not running). Shared with
-	// `maestro-cli live on` through the Live Mode service.
-	ipcMain.handle('live:startServer', async () => startLiveServer(deps));
+	// `maestro-cli live on` through the Live Mode service. Only the renderer's
+	// start-at-launch passes `restoreRemoteControl`; the LIVE toggle does not.
+	// The service honors it only when auto-start was on when this process began.
+	ipcMain.handle('live:startServer', async (_, options?: { restoreRemoteControl?: boolean }) =>
+		startLiveServer(deps, undefined, {
+			restoreRemoteControl: options?.restoreRemoteControl === true ? 'auto-start' : undefined,
+		})
+	);
 
 	// Stop web server and clean up
 	ipcMain.handle('live:stopServer', async () => stopLiveServer(deps));

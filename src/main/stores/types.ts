@@ -39,6 +39,10 @@ export interface StoredSession {
 export interface BootstrapSettings {
 	customSyncPath?: string;
 	iCloudSyncEnabled?: boolean; // Legacy - kept for backwards compatibility during migration
+	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran on THIS
+	// machine. Kept here, never in the synced settings: a shared Storage Location
+	// must not open a public tunnel on a machine where no one turned it on.
+	remoteControlWasOn?: boolean;
 }
 
 // ============================================================================

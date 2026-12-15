@@ -33,6 +33,7 @@ describe('useLiveOverlay', () => {
 
 		beforeEach(() => {
 			emit = null;
+			getStatus.mockReset();
 			getStatus.mockResolvedValue({
 				isRunning: true,
 				url: 'https://abc.trycloudflare.com/tok',
@@ -68,6 +69,37 @@ describe('useLiveOverlay', () => {
 
 			expect(result.current.tunnelStatus).toBe('connected');
 			expect(result.current.tunnelUrl).toBe('https://abc.trycloudflare.com/tok');
+		});
+
+		it('reads a tunnel restored before this window mounted', async () => {
+			const { result } = renderHook(() => useLiveOverlay(true));
+			await act(async () => {});
+			expect(getStatus).toHaveBeenCalled();
+			expect(result.current.tunnelStatus).toBe('connected');
+			expect(result.current.tunnelUrl).toBe('https://abc.trycloudflare.com/tok');
+		});
+
+		it('lets a push that lands during the startup read win over the older snapshot', async () => {
+			let resolveRead!: (status: any) => void;
+			getStatus.mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveRead = resolve;
+				})
+			);
+			const { result } = renderHook(() => useLiveOverlay(true));
+			// The tunnel stopped after the read began; the snapshot still says running.
+			act(() => {
+				emit?.({
+					live: true,
+					url: 'http://192.168.1.5:8080/tok',
+					tunnel: { isRunning: false, url: null, error: null },
+				});
+			});
+			await act(async () => {
+				resolveRead({ isRunning: true, url: 'https://old.trycloudflare.com/tok', error: null });
+			});
+			expect(result.current.tunnelStatus).toBe('off');
+			expect(result.current.tunnelUrl).toBeNull();
 		});
 
 		it('shows a tunnel stopped elsewhere as off', () => {

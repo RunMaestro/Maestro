@@ -3274,11 +3274,14 @@ describe('SessionList', () => {
 				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
 				start: mockStart,
 				stop: vi.fn(),
-				getStatus: vi.fn().mockResolvedValue({
-					isRunning: true,
-					url: 'https://tunnel.example.com',
-					error: null,
-				}),
+				getStatus: vi
+					.fn()
+					.mockResolvedValueOnce({ isRunning: false, url: null, error: null })
+					.mockResolvedValue({
+						isRunning: true,
+						url: 'https://tunnel.example.com',
+						error: null,
+					}),
 			};
 
 			useUIStore.setState({ leftSidebarOpen: true });
@@ -3314,11 +3317,14 @@ describe('SessionList', () => {
 				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
 				start: mockStart,
 				stop: mockStop,
-				getStatus: vi.fn().mockResolvedValue({
-					isRunning: true,
-					url: 'https://tunnel.example.com',
-					error: null,
-				}),
+				getStatus: vi
+					.fn()
+					.mockResolvedValueOnce({ isRunning: false, url: null, error: null })
+					.mockResolvedValue({
+						isRunning: true,
+						url: 'https://tunnel.example.com',
+						error: null,
+					}),
 			};
 
 			useUIStore.setState({ leftSidebarOpen: true });
@@ -3418,11 +3424,14 @@ describe('SessionList', () => {
 				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
 				start: mockStart,
 				stop: vi.fn(),
-				getStatus: vi.fn().mockResolvedValue({
-					isRunning: true,
-					url: 'https://tunnel.example.com',
-					error: null,
-				}),
+				getStatus: vi
+					.fn()
+					.mockResolvedValueOnce({ isRunning: false, url: null, error: null })
+					.mockResolvedValue({
+						isRunning: true,
+						url: 'https://tunnel.example.com',
+						error: null,
+					}),
 			};
 
 			useUIStore.setState({ leftSidebarOpen: true });
@@ -3452,11 +3461,14 @@ describe('SessionList', () => {
 				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
 				start: mockStart,
 				stop: vi.fn(),
-				getStatus: vi.fn().mockResolvedValue({
-					isRunning: true,
-					url: 'https://tunnel.example.com',
-					error: null,
-				}),
+				getStatus: vi
+					.fn()
+					.mockResolvedValueOnce({ isRunning: false, url: null, error: null })
+					.mockResolvedValue({
+						isRunning: true,
+						url: 'https://tunnel.example.com',
+						error: null,
+					}),
 			};
 
 			useUIStore.setState({ leftSidebarOpen: true });
@@ -3494,11 +3506,14 @@ describe('SessionList', () => {
 				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
 				start: mockStart,
 				stop: vi.fn(),
-				getStatus: vi.fn().mockResolvedValue({
-					isRunning: true,
-					url: 'https://tunnel.example.com',
-					error: null,
-				}),
+				getStatus: vi
+					.fn()
+					.mockResolvedValueOnce({ isRunning: false, url: null, error: null })
+					.mockResolvedValue({
+						isRunning: true,
+						url: 'https://tunnel.example.com',
+						error: null,
+					}),
 			};
 
 			useUIStore.setState({ leftSidebarOpen: true });
@@ -3533,11 +3548,14 @@ describe('SessionList', () => {
 				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
 				start: mockStart,
 				stop: vi.fn(),
-				getStatus: vi.fn().mockResolvedValue({
-					isRunning: true,
-					url: 'https://tunnel.example.com',
-					error: null,
-				}),
+				getStatus: vi
+					.fn()
+					.mockResolvedValueOnce({ isRunning: false, url: null, error: null })
+					.mockResolvedValue({
+						isRunning: true,
+						url: 'https://tunnel.example.com',
+						error: null,
+					}),
 			};
 
 			useUIStore.setState({ leftSidebarOpen: true });
@@ -4213,11 +4231,14 @@ describe('SessionList', () => {
 				isCloudflaredInstalled: vi.fn().mockResolvedValue(true),
 				start: mockStart,
 				stop: vi.fn(),
-				getStatus: vi.fn().mockResolvedValue({
-					isRunning: true,
-					url: 'https://tunnel.example.com',
-					error: null,
-				}),
+				getStatus: vi
+					.fn()
+					.mockResolvedValueOnce({ isRunning: false, url: null, error: null })
+					.mockResolvedValue({
+						isRunning: true,
+						url: 'https://tunnel.example.com',
+						error: null,
+					}),
 			};
 
 			useUIStore.setState({ leftSidebarOpen: true });
