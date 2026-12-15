@@ -15,7 +15,12 @@
  */
 
 import { LOG_SOURCES } from './logSources';
-import { AGENT_SETTINGS_TAB_IDS, AGENT_SETTINGS_TAB_LABELS } from './agentSettingsTabs';
+import {
+	AGENT_SETTINGS_TAB_IDS,
+	AGENT_SETTINGS_TAB_LABELS,
+	GROUP_SETTINGS_TAB_IDS,
+	GROUP_SETTINGS_TAB_LABELS,
+} from './agentSettingsTabs';
 import { resolveEncoreFeatures } from './encoreFeatureDefaults';
 import {
 	MODELS_SETTINGS_SUB_TAB_PATHS,
@@ -126,6 +131,12 @@ export const MODELS_SETTINGS_SUB_TABS: UiSurfaceTab[] = MODELS_SETTINGS_SUB_TAB_
 export const AGENT_SETTINGS_SURFACE_TABS: UiSurfaceTab[] = AGENT_SETTINGS_TAB_IDS.map((id) => ({
 	id,
 	label: AGENT_SETTINGS_TAB_LABELS[id],
+}));
+
+/** The tabs of Group Settings: the agent form's, plus Lifecycle. */
+export const GROUP_SETTINGS_SURFACE_TABS: UiSurfaceTab[] = GROUP_SETTINGS_TAB_IDS.map((id) => ({
+	id,
+	label: GROUP_SETTINGS_TAB_LABELS[id],
 }));
 
 export const CUE_MODAL_TABS: UiSurfaceTab[] = [
@@ -293,6 +304,7 @@ export const UI_SURFACES: UiSurface[] = [
 		modal: 'groupSettings',
 		description:
 			"One group's defaults for new agents, its pill label, Publish to existing agents, and its Lifecycle prompts (Onboarding and Offboarding). Needs --group. Read and write the same settings with group-settings and update-group-settings; run a Lifecycle prompt with run-group-lifecycle.",
+		tabs: GROUP_SETTINGS_SURFACE_TABS,
 		commandPalette: 'Group Settings',
 		groupClick: 'right-click the group in the Left Bar > Group Settings',
 		groupRequired: true,

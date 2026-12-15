@@ -398,6 +398,13 @@ describe('a surface that exists only for one group', () => {
 			group: 'group-1',
 		});
 	});
+
+	it('offers the agent form tabs plus Lifecycle, so `--tab lifecycle` deep-links', () => {
+		expect(surfaceTabIds(groupSettings)).toEqual([...AGENT_SETTINGS_TAB_IDS, 'lifecycle']);
+		const target = resolveUiSurfaceTarget(groupSettings, { group: 'group-1', tab: 'Lifecycle' });
+		expect('error' in target).toBe(false);
+		if (!('error' in target)) expect(target.tab?.id).toBe('lifecycle');
+	});
 });
 
 describe("a surface that is one agent's", () => {

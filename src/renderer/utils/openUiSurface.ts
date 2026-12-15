@@ -27,7 +27,7 @@ import {
 	uiSurfaceRefusal,
 	type OpenUiSurfaceRequest,
 } from '../../shared/uiSurfaces';
-import type { AgentSettingsTabId } from '../../shared/agentSettingsTabs';
+import type { AgentSettingsTabId, GroupSettingsTabId } from '../../shared/agentSettingsTabs';
 import { isLogSourceId } from '../../shared/logSources';
 import { isWebDesktop } from './runtimeContext';
 import { isPromptLinksEnabled, openPromptLinks } from '../services/promptLinks';
@@ -165,7 +165,10 @@ export function openUiSurface(request: OpenUiSurfaceRequest): OpenUiSurfaceResul
 		case 'group-settings':
 			// The registry refuses this surface without a group, so one is here.
 			if (!target.group) return { ok: false, error: `${surface.label} opens on one group.` };
-			openModal('groupSettings', { groupId: target.group });
+			openModal('groupSettings', {
+				groupId: target.group,
+				...(tab ? { tab: tab.id as GroupSettingsTabId } : {}),
+			});
 			return { ok: true };
 		case 'agent-settings': {
 			// The registry refuses this surface without an agent, so one is here.

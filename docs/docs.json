@@ -52,6 +52,7 @@
 					"context-management",
 					"document-graph",
 					"git-worktrees",
+					"group-lifecycle",
 					"diff-review",
 					"file-review",
 					"agent-collaboration",

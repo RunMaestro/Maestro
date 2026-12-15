@@ -128,6 +128,16 @@ Only available in Auto Run context:
 | `{{DOCUMENT_PATH}}`  | Full path to current Auto Run document                      |
 | `{{LOOP_NUMBER}}`    | Current loop iteration (5-digit padded: 00001, 00002, etc.) |
 
+### Group Lifecycle Variables
+
+Only available in a group's [Onboarding and Offboarding](./group-lifecycle) prompts. In those prompts every general variable above describes the agent that joins or leaves the group, even when another agent runs the prompt.
+
+| Variable                | Description                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------ |
+| `{{LIFECYCLE_EVENT}}`   | What happened: `agent-created`, `worktree-created`, `agent-removed`, or `worktree-removed` |
+| `{{PARENT_AGENT_NAME}}` | A worktree agent's parent agent name (empty for a plain agent)                             |
+| `{{PARENT_PATH}}`       | A worktree agent's parent repository path (empty for a plain agent)                        |
+
 ### Cue Automation Variables
 
 Only available in [Cue](/maestro-cue)-triggered prompts. See [Cue Events](/maestro-cue-events) for event-specific variables.

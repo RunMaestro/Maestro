@@ -171,6 +171,16 @@ describe('openUiSurface - group settings', () => {
 		});
 	});
 
+	it('opens Group Settings on the tab asked for (`open group-settings --tab lifecycle`)', () => {
+		expect(
+			openUiSurface({ surface: 'group-settings', group: 'group-1', tab: 'lifecycle' })
+		).toEqual({ ok: true });
+		expect(selectModalData('groupSettings')(useModalStore.getState())).toEqual({
+			groupId: 'group-1',
+			tab: 'lifecycle',
+		});
+	});
+
 	it('is refused without a group, and opens nothing', () => {
 		const result = openUiSurface({ surface: 'group-settings' });
 		expect(result.ok).toBe(false);

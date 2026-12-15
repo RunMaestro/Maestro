@@ -98,12 +98,12 @@ The group name in the banner is a button that opens that group's Group Settings.
 
 ### Three Ways In
 
-| Where                | How                                                                                   |
-| -------------------- | ------------------------------------------------------------------------------------- |
-| **Left Bar**         | Right-click the group header, then **Group Settings...**                              |
-| **Quick Actions**    | `Cmd+K` / `Ctrl+K`, then **Group Settings**. It acts on the group of the active agent |
-| **New Agent banner** | Click the group name in the **Pre-filled from** banner                                |
-| **CLI**              | `maestro-cli open group-settings --group <group-id>`                                  |
+| Where                | How                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------- |
+| **Left Bar**         | Right-click the group header, then **Group Settings...**                                           |
+| **Quick Actions**    | `Cmd+K` / `Ctrl+K`, then **Group Settings**. It acts on the group of the active agent              |
+| **New Agent banner** | Click the group name in the **Pre-filled from** banner                                             |
+| **CLI**              | `maestro-cli open group-settings --group <group-id>` (add `--tab lifecycle` for the Lifecycle tab) |
 
 A group Maestro made for a git worktree family has no Group Settings, because its agents are made by **Create Worktree**, which copies the parent agent and never opens the New Agent form. From a terminal, use [`maestro-cli group-settings` and `update-group-settings`](./cli#group-settings).
 
@@ -144,28 +144,8 @@ The publish ends with a toast, **Published to N agents**, and that toast is the 
 
 ### Onboarding and Offboarding
 
-The **Lifecycle** tab holds two prompts that the group runs on its own:
+The **Lifecycle** tab holds two prompts that the group runs on its own. **Onboarding** runs once when an agent or worktree agent joins the group, and **Offboarding** runs once before one is removed, with removal waiting for it. Use them for setup and teardown: install dependencies and copy env files, stop servers, back up unpushed work.
 
-- **Onboarding** runs once when an agent joins the group: you create an agent in it, or you create a worktree agent under one of its agents.
-- **Offboarding** runs once before an agent leaves the group: you remove one of those agents.
+Unlike the rest of Group Settings, these prompts are **not copied into agents**: Maestro reads them at the event. Each runs in the background in its own tab, at the tier you choose, in the agent itself or in another agent you name.
 
-Use them for setup and teardown that a provider can do but a shell script cannot judge: copy an env file and install dependencies, register a preview environment, stop servers, drop a branch database, push unpushed work to a backup branch.
-
-Unlike the rest of Group Settings, these prompts are **not copied into agents**. Maestro reads them when the event happens, so an edit applies to the next agent that joins or leaves. **Clear defaults** does not remove them.
-
-| Setting        | What it does                                                                                                                                                                         |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **On / off**   | Off keeps the prompt but runs nothing                                                                                                                                                |
-| **When**       | Which agents fire it: **Agent created** / **Worktree created** (Onboarding), **Agent removed** / **Worktree removed** (Offboarding)                                                  |
-| **Runs in**    | **The new agent** or **The leaving agent** runs the prompt itself. **Another agent** hands it to an agent you choose, which is how you tear down for an agent that can no longer run |
-| **Tab**        | The name of the tab the prompt runs in. A new agent's Onboarding takes over its untouched first tab instead of opening a second one                                                  |
-| **Tier**       | **Default** runs on the agent's own model. **Low**, **Medium**, or **High** runs on that [tier's target](./local-models#model-source)                                                |
-| **Time limit** | Offboarding only. Removal waits up to this many minutes (default 5) for the turn, then removes the agent anyway                                                                      |
-
-The prompt can use every [template variable](./prompt-customization#template-variables), and they describe the agent joining or leaving even when another agent runs the prompt. Three more are available: `{{LIFECYCLE_EVENT}}` (`agent-created`, `worktree-created`, `agent-removed`, or `worktree-removed`), `{{PARENT_AGENT_NAME}}`, and `{{PARENT_PATH}}` (a worktree agent's parent, empty for a plain agent).
-
-The prompt runs in the background, in its own tab, and never moves your view. When you remove an agent whose group has Offboarding on, a dialog shows the turn's latest output and how long removal will still wait. **Remove now, skip Offboarding** removes the agent at once, **View tab** takes you to the turn, and closing the dialog keeps waiting in the background.
-
-**Run now on an agent...** runs a prompt as typed, without saving, on one agent of the group. An Offboarding run here removes nothing.
-
-Moving an agent into or out of the group does not run either prompt. From a terminal, set the prompts with `maestro-cli update-group-settings <group> --onboarding on --onboarding-prompt @setup.md` and run one with `maestro-cli run-group-lifecycle <group> onboarding --agent <agent>` (see [Group Settings](./cli#group-settings)).
+See [Onboarding and Offboarding](./group-lifecycle) for every setting, the template variables, what removal does while it waits, recipes, and the CLI.

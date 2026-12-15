@@ -278,6 +278,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli open settings --tab models --sub-tab library',
 		'maestro-cli open delegation-graph --group <group-id>',
 		'maestro-cli open agent-settings --agent <agent-id> --tab peers',
+		'maestro-cli open group-settings --group <group-id> --tab lifecycle',
 	],
 	'image list': ['maestro-cli image list --agent <agent-id> --limit 10'],
 	'image save': ['maestro-cli image save latest --output ./screenshot.png'],

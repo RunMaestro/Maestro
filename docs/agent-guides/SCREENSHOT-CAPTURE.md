@@ -239,6 +239,9 @@ the shot list is what is worth publishing.
 - `name` is the output basename. Renaming one orphans every doc embedding it.
 - `surface` is a `UI_SURFACES` id, opened through the same `open_modal` path
   `maestro-cli open` uses. Omit it for the main window with nothing open.
+- `tab` deep-links a tab of that surface, and `group` names the group for a
+  surface that opens on one (`group-settings`). The seed's PROJECTS group
+  carries Onboarding and Offboarding prompts so its Lifecycle tab has content.
 - `settleMs` buys time for a surface that loads async (charts, the Cue canvas).
 
 ---

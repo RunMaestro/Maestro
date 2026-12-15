@@ -154,6 +154,12 @@ bash scripts/setup.sh
 - A failing script raises a toast with the error but does not block the worktree or its agent; the worktree is already usable.
 - The setup script is stored per parent agent, so different repos can have different bootstrap steps.
 
+### Onboarding and Offboarding Prompts
+
+A setup script is a shell command. When the setup needs judgment (read the README, fix what the install reports, decide which env file applies), give the parent's group an **Onboarding** prompt instead, or as well. A new worktree agent sits in its parent's group, so the group's Onboarding prompt runs in the new agent once it exists, and its **Offboarding** prompt runs before the worktree agent is removed. Turn them on in **Group Settings > Lifecycle**, and tick **Worktree created** or **Worktree removed** so they fire for worktrees. See [Onboarding and Offboarding](./group-lifecycle).
+
+The setup script runs first, during creation. The Onboarding prompt runs after, in its own background tab.
+
 ### Worktree Actions
 
 Right-click any worktree sub-agent to access management options:
@@ -207,6 +213,8 @@ When removing a worktree, you have two options:
 | **Remove and Delete** | Removes the sub-agent AND permanently deletes the worktree directory from disk  |
 
 The confirmation dialog shows the full path to the worktree directory so you know exactly what will be affected.
+
+When the worktree agent's group has an [Offboarding prompt](./group-lifecycle) for **Worktree removed**, Maestro runs it first and removes the agent (and, for **Remove and Delete**, the directory) when the turn ends or its time limit passes. A dialog shows the turn's progress, and **Remove now, skip Offboarding** removes it at once.
 
 ## Use Cases
 

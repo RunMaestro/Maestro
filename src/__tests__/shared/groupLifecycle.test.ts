@@ -9,8 +9,10 @@ import {
 	applyGroupLifecyclePatch,
 	compactGroupLifecycle,
 	defaultLifecycleHook,
+	firingLifecycleHook,
 	groupLifecycleProblem,
 	lifecycleEventName,
+	lifecycleGroupFor,
 	lifecycleHookFor,
 	lifecycleTabName,
 	lifecycleTriggerFor,
@@ -157,6 +159,34 @@ describe('lifecycleHookFor and lifecycleTriggerFor', () => {
 		expect(lifecycleTriggerFor({})).toBe('agent');
 		expect(lifecycleTriggerFor({ parentSessionId: 'p' })).toBe('worktree');
 		expect(lifecycleTriggerFor({ worktreeParentPath: '/repo' })).toBe('worktree');
+	});
+});
+
+describe('firingLifecycleHook (the rule the app and the CLI share)', () => {
+	const withOffboarding: Group = {
+		...GROUP,
+		lifecycle: { offboarding: hook({ triggers: ['worktree'] }) },
+	};
+	const worktreeFamily: Group = {
+		id: 'g-wt',
+		name: 'feature',
+		emoji: '🌳',
+		collapsed: false,
+		lifecycle: { offboarding: hook() },
+	};
+
+	it("fires the agent's own group's hook for the kind of agent it is", () => {
+		const groups = [withOffboarding];
+		expect(
+			firingLifecycleHook({ groupId: 'g1', parentSessionId: 'p' }, groups, 'offboarding')
+		).toMatchObject({ group: { id: 'g1' }, hook: { prompt: 'Set up' } });
+		expect(firingLifecycleHook({ groupId: 'g1' }, groups, 'offboarding')).toBeNull();
+		expect(firingLifecycleHook({}, groups, 'offboarding')).toBeNull();
+	});
+
+	it('never fires for a worktree family group, which takes no settings', () => {
+		expect(lifecycleGroupFor({ groupId: 'g-wt' }, [worktreeFamily])).toBeUndefined();
+		expect(firingLifecycleHook({ groupId: 'g-wt' }, [worktreeFamily], 'offboarding')).toBeNull();
 	});
 });
 

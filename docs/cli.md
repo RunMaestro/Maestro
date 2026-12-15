@@ -1082,9 +1082,9 @@ maestro-cli update-group-settings <group-id> --onboarding clear
 maestro-cli run-group-lifecycle <group-id> onboarding --agent <agent-id>
 ```
 
-`maestro-cli open group-settings --group <group-id>` opens the dialog itself.
+`maestro-cli open group-settings --group <group-id>` opens the dialog itself. Add `--tab lifecycle` (or `general`, `provider`, `models`, `peers`, `ssh`) to open it on one tab.
 
-`group-settings` prints the group's defaults, or **no defaults** when it holds none, and its pill label. When the group has no label of its own, the abbreviation Maestro derives from the name is printed and marked as automatic. It reads the stored group and does not need the app to be running. `--json` returns `group` with `defaults`, `lifecycle`, `shortLabel`, `badgeLabel` and `badgeLabelSource` (`custom` or `automatic`). It also lists the group's [Onboarding and Offboarding](./features#onboarding-and-offboarding) prompts.
+`group-settings` prints the group's defaults, or **no defaults** when it holds none, and its pill label. When the group has no label of its own, the abbreviation Maestro derives from the name is printed and marked as automatic. It reads the stored group and does not need the app to be running. `--json` returns `group` with `defaults`, `lifecycle`, `shortLabel`, `badgeLabel` and `badgeLabelSource` (`custom` or `automatic`). It also lists the group's [Onboarding and Offboarding](./group-lifecycle) prompts.
 
 `update-group-settings` needs the desktop app. It accepts the settings flags of [`update-agent`](#creating-updating-and-removing-agents) that map to a default (`--provider`, `--cwd`, `--nudge`, `--new-session-message`, `--custom-path`, `--custom-args`, `--env`, `--clear-env`, `--model`, `--effort`, `--context-window`, `--gateway-url`, `--proxy-mode`, `--background-requests`, `--model-source`, `--tier`, `--system-one`, the five peer flags, `--ssh-remote`, `--ssh-cwd`, and the rest), and it builds the profile with the same validation the dialog uses, so a flag and a click store the same thing. A provider-bound value for a group with no provider, or for another provider, is refused by name.
 
@@ -1099,6 +1099,7 @@ Notes on behavior:
 - **A worktree group is refused.** Its agents are made by `create-worktree`, which copies the parent agent.
 - **Lifecycle prompts are not defaults.** The `--onboarding-*` and `--offboarding-*` flags write the group's Onboarding and Offboarding prompts in the same call. They are read when an agent joins or leaves, never copied into an agent, never published, and `--clear` leaves them alone. A prompt that is on with no text, a hook that is on with no events, and a `--*-runs-in` agent that does not exist are refused by name.
 - **`run-group-lifecycle <group> <onboarding|offboarding> --agent <agent>`** runs the stored prompt now on one agent of the group, whether the hook is on or not, and prints the tab it was queued in. An Offboarding run removes nothing. It needs the desktop app.
+- **`remove-agent` waits on Offboarding.** When the agent's group runs an Offboarding prompt for it, the app runs that turn first and removes the agent when it ends or its time limit passes. `remove-agent` returns at once and says so (with `offboarding: { groupId, groupName, timeoutMinutes }` under `--json`) instead of reporting the agent removed. Only the app's **Remove now, skip Offboarding** ends the wait early.
 - **`create-agent --group` reads the profile.** See the examples above. With `--json`, `create-agent` reports `seededFromGroup: <id> | null`, and `seedSkipped` when a default could not be applied (for example, an SSH remote that no longer exists).
 
 `update-group-settings` flags that are not shared with `update-agent`:
@@ -2284,6 +2285,9 @@ maestro-cli open delegation-graph --group <group-id>
 
 # Open Group Settings for one group (the dialog behind group-settings)
 maestro-cli open group-settings --group <group-id>
+
+# Open it on its Lifecycle tab (the Onboarding and Offboarding prompts)
+maestro-cli open group-settings --group <group-id> --tab lifecycle
 
 # Open Edit Agent for one agent, on its Peers tab
 maestro-cli open agent-settings --agent <agent-id> --tab peers

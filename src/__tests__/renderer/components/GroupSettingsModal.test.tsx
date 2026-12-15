@@ -699,6 +699,20 @@ describe('GroupSettingsModal', () => {
 			expect(screen.getByTestId('group-lifecycle-offboarding')).toBeInTheDocument();
 		});
 
+		it('opens straight on Lifecycle when asked (`open group-settings --tab lifecycle`)', () => {
+			render(
+				<GroupSettingsModal
+					theme={theme}
+					group={createGroup()}
+					setGroups={setGroups}
+					onClose={onClose}
+					initialTab="lifecycle"
+				/>
+			);
+
+			expect(screen.getByTestId('group-lifecycle-onboarding')).toBeInTheDocument();
+		});
+
 		it('saves the prompts with the group, never as a default', async () => {
 			const group = createGroup();
 			renderModal(group);

@@ -209,6 +209,7 @@ export const AppGroupModals = memo(function AppGroupModals({
 						group={groupSettingsGroup}
 						setGroups={setGroups}
 						onClose={closeGroupSettings}
+						initialTab={groupSettingsData?.tab}
 					/>
 				)}
 			</LazyBoundary>

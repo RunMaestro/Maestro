@@ -23,8 +23,9 @@
 import type { AITab, Group, QueuedTurnSettings, Session } from '../types';
 import {
 	GROUP_LIFECYCLE_STAGE_LABELS,
+	firingLifecycleHook,
 	lifecycleEventName,
-	lifecycleHookFor,
+	lifecycleGroupFor,
 	lifecycleTabName,
 	lifecycleTriggerFor,
 	normalizeGroupLifecycle,
@@ -56,21 +57,6 @@ import { enqueuePromptForTab } from './queuedPrompt';
 export type GroupLifecycleRunOutcome =
 	| { ok: true; report: GroupLifecycleRunReport; itemId: string }
 	| { ok: false; error: string };
-
-/**
- * The group whose lifecycle applies to an agent: the group it sits in. A
- * worktree agent sits in its parent's group (`buildWorktreeSession` copies the
- * id). A worktree group (the legacy 🌳 family) takes no settings, so it has no
- * lifecycle either.
- */
-export function lifecycleGroupFor(
-	agent: Pick<Session, 'groupId'>,
-	groups: readonly Group[]
-): Group | undefined {
-	if (!agent.groupId) return undefined;
-	const group = groups.find((candidate) => candidate.id === agent.groupId);
-	return group && !isWorktreeGroup(group) ? group : undefined;
-}
 
 /** The branch the prompt's {{GIT_BRANCH}} names. Best effort: blank when git cannot say. */
 async function branchOf(agent: Session): Promise<string | undefined> {
@@ -255,9 +241,8 @@ function firingHook(
 	const { sessions, groups } = useSessionStore.getState();
 	const subject = sessions.find((agent) => agent.id === agentId);
 	if (!subject) return null;
-	const group = lifecycleGroupFor(subject, groups);
-	const hook = lifecycleHookFor(group, stage, lifecycleTriggerFor(subject));
-	return group && hook ? { subject, group, hook } : null;
+	const firing = firingLifecycleHook(subject, groups, stage);
+	return firing ? { subject, ...firing } : null;
 }
 
 // ============================================================================

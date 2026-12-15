@@ -1402,6 +1402,7 @@ maestro-cli open --list
 maestro-cli open settings --tab models --sub-tab library
 maestro-cli open delegation-graph --group <group-id>
 maestro-cli open agent-settings --agent <agent-id> --tab peers
+maestro-cli open group-settings --group <group-id> --tab lifecycle
 ```
 
 ## `maestro-cli image`

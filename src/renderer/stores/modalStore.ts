@@ -20,6 +20,7 @@ import type { GitStreamingOperation } from '../../shared/gitUtils';
 import type { SerializableWizardState } from '../components/Wizard';
 import type { ConductorBadge } from '../constants/conductorBadges';
 import type { AgentSettingsTabId } from '../components/AgentSettings/agentSettingsTabs';
+import type { GroupSettingsTabId } from '../../shared/agentSettingsTabs';
 import { UI_SURFACES } from '../../shared/uiSurfaces';
 import type { DelegationGraphScope } from '../../shared/delegationGraph';
 import type { LogSourceId } from '../../shared/logSources';
@@ -233,6 +234,8 @@ export interface RenameGroupModalData {
 /** Group Settings modal data: the group whose defaults for new agents are edited. */
 export interface GroupSettingsModalData {
 	groupId: string;
+	/** The tab to open on, from `maestro-cli open group-settings --tab`. */
+	tab?: GroupSettingsTabId;
 }
 
 /** Agent sessions browser data */

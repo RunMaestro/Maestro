@@ -14,6 +14,7 @@ import { backgroundRequestsSupport } from '../../../shared/local-models/backgrou
 import {
 	defaultLifecycleHook,
 	groupLifecycleProblem,
+	lifecycleGroupFor,
 	normalizeGroupLifecycle,
 	withGroupLifecycle,
 	type GroupLifecycleHook,
@@ -35,7 +36,6 @@ import {
 	publishGroupDefaults,
 } from '../../services/groupDefaultsPublish';
 import { useSessionStore } from '../../stores/sessionStore';
-import { lifecycleGroupFor } from '../../services/groupLifecycle';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { getEffortConfigKey } from '../../utils/agentEffort';
 import {
@@ -79,6 +79,11 @@ import { GroupLeadField } from './GroupLeadField';
 import { withGroupLead } from '../../../shared/groupLead';
 import { peerGrantAccessMap } from '../../../shared/peerAgents';
 import { LifecycleTab, type LifecycleAgentOption } from './LifecycleTab';
+import {
+	GROUP_LIFECYCLE_TAB_ID,
+	GROUP_SETTINGS_TAB_LABELS,
+	type GroupSettingsTabId,
+} from '../../../shared/agentSettingsTabs';
 import { PublishDefaultsDialog, type PublishDialogMember } from './PublishDefaultsDialog';
 import { isImeComposing } from '../../utils/ime';
 
@@ -89,9 +94,10 @@ const TAB_ID_PREFIX = 'group-settings';
  * Offboarding prompts. It is no part of the agent form, so it is not in the
  * shared tab list New Agent and Edit Agent draw.
  */
-const LIFECYCLE_TAB_ID = 'lifecycle';
-type GroupSettingsTabId = AgentSettingsTabId | typeof LIFECYCLE_TAB_ID;
-const GROUP_SETTINGS_TAB_IDS: readonly GroupSettingsTabId[] = [
+const LIFECYCLE_TAB_ID = GROUP_LIFECYCLE_TAB_ID;
+/** The strip's ids: the renderer's agent form tabs (which add their own), plus Lifecycle. */
+type GroupSettingsModalTabId = AgentSettingsTabId | typeof LIFECYCLE_TAB_ID;
+const GROUP_SETTINGS_MODAL_TAB_IDS: readonly GroupSettingsModalTabId[] = [
 	...AGENT_FORM_TAB_IDS,
 	LIFECYCLE_TAB_ID,
 ];
@@ -142,6 +148,8 @@ export interface GroupSettingsModalProps {
 	/** The store's group write. A save goes through it and through nothing else. */
 	setGroups: React.Dispatch<React.SetStateAction<Group[]>>;
 	onClose: () => void;
+	/** The tab to open on (`maestro-cli open group-settings --tab`), over the remembered one. */
+	initialTab?: GroupSettingsTabId;
 }
 
 /**
@@ -168,7 +176,13 @@ export interface GroupSettingsModalProps {
  * and `group.shortLabel` once, when it mounts: a change to the group from
  * elsewhere must not replace what the user has typed.
  */
-export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSettingsModalProps) {
+export function GroupSettingsModal({
+	theme,
+	group,
+	setGroups,
+	onClose,
+	initialTab,
+}: GroupSettingsModalProps) {
 	// Read once. `seed` feeds every initial value below.
 	const [seed] = useState(() => groupDefaultsToForm(group.defaults));
 
@@ -240,10 +254,11 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 	// The live fleet, for the Peers picker and the group grant's member count.
 	const peerFleet = usePeerFleet(group.id);
 
-	const { activeTab, setActiveTab } = useModalTabs<GroupSettingsTabId>({
-		tabs: GROUP_SETTINGS_TAB_IDS,
+	const { activeTab, setActiveTab } = useModalTabs<GroupSettingsModalTabId>({
+		tabs: GROUP_SETTINGS_MODAL_TAB_IDS,
 		initialTab: 'general',
 		rememberKey: 'group-settings',
+		requestedTab: initialTab,
 		enabled: true,
 	});
 
@@ -321,10 +336,15 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 		if (saveError) fields.push(saveError.field);
 		return fields;
 	}, [workingDirError, saveError]);
-	const tabs = useMemo<ModalTab<GroupSettingsTabId>[]>(
+	const tabs = useMemo<ModalTab<GroupSettingsModalTabId>[]>(
 		() => [
 			...buildAgentSettingsTabs(AGENT_FORM_TAB_IDS, errorFields),
-			{ id: LIFECYCLE_TAB_ID, label: 'Lifecycle', icon: RefreshCw, hasError: !!lifecycleError },
+			{
+				id: LIFECYCLE_TAB_ID,
+				label: GROUP_SETTINGS_TAB_LABELS.lifecycle,
+				icon: RefreshCw,
+				hasError: !!lifecycleError,
+			},
 		],
 		[errorFields, lifecycleError]
 	);

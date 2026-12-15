@@ -18,7 +18,7 @@
  */
 
 import { asTierLevel, TIER_LEVELS, type ModelTier } from './tierLevels';
-import type { Group } from './types';
+import { isWorktreeGroup, type Group } from './types';
 
 // ============================================================================
 // Vocabulary
@@ -302,6 +302,36 @@ export function lifecycleHookFor(
 	const hook = normalizeGroupLifecycle(group?.lifecycle)?.[stage];
 	if (!hook || !hook.enabled || hook.prompt.trim() === '') return null;
 	return hook.triggers.includes(trigger) ? hook : null;
+}
+
+/**
+ * The group whose lifecycle applies to an agent: the group it sits in. A
+ * worktree agent sits in its parent's group (`buildWorktreeSession` copies the
+ * id). A worktree group (the legacy 🌳 family) takes no settings, so it has no
+ * lifecycle either.
+ */
+export function lifecycleGroupFor<G extends Group>(
+	agent: { groupId?: string },
+	groups: readonly G[]
+): G | undefined {
+	if (!agent.groupId) return undefined;
+	const group = groups.find((candidate) => candidate.id === agent.groupId);
+	return group && !isWorktreeGroup(group) ? group : undefined;
+}
+
+/**
+ * The group and hook an event fires for one agent, or `null` when nothing
+ * runs. The one rule the app (which runs the hook) and the CLI (which reports
+ * that removal waits on it) both read.
+ */
+export function firingLifecycleHook<G extends Group>(
+	agent: { groupId?: string; parentSessionId?: string; worktreeParentPath?: string },
+	groups: readonly G[],
+	stage: GroupLifecycleStage
+): { group: G; hook: GroupLifecycleHook } | null {
+	const group = lifecycleGroupFor(agent, groups);
+	const hook = lifecycleHookFor(group, stage, lifecycleTriggerFor(agent));
+	return group && hook ? { group, hook } : null;
 }
 
 /** The tab name a hook's turn runs in. */
