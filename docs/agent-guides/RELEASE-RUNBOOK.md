@@ -58,7 +58,8 @@ All from the Maestro repo root (`node scripts/release.mjs <cmd>`):
 | `tag --branch main\|rc [--wait-min 15]`               | Refuses unless the version is untagged, exactly one draft with notes exists, rc contains main, and every check passed. Then pushes the tag, which publishes                                                                                                             |
 | `watch --tag vX [--max-min 20]`                       | Follows the release run, cancels duplicate runs, then runs `verify`                                                                                                                                                                                                     |
 | `verify --tag vX [--repair]`                          | One published release, prerelease flag, "latest", all 16 files by name, sizes, `latest-mac.yml` version, one Full Changelog line, tag commit                                                                                                                            |
-| `bump --branch main\|rc`                              | After a release ships: next patch version, committed and pushed without touching any working tree                                                                                                                                                                       |
+| `bump --branch main\|rc`                              | After a release ships: next patch version (rc starts the line above main once main catches up), committed and pushed without touching any working tree                                                                                                                  |
+| `jump --branch main\|rc [--dry-run]`                  | Start a new A.B line a draft asks for: moves that draft to the new tag and package.json (+ lockfile) to the new version, pushed the same way as `bump`                                                                                                                  |
 | `finish [--chat <id>] [--wait-min n]`                 | The supervisor. Done means every tag published and verified, every branch bumped past it, and a live tweet URL in a moderator message. Then it archives the chat and cancels its schedule. An idle chat with work left gets a message naming what is missing (exit `3`) |
 
 Exit codes: `0` done, `1` a check failed, `2` precondition not met (nothing
@@ -87,6 +88,32 @@ notes for vX`). It only touches `docs/releases.md`; rc does not need to merge
   are already on a pushed branch, and `release.mjs` pushes tags and bumps with
   `--no-verify`. Neither should ever wait on the full suite.
 
+## Starting a new line
+
+Normal releases move C in A.B.C. To move B (or A), the conductor writes the
+first version of the new line into the draft: its tag (`v1.2.0`) or the
+version its title leads with (`v1.2.0 | Title`). Nothing else is needed.
+
+- `preflight` reports the request as a line jump and lists the version the
+  release will ship. `tag` refuses to publish the old version while a draft
+  asks for a new line.
+- The owner runs `jump --branch <b>`. It moves the asking draft onto the new
+  tag, then commits the new version to `package.json` (and the lockfile's
+  root fields), which is what the app shows as its version. A draft still
+  holding notes for the old version stops it: fold those notes into the new
+  draft or delete it, then run `jump` again.
+- The new line follows the channel parity and starts at patch 0: main
+  `1.0.6 -> 1.2.0` or `2.0.0`, rc `1.1.5-RC -> 1.3.0-RC`. Anything else is
+  refused with the reason.
+- rc must stay on a line above main, or the updater offers RC users the
+  stable build. Once main reaches rc's line, rc's preflight asks for
+  `jump --branch rc` to the line above main, and `bump --branch rc` lands
+  there by itself. For a promotion, release both (`/maestro-release-all`) so
+  RC users are not parked on stable.
+- Moving the line does not move code. Promoting rc's features to stable is
+  still the separate rc-into-main merge with `[release-promotion]` in its
+  message, which `guard-main-not-rc` requires.
+
 ## Phase 0: Preflight (moderator)
 
 Read the snapshot in the kickoff message, or re-run `preflight`. Route any
@@ -95,6 +122,7 @@ problem to its owner before Phase 1:
 | Preflight says                 | Owner does                                                                               |
 | ------------------------------ | ---------------------------------------------------------------------------------------- |
 | tag already exists, bump first | `bump --branch <b>`, then re-run preflight                                               |
+| run `jump --branch <b>`        | `jump --branch <b>` (see "Starting a new line"), then wait for CI on the version commit  |
 | main commits are not in rc     | Merge `origin/main` into rc the usual way (`/maestro-sync-with-main`), push, wait for CI |
 | failing checks                 | See "Recovery"                                                                           |
 | no draft                       | Nothing yet: Phase 1 creates it                                                          |
