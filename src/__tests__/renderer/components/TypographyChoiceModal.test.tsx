@@ -45,6 +45,11 @@ describe('TypographyChoiceModal', () => {
 		expect(screen.getByTestId('typography-preset-hacker')).toBeInTheDocument();
 	});
 
+	it('keeps the first-run choice to the two presets its copy describes', () => {
+		renderModal();
+		expect(screen.queryByTestId('typography-preset-maesbro')).not.toBeInTheDocument();
+	});
+
 	it('points the user at the per-surface pickers', () => {
 		renderModal();
 		expect(screen.getByText(/Settings . Display/)).toBeInTheDocument();

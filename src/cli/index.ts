@@ -2268,7 +2268,7 @@ display
 display
 	.command('preset [name]')
 	.description(
-		'Get the active typography preset, or reset every font and size to one (default | hacker)'
+		'Get the active typography preset, or reset every font and size to one (default | hacker | maesbro)'
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(displayPreset);
