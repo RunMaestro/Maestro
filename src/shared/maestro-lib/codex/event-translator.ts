@@ -277,6 +277,9 @@ export class CodexAppServerEventTranslator {
 			case 'turn/completed':
 				return this.turnCompleted(params.turn as CodexAppServerTurn | undefined);
 
+			case 'model/rerouted':
+				return this.modelRerouted(params);
+
 			case 'error':
 				return this.errorNotification(
 					params.error as CodexAppServerTurnError | undefined,
@@ -286,6 +289,32 @@ export class CodexAppServerEventTranslator {
 			default:
 				return [];
 		}
+	}
+
+	/**
+	 * The server moved the turn to another model (codex 0.177.4 reason:
+	 * `highRiskCyberActivity`). `codex exec --json` reports the same event as a
+	 * nonfatal error item, `model rerouted: <from> -> <to> (<Reason>)`, with the
+	 * reason in Rust Debug form; this rebuilds that exact line, so the parser
+	 * shows it as a visible warning (never part of the answer) and words it the
+	 * same way on both transports.
+	 */
+	private modelRerouted(params: Record<string, unknown>): CodexExecLine[] {
+		const name = (value: unknown) =>
+			typeof value === 'string' && value.trim() ? value.trim() : 'unknown';
+		const reason = name(params.reason);
+		const debugReason = reason.charAt(0).toUpperCase() + reason.slice(1);
+		const turnId = typeof params.turnId === 'string' ? params.turnId : 'turn';
+		return [
+			{
+				type: 'item.completed',
+				item: {
+					id: `model-reroute-${turnId}`,
+					type: 'error',
+					message: `model rerouted: ${name(params.fromModel)} -> ${name(params.toModel)} (${debugReason})`,
+				},
+			},
+		];
 	}
 
 	/**

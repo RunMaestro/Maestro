@@ -5,8 +5,9 @@ import * as path from 'path';
 import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
 import { failCommand, failFromError } from '../services/session-command';
 import { readRunOnFlags, reportedRunOnFlagContext } from '../services/run-on';
-import { readSessions } from '../services/storage';
+import { getSessionById, readSessions } from '../services/storage';
 import type { RunOnTarget } from '../../shared/local-models/run-on';
+import type { SessionInfo } from '../../shared/types';
 
 interface AutoRunOptions {
 	agent?: string;
@@ -71,28 +72,54 @@ async function readRunOnOverride(
 	return edit.target ?? { type: 'provider' };
 }
 
+/** Whether the agent's files live on an SSH remote rather than this computer. */
+function isSshAgent(session: SessionInfo | undefined): boolean {
+	return Boolean(session?.sshRemoteId || session?.sessionSshRemoteConfig?.enabled);
+}
+
+/**
+ * Turn the document arguments into the paths the desktop resolves against the
+ * agent's Auto Run folder. A local agent's documents are on this computer, so
+ * each one is resolved and checked here. An SSH agent's documents are on its
+ * remote: a path is passed as typed (absolute on the remote, or relative to the
+ * agent's Auto Run folder) and the desktop, which reads them over SSH, resolves it.
+ */
+function resolveDocumentPaths(docs: string[], onRemote: boolean, json?: boolean): string[] {
+	const resolved: string[] = [];
+	for (const doc of docs) {
+		if (onRemote) {
+			const name = doc.trim();
+			if (!name) failCommand('Document path is empty', json);
+			resolved.push(name);
+			continue;
+		}
+
+		const absolutePath = path.resolve(doc);
+
+		if (!fs.existsSync(absolutePath)) {
+			failCommand(`File not found: ${absolutePath}`, json);
+		}
+
+		if (path.extname(absolutePath).toLowerCase() !== '.md') {
+			failCommand(`File must be a .md file: ${absolutePath}`, json);
+		}
+
+		resolved.push(absolutePath);
+	}
+	return resolved;
+}
+
 export async function autoRun(docs: string[], options: AutoRunOptions): Promise<void> {
 	if (!docs || docs.length === 0) {
 		failCommand('At least one document path is required', options.json);
 	}
 
-	// Resolve and validate each document path
-	const resolvedPaths: string[] = [];
-	for (const doc of docs) {
-		const absolutePath = path.resolve(doc);
-
-		if (!fs.existsSync(absolutePath)) {
-			failCommand(`File not found: ${absolutePath}`, options.json);
-		}
-
-		if (path.extname(absolutePath).toLowerCase() !== '.md') {
-			failCommand(`File must be a .md file: ${absolutePath}`, options.json);
-		}
-
-		resolvedPaths.push(absolutePath);
-	}
-
 	const sessionId = resolveTargetSessionId(options.agent);
+	const resolvedPaths = resolveDocumentPaths(
+		docs,
+		isSshAgent(getSessionById(sessionId)),
+		options.json
+	);
 
 	const documents = resolvedPaths.map((d) => ({
 		filename: d,

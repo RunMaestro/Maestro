@@ -3,6 +3,7 @@ import {
 	parseCodexAppServerInvocation,
 	codexAppServerConfigBlocker,
 	codexThreadPolicyMismatch,
+	codexThreadStartDaybreak,
 	codexTurnCyberAccessProgram,
 	wantsCodexAppServer,
 } from '../../../main/codex-app-server/invocation';
@@ -145,6 +146,15 @@ describe('parseCodexAppServerInvocation', () => {
 		expect(result.ok && codexTurnCyberAccessProgram(result.invocation)).toEqual({
 			cyberAccessProgram: wire,
 		});
+	});
+
+	it.each([
+		['daybreak_blue', { daybreakEnabled: true }],
+		['daybreak_red', { daybreakEnabled: true }],
+		['standard', {}],
+		[undefined, {}],
+	] as const)('thread/start Daybreak choice for %s', (program, params) => {
+		expect(codexThreadStartDaybreak({ cyberAccessProgram: program })).toEqual(params);
 	});
 
 	it('sends no cyber access program when the args name none', () => {

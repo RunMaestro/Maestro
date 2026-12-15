@@ -2862,6 +2862,8 @@ Training needs at least 8 recordings of the phrase and 12 seconds of other speec
 
 Set up and optionally launch an auto-run session with one or more markdown documents. Documents must be `.md` files containing `- [ ]` checkbox tasks.
 
+For an agent on an SSH remote, the documents are on the remote, so the CLI does not look for them on this computer. Give each one as an absolute path on the remote, or relative to the agent's Auto Run folder (`2026-12-13-Markets/MARKETS-01.md`). The run executes on the remote, as it does when you start it from the Auto Run tab.
+
 ```bash
 # Configure documents for auto-run
 maestro-cli auto-run doc1.md doc2.md

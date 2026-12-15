@@ -230,7 +230,7 @@ export const CORE_PROMPTS: PromptDefinition[] = [
 		id: 'ssh-remote-system',
 		filename: 'ssh-remote-system.md',
 		description:
-			'Section appended to every SSH-remote agent system prompt: its shell cannot reach this Maestro, and a maestro-cli on the remote host drives a different install',
+			"Section appended to every SSH-remote agent system prompt: its shell cannot reach this Maestro, so it starts Auto Runs through the remote host's own Maestro, never for anything on the user's screen",
 		category: 'system',
 	},
 	// Pianola (autonomous manager agent)

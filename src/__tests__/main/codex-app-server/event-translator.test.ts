@@ -573,6 +573,45 @@ describe('CodexAppServerEventTranslator', () => {
 			expect(fatal).toEqual({ type: 'error', message: 'quota exceeded' });
 		});
 
+		it('turns model/rerouted into the nonfatal error item exec writes, shown as a warning', () => {
+			const translator = new CodexAppServerEventTranslator();
+			started(translator);
+			const reroute = {
+				method: 'model/rerouted',
+				params: {
+					threadId: 'thread-1',
+					turnId: 'turn-1',
+					fromModel: 'gpt-6-sol',
+					toModel: 'gpt-6-luna',
+					reason: 'highRiskCyberActivity',
+				},
+			};
+			const lines = translator.translate(reroute);
+			// Byte for byte the line `codex exec --json` writes, reason in Rust Debug form.
+			expect(lines).toEqual([
+				{
+					type: 'item.completed',
+					item: {
+						id: 'model-reroute-turn-1',
+						type: 'error',
+						message: 'model rerouted: gpt-6-sol -> gpt-6-luna (HighRiskCyberActivity)',
+					},
+				},
+			]);
+			// Visible, outside the answer, and the turn goes on.
+			const parsed = new CodexOutputParser().parseJsonLine(JSON.stringify(lines[0]));
+			expect(parsed?.type).toBe('warning');
+			expect(parsed?.text).toContain('gpt-6-sol');
+			expect(parsed?.text).toContain('gpt-6-luna');
+			expect(translator.outcome).toBeNull();
+			expect(translator.activeTurnId).toBe('turn-1');
+
+			// A sub-agent's reroute is not this turn's.
+			expect(
+				translator.translate({ ...reroute, params: { ...reroute.params, threadId: 'child' } })
+			).toEqual([]);
+		});
+
 		it('only reports user messages that complete inside the active turn', () => {
 			const translator = new CodexAppServerEventTranslator();
 			const seen: CodexAppServerUserMessage[] = [];

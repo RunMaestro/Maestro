@@ -26,7 +26,9 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 }));
 
 // The stores `--model-source` is read against: the agent, and the saved sources.
+// `getSessionById` is a local agent unless a test says otherwise.
 vi.mock('../../../cli/services/storage', () => ({
+	getSessionById: vi.fn(),
 	readSessions: vi.fn(() => [
 		{
 			id: 'agent-123',
@@ -56,6 +58,7 @@ vi.mock('../../../cli/services/local-model-settings', () => ({
 
 import { autoRun } from '../../../cli/commands/auto-run';
 import { withMaestroClient, resolveTargetSessionId } from '../../../cli/services/maestro-client';
+import { getSessionById } from '../../../cli/services/storage';
 import { existsSync } from 'fs';
 import path from 'path';
 
@@ -66,6 +69,8 @@ describe('auto-run command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		// clearAllMocks keeps return values: reset to a local agent so an SSH case cannot leak
+		vi.mocked(getSessionById).mockReturnValue(undefined);
 		({
 			consoleSpy: consoleSpy,
 			consoleErrorSpy: consoleErrorSpy,
@@ -110,6 +115,38 @@ describe('auto-run command', () => {
 
 		expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('File not found'));
 		expect(processExitSpy).toHaveBeenCalledWith(1);
+	});
+
+	it('passes an SSH agent documents through without looking for them on this computer', async () => {
+		vi.mocked(existsSync).mockReturnValue(false);
+		vi.mocked(resolveTargetSessionId).mockReturnValue('agent-ssh');
+		vi.mocked(getSessionById).mockReturnValue({
+			id: 'agent-ssh',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+		} as never);
+
+		let sentMessage: Record<string, unknown> | undefined;
+		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
+			const mockClient = {
+				sendCommand: vi.fn().mockImplementation((msg) => {
+					sentMessage = msg;
+					return Promise.resolve({ type: 'configure_auto_run_result', success: true });
+				}),
+			};
+			return action(mockClient as never);
+		});
+
+		await autoRun(['/home/me/proj/.maestro/playbooks/run/PHASE-01.md', 'run/PHASE-02.md'], {
+			agent: 'agent-ssh',
+			launch: true,
+		});
+
+		expect(existsSync).not.toHaveBeenCalled();
+		expect(processExitSpy).not.toHaveBeenCalled();
+		expect(sentMessage!.documents).toEqual([
+			{ filename: '/home/me/proj/.maestro/playbooks/run/PHASE-01.md', resetOnCompletion: false },
+			{ filename: 'run/PHASE-02.md', resetOnCompletion: false },
+		]);
 	});
 
 	it('should error when document is not a .md file', async () => {
