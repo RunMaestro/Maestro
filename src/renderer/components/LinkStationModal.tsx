@@ -22,6 +22,7 @@ import { notifyToast } from '../stores/notificationStore';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { isImeComposing } from '../utils/ime';
 import {
 	linkFederationStation,
 	refreshFederationStationLinks,
@@ -604,7 +605,7 @@ function LinkStationModal({ theme, close }: LinkStationModalProps) {
 									value={pinInput}
 									onChange={(e) => setPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
 									onKeyDown={(e) => {
-										if (e.key === 'Enter' && /^\d{6}$/.test(pinInput)) {
+										if (!isImeComposing(e) && e.key === 'Enter' && /^\d{6}$/.test(pinInput)) {
 											e.preventDefault();
 											void handleSubmitPin();
 										}
