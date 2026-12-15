@@ -3570,8 +3570,12 @@ app
 		// Wire the global "summon Maestro" hotkey. Register the saved binding (if
 		// any) and re-register live when the setting changes from any source
 		// (settings UI, CLI, external file edit).
-		const { disposeAllGlobalHotkeys, getGlobalHotkeyRegistry, initGlobalHotkey, setGlobalShowHotkey } =
-			require('./global-hotkey-manager') as typeof import('./global-hotkey-manager');
+		const {
+			disposeAllGlobalHotkeys,
+			getGlobalHotkeyRegistry,
+			initGlobalHotkey,
+			setGlobalShowHotkey,
+		} = require('./global-hotkey-manager') as typeof import('./global-hotkey-manager');
 		initGlobalHotkey(() => mainWindow);
 		// One failure path for every id, so a voice hotkey the OS refused reports
 		// itself the same way the "show Maestro" one always has.

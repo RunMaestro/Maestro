@@ -69,21 +69,43 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
+// One definitions list for the barrel AND the definitions module. Provider
+// detection (`main/agents/provider-detection.ts`) imports `./definitions`
+// directly, so a barrel-only mock lets the real list through, and on a
+// Windows host the real Terminal binary is `powershell.exe`, not `bash`.
+const { MOCK_AGENT_DEFINITIONS } = vi.hoisted(() => ({
+	MOCK_AGENT_DEFINITIONS: [
+		{ id: 'claude-code', name: 'Claude Code', binaryName: 'claude', configOptions: [] },
+		{ id: 'codex', name: 'Codex', binaryName: 'codex', configOptions: [] },
+		{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
+		{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
+		{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
+		{ id: 'antigravity', name: 'Antigravity CLI', binaryName: 'agy', configOptions: [] },
+		{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
+	],
+}));
+
+vi.mock('../../../../main/agents/definitions', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/agents/definitions')>();
+	return {
+		...actual,
+		AGENT_DEFINITIONS: [
+			...MOCK_AGENT_DEFINITIONS,
+			// The SSH model-listing cases read the real listing commands of pi and Droid.
+			...actual.AGENT_DEFINITIONS.filter(
+				(definition) => definition.id === 'pi' || definition.id === 'factory-droid'
+			),
+		],
+	};
+});
+
 // Mock agents module (capabilities exports)
 vi.mock('../../../../main/agents', async () => {
 	const opencodeConfig = await import('../../../../main/agents/opencode-config');
 	const codexConfig = await import('../../../../main/agents/codex-config');
 	return {
 		getAgentCapabilities: vi.fn(),
-		AGENT_DEFINITIONS: [
-			{ id: 'claude-code', name: 'Claude Code', binaryName: 'claude', configOptions: [] },
-			{ id: 'codex', name: 'Codex', binaryName: 'codex', configOptions: [] },
-			{ id: 'opencode', name: 'OpenCode', binaryName: 'opencode', configOptions: [] },
-			{ id: 'omp', name: 'Oh My Pi', binaryName: 'omp', configOptions: [] },
-			{ id: 'grok', name: 'Grok CLI', binaryName: 'grok', configOptions: [] },
-			{ id: 'antigravity', name: 'Antigravity CLI', binaryName: 'agy', configOptions: [] },
-			{ id: 'terminal', name: 'Terminal', binaryName: 'bash', configOptions: [] },
-		],
+		AGENT_DEFINITIONS: MOCK_AGENT_DEFINITIONS,
 		DEFAULT_CAPABILITIES: {
 			supportsResume: false,
 			supportsReadOnlyMode: false,
