@@ -367,7 +367,7 @@ describe('openUiSurface - crew dossier deep links', () => {
 	it('clears a previously open floating dossier before selecting a new roster persona', () => {
 		useCrewStore.setState({ dossierModalPersonaId: 'alice', selectedPersonaId: 'alice' });
 
-		expect(openUiSurface('crew', undefined, { persona: 'bob' })).toEqual({ ok: true });
+		expect(openUiSurface({ surface: 'crew', params: { persona: 'bob' } })).toEqual({ ok: true });
 		expect(useCrewStore.getState().activeTab).toBe('roster');
 		expect(useCrewStore.getState().selectedPersonaId).toBe('bob');
 		expect(useCrewStore.getState().dossierModalPersonaId).toBeNull();
@@ -378,7 +378,9 @@ describe('openUiSurface - crew dossier deep links', () => {
 		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
 		useCrewStore.setState({ loadDossier: loadDossierSpy });
 
-		expect(openUiSurface('crew', 'stage', { persona: 'rainmaker' })).toEqual({ ok: true });
+		expect(
+			openUiSurface({ surface: 'crew', tab: 'stage', params: { persona: 'rainmaker' } })
+		).toEqual({ ok: true });
 		expect(useCrewStore.getState().activeTab).toBe('stage');
 		expect(useCrewStore.getState().selectedPersonaId).toBe('rainmaker');
 		expect(useCrewStore.getState().dossierModalPersonaId).toBe('rainmaker');
@@ -391,14 +393,16 @@ describe('openUiSurface - crew dossier deep links', () => {
 		useCrewStore.setState({ selectedPeerId: 'peer-studio' });
 
 		// Without persona: preserves hosted-peer selection and supports the 'models' tab
-		expect(openUiSurface('crew', 'models')).toEqual({ ok: true });
+		expect(openUiSurface({ surface: 'crew', tab: 'models' })).toEqual({ ok: true });
 		expect(useCrewStore.getState().activeTab).toBe('models');
 		expect(useCrewStore.getState().selectedPeerId).toBe('peer-studio');
 
 		// With explicit persona: clears hosted-peer mode before loading local persona dossier
 		const loadDossierSpy = vi.fn().mockResolvedValue(undefined);
 		useCrewStore.setState({ loadDossier: loadDossierSpy });
-		expect(openUiSurface('crew', 'roster', { persona: 'hipster' })).toEqual({ ok: true });
+		expect(
+			openUiSurface({ surface: 'crew', tab: 'roster', params: { persona: 'hipster' } })
+		).toEqual({ ok: true });
 		expect(useCrewStore.getState().selectedPeerId).toBeNull();
 		expect(useCrewStore.getState().selectedPersonaId).toBe('hipster');
 		expect(loadDossierSpy).toHaveBeenCalledTimes(1);

@@ -32,6 +32,14 @@ import { createMockAITab } from '../../helpers/mockTab';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 import { resetStores } from '../../helpers/resetStores';
 import { createMockMaestro } from '../../setup-maestro-mock';
+import { getAgentCommands } from '../../../renderer/utils/agentCommands';
+import { getActiveTab } from '../../../renderer/utils/tabHelpers';
+
+/** The list the active tab can use: a list found under another scope is never offered. */
+function scopedCommands() {
+	const session = useSessionStore.getState().sessions[0];
+	return getAgentCommands(session, getActiveTab(session)) ?? [];
+}
 
 const createMockTab = (overrides: Partial<AITab> = {}): AITab =>
 	createMockAITab({
@@ -305,7 +313,7 @@ describe('useWizardHandlers: Antigravity skill discovery', () => {
 		});
 
 		expect(discover).toHaveBeenCalledWith('antigravity', '/projects/other', undefined, undefined);
-		expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		expect(scopedCommands()).toEqual([]);
 	});
 
 	it('drops skills found on a remote under other global shell vars, even if the remote cannot be asked', async () => {
@@ -355,7 +363,7 @@ describe('useWizardHandlers: Antigravity skill discovery', () => {
 		});
 
 		expect(discover).toHaveBeenCalledOnce();
-		expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		expect(scopedCommands()).toEqual([]);
 	});
 
 	// The agent has no vars of its own, so discovery runs with the provider's.
@@ -383,7 +391,7 @@ describe('useWizardHandlers: Antigravity skill discovery', () => {
 		await act(async () => useSessionStore.setState({ activeSessionId: 'session-1' }));
 
 		expect(agents.discoverSlashCommands).toHaveBeenCalledOnce();
-		expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		expect(scopedCommands()).toEqual([]);
 	});
 
 	it('waits for the provider-level vars before asking, and skips the read when the agent has its own', async () => {
@@ -517,7 +525,7 @@ describe('useWizardHandlers: Antigravity skill discovery', () => {
 		});
 
 		expect(discover).toHaveBeenCalledWith('antigravity', session.cwd, undefined, undefined);
-		expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+		expect(scopedCommands()).toEqual([]);
 	});
 
 	it('drops antigravity skills found on this machine once the agent runs on a remote', async () => {

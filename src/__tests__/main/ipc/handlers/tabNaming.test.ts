@@ -1500,6 +1500,13 @@ describe('Tab Naming IPC Handlers', () => {
 
 	describe('model on a provider with no cheap tier', () => {
 		const CODEX_AGENT = { ...BASE_CLAUDE_AGENT, id: 'codex', name: 'Codex', command: 'codex' };
+		// Codex has a cheap tier on this branch, so the no-tier cases run on OpenCode.
+		const NO_TIER_AGENT = {
+			...BASE_CLAUDE_AGENT,
+			id: 'opencode',
+			name: 'OpenCode',
+			command: 'opencode',
+		};
 		const namingModel = () =>
 			(applyAgentConfigOverrides as Mock).mock.calls[0][2].sessionCustomModel as string | undefined;
 
@@ -1511,10 +1518,10 @@ describe('Tab Naming IPC Handlers', () => {
 			return model;
 		}
 
-		it('runs a Codex naming turn on the model its chat turns use', async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+		it('runs a naming turn on the model its chat turns use', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
 
-			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+			expect(await nameWith({ agentType: 'opencode', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
 				'gpt-5.5-mini'
 			);
 		});
@@ -1522,9 +1529,9 @@ describe('Tab Naming IPC Handlers', () => {
 		it.each([undefined, '  '])(
 			'leaves the model to the provider when the chat has none (%j)',
 			async (sessionCustomModel) => {
-				h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+				h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
 
-				expect(await nameWith({ agentType: 'codex', sessionCustomModel })).toBeUndefined();
+				expect(await nameWith({ agentType: 'opencode', sessionCustomModel })).toBeUndefined();
 			}
 		);
 
@@ -1532,20 +1539,20 @@ describe('Tab Naming IPC Handlers', () => {
 			expect(await nameWith({ sessionCustomModel: 'opus' })).toBe('haiku');
 		});
 
-		it('never hands the chat model to a utility agent of another provider', async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue({ ...CODEX_AGENT, id: 'opencode' });
-			h.setSettings({ utilityAgentId: 'opencode' });
+		it('never hands the chat model to a mapped provider of another kind', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue({ ...NO_TIER_AGENT, id: 'qwen3-coder' });
+			h.setSettings({ modelMap: housekeepingProvider('qwen3-coder', null) });
 
-			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+			expect(await nameWith({ agentType: 'opencode', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
 				undefined
 			);
 		});
 
 		it("takes the chat's own arguments with the chat's model", async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
+			h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
 
 			const turn = await h.startTurn({
-				agentType: 'codex',
+				agentType: 'opencode',
 				sessionCustomModel: 'gpt-5.5-mini',
 				sessionCustomArgs: '-c foo=1',
 			});
@@ -1647,13 +1654,13 @@ describe('Tab Naming IPC Handlers', () => {
 			});
 		});
 
-		it('leaves a chosen utility model in charge', async () => {
-			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
-			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
+		it('leaves the Model Map model in charge', async () => {
+			h.mockAgentDetector.getAgent.mockResolvedValue(NO_TIER_AGENT);
+			h.setSettings({ modelMap: housekeepingProvider('opencode', 'gpt-4o-mini') });
 
-			expect(
-				await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })
-			).toBeUndefined();
+			expect(await nameWith({ agentType: 'opencode', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+				'gpt-4o-mini'
+			);
 			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
 		});
 	});

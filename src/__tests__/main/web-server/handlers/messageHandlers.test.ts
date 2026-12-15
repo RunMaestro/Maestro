@@ -7741,6 +7741,14 @@ describe('WebSocketMessageHandler', () => {
 	});
 
 	describe('Get Session History (CLI → Desktop)', () => {
+		const sendAndAwaitReply = async (message: Record<string, unknown>) => {
+			const sent = vi.mocked(client.socket.send).mock.calls;
+			const before = sent.length;
+			handler.handleMessage(client, message as WebClientMessage);
+			await vi.waitFor(() => expect(sent.length).toBeGreaterThan(before), { interval: 5 });
+			return JSON.parse(sent[sent.length - 1][0] as string);
+		};
+
 		const mockHistory = {
 			tabId: 'tab-1',
 			sessionId: 'tab-1',

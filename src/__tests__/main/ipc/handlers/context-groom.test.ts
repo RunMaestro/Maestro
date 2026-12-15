@@ -23,6 +23,12 @@ vi.mock('../../../../main/agents', () => ({ getSessionStorage: vi.fn() }));
 vi.mock('../../../../main/context-footprint-service', () => ({
 	auditStoredAgentContextFootprint: vi.fn(),
 }));
+// A summary asks the `tab-summary` Local Models task first; `use-provider`
+// hands it back to the agent spawn these tests inspect.
+vi.mock('../../../../main/local-models/task-router', () => ({
+	MAX_TASK_MAX_TOKENS: 8192,
+	runLocalTask: vi.fn(async () => ({ status: 'use-provider' })),
+}));
 
 import { registerContextHandlers } from '../../../../main/ipc/handlers/context';
 import { getSessionStorage } from '../../../../main/agents';
@@ -150,7 +156,7 @@ describe('context:groomContext', () => {
 		const modelOf = () => groomContext.mock.calls[0][0].sessionCustomModel;
 
 		it('summarizes on it when the provider has no cheap model', async () => {
-			await register()({}, '/project', 'codex', 'summarize', {
+			await register()({}, '/project', 'opencode', 'summarize', {
 				cheapTurn: true,
 				customModel: 'gpt-6-luna',
 			});
@@ -183,16 +189,14 @@ describe('context:groomContext', () => {
 			expect(modelOf()).toBeUndefined();
 		});
 
-		it('leaves a chosen utility model in charge', async () => {
-			await register({ utilityAgentId: 'codex', utilityModelId: 'gpt-5.5-mini' })(
-				{},
-				'/project',
-				'codex',
-				'groom',
-				{ customModel: 'gpt-6-luna' }
-			);
+		it('leaves the Model Map model in charge', async () => {
+			await register({
+				modelMap: {
+					housekeeping: { type: 'provider', agentId: 'codex', modelId: 'gpt-5.5-mini' },
+				},
+			})({}, '/project', 'codex', 'groom', { customModel: 'gpt-6-luna' });
 			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
-			expect(modelOf()).toBeUndefined();
+			expect(modelOf()).toBe('gpt-5.5-mini');
 		});
 	});
 });
