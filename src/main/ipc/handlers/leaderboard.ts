@@ -15,6 +15,11 @@ import Store from 'electron-store';
 import { logger } from '../../utils/logger';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
 import type { MaestroSettings } from './persistence';
+import { getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import {
+	leaderboardDelegationFields,
+	type LeaderboardDelegationFields,
+} from '../../../shared/delegation';
 
 // ==========================================================================
 // Constants
@@ -61,6 +66,16 @@ export interface LeaderboardSubmitData {
 	 * off this to suppress per-submission Discord notifications.
 	 */
 	source?: 'auto-run' | 'cue';
+	/**
+	 * Lifetime time, THIS install only, that agents spent on prompts the user
+	 * typed. Set by the handler, never by the caller (see
+	 * `readLeaderboardDelegationFields`); sent together with `delegatedTimeMs`
+	 * or not at all. The site sums a conductor's installs into a delegation
+	 * ratio on their public page.
+	 */
+	interactiveTimeMs?: number;
+	/** Lifetime Auto Run plus Cue time, THIS install only. Pairs with `interactiveTimeMs`. */
+	delegatedTimeMs?: number;
 }
 
 /**
@@ -200,6 +215,41 @@ export interface LeaderboardHandlerDependencies {
 // Helper Functions
 // ==========================================================================
 
+/**
+ * This install's lifetime delegation split for a submission, or an empty
+ * object when it is unavailable.
+ *
+ * Read here rather than in each renderer builder so every path that POSTs a
+ * submission (Auto Run, Cue, registration, manual sync, outbox retry) carries
+ * it from one implementation, the same way `installId` is added. The Cue half
+ * comes from the persisted `autoRunStats.cueTimeMs` through
+ * `withLifetimeCueTime`, which is what the Overview card's Delegation Score
+ * reads, so the two numbers agree for a one-install user.
+ *
+ * A stats read failure (DB not ready, corrupt, closed) must never fail a
+ * submission: it is logged and the fields are omitted.
+ */
+export function readLeaderboardDelegationFields(
+	settingsStore: Store<MaestroSettings>
+): LeaderboardDelegationFields | Record<string, never> {
+	try {
+		const fields = leaderboardDelegationFields(
+			getDelegationTotals('all'),
+			settingsStore.get('autoRunStats')?.cueTimeMs
+		);
+		return fields ?? {};
+	} catch (error) {
+		logger.warn(
+			'Leaderboard delegation totals unavailable; submitting without them',
+			'Leaderboard',
+			{
+				error: error instanceof Error ? error.message : String(error),
+			}
+		);
+		return {};
+	}
+}
+
 // ==========================================================================
 // Handler Registration
 // ==========================================================================
@@ -235,9 +285,15 @@ export function registerLeaderboardHandlers(deps: LeaderboardHandlerDependencies
 				});
 
 				// Prepare submission data with server-expected field names
-				// Server expects 'installId' not 'installationId'
+				// Server expects 'installId' not 'installationId'. The delegation
+				// pair is cleared and then set from this install's stats, so a
+				// caller value can never travel without its partner (JSON drops
+				// the undefined keys).
 				const submissionData = {
 					...data,
+					interactiveTimeMs: undefined,
+					delegatedTimeMs: undefined,
+					...readLeaderboardDelegationFields(settingsStore),
 					installId: installationId,
 				};
 

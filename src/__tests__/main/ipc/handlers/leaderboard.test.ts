@@ -22,6 +22,12 @@ vi.mock('../../../../main/utils/logger', () => ({
 	},
 }));
 
+// Mock the stats read the submit handler takes its delegation split from
+const mockGetDelegationTotals = vi.fn();
+vi.mock('../../../../main/stats/usage-dashboard-reads', () => ({
+	getDelegationTotals: (...args: unknown[]) => mockGetDelegationTotals(...args),
+}));
+
 // Mock global fetch
 const mockFetch = vi.fn();
 global.fetch = mockFetch;
@@ -192,6 +198,81 @@ describe('Leaderboard IPC Handlers', () => {
 			const fetchCall = mockFetch.mock.calls[0];
 			const body = JSON.parse(fetchCall[1].body);
 			expect(body.installId).toBe('auto-injected-id');
+		});
+
+		describe('delegation time', () => {
+			const delegationTotals = {
+				interactive: { count: 10, durationMs: 300_000 },
+				autoRun: { count: 2, durationMs: 600_000 },
+				cue: { count: 4, durationMs: 20_000 },
+			};
+
+			afterEach(() => {
+				// clearAllMocks keeps implementations; do not leak these into later suites.
+				mockGetDelegationTotals.mockReset();
+				mockSettingsStore.get.mockReset();
+			});
+
+			const submitAndReadBody = async (data: Record<string, unknown> = mockSubmitData) => {
+				mockFetch.mockResolvedValue({
+					ok: true,
+					json: () => Promise.resolve({ success: true, message: 'OK' }),
+				});
+				const handler = handlers.get('leaderboard:submit')!;
+				const result = await handler({}, data);
+				return { result, body: JSON.parse(mockFetch.mock.calls[0][1].body) };
+			};
+
+			it('sends lifetime interactive and delegated time with the lifetime Cue accumulator', async () => {
+				mockGetDelegationTotals.mockReturnValue(delegationTotals);
+				mockSettingsStore.get.mockImplementation((key: string) =>
+					key === 'autoRunStats' ? { cueTimeMs: 100_000 } : 'install-1'
+				);
+
+				const { body } = await submitAndReadBody();
+
+				expect(mockGetDelegationTotals).toHaveBeenCalledWith('all');
+				expect(body.interactiveTimeMs).toBe(300_000);
+				expect(body.delegatedTimeMs).toBe(700_000);
+				expect(body.installId).toBe('install-1');
+			});
+
+			it('omits both fields when nothing is tracked', async () => {
+				mockGetDelegationTotals.mockReturnValue({
+					interactive: { count: 0, durationMs: 0 },
+					autoRun: { count: 0, durationMs: 0 },
+					cue: { count: 0, durationMs: 0 },
+				});
+
+				const { body } = await submitAndReadBody();
+
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+			});
+
+			it('still submits, without the fields, when the stats read throws', async () => {
+				mockGetDelegationTotals.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { result, body } = await submitAndReadBody();
+
+				expect(result.success).toBe(true);
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+				expect(body.email).toBe('test@example.com');
+			});
+
+			it('never forwards a caller value without its partner', async () => {
+				mockGetDelegationTotals.mockImplementation(() => {
+					throw new Error('stats DB not initialized');
+				});
+
+				const { body } = await submitAndReadBody({ ...mockSubmitData, interactiveTimeMs: 5 });
+
+				expect(body).not.toHaveProperty('interactiveTimeMs');
+				expect(body).not.toHaveProperty('delegatedTimeMs');
+			});
 		});
 	});
 
