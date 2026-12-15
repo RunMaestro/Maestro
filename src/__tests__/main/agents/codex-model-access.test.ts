@@ -3,7 +3,10 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { readCodexModelAccess } from '../../../main/agents/codex-model-access';
+import {
+	readCodexAccountAccess,
+	readCodexModelAccess,
+} from '../../../main/agents/codex-model-access';
 
 describe('readCodexModelAccess', () => {
 	let codexHome: string;
@@ -59,5 +62,25 @@ describe('readCodexModelAccess', () => {
 		expect(readCodexModelAccess(codexHome)).toBeNull();
 		fs.writeFileSync(path.join(codexHome, 'models_cache.json'), '{"etag": "x"}');
 		expect(readCodexModelAccess(codexHome)).toBeNull();
+	});
+
+	it('adds the config.toml defaults that decide an unset agent', () => {
+		fs.writeFileSync(
+			path.join(codexHome, 'config.toml'),
+			'model = "gpt-6-sol"\ndaybreak = true\n\n[profiles.x]\ndaybreak = false\n'
+		);
+		expect(readCodexAccountAccess(codexHome)).toEqual({
+			models: null,
+			daybreakDefault: true,
+			defaultModel: 'gpt-6-sol',
+		});
+	});
+
+	it('reads no config as Daybreak off and no default model', () => {
+		expect(readCodexAccountAccess(codexHome)).toEqual({
+			models: null,
+			daybreakDefault: false,
+			defaultModel: null,
+		});
 	});
 });

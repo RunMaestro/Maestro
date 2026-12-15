@@ -1062,6 +1062,13 @@ describe('applyAgentConfigOverrides', () => {
 			expect(args.slice(-2)).toEqual(['--cyber-access-program', 'daybreak_red']);
 		});
 
+		it('emits Standard explicitly, overriding `daybreak = true` in config.toml', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'standard',
+			});
+			expect(args).toEqual([...baseArgs, '--cyber-access-program', 'standard']);
+		});
+
 		it('replaces a legacy --cyber-access-program left in custom args, never sending it twice', () => {
 			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
 				sessionCyberAccessProgram: 'daybreak_blue',

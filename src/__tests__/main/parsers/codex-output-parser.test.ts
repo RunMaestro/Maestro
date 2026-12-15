@@ -79,6 +79,25 @@ describe('CodexOutputParser', () => {
 				}
 			);
 
+			it.each([
+				[
+					'model rerouted: gpt-6-sol -> gpt-6-luna (HighRiskCyberActivity)',
+					'Codex switched this turn from gpt-6-sol to gpt-6-luna because the request was flagged as high-risk cyber activity.',
+				],
+				[
+					'model rerouted: gpt-6-sol -> gpt-reserve (TrustedAccessForCyber)',
+					'Codex switched this turn from gpt-6-sol to gpt-reserve because Trusted Access for Cyber (Daybreak) applies to this request.',
+				],
+				[
+					'model rerouted: a -> b (SomethingNew)',
+					'Codex switched this turn from a to b (reason: SomethingNew).',
+				],
+			])('words a model reroute plainly: %s', (message, text) => {
+				const raw = { type: 'item.completed', item: { id: 'r1', type: 'error', message } };
+				expect(parser.parseJsonObject(raw)).toEqual({ type: 'warning', text, raw });
+				expect(parser.detectErrorFromParsed(raw)).toBeNull();
+			});
+
 			it('waits for completion rather than showing the same notice twice', () => {
 				const item = { id: 'notice_1', type: 'error', message: 'Configuration notice' };
 				expect(parser.parseJsonObject({ type: 'item.started', item })?.type).toBe('system');

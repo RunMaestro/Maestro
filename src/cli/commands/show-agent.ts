@@ -13,7 +13,7 @@ import { formatAgentDetail, formatError } from '../output/formatter';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
 import { describeCodexModelIssue } from '../../shared/codexCyberAccess';
-import { readCodexModelAccess } from '../../main/agents/codex-model-access';
+import { readCodexAccountAccess } from '../../main/agents/codex-model-access';
 import type { SessionInfo } from '../../shared/types';
 
 /**
@@ -38,7 +38,7 @@ function codexModelWarning(agent: SessionInfo): string | null {
 	const model =
 		agent.customModel || (typeof agentConfig.model === 'string' ? agentConfig.model : '');
 	return describeCodexModelIssue(
-		readCodexModelAccess(codexHome),
+		readCodexAccountAccess(codexHome),
 		model,
 		agent.cyberAccessProgram ?? null
 	);

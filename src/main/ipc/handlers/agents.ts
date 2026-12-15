@@ -18,8 +18,8 @@ import {
 } from '../../agents';
 import { capabilitySnapshots } from '../../agents/capability-snapshot';
 import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
-import { readCodexModelAccess } from '../../agents/codex-model-access';
-import type { CodexModelAccess } from '../../../shared/codexCyberAccess';
+import { readCodexAccountAccess } from '../../agents/codex-model-access';
+import type { CodexAccountAccess } from '../../../shared/codexCyberAccess';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { probeClaudeSlashCommands } from '../../agents/claude-slash-command-probe';
@@ -1562,13 +1562,13 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			async (options?: {
 				customEnvVars?: Record<string, string>;
 				sshRemote?: boolean;
-			}): Promise<CodexModelAccess[] | null> => {
+			}): Promise<CodexAccountAccess | null> => {
 				if (options?.sshRemote) return null;
 				const codexHome = resolveLiveAgentAccountDir({
 					toolType: 'codex',
 					customEnvVars: options?.customEnvVars,
 				});
-				return codexHome ? readCodexModelAccess(codexHome) : null;
+				return codexHome ? readCodexAccountAccess(codexHome) : null;
 			}
 		)
 	);

@@ -74,14 +74,14 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		}
 	}
 
-	// Parse --cyber-access-program (Codex Daybreak). Off is the default, so it
-	// only needs to reach the payload when a program was asked for.
+	// Parse --cyber-access-program (Codex Daybreak). Unset (follow config.toml)
+	// is the default, so it only reaches the payload when a program was named.
 	let cyberAccessProgram: string | undefined;
 	if (options.cyberAccessProgram !== undefined) {
 		const parsed = parseCodexCyberAccessInput(options.cyberAccessProgram);
 		const msg =
 			parsed === undefined
-				? `--cyber-access-program expects off, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+				? `--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
 				: parsed !== null && options.type !== 'codex'
 					? '--cyber-access-program only applies to Codex agents (--type codex)'
 					: null;

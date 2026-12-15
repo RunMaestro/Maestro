@@ -178,15 +178,22 @@ export function useAgentModelEffortOptions(
 	const program = isCodexCyberAccessProgram(agent?.cyberAccessProgram)
 		? agent.cyberAccessProgram
 		: null;
-	// Read only when there is a program to check against.
-	const codexCatalog = useCodexModelAccess(
-		agentId === 'codex' && program ? agentId : null,
+	// Unset still needs the read: config.toml's `daybreak = true` decides then.
+	const codexAccess = useCodexModelAccess(
+		agentId === 'codex' ? agentId : null,
 		agent?.customEnvVars,
 		!!agent?.sessionSshRemoteConfig?.enabled
 	);
 	const offeredModels = useMemo(
-		() => filterModelsForCyberProgram(models, codexCatalog, program),
-		[models, codexCatalog, program]
+		() =>
+			filterModelsForCyberProgram(
+				models,
+				codexAccess?.models,
+				program,
+				undefined,
+				codexAccess?.daybreakDefault ?? false
+			),
+		[models, codexAccess, program]
 	);
 
 	return {

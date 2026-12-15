@@ -129,10 +129,10 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 		const program = parseCodexCyberAccessInput(options.cyberAccessProgram);
 		if (program === undefined) {
 			throw new Error(
-				`--cyber-access-program expects off, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+				`--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
 			);
 		}
-		// `null` clears the field: Off.
+		// `null` clears the field: Codex follows the agent's config.toml.
 		patch.cyberAccessProgram = program;
 	}
 
@@ -206,7 +206,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		);
 	}
 
-	// Guard: Daybreak is a Codex flag. Turning it OFF is harmless anywhere.
+	// Guard: Daybreak is a Codex flag. Clearing it (default) is harmless anywhere.
 	if (
 		options.cyberAccessProgram !== undefined &&
 		configPatch?.cyberAccessProgram !== null &&

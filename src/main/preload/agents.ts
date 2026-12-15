@@ -28,7 +28,7 @@ import type {
 } from '../../shared/claudeResetGrants';
 import type { KnownAuthDirs } from '../../shared/authPaths';
 import type { KnownEnvVarKeys } from '../../shared/envVarCatalog';
-import type { CodexModelAccess } from '../../shared/codexCyberAccess';
+import type { CodexAccountAccess } from '../../shared/codexCyberAccess';
 import type {
 	CarryProviderSessionRequest,
 	CarryProviderSessionResult,
@@ -221,7 +221,7 @@ export function createAgentsApi() {
 		getCodexModelAccess: (options?: {
 			customEnvVars?: Record<string, string>;
 			sshRemote?: boolean;
-		}): Promise<CodexModelAccess[] | null> =>
+		}): Promise<CodexAccountAccess | null> =>
 			ipcRenderer.invoke('agents:getCodexModelAccess', options),
 
 		/**

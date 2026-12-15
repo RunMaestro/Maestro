@@ -24,7 +24,11 @@ vi.mock('../../../cli/services/storage', () => ({
 
 // The Codex model cache read (`$CODEX_HOME/models_cache.json`).
 vi.mock('../../../main/agents/codex-model-access', () => ({
-	readCodexModelAccess: vi.fn(() => null),
+	readCodexAccountAccess: vi.fn(() => ({
+		models: null,
+		daybreakDefault: false,
+		defaultModel: null,
+	})),
 }));
 
 // Mock the formatter
@@ -36,7 +40,7 @@ vi.mock('../../../cli/output/formatter', () => ({
 import { showAgent } from '../../../cli/commands/show-agent';
 import { getSessionById, readHistory, readGroups } from '../../../cli/services/storage';
 import { formatAgentDetail, formatError } from '../../../cli/output/formatter';
-import { readCodexModelAccess } from '../../../main/agents/codex-model-access';
+import { readCodexAccountAccess } from '../../../main/agents/codex-model-access';
 import { parseCodexModelAccess } from '../../../shared/codexCyberAccess';
 
 describe('show-agent command', () => {
@@ -509,9 +513,17 @@ describe('show-agent command', () => {
 				{
 					slug: 'gpt-6-astra',
 					visibility: 'list',
-					available_access_programs: { cyber: ['standard'] },
+					available_access_programs: {
+						cyber: ['standard'],
+						daybreak_availability: 'unavailable_for_model',
+					},
 				},
 			],
+		});
+		const access = (daybreakDefault = false, defaultModel: string | null = null) => ({
+			models: catalog,
+			daybreakDefault,
+			defaultModel,
 		});
 
 		const showJson = (overrides: Partial<SessionInfo>) => {
@@ -522,8 +534,33 @@ describe('show-agent command', () => {
 			return JSON.parse(consoleSpy.mock.calls[0][0]);
 		};
 
-		it('reports Off as null with no warning when the model is fine', () => {
-			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+		it('warns when config.toml turns Daybreak on and the model has no Daybreak program', () => {
+			// The banaco shape: `daybreak = true`, no flag, Codex refuses locally.
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true));
+			const parsed = showJson({ customModel: 'gpt-6-astra' });
+
+			expect(parsed.cyberAccessProgram).toBeNull();
+			expect(parsed.codexModelWarning).toContain('daybreak = true');
+			expect(parsed.codexModelWarning).toContain('Standard');
+		});
+
+		it("judges an unpinned agent on config.toml's default model", () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true, 'gpt-6-astra'));
+			const parsed = showJson({});
+
+			expect(parsed.codexModelWarning).toContain("config.toml's default model gpt-6-astra");
+		});
+
+		it('has no warning for Standard, even with daybreak = true in config.toml', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access(true));
+			const parsed = showJson({ customModel: 'gpt-6-astra', cyberAccessProgram: 'standard' });
+
+			expect(parsed.cyberAccessProgram).toBe('standard');
+			expect(parsed.codexModelWarning).toBeNull();
+		});
+
+		it('reports unset as null with no warning when the model is fine', () => {
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
 			const parsed = showJson({ customModel: 'gpt-6-astra' });
 
 			expect(parsed.cyberAccessProgram).toBeNull();
@@ -531,7 +568,7 @@ describe('show-agent command', () => {
 		});
 
 		it('warns when the saved model does not accept the program', () => {
-			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
 			const parsed = showJson({
 				customModel: 'gpt-6-astra',
 				cyberAccessProgram: 'daybreak_blue',
@@ -542,14 +579,14 @@ describe('show-agent command', () => {
 		});
 
 		it('warns when the saved model is missing from the cache (retired)', () => {
-			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
 			const parsed = showJson({ customModel: 'gpt-daybreak-blue-latest' });
 
 			expect(parsed.codexModelWarning).toContain('gpt-daybreak-blue-latest');
 		});
 
 		it('skips the cache for an SSH agent', () => {
-			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+			vi.mocked(readCodexAccountAccess).mockReturnValue(access());
 			const parsed = showJson({
 				customModel: 'gpt-6-astra',
 				cyberAccessProgram: 'daybreak_blue',
@@ -557,7 +594,7 @@ describe('show-agent command', () => {
 			});
 
 			expect(parsed.codexModelWarning).toBeNull();
-			expect(readCodexModelAccess).not.toHaveBeenCalled();
+			expect(readCodexAccountAccess).not.toHaveBeenCalled();
 		});
 	});
 });

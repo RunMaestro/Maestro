@@ -1799,7 +1799,7 @@ program
 	.option('--effort <level>', 'Effort/reasoning level override')
 	.option(
 		'--cyber-access-program <program>',
-		'Codex Daybreak program every turn requests: off | daybreak_blue | daybreak_red (Codex agents only)'
+		'Codex Cyber Access Program every turn requests: default (follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)'
 	)
 	.option('--context-window <size>', 'Context window size in tokens')
 	.option('--provider-path <path>', 'Custom provider path')
@@ -1951,7 +1951,7 @@ program
 	.option('--effort <level>', 'Effort/reasoning level override (empty string clears)')
 	.option(
 		'--cyber-access-program <program>',
-		'Codex Daybreak program every turn requests: off | daybreak_blue | daybreak_red (Codex agents only; off clears)'
+		'Codex Cyber Access Program every turn requests: default (clears; follow config.toml) | standard (Daybreak off) | daybreak_blue | daybreak_red (Codex agents only; Daybreak needs account enrollment)'
 	)
 	.option('--context-window <size>', 'Context window size in tokens (0 or "none" clears)')
 	.option(

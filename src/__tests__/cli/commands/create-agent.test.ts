@@ -148,13 +148,21 @@ describe('create-agent command', () => {
 				expect(processExitSpy).not.toHaveBeenCalled();
 			});
 
-			it('omits the field for off', async () => {
+			it('omits the field for default', async () => {
+				const { sent } = captureCreate();
+
+				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'default' });
+
+				expect(sent.cyberAccessProgram).toBeUndefined();
+				expect(processExitSpy).not.toHaveBeenCalled();
+			});
+
+			it('sends standard for off, so Daybreak is off even when config.toml turns it on', async () => {
 				const { sent } = captureCreate();
 
 				await createAgent('Agent', { cwd: '/tmp', type: 'codex', cyberAccessProgram: 'off' });
 
-				expect(sent.cyberAccessProgram).toBeUndefined();
-				expect(processExitSpy).not.toHaveBeenCalled();
+				expect(sent.cyberAccessProgram).toBe('standard');
 			});
 
 			it('rejects an unknown program', async () => {

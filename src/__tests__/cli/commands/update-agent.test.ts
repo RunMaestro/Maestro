@@ -386,7 +386,11 @@ describe('update-agent command', () => {
 			);
 		});
 
-		it('sends null for off so the field clears', async () => {
+		it.each([
+			['default', null],
+			['off', 'standard'],
+			['standard', 'standard'],
+		])('maps %s to %s (default clears the field)', async (input, expected) => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			mockCodexAgent();
 			const sendCommand = vi.fn().mockResolvedValue({
@@ -397,10 +401,10 @@ describe('update-agent command', () => {
 				action({ sendCommand } as never)
 			);
 
-			await updateAgent('agent-1', { cyberAccessProgram: 'off' });
+			await updateAgent('agent-1', { cyberAccessProgram: input });
 
 			expect(sendCommand).toHaveBeenCalledWith(
-				expect.objectContaining({ configPatch: { cyberAccessProgram: null } }),
+				expect.objectContaining({ configPatch: { cyberAccessProgram: expected } }),
 				'update_session_config_result'
 			);
 		});
@@ -438,7 +442,23 @@ describe('update-agent command', () => {
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 
-		it('allows off on a non-Codex agent', async () => {
+		it('rejects standard on a non-Codex agent', async () => {
+			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
+			mockCodexAgent('claude-code');
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await updateAgent('agent-1', { cyberAccessProgram: 'standard' });
+
+			expect(formatError).toHaveBeenCalledWith(
+				expect.stringContaining('only applies to Codex agents')
+			);
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+		});
+
+		it('allows default (clear) on a non-Codex agent', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('full-session-id');
 			mockCodexAgent('claude-code');
 			const sendCommand = vi.fn().mockResolvedValue({
@@ -449,7 +469,7 @@ describe('update-agent command', () => {
 				action({ sendCommand } as never)
 			);
 
-			await updateAgent('agent-1', { cyberAccessProgram: 'off' });
+			await updateAgent('agent-1', { cyberAccessProgram: 'default' });
 
 			expect(formatError).not.toHaveBeenCalledWith(
 				expect.stringContaining('only applies to Codex agents')

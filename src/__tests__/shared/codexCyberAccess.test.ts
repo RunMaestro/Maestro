@@ -7,11 +7,14 @@ import {
 	codexModelStatus,
 	codexModelsForProgram,
 	describeCodexModelIssue,
+	describeCodexModelReroute,
 	extractCodexCyberAccessFromArgs,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
+	parseCodexConfigDefaults,
 	parseCodexCyberAccessInput,
 	parseCodexModelAccess,
+	type CodexAccountAccess,
 	type CodexModelAccess,
 } from '../../shared/codexCyberAccess';
 
@@ -63,6 +66,15 @@ const CACHE = {
 				daybreak_availability: 'available',
 			},
 		},
+		// The shape of an account NOT enrolled in Daybreak (the banaco cache).
+		{
+			slug: 'gpt-6-luna',
+			visibility: 'list',
+			available_access_programs: {
+				cyber: ['standard'],
+				daybreak_availability: 'enrollment_required',
+			},
+		},
 		// An older cache entry with no access data at all.
 		{ slug: 'gpt-legacy', visibility: 'list' },
 	],
@@ -70,87 +82,94 @@ const CACHE = {
 
 const catalog = (): CodexModelAccess[] => parseCodexModelAccess(CACHE)!;
 
+const access = (
+	daybreakDefault = false,
+	defaultModel: string | null = null
+): CodexAccountAccess => ({ models: catalog(), daybreakDefault, defaultModel });
+
 describe('program values', () => {
-	it('recognizes only the programs Maestro offers', () => {
+	it('recognizes Standard, Blue and Red', () => {
+		expect(isCodexCyberAccessProgram('standard')).toBe(true);
 		expect(isCodexCyberAccessProgram('daybreak_blue')).toBe(true);
 		expect(isCodexCyberAccessProgram('daybreak_red')).toBe(true);
-		expect(isCodexCyberAccessProgram('standard')).toBe(false);
-		expect(isCodexCyberAccessProgram('')).toBe(false);
+		expect(isCodexCyberAccessProgram('daybreak_green')).toBe(false);
 		expect(isCodexCyberAccessProgram(undefined)).toBe(false);
 	});
 
-	it('offers Off first, then Blue and Red', () => {
-		expect(CODEX_CYBER_ACCESS_OPTIONS.map((o) => o.label)).toEqual([
-			'Off',
-			'Daybreak Blue',
-			'Daybreak Red',
+	it('offers the Codex default first, then Standard, Blue and Red', () => {
+		expect(CODEX_CYBER_ACCESS_OPTIONS.map((o) => o.value)).toEqual([
+			'',
+			'standard',
+			'daybreak_blue',
+			'daybreak_red',
 		]);
-		expect(CODEX_CYBER_ACCESS_OPTIONS[0].value).toBe('');
 	});
 
-	it('labels unset and unknown values as Off', () => {
-		expect(codexCyberAccessLabel('daybreak_blue')).toBe('Daybreak Blue');
-		expect(codexCyberAccessLabel(undefined)).toBe('Off');
-		expect(codexCyberAccessLabel(null)).toBe('Off');
-		expect(codexCyberAccessLabel('bogus')).toBe('Off');
+	it('labels unset and unknown values as the Codex default', () => {
+		expect(codexCyberAccessLabel(null)).toBe('Codex default (config.toml)');
+		expect(codexCyberAccessLabel('purple')).toBe('Codex default (config.toml)');
+		expect(codexCyberAccessLabel('standard')).toBe('Standard (Daybreak off)');
+		expect(codexCyberAccessLabel('daybreak_red')).toBe('Daybreak Red');
 	});
 
 	it.each([
-		['daybreak_blue', 'daybreak_blue'],
-		['Daybreak-Blue', 'daybreak_blue'],
-		['blue', 'daybreak_blue'],
-		['daybreak_red', 'daybreak_red'],
-		['red', 'daybreak_red'],
-		['off', null],
-		['none', null],
-		['standard', null],
 		['', null],
-	])('parses CLI input %j', (input, expected) => {
+		['default', null],
+		['none', null],
+		['clear', null],
+		['off', 'standard'],
+		['Standard', 'standard'],
+		['daybreak-blue', 'daybreak_blue'],
+		['BLUE', 'daybreak_blue'],
+		['red', 'daybreak_red'],
+	])('reads %j as %j', (input, expected) => {
 		expect(parseCodexCyberAccessInput(input)).toBe(expected);
 	});
 
 	it('rejects anything else as undefined', () => {
-		expect(parseCodexCyberAccessInput('daybreak_green')).toBeUndefined();
-		expect(parseCodexCyberAccessInput('yes')).toBeUndefined();
+		expect(parseCodexCyberAccessInput('purple')).toBeUndefined();
 	});
 
-	it('builds the Codex flag only for a real program', () => {
-		expect(codexCyberAccessArgs('daybreak_red')).toEqual([
+	it('builds the Codex flag for every program, Standard included, and none when unset', () => {
+		expect(codexCyberAccessArgs('standard')).toEqual(['--cyber-access-program', 'standard']);
+		expect(codexCyberAccessArgs('daybreak_blue')).toEqual([
 			'--cyber-access-program',
-			'daybreak_red',
+			'daybreak_blue',
 		]);
-		expect(codexCyberAccessArgs(undefined)).toEqual([]);
-		expect(codexCyberAccessArgs('standard')).toEqual([]);
+		expect(codexCyberAccessArgs(null)).toEqual([]);
+		expect(codexCyberAccessArgs('purple')).toEqual([]);
 	});
 });
 
 describe('extractCodexCyberAccessFromArgs', () => {
 	it('moves a legacy flag out of custom args', () => {
-		expect(
-			extractCodexCyberAccessFromArgs('--foo 1 --cyber-access-program daybreak_blue --bar')
-		).toEqual({ program: 'daybreak_blue', rest: '--foo 1 --bar', found: true });
-	});
-
-	it('accepts the --flag=value form', () => {
-		expect(extractCodexCyberAccessFromArgs('--cyber-access-program=daybreak_red')).toEqual({
-			program: 'daybreak_red',
+		expect(extractCodexCyberAccessFromArgs('--cyber-access-program daybreak_blue')).toEqual({
+			program: 'daybreak_blue',
 			rest: '',
 			found: true,
 		});
 	});
 
-	it('drops the flag but reports no program for a value Maestro does not offer', () => {
-		expect(extractCodexCyberAccessFromArgs('--cyber-access-program standard -x')).toEqual({
+	it('accepts the --flag=value form and Standard', () => {
+		expect(extractCodexCyberAccessFromArgs('--search --cyber-access-program=standard -x')).toEqual({
+			program: 'standard',
+			rest: '--search -x',
+			found: true,
+		});
+	});
+
+	it('drops the flag but reports no program for a value Codex does not accept', () => {
+		expect(extractCodexCyberAccessFromArgs('--cyber-access-program purple')).toEqual({
 			program: null,
-			rest: '-x',
+			rest: '',
 			found: true,
 		});
 	});
 
 	it('leaves args without the flag untouched', () => {
-		expect(extractCodexCyberAccessFromArgs('--foo bar')).toEqual({
+		expect(extractCodexCyberAccessFromArgs('--search')).toEqual({
 			program: null,
-			rest: '--foo bar',
+			rest: '--search',
 			found: false,
 		});
 	});
@@ -158,99 +177,182 @@ describe('extractCodexCyberAccessFromArgs', () => {
 
 describe('parseCodexModelAccess', () => {
 	it('reads each model access list, visibility and availability', () => {
-		const models = catalog();
-		expect(models.find((m) => m.slug === 'gpt-reserve')).toEqual({
-			slug: 'gpt-reserve',
-			hidden: true,
+		const sol = catalog().find((m) => m.slug === 'gpt-6-sol');
+		expect(sol).toEqual({
+			slug: 'gpt-6-sol',
+			hidden: false,
 			cyberPrograms: ['standard', 'daybreak_blue'],
 			daybreakAvailability: 'available',
 		});
-		expect(models.find((m) => m.slug === 'gpt-legacy')).toEqual({
-			slug: 'gpt-legacy',
-			hidden: false,
-			cyberPrograms: [],
-		});
+		expect(catalog().find((m) => m.slug === 'gpt-reserve')?.hidden).toBe(true);
+		expect(catalog().find((m) => m.slug === 'gpt-legacy')?.cyberPrograms).toEqual([]);
 	});
 
 	it('returns null for anything that is not a model cache', () => {
 		expect(parseCodexModelAccess(null)).toBeNull();
-		expect(parseCodexModelAccess({})).toBeNull();
-		expect(parseCodexModelAccess({ models: 'nope' })).toBeNull();
+		expect(parseCodexModelAccess({ models: 'x' })).toBeNull();
 	});
 
 	it('skips entries without a slug', () => {
-		expect(parseCodexModelAccess({ models: [{}, { slug: '' }, { slug: 'a' }] })).toHaveLength(1);
+		expect(parseCodexModelAccess({ models: [{ visibility: 'list' }, { slug: 'a' }] })).toHaveLength(
+			1
+		);
 	});
 });
 
-describe('model compatibility', () => {
-	it('classifies listed, missing and unknown models', () => {
-		const models = catalog();
-		expect(codexModelStatus(models, 'gpt-6-sol', 'daybreak_blue')).toBe('compatible');
-		expect(codexModelStatus(models, 'gpt-6.3-astra', 'daybreak_blue')).toBe('incompatible');
-		expect(codexModelStatus(models, 'gpt-6-sol', 'daybreak_red')).toBe('incompatible');
-		expect(codexModelStatus(models, 'gpt-daybreak-blue-latest', 'daybreak_blue')).toBe('missing');
-		expect(codexModelStatus(models, 'gpt-6.3-astra', null)).toBe('compatible');
-		expect(codexModelStatus(null, 'gpt-6-sol', 'daybreak_blue')).toBe('unknown');
-		expect(codexModelStatus(models, '', 'daybreak_blue')).toBe('unknown');
+describe('parseCodexConfigDefaults', () => {
+	it('reads top-level daybreak and model', () => {
+		expect(
+			parseCodexConfigDefaults(
+				'model = "gpt-6-sol"\nmodel_reasoning_effort = "high"\ndaybreak = true\n'
+			)
+		).toEqual({ daybreakDefault: true, defaultModel: 'gpt-6-sol' });
 	});
 
-	it('offers only visible models that accept the program', () => {
+	it('ignores keys under a table, which do not apply to a plain launch', () => {
+		expect(
+			parseCodexConfigDefaults('[profiles.cyber]\nmodel = "gpt-6-sol"\ndaybreak = true\n')
+		).toEqual({ daybreakDefault: false, defaultModel: null });
+	});
+
+	it('treats daybreak = false and a missing key as off', () => {
+		expect(parseCodexConfigDefaults('daybreak = false').daybreakDefault).toBe(false);
+		expect(parseCodexConfigDefaults('').daybreakDefault).toBe(false);
+	});
+});
+
+describe('codexModelStatus', () => {
+	it('is unknown without a catalog or a model, and missing for an unlisted model', () => {
+		expect(codexModelStatus(null, 'gpt-6-sol', 'daybreak_blue')).toBe('unknown');
+		expect(codexModelStatus(catalog(), '', 'daybreak_blue')).toBe('unknown');
+		expect(codexModelStatus(catalog(), 'gpt-daybreak-blue-latest', null)).toBe('missing');
+	});
+
+	it('passes a listed program and a model with no access data', () => {
+		expect(codexModelStatus(catalog(), 'gpt-6-sol', 'daybreak_blue')).toBe('compatible');
+		expect(codexModelStatus(catalog(), 'gpt-6.3-astra', 'standard')).toBe('compatible');
+		expect(codexModelStatus(catalog(), 'gpt-legacy', 'daybreak_red')).toBe('compatible');
+	});
+
+	it('fails a Daybreak program on an unavailable_for_model model (observed HTTP 403)', () => {
+		expect(codexModelStatus(catalog(), 'gpt-6.3-astra', 'daybreak_blue')).toBe('incompatible');
+		expect(codexModelStatus(catalog(), 'gpt-6.3-astra', 'daybreak_red')).toBe('incompatible');
+	});
+
+	it('flags a Daybreak program the account is not enrolled for', () => {
+		expect(codexModelStatus(catalog(), 'gpt-6-luna', 'daybreak_blue')).toBe('not-enrolled');
+		// Available for Blue, but this account lists no Red: the server refused Red (HTTP 400).
+		expect(codexModelStatus(catalog(), 'gpt-6-sol', 'daybreak_red')).toBe('not-enrolled');
+	});
+
+	it('judges unset by config.toml: daybreak = true needs a Daybreak program', () => {
+		expect(codexModelStatus(catalog(), 'gpt-6-luna', null, false)).toBe('compatible');
+		expect(codexModelStatus(catalog(), 'gpt-6-luna', null, true)).toBe('incompatible');
+		expect(codexModelStatus(catalog(), 'gpt-6.3-astra', null, true)).toBe('incompatible');
+		expect(codexModelStatus(catalog(), 'gpt-6-sol', null, true)).toBe('compatible');
+	});
+});
+
+describe('model lists', () => {
+	it('offers only visible models that run under the setting', () => {
 		expect(codexModelsForProgram(catalog(), 'daybreak_blue')).toEqual([
 			'gpt-6-sol',
 			'gpt-5.6-luna',
+			'gpt-legacy',
 		]);
-		expect(codexModelsForProgram(catalog(), 'daybreak_red')).toEqual([]);
-	});
-
-	it('filters a picker list, keeping the selected value', () => {
-		const list = ['gpt-6.3-astra', 'gpt-6-sol', 'gpt-5.6-luna'];
-		expect(filterModelsForCyberProgram(list, catalog(), 'daybreak_blue')).toEqual([
+		expect(codexModelsForProgram(catalog(), null, true)).toEqual([
 			'gpt-6-sol',
 			'gpt-5.6-luna',
+			'gpt-legacy',
 		]);
-		expect(filterModelsForCyberProgram(list, catalog(), 'daybreak_blue', 'gpt-6.3-astra')).toEqual(
-			list
-		);
 	});
 
-	it('leaves a picker list alone without a program or a catalog', () => {
-		const list = ['gpt-6.3-astra', 'gpt-6-sol'];
-		expect(filterModelsForCyberProgram(list, catalog(), null)).toEqual(list);
-		expect(filterModelsForCyberProgram(list, null, 'daybreak_blue')).toEqual(list);
+	it('drops only models that cannot run, keeping the selected value and unknown models', () => {
+		const models = ['gpt-6.3-astra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-unknown'];
+		expect(filterModelsForCyberProgram(models, catalog(), 'daybreak_blue')).toEqual([
+			'gpt-6-sol',
+			'gpt-6-luna',
+			'gpt-unknown',
+		]);
+		expect(
+			filterModelsForCyberProgram(models, catalog(), 'daybreak_blue', 'gpt-6.3-astra')
+		).toEqual(models);
+		expect(filterModelsForCyberProgram(models, catalog(), null, undefined, true)).toEqual([
+			'gpt-6-sol',
+			'gpt-unknown',
+		]);
+	});
+
+	it('returns the list unchanged when nothing would be left, or without a catalog', () => {
+		expect(filterModelsForCyberProgram(['gpt-6.3-astra'], catalog(), 'daybreak_red')).toEqual([
+			'gpt-6.3-astra',
+		]);
+		expect(filterModelsForCyberProgram(['a'], null, 'daybreak_blue')).toEqual(['a']);
 	});
 });
 
 describe('describeCodexModelIssue', () => {
-	it('warns about a model missing from the account list (retired alias), with or without Daybreak', () => {
-		for (const program of [null, 'daybreak_blue'] as const) {
-			expect(describeCodexModelIssue(catalog(), 'gpt-daybreak-blue-latest', program)).toMatch(
-				/not in this account's Codex model list/
-			);
-		}
-	});
-
-	it('warns about an incompatible model and names the ones that work', () => {
-		const warning = describeCodexModelIssue(catalog(), 'gpt-6.3-astra', 'daybreak_blue');
-		expect(warning).toMatch(/does not support Daybreak Blue/);
-		expect(warning).toMatch(/gpt-6-sol, gpt-5.6-luna/);
-		expect(warning).not.toMatch(/gpt-reserve/);
-	});
-
-	it('says when no model on the account accepts the program', () => {
-		expect(describeCodexModelIssue(catalog(), 'gpt-6-sol', 'daybreak_red')).toMatch(
-			/No model on this account supports Daybreak Red/
+	it('warns about a model missing from the account list (retired alias)', () => {
+		expect(describeCodexModelIssue(access(), 'gpt-daybreak-blue-latest', 'daybreak_blue')).toMatch(
+			/not in this account's Codex model list\. It may be retired/
 		);
 	});
 
-	it('warns when Daybreak is on but no model is pinned', () => {
-		expect(describeCodexModelIssue(catalog(), '', 'daybreak_blue')).toMatch(/No model is pinned/);
+	it('names the 403 and the way out for an explicit program the model refuses', () => {
+		const msg = describeCodexModelIssue(access(), 'gpt-6.3-astra', 'daybreak_blue');
+		expect(msg).toMatch(/does not support Daybreak Blue/);
+		expect(msg).toMatch(/HTTP 403/);
+		expect(msg).toMatch(/Set Cyber Access to Standard/);
+		expect(msg).toMatch(/gpt-6-sol, gpt-5\.6-luna/);
 	});
 
-	it('stays quiet for a compatible model, no program, or no catalog', () => {
-		expect(describeCodexModelIssue(catalog(), 'gpt-6-sol', 'daybreak_blue')).toBeNull();
-		expect(describeCodexModelIssue(catalog(), 'gpt-6.3-astra', null)).toBeNull();
-		expect(describeCodexModelIssue(catalog(), '', null)).toBeNull();
-		expect(describeCodexModelIssue(null, 'gpt-daybreak-blue-latest', 'daybreak_blue')).toBeNull();
+	it('names config.toml when daybreak = true makes Codex refuse the model', () => {
+		const msg = describeCodexModelIssue(access(true), 'gpt-6-luna', null);
+		expect(msg).toMatch(/daybreak = true/);
+		expect(msg).toMatch(/Daybreak is unavailable for model gpt-6-luna/);
+		expect(msg).toMatch(/Set Cyber Access to Standard/);
+	});
+
+	it('warns softly when the account is not enrolled', () => {
+		const msg = describeCodexModelIssue(access(), 'gpt-6-luna', 'daybreak_blue');
+		expect(msg).toMatch(/not enrolled in Daybreak Blue/);
+		expect(msg).toMatch(/chatgpt\.com\/admin\/status-and-access/);
+	});
+
+	it("judges an unpinned agent on config.toml's model", () => {
+		expect(describeCodexModelIssue(access(true, 'gpt-6-luna'), '', null)).toMatch(
+			/config\.toml's default model gpt-6-luna/
+		);
+		expect(describeCodexModelIssue(access(true, 'gpt-6-sol'), '', null)).toBeNull();
+	});
+
+	it('is silent for Standard, a compatible model, or no data', () => {
+		expect(describeCodexModelIssue(access(true), 'gpt-6-luna', 'standard')).toBeNull();
+		expect(describeCodexModelIssue(access(), 'gpt-6-sol', 'daybreak_blue')).toBeNull();
+		expect(describeCodexModelIssue(null, 'gpt-6-sol', 'daybreak_blue')).toBeNull();
+		expect(
+			describeCodexModelIssue(
+				{ models: null, daybreakDefault: true, defaultModel: null },
+				'x',
+				null
+			)
+		).toBeNull();
+	});
+});
+
+describe('describeCodexModelReroute', () => {
+	it('words the exec form and the app-server camelCase reason', () => {
+		expect(
+			describeCodexModelReroute('model rerouted: gpt-6-sol -> gpt-6-luna (HighRiskCyberActivity)')
+		).toBe(
+			'Codex switched this turn from gpt-6-sol to gpt-6-luna because the request was flagged as high-risk cyber activity.'
+		);
+		expect(describeCodexModelReroute('model rerouted: a -> b (trustedAccessForCyber)')).toMatch(
+			/Trusted Access for Cyber/
+		);
+	});
+
+	it('ignores any other text', () => {
+		expect(describeCodexModelReroute('`reasoning` is ignored.')).toBeNull();
 	});
 });

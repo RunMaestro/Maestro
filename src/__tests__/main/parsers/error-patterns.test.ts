@@ -1233,11 +1233,23 @@ describe('Codex model and Daybreak refusals', () => {
 		// The server's answer when the CLI let it through.
 		"unexpected status 403 Forbidden: Daybreak isn't available for this model",
 		'{"error":{"code":403,"message":"Daybreak is not available for this model"}}',
+		// Observed 2026-12-15: an explicit program on a model that does not take it.
+		'Falling back from WebSockets to HTTPS transport. unexpected status 403 Forbidden: The requested Cyber access program is not authorized for this model.',
+		'unexpected status 403 Forbidden: {"detail":"The requested Cyber access program is not authorized for this model."}, url: https://chatgpt.com/backend-api/codex/responses',
 	])('files a Daybreak refusal as a model problem, not auth: %s', (line) => {
 		const m = matchErrorPattern(codex, line, { minLength: 0 });
 		expect(m?.type).toBe('agent_crashed');
-		expect(m?.message).toMatch(/does not support Daybreak/);
+		expect(m?.message).toMatch(/set Cyber Access to Standard/);
 		expect(m?.message).toMatch(/Signing in again will not fix this/);
+	});
+
+	it('files a Daybreak program the account is not enrolled in as an enrollment problem', () => {
+		// Observed 2026-12-15: Daybreak Red on an account without Daybreak access.
+		const line =
+			'{"type":"error","error":{"message":"You do not have Daybreak access. If you\u2019re doing authorized security work, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.","type":"invalid_request_error","param":"access_programs.cyber","code":"invalid_access_program"},"status":400}';
+		const m = matchErrorPattern(codex, line, { minLength: 0 });
+		expect(m?.type).toBe('agent_crashed');
+		expect(m?.message).toMatch(/not enrolled in Daybreak/);
 	});
 
 	it.each([

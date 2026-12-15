@@ -23,6 +23,7 @@
  * @see https://github.com/openai/codex
  */
 
+import { describeCodexModelReroute } from '../../shared/codexCyberAccess';
 import type { ToolType, AgentError } from '../../shared/types';
 import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
 import { captureException } from '../utils/sentry';
@@ -857,11 +858,13 @@ export class CodexOutputParser implements AgentOutputParser {
 				// ignored config keys and under-development features. Unlike a
 				// top-level error or turn.failed, these do not fail the turn.
 				// Keep them visible independently of Thinking and out of the answer.
+				// A server-side model reroute (e.g. for cyber reasons) arrives the same
+				// way; it gets plain wording so the user knows another model answered.
 				return {
 					type: 'warning',
 					text:
 						typeof item.message === 'string' && item.message.trim()
-							? `Codex warning: ${item.message}`
+							? (describeCodexModelReroute(item.message) ?? `Codex warning: ${item.message}`)
 							: 'Codex warning',
 					raw: msg,
 				};

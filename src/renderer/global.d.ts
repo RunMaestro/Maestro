@@ -1938,7 +1938,7 @@ interface MaestroAPI {
 		getCodexModelAccess: (options?: {
 			customEnvVars?: Record<string, string>;
 			sshRemote?: boolean;
-		}) => Promise<import('../shared/codexCyberAccess').CodexModelAccess[] | null>;
+		}) => Promise<import('../shared/codexCyberAccess').CodexAccountAccess | null>;
 		onModelsRefreshed: (
 			callback: (payload: import('../shared/agentModelsRefresh').ModelsRefreshedPayload) => void
 		) => () => void;

@@ -978,6 +978,11 @@ describe('formatter', () => {
 			expect(result).toContain('gpt-6-astra does not support Daybreak Blue');
 		});
 
+		it('labels an unset Codex agent as following config.toml', () => {
+			const result = formatAgentDetail({ ...baseAgent, toolType: 'codex' });
+			expect(result).toContain('Codex default (config.toml)');
+		});
+
 		it('omits the cyber access row for a non-Codex agent', () => {
 			expect(formatAgentDetail(baseAgent)).not.toContain('Cyber access');
 		});

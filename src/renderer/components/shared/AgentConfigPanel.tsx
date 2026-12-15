@@ -40,12 +40,15 @@ import { BLANK_ENV_VAR_KEY } from '../../../shared/envVarCatalog';
 import { useKnownEnvVarKeys } from '../../hooks/agent/useKnownEnvVarKeys';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import {
+	CODEX_CYBER_ACCESS_DESCRIPTION,
 	CODEX_CYBER_ACCESS_OPTIONS,
+	CODEX_DAYBREAK_APPLY_URL,
+	CODEX_DAYBREAK_HELP_URL,
 	describeCodexModelIssue,
 	filterModelsForCyberProgram,
 	isCodexCyberAccessProgram,
+	type CodexAccountAccess,
 	type CodexCyberAccessProgram,
-	type CodexModelAccess,
 } from '../../../shared/codexCyberAccess';
 
 const MAESTRO_P_INSTALL_URL = 'https://runmaestro.ai/maestro-p/';
@@ -431,12 +434,13 @@ export interface AgentConfigPanelProps {
 	cyberAccessProgram?: CodexCyberAccessProgram | '';
 	onCyberAccessProgramChange?: (value: CodexCyberAccessProgram | '') => void;
 	/**
-	 * The agent's account model access data (`models_cache.json` under its own
-	 * CODEX_HOME), from `useCodexModelAccess`. With it the Model picker offers
-	 * only models that accept the selected program, and the panel warns when
-	 * the model is incompatible or missing from the account's list (retired).
+	 * The agent's account access data (`models_cache.json` and config.toml under
+	 * its own CODEX_HOME), from `useCodexModelAccess`. With it the Model picker
+	 * drops models the selected setting cannot run on, and the panel warns when
+	 * the model cannot run, the account is not enrolled, or the model is missing
+	 * from the account's list (retired).
 	 */
-	codexModelAccess?: CodexModelAccess[] | null;
+	codexModelAccess?: CodexAccountAccess | null;
 }
 
 export function AgentConfigPanel({
@@ -498,21 +502,23 @@ export function AgentConfigPanel({
 		}
 	};
 	const padding = compact ? 'p-2' : 'p-3';
-	// Codex: offer only models the selected Daybreak program accepts, and warn
-	// about a saved model that is incompatible or gone from the account's list.
+	// Codex: drop models the selected Cyber Access setting cannot run on, and
+	// warn about a saved model that cannot run or is gone from the account's list.
 	const isCodex = agent.id === 'codex';
 	const program =
 		isCodex && isCodexCyberAccessProgram(cyberAccessProgram) ? cyberAccessProgram : null;
 	const currentModel = typeof agentConfig.model === 'string' ? agentConfig.model : '';
+	const codexCatalog = codexModelAccess?.models ?? null;
+	const daybreakDefault = codexModelAccess?.daybreakDefault ?? false;
 	const modelOptions = useMemo(() => {
 		if (!isCodex) return availableModels;
 		// The agent's own account list when we have it: `availableModels` is read
 		// from Maestro's default CODEX_HOME, which may be a different account.
-		const base = codexModelAccess
-			? codexModelAccess.filter((m) => !m.hidden).map((m) => m.slug)
+		const base = codexCatalog
+			? codexCatalog.filter((m) => !m.hidden).map((m) => m.slug)
 			: availableModels;
-		return filterModelsForCyberProgram(base, codexModelAccess, program, currentModel);
-	}, [isCodex, availableModels, codexModelAccess, program, currentModel]);
+		return filterModelsForCyberProgram(base, codexCatalog, program, currentModel, daybreakDefault);
+	}, [isCodex, availableModels, codexCatalog, program, currentModel, daybreakDefault]);
 	const codexModelIssue = isCodex
 		? describeCodexModelIssue(codexModelAccess, currentModel, program)
 		: null;
@@ -1281,7 +1287,7 @@ export function AgentConfigPanel({
 					>
 						{CODEX_CYBER_ACCESS_OPTIONS.map((opt) => (
 							<option
-								key={opt.value || 'off'}
+								key={opt.value || 'default'}
 								value={opt.value}
 								style={{ backgroundColor: theme.colors.bgMain }}
 							>
@@ -1289,10 +1295,37 @@ export function AgentConfigPanel({
 							</option>
 						))}
 					</select>
-					<p className="text-xs opacity-50 mt-2">
-						Requests OpenAI's Daybreak program on every turn (<code>--cyber-access-program</code>).
-						Your account must be enrolled, and only some models accept it, so the Model list above
-						shows only models that do.
+					<p className="text-xs opacity-50 mt-2" data-testid="codex-cyber-access-description">
+						{CODEX_CYBER_ACCESS_DESCRIPTION}{' '}
+						{!program && codexModelAccess && (
+							<span data-testid="codex-cyber-access-default">
+								{codexModelAccess.daybreakDefault
+									? 'Its config.toml has daybreak = true, so today that means Daybreak on every turn.'
+									: 'Its config.toml does not turn Daybreak on, so today that means Standard.'}{' '}
+							</span>
+						)}
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								openUrl(CODEX_DAYBREAK_HELP_URL, { ctrlKey: e.ctrlKey || e.metaKey });
+							}}
+							className="underline hover:no-underline"
+							style={{ color: 'inherit' }}
+						>
+							What is Daybreak?
+						</button>{' '}
+						<button
+							type="button"
+							onClick={(e) => {
+								e.stopPropagation();
+								openUrl(CODEX_DAYBREAK_APPLY_URL, { ctrlKey: e.ctrlKey || e.metaKey });
+							}}
+							className="underline hover:no-underline"
+							style={{ color: 'inherit' }}
+						>
+							Apply for access
+						</button>
 					</p>
 				</div>
 			)}

@@ -1,6 +1,6 @@
 import type React from 'react';
 import type { AdditionalDirectory, AgentConfig, Session, ToolType, Theme } from '../../types';
-import type { CodexCyberAccessProgram, CodexModelAccess } from '../../../shared/codexCyberAccess';
+import type { CodexAccountAccess, CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 
 // Maximum character length for nudge message and new session message
@@ -194,5 +194,5 @@ export interface AgentPickerGridProps {
 	cyberAccessProgramByAgent?: Record<string, CodexCyberAccessProgram | ''>;
 	onCyberAccessProgramChange?: (agentId: string, value: CodexCyberAccessProgram | '') => void;
 	/** The Codex account's model access list (Daybreak compatibility), for the codex row. */
-	codexModelAccess?: CodexModelAccess[] | null;
+	codexModelAccess?: CodexAccountAccess | null;
 }

@@ -1521,6 +1521,17 @@ describe('EditAgentModal', () => {
 				expect(args[args.length - 1]).toBe('daybreak_blue');
 			});
 
+			it('saves Standard as an explicit value, not as unset', async () => {
+				renderCodex(codexSession());
+
+				await waitFor(() => expect(cyberSelect()).toBeInTheDocument());
+				fireEvent.change(cyberSelect(), { target: { value: 'standard' } });
+				fireEvent.click(screen.getByText('Save Changes'));
+
+				const args = onSave.mock.calls[0];
+				expect(args[args.length - 1]).toBe('standard');
+			});
+
 			it('migrates a legacy --cyber-access-program out of custom args on save', async () => {
 				renderCodex(codexSession({ customArgs: '--search --cyber-access-program daybreak_red' }));
 
@@ -1535,9 +1546,13 @@ describe('EditAgentModal', () => {
 			it("warns when the saved model is not in the agent's Codex cache", async () => {
 				(window.maestro.agents as Record<string, unknown>).getCodexModelAccess = vi
 					.fn()
-					.mockResolvedValue([
-						{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
-					]);
+					.mockResolvedValue({
+						models: [
+							{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
+						],
+						daybreakDefault: true,
+						defaultModel: 'gpt-6-sol',
+					});
 				try {
 					vi.mocked(window.maestro.agents.detect).mockResolvedValue([
 						{
