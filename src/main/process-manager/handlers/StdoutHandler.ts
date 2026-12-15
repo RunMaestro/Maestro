@@ -691,6 +691,9 @@ export class StdoutHandler {
 			?.copied_from_session_id;
 		if (typeof copiedFrom === 'string' && copiedFrom) managedProcess.sessionCopiedFrom = copiedFrom;
 
+		const notice = outputParser.extractNotice?.(parsed);
+		if (notice) this.emitter.emit('stderr', sessionId, `${notice}\n`);
+
 		const event = outputParser.parseJsonObject(parsed);
 
 		if (!event) return;

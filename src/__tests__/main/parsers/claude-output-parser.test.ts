@@ -151,6 +151,38 @@ describe('ClaudeOutputParser', () => {
 		});
 	});
 
+	describe('extractNotice (cyber refusals)', () => {
+		const refusal = (id: string) => ({
+			type: 'assistant',
+			message: {
+				id,
+				model: 'claude-opus-5-5',
+				content: [{ type: 'thinking', thinking: '' }],
+				stop_reason: 'refusal',
+				stop_details: {
+					type: 'refusal',
+					category: 'cyber',
+					explanation: 'Cyber safeguards flagged this message.',
+					cyber_verification: { type: 'inactive' },
+				},
+			},
+		});
+
+		it('words a cyber refusal once per API message', () => {
+			const p = new ClaudeOutputParser();
+			expect(p.extractNotice(refusal('msg_a'))).toMatch(/cyber safeguards refused the request/);
+			expect(p.extractNotice(refusal('msg_a'))).toBeNull();
+			expect(p.extractNotice(refusal('msg_b'))).not.toBeNull();
+		});
+
+		it('has no notice for an ordinary assistant message', () => {
+			const p = new ClaudeOutputParser();
+			expect(
+				p.extractNotice({ type: 'assistant', message: { id: 'm', stop_reason: 'end_turn' } })
+			).toBeNull();
+		});
+	});
+
 	describe('isResultMessage', () => {
 		it('should return true for result events', () => {
 			const resultEvent = parser.parseJsonLine(JSON.stringify({ type: 'result', result: 'test' }));

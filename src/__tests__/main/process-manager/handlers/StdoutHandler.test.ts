@@ -1111,6 +1111,45 @@ describe('StdoutHandler', () => {
 		});
 	});
 
+	describe('Claude cyber refusal notice', () => {
+		// The recorded shape of a refused turn (local transcripts, 2026-12-15).
+		const refusal = {
+			type: 'assistant',
+			session_id: 'claude-session',
+			message: {
+				id: 'msg_refused',
+				model: 'claude-opus-5-5',
+				role: 'assistant',
+				content: [{ type: 'text', text: '' }],
+				stop_reason: 'refusal',
+				stop_details: {
+					type: 'refusal',
+					category: 'cyber',
+					explanation: 'Cyber safeguards flagged this message.',
+					cyber_verification: { type: 'inactive' },
+				},
+			},
+		};
+
+		it('shows the refusal once on stderr, even when Claude repeats the message', () => {
+			const { handler, emitter, sessionId } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			const stderrSpy = vi.fn();
+			emitter.on('stderr', stderrSpy);
+
+			sendJsonLine(handler, sessionId, refusal);
+			sendJsonLine(handler, sessionId, refusal);
+
+			expect(stderrSpy).toHaveBeenCalledTimes(1);
+			const text = stderrSpy.mock.calls[0][1] as string;
+			expect(text).toMatch(/cyber safeguards refused the request/);
+			expect(text).toMatch(/did not report an active Cyber Verification Program grant/);
+		});
+	});
+
 	describe('Codex nonfatal item warnings', () => {
 		const warning = {
 			type: 'item.completed',
