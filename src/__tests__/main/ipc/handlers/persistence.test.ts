@@ -884,16 +884,28 @@ describe('persistence IPC handlers', () => {
 			expect(peer.webContents.send).not.toHaveBeenCalled();
 		});
 
-		it('returns the stored total when the write fails', async () => {
+		it('keeps time a full disk refused and adds it to the next write', async () => {
 			mockSettingsStore.get.mockReturnValue(120000);
 			mockSettingsStore.set.mockImplementationOnce(() => {
 				throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
 			});
 
 			const handler = handlers.get('settings:addTotalActiveTimeMs');
-			const result = await handler!({} as any, 30000);
+			// The tracker has already cleared this interval, so main must keep it.
+			expect(await handler!({} as any, 30000)).toBe(150000);
 
-			expect(result).toBe(120000);
+			expect(await handler!({} as any, 10000)).toBe(160000);
+			expect(mockSettingsStore.set).toHaveBeenLastCalledWith('totalActiveTimeMs', 160000);
+		});
+
+		it('rethrows an unexpected write error so it reaches Sentry', async () => {
+			mockSettingsStore.get.mockReturnValue(120000);
+			mockSettingsStore.set.mockImplementationOnce(() => {
+				throw new Error('store corrupted');
+			});
+
+			const handler = handlers.get('settings:addTotalActiveTimeMs');
+			await expect(handler!({} as any, 30000)).rejects.toThrow('store corrupted');
 		});
 	});
 

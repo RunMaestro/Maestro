@@ -400,23 +400,28 @@ export function registerPersistenceHandlers(
 	// desktop window reload all settings (#2346). The sum happens here, against
 	// the value on disk, and no other window needs telling: nothing reacts to
 	// this counter, and each client takes the new total from the return value.
+	// Time a full disk refused is kept here and added to the next write, since
+	// the tracker has already let go of it.
+	let unsavedActiveTimeMs = 0;
 	ipcMain.handle('settings:addTotalActiveTimeMs', async (_event, deltaMs: unknown) => {
 		const current = settingsStore.get('totalActiveTimeMs');
-		const total = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+		const stored = typeof current === 'number' && Number.isFinite(current) ? current : 0;
 		if (typeof deltaMs !== 'number' || !Number.isFinite(deltaMs) || deltaMs <= 0) {
-			return total;
+			return stored + unsavedActiveTimeMs;
 		}
-		const next = total + deltaMs;
+		const next = stored + unsavedActiveTimeMs + deltaMs;
 		try {
 			settingsStore.set('totalActiveTimeMs', next);
 		} catch (err) {
+			// ENOSPC / ENFILE are transient disk issues, as in settings:set below.
+			// Anything else is unexpected and goes to Sentry.
 			const code = (err as NodeJS.ErrnoException).code;
-			logger.warn(
-				`Failed to persist setting 'totalActiveTimeMs': ${code || (err as Error).message}`,
-				'Settings'
-			);
-			return total;
+			if (code !== 'ENOSPC' && code !== 'ENFILE') throw err;
+			unsavedActiveTimeMs += deltaMs;
+			logger.warn(`Failed to persist setting 'totalActiveTimeMs': ${code}`, 'Settings');
+			return next;
 		}
+		unsavedActiveTimeMs = 0;
 		logger.debug('Settings updated: totalActiveTimeMs', 'Settings', { value: next });
 		return next;
 	});
