@@ -55,15 +55,22 @@ export interface MachineLocalStore {
 	set(key: 'remoteControlWasOn', value: boolean): void;
 }
 
+/**
+ * Which launch path asks to restore Remote Control. `persistent-web-link` is
+ * main's own restore at startup. `auto-start` is the renderer's start-at-launch,
+ * which counts only when "Turn on web interface at launch" was on when this
+ * process started (see `configureLiveMode`).
+ */
+export type RemoteControlRestoreRequest = 'persistent-web-link' | 'auto-start';
+
 /** Options for one Live Mode start. */
 export interface StartLiveServerOptions {
 	/**
-	 * Set only by the launch paths (the Persistent Web Link restore and the
-	 * renderer's start-at-launch). Turns Remote Control back on when it was on
+	 * Set only by the launch paths. Turns Remote Control back on when it was on
 	 * when Maestro last ran on this machine. A user, CLI, or web start leaves it
 	 * unset, so turning Live on never opens a public tunnel as a side effect.
 	 */
-	restoreRemoteControl?: boolean;
+	restoreRemoteControl?: RemoteControlRestoreRequest;
 }
 
 // ============================================================================
@@ -73,11 +80,24 @@ export interface StartLiveServerOptions {
 let registeredDeps: LiveModeDependencies | null = null;
 
 /**
+ * Whether "Turn on web interface at launch" was on when this process started.
+ * Null until `configureLiveMode` reads it. Only then does the renderer's
+ * `auto-start` request restore Remote Control.
+ */
+let autoStartOnAtLaunch: boolean | null = null;
+
+/**
  * Register the deps the WebSocket handlers use. The WS handlers run inside a
  * WebServer instance and cannot reach main's `webServer` slot any other way.
  */
 export function configureLiveMode(deps: LiveModeDependencies): void {
 	registeredDeps = deps;
+	// Main calls this once, at startup, before any window exists. Capture the
+	// auto-start setting now: the renderer's auto-start effect also runs when the
+	// user turns the setting on mid-run, and that start is not a launch.
+	if (autoStartOnAtLaunch === null) {
+		autoStartOnAtLaunch = deps.settingsStore.get<boolean>('webInterfaceAutoStart', false) === true;
+	}
 }
 
 /** The registered deps, or null before startup wires them. */
@@ -317,6 +337,7 @@ let remoteControlRestorePending = true;
 /** Make the next Live Mode start act like the first one after a launch. */
 export function resetRemoteControlRestoreForTests(): void {
 	remoteControlRestorePending = true;
+	autoStartOnAtLaunch = null;
 }
 
 /** A port the server can bind: a whole number from 1 to 65535. */
@@ -384,7 +405,8 @@ defaultTunnelManager.onEstablished(() =>
 /**
  * Settle the one restore decision of this process. Every Live start calls this,
  * so the first start of a run decides: when a launch path asked
- * (`restoreRemoteControl`) and Remote Control was on when Maestro last ran on
+ * (`restoreRemoteControl`; for `auto-start`, only when auto-start was on when
+ * this process started) and Remote Control was on when Maestro last ran on
  * this machine, the tunnel starts again. Any other first start (the LIVE
  * toggle, `maestro-cli live on`) spends the decision without a tunnel. Not
  * awaited: cloudflared can take up to 30s, and the Live start must not wait
@@ -399,6 +421,9 @@ function restoreRemoteControlOnce(
 	if (!remoteControlRestorePending) return;
 	remoteControlRestorePending = false;
 	if (!options.restoreRemoteControl) return;
+	// The renderer sends `auto-start` whenever its auto-start effect runs. That
+	// includes the user turning the setting on mid-run, which is not a launch.
+	if (options.restoreRemoteControl === 'auto-start' && autoStartOnAtLaunch !== true) return;
 	if (deps.machineLocalStore?.get(REMOTE_CONTROL_WAS_ON_KEY) !== true) return;
 	if (tunnel.getStatus().isRunning) return;
 
@@ -433,7 +458,9 @@ export async function restorePersistentLiveMode(
 	if (isLiveModeOn(deps.getWebServer())) return { restored: false };
 
 	logger.info('Restoring Live Mode for the Persistent Web Link', 'WebServer');
-	const result = await startLiveServer(deps, tunnel, { restoreRemoteControl: true });
+	const result = await startLiveServer(deps, tunnel, {
+		restoreRemoteControl: 'persistent-web-link',
+	});
 	if (!result.success) {
 		logger.error(`Failed to restore Live Mode at launch: ${result.error}`, 'WebServer');
 		return { restored: false, error: result.error };

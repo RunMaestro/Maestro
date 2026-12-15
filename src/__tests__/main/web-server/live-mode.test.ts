@@ -43,6 +43,7 @@ import {
 	isLiveModeOn,
 	startLiveServer,
 	stopLiveServer,
+	configureLiveMode,
 	restorePersistentLiveMode,
 	rememberedLivePort,
 	LIVE_LAST_PORT_KEY,
@@ -279,11 +280,20 @@ describe('Live Mode service', () => {
 				settingsStore: store,
 				machineLocalStore: local,
 			} as unknown as LiveModeDependencies;
+			// What main does at startup: it reads the settings this run began with.
+			configureLiveMode(deps);
 			return { deps, server: () => current, local };
 		}
 
-		/** The Live start a launch path makes (Persistent Web Link or start-at-launch). */
-		const LAUNCH = { restoreRemoteControl: true } as const;
+		/** The Live start the renderer's start-at-launch makes. */
+		const LAUNCH = { restoreRemoteControl: 'auto-start' } as const;
+
+		/** Settings with "Turn on web interface at launch" on, so LAUNCH is a real launch. */
+		const AUTO_START = {
+			persistentWebLink: true,
+			webAuthToken: TOKEN,
+			webInterfaceAutoStart: true,
+		};
 
 		/** Quit the way quit-handler does: stop the server, touch no settings. */
 		async function quit(run: ReturnType<typeof launch>) {
@@ -388,7 +398,7 @@ describe('Live Mode service', () => {
 		}
 
 		it('turns Remote Control back on with Live after a quit and relaunch (#2342)', async () => {
-			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const store = memoryStore(AUTO_START);
 			const local = memoryStore({});
 
 			const first = launch(store, undefined, local);
@@ -438,7 +448,7 @@ describe('Live Mode service', () => {
 
 		it('keeps Remote Control memory out of the synced settings store', async () => {
 			// Two machines share one synced settings file; each has its own userData.
-			const synced = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const synced = memoryStore(AUTO_START);
 			const localA = memoryStore({});
 			const localB = memoryStore({});
 
@@ -459,7 +469,7 @@ describe('Live Mode service', () => {
 		});
 
 		it('does not restore Remote Control when the first Live start is not a launch path', async () => {
-			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const store = memoryStore(AUTO_START);
 			const run = launch(store, undefined, memoryStore({ [REMOTE_CONTROL_WAS_ON_KEY]: true }));
 			const tunnel = connectingTunnel();
 
@@ -476,8 +486,28 @@ describe('Live Mode service', () => {
 			expect(run.local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
 		});
 
+		it('does not restore Remote Control when auto-start is turned on mid-run', async () => {
+			// Auto-start and the Persistent Web Link were off at launch, so no Live
+			// start happened at launch. Remote Control was on at the last quit.
+			const store = memoryStore({ persistentWebLink: false, webInterfaceAutoStart: false });
+			const run = launch(store, undefined, memoryStore({ [REMOTE_CONTROL_WAS_ON_KEY]: true }));
+			expect(await restorePersistentLiveMode(run.deps)).toEqual({ restored: false });
+			const tunnel = connectingTunnel();
+
+			// Mid-run the user turns on "Turn on web interface at launch". The
+			// renderer's auto-start effect runs and makes the first Live start of
+			// the run, carrying the launch opt-in.
+			store.set('webInterfaceAutoStart', true);
+			const result = await startLiveServer(run.deps, tunnel, LAUNCH);
+
+			expect(result.success).toBe(true);
+			expect(tunnel.start).not.toHaveBeenCalled();
+			// The memory is untouched, so the next real launch still restores.
+			expect(run.local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+		});
+
 		it('leaves Remote Control off when the tunnel stops while a restore is starting', async () => {
-			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const store = memoryStore(AUTO_START);
 			const run = launch(store, undefined, memoryStore({ [REMOTE_CONTROL_WAS_ON_KEY]: true }));
 			const tunnel = makeTunnel();
 			let finishStart!: (result: { success: boolean; url?: string }) => void;
@@ -501,7 +531,7 @@ describe('Live Mode service', () => {
 		});
 
 		it('leaves Remote Control off after a relaunch when the user turned it off', async () => {
-			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const store = memoryStore(AUTO_START);
 			const local = memoryStore({});
 
 			const first = launch(store, undefined, local);

@@ -57,6 +57,8 @@ export function useLiveMode(autoStart = false): UseLiveModeReturn {
 
 				// A launch path: Remote Control comes back if it was on when
 				// Maestro last ran on this machine. The LIVE toggle never asks.
+				// This effect also runs when the user turns auto-start on mid-run;
+				// main honors the opt-in only if auto-start was on at launch.
 				const result = await window.maestro.live.startServer({ restoreRemoteControl: true });
 				if (cancelled) {
 					// This effect initiated the server, so disabling auto-start or
