@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertCircle, X } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import type { AgentError, Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { inlineErrorText } from '../../../shared/failureScreen';
 
 interface AgentErrorBannerProps {
@@ -45,7 +46,7 @@ export const AgentErrorBanner = React.memo(function AgentErrorBanner({
 						className="px-2 py-1 text-xs font-medium rounded hover:opacity-80 transition-opacity"
 						style={{
 							backgroundColor: theme.colors.error,
-							color: '#ffffff',
+							color: getStatusForeground(theme.colors, 'error'),
 						}}
 					>
 						View Details

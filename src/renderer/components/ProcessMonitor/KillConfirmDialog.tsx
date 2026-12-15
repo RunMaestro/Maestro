@@ -11,6 +11,7 @@ import { useEffect, useRef } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 
@@ -72,7 +73,10 @@ export function KillConfirmDialog({
 					<button
 						onClick={onConfirm}
 						className="px-3 py-1.5 rounded text-sm flex items-center gap-2"
-						style={{ backgroundColor: theme.colors.error, color: 'white' }}
+						style={{
+							backgroundColor: theme.colors.error,
+							color: getStatusForeground(theme.colors, 'error'),
+						}}
 						disabled={isKilling}
 					>
 						{isKilling ? (

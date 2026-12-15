@@ -12,6 +12,7 @@ import {
 	CuePolicyCriticalModal,
 } from '../../../../../renderer/components/CueModal/policy';
 import { mockTheme } from '../../../../helpers/mockTheme';
+import { getStatusForeground } from '../../../../../shared/colorContrast';
 
 const mockRegisterLayer = vi.fn(() => 'layer-policy-modal');
 const mockUnregisterLayer = vi.fn();
@@ -391,8 +392,8 @@ describe('CuePolicyCriticalModal (Tier 3)', () => {
 		);
 
 		const grantBtn = screen.getByTestId('critical-modal-grant');
-		// Canonical destructive CTA styling: #ffffff text on theme.colors.error
-		expect(grantBtn).toHaveStyle({ color: '#ffffff' });
+		// Canonical destructive CTA styling: WCAG AA derived foreground on theme.colors.error
+		expect(grantBtn).toHaveStyle({ color: getStatusForeground(mockTheme.colors, 'error') });
 		expect(grantBtn).toBeDisabled();
 
 		// Too-short reason + matching phrase stays disabled

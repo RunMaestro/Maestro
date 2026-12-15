@@ -4,6 +4,11 @@ import type { Theme, Session } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
 import { Spinner } from './ui/Spinner';
+import {
+	contrastForegroundOn,
+	getStatusForeground,
+	transparentize,
+} from '../../shared/colorContrast';
 
 interface DeleteWorktreeModalProps {
 	theme: Theme;
@@ -31,6 +36,9 @@ export function DeleteWorktreeModal({
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
 	const [isDeleting, setIsDeleting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const errorFg = getStatusForeground(theme.colors, 'error');
+	const softErrorBg = transparentize(theme.colors.error, theme.colors.bgSidebar, 0.6);
+	const softErrorFg = contrastForegroundOn(softErrorBg, theme.colors);
 
 	const handleConfirm = () => {
 		onConfirm();
@@ -69,7 +77,7 @@ export function DeleteWorktreeModal({
 							className="px-3 py-1.5 rounded transition-colors outline-none flex items-center justify-center gap-1.5 text-xs whitespace-nowrap ml-auto"
 							style={{
 								backgroundColor: theme.colors.error,
-								color: '#ffffff',
+								color: errorFg,
 								opacity: 0.7,
 							}}
 						>
@@ -107,8 +115,8 @@ export function DeleteWorktreeModal({
 								}}
 								className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap"
 								style={{
-									backgroundColor: `${theme.colors.error}99`,
-									color: '#ffffff',
+									backgroundColor: softErrorBg,
+									color: softErrorFg,
 								}}
 							>
 								Remove
@@ -125,7 +133,7 @@ export function DeleteWorktreeModal({
 								className="px-3 py-1.5 rounded transition-colors outline-none focus:ring-2 focus:ring-offset-1 text-xs whitespace-nowrap"
 								style={{
 									backgroundColor: theme.colors.error,
-									color: '#ffffff',
+									color: errorFg,
 								}}
 							>
 								Remove and Delete

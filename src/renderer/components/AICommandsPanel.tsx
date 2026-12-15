@@ -11,6 +11,7 @@ import {
 	Variable,
 } from 'lucide-react';
 import type { Theme, CustomAICommand } from '../types';
+import { getStatusForeground } from '../../shared/colorContrast';
 import { TEMPLATE_VARIABLES_GENERAL } from '../utils/templateVariables';
 import { useAvailableTemplateVariables } from '../hooks/input/useAvailableTemplateVariables';
 import { useSaveShortcut } from '../hooks/keyboard/useSaveShortcut';
@@ -357,7 +358,7 @@ export function AICommandsPanel({
 							className="flex items-center gap-1 px-3 py-1.5 rounded text-xs font-medium transition-all disabled:opacity-50"
 							style={{
 								backgroundColor: theme.colors.success,
-								color: '#000000',
+								color: getStatusForeground(theme.colors, 'success'),
 							}}
 						>
 							<Save className="w-3 h-3" />

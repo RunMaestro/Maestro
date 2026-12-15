@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { Theme } from '../../../../../types';
+import { getStatusForeground } from '../../../../../../shared/colorContrast';
 import type { WizardError } from '../../../services/wizardErrorDetection';
 
 export function ConversationErrorPanel({
@@ -50,7 +51,7 @@ export function ConversationErrorPanel({
 					style={
 						{
 							backgroundColor: theme.colors.error,
-							color: 'white',
+							color: getStatusForeground(theme.colors, 'error'),
 							'--tw-ring-color': theme.colors.error,
 							'--tw-ring-offset-color': theme.colors.bgMain,
 						} as CSSProperties

@@ -24,6 +24,7 @@ import { Spinner } from './ui/Spinner';
 import { ToggleSwitch } from './ui/ToggleSwitch';
 import { FormInput } from './ui/FormInput';
 import type { AgentDiscoveryRequest } from '../../shared/types';
+import { getStatusForeground } from '../../shared/colorContrast';
 import { useAgentModelEffortOptions } from '../hooks/agent/useAgentModelEffortOptions';
 import {
 	AUTO_RESUME_DEFAULT_MINUTES,
@@ -877,7 +878,7 @@ export function BatchRunnerModalContent(props: BatchRunnerModalProps) {
 								className="flex items-center gap-1 px-2 py-1 rounded-full text-2xs font-semibold whitespace-nowrap"
 								style={{
 									backgroundColor: theme.colors.warning,
-									color: theme.colors.bgMain,
+									color: getStatusForeground(theme.colors, 'warning'),
 									border: `1px solid ${theme.colors.warning}`,
 								}}
 							>

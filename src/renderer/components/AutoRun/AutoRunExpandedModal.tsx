@@ -15,6 +15,7 @@ import {
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { Spinner } from '../ui/Spinner';
 import type { Theme, BatchRunState, SessionState, Shortcut } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
@@ -448,7 +449,7 @@ export function AutoRunExpandedModal({
 								className={`flex items-center gap-2 px-3 py-1.5 rounded text-xs transition-colors font-semibold ${stopDisabled ? 'cursor-not-allowed' : ''}`}
 								style={{
 									backgroundColor: isStopping ? theme.colors.warning : theme.colors.error,
-									color: isStopping ? theme.colors.bgMain : 'white',
+									color: getStatusForeground(theme.colors, isStopping ? 'warning' : 'error'),
 									border: `1px solid ${isStopping ? theme.colors.warning : theme.colors.error}`,
 									opacity: isMirroredRun ? 0.6 : 1,
 								}}

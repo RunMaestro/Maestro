@@ -221,8 +221,12 @@ function GitStatusTooltip({
 							<div className="flex items-center justify-between gap-3 mb-1">
 								<StartTruncatedText className="font-mono flex-1">{file.path}</StartTruncatedText>
 								<div className="flex items-center gap-2 shrink-0 text-2xs">
-									{file.additions > 0 && <span className="text-green-500">+{file.additions}</span>}
-									{file.deletions > 0 && <span className="text-red-500">−{file.deletions}</span>}
+									{file.additions > 0 && (
+										<span style={{ color: theme.colors.success }}>+{file.additions}</span>
+									)}
+									{file.deletions > 0 && (
+										<span style={{ color: theme.colors.error }}>−{file.deletions}</span>
+									)}
 								</div>
 							</div>
 							{/* GitHub-style diff bar */}

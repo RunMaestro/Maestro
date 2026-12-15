@@ -836,7 +836,14 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					!activeFileTabId &&
 					(activeTabUsageStats?.totalCostUsd ?? 0) > 0 &&
 					hasCapability('supportsCostTracking') && (
-						<span className="header-cost-widget text-xs font-mono font-bold px-2 py-0.5 rounded-full border border-green-500/30 text-green-500 bg-green-500/10">
+						<span
+							className="header-cost-widget text-xs font-mono font-bold px-2 py-0.5 rounded-full border"
+							style={{
+								color: theme.colors.success,
+								borderColor: `color-mix(in srgb, ${theme.colors.success} 30%, transparent)`,
+								backgroundColor: `color-mix(in srgb, ${theme.colors.success} 10%, transparent)`,
+							}}
+						>
 							{formatCost(activeTabUsageStats?.totalCostUsd ?? 0)}
 						</span>
 					)}

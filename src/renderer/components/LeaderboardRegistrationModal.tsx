@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Modal } from './ui/Modal';
 import { Spinner } from './ui/Spinner';
+import { getStatusForeground } from '../../shared/colorContrast';
 import type { Theme, AutoRunStats, LeaderboardRegistration, KeyboardMasteryStats } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getBadgeForTime } from '../constants/conductorBadges';
@@ -1311,7 +1312,7 @@ export function LeaderboardRegistrationModal({
 							className="w-full px-3 py-2 text-xs font-medium rounded transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
 							style={{
 								backgroundColor: theme.colors.accent,
-								color: '#fff',
+								color: theme.colors.accentForeground,
 							}}
 						>
 							{isResending ? (
@@ -1369,7 +1370,7 @@ export function LeaderboardRegistrationModal({
 								className="px-3 py-2 text-xs font-medium rounded transition-colors disabled:opacity-50"
 								style={{
 									backgroundColor: theme.colors.accent,
-									color: '#fff',
+									color: theme.colors.accentForeground,
 								}}
 							>
 								Submit
@@ -1420,7 +1421,7 @@ export function LeaderboardRegistrationModal({
 							className="px-3 py-1.5 text-xs rounded transition-colors flex items-center gap-1.5"
 							style={{
 								backgroundColor: theme.colors.error,
-								color: '#fff',
+								color: getStatusForeground(theme.colors, 'error'),
 							}}
 						>
 							<UserX className="w-3.5 h-3.5" />
