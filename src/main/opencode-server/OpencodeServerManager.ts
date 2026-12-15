@@ -24,6 +24,8 @@ import { captureException } from '../utils/sentry';
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
 import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
 import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../shared/opencodePermissions';
+import { withoutCallerIdentityEnv } from '../../shared/agentDelegation';
+import { QUERY_USER_ENV_VAR } from '../../shared/webLogin';
 
 // COWORKING FOLLOW-UP (gated behind encoreFeatures.opencodeServer): the shared
 // serve process gets no per-session coworking env, so its env-less MCP
@@ -83,7 +85,13 @@ class OpencodeServerManager {
 	 * Ensure a server for the given binary + environment is running and return its
 	 * client. Concurrent callers for the same key share a single startup.
 	 */
-	async ensureServer(opts: EnsureServerOptions): Promise<OpencodeServerHandle> {
+	async ensureServer(requested: EnsureServerOptions): Promise<OpencodeServerHandle> {
+		// Key and start the server on the agent's configuration only, never on who
+		// runs this turn (#2335). See serverCustomEnvVars.
+		const opts: EnsureServerOptions = {
+			...requested,
+			customEnvVars: serverCustomEnvVars(requested.customEnvVars),
+		};
 		const key = buildServerKey(opts);
 
 		const existing = this.servers.get(key);
@@ -295,6 +303,27 @@ class OpencodeServerManager {
 		this.startupChildren.clear();
 		this.starting.clear();
 	}
+}
+
+/**
+ * The custom env vars a shared server is started with and keyed on: the agent's
+ * configuration, without the caller identity (agent, tab, and on branches that
+ * have them the Auto Run id and run proof) or the acting web user. Those name
+ * who runs ONE turn. Folded into the key, they gave every tab (and every turn,
+ * once a per-turn proof path joined them) its own `opencode serve` that lived
+ * until app quit (#2335). Baked into a shared server's env, they would hand one
+ * turn's identity to every later turn's tool shells, a stale identity once that
+ * turn ends (#2321). So the shared server carries none: a tool shell it spawns
+ * runs as an ordinary shell, the same limit the coworking note above describes.
+ */
+export function serverCustomEnvVars(
+	env: Record<string, string> | undefined
+): Record<string, string> | undefined {
+	const rest = withoutCallerIdentityEnv(env);
+	if (!rest || !(QUERY_USER_ENV_VAR in rest)) return rest;
+	const withoutUser = { ...rest };
+	delete withoutUser[QUERY_USER_ENV_VAR];
+	return Object.keys(withoutUser).length > 0 ? withoutUser : undefined;
 }
 
 /**
