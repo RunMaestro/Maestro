@@ -118,7 +118,7 @@ export function HamburgerMenuContent({
 	}, [encoreFeatures.maestroCue]);
 
 	return (
-		<div className="p-1 max-h-[calc(100vh-72px)] overflow-y-auto scrollbar-thin">
+		<div className="p-1">
 			{onNewAgentSession && (
 				<button
 					onClick={() => {
