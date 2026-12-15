@@ -21,10 +21,11 @@ import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPers
 export const QUIT_SAVE_MAX_MS = 30_000;
 
 /**
- * Save what the debounce still holds, then confirm the quit. The user already chose to quit, so a
- * failed or stuck save is reported and the quit still goes ahead.
+ * Flush debounced output and sessions before telling main to exit or relaunch.
+ * The caller has already decided to proceed, so a failed or stuck save is
+ * reported and does not throw.
  */
-export async function saveSessionsAndConfirmQuit(): Promise<void> {
+export async function flushSessionsBeforeQuit(): Promise<void> {
 	// Ask main to switch its 5 s safety timer to the longer save deadline so a slow save can
 	// finish, while a renderer crash during the save still lets main complete the quit.
 	window.maestro.app.quitSavePending?.();
@@ -52,5 +53,13 @@ export async function saveSessionsAndConfirmQuit(): Promise<void> {
 	} finally {
 		clearTimeout(giveUp);
 	}
+}
+
+/**
+ * Save what the debounce still holds, then confirm the quit. The user already chose to quit, so a
+ * failed or stuck save is reported and the quit still goes ahead.
+ */
+export async function saveSessionsAndConfirmQuit(): Promise<void> {
+	await flushSessionsBeforeQuit();
 	window.maestro.app.confirmQuit();
 }

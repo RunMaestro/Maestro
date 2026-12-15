@@ -1,20 +1,27 @@
 /**
- * restartPendingStore - tracks a deferred "restart to apply update" request.
+ * restartPendingStore - tracks a deferred "restart when idle" request.
  *
- * Set by the user when they want the downloaded update to install as soon as
- * the app reaches an idle state (no busy sessions, no active Auto Run batches).
- * `useRestartWhenIdle` watches this flag and fires `updates.install()` on the
- * idle transition.
+ * `mode` tells `useRestartWhenIdle` what to do once the policy in
+ * `src/shared/autoUpdatePolicy.ts` allows a restart:
+ * - `'update'`: install the downloaded update (`window.maestro.updates.install()`).
+ * - `'relaunch'`: relaunch into the build currently on disk (`window.maestro.app.relaunch()`).
  */
 
 import { create } from 'zustand';
 
+export type RestartPendingMode = 'update' | 'relaunch';
+
 interface RestartPendingState {
-	pending: boolean;
-	setPending: (pending: boolean) => void;
+	/** Active deferred restart mode, or null when nothing is pending. */
+	mode: RestartPendingMode | null;
+	/** Arm a deferred restart with the given action. */
+	requestRestart: (mode: RestartPendingMode) => void;
+	/** Clear any pending restart. */
+	cancel: () => void;
 }
 
 export const useRestartPendingStore = create<RestartPendingState>((set) => ({
-	pending: false,
-	setPending: (pending) => set({ pending }),
+	mode: null,
+	requestRestart: (mode) => set({ mode }),
+	cancel: () => set({ mode: null }),
 }));

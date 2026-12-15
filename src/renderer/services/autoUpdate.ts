@@ -12,11 +12,15 @@
  */
 
 import { useBatchStore } from '../stores/batchStore';
+import { useGroupChatStore } from '../stores/groupChatStore';
 import { selectHasAnyRunnableQueuedWork, useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { getBusyGroupChatIds } from '../utils/groupChatStatus';
 import { logger } from '../utils/logger';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import { saveAutoRunsForRestart, selectResumableAutoRunIds } from './autoRunRestartResume';
+import { flushSessionsBeforeQuit } from './confirmQuit';
+import type { RestartPendingMode } from '../stores/restartPendingStore';
 import {
 	decideAutoUpdateRestart,
 	projectAutoRunRemaining,
@@ -87,10 +91,15 @@ export function buildAutoUpdateRestartInput(now: number = Date.now()): AutoUpdat
 	}));
 
 	// An Auto Run's own agent reads busy for the whole run; only an agent busy
-	// OUTSIDE a run is an interactive turn.
+	// OUTSIDE a run is an interactive turn. Busy group chats hold the restart
+	// too: a restart cuts off a moderator or participant turn just like an
+	// agent turn.
+	const gcStore = useGroupChatStore.getState();
+	const hasBusyGroupChat = getBusyGroupChatIds(gcStore.groupChats, gcStore).length > 0;
 	const interactiveWork =
 		sessionState.sessions.some((s) => s.state === 'busy' && !runningIds.has(s.id)) ||
-		selectHasAnyRunnableQueuedWork(sessionState);
+		selectHasAnyRunnableQueuedWork(sessionState) ||
+		hasBusyGroupChat;
 
 	return {
 		interactiveWork,
@@ -128,6 +137,56 @@ export async function evaluateAutoUpdateRestart(
 	return decideAutoUpdateRestart(input);
 }
 
+export type DeferredRestartResult =
+	| { ok: true }
+	| { ok: false; stage: 'save'; error: unknown }
+	| { ok: false; stage: 'relaunch'; message: string };
+
+/**
+ * Save any Auto Runs the decision names, then either install the downloaded
+ * update or relaunch into the build on disk. Returns `{ ok: false }` (and
+ * leaves the app running) when saving fails or relaunch is refused, so no run
+ * is lost to a restart it would not come back from.
+ */
+export async function performDeferredRestart(
+	mode: RestartPendingMode,
+	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>
+): Promise<DeferredRestartResult> {
+	if (decision.resumeSessionIds.length > 0) {
+		try {
+			await saveAutoRunsForRestart('update');
+		} catch (error) {
+			logger.warn(`${LOG_CONTEXT} Could not save Auto Runs; ${mode} restart postponed`, undefined, {
+				error: String(error),
+			});
+			return { ok: false, stage: 'save', error };
+		}
+	}
+
+	if (mode === 'update') {
+		logger.info(`${LOG_CONTEXT} Restarting into the downloaded update`, undefined, {
+			resumedAutoRuns: decision.resumeSessionIds,
+		});
+		await window.maestro.updates.install();
+		return { ok: true };
+	}
+
+	logger.info(`${LOG_CONTEXT} Relaunching into installed build`, undefined, {
+		resumedAutoRuns: decision.resumeSessionIds,
+	});
+	await flushSessionsBeforeQuit();
+	const result = await window.maestro.app.relaunch();
+	if (!result.success) {
+		logger.warn(`${LOG_CONTEXT} Relaunch refused`, undefined, { error: result.error });
+		return {
+			ok: false,
+			stage: 'relaunch',
+			message: result.error ?? 'Could not relaunch Maestro.',
+		};
+	}
+	return { ok: true };
+}
+
 /**
  * Restart into the downloaded update: save the Auto Runs the decision names,
  * then install. Resolves false (and leaves the app running) when the save
@@ -136,19 +195,6 @@ export async function evaluateAutoUpdateRestart(
 export async function performAutoUpdateRestart(
 	decision: Extract<AutoUpdateRestartDecision, { action: 'restart' }>
 ): Promise<boolean> {
-	if (decision.resumeSessionIds.length > 0) {
-		try {
-			await saveAutoRunsForRestart('update');
-		} catch (error) {
-			logger.warn(`${LOG_CONTEXT} Could not save Auto Runs; update restart postponed`, undefined, {
-				error: String(error),
-			});
-			return false;
-		}
-	}
-	logger.info(`${LOG_CONTEXT} Restarting into the downloaded update`, undefined, {
-		resumedAutoRuns: decision.resumeSessionIds,
-	});
-	await window.maestro.updates.install();
-	return true;
+	const result = await performDeferredRestart('update', decision);
+	return result.ok;
 }

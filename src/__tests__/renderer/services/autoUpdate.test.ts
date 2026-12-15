@@ -2,8 +2,10 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { BatchRunConfig, BatchRunState } from '../../../renderer/types';
 import { DEFAULT_BATCH_STATE } from '../../../renderer/hooks/batch/batchReducer';
 import { useBatchStore } from '../../../renderer/stores/batchStore';
+import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import {
 	resetAutoRunRestartTrackingForTests,
 	trackAutoRunLaunch,
@@ -14,6 +16,7 @@ import {
 	evaluateAutoUpdateRestart,
 	isForwardUpdate,
 	performAutoUpdateRestart,
+	performDeferredRestart,
 } from '../../../renderer/services/autoUpdate';
 import { createMockSession } from '../../helpers/mockSession';
 
@@ -49,10 +52,20 @@ const updates = {
 	getStatus: vi.fn(),
 	download: vi.fn(),
 };
+const relaunch = vi.fn();
 
 beforeEach(() => {
 	resetAutoRunRestartTrackingForTests();
+	registerSessionPersistenceFlush(null);
 	useBatchStore.setState({ batchRunStates: {} });
+	useGroupChatStore.setState({
+		groupChats: [],
+		activeGroupChatId: null,
+		groupChatState: 'idle',
+		participantStates: new Map(),
+		groupChatStates: new Map(),
+		allGroupChatParticipantStates: new Map(),
+	});
 	useSessionStore.setState({
 		sessions: [
 			createMockSession({ id: 'agent-a', name: 'Alpha' }),
@@ -66,7 +79,11 @@ beforeEach(() => {
 	updates.install.mockReset().mockResolvedValue(undefined);
 	updates.getStatus.mockReset().mockResolvedValue({ status: 'idle' });
 	updates.download.mockReset().mockResolvedValue({ success: true });
-	Object.assign(window.maestro, { updates });
+	relaunch.mockReset().mockResolvedValue({ success: true });
+	Object.assign(window.maestro, {
+		updates,
+		app: { ...window.maestro.app, relaunch, quitSavePending: vi.fn() },
+	});
 	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
 	vi.mocked(window.maestro.cue.getActiveRuns).mockReset().mockResolvedValue([]);
 });
@@ -125,6 +142,30 @@ describe('buildAutoUpdateRestartInput', () => {
 			kind: 'eta',
 			remainingMs: 0,
 		});
+	});
+
+	it('counts a busy group chat as interactive work', () => {
+		useGroupChatStore.setState({
+			groupChats: [{ id: 'room-1', name: 'Room' } as never],
+			activeGroupChatId: 'room-1',
+			groupChatState: 'moderator-thinking',
+			participantStates: new Map(),
+			groupChatStates: new Map(),
+			allGroupChatParticipantStates: new Map(),
+		});
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(true);
+	});
+
+	it('counts a busy group chat participant as interactive work', () => {
+		useGroupChatStore.setState({
+			groupChats: [{ id: 'room-2', name: 'Room 2' } as never],
+			activeGroupChatId: 'other',
+			groupChatState: 'idle',
+			participantStates: new Map(),
+			groupChatStates: new Map(),
+			allGroupChatParticipantStates: new Map([['room-2', new Map([['agent-a', 'working']])]]),
+		});
+		expect(buildAutoUpdateRestartInput(NOW).interactiveWork).toBe(true);
 	});
 });
 
@@ -213,5 +254,60 @@ describe('downloadUpdateForAutoInstall', () => {
 		updates.getStatus.mockResolvedValue({ status: 'downloaded', info: { version: '0.0.1' } });
 		await downloadUpdateForAutoInstall('v99.0.0');
 		expect(updates.download).not.toHaveBeenCalled();
+	});
+});
+
+describe('performDeferredRestart (relaunch)', () => {
+	it('saves Auto Runs, flushes sessions, then calls app.relaunch', async () => {
+		const order: string[] = [];
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockImplementation(async () => {
+			order.push('save-autorun');
+			return 1;
+		});
+		registerSessionPersistenceFlush(async () => {
+			order.push('flush-sessions');
+		});
+		relaunch.mockImplementation(async () => {
+			order.push('relaunch');
+			return { success: true };
+		});
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toEqual({ ok: true });
+		expect(order).toEqual(['save-autorun', 'flush-sessions', 'relaunch']);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('stops before relaunch when saving Auto Runs fails', async () => {
+		const error = new Error('disk full');
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockRejectedValue(error);
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: ['agent-a'],
+		});
+		expect(result).toEqual({ ok: false, stage: 'save', error });
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('returns the refusal message when main refuses to relaunch', async () => {
+		relaunch.mockResolvedValue({ success: false, error: 'Not available in dev builds.' });
+
+		const result = await performDeferredRestart('relaunch', {
+			action: 'restart',
+			resumeSessionIds: [],
+		});
+		expect(result).toEqual({
+			ok: false,
+			stage: 'relaunch',
+			message: 'Not available in dev builds.',
+		});
 	});
 });
