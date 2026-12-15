@@ -29,8 +29,8 @@
  *   its lease to a process that started a moment earlier.
  * - **Renew** rides the engine's 30s heartbeat tick and refreshes
  *   `heartbeatAt`. If the file no longer names us, a peer reclaimed it and is
- *   now the engine, so renew reports the loss and the engine stops. A file
- *   that names nobody (empty or partial, left by a crash) is written back with
+ *   now the engine, so renew reports the loss and the engine stops. An
+ *   unparseable file (empty or partial, left by a crash) is written back with
  *   our record, since every cooperating writer publishes under the guard.
  * - **Release** removes the file only while it still names us.
  * - **Guard** serializes acquire's create/verdict/reclaim, `renew()`, and
@@ -155,21 +155,6 @@ function readLease(lockPath: string): CueEngineLeaseRecord | null {
 			return parsed as CueEngineLeaseRecord;
 		}
 		return null;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * The `instanceId` a lease file names when `readLease` could not accept it as
- * a record (a peer on a build with another record shape), or `null` when the
- * file is empty, partial, or not JSON. Read failures throw, as in `readLease`.
- */
-function unparsedInstanceId(lockPath: string): string | null {
-	const raw = fs.readFileSync(lockPath, 'utf-8');
-	try {
-		const parsed = JSON.parse(raw) as { instanceId?: unknown } | null;
-		return typeof parsed?.instanceId === 'string' ? parsed.instanceId : null;
 	} catch {
 		return null;
 	}
@@ -405,14 +390,8 @@ export function createCueEngineLease(options: CueEngineLeaseOptions): CueEngineL
 					// so this is not a peer between its create and its write: it is a
 					// file a crash or an outside tool left empty or partial. Throwing
 					// here repeated on every heartbeat for the life of the process and
-					// never repaired the file (#2346). A record that still names another
-					// instance belongs to a peer whose shape this build does not parse,
-					// so the lease is lost; anything else is ours, so write it back.
-					const named = unparsedInstanceId(lockPath);
-					if (named !== null && named !== mine.instanceId) {
-						held = null;
-						return false;
-					}
+					// never repaired the file (#2346). acquire() already reclaims an
+					// unparseable record as corrupt, so renew() writes ours back too.
 					const repaired = { ...mine, heartbeatAt: Date.now() };
 					atomicWriteFileSync(lockPath, JSON.stringify(repaired));
 					held = repaired;

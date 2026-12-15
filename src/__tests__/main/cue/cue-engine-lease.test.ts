@@ -466,18 +466,6 @@ describe('cue-engine-lease', () => {
 			// Healed for good: the next heartbeat is an ordinary renew.
 			expect(lease.renew()).toBe(true);
 		});
-
-		it('gives the lease up when the file names another instance in a shape it cannot parse', () => {
-			const lease = createCueEngineLease({ lockPath });
-			lease.acquire();
-			// A peer on a build whose record lacks fields this build requires.
-			const foreign = JSON.stringify({ instanceId: 'other-instance', pid: 'not-a-number' });
-			fs.writeFileSync(lockPath, foreign);
-
-			expect(lease.renew()).toBe(false);
-			// The peer's file is left alone.
-			expect(fs.readFileSync(lockPath, 'utf-8')).toBe(foreign);
-		});
 	});
 
 	describe('release', () => {
