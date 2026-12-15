@@ -1,3 +1,4 @@
+import { execFile } from 'child_process';
 import fs from 'fs/promises';
 import os from 'os';
 import * as path from 'path';
@@ -22,11 +23,12 @@ export interface LocalGitConfigStat {
 	mtimeMs: number;
 	size: number;
 	/**
-	 * Composite signature across repo config, optional worktree config, and
-	 * global user git config files (`~/.gitconfig`, XDG git config, or
-	 * `GIT_CONFIG_GLOBAL`). `statLocalGitConfig` returns `null` (bypassing
-	 * caching) if any watched config uses `[include]` / `[includeIf]`, exceeds
-	 * the inspect size cap, or env-injected git config overrides are active.
+	 * Composite signature across repo config, optional worktree config, global
+	 * user git config files (`~/.gitconfig`, XDG git config, or
+	 * `GIT_CONFIG_GLOBAL`), and effective system git config. `statLocalGitConfig`
+	 * returns `null` (bypassing caching) if any watched config uses `[include]` /
+	 * `[includeIf]`, exceeds the inspect size cap, effective system config cannot
+	 * be established, or env-injected git config overrides are active.
 	 */
 	signature: string;
 }
@@ -68,8 +70,29 @@ async function isGitMetadataDir(dir: string): Promise<boolean> {
 	if (process.platform === 'win32') return true;
 	if (process.platform !== 'darwin') return false;
 	// On macOS, APFS volumes may be case-sensitive (a real working directory
-	// named `.GIT`) or case-insensitive (`.GIT` aliasing the repo's `.git` dir).
-	// Verify the directory actually holds Git metadata before rejecting it.
+	// named `.GIT`, even if it holds ordinary files named `HEAD` or `commondir`)
+	// or case-insensitive (`.GIT` aliasing the repo's `.git` dir). First check
+	// filesystem identity (`dev` + `ino`) against the sibling `.git` path: on a
+	// case-sensitive volume they never share an inode, so `.GIT` is never treated
+	// as Git metadata. On a case-insensitive volume they share an inode, and we
+	// confirm Git metadata layout (matching `git rev-parse --is-inside-work-tree`
+	// for an ordinary empty `sub/.GIT` directory vs the repo's `.git` alias).
+	const lowerSibling = path.join(path.dirname(dir), '.git');
+	const [dirStat, lowerStat] = await Promise.all([safeStat(dir), safeStat(lowerSibling)]);
+	if (!dirStat || !lowerStat) return false;
+	const dirIno = (dirStat as { ino?: unknown }).ino;
+	const lowerIno = (lowerStat as { ino?: unknown }).ino;
+	const dirDev = (dirStat as { dev?: unknown }).dev;
+	const lowerDev = (lowerStat as { dev?: unknown }).dev;
+	if (
+		typeof dirIno !== 'number' ||
+		typeof lowerIno !== 'number' ||
+		dirIno <= 0 ||
+		dirDev !== lowerDev ||
+		dirIno !== lowerIno
+	) {
+		return false;
+	}
 	const headStat = await safeStat(path.join(dir, 'HEAD'));
 	if (!isStatFile(headStat)) return false;
 	const [objectsStat, refsStat, commondirStat] = await Promise.all([
@@ -607,12 +630,22 @@ export async function statLocalGitLogSignature(
 const MAX_INSPECTED_GIT_CONFIG_BYTES = 256 * 1024;
 const GIT_CONFIG_INCLUDE_PATTERN = /^\s*\[include(?:if)?\b/im;
 
-function getGlobalGitConfigPaths(): string[] {
+function isGitEnvTruthy(value: string | undefined): boolean {
+	if (!value) return false;
+	const normalized = value.trim().toLowerCase();
+	return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on';
+}
+
+function resolveGitConfigOverridePath(rawPath: string, cwd: string): string {
+	return path.isAbsolute(rawPath) ? rawPath : path.resolve(cwd, rawPath);
+}
+
+function getGlobalGitConfigPaths(cwd: string): string[] {
 	const globalOverride = process.env.GIT_CONFIG_GLOBAL;
 	if (globalOverride !== undefined) {
 		const trimmed = globalOverride.trim();
 		// Explicit empty string disables global config in git.
-		return trimmed.length > 0 ? [trimmed] : [];
+		return trimmed.length > 0 ? [resolveGitConfigOverridePath(trimmed, cwd)] : [];
 	}
 	const paths: string[] = [];
 	const home = os.homedir();
@@ -621,11 +654,121 @@ function getGlobalGitConfigPaths(): string[] {
 	}
 	const xdgConfigHome = process.env.XDG_CONFIG_HOME?.trim();
 	if (xdgConfigHome) {
-		paths.push(path.join(xdgConfigHome, 'git', 'config'));
+		paths.push(path.join(resolveGitConfigOverridePath(xdgConfigHome, cwd), 'git', 'config'));
 	} else if (home) {
 		paths.push(path.join(home, '.config', 'git', 'config'));
 	}
 	return paths;
+}
+
+let cachedDefaultSystemGitConfigKey: string | null = null;
+let cachedDefaultSystemGitConfigPromise: Promise<string[] | null> | null = null;
+
+function execGitProbe(args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+	return new Promise((resolve) => {
+		try {
+			const child = execFile(
+				'git',
+				args,
+				{ timeout: 2000, windowsHide: true, encoding: 'utf8' },
+				(err, stdout, stderr) => {
+					const out = typeof stdout === 'string' ? stdout : '';
+					const errOut = typeof stderr === 'string' ? stderr : '';
+					if (err) {
+						resolve({ ok: false, stdout: out, stderr: errOut });
+						return;
+					}
+					resolve({ ok: true, stdout: out, stderr: errOut });
+				}
+			);
+			// Guard against mocked child_process.execFile stubs in unit tests that
+			// return undefined and never invoke the callback.
+			if (!child || typeof child.on !== 'function') {
+				resolve({ ok: false, stdout: '', stderr: '' });
+			}
+		} catch {
+			resolve({ ok: false, stdout: '', stderr: '' });
+		}
+	});
+}
+
+async function resolveDefaultSystemGitConfigPaths(): Promise<string[] | null> {
+	const envKey = `${process.platform}|${process.env.PATH ?? ''}|${process.env.GIT_EXEC_PATH ?? ''}|${process.env.PROGRAMDATA ?? ''}`;
+	if (cachedDefaultSystemGitConfigPromise && cachedDefaultSystemGitConfigKey === envKey) {
+		return cachedDefaultSystemGitConfigPromise;
+	}
+	cachedDefaultSystemGitConfigKey = envKey;
+	cachedDefaultSystemGitConfigPromise = (async () => {
+		const [execPathProbe, systemOriginProbe] = await Promise.all([
+			execGitProbe(['--exec-path']),
+			execGitProbe(['config', '--system', '--show-origin', '--list', '--null']),
+		]);
+		const execPath = execPathProbe.ok ? execPathProbe.stdout.trim() : '';
+		if (!execPath) {
+			// Cannot establish Git's default system config location; fail closed.
+			return null;
+		}
+		const candidates = new Set<string>();
+		if (systemOriginProbe.ok) {
+			if (systemOriginProbe.stdout.length > 0) {
+				const tokens = systemOriginProbe.stdout.split('\0');
+				for (let i = 0; i < tokens.length; i += 2) {
+					const origin = tokens[i];
+					if (origin.startsWith('file:')) {
+						const filePath = origin.slice('file:'.length).trim();
+						if (filePath.length > 0) {
+							candidates.add(path.normalize(filePath));
+						}
+					}
+				}
+			}
+		} else {
+			// When the default system config does not exist yet, Git exits non-zero
+			// and prints its compiled-in path (`unable to read config file '...'`).
+			const missingMatch = /unable to read config file ['"]([^'"]+)['"]/i.exec(
+				systemOriginProbe.stderr
+			);
+			if (missingMatch?.[1] && /no such file|does not exist/i.test(systemOriginProbe.stderr)) {
+				candidates.add(path.normalize(missingMatch[1]));
+			} else {
+				// System config probe failed for an unexpected reason; fail closed.
+				return null;
+			}
+		}
+		const normalizedExec = path.normalize(execPath);
+		const prefix = path.dirname(path.dirname(normalizedExec));
+		if (prefix && prefix !== normalizedExec) {
+			candidates.add(path.join(prefix, 'etc', 'gitconfig'));
+			const parentPrefix = path.dirname(prefix);
+			if (parentPrefix && parentPrefix !== prefix) {
+				candidates.add(path.join(parentPrefix, 'etc', 'gitconfig'));
+			}
+		}
+		if (process.platform === 'win32') {
+			candidates.add(path.join(process.env.PROGRAMDATA || 'C:\\ProgramData', 'Git', 'config'));
+		} else {
+			candidates.add('/etc/gitconfig');
+			if (process.platform === 'darwin') {
+				candidates.add('/opt/homebrew/etc/gitconfig');
+				candidates.add('/usr/local/etc/gitconfig');
+			}
+		}
+		return Array.from(candidates);
+	})();
+	return cachedDefaultSystemGitConfigPromise;
+}
+
+async function getSystemGitConfigPaths(cwd: string): Promise<string[] | null> {
+	if (isGitEnvTruthy(process.env.GIT_CONFIG_NOSYSTEM)) {
+		return [];
+	}
+	const systemOverride = process.env.GIT_CONFIG_SYSTEM;
+	if (systemOverride !== undefined) {
+		const trimmed = systemOverride.trim();
+		// Explicit empty string disables system config in git.
+		return trimmed.length > 0 ? [resolveGitConfigOverridePath(trimmed, cwd)] : [];
+	}
+	return resolveDefaultSystemGitConfigPaths();
 }
 
 async function inspectGitConfigFileForCache(
@@ -661,14 +804,15 @@ async function inspectGitConfigFileForCache(
 }
 
 /**
- * Stat `<commonDir>/config` plus optional worktree/global git config files for
- * mtime + size revalidation of cached `git:remote` and `git:info` origin URL
- * lookups.
+ * Stat `<commonDir>/config` plus optional worktree, global, and effective
+ * system git config files for mtime + size revalidation of cached `git:remote`
+ * and `git:info` origin URL lookups.
  *
  * Returns `null` (skipping caching) whenever `[include]` / `[includeIf]`
- * directives or env-injected git config overrides (`GIT_CONFIG_COUNT`,
- * `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_PARAMETERS`) could change the effective
- * remote URL outside the watched files.
+ * directives are present, effective system config inputs cannot be established,
+ * or env-injected git config overrides (`GIT_CONFIG_COUNT`,
+ * `GIT_CONFIG_PARAMETERS`) could change the effective remote URL outside the
+ * watched files.
  */
 export async function statLocalGitConfig(
 	cwd: string,
@@ -676,8 +820,7 @@ export async function statLocalGitConfig(
 ): Promise<LocalGitConfigStat | null> {
 	if (
 		(process.env.GIT_CONFIG_COUNT && Number(process.env.GIT_CONFIG_COUNT) > 0) ||
-		process.env.GIT_CONFIG_PARAMETERS ||
-		process.env.GIT_CONFIG_SYSTEM
+		process.env.GIT_CONFIG_PARAMETERS
 	) {
 		return null;
 	}
@@ -693,15 +836,21 @@ export async function statLocalGitConfig(
 		}
 	}
 
-	const repoInspect = await inspectGitConfigFileForCache(configPath);
-	if (repoInspect.status !== 'ok') {
+	const [repoInspect, systemPaths] = await Promise.all([
+		inspectGitConfigFileForCache(configPath),
+		getSystemGitConfigPaths(cwd),
+	]);
+	if (repoInspect.status !== 'ok' || systemPaths === null) {
 		return null;
 	}
 
-	const extraPaths = [
-		...(worktreeConfigPath ? [worktreeConfigPath] : []),
-		...getGlobalGitConfigPaths(),
-	];
+	const extraPaths = Array.from(
+		new Set([
+			...(worktreeConfigPath ? [worktreeConfigPath] : []),
+			...getGlobalGitConfigPaths(cwd),
+			...systemPaths,
+		])
+	);
 	const extraResults = await Promise.all(extraPaths.map((p) => inspectGitConfigFileForCache(p)));
 	const sigParts: string[] = [repoInspect.sig];
 	for (let i = 0; i < extraResults.length; i++) {

@@ -160,7 +160,12 @@ function estimateUnknownBytes(root: unknown, budgetRemaining: number): number {
 				return MAX_SINGLE_CACHE_ENTRY_BYTES + 1;
 			}
 			if (Array.isArray(current)) {
-				total += 32;
+				// Charge backing-store pointer slots up front so large arrays of nulls/primitives
+				// cannot slip past the cross-tab cache byte cap before enqueueing elements.
+				total += 32 + current.length * 8;
+				if (total > budgetRemaining) {
+					return total;
+				}
 				for (let i = 0; i < current.length; i++) {
 					stack.push(current[i]);
 				}
@@ -168,7 +173,10 @@ function estimateUnknownBytes(root: unknown, budgetRemaining: number): number {
 				total += 64;
 				for (const key in current as Record<string, unknown>) {
 					if (Object.prototype.hasOwnProperty.call(current, key)) {
-						total += key.length * 2;
+						total += 16 + key.length * 2;
+						if (total > budgetRemaining) {
+							return total;
+						}
 						stack.push((current as Record<string, unknown>)[key]);
 					}
 				}

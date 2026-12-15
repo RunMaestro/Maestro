@@ -529,9 +529,90 @@ describe('git-local', () => {
 			}
 		});
 
+		it('statLocalGitConfig resolves relative GIT_CONFIG_GLOBAL/XDG_CONFIG_HOME against cwd and tracks system config', async () => {
+			const repoDir = path.join(tempRoot, 'config-rel-sys-repo');
+			const gitDir = path.join(repoDir, '.git');
+			createGitDir(gitDir);
+			const relGlobalFile = path.join(repoDir, 'rel.gitconfig');
+			fs.writeFileSync(relGlobalFile, '[user]\n\tname = Rel1\n', 'utf-8');
+			const sysCfgFile = path.join(tempRoot, 'system.gitconfig');
+			fs.writeFileSync(sysCfgFile, '[core]\n\tautocrlf = false\n', 'utf-8');
+
+			const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+			const prevXdg = process.env.XDG_CONFIG_HOME;
+			const prevSystem = process.env.GIT_CONFIG_SYSTEM;
+			const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+			const prevCount = process.env.GIT_CONFIG_COUNT;
+			const prevParams = process.env.GIT_CONFIG_PARAMETERS;
+			delete process.env.GIT_CONFIG_COUNT;
+			delete process.env.GIT_CONFIG_PARAMETERS;
+			delete process.env.GIT_CONFIG_NOSYSTEM;
+
+			try {
+				// Relative GIT_CONFIG_GLOBAL + explicit GIT_CONFIG_SYSTEM both tracked
+				process.env.GIT_CONFIG_GLOBAL = 'rel.gitconfig';
+				process.env.GIT_CONFIG_SYSTEM = sysCfgFile;
+				const s1 = await statLocalGitConfig(repoDir);
+				expect(s1).not.toBeNull();
+
+				// Mutating the repo-relative global config invalidates signature
+				fs.writeFileSync(
+					relGlobalFile,
+					'[user]\n\tname = Rel2\n[url "ssh://git@example.com/"]\n\tinsteadOf = https://example.com/\n',
+					'utf-8'
+				);
+				const s2 = await statLocalGitConfig(repoDir);
+				expect(s2).not.toBeNull();
+				expect(s2!.signature).not.toBe(s1!.signature);
+
+				// Mutating system config invalidates signature
+				fs.writeFileSync(
+					sysCfgFile,
+					'[core]\n\tautocrlf = input\n[url "ssh://sys/"]\n\tinsteadOf = https://sys/\n',
+					'utf-8'
+				);
+				const s3 = await statLocalGitConfig(repoDir);
+				expect(s3).not.toBeNull();
+				expect(s3!.signature).not.toBe(s2!.signature);
+
+				// System config [include] bypasses caching unless GIT_CONFIG_NOSYSTEM=1
+				fs.writeFileSync(sysCfgFile, '[include]\n\tpath = /etc/extra.gitconfig\n', 'utf-8');
+				expect(await statLocalGitConfig(repoDir)).toBeNull();
+				process.env.GIT_CONFIG_NOSYSTEM = '1';
+				expect(await statLocalGitConfig(repoDir)).not.toBeNull();
+
+				// Relative XDG_CONFIG_HOME resolved against repoDir
+				delete process.env.GIT_CONFIG_GLOBAL;
+				const xdgGitDir = path.join(repoDir, 'rel-xdg', 'git');
+				fs.mkdirSync(xdgGitDir, { recursive: true });
+				const xdgCfg = path.join(xdgGitDir, 'config');
+				fs.writeFileSync(xdgCfg, '[user]\n\tname = Xdg1\n', 'utf-8');
+				process.env.XDG_CONFIG_HOME = 'rel-xdg';
+				const x1 = await statLocalGitConfig(repoDir);
+				expect(x1).not.toBeNull();
+				fs.writeFileSync(xdgCfg, '[user]\n\tname = Xdg2-changed\n', 'utf-8');
+				const x2 = await statLocalGitConfig(repoDir);
+				expect(x2).not.toBeNull();
+				expect(x2!.signature).not.toBe(x1!.signature);
+			} finally {
+				if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+				else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+				if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+				else process.env.XDG_CONFIG_HOME = prevXdg;
+				if (prevSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM;
+				else process.env.GIT_CONFIG_SYSTEM = prevSystem;
+				if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+				else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+				if (prevCount === undefined) delete process.env.GIT_CONFIG_COUNT;
+				else process.env.GIT_CONFIG_COUNT = prevCount;
+				if (prevParams === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+				else process.env.GIT_CONFIG_PARAMETERS = prevParams;
+			}
+		});
+
 		it('does not treat an ordinary .GIT working directory as Git metadata on darwin', async () => {
-			// A directory named `.GIT` without Git metadata (`HEAD` + `objects`/`refs`)
-			// inside a repo on a case-sensitive macOS volume must still resolve as a worktree.
+			// A directory named `.GIT` inside a repo on a case-sensitive macOS volume
+			// must still resolve as a worktree, even if it contains files named HEAD/commondir.
 			const repoDir = path.join(tempRoot, 'mac-upper-dotgit-repo');
 			const gitDir = path.join(repoDir, '.git');
 			const subdir = path.join(repoDir, 'sub', '.GIT');
@@ -543,6 +624,22 @@ describe('git-local', () => {
 				// A real `.git` metadata directory is still rejected on darwin.
 				expect(await isLocalGitWorkTree(gitDir)).toBe(false);
 			});
+
+			// On case-sensitive filesystems (e.g. Linux CI / case-sensitive APFS),
+			// verify a worktree named `.GIT` containing ordinary `HEAD` + `commondir`
+			// files plus its own `.git` directory is still recognized as a worktree.
+			const caseProbe = path.join(tempRoot, 'case-probe');
+			fs.mkdirSync(caseProbe, { recursive: true });
+			const isCaseSensitive = !fs.existsSync(path.join(tempRoot, 'CASE-PROBE'));
+			if (isCaseSensitive) {
+				const upperRepo = path.join(tempRoot, 'work', '.GIT');
+				createGitDir(path.join(upperRepo, '.git'));
+				fs.writeFileSync(path.join(upperRepo, 'HEAD'), 'ordinary file\n', 'utf-8');
+				fs.writeFileSync(path.join(upperRepo, 'commondir'), 'ordinary file\n', 'utf-8');
+				await withPlatform('darwin', async () => {
+					expect(await isLocalGitWorkTree(upperRepo)).toBe(true);
+				});
+			}
 		});
 	});
 });

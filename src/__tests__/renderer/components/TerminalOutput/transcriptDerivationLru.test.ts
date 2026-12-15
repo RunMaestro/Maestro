@@ -220,4 +220,37 @@ describe('TerminalOutput transcript derivation LRU cache', () => {
 		);
 		expect(__getTranscriptDerivationCacheStatsForTests().entries).toBe(0);
 	});
+
+	it('charges array slot storage so large null-filled tool payloads are excluded from cross-tab LRU', () => {
+		const activeRef: { current: null } = { current: null };
+		const largeNullArrayLogs: LogEntry[] = [
+			makeLog('u1', 'user', 'Inspect items', 1000),
+			makeLog('t1', 'tool', 'Query', 1100, {
+				toolState: {
+					status: 'completed',
+					input: {
+						items: Array(200_000).fill(null),
+					},
+				},
+			}),
+		];
+
+		const first = resolveTranscriptDerivation(
+			'sess-null-arr:tab-1',
+			largeNullArrayLogs,
+			true,
+			activeRef
+		);
+		expect(__getTranscriptDerivationCacheStatsForTests().entries).toBe(0);
+		expect(activeRef.current).not.toBeNull();
+
+		const second = resolveTranscriptDerivation(
+			'sess-null-arr:tab-1',
+			largeNullArrayLogs,
+			true,
+			activeRef
+		);
+		expect(second).toBe(first);
+		expect(__getTranscriptDerivationCacheStatsForTests().entries).toBe(0);
+	});
 });

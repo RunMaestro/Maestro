@@ -857,54 +857,61 @@ describe('Git IPC handlers', () => {
 		});
 
 		it('serves cached local remote URL while .git/config is unchanged and invalidates when mtime changes', async () => {
-			let configMtimeMs = 1_700_000_000_000;
-			let configSize = 240;
-			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
-				const p = String(target).replace(/\\/g, '/');
-				if (p.endsWith('/.git')) {
-					return { isDirectory: () => true, isFile: () => false } as any;
-				}
-				if (p.endsWith('/.git/config')) {
-					return {
-						isDirectory: () => false,
-						isFile: () => true,
-						mtimeMs: configMtimeMs,
-						size: configSize,
-					} as any;
-				}
-				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			});
-			vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
-				const p = String(target).replace(/\\/g, '/');
-				if (p.endsWith('/.git/config')) {
-					return '[core]\n\trepositoryformatversion = 0\n';
-				}
-				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			});
+			const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+			process.env.GIT_CONFIG_NOSYSTEM = '1';
+			try {
+				let configMtimeMs = 1_700_000_000_000;
+				let configSize = 240;
+				vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git')) {
+						return { isDirectory: () => true, isFile: () => false } as any;
+					}
+					if (p.endsWith('/.git/config')) {
+						return {
+							isDirectory: () => false,
+							isFile: () => true,
+							mtimeMs: configMtimeMs,
+							size: configSize,
+						} as any;
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
+				vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git/config')) {
+						return '[core]\n\trepositoryformatversion = 0\n';
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
 
-			mockGitOnce(ok('git@github.com:user/v1.git\n'), ok('git@github.com:user/v2.git\n'));
+				mockGitOnce(ok('git@github.com:user/v1.git\n'), ok('git@github.com:user/v2.git\n'));
 
-			expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
-				stdout: 'git@github.com:user/v1.git',
-				stderr: '',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v1.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
 
-			// Unchanged .git/config -> cache hit, no second git spawn!
-			expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
-				stdout: 'git@github.com:user/v1.git',
-				stderr: '',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
+				// Unchanged .git/config -> cache hit, no second git spawn!
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v1.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(1);
 
-			// Mutated .git/config -> re-queries git immediately!
-			configMtimeMs += 2000;
-			configSize = 250;
-			expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
-				stdout: 'git@github.com:user/v2.git',
-				stderr: '',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				// Mutated .git/config -> re-queries git immediately!
+				configMtimeMs += 2000;
+				configSize = 250;
+				expect(await invoke('git:remote', '/remote-cached/repo')).toEqual({
+					stdout: 'git@github.com:user/v2.git',
+					stderr: '',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+			} finally {
+				if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+				else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+			}
 		});
 	});
 
@@ -1199,62 +1206,69 @@ describe('Git IPC handlers', () => {
 		});
 
 		it('caches local origin remote URL while .git/config mtimeMs/size is unchanged and invalidates when it changes', async () => {
-			let configMtimeMs = 1_700_000_000_000;
-			let configSize = 256;
-			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
-				const p = String(target).replace(/\\/g, '/');
-				if (p.endsWith('/.git')) {
-					return { isDirectory: () => true, isFile: () => false } as any;
-				}
-				if (p.endsWith('/.git/config')) {
-					return {
-						isDirectory: () => false,
-						isFile: () => true,
-						mtimeMs: configMtimeMs,
-						size: configSize,
-					} as any;
-				}
-				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			});
-			vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
-				const p = String(target).replace(/\\/g, '/');
-				if (p.endsWith('/.git/config')) {
-					return '[core]\n\trepositoryformatversion = 0\n';
-				}
-				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
-			});
+			const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+			process.env.GIT_CONFIG_NOSYSTEM = '1';
+			try {
+				let configMtimeMs = 1_700_000_000_000;
+				let configSize = 256;
+				vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git')) {
+						return { isDirectory: () => true, isFile: () => false } as any;
+					}
+					if (p.endsWith('/.git/config')) {
+						return {
+							isDirectory: () => false,
+							isFile: () => true,
+							mtimeMs: configMtimeMs,
+							size: configSize,
+						} as any;
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
+				vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+					const p = String(target).replace(/\\/g, '/');
+					if (p.endsWith('/.git/config')) {
+						return '[core]\n\trepositoryformatversion = 0\n';
+					}
+					throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+				});
 
-			mockGitOnce(
-				ok('## main...origin/main\n'),
-				ok('git@github.com:user/repo.git\n'),
-				ok('## main...origin/main [ahead 1]\n M a.ts\n'),
-				ok('## main...origin/main\n'),
-				ok('git@github.com:user/renamed-repo.git\n')
-			);
-			const first = await invoke('git:info', '/cached/repo');
-			expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:user/repo.git' });
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				mockGitOnce(
+					ok('## main...origin/main\n'),
+					ok('git@github.com:user/repo.git\n'),
+					ok('## main...origin/main [ahead 1]\n M a.ts\n'),
+					ok('## main...origin/main\n'),
+					ok('git@github.com:user/renamed-repo.git\n')
+				);
+				const first = await invoke('git:info', '/cached/repo');
+				expect(first).toMatchObject({ branch: 'main', remote: 'git@github.com:user/repo.git' });
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
 
-			// Unchanged `.git/config`: steady-state poll runs only 1 git command.
-			const second = await invoke('git:info', '/cached/repo');
-			expect(second).toMatchObject({
-				branch: 'main',
-				remote: 'git@github.com:user/repo.git',
-				ahead: 1,
-				uncommittedChanges: 1,
-				statusStdout: ' M a.ts\n',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
+				// Unchanged `.git/config`: steady-state poll runs only 1 git command.
+				const second = await invoke('git:info', '/cached/repo');
+				expect(second).toMatchObject({
+					branch: 'main',
+					remote: 'git@github.com:user/repo.git',
+					ahead: 1,
+					uncommittedChanges: 1,
+					statusStdout: ' M a.ts\n',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(3);
 
-			// `.git/config` modified externally: cache invalidates immediately.
-			configMtimeMs += 5000;
-			configSize = 270;
-			const third = await invoke('git:info', '/cached/repo');
-			expect(third).toMatchObject({
-				branch: 'main',
-				remote: 'git@github.com:user/renamed-repo.git',
-			});
-			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+				// `.git/config` modified externally: cache invalidates immediately.
+				configMtimeMs += 5000;
+				configSize = 270;
+				const third = await invoke('git:info', '/cached/repo');
+				expect(third).toMatchObject({
+					branch: 'main',
+					remote: 'git@github.com:user/renamed-repo.git',
+				});
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(5);
+			} finally {
+				if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+				else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
+			}
 		});
 
 		it('does not cache failed origin lookups in git:info', async () => {
