@@ -7,7 +7,7 @@
  * when the module is imported before app.whenReady().
  */
 
-import type { UpdateInfo, ProgressInfo, AppUpdater } from 'electron-updater';
+import type { UpdateInfo, ProgressInfo, AppUpdater, UpdateDownloadedEvent } from 'electron-updater';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { readFileSync } from 'fs';
 import path from 'path';
@@ -15,6 +15,7 @@ import { isLinux } from '../shared/platformDetection';
 import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
 import { isWebContentsAvailable } from './utils/safe-send';
+import { shellEscape } from './utils/shell-escape';
 import { getReleaseDownloadFeedUrl, rollbackTargetRefusal } from './update-checker';
 import { isRollbackTarget, normalizeReleaseTag } from '../shared/updateRollback';
 
@@ -36,6 +37,8 @@ let mainWindow: BrowserWindow | null = null;
 let currentStatus: UpdateStatus = { status: 'idle' };
 let ipcHandlersRegistered = false;
 let onBeforeQuitAndInstall: (() => void) | null = null;
+/** Where electron-updater put the last package it downloaded (kept after a failed install). */
+let downloadedFile: string | null = null;
 
 /** Number of attempts (1 initial + retries) for transient GitHub failures. */
 const UPDATE_MAX_ATTEMPTS = 3;
@@ -129,6 +132,59 @@ function linuxPackageType(): string {
 	} catch {
 		return 'unknown';
 	}
+}
+
+const RELEASES_URL = 'https://github.com/RunMaestro/Maestro/releases';
+
+/**
+ * Whether a `/proc/<pid>/status` text has the `no_new_privs` flag set. With it
+ * set, setuid helpers (sudo, pkexec, and the gksudo/kdesudo/beesu wrappers
+ * around them) cannot gain root, so a .deb/.rpm/pacman install cannot elevate.
+ */
+export function statusHasNoNewPrivs(statusText: string): boolean {
+	return /^NoNewPrivs:\s*1\s*$/m.test(statusText);
+}
+
+function processHasNoNewPrivs(): boolean {
+	try {
+		return statusHasNoNewPrivs(readFileSync('/proc/self/status', 'utf8'));
+	} catch {
+		return false;
+	}
+}
+
+/** The command a person runs to install a downloaded Linux package by hand. */
+export function manualLinuxInstallCommand(packageType: string, file: string): string | null {
+	const quoted = shellEscape(file);
+	switch (packageType) {
+		case 'deb':
+			return `sudo apt install ${quoted}`;
+		case 'rpm':
+			return `sudo rpm -U ${quoted}`;
+		case 'pacman':
+			return `sudo pacman -U ${quoted}`;
+		default:
+			return null;
+	}
+}
+
+/**
+ * The error a person sees when a Linux package install could not run: why,
+ * where the downloaded package is, and how to install it by hand.
+ */
+export function describeLinuxInstallFailure(
+	reason: string,
+	packageType: string,
+	file: string | null
+): string {
+	const parts = [`Maestro could not install the update: ${reason}.`];
+	const command = file ? manualLinuxInstallCommand(packageType, file) : null;
+	if (file) parts.push(`The downloaded package is kept at ${file}.`);
+	if (command) {
+		parts.push(`To install it, run this in a terminal outside Maestro, then restart: ${command}`);
+	}
+	parts.push(`Or download the package from ${RELEASES_URL}`);
+	return parts.join(' ');
 }
 
 // Lazy-loaded autoUpdater instance
@@ -225,7 +281,8 @@ export function initAutoUpdater(window: BrowserWindow, options?: InitAutoUpdater
 	});
 
 	// Update downloaded
-	autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
+	autoUpdater.on('update-downloaded', (info: UpdateDownloadedEvent) => {
+		downloadedFile = info.downloadedFile || null;
 		logger.info(`Update downloaded: ${info.version}`, 'AutoUpdater');
 		currentStatus = { status: 'downloaded', info };
 		sendStatusToRenderer();
@@ -309,11 +366,34 @@ function setupIpcHandlers(): void {
 	// Install update (quit and install)
 	ipcMain.handle('updates:install', () => {
 		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
+		const packageType = isLinux() ? linuxPackageType() : '';
+		// A .deb/.rpm/pacman install runs the package manager through sudo or
+		// pkexec unless Maestro already runs as root.
+		const systemPackage = isLinux() && !appImage;
+		// Only a non-root install runs the package manager through sudo or pkexec.
+		const elevates = systemPackage && process.getuid?.() !== 0;
 		// The fields go in the message, not the data argument: the debug package's
 		// log sanitizer drops `data`, and a support trace is often the only place
 		// these values reach us (file logging is off by default).
-		const linuxPackage = isLinux() ? ` (${linuxPackageType()})` : '';
+		const linuxPackage = isLinux() ? ` (${packageType})` : '';
 		const version = currentStatus.info?.version ?? 'unknown';
+		// Under no_new_privs no elevation helper can gain root, so the install
+		// cannot succeed (#2349). Say so before arming the quit, and keep the
+		// downloaded package where the person can install it by hand.
+		if (elevates && processHasNoNewPrivs()) {
+			const error = describeLinuxInstallFailure(
+				'this process runs with the no_new_privs flag, which stops sudo and pkexec from getting administrator rights',
+				packageType,
+				downloadedFile
+			);
+			logger.warn(
+				`Not installing update ${version}${linuxPackage}: no_new_privs is set, elevation is impossible`,
+				'AutoUpdater'
+			);
+			currentStatus = { status: 'error', info: currentStatus.info, error };
+			sendStatusToRenderer();
+			return;
+		}
 		logger.info(
 			`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
 			'AutoUpdater'
@@ -340,21 +420,34 @@ function setupIpcHandlers(): void {
 		// would find the lock taken, hand its argv to us, and exit, so Maestro
 		// closed without relaunching (#2223). Release the lock first, and take it
 		// back if the install failed and this process keeps running.
-		let installFailed = false;
-		const noteInstallError = () => {
-			installFailed = true;
+		// An object, not a `let`: TypeScript does not see the listener assign it.
+		const install: { error: Error | null } = { error: null };
+		const noteInstallError = (err?: unknown) => {
+			install.error = err instanceof Error ? err : new Error(String(err ?? 'unknown error'));
 		};
-		if (appImage) {
-			app.releaseSingleInstanceLock();
-			autoUpdater.once('error', noteInstallError);
-		}
+		const watchInstall = appImage || systemPackage;
+		if (appImage) app.releaseSingleInstanceLock();
+		if (watchInstall) autoUpdater.once('error', noteInstallError);
 		try {
 			autoUpdater.quitAndInstall(false, true);
 		} finally {
-			if (appImage) {
-				autoUpdater.removeListener('error', noteInstallError);
-				if (installFailed) app.requestSingleInstanceLock();
-			}
+			if (watchInstall) autoUpdater.removeListener('error', noteInstallError);
+			if (appImage && install.error) app.requestSingleInstanceLock();
+		}
+		// electron-updater reports a failed package manager run as a bare
+		// "Command sudo exited with code 1" and does not quit. Replace it with
+		// the steps that still get the update installed.
+		if (systemPackage && install.error) {
+			currentStatus = {
+				status: 'error',
+				info: currentStatus.info,
+				error: describeLinuxInstallFailure(
+					`the package manager did not finish (${install.error.message})`,
+					packageType,
+					downloadedFile
+				),
+			};
+			sendStatusToRenderer();
 		}
 	});
 

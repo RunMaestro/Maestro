@@ -9,6 +9,7 @@
  * waiting on our PID) isn't orphaned by `before-quit` preventDefault.
  */
 
+import path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Capture IPC handler registrations so we can invoke them from tests.
@@ -50,6 +51,19 @@ vi.mock('../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: vi.fn(() => false),
 }));
 
+// `/proc/self/status` and `resources/package-type` are Linux-only files; tests
+// hand them in by path and every other read goes to the real file system.
+const fakeFiles = new Map<string, string>();
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs')>();
+	const readFileSync = ((file: unknown, ...rest: unknown[]) => {
+		const fake = typeof file === 'string' ? fakeFiles.get(file) : undefined;
+		if (fake !== undefined) return fake;
+		return (actual.readFileSync as (...args: unknown[]) => unknown)(file, ...rest);
+	}) as typeof actual.readFileSync;
+	return { ...actual, default: { ...actual, readFileSync }, readFileSync };
+});
+
 const mockCaptureException = vi.fn().mockResolvedValue(undefined);
 vi.mock('../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -87,6 +101,7 @@ describe('main/auto-updater', () => {
 		vi.clearAllMocks();
 		vi.resetModules();
 		ipcHandlers.clear();
+		fakeFiles.clear();
 		mockAutoUpdater.quitAndInstall.mockReset();
 		mockIsLinux = false;
 	});
@@ -285,7 +300,7 @@ describe('main/auto-updater', () => {
 
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
-			expect(mockAutoUpdater.once).not.toHaveBeenCalled();
+			expect(mockRequestSingleInstanceLock).not.toHaveBeenCalled();
 		});
 
 		it('keeps the lock off Linux even when APPIMAGE is set', async () => {
@@ -298,6 +313,143 @@ describe('main/auto-updater', () => {
 
 			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
 			expect(mockReleaseSingleInstanceLock).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('updates:install for a Linux system package (#2349)', () => {
+		const DEB = '/home/user/.cache/maestro-updater/pending/maestro_1.1.4-RC_amd64.deb';
+		const RESOURCES = '/opt/Maestro/resources';
+		const originalResourcesPath = process.resourcesPath;
+		const originalGetuid = Object.getOwnPropertyDescriptor(process, 'getuid');
+
+		beforeEach(() => {
+			mockIsLinux = true;
+			vi.stubEnv('APPIMAGE', '');
+			Object.defineProperty(process, 'resourcesPath', { value: RESOURCES, configurable: true });
+			fakeFiles.set(path.join(RESOURCES, 'package-type'), 'deb\n');
+			// Default to a runner that allows elevation, so these tests do not depend on the
+			// real sandbox. The no_new_privs refusal test overrides it.
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t0\n');
+			// process.getuid is undefined on Windows, so define it even when absent.
+			Object.defineProperty(process, 'getuid', {
+				value: vi.fn(() => 1000),
+				configurable: true,
+				writable: true,
+			});
+		});
+
+		afterEach(() => {
+			Object.defineProperty(process, 'resourcesPath', {
+				value: originalResourcesPath,
+				configurable: true,
+			});
+			if (originalGetuid) {
+				Object.defineProperty(process, 'getuid', originalGetuid);
+			} else {
+				Reflect.deleteProperty(process, 'getuid');
+			}
+		});
+
+		/** Init the updater, report a downloaded .deb, and return the IPC handlers. */
+		async function setup(onBeforeQuitAndInstall = vi.fn()) {
+			const { initAutoUpdater, __setAutoUpdaterForTesting } =
+				await import('../../main/auto-updater');
+			__setAutoUpdaterForTesting(
+				mockAutoUpdater as unknown as Parameters<typeof __setAutoUpdaterForTesting>[0]
+			);
+			initAutoUpdater({} as Parameters<typeof initAutoUpdater>[0], { onBeforeQuitAndInstall });
+			const downloaded = mockAutoUpdater.on.mock.calls.find(
+				([event]) => event === 'update-downloaded'
+			)?.[1] as (info: unknown) => void;
+			downloaded({ version: '1.1.4-RC', downloadedFile: DEB });
+			return {
+				install: ipcHandlers.get('updates:install')!,
+				getStatus: ipcHandlers.get('updates:getStatus')! as () => {
+					status: string;
+					error?: string;
+				},
+			};
+		}
+
+		it('refuses to quit under no_new_privs and says how to install the kept package', async () => {
+			fakeFiles.set('/proc/self/status', 'Name:\tmaestro\nNoNewPrivs:\t1\nSeccomp:\t0\n');
+			const onBeforeQuitAndInstall = vi.fn();
+			const { install, getStatus } = await setup(onBeforeQuitAndInstall);
+
+			await install();
+
+			expect(mockAutoUpdater.quitAndInstall).not.toHaveBeenCalled();
+			expect(onBeforeQuitAndInstall).not.toHaveBeenCalled();
+			const status = getStatus();
+			expect(status.status).toBe('error');
+			expect(status.error).toContain('no_new_privs');
+			expect(status.error).toContain(`kept at ${DEB}`);
+			expect(status.error).toContain(`sudo apt install '${DEB}'`);
+		});
+
+		it('installs as usual when no_new_privs is off', async () => {
+			fakeFiles.set('/proc/self/status', 'Name:\tmaestro\nNoNewPrivs:\t0\n');
+			const { install } = await setup();
+
+			await install();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+		});
+
+		it('installs as usual when Maestro already runs as root', async () => {
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t1\n');
+			vi.mocked(process.getuid!).mockReturnValue(0);
+			const { install } = await setup();
+
+			await install();
+
+			expect(mockAutoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
+		});
+
+		it('replaces the bare package-manager error with the manual install steps', async () => {
+			fakeFiles.set('/proc/self/status', 'NoNewPrivs:\t0\n');
+			const errorListeners: Array<(err: Error) => void> = [];
+			mockAutoUpdater.once.mockImplementation((event: string, fn: (err: Error) => void) => {
+				if (event === 'error') errorListeners.push(fn);
+			});
+			const { install, getStatus } = await setup();
+			const onError = mockAutoUpdater.on.mock.calls.find(([event]) => event === 'error')?.[1] as (
+				err: Error
+			) => void;
+			// electron-updater emits 'error' synchronously inside quitAndInstall and does not quit.
+			mockAutoUpdater.quitAndInstall.mockImplementation(() => {
+				const err = new Error('Command sudo exited with code 1');
+				onError(err);
+				errorListeners.forEach((fn) => fn(err));
+			});
+
+			await install();
+
+			const status = getStatus();
+			expect(status.status).toBe('error');
+			expect(status.error).toContain('Command sudo exited with code 1');
+			expect(status.error).toContain(`sudo apt install '${DEB}'`);
+		});
+	});
+
+	describe('Linux install helpers', () => {
+		it('reads the no_new_privs flag from /proc status text', async () => {
+			const { statusHasNoNewPrivs } = await import('../../main/auto-updater');
+			expect(statusHasNoNewPrivs('Name:\tx\nNoNewPrivs:\t1\n')).toBe(true);
+			expect(statusHasNoNewPrivs('Name:\tx\nNoNewPrivs:\t0\n')).toBe(false);
+			expect(statusHasNoNewPrivs('Name:\tx\n')).toBe(false);
+		});
+
+		it('names the manual install command per package type, shell-quoted', async () => {
+			const { manualLinuxInstallCommand } = await import('../../main/auto-updater');
+			expect(manualLinuxInstallCommand('deb', "/tmp/it's.deb")).toBe(
+				"sudo apt install '/tmp/it'\\''s.deb'"
+			);
+			expect(manualLinuxInstallCommand('rpm', '/tmp/m.rpm')).toBe("sudo rpm -U '/tmp/m.rpm'");
+			expect(manualLinuxInstallCommand('pacman', '/tmp/m.pacman')).toBe(
+				"sudo pacman -U '/tmp/m.pacman'"
+			);
+			expect(manualLinuxInstallCommand('unknown', '/tmp/m')).toBeNull();
 		});
 	});
 
