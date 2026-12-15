@@ -339,6 +339,17 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
+		it('sends the Control Mode the caller chose', async () => {
+			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
+			await client.agents.create({
+				name: 'A',
+				provider: 'hermes',
+				cwd: '/x',
+				harnessControlMode: 'native',
+			});
+			expect(bridge.sent('create_session')[0]).toMatchObject({ harnessControlMode: 'native' });
+		});
+
 		it('omits provenance and empty env when there is nothing to describe', async () => {
 			bridge.typed.set('create_session', reply('create_session_result', { sessionId: 'n' }));
 			await client.agents.create({ name: 'A', provider: 'claude-code', cwd: '/x', env: { B: '' } });

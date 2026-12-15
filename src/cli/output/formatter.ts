@@ -551,6 +551,8 @@ export interface AgentDetailDisplay {
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
+	/** Control Mode (current | native); null for a provider without native control. */
+	harnessControlMode?: string | null;
 	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
 	peer?: string;
 	/** Federation: the host's tabs, so a turn started from here can be found again. */
@@ -657,6 +659,10 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	if (agent.toolType === 'codex' && agent.codexTransport) {
 		addConfig('Codex transport', agent.codexTransport);
+	}
+	// Only the opt-in is shown, like the other settings: current is the default.
+	if (agent.harnessControlMode === 'native') {
+		addConfig('Control mode', 'native');
 	}
 	if (configRows.length > 0) {
 		lines.push('');

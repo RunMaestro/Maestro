@@ -20,7 +20,7 @@ import { isValidAgentId } from '../../agentIds';
 import { isSameDirectory, rebasePathOntoRoot } from '../../agentWorkingDirectory';
 import { canonicalJson } from '../../canonicalJson';
 import { isCodexTransport } from '../../codexTransport';
-import { isHarnessControlMode } from '../providers/native-control';
+import { isHarnessControlMode, supportsNativeControl } from '../providers/native-control';
 import { validateGroupAppearance } from '../../groupAppearance';
 import { canCreateGroupInside, removeGroupAndPromoteChildren } from '../../groupHierarchy';
 import { PLAYBOOKS_DIR } from '../../maestro-paths';
@@ -1496,6 +1496,10 @@ export function buildAgentRecord(
 		agent.contextWindowSource = 'user-edited';
 	}
 	if (ssh) agent.sessionSshRemoteConfig = ssh;
+	// Stored as the desktop's create_session stores it: native only, and only where it applies.
+	if (input.harnessControlMode === 'native' && supportsNativeControl(provider)) {
+		agent.harnessControlMode = 'native';
+	}
 	if (provider === 'claude-code') {
 		agent.claudeInteractive = { mode: 'api', modeReason: 'auto' };
 	}

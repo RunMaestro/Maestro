@@ -2264,6 +2264,7 @@ Create a new agent in the Maestro desktop app
 | `--context-window <size>`         | Context window size in tokens                                                                                                            | -               |
 | `--provider-path <path>`          | Custom provider path                                                                                                                     | -               |
 | `--codex-transport <transport>`   | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                       | -               |
+| `--control-mode <mode>`           | Control Mode: current (default) \| native (the provider's native protocol; local only)                                                   | -               |
 | `--ssh-remote <id-or-name>`       | SSH remote (ID or name) for remote execution                                                                                             | -               |
 | `--ssh-cwd <path>`                | Working directory on the SSH remote (the agent runs there; defaults to --cwd)                                                            | -               |
 | `--sync-history-to-remote <bool>` | Sync history entries to .maestro/history/ on the remote host (true/false; requires --ssh-remote)                                         | -               |
@@ -2381,6 +2382,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--token-source <mode>`            | Claude token source: api \| tui \| dynamic (Claude Code agents only)                                                                | -       |
 | `--maestro-p-path <path>`          | Override the maestro-p binary path (empty string clears)                                                                            | -       |
 | `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                  | -       |
+| `--control-mode <mode>`            | Control Mode: current (default) \| native (the provider's native protocol; local only)                                              | -       |
 | `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                     | -       |
 | `--kind <kind>`                    | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                       | -       |
 | `--archive`                        | Archive a Studio thread (stops running work, keeps history restorable)                                                              | -       |
