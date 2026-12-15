@@ -3,6 +3,7 @@ import {
 	parseCodexAppServerInvocation,
 	codexAppServerConfigBlocker,
 	codexThreadPolicyMismatch,
+	codexTurnCyberAccessProgram,
 	wantsCodexAppServer,
 } from '../../../main/codex-app-server/invocation';
 import { getAgentDefinition } from '../../../shared/maestro-lib/providers/definitions';
@@ -122,7 +123,40 @@ describe('parseCodexAppServerInvocation', () => {
 		});
 	});
 
+	// `applyAgentConfigOverrides()` appends the program as the LAST args, after `resume <id>`.
 	it.each([
+		[['--cyber-access-program', 'daybreak_blue'], 'daybreak_blue', 'daybreakBlue'],
+		[['--cyber-access-program=daybreak_red'], 'daybreak_red', 'daybreakRed'],
+		[['--cyber-access-program', 'standard'], 'standard', 'standard'],
+	])('carries %j to turn/start', (flag, program, wire) => {
+		const result = parseCodexAppServerInvocation(
+			config([...EXEC, '--dangerously-bypass-approvals-and-sandbox', 'resume', 'thread-1', ...flag])
+		);
+		expect(result).toEqual({
+			ok: true,
+			invocation: {
+				cwd: '/spawn/cwd',
+				sandbox: 'danger-full-access',
+				resumeId: 'thread-1',
+				configArgs: [],
+				cyberAccessProgram: program,
+			},
+		});
+		expect(result.ok && codexTurnCyberAccessProgram(result.invocation)).toEqual({
+			cyberAccessProgram: wire,
+		});
+	});
+
+	it('sends no cyber access program when the args name none', () => {
+		const result = parseCodexAppServerInvocation(config(EXEC));
+		expect(result.ok && result.invocation.cyberAccessProgram).toBeUndefined();
+		expect(result.ok && codexTurnCyberAccessProgram(result.invocation)).toEqual({});
+	});
+
+	it.each([
+		[['--cyber-access-program', 'bogus'], 'unknown cyber access program: bogus'],
+		[['--cyber-access-program=toString'], 'unknown cyber access program: toString'],
+		[['--cyber-access-program'], 'unsupported argument: --cyber-access-program'],
 		[['--add-dir', '/other'], 'write grant (--add-dir) outside full access'],
 		[
 			['--sandbox', 'workspace-write', '--add-dir', '/other'],
