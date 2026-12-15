@@ -224,11 +224,14 @@ export function registerContextHandlers(deps: ContextHandlerDependencies): void 
 						sessionCustomPath: usingUtilityAgent ? undefined : options?.customPath,
 						sessionCustomArgs: usingUtilityAgent ? undefined : options?.customArgs,
 						sessionCustomEnvVars: usingUtilityAgent ? undefined : options?.customEnvVars,
-						// A cheap turn's tier model when the provider has one, otherwise
-						// the model the agent's chat turns use. An explicit tier is not
-						// the caller's own setting leaking, so it applies to a utility
-						// agent too; the chat model does not (see `chatModel`).
-						sessionCustomModel: cheapTurn?.model ?? chatModel,
+						// A utility model the user chose always decides. Without one, a
+						// cheap turn's tier model when the provider has one, otherwise the
+						// model the agent's chat turns use. The tier is the utility agent's
+						// own, so it applies to a utility agent too; the chat model does
+						// not (see `chatModel`). Sent here as well as through `modelId`,
+						// because a later model flag from the overrides would replace it.
+						sessionCustomModel:
+							(utilityAgentId && utilityModelId) || (cheapTurn?.model ?? chatModel),
 						sessionCustomEffort: cheapTurn?.effort,
 						// The token source belongs to the session's agent, like its path
 						// and env above, so a utility agent runs on its own default.

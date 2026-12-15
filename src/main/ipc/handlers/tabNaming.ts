@@ -326,8 +326,10 @@ export async function generateTabName(
 		const configResolution = applyAgentConfigOverrides(agent, finalArgs, {
 			agentConfigValues,
 			readOnlyMode,
-			sessionCustomModel:
-				agent.promptFile && utilityModelId ? utilityModelId : (cheapNaming.model ?? chatModel),
+			// A utility model the user chose always decides, for every provider: a
+			// cheap tier never replaces it, and it is sent here as well as through
+			// `modelId` because a later model flag from the overrides would win.
+			sessionCustomModel: utilityModelId || (cheapNaming.model ?? chatModel),
 			...(chatModel !== undefined && config.sessionCustomArgs !== undefined
 				? { sessionCustomArgs: config.sessionCustomArgs }
 				: {}),

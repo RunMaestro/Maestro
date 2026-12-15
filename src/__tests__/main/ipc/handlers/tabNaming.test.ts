@@ -1584,9 +1584,10 @@ describe('Tab Naming IPC Handlers', () => {
 			h.mockAgentDetector.getAgent.mockResolvedValue(CODEX_AGENT);
 			h.setSettings({ utilityAgentId: 'codex', utilityModelId: 'gpt-4o-mini' });
 
-			expect(
-				await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })
-			).toBeUndefined();
+			// Sent as the session model too, so no later model flag can replace it.
+			expect(await nameWith({ agentType: 'codex', sessionCustomModel: 'gpt-5.5-mini' })).toBe(
+				'gpt-4o-mini'
+			);
 			expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('gpt-4o-mini');
 		});
 	});
@@ -1625,6 +1626,20 @@ describe('Tab Naming IPC Handlers', () => {
 				effort: 'low',
 			});
 		});
+
+		it.each([
+			['another provider', 'codex'],
+			['the same provider', 'claude-code'],
+		])(
+			'never replaces a utility model the user chose, for a chat on %s',
+			async (_label, agentType) => {
+				h.setSettings({ utilityAgentId: 'claude-code', utilityModelId: 'sonnet' });
+
+				const { model } = await nameWith({ agentType, sessionCustomModel: 'gpt-5.5-mini' });
+				expect(model).toBe('sonnet');
+				expect((buildAgentArgs as Mock).mock.calls[0][1].modelId).toBe('sonnet');
+			}
+		);
 	});
 
 	describe('Grok owned prompt-file naming', () => {

@@ -162,7 +162,8 @@ describe('context:groomContext', () => {
 				{ customModel: 'gpt-6-luna' }
 			);
 			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
-			expect(modelOf()).toBeUndefined();
+			// Sent as the session model too, so no later model flag can replace it.
+			expect(modelOf()).toBe('gpt-5.5-mini');
 		});
 	});
 
@@ -190,5 +191,26 @@ describe('context:groomContext', () => {
 				sessionCustomEffort: 'low',
 			});
 		});
+
+		it.each([
+			['another provider', 'codex'],
+			['the same provider', 'claude-code'],
+		])(
+			'never replaces a utility model the user chose, for an agent on %s',
+			async (_label, agentType) => {
+				await register({ utilityAgentId: 'claude-code', utilityModelId: 'sonnet' })(
+					{},
+					'/project',
+					agentType,
+					'summarize',
+					{ cheapTurn: true, customModel: 'gpt-6-luna' }
+				);
+				expect(optionsOf()).toMatchObject({
+					agentType: 'claude-code',
+					modelId: 'sonnet',
+					sessionCustomModel: 'sonnet',
+				});
+			}
+		);
 	});
 });
