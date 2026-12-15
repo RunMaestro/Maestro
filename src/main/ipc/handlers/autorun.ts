@@ -455,7 +455,9 @@ export function registerAutorunHandlers(
 	ipcMain.handle(
 		'autorun:readDoc',
 		createIpcHandler(
-			handlerOpts('readDoc'),
+			// Reads are hot (a full Auto Run pass reads every document in the folder)
+			// and log at debug only, so they cannot drown the 10k-entry log buffer.
+			handlerOpts('readDoc', false),
 			async (folderPath: string, filename: string, sshRemoteId?: string) => {
 				// Reject obvious traversal attempts
 				if (filename.includes('..')) {
@@ -481,7 +483,7 @@ export function registerAutorunHandlers(
 						throw new Error(result.error || 'Failed to read remote file');
 					}
 
-					logger.info(`Read remote Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
+					logger.debug(`Read remote Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
 					return { content: result.data };
 				}
 
@@ -504,7 +506,7 @@ export function registerAutorunHandlers(
 				// Read the file
 				const content = await fs.readFile(filePath, 'utf-8');
 
-				logger.info(`Read Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
+				logger.debug(`Read Auto Run doc: ${fullFilename}`, LOG_CONTEXT);
 				return { content };
 			}
 		)
@@ -1042,7 +1044,9 @@ export function registerAutorunHandlers(
 						return;
 					}
 
-					const filename = path.relative(folderPath, filePath);
+					// Forward slashes on every platform, so the name matches the
+					// `autorun:listDocs` entries the renderer compares it against.
+					const filename = path.relative(folderPath, filePath).split(path.sep).join('/');
 					const existing = autoRunWatchPending.get(folderPath);
 					if (existing) {
 						clearTimeout(existing.timer);

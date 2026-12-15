@@ -277,9 +277,12 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		let remotePollTimeout: ReturnType<typeof setTimeout> | null = null;
 		let isRefreshing = false;
 		// Work queued behind the pass in flight: a full pass (list and re-read
-		// every document), or a re-read of only the documents whose content changed.
+		// every document), a re-list of the folder for documents that were added,
+		// removed, or are not in the list yet, or a re-read of only the documents
+		// whose content changed.
 		let fullRefreshQueued = false;
 		const changedDocsQueued = new Set<string>();
+		const renamedDocsQueued = new Set<string>();
 
 		const refreshAutoRunData = async () => {
 			const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
@@ -356,6 +359,41 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			);
 		};
 
+		// A document added to or removed from the folder changes the list, and
+		// only its own task count. A looping Auto Run adds one working copy under
+		// `runs/` per loop, and re-reading the whole folder for each one grew with
+		// the square of the loop count (#2346: 233 reads per new document). List
+		// the folder again, drop the counts of documents that left it, and read
+		// only the documents the events named.
+		const refreshDocumentList = async (touched: string[]) => {
+			const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
+			if (disposed) return;
+			if (!listResult.success) return;
+
+			const files = listResult.files || [];
+			setAutoRunDocumentList(files);
+			setAutoRunDocumentTree(listResult.tree || []);
+
+			const present = new Set(files);
+			setAutoRunDocumentTaskCounts((prev) => {
+				let next: Map<string, { completed: number; total: number }> | null = null;
+				for (const name of prev.keys()) {
+					if (present.has(name)) continue;
+					next ??= new Map(prev);
+					next.delete(name);
+				}
+				return next ?? prev;
+			});
+
+			// The open document is read even when it left the list, so its editor
+			// empties the same way a full pass would empty it.
+			const currentSelected = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === sessionId)?.autoRunSelectedFile;
+			const toRead = touched.filter((name) => present.has(name) || name === currentSelected);
+			if (toRead.length > 0) await refreshChangedDocuments(toRead);
+		};
+
 		(async () => {
 			const watchResult = await window.maestro.autorun.watchFolder(folderPath, sshRemoteId);
 			if (disposed) return;
@@ -389,7 +427,9 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			// arrives as hundreds of events. Run at most one pass at a time and fold
 			// every event that lands meanwhile into a single trailing pass (#2208).
 			// A content edit to a listed document re-reads only that document; an
-			// add, a removal, or an event of unknown kind lists the folder again.
+			// add, a removal, or an edit to an unlisted document lists the folder
+			// again and reads only the documents named. Only a document that could
+			// not be read falls back to a full pass.
 			const refreshCoalesced = async () => {
 				if (isRefreshing) return;
 				isRefreshing = true;
@@ -399,14 +439,21 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				let firstError: unknown;
 				let failed = false;
 				try {
-					while ((fullRefreshQueued || changedDocsQueued.size > 0) && !disposed) {
+					while (
+						(fullRefreshQueued || changedDocsQueued.size > 0 || renamedDocsQueued.size > 0) &&
+						!disposed
+					) {
 						const full = fullRefreshQueued;
 						const changed = [...changedDocsQueued];
+						const renamed = [...renamedDocsQueued];
 						fullRefreshQueued = false;
 						changedDocsQueued.clear();
+						renamedDocsQueued.clear();
 						try {
-							// A full pass re-reads every document, the changed ones included.
-							await (full ? refreshAutoRunData() : refreshChangedDocuments(changed));
+							// A full pass re-reads every document, the named ones included.
+							if (full) await refreshAutoRunData();
+							else if (renamed.length > 0) await refreshDocumentList([...renamed, ...changed]);
+							else await refreshChangedDocuments(changed);
 						} catch (err) {
 							if (!failed) {
 								failed = true;
@@ -429,7 +476,7 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				if (isListedEdit) {
 					changedDocsQueued.add(data.filename);
 				} else {
-					fullRefreshQueued = true;
+					renamedDocsQueued.add(data.filename);
 				}
 				await refreshCoalesced();
 			});
