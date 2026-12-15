@@ -1201,10 +1201,6 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				ctx.setCueModalOpen?.(true);
 				trackShortcut('openCue');
-			} else if (ctx.isShortcut(e, 'openCueSafety') && ctx.encoreFeatures?.maestroCue) {
-				e.preventDefault();
-				useModalStore.getState().openModal('cueModal', { initialTab: 'safety' });
-				trackShortcut('openCueSafety');
 			} else if (ctx.isShortcut(e, 'toggleConcerto') && ctx.encoreFeatures?.concerto) {
 				// Toggle, not open: the stage is a window the user parks and brings
 				// back, and its panels keep running either way.

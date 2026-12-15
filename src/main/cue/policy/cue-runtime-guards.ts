@@ -50,12 +50,18 @@ export interface CueUsageBudgetSample {
 export interface CueDailyBudgetLimits {
 	maxCostUsdPerDay?: number | null;
 	maxTokensPerDay?: number | null;
+	/**
+	 * Fallback 24h token cap applied strictly to unpriced runs (`costUsd === null`)
+	 * when the active boundary preset provides a token safety net alongside a USD cap.
+	 */
+	maxUnpricedTokensPerDay?: number | null;
 	now?: number;
 }
 
 export interface CueDailyUsageTotals {
 	totalCostUsd: number;
 	totalTokens: number;
+	unpricedTokens: number;
 	samplesWithoutUsd: number;
 	sampleCount: number;
 }
@@ -473,15 +479,21 @@ export class CueRuntimeGuards {
 		this.pruneOldUsage(now);
 		let totalCostUsd = 0;
 		let totalTokens = 0;
+		let unpricedTokens = 0;
 		let samplesWithoutUsd = 0;
 		for (const item of this.dailyUsage) {
-			if (item.costUsd !== null) totalCostUsd += item.costUsd;
-			else samplesWithoutUsd++;
+			if (item.costUsd !== null) {
+				totalCostUsd += item.costUsd;
+			} else {
+				samplesWithoutUsd++;
+				unpricedTokens += item.totalTokens;
+			}
 			totalTokens += item.totalTokens;
 		}
 		return {
 			totalCostUsd,
 			totalTokens,
+			unpricedTokens,
 			samplesWithoutUsd,
 			sampleCount: this.dailyUsage.length,
 		};
@@ -544,6 +556,31 @@ export class CueRuntimeGuards {
 				code: 'DAILY_TOKEN_CAP_EXCEEDED',
 				...retryInfo,
 				reason: `Daily Cue token budget cap reached (${totals.totalTokens.toLocaleString()} / ${effectiveTokens.toLocaleString()} tokens)`,
+			};
+		}
+
+		if (
+			typeof limits.maxUnpricedTokensPerDay === 'number' &&
+			Number.isFinite(limits.maxUnpricedTokensPerDay) &&
+			limits.maxUnpricedTokensPerDay > 0 &&
+			totals.unpricedTokens >= limits.maxUnpricedTokensPerDay + tokenBump
+		) {
+			const effectiveTokens = limits.maxUnpricedTokensPerDay + tokenBump;
+			const oldestUnpricedTokenTs = this.findOldestUsageTimestamp(
+				(item) => item.costUsd === null && item.totalTokens > 0
+			);
+			const retryInfo =
+				oldestUnpricedTokenTs !== undefined
+					? {
+							cooldownUntil: oldestUnpricedTokenTs + ONE_DAY_MS,
+							retryAfterMs: Math.max(1, oldestUnpricedTokenTs + ONE_DAY_MS - now),
+						}
+					: {};
+			return {
+				allowed: false,
+				code: 'DAILY_TOKEN_CAP_EXCEEDED',
+				...retryInfo,
+				reason: `Daily Cue token budget cap reached (${totals.unpricedTokens.toLocaleString()} / ${effectiveTokens.toLocaleString()} unpriced tokens)`,
 			};
 		}
 

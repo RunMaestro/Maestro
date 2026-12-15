@@ -1,19 +1,22 @@
 import { useState, type CSSProperties } from 'react';
 import type { ConductorBadge } from '../constants/conductorBadges';
-import { getConductorPortraitSrc } from '../utils/conductorPortraits';
+import { getConductorPortraitSrc, getNoBadgePortraitSrc } from '../utils/conductorPortraits';
 import { MaestroSilhouette } from './MaestroSilhouette';
 
 /** The dark "stage" behind a portrait or the silhouette that stands in for one. */
 export const CONDUCTOR_PORTRAIT_STAGE = '#2d2d44';
 
+/** Alt text of the level-0 painting. */
+export const NO_BADGE_PORTRAIT_ALT = 'No badge yet: an empty orchestra';
+
 interface ConductorPortraitProps {
-	/** The level to paint. `null` (no badge yet) always shows the silhouette. */
+	/** The level to paint. `null` (no badge yet) paints the empty orchestra. */
 	badge: ConductorBadge | null;
 	/** Edge of the square box the portrait fills, in px. The caller crops it (a circle, a rounded tile). */
 	size: number;
 	/** A level not reached yet: dimmed greyscale, so it still reads as something to look forward to. */
 	locked?: boolean;
-	/** Opacity of the silhouette fallback, for the faded "no badge yet" state. */
+	/** Opacity of the silhouette fallback (only drawn when there is no painting or it fails to load). */
 	silhouetteOpacity?: number;
 	className?: string;
 	style?: CSSProperties;
@@ -25,7 +28,9 @@ interface ConductorPortraitProps {
  * Every surface that shows a level's face goes through here, so they all
  * agree on the file (`getConductorPortraitSrc`), the crop, the locked look,
  * and the fallback: when a level has no painting, or its file fails to load,
- * the box shows `MaestroSilhouette` on the same dark stage.
+ * the box shows `MaestroSilhouette` on the same dark stage. Level 0 (`badge`
+ * null) paints the empty orchestra (`getNoBadgePortraitSrc`), with the same
+ * silhouette fallback.
  */
 export function ConductorPortrait({
 	badge,
@@ -35,7 +40,7 @@ export function ConductorPortrait({
 	className = '',
 	style,
 }: ConductorPortraitProps) {
-	const src = getConductorPortraitSrc(badge?.id);
+	const src = badge ? getConductorPortraitSrc(badge.id) : getNoBadgePortraitSrc();
 	const [failedSrc, setFailedSrc] = useState<string | null>(null);
 	const showPainting = src !== null && failedSrc !== src;
 
@@ -57,7 +62,7 @@ export function ConductorPortrait({
 			{showPainting ? (
 				<img
 					src={src}
-					alt={badge ? `${badge.name} portrait` : ''}
+					alt={badge ? `${badge.name} portrait` : NO_BADGE_PORTRAIT_ALT}
 					className="w-full h-full object-cover select-none"
 					draggable={false}
 					onError={() => setFailedSrc(src)}

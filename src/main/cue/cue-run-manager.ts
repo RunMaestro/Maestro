@@ -49,6 +49,7 @@ import { buildCuePersistedOutput, sliceHeadByChars } from './cue-text-utils';
 import {
 	DEFAULT_CIRCUIT_BREAKER_FAILURES,
 	DEFAULT_MAX_CHAIN_RUNS,
+	DEFAULT_MAX_RUNS_PER_HOUR,
 	extractRunBudgetContribution,
 	type CueDailyBudgetLimits,
 	type CueRuntimeGuards,
@@ -56,8 +57,11 @@ import {
 import type { CueEscalationGuardKind } from './policy/cue-escalation-gate';
 import {
 	isUntrustedExternalTrigger,
+	type CueBoundaryPresetConfig,
 	type CuePermissionMode,
 } from '../../shared/cue/policy-contracts';
+
+const DEFAULT_MAX_CHAIN_DEPTH = 10;
 
 const PERMISSION_MODE_RANK: Record<CuePermissionMode, number> = {
 	readonly: 0,
@@ -382,6 +386,10 @@ export interface CueRunManagerDeps {
 	getGlobalMaxConcurrent?: () => number | undefined;
 	/** Optional engine-wide rolling 24h spend/token budget limits (combined with session settings). */
 	getDailyBudgetLimits?: () => CueDailyBudgetLimits | undefined;
+	/** Optional host boundary preset config used as fallback when settings omit/clear limits. */
+	getBoundaryPresetConfig?: () => CueBoundaryPresetConfig;
+	/** Fallback maximum chain depth when neither settings nor boundary preset sets one. */
+	maxChainDepth?: number;
 	/** Optional verifier confirming whether an escalation-approved guard bypass is still backed by an active waiver. */
 	isGuardBypassValid?: (info: {
 		escalationId?: string;
@@ -649,26 +657,88 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		return total;
 	}
 
+	function asPositiveFinite(value: unknown): number | undefined {
+		return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+	}
+
+	function asAtLeastOneFinite(value: unknown): number | undefined {
+		return typeof value === 'number' && Number.isFinite(value) && value >= 1
+			? Math.floor(value)
+			: undefined;
+	}
+
 	function getEffectiveGlobalMaxConcurrent(settings?: CueSettings): number | undefined {
-		const candidates = [deps.getGlobalMaxConcurrent?.(), settings?.max_global_concurrent].filter(
-			(v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
-		);
-		return candidates.length > 0 ? Math.min(...candidates) : undefined;
+		const candidates = [
+			asPositiveFinite(deps.getGlobalMaxConcurrent?.()),
+			asPositiveFinite(settings?.max_global_concurrent),
+		].filter((v): v is number => v !== undefined);
+		if (candidates.length > 0) {
+			return Math.min(...candidates);
+		}
+		return asPositiveFinite(deps.getBoundaryPresetConfig?.().max_global_concurrent);
 	}
 
 	function getEffectiveDailyBudgetLimits(settings?: CueSettings): CueDailyBudgetLimits | undefined {
 		const fromDeps = deps.getDailyBudgetLimits?.();
-		const usdCandidates = [fromDeps?.maxCostUsdPerDay, settings?.max_cost_usd_per_day].filter(
-			(v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
-		);
-		const tokenCandidates = [fromDeps?.maxTokensPerDay, settings?.max_tokens_per_day].filter(
-			(v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
-		);
-		if (usdCandidates.length === 0 && tokenCandidates.length === 0) return undefined;
+		const usdCandidates = [
+			asPositiveFinite(fromDeps?.maxCostUsdPerDay),
+			asPositiveFinite(settings?.max_cost_usd_per_day),
+		].filter((v): v is number => v !== undefined);
+		const tokenCandidates = [
+			asPositiveFinite(fromDeps?.maxTokensPerDay),
+			asPositiveFinite(settings?.max_tokens_per_day),
+		].filter((v): v is number => v !== undefined);
+		const presetConfig =
+			usdCandidates.length === 0 || tokenCandidates.length === 0
+				? deps.getBoundaryPresetConfig?.()
+				: undefined;
+		const maxCostUsdPerDay =
+			usdCandidates.length > 0
+				? Math.min(...usdCandidates)
+				: asPositiveFinite(presetConfig?.max_cost_usd_per_day);
+		// Explicit user-configured `max_tokens_per_day` applies to ALL tokens.
+		// When only the boundary preset supplies `max_tokens_per_day` alongside a
+		// USD cap, enforce it strictly against unpriced tokens (`costUsd === null`)
+		// so priced runs under the USD cap do not trigger the token fallback when a
+		// separate run records unpriced tokens.
+		const presetTokenCap = asPositiveFinite(presetConfig?.max_tokens_per_day);
+		const explicitTokensPerDay =
+			tokenCandidates.length > 0 ? Math.min(...tokenCandidates) : undefined;
+		const maxTokensPerDay =
+			explicitTokensPerDay ?? (maxCostUsdPerDay === undefined ? presetTokenCap : undefined);
+		const maxUnpricedTokensPerDay =
+			explicitTokensPerDay === undefined && maxCostUsdPerDay !== undefined
+				? presetTokenCap
+				: undefined;
+		if (
+			maxCostUsdPerDay === undefined &&
+			maxTokensPerDay === undefined &&
+			maxUnpricedTokensPerDay === undefined
+		) {
+			return undefined;
+		}
 		return {
-			...(usdCandidates.length > 0 ? { maxCostUsdPerDay: Math.min(...usdCandidates) } : {}),
-			...(tokenCandidates.length > 0 ? { maxTokensPerDay: Math.min(...tokenCandidates) } : {}),
+			...(maxCostUsdPerDay !== undefined ? { maxCostUsdPerDay } : {}),
+			...(maxTokensPerDay !== undefined ? { maxTokensPerDay } : {}),
+			...(maxUnpricedTokensPerDay !== undefined ? { maxUnpricedTokensPerDay } : {}),
 		};
+	}
+
+	function getEffectiveMaxChainDepth(settings?: CueSettings): number {
+		return (
+			asAtLeastOneFinite(settings?.max_chain_depth) ??
+			asAtLeastOneFinite(deps.getBoundaryPresetConfig?.().max_chain_depth) ??
+			asAtLeastOneFinite(deps.maxChainDepth) ??
+			DEFAULT_MAX_CHAIN_DEPTH
+		);
+	}
+
+	function getEffectiveMaxChainRuns(settings?: CueSettings): number {
+		return (
+			asPositiveFinite(settings?.max_chain_runs) ??
+			asPositiveFinite(deps.getBoundaryPresetConfig?.().max_chain_runs) ??
+			DEFAULT_MAX_CHAIN_RUNS
+		);
 	}
 
 	/** Per-session wakeup timers scheduled when `drainQueue` leaves an entry waiting on a timed runtime guard. */
@@ -813,10 +883,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		const policySettings =
 			policySessionId === sessionId ? settings : deps.getSessionSettings(policySessionId);
 		const maxRunsPerHour =
-			liveSub?.max_runs_per_hour ??
-			policySettings?.max_runs_per_hour ??
-			dispatchPolicy?.maxRunsPerHour ??
-			settings?.max_runs_per_hour;
+			policySettings !== undefined
+				? (asPositiveFinite(liveSub?.max_runs_per_hour) ??
+					asPositiveFinite(policySettings.max_runs_per_hour) ??
+					asPositiveFinite(deps.getBoundaryPresetConfig?.().max_runs_per_hour) ??
+					DEFAULT_MAX_RUNS_PER_HOUR)
+				: (asPositiveFinite(liveSub?.max_runs_per_hour) ??
+					asPositiveFinite(dispatchPolicy?.maxRunsPerHour) ??
+					asPositiveFinite(deps.getBoundaryPresetConfig?.().max_runs_per_hour) ??
+					DEFAULT_MAX_RUNS_PER_HOUR);
 		if (approvedGuard !== 'rate_limit') {
 			const rateDecision = guards.checkRateLimit(rateSubKey, maxRunsPerHour);
 			if (!rateDecision.allowed) {
@@ -1037,17 +1112,58 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
 				continue;
 			}
-			// Re-enforce `max_chain_runs` for unreserved descendants whose initial
-			// bypass waiver may have expired or been revoked while queued (or that
-			// were deferred during drain / timed-guard backoff).
-			if (deps.runtimeGuards && entry.chainRootId && !entry.chainSlotReserved) {
+			// Re-enforce live `max_chain_depth` before launching a queued descendant so
+			// tightening the preset or owner depth limit after enqueueing takes effect
+			// before the queued run starts.
+			if ((entry.chainDepth ?? 0) > 0) {
+				const maxChainDepth = getEffectiveMaxChainDepth(settings);
+				if ((entry.chainDepth ?? 0) >= maxChainDepth) {
+					releaseQueuedChainSlot(entry);
+					if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
+					deps.onLog(
+						'error',
+						`[CUE] Max chain depth (${maxChainDepth}) exceeded - aborting queued run for "${entry.subscriptionName}" to prevent infinite loop`
+					);
+					continue;
+				}
+			}
+			// Re-enforce `max_chain_runs` against the live cap before launch for both
+			// reserved and unreserved queued descendants. A preset downgrade or lower
+			// `max_chain_runs` setting must take effect before queued work starts,
+			// excluding this entry's own reservation (and other queued reservations)
+			// so queued runs that still fit the live cap launch in FIFO order while
+			// only those exceeding it are blocked.
+			if (deps.runtimeGuards && entry.chainRootId) {
 				const approvedMaxChain = resolveActiveApprovedGuard(entry.event) === 'max_chain_runs';
 				if (!approvedMaxChain) {
-					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+					const maxChainRuns = getEffectiveMaxChainRuns(settings);
+					if (entry.chainSlotReserved) {
+						releaseQueuedChainSlot(entry);
+					}
+					const otherReserved: Array<{ queued: QueuedEvent; ownerSessionId: string }> = [];
+					for (const [queuedSessionId, sessionQueue] of eventQueue) {
+						for (const queued of sessionQueue) {
+							if (queued.chainRootId === entry.chainRootId && queued.chainSlotReserved) {
+								releaseQueuedChainSlot(queued);
+								otherReserved.push({ queued, ownerSessionId: queuedSessionId });
+							}
+						}
+					}
 					const chainDecision = deps.runtimeGuards.tryConsumeChainRun(
 						entry.chainRootId,
 						maxChainRuns
 					);
+					for (const { queued, ownerSessionId } of otherReserved) {
+						const queuedMaxChainRuns =
+							ownerSessionId === sessionId
+								? maxChainRuns
+								: getEffectiveMaxChainRuns(deps.getSessionSettings(ownerSessionId));
+						if (
+							deps.runtimeGuards.tryConsumeChainRun(entry.chainRootId, queuedMaxChainRuns).allowed
+						) {
+							queued.chainSlotReserved = true;
+						}
+					}
 					if (!chainDecision.allowed) {
 						const reason =
 							chainDecision.reason ??
@@ -1057,7 +1173,6 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						handleUntimedGuardBlock(sessionId, sessionName, entry, 'max_chain_runs', reason);
 						continue;
 					}
-					entry.chainSlotReserved = true;
 				}
 			}
 			entry.chainSlotReserved = false;
@@ -1305,7 +1420,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		// Reserve slot #1 of a newly created root chain so descendant dispatches
 		// sharing `effectiveChainRootId` count accurately against `max_chain_runs`.
 		if (!incomingChainRootId && deps.runtimeGuards) {
-			const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+			const maxChainRuns = getEffectiveMaxChainRuns(settings);
 			deps.runtimeGuards.tryConsumeChainRun(effectiveChainRootId, maxChainRuns);
 		}
 
@@ -1844,9 +1959,18 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 								deps.runtimeGuards.recordUsage(budgetSample);
 							}
 							const subKey = subscriptionGuardKey(sessionId, subscriptionName);
+							const currentSettings = deps.getSessionSettings(sessionId);
+							const rawCooldownMinutes = asPositiveFinite(
+								currentSettings?.circuit_breaker_cooldown_minutes
+							);
+							const cooldownMs =
+								rawCooldownMinutes !== undefined ? rawCooldownMinutes * 60_000 : undefined;
 							const breakerOutcome = deps.runtimeGuards.recordRunOutcome(subKey, result.status, {
 								failureThreshold:
-									settings?.circuit_breaker_failures ?? DEFAULT_CIRCUIT_BREAKER_FAILURES,
+									asAtLeastOneFinite(currentSettings?.circuit_breaker_failures) ??
+									asAtLeastOneFinite(deps.getBoundaryPresetConfig?.().circuit_breaker_failures) ??
+									DEFAULT_CIRCUIT_BREAKER_FAILURES,
+								...(cooldownMs !== undefined ? { cooldownMs } : {}),
 							});
 							if (breakerOutcome.tripped) {
 								deps.onLog(
@@ -1957,6 +2081,16 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		): void | boolean {
 			if (!authorizePluginCueEvent(event, sessionId, subscriptionName)) return false;
 			const settings = deps.getSessionSettings(sessionId);
+			if (!draining && (chainDepth ?? 0) > 0) {
+				const maxChainDepth = getEffectiveMaxChainDepth(settings);
+				if ((chainDepth ?? 0) >= maxChainDepth) {
+					deps.onLog(
+						'error',
+						`[CUE] Max chain depth (${maxChainDepth}) exceeded - aborting to prevent infinite loop`
+					);
+					return false;
+				}
+			}
 			const lane = laneFor(settings, action);
 			const maxConcurrent = laneCap(settings, lane);
 			const maxGlobalConcurrent = getEffectiveGlobalMaxConcurrent(settings);
@@ -2038,7 +2172,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				}
 				if (deferredGuardRetryAfterMs === undefined && chainRootId) {
 					const approvedMaxChain = resolveActiveApprovedGuard(event) === 'max_chain_runs';
-					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+					const maxChainRuns = getEffectiveMaxChainRuns(settings);
 					const chainDecision = approvedMaxChain
 						? { allowed: true }
 						: deps.runtimeGuards.tryConsumeChainRun(chainRootId, maxChainRuns);

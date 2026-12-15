@@ -13,7 +13,7 @@
  */
 
 import { memo, useCallback, useMemo, useState } from 'react';
-import { AlertOctagon, Hash, Lock, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { AlertOctagon, Hash, Lock, RefreshCw, RotateCcw, Settings, Trash2 } from 'lucide-react';
 import type {
 	CueBoundaryPreset,
 	CueConcreteBoundaryPreset,
@@ -91,6 +91,8 @@ export interface CueSafetyTabProps {
 	onLoadMoreAudit: () => Promise<void>;
 	/** Open the escalation drawer on one parked run (its Review & Allow flow). */
 	onReviewEscalation: (escalationId: string) => void;
+	/** Optional deep-link into Settings -> Plugins -> Maestro Cue -> Safety & Boundaries. */
+	onOpenSafetySettings?: () => void;
 	/** Lifted audit filter state + ref so CueModal's Escape ladder clears the search first. */
 	auditSearchQuery?: string;
 	setAuditSearchQuery?: (query: string) => void;
@@ -167,6 +169,7 @@ function CueSafetyTabInner({
 	onDismissSusFactorBlock,
 	onLoadMoreAudit,
 	onReviewEscalation,
+	onOpenSafetySettings,
 	auditSearchQuery,
 	setAuditSearchQuery,
 	auditSearchInputRef,
@@ -619,12 +622,33 @@ function CueSafetyTabInner({
 
 			{/* Limits */}
 			<section className="space-y-3" aria-label="Limits">
-				<div>
-					<SectionHeading theme={theme}>Limits</SectionHeading>
-					<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						How much Cue may do before it pauses and asks. Hard floors and the overrides above never
-						loosen with a preset.
-					</p>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div>
+						<SectionHeading theme={theme}>Limits</SectionHeading>
+						<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+							How much Cue may do before it pauses and asks. Hard floors and the overrides above
+							never loosen with a preset.
+						</p>
+					</div>
+					{onOpenSafetySettings && (
+						<button
+							type="button"
+							onClick={onOpenSafetySettings}
+							className={`${btnClass} inline-flex items-center gap-1.5 rounded border font-medium cursor-pointer transition-colors hover:opacity-90 select-none`}
+							style={{
+								backgroundColor:
+									effectivePreset === 'custom' ? `${theme.colors.accent}15` : theme.colors.bgMain,
+								borderColor:
+									effectivePreset === 'custom' ? `${theme.colors.accent}60` : theme.colors.border,
+								color: effectivePreset === 'custom' ? theme.colors.accent : theme.colors.textMain,
+							}}
+							title="Open Safety & Boundaries settings to customize runtime limits"
+							data-testid="cue-safety-configure-limits-btn"
+						>
+							<Settings className="w-3.5 h-3.5" />
+							Configure Limits
+						</button>
+					)}
 				</div>
 
 				{/* Preset picker row */}
@@ -663,7 +687,9 @@ function CueSafetyTabInner({
 					style={{ color: theme.colors.textDim }}
 					data-testid="cue-safety-preset-hint"
 				>
-					{PRESET_HINTS[effectivePreset]}
+					{effectivePreset === 'custom'
+						? `Custom limits configured in Settings or cue.yaml override the ${presetConfig.label} defaults below.`
+						: PRESET_HINTS[effectivePreset]}
 				</p>
 
 				{/* Enterprise managed ceiling notice */}

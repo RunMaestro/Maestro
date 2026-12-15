@@ -35,7 +35,7 @@ import type {
 	CueSessionStatus,
 	CueSettings,
 } from '../../cue/cue-types';
-import type { CueSaveSettingsResult } from '../../../shared/cue/contracts';
+import type { ClearableCueSettingKey, CueSaveSettingsResult } from '../../../shared/cue/contracts';
 import type { PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import type {
 	ScheduledTask,
@@ -145,14 +145,17 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		'cue:saveSettings',
 		withIpcErrorLogging(
 			handlerOpts('saveSettings'),
-			async (options: { settings: CueSettings }): Promise<CueSaveSettingsResult> => {
+			async (options: {
+				settings: CueSettings;
+				clearKeys?: ClearableCueSettingKey[];
+			}): Promise<CueSaveSettingsResult> => {
 				requireCue();
 				const { validateSettings } = await import('../../cue/config/cue-config-validator');
 				const validationErrors = validateSettings(options.settings);
 				if (validationErrors.length > 0) {
 					throw new Error(`Invalid Cue settings: ${validationErrors.join('; ')}`);
 				}
-				return requireEngine().saveSettings(options.settings);
+				return requireEngine().saveSettings(options.settings, options.clearKeys);
 			}
 		)
 	);

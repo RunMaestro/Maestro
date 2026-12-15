@@ -7,6 +7,10 @@
  * without its file. The glob picks up whatever files exist at build time, so
  * no code names them; an id with no file resolves to `null` and its surfaces
  * show `MaestroSilhouette` instead.
+ *
+ * One more file sits beside them: `empty-orchestra.webp`, the level-0 ("no
+ * badge yet") painting of the apprentice from behind, facing empty chairs.
+ * It is not a badge, so it is looked up by `getNoBadgePortraitSrc()`.
  */
 const BUNDLED_PORTRAITS = import.meta.glob<string>('../assets/conductors/*.webp', {
 	eager: true,
@@ -33,4 +37,14 @@ export function getConductorPortraitSrc(
 ): string | null {
 	if (!badgeId) return null;
 	return portraits.get(badgeId) ?? null;
+}
+
+/** File name (without `.webp`) of the level-0 painting. No badge may use this id. */
+export const NO_BADGE_PORTRAIT_ID = 'empty-orchestra';
+
+/** URL of the level-0 ("no badge yet") painting, or `null` when it is missing. */
+export function getNoBadgePortraitSrc(
+	portraits: ReadonlyMap<string, string> = PORTRAITS_BY_BADGE_ID
+): string | null {
+	return portraits.get(NO_BADGE_PORTRAIT_ID) ?? null;
 }

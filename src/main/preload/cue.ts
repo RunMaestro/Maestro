@@ -13,6 +13,7 @@
 import { ipcRenderer } from 'electron';
 import { bindInvoke, subscribeIpc } from './ipc-helpers';
 import type {
+	ClearableCueSettingKey,
 	CueGraphSession,
 	CueRunResult,
 	CueSaveSettingsResult,
@@ -61,8 +62,14 @@ export function createCueApi() {
 		// refresh engine in-memory state. Returns the list of project roots
 		// that were written so callers can detect the "no sessions registered"
 		// case, and the roots whose write failed so callers can report it.
-		saveSettings: (settings: CueSettings): Promise<CueSaveSettingsResult> =>
-			ipcRenderer.invoke('cue:saveSettings', { settings }),
+		saveSettings: (
+			settings: CueSettings,
+			clearKeys?: ClearableCueSettingKey[]
+		): Promise<CueSaveSettingsResult> =>
+			ipcRenderer.invoke('cue:saveSettings', {
+				settings,
+				...(clearKeys && clearKeys.length > 0 ? { clearKeys } : {}),
+			}),
 
 		// Get status of all Cue-enabled sessions
 		getStatus: invoke<[], CueSessionStatus[]>('getStatus'),

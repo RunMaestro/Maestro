@@ -7,10 +7,11 @@ import { BadgeHero } from '../../../../renderer/components/AchievementCard/compo
 import { CONDUCTOR_BADGES } from '../../../../renderer/constants/conductorBadges';
 import type { AchievementCardVariant } from '../../../../renderer/components/AchievementCard/types';
 
-// The mock paints only Level 6, so the other levels exercise the silhouette fallback.
+// The mock paints only Level 6 (plus level 0's empty orchestra), so the other levels exercise the silhouette fallback.
 vi.mock('../../../../renderer/utils/conductorPortraits', () => ({
 	getConductorPortraitSrc: (id: string | null | undefined) =>
 		id === 'chief-conductor' ? '/portraits/chief-conductor.webp' : null,
+	getNoBadgePortraitSrc: () => '/portraits/empty-orchestra.webp',
 }));
 
 function renderBar(
@@ -101,13 +102,26 @@ describe('BadgeHero portrait', () => {
 		expect(screen.getByTestId('badge-hero-level')).toHaveTextContent('6');
 	});
 
-	it('keeps the faded silhouette at level 0', () => {
+	it('paints the empty orchestra at full strength at level 0', () => {
 		render(<BadgeHero currentBadge={null} currentLevel={0} theme={mockTheme} />);
 
 		const portrait = screen.getByTestId('conductor-portrait');
+		expect(portrait).toHaveAttribute('data-portrait', 'painting');
+		const painting = within(portrait).getByRole('img');
+		expect(painting).toHaveAttribute('src', '/portraits/empty-orchestra.webp');
+		expect(painting).toHaveAttribute('alt', 'No badge yet: an empty orchestra');
+		expect(painting.style.opacity).toBe('');
+		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
+	});
+
+	it('falls back to the faded silhouette at level 0 when the painting fails to load', () => {
+		render(<BadgeHero currentBadge={null} currentLevel={0} theme={mockTheme} />);
+
+		const portrait = screen.getByTestId('conductor-portrait');
+		fireEvent.error(within(portrait).getByRole('img'));
+
 		expect(portrait).toHaveAttribute('data-portrait', 'silhouette');
 		expect(within(portrait).getByRole('img')).toHaveStyle({ opacity: '0.3' });
-		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
 	});
 });
 
@@ -156,5 +170,6 @@ describe('BadgeHero theatre variant', () => {
 		expect(screen.getByText('No Badge Yet')).toBeInTheDocument();
 		expect(screen.getByText('Level 0 of 11')).toBeInTheDocument();
 		expect(screen.queryByTestId('badge-hero-level')).toBeNull();
+		expect(screen.getByAltText('No badge yet: an empty orchestra')).toBeInTheDocument();
 	});
 });

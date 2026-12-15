@@ -270,6 +270,9 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		require('../handlers/cue-policy') as typeof import('../handlers/cue-policy');
 	registerCuePolicyHandlers({
 		settingsStore: deps.settingsStore,
+		onPresetChanged: () => {
+			deps.getCueEngine()?.drainAllQueues();
+		},
 	});
 
 	// Agent management operations - extracted to src/main/ipc/handlers/agents.ts
