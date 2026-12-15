@@ -1510,4 +1510,85 @@ describe('bridge async path guard dispatch ordering', () => {
 			lstatSpy.mockRestore();
 		}
 	});
+
+	it('drops queued bridge.invoke and bridge.send calls if client authorization is revoked or socket closes during async guard', async () => {
+		const writes: string[] = [];
+		const sentLogs: string[] = [];
+		invokeHandlers.set('process:write', (_event, _sid: string, data: string) => {
+			writes.push(data);
+			return true;
+		});
+		sendListeners.set('logger:log', (_event, _level: string, msg: string) => {
+			sentLogs.push(msg);
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseInvokeGuard!: () => void;
+		let invokeGuardEnteredResolve!: () => void;
+		const invokeGuardEntered = new Promise<void>((resolve) => {
+			invokeGuardEnteredResolve = resolve;
+		});
+		const invokeGate = new Promise<void>((resolve) => {
+			releaseInvokeGuard = resolve;
+		});
+
+		let releaseSendGuard!: () => void;
+		let sendGuardEnteredResolve!: () => void;
+		const sendGuardEntered = new Promise<void>((resolve) => {
+			sendGuardEnteredResolve = resolve;
+		});
+		const sendGate = new Promise<void>((resolve) => {
+			releaseSendGuard = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			const s = String(targetPath);
+			if (s.endsWith('revoked-cmd')) {
+				invokeGuardEnteredResolve();
+				await invokeGate;
+			} else if (s.endsWith('closed-msg')) {
+				sendGuardEnteredResolve();
+				await sendGate;
+			}
+			return origLstat(targetPath, options);
+		});
+
+		try {
+			// Case 1: authorization revoked while bridge.invoke waits on async guard
+			let authorized = true;
+			const revokedClient = { ...makeClient(), isAuthorized: () => authorized };
+			const send = vi.fn();
+			const invokePromise = handleBridgeInvoke(
+				revokedClient,
+				{
+					type: 'bridge.invoke',
+					requestId: 99,
+					channel: 'process:write',
+					args: ['s1', 'revoked-cmd'],
+				},
+				send
+			);
+			await invokeGuardEntered;
+			authorized = false;
+			releaseInvokeGuard();
+			await invokePromise;
+			expect(writes).toEqual([]);
+			expect(send).not.toHaveBeenCalled();
+
+			// Case 2: socket closed while bridge.send waits on async guard
+			const closingClient = { ...makeClient(), isAuthorized: () => true };
+			const sendPromise = handleBridgeSend(closingClient, {
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'closed-msg'],
+			});
+			await sendGuardEntered;
+			(closingClient.socket as unknown as { readyState: number }).readyState = 3;
+			releaseSendGuard();
+			await sendPromise;
+			expect(sentLogs).toEqual([]);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
 });

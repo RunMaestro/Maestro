@@ -86,12 +86,25 @@ function getBridgeDispatchKey(
 	return kind === 'send' ? `${clientKey}:send` : `${clientKey}:invoke:${channel}`;
 }
 
+type BridgeAuthClient = Pick<WebClient, 'id'> & Partial<Pick<WebClient, 'socket' | 'isAuthorized'>>;
+
+function isBridgeClientStillAuthorized(client: BridgeAuthClient): boolean {
+	if (typeof client.socket?.readyState === 'number' && client.socket.readyState !== 1) {
+		return false;
+	}
+	if (typeof client.isAuthorized === 'function' && client.isAuthorized() !== true) {
+		return false;
+	}
+	return true;
+}
+
 /**
  * Run `dispatch` in FIFO order for `dispatchKey` across the async path-guard
  * boundary. Zero-string calls with no prior work pending on the same key take
  * a synchronous fast path so callers/tests do not pay an extra microtask hop.
  */
 async function runOrderedBridgeDispatch(
+	client: BridgeAuthClient,
 	dispatchKey: string,
 	needsGuard: boolean,
 	channel: string,
@@ -101,6 +114,9 @@ async function runOrderedBridgeDispatch(
 	dispatch: () => DispatchStepResult
 ): Promise<DispatchStepResult> {
 	if (!needsGuard && (pendingBridgeDispatches.get(dispatchKey) ?? 0) === 0) {
+		if (!isBridgeClientStillAuthorized(client)) {
+			return { kind: 'done' as const };
+		}
 		return dispatch();
 	}
 
@@ -116,6 +132,9 @@ async function runOrderedBridgeDispatch(
 		return await bridgeDispatchQueue.enqueue(dispatchKey, async () => {
 			if (guardPromise) {
 				const { violation, error } = await guardPromise;
+				if (!isBridgeClientStillAuthorized(client)) {
+					return { kind: 'done' as const };
+				}
 				if (error !== undefined) {
 					onGuardError(error);
 					return { kind: 'done' as const };
@@ -124,6 +143,8 @@ async function runOrderedBridgeDispatch(
 					onGuardViolation(violation);
 					return { kind: 'done' as const };
 				}
+			} else if (!isBridgeClientStillAuthorized(client)) {
+				return { kind: 'done' as const };
 			}
 			return dispatch();
 		});
@@ -604,6 +625,7 @@ export async function handleBridgeInvoke<
 	};
 
 	const dispatchResult = await runOrderedBridgeDispatch(
+		client,
 		dispatchKey,
 		needsGuard,
 		channel,
@@ -792,6 +814,7 @@ export async function handleBridgeSend<
 	};
 
 	const dispatchResult = await runOrderedBridgeDispatch(
+		client,
 		dispatchKey,
 		needsGuard,
 		channel,

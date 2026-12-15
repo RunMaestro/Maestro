@@ -874,6 +874,13 @@ describe('Git IPC handlers', () => {
 				}
 				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			});
+			vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git/config')) {
+					return '[core]\n\trepositoryformatversion = 0\n';
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
 
 			mockGitOnce(ok('git@github.com:user/v1.git\n'), ok('git@github.com:user/v2.git\n'));
 
@@ -1206,6 +1213,13 @@ describe('Git IPC handlers', () => {
 						mtimeMs: configMtimeMs,
 						size: configSize,
 					} as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fsPromises.readFile).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git/config')) {
+					return '[core]\n\trepositoryformatversion = 0\n';
 				}
 				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
 			});

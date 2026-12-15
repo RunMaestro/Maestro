@@ -38,6 +38,7 @@ interface CachedLocalRemoteUrl {
 	configPath: string;
 	mtimeMs: number;
 	size: number;
+	signature: string;
 	expiresAt: number;
 }
 
@@ -72,7 +73,8 @@ async function lookupCachedLocalRemoteUrl(cwd: string): Promise<{
 			currentStat &&
 			currentStat.configPath === cached.configPath &&
 			currentStat.mtimeMs === cached.mtimeMs &&
-			currentStat.size === cached.size
+			currentStat.size === cached.size &&
+			currentStat.signature === cached.signature
 		) {
 			return { hit: true, value: cached.value, preCallConfigStat: null };
 		}
@@ -99,6 +101,7 @@ function storeCachedLocalRemoteUrl(
 		configPath: configStat.configPath,
 		mtimeMs: configStat.mtimeMs,
 		size: configStat.size,
+		signature: configStat.signature,
 		expiresAt: now + REMOTE_URL_CACHE_TTL_MS,
 	});
 	if (remoteUrlCache.size > 256) {

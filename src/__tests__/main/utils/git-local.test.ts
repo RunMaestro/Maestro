@@ -473,5 +473,60 @@ describe('git-local', () => {
 			expect(await statLocalGitRefsSignatureWithRoot(wtDir)).toBeNull();
 			expect(await statLocalGitLogSignature(wtDir)).toBeNull();
 		});
+
+		it('statLocalGitConfig tracks global config changes and bypasses cache on [include] / [includeIf]', async () => {
+			const repoDir = path.join(tempRoot, 'config-include-repo');
+			const gitDir = path.join(repoDir, '.git');
+			createGitDir(gitDir);
+			const globalCfg = path.join(tempRoot, 'global.gitconfig');
+			fs.writeFileSync(globalCfg, '[user]\n\tname = Test\n', 'utf-8');
+
+			const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+			const prevCount = process.env.GIT_CONFIG_COUNT;
+			const prevParams = process.env.GIT_CONFIG_PARAMETERS;
+			const prevSystem = process.env.GIT_CONFIG_SYSTEM;
+			process.env.GIT_CONFIG_GLOBAL = globalCfg;
+			delete process.env.GIT_CONFIG_COUNT;
+			delete process.env.GIT_CONFIG_PARAMETERS;
+			delete process.env.GIT_CONFIG_SYSTEM;
+
+			try {
+				const stat1 = await statLocalGitConfig(repoDir);
+				expect(stat1).not.toBeNull();
+
+				// Mutating global config (e.g. url.*.insteadOf) invalidates composite signature
+				fs.writeFileSync(
+					globalCfg,
+					'[user]\n\tname = Test\n[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n',
+					'utf-8'
+				);
+				const stat2 = await statLocalGitConfig(repoDir);
+				expect(stat2).not.toBeNull();
+				expect(stat2!.signature).not.toBe(stat1!.signature);
+
+				// Global [include] bypasses caching
+				fs.writeFileSync(globalCfg, '[include]\n\tpath = ~/.gitconfig.extra\n', 'utf-8');
+				expect(await statLocalGitConfig(repoDir)).toBeNull();
+
+				// Clean global config, then repo [includeIf] bypasses caching
+				fs.writeFileSync(globalCfg, '[user]\n\tname = Test\n', 'utf-8');
+				expect(await statLocalGitConfig(repoDir)).not.toBeNull();
+				fs.writeFileSync(
+					path.join(gitDir, 'config'),
+					'[core]\n\trepositoryformatversion = 0\n[includeIf "gitdir:/work/"]\n\tpath = extra.cfg\n',
+					'utf-8'
+				);
+				expect(await statLocalGitConfig(repoDir)).toBeNull();
+			} finally {
+				if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+				else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+				if (prevCount === undefined) delete process.env.GIT_CONFIG_COUNT;
+				else process.env.GIT_CONFIG_COUNT = prevCount;
+				if (prevParams === undefined) delete process.env.GIT_CONFIG_PARAMETERS;
+				else process.env.GIT_CONFIG_PARAMETERS = prevParams;
+				if (prevSystem === undefined) delete process.env.GIT_CONFIG_SYSTEM;
+				else process.env.GIT_CONFIG_SYSTEM = prevSystem;
+			}
+		});
 	});
 });

@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import os from 'os';
 import * as path from 'path';
 
 const MAX_PARENT_WALK_DEPTH = 64;
@@ -20,6 +21,14 @@ export interface LocalGitConfigStat {
 	configPath: string;
 	mtimeMs: number;
 	size: number;
+	/**
+	 * Composite signature across repo config, optional worktree config, and
+	 * global user git config files (`~/.gitconfig`, XDG git config, or
+	 * `GIT_CONFIG_GLOBAL`). `statLocalGitConfig` returns `null` (bypassing
+	 * caching) if any watched config uses `[include]` / `[includeIf]`, exceeds
+	 * the inspect size cap, or env-injected git config overrides are active.
+	 */
+	signature: string;
 }
 
 export interface LocalGitSignatureWithRoot {
@@ -582,31 +591,116 @@ export async function statLocalGitLogSignature(
 	};
 }
 
-/**
- * Stat `<commonDir>/config` for mtime + size revalidation of cached `git:remote`
- * and `git:info` origin URL lookups.
- */
-export async function statLocalGitConfig(
-	cwd: string,
-	knownConfigPath?: string
-): Promise<LocalGitConfigStat | null> {
-	let configPath = knownConfigPath;
-	if (!configPath) {
-		const info = await resolveLocalGitDir(cwd);
-		if (!info.isWorkTree || !info.commonDir) return null;
-		configPath = path.join(info.commonDir, 'config');
+const MAX_INSPECTED_GIT_CONFIG_BYTES = 256 * 1024;
+const GIT_CONFIG_INCLUDE_PATTERN = /^\s*\[include(?:if)?\b/im;
+
+function getGlobalGitConfigPaths(): string[] {
+	const globalOverride = process.env.GIT_CONFIG_GLOBAL;
+	if (globalOverride !== undefined) {
+		const trimmed = globalOverride.trim();
+		// Explicit empty string disables global config in git.
+		return trimmed.length > 0 ? [trimmed] : [];
 	}
-	const st = await safeStat(configPath);
+	const paths: string[] = [];
+	const home = os.homedir();
+	if (home) {
+		paths.push(path.join(home, '.gitconfig'));
+	}
+	const xdgConfigHome = process.env.XDG_CONFIG_HOME?.trim();
+	if (xdgConfigHome) {
+		paths.push(path.join(xdgConfigHome, 'git', 'config'));
+	} else if (home) {
+		paths.push(path.join(home, '.config', 'git', 'config'));
+	}
+	return paths;
+}
+
+async function inspectGitConfigFileForCache(
+	filePath: string
+): Promise<
+	| { status: 'missing' }
+	| { status: 'uncacheable' }
+	| { status: 'ok'; sig: string; mtimeMs: number; size: number }
+> {
+	const st = await safeStat(filePath);
+	if (!st) return { status: 'missing' };
 	if (
 		!isStatFile(st) ||
 		typeof (st as { mtimeMs?: unknown }).mtimeMs !== 'number' ||
 		typeof (st as { size?: unknown }).size !== 'number'
 	) {
+		return { status: 'uncacheable' };
+	}
+	const mtimeMs = (st as { mtimeMs: number }).mtimeMs;
+	const size = (st as { size: number }).size;
+	if (size > MAX_INSPECTED_GIT_CONFIG_BYTES) {
+		return { status: 'uncacheable' };
+	}
+	try {
+		const content = await fs.readFile(filePath, 'utf8');
+		if (typeof content !== 'string' || GIT_CONFIG_INCLUDE_PATTERN.test(content)) {
+			return { status: 'uncacheable' };
+		}
+	} catch {
+		return { status: 'uncacheable' };
+	}
+	return { status: 'ok', sig: `${filePath}:${mtimeMs}:${size}`, mtimeMs, size };
+}
+
+/**
+ * Stat `<commonDir>/config` plus optional worktree/global git config files for
+ * mtime + size revalidation of cached `git:remote` and `git:info` origin URL
+ * lookups.
+ *
+ * Returns `null` (skipping caching) whenever `[include]` / `[includeIf]`
+ * directives or env-injected git config overrides (`GIT_CONFIG_COUNT`,
+ * `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_PARAMETERS`) could change the effective
+ * remote URL outside the watched files.
+ */
+export async function statLocalGitConfig(
+	cwd: string,
+	knownConfigPath?: string
+): Promise<LocalGitConfigStat | null> {
+	if (
+		(process.env.GIT_CONFIG_COUNT && Number(process.env.GIT_CONFIG_COUNT) > 0) ||
+		process.env.GIT_CONFIG_PARAMETERS ||
+		process.env.GIT_CONFIG_SYSTEM
+	) {
 		return null;
 	}
+
+	let configPath = knownConfigPath;
+	let worktreeConfigPath: string | null = null;
+	if (!configPath) {
+		const info = await resolveLocalGitDir(cwd);
+		if (!info.isWorkTree || !info.commonDir) return null;
+		configPath = path.join(info.commonDir, 'config');
+		if (info.gitDir) {
+			worktreeConfigPath = path.join(info.gitDir, 'config.worktree');
+		}
+	}
+
+	const repoInspect = await inspectGitConfigFileForCache(configPath);
+	if (repoInspect.status !== 'ok') {
+		return null;
+	}
+
+	const extraPaths = [
+		...(worktreeConfigPath ? [worktreeConfigPath] : []),
+		...getGlobalGitConfigPaths(),
+	];
+	const extraResults = await Promise.all(extraPaths.map((p) => inspectGitConfigFileForCache(p)));
+	const sigParts: string[] = [repoInspect.sig];
+	for (let i = 0; i < extraResults.length; i++) {
+		const res = extraResults[i];
+		if (res.status === 'uncacheable') return null;
+		sigParts.push(res.status === 'ok' ? res.sig : `${extraPaths[i]}:missing`);
+	}
+
 	return {
 		configPath,
-		mtimeMs: (st as { mtimeMs: number }).mtimeMs,
-		size: (st as { size: number }).size,
+		mtimeMs: repoInspect.mtimeMs,
+		size: repoInspect.size,
+		signature: sigParts.join('|'),
 	};
 }
