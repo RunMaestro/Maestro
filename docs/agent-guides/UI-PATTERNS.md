@@ -2373,7 +2373,7 @@ The Left Bar header is a single row that neither wraps nor scrolls, and the user
 
 **The row is three zones: identity, indicators, menu.** The wand and the wordmark sit in a `shrink-0` zone on the left, the hamburger in a `shrink-0` zone on the right, and every status control goes in the `flex-1 justify-center min-w-0` band between them (`data-testid="sidebar-header-indicators"`). `flex-1` is what centers the band: it takes whatever the two fixed zones leave and centers its contents in that, so the indicators read as their own group rather than as a tail on the wordmark. A new status control belongs in the band, not beside the wordmark.
 
-Voice has no header control. A Cappella's indicator is `VoiceDock`, at the foot of the Left Bar above the collapse button, in both the expanded Left Bar and the collapsed rail.
+Voice has no header control. A Cappella lives at the foot of the Left Bar: in the expanded Left Bar, `VoiceDockButton` is the on/off microphone in the footer beside New Agent (shaped like the unread bell), and `VoiceDock` is a small voice panel above the footer only while a session runs (a centred microphone in a `VoiceLevelHalo` that also shuts and reopens the floor, the state and scope, the Tab / Agent / Conductor switch, and two corner controls: voice settings and expand to the full HUD); on the collapsed rail, `VoiceDock collapsed` is the glyph toggle above the expand button.
 
 **The MAESTRO wordmark is drawn in full or not at all.** It used to carry `truncate`, which rendered the brand as "MAE..." on a narrow sidebar. A clipped brand reads as a rendering bug, not as a deliberate space saving, so `SessionList` gates it on a width instead:
 

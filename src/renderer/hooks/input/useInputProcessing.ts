@@ -33,6 +33,7 @@ import {
 	codifyQueuedTurnSettings,
 	projectTabProvider,
 	resolveTabProvider,
+	withCommandTurnLevels,
 } from '../../utils/providerTabSessions';
 import { routeQueuedAutoItem, settleAutoTurn, turnSpawnSettings } from '../../services/autoTurn';
 import type { AutoRouteStamp } from '../../../shared/autoTurn';
@@ -189,7 +190,7 @@ function findPromptCommand(
 	baseCommand: string,
 	customAICommands: readonly CustomAICommand[],
 	session: Pick<Session, 'toolType' | 'agentCommands'>
-): Pick<CustomAICommand, 'command' | 'description' | 'prompt'> | undefined {
+): Pick<CustomAICommand, 'command' | 'description' | 'prompt' | 'tier' | 'effort'> | undefined {
 	const custom = customAICommands.find((cmd) => cmd.command === baseCommand);
 	if (custom) return custom;
 	if (session.toolType === 'grok') return undefined;
@@ -1104,6 +1105,32 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						return;
 					}
 
+					// The command's own tier and effort, frozen with the rest of the send.
+					const commandTurn = submittedSettings
+						? withCommandTurnLevels(
+								submittedSettings,
+								activeSession.toolType,
+								matchingCustomCommand
+							)
+						: undefined;
+					if (commandTurn && 'refusal' in commandTurn) {
+						useSessionStore
+							.getState()
+							.addLogToTab(
+								activeSession.id,
+								{ source: 'error', text: `${baseCommand}: ${commandTurn.refusal}` },
+								activeTab.id
+							);
+						return;
+					}
+					const commandSettings = commandTurn?.settings ?? submittedSettings;
+					for (const note of commandTurn?.notes ?? []) {
+						logger.info(`[processInput] ${baseCommand} ${note}`);
+					}
+					for (const warning of commandTurn?.warnings ?? []) {
+						logger.warn(`[processInput] ${baseCommand}: ${warning}`);
+					}
+
 					clearComposerText();
 
 					const isAutoRunActive = getBatchState(activeSession.id).isRunning;
@@ -1127,7 +1154,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							slashCommand: true,
 							// Frozen at submit: the queue may drain after the user switched
 							// model or provider, and this command runs under what was picked.
-							turnSettings: submittedSettings,
+							turnSettings: commandSettings,
 						}),
 						querySource,
 						commandDescription: queuedCommand.description,
@@ -1149,7 +1176,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 									...tab,
 									state: 'busy' as const,
 									thinkingStartTime: now,
-									...codifyQueuedTurnSettings({ turnSettings: submittedSettings }, tab, s),
+									...codifyQueuedTurnSettings({ turnSettings: commandSettings }, tab, s),
 								})),
 								aiCommandHistory: appendUniqueHistory(s.aiCommandHistory, commandText),
 							};

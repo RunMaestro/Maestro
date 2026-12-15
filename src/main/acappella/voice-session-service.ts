@@ -241,6 +241,16 @@ export interface VoiceSessionServiceOptions {
 	/** Executes route decisions. Absent until the executor is wired. */
 	executeRoute?: VoiceRouteExecutor;
 	/**
+	 * The executor's busy rule, asked without sending anything. A pending send
+	 * checks it before each retry so a destination that is still working costs
+	 * no turn. Absent, every retry asks the executor itself.
+	 */
+	isDispatchTargetBusy?: (target: {
+		agentSessionId: string;
+		tabId: string;
+		force?: boolean;
+	}) => boolean;
+	/**
 	 * Drives the interface for the Operator: navigation, Next Unread, opening a
 	 * surface. Absent, a navigation is refused by name rather than sent as a
 	 * prompt.
@@ -433,6 +443,12 @@ export class VoiceSessionService {
 	private readonly getVocabulary?: VoiceSessionServiceOptions['getVocabulary'];
 	private readonly refineTranscript?: VoiceSessionServiceOptions['refineTranscript'];
 	private vocabulary: string[] = [];
+	/**
+	 * The roster as last published. Only for deciding whether a sentence is a
+	 * standalone command BEFORE a turn starts (the settle fast path); the turn
+	 * itself always matches against a fresh read.
+	 */
+	private knownRoster: RosterAgent[] = [];
 	private transcriptAbort: AbortController | null = null;
 	private readonly executeRoute?: VoiceRouteExecutor;
 	private readonly operate?: VoiceOperatorExecutor;
@@ -612,6 +628,10 @@ export class VoiceSessionService {
 				);
 				void this.runTurn(text, confidence, durationMs);
 			},
+			// A command that is nothing but itself is sent the moment it is heard:
+			// "next unread" said five times in a row must not wait out the settle
+			// window five times.
+			completesThought: (pending) => this.isStandaloneCommand(pending),
 			// A growing partial, so the transcript does not blank between the halves
 			// of one sentence and make a composing session look like a stalled one.
 			// `held` tells the HUD this is a finished sentence waiting to be sent,
@@ -679,6 +699,12 @@ export class VoiceSessionService {
 				!this.composer.composing &&
 				!this.partialInFlight &&
 				!this.speechActive,
+			isTargetBusy: (item, force) =>
+				options.isDispatchTargetBusy?.({
+					agentSessionId: item.agentSessionId,
+					tabId: item.tabId,
+					force,
+				}) ?? false,
 			hasExecutor: () => Boolean(this.executeRoute),
 			getRoster: () => this.getRoster(),
 			executeRoute: (decision, context) => this.executeRoute!(decision, context),
@@ -1240,6 +1266,7 @@ export class VoiceSessionService {
 			voiceScopeAgentId(this.scope ?? { kind: 'conductor' })
 		);
 		this.providers.stt.setVocabulary?.(this.vocabulary);
+		this.knownRoster = roster;
 		this.emit('agent-roster', { agents: roster });
 		return roster;
 	}
@@ -1340,16 +1367,22 @@ export class VoiceSessionService {
 	 */
 	private async runTurn(text: string, confidence: number, durationMs?: number): Promise<void> {
 		const turn = ++this.turn;
+		const turnStartedAt = Date.now();
 		this.transcriptAbort?.abort();
 		this.dispatchReadyForInput = false;
 
 		try {
 			this.timer?.mark('finalTranscript');
 			this.transition('transcribing');
+			// A sentence that is already a whole command needs no vocabulary pass:
+			// the pass exists to fix names a recogniser misheard, and these matched
+			// exactly. Skipping it keeps a model round trip (up to its timeout) out
+			// of the commands people fire fastest.
 			if (
 				this.refineTranscript &&
 				this.providers.stt.acceptsAudio &&
-				this.providers.stt.transcribesSpeech !== false
+				this.providers.stt.transcribesSpeech !== false &&
+				!this.isStandaloneCommand(text)
 			) {
 				const abort = new AbortController();
 				this.transcriptAbort = abort;
@@ -1384,10 +1417,18 @@ export class VoiceSessionService {
 
 			// Keep adding to the collected request in this scope. Its target was
 			// resolved by the first delivery attempt and cannot drift with focus.
+			// Never an Operator command: "next unread" is said to Maestro, and
+			// folding it into a prompt waiting on a busy agent swallowed every
+			// command said after the first send went pending.
 			if (
 				this.providers.stt.transcribesSpeech !== false &&
+				!this.isStandaloneCommand(utterance) &&
 				this.pendingSendQueue.appendIfPending(this.scope, utterance)
 			) {
+				logger.info(
+					`Voice utterance added to the pending send (${utterance.length} chars); its destination is still busy`,
+					LOG_CONTEXT
+				);
 				this.transition('listening');
 				this.emitListenStart();
 				return;
@@ -1450,6 +1491,10 @@ export class VoiceSessionService {
 			if (scope.kind === 'conductor' && this.operate) {
 				const command = matchOperatorCommand(utterance, roster);
 				if (command) {
+					logger.info(
+						`Voice Operator command '${command.kind}' matched ${Date.now() - turnStartedAt} ms after the utterance was composed`,
+						LOG_CONTEXT
+					);
 					await this.runOperatorAction(command, roster, turn);
 					return;
 				}
@@ -1491,11 +1536,14 @@ export class VoiceSessionService {
 
 			this.timer?.mark('routeDecision');
 			this.lastDecision = decision;
-			this.emit('route-decision', {
-				decision,
-				brainProviderId: scopeRouter ?? this.providers.brain.id,
-				latencyMs: Date.now() - startedAt,
-			});
+			const brainProviderId = scopeRouter ?? this.providers.brain.id;
+			const latencyMs = Date.now() - startedAt;
+			logger.info(
+				`Voice turn routed by ${brainProviderId}: ${describeRouteOutcome(decision, roster)} ` +
+					`(routing ${latencyMs} ms, ${Date.now() - turnStartedAt} ms after the utterance was composed)`,
+				LOG_CONTEXT
+			);
+			this.emit('route-decision', { decision, brainProviderId, latencyMs });
 
 			if (isClarification(decision)) {
 				// The router is not sure enough to act. Ask, remember what the question
@@ -1688,12 +1736,41 @@ export class VoiceSessionService {
 		if (!mode) return false;
 		logger.info(`Listen mode switched by voice to '${mode}'`, LOG_CONTEXT);
 		this.setListenMode(mode);
+		// Heard in `transcribing`, before any routing. The machine has no
+		// `transcribing -> speaking` edge (the follow-up path walks the same way).
+		this.walkTo(['routing']);
 		await this.speakLine(
 			listenModeSwitchLine(mode, this.getWakePhrase()),
 			turn,
 			'acappella.listenMode'
 		);
 		return true;
+	}
+
+	/**
+	 * Whether a sentence is a command Maestro carries out by itself, with no
+	 * Brain and no agent: a spoken listen-mode switch (any mode, on a recogniser
+	 * that hears a room, exactly as {@link switchListenModeBySpeech} applies it),
+	 * or an Operator command in Conductor mode.
+	 *
+	 * Matched against the roster as last published, because the composer asks
+	 * before any turn has read a fresh one. That only decides how soon the turn
+	 * starts and what it may skip: the turn re-matches against a fresh roster, so
+	 * a stale name costs the settle window, never a wrong action.
+	 */
+	private isStandaloneCommand(text: string): boolean {
+		if (
+			this.providers.stt.acceptsAudio &&
+			matchListenModeCommand(text, this.getListenMode()) !== null
+		) {
+			return true;
+		}
+		const scope = this.scope ?? { kind: 'conductor' };
+		return (
+			scope.kind === 'conductor' &&
+			this.operate !== undefined &&
+			matchOperatorCommand(text, this.knownRoster) !== null
+		);
 	}
 
 	/**
@@ -1745,11 +1822,24 @@ export class VoiceSessionService {
 		});
 	}
 
+	/**
+	 * Shut the microphone while the addressed conversation is working, and open
+	 * it again when it stops (the busy hold, `holdWhileBusy`).
+	 *
+	 * "Working" is an agent with a delivered request in hand (`dispatching` after
+	 * the executor accepted it), or a scope its owner reports busy. NOT the
+	 * session's own sub-second steps: transcribing, routing, an Operator action,
+	 * a delivery still waiting on its receipt, or a pending send's retry. Each of
+	 * those used to close the device and reopen it moments later, and a reopen
+	 * costs the first ~120 ms of whatever is said next. The pipeline already
+	 * shelves audio heard outside `listening` in its pre-roll, so keeping the
+	 * device open through them loses nothing and keeps rapid speech whole.
+	 */
 	private refreshListeningGate(): void {
 		if (!this.scope || this.state === 'idle' || this.state === 'error' || this.stopping) return;
 		const busy =
 			this.getHoldWhileBusy() &&
-			(['transcribing', 'routing', 'dispatching'].includes(this.state) ||
+			((this.state === 'dispatching' && this.dispatchReadyForInput) ||
 				this.isScopeBusy(this.scope));
 		const paused = this.manualListenPaused || busy;
 		if (busy && !this.listenPaused) {
@@ -1912,7 +2002,9 @@ export class VoiceSessionService {
 			result = await this.executeRoute(bound, {
 				signal: routeAbort.signal,
 				onAccepted: () => {
-					if (this.isCurrentTurn(turn)) this.dispatchReadyForInput = true;
+					if (!this.isCurrentTurn(turn)) return;
+					this.dispatchReadyForInput = true;
+					this.refreshListeningGate();
 				},
 				roster,
 				scope,
@@ -1925,6 +2017,17 @@ export class VoiceSessionService {
 			// Only the executor's own classified failure is an event. Anything else
 			// is a bug and belongs in Sentry.
 			if (error instanceof VoiceDispatchBusyError) {
+				// Not a failure, but from outside it looks exactly like one: nothing
+				// happens until the agent is free, and what is said meanwhile joins
+				// this send. Said in the log so "it did nothing" has an answer.
+				const agentName =
+					roster.find((agent) => agent.sessionId === error.agentSessionId)?.name ??
+					error.agentSessionId;
+				logger.info(
+					`Voice send pending: '${agentName}' is busy, so the request waits until it is free ` +
+						`and what is said meanwhile in this mode joins it`,
+					LOG_CONTEXT
+				);
 				this.pendingSendQueue.enqueue({
 					decision: {
 						...bound,
@@ -1959,6 +2062,11 @@ export class VoiceSessionService {
 	private finishDispatch(bound: RouteDecision, result: VoiceDispatchResult, turn: number): void {
 		if (!this.isCurrentTurn(turn)) return;
 		this.dispatchReadyForInput = true;
+		logger.info(
+			`Voice dispatch landed on '${result.agentName}' (${result.action}, ` +
+				`${result.promptSent ? 'prompt sent' : 'nothing sent'})`,
+			LOG_CONTEXT
+		);
 		// Remembered so "no, the other one" has something to move, and so the HUD
 		// can show where the last thing went. The BOUND decision, because that is
 		// the one that ran: a correction replays its prompt, and in a document
@@ -1973,6 +2081,11 @@ export class VoiceSessionService {
 		// Follow the tab from here, so the reply is spoken as it is written rather
 		// than after it is finished.
 		if (!result.groupChatId) this.speechOutput.beginStreaming(result, turn);
+		// The agent has the request now, so the busy hold applies from here. After
+		// the streaming starts, which may already have handed the floor back (a
+		// landing with no prompt): asked before, the microphone would shut and
+		// reopen at once.
+		this.refreshListeningGate();
 	}
 
 	getSendState(): VoiceSendState {
@@ -2458,4 +2571,24 @@ export class VoiceSessionService {
 function clampLevel(value: number): number {
 	if (!Number.isFinite(value)) return 0;
 	return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+/**
+ * One routed turn, as a log line reads it: what kind of outcome, where, and how
+ * sure. Never the prompt itself, which is what the user said and stays out of
+ * the log; its length is enough to tell an empty landing from a request.
+ */
+function describeRouteOutcome(decision: RouteDecision, roster: readonly RosterAgent[]): string {
+	const confidence = `confidence ${decision.confidence.toFixed(2)}`;
+	if (isClarification(decision)) return `clarification asked (${confidence})`;
+	if (isConversationalReply(decision)) return `conversational reply (${confidence})`;
+	const targetId = routeTargetSessionId(decision.target);
+	const target = targetId
+		? `'${roster.find((agent) => agent.sessionId === targetId)?.name ?? targetId}'`
+		: 'the conductor (default or on-screen agent)';
+	const kind = navigationAction(decision) ? 'navigate to' : 'send to';
+	return (
+		`${kind} ${target}, ${decision.tabAction} tab, ` +
+		`${decision.prompt.trim().length} chars (${confidence})`
+	);
 }

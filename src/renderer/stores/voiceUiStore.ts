@@ -123,7 +123,12 @@ export type VoiceUiStore = VoiceUiState & VoiceUiActions;
 /** The caption options, as one patchable group. */
 export type VoiceCaptionPrefs = Pick<
 	VoiceUiPrefs,
-	'captionsEnabled' | 'captionsPosition' | 'captionsSize' | 'captionsFont' | 'captionsOpacity'
+	| 'captionsEnabled'
+	| 'captionsShowYou'
+	| 'captionsPosition'
+	| 'captionsSize'
+	| 'captionsFont'
+	| 'captionsOpacity'
 >;
 
 function phrasesFromBlob(blob: VoiceSettingsBlob | undefined): Record<string, string> {

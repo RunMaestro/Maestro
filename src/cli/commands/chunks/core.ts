@@ -36,6 +36,7 @@ export { displayHeading } from '../display-heading';
 export { promptsGet, promptsList } from '../prompts-get';
 export * as windowCmd from '../window';
 export * as curtainsCmd from '../curtains';
+export * as navCmd from '../nav';
 export * as snoozeCmd from '../snooze';
 export { focusAgent, switchMode } from '../agent-control';
 export { doctor } from '../doctor';

@@ -14,6 +14,7 @@ import type {
 	MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
 import type { MessageDeleteRequest, MessageDeleteResult } from '../../../shared/messageDeletion';
+import type { NavigateRequest, NavigateResult } from '../../../shared/interfaceNavigation';
 import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
@@ -76,22 +77,17 @@ export function createTabRemoteApi() {
 		},
 
 		/**
-		 * Subscribe to the voice Operator's "next unread": walk the Left Bar the
-		 * way the Next / Previous Unread Tab shortcut does, and answer where it
-		 * landed so the Operator can say so.
+		 * Subscribe to `navigate_command` (`maestro-cli nav` and the voice
+		 * Operator): the keyboard's own Next / Previous Unread, Agent, and Tab
+		 * walks, the unread filters, and a read of where the window is. A round
+		 * trip: every verb answers with where the window landed.
 		 */
-		onRemoteGoToUnread: (
-			callback: (direction: 'next' | 'previous', responseChannel: string) => void
-		): (() => void) =>
-			subscribeIpc('remote:goToUnread', (direction: unknown, responseChannel: string) =>
-				callback(direction === 'previous' ? 'previous' : 'next', responseChannel)
-			),
+		onRemoteNavigateCommand: (
+			callback: (request: NavigateRequest, responseChannel: string) => void
+		): (() => void) => subscribeIpc('remote:navigateCommand', callback),
 
-		/** Send the answer for `remote:goToUnread`. */
-		sendRemoteGoToUnreadResponse: (
-			responseChannel: string,
-			result: { jumped: boolean; agentSessionId?: string; tabId?: string }
-		): void => {
+		/** Send the answer for `remote:navigateCommand`. */
+		sendRemoteNavigateCommandResponse: (responseChannel: string, result: NavigateResult): void => {
 			ipcRenderer.send(responseChannel, result);
 		},
 

@@ -90,9 +90,10 @@ export type HintDirective = ModelTier | typeof INHERIT_KEYWORD;
  * rides the same resolver (see `src/shared/cue/turn-settings.ts`); markers
  * never produce it. `'auto'` is a level the model router chose for a turn sent
  * on the Auto model (see `src/shared/autoTurn.ts`); markers never produce it
- * either.
+ * either. `'command'` is a custom AI command's own `tier` / `effort` (see
+ * `src/shared/customCommandLevels.ts`).
  */
-export type HintScope = 'document' | 'task' | 'subscription' | 'auto';
+export type HintScope = 'document' | 'task' | 'subscription' | 'auto' | 'command';
 
 export interface ModelHint {
 	tier?: HintDirective;

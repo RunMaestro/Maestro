@@ -159,6 +159,7 @@ const accountSwitch = lazyFn('extra', 'accountSwitch');
 const windowCmd = lazyNs('core', 'windowCmd');
 const gaugeCmd = lazyNs('extra', 'gaugeCmd');
 const curtainsCmd = lazyNs('core', 'curtainsCmd');
+const navCmd = lazyNs('core', 'navCmd');
 const sessionList = lazyFn('extra', 'sessionList');
 const sessionShow = lazyFn('extra', 'sessionShow');
 const journey = lazyFn('extra', 'journey');
@@ -1013,6 +1014,32 @@ registerGroup(
 		],
 	},
 	{ json: 'Output the curtain state as JSON' }
+);
+
+// Navigation: the keyboard's walks and filters, for scripts and the voice Operator
+registerGroup(
+	program,
+	'nav',
+	'Move around the interface like the keyboard: unread, agents, tabs, and the unread filters',
+	{
+		where: [
+			'Read the agent and tab in front, and which unread filters are on',
+			undefined,
+			navCmd.navWhere,
+			{ json: 'Output as JSON (moved, location, filters)' },
+		],
+		'unread [direction]': [
+			'Go to the next (or previous) unread tab, like Next Unread Tab',
+			navCmd.navUnread,
+		],
+		'agent [direction]': ['Go to the next (or previous) agent, like Cmd+]', navCmd.navAgent],
+		'tab [direction]': ['Go to the next (or previous) tab, like Cmd+Shift+]', navCmd.navTab],
+		'unread-filter <scope> <mode>': [
+			'Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | off | toggle',
+			navCmd.navUnreadFilter,
+		],
+	},
+	{ json: 'Output where the window landed as JSON' }
 );
 
 // Session, timeline, and journey commands

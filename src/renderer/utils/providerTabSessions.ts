@@ -34,6 +34,7 @@ import {
 	type RunOnTarget,
 } from '../../shared/local-models/run-on';
 import type { TierRouting } from '../../shared/modelTiers';
+import { resolveCommandTurnSettings, type CommandLevels } from '../../shared/customCommandLevels';
 import {
 	codifyTurnSettings as codifyBaseTurnSettings,
 	captureQueuedTurnSettings as captureBaseQueuedTurnSettings,
@@ -349,6 +350,48 @@ export function captureQueuedTurnSettings(
 		routing: structuredClone(tierRoutingOf(session)),
 		...captureBaseQueuedTurnSettings(tab, session),
 		...(route && isAutoModel(model) ? { route } : {}),
+	};
+}
+
+/** {@link withCommandTurnLevels}'s answer: the settings to queue, or why the command must not run. */
+export type CommandTurnSettings =
+	| { settings: QueuedTurnSettings; notes: string[]; warnings: string[] }
+	| { refusal: string };
+
+/**
+ * A send's captured settings with a slash command's tier and effort applied
+ * (`shared/customCommandLevels.ts`). A command that asks for no level returns
+ * the capture unchanged. One that does replaces the model, effort and, when
+ * its tier's target decides it, the model source, and leaves Auto: the item
+ * runs on what the levels resolved to, frozen now like every queued setting.
+ * A tier whose target cannot be used refuses, and nothing may be queued.
+ */
+export function withCommandTurnLevels(
+	settings: QueuedTurnSettings,
+	toolType: Session['toolType'],
+	levels: CommandLevels | undefined
+): CommandTurnSettings {
+	const provider = settings.provider ?? toolType;
+	const resolved = resolveCommandTurnSettings(
+		provider,
+		levels,
+		settings.model,
+		settings.effort,
+		settings.routing
+	);
+	if (!resolved) return { settings, notes: [], warnings: [] };
+	if (resolved.refusal) return { refusal: resolved.refusal.message };
+	const { model: _model, effort: _effort, route: _route, runOn: capturedRunOn, ...kept } = settings;
+	const runOn = resolved.runOn ?? capturedRunOn;
+	return {
+		settings: {
+			...kept,
+			...(runOn ? { runOn } : {}),
+			...(resolved.model ? { model: resolved.model } : {}),
+			...(resolved.effort ? { effort: resolved.effort } : {}),
+		},
+		notes: resolved.notes,
+		warnings: resolved.warnings,
 	};
 }
 

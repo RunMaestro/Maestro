@@ -61,6 +61,7 @@ import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
 } from '../../shared/throughputGaugeCommands';
+import type { NavigateRequest, NavigateResult } from '../../shared/interfaceNavigation';
 import type {
 	DesignPickCommandRequest,
 	DesignPickCommandResult,
@@ -621,6 +622,12 @@ export type WindowCommandCallback = (request: WindowCommandRequest) => Promise<W
 export type ThroughputGaugeCommandCallback = (
 	request: ThroughputGaugeCommandRequest
 ) => Promise<ThroughputGaugeCommandResult>;
+/**
+ * `maestro-cli nav` - Next / Previous Unread, Agent, and Tab, the unread
+ * filters, and where the window is. Answered by the primary window with the
+ * same functions the keyboard calls; resolves rather than rejects on a miss.
+ */
+export type NavigateCommandCallback = (request: NavigateRequest) => Promise<NavigateResult>;
 export type ReorderTabCallback = (
 	sessionId: string,
 	fromIndex: number,

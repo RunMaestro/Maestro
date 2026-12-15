@@ -3474,6 +3474,40 @@ describe('settingsStore', () => {
 			expect(commitCmd!.isBuiltIn).toBe(true);
 		});
 
+		it('fills a built-in command level the saved entry never set, keeps an explicit one, and drops a malformed one', async () => {
+			vi.mocked(window.maestro.settings.getAll).mockResolvedValue({
+				customAICommands: [
+					{
+						id: 'commit',
+						command: '/commit',
+						description: 'Saved before levels existed',
+						prompt: 'user prompt',
+						effort: 'default',
+						isBuiltIn: true,
+					},
+					{
+						id: 'custom-cmd',
+						command: '/custom',
+						description: 'Hand-edited',
+						prompt: 'do something',
+						tier: 'hgih',
+						effort: 'high',
+					},
+				],
+			});
+
+			await loadAllSettings();
+
+			const commands = useSettingsStore.getState().customAICommands;
+			const commit = commands.find((c) => c.id === 'commit')!;
+			// Tier absent on disk: the built-in level. Effort chosen as Agent: kept.
+			expect(commit.tier).toBe('low');
+			expect(commit.effort).toBe('default');
+			const custom = commands.find((c) => c.id === 'custom-cmd')!;
+			expect(custom.tier).toBeUndefined();
+			expect(custom.effort).toBe('high');
+		});
+
 		// MAESTRO-YP/YQ/YR: settings.json is user/sync/legacy editable, so the
 		// persisted array is not guaranteed to be CustomAICommand[]. An entry with
 		// no id cannot be edited, saved, reset or deleted (all keyed by id) and was

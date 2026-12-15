@@ -37,6 +37,7 @@ describe('VoiceOutputPanel', () => {
 			defaultMode: 'agent',
 			listenMode: 'hands-free',
 			captionsEnabled: true,
+			captionsShowYou: false,
 			captionsPosition: 'center',
 			captionsSize: 'large',
 			captionsFont: 'interface',
@@ -254,6 +255,18 @@ describe('VoiceOutputPanel', () => {
 			ui: { captionsEnabled: false },
 		});
 		expect(screen.getByLabelText('Backdrop')).toBeDisabled();
+		expect(screen.getByRole('switch', { name: 'Show what I say' })).toBeDisabled();
+	});
+
+	it('captions your own words only when asked', async () => {
+		render(<VoiceOutputPanel theme={mockTheme} enabled />);
+
+		fireEvent.click(await screen.findByRole('switch', { name: 'Show what I say' }));
+
+		await waitFor(() => expect(useVoiceUiStore.getState().captionsShowYou).toBe(true));
+		expect(window.maestro.settings.set).toHaveBeenCalledWith('acappella', {
+			ui: { captionsShowYou: true },
+		});
 	});
 
 	it('persists the transcript toggle', async () => {

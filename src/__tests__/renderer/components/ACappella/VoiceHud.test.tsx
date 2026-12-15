@@ -16,6 +16,7 @@ import {
 	DEV_HARNESS_STORAGE_KEY,
 	VoiceHud,
 	VoiceDock,
+	VoiceDockButton,
 } from '../../../../renderer/components/ACappella';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../../../renderer/stores/voiceUiStore';
@@ -84,7 +85,8 @@ function renderHud(
 		showDevHarness?: boolean;
 		transcript?: boolean;
 		/**
-		 * Also mount the Left Bar voice dock, which is where a minimized HUD lives.
+		 * Also mount the Left Bar voice dock (its status row, where a minimized HUD
+		 * lives, and the footer microphone).
 		 * Off by default so the HUD's own tests render only the HUD.
 		 */
 		withDock?: boolean;
@@ -109,6 +111,7 @@ function renderHud(
 				showDevHarness={props.showDevHarness ?? false}
 			/>
 			{props.withDock && <VoiceDock theme={mockTheme} />}
+			{props.withDock && <VoiceDockButton theme={mockTheme} />}
 			{props.children}
 		</LayerStackProvider>
 	);
@@ -914,7 +917,7 @@ describe('VoiceHud minimize versus close', () => {
 
 		expect(screen.queryByTestId('voice-hud')).toBeNull();
 		expect(screen.queryByTestId('voice-dock-expand')).toBeNull();
-		expect(screen.getByTestId('voice-dock-toggle').getAttribute('aria-pressed')).toBe('false');
+		expect(screen.getByTestId('voice-dock-button').getAttribute('aria-pressed')).toBe('false');
 	});
 
 	it('close ends the session, unlike minimize', async () => {

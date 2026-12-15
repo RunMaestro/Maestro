@@ -1,9 +1,10 @@
 /**
  * Which line the live captions show, and how each caption option maps to type.
  *
- * The rule that matters: A Cappella speaking wins, then the words the user is
- * saying, then the finished request while it is routed. And nothing at all when
- * no one is talking, so a caption never hangs over the work claiming speech.
+ * The rule that matters: A Cappella speaking wins, then (only with "Show what I
+ * say" on) the words the user is saying, then the finished request while it is
+ * routed. And nothing at all when no one is talking, so a caption never hangs
+ * over the work claiming speech.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -26,6 +27,8 @@ function speech(sentences: string[]): VoiceSpeechRun {
 	};
 }
 
+const YOU = { showYou: true };
+
 const quiet = {
 	state: 'listening' as const,
 	partialTranscript: '',
@@ -35,12 +38,14 @@ const quiet = {
 
 describe('selectVoiceCaption', () => {
 	it('shows nothing while nobody is talking', () => {
-		expect(selectVoiceCaption(quiet)).toBeNull();
-		expect(selectVoiceCaption({ ...quiet, state: 'idle', utterance: 'old request' })).toBeNull();
+		expect(selectVoiceCaption(quiet, YOU)).toBeNull();
+		expect(
+			selectVoiceCaption({ ...quiet, state: 'idle', utterance: 'old request' }, YOU)
+		).toBeNull();
 	});
 
 	it('shows the words being recognised as the user speaks', () => {
-		expect(selectVoiceCaption({ ...quiet, partialTranscript: ' go to backend ' })).toEqual({
+		expect(selectVoiceCaption({ ...quiet, partialTranscript: ' go to backend ' }, YOU)).toEqual({
 			speaker: 'you',
 			text: 'go to backend',
 		});
@@ -48,7 +53,7 @@ describe('selectVoiceCaption', () => {
 
 	it('keeps the finished request on screen while it is handled', () => {
 		for (const state of ['transcribing', 'routing', 'dispatching'] as const) {
-			expect(selectVoiceCaption({ ...quiet, state, utterance: 'next unread' })).toEqual({
+			expect(selectVoiceCaption({ ...quiet, state, utterance: 'next unread' }, YOU)).toEqual({
 				speaker: 'you',
 				text: 'next unread',
 			});
@@ -57,25 +62,42 @@ describe('selectVoiceCaption', () => {
 
 	it('shows the sentence being spoken, the latest one, over everything else', () => {
 		expect(
-			selectVoiceCaption({
-				...quiet,
-				state: 'speaking',
-				partialTranscript: 'barge in',
-				utterance: 'what changed',
-				speech: speech(['First.', 'Second.']),
-			})
+			selectVoiceCaption(
+				{
+					...quiet,
+					state: 'speaking',
+					partialTranscript: 'barge in',
+					utterance: 'what changed',
+					speech: speech(['First.', 'Second.']),
+				},
+				YOU
+			)
 		).toEqual({ speaker: 'assistant', text: 'Second.' });
 	});
 
 	it('falls back to the user when a speech run has no sentences yet', () => {
 		expect(
-			selectVoiceCaption({
-				...quiet,
-				state: 'speaking',
-				partialTranscript: 'hello',
-				speech: speech([]),
-			})
+			selectVoiceCaption(
+				{
+					...quiet,
+					state: 'speaking',
+					partialTranscript: 'hello',
+					speech: speech([]),
+				},
+				YOU
+			)
 		).toEqual({ speaker: 'you', text: 'hello' });
+	});
+
+	it('never captions the user with "Show what I say" off, the default', () => {
+		const off = { showYou: false };
+		expect(selectVoiceCaption({ ...quiet, partialTranscript: 'go to backend' }, off)).toBeNull();
+		expect(
+			selectVoiceCaption({ ...quiet, state: 'routing', utterance: 'next unread' }, off)
+		).toBeNull();
+		expect(
+			selectVoiceCaption({ ...quiet, state: 'speaking', speech: speech(['Done.']) }, off)
+		).toEqual({ speaker: 'assistant', text: 'Done.' });
 	});
 });
 

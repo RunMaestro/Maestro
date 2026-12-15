@@ -37,6 +37,7 @@ import type { ConsultChain } from '../../shared/consultBudget';
 import type { BackgroundRequests } from '../../shared/local-models/background-requests';
 import type { RunOnSourceTarget, RunOnTarget } from '../../shared/local-models/run-on';
 import type { TierRouting, TierTargets } from '../../shared/modelTiers';
+import type { CommandLevels } from '../../shared/customCommandLevels';
 import type { AgentRecordState as SessionState } from '../../shared/maestro-lib/store/records';
 import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
 import type { ComposerCommandMode } from '../utils/shellCommandInput';
@@ -2118,7 +2119,7 @@ export interface Session {
 // DirectoryEntry and ShellInfo re-exported from shared/types above
 
 // Custom AI command definition for user-configurable slash commands
-export interface CustomAICommand {
+export interface CustomAICommand extends CommandLevels {
 	id: string;
 	command: string; // The slash command (e.g., '/commit')
 	description: string; // Short description shown in autocomplete

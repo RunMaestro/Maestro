@@ -3,8 +3,9 @@
  * click or `maestro-cli` already uses, and says back one short line.
  *
  * What is pinned here: a go-to is a navigation (empty prompt, so nothing is
- * ever sent), Next Unread says so honestly when there is nothing, and a surface
- * whose Encore Feature is off is refused by name instead of opened.
+ * ever sent), a walk says so honestly when there is nothing to move to, a
+ * surface whose Encore Feature is off is refused by name instead of opened, and
+ * every tab action lands on the agent the WINDOW has in front.
  */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -18,12 +19,18 @@ vi.mock('../../../../main/utils/safe-send', () => ({
 }));
 vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
 	requestFromRenderer: vi.fn(),
+	createRendererBridge: vi.fn(),
 }));
 
 import { createVoiceOperatorExecutor } from '../../../../main/acappella/dispatch/operator-executor';
 import { VoiceDispatchError } from '../../../../main/acappella/voice-session-service';
 import type { RosterAgent } from '../../../../shared/acappella/protocol';
 import type { RouteDecision } from '../../../../shared/acappella/route-decision';
+import type {
+	NavigateLocation,
+	NavigateRequest,
+	NavigateResult,
+} from '../../../../shared/interfaceNavigation';
 
 const ROSTER: RosterAgent[] = [
 	{
@@ -36,9 +43,32 @@ const ROSTER: RosterAgent[] = [
 			{ id: 't-blank', name: null, lastActiveAt: null },
 		],
 	},
+	{
+		sessionId: 'a-docs',
+		name: 'Docs',
+		agentType: 'codex',
+		cwd: '/docs',
+		tabs: [{ id: 't-readme', name: 'Readme', lastActiveAt: null }],
+	},
 ];
 
-function setup(options: { encore?: Record<string, boolean>; jump?: unknown } = {}) {
+const AT_AUTH: NavigateLocation = {
+	agentId: 'a-backend',
+	agentName: 'Backend',
+	tabId: 't-auth',
+	tabName: 'Auth bug',
+	tabKind: 'ai',
+};
+
+function setup(
+	options: {
+		encore?: Record<string, boolean>;
+		/** What every navigate answers; `where` reads it as the agent in front. */
+		navigated?: Partial<NavigateResult>;
+		working?: string[];
+		wrote?: { success: boolean; error?: string; tabName?: string };
+	} = {}
+) {
 	const navigate = vi.fn(async (decision: RouteDecision) => ({
 		agentSessionId: 'a-backend',
 		agentName: 'Backend',
@@ -53,13 +83,28 @@ function setup(options: { encore?: Record<string, boolean>; jump?: unknown } = {
 		promptSent: false,
 	}));
 	const bridge = {
-		goToUnread: vi.fn(async () => (options.jump ?? { jumped: false }) as never),
+		navigate: vi.fn(
+			async (_request: NavigateRequest): Promise<NavigateResult> => ({
+				success: true,
+				moved: false,
+				location: AT_AUTH,
+				filters: { agents: false, tabs: false },
+				...options.navigated,
+			})
+		),
 		openSurface: vi.fn(),
+		openTerminalTab: vi.fn(async () => ({ success: true, tabId: 'term-1' })),
+		openBrowserTab: vi.fn(async () => ({ success: true, tabId: 'web-1' })),
+		writeTerminalTab: vi.fn(async () => options.wrote ?? { success: true, tabName: 'Terminal 1' }),
+		closeAiTab: vi.fn(async () => true),
+		closeBrowserTab: vi.fn(async () => true),
 	};
 	const operate = createVoiceOperatorExecutor({
 		navigate,
 		bridge,
 		getEncoreFeatures: () => options.encore ?? {},
+		isAgentWorking: (id) => (options.working ?? []).includes(id),
+		getBrowserHomeUrl: () => 'about:blank',
 	});
 	return { operate, navigate, bridge };
 }
@@ -107,35 +152,160 @@ describe('createVoiceOperatorExecutor: go-to', () => {
 	});
 });
 
-describe('createVoiceOperatorExecutor: unread', () => {
+const walk = (action: 'unread' | 'agent' | 'tab', direction: 'next' | 'previous' = 'next') =>
+	({ kind: 'navigate', request: { action, direction } }) as const;
+
+describe('createVoiceOperatorExecutor: navigate', () => {
 	it('says there is nothing unread rather than claiming a move', async () => {
-		const { operate, bridge } = setup({ jump: { jumped: false } });
-		const result = await operate({ kind: 'unread', direction: 'previous' }, { roster: ROSTER });
-		expect(bridge.goToUnread).toHaveBeenCalledWith('previous');
+		const { operate, bridge } = setup({ navigated: { moved: false } });
+		const result = await operate(walk('unread', 'previous'), { roster: ROSTER });
+		expect(bridge.navigate).toHaveBeenCalledWith({ action: 'unread', direction: 'previous' });
 		expect(result).toEqual({ ok: false, spoken: 'Nothing unread.' });
 	});
 
-	it('names where it landed from the roster', async () => {
-		const { operate } = setup({
-			jump: { jumped: true, agentSessionId: 'a-backend', tabId: 't-auth' },
-		});
-		const result = await operate({ kind: 'unread', direction: 'next' }, { roster: ROSTER });
+	it('names where a walk landed, from the window rather than the store', async () => {
+		const { operate } = setup({ navigated: { moved: true } });
+		const result = await operate(walk('agent'), { roster: ROSTER });
 		expect(result).toMatchObject({ ok: true, spoken: 'Backend, Auth bug.' });
 		expect(result.landing).toMatchObject({ tabId: 't-auth', action: 'focused' });
 	});
 
-	it('names only the agent for an unnamed tab or an agent-level jump', async () => {
-		const unnamed = setup({
-			jump: { jumped: true, agentSessionId: 'a-backend', tabId: 't-blank' },
-		});
-		expect(
-			(await unnamed.operate({ kind: 'unread', direction: 'next' }, { roster: ROSTER })).spoken
-		).toBe('Backend.');
+	it('says a cycle with nowhere to go is nothing to move to', async () => {
+		const { operate } = setup({ navigated: { moved: false } });
+		expect((await operate(walk('tab'), { roster: ROSTER })).spoken).toBe('Nothing to move to.');
+	});
 
-		const agentOnly = setup({ jump: { jumped: true, agentSessionId: 'a-backend' } });
-		expect(
-			await agentOnly.operate({ kind: 'unread', direction: 'next' }, { roster: ROSTER })
-		).toEqual({ ok: true, spoken: 'Backend.' });
+	it('names the filters an unread-filter command left on', async () => {
+		const { operate, bridge } = setup({ navigated: { filters: { agents: true, tabs: true } } });
+		const request = { action: 'unread-filter', scope: 'both', mode: 'on' } as const;
+		const result = await operate({ kind: 'navigate', request }, { roster: ROSTER });
+		expect(bridge.navigate).toHaveBeenCalledWith(request);
+		expect(result.spoken).toBe('Unread only.');
+
+		const off = setup({ navigated: { filters: { agents: false, tabs: false } } });
+		const cleared = await off.operate(
+			{ kind: 'navigate', request: { ...request, mode: 'off' } },
+			{ roster: ROSTER }
+		);
+		expect(cleared.spoken).toBe('Showing everything.');
+	});
+
+	it('turns a refused navigate into an error the user hears', async () => {
+		const { operate } = setup({ navigated: { success: false, error: 'No window' } });
+		await expect(operate(walk('agent'), { roster: ROSTER })).rejects.toThrow('No window');
+	});
+});
+
+describe('createVoiceOperatorExecutor: tabs and terminals', () => {
+	it('opens a new chat tab on the agent in front through the navigator', async () => {
+		const { operate, navigate } = setup();
+		const result = await operate({ kind: 'open-tab', tab: 'ai' }, { roster: ROSTER });
+		expect(navigate.mock.calls[0][0]).toMatchObject({
+			target: { sessionId: 'a-backend' },
+			tabAction: 'new',
+			prompt: '',
+		});
+		expect(result.spoken).toBe('New tab on Backend.');
+	});
+
+	it('opens a terminal, a blank browser, and an address on the agent in front', async () => {
+		const { operate, bridge } = setup();
+		expect((await operate({ kind: 'open-tab', tab: 'terminal' }, { roster: ROSTER })).spoken).toBe(
+			'New terminal on Backend.'
+		);
+		expect(bridge.openTerminalTab).toHaveBeenCalledWith('a-backend', {});
+
+		await operate({ kind: 'open-tab', tab: 'browser' }, { roster: ROSTER });
+		expect(bridge.openBrowserTab).toHaveBeenLastCalledWith('a-backend', 'about:blank');
+
+		const site = await operate(
+			{ kind: 'open-tab', tab: 'browser', url: 'https://github.com' },
+			{ roster: ROSTER }
+		);
+		expect(bridge.openBrowserTab).toHaveBeenLastCalledWith('a-backend', 'https://github.com');
+		expect(site.spoken).toBe('Opening github.com.');
+	});
+
+	it('refuses a tab action when no agent is open', async () => {
+		const { operate } = setup({
+			navigated: {
+				location: { agentId: null, agentName: null, tabId: null, tabName: null, tabKind: null },
+			},
+		});
+		await expect(operate({ kind: 'close-tab' }, { roster: ROSTER })).rejects.toThrow(
+			'No agent is open.'
+		);
+	});
+
+	it('closes the chat tab in front, and a browser tab by its own verb', async () => {
+		const chat = setup();
+		expect((await chat.operate({ kind: 'close-tab' }, { roster: ROSTER })).spoken).toBe(
+			'Closed Auth bug.'
+		);
+		expect(chat.bridge.closeAiTab).toHaveBeenCalledWith('a-backend', 't-auth');
+
+		const page = setup({
+			navigated: {
+				location: { ...AT_AUTH, tabId: 'web-1', tabName: 'GitHub', tabKind: 'browser' },
+			},
+		});
+		await page.operate({ kind: 'close-tab' }, { roster: ROSTER });
+		expect(page.bridge.closeBrowserTab).toHaveBeenCalledWith('web-1');
+		expect(page.bridge.closeAiTab).not.toHaveBeenCalled();
+	});
+
+	it('runs a command with Enter and types one without it', async () => {
+		const { operate, bridge } = setup();
+		const ran = await operate(
+			{ kind: 'terminal-input', text: 'npm test', submit: true },
+			{ roster: ROSTER }
+		);
+		expect(bridge.writeTerminalTab).toHaveBeenLastCalledWith('a-backend', { data: 'npm test\n' });
+		expect(ran.spoken).toBe('Running in Terminal 1.');
+
+		await operate(
+			{ kind: 'terminal-input', text: 'git status', submit: false },
+			{ roster: ROSTER }
+		);
+		expect(bridge.writeTerminalTab).toHaveBeenLastCalledWith('a-backend', { data: 'git status' });
+	});
+
+	it('writes to the terminal in front by its id', async () => {
+		const { operate, bridge } = setup({
+			navigated: { location: { ...AT_AUTH, tabId: 'term-2', tabKind: 'terminal' } },
+		});
+		await operate({ kind: 'terminal-input', text: 'ls', submit: true }, { roster: ROSTER });
+		expect(bridge.writeTerminalTab).toHaveBeenCalledWith('a-backend', {
+			tabRef: 'term-2',
+			data: 'ls\n',
+		});
+	});
+
+	it('opens a terminal that starts with the command when the agent has none', async () => {
+		const { operate, bridge } = setup({ wrote: { success: false, error: 'No terminal tab' } });
+		const result = await operate(
+			{ kind: 'terminal-input', text: 'npm test', submit: true },
+			{ roster: ROSTER }
+		);
+		expect(bridge.openTerminalTab).toHaveBeenCalledWith('a-backend', { command: 'npm test' });
+		expect(result.spoken).toBe('Running in a new terminal on Backend.');
+
+		// Typing without Enter has no prompt to wait at, so it is refused instead.
+		await expect(
+			operate({ kind: 'terminal-input', text: 'npm test', submit: false }, { roster: ROSTER })
+		).rejects.toThrow('No terminal tab');
+	});
+});
+
+describe('createVoiceOperatorExecutor: report-working', () => {
+	it('names the agents that are working right now', async () => {
+		expect((await setup().operate({ kind: 'report-working' }, { roster: ROSTER })).spoken).toBe(
+			'Nobody is working.'
+		);
+		const both = setup({ working: ['a-backend', 'a-docs'] });
+		expect((await both.operate({ kind: 'report-working' }, { roster: ROSTER })).spoken).toBe(
+			'Backend and Docs are working.'
+		);
 	});
 });
 

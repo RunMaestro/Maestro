@@ -10,7 +10,7 @@
  */
 
 export { VoiceHud, DEV_HARNESS_STORAGE_KEY, type VoiceHudProps } from './VoiceHud';
-export { VoiceDock } from './VoiceDock';
+export { VoiceDock, VoiceDockButton } from './VoiceDock';
 export { VoiceCaptions } from './VoiceCaptions';
 export { VoiceHudControls, type VoiceHudControlsProps } from './VoiceHudControls';
 export { VoiceIndicator, type VoiceIndicatorProps, meterFill } from './VoiceIndicator';

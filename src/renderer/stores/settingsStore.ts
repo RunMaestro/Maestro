@@ -163,6 +163,7 @@ import {
 	AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS,
 	normalizeAutoUpdateMaxWaitHours,
 } from '../../shared/autoUpdatePolicy';
+import { commandLevelsOf, withBuiltInCommandLevels } from '../../shared/customCommandLevels';
 
 import { getPrompt, hasPrompt, setPrompt } from '../services/promptCache';
 import {
@@ -242,13 +243,13 @@ export async function loadSettingsStorePrompts(
 
 	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
 	DEFAULT_AI_COMMANDS = [
-		{
+		withBuiltInCommandLevels({
 			id: 'commit',
 			command: '/commit',
 			description: 'Commit outstanding changes and push up',
 			prompt: commitPrompt,
 			isBuiltIn: true,
-		},
+		}),
 	];
 }
 
@@ -364,13 +365,13 @@ const DEFAULT_DIRECTOR_NOTES_SETTINGS: DirectorNotesSettings = {
 
 // Uses `let` so the binding updates after loadSettingsStorePrompts() populates the cache
 let DEFAULT_AI_COMMANDS: CustomAICommand[] = [
-	{
+	withBuiltInCommandLevels({
 		id: 'commit',
 		command: '/commit',
 		description: 'Commit outstanding changes and push up',
 		prompt: getCommitCommandPrompt(),
 		isBuiltIn: true,
-	},
+	}),
 ];
 
 // ============================================================================
@@ -1744,10 +1745,18 @@ export async function loadAllSettings(): Promise<void> {
 				if (cmd.command === '/synopsis' || cmd.id === 'synopsis') {
 					return;
 				}
-				// For built-in commands, merge to allow user edits but preserve isBuiltIn flag
+				// A hand-edited tier or effort that is not a level is dropped, so the
+				// command runs on the agent's own value rather than a misspelled one.
+				const { tier: _tier, effort: _effort, ...fields } = cmd;
+				cmd = { ...fields, ...commandLevelsOf(cmd) };
+				// For built-in commands, merge to allow user edits but preserve isBuiltIn flag.
+				// An axis the saved entry never set takes the built-in level.
 				if (commandsById.has(cmd.id)) {
 					const existing = commandsById.get(cmd.id)!;
-					commandsById.set(cmd.id, { ...cmd, isBuiltIn: existing.isBuiltIn });
+					commandsById.set(
+						cmd.id,
+						withBuiltInCommandLevels({ ...cmd, isBuiltIn: existing.isBuiltIn })
+					);
 				} else {
 					commandsById.set(cmd.id, cmd);
 				}

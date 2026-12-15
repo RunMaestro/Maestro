@@ -239,6 +239,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'queue steer': ['maestro-cli queue steer <item-id> --agent <agent-id>'],
 
 	// Windows, snoozes, sessions
+	'nav where': ['maestro-cli nav where --json'],
+	'nav unread': ['maestro-cli nav unread', 'maestro-cli nav unread previous'],
+	'nav agent': ['maestro-cli nav agent next'],
+	'nav tab': ['maestro-cli nav tab previous'],
+	'nav unread-filter': ['maestro-cli nav unread-filter both on'],
 	'window list': ['maestro-cli window list'],
 	'window move-agent': ['maestro-cli window move-agent <agent-id> --to new'],
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],

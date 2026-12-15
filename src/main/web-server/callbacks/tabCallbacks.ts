@@ -7,6 +7,7 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { createRendererBridge } from './remoteRequest';
+import { requestCloseAiTab } from './tabSurfaceRequests';
 import {
 	ACCOUNT_COMMAND_TIMEOUT_MS,
 	normalizeAccountCommandResult,
@@ -114,12 +115,7 @@ export function registerTabCallbacks(
 				`[Web→Desktop] Close tab callback invoked: session=${sessionId}, tab=${tabId}`,
 				'WebServer'
 			);
-			return sessionBridge(sessionId).request<boolean>('closeTab', 'remote:closeTab', {
-				args: [sessionId, tabId],
-				fallback: false,
-				parse: (raw) => raw === true,
-				timeoutMs: 3000,
-			});
+			return requestCloseAiTab(sessionBridge(sessionId), sessionId, tabId);
 		},
 
 		reopenTab: (sessionId: string, tabId: string) =>

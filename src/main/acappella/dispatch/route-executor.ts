@@ -504,22 +504,71 @@ export async function executeRouteDecision(
 	return result;
 }
 
-/** Force Send skips other tabs, never the target tab's live process. */
+/**
+ * Whether a send to this tab would be refused as busy right now. Force Send
+ * skips other tabs, never the target tab's live process.
+ *
+ * False without a main-side probe: the renderer's receipt is authoritative then.
+ */
+function isDispatchTargetBusy(
+	session: StoredSession | undefined,
+	tabId: string,
+	processManager: ProcessLivenessProbe | null | undefined,
+	force?: boolean
+): boolean {
+	if (!session || !processManager) return false;
+	return (
+		isAiTabProcessActive(processManager, session.id, tabId, session.activeTabId === tabId) ||
+		(!force && isAgentBusy(session, processManager))
+	);
+}
+
 function assertDispatchTargetFree(
 	session: StoredSession | undefined,
 	tabId: string,
 	deps: ResolvedExecutorDeps,
 	force?: boolean
 ): void {
-	const processManager = deps.getProcessManager?.();
-	// Without a main-side probe the renderer's receipt remains authoritative.
-	if (!session || !processManager) return;
-	if (
-		isAiTabProcessActive(processManager, session.id, tabId, session.activeTabId === tabId) ||
-		(!force && isAgentBusy(session, processManager))
-	) {
+	if (session && isDispatchTargetBusy(session, tabId, deps.getProcessManager?.(), force)) {
 		throw new VoiceDispatchBusyError(session.id, tabId);
 	}
+}
+
+/**
+ * The executor's own busy rule, as a question that changes nothing.
+ *
+ * For a pending send's retry: asking first lets the session leave its state
+ * (and the microphone) alone while the destination is still working, rather
+ * than walking a whole turn every retry only to be refused at the end of it.
+ * The executor still checks again when the send really goes, so a probe that is
+ * wrong in either direction costs one retry, never a lost or doubled prompt.
+ */
+/**
+ * Whether an agent is working right now: any of its tabs mid-turn, a CLI
+ * turn, or headless work. The Operator's "what is running" reads it, from the
+ * same process table a send is held by.
+ */
+export function createAgentWorkingProbe(
+	options: Pick<VoiceRouteExecutorOptions, 'getSessions' | 'getProcessManager'>
+): (sessionId: string) => boolean {
+	const getSessions = options.getSessions ?? readStoredSessions;
+	return (sessionId) => {
+		const session = getSessions().find((entry) => entry.id === sessionId);
+		return session ? isAgentBusy(session, options.getProcessManager?.()) : false;
+	};
+}
+
+export function createDispatchTargetBusyProbe(
+	options: Pick<VoiceRouteExecutorOptions, 'getSessions' | 'getProcessManager'>
+): (target: { agentSessionId: string; tabId: string; force?: boolean }) => boolean {
+	const getSessions = options.getSessions ?? readStoredSessions;
+	return ({ agentSessionId, tabId, force }) =>
+		isDispatchTargetBusy(
+			getSessions().find((session) => session.id === agentSessionId),
+			tabId,
+			options.getProcessManager?.(),
+			force
+		);
 }
 
 async function performDispatch(

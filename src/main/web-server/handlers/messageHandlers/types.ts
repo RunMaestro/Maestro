@@ -72,6 +72,7 @@ import type {
 	DesignPickCommandCallback,
 	WindowCommandCallback,
 	ThroughputGaugeCommandCallback,
+	NavigateCommandCallback,
 	OpenFileTabOptions,
 	InterruptSessionCallback,
 } from '../../types';
@@ -217,6 +218,8 @@ export interface MessageHandlerCallbacks {
 	windowCommand: WindowCommandCallback;
 	/** `maestro-cli throughput-gauge` - show, hide, toggle, set, reset-peak, status. */
 	throughputGaugeCommand: ThroughputGaugeCommandCallback;
+	/** `maestro-cli nav` - unread, agent, and tab walks, unread filters, where. */
+	navigateCommand: NavigateCommandCallback;
 	reorderTab: (sessionId: string, fromIndex: number, toIndex: number) => Promise<boolean>;
 	toggleBookmark: (sessionId: string) => Promise<boolean>;
 	openFileTab: (

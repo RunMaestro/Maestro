@@ -1,23 +1,29 @@
 /**
- * The voice dock: A Cappella's one always-there control, at the foot of the
- * Left Bar, just above the sidebar collapse button.
+ * The voice dock: A Cappella's always-there controls at the foot of the Left Bar.
  *
- * It is the whole voice surface for everyday use. Off: one press starts the
- * Operator (a Conductor session that drives Maestro and routes work). On: a live
- * state glyph, what the session is bound to, and the same press ends it. The
- * full HUD, with its mode switch, transcript and typed input, is behind the
- * expand control, and a session never opens it on its own unless something is
- * wrong (see `VoiceHud.tsx`).
+ * Expanded Left Bar, two pieces:
+ *   - `VoiceDockButton`, a square microphone in the footer beside New Agent,
+ *     the same shape as the unread bell on the other side. Off: one press starts
+ *     the Operator (a Conductor session that drives Maestro and routes work).
+ *     On: it carries the live state glyph and the same press ends the session.
+ *   - `VoiceDock`, a small panel above the footer that exists only while a
+ *     session runs, laid out around one centred microphone: the level halo that
+ *     swells with your voice (the proof you are heard; your words are captioned
+ *     only when asked), the state and what the session is bound to, the
+ *     Tab / Agent / Conductor switch, and two corner controls - voice settings and
+ *     expand, which brings up the full HUD (the desktop floating widget). The
+ *     centre microphone shuts or reopens the floor and keeps the session. An idle
+ *     Left Bar spends no room on voice.
  *
- * It stays on the collapsed rail too, as a glyph above the expand button. That
- * is not a nicety: a microphone is not like audio playback - silence is not
- * evidence that it stopped - so the one control that says "the floor is open"
- * must be visible in every Left Bar layout. A session opened in another window
- * is that window's, and is not drawn here.
+ * Collapsed rail: `VoiceDock collapsed` is the glyph toggle plus the HUD control,
+ * above the expand button. That is not a nicety: a microphone is not like audio
+ * playback - silence is not evidence that it stopped - so the control that says
+ * "the floor is open" must be visible in every Left Bar layout. A session opened
+ * in another window is that window's, and is drawn in neither piece here.
  */
 
 import { memo, useCallback } from 'react';
-import { ChevronUp, Maximize2, Mic } from 'lucide-react';
+import { ChevronUp, Maximize2, Mic, Minimize2, Settings } from 'lucide-react';
 import { isVoiceSessionActive } from '../../../shared/acappella/session-state';
 import { VOICE_HUD_STATE_LABELS, voiceHudVisualState } from '../../../shared/acappella/hud-state';
 import { wakeWaitLabel } from '../../../shared/acappella/listen-mode';
@@ -25,25 +31,22 @@ import { VOICE_CONDUCTOR_HOTKEY_ID } from '../../../shared/global-hotkeys';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useVoiceSessionStore } from '../../stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
-import { openVoiceMic } from '../../services/voiceListening';
+import { useModalStore } from '../../stores/modalStore';
+import { closeVoiceMic, openVoiceMic } from '../../services/voiceListening';
 import type { Shortcut, Theme } from '../../types';
 import { shortcutSuffix } from '../ui/ShortcutHint';
 import { useOwnsVoiceSession } from './useOwnsVoiceSession';
 import { useVoiceScope } from './useVoiceScope';
-import { VoiceIndicator } from './VoiceIndicator';
+import { VOICE_STATE_GLYPHS, VoiceIndicator } from './VoiceIndicator';
+import { Spinner } from '../ui/Spinner';
+import { VoiceLevelHalo } from './VoiceLevelHalo';
+import { VoiceModeSwitch } from './VoiceModeSwitch';
 
-interface VoiceDockProps {
-	theme: Theme;
-	/** The 64px rail: glyph-only, stacked. */
-	collapsed?: boolean;
-	shortcuts?: Record<string, Shortcut>;
-}
+/** The Settings entry voice's own settings open on (Plugins > A Cappella). */
+const VOICE_SETTINGS_TARGET = { tab: 'encore', settingId: 'encore-a-cappella' } as const;
 
-export const VoiceDock = memo(function VoiceDock({
-	theme,
-	collapsed = false,
-	shortcuts,
-}: VoiceDockProps) {
+/** What both dock pieces read and do; one source so they cannot disagree. */
+function useVoiceDockModel(theme: Theme, shortcuts?: Record<string, Shortcut>) {
 	const enabled = useSettingsStore(selectACappellaEnabled);
 	const state = useVoiceSessionStore((s) => s.state);
 	const listenPaused = useVoiceSessionStore((s) => s.listenPaused);
@@ -73,7 +76,15 @@ export const VoiceDock = memo(function VoiceDock({
 		setMinimized(hudOpen);
 	}, [hudOpen, setDismissed, setMinimized]);
 
-	if (!enabled || (active && !ownsSession)) return null;
+	// Open means hearing: a live session whose gate is not shut.
+	const micOpen = active && !listenPaused;
+	const toggleMic = useCallback(() => {
+		if (micOpen) void closeVoiceMic({ send: false });
+		else void openVoiceMic({ hold: false });
+	}, [micOpen]);
+	const openSettings = useCallback(() => {
+		useModalStore.getState().openModal('settings', VOICE_SETTINGS_TARGET);
+	}, []);
 
 	const visualState = active ? voiceHudVisualState(state, listenPaused) : null;
 	// Asleep in Wake word mode: the phrase to say, not "Listening".
@@ -83,16 +94,112 @@ export const VoiceDock = memo(function VoiceDock({
 			? wakeWaitLabel(wakeWait)
 			: VOICE_HUD_STATE_LABELS[visualState];
 	const hotkey = shortcutSuffix(shortcuts?.[VOICE_CONDUCTOR_HOTKEY_ID]?.keys);
-	const toggleTitle = active
-		? `A Cappella: ${stateLabel} (${scope.label}). Click to turn voice off.`
-		: `Talk to Maestro${hotkey}`;
-	const hudTitle = hudOpen ? 'Hide the voice panel' : 'Show the voice panel';
 
-	const glyph = visualState ? (
-		<VoiceIndicator theme={theme} state={visualState} size={collapsed ? 18 : 16} />
-	) : (
-		<Mic className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+	return {
+		visible: enabled && (!active || ownsSession),
+		active,
+		micOpen,
+		visualState,
+		stateLabel,
+		scope,
+		hudOpen,
+		toggleSession,
+		toggleHud,
+		toggleMic,
+		openSettings,
+		toggleTitle: active
+			? `A Cappella: ${stateLabel} (${scope.label}). Click to turn voice off.`
+			: `A Cappella: talk to Maestro${hotkey}`,
+		hudTitle: hudOpen ? 'Hide the full voice panel' : 'Expand to the full voice panel',
+		micTitle: micOpen ? 'Shut the microphone (the session stays open)' : 'Open the microphone',
+	};
+}
+
+type VoiceDockModel = ReturnType<typeof useVoiceDockModel>;
+
+/** The state glyph, haloed by the live input level while the microphone is open. */
+function DockGlyph({ theme, model, size }: { theme: Theme; model: VoiceDockModel; size: number }) {
+	if (!model.visualState) return <Mic className="w-4 h-4" />;
+	return (
+		<VoiceLevelHalo theme={theme} live={model.visualState === 'listening'} size={size}>
+			<VoiceIndicator theme={theme} state={model.visualState} size={size} />
+		</VoiceLevelHalo>
 	);
+}
+
+/**
+ * The footer's glyph: a bare outline icon like every other icon in that row,
+ * never a ring or a filled disc. The state shows in the glyph and its colour,
+ * and the level rings swell around it while the microphone is open.
+ */
+function OutlineDockGlyph({ theme, model }: { theme: Theme; model: VoiceDockModel }) {
+	const state = model.visualState;
+	if (!state) return <Mic className="w-4 h-4" />;
+	const color =
+		state === 'error'
+			? theme.colors.error
+			: state === 'paused' || state === 'idle-armed'
+				? undefined
+				: theme.colors.accent;
+	const Glyph = VOICE_STATE_GLYPHS[state];
+	return (
+		<VoiceLevelHalo theme={theme} live={state === 'listening'} size={24}>
+			{state === 'thinking' ? (
+				<Spinner size={16} color={color} decorative />
+			) : (
+				<Glyph className="w-4 h-4" style={{ color }} />
+			)}
+		</VoiceLevelHalo>
+	);
+}
+
+interface VoiceDockButtonProps {
+	theme: Theme;
+	shortcuts?: Record<string, Shortcut>;
+}
+
+/**
+ * The footer microphone of the expanded Left Bar: the on/off switch for voice,
+ * sized and shaped like the unread bell so the footer reads as one row.
+ */
+export const VoiceDockButton = memo(function VoiceDockButton({
+	theme,
+	shortcuts,
+}: VoiceDockButtonProps) {
+	const model = useVoiceDockModel(theme, shortcuts);
+	if (!model.visible) return null;
+	return (
+		<button
+			type="button"
+			data-testid="voice-dock-button"
+			onClick={model.toggleSession}
+			className="relative flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
+			style={{ color: model.active ? theme.colors.textMain : theme.colors.textDim }}
+			title={model.toggleTitle}
+			aria-label={model.toggleTitle}
+			aria-pressed={model.active}
+		>
+			<OutlineDockGlyph theme={theme} model={model} />
+		</button>
+	);
+});
+
+interface VoiceDockProps {
+	theme: Theme;
+	/** The 64px rail: glyph-only, stacked. */
+	collapsed?: boolean;
+	shortcuts?: Record<string, Shortcut>;
+}
+
+export const VoiceDock = memo(function VoiceDock({
+	theme,
+	collapsed = false,
+	shortcuts,
+}: VoiceDockProps) {
+	const model = useVoiceDockModel(theme, shortcuts);
+	const { active, hudOpen, scope, stateLabel, toggleHud, hudTitle } = model;
+
+	if (!model.visible) return null;
 
 	if (collapsed) {
 		return (
@@ -100,14 +207,17 @@ export const VoiceDock = memo(function VoiceDock({
 				<button
 					type="button"
 					data-testid="voice-dock-toggle"
-					onClick={toggleSession}
+					onClick={model.toggleSession}
 					className="flex items-center justify-center w-8 h-8 rounded-full border transition-colors hover:bg-white/5"
-					style={{ borderColor: active ? theme.colors.accent : theme.colors.border }}
-					title={toggleTitle}
-					aria-label={toggleTitle}
+					style={{
+						borderColor: active ? theme.colors.accent : theme.colors.border,
+						color: theme.colors.textDim,
+					}}
+					title={model.toggleTitle}
+					aria-label={model.toggleTitle}
 					aria-pressed={active}
 				>
-					{glyph}
+					<DockGlyph theme={theme} model={model} size={18} />
 				</button>
 				{active && (
 					<button
@@ -129,50 +239,69 @@ export const VoiceDock = memo(function VoiceDock({
 		);
 	}
 
+	// Expanded: idle voice lives entirely in the footer's `VoiceDockButton`.
+	if (!active) return null;
+
+	const HudIcon = hudOpen ? Minimize2 : Maximize2;
+	const cornerButton =
+		'absolute top-1.5 flex items-center justify-center w-6 h-6 rounded transition-colors hover:bg-white/10';
 	return (
-		<div
-			data-testid="voice-dock"
-			className="px-2 pt-2 flex items-center gap-2 shrink-0"
-			style={{ color: theme.colors.textMain }}
-		>
-			<button
-				type="button"
-				data-testid="voice-dock-toggle"
-				onClick={toggleSession}
-				className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded border text-left transition-colors hover:bg-white/5"
-				style={{ borderColor: active ? theme.colors.accent : theme.colors.border }}
-				title={toggleTitle}
-				aria-label={toggleTitle}
-				aria-pressed={active}
+		<div data-testid="voice-dock" className="px-2 pt-2 shrink-0">
+			<div
+				className="relative flex flex-col items-center gap-2 px-2 pt-3 pb-2 rounded-lg border"
+				style={{ borderColor: theme.colors.accent, backgroundColor: theme.colors.bgActivity }}
 			>
-				<span className="shrink-0 flex items-center justify-center w-5 h-5">{glyph}</span>
-				<span className="min-w-0 flex flex-col leading-tight">
-					<span className="text-xs font-bold truncate">A Cappella</span>
-					<span
-						className="text-2xs truncate"
-						style={{ color: active ? scope.color : theme.colors.textDim }}
-					>
-						{active ? `${stateLabel} · ${scope.label}` : `Click to talk${hotkey}`}
-					</span>
-				</span>
-			</button>
-			{active && (
+				<button
+					type="button"
+					data-testid="voice-dock-settings"
+					onClick={model.openSettings}
+					className={`${cornerButton} left-1.5`}
+					style={{ color: theme.colors.textDim }}
+					title="Voice settings"
+					aria-label="Voice settings"
+				>
+					<Settings className="w-3.5 h-3.5" />
+				</button>
 				<button
 					type="button"
 					data-testid="voice-dock-expand"
 					onClick={toggleHud}
-					className="flex items-center justify-center p-2 rounded transition-colors w-8 h-8 shrink-0 hover:bg-white/5"
-					style={{
-						backgroundColor: hudOpen ? theme.colors.accent : undefined,
-						color: hudOpen ? theme.colors.accentForeground : theme.colors.textDim,
-					}}
+					className={`${cornerButton} right-1.5`}
+					style={{ color: theme.colors.textDim }}
 					title={hudTitle}
 					aria-label={hudTitle}
 					aria-expanded={hudOpen}
 				>
-					<Maximize2 className="w-4 h-4" />
+					<HudIcon className="w-3.5 h-3.5" />
 				</button>
-			)}
+
+				{/* Room for the halo: its outer ring reaches ~1.85x the glyph. */}
+				<button
+					type="button"
+					data-testid="voice-dock-mic"
+					onClick={model.toggleMic}
+					className="flex items-center justify-center w-16 h-16 rounded-full"
+					title={model.micTitle}
+					aria-label={model.micTitle}
+					aria-pressed={model.micOpen}
+				>
+					<DockGlyph theme={theme} model={model} size={36} />
+				</button>
+				<div
+					data-testid="voice-dock-status"
+					className="w-full text-center text-xs leading-tight truncate"
+					title={`A Cappella: ${stateLabel} (${scope.label})`}
+				>
+					<span className="font-bold" style={{ color: theme.colors.textMain }}>
+						{stateLabel}
+					</span>
+					<span style={{ color: theme.colors.textDim }}>{' · '}</span>
+					<span style={{ color: scope.color }}>{scope.label}</span>
+				</div>
+				<div className="w-full">
+					<VoiceModeSwitch theme={theme} framed={false} testId="voice-dock-mode" />
+				</div>
+			</div>
 		</div>
 	);
 });

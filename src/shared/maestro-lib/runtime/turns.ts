@@ -1,5 +1,6 @@
 import { isAutoModel } from '../../autoModel';
 import { resolveAutoTurn } from '../../autoTurn';
+import { resolveCommandTurnSettings } from '../../customCommandLevels';
 import { parseRunOnTarget, type RunOnTarget } from '../../local-models/run-on';
 import { prepareTabForSend, TranslationSendHeldError } from '../translation/send';
 import type { TranslationServiceSession, NativeTranslationService } from '../translation/service';
@@ -678,21 +679,32 @@ export function createRuntimeTurns(options: RuntimeTurnsOptions): RuntimeTurns {
 			throw new Error(
 				'This runtime host cannot prepare a Local Models source. Send this turn through the desktop.'
 			);
+		const command = resolveSlashCommand(item.text, loaded.commands, agent.agentCommands);
+		// A command's own tier and effort outrank Auto and the captured selection.
+		const commandSettings = resolveCommandTurnSettings(
+			item.settingsProvider as ToolType,
+			command,
+			item.turnSettings.model,
+			item.turnSettings.effort,
+			{ runOn: target }
+		);
+		if (commandSettings?.refusal) throw new Error(commandSettings.refusal.message);
 		// Hosts without a model router use the shared no-decision resolution.
 		// The Auto selection is never handed to a provider as a model name.
-		const settings = isAutoModel(item.turnSettings.model)
-			? resolveAutoTurn({
-					toolType: item.settingsProvider as ToolType,
-					agentEffort: item.turnSettings.effort,
-					routing: { runOn: target },
-				})
-			: item.turnSettings;
+		const settings =
+			commandSettings ??
+			(isAutoModel(item.turnSettings.model)
+				? resolveAutoTurn({
+						toolType: item.settingsProvider as ToolType,
+						agentEffort: item.turnSettings.effort,
+						routing: { runOn: target },
+					})
+				: item.turnSettings);
 		if (agent.toolType === 'grok' && (!writeGuard!() || nativeSelectionKey() !== selectionKey))
 			throw new TurnStartRefusal(
 				'grok-native-session-refused',
 				'The Grok tab or launch selection changed while loading context.'
 			);
-		const command = resolveSlashCommand(item.text, loaded.commands, agent.agentCommands);
 		const message: TurnMessage = {
 			text: item.text,
 			...(item.images?.length ? { images: item.images } : {}),

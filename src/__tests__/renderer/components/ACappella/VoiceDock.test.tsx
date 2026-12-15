@@ -1,11 +1,16 @@
 /**
- * VoiceDock - A Cappella's one always-there control at the foot of the Left Bar.
+ * VoiceDock and VoiceDockButton - A Cappella's controls at the foot of the Left Bar.
  *
  * The invariants worth a test file:
  *   - the dock never claims an open microphone that is not there, and a live one
  *     is never without it (expanded sidebar AND the collapsed rail);
- *   - one press starts the Operator, the same press on a live session ends it;
- *   - expanding shows the HUD without touching the session;
+ *   - one press of the footer microphone starts the Operator, the same press on
+ *     a live session ends it;
+ *   - an idle expanded Left Bar spends no room on voice;
+ *   - the live panel expands the HUD without touching the session, its centre
+ *     microphone shuts and reopens the floor without ending it, its settings
+ *     corner opens voice's own settings, and its level halo moves only over an
+ *     open microphone;
  *   - a session another window owns is that window's, never drawn here.
  */
 
@@ -18,14 +23,17 @@ vi.mock('../../../../renderer/contexts/WindowContext', () => ({
 }));
 
 const openVoiceMic = vi.fn(async () => undefined);
+const closeVoiceMic = vi.fn(async () => undefined);
 vi.mock('../../../../renderer/services/voiceListening', () => ({
 	openVoiceMic: (...args: unknown[]) => openVoiceMic(...(args as [])),
+	closeVoiceMic: (...args: unknown[]) => closeVoiceMic(...(args as [])),
 }));
 
-import { VoiceDock } from '../../../../renderer/components/ACappella/VoiceDock';
+import { VoiceDock, VoiceDockButton } from '../../../../renderer/components/ACappella/VoiceDock';
 import { useVoiceSessionStore } from '../../../../renderer/stores/voiceSessionStore';
 import { useVoiceUiStore } from '../../../../renderer/stores/voiceUiStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import type { VoiceSessionState } from '../../../../shared/acappella/session-state';
 import { mockTheme } from '../../../helpers/mockTheme';
 
@@ -57,7 +65,79 @@ function seed(
 	useVoiceUiStore.setState({ minimized: options.minimized ?? true });
 }
 
-describe('VoiceDock', () => {
+const HOTKEYS = {
+	voiceConductor: { id: 'voiceConductor', label: 'Talk to Maestro', keys: ['Meta', 'Shift', 'm'] },
+};
+
+describe('VoiceDockButton (the footer microphone)', () => {
+	beforeEach(() => {
+		cleanup();
+		vi.clearAllMocks();
+		mockWindow = null;
+		useVoiceSessionStore.getState().reset();
+		seed();
+	});
+
+	it('is an unpressed control named A Cappella, with the hotkey, when voice is idle', () => {
+		// The dangerous direction: a pressed control implying an open microphone.
+		seed({ state: 'idle' });
+		render(<VoiceDockButton theme={mockTheme} shortcuts={HOTKEYS} />);
+		const button = screen.getByTestId('voice-dock-button');
+		expect(button.getAttribute('aria-pressed')).toBe('false');
+		const title = button.getAttribute('title') ?? '';
+		expect(title.startsWith('A Cappella')).toBe(true);
+		expect(title).not.toBe('A Cappella: talk to Maestro');
+	});
+
+	it('starts the Operator from idle, in the user listen mode', () => {
+		seed({ state: 'idle' });
+		render(<VoiceDockButton theme={mockTheme} />);
+		fireEvent.click(screen.getByTestId('voice-dock-button'));
+		expect(openVoiceMic).toHaveBeenCalledWith({
+			scope: { kind: 'conductor' },
+			honorListenMode: true,
+		});
+		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
+	});
+
+	it('is pressed and names the state while live, and the same press turns it off', () => {
+		render(<VoiceDockButton theme={mockTheme} />);
+		const button = screen.getByTestId('voice-dock-button');
+		expect(button.getAttribute('aria-pressed')).toBe('true');
+		expect(button.getAttribute('aria-label')).toContain('Listening');
+		fireEvent.click(button);
+		expect(window.maestro.voice.stop).toHaveBeenCalledTimes(1);
+		expect(openVoiceMic).not.toHaveBeenCalled();
+	});
+
+	it('draws a bare outline glyph like the rest of the footer, with the level rings while live', () => {
+		render(<VoiceDockButton theme={mockTheme} />);
+		const button = screen.getByTestId('voice-dock-button');
+		// No ringed or filled indicator: the footer's icons are all plain outlines.
+		expect(button.querySelector('[data-testid^="voice-indicator"]')).toBeNull();
+		expect(button.style.boxShadow).toBe('');
+		const halo = screen.getByTestId('voice-level-halo');
+		expect(halo.getAttribute('data-live')).toBe('true');
+		expect(halo.querySelector('svg')).not.toBeNull();
+	});
+
+	it('renders nothing when the Encore Feature is off', () => {
+		seed({ enabled: false, state: 'idle' });
+		render(<VoiceDockButton theme={mockTheme} />);
+		expect(screen.queryByTestId('voice-dock-button')).toBeNull();
+	});
+
+	it('renders nothing for a session another window owns', () => {
+		// Voice events reach every window, so without the gate this window's Left
+		// Bar would claim, and could stop, a microphone that belongs to another.
+		mockWindow = { windowId: 'w2', isMainWindow: false };
+		useVoiceSessionStore.setState({ windowId: 'w1' });
+		render(<VoiceDockButton theme={mockTheme} />);
+		expect(screen.queryByTestId('voice-dock-button')).toBeNull();
+	});
+});
+
+describe('VoiceDock (the live panel and the rail)', () => {
 	beforeEach(() => {
 		cleanup();
 		vi.clearAllMocks();
@@ -68,56 +148,88 @@ describe('VoiceDock', () => {
 
 	it('names the live state and the bound scope', () => {
 		render(<VoiceDock theme={mockTheme} />);
-		const toggle = screen.getByTestId('voice-dock-toggle');
-		expect(toggle.textContent).toContain('Conductor');
-		expect(toggle.getAttribute('aria-pressed')).toBe('true');
-		expect(toggle.getAttribute('aria-label')).toContain('Listening');
+		const status = screen.getByTestId('voice-dock-status');
+		expect(status.textContent).toContain('Conductor');
+		expect(status.textContent).toContain('Listening');
 	});
 
 	it('says the phrase to use while a Wake word session sleeps, not "Listening"', () => {
 		useVoiceSessionStore.setState({ wakeWait: 'Hey Jarvis' });
 		render(<VoiceDock theme={mockTheme} />);
-		const toggle = screen.getByTestId('voice-dock-toggle');
-		expect(toggle.textContent).toContain('Say "Hey Jarvis"');
-		expect(toggle.getAttribute('aria-label')).not.toContain('Listening');
+		const status = screen.getByTestId('voice-dock-status');
+		expect(status.textContent).toContain('Say "Hey Jarvis"');
+		expect(status.textContent).not.toContain('Listening');
 	});
 
 	it('names the agent when the session is bound to one', () => {
 		seed({ scope: { kind: 'agent', sessionId: 'agent-1' } });
 		render(<VoiceDock theme={mockTheme} />);
-		expect(screen.getByTestId('voice-dock-toggle').textContent).toContain('Backend');
+		expect(screen.getByTestId('voice-dock-status').textContent).toContain('Backend');
 	});
 
-	it('stays as an off control, with no expand, when no session is running', () => {
-		// The dangerous direction: a pressed control implying an open microphone.
-		seed({ state: 'idle' });
+	it('carries the Tab / Agent / Conductor switch, on the live mode', () => {
 		render(<VoiceDock theme={mockTheme} />);
-		expect(screen.getByTestId('voice-dock-toggle').getAttribute('aria-pressed')).toBe('false');
-		expect(screen.queryByTestId('voice-dock-expand')).toBeNull();
+		expect(screen.getByTestId('voice-dock-mode')).toBeTruthy();
+		expect(screen.getByTestId('voice-dock-mode-conductor').getAttribute('aria-checked')).toBe(
+			'true'
+		);
 	});
 
-	it('renders nothing when the Encore Feature is off', () => {
-		seed({ enabled: false });
+	it('shuts the microphone from the centre button and keeps the session', () => {
+		render(<VoiceDock theme={mockTheme} />);
+		const mic = screen.getByTestId('voice-dock-mic');
+		expect(mic.getAttribute('aria-pressed')).toBe('true');
+		fireEvent.click(mic);
+		expect(closeVoiceMic).toHaveBeenCalledWith({ send: false });
+		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
+	});
+
+	it('reopens a shut microphone from the centre button', () => {
+		useVoiceSessionStore.setState({ listenPaused: true });
+		render(<VoiceDock theme={mockTheme} />);
+		const mic = screen.getByTestId('voice-dock-mic');
+		expect(mic.getAttribute('aria-pressed')).toBe('false');
+		fireEvent.click(mic);
+		expect(openVoiceMic).toHaveBeenCalledWith({ hold: false });
+	});
+
+	it('moves the level halo only while the microphone is open', () => {
+		useVoiceSessionStore.setState({ audioLevel: 0.25 });
+		const { unmount } = render(<VoiceDock theme={mockTheme} />);
+		const halo = screen.getByTestId('voice-level-halo');
+		expect(halo.getAttribute('data-live')).toBe('true');
+		expect(Number(halo.getAttribute('data-level'))).toBeGreaterThan(0.5);
+		unmount();
+
+		// Shut: the level may still hold its last value, and must not be drawn.
+		useVoiceSessionStore.setState({ listenPaused: true, audioLevel: 0.25 });
+		render(<VoiceDock theme={mockTheme} />);
+		const shut = screen.getByTestId('voice-level-halo');
+		expect(shut.getAttribute('data-live')).toBe('false');
+		expect(shut.getAttribute('data-level')).toBe('0.00');
+	});
+
+	it('opens voice settings from the settings corner', () => {
+		const openModal = vi.spyOn(useModalStore.getState(), 'openModal');
+		render(<VoiceDock theme={mockTheme} />);
+		fireEvent.click(screen.getByTestId('voice-dock-settings'));
+		expect(openModal).toHaveBeenCalledWith('settings', {
+			tab: 'encore',
+			settingId: 'encore-a-cappella',
+		});
+		openModal.mockRestore();
+	});
+
+	it('spends no room on voice in the expanded Left Bar while no session runs', () => {
+		seed({ state: 'idle' });
 		render(<VoiceDock theme={mockTheme} />);
 		expect(screen.queryByTestId('voice-dock')).toBeNull();
 	});
 
-	it('starts the Operator from idle, in the user listen mode', () => {
-		seed({ state: 'idle' });
-		render(<VoiceDock theme={mockTheme} />);
-		fireEvent.click(screen.getByTestId('voice-dock-toggle'));
-		expect(openVoiceMic).toHaveBeenCalledWith({
-			scope: { kind: 'conductor' },
-			honorListenMode: true,
-		});
-		expect(window.maestro.voice.stop).not.toHaveBeenCalled();
-	});
-
-	it('turns a live session off with the same press', () => {
-		render(<VoiceDock theme={mockTheme} />);
-		fireEvent.click(screen.getByTestId('voice-dock-toggle'));
-		expect(window.maestro.voice.stop).toHaveBeenCalledTimes(1);
-		expect(openVoiceMic).not.toHaveBeenCalled();
+	it('renders nothing when the Encore Feature is off', () => {
+		seed({ enabled: false });
+		render(<VoiceDock theme={mockTheme} collapsed />);
+		expect(screen.queryByTestId('voice-dock')).toBeNull();
 	});
 
 	it('expands the HUD without touching the session, and docks it again', () => {
@@ -141,23 +253,16 @@ describe('VoiceDock', () => {
 		expect(screen.getByTestId('voice-dock-expand')).toBeTruthy();
 	});
 
-	it('advertises the Conductor hotkey on the idle control', () => {
+	it('turns voice on and off from the collapsed rail', () => {
 		seed({ state: 'idle' });
-		render(
-			<VoiceDock
-				theme={mockTheme}
-				shortcuts={{
-					voiceConductor: {
-						id: 'voiceConductor',
-						label: 'Talk to Maestro',
-						keys: ['Meta', 'Shift', 'm'],
-					},
-				}}
-			/>
-		);
-		const label = screen.getByTestId('voice-dock-toggle').getAttribute('aria-label') ?? '';
-		expect(label.startsWith('Talk to Maestro')).toBe(true);
-		expect(label).not.toBe('Talk to Maestro');
+		const { rerender } = render(<VoiceDock theme={mockTheme} collapsed />);
+		fireEvent.click(screen.getByTestId('voice-dock-toggle'));
+		expect(openVoiceMic).toHaveBeenCalledTimes(1);
+
+		seed();
+		rerender(<VoiceDock theme={mockTheme} collapsed />);
+		fireEvent.click(screen.getByTestId('voice-dock-toggle'));
+		expect(window.maestro.voice.stop).toHaveBeenCalledTimes(1);
 	});
 
 	describe('window scoping', () => {
@@ -169,11 +274,9 @@ describe('VoiceDock', () => {
 		});
 
 		it('renders nothing for a session another window owns', () => {
-			// Voice events reach every window, so without the gate this window's Left
-			// Bar would claim, and could stop, a microphone that belongs to another.
 			mockWindow = { windowId: 'w2', isMainWindow: false };
 			useVoiceSessionStore.setState({ windowId: 'w1' });
-			render(<VoiceDock theme={mockTheme} />);
+			render(<VoiceDock theme={mockTheme} collapsed />);
 			expect(screen.queryByTestId('voice-dock')).toBeNull();
 		});
 	});

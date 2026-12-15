@@ -549,6 +549,7 @@ export function VoiceHud({
 						holdWhileBusy: u.holdWhileBusy,
 						defaultMode: u.defaultMode,
 						captionsEnabled: u.captionsEnabled,
+						captionsShowYou: u.captionsShowYou,
 						captionsPosition: u.captionsPosition,
 						captionsSize: u.captionsSize,
 						captionsFont: u.captionsFont,

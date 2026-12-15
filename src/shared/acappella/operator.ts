@@ -30,9 +30,18 @@ import type { RosterAgent } from './protocol';
 import { isConductorTarget, type RouteDecision } from './route-decision';
 import { normalizeSpokenPhrase } from './speech-text';
 import { UI_SURFACES, type UiSurface } from '../uiSurfaces';
+import type {
+	NavigateDirection,
+	NavigateRequest,
+	UnreadFilterMode,
+	UnreadFilterScope,
+} from '../interfaceNavigation';
 
 /** Which way "unread" walks the Left Bar, matching the Next / Previous Unread shortcuts. */
-export type OperatorUnreadDirection = 'next' | 'previous';
+export type OperatorUnreadDirection = NavigateDirection;
+
+/** A tab the Operator can open on the agent in front. */
+export type OperatorTabKind = 'ai' | 'terminal' | 'browser';
 
 export type OperatorAction =
 	/** Land on an agent, optionally on one of its tabs or a fresh one. */
@@ -46,10 +55,24 @@ export type OperatorAction =
 			/** Name for the fresh tab. */
 			tabName?: string;
 	  }
-	/** The Next / Previous Unread Tab shortcut. */
-	| { kind: 'unread'; direction: OperatorUnreadDirection }
+	/**
+	 * A keyboard walk or filter, as `maestro-cli nav` runs it: Next / Previous
+	 * Unread, Agent, and Tab, the unread filters, and "where am I".
+	 */
+	| { kind: 'navigate'; request: NavigateRequest }
 	/** A modal or dashboard by its `maestro-cli open` name. */
-	| { kind: 'open-surface'; surface: string };
+	| { kind: 'open-surface'; surface: string }
+	/** A new tab on the agent in front. A browser tab carries its address. */
+	| { kind: 'open-tab'; tab: OperatorTabKind; url?: string }
+	/** Close the tab in front, as its close button does (reopen brings it back). */
+	| { kind: 'close-tab' }
+	/**
+	 * Type into the agent's terminal: `submit` presses Enter ("run ..."), and
+	 * without it the text waits at the prompt ("type ...").
+	 */
+	| { kind: 'terminal-input'; text: string; submit: boolean }
+	/** Say which agents are working right now. */
+	| { kind: 'report-working' };
 
 export type OperatorActionKind = OperatorAction['kind'];
 
@@ -110,11 +133,154 @@ export function navigationAction(decision: RouteDecision): OperatorAction | null
 /** Courtesy words that change nothing about a command. */
 const LEADING_FILLER =
 	/^(?:(?:ok|okay|hey|so|um|uh|now|and|please|can you|could you|would you)\s+)+/;
-const TRAILING_FILLER = /(?:\s+(?:please|now|thanks|thank you))+$/;
+const TRAILING_FILLER = /(?:\s+(?:please|right now|now|thanks|thank you))+$/;
 
 const UNREAD =
 	/^(?:(?:go|jump|skip|move|take me|bring me|switch)\s+(?:to\s+)?)?(?:the\s+)?(?:(next|previous|prev|last)\s+)?unread(?:\s+(?:tab|tabs|agent|agents|one|message|messages|conversation))?$/;
 const UNREAD_WHATS_NEXT = /^(?:whats|what is)\s+(?:next|waiting|unread)$/;
+
+// Interface commands. Every one is anchored to the whole utterance, so a longer
+// request that happens to contain one ("open a new tab and ask it ...") still
+// goes to the Brain.
+
+const DIRECTION = '(next|previous|prev|last)';
+const MOVE_VERB = '(?:(?:go|jump|switch|move|skip|flip)\\s+(?:to\\s+)?)?(?:the\\s+)?';
+const AGENT_CYCLE = new RegExp(`^${MOVE_VERB}${DIRECTION}\\s+agent$`);
+const TAB_CYCLE = new RegExp(`^${MOVE_VERB}${DIRECTION}\\s+(?:tab|conversation|chat)$`);
+
+const WHERE =
+	/^(?:where\s+(?:am\s+i|are\s+we)|(?:which|what)\s+(?:agent|tab)\s+(?:is\s+this|am\s+i\s+(?:on|in)|is\s+(?:open|active|this)))$/;
+
+const WORKING =
+	/^(?:(?:what|which|who)(?:s|\s+is|\s+are)?\s+(?:agents?\s+)?(?:are\s+|is\s+)?(?:running|working|busy|thinking)|(?:list|show\s+me|show|tell\s+me)\s+(?:the\s+)?(?:running|working|busy)\s+agents|(?:is\s+)?any(?:one|thing|\s+agents?)\s+(?:running|working|busy))$/;
+
+/** Utterances that switch an unread filter on; group 1, when present, names its scope. */
+const UNREAD_FILTER_ON: readonly RegExp[] = [
+	/^(?:show|filter|display|list)\s+(?:me\s+)?(?:only\s+)?(?:the\s+)?unread(?:\s+(agents?|tabs?))?(?:\s+only)?$/,
+	/^(?:only\s+)?unread(?:\s+(agents?|tabs?))?\s+only$/,
+	/^only\s+unread(?:\s+(agents?|tabs?))?$/,
+	/^(?:filter|hide)\s+(?:by\s+|out\s+)?(?:the\s+)?read(?:\s+(agents?|tabs?))?$/,
+	/^(?:turn|switch)\s+on\s+(?:the\s+)?unread(?:\s+(agents?|tabs?))?(?:\s+filters?)?$/,
+	/^unread\s+(?:(agents?|tabs?)\s+)?filters?\s+on$/,
+];
+
+/** Utterances that switch an unread filter off; group 1, when present, names its scope. */
+const UNREAD_FILTER_OFF: readonly RegExp[] = [
+	/^show\s+(?:me\s+)?(?:all|everything)(?:\s+(?:the\s+)?(agents?|tabs?))?$/,
+	/^show\s+(?:all\s+)?(?:the\s+)?read(?:\s+(agents?|tabs?))?\s+too$/,
+	/^(?:clear|remove|reset|drop)\s+(?:the\s+|all\s+)?(?:unread\s+)?(?:(agents?|tabs?)\s+)?filters?$/,
+	/^(?:turn|switch)\s+off\s+(?:the\s+)?unread(?:\s+(agents?|tabs?))?(?:\s+(?:filters?|only))?$/,
+	/^stop\s+(?:filtering|showing\s+(?:only\s+)?unread)(?:\s+(agents?|tabs?))?$/,
+	/^unread\s+(?:(agents?|tabs?)\s+)?(?:filters?\s+)?off$/,
+];
+
+const OPEN_VERB = '(?:open|create|make|start|add|launch|give\\s+me|bring\\s+up|pull\\s+up)';
+const NEW_AI_TAB = new RegExp(
+	`^(?:${OPEN_VERB}\\s+)?(?:a\\s+)?new\\s+(?:(?:ai|chat|agent)\\s+)?(?:tab|chat|conversation)$`
+);
+/** "a new terminal", or a verb and a terminal: a bare "terminal" is too thin to act on. */
+const NEW_TERMINAL = new RegExp(
+	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:new\\s+)?|(?:a\\s+)?new\\s+)(?:terminal|shell)(?:\\s+tab)?$`
+);
+const NEW_BROWSER = new RegExp(
+	`^(?:${OPEN_VERB}\\s+(?:a\\s+|the\\s+)?(?:new\\s+)?|(?:a\\s+)?new\\s+)(?:web\\s+)?browser(?:\\s+tab)?$`
+);
+const CLOSE_TAB =
+	/^close\s+(?:this|the|current|that)?\s*(?:current\s+)?(?:tab|chat|conversation|browser(?:\s+tab)?)$/;
+
+/**
+ * "Run <command> in the terminal" / "type <command> in the terminal". Read from
+ * the RAW utterance: normalizing would strip the flags and punctuation a shell
+ * command is made of.
+ */
+const TERMINAL_INPUT =
+	/^\s*(?:(?:ok|okay|hey|please|now)[\s,]+)*(run|execute|type|enter)\s+(.+?)\s+(?:in|into|on)\s+(?:the\s+|a\s+|my\s+)?(?:terminal|shell)(?:\s+(?:tab|please|now))*[\s.!?]*$/i;
+/** A first word that makes the "command" a description: "run the tests" is a request for an agent. */
+const DESCRIPTIVE_COMMAND = /^(?:the|a|an|my|our|all|some|those|these|that|this|it)\b/i;
+
+/** Top-level domains a spoken address may end in. A short list keeps "go to backend" an agent. */
+const TLDS = 'com|org|net|io|dev|ai|app|co|sh|gov|edu|me|so|xyz|tv|us|uk|de|ca|fm|gg|run';
+const BROWSE_VERB =
+	/^\s*(?:(?:ok|okay|hey|please)[\s,]+)*(?:open|browse\s+to|browse|go\s+to|navigate\s+to|load|visit|pull\s+up)\s+(?:the\s+)?(?:website\s+|site\s+|page\s+)?(.+?)[\s.!?]*$/i;
+const WRITTEN_HOST = new RegExp(`^((?:[a-z0-9-]+\\.)+(?:${TLDS}))(/\\S*)?$`, 'i');
+const SPOKEN_HOST = new RegExp(`^([a-z0-9][a-z0-9 -]*?)\\s+(?:dot\\s+)?(${TLDS})$`);
+
+function filterScope(word: string | undefined): UnreadFilterScope {
+	if (!word) return 'both';
+	return word.startsWith('agent') ? 'agents' : 'tabs';
+}
+
+function matchUnreadFilter(
+	text: string
+): { scope: UnreadFilterScope; mode: UnreadFilterMode } | null {
+	for (const pattern of UNREAD_FILTER_ON) {
+		const hit = pattern.exec(text);
+		if (hit) return { scope: filterScope(hit[1]), mode: 'on' };
+	}
+	for (const pattern of UNREAD_FILTER_OFF) {
+		const hit = pattern.exec(text);
+		if (hit) return { scope: filterScope(hit[1]), mode: 'off' };
+	}
+	return null;
+}
+
+function cycleDirection(word: string): NavigateDirection {
+	return word === 'next' ? 'next' : 'previous';
+}
+
+/**
+ * The address in "open github.com" or "go to github dot com", as a URL, or
+ * null. A written host ("github.com/maestro") wins; a spoken one ("github dot
+ * com", or "github com" once the recogniser drops the dot) is joined back up,
+ * its words run together: "run maestro dot ai" is `runmaestro.ai`.
+ */
+export function spokenAddress(utterance: string): string | null {
+	const target = BROWSE_VERB.exec(utterance)?.[1]?.trim();
+	if (!target) return null;
+	const written = WRITTEN_HOST.exec(target);
+	if (written) return `https://${written[1].toLowerCase()}${written[2] ?? ''}`;
+	const spoken = SPOKEN_HOST.exec(normalizeSpokenPhrase(target));
+	if (!spoken) return null;
+	const labels = spoken[1]
+		.split(/\s+dot\s+/)
+		.map((label) => label.replace(/\s+/g, ''))
+		.filter(Boolean);
+	return labels.length > 0 ? `https://${labels.join('.')}.${spoken[2]}` : null;
+}
+
+/** The terminal command in "run <command> in the terminal", or null. */
+function matchTerminalInput(utterance: string): { text: string; submit: boolean } | null {
+	const hit = TERMINAL_INPUT.exec(utterance);
+	if (!hit) return null;
+	const text = hit[2].trim();
+	if (!text || DESCRIPTIVE_COMMAND.test(text)) return null;
+	const verb = hit[1].toLowerCase();
+	return { text, submit: verb === 'run' || verb === 'execute' };
+}
+
+/** The interface command a whole (normalized) utterance is, or null. */
+function matchInterfaceCommand(text: string): OperatorAction | null {
+	const agent = AGENT_CYCLE.exec(text);
+	if (agent) {
+		return {
+			kind: 'navigate',
+			request: { action: 'agent', direction: cycleDirection(agent[1]) },
+		};
+	}
+	const tab = TAB_CYCLE.exec(text);
+	if (tab) {
+		return { kind: 'navigate', request: { action: 'tab', direction: cycleDirection(tab[1]) } };
+	}
+	const filter = matchUnreadFilter(text);
+	if (filter) return { kind: 'navigate', request: { action: 'unread-filter', ...filter } };
+	if (WHERE.test(text)) return { kind: 'navigate', request: { action: 'where' } };
+	if (WORKING.test(text)) return { kind: 'report-working' };
+	if (NEW_AI_TAB.test(text)) return { kind: 'open-tab', tab: 'ai' };
+	if (NEW_TERMINAL.test(text)) return { kind: 'open-tab', tab: 'terminal' };
+	if (NEW_BROWSER.test(text)) return { kind: 'open-tab', tab: 'browser' };
+	if (CLOSE_TAB.test(text)) return { kind: 'close-tab' };
+	return null;
+}
 
 const GO_TO =
 	/^(?:go|jump|switch|move|navigate|flip|head|hop|take me|bring me)\s+(?:over\s+|back\s+)?(?:to\s+)?(.+)$/;
@@ -208,16 +374,28 @@ export function matchOperatorCommand(
 	if (unread) {
 		const word = unread[1];
 		return {
-			kind: 'unread',
-			direction: word === 'previous' || word === 'prev' || word === 'last' ? 'previous' : 'next',
+			kind: 'navigate',
+			request: {
+				action: 'unread',
+				direction: word === 'previous' || word === 'prev' || word === 'last' ? 'previous' : 'next',
+			},
 		};
 	}
-	if (UNREAD_WHATS_NEXT.test(text)) return { kind: 'unread', direction: 'next' };
+	if (UNREAD_WHATS_NEXT.test(text)) {
+		return { kind: 'navigate', request: { action: 'unread', direction: 'next' } };
+	}
+
+	const terminal = matchTerminalInput(utterance);
+	if (terminal) return { kind: 'terminal-input', ...terminal };
+
+	const command = matchInterfaceCommand(text);
+	if (command) return command;
 
 	const goTo = GO_TO.exec(text);
 	const open = goTo ? null : OPEN.exec(text);
 	const rawName = goTo?.[1] ?? open?.[1];
-	if (!rawName || COMPOUND.test(rawName)) return null;
+	if (!rawName) return addressAction(utterance);
+	if (COMPOUND.test(rawName)) return null;
 	const name = stripNameNoise(rawName);
 	if (!name) return null;
 
@@ -232,7 +410,17 @@ export function matchOperatorCommand(
 	const tab = uniqueTabNamed(name, roster);
 	if (tab) return { kind: 'go-to', sessionId: tab.agent.sessionId, tabId: tab.tabId };
 
-	return surface ? { kind: 'open-surface', surface: surface.id } : null;
+	if (surface) return { kind: 'open-surface', surface: surface.id };
+
+	// Last: an address. After the names, so an agent called "notes app" is
+	// still reached by "go to notes app".
+	return addressAction(utterance);
+}
+
+/** "Open github.com" as a browser tab on the agent in front, or null. */
+function addressAction(utterance: string): OperatorAction | null {
+	const url = spokenAddress(utterance);
+	return url ? { kind: 'open-tab', tab: 'browser', url } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -256,4 +444,25 @@ export const OPERATOR_NOTHING_UNREAD = 'Nothing unread.';
 /** Said when a surface opened. */
 export function operatorSurfaceLine(surfaceLabel: string): string {
 	return `Opening ${surfaceLabel}.`;
+}
+
+/** Said when a cycle has nowhere to go (one agent, one tab). */
+export const OPERATOR_NOTHING_TO_MOVE_TO = 'Nothing to move to.';
+
+/** Said when an action needs the agent in front and none is open. */
+export const OPERATOR_NO_AGENT = 'No agent is open.';
+
+/** "Nobody is working.", "Backend is working.", "Backend, Docs and Web are working." */
+export function operatorWorkingLine(names: readonly string[]): string {
+	if (names.length === 0) return 'Nobody is working.';
+	if (names.length === 1) return `${names[0]} is working.`;
+	return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are working.`;
+}
+
+/** What turning an unread filter on or off says back. */
+export function operatorUnreadFilterLine(filters: { agents: boolean; tabs: boolean }): string {
+	if (filters.agents && filters.tabs) return 'Unread only.';
+	if (filters.agents) return 'Unread agents only.';
+	if (filters.tabs) return 'Unread tabs only.';
+	return 'Showing everything.';
 }

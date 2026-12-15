@@ -18,6 +18,8 @@ import { correctSpeechVocabulary } from '../../../local-models/speech-vocabulary
 import { withSystemOneRouting } from '../../../acappella/providers/system-one-brain';
 import { createConductorRouter } from '../../../acappella/router/conductor-router';
 import {
+	createAgentWorkingProbe,
+	createDispatchTargetBusyProbe,
 	createRendererOperatorBridge,
 	createRendererVoiceBridge,
 	createVoiceNavigator,
@@ -236,6 +238,9 @@ async function buildService(
 		// default exists, and the executor must then land on that same agent.
 		getDefaultAgentSessionId: readDefaultAgentSessionId,
 		executeRoute: createVoiceRouteExecutor(routeExecutorOptions),
+		// The executor's busy rule, asked before a pending send is retried, so a
+		// destination that is still working costs no turn and no microphone.
+		isDispatchTargetBusy: createDispatchTargetBusyProbe(routeExecutorOptions),
 		// The Operator: Conductor mode driving the interface. Navigation is the
 		// dispatch executor with nothing to send; unread and surfaces go over the
 		// channels the shortcut and `maestro-cli open` already use.
@@ -243,6 +248,11 @@ async function buildService(
 			navigate: createVoiceNavigator(routeExecutorOptions),
 			bridge: createRendererOperatorBridge(deps.getMainWindow),
 			getEncoreFeatures: () => deps.settingsStore.get('encoreFeatures'),
+			isAgentWorking: createAgentWorkingProbe(routeExecutorOptions),
+			getBrowserHomeUrl: () => {
+				const url = deps.settingsStore.get('browserHomeUrl');
+				return typeof url === 'string' && url.trim() ? url : 'about:blank';
+			},
 		}),
 		// Read through the module variable rather than captured: the bridge cannot
 		// exist yet (it takes the service), and the two are replaced together.

@@ -228,6 +228,7 @@ function makeHarness(
 		getConversationalMode?: () => boolean;
 		getHoldWhileBusy?: () => boolean;
 		isScopeBusy?: () => boolean;
+		isDispatchTargetBusy?: (target: { agentSessionId: string; tabId: string }) => boolean;
 		/** Roster override, for the tests that need more than one agent running. */
 		getRoster?: () => RosterAgent[];
 		getListenMode?: () => VoiceListenMode;
@@ -281,6 +282,7 @@ function makeHarness(
 		getConversationalMode: overrides.getConversationalMode,
 		getHoldWhileBusy: overrides.getHoldWhileBusy,
 		isScopeBusy: overrides.isScopeBusy,
+		isDispatchTargetBusy: overrides.isDispatchTargetBusy,
 		getListenMode: overrides.getListenMode,
 		persistListenMode: overrides.persistListenMode,
 		getWakePhrase: overrides.getWakePhrase,
@@ -833,7 +835,9 @@ describe('VoiceSessionService listen modes', () => {
 		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
 		expect(lastListenMode()).toMatchObject({ mode: 'wake-word', awake: false });
 
-		// A conversation in the room: heard, not taken down.
+		// A conversation in the room: heard, not taken down. Only what this
+		// sentence emits counts; the first request's own transcript is history.
+		h.events.length = 0;
 		final('next unread');
 		expect(h.types()).not.toContain('final-transcript');
 		await Promise.resolve();
@@ -841,7 +845,10 @@ describe('VoiceSessionService listen modes', () => {
 
 		final('Hey Jarvis, next unread');
 		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
-		expect(operate.mock.calls[1][0]).toEqual({ kind: 'unread', direction: 'next' });
+		expect(operate.mock.calls[1][0]).toEqual({
+			kind: 'navigate',
+			request: { action: 'unread', direction: 'next' },
+		});
 	});
 
 	it('wakes on the phrase alone and takes the next thing said', async () => {
@@ -894,7 +901,10 @@ describe('VoiceSessionService listen modes', () => {
 
 		final('Hey Jarvis, next unread');
 		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(1));
-		expect(operate.mock.calls[0][0]).toEqual({ kind: 'unread', direction: 'next' });
+		expect(operate.mock.calls[0][0]).toEqual({
+			kind: 'navigate',
+			request: { action: 'unread', direction: 'next' },
+		});
 	});
 
 	it('switches by voice in any scope, stores it, and says so', async () => {
@@ -3485,5 +3495,172 @@ describe('VoiceSessionService error cleanup and stop/start lifecycle races', () 
 		expect(startStt).not.toHaveBeenCalled();
 		expect(h.types()).not.toContain('wake');
 		expect(h.types()).not.toContain('listen-start');
+	});
+});
+
+describe('VoiceSessionService rapid commands', () => {
+	afterEach(() => vi.useRealTimers());
+
+	function landing(): Awaited<ReturnType<VoiceOperatorExecutor>> {
+		return {
+			ok: true,
+			spoken: 'Backend, Auth.',
+			landing: {
+				agentSessionId: 'agent-backend',
+				agentName: 'Backend',
+				tabId: 'tab-1',
+				tabName: 'Auth',
+				action: 'focused',
+			},
+		};
+	}
+
+	/** A recogniser that hears a room, so finals go through the 900 ms composer. */
+	function roomHarness(overrides: Parameters<typeof makeHarness>[0] = {}) {
+		const operate = vi.fn<VoiceOperatorExecutor>(async () => landing());
+		const refineTranscript = vi.fn(async (text: string) => text);
+		const h = makeHarness({
+			operate,
+			refineTranscript,
+			getUtteranceComposerConfig: () => ({ settleMs: 900 }),
+			getHoldWhileBusy: () => true,
+			...overrides,
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = true;
+		return { h, operate, refineTranscript };
+	}
+
+	it('runs an Operator command the moment it is heard, not after the settle window', async () => {
+		vi.useFakeTimers();
+		const { h, operate, refineTranscript } = roomHarness();
+		await start(h);
+
+		h.stt.callbacks?.onFinal('next unread', 0.9);
+		// A fraction of the 900 ms window: the command must not be waiting on it.
+		for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+			expect.anything()
+		);
+		// Matched exactly, so the vocabulary model is not asked to fix it.
+		expect(refineTranscript).not.toHaveBeenCalled();
+		await h.service.stopSession('user');
+	});
+
+	it('still waits out the window for an ordinary request', async () => {
+		vi.useFakeTimers();
+		const { h, refineTranscript } = roomHarness();
+		await start(h);
+
+		h.stt.callbacks?.onFinal('look at the auth module', 0.9);
+		for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+		expect(h.executor).not.toHaveBeenCalled();
+
+		await vi.advanceTimersByTimeAsync(900);
+		for (let i = 0; i < 5; i++) await vi.advanceTimersByTimeAsync(10);
+		expect(refineTranscript).toHaveBeenCalledTimes(1);
+		expect(h.executor).toHaveBeenCalledTimes(1);
+		await h.service.stopSession('user');
+	});
+
+	it('keeps the microphone open through an Operator command with the busy hold on', async () => {
+		// Closing it for the turn and reopening it after cost the first ~120 ms of
+		// the next command, which is exactly where rapid speech starts.
+		const { h, operate } = roomHarness();
+		await start(h);
+
+		h.service.submitUtterance('next unread');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+
+		expect(h.types()).not.toContain('listen-gate');
+		expect(h.service.isListenPaused()).toBe(false);
+		await h.service.stopSession('user');
+	});
+
+	it('still holds the microphone shut while a dispatched agent works', async () => {
+		const { h } = roomHarness();
+		// Text in, so the request goes without waiting out the composer.
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = false;
+		await start(h);
+
+		h.service.submitUtterance('what changed in the auth module');
+		await vi.waitFor(() => expect(h.types()).toContain('dispatch'));
+
+		expect(h.service.getState()).toBe('dispatching');
+		expect(h.service.isListenPaused()).toBe(true);
+		await h.service.stopSession('user');
+	});
+
+	it('runs an Operator command instead of folding it into a pending send', async () => {
+		// The live bug: the first request went pending on a busy agent, and every
+		// command said afterwards silently joined that prompt.
+		vi.useFakeTimers();
+		const execute = vi
+			.fn<VoiceRouteExecutor>()
+			.mockRejectedValue(new VoiceDispatchBusyError('agent-backend', 'tab-1'));
+		const { h, operate } = roomHarness({
+			executeRoute: execute,
+			isDispatchTargetBusy: () => true,
+		});
+		(h.stt as unknown as { acceptsAudio: boolean }).acceptsAudio = false;
+		h.brain.decision.prompt = 'first request';
+		await start(h);
+
+		h.service.submitUtterance('first request');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.service.getSendState().pending).toHaveLength(1);
+
+		h.service.submitUtterance('next unread');
+		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(operate).toHaveBeenCalledWith(
+			{ kind: 'navigate', request: { action: 'unread', direction: 'next' } },
+			expect.anything()
+		);
+		expect(h.service.getSendState().pending[0].text).toBe('first request');
+		await h.service.stopSession('user');
+	});
+
+	it('retries a pending send without moving the session or the microphone while the agent is busy', async () => {
+		vi.useFakeTimers();
+		let busy = true;
+		const execute = vi.fn<VoiceRouteExecutor>(async () => {
+			if (busy) throw new VoiceDispatchBusyError('agent-backend', 'tab-1');
+			return {
+				agentSessionId: 'agent-backend',
+				agentName: 'Backend',
+				tabId: 'tab-1',
+				action: 'focused',
+				promptSent: true,
+			};
+		});
+		const h = makeHarness({
+			executeRoute: execute,
+			getHoldWhileBusy: () => true,
+			isDispatchTargetBusy: () => busy,
+		});
+		await start(h);
+		h.service.submitUtterance('request');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.service.getSendState().pending).toHaveLength(1);
+		h.events.length = 0;
+		takeEdges();
+
+		// Several retry periods: no turn walked, no gate, no reopened floor.
+		await vi.advanceTimersByTimeAsync(750 * 4);
+		expect(execute).toHaveBeenCalledTimes(1);
+		expect(takeEdges()).toEqual([]);
+		expect(h.types()).not.toContain('listen-gate');
+		expect(h.types()).not.toContain('listen-start');
+
+		busy = false;
+		await vi.advanceTimersByTimeAsync(750);
+		expect(execute).toHaveBeenCalledTimes(2);
+		expect(h.service.getSendState().pending).toEqual([]);
+		expect(h.types()).toContain('dispatch');
+		await h.service.stopSession('user');
 	});
 });

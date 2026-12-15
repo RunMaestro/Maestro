@@ -124,6 +124,7 @@ import { SidebarNavSync } from './hooks/session/SidebarNavSync';
 import { usePluginFocusRequestListener } from './hooks/session/usePluginFocusRequestListener';
 import { useSidebarNavStore } from './stores/sidebarNavStore';
 import { registerGoToUnread, type UnreadJump } from './services/unreadNavigation';
+import { registerCycleAgent } from './services/interfaceNavigation';
 import { useChatFileDropZone } from './hooks/ui/useChatFileDropZone';
 import { useMainPanelProps, useSessionListProps, useRightPanelProps } from './hooks/props';
 import { useAgentListeners } from './hooks/agent/useAgentListeners';
@@ -278,6 +279,7 @@ import {
 	type SettingsStore,
 } from './stores/settingsStore';
 import { filterLiveAgents } from '../shared/agentVisibility';
+import { withBuiltInCommandLevels } from '../shared/customCommandLevels';
 import { useTabStore } from './stores/tabStore';
 import { useFileExplorerStore } from './stores/fileExplorerStore';
 import { usePeerMirrorBridge } from './hooks/federation/usePeerMirrorBridge';
@@ -288,13 +290,15 @@ function toBuiltInCommands(
 	prefix: string,
 	commands: ReadonlyArray<{ id: string; command: string; description: string; prompt: string }>
 ): CustomAICommand[] {
-	return commands.map((cmd) => ({
-		id: `${prefix}-${cmd.id}`,
-		command: cmd.command,
-		description: cmd.description,
-		prompt: cmd.prompt,
-		isBuiltIn: true,
-	}));
+	return commands.map((cmd) =>
+		withBuiltInCommandLevels({
+			id: `${prefix}-${cmd.id}`,
+			command: cmd.command,
+			description: cmd.description,
+			prompt: cmd.prompt,
+			isBuiltIn: true,
+		})
+	);
 }
 
 const EMPTY_STRING_ARRAY: string[] = [];
@@ -2472,6 +2476,12 @@ function MaestroConsoleInner() {
 		registerGoToUnread(goToUnreadTab);
 		return () => registerGoToUnread(null);
 	}, [goToUnreadTab]);
+
+	// `maestro-cli nav agent` and the voice Operator's "next agent" cycle the same way as Cmd+].
+	useEffect(() => {
+		registerCycleAgent(cycleSession);
+		return () => registerCycleAgent(null);
+	}, [cycleSession]);
 
 	const goToNextUnreadTab = useCallback(() => goToUnreadTab('next'), [goToUnreadTab]);
 	const goToPreviousUnreadTab = useCallback(() => goToUnreadTab('previous'), [goToUnreadTab]);

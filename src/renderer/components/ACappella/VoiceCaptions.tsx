@@ -1,9 +1,10 @@
 /**
  * Live voice captions: the words being said, large and floating over the app.
  *
- * With the HUD docked, this is how a voice session reads on screen. While the
- * user speaks it shows what the recogniser hears; while A Cappella answers it
- * shows the sentence being spoken. It never takes a click (pointer events off)
+ * With the HUD docked, this is how a voice session reads on screen. While
+ * A Cappella answers it shows the sentence being spoken; what the user says is
+ * captioned too only with `captionsShowYou` on (off by default, the level halo
+ * around the microphone says "heard" without the words). It never takes a click (pointer events off)
  * and screen readers skip it, because the HUD's feed already carries the same
  * words in order.
  *
@@ -35,6 +36,7 @@ export const VoiceCaptions = memo(function VoiceCaptions({ theme }: VoiceCaption
 	const enabled = useSettingsStore(selectACappellaEnabled);
 	const ownsSession = useOwnsVoiceSession();
 	const captionsEnabled = useVoiceUiStore((s) => s.captionsEnabled);
+	const showYou = useVoiceUiStore((s) => s.captionsShowYou);
 	const position = useVoiceUiStore((s) => s.captionsPosition);
 	const size = useVoiceUiStore((s) => s.captionsSize);
 	const font = useVoiceUiStore((s) => s.captionsFont);
@@ -44,7 +46,7 @@ export const VoiceCaptions = memo(function VoiceCaptions({ theme }: VoiceCaption
 	const partialTranscript = useVoiceSessionStore((s) => s.partialTranscript);
 	const utterance = useVoiceSessionStore((s) => s.utterance);
 	const speech = useVoiceSessionStore((s) => s.speech);
-	const live = selectVoiceCaption({ state, partialTranscript, utterance, speech });
+	const live = selectVoiceCaption({ state, partialTranscript, utterance, speech }, { showYou });
 	const liveSpeaker = live?.speaker ?? null;
 	const liveText = live?.text ?? null;
 

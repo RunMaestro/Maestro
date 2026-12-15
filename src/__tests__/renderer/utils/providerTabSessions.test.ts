@@ -28,6 +28,7 @@ import {
 	recordAutoServedModel,
 	autoTurnLaunch,
 	queuedTurnPills,
+	withCommandTurnLevels,
 } from '../../../renderer/utils/providerTabSessions';
 import { promptCacheLifetimeMs, type AutoRouteStamp } from '../../../shared/autoTurn';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -133,6 +134,47 @@ describe('captureQueuedTurnSettings', () => {
 			runOn: { type: 'provider' },
 			routing: { harnessDefaults: useSettingsStore.getState().harnessTierDefaults },
 		});
+	});
+});
+
+describe('withCommandTurnLevels: a slash command that sets its own tier and effort', () => {
+	it('returns the capture untouched when the command asks for no level', () => {
+		const captured = captureQueuedTurnSettings(
+			makeTab({ customModel: 'opus' }),
+			makeSession('claude-code')
+		);
+		const result = withCommandTurnLevels(captured, 'claude-code', {
+			tier: 'default',
+			effort: 'default',
+		});
+		expect(result).toEqual({ settings: captured, notes: [], warnings: [] });
+	});
+
+	it('takes an Auto send off Auto and freezes what the tier resolved to', () => {
+		const captured = captureQueuedTurnSettings(
+			makeTab({ customModel: 'auto', customEffort: 'low' }),
+			makeSession('claude-code', {
+				tierTargets: { low: { type: 'provider-model', model: 'my-cheap-model' } },
+			})
+		);
+		const result = withCommandTurnLevels(captured, 'claude-code', { tier: 'low' });
+		if ('refusal' in result) throw new Error(result.refusal);
+		expect(result.settings.model).toBe('my-cheap-model');
+		// Effort the command left to the agent stays what the send captured.
+		expect(result.settings.effort).toBe('low');
+		expect(result.settings.provider).toBe('claude-code');
+		expect(result.settings.route).toBeUndefined();
+	});
+
+	it('refuses, queuing nothing, when the tier names a target that cannot be used', () => {
+		const captured = captureQueuedTurnSettings(
+			makeTab(),
+			makeSession('claude-code', {
+				tierTargets: { high: { type: 'bogus' } as never },
+			})
+		);
+		const result = withCommandTurnLevels(captured, 'claude-code', { tier: 'high' });
+		expect('refusal' in result).toBe(true);
 	});
 });
 

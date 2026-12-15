@@ -591,9 +591,19 @@ export function VoiceOutputPanel({ theme, enabled, selectionVersion }: VoiceOutp
 						title="Live captions"
 						ariaLabel="Live captions"
 						disabled={!enabled}
-						description="Float what you say, and what A Cappella says back, over the app in large type. Clicks pass straight through them."
+						description="Float what A Cappella says back over the app in large type. Clicks pass straight through them."
 						checked={ui.captionsEnabled}
 						onChange={(value) => void ui.setCaptionPrefs({ captionsEnabled: value })}
+						clickableRow
+					/>
+					<ToggleSettingRow
+						theme={theme}
+						title="Show what I say"
+						ariaLabel="Show what I say"
+						disabled={!enabled || !ui.captionsEnabled}
+						description="Caption your own words as they are heard, too. Off: the moving ring around the microphone is the only sign you are being heard."
+						checked={ui.captionsShowYou}
+						onChange={(value) => void ui.setCaptionPrefs({ captionsShowYou: value })}
 						clickableRow
 					/>
 					<div>

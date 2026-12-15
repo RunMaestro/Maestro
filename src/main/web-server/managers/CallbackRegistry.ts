@@ -37,6 +37,7 @@ import type {
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
 	ThroughputGaugeCommandCallback,
+	NavigateCommandCallback,
 	ReorderTabCallback,
 	ToggleBookmarkCallback,
 	OpenFileTabCallback,
@@ -203,6 +204,7 @@ export interface WebServerCallbacks {
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
 	throughputGaugeCommand: ThroughputGaugeCommandCallback | null;
+	navigateCommand: NavigateCommandCallback | null;
 	reorderTab: ReorderTabCallback | null;
 	toggleBookmark: ToggleBookmarkCallback | null;
 	openFileTab: OpenFileTabCallback | null;
@@ -439,6 +441,7 @@ const ASYNC_CALLBACK_FALLBACKS: {
 	diffReviewCommand: () => notConfigured('Diff review is not configured'),
 	windowCommand: () => notConfigured('Window commands are not configured'),
 	throughputGaugeCommand: () => notConfigured('Throughput Gauge commands are not configured'),
+	navigateCommand: () => notConfigured('Navigation is not configured'),
 	reorderTab: () => false,
 	toggleBookmark: () => false,
 	openFileTab: () => false,

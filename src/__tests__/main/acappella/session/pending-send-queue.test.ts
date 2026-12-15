@@ -133,6 +133,34 @@ describe('PendingSendQueue', () => {
 		expect(queue.getSendState().pending).toHaveLength(1);
 	});
 
+	it('waits out a destination the probe reports busy without starting a retry turn', async () => {
+		// A turn begun only to be refused walked the session out of `listening` and
+		// back every retry, closing and reopening the microphone each time.
+		let busy = true;
+		const beginRetryTurn = vi.fn(() => 1);
+		const isTargetBusy = vi.fn(() => busy);
+		const { queue, executeRoute, finishDispatch } = createHarness({
+			beginRetryTurn,
+			isCurrentTurn: () => true,
+			isTargetBusy,
+		});
+
+		queue.enqueue(makeItem());
+		queue.setForceSend(true);
+		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(750 * 3);
+		expect(isTargetBusy).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'tab-1' }), true);
+		expect(beginRetryTurn).not.toHaveBeenCalled();
+		expect(executeRoute).not.toHaveBeenCalled();
+
+		busy = false;
+		await vi.advanceTimersByTimeAsync(750);
+		expect(beginRetryTurn).toHaveBeenCalledTimes(1);
+		expect(executeRoute).toHaveBeenCalledTimes(1);
+		expect(finishDispatch).toHaveBeenCalledTimes(1);
+		expect(queue.getSendState().pending).toEqual([]);
+	});
+
 	it('forwards non-busy errors to onRetryError and cancels pending timer on clear', async () => {
 		const { queue, executeRoute, onRetryError } = createHarness();
 		queue.enqueue(makeItem());

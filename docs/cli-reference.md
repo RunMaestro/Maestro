@@ -832,6 +832,71 @@ Steer a queued message into the turn already running on its tab, like the Steer 
 maestro-cli queue steer <item-id> --agent <agent-id>
 ```
 
+## `maestro-cli nav`
+
+Move around the interface like the keyboard: unread, agents, tabs, and the unread filters
+
+## `maestro-cli nav where`
+
+Read the agent and tab in front, and which unread filters are on
+
+| Option   | Description                               | Default |
+| -------- | ----------------------------------------- | ------- |
+| `--json` | Output as JSON (moved, location, filters) | -       |
+
+```bash
+maestro-cli nav where --json
+```
+
+## `maestro-cli nav unread [direction]`
+
+Go to the next (or previous) unread tab, like Next Unread Tab
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav unread
+maestro-cli nav unread previous
+```
+
+## `maestro-cli nav agent [direction]`
+
+Go to the next (or previous) agent, like Cmd+]
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav agent next
+```
+
+## `maestro-cli nav tab [direction]`
+
+Go to the next (or previous) tab, like Cmd+Shift+]
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav tab previous
+```
+
+## `maestro-cli nav unread-filter <scope> <mode>`
+
+Show only unread agents, tabs, or both: scope agents | tabs | both, mode on | off | toggle
+
+| Option   | Description                            | Default |
+| -------- | -------------------------------------- | ------- |
+| `--json` | Output where the window landed as JSON | -       |
+
+```bash
+maestro-cli nav unread-filter both on
+```
+
 ## `maestro-cli window`
 
 List Maestro windows, and move agents or whole groups between them

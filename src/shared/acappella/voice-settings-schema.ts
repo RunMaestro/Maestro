@@ -338,6 +338,12 @@ export const VOICE_SETTING_FIELDS: Readonly<Record<string, VoiceSettingField>> =
 		default: DEFAULT_VOICE_UI_PREFS.captionsEnabled,
 		description: 'Whether live captions float over the workspace during a voice session.',
 	},
+	'ui.captionsShowYou': {
+		kind: 'boolean',
+		default: DEFAULT_VOICE_UI_PREFS.captionsShowYou,
+		description:
+			'Whether the captions also show what you say. Off: only replies caption, and the level halo shows you are heard.',
+	},
 	'ui.captionsPosition': {
 		kind: 'enum',
 		default: DEFAULT_VOICE_UI_PREFS.captionsPosition,

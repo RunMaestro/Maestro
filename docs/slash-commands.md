@@ -62,6 +62,12 @@ Once you have more than a handful, the **Filter commands...** box at the top of 
 
 Commands support **template variables** that are automatically substituted at runtime. These same variables also work in [core system prompts](/prompt-customization).
 
+### Model Tier and Effort
+
+Each command can set the **Model tier** and the **Effort** it runs at: **Low**, **Medium**, or **High**, or **Agent** to keep the agent's own setting. A level names no model. It maps through the same tier settings Auto Run and Cue use: the agent's own tier targets first, then the provider defaults in **Settings → Models**, then Maestro's built-in table. So `/commit` at tier Low runs on Claude's small model in a Claude agent and on Codex's small model in a Codex agent. A command with a level runs at that level even when the agent is set to the Auto model. If a provider has no mapping for a level, the command runs on the agent's own setting.
+
+Built-in commands come with a level: `/commit` and the help commands run Low, the Spec Kit, OpenSpec, and BMAD commands that write specs, designs, reviews, and research run High, and the rest of those packs run Medium. Edit `/commit` to change its level. A command with a level shows it as a **Tier · Effort** badge in the list.
+
 ### Conductor Variables
 
 | Variable                | Description                                                                                                                |

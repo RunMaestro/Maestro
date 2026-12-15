@@ -58,6 +58,13 @@ describe('readVoiceUiPrefs', () => {
 		expect(DEFAULT_VOICE_UI_PREFS.defaultMode).toBe('conductor');
 	});
 
+	it("keeps the user's own words out of the captions unless asked", () => {
+		expect(DEFAULT_VOICE_UI_PREFS.captionsShowYou).toBe(false);
+		expect(readVoiceUiPrefs({}).captionsShowYou).toBe(false);
+		expect(readVoiceUiPrefs({ captionsShowYou: 'yes' }).captionsShowYou).toBe(false);
+		expect(readVoiceUiPrefs({ captionsShowYou: true }).captionsShowYou).toBe(true);
+	});
+
 	it('reads caption options, falling back per field on anything unrecognised', () => {
 		expect(
 			readVoiceUiPrefs({

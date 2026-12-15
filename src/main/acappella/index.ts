@@ -31,6 +31,8 @@ export {
 } from './audio/audio-bridge';
 export {
 	buildAgentRoster,
+	createDispatchTargetBusyProbe,
+	createAgentWorkingProbe,
 	createRendererVoiceBridge,
 	createVoiceNavigator,
 	createVoiceRouteExecutor,
@@ -40,7 +42,6 @@ export {
 export {
 	createRendererOperatorBridge,
 	createVoiceOperatorExecutor,
-	type UnreadJumpResult,
 	type VoiceOperatorBridge,
 	type VoiceOperatorExecutorOptions,
 } from './dispatch/operator-executor';

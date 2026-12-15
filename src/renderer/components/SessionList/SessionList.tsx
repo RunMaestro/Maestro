@@ -3068,8 +3068,9 @@ function SessionListInner(props: SessionListProps) {
 			)}
 
 			<div data-sidebar-bottom className="contents">
-				{/* A Cappella lives here, above the collapse button, in both the
-				    expanded Left Bar and the collapsed rail: the one voice control. */}
+				{/* A Cappella's status row (expanded, live sessions only) and the rail's
+				    voice toggle. Its on/off switch in the expanded Left Bar is the
+				    footer microphone in `SidebarActions`. */}
 				<VoiceDock theme={theme} collapsed={!leftSidebarOpen} shortcuts={shortcuts} />
 				{studio && ompWorkbenchEnabled && !isSecondaryWindow && leftSidebarOpen && (
 					<Suspense fallback={null}>

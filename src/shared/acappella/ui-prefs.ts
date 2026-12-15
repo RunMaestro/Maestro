@@ -86,6 +86,13 @@ export interface VoiceUiPrefs {
 	defaultMode: SwitchableVoiceMode;
 	/** Whether live captions float over the workspace during a session. */
 	captionsEnabled: boolean;
+	/**
+	 * Whether the captions also show what the USER is saying. Off by default:
+	 * the level halo around the microphone is the proof that you are being
+	 * heard, and a running echo of your own words across the screen is noise
+	 * for someone firing off commands. A Cappella's own replies still caption.
+	 */
+	captionsShowYou: boolean;
 	captionsPosition: VoiceCaptionPosition;
 	captionsSize: VoiceCaptionSize;
 	captionsFont: VoiceCaptionFont;
@@ -106,6 +113,7 @@ export const DEFAULT_VOICE_UI_PREFS: VoiceUiPrefs = {
 	// sends work where it belongs. Agent and Tab mode are opt-in narrowings.
 	defaultMode: 'conductor',
 	captionsEnabled: true,
+	captionsShowYou: false,
 	captionsPosition: 'center',
 	captionsSize: 'large',
 	captionsFont: 'interface',
@@ -132,6 +140,7 @@ export function readVoiceUiPrefs(stored: Record<string, unknown> | undefined): V
 		holdWhileBusy: raw.holdWhileBusy !== false,
 		defaultMode: oneOf(SWITCHABLE_VOICE_MODES, raw.defaultMode, DEFAULT_VOICE_UI_PREFS.defaultMode),
 		captionsEnabled: raw.captionsEnabled !== false,
+		captionsShowYou: raw.captionsShowYou === true,
 		captionsPosition: oneOf(
 			VOICE_CAPTION_POSITIONS,
 			raw.captionsPosition,

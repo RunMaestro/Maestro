@@ -23,6 +23,13 @@ export interface PendingSendQueueDeps {
 	canSetForceSend: (enabled: boolean) => boolean;
 	isSessionOpen: () => boolean;
 	isReadyToRetry: () => boolean;
+	/**
+	 * Whether the destination would still refuse the send, asked BEFORE a retry
+	 * turn begins. Optional: without it every retry walks a turn and lets the
+	 * executor say no, which moves the session state (and, with the busy hold
+	 * on, the microphone) on every attempt.
+	 */
+	isTargetBusy?: (item: PendingSendItem, force: boolean) => boolean;
 	hasExecutor: () => boolean;
 	getRoster: () => RosterAgent[] | Promise<RosterAgent[]>;
 	executeRoute: VoiceRouteExecutor;
@@ -109,6 +116,13 @@ export class PendingSendQueue {
 		const pending = this.pendingSends[0];
 		if (!pending || !this.deps.hasExecutor()) return;
 		if (!this.deps.isReadyToRetry()) {
+			this.schedule();
+			return;
+		}
+		// Still working: wait for the next retry without starting a turn. A turn
+		// started only to be refused would walk the session out of `listening` and
+		// back every 750 ms, which closed and reopened the microphone each time.
+		if (this.deps.isTargetBusy?.(pending, this.getSendState().forceSend)) {
 			this.schedule();
 			return;
 		}

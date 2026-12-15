@@ -635,6 +635,17 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 	const [subtreeExpansion, setSubtreeExpansion] = useState<Partial<Record<SettingsTabId, boolean>>>(
 		{}
 	);
+	// Navigating to a view inside a subtree (a sidebar row, or a card on the
+	// Models Overview that opens a panel) drops a manual collapse of that tab, so
+	// the selected row is visible. Adjusted during render, not in an effect, so
+	// the sidebar never paints a frame with the selection hidden.
+	const [expansionViewKey, setExpansionViewKey] = useState(activeViewKey);
+	if (expansionViewKey !== activeViewKey) {
+		setExpansionViewKey(activeViewKey);
+		if (subtreeExpansion[activeTab] === false) {
+			setSubtreeExpansion((previous) => ({ ...previous, [activeTab]: undefined }));
+		}
+	}
 
 	// The sidebar rows, for either orientation: every tab, and its subtree when
 	// its tab is selected, unless toggled manually. The phone strip shows a

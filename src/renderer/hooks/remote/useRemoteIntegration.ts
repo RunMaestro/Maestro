@@ -6,7 +6,7 @@ import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
 import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
 import { dispatchToastClickAction } from '../../services/toastClickActions';
 import { jumpToAgent } from '../../services/agentNavigation';
-import { goToUnread } from '../../services/unreadNavigation';
+import { runNavigateCommand } from '../../services/interfaceNavigation';
 import { startNotificationHistorySync } from '../../stores/notificationStore';
 import { performNotificationInboxAction } from '../../services/notificationInbox';
 import { useEffect, useRef } from 'react';
@@ -2376,10 +2376,19 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			// The main process has already validated the surface, tab, group and agent
 			// scope, so this is a straight hand-off to the shared opener.
 			proc?.onRemoteOpenModal?.((params) => openUiSurface(params)),
-			// The voice Operator's "next unread": the shortcut's own walk, answered
-			// with where it landed so the Operator can say it out loud.
-			proc?.onRemoteGoToUnread?.((direction, responseChannel) =>
-				proc.sendRemoteGoToUnreadResponse(responseChannel, goToUnread(direction))
+			// `maestro-cli nav` and the voice Operator: the keyboard's own walks and
+			// filters, answered with where the window landed so a voice can say it.
+			bindRemoteRpc(
+				proc?.onRemoteNavigateCommand,
+				proc?.sendRemoteNavigateCommandResponse,
+				(request) => runNavigateCommand(request),
+				(error, request) => {
+					logger.error('[useRemoteIntegration] Navigate command failed', undefined, error);
+					captureException(error, {
+						extra: { context: 'remoteNavigateCommand', action: request.action },
+					});
+					return { success: false, error: errorMessage(error) };
+				}
 			),
 			proc?.onRemoteRefreshFileTree?.((sessionId: string) => requestFileTreeRefresh(sessionId)),
 			proc?.onRemoteNotifyCenterFlash?.((params) =>

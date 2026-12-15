@@ -20,6 +20,7 @@ import { readMaestroRunReadyPath } from '../../maestro-run/state-file';
 import { systemPromptSectionsFor } from '../../maestroSystemPrompt';
 import { PROMPT_IDS } from '../../promptDefinitions';
 import { asRecord } from '../../typeGuards';
+import { effectiveCommandLevels } from '../../customCommandLevels';
 import { logger } from '../host';
 import { getShellPath } from '../launch/getShellPath';
 import type { BinaryDetectionResult } from '../launch/path-prober';
@@ -322,6 +323,11 @@ export async function loadTurnContext(
 								...(typeof record.description === 'string'
 									? { description: record.description }
 									: {}),
+								// A built-in's level is Maestro's unless the saved entry set its own.
+								...effectiveCommandLevels(
+									typeof record.id === 'string' ? record.id : undefined,
+									record
+								),
 							},
 						]
 					: [];

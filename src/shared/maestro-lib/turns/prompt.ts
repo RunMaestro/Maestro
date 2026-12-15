@@ -12,6 +12,7 @@
 import { assembleMaestroSystemPrompt } from '../../maestroSystemPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../newSessionMessage';
 import type { TemplateSessionInfo } from '../../templateVariables';
+import type { CommandLevels } from '../../customCommandLevels';
 
 /** The rule between two layers of a prompt. */
 export const PROMPT_LAYER_SEPARATOR = '\n\n---\n\n';
@@ -145,8 +146,11 @@ export function expandCommandArguments(prompt: string, args?: string): string {
 	return prompt.replace(/\$ARGUMENTS/g, '');
 }
 
-/** A Maestro command: a name and the prompt it expands to. */
-export interface TurnCommand {
+/**
+ * A Maestro command: a name, the prompt it expands to, and the tier and effort
+ * it runs at (`shared/customCommandLevels.ts`).
+ */
+export interface TurnCommand extends CommandLevels {
 	command: string;
 	description?: string;
 	prompt: string;
@@ -181,6 +185,8 @@ export function resolveSlashCommand(
 			command: custom.command,
 			description: custom.description,
 			prompt: custom.prompt,
+			...(custom.tier ? { tier: custom.tier } : {}),
+			...(custom.effort ? { effort: custom.effort } : {}),
 			args,
 		};
 	}

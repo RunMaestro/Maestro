@@ -9,6 +9,7 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Variable,
+	Gauge,
 } from 'lucide-react';
 import type { Theme, CustomAICommand } from '../types';
 import { TEMPLATE_VARIABLES_GENERAL } from '../utils/templateVariables';
@@ -17,6 +18,8 @@ import { useSaveShortcut } from '../hooks/keyboard/useSaveShortcut';
 import { FilterInput } from './ui/FilterInput';
 import { TemplatePromptTextarea } from './shared/TemplatePromptTextarea';
 import { CommandAccordionCard } from './shared/CommandAccordionCard';
+import { CommandLevelFields, commandLevelLabel } from './shared/CommandLevelFields';
+import { hasCommandLevels, type CommandLevels } from '../../shared/customCommandLevels';
 import {
 	fuzzyMatchWithIndices,
 	fuzzyMatchWithScore,
@@ -30,12 +33,28 @@ interface AICommandsPanelProps {
 	setCustomAICommands: (commands: CustomAICommand[]) => void;
 }
 
-interface EditingCommand {
+interface EditingCommand extends CommandLevels {
 	id: string;
 	command: string;
 	description: string;
 	prompt: string;
 }
+
+/** A new command starts on the agent's own model and effort. */
+const EMPTY_NEW_COMMAND: EditingCommand = {
+	id: '',
+	command: '/',
+	description: '',
+	prompt: '',
+	tier: 'default',
+	effort: 'default',
+};
+
+/** The levels an edit writes: every axis explicit, so a built-in's own level never fills a cleared one. */
+const explicitLevels = (levels: CommandLevels): Required<CommandLevels> => ({
+	tier: levels.tier ?? 'default',
+	effort: levels.effort ?? 'default',
+});
 
 /** Any title hit outranks a body-only hit. */
 const PROMPT_BODY_MATCH_SCORE = 1;
@@ -85,12 +104,7 @@ export function AICommandsPanel({
 	const [isCreating, setIsCreating] = useState(false);
 	const [variablesExpanded, setVariablesExpanded] = useState(false);
 	const [expandedCommands, setExpandedCommands] = useState<Set<string>>(new Set());
-	const [newCommand, setNewCommand] = useState<EditingCommand>({
-		id: '',
-		command: '/',
-		description: '',
-		prompt: '',
-	});
+	const [newCommand, setNewCommand] = useState<EditingCommand>(EMPTY_NEW_COMMAND);
 
 	/**
 	 * What the user typed, for the empty-state message. The matcher uses
@@ -137,6 +151,7 @@ export function AICommandsPanel({
 						command,
 						description: editingCommand.description,
 						prompt: editingCommand.prompt,
+						...explicitLevels(editingCommand),
 					}
 				: cmd
 		);
@@ -168,11 +183,12 @@ export function AICommandsPanel({
 			command,
 			description: newCommand.description,
 			prompt: newCommand.prompt,
+			...explicitLevels(newCommand),
 			isBuiltIn: false,
 		};
 
 		setCustomAICommands([...customAICommands, newCmd]);
-		setNewCommand({ id: '', command: '/', description: '', prompt: '' });
+		setNewCommand(EMPTY_NEW_COMMAND);
 		setIsCreating(false);
 	};
 
@@ -187,7 +203,7 @@ export function AICommandsPanel({
 	};
 
 	const handleCancelCreate = () => {
-		setNewCommand({ id: '', command: '/', description: '', prompt: '' });
+		setNewCommand(EMPTY_NEW_COMMAND);
 		setIsCreating(false);
 	};
 
@@ -325,6 +341,12 @@ export function AICommandsPanel({
 							/>
 						</div>
 					</div>
+					<CommandLevelFields
+						theme={theme}
+						value={newCommand}
+						onChange={(levels) => setNewCommand({ ...newCommand, ...levels })}
+						testIdPrefix="ai-command-new"
+					/>
 					<div>
 						<label className="block text-xs font-medium opacity-70 mb-1">Prompt</label>
 						<TemplatePromptTextarea
@@ -391,17 +413,35 @@ export function AICommandsPanel({
 							}
 							prompt={cmd.prompt}
 							badges={
-								cmd.isBuiltIn ? (
-									<span
-										className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium"
-										style={{
-											backgroundColor: theme.colors.bgActivity,
-											color: theme.colors.textDim,
-										}}
-									>
-										<Lock className="w-2.5 h-2.5" />
-										Built-in
-									</span>
+								cmd.isBuiltIn || hasCommandLevels(cmd) ? (
+									<>
+										{hasCommandLevels(cmd) && (
+											<span
+												className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium"
+												style={{
+													backgroundColor: theme.colors.bgActivity,
+													color: theme.colors.textDim,
+												}}
+												title="Model tier and effort this command runs at"
+												data-testid={`ai-command-levels-${cmd.id}`}
+											>
+												<Gauge className="w-2.5 h-2.5" />
+												Tier {commandLevelLabel(cmd.tier)} · Effort {commandLevelLabel(cmd.effort)}
+											</span>
+										)}
+										{cmd.isBuiltIn && (
+											<span
+												className="flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-medium"
+												style={{
+													backgroundColor: theme.colors.bgActivity,
+													color: theme.colors.textDim,
+												}}
+											>
+												<Lock className="w-2.5 h-2.5" />
+												Built-in
+											</span>
+										)}
+									</>
 								) : undefined
 							}
 							isExpanded={expandedCommands.has(cmd.id)}
@@ -413,33 +453,41 @@ export function AICommandsPanel({
 							}
 							editFields={
 								isEditing ? (
-									<div className="grid grid-cols-2 gap-3">
-										<div>
-											<label className="block text-xs font-medium opacity-70 mb-1">Command</label>
-											<input
-												type="text"
-												value={editingCommand.command}
-												onChange={(e) =>
-													setEditingCommand({ ...editingCommand, command: e.target.value })
-												}
-												className="w-full p-2 rounded border bg-transparent outline-none text-sm font-mono"
-												style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-											/>
+									<div className="space-y-3">
+										<div className="grid grid-cols-2 gap-3">
+											<div>
+												<label className="block text-xs font-medium opacity-70 mb-1">Command</label>
+												<input
+													type="text"
+													value={editingCommand.command}
+													onChange={(e) =>
+														setEditingCommand({ ...editingCommand, command: e.target.value })
+													}
+													className="w-full p-2 rounded border bg-transparent outline-none text-sm font-mono"
+													style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+												/>
+											</div>
+											<div>
+												<label className="block text-xs font-medium opacity-70 mb-1">
+													Description
+												</label>
+												<input
+													type="text"
+													value={editingCommand.description}
+													onChange={(e) =>
+														setEditingCommand({ ...editingCommand, description: e.target.value })
+													}
+													className="w-full p-2 rounded border bg-transparent outline-none text-sm"
+													style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+												/>
+											</div>
 										</div>
-										<div>
-											<label className="block text-xs font-medium opacity-70 mb-1">
-												Description
-											</label>
-											<input
-												type="text"
-												value={editingCommand.description}
-												onChange={(e) =>
-													setEditingCommand({ ...editingCommand, description: e.target.value })
-												}
-												className="w-full p-2 rounded border bg-transparent outline-none text-sm"
-												style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-											/>
-										</div>
+										<CommandLevelFields
+											theme={theme}
+											value={editingCommand}
+											onChange={(levels) => setEditingCommand({ ...editingCommand, ...levels })}
+											testIdPrefix={`ai-command-edit-${cmd.id}`}
+										/>
 									</div>
 								) : undefined
 							}
@@ -450,6 +498,7 @@ export function AICommandsPanel({
 									command: cmd.command,
 									description: cmd.description,
 									prompt: cmd.prompt,
+									...explicitLevels(cmd),
 								})
 							}
 							onSaveEdit={handleSaveEdit}

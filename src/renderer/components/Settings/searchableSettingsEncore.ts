@@ -862,9 +862,11 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		tabLabel: 'Plugins',
 		label: 'Voice captions',
 		description:
-			'Large live captions of what you say and what A Cappella says back, floating over the app, with their font, size, backdrop opacity and position',
+			'Large live captions of what A Cappella says back (and, if you choose, what you say), floating over the app, with their font, size, backdrop opacity and position',
 		keywords: [
 			'captions',
+			'show what i say',
+			'my words',
 			'subtitles',
 			'live captions',
 			'caption font',

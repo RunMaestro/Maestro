@@ -82,7 +82,9 @@ export interface ComposedUtterance {
 	fragments: number;
 	/**
 	 * What ended this thought: a send phrase as configured, `'release'` for a
-	 * push-to-talk key coming up, or absent when the settle timer fired.
+	 * push-to-talk key coming up, `'command'` for a thought that was a whole
+	 * command on its own ({@link UtteranceComposerOptions.completesThought}), or
+	 * absent when the settle timer fired.
 	 *
 	 * Worth distinguishing: a client can say "sending" the instant you ask for it,
 	 * rather than after a pause that looks like nothing happening.
@@ -114,6 +116,20 @@ export interface UtteranceComposerOptions extends Partial<UtteranceComposerConfi
 	 * down, because the release is what sends it.
 	 */
 	onComposing?: (text: string, hold: ComposerHold | null) => void;
+	/**
+	 * Whether what is collected so far is a complete thought by itself.
+	 *
+	 * The settle window guesses at the end of a sentence. A short command that is
+	 * nothing but itself ("next unread", "open settings") needs no guess: nothing
+	 * the user adds can turn it into a different command, and waiting out the
+	 * window is dead air on exactly the requests a person fires off fastest. Asked
+	 * of the WHOLE buffer, so a command phrase that arrives as the second half of a
+	 * longer thought still waits for the rest of it.
+	 *
+	 * Not asked while a push-to-talk control is down: there the release is the end
+	 * of the thought, by the user's own gesture.
+	 */
+	completesThought?: (pending: string) => boolean;
 }
 
 /**
@@ -151,6 +167,7 @@ export class UtteranceComposer {
 	private readonly getConfig?: () => Partial<UtteranceComposerConfig>;
 	private readonly onSettled: (utterance: ComposedUtterance) => void;
 	private readonly onComposing?: (text: string, hold: ComposerHold | null) => void;
+	private readonly completesThought?: (pending: string) => boolean;
 
 	private buffer: Buffered | null = null;
 	/** Set by {@link armImmediateSettle}: the next fragment ends the thought. */
@@ -171,6 +188,7 @@ export class UtteranceComposer {
 		this.config = this.readConfig();
 		this.onSettled = options.onSettled;
 		this.onComposing = options.onComposing;
+		this.completesThought = options.completesThought;
 	}
 
 	/** True while a thought is being assembled. */
@@ -224,6 +242,12 @@ export class UtteranceComposer {
 		// while the user is still holding the button to finish it.
 		if (this.heldOpen) {
 			this.onComposing?.(this.pending, null);
+			return;
+		}
+
+		// A whole command on its own: there is no rest of the sentence to wait for.
+		if (this.completesThought?.(this.pending)) {
+			this.settle('command');
 			return;
 		}
 

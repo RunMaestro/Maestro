@@ -35,6 +35,7 @@ import { requestFromRenderer } from '../../../main/web-server/callbacks/remoteRe
 import { requestRemoteCommandReceipt } from '../../../main/web-server/callbacks/remoteCommandReceipt';
 import {
 	buildAgentRoster,
+	createDispatchTargetBusyProbe,
 	createRendererVoiceBridge,
 	createVoiceRouteExecutor,
 	type CommandReceipt,
@@ -333,6 +334,27 @@ describe('executeRouteDecision - busy and force', () => {
 			execute(makeDecision(), { roster: [], scope: CONDUCTOR_SCOPE, force: true })
 		).rejects.toBeInstanceOf(VoiceDispatchBusyError);
 		expect(bridge.executeCommand).not.toHaveBeenCalled();
+	});
+
+	it('answers the same busy rule as a probe, without touching the renderer', () => {
+		// A pending send asks this before each retry, so it must agree with the
+		// executor: a probe that said "free" where the executor says "busy" would
+		// bring back a turn walked (and a microphone cycled) on every retry.
+		const probe = createDispatchTargetBusyProbe({
+			getSessions: makeSessions,
+			getProcessManager: () => ({
+				get: (id) => (id === 'agent-backend-ai-tab-migrations' ? {} : undefined),
+			}),
+		});
+		// Another tab of the agent is working: busy, unless Force Send skips it.
+		expect(probe({ agentSessionId: 'agent-backend', tabId: 'tab-auth' })).toBe(true);
+		expect(probe({ agentSessionId: 'agent-backend', tabId: 'tab-auth', force: true })).toBe(false);
+		// The target tab itself is working: busy even with Force Send.
+		expect(probe({ agentSessionId: 'agent-backend', tabId: 'tab-migrations', force: true })).toBe(
+			true
+		);
+		// Nothing to ask about: the executor's own receipt decides.
+		expect(probe({ agentSessionId: 'agent-missing', tabId: 'tab-auth' })).toBe(false);
 	});
 
 	it('retains a process collision as pending when it races the main-side probe', async () => {

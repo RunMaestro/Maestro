@@ -37,16 +37,22 @@ const HANDLING_STATES = new Set<CaptionSource['state']>(['transcribing', 'routin
  * The caption for this moment, or null when nothing is being said.
  *
  * A Cappella speaking wins: the point of the captions is to read along with the
- * voice. Then the user's own words as they are recognised, then the finished
- * request while it is being routed, so the user sees what was heard before
- * anything answers.
+ * voice. Then, only when `showYou` is on (`captionsShowYou`, off by default),
+ * the user's own words as they are recognised, then the finished request while
+ * it is being routed, so the user sees what was heard before anything answers.
+ * With it off the level halo around the microphone is the only echo of the
+ * user's speech.
  */
-export function selectVoiceCaption(source: CaptionSource): VoiceCaption | null {
+export function selectVoiceCaption(
+	source: CaptionSource,
+	{ showYou }: { showYou: boolean }
+): VoiceCaption | null {
 	const sentences = source.speech?.sentences ?? [];
 	if (source.state === 'speaking' && sentences.length > 0) {
 		const text = sentences[sentences.length - 1].trim();
 		if (text) return { speaker: 'assistant', text };
 	}
+	if (!showYou) return null;
 	const partial = source.partialTranscript.trim();
 	if (partial) return { speaker: 'you', text: partial };
 	const utterance = source.utterance?.trim();
