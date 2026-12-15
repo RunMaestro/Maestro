@@ -4804,6 +4804,10 @@ interface MaestroAPI {
 			reason?: string;
 			warnings: string[];
 		}>;
+		setPipelinesEnabled: (
+			pipelineNames: string[],
+			enabled: boolean
+		) => Promise<{ subscriptionsUpdated: number; rootsWritten: string[]; warnings: string[] }>;
 		validateYaml: (content: string) => Promise<{ valid: boolean; errors: string[] }>;
 		savePipelineLayout: (layout: Record<string, unknown>) => Promise<void>;
 		loadPipelineLayout: () => Promise<Record<string, unknown> | null>;

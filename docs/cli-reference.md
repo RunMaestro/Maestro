@@ -1198,6 +1198,38 @@ Turn a Cue subscription off without deleting it
 | `-a, --agent <id>` | Disambiguate a name several agents share | -       |
 | `--json`           | Output as JSON (for scripting)           | -       |
 
+## `maestro-cli cue pipelines`
+
+List Cue pipelines with their owning agent, group, and suspended state
+
+| Option                     | Description                                             | Default |
+| -------------------------- | ------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Only pipelines this agent owns                          | -       |
+| `-g, --group <id-or-name>` | Only pipelines owned by an agent in this Left Bar group | -       |
+| `--json`                   | Output as JSON (for scripting)                          | -       |
+
+## `maestro-cli cue suspend [pipelines...]`
+
+Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns
+
+| Option                     | Description                                                     | Default |
+| -------------------------- | --------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Suspend every pipeline this agent owns                          | -       |
+| `-g, --group <id-or-name>` | Suspend every pipeline owned by an agent in this Left Bar group | -       |
+| `--dry-run`                | Show which pipelines would change without writing anything      | -       |
+| `--json`                   | Output as JSON (for scripting)                                  | -       |
+
+## `maestro-cli cue resume [pipelines...]`
+
+Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns
+
+| Option                     | Description                                                    | Default |
+| -------------------------- | -------------------------------------------------------------- | ------- |
+| `-a, --agent <id-or-name>` | Resume every pipeline this agent owns                          | -       |
+| `-g, --group <id-or-name>` | Resume every pipeline owned by an agent in this Left Bar group | -       |
+| `--dry-run`                | Show which pipelines would change without writing anything     | -       |
+| `--json`                   | Output as JSON (for scripting)                                 | -       |
+
 ## `maestro-cli cue activity`
 
 Show recent Cue runs, newest first

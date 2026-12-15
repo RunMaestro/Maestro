@@ -2,7 +2,8 @@
  * Tests for PipelineListTab - the Cue Pipeline List tab.
  *
  * Covers what the list promises the user: a prose description of each
- * pipeline, a health badge, search + filter + sort, and the two row actions.
+ * pipeline, a health badge, search + filter + sort, the row actions, and
+ * suspending pipelines one at a time or by owning agent / Left Bar group.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -10,8 +11,12 @@ import { render, screen, fireEvent, within, waitFor, act } from '@testing-librar
 import { PipelineListTab } from '../../../../renderer/components/CueModal/PipelineListTab';
 
 const mockRenamePipeline = vi.hoisted(() => vi.fn());
+const mockSetPipelinesEnabled = vi.hoisted(() => vi.fn());
 vi.mock('../../../../renderer/services/cue', () => ({
-	cueService: { renamePipeline: mockRenamePipeline },
+	cueService: {
+		renamePipeline: mockRenamePipeline,
+		setPipelinesEnabled: mockSetPipelinesEnabled,
+	},
 }));
 const mockNotifyToast = vi.hoisted(() => vi.fn());
 vi.mock('../../../../renderer/stores/notificationStore', () => ({
@@ -145,7 +150,7 @@ function makeMultiTrigger(): CuePipeline {
 const onViewInGraph = vi.fn();
 const onTriggerSubscription = vi.fn();
 const onRetry = vi.fn();
-const onRenamed = vi.fn();
+const onPipelinesChanged = vi.fn();
 
 function renderList(overrides: Partial<React.ComponentProps<typeof PipelineListTab>> = {}) {
 	return render(
@@ -153,6 +158,8 @@ function renderList(overrides: Partial<React.ComponentProps<typeof PipelineListT
 			theme={theme}
 			pipelines={[makePipeline('Daily Digest')]}
 			graphSessions={[]}
+			agents={[]}
+			groups={[]}
 			activeRuns={[]}
 			activityLog={[]}
 			loading={false}
@@ -160,7 +167,7 @@ function renderList(overrides: Partial<React.ComponentProps<typeof PipelineListT
 			onRetry={onRetry}
 			onViewInGraph={onViewInGraph}
 			onTriggerSubscription={onTriggerSubscription}
-			onRenamed={onRenamed}
+			onPipelinesChanged={onPipelinesChanged}
 			{...overrides}
 		/>
 	);
@@ -174,7 +181,32 @@ beforeEach(() => {
 		filesWritten: ['/p/.maestro/cue.yaml'],
 		warnings: [],
 	});
+	mockSetPipelinesEnabled.mockResolvedValue({
+		subscriptionsUpdated: 2,
+		rootsWritten: ['/p'],
+		warnings: [],
+	});
 });
+
+/** One agent's graph entry holding one subscription per pipeline name. */
+function graphFor(
+	sessionId: string,
+	sessionName: string,
+	pipelines: Array<{ name: string; enabled?: boolean }>
+) {
+	return {
+		sessionId,
+		sessionName,
+		toolType: 'claude-code',
+		subscriptions: pipelines.map(({ name, enabled = true }) => ({
+			name,
+			event: 'time.scheduled',
+			enabled,
+			prompt: 'go',
+			schedule_times: ['09:00'],
+		})),
+	};
+}
 
 describe('PipelineListTab', () => {
 	it('describes each pipeline in prose, not just by name', () => {
@@ -210,7 +242,7 @@ describe('PipelineListTab', () => {
 		expect(within(row).getByText('1 run in flight')).toBeInTheDocument();
 	});
 
-	it('reports a pipeline whose subscriptions are all switched off as disabled', () => {
+	it('reports a pipeline whose subscriptions are all switched off as suspended', () => {
 		renderList({
 			graphSessions: [
 				{
@@ -229,7 +261,9 @@ describe('PipelineListTab', () => {
 				},
 			] as never,
 		});
-		expect(screen.getByText('Disabled')).toBeInTheDocument();
+		const row = screen.getByTestId('pipeline-list-row-Daily Digest');
+		expect(within(row).getByText('Suspended')).toBeInTheDocument();
+		expect(within(row).getByRole('button', { name: /Resume/ })).toBeInTheDocument();
 	});
 
 	it('surfaces config validation errors on the row', () => {
@@ -539,7 +573,7 @@ describe('PipelineListTab', () => {
 			await waitFor(() =>
 				expect(mockRenamePipeline).toHaveBeenCalledWith('Daily Digest', 'Morning Digest')
 			);
-			await waitFor(() => expect(onRenamed).toHaveBeenCalledOnce());
+			await waitFor(() => expect(onPipelinesChanged).toHaveBeenCalledOnce());
 		});
 
 		it('commits on blur, because clicking away from typed text means keep it', async () => {
@@ -654,7 +688,7 @@ describe('PipelineListTab', () => {
 			await waitFor(() =>
 				expect(mockNotifyToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }))
 			);
-			expect(onRenamed).not.toHaveBeenCalled();
+			expect(onPipelinesChanged).not.toHaveBeenCalled();
 		});
 
 		// A warning means the YAML rename DID land - reporting it as a failure
@@ -671,7 +705,7 @@ describe('PipelineListTab', () => {
 			fireEvent.change(input, { target: { value: 'Renamed' } });
 			fireEvent.keyDown(input, { key: 'Enter' });
 
-			await waitFor(() => expect(onRenamed).toHaveBeenCalledOnce());
+			await waitFor(() => expect(onPipelinesChanged).toHaveBeenCalledOnce());
 			expect(mockNotifyToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
 		});
 
@@ -687,7 +721,7 @@ describe('PipelineListTab', () => {
 					expect.objectContaining({ type: 'error', message: 'IPC exploded' })
 				)
 			);
-			expect(onRenamed).not.toHaveBeenCalled();
+			expect(onPipelinesChanged).not.toHaveBeenCalled();
 		});
 	});
 
@@ -700,5 +734,139 @@ describe('PipelineListTab', () => {
 		renderList({ error: 'boom' });
 		fireEvent.click(screen.getByText('Retry'));
 		expect(onRetry).toHaveBeenCalledOnce();
+	});
+});
+
+describe('PipelineListTab suspend and resume', () => {
+	const groups = [
+		{ id: 'g-sans', name: 'SANS', emoji: '🎓', collapsed: false },
+		{ id: 'g-obs', name: 'Obsidian', emoji: '', collapsed: false },
+	];
+	const agents = [
+		{ id: 'bench', groupId: 'g-sans' },
+		{ id: 'ped', groupId: 'g-obs' },
+		{ id: 'loose' },
+	];
+	const graphSessions = [
+		graphFor('bench', 'Bench Lab', [{ name: 'Bench' }, { name: 'Recon', enabled: false }]),
+		graphFor('ped', 'Pedsidian', [{ name: 'Tasks' }]),
+		graphFor('loose', 'Loose Agent', [{ name: 'Stray' }]),
+	] as never;
+	const pipelines = ['Bench', 'Recon', 'Tasks', 'Stray'].map((name) => makePipeline(name));
+
+	function renderSuspendable(
+		overrides: Partial<React.ComponentProps<typeof PipelineListTab>> = {}
+	) {
+		return renderList({ pipelines, graphSessions, agents, groups, ...overrides });
+	}
+
+	function rowButton(pipelineName: string, label: RegExp) {
+		return within(screen.getByTestId(`pipeline-list-row-${pipelineName}`)).getByRole('button', {
+			name: label,
+		});
+	}
+
+	it('suspends one running pipeline from its row and refreshes the list', async () => {
+		renderSuspendable();
+		fireEvent.click(rowButton('Bench', /Suspend/));
+
+		expect(mockSetPipelinesEnabled).toHaveBeenCalledWith(['Bench'], false);
+		await waitFor(() => expect(onPipelinesChanged).toHaveBeenCalledOnce());
+		expect(mockNotifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'success', title: 'Suspended "Bench"' })
+		);
+	});
+
+	it('offers Resume on a suspended pipeline', async () => {
+		renderSuspendable();
+		fireEvent.click(rowButton('Recon', /Resume/));
+		expect(mockSetPipelinesEnabled).toHaveBeenCalledWith(['Recon'], true);
+		await waitFor(() => expect(onPipelinesChanged).toHaveBeenCalledOnce());
+	});
+
+	it('shows no switch for a pipeline with nothing on disk', () => {
+		renderList({ pipelines: [makePipeline('Unsaved')], graphSessions, agents, groups });
+		expect(
+			within(screen.getByTestId('pipeline-list-row-Unsaved')).queryByRole('button', {
+				name: /Suspend|Resume/,
+			})
+		).not.toBeInTheDocument();
+	});
+
+	it('reports a failed switch without refreshing', async () => {
+		mockSetPipelinesEnabled.mockRejectedValueOnce(new Error('disk full'));
+		renderSuspendable();
+		fireEvent.click(rowButton('Tasks', /Suspend/));
+		await waitFor(() =>
+			expect(mockNotifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'error', message: 'disk full' })
+			)
+		);
+		expect(onPipelinesChanged).not.toHaveBeenCalled();
+	});
+
+	it('groups rows by owning agent and suspends a whole section', async () => {
+		renderSuspendable();
+		fireEvent.click(within(screen.getByTestId('pipeline-list-group')).getByText('By agent'));
+
+		const section = screen.getByTestId('pipeline-section-id:bench');
+		expect(within(section).getByText('Bench Lab')).toBeInTheDocument();
+		expect(within(section).getByText('2 pipelines')).toBeInTheDocument();
+
+		fireEvent.click(within(section).getByRole('button', { name: /Suspend all/ }));
+		// Recon is already suspended, so only Bench needs switching off.
+		expect(mockSetPipelinesEnabled).toHaveBeenCalledWith(['Bench'], false);
+		await waitFor(() => expect(onPipelinesChanged).toHaveBeenCalledOnce());
+
+		fireEvent.click(within(section).getByRole('button', { name: /Resume all/ }));
+		expect(mockSetPipelinesEnabled).toHaveBeenLastCalledWith(['Recon'], true);
+	});
+
+	it('groups rows by Left Bar group, with ungrouped owners last', () => {
+		renderSuspendable();
+		fireEvent.click(within(screen.getByTestId('pipeline-list-group')).getByText('By group'));
+
+		const sections = screen.getAllByTestId(/^pipeline-section-/).map((el) => el.dataset.testid);
+		expect(sections).toEqual([
+			'pipeline-section-id:g-obs',
+			'pipeline-section-id:g-sans',
+			'pipeline-section-unfiled',
+		]);
+		expect(
+			within(screen.getByTestId('pipeline-section-id:g-sans')).getByText('🎓 SANS')
+		).toBeInTheDocument();
+		expect(
+			within(screen.getByTestId('pipeline-section-unfiled')).getByText('Ungrouped')
+		).toBeInTheDocument();
+	});
+
+	it('acts only on the rows the search leaves visible', () => {
+		renderSuspendable();
+		fireEvent.change(screen.getByPlaceholderText('Search pipelines...'), {
+			target: { value: 'tasks' },
+		});
+		fireEvent.click(within(screen.getByTestId('pipeline-list-group')).getByText('By group'));
+		fireEvent.click(
+			within(screen.getByTestId('pipeline-section-id:g-obs')).getByRole('button', {
+				name: /Suspend all/,
+			})
+		);
+		expect(mockSetPipelinesEnabled).toHaveBeenCalledWith(['Tasks'], false);
+		expect(screen.queryByTestId('pipeline-section-id:g-sans')).not.toBeInTheDocument();
+	});
+
+	it('says so when nothing needed to change', async () => {
+		mockSetPipelinesEnabled.mockResolvedValueOnce({
+			subscriptionsUpdated: 0,
+			rootsWritten: [],
+			warnings: [],
+		});
+		renderSuspendable();
+		fireEvent.click(rowButton('Tasks', /Suspend/));
+		await waitFor(() =>
+			expect(mockNotifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'info', title: '"Tasks" already suspended' })
+			)
+		);
 	});
 });

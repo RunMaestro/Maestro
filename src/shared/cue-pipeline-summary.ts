@@ -492,7 +492,9 @@ export function derivePipelineHealth(
 		return {
 			...base,
 			status: 'disabled',
-			label: 'Disabled',
+			// "Suspended" matches the Suspend / Resume control beside the badge and
+			// `maestro-cli cue suspend`, whichever way the triggers were switched off.
+			label: 'Suspended',
 			detail: 'Every trigger for this pipeline is switched off in cue.yaml',
 		};
 	}

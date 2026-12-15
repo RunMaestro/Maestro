@@ -191,6 +191,13 @@ export function createCueApi() {
 			warnings: string[];
 		}> => ipcRenderer.invoke('cue:renamePipeline', { oldName, newName }),
 
+		// Suspend (enabled = false) or resume whole pipelines across every cue.yaml they span
+		setPipelinesEnabled: (
+			pipelineNames: string[],
+			enabled: boolean
+		): Promise<{ subscriptionsUpdated: number; rootsWritten: string[]; warnings: string[] }> =>
+			ipcRenderer.invoke('cue:setPipelinesEnabled', { pipelineNames, enabled }),
+
 		// Validate YAML content as a Cue configuration
 		validateYaml: (content: string): Promise<{ valid: boolean; errors: string[] }> =>
 			ipcRenderer.invoke('cue:validateYaml', { content }),

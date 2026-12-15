@@ -71,8 +71,10 @@ vi.mock('../../../main/cue/config/cue-config-repository', () => ({
 
 // writeYaml / deleteYaml read the local agent ids to recognise subscriptions
 // owned by another install. These suites keep no such subscriptions on disk.
+// setPipelinesEnabled reads every agent's root from here; it sets its own list.
+const storedSessions = vi.hoisted(() => ({ value: [] as unknown[] }));
 vi.mock('../../../main/stores', () => ({
-	getSessionsStore: () => ({ get: () => [] }),
+	getSessionsStore: () => ({ get: () => storedSessions.value }),
 }));
 
 vi.mock('../../../main/cue/pipeline-layout-store', () => ({
@@ -82,6 +84,10 @@ vi.mock('../../../main/cue/pipeline-layout-store', () => ({
 
 vi.mock('../../../main/cue/cue-pipeline-rename', () => ({
 	renamePipelineOnDisk: vi.fn(),
+}));
+
+vi.mock('../../../main/cue/cue-pipeline-suspend', () => ({
+	setCuePipelinesEnabled: vi.fn(),
 }));
 
 vi.mock('../../../main/cue/cue-types', () => ({
@@ -102,6 +108,7 @@ import {
 } from '../../../main/cue/config/cue-config-repository';
 import { savePipelineLayout, loadPipelineLayout } from '../../../main/cue/pipeline-layout-store';
 import { renamePipelineOnDisk } from '../../../main/cue/cue-pipeline-rename';
+import { setCuePipelinesEnabled } from '../../../main/cue/cue-pipeline-suspend';
 import * as yaml from 'js-yaml';
 import { FileLockTimeoutError } from '../../../shared/crossProcessLock';
 import { CueYamlLockBusyError, cueYamlLockPath } from '../../../main/cue/cue-yaml-write';
@@ -187,6 +194,7 @@ describe('Cue IPC Handlers', () => {
 				'cue:deleteYaml',
 				'cue:validateYaml',
 				'cue:renamePipeline',
+				'cue:setPipelinesEnabled',
 				'cue:savePipelineLayout',
 				'cue:loadPipelineLayout',
 			];
@@ -959,6 +967,49 @@ describe('Cue IPC Handlers', () => {
 			const handler = registeredHandlers.get('cue:renamePipeline')!;
 			await expect(handler(null, { oldName: 'Old', newName: 'New' })).rejects.toThrow();
 			expect(renamePipelineOnDisk).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('cue:setPipelinesEnabled', () => {
+		afterEach(() => {
+			storedSessions.value = [];
+		});
+
+		it('writes across every agent root on this install and refreshes the touched agents', async () => {
+			storedSessions.value = [
+				{ id: 'a1', name: 'A', toolType: 'claude-code', projectRoot: '/a', cwd: '/a' },
+				{ id: 'b1', name: 'B', toolType: 'codex', projectRoot: '', cwd: '/b' },
+				{ id: 't1', name: 'T', toolType: 'terminal', projectRoot: '/t', cwd: '/t' },
+			];
+			const result = { subscriptionsUpdated: 3, rootsWritten: ['/a'], warnings: [] };
+			vi.mocked(setCuePipelinesEnabled).mockResolvedValue(result);
+
+			const handler = registerAndGetHandler('cue:setPipelinesEnabled');
+			await expect(
+				handler(null, { pipelineNames: ['Bench Lab'], enabled: false })
+			).resolves.toEqual(result);
+
+			expect(setCuePipelinesEnabled).toHaveBeenCalledWith({
+				projectRoots: ['/a', '/b'],
+				pipelineNames: ['Bench Lab'],
+				enabled: false,
+				knownAgentIds: new Set(['a1', 'b1', 't1']),
+			});
+			expect(mockEngine.refreshSession).toHaveBeenCalledTimes(1);
+			expect(mockEngine.refreshSession).toHaveBeenCalledWith('a1', '/a');
+		});
+
+		it('still writes when the engine is not running', async () => {
+			// The YAML is the source of truth; the watcher catches up when Cue starts.
+			vi.mocked(setCuePipelinesEnabled).mockResolvedValue({
+				subscriptionsUpdated: 1,
+				rootsWritten: ['/a'],
+				warnings: [],
+			});
+			registerCueHandlers({ getCueEngine: () => null });
+			const handler = registeredHandlers.get('cue:setPipelinesEnabled')!;
+			await handler(null, { pipelineNames: ['X'], enabled: true });
+			expect(setCuePipelinesEnabled).toHaveBeenCalledOnce();
 		});
 	});
 

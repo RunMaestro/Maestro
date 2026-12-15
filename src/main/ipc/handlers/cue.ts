@@ -49,6 +49,10 @@ import {
 import { getSessionsStore } from '../../stores';
 import { loadPipelineLayout, savePipelineLayout } from '../../cue/pipeline-layout-store';
 import { renamePipelineOnDisk, type RenamePipelineResult } from '../../cue/cue-pipeline-rename';
+import {
+	setCuePipelinesEnabled,
+	type SetCuePipelinesEnabledResult,
+} from '../../cue/cue-pipeline-suspend';
 import { captureException } from '../../utils/sentry';
 import type { CueEngine } from '../../cue/cue-engine';
 import type {
@@ -730,6 +734,38 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					.map((s) => s.projectRoot)
 					.filter((root): root is string => typeof root === 'string' && root.length > 0);
 				return renamePipelineOnDisk(roots, options.oldName, options.newName);
+			}
+		)
+	);
+
+	// Suspend (enabled: false) or resume whole pipelines, across every cue.yaml
+	// they span. Same disk write `maestro-cli cue suspend|resume` runs. The
+	// roots come from every agent on this install, not from the caller, for the
+	// same reason as rename above. The touched agents are refreshed right away so
+	// the dashboard does not wait on the YAML watcher's debounce.
+	ipcMain.handle(
+		'cue:setPipelinesEnabled',
+		withIpcErrorLogging(
+			handlerOpts('setPipelinesEnabled'),
+			async (options: {
+				pipelineNames: string[];
+				enabled: boolean;
+			}): Promise<SetCuePipelinesEnabledResult> => {
+				const agents = readTaskAgents();
+				const result = await setCuePipelinesEnabled({
+					projectRoots: agents.map((agent) => agent.projectRoot),
+					pipelineNames: options.pipelineNames,
+					enabled: options.enabled,
+					knownAgentIds: readKnownAgentIds(),
+				});
+				const engine = getCueEngine();
+				if (engine) {
+					const written = new Set(result.rootsWritten);
+					for (const agent of agents) {
+						if (written.has(agent.projectRoot)) engine.refreshSession(agent.id, agent.projectRoot);
+					}
+				}
+				return result;
 			}
 		)
 	);

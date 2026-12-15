@@ -376,9 +376,17 @@ Presence is measured on the machine running Maestro, never on an SSH remote. Rea
     [-p, --prompt "custom prompt"] \
     [--source-agent-id {{AGENT_ID}}] \
     [--json]
+
+# Suspend or resume whole pipelines: by name, every pipeline an agent owns,
+# or every pipeline owned by an agent in a Left Bar group (names or ids)
+{{MAESTRO_CLI_PATH}} cue pipelines [--agent <agent>] [--group <group>] [--json]
+{{MAESTRO_CLI_PATH}} cue suspend [<pipeline>...] [--agent <agent>] [--group <group>] [--dry-run] [--json]
+{{MAESTRO_CLI_PATH}} cue resume  [<pipeline>...] [--agent <agent>] [--group <group>] [--dry-run] [--json]
 ```
 
 Pass `--source-agent-id {{AGENT_ID}}` so a subscription with `cli_output` can route its result back to you as a reply.
+
+"Pause the X pipelines", "stop everything in the SANS group", "turn the Bench Lab automation back on" are `cue suspend` / `cue resume`. Suspend switches `enabled: false` onto every subscription of each selected pipeline, in every cue.yaml it spans, without deleting anything; resume switches them all back on, including one that was off before the suspend. An agent owns a pipeline when it declares the most of its subscriptions, the same grouping the Pipeline List's By agent view shows. Run `cue pipelines` first when the user's wording could name several pipelines, and `--dry-run` to show what would change. For one subscription inside a pipeline, use `cue disable <name>` instead.
 
 `cue list --json` reports each subscription's `health`: `failing` once it failed `settings.failure_alert_threshold` runs in a row (default 3) on that agent, `ok` again after a run succeeds. A `failureStreak` object (count, first and last failure time, last error) appears from the first failure. Check it before you say a pipeline works.
 

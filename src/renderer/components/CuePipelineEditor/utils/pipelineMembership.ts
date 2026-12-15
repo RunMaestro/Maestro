@@ -23,6 +23,10 @@ import type {
 	CuePipeline,
 } from '../../../../shared/cue-pipeline-types';
 import { getPipelineKey } from './yamlToPipeline';
+import {
+	resolvePipelineOwners,
+	type PipelineOwner,
+} from '../../../../shared/cue/pipeline-suspension';
 
 /** True when the agent is drawn somewhere in the pipeline. */
 export function pipelineInvolvesSession(pipeline: CuePipeline, sessionId: string): boolean {
@@ -70,10 +74,7 @@ export function pipelinesForSession(
  * All Pipelines view clusters each pipeline under a single home and an agent
  * filter pulls the rest in from wherever they live.
  */
-export interface PipelineHome {
-	sessionId: string;
-	sessionName: string;
-}
+export type PipelineHome = PipelineOwner;
 
 /**
  * Resolve every pipeline's home agent in one pass.
@@ -91,43 +92,20 @@ export function resolvePipelineHomes(
 	pipelines: CuePipeline[],
 	graphSessions: CueGraphSession[] = []
 ): Map<string, PipelineHome> {
-	// pipeline name → sessionId → declared subscription count
-	const declaredCounts = new Map<string, Map<string, number>>();
-	const sessionNames = new Map<string, string>();
-	for (const gs of graphSessions) {
-		sessionNames.set(gs.sessionId, gs.sessionName);
-		for (const sub of gs.subscriptions) {
-			const key = getPipelineKey(sub);
-			const perSession = declaredCounts.get(key) ?? new Map<string, number>();
-			perSession.set(gs.sessionId, (perSession.get(gs.sessionId) ?? 0) + 1);
-			declaredCounts.set(key, perSession);
-		}
-	}
+	// The declared-count rule is shared with the Pipeline List and
+	// `maestro-cli cue suspend --agent`; the canvas only swaps in its own
+	// node-based involvement test for the tie-break.
+	const byName = new Map(pipelines.map((pipeline) => [pipeline.name, pipeline]));
+	const owners = resolvePipelineOwners(graphSessions, (pipelineName, sessionId) => {
+		const pipeline = byName.get(pipelineName);
+		return pipeline ? pipelineInvolvesSession(pipeline, sessionId) : false;
+	});
 
 	const homes = new Map<string, PipelineHome>();
 	for (const pipeline of pipelines) {
-		const declarers = declaredCounts.get(pipeline.name);
-		if (declarers && declarers.size > 0) {
-			let best: { sessionId: string; count: number; involved: boolean; name: string } | null = null;
-			for (const [sessionId, count] of declarers) {
-				const candidate = {
-					sessionId,
-					count,
-					involved: pipelineInvolvesSession(pipeline, sessionId),
-					name: sessionNames.get(sessionId) ?? sessionId,
-				};
-				if (
-					!best ||
-					candidate.count > best.count ||
-					(candidate.count === best.count && candidate.involved && !best.involved) ||
-					(candidate.count === best.count &&
-						candidate.involved === best.involved &&
-						candidate.name.localeCompare(best.name) < 0)
-				) {
-					best = candidate;
-				}
-			}
-			homes.set(pipeline.id, { sessionId: best!.sessionId, sessionName: best!.name });
+		const owner = owners.get(pipeline.name);
+		if (owner) {
+			homes.set(pipeline.id, owner);
 			continue;
 		}
 		for (const node of pipeline.nodes) {

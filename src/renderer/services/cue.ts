@@ -307,6 +307,19 @@ export const cueService = {
 		});
 	},
 
+	/** Suspend (`enabled: false`) or resume whole pipelines across every
+	 *  cue.yaml they span. Rethrows so the caller can report a failed switch. */
+	async setPipelinesEnabled(
+		pipelineNames: string[],
+		enabled: boolean
+	): Promise<{ subscriptionsUpdated: number; rootsWritten: string[]; warnings: string[] }> {
+		return createIpcMethod({
+			call: () => window.maestro.cue.setPipelinesEnabled(pipelineNames, enabled),
+			errorContext: 'Cue setPipelinesEnabled',
+			rethrow: true,
+		});
+	},
+
 	async savePipelineLayout(layout: Record<string, unknown>): Promise<void> {
 		return createIpcMethod({
 			call: () => window.maestro.cue.savePipelineLayout(layout),

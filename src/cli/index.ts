@@ -68,6 +68,7 @@ import { cueTrigger } from './commands/cue-trigger';
 import { cueList } from './commands/cue-list';
 import { cueStatus } from './commands/cue-status';
 import { cueEnable, cueDisable, cueActivity } from './commands/cue-control';
+import { cuePipelines, cueSuspend, cueResume } from './commands/cue-suspend';
 import { marketplaceList, marketplaceShow, marketplaceImport } from './commands/marketplace';
 import { cueSchedule } from './commands/cue-schedule';
 import { cueModel } from './commands/cue-model';
@@ -1579,6 +1580,44 @@ cue
 	.option('-a, --agent <id>', 'Disambiguate a name several agents share')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cueDisable);
+
+// Suspend / resume whole pipelines - the Pipeline List's Suspend and Resume
+// buttons. Writes the agents' cue.yaml directly, so it works with the app closed.
+cue
+	.command('pipelines')
+	.description('List Cue pipelines with their owning agent, group, and suspended state')
+	.option('-a, --agent <id-or-name>', 'Only pipelines this agent owns')
+	.option('-g, --group <id-or-name>', 'Only pipelines owned by an agent in this Left Bar group')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePipelines);
+
+cue
+	.command('suspend [pipelines...]')
+	.description(
+		'Switch off every subscription of the named pipelines, or of every pipeline an agent or group owns'
+	)
+	.option('-a, --agent <id-or-name>', 'Suspend every pipeline this agent owns')
+	.option(
+		'-g, --group <id-or-name>',
+		'Suspend every pipeline owned by an agent in this Left Bar group'
+	)
+	.option('--dry-run', 'Show which pipelines would change without writing anything')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueSuspend);
+
+cue
+	.command('resume [pipelines...]')
+	.description(
+		'Switch every subscription of the named pipelines back on, or of every pipeline an agent or group owns'
+	)
+	.option('-a, --agent <id-or-name>', 'Resume every pipeline this agent owns')
+	.option(
+		'-g, --group <id-or-name>',
+		'Resume every pipeline owned by an agent in this Left Bar group'
+	)
+	.option('--dry-run', 'Show which pipelines would change without writing anything')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueResume);
 
 cue
 	.command('activity')

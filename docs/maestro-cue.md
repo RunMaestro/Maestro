@@ -215,12 +215,31 @@ Health is derived, not stored. The badge is one of:
 | ------------------- | -------------------------------------------------------------------------------- |
 | **Running**         | A run for this pipeline is in flight right now                                   |
 | **Needs attention** | The configuration is broken, or a node references an agent that no longer exists |
-| **Disabled**        | Every subscription behind this pipeline is switched off in `cue.yaml`            |
+| **Suspended**       | Every subscription behind this pipeline is switched off in `cue.yaml`            |
 | **Failing**         | The most recent finished run failed, timed out, or was stopped                   |
 | **Healthy**         | The most recent finished run completed                                           |
 | **No recent runs**  | Nothing for this pipeline in the recent activity window                          |
 
 "No recent runs" is deliberately not "never run" - the activity log is a bounded window, so a pipeline that ran successfully a long time ago lands here too.
+
+### Suspending and resuming pipelines
+
+Every row with subscriptions on disk carries a **Suspend** button. Suspending switches `enabled: false` onto every subscription of that pipeline, in every agent's `cue.yaml` it spans, without deleting anything. The badge turns **Suspended** and the button becomes **Resume**, which switches them all back on. A pipeline with some subscriptions already off still shows **Suspend**, and its tooltip says how many are still on.
+
+To suspend many at once, group the list with the **Flat / By agent / By group** control. **By agent** files each pipeline under the agent that owns it (the one whose `cue.yaml` declares most of its subscriptions); **By group** files it under that agent's Left Bar group, with ungrouped agents last. Each section header has **Suspend all** and **Resume all**. They act only on the rows the section shows, so with a search or a filter active, hidden pipelines are left alone.
+
+Resume turns every subscription back on, including one you had switched off by hand before the suspend. Use the per-subscription switch on the Dashboard (or `maestro-cli cue disable`) afterwards to put a single one back off.
+
+The same switch is on the CLI, so an agent can do it for you:
+
+```bash
+maestro-cli cue pipelines --group "SANS"          # owner, group, and state of each pipeline
+maestro-cli cue suspend --agent "Bench Lab"       # every pipeline Bench Lab owns
+maestro-cli cue suspend --group "SANS" --dry-run  # what would change, without writing
+maestro-cli cue resume "Daily Digest"             # one pipeline by name
+```
+
+The CLI writes the `cue.yaml` files directly, so it works with the app closed; the engine picks the change up when it next reads them.
 
 ### Searching, filtering, and sorting
 

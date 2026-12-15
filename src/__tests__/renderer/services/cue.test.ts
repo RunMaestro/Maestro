@@ -37,6 +37,7 @@ const mockCue = {
 	deleteYaml: vi.fn(),
 	savePipelineLayout: vi.fn(),
 	renamePipeline: vi.fn(),
+	setPipelinesEnabled: vi.fn(),
 	onActivityUpdate: vi.fn(),
 };
 
@@ -316,6 +317,18 @@ describe('cueService - write methods', () => {
 		// showing the old name with no indication the rename did not land.
 		mockCue.renamePipeline.mockRejectedValue(new Error('IPC fail'));
 		await expect(cueService.renamePipeline('Old', 'New')).rejects.toThrow('IPC fail');
+	});
+
+	it('setPipelinesEnabled - passes names and the switch, returns the result through', async () => {
+		const result = { subscriptionsUpdated: 2, rootsWritten: ['/p'], warnings: [] };
+		mockCue.setPipelinesEnabled.mockResolvedValue(result);
+		expect(await cueService.setPipelinesEnabled(['A', 'B'], false)).toEqual(result);
+		expect(mockCue.setPipelinesEnabled).toHaveBeenCalledWith(['A', 'B'], false);
+	});
+
+	it('setPipelinesEnabled - rethrows on error', async () => {
+		mockCue.setPipelinesEnabled.mockRejectedValue(new Error('IPC fail'));
+		await expect(cueService.setPipelinesEnabled(['A'], true)).rejects.toThrow('IPC fail');
 	});
 });
 

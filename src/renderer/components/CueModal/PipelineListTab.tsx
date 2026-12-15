@@ -11,8 +11,13 @@
  * groups 39 independent chains under one name, and listing all 39 node names
  * inline drowns the 16 other pipelines on the screen.
  *
- * Read-only by design. Editing stays on the graph tab - the "Graph" action on
- * each row jumps there with that pipeline pre-selected.
+ * Editing stays on the graph tab - the "Graph" action on each row jumps there
+ * with that pipeline pre-selected. The list only renames a pipeline and
+ * suspends or resumes it: one at a time, or every pipeline under an agent or a
+ * Left Bar group when the rows are grouped. Suspension is the same disk write
+ * as `maestro-cli cue suspend|resume`, and the grouping uses the same owner
+ * rule (`src/shared/cue/pipeline-suspension.ts`), so "the pipelines of agent X"
+ * is one set in both places.
  */
 
 import { useCallback, useMemo, useRef, useState } from 'react';
@@ -22,14 +27,16 @@ import {
 	ChevronDown,
 	ChevronRight,
 	GitFork,
+	PauseCircle,
 	Pencil,
 	Play,
+	PlayCircle,
 	Search,
 	Terminal,
 	X,
 	Zap,
 } from 'lucide-react';
-import type { Theme } from '../../types';
+import type { Group, Theme } from '../../types';
 import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
 import type { CueRunResult } from '../../../shared/cue/contracts';
 import {
@@ -40,6 +47,11 @@ import {
 	type CuePipelineHealth,
 	type CuePipelineHealthStatus,
 } from '../../../shared/cue-pipeline-summary';
+import {
+	summarizePipelineSuspension,
+	type CuePipelineSuspension,
+	type PipelineSuspensionAgent,
+} from '../../../shared/cue/pipeline-suspension';
 import { validatePipelines } from '../CuePipelineEditor/utils/pipelineValidation';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -56,6 +68,10 @@ export interface PipelineListTabProps {
 	pipelines: CuePipeline[];
 	/** Raw graph data - supplies each subscription's on-disk enabled flag. */
 	graphSessions: CueGraphSession[];
+	/** Every agent, for the owner's Left Bar group. */
+	agents: PipelineSuspensionAgent[];
+	/** Left Bar groups, for the By group grouping. */
+	groups: Group[];
 	activeRuns: CueRunResult[];
 	activityLog: CueRunResult[];
 	loading: boolean;
@@ -64,12 +80,13 @@ export interface PipelineListTabProps {
 	/** Jump to the Pipeline Graph tab with this pipeline selected. */
 	onViewInGraph: (pipelineId: string) => void;
 	onTriggerSubscription: (subscriptionName: string) => void;
-	/** Refetch graph data after a rename lands on disk. */
-	onRenamed: () => void;
+	/** Refetch graph data after a rename or a suspend lands on disk. */
+	onPipelinesChanged: () => void;
 }
 
 type StatusFilter = 'all' | 'attention' | 'running' | 'quiet';
 type SortMode = 'health' | 'name' | 'recent';
+type GroupMode = 'none' | 'agent' | 'group';
 
 /** Sort weight - lower sorts first, so the rows that need a human come first. */
 const HEALTH_RANK: Record<CuePipelineHealthStatus, number> = {
@@ -108,12 +125,61 @@ interface PipelineRow {
 	triggerSubs: string[];
 	/** Lowercased haystack for the search box. */
 	haystack: string;
+	/** Owner, owner's group, and on/off state; null when no member is on disk yet. */
+	suspension: CuePipelineSuspension | null;
+}
+
+/** A run of rows under one agent or Left Bar group header. */
+interface PipelineSection {
+	key: string;
+	label: string;
+	rows: PipelineRow[];
+}
+
+/** Rows without an owner (or whose owner has no group) sort into this section, last. */
+const UNFILED_SECTION_KEY = 'unfiled';
+
+function groupRows(
+	rows: PipelineRow[],
+	mode: Exclude<GroupMode, 'none'>,
+	groups: Group[]
+): PipelineSection[] {
+	const groupLabel = new Map(
+		groups.map((group) => [group.id, `${group.emoji ? `${group.emoji} ` : ''}${group.name}`])
+	);
+	const sections = new Map<string, PipelineSection>();
+	for (const row of rows) {
+		const s = row.suspension;
+		const id = mode === 'agent' ? s?.ownerId : s?.groupId;
+		const key = id ? `id:${id}` : UNFILED_SECTION_KEY;
+		const label =
+			mode === 'agent'
+				? (s?.ownerName ?? 'No owning agent')
+				: id
+					? (groupLabel.get(id) ?? s?.groupName ?? id)
+					: 'Ungrouped';
+		const section = sections.get(key) ?? { key, label, rows: [] };
+		section.rows.push(row);
+		sections.set(key, section);
+	}
+	return Array.from(sections.values()).sort((a, b) => {
+		if (a.key === UNFILED_SECTION_KEY) return 1;
+		if (b.key === UNFILED_SECTION_KEY) return -1;
+		return compareNamesIgnoringEmojis(a.label, b.label);
+	});
+}
+
+/** Toast wording for a suspend/resume of `names`. */
+function suspendSubject(names: string[]): string {
+	return names.length === 1 ? `"${names[0]}"` : `${names.length} pipelines`;
 }
 
 export function PipelineListTab({
 	theme,
 	pipelines,
 	graphSessions,
+	agents,
+	groups,
 	activeRuns,
 	activityLog,
 	loading,
@@ -121,11 +187,15 @@ export function PipelineListTab({
 	onRetry,
 	onViewInGraph,
 	onTriggerSubscription,
-	onRenamed,
+	onPipelinesChanged,
 }: PipelineListTabProps) {
 	const [query, setQuery] = useState('');
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 	const [sortMode, setSortMode] = useState<SortMode>('health');
+	const [groupMode, setGroupMode] = useState<GroupMode>('none');
+	// Pipelines with a suspend/resume write in flight, so their buttons cannot
+	// be clicked twice while the first write is still landing.
+	const [pendingNames, setPendingNames] = useState<ReadonlySet<string>>(() => new Set());
 	// Which rows are expanded. A Set of ids (not a single id) because comparing
 	// two pipelines side by side is the common reason to expand at all.
 	const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -194,7 +264,7 @@ export function PipelineListTab({
 						}.`,
 					});
 				}
-				onRenamed();
+				onPipelinesChanged();
 			} catch (err) {
 				notifyToast({
 					type: 'error',
@@ -203,7 +273,56 @@ export function PipelineListTab({
 				});
 			}
 		},
-		[onRenamed]
+		[onPipelinesChanged]
+	);
+
+	const setPipelinesEnabled = useCallback(
+		async (names: string[], enabled: boolean) => {
+			if (names.length === 0) return;
+			const verb = enabled ? 'Resumed' : 'Suspended';
+			const subject = suspendSubject(names);
+			setPendingNames((prev) => new Set([...prev, ...names]));
+			try {
+				const result = await cueService.setPipelinesEnabled(names, enabled);
+				if (result.warnings.length > 0) {
+					notifyToast({
+						type: 'warning',
+						title: `${verb} ${subject} with warnings`,
+						message: result.warnings.join('; '),
+					});
+				} else if (result.subscriptionsUpdated === 0) {
+					notifyToast({
+						type: 'info',
+						title: `${subject} already ${enabled ? 'running' : 'suspended'}`,
+						message: 'Nothing on disk needed to change.',
+					});
+				} else {
+					notifyToast({
+						type: 'success',
+						title: `${verb} ${subject}`,
+						message: `Switched ${enabled ? 'on' : 'off'} ${result.subscriptionsUpdated} subscription${
+							result.subscriptionsUpdated === 1 ? '' : 's'
+						} in ${result.rootsWritten.length} cue.yaml file${
+							result.rootsWritten.length === 1 ? '' : 's'
+						}.`,
+					});
+				}
+				onPipelinesChanged();
+			} catch (err) {
+				notifyToast({
+					type: 'error',
+					title: `Could not ${enabled ? 'resume' : 'suspend'} ${subject}`,
+					message: err instanceof Error ? err.message : 'No pipeline was changed.',
+				});
+			} finally {
+				setPendingNames((prev) => {
+					const next = new Set(prev);
+					for (const name of names) next.delete(name);
+					return next;
+				});
+			}
+		},
+		[onPipelinesChanged]
 	);
 
 	// Per-pipeline set of every OTHER pipeline's name, lowercased, so the rename
@@ -236,6 +355,19 @@ export function PipelineListTab({
 		}
 		return map;
 	}, [graphSessions]);
+
+	// Owner, owner's group, and on/off state per pipeline name - the same
+	// summary `maestro-cli cue pipelines` prints.
+	const suspensionByName = useMemo(
+		() =>
+			new Map(
+				summarizePipelineSuspension(graphSessions, agents, groups).map((entry) => [
+					entry.name,
+					entry,
+				])
+			),
+		[graphSessions, agents, groups]
+	);
 
 	const rows = useMemo<PipelineRow[]>(() => {
 		return pipelines.map((pipeline) => {
@@ -274,9 +406,10 @@ export function PipelineListTab({
 			]
 				.join(' ')
 				.toLowerCase();
-			return { pipeline, health, description, triggerSubs, haystack };
+			const suspension = suspensionByName.get(pipeline.name) ?? null;
+			return { pipeline, health, description, triggerSubs, haystack, suspension };
 		});
-	}, [pipelines, subscriptionEnabled, activeRuns, activityLog]);
+	}, [pipelines, subscriptionEnabled, suspensionByName, activeRuns, activityLog]);
 
 	const visibleRows = useMemo(() => {
 		const needle = query.trim().toLowerCase();
@@ -307,6 +440,30 @@ export function PipelineListTab({
 			return HEALTH_RANK[a.health.status] - HEALTH_RANK[b.health.status] || byName(a, b);
 		});
 	}, [rows, query, statusFilter, sortMode]);
+
+	const sections = useMemo<PipelineSection[] | null>(
+		() => (groupMode === 'none' ? null : groupRows(visibleRows, groupMode, groups)),
+		[visibleRows, groupMode, groups]
+	);
+
+	const renderRow = (row: PipelineRow) => (
+		<PipelineListRow
+			key={row.pipeline.id}
+			row={row}
+			theme={theme}
+			expanded={expandedIds.has(row.pipeline.id)}
+			renaming={renamingId === row.pipeline.id}
+			suspendPending={pendingNames.has(row.pipeline.name)}
+			takenNames={nameIndex.get(row.pipeline.id) ?? EMPTY_NAMES}
+			onToggleExpanded={toggleExpanded}
+			onStartRename={setRenamingId}
+			onCancelRename={cancelRename}
+			onCommitRename={commitRename}
+			onSetEnabled={setPipelinesEnabled}
+			onViewInGraph={onViewInGraph}
+			onTriggerSubscription={onTriggerSubscription}
+		/>
+	);
 
 	if (loading && pipelines.length === 0) {
 		return (
@@ -416,6 +573,26 @@ export function PipelineListTab({
 						ariaLabel="Sort pipelines"
 						testId="pipeline-list-sort"
 					/>
+					<SegmentedControl
+						value={groupMode}
+						onChange={setGroupMode}
+						options={[
+							{ value: 'none', label: 'Flat' },
+							{
+								value: 'agent',
+								label: 'By agent',
+								title: 'Group under the agent that owns each pipeline',
+							},
+							{
+								value: 'group',
+								label: 'By group',
+								title: "Group under the owning agent's Left Bar group",
+							},
+						]}
+						theme={theme}
+						ariaLabel="Group pipelines"
+						testId="pipeline-list-group"
+					/>
 				</div>
 			</div>
 
@@ -429,23 +606,20 @@ export function PipelineListTab({
 					<div className="text-xs py-8 text-center" style={{ color: theme.colors.textDim }}>
 						No pipelines match the current search and filter.
 					</div>
-				) : (
-					visibleRows.map((row) => (
-						<PipelineListRow
-							key={row.pipeline.id}
-							row={row}
+				) : sections ? (
+					sections.map((section) => (
+						<PipelineSectionBlock
+							key={section.key}
+							section={section}
 							theme={theme}
-							expanded={expandedIds.has(row.pipeline.id)}
-							renaming={renamingId === row.pipeline.id}
-							takenNames={nameIndex.get(row.pipeline.id) ?? EMPTY_NAMES}
-							onToggleExpanded={toggleExpanded}
-							onStartRename={setRenamingId}
-							onCancelRename={cancelRename}
-							onCommitRename={commitRename}
-							onViewInGraph={onViewInGraph}
-							onTriggerSubscription={onTriggerSubscription}
-						/>
+							pendingNames={pendingNames}
+							onSetEnabled={setPipelinesEnabled}
+						>
+							{section.rows.map(renderRow)}
+						</PipelineSectionBlock>
 					))
+				) : (
+					visibleRows.map(renderRow)
 				)}
 			</div>
 		</div>
@@ -555,16 +729,96 @@ function PipelineNameEditor({
 	);
 }
 
+/**
+ * One agent or Left Bar group, with Suspend all / Resume all for the rows
+ * shown under it. "Shown" is deliberate: with a search or a filter active the
+ * buttons act on what the user can see, never on rows hidden from them.
+ */
+function PipelineSectionBlock({
+	section,
+	theme,
+	pendingNames,
+	onSetEnabled,
+	children,
+}: {
+	section: PipelineSection;
+	theme: Theme;
+	pendingNames: ReadonlySet<string>;
+	onSetEnabled: (names: string[], enabled: boolean) => void;
+	children: React.ReactNode;
+}) {
+	// Only pipelines with members on disk can be switched; an unsaved one has
+	// nothing to flip.
+	const toSuspend: string[] = [];
+	const toResume: string[] = [];
+	let busy = false;
+	for (const row of section.rows) {
+		if (!row.suspension) continue;
+		if (row.suspension.state !== 'suspended') toSuspend.push(row.pipeline.name);
+		if (row.suspension.state !== 'active') toResume.push(row.pipeline.name);
+		if (pendingNames.has(row.pipeline.name)) busy = true;
+	}
+	const count = section.rows.length;
+	const plural = (n: number) => `${n} pipeline${n === 1 ? '' : 's'}`;
+	const actionClass =
+		'flex items-center gap-1 px-2 py-0.5 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default';
+
+	return (
+		<section className="space-y-2" data-testid={`pipeline-section-${section.key}`}>
+			<div className="flex items-center gap-2 pt-1">
+				<h4
+					className="text-xs font-bold uppercase tracking-wider truncate"
+					style={{ color: theme.colors.textMain }}
+					title={section.label}
+				>
+					{section.label}
+				</h4>
+				<span className="text-xs flex-shrink-0" style={{ color: theme.colors.textDim }}>
+					{plural(count)}
+				</span>
+				<span className="flex-1" />
+				{toResume.length > 0 && (
+					<button
+						onClick={() => onSetEnabled(toResume, true)}
+						disabled={busy}
+						className={actionClass}
+						style={{ color: theme.colors.success }}
+						title={`Switch every subscription of ${plural(toResume.length)} back on`}
+					>
+						<PlayCircle className="w-3 h-3" />
+						Resume all
+					</button>
+				)}
+				{toSuspend.length > 0 && (
+					<button
+						onClick={() => onSetEnabled(toSuspend, false)}
+						disabled={busy}
+						className={actionClass}
+						style={{ color: theme.colors.warning }}
+						title={`Switch off every subscription of ${plural(toSuspend.length)}`}
+					>
+						<PauseCircle className="w-3 h-3" />
+						Suspend all
+					</button>
+				)}
+			</div>
+			{children}
+		</section>
+	);
+}
+
 function PipelineListRow({
 	row,
 	theme,
 	expanded,
 	renaming,
+	suspendPending,
 	takenNames,
 	onToggleExpanded,
 	onStartRename,
 	onCancelRename,
 	onCommitRename,
+	onSetEnabled,
 	onViewInGraph,
 	onTriggerSubscription,
 }: {
@@ -572,15 +826,20 @@ function PipelineListRow({
 	theme: Theme;
 	expanded: boolean;
 	renaming: boolean;
+	suspendPending: boolean;
 	takenNames: ReadonlySet<string>;
 	onToggleExpanded: (pipelineId: string) => void;
 	onStartRename: (pipelineId: string) => void;
 	onCancelRename: () => void;
 	onCommitRename: (oldName: string, newName: string) => void;
+	onSetEnabled: (names: string[], enabled: boolean) => void;
 	onViewInGraph: (pipelineId: string) => void;
 	onTriggerSubscription: (subscriptionName: string) => void;
 }) {
-	const { pipeline, health, description, triggerSubs } = row;
+	const { pipeline, health, description, triggerSubs, suspension } = row;
+	// Resume when every member is off; Suspend otherwise (a partly-off pipeline
+	// is still running, so the useful action is to finish switching it off).
+	const resumable = suspension?.state === 'suspended';
 	const badgeColor = healthColor(health.status, theme);
 	// "Run now" at the row level only when there is exactly ONE subscription to
 	// fire. With several triggers the button is ambiguous (which event is being
@@ -666,6 +925,27 @@ function PipelineListRow({
 						{health.label}
 					</span>
 					<span className="flex-1" />
+					{suspension && (
+						<button
+							onClick={(e) => {
+								e.stopPropagation();
+								onSetEnabled([pipeline.name], resumable);
+							}}
+							disabled={suspendPending}
+							className="flex items-center gap-1 px-2 py-1 rounded text-xs hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-default"
+							style={{ color: resumable ? theme.colors.success : theme.colors.textDim }}
+							title={
+								resumable
+									? `Switch every subscription of "${pipeline.name}" back on`
+									: suspension.state === 'partial'
+										? `Switch off the ${suspension.enabledCount} of ${suspension.subscriptionCount} subscriptions still on`
+										: `Switch off every subscription of "${pipeline.name}" without deleting it`
+							}
+						>
+							{resumable ? <PlayCircle className="w-3 h-3" /> : <PauseCircle className="w-3 h-3" />}
+							{resumable ? 'Resume' : 'Suspend'}
+						</button>
+					)}
 					{singleRunSub && (
 						<button
 							onClick={(e) => {

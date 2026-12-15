@@ -428,6 +428,8 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								theme={theme}
 								pipelines={dashboardPipelines}
 								graphSessions={graphSessions}
+								agents={allSessions}
+								groups={groups}
 								activeRuns={activeRuns}
 								activityLog={activityLog}
 								loading={loading || graphInitialLoading}
@@ -435,7 +437,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								onRetry={handleRetry}
 								onViewInGraph={handleViewInGraph}
 								onTriggerSubscription={triggerSubscription}
-								onRenamed={handleRetry}
+								onPipelinesChanged={handleRetry}
 							/>
 						) : activeTab === 'activity' ? (
 							<div className="flex-1 min-h-0 px-5 py-4 select-text">

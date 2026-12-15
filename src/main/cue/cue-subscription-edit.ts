@@ -36,6 +36,19 @@ export interface SubscriptionPatchResult {
 	reason?: string;
 }
 
+export interface SubscriptionsPatchResult extends SubscriptionPatchResult {
+	/** Subscriptions the mutation reported as changed (0 when nothing was written). */
+	changed: number;
+}
+
+/**
+ * What a {@link patchSubscriptionsInYaml} mutation returns: how many records it
+ * changed, or the reason it refused. A refusal, or a count of 0, writes nothing.
+ */
+export type SubscriptionsMutation = (
+	subscriptions: Record<string, unknown>[]
+) => { changed: number } | string;
+
 function errText(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
@@ -44,61 +57,87 @@ function errText(err: unknown): string {
  * Load `cue.yaml`, hand the subscription named `name` to `mutate`, and write the
  * file back. `mutate` edits the raw record in place and returns the reason it
  * refused, or `null` to accept. A refusal writes nothing.
- *
- * The whole read-modify-write runs through {@link updateCueYaml}: when another
- * writer changes the file between this read and this write, `mutate` runs again
- * on the fresh text instead of the stale copy overwriting that change.
  */
 export async function patchSubscriptionInYaml(
 	projectRoot: string,
 	name: string,
 	mutate: (target: Record<string, unknown>) => string | null
 ): Promise<SubscriptionPatchResult> {
+	const result = await patchSubscriptionsInYaml(projectRoot, (subscriptions) => {
+		const target = subscriptions.find((entry) => entry.name === name);
+		if (!target) return `subscription "${name}" not found`;
+		return mutate(target) ?? { changed: 1 };
+	});
+	return result.reason === undefined
+		? { updated: result.updated }
+		: { updated: result.updated, reason: result.reason };
+}
+
+/**
+ * Load `cue.yaml`, hand every subscription record to `mutate`, and write the
+ * file back when it changed at least one. Same file handling as
+ * {@link patchSubscriptionInYaml}, for edits that span several subscriptions in
+ * one file (suspending a pipeline flips every member at once).
+ *
+ * The whole read-modify-write runs through {@link updateCueYaml}: when another
+ * writer changes the file between this read and this write, `mutate` runs again
+ * on the fresh text instead of the stale copy overwriting that change. A
+ * mutation must therefore be safe to run more than once.
+ */
+export async function patchSubscriptionsInYaml(
+	projectRoot: string,
+	mutate: SubscriptionsMutation
+): Promise<SubscriptionsPatchResult> {
 	try {
-		return await updateCueYaml(projectRoot, () => patchOnce(projectRoot, name, mutate));
+		return await updateCueYaml(projectRoot, () => patchOnce(projectRoot, mutate));
 	} catch (err) {
-		if (err instanceof CueYamlConflictError) return { updated: false, reason: err.message };
+		if (err instanceof CueYamlConflictError) {
+			return { updated: false, changed: 0, reason: err.message };
+		}
 		throw err;
 	}
 }
 
 async function patchOnce(
 	projectRoot: string,
-	name: string,
-	mutate: (target: Record<string, unknown>) => string | null
-): Promise<SubscriptionPatchResult> {
+	mutate: SubscriptionsMutation
+): Promise<SubscriptionsPatchResult> {
+	const refuse = (reason: string): SubscriptionsPatchResult => ({
+		updated: false,
+		changed: 0,
+		reason,
+	});
 	const configPath = resolveCueConfigPath(projectRoot);
-	if (!configPath) return { updated: false, reason: 'cue.yaml not found' };
+	if (!configPath) return refuse('cue.yaml not found');
 
 	let raw: string;
 	try {
 		raw = await fs.promises.readFile(configPath, 'utf-8');
 	} catch (err) {
-		return { updated: false, reason: `read failed: ${errText(err)}` };
+		return refuse(`read failed: ${errText(err)}`);
 	}
 
 	let parsed: unknown;
 	try {
 		parsed = yaml.load(raw);
 	} catch (err) {
-		return { updated: false, reason: `yaml parse failed: ${errText(err)}` };
+		return refuse(`yaml parse failed: ${errText(err)}`);
 	}
 	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-		return { updated: false, reason: 'cue.yaml root is not a mapping' };
+		return refuse('cue.yaml root is not a mapping');
 	}
 
 	const root = parsed as Record<string, unknown>;
 	const subs = root.subscriptions;
-	if (!Array.isArray(subs)) return { updated: false, reason: 'cue.yaml has no subscriptions list' };
+	if (!Array.isArray(subs)) return refuse('cue.yaml has no subscriptions list');
 
-	const target = subs.find(
-		(entry) =>
-			entry && typeof entry === 'object' && (entry as Record<string, unknown>).name === name
-	) as Record<string, unknown> | undefined;
-	if (!target) return { updated: false, reason: `subscription "${name}" not found` };
-
-	const refusal = mutate(target);
-	if (refusal !== null) return { updated: false, reason: refusal };
+	const records = subs.filter(
+		(entry): entry is Record<string, unknown> =>
+			!!entry && typeof entry === 'object' && !Array.isArray(entry)
+	);
+	const outcome = mutate(records);
+	if (typeof outcome === 'string') return refuse(outcome);
+	if (outcome.changed === 0) return { updated: false, changed: 0 };
 
 	const header = extractLeadingCommentBlock(raw);
 	const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
@@ -114,9 +153,9 @@ async function patchOnce(
 		});
 	} catch (err) {
 		if (err instanceof CueYamlConflictError) throw err; // updateCueYaml re-runs us
-		return { updated: false, reason: `write failed: ${errText(err)}` };
+		return refuse(`write failed: ${errText(err)}`);
 	}
-	return { updated: true };
+	return { updated: true, changed: outcome.changed };
 }
 
 /**
