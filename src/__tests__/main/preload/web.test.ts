@@ -293,7 +293,17 @@ describe('Web Preload API', () => {
 
 				await api.startServer();
 
-				expect(mockInvoke).toHaveBeenCalledWith('live:startServer');
+				expect(mockInvoke).toHaveBeenCalledWith('live:startServer', undefined);
+			});
+
+			it('passes the launch opt-in through to live:startServer', async () => {
+				mockInvoke.mockResolvedValue({ success: true });
+
+				await api.startServer({ restoreRemoteControl: true });
+
+				expect(mockInvoke).toHaveBeenCalledWith('live:startServer', {
+					restoreRemoteControl: true,
+				});
 			});
 		});
 
