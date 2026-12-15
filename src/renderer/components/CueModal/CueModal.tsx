@@ -383,6 +383,26 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		onClose();
 	}, [onClose]);
 
+	const handleOpenSafetySettings = useCallback(() => {
+		const cueDirtyState = useCueDirtyStore.getState();
+		if (cueDirtyState.pipelineDirty && !cueDirtyState.pipelineSaving) {
+			openConfirmModal(
+				'You have unsaved changes in the pipeline editor. Discard and open Safety settings?',
+				() => {
+					onCloseRef.current();
+					useModalStore
+						.getState()
+						.openModal('settings', { tab: 'encore', settingId: 'encore-cue-safety' });
+				}
+			);
+			return;
+		}
+		onCloseRef.current();
+		useModalStore
+			.getState()
+			.openModal('settings', { tab: 'encore', settingId: 'encore-cue-safety' });
+	}, []);
+
 	// Active runs section is collapsible when empty
 	const [activeRunsExpanded, setActiveRunsExpanded] = useState(true);
 
@@ -652,6 +672,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								onDismissSusFactorBlock={cuePolicy.dismissSusFactorBlock}
 								onLoadMoreAudit={() => cuePolicy.loadMoreAudit()}
 								onReviewEscalation={handleOpenEscalationDrawer}
+								onOpenSafetySettings={handleOpenSafetySettings}
 								auditSearchQuery={auditSearchQuery}
 								setAuditSearchQuery={setAuditSearchQuery}
 								auditSearchInputRef={auditSearchInputRef}

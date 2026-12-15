@@ -211,6 +211,8 @@ export interface CuePresetState {
 	clamped: boolean;
 	config: CueBoundaryPresetConfig;
 	managedPolicyRevision: number | null;
+	/** True when an enterprise policy ceiling forces SusFactor screening to stay enabled and fail closed. */
+	requireSusFactorFailClosed?: boolean;
 }
 
 export interface CuePresetStore {
@@ -1039,6 +1041,7 @@ export class CuePolicyService {
 			clamped: clamped.clamped,
 			config: getCueBoundaryPresetConfig(concreteKey),
 			managedPolicyRevision: enterprise.policyRevision,
+			requireSusFactorFailClosed: enterprise.ceiling?.requireSusFactorFailClosed === true,
 		};
 	}
 

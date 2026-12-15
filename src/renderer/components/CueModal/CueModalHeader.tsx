@@ -98,6 +98,13 @@ function CueModalHeaderInner({
 	safetyAttentionCount = 0,
 	safetyAttentionCritical = false,
 }: CueModalHeaderProps) {
+	const pendingEscalationCount = (safetyEscalations ?? []).filter(
+		(e) => e.status === 'pending'
+	).length;
+	const now = safetyNowMs ?? Date.now();
+	const activeWaiverCount = (safetyWaivers ?? []).filter(
+		(w) => w.revokedAt === null && (w.expiresAt === null || w.expiresAt > now)
+	).length;
 	const attentionColor = safetyAttentionCritical ? theme.colors.error : theme.colors.warning;
 	return (
 		<div className="shrink-0">
@@ -186,7 +193,7 @@ function CueModalHeaderInner({
 						>
 							<Icon className="w-3.5 h-3.5" />
 							{label}
-							{id === 'safety' && safetyAttentionCount > 0 && (
+							{id === 'safety' && safetyAttentionCount > 0 ? (
 								<CountBadge
 									count={safetyAttentionCount}
 									theme={theme}
@@ -199,7 +206,17 @@ function CueModalHeaderInner({
 									}}
 									data-testid="cue-safety-tab-badge"
 								/>
-							)}
+							) : id === 'safety' && (pendingEscalationCount > 0 || activeWaiverCount > 0) ? (
+								<span
+									className="w-1.5 h-1.5 rounded-full shrink-0"
+									style={{
+										backgroundColor:
+											pendingEscalationCount > 0 ? theme.colors.error : theme.colors.warning,
+									}}
+									aria-hidden="true"
+									data-testid="cue-safety-tab-dot"
+								/>
+							) : null}
 						</button>
 					);
 				})}

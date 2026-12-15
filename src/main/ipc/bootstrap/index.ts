@@ -338,6 +338,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Cue Policy & SusFactor quarantine - split remote-safe vs Desktop/CLI-only channels
 	registerCuePolicyHandlers({
 		settingsStore: deps.settingsStore,
+		onPresetChanged: () => {
+			deps.getCueEngine()?.drainAllQueues();
+		},
 	});
 
 	// Cue Backup - snapshot / restore .maestro/cue.yaml + prompts (Cue modal Backup tab)
