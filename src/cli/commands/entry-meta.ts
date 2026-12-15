@@ -6,6 +6,7 @@
 
 import { readFile } from 'fs/promises';
 import type { Command, Option } from 'commander';
+import { AGENT_IDS } from '../../shared/agentIds';
 import type { LiteControlAction } from '../../shared/lite-control';
 import {
 	THROUGHPUT_GAUGE_SETTING_CONTROLS,
@@ -30,6 +31,8 @@ export {
 	requireEncoreForOptions,
 	type EncoreFlag,
 };
+
+export const CREATE_AGENT_TYPES: readonly string[] = AGENT_IDS.filter((id) => id !== 'terminal');
 
 export const DEFAULT_TAIL_LINES = 200;
 

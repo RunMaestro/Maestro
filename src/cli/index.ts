@@ -34,6 +34,7 @@ import { registerCrewCommands } from './commands/crew/register';
 import {
 	addInlinePolicyOptions,
 	allowWhileEncoreOff,
+	CREATE_AGENT_TYPES,
 	DEFAULT_TAIL_LINES,
 	LOGS_LEVEL_HELP,
 	LOGS_SOURCE_HELP,
@@ -58,7 +59,6 @@ import type * as PianolaChunk from './commands/chunks/pianola';
 import type * as RunnersChunk from './commands/chunks/runners';
 import type * as ModelsChunk from './commands/chunks/models';
 import { resolveEncoreFeatures } from '../shared/encoreFeatureDefaults';
-import { PICKABLE_AGENT_IDS } from '../shared/agentMetadata';
 import { applyCommandExamples } from './command-examples';
 import { ExitCode, exitWith } from './exit-status';
 import { formatStdinPipeHint } from './services/stdin';
@@ -2740,7 +2740,7 @@ registerSubcommands(
 			{
 				'-d, --cwd <path>':
 					'Working directory for the agent (required, unless --group names a group whose defaults set one)',
-				'-t, --type <type>': [`Agent type (${PICKABLE_AGENT_IDS.join(', ')})`, 'claude-code'],
+				'-t, --type <type>': [`Agent type (${CREATE_AGENT_TYPES.join(', ')})`, 'claude-code'],
 				'--kind <kind>': 'Session kind: agent (default) | conversation (Studio quick thread)',
 				'-g, --group <id>':
 					"Group to assign the agent to. The agent starts from the group's defaults (provider, model, environment variables, peers, ...), and every flag below overrides one",

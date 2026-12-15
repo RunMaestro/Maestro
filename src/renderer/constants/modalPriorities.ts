@@ -424,7 +424,7 @@ export const MODAL_PRIORITIES = {
 	 * graph, so Escape closes the editor first and leaves the graph open for a
 	 * second Escape.
 	 */
-	DELEGATION_GRAPH_EDGE_EDITOR: 548,
+	DELEGATION_GRAPH_EDGE_EDITOR: 551,
 
 	/** Computer History viewer (destination surface) */
 	COMPUTER_HISTORY: 547,
