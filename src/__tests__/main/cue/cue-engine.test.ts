@@ -94,6 +94,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	getCueFailureStreakRecords: (orphanedMessage: string) =>
 		mockGetCueFailureStreakRecords(orphanedMessage),
 	failOrphanedRunningEvents: () => 0,
+	isCueDbCorruptionError: () => false,
 	isCueDbReady: () => true,
 	recordCueEvent: vi.fn(),
 	updateCueEventStatus: vi.fn(),

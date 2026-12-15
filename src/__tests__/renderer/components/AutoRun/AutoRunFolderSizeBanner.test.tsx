@@ -9,7 +9,6 @@ const theme = createMockTheme() as any;
 
 describe('AutoRunFolderSizeBanner', () => {
 	beforeEach(() => {
-		localStorage.clear();
 		useBatchStore.setState({ documentListTruncation: null });
 	});
 

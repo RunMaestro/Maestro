@@ -137,7 +137,7 @@ export function CueDashboard({
 		return ids.size;
 	}, [dashboardPipelines]);
 
-	const isStartFailure = leaseBlockedReason !== null && isCueStartFailureReason(leaseBlockedReason);
+	const isStartFailure = Boolean(leaseBlockedReason && isCueStartFailureReason(leaseBlockedReason));
 	const leaseNoticeColor = isStartFailure ? theme.colors.error : theme.colors.warning;
 
 	if (loading) {
