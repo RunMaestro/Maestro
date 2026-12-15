@@ -260,7 +260,9 @@ export const UI_SURFACES: UiSurface[] = [
 			'Move the active agent onto another signed-in provider account, with live quota per account.',
 		shortcutId: 'switchAccount',
 		commandPalette: 'Switch Provider Account',
-		click: 'the hamburger menu -> Switch Account, or "Switch account" on a quota outage card',
+		// No hamburger menu entry on purpose: a per-agent convenience lives on
+		// Command K and the outage card, not in the menu of places to go.
+		click: '"Switch account" on a quota outage card',
 	},
 	{
 		id: 'logs',
