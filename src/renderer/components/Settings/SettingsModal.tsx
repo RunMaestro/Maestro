@@ -32,7 +32,6 @@ import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
-import { useOptionalContentFits } from '../../hooks/ui/useOptionalLabelFits';
 import { revealActiveProps, useRevealActiveItem } from '../../hooks/ui/useRevealActiveItem';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { ResizeHandles } from '../ui/ResizeHandles';
@@ -630,30 +629,22 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 			modelsNav.panel === 'library',
 	});
 
-	// By default, a subtree in the sidebar stays expanded while every row fits without
-	// scrolling the sidebar, and collapses to "open only under the selected tab"
-	// when it would not. Measured, not a breakpoint: the font size is a user
-	// setting, and plugin settings pages add rows. The key re-measures when the
-	// rows change or the sidebar is mounted again.
-	const sidebarRef = useRef<HTMLElement | null>(null);
-	const subtreesFit = useOptionalContentFits(sidebarRef, {
-		axis: 'height',
-		contentKey: `${isOpen}:${isNarrow}:${tabItems.length}`,
-	});
-	// A manual disclosure choice takes precedence over the automatic fit rule.
+	// A subtree in the sidebar starts collapsed and opens only under the selected
+	// tab, so a long subtree (Models) does not crowd the list. A manual disclosure
+	// choice takes precedence over that default.
 	const [subtreeExpansion, setSubtreeExpansion] = useState<Partial<Record<SettingsTabId, boolean>>>(
 		{}
 	);
 
 	// The sidebar rows, for either orientation: every tab, and its subtree when
-	// it is open or the sidebar has room for it, unless toggled manually. The phone
-	// strip scrolls sideways anyway, so there it shows only under the selected tab.
+	// its tab is selected, unless toggled manually. The phone strip shows a
+	// subtree only under the selected tab.
 	const renderNavItems = (orientation: 'vertical' | 'horizontal') =>
 		tabItems.map((tab) => {
 			const isActive = activeTab === tab.id;
 			const expanded = tab.children
 				? orientation === 'vertical'
-					? (subtreeExpansion[tab.id] ?? (isActive || subtreesFit))
+					? (subtreeExpansion[tab.id] ?? isActive)
 					: isActive
 				: undefined;
 			const landing = tab.landing;
@@ -779,10 +770,7 @@ export const SettingsModal = memo(function SettingsModal(props: SettingsModalPro
 					) : (
 						/* Left Sidebar Tabs (md and up) */
 						<nav
-							ref={(node) => {
-								sidebarRef.current = node;
-								tabNavRef(node);
-							}}
+							ref={tabNavRef}
 							className="w-[196px] lg:w-[248px] flex-shrink-0 border-r py-2 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgSidebar }}
 							aria-label="Settings tabs"
