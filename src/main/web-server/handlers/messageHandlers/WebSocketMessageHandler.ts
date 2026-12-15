@@ -52,6 +52,7 @@ import { handleLiveCommand } from './live';
 import { handleMaestroRunCommand } from './maestroRun';
 import { MARKETPLACE_HANDLERS } from './marketplace';
 import { handleListAgentModels } from './models';
+import { handleListProviders } from './providers';
 import { MOVEMENT_HANDLERS } from './movement';
 import { NOTIFICATIONS_HANDLERS } from './notifications';
 import { PLAYBOOKS_HANDLERS } from './playbooks';
@@ -177,6 +178,7 @@ const HANDLERS: Record<string, MessageHandlerFn> = {
 	quick_chat: handleQuickChat,
 	codex_visualization_open: handleCodexVisualizationOpen,
 	list_agent_models: handleListAgentModels,
+	list_providers: handleListProviders,
 	computer_history_command: handleComputerHistoryCommand,
 	live_command: handleLiveCommand,
 	federation_command: handleFederationCommand,

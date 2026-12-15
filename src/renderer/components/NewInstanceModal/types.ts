@@ -10,6 +10,7 @@ import type {
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import type { CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
+import type { ProviderRefreshDebugInfo } from '../../../shared/detectedProviders';
 
 // Maximum character length for nudge message and new session message
 export const NUDGE_MESSAGE_MAX_LENGTH = 1000;
@@ -24,17 +25,8 @@ export const NEW_SESSION_MESSAGE_MAX_LENGTH = 5000;
  */
 export const SUPPORTED_AGENTS: readonly string[] = PICKABLE_AGENT_IDS;
 
-export interface AgentDebugInfo {
-	agentId: string;
-	available: boolean;
-	path: string | null;
-	binaryName: string;
-	envPath: string;
-	homeDir: string;
-	platform: string;
-	whichCommand: string;
-	error: string | null;
-}
+/** Why a refreshed provider is still missing (`agents:refresh`); one shape with `maestro-cli list providers`. */
+export type AgentDebugInfo = ProviderRefreshDebugInfo;
 
 export interface SessionSshRemoteConfig {
 	enabled: boolean;
