@@ -110,6 +110,7 @@ export function registerSideQuestionHandlers(deps: SideQuestionHandlerDependenci
 							globalShellEnvVars: settingsStore.get('shellEnvVars', {}) as Record<string, string>,
 							sessionCustomModel: config.customModel,
 							sessionCustomEffort: config.customEffort,
+							sessionCyberAccessProgram: config.cyberAccessProgram,
 							// No `claudeTokenSource` on purpose: maestro-p tails the transcript
 							// it resumed, and a fork never writes to it, so the TUI path would
 							// wait out the timeout. Side questions always run `claude --print`.

@@ -123,6 +123,7 @@ export function setupCriticalIpcHandlers(deps: IpcBootstrapDependencies): void {
 		createWebServer: deps.createWebServer,
 		settingsStore: deps.settingsStore,
 		tunnelManager,
+		machineLocalStore: deps.bootstrapStore,
 	});
 
 	// Web Login account management - desktop-only, the bridge refuses every

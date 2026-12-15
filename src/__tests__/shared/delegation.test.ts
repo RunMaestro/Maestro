@@ -15,6 +15,7 @@ import {
 	delegationPercentByCount,
 	emptyDelegationTotals,
 	highestMilestoneReached,
+	leaderboardDelegationFields,
 	nextMilestone,
 	normalizeUnlockedMilestone,
 	sumDelegationDays,
@@ -172,5 +173,51 @@ describe('withLifetimeCueTime', () => {
 		expect(Math.round(delegationPercent(pruned))).toBe(24);
 		const whole = withLifetimeCueTime(pruned, 203 * 3_600_000);
 		expect(Math.round(delegationPercent(whole))).toBe(31);
+	});
+});
+
+describe('leaderboardDelegationFields', () => {
+	it('sends interactive and delegated time, with the lifetime Cue accumulator applied', () => {
+		const t = totals([100, 1_000_000], [5, 500_000], [3, 50_000]);
+		expect(leaderboardDelegationFields(t, 900_000)).toEqual({
+			interactiveTimeMs: 1_000_000,
+			delegatedTimeMs: 1_400_000,
+		});
+	});
+
+	it('matches the Overview Delegation Score for a one-install user', () => {
+		const t = totals([10, 300_000], [2, 600_000], [4, 20_000]);
+		const fields = leaderboardDelegationFields(t, 100_000)!;
+		const siteShare =
+			(fields.delegatedTimeMs / (fields.delegatedTimeMs + fields.interactiveTimeMs)) * 100;
+		expect(siteShare).toBeCloseTo(delegationPercent(withLifetimeCueTime(t, 100_000)));
+	});
+
+	it('keeps the live Cue table when it holds more than the accumulator', () => {
+		const t = totals([1, 1000], [0, 0], [40, 90_000]);
+		expect(leaderboardDelegationFields(t, 60_000)).toEqual({
+			interactiveTimeMs: 1000,
+			delegatedTimeMs: 90_000,
+		});
+	});
+
+	it('returns null when nothing is tracked', () => {
+		expect(leaderboardDelegationFields(emptyDelegationTotals(), undefined)).toBeNull();
+		expect(leaderboardDelegationFields(emptyDelegationTotals(), 0)).toBeNull();
+	});
+
+	it('sends one side at zero when only the other has time', () => {
+		expect(leaderboardDelegationFields(totals([3, 4000], [0, 0], [0, 0]), undefined)).toEqual({
+			interactiveTimeMs: 4000,
+			delegatedTimeMs: 0,
+		});
+	});
+
+	it('returns null rather than send a non-finite or negative value', () => {
+		expect(leaderboardDelegationFields(totals([1, NaN], [1, 1000], [0, 0]), undefined)).toBeNull();
+		expect(
+			leaderboardDelegationFields(totals([1, 1000], [1, Infinity], [0, 0]), undefined)
+		).toBeNull();
+		expect(leaderboardDelegationFields(totals([1, -5], [1, 1000], [0, 0]), undefined)).toBeNull();
 	});
 });

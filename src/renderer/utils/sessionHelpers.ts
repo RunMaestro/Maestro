@@ -9,6 +9,7 @@
  */
 
 import type { AdditionalDirectory, Session, ToolType, ProcessConfig } from '../types';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import { createMergedSession } from './tabHelpers';
 import { prepareMaestroSystemPrompt } from './spawnHelpers';
 import { logger } from './logger';
@@ -92,6 +93,8 @@ export interface BuildSpawnConfigOptions {
 	sessionCustomModel?: string;
 	/** Per-session custom effort/reasoning level */
 	sessionCustomEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off */
+	sessionCyberAccessProgram?: CodexCyberAccessProgram;
 	/** Per-session custom context window */
 	sessionCustomContextWindow?: number;
 	/**
@@ -149,6 +152,7 @@ export async function buildSpawnConfigForAgent(
 		sessionCustomEnvVars,
 		sessionCustomModel,
 		sessionCustomEffort,
+		sessionCyberAccessProgram,
 		sessionCustomContextWindow,
 		sessionAdditionalDirectories,
 		sessionSshRemoteConfig,
@@ -197,6 +201,7 @@ export async function buildSpawnConfigForAgent(
 		sessionCustomEnvVars,
 		sessionCustomModel,
 		sessionCustomEffort,
+		sessionCyberAccessProgram,
 		sessionCustomContextWindow,
 		sessionAdditionalDirectories,
 		// Per-session SSH remote config (takes precedence over agent-level SSH config)

@@ -30,6 +30,7 @@ import {
 import type { AgentCreateInput } from '../../shared/maestro-lib/client/types';
 import { resolveSshRemoteId } from '../services/storage';
 import { errorText } from '../../shared/serializeError';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 
 /**
  * Every provider ID `create-agent --type` accepts, in registry order. The
@@ -53,6 +54,7 @@ interface CreateAgentOptions {
 	env?: string[];
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	providerPath?: string;
 	codexTransport?: string;
@@ -120,6 +122,21 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		} catch (error) {
 			return failCommand(errorText(error), options.json);
 		}
+	}
+
+	// Parse --cyber-access-program (Codex Daybreak). Unset (follow config.toml)
+	// is the default, so it only reaches the payload when a program was named.
+	let cyberAccessProgram: string | undefined;
+	if (options.cyberAccessProgram !== undefined) {
+		const parsed = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		const msg =
+			parsed === undefined
+				? `--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+				: parsed !== null && options.type !== 'codex'
+					? '--cyber-access-program only applies to Codex agents (--type codex)'
+					: null;
+		if (msg) return failCommand(msg, options.json);
+		cyberAccessProgram = parsed ?? undefined;
 	}
 
 	// Parse context window
@@ -310,6 +327,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	if (customEnvVars) payload.customEnvVars = customEnvVars;
 	if (options.model) payload.customModel = options.model;
 	if (options.effort) payload.customEffort = options.effort;
+	if (cyberAccessProgram) payload.cyberAccessProgram = cyberAccessProgram;
 	if (customContextWindow !== undefined) {
 		payload.customContextWindow = customContextWindow;
 		// Typing `--context-window` is unambiguously a deliberate choice, exactly as

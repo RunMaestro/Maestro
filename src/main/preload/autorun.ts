@@ -51,6 +51,26 @@ export function createAutorunApi() {
 		listDocs: (folderPath: string, sshRemoteId?: string) =>
 			ipcRenderer.invoke('autorun:listDocs', folderPath, sshRemoteId),
 
+		countTasks: (
+			folderPath: string,
+			documents: string[],
+			sshRemoteId?: string,
+			captureContentFor?: string
+		): Promise<{
+			success: boolean;
+			counts?: Record<string, { completed: number; total: number }>;
+			unreadable?: string[];
+			capturedContent?: string;
+			error?: string;
+		}> =>
+			ipcRenderer.invoke(
+				'autorun:countTasks',
+				folderPath,
+				documents,
+				sshRemoteId,
+				captureContentFor
+			),
+
 		hasDocuments: (folderPath: string): Promise<{ hasDocuments: boolean }> =>
 			ipcRenderer.invoke('autorun:hasDocuments', folderPath),
 

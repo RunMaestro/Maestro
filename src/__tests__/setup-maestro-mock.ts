@@ -363,6 +363,7 @@ export function createMockMaestro() {
 		},
 		autorun: {
 			readDoc: vi.fn().mockResolvedValue({ success: true, content: '' }),
+			countTasks: vi.fn().mockResolvedValue({ success: true, counts: {}, unreadable: [] }),
 			writeDoc: vi.fn().mockResolvedValue({ success: true }),
 			listImages: vi.fn().mockResolvedValue({ success: true, images: [] }),
 			saveImage: vi.fn().mockResolvedValue({ success: true, path: 'images/test.png' }),

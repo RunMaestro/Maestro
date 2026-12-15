@@ -26,6 +26,7 @@ import {
 	releaseGoalRunLaunch,
 	waitForGoalRunStart,
 } from '../remote/goalRunLaunch';
+import { autoRunListingTruncation } from '../../../shared/autoRunDocumentLimit';
 
 /**
  * Tree node structure for Auto Run document tree
@@ -158,7 +159,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 			const isShown = () => selectActiveSession(useSessionStore.getState())?.id === target.id;
 
 			const sshRemoteId = getSessionSshRemoteId(target);
-			let result: { success: boolean; files?: string[]; tree?: AutoRunTreeNode[] } | null = null;
+			let result: Awaited<ReturnType<typeof window.maestro.autorun.listDocs>> | null = null;
 
 			try {
 				// Load the document list from the folder (use SSH if remote session)
@@ -171,6 +172,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				if (isShown()) {
 					setAutoRunDocumentList(result.files || []);
 					setAutoRunDocumentTree(result.tree || []);
+					useBatchStore.getState().setDocumentListTruncation(autoRunListingTruncation(result));
 				}
 				// Auto-select first document if available
 				const firstFile = result.files?.[0];
@@ -197,6 +199,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 				if (isShown()) {
 					setAutoRunDocumentList([]);
 					setAutoRunDocumentTree([]);
+					useBatchStore.getState().setDocumentListTruncation(null);
 				}
 				patchSession(target.id, (s) => ({
 					...s,
@@ -490,6 +493,7 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					const newFiles = result.files || [];
 					setAutoRunDocumentList(newFiles);
 					setAutoRunDocumentTree(result.tree || []);
+					useBatchStore.getState().setDocumentListTruncation(autoRunListingTruncation(result));
 					// The per-document task counts are cached in the batch store and
 					// only (re)computed by the Batch Runner for documents missing from
 					// that cache, so a document edited on disk kept its stale count
@@ -589,6 +593,9 @@ export function useAutoRunHandlers(deps: UseAutoRunHandlersDeps): UseAutoRunHand
 					if (listResult.success) {
 						setAutoRunDocumentList(listResult.files || []);
 						setAutoRunDocumentTree(listResult.tree || []);
+						useBatchStore
+							.getState()
+							.setDocumentListTruncation(autoRunListingTruncation(listResult));
 					}
 
 					patchSession(activeSession.id, (s) => ({

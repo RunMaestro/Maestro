@@ -153,6 +153,19 @@ describe('autorun IPC handlers - paired station guard', () => {
 		expectNoDiskOrSshSideEffects();
 	});
 
+	it('refuses autorun:countTasks for paired:* remote IDs without touching disk', async () => {
+		const res = await handlers.get('autorun:countTasks')!(
+			FAKE_EVENT,
+			'/remote/playbooks',
+			['phase-1.md'],
+			PAIRED_REMOTE_ID,
+			'phase-1.md'
+		);
+		expect(res.success).toBe(false);
+		expect(res.error).toContain(PAIRED_STATION_LOCAL_OP_UNAVAILABLE);
+		expectNoDiskOrSshSideEffects();
+	});
+
 	it('refuses autorun:hasDocuments for paired:* remote IDs without touching disk', async () => {
 		const res = await handlers.get('autorun:hasDocuments')!(
 			FAKE_EVENT,

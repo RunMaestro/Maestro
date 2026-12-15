@@ -84,6 +84,7 @@ import {
 	type GroupUpdateRequest,
 } from '../../../shared/groupAppearance';
 import { isCodexTransport } from '../../../shared/codexTransport';
+import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { TAB_EDITABLE_KEYS, withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import { setTabThinkingMode } from '../../services/tabThinkingMode';
@@ -236,7 +237,10 @@ const CREATE_SESSION_TRUTHY_KEYS = [
 	'autoRunFolderPath',
 ] as const;
 
-function pickCreateSessionExtras(config: Record<string, unknown> | undefined): Partial<Session> {
+function pickCreateSessionExtras(
+	config: Record<string, unknown> | undefined,
+	toolType: string
+): Partial<Session> {
 	if (!config) return {};
 	const extras: Record<string, unknown> = {};
 	for (const key of CREATE_SESSION_TRUTHY_KEYS) {
@@ -274,6 +278,11 @@ function pickCreateSessionExtras(config: Record<string, unknown> | undefined): P
 	if (config.harnessControlMode === 'native') {
 		extras.harnessControlMode = 'native';
 	}
+	// Codex only, and only a real program (the CLI validates, but this is the
+	// write; anything else stays unset).
+	if (toolType === 'codex' && isCodexCyberAccessProgram(config.cyberAccessProgram)) {
+		extras.cyberAccessProgram = config.cyberAccessProgram;
+	}
 	return extras as Partial<Session>;
 }
 
@@ -293,6 +302,8 @@ const EDITABLE_SESSION_CONFIG_KEYS: ReadonlySet<string> = new Set([
 	'maestroPPath',
 	'codexTransport',
 	'harnessControlMode',
+	// Codex Daybreak program; value checked in the handler.
+	'cyberAccessProgram',
 	'bookmarked',
 	'sessionKind',
 ]);
@@ -1205,33 +1216,37 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				async (_session, folderPath, sshRemoteId) => {
 					const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
 					const filePaths: string[] = listResult.success ? listResult.files || [] : [];
-					return Promise.all(
-						filePaths.map(async (filePath) => {
-							const normalizedPath = filePath.replace(/\\/g, '/');
-							const lastSlash = normalizedPath.lastIndexOf('/');
-							const filename =
-								lastSlash >= 0 ? normalizedPath.slice(lastSlash + 1) : normalizedPath;
-							const folder = lastSlash >= 0 ? normalizedPath.slice(0, lastSlash) : '';
-							let taskCount = 0;
-							let completedCount = 0;
-							try {
-								const result = await window.maestro.autorun.readDoc(
-									folderPath,
-									filePath,
-									sshRemoteId
-								);
-								if (result?.content) {
-									const unchecked = result.content.match(/^[\s]*-\s*\[\s*\]\s*.+$/gm);
-									const checked = result.content.match(/^[\s]*-\s*\[x\]\s*.+$/gim);
-									taskCount = (unchecked?.length || 0) + (checked?.length || 0);
-									completedCount = checked?.length || 0;
-								}
-							} catch {
-								// Leave counts at 0 on read failure
-							}
-							return { filename, path: normalizedPath, taskCount, completedCount, folder };
-						})
-					);
+					// Task counts for every listed document in ONE main-process call (the
+					// listing is capped at MAX_AUTO_RUN_DOCUMENTS). A `readDoc` per document
+					// froze the app on a folder of thousands of them. If counting fails the
+					// documents are still returned, with zero counts.
+					let counts: Record<string, { completed: number; total: number }> = {};
+					if (filePaths.length > 0) {
+						try {
+							const countResult = await window.maestro.autorun.countTasks(
+								folderPath,
+								filePaths,
+								sshRemoteId
+							);
+							counts = countResult.success ? countResult.counts || {} : {};
+						} catch {
+							// Leave counts at 0
+						}
+					}
+					return filePaths.map((filePath) => {
+						const normalizedPath = filePath.replace(/\\/g, '/');
+						const lastSlash = normalizedPath.lastIndexOf('/');
+						const filename = lastSlash >= 0 ? normalizedPath.slice(lastSlash + 1) : normalizedPath;
+						const folder = lastSlash >= 0 ? normalizedPath.slice(0, lastSlash) : '';
+						const count = counts[filePath];
+						return {
+							filename,
+							path: normalizedPath,
+							taskCount: count?.total ?? 0,
+							completedCount: count?.completed ?? 0,
+							folder,
+						};
+					});
 				}
 			),
 
@@ -1435,7 +1450,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					...(gitBranches !== undefined && { gitBranches }),
 					...(gitTags !== undefined && { gitTags }),
 					...(gitRefsCacheTime !== undefined && { gitRefsCacheTime }),
-					...pickCreateSessionExtras(config),
+					...pickCreateSessionExtras(config, toolType),
 					claudeInteractive: newAgentClaudeInteractive(toolType),
 				};
 
@@ -1795,6 +1810,18 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				if (key === 'harnessControlMode' && value !== null && !isHarnessControlMode(value)) {
 					reply.fail(`Invalid value for field '${key}'`);
 					return;
+				}
+				// Daybreak is a Codex flag, and an unknown program would make Codex
+				// refuse every turn, so reject rather than persist either.
+				if (key === 'cyberAccessProgram' && value !== null) {
+					if (session.toolType !== 'codex') {
+						reply.fail('Cyber access program only applies to Codex agents');
+						return;
+					}
+					if (!isCodexCyberAccessProgram(value)) {
+						reply.fail(`Invalid cyber access program '${String(value)}'`);
+						return;
+					}
 				}
 				if (key === 'harnessControlMode' && value === 'current') {
 					updated.harnessControlMode = undefined;

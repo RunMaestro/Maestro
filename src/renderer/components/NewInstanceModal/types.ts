@@ -7,6 +7,7 @@ import type {
 	ToolType,
 	Theme,
 } from '../../types';
+import type { CodexAccountAccess, CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import type { CodexTransport } from '../../../shared/codexTransport';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
@@ -66,7 +67,9 @@ export interface NewInstanceModalProps {
 		codexTransport?: CodexTransport,
 		harnessControlMode?: HarnessControlMode,
 		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
-		permissionMode?: AITab['permissionMode']
+		permissionMode?: AITab['permissionMode'],
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
@@ -114,7 +117,9 @@ export interface EditAgentModalProps {
 		selectedUserResources?: string[],
 		migrationPlanId?: string,
 		/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
-		convertProviderHistory?: boolean
+		convertProviderHistory?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Codex default. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void | Promise<void>;
 	theme: Theme;
 	session: Session | null;
@@ -206,4 +211,9 @@ export interface AgentPickerGridProps {
 	/** Native protocol mode, per agent id. Defaults to current. */
 	harnessControlModeByAgent?: Record<string, HarnessControlMode>;
 	onHarnessControlModeChange?: (agentId: string, value: HarnessControlMode) => void;
+	/** Codex Daybreak program, per agent id. `''` / absent is Off. */
+	cyberAccessProgramByAgent?: Record<string, CodexCyberAccessProgram | ''>;
+	onCyberAccessProgramChange?: (agentId: string, value: CodexCyberAccessProgram | '') => void;
+	/** The Codex account's model access list (Daybreak compatibility), for the codex row. */
+	codexModelAccess?: CodexAccountAccess | null;
 }

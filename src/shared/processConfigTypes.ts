@@ -4,6 +4,7 @@
 
 import type { AdditionalDirectory } from './types';
 import type { CodexTransport } from './codexTransport';
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
 import type { GrokSpawnSelectionFingerprint } from './grokSpawnSelection';
 import type { GrokAcpNativeCommandIntent } from './maestro-lib/grok/acp-turn';
 import type { HarnessControlMode } from './maestro-lib/providers/native-control';
@@ -74,6 +75,8 @@ export interface IpcProcessConfig extends BaseProcessConfig {
 	sessionCustomEnvVars?: Record<string, string>;
 	sessionCustomModel?: string;
 	sessionCustomEffort?: string;
+	/** Codex Cyber access program (Daybreak); appended as --cyber-access-program. */
+	sessionCyberAccessProgram?: CodexCyberAccessProgram;
 	sessionCustomContextWindow?: number;
 	// Per-session SSH remote config (takes precedence over agent-level SSH config)
 	sessionSshRemoteConfig?: SessionSshRemoteConfig;

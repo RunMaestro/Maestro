@@ -56,6 +56,7 @@ import {
 import type { AgentPatch, AgentPatchField } from '../../shared/maestro-lib/client/types';
 import { isAbsolutePath } from '../../shared/formatters';
 import { ExitCode, exitWith } from '../exit-codes';
+import { codexCyberAccessLabel, parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 
 // Provider types a user can switch an agent to. Mirrors create-agent's set
 // (the internal `terminal` type is not user-selectable).
@@ -85,6 +86,7 @@ interface UpdateAgentOptions {
 	clearEnv?: boolean;
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	tokenSource?: string;
 	maestroPPath?: string;
@@ -164,6 +166,17 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 			// against here, unlike the edit modal.
 			patch.contextWindowSource = 'user-edited';
 		}
+	}
+
+	if (options.cyberAccessProgram !== undefined) {
+		const program = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		if (program === undefined) {
+			throw new Error(
+				`--cyber-access-program expects default, standard, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+			);
+		}
+		// `null` clears the field: Codex follows the agent's config.toml.
+		patch.cyberAccessProgram = program;
 	}
 
 	if (options.tokenSource !== undefined) {
@@ -427,6 +440,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		customEnvVars: 'Env vars',
 		customModel: 'Model',
 		customEffort: 'Effort',
+		cyberAccessProgram: 'Cyber access program',
 		customContextWindow: 'Context window',
 		enableMaestroP: 'Claude token source',
 		maestroPMode: 'Token mode',
@@ -443,6 +457,9 @@ function printConfigLines(config: Record<string, unknown>): void {
 		// A cleared transport is not "unset", it is the default transport.
 		if (key === 'codexTransport') {
 			console.log(`  ${label}: ${value ?? 'exec'}`);
+		} else if (key === 'cyberAccessProgram') {
+			// A cleared program is not "unset", it is the Codex default.
+			console.log(`  ${label}: ${codexCyberAccessLabel(value as string | null)}`);
 		} else if (value === null) {
 			console.log(`  ${label}: (cleared)`);
 		} else if (key === 'customEnvVars' && value && typeof value === 'object') {
@@ -483,7 +500,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.migration === undefined
 	) {
 		return failCommand(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --codex-transport, --control-mode, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options.json
 		);
 	}
@@ -531,6 +548,18 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	if (options.controlMode !== undefined && currentToolType !== undefined) {
 		const refused = controlModeRefusal(currentToolType, `"${sessionId}"`);
 		if (refused) return failCommand(refused, options.json);
+	}
+	// Guard: Daybreak is a Codex flag. Clearing it (default) is harmless anywhere.
+	if (
+		options.cyberAccessProgram !== undefined &&
+		configPatch?.cyberAccessProgram !== null &&
+		currentToolType !== undefined &&
+		currentToolType !== 'codex'
+	) {
+		return failCommand(
+			`--cyber-access-program only applies to Codex agents; "${sessionId}" is a ${currentToolType} agent.`,
+			options.json
+		);
 	}
 
 	let providerType: string | undefined;

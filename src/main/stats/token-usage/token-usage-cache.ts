@@ -51,6 +51,8 @@ const PERSIST_DEBOUNCE_MS = 50;
  * v10 per-model buckets name their 1-hour cache writes (`cacheCreation1hTokens`),
  * so `withCurrentPrices` can price a cached session again at today's table; a
  * v9 bucket cannot be, and would keep the price it was parsed at forever.
+ * main shipped its 1-hour cache-write repricing as its v9; v10 covers it, since
+ * every cached session is priced again at today's table.
  */
 export const TOKEN_USAGE_CACHE_VERSION = 10;
 

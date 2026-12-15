@@ -4,6 +4,7 @@
 import { formatDurationDecimal } from '../../shared/formatters';
 import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
 import { agentInstallPlatform } from '../../shared/agentInstall';
+import { codexCyberAccessLabel } from '../../shared/codexCyberAccess';
 
 // ANSI color codes
 const colors = {
@@ -550,6 +551,8 @@ export interface AgentDetailDisplay {
 	customEnvVars?: Record<string, string> | null;
 	customModel?: string | null;
 	customEffort?: string | null;
+	cyberAccessProgram?: string | null;
+	codexModelWarning?: string | null;
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
@@ -647,6 +650,13 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	);
 	addConfig('Model', agent.customModel);
 	addConfig('Effort', agent.customEffort);
+	if (agent.toolType === 'codex') {
+		addConfig('Cyber access', codexCyberAccessLabel(agent.cyberAccessProgram));
+	}
+	addConfig(
+		'Model warning',
+		agent.codexModelWarning ? c('yellow', agent.codexModelWarning) : undefined
+	);
 	addConfig(
 		'Context window',
 		typeof agent.customContextWindow === 'number' ? String(agent.customContextWindow) : undefined

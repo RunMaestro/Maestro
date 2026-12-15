@@ -44,6 +44,7 @@ import {
 	MaestroCliSection,
 	PowerSection,
 	PrimaryAgentSection,
+	QuitConfirmationSection,
 	ShellSettingsSection,
 	StorageLocationSection,
 	UpdatesSection,
@@ -583,6 +584,17 @@ function Discovery({ theme }: SettingsSectionProps) {
 	);
 }
 
+function QuitConfirmation({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<QuitConfirmationSection
+			theme={theme}
+			confirmQuitWhileBusy={settings.confirmQuitWhileBusy}
+			setConfirmQuitWhileBusy={settings.setConfirmQuitWhileBusy}
+		/>
+	);
+}
+
 export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	{
 		key: 'globalHotkey',
@@ -654,6 +666,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		Component: UtilityAgentSection,
 	},
 	{ key: 'spellCheck', settingIds: ['general-spell-check'], Component: SpellCheck },
+	{
+		key: 'quitConfirmation',
+		settingIds: ['general-confirm-quit-while-busy'],
+		Component: QuitConfirmation,
+	},
 	{ key: 'power', settingIds: ['general-power', 'general-display-sleep'], Component: PowerSection },
 	{ key: 'rendering', settingIds: ['general-rendering'], Component: Rendering },
 	{ key: 'applause', settingIds: ['general-applause'], Component: Applause },

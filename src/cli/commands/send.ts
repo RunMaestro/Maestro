@@ -571,6 +571,7 @@ export async function send(
 					...(origin.kind === 'cue' ? { querySource: 'cue' as const } : {}),
 					customModel: agent.customModel,
 					customEffort: agent.customEffort,
+					cyberAccessProgram: agent.cyberAccessProgram,
 					customArgs: agent.customArgs,
 					// The agent's own binary, as a desktop tab spawn uses it.
 					sessionCustomPath: agent.customPath,

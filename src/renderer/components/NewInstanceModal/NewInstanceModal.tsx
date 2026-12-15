@@ -57,6 +57,8 @@ import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
 import { buildDuplicateAgentInput } from '../../../shared/newAgentRecord';
 import { useAgentModelEffortOptions } from '../../hooks/agent/useAgentModelEffortOptions';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
 
 /** The path-status row for an SSH draft whose remote is not chosen yet. */
 const UNRESOLVED_PATH_STATUS: RemotePathValidationState = {
@@ -149,6 +151,10 @@ export function NewInstanceModal({
 	const [harnessControlModeByAgent, setHarnessControlModeByAgent] = useState<
 		Record<string, HarnessControlMode>
 	>({});
+	// Codex Daybreak program per agent id ('' is Off).
+	const [cyberAccessProgramByAgent, setCyberAccessProgramByAgent] = useState<
+		Record<string, CodexCyberAccessProgram | ''>
+	>({});
 	const [agentConfigs, setAgentConfigs] = useState<Record<string, Record<string, any>>>({});
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
 	const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>({});
@@ -169,6 +175,12 @@ export function NewInstanceModal({
 	>({});
 	// SSH connection error state - shown when we can't connect to the selected remote
 	const [sshConnectionError, setSshConnectionError] = useState<string | null>(null);
+	// The Codex row's account model access list (Daybreak compatibility).
+	const codexModelAccess = useCodexModelAccess(
+		'codex',
+		customAgentEnvVars.codex,
+		!!(agentSshRemoteConfigs.codex?.enabled && agentSshRemoteConfigs.codex?.remoteId)
+	);
 
 	// Group placement: '' means "No Group (Ungrouped)". Initialized when the modal
 	// opens from the source session (when duplicating) or the caller's preset.
@@ -517,6 +529,10 @@ export function NewInstanceModal({
 				setHarnessControlModeByAgent((prev) => ({
 					...prev,
 					[toolType]: duplicate.harnessControlMode ?? 'current',
+				}));
+				setCyberAccessProgramByAgent((prev) => ({
+					...prev,
+					[toolType]: source?.cyberAccessProgram ?? '',
 				}));
 
 				// SSH comes from the source's resolved config: a legacy session may only
@@ -940,12 +956,16 @@ export function NewInstanceModal({
 		// create keeps its argument list.
 		const nativeControl: HarnessControlMode | undefined =
 			harnessControlModeByAgent[selectedAgent] === 'native' ? 'native' : undefined;
-		const trailingArgs: [HarnessControlMode?, AITab['permissionMode']?] =
-			permissionMode !== undefined
-				? [nativeControl, permissionMode]
-				: nativeControl
-					? [nativeControl]
-					: [];
+		const cyberAccessProgram: CodexCyberAccessProgram | undefined =
+			cyberAccessProgramByAgent[selectedAgent] || undefined;
+		const trailingArgs: [HarnessControlMode?, AITab['permissionMode']?, CodexCyberAccessProgram?] =
+			cyberAccessProgram !== undefined
+				? [nativeControl, permissionMode, cyberAccessProgram]
+				: permissionMode !== undefined
+					? [nativeControl, permissionMode]
+					: nativeControl
+						? [nativeControl]
+						: [];
 		onCreate(
 			selectedAgent,
 			effectiveWorkingDir,
@@ -1012,6 +1032,11 @@ export function NewInstanceModal({
 			delete next[selectedAgent];
 			return next;
 		});
+		setCyberAccessProgramByAgent((prev) => {
+			const next = { ...prev };
+			delete next[selectedAgent];
+			return next;
+		});
 		setAgentSshRemoteConfigs((prev) => {
 			const newConfigs = { ...prev };
 			delete newConfigs[selectedAgent];
@@ -1034,6 +1059,7 @@ export function NewInstanceModal({
 		maestroPPathByAgent,
 		agentConfigs,
 		agentSshRemoteConfigs,
+		cyberAccessProgramByAgent,
 		onCreate,
 		onClose,
 		expandTilde,
@@ -1931,6 +1957,11 @@ export function NewInstanceModal({
 							onHarnessControlModeChange={(agentId, value) =>
 								setHarnessControlModeByAgent((prev) => ({ ...prev, [agentId]: value }))
 							}
+							cyberAccessProgramByAgent={cyberAccessProgramByAgent}
+							onCyberAccessProgramChange={(agentId, value) =>
+								setCyberAccessProgramByAgent((prev) => ({ ...prev, [agentId]: value }))
+							}
+							codexModelAccess={codexModelAccess}
 						/>
 
 						{expandedAgent === 'grok' && (

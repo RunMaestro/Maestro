@@ -244,8 +244,8 @@ describe('CodexTokenSpeedTracker', () => {
 		expect(b.calls).toBe(2);
 		expect(b.durationMs).toBe(8000 + 4000);
 		expect(b.inputTokens).toBe(9000);
-		// Reasoning is billed as output and counted as output.
-		expect(b.outputTokens).toBe(120);
+		// Reasoning is a subset of output_tokens, so it is not added again.
+		expect(b.outputTokens).toBe(100);
 	});
 
 	it('ends a call at token_count when the rollout predates token_usage_record', () => {

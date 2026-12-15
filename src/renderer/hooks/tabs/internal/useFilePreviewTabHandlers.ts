@@ -1275,6 +1275,10 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 					);
 					if (content === null) return;
 					if (historyNavRequestRef.current.get(currentTab.id) !== requestId) return;
+					// The extension decides the renderer (markdown vs plain text), so it
+					// must follow the entry. History stores only the bare name, so derive it
+					// from the path; keeping the old one renders a `.md` page as the `.txt` it left.
+					const { extension } = getFileNameParts(getBasename(historyEntry.path));
 
 					updateSessionWith(currentSession.id, (s) => {
 						const current = s.filePreviewTabs.find((t) => t.id === currentTab.id);
@@ -1293,6 +1297,7 @@ export function useFilePreviewTabHandlers(): FilePreviewTabHandlersReturn {
 							...withoutProjectedContentHash(tab),
 							path: historyEntry.path,
 							name: historyEntry.name,
+							extension,
 							content,
 							contentEvicted: false,
 							loadError: undefined,

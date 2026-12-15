@@ -3404,7 +3404,7 @@ Get or set the global zoom applied to every surface (e.g. 125% or 1.25)
 
 ## `maestro-cli display preset [name]`
 
-Get the active typography preset, or reset every font and size to one (default | hacker)
+Get the active typography preset, or reset every font and size to one (default | hacker | maesbro)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

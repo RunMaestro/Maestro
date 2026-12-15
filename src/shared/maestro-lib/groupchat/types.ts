@@ -141,6 +141,8 @@ export interface GroupChatSessionInfo {
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Claude token-source opt-in (Claude Code participants only). See getClaudeTokenMode. */
 	enableMaestroP?: boolean;
 	/** Refines enableMaestroP: 'interactive' (always TUI) vs 'dynamic' (auto-switch). */

@@ -29,7 +29,7 @@ import { Modal } from './ui/Modal';
 import { OnboardingStepFooter } from './ui/OnboardingStepFooter';
 import {
 	TYPOGRAPHY_PRESETS,
-	TYPOGRAPHY_PRESET_IDS,
+	FIRST_RUN_TYPOGRAPHY_PRESET_IDS,
 	type TypographyPresetId,
 } from '../../shared/typographyPresets';
 import {
@@ -236,7 +236,7 @@ export function TypographyChoiceModal({
 				</p>
 
 				<div className="flex gap-4">
-					{TYPOGRAPHY_PRESET_IDS.map((id) => (
+					{FIRST_RUN_TYPOGRAPHY_PRESET_IDS.map((id) => (
 						<PresetCard
 							key={id}
 							theme={theme}
