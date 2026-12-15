@@ -1,0 +1,232 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { renderHook, act, waitFor } from '@testing-library/react';
+import type { BatchRunConfig, BatchRunState } from '../../../../renderer/types';
+import { DEFAULT_BATCH_STATE } from '../../../../renderer/hooks/batch/batchReducer';
+import { useRestartWhenIdle } from '../../../../renderer/hooks/ui/useRestartWhenIdle';
+import { useRestartPendingStore } from '../../../../renderer/stores/restartPendingStore';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useBatchStore } from '../../../../renderer/stores/batchStore';
+import { useGroupChatStore } from '../../../../renderer/stores/groupChatStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
+import {
+	resetAutoRunRestartTrackingForTests,
+	trackAutoRunLaunch,
+} from '../../../../renderer/services/autoRunRestartResume';
+import { registerSessionPersistenceFlush } from '../../../../renderer/services/sessionPersistenceFlush';
+import { createMockSession } from '../../../helpers/mockSession';
+
+let mockIsLifecycleOwner = true;
+vi.mock('../../../../renderer/contexts/WindowContext', () => ({
+	useIsLifecycleOwner: () => mockIsLifecycleOwner,
+}));
+
+const HOUR = 60 * 60 * 1000;
+
+const docConfig: BatchRunConfig = {
+	documents: [{ id: 'd1', filename: 'tasks', resetOnCompletion: false, isDuplicate: false }],
+	prompt: 'Do the next task',
+	loopEnabled: false,
+};
+
+function taskRun(
+	done: number,
+	total: number,
+	overrides: Partial<BatchRunState> = {}
+): BatchRunState {
+	return {
+		...DEFAULT_BATCH_STATE,
+		isRunning: true,
+		totalTasksAcrossAllDocs: total,
+		completedTasksAcrossAllDocs: done,
+		initialCompletedTasks: 0,
+		accumulatedElapsedMs: done * HOUR,
+		lastActiveTimestamp: Date.now(),
+		...overrides,
+	};
+}
+
+const updates = {
+	install: vi.fn(),
+};
+const relaunch = vi.fn();
+
+beforeEach(() => {
+	mockIsLifecycleOwner = true;
+	resetAutoRunRestartTrackingForTests();
+	registerSessionPersistenceFlush(null);
+	useRestartPendingStore.getState().cancel();
+	useBatchStore.setState({ batchRunStates: {} });
+	useSessionStore.setState({ sessions: [] });
+	useGroupChatStore.setState({
+		groupChats: [],
+		activeGroupChatId: null,
+		groupChatState: 'idle',
+		participantStates: new Map(),
+		groupChatStates: new Map(),
+		allGroupChatParticipantStates: new Map(),
+	});
+	useSettingsStore.setState({
+		autoInstallUpdatesMaxWaitHours: 6,
+		encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
+	});
+	useNotificationStore.setState({ toasts: [] });
+	updates.install.mockReset().mockResolvedValue(undefined);
+	relaunch.mockReset().mockResolvedValue({ success: true });
+	Object.assign(window.maestro, {
+		updates,
+		app: { ...window.maestro.app, relaunch, quitSavePending: vi.fn() },
+	});
+	vi.mocked(window.maestro.autorun.saveRestartResume).mockReset().mockResolvedValue(1);
+});
+
+afterEach(() => {
+	useRestartPendingStore.getState().cancel();
+	registerSessionPersistenceFlush(null);
+});
+
+describe('useRestartWhenIdle', () => {
+	it('holds relaunch while an interactive turn is in flight, then fires once idle', async () => {
+		useSessionStore.setState({ sessions: [createMockSession({ id: 'a', state: 'busy' })] });
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		const { rerender } = renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(relaunch).not.toHaveBeenCalled();
+
+		act(() => {
+			useSessionStore.setState({ sessions: [createMockSession({ id: 'a', state: 'idle' })] });
+		});
+		rerender();
+		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+		expect(useRestartPendingStore.getState().mode).toBeNull();
+	});
+
+	it('holds relaunch while queued work is waiting', async () => {
+		useSessionStore.setState({
+			sessions: [
+				createMockSession({
+					id: 'a',
+					state: 'idle',
+					executionQueue: [
+						{
+							id: 'q1',
+							type: 'message',
+							text: 'next',
+							tabId: 't1',
+							timestamp: Date.now(),
+						} as never,
+					],
+				}),
+			],
+		});
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('holds relaunch while a group chat is busy', async () => {
+		useGroupChatStore.setState({
+			groupChats: [{ id: 'room-1', name: 'Room' } as never],
+			activeGroupChatId: 'room-1',
+			groupChatState: 'moderator-thinking',
+			participantStates: new Map(),
+			groupChatStates: new Map(),
+			allGroupChatParticipantStates: new Map(),
+		});
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		const { rerender } = renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(relaunch).not.toHaveBeenCalled();
+
+		act(() => {
+			useGroupChatStore.setState({ groupChatState: 'idle' });
+		});
+		rerender();
+		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+	});
+
+	it('holds relaunch for a short Auto Run projected within the wait window', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 6) } });
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(window.maestro.autorun.saveRestartResume).not.toHaveBeenCalled();
+	});
+
+	it('saves a long resumable Auto Run and then relaunches', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+		expect(window.maestro.autorun.saveRestartResume).toHaveBeenCalledTimes(1);
+		expect(updates.install).not.toHaveBeenCalled();
+	});
+
+	it('cancels the restart with a visible toast when saving Auto Runs fails', async () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/f');
+		useBatchStore.setState({ batchRunStates: { 'agent-a': taskRun(4, 100) } });
+		vi.mocked(window.maestro.autorun.saveRestartResume).mockRejectedValue(new Error('disk full'));
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(useRestartPendingStore.getState().mode).toBeNull());
+		expect(relaunch).not.toHaveBeenCalled();
+		const toasts = useNotificationStore.getState().toasts;
+		expect(toasts.some((t) => t.type === 'error' && t.title === 'Restart Canceled')).toBe(true);
+		expect(toasts.some((t) => t.message.includes('disk full'))).toBe(true);
+	});
+
+	it('does not fire when cancelled before going idle', async () => {
+		useSessionStore.setState({ sessions: [createMockSession({ id: 'a', state: 'busy' })] });
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		const { rerender } = renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+
+		act(() => {
+			useRestartPendingStore.getState().cancel();
+			useSessionStore.setState({ sessions: [createMockSession({ id: 'a', state: 'idle' })] });
+		});
+		rerender();
+		await act(async () => {});
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('installs the downloaded update when mode is update', async () => {
+		useRestartPendingStore.getState().requestRestart('update');
+
+		renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(updates.install).toHaveBeenCalledTimes(1));
+		expect(relaunch).not.toHaveBeenCalled();
+	});
+
+	it('fires exactly once even across re-renders', async () => {
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		const { rerender } = renderHook(() => useRestartWhenIdle());
+		await waitFor(() => expect(relaunch).toHaveBeenCalledTimes(1));
+		rerender();
+		rerender();
+		await act(async () => {});
+		expect(relaunch).toHaveBeenCalledTimes(1);
+	});
+
+	it('does nothing in a non-lifecycle-owner window', async () => {
+		mockIsLifecycleOwner = false;
+		useRestartPendingStore.getState().requestRestart('relaunch');
+
+		renderHook(() => useRestartWhenIdle());
+		await act(async () => {});
+		expect(relaunch).not.toHaveBeenCalled();
+		expect(useRestartPendingStore.getState().mode).toBe('relaunch');
+	});
+});

@@ -112,8 +112,9 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const anySessionBusy = useSessionStore(selectIsAnySessionBusy);
 	const anyBatchRunning = useBatchStore(selectHasAnyActiveBatch);
 	const isAppActive = anySessionBusy || anyBatchRunning;
-	const restartPending = useRestartPendingStore((s) => s.pending);
-	const setRestartPending = useRestartPendingStore((s) => s.setPending);
+	const restartPending = useRestartPendingStore((s) => s.mode === 'update');
+	const requestRestart = useRestartPendingStore((s) => s.requestRestart);
+	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
 	// Auto Runs survive the restart: each one's place is saved and the next
 	// launch continues it (services/autoRunRestartResume.ts). Work that does
@@ -248,7 +249,7 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 	const handleRollback = async (tag: string) => {
 		setDownloadError(null);
 		setShowBusyWarning(false);
-		setRestartPending(false);
+		cancelRestart();
 		setDownloadKind('rollback');
 		setDownloadTag(tag);
 		setDownloadStatus({
@@ -288,17 +289,17 @@ export function UpdateCheckModal({ theme, onClose }: UpdateCheckModalProps) {
 			}
 		}
 		setShowBusyWarning(false);
-		setRestartPending(false);
+		cancelRestart();
 		window.maestro.updates.install();
 	};
 
 	const handleRestartWhenIdle = () => {
 		setShowBusyWarning(false);
-		setRestartPending(true);
+		requestRestart('update');
 	};
 
 	const handleCancelPendingRestart = () => {
-		setRestartPending(false);
+		cancelRestart();
 	};
 
 	const isDownloading = downloadStatus.status === 'downloading';

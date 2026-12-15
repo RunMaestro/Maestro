@@ -1,25 +1,45 @@
 /**
  * QuitWhenIdleIndicator.tsx
  *
- * Small pill shown while a "Quit when idle" is armed. Reassures the user the app
- * will quit once all operations finish, and gives them a Cancel button to back
- * out. Renders in normal flow at the top of the input area, above the thinking
- * pill, so the two stack without overlap. Renders nothing when not armed.
+ * Small pill shown while "Quit when idle" or "Restart when idle" is armed.
+ * Reassures the user what Maestro will do once allowed, and gives them a
+ * Cancel button to back out. Renders in normal flow at the top of the input
+ * area, above the thinking pill, so the two stack without overlap. Renders
+ * nothing when neither is armed.
  */
 
 import { Hourglass, X } from 'lucide-react';
 import type { Theme } from '../types';
 import { useQuitWhenIdleStore } from '../stores/quitWhenIdleStore';
+import { useRestartPendingStore } from '../stores/restartPendingStore';
 
 interface QuitWhenIdleIndicatorProps {
 	theme: Theme;
 }
 
 export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JSX.Element | null {
-	const armed = useQuitWhenIdleStore((s) => s.armed);
-	const cancel = useQuitWhenIdleStore((s) => s.cancel);
+	const quitArmed = useQuitWhenIdleStore((s) => s.armed);
+	const cancelQuit = useQuitWhenIdleStore((s) => s.cancel);
+	const restartMode = useRestartPendingStore((s) => s.mode);
+	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 
-	if (!armed) {
+	let label: string;
+	let cancelTitle: string;
+	let onCancel: () => void;
+
+	if (quitArmed) {
+		label = 'Quitting When All Operations Finish';
+		cancelTitle = 'Cancel quit';
+		onCancel = cancelQuit;
+	} else if (restartMode === 'update') {
+		label = 'Restarting When Idle to Update';
+		cancelTitle = 'Cancel restart';
+		onCancel = cancelRestart;
+	} else if (restartMode === 'relaunch') {
+		label = 'Restarting Maestro When Idle';
+		cancelTitle = 'Cancel restart';
+		onCancel = cancelRestart;
+	} else {
 		return null;
 	}
 
@@ -44,18 +64,18 @@ export function QuitWhenIdleIndicator({ theme }: QuitWhenIdleIndicatorProps): JS
 				<span
 					className="text-xs font-medium truncate min-w-0"
 					style={{ color: theme.colors.textMain }}
-					title="Quitting When All Operations Finish"
+					title={label}
 				>
-					Quitting When All Operations Finish
+					{label}
 				</span>
 				<button
-					onClick={cancel}
+					onClick={onCancel}
 					className="flex items-center gap-1 px-2 py-1 rounded-full text-xs font-medium outline-none transition-colors hover:opacity-90 shrink-0"
 					style={{
 						backgroundColor: theme.colors.accent,
 						color: theme.colors.accentForeground,
 					}}
-					title="Cancel quit"
+					title={cancelTitle}
 				>
 					<X className="w-3 h-3" />
 					Cancel

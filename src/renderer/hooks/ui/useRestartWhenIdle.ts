@@ -5,50 +5,121 @@ import {
 	selectHasAnyRunnableQueuedWork,
 } from '../../stores/sessionStore';
 import { selectHasAnyActiveBatch, useBatchStore } from '../../stores/batchStore';
+import { useGroupChatStore } from '../../stores/groupChatStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useRestartPendingStore } from '../../stores/restartPendingStore';
+import { notifyToast } from '../../stores/notificationStore';
+import { useIsLifecycleOwner } from '../../contexts/WindowContext';
+import { getBusyGroupChatIds } from '../../utils/groupChatStatus';
+import { ipcErrorMessage } from '../../../shared/serializeError';
+import { logger } from '../../utils/logger';
+import {
+	AUTO_UPDATE_EVALUATE_INTERVAL_MS,
+	evaluateAutoUpdateRestart,
+	performDeferredRestart,
+} from '../../services/autoUpdate';
 
 /**
- * Watches for the transition to "fully idle" while a deferred update-restart
- * is pending. When the app drops from active → idle and `pending` is true,
- * fires `updates.install()` so the app restarts and applies the downloaded
- * update without further user input.
+ * Watches a deferred restart request (`update` or `relaunch`) and carries it
+ * out once `src/shared/autoUpdatePolicy.ts` allows it.
  *
- * Activity matches `useIdleNotification` by reading the SAME selectors: any
- * session busy, any session with runnable queued work, or any Auto Run batch
- * running. Cue tasks are intentionally excluded. Keep the two definitions
- * sharing `selectHasAnyRunnableQueuedWork` rather than restating the condition -
- * this hook restarts the app, so a definition that drifts from the notification's
- * would relaunch Maestro in the gap between two queued turns.
+ * Interactive turns, queued work, busy group chats, and active Cue runs hold
+ * the restart. Auto Runs projected to finish within
+ * `autoInstallUpdatesMaxWaitHours` finish first; longer or unbounded resumable
+ * runs are saved and resumed on the next launch.
  *
- * If the flag is set while the app is *already* idle (user clicked the
- * deferred-restart button without anything running), we fire on the next
- * tick rather than waiting for a transition that will never come.
+ * Runs only in the lifecycle-owner window so secondary windows and web-desktop
+ * tabs never restart the host process. Fires at most once per armed request;
+ * a failed save or refused relaunch cancels the request and notifies the user.
  */
 export function useRestartWhenIdle(): void {
+	const isLifecycleOwner = useIsLifecycleOwner();
+	const mode = useRestartPendingStore((s) => s.mode);
+	const cancel = useRestartPendingStore((s) => s.cancel);
+	const maxWaitHours = useSettingsStore((s) => s.autoInstallUpdatesMaxWaitHours);
+
+	// Activity signals: their changes are the likeliest moments the restart
+	// becomes possible, so each one re-runs the evaluation immediately.
 	const anySessionBusy = useSessionStore(selectIsAnySessionBusy);
 	const anyQueuedWork = useSessionStore(selectHasAnyRunnableQueuedWork);
 	const anyBatchRunning = useBatchStore(selectHasAnyActiveBatch);
-	const pending = useRestartPendingStore((s) => s.pending);
-	const setPending = useRestartPendingStore((s) => s.setPending);
+	const anyGroupChatBusy = useGroupChatStore(
+		(s) => getBusyGroupChatIds(s.groupChats, s).length > 0
+	);
 
-	const wasActiveRef = useRef(anySessionBusy || anyQueuedWork || anyBatchRunning);
-	const isActive = anySessionBusy || anyQueuedWork || anyBatchRunning;
+	const evaluatingRef = useRef(false);
+	const restartingRef = useRef(false);
 
 	useEffect(() => {
-		if (!pending) {
-			wasActiveRef.current = isActive;
+		if (!mode) {
+			restartingRef.current = false;
 			return;
 		}
+		if (!isLifecycleOwner) return;
 
-		if (isActive) {
-			wasActiveRef.current = true;
-			return;
-		}
+		let disposed = false;
 
-		// Idle now and a restart is pending. Fire if we just transitioned, OR
-		// if the user requested deferred restart while already idle.
-		setPending(false);
-		wasActiveRef.current = false;
-		window.maestro.updates.install();
-	}, [isActive, pending, setPending]);
+		const evaluate = async () => {
+			if (disposed || evaluatingRef.current || restartingRef.current) return;
+			const activeMode = useRestartPendingStore.getState().mode;
+			if (!activeMode) return;
+
+			evaluatingRef.current = true;
+			try {
+				const decision = await evaluateAutoUpdateRestart();
+				if (disposed || !useRestartPendingStore.getState().mode) return;
+				if (decision.action === 'wait') {
+					logger.debug('[RestartWhenIdle] Waiting to restart', undefined, decision);
+					return;
+				}
+				restartingRef.current = true;
+				const result = await performDeferredRestart(activeMode, decision);
+				if (result.ok) {
+					cancel();
+					return;
+				}
+				cancel();
+				restartingRef.current = false;
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message:
+						result.stage === 'save'
+							? `Could not save Auto Run progress: ${ipcErrorMessage(result.error)}`
+							: result.message,
+					dismissible: true,
+				});
+			} catch (error) {
+				cancel();
+				restartingRef.current = false;
+				logger.error('[RestartWhenIdle] Evaluation failed', undefined, {
+					error: String(error),
+				});
+				notifyToast({
+					type: 'error',
+					title: 'Restart Canceled',
+					message: ipcErrorMessage(error, 'Could not restart Maestro.'),
+					dismissible: true,
+				});
+			} finally {
+				evaluatingRef.current = false;
+			}
+		};
+
+		void evaluate();
+		const interval = setInterval(() => void evaluate(), AUTO_UPDATE_EVALUATE_INTERVAL_MS);
+		return () => {
+			disposed = true;
+			clearInterval(interval);
+		};
+	}, [
+		isLifecycleOwner,
+		mode,
+		cancel,
+		maxWaitHours,
+		anySessionBusy,
+		anyQueuedWork,
+		anyBatchRunning,
+		anyGroupChatBusy,
+	]);
 }

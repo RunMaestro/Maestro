@@ -116,6 +116,8 @@ import {
 	useMoveBackTarget,
 } from '../../hooks/federation/useAgentLift';
 import { buildSupportCommands } from './commands/supportCommands';
+import { useRestartPendingStore } from '../../stores/restartPendingStore';
+import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { buildNewTabCommands, buildTabCommands } from './commands/tabCommands';
 import { buildTabGroupCommands } from './commands/tabGroupCommands';
 import { buildTileCommands } from './commands/tileCommands';
@@ -348,6 +350,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// Quick Chat is on by default, and only the Electron app has its window.
 	const quickChatAvailable =
 		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
+	const isLifecycleOwner = useIsLifecycleOwner();
+	const restartMode = useRestartPendingStore((s) => s.mode);
+	const requestRestart = useRestartPendingStore((s) => s.requestRestart);
+	const cancelRestart = useRestartPendingStore((s) => s.cancel);
 	const quickChatHotkey =
 		useSettingsStore((s) => s.quickChatSettings?.hotkey) ?? NO_QUICK_CHAT_HOTKEY;
 	const promptLinksEnabled = useSettingsStore((s) =>
@@ -1098,6 +1104,17 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			setLogViewerOpen,
 			setProcessMonitorOpen,
 			setUpdateCheckModalOpen,
+			restartPending: Boolean(restartMode),
+			onToggleRestartWhenIdle:
+				!isWebDesktop() && isLifecycleOwner
+					? () => {
+							if (useRestartPendingStore.getState().mode) {
+								cancelRestart();
+							} else {
+								requestRestart('relaunch');
+							}
+						}
+					: undefined,
 			setDebugPackageModalOpen,
 			startTour,
 			getFeedbackDraft: () => useFeedbackDraftStore.getState(),
