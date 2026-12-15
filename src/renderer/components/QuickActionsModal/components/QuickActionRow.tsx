@@ -43,8 +43,6 @@ export const QuickActionRow = memo(function QuickActionRow({
 						? `${theme.colors.accent}1a`
 						: 'transparent',
 				color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
-				contentVisibility: 'auto',
-				containIntrinsicSize: 'auto 48px',
 			}}
 		>
 			{showNumber ? (

@@ -50,6 +50,7 @@ import type * as CoreChunk from './commands/chunks/core';
 import type * as PeerChunk from './commands/chunks/peer';
 import type * as ExtraChunk from './commands/chunks/extra';
 import type * as CueChunk from './commands/chunks/cue';
+import type * as CrewChunk from './commands/chunks/crew';
 import type * as HostChunk from './commands/chunks/host';
 import type * as DataviewChunk from './commands/chunks/dataview';
 import type * as PianolaChunk from './commands/chunks/pianola';
@@ -63,6 +64,7 @@ type ChunkMap = {
 	peer: typeof PeerChunk;
 	extra: typeof ExtraChunk;
 	cue: typeof CueChunk;
+	crew: typeof CrewChunk;
 	host: typeof HostChunk;
 	dataview: typeof DataviewChunk;
 	pianola: typeof PianolaChunk;
@@ -78,6 +80,7 @@ const chunkLoaders: { [C in keyof ChunkMap]: () => Promise<ChunkMap[C]> } = {
 	peer: () => import('./commands/chunks/peer'),
 	extra: () => import('./commands/chunks/extra'),
 	cue: () => import('./commands/chunks/cue'),
+	crew: () => import('./commands/chunks/crew'),
 	host: () => import('./commands/chunks/host'),
 	dataview: () => import('./commands/chunks/dataview'),
 	pianola: () => import('./commands/chunks/pianola'),
@@ -3935,7 +3938,7 @@ registerSubcommands(
 // Maestro Crew commands - live FlashMob stage, UML diagrams, audited persona
 // dossiers, 5-horizon spotlights, banter, and One-Click Setup. Hidden and
 // refused while `encoreFeatures.crew` is off.
-registerCrewCommands(program, encoreFlags);
+registerCrewCommands(program, encoreFlags, () => loadChunk('crew'));
 
 // SQLite commands - read a database the way the file preview's SQLite viewer shows it
 registerGroup(

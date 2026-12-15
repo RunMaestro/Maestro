@@ -22,12 +22,86 @@ import { enrichSessionWithLiveInfo } from '../handlers/messageHandlers/shared';
 import type { InterruptTurnResult } from '../../../shared/turnInterrupt';
 import type { Theme, SessionData, SessionDetail, LiveSessionInfo, RateLimitConfig } from '../types';
 
-function computeWeakEtag(payload: unknown): string {
-	const digest = createHash('sha256')
-		.update(canonicalJson(payload))
-		.digest('base64url')
-		.slice(0, 16);
+function normalizeForCanonicalJson(value: unknown, ancestors = new Set<object>()): unknown {
+	if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+	if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+	if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return null;
+	if (typeof value === 'bigint') return value.toString();
+	if (typeof value !== 'object') return null;
+
+	if (ancestors.has(value)) return '[Circular]';
+	const maybeToJson = (value as { toJSON?: unknown }).toJSON;
+	if (typeof maybeToJson === 'function') {
+		ancestors.add(value);
+		try {
+			return normalizeForCanonicalJson(maybeToJson.call(value), ancestors);
+		} finally {
+			ancestors.delete(value);
+		}
+	}
+
+	ancestors.add(value);
+	try {
+		if (Array.isArray(value)) {
+			const out: unknown[] = new Array(value.length);
+			for (let i = 0; i < value.length; i++) {
+				const el = value[i];
+				out[i] =
+					el === undefined || typeof el === 'function' || typeof el === 'symbol'
+						? null
+						: normalizeForCanonicalJson(el, ancestors);
+			}
+			return out;
+		}
+		const out: Record<string, unknown> = {};
+		for (const key of Object.keys(value)) {
+			const member = (value as Record<string, unknown>)[key];
+			if (member === undefined || typeof member === 'function' || typeof member === 'symbol') {
+				continue;
+			}
+			out[key] = normalizeForCanonicalJson(member, ancestors);
+		}
+		return out;
+	} finally {
+		ancestors.delete(value);
+	}
+}
+
+function computeFastWeakEtag(payload: unknown): string {
+	let serialized: string;
+	try {
+		serialized = canonicalJson(payload);
+	} catch {
+		serialized = canonicalJson(normalizeForCanonicalJson(payload));
+	}
+	const digest = createHash('sha256').update(serialized).digest('base64url').slice(0, 16);
 	return `W/"${digest}"`;
+}
+
+function setConditionalHeaders(
+	reply: {
+		header: (name: string, value: string) => unknown;
+		getHeader?: (name: string) => unknown;
+	},
+	etag: string
+): void {
+	reply.header('ETag', etag);
+	if (typeof reply.getHeader !== 'function' || !reply.getHeader('cache-control')) {
+		reply.header('Cache-Control', 'no-cache');
+	}
+	const existingVary = typeof reply.getHeader === 'function' ? reply.getHeader('vary') : undefined;
+	if (!existingVary) {
+		reply.header('Vary', 'Accept-Encoding');
+	} else {
+		const varyStr = Array.isArray(existingVary) ? existingVary.join(', ') : String(existingVary);
+		if (
+			!varyStr
+				.split(',')
+				.some((part) => part.trim().toLowerCase() === 'accept-encoding' || part.trim() === '*')
+		) {
+			reply.header('Vary', `${varyStr}, Accept-Encoding`);
+		}
+	}
 }
 
 function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
@@ -71,6 +145,18 @@ export interface ApiRouteCallbacks {
 	) => HistoryEntry[] | Promise<HistoryEntry[]>;
 	getLiveSessionInfo: (sessionId: string) => LiveSessionInfo | undefined;
 	isSessionLive: (sessionId: string) => boolean;
+	/**
+	 * Optional fast revision token for `/api/sessions` combining store, live,
+	 * process-busy, headless, and CLI-activity versions. Allows `If-None-Match`
+	 * to short-circuit to `304 Not Modified` before invoking `getSessions()`.
+	 */
+	getSessionsRevision?: () => string | null;
+	/**
+	 * Optional atomic snapshot callback returning both the session list and its
+	 * matching revision token from a single observation so body and ETag always
+	 * come from the same CLI-activity / store / process state.
+	 */
+	getSessionsWithRevision?: () => { sessions: SessionData[]; revision: string | null };
 }
 
 /**
@@ -119,7 +205,26 @@ export class ApiRoutes {
 				},
 			},
 			async (request, reply) => {
-				const sessions = this.callbacks.getSessions ? this.callbacks.getSessions() : [];
+				const canSetHeaders = Boolean(reply && typeof reply.header === 'function');
+				const preRevision = canSetHeaders ? (this.callbacks.getSessionsRevision?.() ?? null) : null;
+				if (preRevision) {
+					const etag = `W/"${preRevision}"`;
+					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+						setConditionalHeaders(reply, etag);
+						return reply.code(304).send();
+					}
+				}
+
+				let sessions: SessionData[];
+				let snapshotRevision: string | null = null;
+				if (this.callbacks.getSessionsWithRevision) {
+					const snapshot = this.callbacks.getSessionsWithRevision();
+					sessions = snapshot.sessions;
+					snapshotRevision = snapshot.revision;
+				} else {
+					sessions = this.callbacks.getSessions ? this.callbacks.getSessions() : [];
+					snapshotRevision = preRevision;
+				}
 
 				// Enrich all sessions with live info if available
 				const sessionData = sessions.map((s) =>
@@ -130,10 +235,15 @@ export class ApiRoutes {
 					)
 				);
 
-				if (reply && typeof reply.header === 'function') {
-					const etag = computeWeakEtag(sessionData);
-					reply.header('ETag', etag);
-					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
+				if (canSetHeaders) {
+					const etag = snapshotRevision
+						? `W/"${snapshotRevision}"`
+						: computeFastWeakEtag(sessionData);
+					setConditionalHeaders(reply, etag);
+					if (
+						(!preRevision || snapshotRevision !== preRevision) &&
+						matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)
+					) {
 						return reply.code(304).send();
 					}
 				}
@@ -185,8 +295,8 @@ export class ApiRoutes {
 					this.callbacks.isSessionLive
 				);
 				if (reply && typeof reply.header === 'function') {
-					const etag = computeWeakEtag(enriched);
-					reply.header('ETag', etag);
+					const etag = computeFastWeakEtag(enriched);
+					setConditionalHeaders(reply, etag);
 					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
 						return reply.code(304).send();
 					}
@@ -279,8 +389,8 @@ export class ApiRoutes {
 				}
 
 				if (reply && typeof reply.header === 'function') {
-					const etag = computeWeakEtag(theme);
-					reply.header('ETag', etag);
+					const etag = computeFastWeakEtag(theme);
+					setConditionalHeaders(reply, etag);
 					if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
 						return reply.code(304).send();
 					}
@@ -387,8 +497,8 @@ export class ApiRoutes {
 				try {
 					const entries = await this.callbacks.getHistory(projectPath, sessionId);
 					if (reply && typeof reply.header === 'function') {
-						const etag = computeWeakEtag(entries);
-						reply.header('ETag', etag);
+						const etag = computeFastWeakEtag(entries);
+						setConditionalHeaders(reply, etag);
 						if (matchesIfNoneMatch(request?.headers?.['if-none-match'], etag)) {
 							return reply.code(304).send();
 						}

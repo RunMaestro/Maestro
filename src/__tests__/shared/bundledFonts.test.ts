@@ -11,6 +11,7 @@ import {
 
 const REPO_ROOT = path.join(__dirname, '../../..');
 const GENERATED_CSS = path.join(REPO_ROOT, 'src/renderer/generated-fonts.css');
+const GENERATED_STUDIO_CSS = path.join(REPO_ROOT, 'src/renderer/generated-fonts-studio.css');
 const FONTS_DIR = path.join(REPO_ROOT, 'src/renderer/public/fonts');
 const FETCH_SCRIPT = path.join(REPO_ROOT, 'scripts/fetch-webfonts.mjs');
 
@@ -62,21 +63,24 @@ describe('bundled font catalog', () => {
 });
 
 describe('bundled fonts are actually present', () => {
-	it('generated the @font-face stylesheet', () => {
+	it('generated the base and Studio @font-face stylesheets', () => {
 		expect(existsSync(GENERATED_CSS)).toBe(true);
+		expect(existsSync(GENERATED_STUDIO_CSS)).toBe(true);
 	});
 
 	it('declares an @font-face for every catalogued family', () => {
 		// A name in the catalog with no face behind it is a font the picker
 		// promises and the app cannot deliver.
-		const css = readFileSync(GENERATED_CSS, 'utf8');
+		const css =
+			readFileSync(GENERATED_CSS, 'utf8') + '\n' + readFileSync(GENERATED_STUDIO_CSS, 'utf8');
 		for (const font of BUNDLED_FONTS) {
 			expect(css).toContain(`font-family: '${font.name}'`);
 		}
 	});
 
 	it('ships a woff2 file for every declared face', () => {
-		const css = readFileSync(GENERATED_CSS, 'utf8');
+		const css =
+			readFileSync(GENERATED_CSS, 'utf8') + '\n' + readFileSync(GENERATED_STUDIO_CSS, 'utf8');
 		const referenced = [...css.matchAll(/url\('\/fonts\/([^']+)'\)/g)].map((m) => m[1]);
 		expect(referenced.length).toBeGreaterThan(0);
 

@@ -225,6 +225,38 @@ export interface DeferredWriteStore<T extends Record<string, any>> {
 	flushAsync(): Promise<void>;
 }
 
+interface DeferredStoreTracker {
+	getRevision: () => number;
+	listeners: Set<() => void>;
+}
+
+const deferredStoreTrackers = new WeakMap<object, DeferredStoreTracker>();
+
+/**
+ * Current in-memory write revision for a store wrapped by {@link deferStoreWrites},
+ * or `null` when the store is not deferred. Increments synchronously on every
+ * patched `set`, `delete`, or `clear` call.
+ */
+export function getDeferredStoreWriteRevision(store: unknown): number | null {
+	if (!store || typeof store !== 'object') return null;
+	return deferredStoreTrackers.get(store)?.getRevision() ?? null;
+}
+
+/**
+ * Subscribe to synchronous write notifications on a store wrapped by
+ * {@link deferStoreWrites}. Returns an unsubscribe function, or `null` when
+ * `store` is not deferred.
+ */
+export function onDeferredStoreWrite(store: unknown, listener: () => void): (() => void) | null {
+	if (!store || typeof store !== 'object') return null;
+	const tracker = deferredStoreTrackers.get(store);
+	if (!tracker) return null;
+	tracker.listeners.add(listener);
+	return () => {
+		tracker.listeners.delete(listener);
+	};
+}
+
 /**
  * Patch `store` so reads are served from memory and writes are batched to disk
  * asynchronously.
@@ -260,6 +292,25 @@ export function deferStoreWrites<T extends Record<string, any>>(
 	let documentRevision = 0;
 	let durableRevision = 0;
 	let writeInFlight: Promise<void> | null = null;
+	const writeListeners = new Set<() => void>();
+	deferredStoreTrackers.set(store, {
+		getRevision: () => documentRevision,
+		listeners: writeListeners,
+	});
+
+	function notifyWriteListeners(): void {
+		for (const listener of [...writeListeners]) {
+			try {
+				listener();
+			} catch (err) {
+				logger.error(
+					`Deferred store write listener failed: ${(err as Error)?.message}`,
+					'Sessions',
+					err
+				);
+			}
+		}
+	}
 	// Compact 32-byte SHA-256 digest of the last committed document. A revision
 	// that serializes to the same digest is already durable without pinning an
 	// entire multi-MB byte copy of maestro-sessions.json in RAM.
@@ -465,6 +516,7 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		}
 		documentRevision += 1;
 		scheduleWrite();
+		notifyWriteListeners();
 	});
 
 	patch('delete', (key: string) => {
@@ -474,12 +526,14 @@ export function deferStoreWrites<T extends Record<string, any>>(
 		document = next;
 		documentRevision += 1;
 		scheduleWrite();
+		notifyWriteListeners();
 	});
 
 	patch('clear', () => {
 		document = {};
 		documentRevision += 1;
 		scheduleWrite();
+		notifyWriteListeners();
 	});
 
 	patch('has', (key: string) => key in document);

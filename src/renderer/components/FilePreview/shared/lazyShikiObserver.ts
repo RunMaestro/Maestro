@@ -39,6 +39,9 @@ import {
 /** Marker attribute placed on highlighted `<code>` elements (idempotency). */
 export const HIGHLIGHTED_ATTR = 'data-shiki-highlighted';
 
+/** Theme name stamped alongside `HIGHLIGHTED_ATTR` so theme switches re-highlight. */
+export const HIGHLIGHTED_THEME_ATTR = 'data-shiki-theme';
+
 export interface LazyShikiObserverHandle {
 	/** Start observing matching elements inside `root`. */
 	observe(root: HTMLElement): void;
@@ -76,11 +79,13 @@ export function createLazyShikiObserver(
 	const componentName = options.componentName;
 
 	let observer: IntersectionObserver | null = null;
+	let disconnected = false;
 
 	const highlight = async (el: HTMLElement): Promise<void> => {
-		if (el.getAttribute(HIGHLIGHTED_ATTR) === 'true') return;
+		if (disconnected || isHighlightedForTheme(el, themeName)) return;
 		// Mark up-front so concurrent observers don't double-highlight.
 		el.setAttribute(HIGHLIGHTED_ATTR, 'true');
+		el.setAttribute(HIGHLIGHTED_THEME_ATTR, themeName);
 
 		const rawLang = extractFenceLang(el);
 		// Fast path: keep the legacy "preloaded only" behaviour to avoid pulling
@@ -93,15 +98,22 @@ export function createLazyShikiObserver(
 
 		try {
 			const hl = await getHighlighter();
+			if (disconnected || el.getAttribute(HIGHLIGHTED_THEME_ATTR) !== themeName) return;
 			const resolved = await ensureLanguage(hl, lang);
-			if (!resolved) return;
+			if (!resolved || disconnected || el.getAttribute(HIGHLIGHTED_THEME_ATTR) !== themeName) {
+				return;
+			}
 			const html = hl.codeToHtml(code, { lang: resolved, theme: themeName });
+			if (disconnected || el.getAttribute(HIGHLIGHTED_THEME_ATTR) !== themeName) return;
 			el.innerHTML = stripShikiWrapper(html);
 		} catch (err) {
 			// Unknown language or runtime error - fall back to the existing
 			// plain-text rendering and clear the marker so a future observation
 			// can retry. Report so we hear about real Shiki regressions.
-			el.removeAttribute(HIGHLIGHTED_ATTR);
+			if (!disconnected && el.getAttribute(HIGHLIGHTED_THEME_ATTR) === themeName) {
+				el.removeAttribute(HIGHLIGHTED_ATTR);
+				el.removeAttribute(HIGHLIGHTED_THEME_ATTR);
+			}
 			captureException(err, {
 				extra: { component: componentName, lang, themeName },
 			});
@@ -119,7 +131,7 @@ export function createLazyShikiObserver(
 
 	return {
 		observe(root) {
-			if (typeof IntersectionObserver === 'undefined') return;
+			if (disconnected || typeof IntersectionObserver === 'undefined') return;
 			if (!observer) {
 				try {
 					observer = new IntersectionObserver(onIntersect, { rootMargin: '200px' });
@@ -136,20 +148,30 @@ export function createLazyShikiObserver(
 					return;
 				}
 			}
-			for (const code of selectElements(root, selector)) {
+			for (const code of selectElements(root, selector, themeName)) {
 				observer.observe(code);
 			}
 		},
 		disconnect() {
+			disconnected = true;
 			observer?.disconnect();
 			observer = null;
 		},
 	};
 }
 
-function selectElements(root: HTMLElement, selector: string): HTMLElement[] {
+function isHighlightedForTheme(el: HTMLElement, themeName: string): boolean {
+	if (el.getAttribute(HIGHLIGHTED_ATTR) !== 'true') return false;
+	const stampedTheme = el.getAttribute(HIGHLIGHTED_THEME_ATTR);
+	// Back-compat: if a caller/test stamped HIGHLIGHTED_ATTR without a theme
+	// attribute, treat it as already highlighted. When a theme attribute IS
+	// present, only skip if it matches the active themeName.
+	return stampedTheme === null || stampedTheme === themeName;
+}
+
+function selectElements(root: HTMLElement, selector: string, themeName: string): HTMLElement[] {
 	return Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
-		(el) => el.getAttribute(HIGHLIGHTED_ATTR) !== 'true'
+		(el) => !isHighlightedForTheme(el, themeName)
 	);
 }
 

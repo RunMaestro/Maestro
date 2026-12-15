@@ -14,6 +14,7 @@
  * `ipc/handlers/persistence.ts` own the store and the write queue.
  */
 
+import { createHash } from 'crypto';
 import type { StoredSession } from './types';
 import type { SessionRuntimeSnapshot } from '../../shared/sessionTranscript';
 import { unloadedFileTreeState } from '../../shared/fileTreeCache';
@@ -32,6 +33,18 @@ type StoredAiTab = {
 	logs: { id?: string; timestamp?: number; source?: string; shellCommand?: unknown }[];
 };
 
+type StoredFileTab = {
+	id: string;
+	path?: string;
+	content?: string;
+	editMode?: boolean;
+	editContent?: string;
+	lastModified?: number;
+	contentEvicted?: boolean;
+	projectedContentHash?: string;
+	[key: string]: unknown;
+};
+
 /** What `sessions:getDeferredContent` returns for one agent. */
 export interface DeferredContentPayload {
 	logs?: StoredAiTab['logs'];
@@ -39,6 +52,228 @@ export interface DeferredContentPayload {
 	agentCommands?: unknown[];
 	aiCommandHistory?: string[];
 	transcriptSnapshots?: SessionRuntimeSnapshot[];
+}
+
+/** What `sessions:getFileTabContent` returns for one stored file tab. */
+export interface DeferredFileTabContentPayload {
+	content: string;
+	editContent?: string;
+	lastModified?: number;
+	path?: string;
+}
+
+function isProtocolPointerUrl(content: string): boolean {
+	return content.startsWith('maestro-media://') || content.startsWith('maestro-image://');
+}
+
+function hashProjectedFileContent(content: string): string {
+	return createHash('sha256').update(content).digest('hex').slice(0, 16);
+}
+
+function stripProjectedContentHash(tab: StoredFileTab): StoredFileTab {
+	if (!Object.prototype.hasOwnProperty.call(tab, 'projectedContentHash')) return tab;
+	const copy: StoredFileTab = { ...tab };
+	delete copy.projectedContentHash;
+	return copy;
+}
+
+function isProjectedFileTab(tab: StoredFileTab, isSparse: boolean): boolean {
+	if (tab.editContent !== undefined) return false;
+	if (
+		isSparse &&
+		!Object.prototype.hasOwnProperty.call(tab, 'content') &&
+		tab.contentEvicted !== true
+	) {
+		return false;
+	}
+	const isProjectedEmpty =
+		tab.contentEvicted === true && (tab.content === '' || tab.content === undefined);
+	const isOmittedContent = !isSparse && tab.content === undefined;
+	return isProjectedEmpty || isOmittedContent;
+}
+
+function restoreHostFileTabBody(tab: StoredFileTab, hostTab: StoredFileTab): StoredFileTab {
+	const restored: StoredFileTab = {
+		...tab,
+		content: hostTab.content,
+	};
+	delete restored.projectedContentHash;
+	if (hostTab.contentEvicted === undefined) {
+		delete restored.contentEvicted;
+	} else {
+		restored.contentEvicted = hostTab.contentEvicted;
+	}
+	return restored;
+}
+
+/**
+ * Map every file preview tab an agent holds, open or snoozed (alone or inside a
+ * snoozed group). Returns the original `session` reference when no tab changes.
+ */
+function mapStoredFileTabs(
+	session: StoredSession,
+	mapTab: (tab: StoredFileTab, isSparse: boolean) => StoredFileTab
+): StoredSession {
+	let fileTabsChanged = false;
+	const nextFilePreviewTabs = Array.isArray(session.filePreviewTabs)
+		? session.filePreviewTabs.map((tab: StoredFileTab) => {
+				if (!tab || typeof tab !== 'object') return tab;
+				const mapped = mapTab(tab, isSparseRow(tab));
+				if (mapped !== tab) fileTabsChanged = true;
+				return mapped;
+			})
+		: session.filePreviewTabs;
+
+	let snoozedChanged = false;
+	const nextSnoozedTabs = Array.isArray(session.snoozedTabs)
+		? session.snoozedTabs.map((entry: StoredSession) => {
+				if (!entry || typeof entry !== 'object') return entry;
+				const entrySparse = Boolean(isSparseRow(entry));
+				if (entry.type === 'group') {
+					if (entrySparse && entry.members === undefined) return entry;
+					if (!Array.isArray(entry.members)) return entry;
+					let membersChanged = false;
+					const members = entry.members.map((member: StoredSession) => {
+						if (!member || typeof member !== 'object' || member.type !== 'file') return member;
+						const memberSparse = Boolean(isSparseRow(member));
+						if ((entrySparse || memberSparse) && member.tab === undefined) return member;
+						if (!member.tab || typeof member.tab !== 'object') return member;
+						const tabSparse = Boolean(isSparseRow(member.tab));
+						const tab = mapTab(
+							member.tab as StoredFileTab,
+							entrySparse || memberSparse || tabSparse
+						);
+						if (tab === member.tab) return member;
+						membersChanged = true;
+						return { ...member, tab };
+					});
+					if (!membersChanged) return entry;
+					snoozedChanged = true;
+					return { ...entry, members };
+				}
+				if (entry.type !== 'file') return entry;
+				if (entrySparse && entry.tab === undefined) return entry;
+				if (!entry.tab || typeof entry.tab !== 'object') return entry;
+				const tabSparse = Boolean(isSparseRow(entry.tab));
+				const tab = mapTab(entry.tab as StoredFileTab, entrySparse || tabSparse);
+				if (tab === entry.tab) return entry;
+				snoozedChanged = true;
+				return { ...entry, tab };
+			})
+		: session.snoozedTabs;
+
+	if (!fileTabsChanged && !snoozedChanged) return session;
+	return {
+		...session,
+		...(fileTabsChanged ? { filePreviewTabs: nextFilePreviewTabs } : {}),
+		...(snoozedChanged ? { snoozedTabs: nextSnoozedTabs } : {}),
+	};
+}
+
+function findStoredFileTabWithSparse(
+	session: StoredSession | undefined,
+	tabId: string
+): { tab: StoredFileTab; isSparse: boolean } | undefined {
+	if (!session) return undefined;
+	const open = (session.filePreviewTabs as StoredFileTab[] | undefined)?.find(
+		(tab) => tab?.id === tabId
+	);
+	if (open) return { tab: open, isSparse: Boolean(isSparseRow(open)) };
+	for (const entry of session.snoozedTabs ?? []) {
+		const entrySparse = Boolean(isSparseRow(entry));
+		if (entry?.type === 'file' && entry.tab?.id === tabId) {
+			const tab = entry.tab as StoredFileTab;
+			return { tab, isSparse: entrySparse || Boolean(isSparseRow(tab)) };
+		}
+		if (entry?.type === 'group' && Array.isArray(entry.members)) {
+			const member = entry.members.find(
+				(item: StoredSession) => item?.type === 'file' && item.tab?.id === tabId
+			);
+			if (member?.tab) {
+				const tab = member.tab as StoredFileTab;
+				return {
+					tab,
+					isSparse: entrySparse || Boolean(isSparseRow(member)) || Boolean(isSparseRow(tab)),
+				};
+			}
+		}
+	}
+	return undefined;
+}
+
+/** Find a file preview tab by id, whether it is open or parked in a snooze. */
+export function findStoredFileTab(
+	session: StoredSession | undefined,
+	tabId: string
+): StoredFileTab | undefined {
+	return findStoredFileTabWithSparse(session, tabId)?.tab;
+}
+
+function collectStoredFileTabIds(session: StoredSession): Set<string> {
+	const ids = new Set<string>();
+	if (Array.isArray(session.filePreviewTabs)) {
+		for (const tab of session.filePreviewTabs as StoredFileTab[]) {
+			if (tab && typeof tab === 'object' && typeof tab.id === 'string') {
+				ids.add(tab.id);
+			}
+		}
+	}
+	if (Array.isArray(session.snoozedTabs)) {
+		for (const entry of session.snoozedTabs) {
+			if (!entry || typeof entry !== 'object') continue;
+			if (entry.type === 'file' && typeof entry.tab?.id === 'string') {
+				ids.add(entry.tab.id);
+			} else if (entry.type === 'group' && Array.isArray(entry.members)) {
+				for (const member of entry.members) {
+					if (member?.type === 'file' && typeof member.tab?.id === 'string') {
+						ids.add(member.tab.id);
+					}
+				}
+			}
+		}
+	}
+	return ids;
+}
+
+/**
+ * Strip clean persisted file-tab bodies to `{ content: '', contentEvicted: true }`
+ * so launch IPC (`sessions:getAll` and `sessions:getBootstrap`) does not clone
+ * megabytes of cached file text. Dirty/editing tabs, untitled tabs without a
+ * disk path, empty tabs, and tiny protocol URL pointers stay intact.
+ */
+function projectFileTabForTransport(tab: StoredFileTab, includeContentHash = true): StoredFileTab {
+	if (
+		typeof tab.path !== 'string' ||
+		tab.path.length === 0 ||
+		tab.editMode === true ||
+		tab.editContent !== undefined ||
+		typeof tab.content !== 'string' ||
+		tab.content.length === 0 ||
+		isProtocolPointerUrl(tab.content)
+	) {
+		return tab;
+	}
+	const projected: StoredFileTab = {
+		...tab,
+		content: '',
+		contentEvicted: true,
+	};
+	if (includeContentHash) {
+		projected.projectedContentHash = hashProjectedFileContent(tab.content);
+	} else {
+		delete projected.projectedContentHash;
+	}
+	return projected;
+}
+
+/**
+ * Desktop launch projection for `sessions:getAll`. Strips clean file preview tab
+ * contents (open and snoozed) using the renderer's `contentEvicted` dehydration
+ * contract so visible tabs hydrate lazily on show while inactive tabs stay tiny.
+ * Returns the original session reference when no file tab needs projection.
+ */
+export function projectDesktopSession(session: StoredSession): StoredSession {
+	return mapStoredFileTabs(session, (tab) => projectFileTabForTransport(tab, true));
 }
 
 /**
@@ -95,13 +330,18 @@ export function findStoredAiTab(session: StoredSession, tabId: string): StoredAi
 	return undefined;
 }
 
-/** The thin record a browser client boots from. */
-export function projectWebSession(session: StoredSession): StoredSession {
+function projectWebSessionCore(
+	session: StoredSession,
+	shouldIncludeFileContentHash: (tab: StoredFileTab) => boolean
+): StoredSession {
 	const tabIds: string[] = [];
-	const projected = mapStoredAiTabs(session, (tab) => {
-		tabIds.push(tab.id);
-		return { ...tab, logs: [] };
-	});
+	const projected = mapStoredFileTabs(
+		mapStoredAiTabs(session, (tab) => {
+			tabIds.push(tab.id);
+			return { ...tab, logs: [] };
+		}),
+		(tab) => projectFileTabForTransport(tab, shouldIncludeFileContentHash(tab))
+	);
 	// A legacy agent without createdAt must retain its historical age even though
 	// the browser never receives the log timestamps used by renderer restoration.
 	let createdAt = session.createdAt;
@@ -152,6 +392,31 @@ export function projectWebSession(session: StoredSession): StoredSession {
 	};
 }
 
+/** The thin record a browser client boots from. */
+export function projectWebSession(session: StoredSession): StoredSession {
+	return projectWebSessionCore(session, () => true);
+}
+
+/**
+ * The thin record broadcast to connected browser clients on lifecycle updates.
+ * Omits `projectedContentHash` on file tabs already present in `previousSession`
+ * (or on all file tabs when `previousSession` is omitted) so a browser that
+ * already hydrated an older copy does not adopt the host's newer hash into its
+ * observed baseline without actually loading the newer body. Brand-new file
+ * tabs absent from `previousSession` include `projectedContentHash` so the
+ * browser has a usable save baseline before opening and hydrating the tab.
+ */
+export function projectWebSessionForBroadcast(
+	session: StoredSession,
+	previousSession?: StoredSession
+): StoredSession {
+	if (!previousSession) {
+		return projectWebSessionCore(session, () => false);
+	}
+	const existingFileTabIds = collectStoredFileTabIds(previousSession);
+	return projectWebSessionCore(session, (tab) => !existingFileTabIds.has(tab.id));
+}
+
 /**
  * The deferred pieces of one stored agent: a tab's transcript, the
  * session-level command content, or both. Throws when the agent or the tab is
@@ -177,6 +442,140 @@ export function readDeferredContent(
 				}
 			: {}),
 	};
+}
+
+/**
+ * Read one stored file tab's persisted content for fallback hydration when a
+ * projected/evicted file tab cannot be re-read from disk.
+ */
+export function readDeferredFileTabContent(
+	session: StoredSession | undefined,
+	tabId: string
+): DeferredFileTabContentPayload | null {
+	const tab = findStoredFileTab(session, tabId);
+	if (!tab) return null;
+	return {
+		content: typeof tab.content === 'string' ? tab.content : '',
+		...(tab.editContent !== undefined ? { editContent: tab.editContent } : {}),
+		...(tab.lastModified !== undefined ? { lastModified: tab.lastModified } : {}),
+		...(tab.path !== undefined ? { path: tab.path } : {}),
+	};
+}
+
+/**
+ * Restore stored host `filePreviewTabs[].content` when an incoming or baseline
+ * session carries a projected/evicted clean file tab (`contentEvicted: true` with
+ * empty/omitted `content`, or non-sparse omitted `content`).
+ *
+ * Explicit edits (including a user clearing a file to `content: ''` with
+ * `contentEvicted: false`), dirty drafts (`editContent !== undefined`), path
+ * changes, and sparse deltas that do not touch `content`/`contentEvicted` pass
+ * through untouched.
+ */
+export function keepHostFileTabContent(
+	incoming: StoredSession,
+	stored: StoredSession | undefined
+): StoredSession {
+	return mapStoredFileTabs(incoming, (tab, isSparse) => {
+		if (!stored || !isProjectedFileTab(tab, isSparse)) {
+			return stripProjectedContentHash(tab);
+		}
+
+		const hostTab = findStoredFileTab(stored, tab.id);
+		if (!hostTab || typeof hostTab.content !== 'string' || hostTab.content.length === 0) {
+			return stripProjectedContentHash(tab);
+		}
+		const effectivePath = Object.prototype.hasOwnProperty.call(tab, 'path')
+			? tab.path
+			: hostTab.path;
+		if (hostTab.path !== undefined && effectivePath !== hostTab.path) {
+			return stripProjectedContentHash(tab);
+		}
+		return restoreHostFileTabBody(tab, hostTab);
+	});
+}
+
+/**
+ * Reconcile projected file tabs inside an observed save `baseline` against the
+ * current `stored` host record without allowing a delayed client hydration to
+ * overwrite a newer peer preview body.
+ *
+ * - When `incoming` also leaves the tab projected (or omits `content`/`contentEvicted`
+ *   in a sparse delta, or removes the tab), restore host content into `baseline` to
+ *   match `keepHostFileTabContent(incoming, stored)` so non-content edits merge cleanly.
+ * - When `incoming` carries hydrated/edited content for the same path, only copy host
+ *   content into `baseline` when `baseline.projectedContentHash` proves the host body
+ *   is still the exact version that was projected.
+ * - Otherwise, omit `content` from `baseline` so three-way merge sees a conflict with
+ *   `stored.content` and preserves the newer host body (including an explicit peer clear
+ *   to `''`).
+ */
+export function keepHostFileTabBaseline(
+	baseline: StoredSession,
+	stored: StoredSession | undefined,
+	incoming: StoredSession
+): StoredSession {
+	return mapStoredFileTabs(baseline, (baseTab, baseIsSparse) => {
+		if (!stored || !isProjectedFileTab(baseTab, baseIsSparse)) {
+			return stripProjectedContentHash(baseTab);
+		}
+
+		const hostTab = findStoredFileTab(stored, baseTab.id);
+		if (!hostTab || typeof hostTab.content !== 'string') {
+			return stripProjectedContentHash(baseTab);
+		}
+		const effectiveBasePath = Object.prototype.hasOwnProperty.call(baseTab, 'path')
+			? baseTab.path
+			: hostTab.path;
+		if (hostTab.path !== undefined && effectiveBasePath !== hostTab.path) {
+			return stripProjectedContentHash(baseTab);
+		}
+
+		const incomingMatch = findStoredFileTabWithSparse(incoming, baseTab.id);
+		const incomingTab = incomingMatch?.tab;
+		const incomingIsSparse = incomingMatch?.isSparse ?? false;
+		const incomingTouchesContent =
+			incomingTab !== undefined &&
+			(!incomingIsSparse ||
+				Object.prototype.hasOwnProperty.call(incomingTab, 'content') ||
+				incomingTab.contentEvicted === true);
+		const incomingStillProjected =
+			!incomingTab || !incomingTouchesContent || isProjectedFileTab(incomingTab, incomingIsSparse);
+
+		if (incomingStillProjected) {
+			if (hostTab.content.length === 0) {
+				return stripProjectedContentHash(baseTab);
+			}
+			return restoreHostFileTabBody(baseTab, hostTab);
+		}
+
+		const effectiveIncomingPath = Object.prototype.hasOwnProperty.call(incomingTab, 'path')
+			? incomingTab.path
+			: hostTab.path;
+		if (hostTab.path !== undefined && effectiveIncomingPath !== hostTab.path) {
+			if (hostTab.content.length === 0) {
+				return stripProjectedContentHash(baseTab);
+			}
+			return restoreHostFileTabBody(baseTab, hostTab);
+		}
+
+		if (hostTab.contentEvicted === true && hostTab.content.length === 0) {
+			return stripProjectedContentHash(baseTab);
+		}
+
+		if (
+			hostTab.content.length > 0 &&
+			typeof baseTab.projectedContentHash === 'string' &&
+			baseTab.projectedContentHash === hashProjectedFileContent(hostTab.content)
+		) {
+			return restoreHostFileTabBody(baseTab, hostTab);
+		}
+
+		const conflictBaseline: StoredFileTab = { ...baseTab };
+		delete conflictBaseline.projectedContentHash;
+		delete conflictBaseline.content;
+		return conflictBaseline;
+	});
 }
 
 /**
