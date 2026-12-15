@@ -390,6 +390,8 @@ export interface ProcessManagerEvents {
 	spawn: (config: ProcessConfig) => void;
 	'codex-transport': (sessionId: string, transport: CodexTransport) => void;
 	'command-exit': (sessionId: string, code: number) => void;
+	/** Bytes written to a terminal tab's PTY (keystrokes, `send-terminal`, voice). */
+	'terminal-input': (sessionId: string, data: string) => void;
 	usage: (sessionId: string, stats: UsageStats) => void;
 	/** One API call's new spend, mid-turn (see `CallUsage`). claude-code only. */
 	'call-usage': (sessionId: string, usage: CallUsage) => void;

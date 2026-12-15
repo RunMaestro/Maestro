@@ -409,6 +409,21 @@ export function VoiceHud({
 		if (active && !documentSession && !floatingWindow) setDismissed(false);
 	}, [active, documentSession, setDismissed, floatingWindow]);
 
+	// Every session starts docked in the Left Bar, whatever the last one did. The
+	// Conductor is the default way to use voice and it is talked to, not looked
+	// at, so the full HUD stays two clicks away (start, then expand). `minimized`
+	// lives in memory across sessions, and without this a HUD the user expanded,
+	// or a close that left it un-minimized, opened the NEXT session expanded. The
+	// first session a window sees starts from the store's docked default.
+	const sessionId = useVoiceSessionStore((s) => s.sessionId);
+	const lastSessionIdRef = useRef(sessionId);
+	useEffect(() => {
+		if (floatingWindow || !sessionId) return;
+		const previous = lastSessionIdRef.current;
+		lastSessionIdRef.current = sessionId;
+		if (previous && previous !== sessionId) setMinimized(true);
+	}, [floatingWindow, sessionId, setMinimized]);
+
 	const micIssue = mic?.issue ?? null;
 	const { hasOpenModal } = useLayerStack();
 

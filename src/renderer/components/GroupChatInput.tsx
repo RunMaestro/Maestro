@@ -205,8 +205,8 @@ export const GroupChatInput = React.memo(function GroupChatInput({
 	}, [voiceActive, groupChatId, readOnlyMode]);
 
 	const startGroupVoice = useCallback(() => {
+		// Starts docked like every session; the HUD is the dock's expand control.
 		useVoiceSessionStore.getState().setDismissed(false);
-		useVoiceUiStore.getState().setMinimized(false);
 		void useVoiceUiStore
 			.getState()
 			.load()

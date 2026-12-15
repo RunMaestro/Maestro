@@ -12,6 +12,7 @@
 
 import type { RosterAgent, VoiceScope } from './protocol';
 import type { RouteDecision } from './route-decision';
+import type { TabBriefing } from './tab-briefing';
 
 /**
  * Where a provider runs. The registry uses this to enforce the rule that a
@@ -198,6 +199,13 @@ export interface VoiceRouteContext {
 	 * the turn where the choice matters most.
 	 */
 	conversational?: boolean;
+	/**
+	 * The tab the user is on, already read: what it was opened for and its latest
+	 * messages. Set after the Conductor lands on a tab (or for the tab a bound
+	 * session targets), so a question about "this" is answered from what is
+	 * actually there. See `tab-briefing.ts`.
+	 */
+	frontTab?: TabBriefing;
 }
 
 export interface VoiceConverseContext {

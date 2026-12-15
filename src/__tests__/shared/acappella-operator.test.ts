@@ -11,6 +11,7 @@ import {
 	OPERATOR_NOTHING_UNREAD,
 	isNavigationDecision,
 	matchOperatorCommand,
+	matchTerminalRunAnswer,
 	navigationAction,
 	operatorLandingLine,
 	operatorSurfaceLine,
@@ -397,5 +398,20 @@ describe('Operator lines', () => {
 		expect(operatorUnreadFilterLine({ agents: true, tabs: false })).toBe('Unread agents only.');
 		expect(operatorUnreadFilterLine({ agents: false, tabs: true })).toBe('Unread tabs only.');
 		expect(operatorUnreadFilterLine({ agents: false, tabs: false })).toBe('Showing everything.');
+	});
+});
+
+describe('matchTerminalRunAnswer', () => {
+	it('reads a yes, a no, or no answer at all', () => {
+		for (const yes of ['Yes.', 'yeah', 'Go ahead!', 'run it', 'Yes please', 'press enter']) {
+			expect(matchTerminalRunAnswer(yes)).toBe('run');
+		}
+		for (const no of ['No', "don't", 'never mind', 'Cancel.', 'leave it']) {
+			expect(matchTerminalRunAnswer(no)).toBe('cancel');
+		}
+		// A sentence that merely contains "yes" is not an answer to the question.
+		for (const other of ['yes and then open settings', 'next unread', '']) {
+			expect(matchTerminalRunAnswer(other)).toBeNull();
+		}
 	});
 });

@@ -289,11 +289,53 @@ describe('createVoiceOperatorExecutor: tabs and terminals', () => {
 		);
 		expect(bridge.openTerminalTab).toHaveBeenCalledWith('a-backend', { command: 'npm test' });
 		expect(result.spoken).toBe('Running in a new terminal on Backend.');
+	});
 
-		// Typing without Enter has no prompt to wait at, so it is refused instead.
+	it('types into a new empty terminal when the agent has none, and names the tab it used', async () => {
+		const { operate, bridge } = setup();
+		bridge.writeTerminalTab
+			.mockResolvedValueOnce({ success: false, error: 'No terminal tab' })
+			.mockResolvedValueOnce({ success: true, tabId: 'term-1', tabName: 'Terminal 1' });
+		const result = await operate(
+			{ kind: 'terminal-input', text: 'npm test', submit: false },
+			{ roster: ROSTER }
+		);
+		// No command: a typed line waits at the new shell's prompt instead of running.
+		expect(bridge.openTerminalTab).toHaveBeenCalledWith('a-backend', {});
+		expect(bridge.writeTerminalTab).toHaveBeenLastCalledWith('a-backend', {
+			tabRef: 'term-1',
+			data: 'npm test',
+		});
+		expect(result.spoken).toBe('Typed in a new terminal on Backend.');
+		expect(result.terminal).toEqual({
+			agentSessionId: 'a-backend',
+			tabId: 'term-1',
+			tabName: 'Terminal 1',
+		});
+	});
+
+	it('writes to a chosen terminal without asking what is in front, and reports it gone', async () => {
+		const target = { agentSessionId: 'a-docs', tabId: 'term-9', tabName: 'Terminal 2' };
+		const { operate, bridge } = setup({
+			wrote: { success: true, tabId: 'term-9', tabName: 'Terminal 2' },
+		});
+		const result = await operate(
+			{ kind: 'terminal-input', text: '', submit: true, target },
+			{ roster: ROSTER }
+		);
+		expect(bridge.navigate).not.toHaveBeenCalled();
+		expect(bridge.writeTerminalTab).toHaveBeenCalledWith('a-docs', {
+			tabRef: 'term-9',
+			data: '\n',
+		});
+		expect(result.spoken).toBe('Running in Terminal 2.');
+
+		bridge.writeTerminalTab.mockResolvedValueOnce({ success: false, error: 'Terminal has exited' });
 		await expect(
-			operate({ kind: 'terminal-input', text: 'npm test', submit: false }, { roster: ROSTER })
-		).rejects.toThrow('No terminal tab');
+			operate({ kind: 'terminal-input', text: '', submit: true, target }, { roster: ROSTER })
+		).rejects.toThrow('Terminal has exited');
+		// A chosen terminal is never swapped for a new one.
+		expect(bridge.openTerminalTab).not.toHaveBeenCalled();
 	});
 });
 

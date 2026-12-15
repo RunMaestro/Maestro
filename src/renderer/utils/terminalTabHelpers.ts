@@ -12,6 +12,7 @@ import {
 import { focusFieldsForTabRef, terminalTabFocusFields } from './tabHelpers/focusFields';
 import { groupFocusFields } from './tabHelpers/groupFocus';
 import { MAX_CLOSED_TAB_HISTORY } from '../../shared/closedTabHistory';
+import { getTerminalSessionId } from '../../shared/terminalScrollback';
 
 /** Maximum number of closed terminal tab entries to expose via the public API (e.g., for UI limits). */
 export const MAX_CLOSED_TERMINAL_TABS = 10;
@@ -126,14 +127,7 @@ export function resolveTerminalTab(
 
 // ─── Session ID Helpers ──────────────────────────────────────────────────────
 
-/**
- * Get the composite terminal session ID that identifies a specific terminal tab within a Maestro session.
- * Format: "{sessionId}-terminal-{tabId}"
- * Distinguishes terminal sessions from AI sessions ("{sessionId}-ai-{tabId}").
- */
-export function getTerminalSessionId(sessionId: string, tabId: string): string {
-	return `${sessionId}-terminal-${tabId}`;
-}
+export { getTerminalSessionId } from '../../shared/terminalScrollback';
 
 /**
  * Every terminal session ID whose saved scrollback is still wanted: open

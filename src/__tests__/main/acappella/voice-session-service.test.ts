@@ -64,6 +64,7 @@ import type {
 } from '../../../shared/acappella/providers';
 import type { VoiceReadiness, VoiceSlotReadiness } from '../../../shared/acappella/readiness';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
+import type { TabBriefing } from '../../../shared/acappella/tab-briefing';
 import { splitIntoSpokenSentences } from '../../../shared/acappella/sentences';
 import { WAKE_LISTEN_WINDOW_MS, type VoiceListenMode } from '../../../shared/acappella/listen-mode';
 import {
@@ -216,6 +217,7 @@ function makeHarness(
 		executeRoute?: VoiceRouteExecutor;
 		/** The Operator's executor; absent means a session wired without one. */
 		operate?: VoiceOperatorExecutor;
+		watchTerminalInput?: (listener: (processId: string, data: string) => void) => () => void;
 		getForceSendAllowed?: () => boolean;
 		onSpeechChunk?: (chunk: TtsChunk) => void;
 		flushPlayback?: () => void;
@@ -240,6 +242,7 @@ function makeHarness(
 			terms: readonly string[],
 			signal: AbortSignal
 		) => Promise<string>;
+		readTabBriefing?: (ref: { agentSessionId: string; tabId?: string }) => TabBriefing | null;
 	} = {}
 ): Harness {
 	const stt = new FakeStt();
@@ -264,6 +267,7 @@ function makeHarness(
 		refineTranscript: overrides.refineTranscript,
 		executeRoute: overrides.executeRoute ?? (executor as unknown as VoiceRouteExecutor),
 		operate: overrides.operate,
+		watchTerminalInput: overrides.watchTerminalInput,
 		onSpeechChunk: overrides.onSpeechChunk,
 		flushPlayback: overrides.flushPlayback,
 		checkReadiness: overrides.checkReadiness,
@@ -286,6 +290,7 @@ function makeHarness(
 		getListenMode: overrides.getListenMode,
 		persistListenMode: overrides.persistListenMode,
 		getWakePhrase: overrides.getWakePhrase,
+		readTabBriefing: overrides.readTabBriefing,
 	});
 
 	const events: VoiceEvent[] = [];
@@ -651,6 +656,113 @@ describe('VoiceSessionService modes (Tab, Agent, Conductor)', () => {
 	});
 });
 
+describe('VoiceSessionService spoken terminal runs', () => {
+	const TYPED = { agentSessionId: 'agent-backend', tabId: 'term-1', tabName: 'Terminal 1' };
+
+	function runHarness(mode: VoiceListenMode) {
+		const operate = vi.fn<VoiceOperatorExecutor>(async (action) => ({
+			ok: true,
+			spoken:
+				action.kind === 'terminal-input' && action.submit ? 'Running in Terminal 1.' : 'Typed.',
+			terminal: TYPED,
+		}));
+		let terminalListener: ((processId: string, data: string) => void) | null = null;
+		const stopWatching = vi.fn(() => {
+			terminalListener = null;
+		});
+		const h = makeHarness({
+			operate,
+			getListenMode: () => mode,
+			watchTerminalInput: (listener) => {
+				terminalListener = listener;
+				return stopWatching;
+			},
+		});
+		const typeInTerminal = (processId: string, data: string) => terminalListener?.(processId, data);
+		const spoken = () =>
+			h.events
+				.filter(
+					(e): e is Extract<VoiceEvent, { type: 'speak-sentence' }> => e.type === 'speak-sentence'
+				)
+				.map((e) => e.text)
+				.join(' ');
+		return { h, operate, stopWatching, typeInTerminal, spoken };
+	}
+
+	it('runs a command said on push-to-talk straight away', async () => {
+		const { h, operate } = runHarness('push-to-talk');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalled());
+
+		expect(operate.mock.calls[0][0]).toEqual({
+			kind: 'terminal-input',
+			text: 'npm test',
+			submit: true,
+		});
+	});
+
+	it('types a command heard on an open microphone and runs it on "yes"', async () => {
+		const { h, operate, spoken, stopWatching } = runHarness('hands-free');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(spoken()).toContain('Say yes to run it, or press Enter.'));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		expect(operate.mock.calls[0][0]).toEqual({
+			kind: 'terminal-input',
+			text: 'npm test',
+			submit: false,
+		});
+
+		h.service.submitUtterance('Yes.');
+		await vi.waitFor(() => expect(operate).toHaveBeenCalledTimes(2));
+		// Enter only, into the terminal it was typed in, wherever the user is now.
+		expect(operate.mock.calls[1][0]).toEqual({
+			kind: 'terminal-input',
+			text: '',
+			submit: true,
+			target: TYPED,
+		});
+		expect(stopWatching).toHaveBeenCalled();
+		expect(h.brain.contexts).toHaveLength(0);
+	});
+
+	it('drops the question when Enter is pressed in that terminal', async () => {
+		const { h, operate, spoken, stopWatching, typeInTerminal } = runHarness('wake-word');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(spoken()).toContain('Say yes to run it'));
+
+		// The typed text itself, and another terminal, are not an answer.
+		typeInTerminal('agent-backend-terminal-term-1', 'x');
+		typeInTerminal('agent-backend-terminal-term-2', '\r');
+		expect(stopWatching).not.toHaveBeenCalled();
+
+		typeInTerminal('agent-backend-terminal-term-1', '\r');
+		expect(stopWatching).toHaveBeenCalledTimes(1);
+
+		// A later "yes" is just words now: no second run.
+		h.service.submitUtterance('hey jarvis yes');
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(operate).toHaveBeenCalledTimes(1);
+	});
+
+	it('leaves the command typed on "no"', async () => {
+		const { h, operate, spoken } = runHarness('hands-free');
+		await start(h);
+
+		h.service.submitUtterance('run npm test in the terminal');
+		await vi.waitFor(() => expect(spoken()).toContain('Say yes to run it'));
+		await vi.waitFor(() => expect(h.service.getState()).toBe('listening'));
+		h.service.submitUtterance('never mind');
+		await vi.waitFor(() => expect(spoken()).toContain('Left it typed.'));
+		expect(operate).toHaveBeenCalledTimes(1);
+	});
+});
+
 describe('VoiceSessionService Operator', () => {
 	function operatorHarness(result?: Awaited<ReturnType<VoiceOperatorExecutor>>) {
 		const operate = vi.fn<VoiceOperatorExecutor>(
@@ -698,6 +810,104 @@ describe('VoiceSessionService Operator', () => {
 			tabName: 'Auth',
 			action: 'focused',
 			promptSent: false,
+		});
+	});
+
+	describe('reading the tab it lands on', () => {
+		const briefing: TabBriefing = {
+			agentSessionId: 'agent-backend',
+			agentName: 'Backend',
+			tabId: 'tab-1',
+			tabName: 'Auth',
+			busy: false,
+			opening: null,
+			recent: [
+				{ role: 'user', text: 'Fix the stale token check' },
+				{ role: 'agent', text: AGENT_REPLY },
+			],
+			latestReply: AGENT_REPLY,
+		};
+		function spokenText(h: Harness): string {
+			return h.events
+				.filter(
+					(e): e is Extract<VoiceEvent, { type: 'speak-sentence' }> => e.type === 'speak-sentence'
+				)
+				.map((e) => e.text)
+				.join(' ');
+		}
+
+		it('says what the tab says after where it landed', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Backend, Auth.',
+				landing: {
+					agentSessionId: 'agent-backend',
+					agentName: 'Backend',
+					tabId: 'tab-1',
+					tabName: 'Auth',
+					action: 'focused',
+				},
+			}));
+			const readTabBriefing = vi.fn(() => briefing);
+			const h = makeHarness({ operate, readTabBriefing });
+			await start(h);
+
+			h.service.submitUtterance('next unread');
+			await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+
+			expect(readTabBriefing).toHaveBeenCalledWith({
+				agentSessionId: 'agent-backend',
+				tabId: 'tab-1',
+			});
+			// The landing line, then the reply rewritten for the ear, and no offer of
+			// detail nothing could answer.
+			expect(spokenText(h)).toBe(`Backend, Auth. ${h.brain.spoken}`);
+		});
+
+		it('reads nothing for a tab it just created', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'New tab on Backend.',
+				landing: {
+					agentSessionId: 'agent-backend',
+					agentName: 'Backend',
+					tabId: 'tab-9',
+					action: 'created',
+				},
+			}));
+			const readTabBriefing = vi.fn(() => briefing);
+			const h = makeHarness({ operate, readTabBriefing });
+			await start(h);
+
+			h.service.submitUtterance('new tab');
+			await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+			expect(spokenText(h)).toBe('New tab on Backend.');
+		});
+
+		it('hands the tab it landed on to the next routing turn, read fresh', async () => {
+			const operate = vi.fn<VoiceOperatorExecutor>(async () => ({
+				ok: true,
+				spoken: 'Backend, Auth.',
+				landing: {
+					agentSessionId: 'agent-backend',
+					agentName: 'Backend',
+					tabId: 'tab-1',
+					tabName: 'Auth',
+					action: 'recalled',
+				},
+			}));
+			const readTabBriefing = vi.fn(() => briefing);
+			const h = makeHarness({ operate, readTabBriefing });
+			await start(h);
+
+			h.service.submitUtterance('next unread');
+			await vi.waitFor(() => expect(h.types()).toContain('speak-end'));
+			const readsAtLanding = readTabBriefing.mock.calls.length;
+
+			h.service.submitUtterance('what is going on with the token check here');
+			await vi.waitFor(() => expect(h.brain.contexts).toHaveLength(1));
+			expect(h.brain.contexts[0].frontTab).toEqual(briefing);
+			expect(readTabBriefing.mock.calls.length).toBeGreaterThan(readsAtLanding);
 		});
 	});
 

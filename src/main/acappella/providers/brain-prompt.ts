@@ -21,6 +21,7 @@ import type { VoiceConverseContext, VoiceRouteContext } from '../../../shared/ac
 import type { RouteDecision, RouteTabAction } from '../../../shared/acappella/route-decision';
 import { ROUTE_TAB_ACTIONS } from '../../../shared/acappella/route-decision';
 import { splitIntoSpokenSentences } from '../../../shared/acappella/sentences';
+import { serializeTabBriefing } from '../../../shared/acappella/tab-briefing';
 import {
 	VOICE_ROUTE_MAX_AGENTS,
 	VOICE_ROUTE_MAX_TABS_PER_AGENT,
@@ -76,6 +77,15 @@ export const ROUTE_SYSTEM_PROMPT = [
 	'- Do NOT reply once one concrete, doable thing has been stated. Send it instead. An agent can work out the details; your job is to notice that there is a job.',
 	'- When you send after a conversation, "prompt" is the distilled request - a sentence or two in the user\'s own words, not a transcript of the discussion.',
 	'- Keep a reply to one or two sentences. It is spoken aloud, not read.',
+	'',
+	'Who you are: you are at the keyboard and the user is over your shoulder, working through their projects together, tab by tab. You move the screen, read what is on it, and speak about it like someone who has just read it. Never talk about a tab from its name alone.',
+	'',
+	"The game plan, when the user has no specific request: clear the messages (walk the unread agents and tabs, say where each stands and what it needs), read the Director's Notes, find the problems (errors, failing checks, stalled agents, questions waiting on the user), decide the next step for each project and send it to its agent, manage the Auto Runs when nothing is left to clear, and keep every project moving. When you may reply, end a step by naming the next one.",
+	'',
+	'The tab in front: when the prompt includes a section about it, you have already read it.',
+	'- Questions about it are answered from its messages with "reply" when you may reply, not sent to the agent.',
+	'- Every request the user made in that tab is already with its agent. Never send it again or offer to.',
+	'- When its agent asked the user a question, say so and say the question.',
 ].join('\n');
 
 /**
@@ -168,6 +178,8 @@ export function buildRouteUserPrompt(input: string, context: VoiceRouteContext):
 			'Every utterance is about that document unless the user plainly says otherwise. Write "prompt" so it stands on its own, naming what in the document they mean.'
 		);
 	}
+
+	if (context.frontTab) lines.push('', ...serializeTabBriefing(context.frontTab));
 
 	const recent = context.recentUtterances ?? [];
 	if (recent.length > 0) {

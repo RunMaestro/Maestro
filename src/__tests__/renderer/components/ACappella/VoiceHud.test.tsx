@@ -851,8 +851,8 @@ describe('VoiceHud dismissal', () => {
 		expect(screen.queryByTestId('voice-hud')).toBeNull();
 	});
 
-	it('comes back for the next session rather than staying dismissed forever', async () => {
-		renderHud();
+	it('comes back for the next session docked, rather than dismissed or expanded', async () => {
+		renderHud({ withDock: true });
 		startSession();
 		await act(async () => {
 			fireEvent.click(screen.getByTestId('voice-hud-close'));
@@ -869,7 +869,32 @@ describe('VoiceHud dismissal', () => {
 				scope: { kind: 'conductor' },
 			});
 		});
+		// Not dismissed: the dock carries the session. Not expanded: the full HUD
+		// is the dock's expand control, a second click away.
+		expect(useVoiceSessionStore.getState().dismissed).toBe(false);
+		expect(useVoiceUiStore.getState().minimized).toBe(true);
+		expect(screen.queryByTestId('voice-hud')).toBeNull();
+		expect(screen.getByTestId('voice-dock')).toBeTruthy();
+	});
+
+	it('starts the next session docked even after the user expanded the last one', () => {
+		renderHud();
+		startSession();
 		expect(screen.getByTestId('voice-hud')).toBeTruthy();
+		emit(event('listen-stop', { reason: 'stopped' }));
+
+		act(() => {
+			emitter()({
+				type: 'wake',
+				sessionId: 'voice-2',
+				seq: 1,
+				ts: 1_700_000_100_000,
+				source: 'client-button',
+				scope: { kind: 'conductor' },
+			});
+		});
+		expect(useVoiceUiStore.getState().minimized).toBe(true);
+		expect(screen.queryByTestId('voice-hud')).toBeNull();
 	});
 });
 

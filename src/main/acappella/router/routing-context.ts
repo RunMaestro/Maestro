@@ -23,6 +23,7 @@
  */
 
 import type { RosterAgent, RosterTab, RosterTabState } from '../../../shared/acappella/protocol';
+import { buildTabBriefing, type TabBriefing } from '../../../shared/acappella/tab-briefing';
 import type { StoredSession } from '../../stores/types';
 import { getSessionsStore } from '../../stores/getters';
 import { truncateCommand } from '../../../shared/formatters';
@@ -372,6 +373,42 @@ function readStoredSessions(): StoredSession[] {
 
 function readActiveSessionId(): string | null {
 	return getSessionsStore().get('activeSessionId') ?? null;
+}
+
+/** The tab to read: an agent, and one of its tabs or the one it has in front. */
+export interface FrontTabRef {
+	agentSessionId: string;
+	tabId?: string;
+}
+
+/**
+ * Read the tab in front, the way the user sees it on screen.
+ *
+ * From the stored sessions, which hold each tab's transcript: a store read, not
+ * a model call, so it is cheap enough to repeat on every turn and always reflects
+ * what the agent has written since the last one. Null when the agent or the tab
+ * is gone, or the tab has no conversation yet.
+ */
+export function readTabBriefing(
+	ref: FrontTabRef,
+	getSessions: () => StoredSession[] = readStoredSessions
+): TabBriefing | null {
+	const session = getSessions().find((entry) => entry?.id === ref.agentSessionId);
+	if (!session) return null;
+	const tabId = ref.tabId ?? session.activeTabId;
+	const tab = readTabRecords(session.aiTabs).find((entry) => entry.id === tabId);
+	if (!tab) return null;
+	return buildTabBriefing({
+		agentSessionId: session.id,
+		agentName: session.name ?? '',
+		tabId: String(tab.id),
+		tabName: typeof tab.name === 'string' ? tab.name : null,
+		busy: tab.state === 'busy',
+		logs: readTabRecords(tab.logs).map((entry) => ({
+			source: String(entry.source ?? ''),
+			text: entry.text,
+		})),
+	});
 }
 
 /**

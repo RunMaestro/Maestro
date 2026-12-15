@@ -68,9 +68,17 @@ export type OperatorAction =
 	| { kind: 'close-tab' }
 	/**
 	 * Type into the agent's terminal: `submit` presses Enter ("run ..."), and
-	 * without it the text waits at the prompt ("type ...").
+	 * without it the text waits at the prompt ("type ..."). The session only
+	 * passes `submit` through for push-to-talk; heard without a press, a run is
+	 * typed and confirmed first (see `matchTerminalRunAnswer`).
 	 */
-	| { kind: 'terminal-input'; text: string; submit: boolean }
+	| {
+			kind: 'terminal-input';
+			text: string;
+			submit: boolean;
+			/** A terminal already chosen (the one a confirmed run was typed into). */
+			target?: OperatorTerminalTarget;
+	  }
 	/** Say which agents are working right now. */
 	| { kind: 'report-working' };
 
@@ -86,11 +94,20 @@ export interface OperatorLanding {
 	action: 'focused' | 'created' | 'recalled';
 }
 
+/** The terminal tab a `terminal-input` wrote to. */
+export interface OperatorTerminalTarget {
+	agentSessionId: string;
+	tabId: string;
+	tabName?: string;
+}
+
 /** What performing an action did. `spoken` is the one line the Operator says back. */
 export interface OperatorResult {
 	ok: boolean;
 	spoken: string;
 	landing?: OperatorLanding;
+	/** Set by a `terminal-input`: the tab the text went to. */
+	terminal?: OperatorTerminalTarget;
 }
 
 // ---------------------------------------------------------------------------
@@ -466,3 +483,77 @@ export function operatorUnreadFilterLine(filters: { agents: boolean; tabs: boole
 	if (filters.tabs) return 'Unread tabs only.';
 	return 'Showing everything.';
 }
+
+// ---------------------------------------------------------------------------
+// Confirming a spoken run
+// ---------------------------------------------------------------------------
+
+/**
+ * "Run X in the terminal" heard on an open microphone or after the wake word
+ * types X and waits: a room is not a press, and a command runs once. The user
+ * runs it by saying yes or by pressing Enter in the terminal themselves.
+ */
+const TERMINAL_RUN_PHRASES = [
+	'yes',
+	'yeah',
+	'yep',
+	'yup',
+	'sure',
+	'ok',
+	'okay',
+	'confirm',
+	'confirmed',
+	'go',
+	'go ahead',
+	'do it',
+	'run',
+	'run it',
+	'execute',
+	'execute it',
+	'send',
+	'send it',
+	'enter',
+	'press enter',
+	'hit enter',
+	'yes run it',
+];
+
+const TERMINAL_CANCEL_PHRASES = [
+	'no',
+	'nope',
+	'cancel',
+	'stop',
+	'dont',
+	'do not',
+	'dont run it',
+	'do not run it',
+	'never mind',
+	'nevermind',
+	'leave it',
+	'wait',
+	'hold on',
+];
+
+/** What a reply to "run it?" means: run, leave it typed, or not an answer at all. */
+export type TerminalRunAnswer = 'run' | 'cancel' | null;
+
+export function matchTerminalRunAnswer(utterance: string): TerminalRunAnswer {
+	const normalized = utterance
+		.toLowerCase()
+		.replace(/[\u2018\u2019']/g, '')
+		.replace(/[^a-z ]+/g, ' ')
+		.replace(/\s+/g, ' ')
+		.trim()
+		.replace(/ please$/, '');
+	if (TERMINAL_RUN_PHRASES.includes(normalized)) return 'run';
+	if (TERMINAL_CANCEL_PHRASES.includes(normalized)) return 'cancel';
+	return null;
+}
+
+/** Said after typing a command heard without a press. */
+export function terminalRunQuestionLine(tabName: string | undefined): string {
+	return `Typed in ${tabName?.trim() || 'the terminal'}. Say yes to run it, or press Enter.`;
+}
+
+/** Said when the user declines: the command stays typed for them to edit or run. */
+export const TERMINAL_RUN_LEFT_TYPED = 'Left it typed.';

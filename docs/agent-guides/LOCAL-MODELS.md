@@ -10,6 +10,7 @@ These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.
 
 - **Preparing text for speech:** `prepareSpeechText()` in `src/shared/acappella/speech-text.ts`
 - **Speech recognition vocabulary:** `normalizeSpeechVocabulary()`, `buildSpeechVocabulary()` in `src/shared/acappella/speech-vocabulary.ts`; `correctSpeechVocabulary()` in `src/main/local-models/speech-vocabulary.ts`
+- **What the voice Conductor has read of the tab in front:** `buildTabBriefing()`, `serializeTabBriefing()` in `src/shared/acappella/tab-briefing.ts`; `readTabBriefing()` in `src/main/acappella/router/routing-context.ts`
 
 #### Main process: stores, persistence, platform
 

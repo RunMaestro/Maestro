@@ -15,8 +15,8 @@
  *   - `open-tab`        a new AI tab through the navigator; a terminal or a
  *                       browser through `open-terminal` / `open-browser`
  *   - `close-tab`       `tab close` for a chat, `close-browser` for a page
- *   - `terminal-input`  `send-terminal`, or `open-terminal` with the command
- *                       when the agent has no terminal yet
+ *   - `terminal-input`  `send-terminal`, or `open-terminal` (with the command
+ *                       for a run) when the agent has no terminal yet
  *   - `report-working`  read in main from the same busy rule a send obeys
  *
  * The result carries the one line the Operator says back. Failures the user
@@ -35,6 +35,7 @@ import {
 	type OperatorAction,
 	type OperatorLanding,
 	type OperatorResult,
+	type OperatorTerminalTarget,
 } from '../../../shared/acappella/operator';
 import type { RosterAgent } from '../../../shared/acappella/protocol';
 import type { RouteDecision } from '../../../shared/acappella/route-decision';
@@ -141,6 +142,14 @@ function landingFrom(result: VoiceDispatchResult): OperatorLanding {
 		...(result.tabName ? { tabName: result.tabName } : {}),
 		action: result.action,
 	};
+}
+
+function terminalTarget(
+	agentSessionId: string,
+	tabId: string,
+	tabName: string | undefined
+): OperatorTerminalTarget {
+	return { agentSessionId, tabId, ...(tabName ? { tabName } : {}) };
 }
 
 /** The route decision a `go-to` is, for the navigator. */
@@ -288,28 +297,56 @@ export function createVoiceOperatorExecutor(
 			}
 
 			case 'terminal-input': {
-				const front = await agentInFront();
+				// A chosen terminal is written as is: the user may have moved on since.
+				const front = action.target ? null : await agentInFront();
+				const agentId = action.target?.agentSessionId ?? front!.agentId;
+				const agentName = front?.agentName ?? 'the agent';
 				const data = action.submit ? `${action.text}\n` : action.text;
-				// The terminal in front when there is one, else the agent's own.
-				const tabRef = front.tabKind === 'terminal' && front.tabId ? front.tabId : undefined;
-				const written = await bridge.writeTerminalTab(front.agentId, {
+				// The chosen tab, else the terminal in front, else the agent's own.
+				const tabRef =
+					action.target?.tabId ??
+					(front?.tabKind === 'terminal' && front.tabId ? front.tabId : undefined);
+				const written = await bridge.writeTerminalTab(agentId, {
 					...(tabRef ? { tabRef } : {}),
 					data,
 				});
 				const verb = action.submit ? 'Running' : 'Typed';
 				if (written.success) {
-					return { ok: true, spoken: `${verb} in ${written.tabName ?? 'the terminal'}.` };
+					return {
+						ok: true,
+						spoken: `${verb} in ${written.tabName ?? 'the terminal'}.`,
+						...(written.tabId
+							? { terminal: terminalTarget(agentId, written.tabId, written.tabName) }
+							: {}),
+					};
 				}
-				// No terminal yet: open one that starts with the command, as
-				// `open-terminal --command` does. Typing without Enter needs a prompt
-				// to wait at, so only a run takes this path.
-				if (!action.submit)
-					throw new VoiceDispatchError(written.error ?? 'No terminal to type into');
-				const opened = await bridge.openTerminalTab(front.agentId, { command: action.text });
-				if (!opened.success) {
+				if (action.target) {
+					throw new VoiceDispatchError(written.error ?? 'That terminal is gone');
+				}
+				// No terminal yet. A run opens one that starts with the command, as
+				// `open-terminal --command` does.
+				if (action.submit) {
+					const opened = await bridge.openTerminalTab(agentId, { command: action.text });
+					if (!opened.success) {
+						throw new VoiceDispatchError(written.error ?? 'Could not open a terminal');
+					}
+					return { ok: true, spoken: `Running in a new terminal on ${agentName}.` };
+				}
+				// Typing needs a prompt to wait at: open an empty terminal, then type
+				// into it (the write waits for its shell to start).
+				const opened = await bridge.openTerminalTab(agentId, {});
+				if (!opened.success || !opened.tabId) {
 					throw new VoiceDispatchError(written.error ?? 'Could not open a terminal');
 				}
-				return { ok: true, spoken: `Running in a new terminal on ${front.agentName}.` };
+				const typed = await bridge.writeTerminalTab(agentId, { tabRef: opened.tabId, data });
+				if (!typed.success) {
+					throw new VoiceDispatchError(typed.error ?? 'Could not type into the new terminal');
+				}
+				return {
+					ok: true,
+					spoken: `Typed in a new terminal on ${agentName}.`,
+					terminal: terminalTarget(agentId, opened.tabId, typed.tabName),
+				};
 			}
 
 			case 'report-working': {

@@ -41,10 +41,15 @@ import {
 import type { RouteDecision } from '../../shared/acappella/route-decision';
 import {
 	matchOperatorCommand,
+	matchTerminalRunAnswer,
 	navigationAction,
+	TERMINAL_RUN_LEFT_TYPED,
+	terminalRunQuestionLine,
 	type OperatorAction,
 	type OperatorResult,
+	type OperatorTerminalTarget,
 } from '../../shared/acappella/operator';
+import { getTerminalSessionId } from '../../shared/terminalScrollback';
 import { isQuickChatScope, scopeRebindBlocker } from '../../shared/acappella/quick-chat-scope';
 import {
 	applyAgentScope,
@@ -105,6 +110,8 @@ import { ConversationalTranslator } from './speech/conversational-translator';
 import { DetailBuffer, detectDrillDownIntent } from './speech/drill-down';
 import { UtteranceComposer, type UtteranceComposerConfig } from './speech/utterance-composer';
 import { ConversationBuffer } from './router/conversation-buffer';
+import type { FrontTabRef } from './router/routing-context';
+import type { TabBriefing } from '../../shared/acappella/tab-briefing';
 import { PendingSendQueue } from './session/pending-send-queue';
 import { SpeechOutputCoordinator } from './session/speech-output';
 
@@ -115,6 +122,15 @@ const DEFAULT_MAX_SPOKEN_SENTENCES = 2;
 
 /** How many utterances the Brain gets as "back to the auth one" context. */
 const DEFAULT_UTTERANCE_HISTORY = 8;
+
+/**
+ * How long a landing waits for the tab's briefing to be rewritten for speech.
+ * Past it, the landing line is said alone: the screen already moved.
+ */
+const LANDING_BRIEFING_TIMEOUT_MS = 5_000;
+
+/** How long a command typed without a press waits for "yes" before the question lapses. */
+export const TERMINAL_RUN_CONFIRM_WINDOW_MS = 60_000;
 
 // ---------------------------------------------------------------------------
 // Public shapes
@@ -256,6 +272,12 @@ export interface VoiceSessionServiceOptions {
 	 * prompt.
 	 */
 	operate?: VoiceOperatorExecutor;
+	/**
+	 * Every write to a terminal PTY, by process id (`{agentId}-terminal-{tabId}`).
+	 * Watched only while a typed command waits for "yes", so Enter pressed in
+	 * that terminal answers the question by hand. Returns the unsubscribe.
+	 */
+	watchTerminalInput?: (listener: (processId: string, data: string) => void) => () => void;
 	/** Read at every send, including retries, so revoking the setting takes effect. */
 	getForceSendAllowed?: () => boolean;
 	/** Spoken-form budget handed to the translator for one rewritten chunk. */
@@ -296,6 +318,14 @@ export interface VoiceSessionServiceOptions {
 	 * reads the same setting when it resolves a `conductor` target.
 	 */
 	getDefaultAgentSessionId?: () => string | null;
+	/**
+	 * Read the tab in front: what it was opened for and its latest messages.
+	 *
+	 * Read on every turn rather than once at the landing, so a question asked
+	 * after the agent answered is answered from the answer. Absent means the
+	 * Conductor knows tabs only by name.
+	 */
+	readTabBriefing?: (ref: FrontTabRef) => TabBriefing | null;
 	getHoldWhileBusy?: () => boolean;
 	isScopeBusy?: (scope: VoiceScope) => boolean;
 	/**
@@ -452,6 +482,7 @@ export class VoiceSessionService {
 	private transcriptAbort: AbortController | null = null;
 	private readonly executeRoute?: VoiceRouteExecutor;
 	private readonly operate?: VoiceOperatorExecutor;
+	private readonly watchTerminalInput?: VoiceSessionServiceOptions['watchTerminalInput'];
 	private readonly maxSpokenSentences: number;
 	private readonly maxSentencesPerTurn?: number;
 	private readonly getSpeechOptions?: () => { voiceId?: string; rate?: number };
@@ -482,6 +513,7 @@ export class VoiceSessionService {
 	/** Whether the Conductor may talk back rather than dispatch. Read per turn. */
 	private readonly conversationalMode: () => boolean;
 	private readonly getDefaultAgentSessionId: () => string | null;
+	private readonly readTabBriefing: (ref: FrontTabRef) => TabBriefing | null;
 	private readonly announcer: BackgroundAnnouncer;
 	private readonly bargeIn: BargeInController;
 	private readonly speechOutput: SpeechOutputCoordinator;
@@ -550,6 +582,25 @@ export class VoiceSessionService {
 	 */
 	private pendingClarification: { question: string; utterance: string } | null = null;
 
+	/**
+	 * A command typed into a terminal from speech heard without a press, waiting
+	 * for "yes" (or for Enter pressed in that terminal, which drops the question).
+	 */
+	private pendingTerminalRun: {
+		target: OperatorTerminalTarget;
+		turn: number;
+		timer: ReturnType<typeof setTimeout>;
+		stopWatching: () => void;
+	} | null = null;
+
+	/**
+	 * The tab the Conductor last put in front of the user, by a landing or a
+	 * dispatch. Its transcript is read into every routing turn after it, so the
+	 * Conductor talks about what is on screen. Null until one happens; a bound
+	 * session falls back to the tab its scope names.
+	 */
+	private frontTabRef: FrontTabRef | null = null;
+
 	/** The last decision, for the HUD's "why did it go there" line. */
 	private lastDecision: RouteDecision | null = null;
 
@@ -585,6 +636,7 @@ export class VoiceSessionService {
 		this.refineTranscript = options.refineTranscript;
 		this.executeRoute = options.executeRoute;
 		this.operate = options.operate;
+		this.watchTerminalInput = options.watchTerminalInput;
 		this.maxSpokenSentences = options.maxSpokenSentences ?? DEFAULT_MAX_SPOKEN_SENTENCES;
 		this.maxSentencesPerTurn = options.maxSentencesPerTurn;
 		this.getSpeechOptions = options.getSpeechOptions;
@@ -608,6 +660,7 @@ export class VoiceSessionService {
 		});
 		this.conversationalMode = () => options.getConversationalMode?.() ?? false;
 		this.getDefaultAgentSessionId = () => options.getDefaultAgentSessionId?.() ?? null;
+		this.readTabBriefing = options.readTabBriefing ?? (() => null);
 		this.composer = new UtteranceComposer({
 			// Read through the getter so a settings change takes effect on the next
 			// thought rather than on the next session: a person who finds it too
@@ -858,6 +911,8 @@ export class VoiceSessionService {
 		this.conversation.clear();
 		this.speechOutput.cancel();
 		this.pendingClarification = null;
+		this.clearPendingTerminalRun();
+		this.frontTabRef = null;
 		this.lastDecision = null;
 		this.lastDispatch = null;
 		this.turn += 1;
@@ -1026,6 +1081,7 @@ export class VoiceSessionService {
 		// A question nobody answered, and a dispatch nobody can correct any more:
 		// both belong to the session that just ended.
 		this.pendingClarification = null;
+		this.clearPendingTerminalRun();
 		this.lastDispatch = null;
 		// So does the conversation: what was said out loud, the detail behind it,
 		// and a backlog of completions nobody is listening for any more.
@@ -1448,6 +1504,24 @@ export class VoiceSessionService {
 				return;
 			}
 
+			// The answer to "run it?". Anything else lets the question lapse: the
+			// command stays typed, and the words go on as usual.
+			const pendingRun = this.clearPendingTerminalRun();
+			const runAnswer = pendingRun ? matchTerminalRunAnswer(utterance) : null;
+			if (pendingRun && runAnswer) {
+				this.transition('routing');
+				if (runAnswer === 'run') {
+					await this.runOperatorAction(
+						{ kind: 'terminal-input', text: '', submit: true, target: pendingRun },
+						this.knownRoster,
+						turn
+					);
+					return;
+				}
+				await this.speakLine(TERMINAL_RUN_LEFT_TYPED, turn, 'acappella.terminalRunAnswer');
+				return;
+			}
+
 			this.rememberUtterance(utterance);
 			// Before routing, so the Brain sees this turn as part of the exchange
 			// rather than as a sentence with the exchange sitting behind it.
@@ -1759,6 +1833,7 @@ export class VoiceSessionService {
 	 * a stale name costs the settle window, never a wrong action.
 	 */
 	private isStandaloneCommand(text: string): boolean {
+		if (this.pendingTerminalRun && matchTerminalRunAnswer(text) !== null) return true;
 		if (
 			this.providers.stt.acceptsAudio &&
 			matchListenModeCommand(text, this.getListenMode()) !== null
@@ -1882,6 +1957,7 @@ export class VoiceSessionService {
 		this.scope = scope;
 		this.refreshListeningGate();
 		this.pendingClarification = null;
+		this.clearPendingTerminalRun();
 		this.conversation.clear();
 		logger.info(`Voice session switched to ${voiceScopeMode(scope)} mode`, LOG_CONTEXT);
 		this.emit('scope-change', { scope });
@@ -1932,6 +2008,42 @@ export class VoiceSessionService {
 	}
 
 	/**
+	 * Hold a typed command for "yes". Enter or Ctrl+C pressed in that terminal
+	 * answers by hand: the question is dropped, and cut short if it is still
+	 * being spoken. Unanswered, it lapses after {@link TERMINAL_RUN_CONFIRM_WINDOW_MS}.
+	 */
+	private awaitTerminalRun(target: OperatorTerminalTarget, turn: number): void {
+		this.clearPendingTerminalRun();
+		const processId = getTerminalSessionId(target.agentSessionId, target.tabId);
+		const stopWatching =
+			this.watchTerminalInput?.((id, data) => {
+				if (id !== processId || !/[\r\n\x03]/.test(data)) return;
+				const pending = this.pendingTerminalRun;
+				if (!pending) return;
+				this.clearPendingTerminalRun();
+				if (this.state === 'speaking' && this.isCurrentTurn(pending.turn)) {
+					this.interrupt('client-button');
+				}
+				// The answer window was opened for this question alone.
+				if (this.getListenMode() === 'wake-word') this.setAwake(false);
+			}) ?? (() => {});
+		const timer = setTimeout(() => this.clearPendingTerminalRun(), TERMINAL_RUN_CONFIRM_WINDOW_MS);
+		this.pendingTerminalRun = { target, turn, timer, stopWatching };
+		// A question asked is a question the answer to needs no phrase.
+		this.setAwake(true, { window: true });
+	}
+
+	/** Drop the waiting run, returning the terminal it was typed into. */
+	private clearPendingTerminalRun(): OperatorTerminalTarget | null {
+		const pending = this.pendingTerminalRun;
+		if (!pending) return null;
+		this.pendingTerminalRun = null;
+		clearTimeout(pending.timer);
+		pending.stopWatching();
+		return pending.target;
+	}
+
+	/**
 	 * Perform an Operator action and say where it left the user.
 	 *
 	 * The turn does NOT stay open for a reply the way a dispatch does: nothing
@@ -1952,10 +2064,21 @@ export class VoiceSessionService {
 			return;
 		}
 
+		// "Run X in the terminal" runs on a press. Heard on an open microphone or
+		// after the wake word, X is typed and the run waits for "yes" or for Enter
+		// pressed in that terminal: a room is not a press, and a command runs once.
+		const performed: OperatorAction =
+			action.kind === 'terminal-input' &&
+			action.submit &&
+			!action.target &&
+			this.getListenMode() !== 'push-to-talk'
+				? { ...action, submit: false }
+				: action;
+
 		this.transition('dispatching');
 		let result: OperatorResult;
 		try {
-			result = await this.operate(action, { roster });
+			result = await this.operate(performed, { roster });
 		} catch (error) {
 			if (!this.isCurrentTurn(turn)) return;
 			if (!(error instanceof VoiceDispatchError)) throw error;
@@ -1964,6 +2087,11 @@ export class VoiceSessionService {
 		}
 		if (!this.isCurrentTurn(turn)) return;
 
+		let spoken = result.spoken;
+		if (performed !== action && result.ok && result.terminal) {
+			this.awaitTerminalRun(result.terminal, turn);
+			spoken = terminalRunQuestionLine(result.terminal.tabName);
+		}
 		if (result.landing) {
 			this.emit('dispatch', {
 				agentSessionId: result.landing.agentSessionId,
@@ -1973,8 +2101,19 @@ export class VoiceSessionService {
 				action: result.landing.action,
 				promptSent: false,
 			});
+			// Read the tab before saying anything about it, the way a person at the
+			// keyboard glances at the screen first. A new tab has nothing to read.
+			this.frontTabRef = {
+				agentSessionId: result.landing.agentSessionId,
+				tabId: result.landing.tabId,
+			};
+			if (result.landing.action !== 'created') {
+				const briefing = this.readFrontTab(this.scope ?? { kind: 'conductor' });
+				spoken = await this.landingLine(spoken, briefing, turn);
+				if (!this.isCurrentTurn(turn)) return;
+			}
 		}
-		await this.speakLine(result.spoken, turn, 'acappella.runOperatorAction');
+		await this.speakLine(spoken, turn, 'acappella.runOperatorAction');
 	}
 
 	/**
@@ -2076,6 +2215,10 @@ export class VoiceSessionService {
 		// the next one is how "now do the same for the other repo" arrives wearing
 		// the last job's context and becomes a second copy of it.
 		this.conversation.clear();
+		// The tab the request went to is the one in front now; the next turn reads it.
+		if (!result.groupChatId && result.tabId) {
+			this.frontTabRef = { agentSessionId: result.agentSessionId, tabId: result.tabId };
+		}
 		const { replyText: _replyText, ...dispatch } = result;
 		this.emit('dispatch', dispatch);
 		// Follow the tab from here, so the reply is spoken as it is written rather
@@ -2358,7 +2501,77 @@ export class VoiceSessionService {
 			// anyway would put a section in the prompt describing a conversation
 			// that is not happening.
 			conversation: conversational ? this.conversation.history : undefined,
+			frontTab: this.readFrontTab(scope) ?? undefined,
 		};
+	}
+
+	/**
+	 * The tab in front, read fresh. The one the Conductor last landed on or sent
+	 * to; before any, the tab a bound session names (its active tab when it names
+	 * none). A document session is pinned to its own conversation and gets none.
+	 */
+	private readFrontTab(scope: VoiceScope): TabBriefing | null {
+		if (isDocumentScope(scope)) return null;
+		const boundAgentId = voiceScopeAgentId(scope);
+		const ref =
+			this.frontTabRef ??
+			(boundAgentId
+				? {
+						agentSessionId: boundAgentId,
+						...(scope.kind === 'agent' && scope.tabId ? { tabId: scope.tabId } : {}),
+					}
+				: null);
+		if (!ref) return null;
+		try {
+			return this.readTabBriefing(ref);
+		} catch (error) {
+			// A briefing is context, never a precondition: a store that cannot be read
+			// leaves the Conductor knowing the tab by name, as it did before.
+			logger.warn(`Could not read the tab in front: ${(error as Error).message}`, LOG_CONTEXT);
+			return null;
+		}
+	}
+
+	/**
+	 * What to say after a landing: where, then what the tab says.
+	 *
+	 * The landing line goes first and alone when there is nothing to read or the
+	 * rewrite does not come back in time: the screen has already moved, and the
+	 * voice must not hold it hostage to a model call.
+	 */
+	private async landingLine(
+		spoken: string,
+		briefing: TabBriefing | null,
+		turn: number
+	): Promise<string> {
+		const source = briefing?.latestReply;
+		if (!briefing || !source) return spoken;
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), LANDING_BRIEFING_TIMEOUT_MS);
+		const sentences: string[] = [];
+		try {
+			for await (const sentence of this.translator.translate({
+				agentSessionId: briefing.agentSessionId,
+				tabId: briefing.tabId,
+				text: source,
+				kind: 'final',
+				signal: controller.signal,
+				offerDetail: false,
+			})) {
+				sentences.push(sentence);
+			}
+		} catch (error) {
+			if (!controller.signal.aborted) {
+				logger.warn(`Landing briefing failed: ${(error as Error).message}`, LOG_CONTEXT);
+			}
+		} finally {
+			clearTimeout(timer);
+		}
+		if (!this.isCurrentTurn(turn) || controller.signal.aborted || sentences.length === 0) {
+			return spoken;
+		}
+		const status = briefing.busy ? ' Still working.' : '';
+		return `${spoken} ${sentences.join(' ')}${status}`;
 	}
 
 	/**

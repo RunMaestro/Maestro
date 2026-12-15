@@ -204,6 +204,30 @@ describe('buildRouteUserPrompt', () => {
 		expect(prompt).toContain('Utterance: open auth');
 	});
 
+	it('shows the tab in front as already read, with its latest messages', () => {
+		const prompt = buildRouteUserPrompt("what's going on here", {
+			...CONTEXT,
+			frontTab: {
+				agentSessionId: 'agent-backend',
+				agentName: 'Backend',
+				tabId: 'tab-auth',
+				tabName: 'Auth',
+				busy: false,
+				opening: null,
+				recent: [
+					{ role: 'user', text: 'rewrite the auth middleware' },
+					{ role: 'agent', text: 'Done. Should I drop the old table too?' },
+				],
+				latestReply: 'Done. Should I drop the old table too?',
+			},
+		});
+
+		expect(prompt).toContain('The tab in front of the user, which you have already read');
+		expect(prompt).toContain('Agent: Done. Should I drop the old table too?');
+		// Before the utterance, so the model reads the tab before the question.
+		expect(prompt.indexOf('already read')).toBeLessThan(prompt.indexOf('Utterance:'));
+	});
+
 	it('says which agent the session is bound to', () => {
 		const prompt = buildRouteUserPrompt('do it', {
 			roster: ROSTER,

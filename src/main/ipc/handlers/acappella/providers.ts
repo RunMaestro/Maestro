@@ -29,6 +29,7 @@ import {
 	getVoiceSessionService,
 	initVoiceSessionService,
 	readAgentRoster,
+	readTabBriefing,
 	type VoiceSessionService,
 } from '../../../acappella';
 import { createAgentOutputTap, type AgentOutputTap } from '../../../acappella/speech';
@@ -182,6 +183,8 @@ async function buildService(
 		},
 		pipelineShape: resolution.shape,
 		getRoster: readAgentRoster,
+		// The tab in front, read from its transcript so the Conductor can talk about it.
+		readTabBriefing: (ref) => readTabBriefing(ref),
 		getHoldWhileBusy: () =>
 			readVoiceUiPrefs(
 				(deps.settingsStore.get('acappella', {}) as { ui?: Record<string, unknown> }).ui
@@ -244,6 +247,18 @@ async function buildService(
 		// The Operator: Conductor mode driving the interface. Navigation is the
 		// dispatch executor with nothing to send; unread and surfaces go over the
 		// channels the shortcut and `maestro-cli open` already use.
+		// Enter pressed in a terminal answers a spoken "run it?" by hand.
+		watchTerminalInput: (listener) => {
+			const manager = deps.getProcessManager?.();
+			if (!manager) return () => {};
+			const handler = (processId: unknown, data: unknown) => {
+				if (typeof processId === 'string' && typeof data === 'string') listener(processId, data);
+			};
+			manager.on('terminal-input', handler);
+			return () => {
+				manager.off('terminal-input', handler);
+			};
+		},
 		operate: createVoiceOperatorExecutor({
 			navigate: createVoiceNavigator(routeExecutorOptions),
 			bridge: createRendererOperatorBridge(deps.getMainWindow),

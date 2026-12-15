@@ -903,6 +903,7 @@ export class ProcessManager extends EventEmitter {
 					process.lastCommand = command.trim();
 				}
 				process.ptyProcess.write(data);
+				this.emit('terminal-input', sessionId, data);
 				return true;
 			} else if (process.childProcess?.stdin) {
 				process.childProcess.stdin.write(data);
