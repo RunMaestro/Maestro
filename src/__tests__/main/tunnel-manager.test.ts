@@ -465,6 +465,26 @@ describe('TunnelManager', () => {
 			expect(mocks.mockSpawn).not.toHaveBeenCalled();
 			expect(tunnelManager.getStatus().isRunning).toBe(false);
 		});
+
+		it('a URL printed while stop waits for cloudflared to exit is not a connection', async () => {
+			const listener = vi.fn();
+			tunnelManager.onEstablished(listener);
+
+			const startPromise = tunnelManager.start(3000);
+			await new Promise((resolve) => setImmediate(resolve));
+			expect(mocks.mockSpawn).toHaveBeenCalledOnce();
+
+			// stop() sends SIGTERM and waits; cloudflared prints its URL before it dies.
+			const stopPromise = tunnelManager.stop();
+			expect(mockProcess.kill).toHaveBeenCalledWith('SIGTERM');
+			mockProcess.stderr.emit('data', Buffer.from('https://late.trycloudflare.com'));
+			mockProcess.emit('exit', 0);
+			await stopPromise;
+
+			await expect(startPromise).resolves.toMatchObject({ success: false });
+			expect(listener).not.toHaveBeenCalled();
+			expect(tunnelManager.getStatus().url).toBeNull();
+		});
 	});
 
 	describe('onEstablished', () => {

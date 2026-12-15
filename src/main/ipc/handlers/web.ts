@@ -34,6 +34,7 @@ import {
 	disableAllLive,
 	isLiveModeOn,
 	type LiveModeDependencies,
+	type StartLiveServerOptions,
 } from '../../web-server/live-mode';
 
 // The CLI server lifecycle lives in the Live Mode service; re-exported here
@@ -313,8 +314,13 @@ export function registerWebHandlers(deps: WebHandlerDependencies): void {
 	});
 
 	// Start web server (creates if needed, starts if not running). Shared with
-	// `maestro-cli live on` through the Live Mode service.
-	ipcMain.handle('live:startServer', async () => startLiveServer(deps));
+	// `maestro-cli live on` through the Live Mode service. Only the renderer's
+	// start-at-launch passes `restoreRemoteControl`; the LIVE toggle does not.
+	ipcMain.handle('live:startServer', async (_, options?: StartLiveServerOptions) =>
+		startLiveServer(deps, undefined, {
+			restoreRemoteControl: options?.restoreRemoteControl === true,
+		})
+	);
 
 	// Stop web server and clean up
 	ipcMain.handle('live:stopServer', async () => stopLiveServer(deps));

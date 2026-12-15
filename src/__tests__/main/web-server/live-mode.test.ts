@@ -257,8 +257,16 @@ describe('Live Mode service', () => {
 			});
 		}
 
-		/** One app run: an empty server slot over the settings that are on disk. */
-		function launch(store: ReturnType<typeof memoryStore>, taken?: Set<number>) {
+		/**
+		 * One app run: an empty server slot over the settings that are on disk.
+		 * `local` is this machine's own store (maestro-bootstrap in userData);
+		 * `store` may be a synced settings file other machines also read.
+		 */
+		function launch(
+			store: ReturnType<typeof memoryStore>,
+			taken?: Set<number>,
+			local: ReturnType<typeof memoryStore> = memoryStore({})
+		) {
 			// A new process: its first Live start decides on Remote Control again.
 			resetRemoteControlRestoreForTests();
 			let current: any = null;
@@ -269,9 +277,13 @@ describe('Live Mode service', () => {
 				},
 				createWebServer: fakeFactory(store, taken),
 				settingsStore: store,
+				machineLocalStore: local,
 			} as unknown as LiveModeDependencies;
-			return { deps, server: () => current };
+			return { deps, server: () => current, local };
 		}
+
+		/** The Live start a launch path makes (Persistent Web Link or start-at-launch). */
+		const LAUNCH = { restoreRemoteControl: true } as const;
 
 		/** Quit the way quit-handler does: stop the server, touch no settings. */
 		async function quit(run: ReturnType<typeof launch>) {
@@ -377,31 +389,32 @@ describe('Live Mode service', () => {
 
 		it('turns Remote Control back on with Live after a quit and relaunch (#2342)', async () => {
 			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const local = memoryStore({});
 
-			const first = launch(store);
+			const first = launch(store, undefined, local);
 			const firstTunnel = connectingTunnel();
-			await startLiveServer(first.deps, firstTunnel);
+			await startLiveServer(first.deps, firstTunnel, LAUNCH);
 			expect(firstTunnel.start).not.toHaveBeenCalled();
-			const started = await startTunnel(first.server(), firstTunnel, store as never);
+			const started = await startTunnel(first.server(), firstTunnel, local as never);
 			expect(started.success).toBe(true);
-			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+			expect(local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
 			await quit(first);
 
 			// Auto-start path: the renderer starts Live through startLiveServer.
-			const second = launch(store);
+			const second = launch(store, undefined, local);
 			const secondTunnel = connectingTunnel();
-			await startLiveServer(second.deps, secondTunnel);
+			await startLiveServer(second.deps, secondTunnel, LAUNCH);
 
 			expect(secondTunnel.start).toHaveBeenCalledOnce();
 			expect(secondTunnel.start).toHaveBeenCalledWith(second.server().getPort());
 			await vi.waitFor(() => expect(secondTunnel.getStatus().isRunning).toBe(true), {
 				interval: 5,
 			});
-			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+			expect(local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
 
 			// Only the first Live start of a launch restores; later ones never do.
 			await secondTunnel.stop();
-			await startLiveServer(second.deps, secondTunnel);
+			await startLiveServer(second.deps, secondTunnel, LAUNCH);
 			expect(secondTunnel.start).toHaveBeenCalledOnce();
 		});
 
@@ -410,9 +423,8 @@ describe('Live Mode service', () => {
 				persistentWebLink: true,
 				webAuthToken: TOKEN,
 				[LIVE_MODE_WAS_ON_KEY]: true,
-				[REMOTE_CONTROL_WAS_ON_KEY]: true,
 			});
-			const run = launch(store);
+			const run = launch(store, undefined, memoryStore({ [REMOTE_CONTROL_WAS_ON_KEY]: true }));
 			// restorePersistentLiveMode starts the tunnel on the singleton.
 			vi.mocked(tunnelManager.start).mockResolvedValue({
 				success: true,
@@ -424,39 +436,99 @@ describe('Live Mode service', () => {
 			expect(tunnelManager.start).toHaveBeenCalledWith(run.server().getPort());
 		});
 
+		it('keeps Remote Control memory out of the synced settings store', async () => {
+			// Two machines share one synced settings file; each has its own userData.
+			const synced = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const localA = memoryStore({});
+			const localB = memoryStore({});
+
+			// Machine A turns Remote Control on.
+			const a = launch(synced, undefined, localA);
+			await startLiveServer(a.deps, connectingTunnel(), LAUNCH);
+			await startTunnel(a.server(), connectingTunnel(), localA as never);
+			expect(localA.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+			expect(synced.values.has(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+			expect(synced.get).not.toHaveBeenCalledWith(REMOTE_CONTROL_WAS_ON_KEY, expect.anything());
+
+			// Machine B launches over the same synced settings: no tunnel there.
+			const b = launch(synced, undefined, localB);
+			const tunnelB = connectingTunnel();
+			await startLiveServer(b.deps, tunnelB, LAUNCH);
+			expect(tunnelB.start).not.toHaveBeenCalled();
+			expect(localB.values.has(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+		});
+
+		it('does not restore Remote Control when the first Live start is not a launch path', async () => {
+			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const run = launch(store, undefined, memoryStore({ [REMOTE_CONTROL_WAS_ON_KEY]: true }));
+			const tunnel = connectingTunnel();
+
+			// `maestro-cli live on` and the LIVE toggle start Live with no options.
+			const result = await startLiveServer(run.deps, tunnel);
+			expect(result.success).toBe(true);
+			expect(tunnel.start).not.toHaveBeenCalled();
+
+			// That first start spent the decision: a later launch-path start cannot
+			// open the tunnel hours into the run either.
+			await startLiveServer(run.deps, tunnel, LAUNCH);
+			expect(tunnel.start).not.toHaveBeenCalled();
+			// The memory is untouched, so the next real launch still restores.
+			expect(run.local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(true);
+		});
+
+		it('leaves Remote Control off when the tunnel stops while a restore is starting', async () => {
+			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const run = launch(store, undefined, memoryStore({ [REMOTE_CONTROL_WAS_ON_KEY]: true }));
+			const tunnel = makeTunnel();
+			let finishStart!: (result: { success: boolean; url?: string }) => void;
+			tunnel.start.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						finishStart = resolve;
+					})
+			);
+			// The restore's cloudflared prints its URL while stop() waits for it to exit.
+			tunnel.stop.mockImplementation(async () => {
+				finishStart({ success: true, url: 'https://late.trycloudflare.com' });
+				await new Promise((resolve) => setTimeout(resolve, 0));
+			});
+
+			await startLiveServer(run.deps, tunnel, LAUNCH);
+			expect(tunnel.start).toHaveBeenCalledOnce();
+			await stopTunnel(run.server(), tunnel, run.local as never);
+
+			expect(run.local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+		});
+
 		it('leaves Remote Control off after a relaunch when the user turned it off', async () => {
 			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const local = memoryStore({});
 
-			const first = launch(store);
+			const first = launch(store, undefined, local);
 			const firstTunnel = connectingTunnel();
-			await startLiveServer(first.deps, firstTunnel);
-			await startTunnel(first.server(), firstTunnel, store as never);
-			await stopTunnel(first.server(), firstTunnel, store as never);
-			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+			await startLiveServer(first.deps, firstTunnel, LAUNCH);
+			await startTunnel(first.server(), firstTunnel, local as never);
+			await stopTunnel(first.server(), firstTunnel, local as never);
+			expect(local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
 			await quit(first);
 
-			const second = launch(store);
+			const second = launch(store, undefined, local);
 			const secondTunnel = connectingTunnel();
-			await startLiveServer(second.deps, secondTunnel);
+			await startLiveServer(second.deps, secondTunnel, LAUNCH);
 			expect(secondTunnel.start).not.toHaveBeenCalled();
 		});
 
 		it('forgets Remote Control when the user turns Live off', async () => {
-			const store = memoryStore({
-				persistentWebLink: true,
-				webAuthToken: TOKEN,
-				[REMOTE_CONTROL_WAS_ON_KEY]: true,
-			});
-			const run = launch(store);
+			const store = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+			const run = launch(store, undefined, memoryStore({ [REMOTE_CONTROL_WAS_ON_KEY]: true }));
 			const tunnel = connectingTunnel();
-			resetRemoteControlRestoreForTests();
 			vi.useFakeTimers();
 			const stopping = turnLiveModeOff(run.deps, tunnel);
 			await vi.runAllTimersAsync();
 			await stopping;
 			vi.useRealTimers();
 
-			expect(store.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
+			expect(run.local.values.get(REMOTE_CONTROL_WAS_ON_KEY)).toBe(false);
 		});
 
 		it('does not retry other start failures on a new port', async () => {

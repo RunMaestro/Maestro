@@ -1160,6 +1160,9 @@ app
 			},
 			createWebServer,
 			settingsStore: store,
+			// userData, never the synced Storage Location: Remote Control's
+			// restart memory must stay on the machine that turned it on.
+			machineLocalStore: bootstrapStore,
 		};
 		// `maestro-cli live` reaches the server slot through the WS handlers,
 		// which run inside a WebServer and have no other route to it.

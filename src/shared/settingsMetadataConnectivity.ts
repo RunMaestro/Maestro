@@ -179,13 +179,6 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: null,
 		category: 'internal',
 	},
-	remoteControlWasOn: {
-		description:
-			'Whether Remote Control (the Cloudflare tunnel) was on when Maestro last ran. The first time Live Mode comes on after a launch, the tunnel starts again.',
-		type: 'boolean',
-		default: false,
-		category: 'internal',
-	},
 	webInterfaceAutoStart: {
 		description: 'Turn on the full web interface automatically when Maestro starts.',
 		type: 'boolean',

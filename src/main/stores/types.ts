@@ -39,6 +39,10 @@ export interface StoredSession {
 export interface BootstrapSettings {
 	customSyncPath?: string;
 	iCloudSyncEnabled?: boolean; // Legacy - kept for backwards compatibility during migration
+	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran on THIS
+	// machine. Kept here, never in the synced settings: a shared Storage Location
+	// must not open a public tunnel on a machine where no one turned it on.
+	remoteControlWasOn?: boolean;
 }
 
 // ============================================================================
@@ -97,8 +101,6 @@ export interface MaestroSettings {
 	// Persistent web link restart memory: Live Mode was on, and the port it held
 	webInterfaceWasLive: boolean;
 	webInterfaceLastPort: number | null;
-	// Remote Control (the Cloudflare tunnel) was on when Maestro last ran
-	remoteControlWasOn: boolean;
 	// Turn on the full web interface automatically when Maestro starts
 	webInterfaceAutoStart: boolean;
 	// Web interface custom port

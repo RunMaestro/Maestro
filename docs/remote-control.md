@@ -55,7 +55,7 @@ To access Maestro from outside your local network (e.g., on mobile data or from 
 4. A secure Cloudflare tunnel URL (e.g., `https://abc123.trycloudflare.com`) will be generated within ~30 seconds
 5. Use the **Local/Remote** pill selector to switch between QR codes
 6. The tunnel stays active as long as Maestro is running - no time limits, no Cloudflare account required
-7. If **Remote Control** was on when Maestro quit, the tunnel starts again the first time **LIVE** comes on after launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**, that is at launch). The tunnel URL is new each time. Turning **Remote Control** or **LIVE** off first keeps it off.
+7. If **Remote Control** was on when Maestro quit, the tunnel starts again when Maestro brings **LIVE** back at launch (with **Turn on web interface at launch** in Settings, or a **Persistent Web Link**). Turning **LIVE** on by hand, or with `maestro-cli live on`, never starts the tunnel. The tunnel URL is new each time. This memory stays on the computer where you turned Remote Control on: a shared Storage Location does not carry it to another computer. Turning **Remote Control** or **LIVE** off first keeps it off.
 
 <Tip>
 The Remote tab automatically activates when the tunnel connects successfully.

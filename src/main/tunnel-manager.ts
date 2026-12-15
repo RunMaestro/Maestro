@@ -94,6 +94,9 @@ class TunnelManager {
 
 		return new Promise((resolve) => {
 			this.stopping = false;
+			// stop() bumps this. A URL this process prints after a stop (during
+			// the SIGTERM wait) must not count as a connection.
+			const generation = this.generation;
 			logger.info(
 				`Starting cloudflared tunnel for port ${port} using ${cloudflaredBinary}`,
 				'TunnelManager'
@@ -133,7 +136,7 @@ class TunnelManager {
 
 				// Look for the trycloudflare.com URL in accumulated buffer
 				const urlMatch = outputBuffer.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
-				if (urlMatch && !resolved) {
+				if (urlMatch && !resolved && !this.stopping && generation === this.generation) {
 					this.url = urlMatch[0];
 					this.error = null;
 					// A fresh URL means the tunnel established - reset backoff so a

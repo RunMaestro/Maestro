@@ -1847,7 +1847,10 @@ interface MaestroAPI {
 		>;
 		broadcastActiveSession: (sessionId: string) => Promise<void>;
 		disableAll: () => Promise<{ success: boolean; count: number }>;
-		startServer: () => Promise<{ success: boolean; url?: string; error?: string }>;
+		startServer: (options?: {
+			/** Launch auto-start only: bring Remote Control back if it was on last run. */
+			restoreRemoteControl?: boolean;
+		}) => Promise<{ success: boolean; url?: string; error?: string }>;
 		stopServer: () => Promise<{ success: boolean; error?: string }>;
 		persistCurrentToken: () => Promise<{ success: boolean; message?: string }>;
 		clearPersistentToken: () => Promise<{ success: boolean; message?: string }>;
