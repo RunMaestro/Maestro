@@ -8,6 +8,10 @@ import { ScreenReaderAnnouncement } from '../../ScreenReaderAnnouncement';
 import { TypingIndicator } from '../../shared/TypingIndicator';
 import { PlannerModelBar } from '../../shared/PlannerModelBar';
 import { usePlannerModel } from '../../shared/usePlannerModel';
+import { useAgentModelEffortOptions } from '../../../../hooks/agent/useAgentModelEffortOptions';
+import { useModelEffortMenus } from '../../../InputArea/hooks/useModelEffortMenus';
+import { useSettingsStore } from '../../../../stores/settingsStore';
+import { eventMatchesShortcutKeys } from '../../../../utils/shortcutMatch';
 import {
 	ConfidenceMeter,
 	ConversationErrorPanel,
@@ -20,6 +24,7 @@ import {
 } from './components';
 import {
 	useConversationAnnouncements,
+	useConversationAttachments,
 	useConversationAutoContinue,
 	useConversationBootstrap,
 	useConversationScrollFocus,
@@ -109,6 +114,27 @@ export function ConversationScreen({
 		setPlannerModel,
 	});
 
+	// Any model the provider offers, for the rest of this run (issue #2346).
+	// Discovery is the same one the composer's model pill reads.
+	const modelOptions = useAgentModelEffortOptions(state.selectedAgent ?? undefined);
+	const modelMenus = useModelEffortMenus();
+	const modelShortcutKeys = useSettingsStore((s) => s.shortcuts.openModelEffort?.keys);
+	const { setModelMenuOpen } = modelMenus;
+
+	const { selectModel: selectPlannerModel } = plannerModel;
+	const handleSelectPlannerModel = useCallback(
+		(model: string) => {
+			selectPlannerModel(model);
+			setModelMenuOpen(false);
+		},
+		[selectPlannerModel, setModelMenuOpen]
+	);
+
+	const conversationAttachments = useConversationAttachments({
+		selectedAgent: state.selectedAgent,
+		sessionSshRemoteConfig: state.sessionSshRemoteConfig,
+	});
+
 	const { announcement, announcementKey, announce } = useConversationAnnouncements({
 		isReadyToProceed: state.isReadyToProceed,
 		confidenceLevel: state.confidenceLevel,
@@ -141,6 +167,8 @@ export function ConversationScreen({
 	const { handleSendMessage, sendOpeningMessage } = useWizardConversationSend({
 		state,
 		inputValue,
+		stagedAttachments: conversationAttachments.attachments,
+		clearStagedAttachments: conversationAttachments.clearAttachments,
 		showInitialQuestion,
 		initialQuestion,
 		refs: conversationRefs,
@@ -205,9 +233,20 @@ export function ConversationScreen({
 			if (e.key === 'Escape') {
 				e.preventDefault();
 				previousStep();
+				return;
+			}
+			// The chord that retunes a tab's model and effort elsewhere opens the
+			// planner's model dropdown here: the same question, asked of this run.
+			if (
+				modelOptions.models.length > 0 &&
+				eventMatchesShortcutKeys(e.nativeEvent, modelShortcutKeys)
+			) {
+				e.preventDefault();
+				e.stopPropagation();
+				setModelMenuOpen((open) => !open);
 			}
 		},
-		[previousStep]
+		[previousStep, modelOptions.models.length, modelShortcutKeys, setModelMenuOpen]
 	);
 
 	const handleLetsGo = useCallback(() => {
@@ -250,6 +289,14 @@ export function ConversationScreen({
 						isOverridden={plannerModel.isOverridden}
 						onUseTopTier={plannerModel.useTopTier}
 						onUseAgentDefault={plannerModel.useAgentDefault}
+						modelPicker={{
+							availableModels: modelOptions.models,
+							onSelectModel: handleSelectPlannerModel,
+							onRefreshModels: modelOptions.refreshModels,
+							refreshingModels: modelOptions.refreshingModels,
+							menus: modelMenus,
+							shortcutKeys: modelShortcutKeys,
+						}}
 					/>
 				</div>
 			</div>
@@ -329,6 +376,11 @@ export function ConversationScreen({
 				showThinking={showThinking}
 				setShowThinking={setShowThinking}
 				onSendMessage={handleSendMessage}
+				attachments={conversationAttachments.attachments}
+				attachmentNotice={conversationAttachments.notice}
+				canAttachImages={conversationAttachments.canAttachImages}
+				onAddFiles={conversationAttachments.addFiles}
+				onRemoveAttachment={conversationAttachments.removeAttachment}
 			/>
 
 			<style>{`

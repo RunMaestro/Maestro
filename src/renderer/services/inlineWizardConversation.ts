@@ -626,13 +626,15 @@ function buildArgsForAgent(agent: any): string[] {
  * @param userMessage The user's message to send
  * @param conversationHistory Previous messages in the conversation
  * @param callbacks Optional callbacks for progress updates
+ * @param images Image data URLs attached to this message
  * @returns The result of sending the message
  */
 export async function sendWizardMessage(
 	session: InlineWizardConversationSession,
 	userMessage: string,
 	conversationHistory: InlineWizardMessage[],
-	callbacks?: ConversationCallbacks
+	callbacks?: ConversationCallbacks,
+	images?: string[]
 ): Promise<InlineWizardSendResult> {
 	if (!session.isActive) {
 		return {
@@ -872,6 +874,10 @@ export async function sendWizardMessage(
 					command: commandToUse,
 					args: argsForSpawn,
 					prompt: fullPrompt,
+					// Images the user attached to this message. The composer staged them
+					// and the history shows them; without this they never reached the
+					// provider. The main process delivers them locally and over SSH.
+					...(images && images.length > 0 ? { images } : {}),
 					// Pass SSH config for remote execution
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					// Pass session-level overrides

@@ -8,6 +8,7 @@
 
 import type { ToolType } from '../../../types';
 import type { WizardMessage, GeneratedDocument } from '../WizardContext';
+import { messageWithAttachments } from '../../../utils/promptAttachments';
 import {
 	substituteTemplateVariables,
 	type TemplateContext,
@@ -371,7 +372,7 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 		.filter((msg) => msg.role === 'user' || msg.role === 'assistant')
 		.map((msg) => {
 			const prefix = msg.role === 'user' ? 'User' : 'Assistant';
-			return `${prefix}: ${msg.content}`;
+			return `${prefix}: ${msg.role === 'user' ? messageWithAttachments(msg.content, msg.attachments) : msg.content}`;
 		})
 		.join('\n\n');
 

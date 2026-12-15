@@ -10,12 +10,14 @@ import type {
 	SendStateSetters,
 	WizardConversationState,
 } from '../../../../../../renderer/components/Wizard/screens/ConversationScreen/types';
+import type { StagedPromptAttachment } from '../../../../../../renderer/utils/promptAttachments';
 
 const conversationMocks = vi.hoisted(() => ({
 	startConversation: vi.fn(),
 	sendMessage: vi.fn(),
 	endConversation: vi.fn(),
 	isConversationActive: vi.fn(),
+	setModel: vi.fn(),
 }));
 
 const sentryMocks = vi.hoisted(() => ({
@@ -81,6 +83,8 @@ function createSetters(): SendStateSetters {
 function renderSendHook({
 	state = createState(),
 	inputValue = 'Build a dashboard',
+	stagedAttachments = [],
+	clearStagedAttachments = vi.fn(),
 	showInitialQuestion = true,
 	refs = createRefs(),
 	setters = createSetters(),
@@ -94,6 +98,8 @@ function renderSendHook({
 }: Partial<{
 	state: WizardConversationState;
 	inputValue: string;
+	stagedAttachments: StagedPromptAttachment[];
+	clearStagedAttachments: ReturnType<typeof vi.fn>;
 	showInitialQuestion: boolean;
 	refs: ConversationRefs;
 	setters: SendStateSetters;
@@ -109,6 +115,8 @@ function renderSendHook({
 		useWizardConversationSend({
 			state,
 			inputValue,
+			stagedAttachments,
+			clearStagedAttachments,
 			showInitialQuestion,
 			initialQuestion: 'Initial question?',
 			refs,
@@ -126,6 +134,7 @@ function renderSendHook({
 	return {
 		...rendered,
 		state,
+		clearStagedAttachments,
 		refs,
 		setters,
 		addMessage,
@@ -382,6 +391,54 @@ describe('ConversationScreen hooks', () => {
 			expect(hook.setConversationLoading).toHaveBeenNthCalledWith(1, true);
 			expect(hook.setConversationLoading).toHaveBeenLastCalledWith(false);
 			expect(hook.refs.inputRef.current?.focus).toHaveBeenCalled();
+		});
+
+		it('sends staged attachments with the message, even with no typed text (#2346)', async () => {
+			conversationMocks.isConversationActive.mockReturnValue(true);
+			conversationMocks.sendMessage.mockResolvedValue({ success: true });
+			const hook = renderSendHook({
+				inputValue: '   ',
+				showInitialQuestion: false,
+				state: createState({ plannerModel: 'gpt-6.1-mini' }),
+				stagedAttachments: [
+					{ id: '1', kind: 'text', name: 'spec.md', size: 4, content: '# Hi' },
+					{
+						id: '2',
+						kind: 'image',
+						name: 'mock.png',
+						size: 9,
+						dataUrl: 'data:image/png;base64,AA',
+					},
+				],
+			});
+
+			await act(async () => {
+				await hook.result.current.handleSendMessage();
+			});
+
+			const attachments = [
+				{ kind: 'text', name: 'spec.md', content: '# Hi' },
+				{ kind: 'image', name: 'mock.png' },
+			];
+			expect(hook.clearStagedAttachments).toHaveBeenCalled();
+			expect(hook.addMessage).toHaveBeenCalledWith({ role: 'user', content: '', attachments });
+			// The model picked mid-run reaches the very next spawn.
+			expect(conversationMocks.setModel).toHaveBeenCalledWith('gpt-6.1-mini');
+			expect(conversationMocks.sendMessage).toHaveBeenCalledWith('', [], expect.any(Object), {
+				attachments,
+				images: ['data:image/png;base64,AA'],
+			});
+		});
+
+		it('sends nothing with no text and no attachments', async () => {
+			const hook = renderSendHook({ inputValue: '  ' });
+
+			await act(async () => {
+				await hook.result.current.handleSendMessage();
+			});
+
+			expect(conversationMocks.sendMessage).not.toHaveBeenCalled();
+			expect(hook.clearStagedAttachments).not.toHaveBeenCalled();
 		});
 
 		it('prevents duplicate sends with the immediate guard', async () => {

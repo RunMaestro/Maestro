@@ -16,6 +16,10 @@ import { isStructuredThinkingResponse } from '../utils/thinkingFilters';
 import type { SendStateSetters, ToolExecutionEvent, WizardConversationState } from '../types';
 import { projectNameFromPath } from '../../../shared/projectIdentity';
 import { getClaudeTokenSourceFields } from '../../../../../../shared/claudeTokenMode';
+import {
+	toPromptAttachment,
+	type StagedPromptAttachment,
+} from '../../../../../utils/promptAttachments';
 
 /**
  * Which opening turn the wizard sends on the user's behalf.
@@ -38,6 +42,9 @@ const OPENING_MESSAGES: Record<WizardOpeningKind, string> = {
 interface WizardConversationSendParams {
 	state: WizardConversationState;
 	inputValue: string;
+	/** Files staged in the composer; they go with the next typed message. */
+	stagedAttachments: StagedPromptAttachment[];
+	clearStagedAttachments: () => void;
 	showInitialQuestion: boolean;
 	initialQuestion: string;
 	refs: {
@@ -228,6 +235,8 @@ function resetTransientState(setters: SendStateSetters): void {
 export function useWizardConversationSend({
 	state,
 	inputValue,
+	stagedAttachments,
+	clearStagedAttachments,
 	showInitialQuestion,
 	initialQuestion,
 	refs,
@@ -245,9 +254,19 @@ export function useWizardConversationSend({
 } {
 	const handleSendMessage = useCallback(async () => {
 		const trimmedInput = inputValue.trim();
-		if (!trimmedInput || state.isConversationLoading || refs.isSendingRef.current) {
+		// Attachments alone are a message too ("here is the spec").
+		if (
+			(!trimmedInput && stagedAttachments.length === 0) ||
+			state.isConversationLoading ||
+			refs.isSendingRef.current
+		) {
 			return;
 		}
+
+		const attachments = stagedAttachments.map(toPromptAttachment);
+		const images = stagedAttachments.flatMap((a) =>
+			a.kind === 'image' && a.dataUrl ? [a.dataUrl] : []
+		);
 
 		refs.isSendingRef.current = true;
 
@@ -256,6 +275,7 @@ export function useWizardConversationSend({
 		}
 
 		setters.setInputValue('');
+		clearStagedAttachments();
 		if (refs.inputRef.current) {
 			refs.inputRef.current.style.height = 'auto';
 		}
@@ -271,7 +291,7 @@ export function useWizardConversationSend({
 			setters.setShowInitialQuestion(false);
 		}
 
-		addMessage(createUserMessage(trimmedInput));
+		addMessage(createUserMessage(trimmedInput, attachments));
 		setConversationLoading(true);
 		announce('Message sent. AI assistant is thinking...');
 
@@ -293,6 +313,10 @@ export function useWizardConversationSend({
 				});
 			}
 
+			// The model picked in the Planner bar applies from the very next
+			// message, including one picked after the conversation started.
+			conversationManager.setModel(state.plannerModel);
+
 			let handledByOnError = false;
 			const result = await conversationManager.sendMessage(
 				trimmedInput,
@@ -310,7 +334,8 @@ export function useWizardConversationSend({
 					markErrorHandled: () => {
 						handledByOnError = true;
 					},
-				})
+				}),
+				{ attachments, images }
 			);
 
 			applySendFailure(result, setConversationError, setters, handledByOnError);
@@ -325,6 +350,9 @@ export function useWizardConversationSend({
 		}
 	}, [
 		inputValue,
+		stagedAttachments,
+		clearStagedAttachments,
+		state.plannerModel,
 		showInitialQuestion,
 		state.isConversationLoading,
 		state.conversationHistory,
@@ -389,6 +417,8 @@ export function useWizardConversationSend({
 					});
 				}
 
+				conversationManager.setModel(state.plannerModel);
+
 				let handledByOnError = false;
 				const result = await conversationManager.sendMessage(
 					continueMessage,
@@ -422,6 +452,7 @@ export function useWizardConversationSend({
 		},
 		[
 			state.isConversationLoading,
+			state.plannerModel,
 			state.selectedAgent,
 			state.directoryPath,
 			state.sessionSshRemoteConfig,
