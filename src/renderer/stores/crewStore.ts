@@ -483,6 +483,21 @@ export interface CrewStoreState {
 	subscribeToEvents: () => () => void;
 }
 
+/**
+ * Sanitized Share Mode is a persisted Crew setting (`crew settings set sanitizedShareMode`, or
+ * the switch in Crew settings). The store field mirrors it so Export, diagrams, and analytics
+ * follow the saved choice; a change reloads the open graph and dossier in the new mode.
+ */
+function mirrorSanitizedShareModeSetting(
+	get: () => CrewStoreState,
+	settings: CrewSettings | null | undefined
+): void {
+	if (!settings || typeof settings.sanitizedShareMode !== 'boolean') return;
+	if (get().sanitizedShareMode !== settings.sanitizedShareMode) {
+		get().setSanitizedShareMode(settings.sanitizedShareMode);
+	}
+}
+
 export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	activeTab: 'stage',
 	selectedTaskId: null,
@@ -1012,6 +1027,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 						error: null,
 					};
 				});
+				mirrorSanitizedShareModeSetting(get, settings);
 
 				if (!sampleRunActive && !get().sampleRunActive && effectiveSelectedTaskId) {
 					await get().loadTaskGraph(effectiveSelectedTaskId, get().atStep);
@@ -1376,6 +1392,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 								}
 							: {}),
 				}));
+				mirrorSanitizedShareModeSetting(get, settings);
 
 				const next = get();
 				const dossierId = next.dossierModalPersonaId ?? next.selectedPersonaId;
@@ -1446,6 +1463,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 								}
 							: {}),
 				}));
+				mirrorSanitizedShareModeSetting(get, updated);
 				const next = get();
 				const dossierId = next.dossierModalPersonaId ?? next.selectedPersonaId;
 				if (scopeChanged) {

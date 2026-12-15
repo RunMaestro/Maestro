@@ -90,6 +90,7 @@ const makeSettings = (overrides: Partial<CrewSettings> = {}): CrewSettings =>
 		spotlightAiPolishEnabled: false,
 		spotlightProvider: 'auto',
 		showLiveStatusBarChip: true,
+		sanitizedShareMode: false,
 		powerUserMode: false,
 		customDraftDirectiveTemplate: null,
 		localInference: {
@@ -280,7 +281,6 @@ function setupCrewMocks() {
 		expectedPersonaCount: 15,
 		harnesses: [],
 		antigravityDriftDetected: false,
-		ledgerDbPresent: false,
 		missingComponents: [],
 		recommendedPreset: 'all',
 	} as CrewSetupReadiness;
@@ -1461,5 +1461,24 @@ describe('crewStore', () => {
 		await s().loadSettings();
 		expect(s()).toMatchObject({ workspaceScope: 'all', dossierWindowMode: 'calendar' });
 		expect(s().settings?.workspaceScope).toBe('current');
+	});
+
+	it('follows the persisted Sanitized Share Mode setting so the dossier Export sanitizes', async () => {
+		const { crew } = setupCrewMocks();
+		expect(s().sanitizedShareMode).toBe(false);
+
+		await s().updateSettings({ sanitizedShareMode: true });
+		expect(crew.updateSettings).toHaveBeenCalledWith({ sanitizedShareMode: true });
+		expect(s().sanitizedShareMode).toBe(true);
+
+		await s().exportDossier('neckbeard', 'md', false);
+		expect(crew.exportDossier).toHaveBeenCalledWith(
+			expect.objectContaining({ personaId: 'neckbeard', sanitized: true })
+		);
+
+		// A change made elsewhere (`maestro-cli crew settings set`) arrives with the next read.
+		vi.mocked(crew.getSettings).mockResolvedValue(makeSettings({ sanitizedShareMode: false }));
+		await s().loadSettings();
+		expect(s().sanitizedShareMode).toBe(false);
 	});
 });

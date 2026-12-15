@@ -2,6 +2,7 @@
  * Crew stage, telemetry, diagram, federation, and analytics CLI handlers.
  */
 
+import { describeCrewTurnCapAlert } from '../../../shared/crew/constants';
 import type { CrewDiagramExportResult } from '../../../shared/crew/ipc';
 import type {
 	CrewChemistryReport,
@@ -102,6 +103,16 @@ export async function crewTasks(
 			t.engagedPersonaIds.join(', ') || '-',
 		])
 	);
+	const capped = tasks.filter((t) => (t.turnCapAlerts?.length ?? 0) > 0);
+	if (capped.length > 0) {
+		console.log('');
+		console.log('Turn cap reached:');
+		for (const t of capped) {
+			for (const alert of t.turnCapAlerts ?? []) {
+				console.log(`  ${t.taskId}: ${describeCrewTurnCapAlert(alert)}`);
+			}
+		}
+	}
 }
 
 export async function crewDiagram(

@@ -10,6 +10,8 @@
  * - Concise, low-noise header: hides empty `-- tok` / `--` cost placeholders and hides
  *   all-unknown gate pills until at least one gate evaluates.
  * - Accurate elapsed clock: converts ms -> whole seconds before `formatElapsedTimeColon`.
+ * - Turn-cap alerts read from the FlashMob board show under the gates, one line per worker
+ *   that ran out of turns.
  */
 
 import { useMemo, useState } from 'react';
@@ -25,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CrewGraphModel, CrewGraphNode, CrewTaskSession } from '../../../shared/crew/types';
+import { describeCrewTurnCapAlert } from '../../../shared/crew/constants';
 import { formatCost, formatTokensCompact } from '../../../shared/formatters';
 import {
 	SimpleDataTable,
@@ -40,6 +43,7 @@ import {
 	getCrewSemanticColor,
 	getCrewSemanticTextColor,
 	getGateAuditVisual,
+	sanitizeBoardDisplayText,
 } from './crewTheme';
 
 export interface CrewFaultDiagnostic {
@@ -345,6 +349,8 @@ export function CrewProgressBar({
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
 	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const turnCapAlerts = task.turnCapAlerts ?? [];
 	const badgeColor =
 		task.gateLedgerBadge === 'BULLETPROOF'
 			? getCrewSemanticColor('success', theme, colorBlindMode)
@@ -594,6 +600,33 @@ export function CrewProgressBar({
 							</span>
 						);
 					})}
+				</div>
+			)}
+
+			{/* Workers that ran out of turns, read from the FlashMob board */}
+			{turnCapAlerts.length > 0 && (
+				<div
+					className="flex flex-col gap-0.5 text-2xs"
+					role="status"
+					data-testid="crew-turn-cap-alerts"
+				>
+					<span
+						className="inline-flex items-center gap-1 font-medium"
+						style={{ color: warningText }}
+					>
+						<AlertTriangle className="w-3 h-3" aria-hidden="true" />
+						Turn cap reached ({turnCapAlerts.length})
+					</span>
+					{turnCapAlerts.map((alert) => (
+						<span
+							key={`${alert.handle}#${alert.postNumber}`}
+							className="pl-4 truncate"
+							style={{ color: theme.colors.textDim }}
+							title={sanitizeBoardDisplayText(alert.message)}
+						>
+							{sanitizeBoardDisplayText(describeCrewTurnCapAlert(alert))}
+						</span>
+					))}
 				</div>
 			)}
 
