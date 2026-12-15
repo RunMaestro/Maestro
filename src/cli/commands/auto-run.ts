@@ -4,6 +4,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { withMaestroClient, resolveTargetSessionId } from '../services/maestro-client';
 import { exitIfMaestroNotRunning } from '../services/session-command';
+import { getSessionById } from '../services/storage';
+import type { SessionInfo } from '../../shared/types';
 
 interface AutoRunOptions {
 	agent?: string;
@@ -44,15 +46,31 @@ function positiveCountFlag(raw: string | undefined, flag: string): number | unde
 	return n;
 }
 
-export async function autoRun(docs: string[], options: AutoRunOptions): Promise<void> {
-	if (!docs || docs.length === 0) {
-		console.error('Error: At least one document path is required');
-		process.exit(1);
-	}
+/** Whether the agent's files live on an SSH remote rather than this computer. */
+function isSshAgent(session: SessionInfo | undefined): boolean {
+	return Boolean(session?.sshRemoteId || session?.sessionSshRemoteConfig?.enabled);
+}
 
-	// Resolve and validate each document path
-	const resolvedPaths: string[] = [];
+/**
+ * Turn the document arguments into the paths the desktop resolves against the
+ * agent's Auto Run folder. A local agent's documents are on this computer, so
+ * each one is resolved and checked here. An SSH agent's documents are on its
+ * remote: a path is passed as typed (absolute on the remote, or relative to the
+ * agent's Auto Run folder) and the desktop, which reads them over SSH, resolves it.
+ */
+function resolveDocumentPaths(docs: string[], onRemote: boolean): string[] {
+	const resolved: string[] = [];
 	for (const doc of docs) {
+		if (onRemote) {
+			const name = doc.trim();
+			if (!name) {
+				console.error('Error: Document path is empty');
+				process.exit(1);
+			}
+			resolved.push(name);
+			continue;
+		}
+
 		const absolutePath = path.resolve(doc);
 
 		if (!fs.existsSync(absolutePath)) {
@@ -65,10 +83,19 @@ export async function autoRun(docs: string[], options: AutoRunOptions): Promise<
 			process.exit(1);
 		}
 
-		resolvedPaths.push(absolutePath);
+		resolved.push(absolutePath);
+	}
+	return resolved;
+}
+
+export async function autoRun(docs: string[], options: AutoRunOptions): Promise<void> {
+	if (!docs || docs.length === 0) {
+		console.error('Error: At least one document path is required');
+		process.exit(1);
 	}
 
 	const sessionId = resolveTargetSessionId(options.agent);
+	const resolvedPaths = resolveDocumentPaths(docs, isSshAgent(getSessionById(sessionId)));
 
 	const documents = resolvedPaths.map((d) => ({
 		filename: d,

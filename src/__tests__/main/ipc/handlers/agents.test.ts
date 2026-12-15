@@ -68,6 +68,10 @@ vi.mock('electron', async () =>
 	(await import('../../../helpers/mockElectron')).createMockElectron()
 );
 
+// One definitions list for the barrel AND the definitions module. Provider
+// detection (`main/agents/provider-detection.ts`) imports `./definitions`
+// directly, so a barrel-only mock lets the real list through, and on a
+// Windows host the real Terminal binary is `powershell.exe`, not `bash`.
 const { MOCK_AGENT_DEFINITIONS } = vi.hoisted(() => ({
 	MOCK_AGENT_DEFINITIONS: [
 		{ id: 'claude-code', name: 'Claude Code', binaryName: 'claude', configOptions: [] },
@@ -80,7 +84,8 @@ const { MOCK_AGENT_DEFINITIONS } = vi.hoisted(() => ({
 	],
 }));
 
-vi.mock('../../../../main/agents/definitions', () => ({
+vi.mock('../../../../main/agents/definitions', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/agents/definitions')>()),
 	AGENT_DEFINITIONS: MOCK_AGENT_DEFINITIONS,
 }));
 

@@ -25,10 +25,16 @@ A pipeline or agent whose exported cue.yaml breaks a config rule `bundle validat
 **Import.** The Import Agent dialog imports any bundle, an agent or a pipeline:
 
 1. **Choose Bundle…** The dialog shows what the bundle holds (agents, Claude Code assets, tools it needs) and checks it. A bundle that fails the check says why and goes no further.
-2. Pick a folder for each workspace. This is usually a clone of the project; the dialog shows the git remote the bundle came from. An exact copy fills in the folders it came from.
+2. Pick a folder for each workspace. This is usually a clone of the project; the dialog shows the git remote the bundle came from. An exact copy fills in the folders it came from when you tick **Restore machine settings & secrets**.
 3. Maestro does a dry run and lists what the import will do: agents added or updated, files written, subscriptions added, shell commands the bundle runs, binaries an exact copy sets, and secrets not set on this machine.
-4. If anything conflicts (an agent that already exists, a file or MCP server that differs), the import waits until you tick **Overwrite them with the bundle's version**.
-5. **Import.** The agents appear in the Left Bar and their subscriptions start right away.
+4. Review what the bundle asks to do. Every risky item is off until you tick it, and you can expand each list to see the exact commands:
+   - **Allow shell commands in Cue subscriptions.** Without it, a bundle with an `action: command` shell step is refused.
+   - **Allow MCP servers from .mcp.json.** Without it, a bundle that brings MCP servers is refused.
+   - **Allow executable files (chmod +x).** Without it, a bundle with executable files is refused.
+   - **Restore machine settings & secrets (local.json).** Only for an [exact copy](#exact-copies) you exported yourself.
+   - **Start Cue triggers immediately after import.** Without it, every imported subscription arrives switched off (`enabled: false`), so you can inspect it first.
+5. If anything conflicts (an agent that already exists, a file or MCP server that differs), the import waits until you tick **Overwrite them with the bundle's version**.
+6. **Import.** The agents appear in the Left Bar. Turn on their subscriptions on the Cue Dashboard or with `maestro-cli cue enable <name>`, unless you chose to start them on import.
 
 ## Exact copies
 
@@ -41,7 +47,7 @@ Tick **Exact copy** (or pass `--exact`) to also write `local.json` into the bund
 - the settings it keeps for every other provider it has used;
 - the folders its workspaces were in, and its working directory and Auto Run folder when they sit outside the project.
 
-Importing an exact copy restores all of it, uses the original folders when they still exist, and puts Auto Run documents back where they were. The dry run lists every binary the copy sets before anything is written. Untick **Restore machine settings** (or pass `--no-local`) to import it like a normal bundle.
+An import ignores this data unless you ask for it: tick **Restore machine settings & secrets (local.json)** (or pass `--use-local`). Then the import restores all of it, uses the original folders when they still exist, and puts Auto Run documents back where they were. The dry run lists every binary the copy sets before anything is written. Without it (the default, or `--no-local`), the exact copy imports like a normal bundle.
 
 An exact copy holds secrets and local paths. Use it as a backup for this machine and do not share it.
 
@@ -55,8 +61,20 @@ maestro-cli bundle import nightly.maestro-bundle.zip --workspace web=~/code/web
 
 # Back up one agent exactly, then restore it into a group
 maestro-cli bundle export --agent "Reviewer" --exact --output reviewer.maestro-bundle.zip
-maestro-cli bundle import reviewer.maestro-bundle.zip --group <group-id>
+maestro-cli bundle import reviewer.maestro-bundle.zip --group <group-id> --use-local --start-active
 ```
+
+By default `bundle import` refuses a bundle with shell commands, MCP servers, or executable files, and imports every subscription switched off. Opt in to each one:
+
+| Flag                  | What it allows                                                       |
+| --------------------- | -------------------------------------------------------------------- |
+| `--allow-shell`       | Subscriptions that run shell commands                                |
+| `--allow-mcp`         | MCP servers from `.mcp.json`                                         |
+| `--allow-executables` | Files with the executable bit (skill scripts)                        |
+| `--use-local`         | An exact copy's machine data (secret values, binaries, SSH, folders) |
+| `--start-active`      | Keep imported subscriptions switched on                              |
+
+The import also checks each bundled `cue.yaml` against Cue's [safety rules](./maestro-cue-safety). A risky setting (for example a shell command on a GitHub trigger) stops the import with exit code `6` until you approve it with `--acknowledge-risk <policy-id>`. `--force` only overwrites conflicts; it never approves a safety rule.
 
 While Maestro is running, `bundle export` and `bundle import` go through the app and do exactly what the Export Agent and Import Agent dialogs do. With the app closed, or with `--data-dir`, they work on the data directory directly, which is how a server is provisioned. See the [CLI reference](./cli-reference) for every flag.
 
@@ -103,12 +121,14 @@ Unless the bundle is an [exact copy](#exact-copies):
 
 ## Before you import
 
-A bundle can run shell commands (subscriptions with `action: command`), and Cue runs agents with full permissions. Import bundles you trust.
+A bundle can run shell commands (subscriptions with `action: command`), and Cue runs agents on internal triggers with full permissions unless a subscription sets `permission_mode`. Import bundles you trust.
 
-A bundle can also write files into the project, so the import refuses one that reaches past what a bundle owns. Any file under a `.git` folder is refused, because a hook there runs the next time git runs in the project. A `.maestro` file is refused unless it is the cue.yaml the bundle declares or sits under `.maestro/prompts/` or `.maestro/playbooks/`. Only a skill's scripts keep the executable bit: when a bundle marks any other file executable, the import writes the file without the bit and lists it in its warnings. `bundle validate` reports the same refusals (`git-metadata-path`, `maestro-path-not-owned`), and an export leaves a skill's own `.git` folder out.
+The import is safe by default: it refuses shell commands, MCP servers, and executable files until you allow each one, and it imports every subscription switched off. See the checklist in [In the app](#in-the-app) and the flags in [From the command line](#from-the-command-line).
+
+A bundle can also write files into the project, so the import refuses one that reaches past what a bundle owns. Any file under a `.git` folder is refused, because a hook there runs the next time git runs in the project. A `.maestro` file is refused unless it is the cue.yaml the bundle declares or sits under `.maestro/prompts/` or `.maestro/playbooks/`. Only a skill's scripts can keep the executable bit, and only with **Allow executable files** (`--allow-executables`): when a bundle marks any other file executable, the import writes the file without the bit and lists it in its warnings. `bundle validate` reports the same refusals (`git-metadata-path`, `maestro-path-not-owned`), and an export leaves a skill's own `.git` folder out.
 
 - The import dialog's dry run lists every shell command before you press **Import**.
-- `maestro-cli bundle import` prints the whole plan, shell commands included, before it writes anything, then writes exactly that plan and confirms with one line. Through the running app it gets the plan from a dry run first. No prompt is shown, so the command still works unattended.
+- `maestro-cli bundle import` prints the whole plan, shell commands included, before it writes anything, then writes exactly that plan and confirms with one line. Through the running app it gets the plan from a dry run first. No prompt is shown, so the command still works unattended. The plan lists the subscriptions it imports switched off.
 - `--dry-run` prints the plan and writes nothing.
 - `--json` prints one document after the import. To review the shell commands before anything is written, run `--dry-run --json` first.
-- `--reject-shell-commands` refuses a bundle that has any shell command, before anything is written.
+- `--reject-shell-commands` refuses a bundle that has any shell command, before anything is written. This is the default; it also cancels `--allow-shell`.

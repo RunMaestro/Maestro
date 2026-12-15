@@ -8,7 +8,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { CueRuntimeGuards } from '../../../main/cue/policy/cue-runtime-guards';
+import {
+	CueRuntimeGuards,
+	DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS,
+} from '../../../main/cue/policy/cue-runtime-guards';
 import { createCueRunManager, type CueRunManagerDeps } from '../../../main/cue/cue-run-manager';
 import { createCueDispatchService } from '../../../main/cue/cue-dispatch-service';
 import { createCueCompletionService } from '../../../main/cue/cue-completion-service';
@@ -322,6 +325,58 @@ describe('CB-03-02: CueRuntimeGuards & CueRunManager enforcement (F-05, PM-08)',
 		await manager.whenIdle();
 		expect(onCueRun).toHaveBeenCalledTimes(7);
 	});
+
+	it.each([
+		['the cue.yaml circuit_breaker_cooldown_minutes', 2, 2 * 60_000],
+		[
+			'the default cooldown when cue.yaml sets none',
+			undefined,
+			DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS,
+		],
+	] as const)(
+		'pauses a tripped subscription for %s',
+		async (_label, cooldownMinutes, expectedMs) => {
+			const onCircuitBreakerTripped = vi.fn();
+			const manager = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => ({
+					max_concurrent: 1,
+					queue_size: 5,
+					circuit_breaker_failures: 1,
+					...(cooldownMinutes === undefined
+						? {}
+						: { circuit_breaker_cooldown_minutes: cooldownMinutes }),
+				}),
+				runtimeGuards: new CueRuntimeGuards(),
+				onCueRun: vi.fn(async (req) =>
+					makeRunResult({
+						runId: req.runId,
+						sessionId: req.sessionId,
+						status: 'failed',
+						exitCode: 1,
+					})
+				),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+				onCircuitBreakerTripped,
+			});
+
+			const before = Date.now();
+			expect(
+				manager.execute('s1', 'p', createCueEvent('time.heartbeat', 'flaky', {}), 'flaky')
+			).toBe(true);
+			await manager.whenIdle();
+			const after = Date.now();
+
+			expect(onCircuitBreakerTripped).toHaveBeenCalledTimes(1);
+			const { cooldownUntil } = onCircuitBreakerTripped.mock.calls[0][0] as {
+				cooldownUntil: number;
+			};
+			expect(cooldownUntil).toBeGreaterThanOrEqual(before + expectedMs);
+			expect(cooldownUntil).toBeLessThanOrEqual(after + expectedMs);
+		}
+	);
 
 	it('enforces rolling 24h max_cost_usd_per_day AND deterministic max_tokens_per_day fallback (PM-08)', async () => {
 		// 1. USD spend cap path
@@ -2479,6 +2534,8 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 				[
 					'settings:',
 					'  circuit_breaker_cooldown_minutes: 1441',
+					'  timeout_minutes: 600',
+					'  queue_size: 8000',
 					'  susfactor_max_chars: 0',
 					'  susfactor_fail_mode: legacy-unknown',
 					'subscriptions:',
@@ -2497,6 +2554,11 @@ describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, 
 			expect(loaded.config.subscriptions[0]?.name).toBe('heartbeat-ok');
 			// Cooldown is clamped into the 1-1440 range; invalid SusFactor values fall back to defaults.
 			expect(loaded.config.settings.circuit_breaker_cooldown_minutes).toBe(1440);
+			// Timeout and queue above the policy ceilings run at the ceilings.
+			expect(loaded.config.settings.timeout_minutes).toBe(480);
+			expect(loaded.config.settings.queue_size).toBe(5000);
+			expect(loaded.warnings.some((w) => w.includes('timeout_minutes'))).toBe(true);
+			expect(loaded.warnings.some((w) => w.includes('queue_size'))).toBe(true);
 			expect(loaded.config.settings.susfactor_max_chars).toBeUndefined();
 			expect(loaded.config.settings.susfactor_fail_mode).toBeUndefined();
 			expect(loaded.warnings.some((w) => w.includes('circuit_breaker_cooldown_minutes'))).toBe(

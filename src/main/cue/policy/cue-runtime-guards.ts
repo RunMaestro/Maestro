@@ -7,6 +7,7 @@
 
 import * as path from 'node:path';
 import type { CueRunStatus } from '../../../shared/cue/contracts';
+import { CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS } from '../../../shared/cue/policy-registry';
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -17,7 +18,13 @@ const MAX_RATE_LIMIT_BONUS_KEYS = 10_000;
 export const DEFAULT_MAX_CHAIN_RUNS = 25;
 export const DEFAULT_MAX_RUNS_PER_HOUR = 60;
 export const DEFAULT_CIRCUIT_BREAKER_FAILURES = 5;
-export const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS = 15 * 60 * 1000;
+export const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS =
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS.defaultValue * 60 * 1000;
+/**
+ * How long after a Cue run ends in a project its `file.changed` watchers ignore
+ * changes there. Also the policy threshold: a subscription that sets
+ * `self_edit_cooldown_ms` below this needs approval (`cue.risk.file-watcher-broad-glob`).
+ */
 export const DEFAULT_SELF_EDIT_COOLDOWN_MS = 2_000;
 
 export interface CueRuntimeGuardDecision {

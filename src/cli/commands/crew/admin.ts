@@ -1,6 +1,6 @@
 /**
- * Crew administration CLI handlers: settings, One-Click Setup, chaos-drill,
- * and Tier-0 persona flavor pack opt-in management.
+ * Crew administration CLI handlers: settings, CrewFlashMob runtime config, One-Click Setup,
+ * chaos-drill, and Tier-0 persona flavor pack opt-in management.
  */
 
 import type {
@@ -8,10 +8,21 @@ import type {
 	CrewSetupCancelResult,
 	CrewSetupUpdateOptions,
 } from '../../../shared/crew/ipc';
-import { CREW_SETUP_PRESETS } from '../../../shared/crew/constants';
+import {
+	CREW_SETUP_PRESETS,
+	CREW_FLASHMOB_AUTO_UPDATE_BOUNDS as AUTO_B,
+	CREW_FLASHMOB_TURN_CAP_BOUNDS as TURN_B,
+	CREW_FLASHMOB_USER_STYLE_BOUNDS as STYLE_B,
+	CREW_USER_STYLE_DEPTHS,
+	CREW_USER_STYLE_SKEPTICISM_LEVELS,
+	type CrewUserStyleDepthValue,
+	type CrewUserStyleSkepticismValue,
+} from '../../../shared/crew/constants';
 import type {
 	CrewBanterLevel,
 	CrewChaosDrillReport,
+	CrewFlashMobRuntimeConfig,
+	CrewFlashMobRuntimeConfigPatch,
 	CrewLocalInferenceConfig,
 	CrewLocalInferenceProtocol,
 	CrewPersonaPackSummary,
@@ -28,6 +39,7 @@ import {
 	callCrew,
 	emitJsonIfRequested,
 	failUsage,
+	parseCrewIntOption,
 	parseCsv,
 	parseOptionalEnum,
 	printCrewTable,
@@ -183,6 +195,8 @@ function parseSettingPatch(
 			return { showLiveStatusBarChip: bool() };
 		case 'notifyOnGateRejection':
 			return { notifyOnGateRejection: bool() };
+		case 'sanitizedShareMode':
+			return { sanitizedShareMode: bool() };
 		case 'autonomyLevel':
 			return failUsage(
 				'Setting "autonomyLevel" is a read-only workspace policy default in crew settings; to update workspace autonomy posture, run `maestro-cli crew posture set --autonomy <autopilot|critical-only|strategic|boardroom>`.',
@@ -228,6 +242,176 @@ export async function crewSettingsSet(
 	);
 	if (emitJsonIfRequested(options, updated)) return;
 	console.log(`Updated Crew setting ${key}.`);
+}
+
+/** Every key `crew flashmob-config set` accepts, in the order the Settings card shows them. */
+export const CREW_FLASHMOB_CONFIG_KEYS = [
+	'turnCap.default_quit',
+	'turnCap.promptTimeoutSeconds',
+	'turnCap.raiseStepTurns',
+	'turnCap.maxCapTurns',
+	'autoUpdate.enabled',
+	'autoUpdate.updatePersonas',
+	'autoUpdate.intervalHours',
+	'userStyle.enabled',
+	'userStyle.scope.thinking',
+	'userStyle.scope.voice',
+	'userStyle.maxDirectiveBytes',
+	'userStyle.thinkingStyle.depth',
+	'userStyle.thinkingStyle.skepticism',
+	'userStyle.writingVoice.tone',
+	'userStyle.writingVoice.avoid',
+	'userStyle.writingVoice.useContractions',
+	'userStyle.writingVoice.useBullets',
+	'userStyle.writingVoice.useEmoji',
+] as const;
+
+/**
+ * Parse one `crew flashmob-config set <key> <value>` pair into the same
+ * `CrewFlashMobRuntimeConfigPatch` the Settings card's Save button sends. Bounds mirror the
+ * card; the main process validates again before it writes.
+ */
+export function parseFlashMobConfigPatch(
+	key: string,
+	rawValue: string,
+	options: { json?: boolean }
+): CrewFlashMobRuntimeConfigPatch {
+	const bool = (): boolean => {
+		try {
+			return parseCliBool(rawValue, `Setting "${key}"`);
+		} catch (err) {
+			return failUsage(err instanceof Error ? err.message : String(err), options);
+		}
+	};
+	const int = (min: number, max: number): number =>
+		parseCrewIntOption(rawValue, `value for "${key}"`, options, { min, max })!;
+	const list = (): string[] => parseCsv(rawValue) ?? [];
+	const scope = <T extends string>(keywords: readonly T[]): T | string[] => {
+		const trimmed = rawValue.trim().toLowerCase();
+		const keyword = keywords.find((k) => k === trimmed);
+		if (keyword) return keyword;
+		const items = list();
+		if (items.length === 0) {
+			failUsage(
+				`Setting "${key}" expects ${keywords.join(', ')}, or a comma-separated persona list.`,
+				options
+			);
+		}
+		return items;
+	};
+
+	switch (key) {
+		case 'turnCap.default_quit':
+			return { turnCap: { default_quit: bool() } };
+		case 'turnCap.promptTimeoutSeconds':
+			return {
+				turnCap: {
+					promptTimeoutSeconds: int(TURN_B.minPromptTimeoutSeconds, TURN_B.maxPromptTimeoutSeconds),
+				},
+			};
+		case 'turnCap.raiseStepTurns':
+			return {
+				turnCap: { raiseStepTurns: int(TURN_B.minRaiseStepTurns, TURN_B.maxRaiseStepTurns) },
+			};
+		case 'turnCap.maxCapTurns':
+			return { turnCap: { maxCapTurns: int(TURN_B.minMaxCapTurns, TURN_B.maxMaxCapTurns) } };
+		case 'autoUpdate.enabled':
+			return { autoUpdate: { enabled: bool() } };
+		case 'autoUpdate.updatePersonas':
+			return { autoUpdate: { updatePersonas: bool() } };
+		case 'autoUpdate.intervalHours':
+			return {
+				autoUpdate: { intervalHours: int(AUTO_B.minIntervalHours, AUTO_B.maxIntervalHours) },
+			};
+		case 'userStyle.enabled':
+			return { userStyle: { enabled: bool() } };
+		case 'userStyle.scope.thinking':
+			return { userStyle: { scope: { thinking: scope(['all', 'none'] as const) } } };
+		case 'userStyle.scope.voice':
+			return { userStyle: { scope: { voice: scope(['comms', 'all', 'none'] as const) } } };
+		case 'userStyle.maxDirectiveBytes':
+			return {
+				userStyle: { maxDirectiveBytes: int(STYLE_B.minDirectiveBytes, STYLE_B.maxDirectiveBytes) },
+			};
+		case 'userStyle.thinkingStyle.depth':
+			return {
+				userStyle: {
+					thinkingStyle: {
+						depth: parseOptionalEnum(
+							rawValue,
+							(v): v is CrewUserStyleDepthValue =>
+								(CREW_USER_STYLE_DEPTHS as readonly string[]).includes(v),
+							key,
+							CREW_USER_STYLE_DEPTHS.join(', '),
+							options
+						)!,
+					},
+				},
+			};
+		case 'userStyle.thinkingStyle.skepticism':
+			return {
+				userStyle: {
+					thinkingStyle: {
+						skepticism: parseOptionalEnum(
+							rawValue,
+							(v): v is CrewUserStyleSkepticismValue =>
+								(CREW_USER_STYLE_SKEPTICISM_LEVELS as readonly string[]).includes(v),
+							key,
+							CREW_USER_STYLE_SKEPTICISM_LEVELS.join(', '),
+							options
+						)!,
+					},
+				},
+			};
+		case 'userStyle.writingVoice.tone': {
+			const tone = isClearToken(rawValue) ? '' : rawValue.trim();
+			if (tone.length > STYLE_B.maxToneChars) {
+				failUsage(`Setting "${key}" must be ${STYLE_B.maxToneChars} characters or fewer.`, options);
+			}
+			return { userStyle: { writingVoice: { tone } } };
+		}
+		case 'userStyle.writingVoice.avoid': {
+			const avoid = isClearToken(rawValue) ? [] : list();
+			if (avoid.length > STYLE_B.maxListItems) {
+				failUsage(`Setting "${key}" supports at most ${STYLE_B.maxListItems} entries.`, options);
+			}
+			return { userStyle: { writingVoice: { avoid } } };
+		}
+		case 'userStyle.writingVoice.useContractions':
+			return { userStyle: { writingVoice: { useContractions: bool() } } };
+		case 'userStyle.writingVoice.useBullets':
+			return { userStyle: { writingVoice: { useBullets: bool() } } };
+		case 'userStyle.writingVoice.useEmoji':
+			return { userStyle: { writingVoice: { useEmoji: bool() } } };
+		default:
+			return failUsage(
+				`Unknown CrewFlashMob setting "${key}". Allowed keys: ${CREW_FLASHMOB_CONFIG_KEYS.join(', ')}.`,
+				options
+			);
+	}
+}
+
+export async function crewFlashMobConfigGet(options: CrewBaseOptions): Promise<void> {
+	const config = await callCrew<CrewFlashMobRuntimeConfig>('flashmobConfigGet', {}, options);
+	if (emitJsonIfRequested(options, config)) return;
+	for (const [k, v] of Object.entries(config)) {
+		for (const line of formatCrewSettingLines(k, v)) console.log(line);
+	}
+}
+
+export async function crewFlashMobConfigSet(
+	key: string,
+	value: string,
+	options: CrewBaseOptions
+): Promise<void> {
+	const patch = parseFlashMobConfigPatch(key, value, options);
+	const updated = await callCrew<CrewFlashMobRuntimeConfig>(
+		'flashmobConfigSet',
+		patch as Record<string, unknown>,
+		options
+	);
+	if (emitJsonIfRequested(options, updated)) return;
+	console.log(`Updated CrewFlashMob setting ${key}.`);
 }
 
 function printValidationReceipt(heading: string, receipt: CrewSetupValidationReceipt): void {
@@ -372,7 +556,7 @@ export async function crewChaosDrill(options: CrewBaseOptions): Promise<void> {
 export async function crewPacksList(options: CrewBaseOptions): Promise<void> {
 	const packs = await callCrew<CrewPersonaPackSummary[]>('packsList', {}, options);
 	if (emitJsonIfRequested(options, packs)) return;
-	if (packs.length === 0) return console.log('No Tier-0 Crew persona flavor packs installed.');
+	if (packs.length === 0) return console.log('No Crew persona flavor packs installed.');
 	printCrewTable(
 		['Pack ID', 'Label', 'Provenance', 'Opt-In', 'Status', 'Personas'],
 		packs.map((p) => [

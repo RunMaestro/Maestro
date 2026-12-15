@@ -136,3 +136,20 @@ The exported React profile contains **only React rendering metrics**:
 | Component tree structure             | Personal data                    |
 
 The React profile is safe to share publicly.
+
+## Advanced: main-process runtime diagnostics (macOS)
+
+Some crashes on macOS leave no native crash report. To keep a record of the main process up to the moment it stops, turn on the opt-in runtime sampler. It is off by default and works only on macOS.
+
+1. Quit Maestro fully.
+2. Start it from a terminal with the environment variable set:
+
+```bash
+MAESTRO_MAIN_RUNTIME_DIAGNOSTICS=1 /Applications/Maestro.app/Contents/MacOS/Maestro
+```
+
+While it runs, Maestro writes a snapshot every 15 seconds to `~/Library/Application Support/maestro/main-runtime-diagnostics/current.json`. The snapshot keeps the newest 20 samples (about 5 minutes). Each sample has the time, the process uptime, the V8 heap used and its limit, the resident memory (RSS), and counts of running agent processes, Auto Runs, Cue runs, and group chats. The file also names the Maestro and Electron versions and the main-process ID.
+
+The next time you start Maestro with the variable set, the last snapshot moves to `previous.json`, so the record of the crash is kept. Attach `previous.json` to your [GitHub Issue](https://github.com/RunMaestro/Maestro/issues).
+
+The snapshot holds numbers only: no conversation content, file contents, or keys.

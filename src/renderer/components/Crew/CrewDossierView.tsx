@@ -1218,11 +1218,11 @@ export function CrewDossierView({
 									borderColor: errorColor,
 									color: errorText,
 								}}
-								title="INV-LLM-07 retry churn warning: elevated rework rounds or wasted retry tokens"
+								title="Retry churn warning: many rework rounds or tokens wasted on retries"
 								data-testid="crew-dossier-churn-warning"
 							>
 								<AlertTriangle className="w-3 h-3" aria-hidden="true" />
-								INV-LLM-07 Churn Alert (
+								Retry Churn Alert (
 								{m.avgReviewRounds !== null ? `${m.avgReviewRounds.toFixed(2)} avg rounds` : ''}
 								{m.retryTokenWastePct !== null
 									? ` · ${Math.round(m.retryTokenWastePct)}% retry waste`

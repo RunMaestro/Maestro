@@ -641,13 +641,21 @@ describe('startCodexAppServerTurn', () => {
 			summary: 'auto',
 			input: [{ type: 'text', text: 'Check the repo' }],
 		});
+		// No `--cyber-access-program` in the args: the keys are omitted, not sent empty.
+		expect(turnStart?.params).not.toHaveProperty('cyberAccessProgram');
+		expect(threadStart?.params).not.toHaveProperty('daybreakEnabled');
 	});
 
-	it('resumes an existing thread with excludeTurns: true and honors an explicit summary override', async () => {
+	it('resumes an existing thread with excludeTurns: true and honors an explicit summary and cyber access program', async () => {
 		const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
 		const run = startCodexAppServerTurn(serverSpec('plain', logFile), {
 			sessionId: 'agent-1-ai-tab-1',
-			invocation: { ...DEFAULT_INVOCATION, resumeId: 'thread-prev', summary: 'concise' },
+			invocation: {
+				...DEFAULT_INVOCATION,
+				resumeId: 'thread-prev',
+				summary: 'concise',
+				cyberAccessProgram: 'daybreak_blue',
+			},
 			prompt: 'Continue',
 			fallback: makeFakeFallback(),
 		});
@@ -659,8 +667,31 @@ describe('startCodexAppServerTurn', () => {
 		const sent = readLog(logFile);
 		const resume = sent.find((m) => m.method === 'thread/resume');
 		expect(resume?.params).toMatchObject({ threadId: 'thread-prev', excludeTurns: true });
+		// `thread/resume` has no Daybreak field; the program rides `turn/start` alone.
+		expect(resume?.params).not.toHaveProperty('daybreakEnabled');
 		const turnStart = sent.find((m) => m.method === 'turn/start');
-		expect(turnStart?.params).toMatchObject({ summary: 'concise' });
+		expect(turnStart?.params).toMatchObject({
+			summary: 'concise',
+			cyberAccessProgram: 'daybreakBlue',
+		});
+	});
+
+	it('sets daybreakEnabled on thread/start and the program on turn/start for a Daybreak agent', async () => {
+		const logFile = path.join(tmpDir, `log-${++seq}.jsonl`);
+		const run = startCodexAppServerTurn(serverSpec('plain', logFile), {
+			sessionId: 'agent-1-ai-tab-1',
+			invocation: { ...DEFAULT_INVOCATION, cyberAccessProgram: 'daybreak_red' },
+			prompt: 'Audit this',
+			fallback: makeFakeFallback(),
+		});
+
+		expect((await run.completed).outcome).toBe('completed');
+		const sent = readLog(logFile);
+		const threadStart = sent.find((m) => m.method === 'thread/start');
+		expect(threadStart?.params).toMatchObject({ daybreakEnabled: true });
+		expect(threadStart?.params).not.toHaveProperty('daybreakProgramPropagationEnrolled');
+		const turnStart = sent.find((m) => m.method === 'turn/start');
+		expect(turnStart?.params).toMatchObject({ cyberAccessProgram: 'daybreakRed' });
 	});
 
 	it('steers a running turn and reports absorbed via onSteeringVerdict', async () => {

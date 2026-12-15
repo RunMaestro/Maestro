@@ -153,6 +153,14 @@ export const MAX_CONCURRENT_MEDIA_STREAMS = 32;
 
 let activeMediaStreams = 0;
 
+/**
+ * Requests whose stream still holds a slot. A Request built with a caller's signal
+ * follows it through a weak reference that only the Request keeps alive, so the
+ * handler holds each one until its slot frees; a collected Request would leave an
+ * aborted stream holding its slot forever.
+ */
+const streamingRequests = new Set<Request>();
+
 /** Current count of live local media streams (for diagnostics and tests). */
 export function getActiveMediaStreamCount(): number {
 	return activeMediaStreams;
@@ -232,9 +240,11 @@ export async function handleMediaStreamRequest(request: Request): Promise<Respon
 		highWaterMark: MEDIA_STREAM_HIGH_WATER_MARK,
 	});
 	const signal = request.signal;
+	streamingRequests.add(request);
 	const release = () => {
 		if (released) return;
 		released = true;
+		streamingRequests.delete(request);
 		activeMediaStreams = Math.max(0, activeMediaStreams - 1);
 		signal?.removeEventListener('abort', onAbort);
 	};

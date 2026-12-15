@@ -354,6 +354,37 @@ describe('CodexAppServerSpawner', () => {
 		expect(server.sent('turn/start')[0].params).toMatchObject({ effort: 'high', summary: 'auto' });
 	});
 
+	it('sends the cyber access program on turn/start in camelCase', async () => {
+		const server = new FakeAppServer(fixtureDriver(loadFixture('plain-turn')).onClientMessage);
+		const h = createHarness(server);
+
+		h.spawner.spawn(h.config({ args: [...BYPASS_ARGS, '--cyber-access-program', 'daybreak_red'] }));
+		expect(await h.exited).toBe(0);
+		expect(h.fallbackToCli).not.toHaveBeenCalled();
+
+		// A turn param, never an arg of the app-server child or a thread field;
+		// a Daybreak program also sets the new thread's initial Daybreak choice.
+		expect(mockSpawn.mock.calls[0][1]).toEqual(['app-server']);
+		const threadStart = server.sent('thread/start')[0].params;
+		expect(threadStart).not.toHaveProperty('cyberAccessProgram');
+		expect(threadStart).toMatchObject({ daybreakEnabled: true });
+		expect(threadStart).not.toHaveProperty('daybreakProgramPropagationEnrolled');
+		expect(server.sent('turn/start')[0].params).toMatchObject({
+			cyberAccessProgram: 'daybreakRed',
+		});
+	});
+
+	it('sends standard explicitly on turn/start, with no Daybreak choice on the thread', async () => {
+		const server = new FakeAppServer(fixtureDriver(loadFixture('plain-turn')).onClientMessage);
+		const h = createHarness(server);
+
+		h.spawner.spawn(h.config({ args: [...BYPASS_ARGS, '--cyber-access-program=standard'] }));
+		expect(await h.exited).toBe(0);
+
+		expect(server.sent('thread/start')[0].params).not.toHaveProperty('daybreakEnabled');
+		expect(server.sent('turn/start')[0].params).toMatchObject({ cyberAccessProgram: 'standard' });
+	});
+
 	it('resumes a thread with thread/resume when the exec args carry a resume id', async () => {
 		const fixture = loadFixture('resumed-turn');
 		const resumeId = (

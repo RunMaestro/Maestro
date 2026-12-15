@@ -67,8 +67,9 @@ export function AboutModal({
 		onCloseRef.current();
 	}, []);
 
-	// The default height follows the window, so the card keeps filling the
-	// screen as the window is resized. A size the user dragged to still wins.
+	// The card fits its content; this is only its cap, and it follows the window.
+	// A height the user dragged to replaces the cap (the card still fits its
+	// content under it, so no drag can leave an empty band under the footer).
 	const [defaultSize, setDefaultSize] = useState(() => aboutDefaultSize(getViewportSize()));
 	useEventListener('resize', () => {
 		const next = aboutDefaultSize(getViewportSize());
@@ -77,14 +78,15 @@ export function AboutModal({
 		);
 	});
 
-	// The spare height goes to the medallion, then to the timeline, then to the hall.
+	// The room under the cap goes to the medallion, then to the timeline.
 	const bodyRef = useRef<HTMLDivElement>(null);
 	const stackRef = useRef<HTMLDivElement>(null);
+	const cardRef = useRef<HTMLDivElement>(null);
 	const timelineHeight = useMemo(
 		() => theatreTimelineHeight(autoRunStats.badgeHistory),
 		[autoRunStats.badgeHistory]
 	);
-	const { layout, toggleTimeline } = useAboutLayout(bodyRef, stackRef, timelineHeight);
+	const { layout, toggleTimeline } = useAboutLayout(bodyRef, stackRef, cardRef, timelineHeight);
 	const { standing, loading: standingLoading } = useLeaderboardStanding(leaderboardRegistration);
 
 	const gold = THEATRE_COLORS.goldBright;
@@ -120,6 +122,8 @@ export function AboutModal({
 			onClose={handleEscape}
 			width={ABOUT_WIDTH}
 			defaultSize={defaultSize}
+			fitContentHeight
+			cardRef={cardRef}
 			customHeader={customHeader}
 			showHeader={true}
 			// A new key for the theatre layout: a size saved for the earlier,

@@ -12,6 +12,10 @@ Parquet files are routinely larger than memory, so Maestro never loads one. It r
 
 For how this compares to the other formats Maestro opens specially - jq for JSON, row filtering for CSV - see [File Formats](/file-formats).
 
+## The summary strip
+
+The strip at the top shows the row and column count, the file size, and short facts about the file: **Row groups**, **Writer** (the library that wrote the file), and **Source: cached copy** for a file read from an SSH remote. Hover a fact to see what it means. When the strip is narrow, a fact that does not fit is hidden. The **Schema** and **Export** buttons stay on the right. The [SQLite Viewer](/sqlite-viewer) and the JSON Lines viewer use the same strip.
+
 ## The filter box
 
 One box, no mode switch. Type whatever you know:

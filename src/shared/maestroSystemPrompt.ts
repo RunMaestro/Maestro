@@ -40,9 +40,11 @@ export const CORE_SECTION_OWNER = 'maestro';
 
 /**
  * Every SSH-remote agent's last section. Its shell runs on the remote host, where
- * the `maestro-cli` paths in the prompt do not exist and a `maestro-cli` on PATH
- * belongs to another Maestro install: driving that one launched an Auto Run on a
- * look-alike agent the user could not see.
+ * the `maestro-cli` paths and agent IDs in the prompt do not exist. A `maestro-cli`
+ * on PATH there belongs to the remote host's own Maestro: the agent may start Auto
+ * Runs on that Maestro's agent with its working directory (the run executes on
+ * the remote, as users expect) and must say where its progress shows, but must not
+ * use it for anything meant for the user's screen.
  */
 export const SSH_REMOTE_SECTION_REF: SystemPromptSectionRef = {
 	pluginId: CORE_SECTION_OWNER,

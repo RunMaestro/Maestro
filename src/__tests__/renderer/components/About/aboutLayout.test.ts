@@ -1,6 +1,7 @@
 /**
  * About Maestro spends its spare height on the medallion first, then on the
- * open timeline, and leaves the rest to the hall. The answer must not depend
+ * open timeline. The card fits its content under a cap, so the spare counts the
+ * room the card has left under that cap, not only the body. The answer must not depend
  * on which layout was on screen when the window was measured, or the card
  * would flip between two layouts for ever.
  */
@@ -113,6 +114,45 @@ describe('planAboutLayout', () => {
 		const byHand = { medallion: ABOUT_MEDALLION_MAX, timelineOpen: true };
 
 		expect(plan(spare, byHand).medallion).toBe(ABOUT_MEDALLION_MAX);
+	});
+});
+
+describe('planAboutLayout on a card that fits its content', () => {
+	/** A card exactly as tall as `layout`, with `room` px left under its cap. */
+	function planFitted(layout: AboutLayout, room: number): AboutLayout {
+		return planAboutLayout({
+			bodyHeight: aboutHeroMinHeight(layout.medallion) + stackUnder(layout),
+			bodyRoom: room,
+			stackHeight: stackUnder(layout),
+			current: layout,
+			timelineHeight: TIMELINE,
+		});
+	}
+
+	it('grows into the room under the cap, though the body has nothing spare', () => {
+		const roomForAll = MEDALLION_RANGE + TIMELINE + ABOUT_LAYOUT_SLACK;
+
+		expect(planFitted(ABOUT_COMPACT_LAYOUT, roomForAll)).toEqual({
+			medallion: ABOUT_MEDALLION_MAX,
+			timelineOpen: true,
+		});
+	});
+
+	it('plans the same as a card filled to its cap', () => {
+		const room = 60 + ABOUT_LAYOUT_SLACK;
+
+		expect(planFitted(ABOUT_COMPACT_LAYOUT, room)).toEqual(plan(room));
+	});
+
+	it('holds the grown layout once the card has grown into the room', () => {
+		const grown = { medallion: ABOUT_MEDALLION_MAX, timelineOpen: true };
+
+		// It grew by its own cost, so the room left is just the slack.
+		expect(planFitted(grown, ABOUT_LAYOUT_SLACK)).toEqual(grown);
+	});
+
+	it('stays compact at its cap', () => {
+		expect(planFitted(ABOUT_COMPACT_LAYOUT, 0)).toEqual(ABOUT_COMPACT_LAYOUT);
 	});
 });
 

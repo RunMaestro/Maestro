@@ -288,7 +288,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		handler = new WebSocketMessageHandler();
 	});
 
-	it('dispatches all allowlisted WS crew_command actions to CrewService for CLI clients while refusing desktop-only chaosDrill', async () => {
+	it('dispatches all allowlisted WS crew_command actions (including chaosDrill) to CrewService for CLI clients', async () => {
 		const cliClient = createMockClient(true);
 
 		for (const action of CREW_WS_ACTIONS) {
@@ -303,16 +303,12 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			const reply = lastReply(cliClient);
 			expect(reply.type, `action ${action}`).toBe('crew_result');
 			expect(reply.requestId, `action ${action}`).toBe(`req-${action}`);
-			if (action === 'chaosDrill') {
-				expect(reply.success).toBe(false);
-				expect(reply.code).toBe('DesktopOnlyAction');
-			} else {
-				expect(reply.success, `action ${action} failed: ${String(reply.error)}`).toBe(true);
-				expect(reply.data).toBeDefined();
-			}
+			expect(reply.success, `action ${action} failed: ${String(reply.error)}`).toBe(true);
+			expect(reply.data).toBeDefined();
 		}
 
-		expect(mockCrewService.runChaosDrill).not.toHaveBeenCalled();
+		// `maestro-cli crew chaos-drill` runs the same CrewService self-test the Settings button runs.
+		expect(mockCrewService.runChaosDrill).toHaveBeenCalledTimes(1);
 		expect(mockCrewService.getStatus).toHaveBeenCalledTimes(1);
 		expect(mockCrewService.installCrew).toHaveBeenCalledWith(
 			expect.objectContaining({ preset: 'all', antigravityMode: 'skills' })
@@ -373,6 +369,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'modelProfileUpdate',
 			'modelProfileReset',
 			'flashmobConfigSet',
+			'chaosDrill',
 		] as const) {
 			handler.handleMessage(webClient, {
 				type: 'crew_command',
@@ -394,6 +391,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.updateModelProfile).not.toHaveBeenCalled();
 		expect(mockCrewService.resetModelProfile).not.toHaveBeenCalled();
 		expect(mockCrewService.updateFlashMobConfig).not.toHaveBeenCalled();
+		expect(mockCrewService.runChaosDrill).not.toHaveBeenCalled();
 
 		// Read-only setup & modelEfficacy probes are permitted on web clients
 		handler.handleMessage(webClient, {
@@ -553,6 +551,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.updateModelProfile).not.toHaveBeenCalled();
 		expect(mockCrewService.resetModelProfile).not.toHaveBeenCalled();
 		expect(mockCrewService.updateFlashMobConfig).not.toHaveBeenCalled();
+		expect(mockCrewService.runChaosDrill).not.toHaveBeenCalled();
 
 		// Read-only actions still succeed for agent callers
 		handler.handleMessage(agentClient, {

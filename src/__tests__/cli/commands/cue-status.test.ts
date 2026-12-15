@@ -7,6 +7,8 @@ vi.mock('../../../cli/services/maestro-client', () => ({
 
 import { cueStatus } from '../../../cli/commands/cue-status';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
+import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
+import { ExitCode } from '../../../cli/exit-codes';
 
 describe('cueStatus command', () => {
 	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
@@ -74,5 +76,31 @@ describe('cueStatus command', () => {
 			enabled: false,
 			leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 123)',
 		});
+	});
+
+	it('exits NotRunning (3), not 1, when the desktop app is absent', async () => {
+		vi.mocked(withMaestroClient).mockRejectedValue(new MaestroNotRunningError('no-discovery-file'));
+
+		await cueStatus({});
+
+		expect(spies.processExitSpy).toHaveBeenNthCalledWith(1, ExitCode.NotRunning);
+	});
+
+	it('reports an absent desktop app as a JSON error with its code under --json', async () => {
+		vi.mocked(withMaestroClient).mockRejectedValue(new MaestroNotRunningError('no-discovery-file'));
+
+		await cueStatus({ json: true });
+
+		expect(spies.getJsonOutput()).toMatchObject({ type: 'error', success: false });
+		expect(spies.processExitSpy).toHaveBeenNthCalledWith(1, ExitCode.NotRunning);
+	});
+
+	it('still exits 1 for any other failure', async () => {
+		vi.mocked(withMaestroClient).mockRejectedValue(new Error('boom'));
+
+		await cueStatus({});
+
+		expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+		expect(spies.processExitSpy).not.toHaveBeenCalledWith(ExitCode.NotRunning);
 	});
 });

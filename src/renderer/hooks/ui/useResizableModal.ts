@@ -41,6 +41,15 @@ export interface UseResizableModalOptions {
 	 * would make the frame race away from the pointer at twice its speed.
 	 */
 	anchor?: ModalResizeAnchor;
+	/**
+	 * Size the height to the content instead of filling a fixed box. The
+	 * resolved height (the saved one, else the default, clamped to the viewport)
+	 * becomes the most the surface may take: shorter content leaves no empty
+	 * band under it, and taller content scrolls inside it. A drag sets that cap,
+	 * so dragging past the content's height changes nothing on screen until the
+	 * content grows into it. Width behaves as usual.
+	 */
+	fitContentHeight?: boolean;
 }
 
 export interface UseResizableModalReturn {
@@ -92,6 +101,7 @@ export function useResizableModal({
 	viewportPadding,
 	externalRef,
 	anchor = 'center',
+	fitContentHeight = false,
 }: UseResizableModalOptions): UseResizableModalReturn {
 	const edgeScale = anchor === 'center' ? 2 : 1;
 	const internalRef = useRef<HTMLDivElement>(null) as React.RefObject<HTMLDivElement>;
@@ -123,12 +133,17 @@ export function useResizableModal({
 
 	const applySize = useCallback(
 		(next: ModalSize) => {
-			if (modalRef.current) {
-				modalRef.current.style.width = `${next.width}px`;
-				modalRef.current.style.height = `${next.height}px`;
+			const element = modalRef.current;
+			if (!element) return;
+			element.style.width = `${next.width}px`;
+			if (fitContentHeight) {
+				element.style.height = '';
+				element.style.maxHeight = `${next.height}px`;
+			} else {
+				element.style.height = `${next.height}px`;
 			}
 		},
-		[modalRef]
+		[modalRef, fitContentHeight]
 	);
 
 	// The size to show for the current viewport: the user's saved size (or the
@@ -198,7 +213,14 @@ export function useResizableModal({
 
 			const startX = event.clientX;
 			const startY = event.clientY;
-			const startSize = clamp(size);
+			// A content-fitted surface may sit shorter than its cap: start from the
+			// height on screen, or a drag inward would first have to eat the gap.
+			const shownHeight = modalRef.current?.offsetHeight ?? 0;
+			const startSize = clamp(
+				fitContentHeight && shownHeight > 0
+					? { width: size.width, height: Math.min(size.height, shownHeight) }
+					: size
+			);
 			let currentSize = startSize;
 
 			const commit = () => {
@@ -261,7 +283,17 @@ export function useResizableModal({
 			document.addEventListener('mouseup', handleMouseUp);
 			window.addEventListener('blur', handleWindowBlur);
 		},
-		[applySize, clamp, edgeScale, enabled, resizeKey, setModalSize, size]
+		[
+			applySize,
+			clamp,
+			edgeScale,
+			enabled,
+			fitContentHeight,
+			modalRef,
+			resizeKey,
+			setModalSize,
+			size,
+		]
 	);
 
 	// Clearing the saved size re-runs the resolve effect above, which recomputes
@@ -279,11 +311,13 @@ export function useResizableModal({
 		onResizeStart,
 		onResetSize,
 		canReset: enabled && savedSize !== undefined,
-		style: {
-			width: `${size.width}px`,
-			height: `${size.height}px`,
-			maxWidth: '90vw',
-			maxHeight: '90vh',
-		},
+		style: fitContentHeight
+			? { width: `${size.width}px`, maxWidth: '90vw', maxHeight: `${size.height}px` }
+			: {
+					width: `${size.width}px`,
+					height: `${size.height}px`,
+					maxWidth: '90vw',
+					maxHeight: '90vh',
+				},
 	};
 }

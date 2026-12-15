@@ -78,9 +78,35 @@ Sending a **new** message while a retry is counting down is different: that is y
 
 ## Prompts that arrive from automation
 
-A turn does not have to be typed to be covered. Prompts that arrive from `maestro-cli dispatch`, a Cue pipeline, or the web and mobile composer are ordinary desktop turns, and they retry on exactly the same rules as one you typed yourself.
+A turn does not have to be typed to be covered. Prompts that arrive from `maestro-cli dispatch`, a Cue pipeline, or the web composer are ordinary desktop turns, and they retry on exactly the same rules as one you typed yourself.
 
 This matters more for automation than for interactive use: when a scheduled pipeline hits a quota wall at 3am, nobody is watching to press **Try now**.
+
+## After the computer sleeps
+
+A turn can wait on the provider when the computer goes to sleep. On wake, its connection to the provider is often dead, but the provider CLI does not know it. The turn then stays silent, and the tab shows **Thinking** with no end.
+
+Maestro checks for this. After a sleep of 60 seconds or more, it watches each chat and Auto Run turn that was waiting on the model when the computer slept:
+
+- If the turn writes any output in the 3 minutes after wake, its connection is good, and Maestro does nothing.
+- If the turn stays silent for those 3 minutes, Maestro stops it as a network error: _The connection to the provider was lost while the computer slept. Restarting the turn._
+
+Agent Resilience then takes over:
+
+- A chat turn is sent again after about 2 seconds, not after the usual 30. The resend carries a note to the agent (not shown in the transcript) that tells it to continue the work it already did, not to start again. If that resend also fails, the normal backoff applies.
+- An Auto Run continues with its current task.
+- With **Retry on availability errors** off, the tab shows the error, so you can send the prompt again yourself.
+
+A turn that was running a local tool when the computer slept (a build or a test run, for example) is not stopped. Its tool continues on its own, and its next call to the model opens a new connection. A turn that failed with a connection error during the sleep needs no check: it is retried like any other network error.
+
+## Hosted agents
+
+A [hosted agent](./federation) runs its turns on its Maestro host, so a few rules differ:
+
+- **A send while the host is not connected** is kept on this machine under the status card. Maestro sends it when the host is back. With **Retry on availability errors** off, the send fails with an error and your draft stays in the composer.
+- **A turn cut off by a lost link to the host.** The tab does not show **Thinking** with no end: the turn ends here with an error, and its message is kept under the status card. When the host is back, Maestro reads the host's transcript before it sends anything. If the turn is still running there, the tab shows it as busy again and nothing is sent. If the turn finished, its answer appears. If the turn stopped with the host, Maestro sends the message once. Maestro never sends the message again while it cannot read the host's transcript.
+- **A turn that fails on a host that runs the Maestro desktop app** is retried by that app's own Agent Resilience. This machine shows the host's status card and does not send the message again.
+- **The retry switches you set here are not sent to the host.** A host uses its own settings.
 
 ## Turning it on and off
 
@@ -108,7 +134,7 @@ When a batch turn fails with a retryable error, Maestro parks the loop rather th
 You can still take over: cancel the auto-retry from the status card and the batch's usual resume, skip, and abort controls come back.
 
 <Note>
-Auto Run batches launched from `maestro-cli` do not auto-retry. Resilience is a desktop feature, and the CLI's batch runner reports the failure instead. A prompt sent INTO the running desktop app with `maestro-cli dispatch` is different: it is a normal desktop turn and retries like any other.
+Auto Run batches that `maestro-cli` runs itself (`maestro-cli playbook`, `maestro-cli run-doc`) do not auto-retry. Resilience is a desktop feature, and the CLI's batch runner reports the failure instead. A run that `maestro-cli auto-run --launch` starts in the desktop app is different: it is a desktop run and retries like one. A prompt sent INTO the running desktop app with `maestro-cli dispatch` is a normal desktop turn and retries like any other.
 </Note>
 
 ## Tracking it over time

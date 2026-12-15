@@ -12,8 +12,8 @@ interface AboutHeroProps {
 
 /**
  * About Maestro's hero: the concert hall, darkened, between two velvet legs,
- * with the house marquee over the version plate. The hall takes whatever
- * height the card has spare, and the sign grows with it. Stage dressing in
+ * with the house marquee over the version plate. The hall is as tall as its
+ * floor for the medallion, and the sign follows its height. Stage dressing in
  * fixed colours; a click on the version copies what a bug report needs.
  */
 export function AboutHero({ medallion = ABOUT_MEDALLION_MIN }: AboutHeroProps) {

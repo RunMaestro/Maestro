@@ -129,6 +129,7 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-crew-ai-polish',
 			'encore-crew-local-inference',
 			'encore-crew-power-user',
+			'encore-crew-sanitized-share',
 			'encore-crew-status-bar',
 			'encore-crew-chaos-drill',
 		],

@@ -178,7 +178,7 @@ export function CrewTrophyCase({
 					}}
 					data-testid="crew-trophy-unlocked-count"
 				>
-					{unlockedRecords.length}/{trophyCase?.totalCount ?? 5} Verified Records
+					{unlockedRecords.length}/{trophyCase?.totalCount ?? 0} Verified Records
 				</span>
 			</div>
 

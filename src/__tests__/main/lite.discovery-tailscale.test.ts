@@ -139,33 +139,40 @@ describe('read-only existing Tailscale CLI readers', () => {
 	});
 
 	it('resolves macOS Tailscale app, ~/Applications, Homebrew, and MacPorts paths', () => {
-		vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
-		const existing = new Set<string>();
-		existsSync.mockImplementation((target: string) => existing.has(target));
+		const previousBin = process.env.TAILSCALE_BIN;
+		delete process.env.TAILSCALE_BIN;
+		try {
+			vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+			const existing = new Set<string>();
+			existsSync.mockImplementation((target: string) => existing.has(target));
 
-		expect(tailscaleExecutable()).toBe('tailscale');
-		expect(tailscaleApplication()).toBeUndefined();
+			expect(tailscaleExecutable()).toBe('tailscale');
+			expect(tailscaleApplication()).toBeUndefined();
 
-		existing.add('/opt/local/bin/tailscale');
-		expect(tailscaleExecutable()).toBe('/opt/local/bin/tailscale');
+			existing.add('/opt/local/bin/tailscale');
+			expect(tailscaleExecutable()).toBe('/opt/local/bin/tailscale');
 
-		existing.add('/usr/local/bin/tailscale');
-		expect(tailscaleExecutable()).toBe('/usr/local/bin/tailscale');
+			existing.add('/usr/local/bin/tailscale');
+			expect(tailscaleExecutable()).toBe('/usr/local/bin/tailscale');
 
-		existing.add('/opt/homebrew/bin/tailscale');
-		expect(tailscaleExecutable()).toBe('/opt/homebrew/bin/tailscale');
+			existing.add('/opt/homebrew/bin/tailscale');
+			expect(tailscaleExecutable()).toBe('/opt/homebrew/bin/tailscale');
 
-		existing.add('/Users/tester/Applications/Tailscale.app/Contents/MacOS/Tailscale');
-		existing.add('/Users/tester/Applications/Tailscale.app');
-		expect(tailscaleExecutable()).toBe(
-			'/Users/tester/Applications/Tailscale.app/Contents/MacOS/Tailscale'
-		);
-		expect(tailscaleApplication()).toBe('/Users/tester/Applications/Tailscale.app');
+			existing.add('/Users/tester/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+			existing.add('/Users/tester/Applications/Tailscale.app');
+			expect(tailscaleExecutable()).toBe(
+				'/Users/tester/Applications/Tailscale.app/Contents/MacOS/Tailscale'
+			);
+			expect(tailscaleApplication()).toBe('/Users/tester/Applications/Tailscale.app');
 
-		existing.add('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
-		existing.add('/Applications/Tailscale.app');
-		expect(tailscaleExecutable()).toBe('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
-		expect(tailscaleApplication()).toBe('/Applications/Tailscale.app');
+			existing.add('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+			existing.add('/Applications/Tailscale.app');
+			expect(tailscaleExecutable()).toBe('/Applications/Tailscale.app/Contents/MacOS/Tailscale');
+			expect(tailscaleApplication()).toBe('/Applications/Tailscale.app');
+		} finally {
+			if (previousBin === undefined) delete process.env.TAILSCALE_BIN;
+			else process.env.TAILSCALE_BIN = previousBin;
+		}
 	});
 
 	it('handles synchronous launch failure and aborted successful callbacks', async () => {
@@ -375,12 +382,18 @@ describe('bounded same-tailnet peer locations, not service identities', () => {
 			expect(tailscalePeerDiscovery(metadata(peers, { CurrentTailnet })).candidates).toEqual([]);
 	});
 
-	it('honors TAILSCALE_BIN when set and present on disk before platform candidates', () => {
+	it('honors TAILSCALE_BIN when set and present on disk before platform candidates, resolving relative paths', async () => {
+		const pathMod = await import('node:path');
 		const previous = process.env.TAILSCALE_BIN;
-		process.env.TAILSCALE_BIN = '/custom/bin/tailscale';
-		existsSync.mockImplementation((candidate) => candidate === '/custom/bin/tailscale');
 		try {
-			expect(tailscaleExecutable()).toBe('/custom/bin/tailscale');
+			const absolutePath = pathMod.resolve('/custom/bin/tailscale');
+			process.env.TAILSCALE_BIN = absolutePath;
+			existsSync.mockImplementation((candidate) => candidate === absolutePath);
+			expect(tailscaleExecutable()).toBe(absolutePath);
+
+			process.env.TAILSCALE_BIN = 'custom-ts';
+			existsSync.mockImplementation((candidate) => candidate === 'custom-ts');
+			expect(tailscaleExecutable()).toBe(pathMod.resolve('custom-ts'));
 		} finally {
 			if (previous === undefined) delete process.env.TAILSCALE_BIN;
 			else process.env.TAILSCALE_BIN = previous;
