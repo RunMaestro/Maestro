@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	buildRewardBridgeChildEnv,
 	dispatchAwardToCrewReinforcement,
+	REWARD_BRIDGE_TIMEOUT_MS,
+	resolveRewardBridgeNodeExecutable,
 	resolveRewardSignalPolicy,
 } from '../../../main/crew/reward-reinforcement-bridge';
 
@@ -464,5 +466,31 @@ module.exports = {
 		expect(receipt.status).toBe('error');
 		expect(receipt.detail).not.toContain('MIIEowIBAAKCAQEA');
 		expect(receipt.detail).not.toContain('SECRET_KEY_BODY_LINE');
+	});
+
+	it('reuses process.execPath under Node hosts and falls back to bare node under Electron or non-node binaries', () => {
+		expect(
+			resolveRewardBridgeNodeExecutable(
+				'C:\\hostedtoolcache\\windows\\node\\22.12.0\\x64\\node.exe',
+				{}
+			)
+		).toBe('C:\\hostedtoolcache\\windows\\node\\22.12.0\\x64\\node.exe');
+		expect(resolveRewardBridgeNodeExecutable('/opt/homebrew/bin/node', {})).toBe(
+			'/opt/homebrew/bin/node'
+		);
+		expect(
+			resolveRewardBridgeNodeExecutable('C:\\Program Files\\Maestro\\Maestro.exe', {
+				electron: '34.0.0',
+			})
+		).toBe('node');
+		expect(resolveRewardBridgeNodeExecutable('/usr/local/bin/node', { electron: '34.0.0' })).toBe(
+			'node'
+		);
+		expect(
+			resolveRewardBridgeNodeExecutable('/Applications/Maestro.app/Contents/MacOS/Maestro', {})
+		).toBe('node');
+		expect(resolveRewardBridgeNodeExecutable('./node', {})).toBe('node');
+		expect(resolveRewardBridgeNodeExecutable('\\\\server\\share\\node.exe', {})).toBe('node');
+		expect(REWARD_BRIDGE_TIMEOUT_MS).toBeGreaterThanOrEqual(10_000);
 	});
 });
