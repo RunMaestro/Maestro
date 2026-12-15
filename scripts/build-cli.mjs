@@ -11,7 +11,7 @@
  *   `completions`, `list`, `open`, `settings`, `window`, `snooze`, `focus`,
  *   `doctor`, `lite`, `git`, `notify`).
  * - `maestro-cli-peer.cjs`: peer-aware commands (`dispatch`, `ask`, `queue`,
- *   `tab`, `interrupt`, `show-agent`, `update-agent`, `remove-agent`) and the
+ *   `tab`, `interrupt`, `show agent`, `update-agent`, `remove-agent`) and the
  *   single shared copy of `peer-resolver` (`ws-client.ts`).
  * - `maestro-cli-extra.cjs`, `maestro-cli-cue.cjs`, `maestro-cli-host.cjs`,
  *   `maestro-cli-dataview.cjs`, `maestro-cli-pianola.cjs`, `maestro-cli-runners.cjs`:

@@ -1,6 +1,6 @@
 // The editable settings of ONE agent (the Edit Agent modal fields that
 // `update-agent` writes), read from that agent's record in maestro-sessions.json.
-// `show-agent` and `settings agent get/list <agent-id>` both read through here,
+// `show agent <id>` and `settings agent get/list <agent-id>` both read through here,
 // so every field `update-agent` can set is readable from either command. The
 // per-provider-type defaults in maestro-agent-configs.json are a different
 // store and are not read here.
