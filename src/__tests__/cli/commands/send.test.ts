@@ -108,6 +108,12 @@ import type { DesktopTabEntry } from '../../../shared/desktopTabs';
 import { estimateContextUsage } from '../../../shared/maestro-lib/parsers/usage-aggregator';
 import { prepareMaestroSystemPromptCli } from '../../../cli/services/system-prompt';
 import { CALLER_AGENT_ID_ENV_VAR } from '../../../shared/agentDelegation';
+import {
+	CALLER_RUN_UNAVAILABLE_CODE,
+	CALLER_RUN_UNAVAILABLE_HINT,
+	CALLER_RUN_UNAVAILABLE_MESSAGE,
+	CallerRunUnavailableError,
+} from '../../../cli/services/caller-run-unavailable';
 import { QUERY_SOURCE_ENV_VAR } from '../../../shared/querySource';
 import { PeerResolveError, withPeerAgent } from '../../../cli/services/peer-resolver';
 
@@ -165,6 +171,93 @@ describe('send command', () => {
 		expect(spies.getJsonOutput()).toMatchObject({ success: true, response: 'standalone answer' });
 		expect(addHistoryEntry).toHaveBeenCalledWith(
 			expect.objectContaining({ type: 'USER', fullResponse: 'standalone answer', success: true })
+		);
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE without spawning or writing History when connect rejects the proof', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent());
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/claude' });
+		desktop.connect.mockRejectedValue(new CallerRunUnavailableError());
+		const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		await send('agent-abc', 'hello', {});
+
+		expect(desktop.disconnect).toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
+		expect(addHistoryEntry).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({
+			success: false,
+			error: CALLER_RUN_UNAVAILABLE_MESSAGE,
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(stderrSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		stderrSpy.mockRestore();
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE instead of PLUGIN_TOOLS_UNAVAILABLE when --require-plugin-tools is set', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent({ toolType: 'codex' }));
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/codex' });
+		desktop.connect.mockRejectedValue(new CallerRunUnavailableError());
+		const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		await send('agent-abc', 'hello', { requirePluginTools: true });
+
+		expect(desktop.disconnect).toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
+		expect(addHistoryEntry).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({
+			success: false,
+			error: CALLER_RUN_UNAVAILABLE_MESSAGE,
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(stderrSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		stderrSpy.mockRestore();
+	});
+
+	it('reports CALLER_RUN_UNAVAILABLE without spawning or writing History when the host closes with 1008', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent());
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/claude' });
+		desktop.connect.mockResolvedValue(undefined);
+		desktop.sendCommand.mockRejectedValue(new CallerRunUnavailableError({ closeCode: 1008 }));
+		const stderrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+		await send('agent-abc', 'hello', {});
+
+		expect(desktop.disconnect).toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
+		expect(addHistoryEntry).not.toHaveBeenCalled();
+		expect(spies.getJsonOutput()).toEqual({
+			success: false,
+			error: CALLER_RUN_UNAVAILABLE_MESSAGE,
+			code: CALLER_RUN_UNAVAILABLE_CODE,
+		});
+		expect(stderrSpy).toHaveBeenCalledWith(CALLER_RUN_UNAVAILABLE_HINT);
+		expect(processExitSpy).toHaveBeenCalledWith(1);
+		stderrSpy.mockRestore();
+	});
+
+	it('still runs locally when no desktop is running and no caller proof error occurs', async () => {
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValue(mockAgent());
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/bin/claude' });
+		desktop.connect.mockRejectedValue(new Error('desktop unavailable'));
+		vi.mocked(spawnAgent).mockResolvedValue({
+			success: true,
+			response: 'local answer',
+			agentSessionId: 'provider-local',
+		});
+
+		await send('agent-abc', 'hello', { synopsis: false });
+
+		expect(spawnAgent).toHaveBeenCalledOnce();
+		expect(spies.getJsonOutput()).toMatchObject({ success: true, response: 'local answer' });
+		expect(addHistoryEntry).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'USER', fullResponse: 'local answer', success: true })
 		);
 	});
 
