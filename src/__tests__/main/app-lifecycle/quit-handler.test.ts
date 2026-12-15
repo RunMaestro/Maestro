@@ -1174,6 +1174,7 @@ describe('app-lifecycle/quit-handler', () => {
 			).toEqual({
 				command: '/home/user/Applications/Maestro.AppImage',
 				args: ['--foo'],
+				targetPath: '/home/user/Applications/Maestro.AppImage',
 			});
 		});
 
@@ -1189,6 +1190,7 @@ describe('app-lifecycle/quit-handler', () => {
 			).toEqual({
 				command: '/usr/bin/maestro',
 				args: ['--flag'],
+				targetPath: '/usr/bin/maestro',
 			});
 		});
 
@@ -1203,6 +1205,7 @@ describe('app-lifecycle/quit-handler', () => {
 			).toEqual({
 				command: '/usr/bin/open',
 				args: ['-n', '/Applications/Maestro.app'],
+				targetPath: '/Applications/Maestro.app',
 			});
 			expect(
 				resolveRelaunchCommand({
@@ -1213,6 +1216,7 @@ describe('app-lifecycle/quit-handler', () => {
 			).toEqual({
 				command: '/usr/bin/open',
 				args: ['-n', '/Applications/Maestro.app', '--args', '--debug'],
+				targetPath: '/Applications/Maestro.app',
 			});
 		});
 	});
@@ -1230,6 +1234,12 @@ describe('app-lifecycle/quit-handler', () => {
 			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
 
+			const can = ipcInvokeHandlers.get('app:canRelaunch')!();
+			expect(can).toEqual({
+				success: false,
+				error: 'Restarting Maestro into a new build is only available in packaged builds.',
+			});
+
 			const result = ipcInvokeHandlers.get('app:relaunch')!();
 			expect(result).toEqual({
 				success: false,
@@ -1237,6 +1247,55 @@ describe('app-lifecycle/quit-handler', () => {
 			});
 			expect(mockQuit).not.toHaveBeenCalled();
 			expect(quitHandler.isQuitConfirmed()).toBe(false);
+		});
+
+		it('clears the pending save timer when app:relaunch is refused so the app does not quit', async () => {
+			vi.useFakeTimers();
+			mockIsPackaged = false;
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+
+			ipcHandlers.get('app:quitSavePending')!();
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toMatchObject({ success: false });
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			vi.useRealTimers();
+		});
+
+		it('refuses before quitting and clears pending save timer when the launch target is missing', async () => {
+			vi.useFakeTimers();
+			const { createQuitHandler, QUIT_SAVE_TIMEOUT_MS } =
+				await import('../../../main/app-lifecycle/quit-handler');
+			const quitHandler = createQuitHandler({
+				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: (targetPath) => ({
+					success: false,
+					error: `Cannot restart: launch target was not found (${targetPath}).`,
+				}),
+			});
+			quitHandler.setup();
+
+			expect(ipcInvokeHandlers.get('app:canRelaunch')!()).toMatchObject({
+				success: false,
+				error: expect.stringContaining('not found'),
+			});
+
+			ipcHandlers.get('app:quitSavePending')!();
+			const result = ipcInvokeHandlers.get('app:relaunch')!();
+			expect(result).toMatchObject({
+				success: false,
+				error: expect.stringContaining('not found'),
+			});
+
+			vi.advanceTimersByTime(QUIT_SAVE_TIMEOUT_MS + 1000);
+			expect(mockQuit).not.toHaveBeenCalled();
+			expect(quitHandler.isQuitConfirmed()).toBe(false);
+			vi.useRealTimers();
 		});
 
 		it('releases the single-instance lock, spawns the replacement, then hard-exits', async () => {
@@ -1252,6 +1311,7 @@ describe('app-lifecycle/quit-handler', () => {
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
 			const quitHandler = createQuitHandler({
 				...(deps as Parameters<typeof createQuitHandler>[0]),
+				checkRelaunchTarget: () => ({ success: true }),
 				spawnRelaunch,
 			});
 			quitHandler.setup();

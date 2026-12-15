@@ -4,6 +4,7 @@
  */
 
 import { spawn } from 'child_process';
+import { accessSync, constants } from 'fs';
 import { app, ipcMain, BrowserWindow } from 'electron';
 import type Store from 'electron-store';
 import { logger } from '../utils/logger';
@@ -147,7 +148,7 @@ export function resolveRelaunchCommand(
 		argv?: string[];
 		appImage?: string;
 	} = {}
-): { command: string; args: string[] } {
+): { command: string; args: string[]; targetPath: string } {
 	const platform = options.platform ?? process.platform;
 	const execPath = options.execPath ?? process.execPath;
 	const rawArgs = options.argv ?? process.argv.slice(1);
@@ -155,7 +156,7 @@ export function resolveRelaunchCommand(
 	const args = rawArgs.filter((arg) => !ONE_SHOT_LAUNCH_FLAGS.has(arg));
 
 	if (platform === 'linux' && appImage) {
-		return { command: appImage, args };
+		return { command: appImage, args, targetPath: appImage };
 	}
 
 	if (platform === 'darwin') {
@@ -165,11 +166,12 @@ export function resolveRelaunchCommand(
 			return {
 				command: '/usr/bin/open',
 				args: args.length > 0 ? ['-n', bundlePath, '--args', ...args] : ['-n', bundlePath],
+				targetPath: bundlePath,
 			};
 		}
 	}
 
-	return { command: execPath, args };
+	return { command: execPath, args, targetPath: execPath };
 }
 
 /** Dependencies for quit handler */
@@ -228,6 +230,11 @@ export interface QuitHandlerDependencies {
 	 * Optional override for spawning the relaunched process (used by tests).
 	 */
 	spawnRelaunch?: () => void;
+	/**
+	 * Optional override for validating the relaunch target exists and can be
+	 * executed (used by tests).
+	 */
+	checkRelaunchTarget?: (targetPath: string) => RelaunchResult;
 }
 
 /** Quit handler state */
@@ -310,6 +317,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		flushPendingRemoteWrites,
 		listPendingRemoteWrites,
 		spawnRelaunch,
+		checkRelaunchTarget,
 	} = deps;
 
 	/**
@@ -388,6 +396,56 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		relaunchOnExit: false,
 	};
 
+	/**
+	 * Validate that a relaunch can succeed before starting quit cleanup.
+	 * Checks `app.isPackaged` and verifies the resolved target exists (and is
+	 * executable on Linux), since `spawn()` reports ENOENT/EACCES asynchronously
+	 * after `hardExit()` has already run.
+	 */
+	function checkRelaunch(): RelaunchResult {
+		if (!app.isPackaged) {
+			logger.info('Refusing app:relaunch in unpackaged dev build', 'Window');
+			return {
+				success: false,
+				error: 'Restarting Maestro into a new build is only available in packaged builds.',
+			};
+		}
+		const { targetPath } = resolveRelaunchCommand();
+		if (checkRelaunchTarget) {
+			return checkRelaunchTarget(targetPath);
+		}
+		try {
+			const mode =
+				process.platform === 'win32'
+					? constants.F_OK
+					: process.platform === 'darwin'
+						? constants.R_OK
+						: constants.X_OK;
+			accessSync(targetPath, mode);
+			return { success: true };
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | undefined)?.code;
+			logger.warn(`Refusing app:relaunch: target unavailable (${targetPath})`, 'Window', {
+				error: String(err),
+			});
+			return {
+				success: false,
+				error:
+					code === 'ENOENT'
+						? `Cannot restart: launch target was not found (${targetPath}).`
+						: `Cannot restart: launch target is not accessible (${targetPath}).`,
+			};
+		}
+	}
+
+	/** Reset pre-quit save/confirmation state when a relaunch request is refused. */
+	function resetPendingQuitState(): void {
+		if (state.quitConfirmed || state.cleanupStarted) return;
+		clearConfirmationTimeout();
+		state.isRequestingConfirmation = false;
+		state.isSavingForQuit = false;
+	}
+
 	return {
 		setup: () => {
 			// Handle quit confirmation from renderer
@@ -400,22 +458,25 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				app.quit();
 			});
 
+			// Pre-flight check so the renderer can refuse before saving or arming
+			// the pre-quit save timer.
+			ipcMain.handle('app:canRelaunch', (): RelaunchResult => checkRelaunch());
+
 			// Relaunch into the build currently on disk (local/manual builds).
-			// Refuses in dev builds where spawning a detached replacement would
-			// not come back cleanly under the dev watcher.
+			// Refuses in dev builds or when the launch target is missing/unusable.
+			// On any refusal, clears a pending pre-quit save timer so the app does
+			// not force-quit itself after QUIT_SAVE_TIMEOUT_MS.
 			ipcMain.handle('app:relaunch', (): RelaunchResult => {
-				if (!app.isPackaged) {
-					logger.info('Refusing app:relaunch in unpackaged dev build', 'Window');
-					return {
-						success: false,
-						error: 'Restarting Maestro into a new build is only available in packaged builds.',
-					};
-				}
 				if (state.quitConfirmed || state.cleanupStarted) {
 					return {
 						success: false,
 						error: 'Maestro is already shutting down.',
 					};
+				}
+				const check = checkRelaunch();
+				if (!check.success) {
+					resetPendingQuitState();
+					return check;
 				}
 				logger.info('Relaunch confirmed by renderer', 'Window');
 				clearConfirmationTimeout();

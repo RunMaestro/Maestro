@@ -195,9 +195,15 @@ export function createAppApi() {
 			ipcRenderer.send('app:quitConfirmed');
 		},
 		/**
+		 * Check whether relaunching into the build on disk is supported right now
+		 * (packaged build and launch target present/accessible).
+		 */
+		canRelaunch: (): Promise<{ success: boolean; error?: string }> =>
+			ipcRenderer.invoke('app:canRelaunch'),
+		/**
 		 * Request a clean relaunch into the build currently on disk. Returns
-		 * `{ success: false, error }` in unpackaged dev builds or if shutdown is
-		 * already underway.
+		 * `{ success: false, error }` in unpackaged dev builds, when the launch
+		 * target is missing, or if shutdown is already underway.
 		 */
 		relaunch: (): Promise<{ success: boolean; error?: string }> =>
 			ipcRenderer.invoke('app:relaunch'),
