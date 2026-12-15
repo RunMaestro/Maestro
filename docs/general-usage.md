@@ -24,14 +24,20 @@ default in the main desktop window, helping you discover tools and shortcuts
 as you work. Once you have seen every tip, launch tips continue from the last
 one shown.
 
-- **Next** browses to another tip. **Back** returns to earlier cards, stopping at
-  the first card shown this time.
+- **Next** (or `Right Arrow`) browses to another tip. **Back** (or `Left Arrow`)
+  returns to earlier cards, stopping at the first card shown this time.
+- **Open** (the feature name), when available, opens the feature the tip is
+  about. `Enter` does the same. If the feature is an Encore Feature that is
+  off, the button says **Turn on** instead. Only a click on that button (or
+  `Enter` while the button has focus) turns the feature on, so a stray `Enter`
+  never turns on a feature.
 - **Read more**, when available, opens the tip's documentation in a Maestro
   browser tab. The card stays up in a docked position so you can read the page
   and keep browsing tips. **Back to tips** restores the normal card view.
 - **Show me**, when available, spotlights the real control in the interface so
   you can see where to find it.
-- Each tip is a painting in a gilded frame, sized to fit your window. Every tip
+- Each tip is a painting in a gilded frame, sized to fit your window. A light
+  theme gets an ivory gallery; dark and vibe themes get velvet. Every tip
   ends with something you can say to your agent instead, such as "Snooze this
   tab until Monday morning": your agent can do it for you.
 - **Don't show this again** closes the card and turns off tips on launch.
@@ -85,7 +91,7 @@ Working-tree changes are shown by the **git status widget** beside the pill (`+`
 
 ## File Explorer and Preview
 
-The **File Explorer** (Right Panel → Files tab) lets you browse project files. Click any file to open it in the **File Preview** view.
+The **File Explorer** (Right Panel → Files tab) lets you browse project files. Double-click a file (tap it on a touch screen), or focus it and press `Enter`, to open it in the **File Preview** view.
 
 ![File viewer](./screenshots/file-viewer.png)
 
@@ -100,6 +106,7 @@ The **File Explorer** (Right Panel → Files tab) lets you browse project files.
 - **CSV and TSV tables** with sortable columns and a per-row detail view (see below)
 - **JSON and JSONL records** with jq filtering
 - **Parquet tables** with a typed query language, on files far larger than memory
+- **SQLite databases** with a row grid, schema view, read-only SQL, and optional editing - see **[SQLite Viewer](./sqlite-viewer)**
 - **Line numbers** for easy reference
 - **Search within file** (`Cmd+F` / `Ctrl+F`)
 - **Built-in code editor** (`Cmd+E` / `Ctrl+E` on any text file): autocomplete, auto-closing brackets and tags, multiple cursors, find and replace, toggle comment and line moves, optional Vim keybindings, and right-click to quote a selection into your message - see **[Editing Files](./file-editor)**
@@ -200,6 +207,20 @@ actually written, and the file tree refreshes so you can see it right away.
 
 This works on remote agents too. The remote host needs the `zip` command
 installed; without it, Maestro says so rather than failing quietly.
+
+### Browsing Additional Directories
+
+When an agent has [Additional Directories](#creating-agents), a **⋯** button appears beside the path at the top of the Files tab. Click it to open the **Browse directory** menu. It lists the working directory first, then each Additional Directory, with **Read** and **Write** columns that show the agent's access.
+
+Pick a directory and the Files tab lists it. A strip under the path shows "Additional directory" and the access (read-only, write-only, or read-write). Click **Main** in the strip to show the working directory again.
+
+This changes only what the Files tab shows. The agent still runs in its working directory. Chat file links, `@` mentions, tab completion, and Auto Run links still use the working directory. Git change markers are hidden while you browse an Additional Directory. If you remove the grant, the Files tab goes back to the working directory.
+
+From the command line, `maestro-cli files-root` shows the current directory and the choices, `maestro-cli files-root <directory>` switches, and `maestro-cli files-root --main` goes back. See [CLI: Choose the Files Panel Directory](./cli#choose-the-files-panel-directory).
+
+### File Counts in the Footer
+
+The footer of the Files tab shows how many files and folders the tree holds and their total size. Counts use a short form (for example `222.4K`). Hover a count to see the exact number. On an SSH remote, Maestro counts the whole tree on the remote, with no cap.
 
 ### File Icon Themes
 
@@ -552,6 +573,8 @@ A tab with unsent text, staged images or Design Mode picks shows a pencil on its
 
 The review lists one card per draft, grouped by agent, with the same Current Agent / All Agents switch as the Execution Queue. Hover a card to edit its text in place or delete it. Check drafts one by one, or use **Select all**, then click **Send** or **Delete**. Both actions confirm first and list the tabs they touch. A sent draft goes to its own tab through that agent's queue, so it starts at once on an idle agent and waits its turn on a busy one. Drafts in shell or AI-command mode (`!`) and Maestro's own commands (`/history`, `/wizard`) are never listed. From the keyboard: `Up` / `Down` move, `Space` checks, `Enter` edits, `Delete` removes, `Cmd+A` / `Ctrl+A` checks all. The window size you set is remembered. A slash command you saved is sent as that command, and anything staged beside it stays on the tab.
 
+From the command line, `maestro-cli drafts list` shows the same drafts (`--agent <id>` for one agent, `--json` for scripts). `drafts edit <tab-id> "<text>"` replaces a draft's text and keeps its images and picks. `drafts send` and `drafts delete` take tab ids, or `--all` for every draft (of `--agent`, when given). The desktop app must be running.
+
 ## Input Toggles
 
 The AI input box includes three toggle buttons that control session behavior:
@@ -716,7 +739,8 @@ plain text or a regular expression (toggle the `Aa` / `.*` chip).
 
 `Cmd+F` / `Ctrl+F` opens the Find bar over the conversation you're looking at.
 Every match is highlighted inline; `Enter` and `Shift+Enter` step forward and
-backward through them.
+backward through them. A match inside a collapsed `<details>` section opens that
+section, so every match shows.
 
 ### Across every open tab
 
@@ -744,6 +768,7 @@ narrowing the query brings the rest into view.
 <Note>
 	This search covers the AI tabs of the agent you're currently on, not your whole
 	fleet. Group chats have no AI tabs to search, so the menu entry is hidden there.
+	To search the conversations of every agent at once, turn on [Recall](./recall).
 </Note>
 
 ## Pinned Messages
