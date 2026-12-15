@@ -22,6 +22,7 @@ import {
 	type Descriptor,
 	type Challenge,
 	type Grant,
+	type PairedDevicePurpose,
 	type RemoteStatus,
 } from './protocol';
 import type { ClientState, Metadata } from '../../../shared/lite-discovery';
@@ -44,7 +45,8 @@ export class PairingClient {
 		private transport: PairingTransport,
 		private route: Route,
 		private name: string,
-		private now = Date.now
+		private now = Date.now,
+		private purpose?: PairedDevicePurpose
 	) {
 		this.name = displayName(name);
 	}
@@ -119,6 +121,7 @@ export class PairingClient {
 					scope: SCOPE,
 					epoch: descriptor.epoch,
 					supportsIssuedAt: true,
+					...(this.purpose === 'federation' ? { purpose: 'federation' as const } : {}),
 				},
 				this.abort.signal
 			);
@@ -132,10 +135,12 @@ export class PairingClient {
 			const now = this.now();
 			const hasIssuedAt = c.issuedAt !== undefined;
 			const ttl = hasIssuedAt ? c.expiresAt - c.issuedAt! : undefined;
+			const expectedPurpose = this.purpose === 'federation' ? 'federation' : undefined;
 			if (
 				c.protocol !== PROTOCOL ||
 				c.clientNonce !== nonce ||
 				c.clientName !== this.name ||
+				c.purpose !== expectedPurpose ||
 				c.hostKey !== descriptor.hostKey ||
 				c.instanceId !== descriptor.instanceId ||
 				c.epoch !== descriptor.epoch ||

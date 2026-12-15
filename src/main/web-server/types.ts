@@ -292,6 +292,8 @@ export interface WebClient {
 	subscribedSessionId?: string;
 	/** Set only from the verified per-boot CLI secret on WebSocket upgrade. */
 	cliAuthenticated?: boolean;
+	/** True when the upgrade presented a host-approved Federation pairing credential and requested `?federationPeer=1`. */
+	federationPeer?: boolean;
 	/**
 	 * True when the client negotiated the web-desktop/Lite bridge protocol (`?bridgeChunks=1`).
 	 * Bridge clients consume `bridge.event`, `tabs_changed`, and `autorun_state` frames; legacy
@@ -381,7 +383,7 @@ export interface WebClientMessage {
 /**
  * Callback type for fetching sessions data.
  */
-export type GetSessionsCallback = (hostRoster?: boolean) => SessionData[];
+export type GetSessionsCallback = (hostRoster?: boolean | 'owned') => SessionData[];
 
 /**
  * Callback type for fetching single session details.

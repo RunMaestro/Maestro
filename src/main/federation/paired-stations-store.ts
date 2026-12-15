@@ -1,0 +1,282 @@
+/**
+ * Persistent main-process store for paired (zero-SSH) Federation stations
+ * (`paired-federation-stations.json`).
+ *
+ * Stores only public station metadata and transport routing details. Device
+ * credentials are NEVER stored here - they live exclusively in OS-encrypted
+ * `DeviceCredentials`.
+ */
+
+import * as fs from 'fs';
+import path from 'path';
+import { generateUUID } from '../../shared/uuid';
+import { parseStoreJson } from '../../shared/maestro-lib/store/corrupt-store';
+import { getAppUserDataDir } from '../utils/app-user-data';
+import { createJsonStoreFile, type JsonStoreFile } from '../utils/json-store-file';
+
+export type PairedStationTransportKind = 'tailscale' | 'lan' | 'cloudflare';
+
+export interface PairedStationTransport {
+	kind: PairedStationTransportKind;
+	origin: string;
+	tailscaleNodeId?: string;
+}
+
+export interface PairedStationConfig {
+	stationId: string;
+	displayName: string;
+	instanceId: string;
+	transport: PairedStationTransport;
+	enabled: boolean;
+	createdAt: number;
+}
+
+interface PairedStationsFileData {
+	version: 1;
+	stations: PairedStationConfig[];
+}
+
+export interface PairedStationsStoreOptions {
+	/** Directory where `paired-federation-stations.json` lives. Defaults to Electron `userData`. */
+	userDataDir?: string;
+}
+
+export interface PairedStationsStore {
+	/** Synchronous snapshot of all stored paired stations (lazy-loaded on first read). */
+	list(): PairedStationConfig[];
+	get(stationId: string): PairedStationConfig | undefined;
+	findByInstanceId(instanceId: string): PairedStationConfig | undefined;
+	upsert(station: PairedStationConfig): Promise<PairedStationConfig>;
+	remove(stationId: string): Promise<boolean>;
+	setEnabled(stationId: string, enabled: boolean): Promise<PairedStationConfig | undefined>;
+	watch(listener: () => void): () => void;
+}
+
+export const PAIRED_STATION_ID_PREFIX = 'paired:';
+const PAIRED_STATIONS_FILENAME = 'paired-federation-stations.json';
+
+export function createPairedStationId(): string {
+	return `${PAIRED_STATION_ID_PREFIX}${generateUUID()}`;
+}
+
+export function isPairedStationId(id: string): boolean {
+	return (
+		typeof id === 'string' &&
+		id.startsWith(PAIRED_STATION_ID_PREFIX) &&
+		id.length > PAIRED_STATION_ID_PREFIX.length
+	);
+}
+
+function isTransportKind(value: unknown): value is PairedStationTransportKind {
+	return value === 'tailscale' || value === 'lan' || value === 'cloudflare';
+}
+
+function cloneStation(station: PairedStationConfig): PairedStationConfig {
+	return {
+		stationId: station.stationId,
+		displayName: station.displayName,
+		instanceId: station.instanceId,
+		transport: {
+			kind: station.transport.kind,
+			origin: station.transport.origin,
+			...(station.transport.tailscaleNodeId
+				? { tailscaleNodeId: station.transport.tailscaleNodeId }
+				: {}),
+		},
+		enabled: station.enabled,
+		createdAt: station.createdAt,
+	};
+}
+
+/**
+ * Strip any unexpected fields (including anything resembling credentials) and validate
+ * the persisted shape.
+ */
+function parseStation(raw: unknown): PairedStationConfig | undefined {
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+	const obj = raw as Record<string, unknown>;
+	if (typeof obj.stationId !== 'string' || !obj.stationId.trim()) return undefined;
+	if (typeof obj.displayName !== 'string' || !obj.displayName.trim()) return undefined;
+	if (typeof obj.instanceId !== 'string' || !obj.instanceId.trim()) return undefined;
+	if (typeof obj.enabled !== 'boolean') return undefined;
+	if (typeof obj.createdAt !== 'number' || !Number.isFinite(obj.createdAt)) return undefined;
+	const transportRaw = obj.transport;
+	if (!transportRaw || typeof transportRaw !== 'object' || Array.isArray(transportRaw)) {
+		return undefined;
+	}
+	const t = transportRaw as Record<string, unknown>;
+	if (!isTransportKind(t.kind)) return undefined;
+	if (typeof t.origin !== 'string' || !t.origin.trim()) return undefined;
+	const tailscaleNodeId =
+		typeof t.tailscaleNodeId === 'string' && t.tailscaleNodeId.trim()
+			? t.tailscaleNodeId.trim()
+			: undefined;
+	return {
+		stationId: obj.stationId.trim(),
+		displayName: obj.displayName.trim(),
+		instanceId: obj.instanceId.trim(),
+		transport: {
+			kind: t.kind,
+			origin: t.origin.trim(),
+			...(tailscaleNodeId ? { tailscaleNodeId } : {}),
+		},
+		enabled: obj.enabled,
+		createdAt: obj.createdAt,
+	};
+}
+
+function parsePairedStationsFile(raw: unknown): PairedStationsFileData {
+	const items = Array.isArray(raw)
+		? raw
+		: raw && typeof raw === 'object' && Array.isArray((raw as { stations?: unknown }).stations)
+			? (raw as { stations: unknown[] }).stations
+			: [];
+	const byId = new Map<string, PairedStationConfig>();
+	for (const item of items) {
+		const parsed = parseStation(item);
+		if (parsed) byId.set(parsed.stationId, parsed);
+	}
+	return { version: 1, stations: [...byId.values()] };
+}
+
+export function createPairedStationsStore(
+	options: PairedStationsStoreOptions = {}
+): PairedStationsStore {
+	const filePath = (): string =>
+		path.join(options.userDataDir ?? getAppUserDataDir(), PAIRED_STATIONS_FILENAME);
+	const store: JsonStoreFile<PairedStationsFileData> = createJsonStoreFile<PairedStationsFileData>({
+		filePath,
+		empty: () => ({ version: 1, stations: [] }),
+		parse: parsePairedStationsFile,
+		logContext: 'PairedStationsStore',
+	});
+
+	let cache: PairedStationConfig[] | null = null;
+	const watchers = new Set<() => void>();
+
+	const ensureLoadedSync = (): PairedStationConfig[] => {
+		if (cache !== null) return cache;
+		try {
+			const text = fs.readFileSync(filePath(), 'utf8');
+			const parsed = parseStoreJson<unknown>(text);
+			cache = parsed.ok ? parsePairedStationsFile(parsed.value).stations : [];
+		} catch {
+			cache = [];
+		}
+		return cache;
+	};
+
+	const notify = (): void => {
+		for (const listener of [...watchers]) listener();
+	};
+
+	return {
+		list(): PairedStationConfig[] {
+			return ensureLoadedSync().map(cloneStation);
+		},
+
+		get(stationId: string): PairedStationConfig | undefined {
+			const found = ensureLoadedSync().find((station) => station.stationId === stationId);
+			return found ? cloneStation(found) : undefined;
+		},
+
+		findByInstanceId(instanceId: string): PairedStationConfig | undefined {
+			const found = ensureLoadedSync().find((station) => station.instanceId === instanceId);
+			return found ? cloneStation(found) : undefined;
+		},
+
+		async upsert(station: PairedStationConfig): Promise<PairedStationConfig> {
+			const sanitized = parseStation(station);
+			if (!sanitized) {
+				throw new Error('Invalid paired station configuration.');
+			}
+			const nextStations = await store.update((current) => {
+				const index = current.stations.findIndex((item) => item.stationId === sanitized.stationId);
+				const stations =
+					index >= 0
+						? [...current.stations.slice(0, index), sanitized, ...current.stations.slice(index + 1)]
+						: [...current.stations, sanitized];
+				return { store: { version: 1, stations }, result: stations };
+			});
+			cache = nextStations;
+			notify();
+			return cloneStation(sanitized);
+		},
+
+		async remove(stationId: string): Promise<boolean> {
+			const { removed, stations } = await store.update((current) => {
+				const filtered = current.stations.filter((item) => item.stationId !== stationId);
+				if (filtered.length === current.stations.length) {
+					return { store: null, result: { removed: false, stations: current.stations } };
+				}
+				return {
+					store: { version: 1, stations: filtered },
+					result: { removed: true, stations: filtered },
+				};
+			});
+			cache = stations;
+			if (removed) notify();
+			return removed;
+		},
+
+		async setEnabled(
+			stationId: string,
+			enabled: boolean
+		): Promise<PairedStationConfig | undefined> {
+			const { updated, stations, changed } = await store.update<{
+				updated: PairedStationConfig | undefined;
+				stations: PairedStationConfig[];
+				changed: boolean;
+			}>((current) => {
+				const index = current.stations.findIndex((item) => item.stationId === stationId);
+				if (index < 0) {
+					return {
+						store: null,
+						result: { updated: undefined, stations: current.stations, changed: false },
+					};
+				}
+				const existing = current.stations[index];
+				if (existing.enabled === enabled) {
+					return {
+						store: null,
+						result: { updated: existing, stations: current.stations, changed: false },
+					};
+				}
+				const nextRecord: PairedStationConfig = { ...existing, enabled };
+				const nextStations = [
+					...current.stations.slice(0, index),
+					nextRecord,
+					...current.stations.slice(index + 1),
+				];
+				return {
+					store: { version: 1, stations: nextStations },
+					result: { updated: nextRecord, stations: nextStations, changed: true },
+				};
+			});
+			cache = stations;
+			if (changed) notify();
+			return updated ? cloneStation(updated) : undefined;
+		},
+
+		watch(listener: () => void): () => void {
+			watchers.add(listener);
+			return () => {
+				watchers.delete(listener);
+			};
+		},
+	};
+}
+
+let singleton: PairedStationsStore | null = null;
+
+export function getPairedStationsStore(): PairedStationsStore {
+	if (!singleton) {
+		singleton = createPairedStationsStore();
+	}
+	return singleton;
+}
+
+/** Test seam for swapping or resetting the module singleton. */
+export function setPairedStationsStoreForTests(store: PairedStationsStore | null): void {
+	singleton = store;
+}

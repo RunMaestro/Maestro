@@ -168,7 +168,7 @@ function syncHostedAutoRun(
 		before.isRunning &&
 		!frame?.isRunning &&
 		useBatchStore.getState().batchRunStates[sessionId] === undefined;
-	if (ended && connected && announcesRunEnds) {
+	if (ended && connected && announcesRunEnds && !readOnlyProjection) {
 		// The peer mirror hands the sync only running frames and `null` (`setAgentAutoRun()`), and a
 		// host sends its final counts before that `null`, so the last mirror holds how it ended.
 		notifyAutoRunComplete(mirroredRunCompleteInfo(sessionId, sessionName, before));
@@ -214,6 +214,12 @@ function awaitsHostSteering(sessionId: string): boolean {
 
 /** Whether this window raises the toast a hosted run's end raises (`startHostedAgentSync()`). */
 let announcesRunEnds = false;
+
+/**
+ * Whether this window projects hosted state read-only (secondary desktop windows and web-desktop
+ * browser tabs): skips hub-owned autonomous writes and retries while still streaming live state.
+ */
+let readOnlyProjection = false;
 
 /** Drop the Auto Run mirror of every record that is no longer hosted. */
 function dropStaleAutoRuns(hostedIds: ReadonlySet<string>): void {
@@ -274,7 +280,7 @@ export function syncHostedAgents(): void {
 		pruneHostHandOvers(new Set());
 		pruneHostedTabBooks(useSessionStore.getState().sessions);
 		hostConnected.clear();
-		releaseHostedAgents();
+		if (!readOnlyProjection) releaseHostedAgents();
 		return;
 	}
 	released.clear();
@@ -305,12 +311,14 @@ export function syncHostedAgents(): void {
 		// A lost link ends the turns the host last reported running, as a cut SSH link does; once
 		// the host is back, how each one ended is read from the host.
 		const linkLost = hostLinkLostError(session, hosted.link);
-		if (linkLost) noteHostedTurnsCut(session, hosted.link, linkLost);
-		else if (hosted.connected) settleCutHostedTurns(session.id, hosted.link);
-		// A tab opened here while the host was down is made there once the link is back (R15).
-		if (hosted.connected) createPendingHostTabs(session);
-		// The host is back: a kept message's retry fires now (R18).
-		noteHostConnected(session.id, hosted.connected);
+		if (!readOnlyProjection) {
+			if (linkLost) noteHostedTurnsCut(session, hosted.link, linkLost);
+			else if (hosted.connected) settleCutHostedTurns(session.id, hosted.link);
+			// A tab opened here while the host was down is made there once the link is back (R15).
+			if (hosted.connected) createPendingHostTabs(session);
+			// The host is back: a kept message's retry fires now (R18).
+			noteHostConnected(session.id, hosted.connected);
+		}
 		const endedHere = hostedTurnsEndedHere(session.id, hosted.connected);
 		const keptCuts = linkLost ? hostedCutsKept(session.id) : undefined;
 		// The unread rule reads whether this agent is the one on screen, as a local tab's does.
@@ -327,31 +335,33 @@ export function syncHostedAgents(): void {
 				current === session ? next : projectHostedSession(current, input)
 			);
 		}
-		// A background tab's saved transcript, read when a turn's own entries are not here yet.
-		const slotOf = (tabId: string) =>
-			usePeerMirrorStore.getState().transcripts[hosted.peerId]?.[
-				liveTurnKey(hosted.agentId, tabId)
-			];
-		const transcript: HostedTranscriptAccess = {
-			// The rule the shown tab's read follows: never while one is out, never again after one
-			// failed (the next stale mark or reconnect asks again), so a failing host is not polled.
-			read: (tabId) => {
-				const slot = slotOf(tabId);
-				if (!hosted.connected || slot?.loading || slot?.error) return;
-				if (!slot || slot.stale || !slot.loaded) {
-					void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
-				}
-			},
-			isCurrent: (tabId) => {
-				const slot = slotOf(tabId);
-				return !!slot?.loaded && !slot.stale && !slot.loading && !slot.error;
-			},
-		};
-		// A consult of a turn the host queued fires as that turn starts.
-		fireHostStartedMentions(next, hosted.queueExits, Date.now(), hosted.queueReads, transcript);
-		// A hand-off armed on a turn the host runs releases when the host's turn ends, with the
-		// answer the host saved.
-		followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+		if (!readOnlyProjection) {
+			// A background tab's saved transcript, read when a turn's own entries are not here yet.
+			const slotOf = (tabId: string) =>
+				usePeerMirrorStore.getState().transcripts[hosted.peerId]?.[
+					liveTurnKey(hosted.agentId, tabId)
+				];
+			const transcript: HostedTranscriptAccess = {
+				// The rule the shown tab's read follows: never while one is out, never again after one
+				// failed (the next stale mark or reconnect asks again), so a failing host is not polled.
+				read: (tabId) => {
+					const slot = slotOf(tabId);
+					if (!hosted.connected || slot?.loading || slot?.error) return;
+					if (!slot || slot.stale || !slot.loaded) {
+						void readMirrorTranscript(hosted.peerId, hosted.agentId, tabId, hosted.link.address);
+					}
+				},
+				isCurrent: (tabId) => {
+					const slot = slotOf(tabId);
+					return !!slot?.loaded && !slot.stale && !slot.loading && !slot.error;
+				},
+			};
+			// A consult of a turn the host queued fires as that turn starts.
+			fireHostStartedMentions(next, hosted.queueExits, Date.now(), hosted.queueReads, transcript);
+			// A hand-off armed on a turn the host runs releases when the host's turn ends, with the
+			// answer the host saved.
+			followHostedHandoffs(next, transcript, hosted.queueExits, Date.now(), hosted.queueReads);
+		}
 		if (session.id !== activeSessionId || !hosted.connected) continue;
 		const tabId = next.activeTabId;
 		if (!hosted.input.agent.aiTabs?.some((tab) => tab.id === tabId)) continue;
@@ -376,9 +386,14 @@ export function syncHostedAgents(): void {
 /**
  * Start following. Returns the stop. `announcesRunEnds`: this window owns app-wide effects
  * (`useIsLifecycleOwner()`), so it raises a hosted run's end toast, once for the app.
+ * `readOnlyProjection`: secondary windows and web-desktop tabs project live state without running
+ * hub-owned autonomous writes, retries, or hand-offs.
  */
-export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {}): () => void {
+export function startHostedAgentSync(
+	options: { announcesRunEnds?: boolean; readOnlyProjection?: boolean } = {}
+): () => void {
 	announcesRunEnds = options.announcesRunEnds === true;
+	readOnlyProjection = options.readOnlyProjection === true;
 	let scheduled = false;
 	let stopped = false;
 	// A consult or hand-off waiting on a host start runs out of time with no change from the host
@@ -387,14 +402,21 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 	const armRecheck = () => {
 		if (recheck !== undefined) clearTimeout(recheck);
 		recheck = undefined;
-		const deadlines = [
-			nextHostStartDeadline(),
-			nextHostedHandoffDeadline(useSessionStore.getState().sessions),
-			// Pending tab creations and owed closes retry without waiting for another mirror update.
-			nextPendingHostTabRetryAt(useSessionStore.getState().sessions),
-			// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
-			nextHostHandOverDeadline(),
-		].filter((at): at is number => at !== undefined);
+		const deadlines = (
+			readOnlyProjection
+				? [
+						// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
+						nextHostHandOverDeadline(),
+					]
+				: [
+						nextHostStartDeadline(),
+						nextHostedHandoffDeadline(useSessionStore.getState().sessions),
+						// Pending tab creations and owed closes retry without waiting for another mirror update.
+						nextPendingHostTabRetryAt(useSessionStore.getState().sessions),
+						// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
+						nextHostHandOverDeadline(),
+					]
+		).filter((at): at is number => at !== undefined);
 		if (deadlines.length === 0) return;
 		const delay = Math.max(0, Math.min(...deadlines) - Date.now()) + 1;
 		recheck = setTimeout(() => {
@@ -431,6 +453,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 	return () => {
 		stopped = true;
 		announcesRunEnds = false;
+		readOnlyProjection = false;
 		if (recheck !== undefined) clearTimeout(recheck);
 		recheck = undefined;
 		offMirror();

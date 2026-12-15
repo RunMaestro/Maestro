@@ -84,7 +84,7 @@ import type {
 } from '../../stores/queue-item-receipt';
 import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
 import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
-import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { isHostingSwitchKey, readHostingSwitches } from '../../federation/hosting-gate';
 import { migrateFederationHostingDefaultOff } from '../../stores/migrations/federation-hosting-default-off';
 
@@ -385,7 +385,7 @@ export function broadcastSessionLifecycle(
 			}
 		: undefined;
 	const sparseArgs = sparsePayload ? [sparsePayload] : undefined;
-	const hostedHere = (session: StoredSession) => !isStationPointer(session.liftedTo);
+	const hostedHere = (session: StoredSession) => !readLiftedTo(session.liftedTo);
 	const added = fullPayload.added.filter(hostedHere);
 	const updated = fullPayload.updated?.filter(hostedHere);
 	if (added.length === projectedAdded.length && updated?.length === projectedUpdated?.length) {
@@ -1348,9 +1348,12 @@ export function registerPersistenceHandlers(
 		logger.debug(`Loaded ${sessions.length} sessions from store`, 'Sessions');
 		return sessions;
 	};
-	ipcMain.handle('sessions:getAll', async () => {
+	ipcMain.handle('sessions:getAll', async (event) => {
 		const sessions = await loadStoredSessions();
-		return sessions.map(projectDesktopSession);
+		const isFederationPeer =
+			isBridgeInvokeEvent(event) && (event as { federationPeer?: unknown }).federationPeer === true;
+		const visible = isFederationPeer ? sessions.filter((s) => !readLiftedTo(s.liftedTo)) : sessions;
+		return visible.map(projectDesktopSession);
 	});
 	const TRANSCRIPT_REQUEST_TIMEOUT_MS = 5000;
 	const transcriptRequests = new Map<
@@ -1609,9 +1612,14 @@ export function registerPersistenceHandlers(
 		'sessions:getBootstrap',
 		async (event, options?: { includeLiveTranscripts?: boolean }) => {
 			const stored = await loadStoredSessions();
-			const visible = isCliBridgeInvokeEvent(event)
-				? stored.filter((s) => !isStationPointer(s.liftedTo))
-				: stored;
+			const isFederationPeer =
+				isBridgeInvokeEvent(event) &&
+				(event as { federationPeer?: unknown }).federationPeer === true;
+			const visible = isFederationPeer
+				? stored.filter((s) => !readLiftedTo(s.liftedTo))
+				: isCliBridgeInvokeEvent(event)
+					? stored.filter((s) => !isStationPointer(s.liftedTo))
+					: stored;
 			if (options && typeof options === 'object' && options.includeLiveTranscripts === false) {
 				return visible.map((session) => ({ id: session.id }));
 			}

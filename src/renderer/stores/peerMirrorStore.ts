@@ -74,11 +74,15 @@ export interface PeerMirrorData {
 	 * up, so it says every write. An older host never does: `noteHostHistoryEntry()` stands in for it.
 	 */
 	historyAnnounced: Record<string, true>;
+	/** Service instance generation of the last hydrated snapshot or applied push. */
+	generation?: number;
+	/** Highest monotonic revision applied within the current generation. */
+	lastRevision: number;
 }
 
 export interface PeerMirrorActions {
 	/** Replace everything with a snapshot from main. */
-	hydrate(peers: MirroredPeer[]): void;
+	hydrate(peers: MirroredPeer[], meta?: { revision?: number; generation?: number }): void;
 	/** Drop everything: the feature turned off, or this window stopped following the mirror. */
 	reset(): void;
 	/** Fold one `federation:event` push. The only writer of `peers` besides `hydrate`. */
@@ -110,6 +114,8 @@ const EMPTY: PeerMirrorData = {
 	transcripts: {},
 	historyVersions: {},
 	historyAnnounced: {},
+	generation: undefined,
+	lastRevision: 0,
 };
 
 /** Bump the History version of one agent, or of every agent the peer has. */
@@ -361,7 +367,7 @@ export function reducePeerMirrorPush(state: PeerMirrorData, push: MirrorPush): P
 export const usePeerMirrorStore = create<PeerMirrorState>()((set, get) => ({
 	...EMPTY,
 
-	hydrate: (peers) =>
+	hydrate: (peers, meta) =>
 		set((state) => {
 			const record: Record<string, MirroredPeer> = {};
 			for (const peer of peers) record[peer.peerId] = peer;
@@ -375,6 +381,8 @@ export const usePeerMirrorStore = create<PeerMirrorState>()((set, get) => ({
 				historyVersions: bumpAll(state.historyVersions, peers),
 				// Whether a host says it writes History is learned again from its pushes.
 				historyAnnounced: {},
+				generation: meta?.generation,
+				lastRevision: meta?.revision ?? 0,
 			};
 		}),
 
@@ -382,10 +390,41 @@ export const usePeerMirrorStore = create<PeerMirrorState>()((set, get) => ({
 
 	applyPush: (push) =>
 		set((state) => {
+			if (
+				push.generation !== undefined &&
+				state.generation !== undefined &&
+				push.generation < state.generation
+			) {
+				return state;
+			}
+			if (
+				push.generation === state.generation &&
+				push.revision !== undefined &&
+				push.revision <= state.lastRevision
+			) {
+				return state;
+			}
 			// A new peer starts with peer.state after Federation is turned back on.
-			const next =
+			const base =
 				!state.enabled && push.event.type === 'peer.state' ? { ...state, enabled: true } : state;
-			return reducePeerMirrorPush(next, push);
+			const reduced = reducePeerMirrorPush(base, push);
+			const generationAdvanced =
+				push.generation !== undefined &&
+				(state.generation === undefined || push.generation > state.generation);
+			const nextGeneration = generationAdvanced ? push.generation : state.generation;
+			const nextLastRevision = generationAdvanced
+				? (push.revision ?? 0)
+				: push.revision !== undefined
+					? Math.max(state.lastRevision, push.revision)
+					: state.lastRevision;
+			if (nextGeneration === reduced.generation && nextLastRevision === reduced.lastRevision) {
+				return reduced;
+			}
+			return {
+				...reduced,
+				generation: nextGeneration,
+				lastRevision: nextLastRevision,
+			};
 		}),
 
 	beginTranscriptRead: (peerId, agentId, tabId) => {

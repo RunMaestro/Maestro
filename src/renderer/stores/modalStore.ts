@@ -99,6 +99,8 @@ export interface NewInstanceModalData {
 	presetWorkingDir?: string | null;
 	/** The SSH remote `presetWorkingDir` is on, so a folder of an SSH or hosted agent seeds an agent on that remote. Ignored when duplicating. */
 	presetSshRemoteId?: string | null;
+	/** When set, pre-targets the modal to create the new agent on this connected Federation Station. */
+	targetStationRemoteId?: string | null;
 }
 
 /** Edit agent modal data */

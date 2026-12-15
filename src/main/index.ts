@@ -3365,9 +3365,22 @@ app
 		const ensureFederationStarted = (): void => {
 			if (stopFederation) return;
 			wireMirrorPushOnce();
+			const { getFederationDeviceCredentials } =
+				require('./federation/pairing-session') as typeof import('./federation/pairing-session');
+			const { getOrCreateHostInstanceId } =
+				require('./web-server/host-identity') as typeof import('./web-server/host-identity');
+			const sharedDeviceCredentials = getFederationDeviceCredentials(app.getPath('userData'));
 			stopFederation = loadFederation().startFederationWhileHosting({
 				readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
 				watchRemotes: (onChange) => store.onDidChange('sshRemotes', () => onChange()),
+				readPairedStations: () => loadFederation().getPairedStationsStore().list(),
+				watchPairedStations: (onChange) =>
+					loadFederation().getPairedStationsStore().watch(onChange),
+				acquirePairedTransport: (station) =>
+					loadFederation().acquirePairedTransportLease(station, {
+						credentials: sharedDeviceCredentials,
+						selfInstanceId: () => getOrCreateHostInstanceId(bootstrapStore),
+					}),
 				safeSend,
 				// A host nothing here is hosted on redials slowly while it stays down.
 				hostsAgents: hostsAgentsOn,

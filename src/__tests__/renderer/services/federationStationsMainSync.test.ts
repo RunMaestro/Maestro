@@ -1,0 +1,295 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	followFederationStationLinks,
+	linkFederationStation,
+	refreshFederationStationLinks,
+	setFederationStationCollapsed,
+	unlinkFederationStation,
+	useFederationStationStore,
+	type LinkedStationRecord,
+} from '../../../renderer/services/federationStations';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+	type MirroredPeer,
+} from '../../../shared/maestro-lib/client/peer-mirror';
+import { resetStores } from '../../helpers';
+
+function connectedPeer(remoteId: string, name: string, peerId = remoteId): MirroredPeer {
+	const peer = createMirroredPeer({
+		peerId,
+		remoteId,
+		name,
+		transport: remoteId.startsWith('paired:') ? 'paired' : 'ssh',
+		transportKind: remoteId.startsWith('paired:') ? 'tailscale' : 'ssh',
+	});
+	return { ...replacePeerAgents(peer, [], [], 1).peer, connection: 'connected' };
+}
+
+async function flushMicrotasks(): Promise<void> {
+	for (let i = 0; i < 6; i++) {
+		await Promise.resolve();
+	}
+}
+
+describe('federationStations main-process sync', () => {
+	let previousApi: typeof window.maestro.federation;
+	let mainRecords: LinkedStationRecord[];
+	let changeListeners: Set<(links: LinkedStationRecord[]) => void>;
+	let stationsMock: ReturnType<typeof vi.fn>;
+	let linkStationMock: ReturnType<typeof vi.fn>;
+	let unlinkStationMock: ReturnType<typeof vi.fn>;
+	let migrateStationsMock: ReturnType<typeof vi.fn>;
+	let onStationsChangedMock: ReturnType<typeof vi.fn>;
+
+	beforeEach(() => {
+		resetStores(usePeerMirrorStore, useSettingsStore, useFederationStationStore);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		window.localStorage.clear();
+
+		previousApi = window.maestro.federation;
+		mainRecords = [];
+		changeListeners = new Set();
+
+		const broadcast = () => {
+			const snapshot = mainRecords.map((item) => ({ ...item }));
+			for (const listener of changeListeners) listener(snapshot);
+		};
+
+		stationsMock = vi.fn(async () => mainRecords.map((item) => ({ ...item })));
+		linkStationMock = vi.fn(async (input: { remoteId: string; name: string; peerId?: string }) => {
+			const next: LinkedStationRecord = {
+				remoteId: input.remoteId,
+				name: input.name,
+				...(input.peerId !== undefined ? { peerId: input.peerId } : {}),
+				linked: true,
+			};
+			const idx = mainRecords.findIndex((item) => item.remoteId === input.remoteId);
+			mainRecords =
+				idx >= 0
+					? [...mainRecords.slice(0, idx), next, ...mainRecords.slice(idx + 1)]
+					: [...mainRecords, next];
+			broadcast();
+			return mainRecords.map((item) => ({ ...item }));
+		});
+		unlinkStationMock = vi.fn(async (remoteId: string) => {
+			const idx = mainRecords.findIndex((item) => item.remoteId === remoteId);
+			const existing = idx >= 0 ? mainRecords[idx] : undefined;
+			const next: LinkedStationRecord = {
+				remoteId,
+				name: existing?.name ?? remoteId,
+				...(existing?.peerId !== undefined ? { peerId: existing.peerId } : {}),
+				linked: false,
+			};
+			mainRecords =
+				idx >= 0
+					? [...mainRecords.slice(0, idx), next, ...mainRecords.slice(idx + 1)]
+					: [...mainRecords, next];
+			broadcast();
+			return mainRecords.map((item) => ({ ...item }));
+		});
+		migrateStationsMock = vi.fn(async (records: LinkedStationRecord[]) => {
+			const existingIds = new Set(mainRecords.map((item) => item.remoteId));
+			for (const record of records) {
+				if (!existingIds.has(record.remoteId)) {
+					existingIds.add(record.remoteId);
+					mainRecords.push({ ...record });
+				}
+			}
+			return mainRecords.map((item) => ({ ...item }));
+		});
+		onStationsChangedMock = vi.fn((handler: (links: LinkedStationRecord[]) => void) => {
+			changeListeners.add(handler);
+			return () => {
+				changeListeners.delete(handler);
+			};
+		});
+
+		window.maestro.federation = {
+			...previousApi,
+			stations: stationsMock,
+			linkStation: linkStationMock,
+			unlinkStation: unlinkStationMock,
+			migrateStations: migrateStationsMock,
+			onStationsChanged: onStationsChangedMock,
+		} as typeof window.maestro.federation;
+	});
+
+	afterEach(() => {
+		window.maestro.federation = previousApi;
+		window.localStorage.clear();
+		vi.restoreAllMocks();
+	});
+
+	it('loads main-process station links and merges per-client collapsed preferences', async () => {
+		mainRecords = [
+			{ remoteId: 'ssh-alpha', name: 'Alpha', peerId: 'alpha', linked: true },
+			{ remoteId: 'paired:mac-mini', name: 'Mac Mini', peerId: 'mac-mini', linked: true },
+		];
+		window.localStorage.setItem('maestro.federation.station.collapsed:paired:mac-mini', 'true');
+
+		const stop = followFederationStationLinks();
+		await flushMicrotasks();
+
+		expect(migrateStationsMock).not.toHaveBeenCalled();
+		expect(stationsMock).toHaveBeenCalledTimes(1);
+		expect(useFederationStationStore.getState().links).toEqual([
+			{ remoteId: 'ssh-alpha', name: 'Alpha', peerId: 'alpha', linked: true, collapsed: false },
+			{
+				remoteId: 'paired:mac-mini',
+				name: 'Mac Mini',
+				peerId: 'mac-mini',
+				linked: true,
+				collapsed: true,
+			},
+		]);
+
+		stop();
+	});
+
+	it('performs idempotent one-time migration of legacy localStorage entries and preserves collapsed state', async () => {
+		window.localStorage.setItem(
+			'maestro.federation.station:ssh-legacy',
+			JSON.stringify({ name: 'Legacy Box', peerId: 'legacy', linked: true, collapsed: true })
+		);
+
+		const stopFirst = followFederationStationLinks();
+		await flushMicrotasks();
+
+		expect(migrateStationsMock).toHaveBeenCalledTimes(1);
+		expect(migrateStationsMock).toHaveBeenCalledWith([
+			{ remoteId: 'ssh-legacy', name: 'Legacy Box', peerId: 'legacy', linked: true },
+		]);
+		expect(useFederationStationStore.getState().links).toEqual([
+			{
+				remoteId: 'ssh-legacy',
+				name: 'Legacy Box',
+				peerId: 'legacy',
+				linked: true,
+				collapsed: true,
+			},
+		]);
+		// Legacy link key is removed once migrated; collapsed preference stays in localStorage.
+		expect(window.localStorage.getItem('maestro.federation.station:ssh-legacy')).toBeNull();
+		expect(window.localStorage.getItem('maestro.federation.station.collapsed:ssh-legacy')).toBe(
+			'true'
+		);
+		stopFirst();
+
+		// A second follow (new window / restart) does not re-migrate and still restores collapsed state.
+		useFederationStationStore.setState({ links: [] });
+		const stopSecond = followFederationStationLinks();
+		await flushMicrotasks();
+
+		expect(migrateStationsMock).toHaveBeenCalledTimes(1);
+		expect(useFederationStationStore.getState().links).toEqual([
+			{
+				remoteId: 'ssh-legacy',
+				name: 'Legacy Box',
+				peerId: 'legacy',
+				linked: true,
+				collapsed: true,
+			},
+		]);
+		stopSecond();
+	});
+
+	it('syncs onStationsChanged pushes across windows while preserving local collapsed flags', async () => {
+		mainRecords = [{ remoteId: 'paired:studio', name: 'Studio', peerId: 'studio', linked: true }];
+		const stop = followFederationStationLinks();
+		await flushMicrotasks();
+
+		expect(setFederationStationCollapsed('paired:studio', true)).toBe(true);
+		expect(useFederationStationStore.getState().links[0].collapsed).toBe(true);
+
+		// Simulate another window or web-desktop linking a second station via main process.
+		for (const listener of changeListeners) {
+			listener([
+				{ remoteId: 'paired:studio', name: 'Studio', peerId: 'studio', linked: true },
+				{ remoteId: 'ssh-build', name: 'Build Box', peerId: 'build', linked: true },
+			]);
+		}
+
+		expect(useFederationStationStore.getState().links).toEqual([
+			{
+				remoteId: 'paired:studio',
+				name: 'Studio',
+				peerId: 'studio',
+				linked: true,
+				collapsed: true,
+			},
+			{
+				remoteId: 'ssh-build',
+				name: 'Build Box',
+				peerId: 'build',
+				linked: true,
+				collapsed: false,
+			},
+		]);
+
+		stop();
+	});
+
+	it('optimistically links and unlinks paired stations and persists to main IPC', async () => {
+		const paired = connectedPeer('paired:office-mac', 'Office Mac', 'office-mac');
+		usePeerMirrorStore.getState().hydrate([paired]);
+
+		const stop = followFederationStationLinks();
+		await flushMicrotasks();
+
+		expect(linkFederationStation('paired:office-mac')).toBe(true);
+		// Immediate optimistic update before IPC resolves
+		expect(useFederationStationStore.getState().links).toEqual([
+			{
+				remoteId: 'paired:office-mac',
+				name: 'Office Mac',
+				peerId: 'office-mac',
+				linked: true,
+				collapsed: false,
+			},
+		]);
+
+		await flushMicrotasks();
+		expect(linkStationMock).toHaveBeenCalledWith({
+			remoteId: 'paired:office-mac',
+			name: 'Office Mac',
+			peerId: 'office-mac',
+		});
+
+		expect(unlinkFederationStation('paired:office-mac')).toBe(true);
+		expect(useFederationStationStore.getState().links[0].linked).toBe(false);
+
+		await flushMicrotasks();
+		expect(unlinkStationMock).toHaveBeenCalledWith('paired:office-mac');
+		expect(mainRecords).toEqual([
+			{
+				remoteId: 'paired:office-mac',
+				name: 'Office Mac',
+				peerId: 'office-mac',
+				linked: false,
+			},
+		]);
+
+		stop();
+	});
+
+	it('reloads station links via refreshFederationStationLinks for reconnect recovery', async () => {
+		mainRecords = [{ remoteId: 'paired:home', name: 'Home', peerId: 'home', linked: true }];
+		window.localStorage.setItem('maestro.federation.station.collapsed:paired:home', 'true');
+
+		await refreshFederationStationLinks();
+
+		expect(stationsMock).toHaveBeenCalledTimes(1);
+		expect(useFederationStationStore.getState().links).toEqual([
+			{
+				remoteId: 'paired:home',
+				name: 'Home',
+				peerId: 'home',
+				linked: true,
+				collapsed: true,
+			},
+		]);
+	});
+});

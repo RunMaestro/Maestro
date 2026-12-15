@@ -159,7 +159,7 @@ export function HamburgerMenuContent({
 					<ShortcutHint theme={theme} keys={shortcuts.openWizard?.keys ?? []} />
 				</button>
 			)}
-			{hostedAgentsOn && !isWebDesktop() && (
+			{hostedAgentsOn && (
 				<button
 					type="button"
 					onClick={() => {

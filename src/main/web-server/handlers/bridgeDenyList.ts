@@ -55,6 +55,11 @@ const METHODS: Record<string, string> = {
 	'director-notes':
 		'generateSynopsis getGraphData getOffsetForTimestamp getRichOverviewStats getUnifiedHistory',
 	documentGraph: 'unwatchFolder watchFolder',
+	// Remote-safe Federation read, station link/unlink, and hosted-agent controls.
+	// Pairing/host-lifecycle/lift mutations (pair*, listPairedStations, removePairedStation,
+	// setupHost, stopHost, autoRun, comeHome, lift, unlift, windowRequest) stay desktop-only.
+	federation:
+		'act autoStatus createAgent historyDelete historyGraph historyOffset historyPage hostStatus lastComeHomeReport linkStation listModels listProviders peers reconnect snapshot stations status transcript unlinkStation',
 	feedback:
 		'check-gh-auth compose-prompt drafts:delete drafts:list drafts:save get-conversation-prompt gh-login-command issues:delete issues:list issues:refresh-states list-accounts remember-account search-issues submit submit-conversation subscribe-issue',
 	fonts: 'detect',
@@ -99,7 +104,7 @@ const METHODS: Record<string, string> = {
 	sqlite:
 		'cancelQuery checkIntegrity close countRows deleteRow disableEditing enableEditing insertRow listObjects open readColumns readObjectStats readRows readSchema readSummary runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
-		'deleteConfig getConfigs getDefaultId getSshConfigHosts saveConfig setDefaultId test',
+		'checkReachability deleteConfig getConfigs getDefaultId getReachability getSshConfigHosts saveConfig setDefaultId test',
 	stats:
 		'clear-initialization-result clear-old-data end-autorun export get-aggregation get-autorun-sessions get-autorun-tasks get-database-size get-delegation-by-day get-delegation-totals get-earliest-timestamp get-initialization-result get-resilience get-session-lifecycle get-shortcut-usage-by-day get-shortcut-usage-total get-stats get-token-usage get-wizard-runs record-image-annotation record-query record-resilience record-session-closed record-session-created record-shortcut-usage record-task record-wizard-run start-autorun',
 	symphony:
@@ -131,6 +136,7 @@ const EVENTS: Record<string, string> = {
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
 	documentGraph: 'filesChanged',
+	federation: 'auto comeHomeReport event reset stationsChanged',
 	git: 'commandOutput',
 	groupChat:
 		'autoRunBatchComplete autoRunTriggered historyEntry message moderatorSessionIdChanged moderatorUsage participantLiveOutput participantState participantsChanged queueState stateChange',
@@ -149,6 +155,7 @@ const EVENTS: Record<string, string> = {
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
 	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
+	'ssh-remote': 'reachability',
 	stats: 'updated',
 	symphony: 'contributionStarted prCreated updated',
 	worktree: 'discovered removed',
@@ -198,7 +205,7 @@ export function isRemoteSettingReadable(key: unknown): key is string {
 export function isRemoteSettingWritable(key: unknown): key is string {
 	return (
 		isRemoteSettingReadable(key) &&
-		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings)/.test(
+		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset|crewSettings|federationHostedAgents|federationAutoMove)/.test(
 			key
 		)
 	);
@@ -266,6 +273,7 @@ export function sanitizeRemoteResult(channel: string, result: unknown): unknown 
 		channel.startsWith('agents:') ||
 		channel.startsWith('sessions:') ||
 		channel === 'context:getStoredSession' ||
+		channel === 'federation:snapshot' ||
 		channel === 'ssh-remote:getConfigs' ||
 		channel === 'settings:get'
 	) {

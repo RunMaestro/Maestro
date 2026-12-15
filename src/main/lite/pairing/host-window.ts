@@ -113,12 +113,16 @@ export class HostPairingWindow {
 					if (parent.isMinimized()) parent.restore();
 					parent.show();
 					parent.focus();
+					const isFederation = request.purpose === 'federation';
 					const answer = await dialog.showMessageBox(parent, {
 						type: 'question',
-						title: 'Pairing request',
-						message: request.clientName + ' wants to connect to this computer',
-						detail:
-							"If you started this on that device, choose Show code and type the code there. You'll approve access in a separate step.\n\nThe name comes from the device itself. If you didn't start this, choose Decline.",
+						title: isFederation ? 'Federation station pairing request' : 'Pairing request',
+						message: isFederation
+							? request.clientName + ' wants to link this computer as a Federation station'
+							: request.clientName + ' wants to connect to this computer',
+						detail: isFederation
+							? "If you started this on that computer to link this machine as a Federation station, choose Show code and type the code there. You'll approve Federation station access in a separate step.\n\nThe name comes from the other computer. If you didn't start this, choose Decline."
+							: "If you started this on that device, choose Show code and type the code there. You'll approve access in a separate step.\n\nThe name comes from the device itself. If you didn't start this, choose Decline.",
 						buttons: ['Decline', 'Show code'],
 						defaultId: 0,
 						cancelId: 0,

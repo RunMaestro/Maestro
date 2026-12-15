@@ -89,11 +89,10 @@ export function useComeHome({ enabled, sessionsLoaded, onReport }: UseComeHomeOp
 	// messages are held here (`isAwaitingComeHome()`). Main reads the setting again itself.
 	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 
-	// Every window, owner or not, keeps the last report, so its queued cards say why a moved agent's
-	// messages wait: main pushes each report, and a window opened later reads the last one.
+	// Every window, owner or not (including web-desktop), keeps the last report read-only so its
+	// queued cards say why a moved agent's messages wait: main pushes each report, and a window
+	// opened later reads the last one.
 	useEffect(() => {
-		// Federation come-home IPC channels are desktop-only (denied over the web bridge).
-		if (isWebDesktop()) return;
 		const federation = window.maestro?.federation;
 		if (!federation?.onComeHomeReport) return;
 		const unsubscribe = federation.onComeHomeReport(storeNewestReport);
@@ -107,6 +106,8 @@ export function useComeHome({ enabled, sessionsLoaded, onReport }: UseComeHomeOp
 	}, []);
 
 	useEffect(() => {
+		// Triggering comeHome is desktop-only; web-desktop displays reports read-only.
+		if (isWebDesktop()) return;
 		const comeHome = window.maestro?.federation?.comeHome;
 		if (!enabled || !sessionsLoaded || hostingOn || !comeHome) return;
 		// This run of the effect owns what it starts: once it is torn down (the window unmounts, loses

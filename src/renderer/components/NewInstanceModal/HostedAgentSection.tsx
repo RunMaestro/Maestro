@@ -29,6 +29,7 @@ import {
 } from '../../services/agentLift';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { Spinner } from '../ui/Spinner';
+import { isWebDesktop } from '../../utils/runtimeContext';
 
 export interface HostedAgentSectionProps {
 	theme: Theme;
@@ -46,7 +47,7 @@ type CheckState =
 /** What keeps the switch off, and the one action that fixes it, if any. */
 interface Blocker {
 	text: string;
-	action?: { label: string; run: () => void };
+	action?: { label: string; run: () => void; desktopOnly?: boolean };
 }
 
 export function HostedAgentSection({
@@ -57,6 +58,8 @@ export function HostedAgentSection({
 }: HostedAgentSectionProps) {
 	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	const setHostingOn = useSettingsStore((s) => s.setFederationHostedAgents);
+	const webDesktop = isWebDesktop();
+	const desktopOnlyMoveTooltip = 'Move agents between hosts from the Maestro desktop app';
 	const moveBack = useMoveBackTarget(session);
 	const savedSsh = session.sessionSshRemoteConfig;
 	const remoteId = savedSsh?.enabled ? (savedSsh.remoteId ?? null) : null;
@@ -106,7 +109,11 @@ export function HostedAgentSection({
 		} else if (!hostingOn) {
 			blocker = {
 				text: 'Hosted agents are off for this Maestro.',
-				action: { label: 'Turn On Hosted Agents', run: () => setHostingOn(true) },
+				action: {
+					label: 'Turn On Hosted Agents',
+					run: () => setHostingOn(true),
+					desktopOnly: true,
+				},
 			};
 		} else if (!remote || remote.enabled === false) {
 			blocker = { text: `${remoteName} is disabled. Enable it in Settings > SSH Hosts.` };
@@ -121,7 +128,11 @@ export function HostedAgentSection({
 				check.answer.code === 'unsupported'
 					? {
 							text: `The Maestro on ${remoteName} is too old for hosted agents.`,
-							action: { label: 'Upgrade Host', run: () => void setUpHost(true) },
+							action: {
+								label: 'Upgrade Host',
+								run: () => void setUpHost(true),
+								desktopOnly: true,
+							},
 						}
 					: {
 							text: check.answer.error,
@@ -135,6 +146,7 @@ export function HostedAgentSection({
 					action: {
 						label: report.hostedAgents === 'not-installed' ? 'Install Host' : 'Upgrade Host',
 						run: () => void setUpHost(report.running === true),
+						desktopOnly: true,
 					},
 				};
 			}
@@ -145,9 +157,12 @@ export function HostedAgentSection({
 	const busy = settingUp || (!hosted && check.kind === 'checking');
 
 	const onToggle = (next: boolean) => {
+		if (webDesktop) return;
 		if (next && !hosted) requestMoveToHost(session.id);
 		if (!next && moveBack) requestMoveBackFromHost(session.id, session.name, moveBack.peerName);
 	};
+
+	const showStatusRow = Boolean(blocker || report || (webDesktop && hosted));
 
 	return (
 		<div
@@ -176,12 +191,13 @@ export function HostedAgentSection({
 					theme={theme}
 					checked={hosted}
 					onChange={onToggle}
-					disabled={!hosted && blocker !== null}
+					disabled={webDesktop || (!hosted && blocker !== null)}
+					title={webDesktop ? desktopOnlyMoveTooltip : undefined}
 					busy={busy}
 					ariaLabel={`Run on ${remoteName}'s Maestro host`}
 				/>
 			</div>
-			{(blocker || report) && (
+			{showStatusRow && (
 				<div
 					className="flex items-center gap-2 pl-7 text-xs select-text"
 					style={{ color: blocker ? theme.colors.warning : theme.colors.success }}
@@ -193,13 +209,17 @@ export function HostedAgentSection({
 							? blocker.text
 							: report
 								? `Ready: Maestro ${report.hostVersion ?? report.cliVersion} on ${remoteName}${report.running ? '' : '. The move starts its host'}.`
-								: null}
+								: webDesktop && hosted
+									? `Hosted on ${remoteName}. ${desktopOnlyMoveTooltip}.`
+									: null}
 					</span>
 					{blocker?.action && !busy && (
 						<button
 							type="button"
 							onClick={blocker.action.run}
-							className="px-2 py-0.5 rounded border shrink-0"
+							disabled={webDesktop && blocker.action.desktopOnly}
+							title={webDesktop && blocker.action.desktopOnly ? desktopOnlyMoveTooltip : undefined}
+							className="px-2 py-0.5 rounded border shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
 							style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
 						>
 							{blocker.action.label}

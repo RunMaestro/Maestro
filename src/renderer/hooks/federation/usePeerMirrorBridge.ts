@@ -15,6 +15,10 @@
 
 import { useEffect } from 'react';
 import type { MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
+import {
+	WEB_BRIDGE_RECONCILE_EVENT,
+	type WebBridgeReconcileDetail,
+} from '../../../shared/webClientConfig';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { useFederationAutoStore } from '../../stores/federationAutoStore';
 import { logger } from '../../utils/logger';
@@ -26,6 +30,7 @@ import {
 import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import {
 	followFederationStationLinks,
+	refreshFederationStationLinks,
 	startFederationStationSync,
 } from '../../services/federationStations';
 import { clearHostReportRequests } from '../../services/peerMirror';
@@ -70,8 +75,12 @@ export function usePeerMirrorBridge(): void {
 
 		const offStationLinks = followFederationStationLinks();
 		const stopStationSync = isLifecycleOwner ? startFederationStationSync() : undefined;
-		const stopHostedSync = startHostedAgentSync({ announcesRunEnds: isLifecycleOwner });
+		const stopHostedSync = startHostedAgentSync({
+			announcesRunEnds: isLifecycleOwner,
+			readOnlyProjection: !isLifecycleOwner,
+		});
 
+		let loadSeq = 0;
 		const replay = () => {
 			const queued = pending ?? [];
 			pending = null;
@@ -82,23 +91,73 @@ export function usePeerMirrorBridge(): void {
 			}
 		};
 
-		api
-			.snapshot()
-			.then((snapshot) => {
-				if (disposed) return;
-				usePeerMirrorStore.getState().hydrate(snapshot.peers);
+		const reloadSnapshot = async (options?: {
+			initial?: boolean;
+			signal?: AbortSignal;
+			authoritative?: boolean;
+		}): Promise<void> => {
+			const seq = ++loadSeq;
+			// Buffer incoming pushes while the snapshot is in flight. Initial boot already created
+			// `pending` before `onEvent`/`onReset`, so preserve it; reconciles start a fresh buffer.
+			if (!options?.initial) pending = [];
+			try {
+				if (options?.signal?.aborted) {
+					if (!disposed && seq === loadSeq) replay();
+					return;
+				}
+				const [snapshot] = await Promise.all([
+					api.snapshot(),
+					// Initial boot already syncs station links via `followFederationStationLinks()`;
+					// reconnect reconciles refresh them alongside the mirror snapshot.
+					options?.initial ? Promise.resolve() : refreshFederationStationLinks(),
+				]);
+				if (disposed || seq !== loadSeq) return;
+				if (options?.signal?.aborted) {
+					replay();
+					return;
+				}
+				usePeerMirrorStore.getState().hydrate(snapshot.peers, {
+					revision: snapshot.revision,
+					generation: snapshot.generation,
+				});
 				replay();
-			})
-			.catch((error: unknown) => {
-				if (disposed) return;
-				// The pushes alone still build the mirror up; only the head start is lost.
-				logger.warn('[Federation] Could not load the peer mirror snapshot', undefined, error);
-				usePeerMirrorStore.getState().hydrate([]);
+			} catch (error: unknown) {
+				if (disposed || seq !== loadSeq) return;
+				if (options?.initial) {
+					// The pushes alone still build the mirror up; only the head start is lost.
+					logger.warn('[Federation] Could not load the peer mirror snapshot', undefined, error);
+					usePeerMirrorStore.getState().hydrate([]);
+					replay();
+					return;
+				}
 				replay();
+				if (options?.authoritative) throw error;
+				logger.warn('[Federation] Could not reload the peer mirror snapshot', undefined, error);
+			}
+		};
+
+		const handleReconcile = (event: Event) => {
+			if (disposed) return;
+			const detail = (event as CustomEvent<WebBridgeReconcileDetail>).detail;
+			const authoritative =
+				detail?.authoritative === true || typeof detail?.waitUntil === 'function';
+			const reconcilePromise = reloadSnapshot({
+				signal: detail?.signal,
+				authoritative,
 			});
+			if (typeof detail?.waitUntil === 'function') {
+				detail.waitUntil(reconcilePromise);
+			} else {
+				void reconcilePromise;
+			}
+		};
+		window.addEventListener(WEB_BRIDGE_RECONCILE_EVENT, handleReconcile);
+
+		void reloadSnapshot({ initial: true });
 
 		return () => {
 			disposed = true;
+			window.removeEventListener(WEB_BRIDGE_RECONCILE_EVENT, handleReconcile);
 			offEvent();
 			offReset();
 			offAuto?.();

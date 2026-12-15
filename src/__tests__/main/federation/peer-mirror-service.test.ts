@@ -347,6 +347,8 @@ describe('PeerMirrorService', () => {
 					tabId: 't1',
 					event: { kind: 'text', at: 1, text: 'Hey' },
 				},
+				revision: expect.any(Number),
+				generation: expect.any(Number),
 			},
 		]);
 		// The cadence a local tab flushes its output at (R34).
@@ -936,6 +938,8 @@ describe('PeerMirrorService', () => {
 			expect(h.pushes.at(-1)).toEqual({
 				peerId: 'a',
 				event: { type: 'agent.history', agentId: 'a-a1' },
+				revision: expect.any(Number),
+				generation: expect.any(Number),
 			});
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h4']);
 			// Only that agent's list was dropped.
@@ -982,8 +986,18 @@ describe('PeerMirrorService', () => {
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h2']);
 			fire();
 			expect(historyPushes()).toEqual([
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a2' } },
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a1' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a2' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
 			]);
 			// The list read inside the burst is dropped as the push leaves: the panel reads the end.
 			expect((await h.service.history('a', 'a-a1')).map((e) => e.id)).toEqual(['h3']);
@@ -1028,7 +1042,12 @@ describe('PeerMirrorService', () => {
 			a.emit({ type: 'history.changed', agentId: 'a-a1' });
 			timers.splice(0).forEach((cb) => cb());
 			expect(historyPushes()).toEqual([
-				{ peerId: 'a', event: { type: 'agent.history', agentId: 'a-a1' } },
+				{
+					peerId: 'a',
+					event: { type: 'agent.history', agentId: 'a-a1' },
+					revision: expect.any(Number),
+					generation: expect.any(Number),
+				},
 			]);
 		});
 
