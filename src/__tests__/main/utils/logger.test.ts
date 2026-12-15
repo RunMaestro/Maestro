@@ -107,6 +107,35 @@ describe('Logger', () => {
 
 			expect(cliLogger.isFileLoggingEnabled()).toBe(false);
 		});
+
+		it('enables desktop file logging off Windows so a crash leaves a log (#2341)', async () => {
+			mockIsWindows.mockReturnValue(false);
+			Object.defineProperty(process, 'type', { value: 'browser', configurable: true });
+			try {
+				const desktopLogger = await getLogger();
+				expect(desktopLogger.isFileLoggingEnabled()).toBe(true);
+
+				desktopLogger.autorun('Task 3 of 7 started', 'AutoRun');
+				desktopLogger.disableFileLogging();
+
+				// The stream flushes asynchronously after end(); poll until the line lands.
+				const logPath = desktopLogger.getLogFilePath();
+				const deadline = Date.now() + 2000;
+				while (
+					!fs.existsSync(logPath) ||
+					!fs.readFileSync(logPath, 'utf8').includes('Task 3 of 7 started')
+				) {
+					if (Date.now() > deadline) break;
+					await new Promise((resolve) => setTimeout(resolve, 5));
+				}
+
+				const written = fs.readFileSync(logPath, 'utf8');
+				expect(path.dirname(desktopLogger.getLogFilePath())).toBe(getTestLogsDir());
+				expect(written).toContain('[AUTORUN] [AutoRun] Task 3 of 7 started');
+			} finally {
+				delete (process as { type?: string }).type;
+			}
+		});
 	});
 
 	describe('Log Level Management', () => {

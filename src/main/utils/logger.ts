@@ -2,8 +2,9 @@
  * Structured logging utility for the main process
  * Logs are stored in memory and can be retrieved via IPC
  *
- * On Windows, logs are also written to a file for easier debugging:
- * %APPDATA%/Maestro/logs/maestro-debug.log
+ * The desktop main process also writes them to a dated file on every platform,
+ * kept for 7 days, so the lines before a crash survive a relaunch (#2341):
+ * <logs dir>/maestro-debug-YYYY-MM-DD.log (see getLogsDir()).
  */
 
 import { EventEmitter } from 'events';
@@ -78,11 +79,13 @@ class Logger extends EventEmitter {
 		this.logFilePath = getLogFilePath();
 		this.currentLogDate = getTodayDateString();
 
-		// Enable file logging in the Windows desktop main process by default.
+		// Enable file logging in the desktop main process by default, on every
+		// platform. The in-memory buffer dies with the process, so without the file
+		// a crash leaves nothing to diagnose it from after relaunch (#2341).
 		// CLI bundles also import this module, but process.type is undefined when
 		// Electron runs as Node; initializing the desktop logger there pollutes
 		// command output such as `maestro-cli --version`.
-		if (isWindows() && process.type === 'browser') {
+		if (process.type === 'browser') {
 			this.enableFileLogging();
 		}
 	}
@@ -122,8 +125,8 @@ class Logger extends EventEmitter {
 	}
 
 	/**
-	 * Enable logging to a file. Useful for debugging on Windows where
-	 * console output may not be easily accessible.
+	 * Enable logging to a file. On by default in the desktop main process,
+	 * where console output is not visible in a packaged build.
 	 */
 	enableFileLogging(): void {
 		if (this.fileLogEnabled) return;
@@ -347,7 +350,7 @@ class Logger extends EventEmitter {
 			this.rotateIfNeeded();
 		}
 
-		// Write to file if enabled (on Windows by default)
+		// Write to file if enabled (on by default in the desktop main process)
 		if (this.fileLogEnabled && this.logFileStream) {
 			try {
 				const dataStr = entry.data ? ` ${JSON.stringify(entry.data)}` : '';
