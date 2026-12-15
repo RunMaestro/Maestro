@@ -285,6 +285,9 @@ vi.mock('../../../../main/utils/safe-send', () => ({
 }));
 vi.mock('../../../../main/web-server/callbacks/remoteRequest', () => ({
 	requestFromRenderer: vi.fn(),
+	// The voice Operator binds its window bridge when the handlers wire up; no
+	// test here drives an Operator action through it.
+	createRendererBridge: vi.fn(() => ({ request: vi.fn(), send: vi.fn() })),
 }));
 vi.mock('../../../../main/stores/getters', () => ({
 	getSessionsStore: vi.fn(),
@@ -1305,8 +1308,14 @@ describe('A Cappella IPC handlers - event fan-out', () => {
 		await handlerFor('acappella:start-session')({});
 
 		const types = voiceEvents().map((event) => event.type);
-		expect(types).toEqual(['wake', 'listen-start', 'provider-state', 'agent-roster']);
-		expect(voiceEvents().map((event) => event.seq)).toEqual([1, 2, 3, 4]);
+		expect(types).toEqual([
+			'wake',
+			'listen-start',
+			'provider-state',
+			'listen-mode',
+			'agent-roster',
+		]);
+		expect(voiceEvents().map((event) => event.seq)).toEqual([1, 2, 3, 4, 5]);
 	});
 
 	it('reuses the service across starts, so the fan-out is registered once', async () => {
