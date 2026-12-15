@@ -1919,7 +1919,13 @@ describe('a turn cut by a lost link is kept under the retry card, drawn once (R1
 		]);
 		expect(sends()).toHaveLength(1);
 		expect(sends()[0][2]).toMatchObject({ kind: 'send', text: edited });
-		expect(sends()[0][2]).not.toHaveProperty('entryId');
+		// Its own entry (drawn at the send), never the original's, which the host already answered.
+		expect((sends()[0][2] as { entryId?: string }).entryId).not.toBe(QUESTION.id);
+		expect(
+			useSessionStore
+				.getState()
+				.sessions[0].aiTabs[0].logs.filter((entry) => entry.id === QUESTION.id)
+		).toHaveLength(1);
 		expect(queue()).toHaveLength(0);
 	});
 
