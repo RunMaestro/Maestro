@@ -100,7 +100,7 @@ class HermesTurn extends ChildNativeTurnBase {
 	start(): SpawnResult {
 		this.startChildProcess({
 			command: this.config.command,
-			args: ['-m', 'tui_gateway.entry'],
+			args: this.config.args ?? [],
 			label: 'hermes-gateway',
 		});
 		this.registerProcess();
