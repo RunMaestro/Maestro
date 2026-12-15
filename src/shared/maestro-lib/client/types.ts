@@ -2,7 +2,7 @@ import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
  * The `MaestroClient` interface: the one surface the TUI programs against.
@@ -107,9 +107,11 @@ export type ClientMethod =
 	| 'tabs.transcript'
 	| 'tabs.closed'
 	| 'tabs.reopen'
+	| 'tabs.deleteMessage'
 	| 'turns.send'
 	| 'turns.interrupt'
 	| 'turns.queue.list'
+	| 'turns.queue.listAll'
 	| 'turns.queue.remove'
 	| 'turns.queue.setPaused'
 	| 'turns.queue.merge'
@@ -121,6 +123,7 @@ export type ClientMethod =
 	| 'history.remove'
 	| 'history.update'
 	| 'usage.projectTokens'
+	| 'crewMirror.getSnapshot'
 	| 'autoRun.launch'
 	| 'autoRun.launchGoal'
 	| 'autoRun.stop'
@@ -229,6 +232,13 @@ export interface AgentCreateInput {
 	autoRunFolderPath?: string;
 	nudgeMessage?: string;
 	newSessionMessage?: string;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = quick project thread. */
+	sessionKind?: 'agent' | 'conversation';
+	/**
+	 * Control Mode, as New Agent offers it. Only `'native'` is stored, and only for a provider with
+	 * native control (`supportsNativeControl`); omitted or `'current'` is the default.
+	 */
+	harnessControlMode?: HarnessControlMode;
 }
 
 /**
@@ -344,6 +354,8 @@ export interface AgentPatch {
 	codexTransport?: CodexTransport | null;
 	/** Optional native protocol mode. `current` and `null` are stored as unset. */
 	harnessControlMode?: HarnessControlMode | null;
+	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
+	sessionKind?: 'agent' | 'conversation' | null;
 }
 
 export type AgentPatchField = keyof AgentPatch;
@@ -455,14 +467,26 @@ export interface TabsApi {
 	/**
 	 * Reopen one closed AI tab in the background (the host's view does not move): the newest, or the
 	 * one closed as `tabId`. `wasDuplicate`: the conversation was already open, and `tabId` names
-	 * that tab.
+	 * that tab. A scoped target requires the exact retained tab ID and its bound native-session
+	 * binding. WebSocket clients require the host to advertise `scoped-tab-reopen`.
 	 */
 	reopen?(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	star(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	update(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
+	/**
+	 * Delete the message the person sent as transcript entry `messageId`, with the reply that
+	 * followed it, from the tab and from the agent's provider session, so the agent forgets it too.
+	 * The removed ids are named on the tab record (`AITabRecord.deletedEntryIds`), so every client
+	 * drops them. A host that cannot answers `unsupported`.
+	 */
+	deleteMessage?(
+		agentId: string,
+		tabId: string,
+		messageId: string
+	): Promise<ClientResult<{ removedIds: string[] }>>;
 	/** CH-5. The tab's transcript as the host persisted it, oldest first. */
 	transcript(
 		agentId: string,
@@ -573,10 +597,14 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
  *   waits paused there; a host without it runs that message at once (R57).
  */
-export type HostCapability = 'turn-agent-text' | 'import-held';
+export type HostCapability = 'turn-agent-text' | 'import-held' | 'scoped-tab-reopen';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
-export const HOST_CAPABILITIES: readonly HostCapability[] = ['turn-agent-text', 'import-held'];
+export const HOST_CAPABILITIES: readonly HostCapability[] = [
+	'turn-agent-text',
+	'import-held',
+	'scoped-tab-reopen',
+];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
 export function parseHostCapabilities(raw: unknown): HostCapability[] {
@@ -835,6 +863,11 @@ export interface TurnsApi {
 	): Promise<ClientResult<{ stopped: boolean; stoppedItemIds?: string[] }>>;
 	readonly queue: {
 		list(agentId: string): Promise<ClientResult<QueuedTurn[]>>;
+		/**
+		 * Read every agent's waiting queue in a single `list_queue` RPC. Agents with empty
+		 * queues may be omitted from the returned map. Optional for mocks and older clients.
+		 */
+		listAll?(): Promise<ClientResult<Record<string, QueuedTurn[]>>>;
 		remove(agentId: string, itemId: string): Promise<ClientResult<{ removed: boolean }>>;
 		/**
 		 * Hold a waiting message (it keeps its place, nothing starts it) or release it: the queued
@@ -1277,6 +1310,18 @@ export interface UsageApi {
 	): Promise<ClientResult<ProjectTokenUsage>>;
 }
 
+export interface CrewMirrorApi {
+	/**
+	 * Fetch a bounded (`<= 256 KB`), read-only, DLP-scrubbed Crew mirror snapshot from a
+	 * federated remote Maestro host. Older hosts without the handler return `unsupported`.
+	 */
+	getSnapshot(options?: {
+		maxTasks?: number;
+		includeRoster?: boolean;
+		timeoutMs?: number;
+	}): Promise<ClientResult<{ supported: boolean; snapshot?: Record<string, unknown> }>>;
+}
+
 export interface MaestroClient {
 	readonly connection: ConnectionApi;
 	readonly agents: AgentsApi;
@@ -1289,6 +1334,8 @@ export interface MaestroClient {
 	readonly history: HistoryApi;
 	/** Served by the WebSocket client; an in-process runtime has no remote usage to read. */
 	readonly usage?: UsageApi;
+	/** Served by the WebSocket client for read-only Federation Crew mirroring (Floor #7). */
+	readonly crewMirror?: CrewMirrorApi;
 	readonly settings: SettingsApi;
 	readonly providers: ProvidersApi;
 	readonly events: EventsApi;

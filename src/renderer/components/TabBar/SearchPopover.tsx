@@ -22,7 +22,7 @@ interface SearchPopoverProps {
 	searchAllTabsKeys?: string[];
 	/** Open Recall, the search across every agent. Omitted while Recall is off. */
 	onSearchAllAgents?: () => void;
-	/** Shortcut keys for Recall (Cmd+Shift+/) */
+	/** Shortcut keys for Recall (Opt+Cmd+A) */
 	searchAllAgentsKeys?: string[];
 	/** Number of open tabs in the current session, shown as a pill next to "Search Tabs" */
 	openTabCount?: number;

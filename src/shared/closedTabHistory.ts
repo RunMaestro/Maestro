@@ -33,6 +33,8 @@
 import { trimPersistedLogs } from './deferredSessionContent';
 import { isEphemeralBrowserTab } from './browserTabPartition';
 import { hasCapability } from './maestro-lib/providers/capabilities';
+import { isRecord } from './typeGuards';
+import { parseNativeSessionBinding } from './maestro-lib/agents/providerSwap';
 import type { ClosedTabSummary, ClosedTabType } from './closedTabCommands';
 
 /** Closed tabs kept per agent, in memory and on disk. */
@@ -70,10 +72,6 @@ const FILE_RUNTIME_KEYS = [
 ];
 const BROWSER_RUNTIME_KEYS = ['webContentsId', 'remotePage'];
 const TERMINAL_RUNTIME_KEYS = ['exitCode', 'ptyInitialized'];
-
-function isRecord(value: unknown): value is RecordData {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
-}
 
 /** `value` with `values` set and `keys` removed; the same reference when nothing changes. */
 function patch(value: RecordData, values: RecordData, keys: string[] = []): RecordData {
@@ -268,6 +266,8 @@ export function parseWireClosedTabs(value: unknown): ClosedTabSummary[] {
 		if (typeof entry.tabId !== 'string' || !entry.tabId || entry.tabId.length > 200) continue;
 		const closedAt =
 			typeof entry.closedAt === 'number' && Number.isFinite(entry.closedAt) ? entry.closedAt : 0;
+		const binding =
+			type === 'ai' ? parseNativeSessionBinding(entry.nativeSessionBinding) : undefined;
 		kept.push({
 			index: kept.length,
 			type,
@@ -279,6 +279,9 @@ export function parseWireClosedTabs(value: unknown): ClosedTabSummary[] {
 			entry.agentSessionId &&
 			entry.agentSessionId.length <= 200
 				? { agentSessionId: entry.agentSessionId }
+				: {}),
+			...(binding?.state === 'bound' && binding.nativeSessionId === entry.agentSessionId
+				? { nativeSessionBinding: binding }
 				: {}),
 		});
 	}

@@ -23,6 +23,8 @@ import {
 	PLAYBOOKS_DIR,
 } from '../../../shared/maestro-paths';
 import { foldPathSegment } from '../../../shared/pathContainment';
+import { isRecord } from '../../../shared/typeGuards';
+import { errorText } from '../../../shared/serializeError';
 import {
 	CUE_BUNDLE_LOCAL_PATH,
 	CUE_BUNDLE_GROK_RESOURCE_ROOTS,
@@ -126,10 +128,6 @@ function asStringList(value: unknown): string[] {
 	return [];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
 /**
  * Parse an exact copy's `local.json`, or undefined when it is not the shape
  * {@link CueBundleLocalData} describes. Only the containers are checked here;
@@ -229,7 +227,7 @@ export function validateCueBundleArchive(
 	} catch (e) {
 		error(
 			'manifest-invalid',
-			`manifest.json is not valid JSON: ${e instanceof Error ? e.message : String(e)}`,
+			`manifest.json is not valid JSON: ${errorText(e)}`,
 			CUE_BUNDLE_MANIFEST_PATH
 		);
 		return done();
@@ -727,11 +725,7 @@ export function validateCueBundleArchive(
 		try {
 			doc = yaml.load(entries.get(cuePath)!.toString('utf-8'));
 		} catch (e) {
-			error(
-				'cue-config-invalid',
-				`Not valid YAML: ${e instanceof Error ? e.message : String(e)}`,
-				cuePath
-			);
+			error('cue-config-invalid', `Not valid YAML: ${errorText(e)}`, cuePath);
 			continue;
 		}
 		const colonNameIndices = new Set<number>();

@@ -6,14 +6,11 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../../cli/services/storage', () => ({
-	getSyncDir: vi.fn(() => '/tmp/maestro'),
-	readAgentConfig: vi.fn(() => ({})),
-	readSessions: vi.fn(() => []),
-	readSshRemotes: vi.fn(() => []),
-	resolveAgentId: vi.fn((id: string) => id),
-	resolveSshRemoteId: vi.fn((id: string) => id),
-}));
+vi.mock('../../../cli/services/storage', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliStorage({
+		getSyncDir: vi.fn(() => '/tmp/maestro'),
+	})
+);
 
 import fs from 'node:fs';
 import os from 'node:os';

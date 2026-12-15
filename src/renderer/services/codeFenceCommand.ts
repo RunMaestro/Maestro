@@ -16,7 +16,7 @@
  *
  * The listener checks the request against the visible conversation. Ordinary
  * Run uses resolveCodexFollowup() to prefill the composer if the user moved
- * away. The terminal action requires the originating AI pane to be focused.
+ * away. The terminal action requires the originating AI pane to be visible.
  */
 
 /** Event name the app-level listener in `App.tsx` answers. */

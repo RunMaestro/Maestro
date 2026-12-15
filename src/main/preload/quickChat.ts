@@ -8,6 +8,7 @@
  */
 
 import { ipcRenderer } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type {
 	QuickChatCommand,
 	QuickChatCommandResult,
@@ -63,32 +64,19 @@ export function createQuickChatApi() {
 		getRecents: (): Promise<QuickChatRecentSummary[]> => ipcRenderer.invoke('quickChat:getRecents'),
 
 		/** Fired when the text zoom changes, including from `maestro-cli quick-chat font`. */
-		onFontScale: (callback: (fontScale: number) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, fontScale: number) => callback(fontScale);
-			ipcRenderer.on('quickChat:fontScale', handler);
-			return () => ipcRenderer.removeListener('quickChat:fontScale', handler);
-		},
+		onFontScale: (callback: (fontScale: number) => void): (() => void) =>
+			subscribeIpc('quickChat:fontScale', callback),
 
 		/** Fired when the pin changes from outside the window (`maestro-cli quick-chat pin`). */
-		onPinned: (callback: (pinned: boolean) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, pinned: boolean) => callback(pinned);
-			ipcRenderer.on('quickChat:pinned', handler);
-			return () => ipcRenderer.removeListener('quickChat:pinned', handler);
-		},
+		onPinned: (callback: (pinned: boolean) => void): (() => void) =>
+			subscribeIpc('quickChat:pinned', callback),
 
-		onSnapshot: (callback: (snapshot: QuickChatSnapshot) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, snapshot: QuickChatSnapshot) =>
-				callback(snapshot);
-			ipcRenderer.on('quickChat:snapshot', handler);
-			return () => ipcRenderer.removeListener('quickChat:snapshot', handler);
-		},
+		onSnapshot: (callback: (snapshot: QuickChatSnapshot) => void): (() => void) =>
+			subscribeIpc('quickChat:snapshot', callback),
 
 		/** Fired each time the window is shown, so the composer can take focus. */
-		onFocusInput: (callback: () => void): (() => void) => {
-			const handler = () => callback();
-			ipcRenderer.on('quickChat:focusInput', handler);
-			return () => ipcRenderer.removeListener('quickChat:focusInput', handler);
-		},
+		onFocusInput: (callback: () => void): (() => void) =>
+			subscribeIpc('quickChat:focusInput', () => callback()),
 
 		// --- Engine (app renderer) side ---
 
@@ -98,17 +86,10 @@ export function createQuickChatApi() {
 		 */
 		onCommand: (
 			callback: (command: QuickChatCommand) => Promise<QuickChatCommandResult>
-		): (() => void) => {
-			const handler = (
-				_event: Electron.IpcRendererEvent,
-				command: QuickChatCommand,
-				responseChannel: string
-			) => {
+		): (() => void) =>
+			subscribeIpc('quickChat:command', (command: QuickChatCommand, responseChannel: string) => {
 				void callback(command).then((result) => ipcRenderer.send(responseChannel, result));
-			};
-			ipcRenderer.on('quickChat:command', handler);
-			return () => ipcRenderer.removeListener('quickChat:command', handler);
-		},
+			}),
 
 		/** A recent chat in full, to bring it back; null when it is not in the list. */
 		getRecent: (id: string): Promise<QuickChatRecent | null> =>
@@ -122,11 +103,8 @@ export function createQuickChatApi() {
 			ipcRenderer.send('quickChat:snapshot', snapshot),
 
 		/** The OS or another app refused the Quick Chat hotkey. */
-		onHotkeyFailed: (callback: (keys: string[]) => void): (() => void) => {
-			const handler = (_event: Electron.IpcRendererEvent, keys: string[]) => callback(keys);
-			ipcRenderer.on('quickChat:hotkeyFailed', handler);
-			return () => ipcRenderer.removeListener('quickChat:hotkeyFailed', handler);
-		},
+		onHotkeyFailed: (callback: (keys: string[]) => void): (() => void) =>
+			subscribeIpc('quickChat:hotkeyFailed', callback),
 	};
 }
 

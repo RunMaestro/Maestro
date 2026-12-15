@@ -7,9 +7,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { WebSocket } from 'ws';
 import type { MirrorPeerSummary } from '../../../../shared/maestro-lib/client/peer-mirror';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getPluginManager: () => null,
 	getActivePluginManager: () => null,
@@ -123,6 +120,20 @@ describe('federation_command handler', () => {
 			requestId: 'q',
 			timestamp: expect.any(Number),
 		});
+	});
+
+	it('only lets the CLI change local links and allows unlinking with Federation off', async () => {
+		running.on = false;
+		const request = { action: 'unlink-station', remoteId: 'remote-2' };
+		expect(await send(client(false), request)).toMatchObject({ success: false });
+		expect(await send(client(true), { action: 'unlink-station' })).toMatchObject({
+			success: false,
+			error: 'Name the station by its SSH remote ID',
+		});
+		expect(hosted.request).not.toHaveBeenCalled();
+		expect(await send(client(true), request)).toMatchObject({ success: true });
+		expect(hosted.request).toHaveBeenCalledWith(request);
+		expect(service.reconnect).not.toHaveBeenCalled();
 	});
 
 	it('resolves the peer ref, then reconnects through the service', async () => {

@@ -16,6 +16,8 @@ import React, { useRef, useEffect } from 'react';
 import { Zap, Plus } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { Spinner } from '../../ui/Spinner';
+import { EmptyStatePlaceholder } from '../../ui/EmptyStatePlaceholder';
+import { PATRON_ART } from '../../../constants/patronArt';
 
 const DRAWER_OPEN_DELAY_MS = 50;
 
@@ -72,38 +74,43 @@ function PipelineEmptyStateInner({
 			}}
 		>
 			{pipelineCount === 0 ? (
-				<div className="flex flex-col items-center gap-4 text-center px-8">
-					<Zap size={28} style={{ color: theme.colors.textDim, opacity: 0.5 }} />
-					<span className="text-sm" style={{ color: theme.colors.textDim }}>
-						Build event-driven automations by connecting triggers to agents
-					</span>
-					<button
-						onClick={() => {
-							createPipeline();
-							if (drawerTimerRef.current !== null) clearTimeout(drawerTimerRef.current);
-							drawerTimerRef.current = setTimeout(() => {
-								setTriggerDrawerOpen(true);
-								setAgentDrawerOpen(true);
-							}, DRAWER_OPEN_DELAY_MS);
-						}}
-						className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.bgMain,
-							cursor: 'pointer',
-							transition: 'opacity 0.15s',
-						}}
-						onMouseEnter={(e) => {
-							e.currentTarget.style.opacity = '0.85';
-						}}
-						onMouseLeave={(e) => {
-							e.currentTarget.style.opacity = '1';
-						}}
-					>
-						<Plus size={14} />
-						Create your first pipeline
-					</button>
-				</div>
+				<EmptyStatePlaceholder
+					theme={theme}
+					art={PATRON_ART.cue}
+					title="Waiting for your cue"
+					titleTone="heading"
+					description="Build event-driven automations by connecting triggers to agents"
+					verticalPadding="py-6"
+					horizontalPadding="px-8"
+					action={
+						<button
+							onClick={() => {
+								createPipeline();
+								if (drawerTimerRef.current !== null) clearTimeout(drawerTimerRef.current);
+								drawerTimerRef.current = setTimeout(() => {
+									setTriggerDrawerOpen(true);
+									setAgentDrawerOpen(true);
+								}, DRAWER_OPEN_DELAY_MS);
+							}}
+							className="flex items-center gap-2 px-4 py-2 rounded text-sm font-medium"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.bgMain,
+								cursor: 'pointer',
+								transition: 'opacity 0.15s',
+							}}
+							onMouseEnter={(e) => {
+								e.currentTarget.style.opacity = '0.85';
+							}}
+							onMouseLeave={(e) => {
+								e.currentTarget.style.opacity = '1';
+							}}
+						>
+							<Plus size={14} />
+							Create your first pipeline
+						</button>
+					}
+				/>
 			) : (
 				<div className="flex flex-col items-center gap-3 text-center px-8">
 					<div className="flex items-center gap-6" style={{ color: theme.colors.textDim }}>

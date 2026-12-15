@@ -72,7 +72,7 @@ import {
 } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { Session, AITab } from '../../../renderer/types';
 import { createMockAITab } from '../../helpers/mockTab';
-import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockSessionWithTab } from '../../helpers/mockSession';
 
 // ============================================================================
 // Helpers
@@ -94,15 +94,16 @@ function createMockTab(overrides: Partial<AITab> = {}): AITab {
 // Thin wrapper: pre-populates an AI tab and raises contextUsage above the
 // summarization threshold so the summarize handler will actually run.
 function createMockSession(overrides: Partial<Session> = {}): Session {
-	return baseCreateMockSession({
-		cwd: '/projects/test',
-		fullPath: '/projects/test',
-		projectRoot: '/projects/test',
-		contextUsage: 75,
-		aiTabs: [createMockTab()],
-		activeTabId: 'tab-1',
-		...overrides,
-	});
+	return createMockSessionWithTab(
+		{
+			cwd: '/projects/test',
+			fullPath: '/projects/test',
+			projectRoot: '/projects/test',
+			contextUsage: 75,
+			...overrides,
+		},
+		createMockTab()
+	);
 }
 
 function seedActiveSession(session: Session | null) {
@@ -340,6 +341,33 @@ describe('handleSummarizeAndContinue (Tier 3E)', () => {
 				sourceSessionId: 'session-1',
 				sourceTabId: 'tab-1',
 			}),
+			expect.any(Array),
+			expect.any(Function)
+		);
+	});
+
+	it.each([
+		['the tab has one', 'gpt-tab', 'gpt-tab'],
+		['the tab has none', undefined, 'gpt-agent'],
+	])('summarizes on the model the tab chats on when %s', async (_label, tabModel, expected) => {
+		const base = createMockSession({ toolType: 'codex', customModel: 'gpt-agent' });
+		const session = {
+			...base,
+			aiTabs: [{ ...base.aiTabs[0], customModel: tabModel }],
+		};
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		seedActiveSession(session);
+		const { result } = renderHook(() => useSummarizeAndContinue());
+
+		await act(async () => {
+			result.current.handleSummarizeAndContinue();
+			await vi.waitFor(() => {
+				expect(contextSummarizationService.summarizeContext).toHaveBeenCalled();
+			});
+		});
+
+		expect(contextSummarizationService.summarizeContext).toHaveBeenCalledWith(
+			expect.objectContaining({ agentType: 'codex', customModel: expected }),
 			expect.any(Array),
 			expect.any(Function)
 		);

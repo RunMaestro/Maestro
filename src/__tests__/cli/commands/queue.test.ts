@@ -8,6 +8,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies, type CliProcessSpies } from '../helpers/cliCommandHarness';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 import type * as PeerResolverModule from '../../../cli/services/peer-resolver';
 
@@ -57,13 +58,14 @@ import { ExitCode } from '../../../cli/exit-codes';
 import type { ClientResult, QueuedTurn } from '../../../shared/maestro-lib/client/types';
 
 describe('queue command', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop', spyError: false });
+		({ consoleSpy, processExitSpy: processExitSpy } = spies);
 		vi.mocked(routeAgentTarget).mockReturnValue({ kind: 'local' });
 	});
 
@@ -88,7 +90,7 @@ describe('queue command', () => {
 			await queueList({});
 
 			expect(mockSendCommand).toHaveBeenCalledWith({ type: 'list_queue' }, 'list_queue_result');
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.success).toBe(true);
 			expect(output.totalItems).toBe(1);
 			expect(output.queues[0].items[0].id).toBe('i1');
@@ -124,7 +126,7 @@ describe('queue command', () => {
 
 			await queueList({});
 
-			const items = JSON.parse(consoleSpy.mock.calls[0][0]).queues[0].items;
+			const items = spies.getJsonOutput().queues[0].items;
 			expect(items[0].mentionRouting).toBe('handoff');
 			expect(items[1]).not.toHaveProperty('mentionRouting');
 		});
@@ -154,7 +156,7 @@ describe('queue command', () => {
 
 			await queueList({});
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.success).toBe(false);
 			expect(output.code).toBe('MAESTRO_NOT_RUNNING');
 			expect(processExitSpy.mock.calls[0]).toEqual([3]);
@@ -173,7 +175,7 @@ describe('queue command', () => {
 
 			await queueList({});
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.success).toBe(false);
 			expect(output.code).toBe('LIST_FAILED');
 			expect(processExitSpy).toHaveBeenCalledWith(1);
@@ -196,7 +198,7 @@ describe('queue command', () => {
 				{ type: 'remove_queue_item', sessionId: 'agent-1', itemId: 'item-9' },
 				'remove_queue_item_result'
 			);
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toEqual({
 				success: true,
 				agentId: 'agent-1',
@@ -209,7 +211,7 @@ describe('queue command', () => {
 		it('exits 1 with INVALID_OPTIONS when --agent is missing', async () => {
 			await queueRemove('item-9', {});
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.success).toBe(false);
 			expect(output.code).toBe('INVALID_OPTIONS');
 			expect(processExitSpy).toHaveBeenCalledWith(1);
@@ -227,7 +229,7 @@ describe('queue command', () => {
 
 			await queueRemove('ghost', { agent: 'ag' });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.success).toBe(false);
 			expect(output.code).toBe('ITEM_NOT_FOUND');
 			expect(processExitSpy).toHaveBeenCalledWith(1);
@@ -263,7 +265,7 @@ describe('queue command', () => {
 				},
 				'edit_queue_item_result'
 			);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: 'agent-1',
 				itemId: 'item-9',
@@ -275,7 +277,7 @@ describe('queue command', () => {
 			await queueEdit('item-9', { text: 'x' });
 			await queueEdit('item-9', { agent: 'ag', text: '  ' });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).code).toBe('INVALID_OPTIONS');
+			expect(spies.getJsonOutput().code).toBe('INVALID_OPTIONS');
 			expect(JSON.parse(consoleSpy.mock.calls[1][0]).code).toBe('INVALID_OPTIONS');
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
@@ -290,10 +292,7 @@ describe('queue command', () => {
 
 			await queueEdit('ghost', { agent: 'ag', text: 'x' });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
-				success: false,
-				code: 'ITEM_NOT_FOUND',
-			});
+			expect(spies.getJsonOutput()).toMatchObject({ success: false, code: 'ITEM_NOT_FOUND' });
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
@@ -327,7 +326,7 @@ describe('queue command', () => {
 				},
 				'move_queue_item_result'
 			);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: 'agent-1',
 				itemId: 'item-9',
@@ -358,10 +357,7 @@ describe('queue command', () => {
 
 			await queueMove('ghost', { agent: 'ag', to: '0' });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
-				success: false,
-				code: 'ITEM_NOT_FOUND',
-			});
+			expect(spies.getJsonOutput()).toMatchObject({ success: false, code: 'ITEM_NOT_FOUND' });
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
@@ -382,7 +378,7 @@ describe('queue command', () => {
 				{ type: 'send_queue_item_now', sessionId: 'agent-1', itemId: 'item-9' },
 				'send_queue_item_now_result'
 			);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: 'agent-1',
 				itemId: 'item-9',
@@ -392,7 +388,7 @@ describe('queue command', () => {
 
 		it('exits 1 with INVALID_OPTIONS without --agent, and NOT_SENT when it did not start', async () => {
 			await queueSendNow('item-9', {});
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).code).toBe('INVALID_OPTIONS');
+			expect(spies.getJsonOutput().code).toBe('INVALID_OPTIONS');
 
 			vi.mocked(resolveAgentId).mockReturnValue('agent-1');
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
@@ -411,10 +407,9 @@ describe('queue command', () => {
 
 	describe('queue hold / resume', () => {
 		function mockReply(reply: Record<string, unknown>) {
-			const mockSendCommand = vi.fn().mockResolvedValue({
-				type: 'set_queue_item_paused_result',
-				...reply,
-			});
+			const mockSendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'set_queue_item_paused_result', ...reply });
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 				action({ sendCommand: mockSendCommand } as never)
 			);
@@ -431,7 +426,7 @@ describe('queue command', () => {
 				{ type: 'set_queue_item_paused', sessionId: 'agent-1', itemId: 'item-9', paused: true },
 				'set_queue_item_paused_result'
 			);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: 'agent-1',
 				itemId: 'item-9',
@@ -450,7 +445,7 @@ describe('queue command', () => {
 				{ type: 'set_queue_item_paused', sessionId: 'agent-1', itemId: 'item-9', paused: false },
 				'set_queue_item_paused_result'
 			);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).paused).toBe(false);
+			expect(spies.getJsonOutput().paused).toBe(false);
 		});
 
 		it('exits 1 with ITEM_NOT_FOUND when the item is not queued', async () => {
@@ -459,13 +454,13 @@ describe('queue command', () => {
 
 			await queueHold('gone', { agent: 'ag' });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).code).toBe('ITEM_NOT_FOUND');
+			expect(spies.getJsonOutput().code).toBe('ITEM_NOT_FOUND');
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('exits 1 with INVALID_OPTIONS when --agent is missing', async () => {
 			await queueResume('item-9', {});
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).code).toBe('INVALID_OPTIONS');
+			expect(spies.getJsonOutput().code).toBe('INVALID_OPTIONS');
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
@@ -473,10 +468,9 @@ describe('queue command', () => {
 
 	describe('queue merge', () => {
 		function mockReply(reply: Record<string, unknown>) {
-			const mockSendCommand = vi.fn().mockResolvedValue({
-				type: 'merge_queue_item_result',
-				...reply,
-			});
+			const mockSendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'merge_queue_item_result', ...reply });
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 				action({ sendCommand: mockSendCommand } as never)
 			);
@@ -493,7 +487,7 @@ describe('queue command', () => {
 				{ type: 'merge_queue_item', sessionId: 'agent-1', itemId: 'item-9' },
 				'merge_queue_item_result'
 			);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: 'agent-1',
 				itemId: 'item-9',
@@ -508,13 +502,13 @@ describe('queue command', () => {
 
 			await queueMerge('item-9', { agent: 'ag' });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).code).toBe('NOT_MERGEABLE');
+			expect(spies.getJsonOutput().code).toBe('NOT_MERGEABLE');
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		it('exits 1 with INVALID_OPTIONS when --agent is missing', async () => {
 			await queueMerge('item-9', {});
-			expect(JSON.parse(consoleSpy.mock.calls[0][0]).code).toBe('INVALID_OPTIONS');
+			expect(spies.getJsonOutput().code).toBe('INVALID_OPTIONS');
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
 	});
@@ -546,7 +540,7 @@ describe('queue command', () => {
 				'steer_queue_item_result',
 				QUEUE_STEER_ROUND_TRIP_TIMEOUT_MS
 			);
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({
 				success: true,
 				agentId: 'agent-1',
@@ -569,7 +563,7 @@ describe('queue command', () => {
 
 			await queueSteer('item-1', { agent: 'ag' });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({
 				success: false,
 				outcome: 'refused',
@@ -587,7 +581,7 @@ describe('queue command', () => {
 
 			await queueSteer('item-1', { agent: 'ag' });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({ code: 'NOT_STEERABLE', blockedReason: 'not-claude' });
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
@@ -597,7 +591,7 @@ describe('queue command', () => {
 
 			await queueSteer('item-1', { agent: 'ag' });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({
 				success: false,
 				code: 'STEER_FAILED',
@@ -608,7 +602,7 @@ describe('queue command', () => {
 		it('exits 1 with INVALID_OPTIONS when --agent is missing', async () => {
 			await queueSteer('item-1', {});
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.code).toBe('INVALID_OPTIONS');
 			expect(withMaestroClient).not.toHaveBeenCalled();
 		});
@@ -678,7 +672,7 @@ describe('queue command', () => {
 
 			expect(client.turns.queue.list).toHaveBeenCalledWith(AGENT_ID);
 			expect(withMaestroClient).not.toHaveBeenCalled();
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toEqual({
 				success: true,
 				peer: PEER,
@@ -708,7 +702,7 @@ describe('queue command', () => {
 
 			await queueList({ agent: `${PEER}:docs` });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({ success: false, code: 'PEER_HOST_DOWN', peer: PEER });
 			expect(processExitSpy).toHaveBeenCalledWith(ExitCode.NotRunning);
 		});
@@ -722,7 +716,7 @@ describe('queue command', () => {
 
 			await queueList({ agent: `${PEER}:docs` });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({ success: false, code: 'PEER_HOST_FAILED', peer: PEER });
 			expect(processExitSpy).toHaveBeenCalledWith(ExitCode.GeneralError);
 		});
@@ -733,7 +727,7 @@ describe('queue command', () => {
 			await queueRemove('q1', { agent: `${PEER}:docs` });
 
 			expect(client.turns.queue.remove).toHaveBeenCalledWith(AGENT_ID, 'q1');
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toEqual({
 				success: true,
 				agentId: `${PEER}:${AGENT_ID}`,
@@ -750,7 +744,7 @@ describe('queue command', () => {
 
 			await queueRemove('q1', { agent: `${PEER}:docs` });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({ success: false, code: 'ITEM_NOT_FOUND' });
 			expect(output.error).toContain(`${PEER}:${AGENT_ID}`);
 			expect(processExitSpy).toHaveBeenCalledWith(1);
@@ -764,7 +758,7 @@ describe('queue command', () => {
 
 			expect(client.turns.queue.setPaused).toHaveBeenNthCalledWith(1, AGENT_ID, 'q1', true);
 			expect(client.turns.queue.setPaused).toHaveBeenNthCalledWith(2, AGENT_ID, 'q1', false);
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: true,
 				itemId: 'q1',
 				paused: true,
@@ -783,7 +777,7 @@ describe('queue command', () => {
 
 			await queueHold('q1', { agent: `${PEER}:docs` });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({ success: false, code: 'ITEM_NOT_FOUND' });
 			expect(processExitSpy).toHaveBeenCalledWith(1);
 		});
@@ -794,7 +788,7 @@ describe('queue command', () => {
 			await queueMerge('q1', { agent: `${PEER}:docs` });
 
 			expect(client.turns.queue.merge).toHaveBeenCalledWith(AGENT_ID, 'q1');
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: `${PEER}:${AGENT_ID}`,
 				itemId: 'q1',
@@ -811,7 +805,7 @@ describe('queue command', () => {
 
 			await queueMerge('q1', { agent: `${PEER}:docs` });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).toMatchObject({ success: false, code: 'NOT_MERGEABLE' });
 			expect(output.error).toContain(`${PEER}:${AGENT_ID}`);
 			expect(processExitSpy).toHaveBeenCalledWith(1);
@@ -822,7 +816,7 @@ describe('queue command', () => {
 
 			await queueMove('q1', { agent: `${PEER}:docs`, to: '1', tab: 't1' });
 			expect(client.turns.queue.move).toHaveBeenCalledWith(AGENT_ID, 'q1', 1, 't1');
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: `${PEER}:${AGENT_ID}`,
 				itemId: 'q1',
@@ -857,7 +851,7 @@ describe('queue command', () => {
 				text: 'new',
 				turnSettings: { effort: 'high' },
 			});
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: `${PEER}:${AGENT_ID}`,
 				itemId: 'q1',
@@ -879,7 +873,7 @@ describe('queue command', () => {
 			await queueSteer('q1', { agent: `${PEER}:docs` });
 
 			expect(client.turns.queue.steer).toHaveBeenCalledWith(AGENT_ID, 'q1');
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toEqual({
+			expect(spies.getJsonOutput()).toEqual({
 				success: true,
 				agentId: `${PEER}:${AGENT_ID}`,
 				itemId: 'q1',
@@ -899,7 +893,7 @@ describe('queue command', () => {
 
 			await queueSteer('q1', { agent: `${PEER}:docs` });
 
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.getJsonOutput()).toMatchObject({
 				success: false,
 				outcome: 'not-steerable',
 				code: 'NOT_STEERABLE',

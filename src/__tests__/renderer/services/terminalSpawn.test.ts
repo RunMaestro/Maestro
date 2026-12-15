@@ -133,6 +133,7 @@ describe('spawnPtyForTab', () => {
 		const [terminal] = updated.terminalTabs!;
 		expect(updated.activeTerminalTabId).toBe(terminal.id);
 		expect(updated.inputMode).toBe('terminal');
+		expect(terminal.keepOpenOnExit).toBe(true);
 		expect(JSON.stringify(updated)).not.toContain('Fixture prompt');
 
 		await spawnPtyForTab({ session: updated, tab: terminal, onPid, onSpawnFailure });
@@ -142,6 +143,7 @@ describe('spawnPtyForTab', () => {
 		expect(write).not.toHaveBeenCalled();
 
 		const restarted = restartTerminalTab(updated, terminal.id);
+		expect(restarted.terminalTabs![0].keepOpenOnExit).toBeUndefined();
 		await spawnPtyForTab({
 			session: restarted,
 			tab: restarted.terminalTabs![0],
@@ -149,6 +151,16 @@ describe('spawnPtyForTab', () => {
 			onSpawnFailure,
 		});
 		expect(spawnTerminalTab.mock.lastCall?.[0]).not.toHaveProperty('oneShotCommand');
+	});
+
+	it('reports a shell-specific refusal without writing any part of the command', async () => {
+		const error = 'Command Prompt cannot run a multiline code block.';
+		spawnTerminalTab.mockResolvedValueOnce({ success: false, pid: 0, error });
+		await spawnPtyForTab({ session: session(), tab: tab(), onPid, onSpawnFailure });
+
+		expect(onSpawnFailure).toHaveBeenCalledWith('tab-1', error);
+		expect(onPid).not.toHaveBeenCalled();
+		expect(write).not.toHaveBeenCalled();
 	});
 
 	it('runs a startup command once the shell is up', async () => {

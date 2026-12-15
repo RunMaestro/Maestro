@@ -11,21 +11,29 @@
 
 import * as crypto from 'crypto';
 import * as os from 'os';
+import * as path from 'path';
 
 import {
 	createMaestroRuntime,
-	createPromptLoaderFor,
-	deleteCliServerInfoFrom,
-	hostHasWork,
-	resolveRuntimeTurnOptions,
-	startRuntimeServer,
-	writeCliServerInfoTo,
-	type HostWork,
-	type MaestroPaths,
 	type MaestroRuntime,
 	type RuntimeRefusal,
-	type RuntimeServer,
-} from '../../shared/maestro-lib';
+} from '../../shared/maestro-lib/runtime/index';
+import { resolveRuntimeTurnOptions } from '../../shared/maestro-lib/runtime/turn-options';
+import { startRuntimeServer, type RuntimeServer } from '../../shared/maestro-lib/runtime/server';
+import { createPromptLoaderFor } from '../../shared/maestro-lib/prompts/load';
+import {
+	deleteCliServerInfoFrom,
+	writeCliServerInfoTo,
+} from '../../shared/maestro-lib/client/discovery';
+import { hostHasWork, type HostWork } from '../../shared/maestro-lib/client/host-control';
+import type { MaestroPaths } from '../../shared/maestro-lib/paths/resolve';
+import { readStoreDocument } from '../../shared/maestro-lib/store/io';
+import {
+	setMaestroLibCrewMirrorProvider,
+	type CrewMirrorProvider,
+} from '../../shared/maestro-lib/host';
+import { CREW_MIRROR_REQUEST_TYPE } from '../../shared/crew/types';
+import { resolveEncoreFeatures } from '../../shared/encoreFeatureDefaults';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import { hostSharedHistoryLabel } from '../../shared/maestro-lib/store/shared-history';
 import { cueEngineLockOwnerToken } from '../../main/cue/cue-engine-lock';
@@ -37,6 +45,7 @@ import {
 	type HostTokenUsageAnswer,
 } from './host-token-usage';
 import { createHostSleepGuard, type HostSleepGuard } from './host-sleep-guard';
+import { discoverCrewWorkspacesAndProviders } from './crew-discovery';
 
 /** The runtime refused the directory: another host, a desktop, a held lock, a corrupt store. */
 export class HostStartError extends Error {
@@ -90,6 +99,12 @@ export interface RuntimeHostDeps {
 	): HostTokenUsageAnswer;
 	/** Can the runtime load its bundled prompts, looked for the way it looks for them? */
 	promptsLoad(moduleDirectory: string, userDataDir: string): boolean;
+	/** Lazily create the read-only Crew mirror provider bound to this host instance. */
+	createCrewMirror(
+		paths: RuntimeHostOptions['paths'],
+		runtime: MaestroRuntime,
+		log: (line: string) => void
+	): { provider: CrewMirrorProvider; stop(): void };
 	randomToken(): string;
 	now(): number;
 	pid: number;
@@ -122,10 +137,207 @@ const defaultDeps: RuntimeHostDeps = {
 		createPromptLoaderFor({ userDataDir, moduleDirectory })?.get(
 			PROMPT_IDS.MAESTRO_SYSTEM_PROMPT
 		) !== undefined,
+	createCrewMirror: createHeadlessCrewMirror,
 	randomToken: () => crypto.randomBytes(24).toString('hex'),
 	now: () => Date.now(),
 	pid: process.pid,
 };
+
+const UNSUPPORTED_CREW_MIRROR_PROVIDER: CrewMirrorProvider = () => ({ supported: false });
+
+/**
+ * Per-host Crew mirror provider registry so multiple `startRuntimeHost` instances using
+ * different data directories in the same process never clobber each other's provider on
+ * startup failure or shutdown, and cleanly restore the remaining active host on `stop()`.
+ */
+const activeCrewMirrorHosts: Array<{ id: symbol; provider: CrewMirrorProvider }> = [];
+
+function syncActiveCrewMirrorProvider(): void {
+	const current = activeCrewMirrorHosts[activeCrewMirrorHosts.length - 1];
+	setMaestroLibCrewMirrorProvider(current ? current.provider : UNSUPPORTED_CREW_MIRROR_PROVIDER);
+}
+
+function registerRuntimeHostCrewMirror(id: symbol, provider: CrewMirrorProvider): void {
+	const idx = activeCrewMirrorHosts.findIndex((entry) => entry.id === id);
+	if (idx !== -1) {
+		activeCrewMirrorHosts.splice(idx, 1);
+	}
+	activeCrewMirrorHosts.push({ id, provider });
+	syncActiveCrewMirrorProvider();
+}
+
+function unregisterRuntimeHostCrewMirror(id: symbol): void {
+	const idx = activeCrewMirrorHosts.findIndex((entry) => entry.id === id);
+	if (idx === -1) return;
+	activeCrewMirrorHosts.splice(idx, 1);
+	syncActiveCrewMirrorProvider();
+}
+
+const CREW_MIRROR_CACHE_TTL_MS = 1_000;
+const CREW_MIRROR_IDLE_DISPOSE_MS = 5 * 60 * 1_000;
+
+/**
+ * Floor #7: Lazy, strictly read-only Crew mirror provider for standalone headless `maestro-cli host`
+ * peers. Loads `CrewService` only on the first mirror request while `encoreFeatures.crew` is on,
+ * keeps the read-only `CrewService` warm across polls (throttling snapshot rebuilds with a short
+ * TTL instead of cold-starting SQLite on every poll), releases idle resources automatically, and
+ * disposes cleanly on disable or host stop.
+ */
+function createHeadlessCrewMirror(
+	paths: Pick<MaestroPaths, 'userDataDir' | 'settingsFile'>,
+	runtime: MaestroRuntime,
+	log: (line: string) => void
+): { provider: CrewMirrorProvider; stop: () => void } {
+	let disposed = false;
+	let crewService: import('../../main/crew/crew-service').CrewService | null = null;
+	let idleTimer: ReturnType<typeof setTimeout> | null = null;
+	let latestSettings: Record<string, unknown> = {};
+	let latestWorkspaces: Array<{ workspaceId: string; workspaceRoot: string }> = [];
+	let latestProviders: string[] = [];
+	let cachedSnapshot: {
+		key: string;
+		snapshot: Record<string, unknown>;
+		computedAtMs: number;
+	} | null = null;
+	let inFlight: Promise<import('../../shared/maestro-lib').CrewMirrorProviderResponse> | null =
+		null;
+
+	const clearIdleTimer = (): void => {
+		if (idleTimer !== null) {
+			clearTimeout(idleTimer);
+			idleTimer = null;
+		}
+	};
+
+	const stopCrewService = (): void => {
+		clearIdleTimer();
+		cachedSnapshot = null;
+		if (!crewService) return;
+		try {
+			crewService.stopAll();
+		} catch (error) {
+			log(
+				`Stopping headless Crew mirror failed: ${error instanceof Error ? error.message : String(error)}`
+			);
+		} finally {
+			crewService = null;
+		}
+	};
+
+	const touchIdleTimer = (): void => {
+		clearIdleTimer();
+		if (disposed || !crewService) return;
+		idleTimer = setTimeout(() => {
+			idleTimer = null;
+			stopCrewService();
+		}, CREW_MIRROR_IDLE_DISPOSE_MS);
+		if (typeof idleTimer.unref === 'function') {
+			idleTimer.unref();
+		}
+	};
+
+	const computeSnapshot: CrewMirrorProvider = async (opts) => {
+		if (disposed) {
+			return { supported: false, error: 'Host is stopping.' };
+		}
+
+		const settingsRead = await readStoreDocument<Record<string, unknown>>(paths.settingsFile);
+		if (disposed) {
+			return { supported: false, error: 'Host is stopping.' };
+		}
+		latestSettings = settingsRead.status === 'ok' ? settingsRead.data : {};
+		if (!resolveEncoreFeatures(latestSettings.encoreFeatures).crew) {
+			stopCrewService();
+			return { supported: false, error: 'Crew is disabled on this host.' };
+		}
+
+		const cacheKey = `${opts.maxTasks ?? 'default'}:${opts.includeRoster !== false ? '1' : '0'}`;
+		const nowMs = Date.now();
+		if (
+			crewService &&
+			cachedSnapshot &&
+			cachedSnapshot.key === cacheKey &&
+			nowMs - cachedSnapshot.computedAtMs < CREW_MIRROR_CACHE_TTL_MS
+		) {
+			touchIdleTimer();
+			return {
+				supported: true,
+				snapshot: cachedSnapshot.snapshot,
+			};
+		}
+
+		const agentsResult = await runtime.agents.list();
+		if (disposed) {
+			return { supported: false, error: 'Host is stopping.' };
+		}
+		const agents = agentsResult.ok ? agentsResult.value : [];
+		const discovered = discoverCrewWorkspacesAndProviders(agents);
+		latestWorkspaces = discovered.workspaces;
+		latestProviders = discovered.detectedProviders;
+
+		try {
+			if (!crewService) {
+				const { CrewService } = await import('../../main/crew/crew-service');
+				if (disposed) {
+					return { supported: false, error: 'Host is stopping.' };
+				}
+				crewService = new CrewService({
+					settingsStore: {
+						get: (key: string) => latestSettings[key],
+						set: () => {
+							// Strictly read-only mirror provider on headless host.
+						},
+					},
+					cacheDbPath: path.join(paths.userDataDir, 'crew-cache.sqlite'),
+					userDataDir: paths.userDataDir,
+					statsDbPath: path.join(paths.userDataDir, 'stats.db'),
+					getActiveWorkspaces: () => latestWorkspaces,
+					getDetectedProviders: () => latestProviders,
+					watchLedgerWal: false,
+					readOnly: true,
+				});
+			}
+			const snapshot = crewService.buildLocalMirrorEgressSnapshot(opts);
+			cachedSnapshot = { key: cacheKey, snapshot, computedAtMs: Date.now() };
+			touchIdleTimer();
+			return {
+				supported: true,
+				snapshot,
+			};
+		} catch (error) {
+			stopCrewService();
+			log(`Crew mirror snapshot failed: ${error instanceof Error ? error.message : String(error)}`);
+			return { supported: false, error: 'Crew mirror is unavailable on this host.' };
+		}
+	};
+
+	const provider: CrewMirrorProvider = async (opts) => {
+		if (inFlight) {
+			try {
+				await inFlight;
+			} catch {
+				// Proceed to evaluate fresh request after prior failure.
+			}
+		}
+		const run = Promise.resolve(computeSnapshot(opts));
+		inFlight = run;
+		try {
+			return await run;
+		} finally {
+			if (inFlight === run) {
+				inFlight = null;
+			}
+		}
+	};
+
+	return {
+		provider,
+		stop: () => {
+			disposed = true;
+			stopCrewService();
+		},
+	};
+}
 
 /**
  * Start the host, or throw: `HostStartError` naming why the directory is not ours to serve, or
@@ -155,6 +367,9 @@ export async function startRuntimeHost(
 	if (!started.ok) throw new HostStartError(started.refusal);
 	const { runtime } = started;
 	const tokenUsage = deps.createTokenUsage(runtime, paths.productionDataDir, log);
+	const crewMirrorHostId = Symbol(`crew-mirror-host:${paths.userDataDir}`);
+	const crewMirror = deps.createCrewMirror(paths, runtime, log);
+	let crewMirrorRegistered = false;
 
 	let cue: HostCue = {
 		state: () => ({ state: 'disabled' }),
@@ -203,6 +418,11 @@ export async function startRuntimeHost(
 				log(`Stopping Cue failed: ${error instanceof Error ? error.message : String(error)}`);
 			}
 			unsubscribeLost();
+			if (crewMirrorRegistered) {
+				crewMirrorRegistered = false;
+				unregisterRuntimeHostCrewMirror(crewMirrorHostId);
+			}
+			crewMirror.stop();
 			await server?.close();
 			// The runtime stops its runs and turns, records how they ended, and releases the lock.
 			await runtime.connection.close();
@@ -234,6 +454,15 @@ export async function startRuntimeHost(
 			runtime,
 			onWorkChanged: checkWork,
 		});
+		const answerCrewMirror = async (
+			message: Record<string, unknown>
+		): Promise<
+			import('../../main/crew/federation-crew-mirror').CrewMirrorWireFrame | undefined
+		> => {
+			if (message.type !== CREW_MIRROR_REQUEST_TYPE) return undefined;
+			const { answerCrewMirrorMessage } = await import('../../main/crew/federation-crew-mirror');
+			return answerCrewMirrorMessage(message, crewMirror.provider);
+		};
 		server = await deps.startServer({
 			runtime,
 			token,
@@ -242,7 +471,9 @@ export async function startRuntimeHost(
 			onStopRequested: () => void stop(),
 			// `cue list`, `cue activity`, `cue enable|disable`: the host runs the engine they ask about.
 			// A peer's dashboard asks for the token usage of its agents' conversations kept here.
-			answer: async (message) => (await tokenUsage(message)) ?? cue.answer(message),
+			// Federated Crew peers ask for read-only Crew mirror snapshots (`<= 256 KB`).
+			answer: async (message) =>
+				(await tokenUsage(message)) ?? (await answerCrewMirror(message)) ?? cue.answer(message),
 			describe: () => ({
 				cue: cue.state(),
 				cueRuns: cue.activeRuns(),
@@ -250,6 +481,8 @@ export async function startRuntimeHost(
 				...(options.version ? { version: options.version } : {}),
 			}),
 		});
+		registerRuntimeHostCrewMirror(crewMirrorHostId, crewMirror.provider);
+		crewMirrorRegistered = true;
 		writeCliServerInfoTo(paths.userDataDir, {
 			port: server.port,
 			token,

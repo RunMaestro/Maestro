@@ -32,6 +32,7 @@ import {
 	sqliteEditabilityLabel,
 	sqliteMissingSqlNote,
 } from '../../../shared/sqlite/schema';
+import { ipcErrorMessage } from '../../../shared/serializeError';
 import type { Theme } from '../../types';
 import { MiniBadge } from '../ui/MiniBadge';
 import { SkeletonBox } from '../ui/SkeletonBox';
@@ -47,10 +48,6 @@ type SchemaState =
 	| { status: 'loading' }
 	| { status: 'ready'; schema: SqliteObjectSchema }
 	| { status: 'error'; message: string };
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 function Section({ title, theme, children }: { title: string; theme: Theme; children: ReactNode }) {
 	return (
@@ -278,7 +275,7 @@ export function SqliteSchemaPanel({ handle, object, theme }: SqliteSchemaPanelPr
 				if (!cancelled) setState({ status: 'ready', schema });
 			})
 			.catch((error: unknown) => {
-				if (!cancelled) setState({ status: 'error', message: errorText(error) });
+				if (!cancelled) setState({ status: 'error', message: ipcErrorMessage(error) });
 			});
 		return () => {
 			cancelled = true;

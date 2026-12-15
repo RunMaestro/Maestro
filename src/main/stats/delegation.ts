@@ -14,7 +14,8 @@
 import type Database from 'better-sqlite3';
 import type { StatsTimeRange } from '../../shared/stats-types';
 import type { DelegationSlice } from '../../shared/delegation';
-import { getTimeRangeStart, perfMetrics } from './utils';
+import { toLocalYmd } from '../../shared/localDay';
+import { getStmt, getTimeRangeStart, perfMetrics } from './utils';
 
 /** Interactive and Auto Run turn counts + real summed durations for a window. */
 export interface QuerySourceTotals {
@@ -27,6 +28,66 @@ export interface QuerySourceDay {
 	date: string;
 	interactive: DelegationSlice;
 	autoRun: DelegationSlice;
+}
+
+const TOTAL_CHANGES_SQL = 'SELECT total_changes() AS n';
+
+const QUERY_SOURCE_TOTALS_SQL = `
+      SELECT source,
+             COUNT(*) as count,
+             COALESCE(SUM(duration), 0) as duration
+      FROM query_events
+      WHERE start_time >= ?
+      GROUP BY source
+    `;
+
+const QUERY_SOURCE_BY_DAY_SQL = `
+      SELECT date(start_time / 1000, 'unixepoch', 'localtime') as date,
+             source,
+             COUNT(*) as count,
+             COALESCE(SUM(duration), 0) as duration
+      FROM query_events
+      WHERE start_time >= ?
+      GROUP BY date(start_time / 1000, 'unixepoch', 'localtime'), source
+      ORDER BY date ASC
+    `;
+
+interface DelegationMemo {
+	db: Database.Database;
+	key: string;
+	totalsByRange: Map<StatsTimeRange, QuerySourceTotals>;
+	byDayByRange: Map<StatsTimeRange, QuerySourceDay[]>;
+}
+
+let memo: DelegationMemo | null = null;
+
+/**
+ * Drop memoized delegation results. Called when the stats database is closed;
+ * results also invalidate automatically on any DB write or local day rollover.
+ */
+export function clearDelegationCache(): void {
+	memo = null;
+}
+
+function delegationMemoKey(db: Database.Database, now: number): string | null {
+	if (typeof db.pragma !== 'function') return null;
+	const changesStmt = getStmt(db, TOTAL_CHANGES_SQL);
+	if (typeof changesStmt.get !== 'function') return null;
+	const changes = (changesStmt.get() as { n: number } | undefined)?.n;
+	const dataVersion = db.pragma('data_version', { simple: true });
+	return `${String(changes)}:${String(dataVersion)}:${toLocalYmd(now)}`;
+}
+
+function getOrResetMemo(db: Database.Database, key: string): DelegationMemo {
+	if (!memo || memo.db !== db || memo.key !== key) {
+		memo = {
+			db,
+			key,
+			totalsByRange: new Map(),
+			byDayByRange: new Map(),
+		};
+	}
+	return memo;
 }
 
 function emptySlices(): QuerySourceTotals {
@@ -44,22 +105,21 @@ function emptySlices(): QuerySourceTotals {
  */
 export function getQuerySourceTotals(
 	db: Database.Database,
-	range: StatsTimeRange = 'all'
+	range: StatsTimeRange = 'all',
+	now: number = Date.now()
 ): QuerySourceTotals {
+	const key = delegationMemoKey(db, now);
+	const currentMemo = key !== null ? getOrResetMemo(db, key) : null;
+	const cached = currentMemo?.totalsByRange.get(range);
+	if (cached) return cached;
+
 	const perfStart = perfMetrics.start();
-	const startTime = getTimeRangeStart(range);
-	const rows = db
-		.prepare(
-			`
-      SELECT source,
-             COUNT(*) as count,
-             COALESCE(SUM(duration), 0) as duration
-      FROM query_events
-      WHERE start_time >= ?
-      GROUP BY source
-    `
-		)
-		.all(startTime) as Array<{ source: string; count: number; duration: number }>;
+	const startTime = getTimeRangeStart(range, now);
+	const rows = getStmt(db, QUERY_SOURCE_TOTALS_SQL).all(startTime) as Array<{
+		source: string;
+		count: number;
+		duration: number;
+	}>;
 
 	const totals = emptySlices();
 	for (const row of rows) {
@@ -71,6 +131,7 @@ export function getQuerySourceTotals(
 		slice.count += row.count;
 		slice.durationMs += row.duration;
 	}
+	currentMemo?.totalsByRange.set(range, totals);
 	perfMetrics.end(perfStart, 'delegation:querySourceTotals');
 	return totals;
 }
@@ -81,24 +142,22 @@ export function getQuerySourceTotals(
  */
 export function getQuerySourceByDay(
 	db: Database.Database,
-	range: StatsTimeRange = 'all'
+	range: StatsTimeRange = 'all',
+	now: number = Date.now()
 ): QuerySourceDay[] {
+	const key = delegationMemoKey(db, now);
+	const currentMemo = key !== null ? getOrResetMemo(db, key) : null;
+	const cached = currentMemo?.byDayByRange.get(range);
+	if (cached) return cached;
+
 	const perfStart = perfMetrics.start();
-	const startTime = getTimeRangeStart(range);
-	const rows = db
-		.prepare(
-			`
-      SELECT date(start_time / 1000, 'unixepoch', 'localtime') as date,
-             source,
-             COUNT(*) as count,
-             COALESCE(SUM(duration), 0) as duration
-      FROM query_events
-      WHERE start_time >= ?
-      GROUP BY date(start_time / 1000, 'unixepoch', 'localtime'), source
-      ORDER BY date ASC
-    `
-		)
-		.all(startTime) as Array<{ date: string; source: string; count: number; duration: number }>;
+	const startTime = getTimeRangeStart(range, now);
+	const rows = getStmt(db, QUERY_SOURCE_BY_DAY_SQL).all(startTime) as Array<{
+		date: string;
+		source: string;
+		count: number;
+		duration: number;
+	}>;
 
 	const byDate = new Map<string, QuerySourceDay>();
 	for (const row of rows) {
@@ -112,6 +171,8 @@ export function getQuerySourceByDay(
 		slice.durationMs += row.duration;
 	}
 
+	const result = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+	currentMemo?.byDayByRange.set(range, result);
 	perfMetrics.end(perfStart, 'delegation:querySourceByDay', { dayCount: byDate.size });
-	return Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
+	return result;
 }

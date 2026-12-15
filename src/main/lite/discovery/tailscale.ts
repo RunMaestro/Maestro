@@ -1,11 +1,16 @@
 import { execFile } from 'node:child_process';
-import { TAILNET_PORT, tailnetIPv4 } from '../tailnet-origin';
+import {
+	isTailscaleRecord,
+	parseEligibleTailscalePeer,
+	parseTailscaleJson,
+	TAILNET_PORT,
+	TAILSCALE_MAX_BYTES,
+} from '../tailnet-origin';
 import { candidate, displayName } from './types';
 import type { Candidate, SourceState } from '../../../shared/lite-discovery';
 import { tailscaleExecutable } from './tailscale-command';
 
 export type StatusReader = (signal: AbortSignal) => Promise<string>;
-const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_HOSTS = 32;
 const MAX_PORTS = 4;
 
@@ -70,7 +75,13 @@ function readCommand(args: string[], signal: AbortSignal): Promise<string> {
 		execFile(
 			tailscaleExecutable(),
 			args,
-			{ signal, timeout: 5000, maxBuffer: MAX_BYTES, windowsHide: true },
+			{
+				signal,
+				timeout: 5000,
+				maxBuffer: TAILSCALE_MAX_BYTES,
+				windowsHide: true,
+				env: { ...process.env, TERM: process.env.TERM || 'dumb' },
+			},
 			(error, stdout, stderr) => {
 				if (error) reject(commandError(error, stderr, signal));
 				else if (signal.aborted) reject(commandError(undefined, '', signal));
@@ -89,21 +100,12 @@ export const readTailscaleStatus: StatusReader = (signal) =>
 export const readTailscaleServices: StatusReader = (signal) =>
 	readCommand(['service', 'list', '--json'], signal);
 
-function parseJson(json: string): unknown {
-	if (Buffer.byteLength(json) > MAX_BYTES)
-		throw new TailscaleDiscoveryError('unavailable', 'Tailscale discovery metadata is too large');
-	try {
-		return JSON.parse(json);
-	} catch {
-		throw new TailscaleDiscoveryError(
-			'unavailable',
-			'Tailscale discovery metadata is incompatible'
-		);
-	}
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-	return !!value && typeof value === 'object' && !Array.isArray(value);
+function parseDiscoveryJson(json: string): unknown {
+	return parseTailscaleJson(
+		json,
+		() => new TailscaleDiscoveryError('unavailable', 'Tailscale discovery metadata is too large'),
+		() => new TailscaleDiscoveryError('unavailable', 'Tailscale discovery metadata is incompatible')
+	);
 }
 
 function hostname(value: unknown): string | undefined {
@@ -120,8 +122,8 @@ function hostname(value: unknown): string | undefined {
 }
 
 function runningStatus(json: string): Record<string, unknown> {
-	const status = parseJson(json);
-	if (!record(status))
+	const status = parseDiscoveryJson(json);
+	if (!isTailscaleRecord(status))
 		throw new TailscaleDiscoveryError('unavailable', 'Tailscale status metadata is incompatible');
 	if (status.BackendState !== 'Running')
 		throw new TailscaleDiscoveryError(
@@ -131,7 +133,9 @@ function runningStatus(json: string): Record<string, unknown> {
 	return status;
 }
 function tailnetSuffix(status: Record<string, unknown>): string | undefined {
-	const value = record(status.CurrentTailnet) ? status.CurrentTailnet.MagicDNSSuffix : undefined;
+	const value = isTailscaleRecord(status.CurrentTailnet)
+		? status.CurrentTailnet.MagicDNSSuffix
+		: undefined;
 	const suffix = value === undefined || value === '' ? undefined : hostname(value);
 	if (value !== undefined && value !== '' && !suffix)
 		throw new TailscaleDiscoveryError('unavailable', 'Tailscale DNS metadata is incompatible');
@@ -144,7 +148,7 @@ export function tailscaleCandidates(
 	now = Date.now()
 ): Candidate[] {
 	const status = runningStatus(statusJson);
-	const services = parseJson(servicesJson);
+	const services = parseDiscoveryJson(servicesJson);
 	if (!Array.isArray(services))
 		throw new TailscaleDiscoveryError(
 			'unavailable',
@@ -155,7 +159,7 @@ export function tailscaleCandidates(
 	const hosts = new Map<string, Set<number>>();
 	for (const service of services) {
 		if (
-			!record(service) ||
+			!isTailscaleRecord(service) ||
 			typeof service.Name !== 'string' ||
 			!/^svc:maestro(?:-[a-z0-9](?:[a-z0-9-]{0,54}[a-z0-9])?)?$/.test(service.Name)
 		)
@@ -198,52 +202,49 @@ export function tailscaleCandidates(
 /** Peers are location hints, never Maestro advertisements or authenticated identities. */
 export function tailscalePeerDiscovery(
 	statusJson: string,
-	now = Date.now()
+	now = Date.now(),
+	ports: readonly number[] = [TAILNET_PORT]
 ): { tailnet?: string; candidates: Candidate[] } {
 	const status = runningStatus(statusJson);
 	const suffix = tailnetSuffix(status);
-	if (!suffix || !suffix.endsWith('.ts.net') || !record(status.Peer))
+	if (!suffix || !suffix.endsWith('.ts.net') || !isTailscaleRecord(status.Peer))
 		return { tailnet: suffix, candidates: [] };
-	const self = record(status.Self) ? status.Self : undefined;
-	const rows: Candidate[] = [];
+	const self = isTailscaleRecord(status.Self) ? status.Self : undefined;
+	const peers: Array<{ id: string; name: string; address: string }> = [];
 	const hosts = new Set<string>();
-	for (const peer of Object.values(status.Peer)) {
-		if (rows.length >= MAX_HOSTS) break;
-		if (
-			!record(peer) ||
-			peer.Online !== true ||
-			peer.Expired === true ||
-			peer.InNetworkMap === false ||
-			typeof peer.ID !== 'string' ||
-			!/^[a-zA-Z0-9_-]{1,80}$/.test(peer.ID) ||
-			peer.ID === self?.ID
-		)
-			continue;
-		const host = hostname(peer.DNSName);
+	for (const rawPeer of Object.values(status.Peer)) {
+		if (peers.length >= MAX_HOSTS) break;
+		const peer = parseEligibleTailscalePeer(rawPeer, suffix);
+		if (!peer || !/^[a-zA-Z0-9_-]{1,80}$/.test(peer.id) || peer.id === self?.ID) continue;
+		const host = hostname(peer.dnsName);
 		if (
 			!host ||
 			host === hostname(self?.DNSName) ||
-			!host.endsWith('.' + suffix) ||
 			host.slice(0, -suffix.length - 1).includes('.') ||
 			hosts.has(host)
 		)
 			continue;
-		const address = Array.isArray(peer.TailscaleIPs)
-			? peer.TailscaleIPs.find(tailnetIPv4)
-			: undefined;
+		const address = peer.tailscaleIPs[0];
 		if (!address) continue;
 		hosts.add(host);
-		const row = candidate(
-			'peer-' + peer.ID,
-			host.split('.')[0],
-			'http://' + address + ':' + TAILNET_PORT,
-			'tailscale',
-			now + 60000
-		);
-		row.identityHint = undefined;
-		row.peerId = peer.ID;
-		row.requiresManifest = true;
-		rows.push(row);
+		peers.push({ id: peer.id, name: host.split('.')[0], address });
+	}
+	const rows: Candidate[] = [];
+	// Queue primary port (56036) across all peers first, then additional instance ports (56037-56039).
+	for (const port of ports) {
+		for (const peer of peers) {
+			const row = candidate(
+				'peer-' + peer.id + (port === TAILNET_PORT ? '' : '-' + port),
+				peer.name,
+				'http://' + peer.address + ':' + port,
+				'tailscale',
+				now + 60000
+			);
+			row.identityHint = undefined;
+			row.peerId = peer.id;
+			row.requiresManifest = true;
+			rows.push(row);
+		}
 	}
 	return { tailnet: suffix, candidates: rows };
 }

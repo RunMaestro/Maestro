@@ -19,7 +19,6 @@ import * as runIdentity from '../../../main/plugins/plugin-tool-run-identity';
 import { isAgentBusy } from '../../../main/utils/agent-busy';
 import { captureException } from '../../../main/utils/sentry';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 import type { SpawnAgentOptions } from '../../../cli/services/agent-spawner';
 import type { SessionInfo } from '../../../shared/types';
 import {

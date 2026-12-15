@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { PairingHost } from './host';
 import { PAIR_PATH, requireToken, type Route } from './protocol';
 import { DISCOVERY_PATH } from '../discovery/types';
@@ -9,18 +9,37 @@ export function registerPairingRoutes(
 	authorized: (request: FastifyRequest) => boolean,
 	appVersion: string
 ): void {
+	const guardRequest = (
+		request: FastifyRequest,
+		reply: FastifyReply,
+		checkAuthFirst: boolean
+	): PairingHost | undefined => {
+		reply.header('Cache-Control', 'no-store');
+		const host = getHost();
+		if (!host) {
+			void reply.code(404).send({ error: 'pairing-disabled' });
+			return undefined;
+		}
+		const published: [boolean, number, string] = [
+			host.isPublishedRequest(request.headers.host, request.ip, request.raw.socket.localAddress),
+			403,
+			'private-route-required',
+		];
+		const auth: [boolean, number, string] = [authorized(request), 503, 'pairing-unavailable'];
+		for (const [ok, code, error] of checkAuthFirst ? [auth, published] : [published, auth]) {
+			if (!ok) {
+				void reply.code(code).send({ error });
+				return undefined;
+			}
+		}
+		return host;
+	};
 	server.get(
 		DISCOVERY_PATH,
 		{ config: { rateLimit: { max: 90, timeWindow: 60000 } } },
 		async (request, reply) => {
-			reply.header('Cache-Control', 'no-store');
-			const host = getHost();
-			if (!host) return reply.code(404).send({ error: 'pairing-disabled' });
-			if (!authorized(request)) return reply.code(503).send({ error: 'pairing-unavailable' });
-			if (
-				!host.isPublishedRequest(request.headers.host, request.ip, request.raw.socket.localAddress)
-			)
-				return reply.code(403).send({ error: 'private-route-required' });
+			const host = guardRequest(request, reply, true);
+			if (!host) return reply;
 			try {
 				const endpoint = host.discoveryEndpoint(request.headers.host, request.headers.origin);
 				return host.discoveryMetadata(endpoint, appVersion);
@@ -45,18 +64,8 @@ export function registerPairingRoutes(
 			PAIR_PATH + '/' + operation,
 			{ bodyLimit: 16384, config: { rateLimit: { max: 90, timeWindow: 60000 } } },
 			async (request, reply) => {
-				reply.header('Cache-Control', 'no-store');
-				const host = getHost();
-				if (!host) return reply.code(404).send({ error: 'pairing-disabled' });
-				if (
-					!host.isPublishedRequest(
-						request.headers.host,
-						request.ip,
-						request.raw.socket.localAddress
-					)
-				)
-					return reply.code(403).send({ error: 'private-route-required' });
-				if (!authorized(request)) return reply.code(503).send({ error: 'pairing-unavailable' });
+				const host = guardRequest(request, reply, false);
+				if (!host) return reply;
 				try {
 					const body = request.body as { route?: Route; payload?: Record<string, unknown> };
 					if (
@@ -89,6 +98,7 @@ export function registerPairingRoutes(
 								capabilityHash: text('capabilityHash'),
 								scope: text('scope'),
 								epoch: text('epoch'),
+								...(p.supportsIssuedAt === true ? { supportsIssuedAt: true } : {}),
 							},
 							route
 						);

@@ -1,4 +1,5 @@
-import { memo, useEffect, useState } from 'react';
+import { lazy, memo, useEffect, useState } from 'react';
+import { LazyBoundary } from '../LazyBoundary';
 import type { Theme, Session, SessionWorktreeConfig } from '../../types';
 import type { PRDetails } from '../CreatePRModal';
 import { gitService } from '../../services/git';
@@ -8,11 +9,19 @@ import { resolveGitCwd, resolveGitSshRemoteId } from '../../hooks/git/useGitAgen
 import { usePRCreationNotifier } from '../../hooks/git/usePRCreationNotifier';
 import { prRunKey } from '../../stores/prCreationStore';
 
-// Worktree Modal Components
-import { WorktreeConfigModal } from '../WorktreeConfigModal';
-import { CreateWorktreeModal } from '../CreateWorktreeModal';
-import { CreatePRModal } from '../CreatePRModal';
-import { DeleteWorktreeModal } from '../DeleteWorktreeModal';
+// Lazy-loaded Worktree Modal Components (never open at cold start)
+const WorktreeConfigModal = lazy(() =>
+	import('../WorktreeConfigModal').then((m) => ({ default: m.WorktreeConfigModal }))
+);
+const CreateWorktreeModal = lazy(() =>
+	import('../CreateWorktreeModal').then((m) => ({ default: m.CreateWorktreeModal }))
+);
+const CreatePRModal = lazy(() =>
+	import('../CreatePRModal').then((m) => ({ default: m.CreatePRModal }))
+);
+const DeleteWorktreeModal = lazy(() =>
+	import('../DeleteWorktreeModal').then((m) => ({ default: m.DeleteWorktreeModal }))
+);
 
 /**
  * Props for the AppWorktreeModals component
@@ -144,52 +153,60 @@ export const AppWorktreeModals = memo(function AppWorktreeModals({
 		<>
 			{/* --- WORKTREE CONFIG MODAL --- */}
 			{worktreeConfigModalOpen && worktreeConfigSession && (
-				<WorktreeConfigModal
-					isOpen={worktreeConfigModalOpen}
-					onClose={onCloseWorktreeConfigModal}
-					theme={theme}
-					session={worktreeConfigSession}
-					onSaveConfig={onSaveWorktreeConfig}
-					onCreateWorktree={onCreateWorktreeFromConfig}
-					onDisableConfig={onDisableWorktreeConfig}
-				/>
+				<LazyBoundary>
+					<WorktreeConfigModal
+						isOpen={worktreeConfigModalOpen}
+						onClose={onCloseWorktreeConfigModal}
+						theme={theme}
+						session={worktreeConfigSession}
+						onSaveConfig={onSaveWorktreeConfig}
+						onCreateWorktree={onCreateWorktreeFromConfig}
+						onDisableConfig={onDisableWorktreeConfig}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- CREATE WORKTREE MODAL (quick create from context menu) --- */}
 			{createWorktreeModalOpen && createWorktreeSession && (
-				<CreateWorktreeModal
-					isOpen={createWorktreeModalOpen}
-					onClose={onCloseCreateWorktreeModal}
-					theme={theme}
-					session={createWorktreeSession}
-					onCreateWorktree={onCreateWorktree}
-				/>
+				<LazyBoundary>
+					<CreateWorktreeModal
+						isOpen={createWorktreeModalOpen}
+						onClose={onCloseCreateWorktreeModal}
+						theme={theme}
+						session={createWorktreeSession}
+						onCreateWorktree={onCreateWorktree}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- CREATE PR MODAL --- */}
 			{createPRModalOpen && prSession && (
-				<CreatePRModal
-					isOpen={createPRModalOpen}
-					onClose={onCloseCreatePRModal}
-					theme={theme}
-					worktreePath={prSession.cwd}
-					worktreeBranch={prSourceBranch}
-					agentName={prSession.name}
-					sessionId={prSession.id}
-					sshRemoteId={resolveGitSshRemoteId(prSession)}
-					availableBranches={prAvailableBranches}
-				/>
+				<LazyBoundary>
+					<CreatePRModal
+						isOpen={createPRModalOpen}
+						onClose={onCloseCreatePRModal}
+						theme={theme}
+						worktreePath={prSession.cwd}
+						worktreeBranch={prSourceBranch}
+						agentName={prSession.name}
+						sessionId={prSession.id}
+						sshRemoteId={resolveGitSshRemoteId(prSession)}
+						availableBranches={prAvailableBranches}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- DELETE WORKTREE MODAL --- */}
 			{deleteWorktreeModalOpen && deleteWorktreeSession && (
-				<DeleteWorktreeModal
-					theme={theme}
-					session={deleteWorktreeSession}
-					onClose={onCloseDeleteWorktreeModal}
-					onConfirm={onConfirmDeleteWorktree}
-					onConfirmAndDelete={onConfirmAndDeleteWorktreeOnDisk}
-				/>
+				<LazyBoundary>
+					<DeleteWorktreeModal
+						theme={theme}
+						session={deleteWorktreeSession}
+						onClose={onCloseDeleteWorktreeModal}
+						onConfirm={onConfirmDeleteWorktree}
+						onConfirmAndDelete={onConfirmAndDeleteWorktreeOnDisk}
+					/>
+				</LazyBoundary>
 			)}
 		</>
 	);

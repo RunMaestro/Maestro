@@ -18,6 +18,10 @@
  *  may be recorded as handled. A webhook answers 503 or 500 and the poller
  *  finds the item again.
  *
+ * An event delivered without a score (SusFactor is not connected, or it gave no
+ * verdict under `susfactor_fail_mode: open`) carries
+ * `payload.susfactorUnscreened: <reason>`, so its `cue_events` row says so.
+ *
  * When no scoring can run, the event is dispatched and `onOutcome` called in
  * the same synchronous step. Scoring makes it asynchronous; every event in
  * that state is tracked, and `settle()` resolves once all of them (and their
@@ -37,6 +41,7 @@ import {
 	type GuardGitHubEventParams,
 	type SusFactorEscalationNotice,
 	type SusFactorScanRequirement,
+	type SusFactorUnavailableReason,
 } from '../cue-susfactor';
 import {
 	getActiveCueEscalationGate,
@@ -80,6 +85,10 @@ export interface CueGuardedEmitter {
 	emit(event: CueEvent, options: CueGuardedEmitOptions): Promise<CueEmitOutcome>;
 	/** Resolves once every event already accepted has reached its outcome. Never rejects. */
 	settle(): Promise<void>;
+}
+
+function markUnscreened(event: CueEvent, reason: SusFactorUnavailableReason): CueEvent {
+	return { ...event, payload: { ...event.payload, susfactorUnscreened: reason } };
 }
 
 export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuardedEmitter {
@@ -170,6 +179,7 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 						subscriptionName: ctx.subscription.name,
 						onLog: (level, message) => ctx.onLog(level as MainLogLevel, message),
 					});
+					eventToEmit = markUnscreened(eventToEmit, 'missing-token');
 				}
 				return Promise.resolve(dispatch(eventToEmit, options));
 			}
@@ -190,6 +200,9 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 					onEscalate: (notice) => {
 						escalatedNotice = notice;
 					},
+					onFailOpen: (notice) => {
+						eventToEmit = markUnscreened(eventToEmit, notice.reason);
+					},
 					onLog: (level, message) => ctx.onLog(level as MainLogLevel, message),
 				})
 				.catch(() => failMode === 'open' && requirement !== 'required')
@@ -209,7 +222,7 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 								triggerSource: eventToEmit.type,
 								contentHash: notice.contentHash,
 								remediationSummary:
-									'Approve this delivery once via the Escalation Drawer or configure ODIN_API_TOKEN.',
+									'Approve this delivery once via the Escalation Drawer, or retry once SusFactor returns scores again.',
 							});
 							try {
 								const result = await gate.parkOrBlock({

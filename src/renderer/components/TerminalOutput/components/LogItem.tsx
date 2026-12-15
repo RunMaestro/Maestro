@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, memo } from 'react';
+import React, { useRef, useCallback, useLayoutEffect, useState, memo } from 'react';
 import {
 	ChevronDown,
 	ChevronUp,
@@ -31,6 +31,7 @@ import { linkifyNode } from '../../../utils/linkify';
 import { formatDurationWords, formatTurnDuration } from '../../../../shared/duration';
 import { sessionImageThumbnailSrc } from '../../../../shared/sessionImageRefs';
 import { withoutFailureScreen } from '../../../../shared/failureScreen';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { displayImageSrc } from '../../../utils/sessionImageSrc';
 import { RetryStatusCard } from '../../RetryStatusCard';
 import { SnoozeReturnCard } from '../../SnoozeReturnCard';
@@ -40,13 +41,36 @@ import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallback
 import { ContextCompactionCard } from '../../ContextCompactionCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
 import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
+import { stripBlankLineEdges } from '../../../../shared/stringUtils';
 import { TurnSettingPills } from '../../ui/TurnSettingPills';
 import { elementOverlapsAny } from '../../../utils/rectOverlap';
+
+// Only enable `content-visibility: auto` on transcript rows when the browser
+// supports CSS Scroll Anchoring (`overflow-anchor: auto`). WebKit / iOS Safari
+// supports `content-visibility: auto` without `overflow-anchor`, so offscreen
+// rows expanding from their `contain-intrinsic-size` placeholder above the
+// viewport would shove the reading position downward by hundreds of pixels on
+// every scroll-up tick.
+const SUPPORTS_OVERFLOW_ANCHOR =
+	typeof CSS !== 'undefined' &&
+	typeof CSS.supports === 'function' &&
+	CSS.supports('overflow-anchor', 'auto');
+
+const LOG_ROW_CV_120: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
+	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }
+	: undefined;
+const LOG_ROW_CV_80: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
+	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }
+	: undefined;
+const LOG_ROW_CV_36: React.CSSProperties | undefined = SUPPORTS_OVERFLOW_ANCHOR
+	? { contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }
+	: undefined;
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
 import { SteeredMessageHeader, SteerTurnConnector } from '../../SteeredMessageHeader';
 import { steerJoinsRunningTurn } from '../../../utils/logEntries';
 import { isHiddenProgressEntry } from '../utils/collapseAiResponseLogs';
 import { SessionRecoveryCardConnector } from './SessionRecoveryCardConnector';
+import { StudioThinkingFold } from './StudioThinkingFold';
 import { ToolBadge } from './ToolBadge';
 import { codexDirectivesLiveForSource } from '../../../services/codexFollowup';
 
@@ -91,7 +115,99 @@ function LogTimestamp({ timestamp }: { timestamp: number }): React.ReactElement 
 	);
 }
 
-export const LogItem = memo(
+/**
+ * Shared row shell for non-bubble transcript cards (shell commands, snooze
+ * returns, delegations, dispatch callbacks, context compactions, retry status)
+ * so every card aligns with the message gutter and carries the same
+ * `data-log-*` attributes and content-visibility hint.
+ */
+function LogCardRow({
+	rowRef,
+	index,
+	logId,
+	compact = false,
+	contentVisibility,
+	timestamp,
+	timestampTestId,
+	fontFamily,
+	textDim,
+	children,
+}: {
+	rowRef: React.Ref<HTMLDivElement>;
+	index: number;
+	logId: string;
+	compact?: boolean;
+	contentVisibility?: React.CSSProperties;
+	timestamp?: number;
+	timestampTestId?: string;
+	fontFamily?: string;
+	textDim?: string;
+	children: React.ReactNode;
+}): React.ReactElement {
+	return (
+		<div
+			ref={rowRef}
+			className={`flex gap-4 px-3 sm:px-6 ${compact ? 'py-1.5' : 'py-2'}`}
+			data-log-index={index}
+			data-log-id={logId}
+			style={contentVisibility}
+		>
+			{timestamp !== undefined ? (
+				<div
+					className="hidden sm:block w-20 shrink-0 text-2xs sm:pt-1"
+					style={{ fontFamily, color: textDim, opacity: 0.6 }}
+					data-testid={timestampTestId}
+				>
+					<LogTimestamp timestamp={timestamp} />
+				</div>
+			) : (
+				<div className="hidden sm:block w-20 shrink-0" />
+			)}
+			<div className="flex-1 min-w-0">{children}</div>
+		</div>
+	);
+}
+
+function LogHoverActionButton({
+	onClick,
+	color,
+	title,
+	ariaLabel,
+	alwaysVisible = false,
+	ariaPressed,
+	testId,
+	children,
+}: {
+	onClick: () => void;
+	color: string;
+	title: string;
+	ariaLabel?: string;
+	alwaysVisible?: boolean;
+	ariaPressed?: boolean;
+	testId?: string;
+	children: React.ReactNode;
+}) {
+	return (
+		<button
+			onClick={onClick}
+			className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${alwaysVisible ? 'opacity-100' : 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'}`}
+			style={{ color }}
+			title={title}
+			aria-label={ariaLabel ?? title}
+			aria-pressed={ariaPressed}
+			data-testid={testId}
+		>
+			{children}
+		</button>
+	);
+}
+
+type LogItemComponentProps = LogItemProps & {
+	/** Lifted from TerminalOutput so mounted LogItems don't each subscribe to settingsStore. */
+	chatRawTextKeys?: string[];
+};
+
+const LogItemInner = memo(
 	({
 		log,
 		index,
@@ -146,27 +262,61 @@ export const LogItem = memo(
 		isClaudeCode,
 		isAdaptiveMode,
 		showProviderModePill,
+		chatRawTextKeys,
+		isStreamingThinking,
+		thinkingDurationMs,
+		inlineThinking,
 		sessionId,
 		onSessionRecover,
 		isRecoveringSession,
 		sessionRecoveryError,
-	}: LogItemProps) => {
+	}: LogItemComponentProps) => {
 		// Ref for the log item container - used for scroll-into-view on expand
 		const logItemRef = useRef<HTMLDivElement>(null);
-		// Live chord for the raw-text toggle; unbound by default, so the
-		// tooltip names no key unless the user bound one.
-		const chatRawTextKeys = useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys);
 		// Turn attribution pills in the footer. They yield to the hover-revealed
 		// footer controls, but only when the two actually overlap: measured on
 		// hover and written straight to the DOM so a hover never re-renders.
+		// Hover-only action controls are deferred until first pointer enter / focus
+		// so long transcripts do not keep ~35 hidden button/SVG DOM nodes per row.
+		const [actionsMounted, setActionsMounted] = useState(false);
+		const showHoverActions = actionsMounted || deleteConfirmLogId === log.id;
 		const turnPillsRef = useRef<HTMLDivElement>(null);
-		const handleRowMouseEnter = useCallback(() => {
+		const measureTurnPillsCollision = useCallback(() => {
 			const pills = turnPillsRef.current;
 			const bubble = pills?.parentElement;
 			if (!pills || !bubble) return;
 			const controls = bubble.querySelectorAll(':scope > [data-message-footer-control]');
 			pills.toggleAttribute('data-collides', elementOverlapsAny(pills, controls));
 		}, []);
+		useLayoutEffect(() => {
+			if (showHoverActions) {
+				measureTurnPillsCollision();
+			}
+		}, [showHoverActions, measureTurnPillsCollision]);
+		const handleRowMouseEnter = useCallback(() => {
+			setActionsMounted(true);
+			measureTurnPillsCollision();
+		}, [measureTurnPillsCollision]);
+		const handleRowMouseLeave = useCallback(() => {
+			if (deleteConfirmLogId === log.id) return;
+			const row = logItemRef.current;
+			if (row && document.activeElement && row.contains(document.activeElement)) return;
+			setActionsMounted(false);
+		}, [deleteConfirmLogId, log.id]);
+		const handleRowFocusCapture = useCallback(() => {
+			setActionsMounted(true);
+		}, []);
+		const handleRowBlurCapture = useCallback(
+			(e: React.FocusEvent<HTMLDivElement>) => {
+				if (deleteConfirmLogId === log.id) return;
+				const nextTarget = e.relatedTarget as Node | null;
+				if (nextTarget && logItemRef.current?.contains(nextTarget)) return;
+				if (!logItemRef.current?.matches(':hover')) {
+					setActionsMounted(false);
+				}
+			},
+			[deleteConfirmLogId, log.id]
+		);
 
 		// Handle expand toggle with scroll adjustment
 		const handleExpandToggle = useCallback(() => {
@@ -394,26 +544,22 @@ export const LogItem = memo(
 		// (monospace, ANSI preserved) rather than a markdown chat bubble.
 		if (log.shellCommand) {
 			return (
-				<div
-					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-2"
-					data-log-index={index}
-					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					contentVisibility={LOG_ROW_CV_120}
 				>
-					<div className="hidden sm:block w-20 shrink-0" />
-					<div className="flex-1 min-w-0">
-						<ShellCommandCard
-							log={log}
-							theme={theme}
-							fontFamily={fontFamily}
-							ansiConverter={ansiConverter}
-							onDelete={onDeleteLog}
-							deleteConfirmLogId={deleteConfirmLogId}
-							onSetDeleteConfirmLogId={onSetDeleteConfirmLogId}
-						/>
-					</div>
-				</div>
+					<ShellCommandCard
+						log={log}
+						theme={theme}
+						fontFamily={fontFamily}
+						ansiConverter={ansiConverter}
+						onDelete={onDeleteLog}
+						deleteConfirmLogId={deleteConfirmLogId}
+						onSetDeleteConfirmLogId={onSetDeleteConfirmLogId}
+					/>
+				</LogCardRow>
 			);
 		}
 
@@ -421,18 +567,14 @@ export const LogItem = memo(
 		// the note the user left themselves. Same clean row as the other cards.
 		if (log.snoozeReturn) {
 			return (
-				<div
-					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-2"
-					data-log-index={index}
-					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 80px' }}
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					contentVisibility={LOG_ROW_CV_80}
 				>
-					<div className="hidden sm:block w-20 shrink-0" />
-					<div className="flex-1 min-w-0">
-						<SnoozeReturnCard log={log} theme={theme} />
-					</div>
-				</div>
+					<SnoozeReturnCard log={log} theme={theme} />
+				</LogCardRow>
 			);
 		}
 
@@ -440,25 +582,19 @@ export const LogItem = memo(
 		// A compact pill in the same clean row, so the hand-off reads in place.
 		if (log.delegation) {
 			return (
-				<div
-					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-1.5"
-					data-log-index={index}
-					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }}
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					compact
+					contentVisibility={LOG_ROW_CV_36}
+					timestamp={log.timestamp}
+					timestampTestId="agent-delegation-timestamp"
+					fontFamily={fontFamily}
+					textDim={theme.colors.textDim}
 				>
-					{/* When the hand-off happened, in the same gutter and format as a message. */}
-					<div
-						className="hidden sm:block w-20 shrink-0 text-2xs sm:pt-1"
-						style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
-						data-testid="agent-delegation-timestamp"
-					>
-						<LogTimestamp timestamp={log.timestamp} />
-					</div>
-					<div className="flex-1 min-w-0">
-						<AgentDelegationCard log={log} theme={theme} />
-					</div>
-				</div>
+					<AgentDelegationCard log={log} theme={theme} />
+				</LogCardRow>
 			);
 		}
 
@@ -471,23 +607,18 @@ export const LogItem = memo(
 			log.source === 'user' ? parseDispatchCallbackPrompt(log.text ?? '') : null;
 		if (dispatchCallback) {
 			return (
-				<div
-					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-1.5"
-					data-log-index={index}
-					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }}
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					compact
+					contentVisibility={LOG_ROW_CV_36}
+					timestamp={log.timestamp}
+					fontFamily={fontFamily}
+					textDim={theme.colors.textDim}
 				>
-					<div
-						className="hidden sm:block w-20 shrink-0 text-2xs sm:pt-1"
-						style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
-					>
-						<LogTimestamp timestamp={log.timestamp} />
-					</div>
-					<div className="flex-1 min-w-0">
-						<DispatchCallbackCard parsed={dispatchCallback} theme={theme} />
-					</div>
-				</div>
+					<DispatchCallbackCard parsed={dispatchCallback} theme={theme} />
+				</LogCardRow>
 			);
 		}
 
@@ -495,18 +626,15 @@ export const LogItem = memo(
 		// clean pill row as a hand-off: it marks where it happened and asks nothing.
 		if (log.contextCompaction) {
 			return (
-				<div
-					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-1.5"
-					data-log-index={index}
-					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 36px' }}
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					compact
+					contentVisibility={LOG_ROW_CV_36}
 				>
-					<div className="hidden sm:block w-20 shrink-0" />
-					<div className="flex-1 min-w-0">
-						<ContextCompactionCard log={log} theme={theme} />
-					</div>
-				</div>
+					<ContextCompactionCard log={log} theme={theme} />
+				</LogCardRow>
 			);
 		}
 
@@ -514,18 +642,14 @@ export const LogItem = memo(
 		// clean row (no error-tinted bubble chrome), left gutter kept for alignment.
 		if (log.retryOutageId) {
 			return (
-				<div
-					ref={logItemRef}
-					className="flex gap-4 px-3 sm:px-6 py-2"
-					data-log-index={index}
-					data-log-id={log.id}
-					style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+				<LogCardRow
+					rowRef={logItemRef}
+					index={index}
+					logId={log.id}
+					contentVisibility={LOG_ROW_CV_120}
 				>
-					<div className="hidden sm:block w-20 shrink-0" />
-					<div className="flex-1 min-w-0">
-						<RetryStatusCard outageId={log.retryOutageId} theme={theme} fallbackText={log.text} />
-					</div>
-				</div>
+					<RetryStatusCard outageId={log.retryOutageId} theme={theme} fallbackText={log.text} />
+				</LogCardRow>
 			);
 		}
 
@@ -552,6 +676,9 @@ export const LogItem = memo(
 			<div
 				ref={logItemRef}
 				onMouseEnter={handleRowMouseEnter}
+				onMouseLeave={handleRowMouseLeave}
+				onFocusCapture={handleRowFocusCapture}
+				onBlurCapture={handleRowBlurCapture}
 				// Narrow screens (phones / web-desktop mobile): the fixed side gutter
 				// for the timestamp costs ~96px of bubble width, so the row stacks -
 				// timestamp above, bubble full-width. From `sm` up it's the classic
@@ -563,6 +690,9 @@ export const LogItem = memo(
 				// Jump anchor for cross-tab message search. For a collapsed response
 				// group this is the FIRST entry's id (see buildRenderedIdMap).
 				data-log-id={log.id}
+				// Styling hooks only (studio.css): who spoke, the bubble, and the time gutter.
+				data-log-role={isUserMessage ? 'user' : 'agent'}
+				data-log-source={log.source}
 				// PERF: the transcript is not virtualized, so every message stays in the
 				// DOM. content-visibility:auto lets the browser skip style/layout/paint for
 				// off-screen rows (the dominant scroll cost - a huge static layer tree the
@@ -570,10 +700,11 @@ export const LogItem = memo(
 				// reserves height so the scrollbar stays stable; `auto` makes the browser
 				// remember each row's real rendered size after it's been shown once. No DOM,
 				// React, or behavior change - purely a rendering hint.
-				style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
+				style={LOG_ROW_CV_120}
 			>
 				<div
 					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}
+					data-log-gutter
 					style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
 				>
 					<LogTimestamp timestamp={log.timestamp} />
@@ -615,6 +746,7 @@ export const LogItem = memo(
 				)}
 				<div
 					className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isReversed ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`}
+					data-log-bubble
 					style={{
 						backgroundColor: crossAgent
 							? crossAgentBubbleBg
@@ -713,7 +845,7 @@ export const LogItem = memo(
 								className="px-2 py-1 rounded text-xs font-bold uppercase tracking-wide"
 								style={{
 									backgroundColor: theme.colors.error,
-									color: '#fff',
+									color: getStatusForeground(theme.colors, 'error'),
 								}}
 							>
 								STDERR
@@ -762,50 +894,61 @@ export const LogItem = memo(
 					)}
 					{/* Special rendering for thinking/streaming content (AI reasoning in real-time) */}
 					{log.source === 'thinking' && (
-						<div
-							className="px-4 py-2 text-sm font-mono border-l-2"
-							style={{
-								color: theme.colors.textMain,
-								borderColor: theme.colors.accent,
-							}}
+						<StudioThinkingFold
+							theme={theme}
+							text={log.text}
+							isStreaming={isStreamingThinking}
+							durationMs={thinkingDurationMs}
+							inline={inlineThinking}
 						>
-							<div className="flex items-center gap-2 mb-1">
-								<span
-									className="text-2xs px-1.5 py-0.5 rounded"
-									style={{
-										backgroundColor: `${theme.colors.accent}30`,
-										color: theme.colors.accent,
-									}}
-								>
-									thinking
-								</span>
+							<div
+								className="px-4 py-2 text-sm font-mono border-l-2"
+								data-log-activity
+								style={{
+									color: theme.colors.textMain,
+									borderColor: theme.colors.accent,
+								}}
+							>
+								<div className="flex items-center gap-2 mb-1">
+									<span
+										className="text-2xs px-1.5 py-0.5 rounded"
+										data-log-tag
+										style={{
+											backgroundColor: `${theme.colors.accent}30`,
+											color: theme.colors.accent,
+										}}
+									>
+										thinking
+									</span>
+								</div>
+								<div className="whitespace-pre-wrap text-sm break-words">
+									{isAIMode && !markdownEditMode ? (
+										<MarkdownRenderer
+											content={log.text}
+											theme={theme}
+											onCopy={copyToClipboard}
+											enableBionifyReadingMode={bionifyReadingMode}
+											bionifyIntensity={bionifyIntensity}
+											bionifyAlgorithm={bionifyAlgorithm}
+											fileTree={fileTree}
+											cwd={cwd}
+											projectRoot={projectRoot}
+											onFileClick={onFileClick}
+											sshRemoteId={sshRemoteId}
+											chatLineBreaks
+											chatMath
+										/>
+									) : (
+										log.text
+									)}
+								</div>
 							</div>
-							<div className="whitespace-pre-wrap text-sm break-words">
-								{isAIMode && !markdownEditMode ? (
-									<MarkdownRenderer
-										content={log.text}
-										theme={theme}
-										onCopy={copyToClipboard}
-										enableBionifyReadingMode={bionifyReadingMode}
-										bionifyIntensity={bionifyIntensity}
-										bionifyAlgorithm={bionifyAlgorithm}
-										fileTree={fileTree}
-										cwd={cwd}
-										projectRoot={projectRoot}
-										onFileClick={onFileClick}
-										sshRemoteId={sshRemoteId}
-										chatLineBreaks
-										chatMath
-									/>
-								) : (
-									log.text
-								)}
-							</div>
-						</div>
+						</StudioThinkingFold>
 					)}
 					{isHiddenProgressEntry(log) && (
 						<div
 							className="px-4 py-1.5 text-xs border-l-2"
+							data-log-activity
 							style={{
 								color: theme.colors.textMain,
 								borderColor: theme.colors.accent,
@@ -814,6 +957,7 @@ export const LogItem = memo(
 							<div className="flex items-start gap-2">
 								<span
 									className="px-1.5 py-0.5 rounded shrink-0"
+									data-log-tag
 									style={{
 										backgroundColor: `${theme.colors.accent}30`,
 										color: theme.colors.accent,
@@ -853,12 +997,18 @@ export const LogItem = memo(
 					{log.source === 'tool' && (
 						<div
 							className="px-4 py-1.5 text-xs font-mono border-l-2"
+							data-log-activity
 							style={{
 								color: theme.colors.textMain,
 								borderColor: theme.colors.accent,
 							}}
 						>
-							<ToolBadge log={log} theme={theme} />
+							<ToolBadge
+								log={log}
+								theme={theme}
+								ansiConverter={ansiConverter}
+								onFileClick={onFileClick}
+							/>
 							{/* Subagent tool calls (claude-code Task): collapsed behind a
 							    count, expanded in place under the parent badge. */}
 							{subagentLogs && subagentLogs.length > 0 && (
@@ -881,7 +1031,13 @@ export const LogItem = memo(
 											style={{ borderColor: `${theme.colors.accent}40` }}
 										>
 											{subagentLogs.map((child) => (
-												<ToolBadge key={child.id} log={child} theme={theme} />
+												<ToolBadge
+													key={child.id}
+													log={child}
+													theme={theme}
+													ansiConverter={ansiConverter}
+													onFileClick={onFileClick}
+												/>
 											))}
 										</div>
 									)}
@@ -1140,11 +1296,14 @@ export const LogItem = memo(
 							</div>
 						)}
 					{/* Jump to top of this message - bottom left corner */}
-					<JumpToMessageTopButton
-						scrollContainerRef={scrollContainerRef}
-						messageRef={logItemRef}
-						theme={theme}
-					/>
+					{showHoverActions && (
+						<JumpToMessageTopButton
+							scrollContainerRef={scrollContainerRef}
+							messageRef={logItemRef}
+							evaluateOnMount
+							theme={theme}
+						/>
+					)}
 					{/* Action buttons - bottom right corner */}
 					<div
 						className="absolute bottom-2 right-2 flex items-center gap-1"
@@ -1153,101 +1312,105 @@ export const LogItem = memo(
 					>
 						{/* Markdown toggle button - available on both user and assistant
 						    messages in AI mode for consistent UX (#622). */}
-						{isAIMode && (
-							<button
+						{showHoverActions && isAIMode && (
+							<LogHoverActionButton
 								onClick={onToggleMarkdownEditMode}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
+								color={markdownEditMode ? theme.colors.accent : theme.colors.textDim}
 								title={
 									markdownEditMode
-										? `Show formatted${shortcutSuffix(chatRawTextKeys)}`
-										: `Show plain text${shortcutSuffix(chatRawTextKeys)}`
+										? `Show formatted in all chats${shortcutSuffix(chatRawTextKeys)}`
+										: `Show plain text in all chats${shortcutSuffix(chatRawTextKeys)}`
 								}
+								ariaLabel={markdownEditMode ? 'Show formatted' : 'Show plain text'}
 							>
 								{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
-							</button>
+							</LogHoverActionButton>
 						)}
 						{/* Replay button for user messages in AI mode */}
-						{isUserMessage && isAIMode && onReplayMessage && (
-							<button
+						{showHoverActions && isUserMessage && isAIMode && onReplayMessage && (
+							<LogHoverActionButton
 								onClick={() => onReplayMessage(log.text, log.images)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-								style={{ color: theme.colors.textDim }}
+								color={theme.colors.textDim}
 								title="Replay message"
 							>
 								<RotateCcw className="w-3.5 h-3.5" />
-							</button>
+							</LogHoverActionButton>
 						)}
 						{/* Copy to Clipboard Button */}
-						<button
-							onClick={() => copyToClipboard(log.text)}
-							className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-							style={{ color: theme.colors.textDim }}
-							title="Copy to clipboard"
-						>
-							<Copy className="w-3.5 h-3.5" />
-						</button>
+						{showHoverActions && (
+							<LogHoverActionButton
+								onClick={() => copyToClipboard(stripBlankLineEdges(log.text))}
+								color={theme.colors.textDim}
+								title="Copy to clipboard"
+							>
+								<Copy className="w-3.5 h-3.5" />
+							</LogHoverActionButton>
+						)}
 						{/* Save to File Button - only for AI responses */}
-						{log.source !== 'user' && isAIMode && onSaveToFile && (
-							<button
+						{showHoverActions && log.source !== 'user' && isAIMode && onSaveToFile && (
+							<LogHoverActionButton
 								onClick={() => onSaveToFile(log.text)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-								style={{ color: theme.colors.textDim }}
+								color={theme.colors.textDim}
 								title="Save to file"
 							>
 								<Save className="w-3.5 h-3.5" />
-							</button>
+							</LogHoverActionButton>
 						)}
 						{/* Fork conversation - user messages and AI responses (source='stdout' in AI mode, or 'ai' if ever set) */}
-						{(log.source === 'user' || log.source === 'ai' || log.source === 'stdout') &&
+						{showHoverActions &&
+							(log.source === 'user' || log.source === 'ai' || log.source === 'stdout') &&
 							isAIMode &&
 							onForkConversation && (
-								<button
+								<LogHoverActionButton
 									onClick={() => onForkConversation(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-									style={{ color: theme.colors.textDim }}
+									color={theme.colors.textDim}
 									title="Fork conversation from here"
 								>
 									<GitFork className="w-3.5 h-3.5" />
-								</button>
+								</LogHoverActionButton>
 							)}
 						{/* Pin / unpin - user messages and agent replies. Stays visible while
 						    pinned, the way a published Gist's button does. */}
-						{(log.source === 'user' || log.source === 'stdout') && isAIMode && onTogglePin && (
-							<button
-								onClick={() => onTogglePin(log)}
-								className={`p-1.5 rounded hover:!opacity-100 ${
-									isPinned ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
-								}`}
-								style={{ color: isPinned ? theme.colors.accent : theme.colors.textDim }}
-								title={isPinned ? 'Unpin message' : 'Pin message'}
-								aria-pressed={isPinned}
-								data-testid="log-pin-toggle"
-							>
-								<Pin className="w-3.5 h-3.5" fill={isPinned ? 'currentColor' : 'none'} />
-							</button>
-						)}
+						{(showHoverActions || isPinned) &&
+							(log.source === 'user' || log.source === 'stdout') &&
+							isAIMode &&
+							onTogglePin && (
+								<LogHoverActionButton
+									onClick={() => onTogglePin(log)}
+									color={isPinned ? theme.colors.accent : theme.colors.textDim}
+									alwaysVisible={isPinned}
+									title={isPinned ? 'Unpin message' : 'Pin message'}
+									ariaPressed={isPinned}
+									testId="log-pin-toggle"
+								>
+									<Pin className="w-3.5 h-3.5" fill={isPinned ? 'currentColor' : 'none'} />
+								</LogHoverActionButton>
+							)}
 						{/* Publish to GitHub Gist - only for AI responses when gh CLI available */}
-						{log.source !== 'user' && isAIMode && ghCliAvailable && onPublishGist && (
-							<button
-								onClick={() => onPublishGist(log.text, log.id)}
-								className={`p-1.5 rounded hover:!opacity-100 ${
-									publishedGistUrl ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
-								}`}
-								style={{
-									color: publishedGistUrl ? theme.colors.accent : theme.colors.textDim,
-								}}
-								title={
-									publishedGistUrl
-										? `Published as Gist: ${publishedGistUrl}`
-										: 'Publish as GitHub Gist'
-								}
-							>
-								<Share2 className="w-3.5 h-3.5" />
-							</button>
-						)}
+						{(showHoverActions || publishedGistUrl) &&
+							log.source !== 'user' &&
+							isAIMode &&
+							ghCliAvailable &&
+							onPublishGist && (
+								<LogHoverActionButton
+									onClick={() => onPublishGist(log.text, log.id)}
+									color={publishedGistUrl ? theme.colors.accent : theme.colors.textDim}
+									alwaysVisible={Boolean(publishedGistUrl)}
+									title={
+										publishedGistUrl
+											? `Published as Gist: ${publishedGistUrl}`
+											: 'Publish as GitHub Gist'
+									}
+									ariaLabel={
+										publishedGistUrl ? 'View published GitHub Gist' : 'Publish as GitHub Gist'
+									}
+								>
+									<Share2 className="w-3.5 h-3.5" />
+								</LogHoverActionButton>
+							)}
 						{/* Delete button for user messages (both AI and terminal modes) */}
-						{log.source === 'user' &&
+						{showHoverActions &&
+							log.source === 'user' &&
 							onDeleteLog &&
 							(deleteConfirmLogId === log.id ? (
 								<div
@@ -1268,8 +1431,9 @@ export const LogItem = memo(
 											if (nextIndex !== null && nextIndex >= 0) {
 												setTimeout(() => {
 													const container = scrollContainerRef.current;
-													const items = container?.querySelectorAll('[data-log-index]');
-													const targetItem = items?.[nextIndex] as HTMLElement;
+													const targetItem = container?.querySelector(
+														`[data-log-index="${nextIndex}"]`
+													) as HTMLElement | null;
 													if (targetItem && container) {
 														container.scrollTop = targetItem.offsetTop;
 													}
@@ -1277,7 +1441,10 @@ export const LogItem = memo(
 											}
 										}}
 										className="px-2 py-0.5 rounded text-xs font-medium hover:opacity-80"
-										style={{ backgroundColor: theme.colors.error, color: '#fff' }}
+										style={{
+											backgroundColor: theme.colors.error,
+											color: getStatusForeground(theme.colors, 'error'),
+										}}
 									>
 										Yes
 									</button>
@@ -1290,14 +1457,13 @@ export const LogItem = memo(
 									</button>
 								</div>
 							) : (
-								<button
+								<LogHoverActionButton
 									onClick={() => onSetDeleteConfirmLogId(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100 transition-opacity"
-									style={{ color: theme.colors.textDim }}
+									color={theme.colors.textDim}
 									title={isAIMode ? 'Delete message and response' : 'Delete command and output'}
 								>
 									<Trash2 className="w-3.5 h-3.5" />
-								</button>
+								</LogHoverActionButton>
 							))}
 						{/* Read-only mode indicator for messages sent in read-only/plan mode */}
 						{isUserMessage && isAIMode && log.readOnly && (
@@ -1351,6 +1517,11 @@ export const LogItem = memo(
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
 			prevProps.log.metadata?.hiddenProgress === nextProps.log.metadata?.hiddenProgress &&
 			prevProps.log.metadata?.toolState?.status === nextProps.log.metadata?.toolState?.status &&
+			prevProps.log.metadata?.toolState?.input === nextProps.log.metadata?.toolState?.input &&
+			prevProps.log.metadata?.toolState?.output === nextProps.log.metadata?.toolState?.output &&
+			prevProps.isStreamingThinking === nextProps.isStreamingThinking &&
+			prevProps.thinkingDurationMs === nextProps.thinkingDurationMs &&
+			prevProps.inlineThinking === nextProps.inlineThinking &&
 			// A command card's whole header is driven by these, and none of them
 			// touch `text`. A command that prints NOTHING (`!true`, `!mkdir foo`)
 			// changes only these fields when it exits, so without them the card is
@@ -1402,9 +1573,22 @@ export const LogItem = memo(
 			// transcript - leave it out and every message already on screen keeps its
 			// pill until something unrelated re-renders it.
 			prevProps.responseDurationMs === nextProps.responseDurationMs &&
-			prevProps.showProviderModePill === nextProps.showProviderModePill
+			prevProps.showProviderModePill === nextProps.showProviderModePill &&
+			prevProps.chatRawTextKeys === nextProps.chatRawTextKeys
 		);
 	}
 );
+
+const LogItemWithStoreShortcut = memo(function LogItemWithStoreShortcut(props: LogItemProps) {
+	const chatRawTextKeys = useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys);
+	return <LogItemInner {...props} chatRawTextKeys={chatRawTextKeys} />;
+});
+
+export const LogItem = memo(function LogItem(props: LogItemComponentProps) {
+	if (props.chatRawTextKeys !== undefined) {
+		return <LogItemInner {...props} />;
+	}
+	return <LogItemWithStoreShortcut {...props} />;
+});
 
 LogItem.displayName = 'LogItem';

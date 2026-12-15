@@ -73,11 +73,39 @@ export function readDialogShape(screen: string, shape: DialogShape): DialogShape
 export function readDialogSelection(screen: string, shape: DialogShape): 'target' | 'other' | null {
 	const read = readDialogShape(screen, shape);
 	if (read.kind !== 'shown') return null;
-	for (let i = read.rows.length - 1; i > 0; i -= 1) {
-		const row = read.rows[i];
-		if (!SELECTOR_ROW_REGEX.test(row)) continue;
-		if (shape.target.test(row)) return 'target';
-		return shape.option.test(row) ? 'other' : null;
+	const selector = newestSelectorRow(read.rows);
+	if (selector < 0) return null;
+	const row = read.rows[selector];
+	if (shape.target.test(row)) return 'target';
+	return shape.option.test(row) ? 'other' : null;
+}
+
+/**
+ * Which way the selector of a `shown` dialog must move to reach its target:
+ * `up` when the target is drawn above the newest selector row, else `down`.
+ * Claude does not always wrap its selector at the ends of a list (2.1.347 lists
+ * "Continue" above a selected "Go Back" and Down stays put), so the driver must
+ * press the key that heads toward the target.
+ */
+export function readDialogTargetDirection(screen: string, shape: DialogShape): 'up' | 'down' {
+	const read = readDialogShape(screen, shape);
+	if (read.kind !== 'shown') return 'down';
+	const selector = newestSelectorRow(read.rows);
+	if (selector < 0) return 'down';
+	// The target row nearest the selector: the one in the option block it moves through.
+	let nearest = -1;
+	read.rows.forEach((row, i) => {
+		if (i === 0 || !shape.target.test(row)) return;
+		if (nearest < 0 || Math.abs(i - selector) < Math.abs(nearest - selector)) nearest = i;
+	});
+	return nearest > 0 && nearest < selector ? 'up' : 'down';
+}
+
+// The newest selector row below a dialog's heading (rows[0]), as claude leaves
+// the screen after a repaint; -1 when none is drawn.
+function newestSelectorRow(rows: readonly string[]): number {
+	for (let i = rows.length - 1; i > 0; i -= 1) {
+		if (SELECTOR_ROW_REGEX.test(rows[i])) return i;
 	}
-	return null;
+	return -1;
 }

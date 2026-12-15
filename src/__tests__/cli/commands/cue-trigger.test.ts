@@ -8,7 +8,8 @@
  * - sourceAgentId is omitted from JSON output when not provided
  */
 
-import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 // Mock maestro-client
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -41,16 +42,7 @@ import {
 } from '../../../shared/maestro-lib/client/bridge-connection';
 
 describe('cueTrigger command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
-
-	beforeEach(() => {
-		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-	});
+	const spies = useCliProcessSpies({ exitBehavior: 'noop' });
 
 	describe('sourceAgentId in WebSocket message', () => {
 		it('should include sourceAgentId in the WebSocket command payload', async () => {
@@ -136,8 +128,8 @@ describe('cueTrigger command', () => {
 
 			await cueTrigger('my-sub', { json: true, sourceAgentId: 'agent-xyz-123' });
 
-			expect(consoleSpy).toHaveBeenCalledTimes(1);
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(spies.consoleSpy).toHaveBeenCalledTimes(1);
+			const output = spies.getJsonOutput();
 			expect(output.type).toBe('trigger_result');
 			expect(output.success).toBe(true);
 			expect(output.subscriptionName).toBe('my-sub');
@@ -158,7 +150,7 @@ describe('cueTrigger command', () => {
 
 			await cueTrigger('my-sub', { json: true });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output).not.toHaveProperty('sourceAgentId');
 		});
 
@@ -177,7 +169,7 @@ describe('cueTrigger command', () => {
 
 			await cueTrigger('my-sub', { json: true, sourceAgentId: 'agent-abc' });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.success).toBe(false);
 			expect(output.sourceAgentId).toBe('agent-abc');
 			expect(output.error).toBe('Subscription not found');
@@ -199,7 +191,7 @@ describe('cueTrigger command', () => {
 
 			await cueTrigger('my-sub', { sourceAgentId: 'agent-xyz' });
 
-			expect(consoleSpy).toHaveBeenCalledWith(
+			expect(spies.consoleSpy).toHaveBeenCalledWith(
 				expect.stringContaining('Triggered Cue subscription "my-sub"')
 			);
 		});
@@ -213,10 +205,10 @@ describe('cueTrigger command', () => {
 
 			await cueTrigger('my-sub', { json: true, sourceAgentId: 'agent-xyz' });
 
-			const output = JSON.parse(consoleSpy.mock.calls[0][0]);
+			const output = spies.getJsonOutput();
 			expect(output.type).toBe('error');
 			expect(output.error).toBe('Maestro desktop app is not running');
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 
@@ -231,9 +223,11 @@ describe('cueTrigger command', () => {
 
 			await cueTrigger('my-sub', { json: true });
 
-			expect(processExitSpy).toHaveBeenCalledWith(1);
-			expect(consoleSpy).toHaveBeenCalledWith(JSON.stringify({ success: false, error: refusal }));
-			expect(consoleErrorSpy).not.toHaveBeenCalledWith(expect.stringContaining('not found'));
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleSpy).toHaveBeenCalledWith(
+				JSON.stringify({ success: false, error: refusal })
+			);
+			expect(spies.consoleErrorSpy).not.toHaveBeenCalledWith(expect.stringContaining('not found'));
 		});
 	});
 
@@ -329,8 +323,8 @@ describe('cueTrigger command', () => {
 			await cueTrigger('my-sub', {});
 
 			expect(submitCueTrigger).not.toHaveBeenCalled();
-			expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining(refusal));
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining(refusal));
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 
 		// A caller in another container shares the data directory, reads the
@@ -351,11 +345,11 @@ describe('cueTrigger command', () => {
 
 				expect(withMaestroClient).toHaveBeenCalledTimes(1);
 				expect(submitCueTrigger).toHaveBeenCalledTimes(1);
-				expect(consoleErrorSpy).toHaveBeenCalledWith(
+				expect(spies.consoleErrorSpy).toHaveBeenCalledWith(
 					expect.stringContaining('Sent through the Cue trigger inbox')
 				);
-				expect(consoleSpy).toHaveBeenCalledWith('Triggered Cue subscription "my-sub"');
-				expect(processExitSpy).not.toHaveBeenCalled();
+				expect(spies.consoleSpy).toHaveBeenCalledWith('Triggered Cue subscription "my-sub"');
+				expect(spies.processExitSpy).not.toHaveBeenCalled();
 			}
 		);
 
@@ -369,8 +363,8 @@ describe('cueTrigger command', () => {
 			await cueTrigger('my-sub', { json: true });
 
 			expect(submitCueTrigger).toHaveBeenCalledTimes(1);
-			expect(consoleErrorSpy).not.toHaveBeenCalled();
-			expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			expect(spies.consoleErrorSpy).not.toHaveBeenCalled();
+			expect(spies.getJsonOutput()).toMatchObject({
 				type: 'trigger_result',
 				success: true,
 			});
@@ -389,8 +383,8 @@ describe('cueTrigger command', () => {
 			await cueTrigger('my-sub', {});
 
 			expect(submitCueTrigger).not.toHaveBeenCalled();
-			expect(consoleErrorSpy).toHaveBeenCalledWith(`Error: ${sendError.message}`);
-			expect(processExitSpy).toHaveBeenCalledWith(1);
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith(`Error: ${sendError.message}`);
+			expect(spies.processExitSpy).toHaveBeenCalledWith(1);
 		});
 	});
 });

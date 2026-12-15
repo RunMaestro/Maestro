@@ -5,7 +5,7 @@
  */
 
 import { ipcRenderer } from 'electron';
-import type { IpcRendererEvent } from 'electron';
+import { subscribeIpc } from './ipc-helpers';
 import type { ParsedDeepLink, ShellInfo, UpdateStatus } from '../../shared/types';
 import type { RollbackTargetsResult } from '../../shared/updateRollback';
 export type { ShellInfo, UpdateStatus } from '../../shared/types';
@@ -150,6 +150,7 @@ export function createUpdatesApi() {
 			currentVersion: string;
 			latestVersion: string;
 			updateAvailable: boolean;
+			assetsReady: boolean;
 			versionsBehind: number;
 			releases: Array<{
 				tag_name: string;
@@ -176,11 +177,8 @@ export function createUpdatesApi() {
 			ipcRenderer.invoke('updates:rollback', targetTag),
 		install: (): Promise<void> => ipcRenderer.invoke('updates:install'),
 		getStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke('updates:getStatus'),
-		onStatus: (callback: (status: UpdateStatus) => void) => {
-			const handler = (_: any, status: UpdateStatus) => callback(status);
-			ipcRenderer.on('updates:status', handler);
-			return () => ipcRenderer.removeListener('updates:status', handler);
-		},
+		onStatus: (callback: (status: UpdateStatus) => void) =>
+			subscribeIpc('updates:status', callback),
 		setAllowPrerelease: (allow: boolean): Promise<void> =>
 			ipcRenderer.invoke('updates:setAllowPrerelease', allow),
 	};
@@ -191,11 +189,8 @@ export function createUpdatesApi() {
  */
 export function createAppApi() {
 	return {
-		onQuitConfirmationRequest: (callback: () => void) => {
-			const handler = () => callback();
-			ipcRenderer.on('app:requestQuitConfirmation', handler);
-			return () => ipcRenderer.removeListener('app:requestQuitConfirmation', handler);
-		},
+		onQuitConfirmationRequest: (callback: () => void) =>
+			subscribeIpc('app:requestQuitConfirmation', () => callback()),
 		confirmQuit: () => {
 			ipcRenderer.send('app:quitConfirmed');
 		},
@@ -211,17 +206,23 @@ export function createAppApi() {
 			ipcRenderer.send('app:quitConfirmationPending');
 		},
 		/**
+		 * Tell the main process the renderer is saving sessions before confirming quit.
+		 * Re-arms the safety timeout to a longer save deadline so slow writes can finish
+		 * while a crashed renderer still lets the app quit.
+		 */
+		quitSavePending: () => {
+			ipcRenderer.send('app:quitSavePending');
+		},
+		/**
 		 * Listen for system resume event (after sleep/suspend)
 		 * Used to refresh settings that may have been reset during sleep, and to
 		 * subtract the measured sleep gap from Auto Run durations. `sleptMs` is the
 		 * gap the main process measured between suspend and resume.
 		 */
-		onSystemResume: (callback: (info: { sleptMs: number }) => void) => {
-			const handler = (_event: IpcRendererEvent, info?: { sleptMs: number }) =>
-				callback({ sleptMs: info?.sleptMs ?? 0 });
-			ipcRenderer.on('app:systemResume', handler);
-			return () => ipcRenderer.removeListener('app:systemResume', handler);
-		},
+		onSystemResume: (callback: (info: { sleptMs: number }) => void) =>
+			subscribeIpc('app:systemResume', (info?: { sleptMs: number }) =>
+				callback({ sleptMs: info?.sleptMs ?? 0 })
+			),
 		/**
 		 * Listen for deep link navigation events (maestro:// URLs)
 		 * Fired when the app is activated via a deep link from OS notification clicks,
@@ -241,26 +242,16 @@ export function createAppApi() {
 				alt: boolean;
 				shift: boolean;
 			}) => void
-		): (() => void) => {
-			const handler = (_: unknown, input: Parameters<typeof callback>[0]) => callback(input);
-			ipcRenderer.on('browser-tab:shortcutKey', handler);
-			return () => ipcRenderer.removeListener('browser-tab:shortcutKey', handler);
-		},
-		onDeepLink: (callback: (deepLink: ParsedDeepLink) => void): (() => void) => {
-			const handler = (_: unknown, deepLink: ParsedDeepLink) => callback(deepLink);
-			ipcRenderer.on('app:deepLink', handler);
-			return () => ipcRenderer.removeListener('app:deepLink', handler);
-		},
+		): (() => void) => subscribeIpc('browser-tab:shortcutKey', callback),
+		onDeepLink: (callback: (deepLink: ParsedDeepLink) => void): (() => void) =>
+			subscribeIpc('app:deepLink', callback),
 		/**
 		 * Listen for global hotkey registration failures (e.g. another app already
 		 * owns the combo). Renderer should surface this to the user so they pick a
 		 * different key.
 		 */
-		onGlobalHotkeyRegistrationFailed: (callback: (keys: string[]) => void): (() => void) => {
-			const handler = (_: unknown, keys: string[]) => callback(keys);
-			ipcRenderer.on('globalHotkey:registrationFailed', handler);
-			return () => ipcRenderer.removeListener('globalHotkey:registrationFailed', handler);
-		},
+		onGlobalHotkeyRegistrationFailed: (callback: (keys: string[]) => void): (() => void) =>
+			subscribeIpc('globalHotkey:registrationFailed', callback),
 		/**
 		 * Publish the renderer's merged shortcut bindings (bundled defaults plus
 		 * the user's remaps) so the native application menu can display accurate
@@ -274,11 +265,8 @@ export function createAppApi() {
 		 * id behind the clicked item; the renderer replays it as a keystroke so
 		 * menu and keyboard share one dispatch path (see useAppMenuBridge).
 		 */
-		onMenuCommand: (callback: (shortcutId: string) => void): (() => void) => {
-			const handler = (_: unknown, shortcutId: string) => callback(shortcutId);
-			ipcRenderer.on('menu:command', handler);
-			return () => ipcRenderer.removeListener('menu:command', handler);
-		},
+		onMenuCommand: (callback: (shortcutId: string) => void): (() => void) =>
+			subscribeIpc('menu:command', callback),
 	};
 }
 

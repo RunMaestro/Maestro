@@ -3,8 +3,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
-
 import {
 	ACCESS_RECHECK_MS,
 	ComputerHistoryService,
@@ -229,6 +227,23 @@ describe('ingest pipeline', () => {
 			'see you at 5pm',
 			'94110',
 			'Your verification code is [REDACTED_CODE]',
+		]);
+		await service.stop();
+	});
+
+	it('never stores a password handed over in a chat or email on screen', async () => {
+		const service = makeService();
+		await service.start();
+		expect(
+			await service.ingest(
+				textEvent('The password for all three files is: juniper-meadow-amber59', {
+					kind: 'content.snapshot',
+					element: undefined,
+				})
+			)
+		).toBe(true);
+		expect(segmentEvents().map((e) => e.text)).toEqual([
+			'The password for all three files is: [REDACTED_SECRET]',
 		]);
 		await service.stop();
 	});

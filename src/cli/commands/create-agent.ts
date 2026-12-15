@@ -4,8 +4,7 @@
 // without moving the Left Bar selection; the agent is still created and listed.
 
 import * as path from 'path';
-import { withMaestroClient } from '../services/maestro-client';
-import { formatError, formatSuccess } from '../output/formatter';
+import { formatSuccess } from '../output/formatter';
 import { AGENT_IDS } from '../../shared/agentIds';
 import { AGENT_CREATION_CLI_TIMEOUT_MS } from '../../shared/agentConstants';
 import {
@@ -13,10 +12,17 @@ import {
 	isCodexTransport,
 	type CodexTransport,
 } from '../../shared/codexTransport';
-import { parseCliBool, resolveAgentCwdArg } from '../utils/parse';
+import { parseCliBool, parseCliEnvVars, resolveAgentCwdArg } from '../utils/parse';
+import { NATIVE_OVER_SSH_NOTICE, controlModeRefusal, parseControlMode } from '../utils/controlMode';
+import type { HarnessControlMode } from '../../shared/maestro-lib/providers/native-control';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import {
+	exitIfMaestroNotRunning,
+	failCommand,
+	sendSimpleCommand,
+} from '../services/session-command';
 import { resolveSshRemoteId } from '../services/storage';
+import { errorText } from '../../shared/serializeError';
 
 /**
  * Every provider ID `create-agent --type` accepts, in registry order. The
@@ -31,6 +37,7 @@ const VALID_TYPES: Set<string> = new Set(CREATE_AGENT_TYPES);
 interface CreateAgentOptions {
 	cwd: string;
 	type: string;
+	kind?: string;
 	group?: string;
 	nudge?: string;
 	newSessionMessage?: string;
@@ -42,6 +49,7 @@ interface CreateAgentOptions {
 	contextWindow?: string;
 	providerPath?: string;
 	codexTransport?: string;
+	controlMode?: string;
 	sshRemote?: string;
 	sshCwd?: string;
 	syncHistoryToRemote?: string;
@@ -58,24 +66,31 @@ interface CreateAgentOptions {
 export async function sendCreateSession(
 	payload: Record<string, unknown>
 ): Promise<{ success: boolean; sessionId?: string; error?: string }> {
-	return withMaestroClient((client) =>
-		client.sendCommand<{ type: string; success: boolean; sessionId?: string; error?: string }>(
-			{ ...payload, type: 'create_session' },
-			'create_session_result',
-			AGENT_CREATION_CLI_TIMEOUT_MS
-		)
+	return sendSimpleCommand<{ type: string; success: boolean; sessionId?: string; error?: string }>(
+		{ ...payload, type: 'create_session' },
+		'create_session_result',
+		AGENT_CREATION_CLI_TIMEOUT_MS
 	);
 }
 
 export async function createAgent(name: string, options: CreateAgentOptions): Promise<void> {
 	if (!VALID_TYPES.has(options.type)) {
-		const msg = `Invalid agent type "${options.type}". Must be one of: ${[...VALID_TYPES].join(', ')}`;
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
+		return failCommand(
+			`Invalid agent type "${options.type}". Must be one of: ${[...VALID_TYPES].join(', ')}`,
+			options.json
+		);
+	}
+
+	let sessionKind: 'agent' | 'conversation' | undefined;
+	if (options.kind !== undefined) {
+		const normalizedKind = options.kind.trim().toLowerCase();
+		if (normalizedKind !== 'agent' && normalizedKind !== 'conversation') {
+			return failCommand(
+				`Invalid --kind "${options.kind}". Must be one of: agent, conversation`,
+				options.json
+			);
 		}
-		process.exit(1);
+		sessionKind = normalizedKind;
 	}
 
 	// Over SSH the working directory is a path on the REMOTE, and the New Agent
@@ -89,19 +104,10 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	// Parse --env KEY=VALUE pairs into a Record
 	let customEnvVars: Record<string, string> | undefined;
 	if (options.env && options.env.length > 0) {
-		customEnvVars = {};
-		for (const entry of options.env) {
-			const eqIndex = entry.indexOf('=');
-			if (eqIndex === -1) {
-				const msg = `Invalid --env format "${entry}". Expected KEY=VALUE`;
-				if (options.json) {
-					console.log(JSON.stringify({ success: false, error: msg }));
-				} else {
-					console.error(formatError(msg));
-				}
-				process.exit(1);
-			}
-			customEnvVars[entry.slice(0, eqIndex)] = entry.slice(eqIndex + 1);
+		try {
+			customEnvVars = parseCliEnvVars(options.env);
+		} catch (error) {
+			return failCommand(errorText(error), options.json);
 		}
 	}
 
@@ -110,13 +116,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	if (options.contextWindow !== undefined) {
 		customContextWindow = parseInt(options.contextWindow, 10);
 		if (isNaN(customContextWindow) || customContextWindow < 1) {
-			const msg = '--context-window must be a positive integer';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
+			return failCommand('--context-window must be a positive integer', options.json);
 		}
 	}
 
@@ -124,27 +124,34 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	let codexTransport: CodexTransport | undefined;
 	if (options.codexTransport !== undefined) {
 		if (options.type !== 'codex') {
-			const msg = `--codex-transport only applies to Codex agents; "${name}" is a ${options.type} agent.`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
-			return;
+			return failCommand(
+				`--codex-transport only applies to Codex agents; "${name}" is a ${options.type} agent.`,
+				options.json
+			);
 		}
 		const normalized = options.codexTransport.trim().toLowerCase();
 		if (!isCodexTransport(normalized)) {
-			const msg = `--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`;
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
-			return;
+			return failCommand(
+				`--codex-transport expects ${CODEX_TRANSPORTS.join(' or ')}, got "${options.codexTransport}"`,
+				options.json
+			);
 		}
 		codexTransport = normalized;
+	}
+
+	// Validate --control-mode (the New Agent dialog's Control Mode; only for a
+	// provider with native control). `current` is the default and is not sent.
+	let controlMode: HarnessControlMode | undefined;
+	if (options.controlMode !== undefined) {
+		let msg = controlModeRefusal(options.type, `"${name}"`);
+		if (!msg) {
+			try {
+				controlMode = parseControlMode(options.controlMode);
+			} catch (error) {
+				msg = error instanceof Error ? error.message : String(error);
+			}
+		}
+		if (msg) return failCommand(msg, options.json);
 	}
 
 	// Parse --sync-history-to-remote (maps to sessionSshRemoteConfig.syncHistory,
@@ -154,13 +161,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		try {
 			syncHistory = parseCliBool(options.syncHistoryToRemote, '--sync-history-to-remote');
 		} catch (error) {
-			const msg = error instanceof Error ? error.message : String(error);
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
+			return failCommand(errorText(error), options.json);
 		}
 	}
 
@@ -183,13 +184,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 		try {
 			remoteId = resolveSshRemoteId(options.sshRemote);
 		} catch (error) {
-			const msg = error instanceof Error ? error.message : String(error);
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
+			return failCommand(errorText(error), options.json);
 		}
 		sessionSshRemoteConfig = {
 			enabled: true,
@@ -198,13 +193,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 			syncHistory,
 		};
 	} else if (syncHistory !== undefined) {
-		const msg = '--sync-history-to-remote requires --ssh-remote';
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		process.exit(1);
+		return failCommand('--sync-history-to-remote requires --ssh-remote', options.json);
 	}
 
 	// Build the WebSocket message payload
@@ -237,8 +226,15 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	}
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
 	if (codexTransport) payload.codexTransport = codexTransport;
+	if (sessionKind) payload.sessionKind = sessionKind;
+	if (controlMode === 'native') payload.harnessControlMode = controlMode;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
+
+	// Native control over SSH is created, as the New Agent dialog creates it, and
+	// said: every turn over SSH would be refused at spawn.
+	const notices =
+		controlMode === 'native' && sessionSshRemoteConfig ? [NATIVE_OVER_SSH_NOTICE] : [];
 
 	try {
 		const result = await sendCreateSession(payload);
@@ -251,7 +247,10 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 						agentId: result.sessionId,
 						name,
 						type: options.type,
+						...(sessionKind ? { sessionKind } : {}),
 						background,
+						...(controlMode !== undefined ? { controlMode } : {}),
+						...(notices.length > 0 ? { notices } : {}),
 					})
 				);
 			} else {
@@ -262,24 +261,14 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 				);
 				console.log(`  ID: ${result.sessionId}`);
 				console.log(`  CWD: ${cwd}`);
+				if (controlMode !== undefined) console.log(`  Control mode: ${controlMode}`);
+				for (const notice of notices) console.log(`  ${notice}`);
 			}
 		} else {
-			const msg = result.error || 'Failed to create agent';
-			if (options.json) {
-				console.log(JSON.stringify({ success: false, error: msg }));
-			} else {
-				console.error(formatError(msg));
-			}
-			process.exit(1);
+			return failCommand(result.error || 'Failed to create agent', options.json);
 		}
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) {
-			console.log(JSON.stringify({ success: false, error: msg }));
-		} else {
-			console.error(formatError(msg));
-		}
-		process.exit(1);
+		return failCommand(errorText(error), options.json);
 	}
 }

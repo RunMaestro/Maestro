@@ -1,4 +1,4 @@
-import { parentPort, workerData } from 'node:worker_threads';
+import { workerData } from 'node:worker_threads';
 import type Store from 'electron-store';
 import { registerSessionStorage } from '../agents/session-storage';
 import { ClaudeSessionStorage } from '../storage/claude-session-storage';
@@ -12,6 +12,7 @@ import type { ClaudeSessionOriginsData } from '../storage/claude-session-storage
 import type { MemoryCliProviderInfo, MemoryRequest } from '../../shared/pianola/memory';
 import type { MemoryCliEnvironments } from './memory-provider-discovery';
 import { MemoryEngine } from './memory-engine';
+import { serveWorkerRpc } from '../utils/worker-rpc';
 
 // Transcript normalization does not use origin mutations. Keep Electron Store out of the Node worker.
 const origins = {
@@ -37,40 +38,34 @@ const engine = new MemoryEngine(workerData.directory, () => featureEnabled, {
 	cliProviders: () => cliProviders,
 	cliEnvironments: () => cliEnvironments,
 });
-let operations = Promise.resolve();
-parentPort?.on(
-	'message',
-	(
-		message:
-			| { featureEnabled: boolean }
-			| {
-					id: number;
-					request: MemoryRequest;
-					memoryCliProviders?: MemoryCliProviderInfo[];
-					memoryCliEnvironments?: MemoryCliEnvironments;
-			  }
-	) => {
-		if ('featureEnabled' in message) {
-			featureEnabled = message.featureEnabled;
-			return;
+serveWorkerRpc({
+	requireParent: false,
+	serialize: true,
+	onNotification: (message) => {
+		if (typeof message === 'object' && message !== null && 'featureEnabled' in message) {
+			featureEnabled = Boolean((message as { featureEnabled: boolean }).featureEnabled);
 		}
-		operations = operations.then(async () => {
-			if (message.memoryCliProviders) cliProviders = message.memoryCliProviders;
-			if (message.memoryCliEnvironments) cliEnvironments = message.memoryCliEnvironments;
-			try {
-				const result = await engine.request(message.request);
-				if (message.request.action === 'configure' && engine.database.config().enabled)
-					await engine.migrateProfiles();
-				parentPort?.postMessage({ id: message.id, result });
-			} catch (error) {
-				parentPort?.postMessage({
-					id: message.id,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			}
-		});
-	}
-);
+	},
+	dispatch: async (method, args) => {
+		if (method !== 'request') throw new Error(`Invalid memory worker operation: ${method}`);
+		const [request, cli] = args as [
+			MemoryRequest,
+			(
+				| {
+						memoryCliProviders?: MemoryCliProviderInfo[];
+						memoryCliEnvironments?: MemoryCliEnvironments;
+				  }
+				| undefined
+			),
+		];
+		if (cli?.memoryCliProviders) cliProviders = cli.memoryCliProviders;
+		if (cli?.memoryCliEnvironments) cliEnvironments = cli.memoryCliEnvironments;
+		const result = await engine.request(request);
+		if (request.action === 'configure' && engine.database.config().enabled)
+			await engine.migrateProfiles();
+		return result;
+	},
+});
 if (
 	engine.database.config().enabled &&
 	!engine.database.get<boolean>('paused') &&

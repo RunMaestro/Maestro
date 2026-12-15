@@ -10,17 +10,15 @@
  */
 
 export { WizardPill } from './WizardPill';
-export { WizardConfidenceGauge } from './WizardConfidenceGauge';
+export { WizardConfidenceIndicator } from '../Wizard/shared/WizardConfidenceIndicator';
 export { WizardInputPanel } from './WizardInputPanel';
 export { WizardModePrompt } from './WizardModePrompt';
 export {
 	WizardMessageBubble,
 	type WizardMessageBubbleProps,
 	type WizardMessageBubbleMessage,
-} from './WizardMessageBubble';
+} from '../Wizard/shared/WizardMessageBubble';
 export { WizardConversationView, type WizardConversationViewProps } from './WizardConversationView';
-export { WizardExitConfirmDialog } from './WizardExitConfirmDialog';
+export { WizardExitConfirmModal } from '../Wizard/shared/WizardExitConfirmModal';
 export { DocumentGenerationView, type DocumentGenerationViewProps } from './DocumentGenerationView';
-export { AustinFactsDisplay } from './AustinFactsDisplay';
-export { StreamingDocumentPreview } from './StreamingDocumentPreview';
-export { GenerationCompleteOverlay } from './GenerationCompleteOverlay';
+export { AustinFactTypewriter } from '../Wizard/shared/AustinFactTypewriter';

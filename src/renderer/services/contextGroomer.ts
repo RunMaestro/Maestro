@@ -15,7 +15,8 @@
 import type { ToolType } from '../../shared/types';
 import { getAgentDisplayName as getDisplayName } from '../../shared/agentMetadata';
 import type { ContextSource, MergeRequest, GroomingProgress } from '../types/contextMerge';
-import type { LogEntry, Session } from '../types';
+import type { AITab, LogEntry, Session } from '../types';
+import { codifyTurnSettings } from '../utils/providerTabSessions';
 import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
@@ -27,41 +28,20 @@ import {
 	estimateTokenCount,
 	calculateTotalTokens,
 } from '../utils/contextExtractor';
-let cachedContextGroomingPrompt: string | null = null;
-let cachedContextTransferPrompt: string | null = null;
-let contextGroomerPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
+
+const CONTEXT_GROOMER_PROMPT_IDS = ['context-grooming', 'context-transfer'] as const;
 
 export async function loadContextGroomerPrompts(force = false): Promise<void> {
-	if (contextGroomerPromptsLoaded && !force) return;
-
-	const [groomingResult, transferResult] = await Promise.all([
-		window.maestro.prompts.get('context-grooming'),
-		window.maestro.prompts.get('context-transfer'),
-	]);
-
-	if (!groomingResult.success) {
-		throw new Error(`Failed to load context-grooming prompt: ${groomingResult.error}`);
-	}
-	if (!transferResult.success) {
-		throw new Error(`Failed to load context-transfer prompt: ${transferResult.error}`);
-	}
-	cachedContextGroomingPrompt = groomingResult.content!;
-	cachedContextTransferPrompt = transferResult.content!;
-	contextGroomerPromptsLoaded = true;
+	await loadPromptIds(CONTEXT_GROOMER_PROMPT_IDS, force);
 }
 
 function getContextGroomingPrompt(): string {
-	if (!contextGroomerPromptsLoaded || cachedContextGroomingPrompt === null) {
-		return '';
-	}
-	return cachedContextGroomingPrompt;
+	return getPrompt('context-grooming');
 }
 
 function getContextTransferPrompt(): string {
-	if (!contextGroomerPromptsLoaded || cachedContextTransferPrompt === null) {
-		return '';
-	}
-	return cachedContextTransferPrompt;
+	return getPrompt('context-transfer');
 }
 
 /**
@@ -193,7 +173,8 @@ export const AGENT_ARTIFACTS: Partial<Record<ToolType, string[]>> = {
 		'gemini-4-argon',
 		'gpt-oss-120b',
 		// Session and headless-turn terms (definition, AntigravitySessionStorage).
-		// No slash commands: supportsSlashCommands is false in headless runs.
+		// Skill names are discovered per folder (`agy -p /skills`), so there is no
+		// fixed list to scrub.
 		'~/.gemini/antigravity-cli',
 		'--conversation',
 		'--dangerously-skip-permissions',
@@ -252,8 +233,9 @@ export const AGENT_TARGET_NOTES: Partial<Record<ToolType, string>> = {
     Maestro drives it headless: one prompt per turn, chained by resuming the same conversation.
     It can read and edit files, run terminal commands, and search code.
     It accepts images referenced by file path and supports model and reasoning-effort selection.
-    It has no slash commands or appended system rules here,
-    so put every instruction and piece of context directly in the transferred message.
+    Its slash commands here are only its skills; it has no session commands (/clear, /compact)
+    or appended system rules, so put every instruction and piece of context directly in the
+    transferred message.
   `,
 	terminal: `
     Terminal is a raw shell interface.
@@ -323,17 +305,35 @@ export interface GroomingConfig {
  * the process-global account and locally, even for an agent on a remote.
  */
 export function groomingIdentityOf(
-	session: Pick<Session, 'sessionSshRemoteConfig' | 'customPath' | 'customArgs' | 'customEnvVars'> &
-		ClaudeTokenSourceFields
+	session: Pick<
+		Session,
+		| 'sessionSshRemoteConfig'
+		| 'customPath'
+		| 'customArgs'
+		| 'customEnvVars'
+		| 'customModel'
+		| 'customEffort'
+		| 'toolType'
+	> &
+		ClaudeTokenSourceFields,
+	tab?: Pick<AITab, 'customModel' | 'customEffort'>
 ): Pick<
 	MergeRequest,
-	'sshRemoteConfig' | 'customPath' | 'customArgs' | 'customEnvVars' | 'claudeTokenSource'
+	| 'sshRemoteConfig'
+	| 'customPath'
+	| 'customArgs'
+	| 'customEnvVars'
+	| 'customModel'
+	| 'claudeTokenSource'
 > {
 	return {
 		sshRemoteConfig: session.sessionSshRemoteConfig,
 		customPath: session.customPath,
 		customArgs: session.customArgs,
 		customEnvVars: session.customEnvVars,
+		// The model the tab's chat turns run on (the agent's without a tab), so grooming runs
+		// on it rather than on a CLI default the account may refuse.
+		customModel: codifyTurnSettings(tab, session).turnModel,
 		claudeTokenSource: getClaudeTokenSourceFields(session),
 	};
 }
@@ -355,6 +355,7 @@ function groomingTurnOptions(
 		customPath: request.customPath,
 		customArgs: request.customArgs,
 		customEnvVars: request.customEnvVars,
+		customModel: request.customModel,
 		claudeTokenSource: request.claudeTokenSource,
 	};
 }

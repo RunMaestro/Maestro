@@ -33,12 +33,81 @@ interface CodeFenceProps {
 
 const FALLBACK_LANG = 'text';
 
+// Bounded LRU cache for Shiki HTML output so switching agents/tabs renders
+// previously highlighted code fences synchronously without re-running WASM.
+export const HIGHLIGHT_CACHE_MAX_ENTRIES = 256;
+export const HIGHLIGHT_CACHE_MAX_BYTES = 12 * 1024 * 1024;
+const HIGHLIGHT_CACHE_MAX_CODE_LEN = 32_768;
+const highlightedCodeCache = new Map<string, string>();
+let highlightedCodeCacheBytes = 0;
+
+function estimateEntryBytes(key: string, rendered: string): number {
+	// UTF-16 JS strings take 2 bytes per code unit.
+	return (key.length + rendered.length) * 2;
+}
+
+function getHighlightCacheKey(themeMode: Theme['mode'], lang: string, code: string): string | null {
+	if (code.length > HIGHLIGHT_CACHE_MAX_CODE_LEN) return null;
+	return `${themeNameForMode(themeMode)}\0${lang}\0${code}`;
+}
+
+function readHighlightCache(key: string | null): string | null {
+	if (!key) return null;
+	const hit = highlightedCodeCache.get(key);
+	if (hit === undefined) return null;
+	// Refresh LRU position.
+	highlightedCodeCache.delete(key);
+	highlightedCodeCache.set(key, hit);
+	return hit;
+}
+
+function writeHighlightCache(key: string | null, rendered: string): void {
+	if (!key) return;
+	const nextBytes = estimateEntryBytes(key, rendered);
+	if (nextBytes > HIGHLIGHT_CACHE_MAX_BYTES) return;
+	const existing = highlightedCodeCache.get(key);
+	if (existing !== undefined) {
+		highlightedCodeCacheBytes -= estimateEntryBytes(key, existing);
+		highlightedCodeCache.delete(key);
+	}
+	while (
+		highlightedCodeCache.size >= HIGHLIGHT_CACHE_MAX_ENTRIES ||
+		highlightedCodeCacheBytes + nextBytes > HIGHLIGHT_CACHE_MAX_BYTES
+	) {
+		const oldestKey = highlightedCodeCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		const oldestVal = highlightedCodeCache.get(oldestKey);
+		highlightedCodeCache.delete(oldestKey);
+		if (oldestVal !== undefined) {
+			highlightedCodeCacheBytes -= estimateEntryBytes(oldestKey, oldestVal);
+		}
+	}
+	highlightedCodeCache.set(key, rendered);
+	highlightedCodeCacheBytes += nextBytes;
+}
+
+/** Test-only helpers to inspect and reset the bounded highlight LRU cache. */
+export function __resetHighlightCacheForTests(): void {
+	highlightedCodeCache.clear();
+	highlightedCodeCacheBytes = 0;
+}
+
+export function __getHighlightCacheStatsForTests(): { entries: number; bytes: number } {
+	return { entries: highlightedCodeCache.size, bytes: highlightedCodeCacheBytes };
+}
+
 // Auto-detection only needs to run once a fence has settled, not on every
 // streamed character. Debouncing the `code` value that feeds detection keeps
 // `detectLanguage` from churning (and flickering the picker) while tokens
 // stream in, while still resolving untagged fences shortly after they stop
-// growing. Highlighting itself is NOT debounced - it tracks `code` live.
+// growing.
 export const DETECTION_DEBOUNCE_MS = 150;
+
+// When `code` changes on an already-mounted fence (streaming), debounce Shiki's
+// WASM `codeToHtml` by 180ms trailing and only write to `highlightedCodeCache`
+// once settled so intermediate streaming prefixes never churn WASM or pollute
+// the LRU cache. Initial mounts still highlight immediately (or hit cache synchronously).
+export const HIGHLIGHT_STREAM_DEBOUNCE_MS = 180;
 
 function isExplicitLang(lang: string): boolean {
 	return Boolean(lang) && lang !== FALLBACK_LANG;
@@ -64,13 +133,24 @@ export const CodeFence = memo(function CodeFence({
 	const [resolvedLang, setResolvedLang] = useState<string>(
 		() => resolveLanguageSync(language) ?? language ?? FALLBACK_LANG
 	);
-	const [html, setHtml] = useState<string | null>(null);
+	const [renderedHighlight, setRenderedHighlight] = useState<{
+		code: string;
+		html: string;
+	} | null>(() => {
+		const initialLang = resolveLanguageSync(language) ?? language ?? FALLBACK_LANG;
+		if (initialLang === FALLBACK_LANG) return null;
+		const cached = readHighlightCache(getHighlightCacheKey(theme.mode, initialLang, code));
+		return cached !== null ? { code, html: cached } : null;
+	});
 	const userOverrodeRef = useRef(false);
+	const latestCodeRef = useRef(code);
+	latestCodeRef.current = code;
 
-	// Debounced code feeds auto-detection only. Without this, the effect below
-	// re-runs (and re-detects) on every streamed character, which flickers the
-	// resolved language and, by extension, the highlight effect.
+	// Debounced code feeds auto-detection so streaming doesn't re-detect per chunk.
 	const debouncedCode = useDebouncedValue(code, DETECTION_DEBOUNCE_MS);
+	// Debounced code feeds Shiki highlighting when code changes after mount
+	// (on initial mount, useDebouncedValue returns `code` synchronously).
+	const debouncedHighlightCode = useDebouncedValue(code, HIGHLIGHT_STREAM_DEBOUNCE_MS);
 
 	// Resolve the fence tag to a canonical Shiki id (handles aliases). Once
 	// the user picks a language via the dropdown (`userOverrodeRef`), this
@@ -108,10 +188,26 @@ export const CodeFence = memo(function CodeFence({
 		};
 	}, [language, debouncedCode]);
 
-	// Highlight whenever the resolved language, code, or theme changes.
+	// Highlight whenever the resolved language, debounced code, or theme changes.
+	// On initial mount, `debouncedHighlightCode === code` synchronously so mount
+	// highlighting (and cache-hit fast paths) pay zero debounce delay. While
+	// streaming, `codeToHtml` is trailing-debounced by 180ms and only settled
+	// snapshots (`latestCodeRef.current === debouncedHighlightCode`) are written
+	// into `highlightedCodeCache`.
 	useEffect(() => {
 		if (resolvedLang === FALLBACK_LANG) {
-			setHtml(null);
+			setRenderedHighlight(null);
+			return;
+		}
+		const targetCode = debouncedHighlightCode;
+		const cacheKey = getHighlightCacheKey(theme.mode, resolvedLang, targetCode);
+		const cached = readHighlightCache(cacheKey);
+		if (cached !== null) {
+			setRenderedHighlight((prev) =>
+				prev && prev.code === targetCode && prev.html === cached
+					? prev
+					: { code: targetCode, html: cached }
+			);
 			return;
 		}
 		let cancelled = false;
@@ -120,17 +216,22 @@ export const CodeFence = memo(function CodeFence({
 				const highlighter = await getHighlighter();
 				const lang = await ensureLanguage(highlighter, resolvedLang);
 				if (cancelled || !lang) {
-					if (!cancelled) setHtml(null);
+					if (!cancelled) setRenderedHighlight(null);
 					return;
 				}
 				const themeName = themeNameForMode(theme.mode);
-				const rendered = highlighter.codeToHtml(code, { lang, theme: themeName });
-				if (!cancelled) setHtml(rendered);
+				const rendered = highlighter.codeToHtml(targetCode, { lang, theme: themeName });
+				if (!cancelled) {
+					if (latestCodeRef.current === targetCode) {
+						writeHighlightCache(cacheKey, rendered);
+					}
+					setRenderedHighlight({ code: targetCode, html: rendered });
+				}
 			} catch (err) {
-				// Shiki failed (WASM load, missing grammar, malformed theme, …).
+				// Shiki failed (WASM load, missing grammar, malformed theme, ...).
 				// Reset to the plain fallback so the user still sees the code, and
 				// report so we hear about real regressions in production.
-				if (!cancelled) setHtml(null);
+				if (!cancelled) setRenderedHighlight(null);
 				captureException(err, {
 					extra: { component: 'CodeFence', lang: resolvedLang, themeMode: theme.mode },
 				});
@@ -139,7 +240,12 @@ export const CodeFence = memo(function CodeFence({
 		return () => {
 			cancelled = true;
 		};
-	}, [resolvedLang, code, theme.mode]);
+	}, [resolvedLang, debouncedHighlightCode, theme.mode]);
+
+	// Show Shiki HTML when it matches the live code; while streaming chunks arrive
+	// faster than the 180ms highlight debounce, render the live plain `<pre>` so
+	// streamed text stays visible immediately without stale frames.
+	const html = renderedHighlight && renderedHighlight.code === code ? renderedHighlight.html : null;
 
 	// Keyed on the RESOLVED language, so an untagged fence detected as a shell,
 	// or one the user re-tags in the picker, gets the button too.

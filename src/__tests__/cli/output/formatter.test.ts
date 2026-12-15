@@ -26,6 +26,7 @@ import {
 	formatWarning,
 	formatSessions,
 	formatSshRemotes,
+	formatDetectedProviders,
 	formatDirectorNotesHistory,
 	formatTextTable,
 	type GroupDisplay,
@@ -1104,6 +1105,19 @@ describe('formatter', () => {
 			expect(claude).not.toContain('Codex transport:');
 		});
 
+		it('should show the Control Mode only when it is native', () => {
+			const native = formatAgentDetail({ ...baseAgent, harnessControlMode: 'native' });
+			expect(native).toContain('Control mode:');
+			expect(native).toContain('native');
+
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: 'current' })).not.toContain(
+				'Control mode:'
+			);
+			expect(formatAgentDetail({ ...baseAgent, harnessControlMode: null })).not.toContain(
+				'Control mode:'
+			);
+		});
+
 		it('should show auto run folder when provided', () => {
 			const agent: AgentDetailDisplay = {
 				...baseAgent,
@@ -1537,6 +1551,117 @@ describe('formatter', () => {
 		it('should show remote ID', () => {
 			const result = formatSshRemotes([baseRemote]);
 			expect(result).toContain('remote-abc-123');
+		});
+	});
+
+	// ============================================================================
+	// formatDetectedProviders Tests
+	// ============================================================================
+
+	describe('formatDetectedProviders', () => {
+		const found = {
+			id: 'claude-code',
+			name: 'Claude Code',
+			binaryName: 'claude',
+			available: true,
+			path: '/usr/local/bin/claude',
+			customPath: null,
+			status: 'ok' as const,
+			version: '2.1.0',
+			error: null,
+		};
+		const missing = {
+			id: 'codex',
+			name: 'Codex',
+			binaryName: 'codex',
+			available: false,
+			path: null,
+			customPath: null,
+			status: 'not_installed' as const,
+			version: null,
+			error: null,
+		};
+
+		it('says so when there are no providers', () => {
+			expect(formatDetectedProviders([])).toContain('No providers.');
+		});
+
+		it('counts the found providers and shows where each was found', () => {
+			const result = formatDetectedProviders([found, missing]);
+			expect(result).toContain('PROVIDERS (1 of 2 found)');
+			expect(result).toContain('Claude Code (claude-code) found 2.1.0');
+			expect(result).toContain('/usr/local/bin/claude');
+			expect(result).toContain('Codex (codex) not found');
+			expect(result).toContain('looks for codex');
+		});
+
+		it('names a readiness problem that found / not found does not cover', () => {
+			const result = formatDetectedProviders([
+				{ ...found, status: 'auth_required', error: 'Not logged in' },
+			]);
+			expect(result).toContain('[auth required]');
+			expect(result).toContain('Not logged in');
+			expect(formatDetectedProviders([found])).not.toContain('[ok]');
+			expect(formatDetectedProviders([missing])).not.toContain('[not installed]');
+		});
+
+		it('explains why a rechecked provider is still missing, and how to install it', () => {
+			const result = formatDetectedProviders([missing], {
+				agentId: 'codex',
+				available: false,
+				path: null,
+				binaryName: 'codex',
+				envPath: '/usr/bin:/bin',
+				homeDir: '/home/dev',
+				platform: 'linux',
+				whichCommand: 'which',
+				error: 'which codex failed (exit code 1): Binary not found in PATH\n',
+			});
+			expect(result).toContain('Why codex was not found');
+			expect(result).toContain('Looked for: codex with which (linux)');
+			// The lookup's trailing newline does not leave a blank line before PATH.
+			expect(result).toContain(
+				'Result: which codex failed (exit code 1): Binary not found in PATH\n  PATH: /usr/bin:/bin'
+			);
+			expect(result).toContain('Install command: maestro-cli install-command codex');
+			expect(result).not.toContain('--platform');
+		});
+
+		it('names the remote installer when the check ran on an SSH remote', () => {
+			const result = formatDetectedProviders(
+				[missing],
+				{
+					agentId: 'codex',
+					available: false,
+					path: null,
+					binaryName: 'codex',
+					envPath: '',
+					homeDir: '',
+					platform: 'unknown',
+					whichCommand: 'command -v',
+					error: 'command -v codex found nothing on build-box',
+				},
+				{ onSshRemote: true }
+			);
+			// The install runs in the remote's POSIX shell, whatever this machine is.
+			expect(result).toContain(
+				'Install command: maestro-cli install-command codex --platform linux'
+			);
+		});
+
+		it('adds no explanation for a provider the recheck found', () => {
+			const result = formatDetectedProviders([found], {
+				agentId: 'claude-code',
+				available: true,
+				path: '/usr/local/bin/claude',
+				binaryName: 'claude',
+				envPath: '/usr/bin',
+				homeDir: '/home/dev',
+				platform: 'linux',
+				whichCommand: 'which',
+				error: null,
+			});
+			expect(result).not.toContain('was not found');
 		});
 	});
 

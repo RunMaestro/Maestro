@@ -1,7 +1,7 @@
 /**
  * useInterruptHandler - extracted from App.tsx
  *
- * The desktop Stop: stops every turn the active agent has running, through
+ * The agent-wide Stop: stops every turn the active agent has running, through
  * `interruptTurn()` in `services/turnInterrupt.ts`, the same function the REST
  * route and `maestro-cli interrupt` run. When the signal fails, the user is
  * asked before the turn is force-killed.
@@ -18,11 +18,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import type { QueuedItem } from '../../types';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
-import {
-	FORCE_KILL_PROMPT,
-	interruptTurn,
-	registerTurnInterruptDeps,
-} from '../../services/turnInterrupt';
+import { interruptTurnFromUI, registerTurnInterruptDeps } from '../../services/turnInterrupt';
 import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
 
 // ============================================================================
@@ -66,9 +62,7 @@ export function useInterruptHandler(deps: UseInterruptHandlerDeps): UseInterrupt
 	const handleInterrupt = useCallback(async () => {
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!activeSession) return;
-		await interruptTurn(activeSession.id, {
-			confirmForceKill: () => confirm(FORCE_KILL_PROMPT),
-		});
+		await interruptTurnFromUI(activeSession.id);
 	}, []);
 
 	return { handleInterrupt };

@@ -1,5 +1,5 @@
 import { ipcMain } from 'electron';
-import { getCadenzaHudWindow } from '../app-lifecycle';
+import { getCadenzaHudWindow } from '../app-lifecycle/cadenza-hud-window';
 import type { CadenzaIpcDependencies } from './types';
 
 /**

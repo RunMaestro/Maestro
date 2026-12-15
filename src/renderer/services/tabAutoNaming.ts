@@ -16,10 +16,23 @@
  */
 
 import { getClaudeTokenSourceFields } from '../../shared/claudeTokenMode';
-import { useSessionStore, selectSessionById, updateAiTab } from '../stores/sessionStore';
+import {
+	useSessionStore,
+	getSessionById,
+	getSessionAiTab,
+	updateAiTab,
+	updateSessionWith,
+} from '../stores/sessionStore';
 import { renameHostedTab } from './hostedTurns';
 import { useSettingsStore } from '../stores/settingsStore';
 import { extractQuickTabName } from '../utils/tabHelpers';
+import { codifyTurnSettings } from '../utils/providerTabSessions';
+import {
+	deriveConversationTitle,
+	isConversationSession,
+	isDefaultConversationName,
+	makeUniqueConversationName,
+} from '../utils/studioThreads';
 import { captureException } from '../utils/sentry';
 import type { AITab, QueuedItem, Session } from '../types';
 
@@ -111,11 +124,6 @@ export interface RequestTabAutoNameOptions {
 
 const hasNoName = (tab: AITab): boolean => !tab.name;
 
-function findTab(sessionId: string, tabId: string): AITab | undefined {
-	const session = selectSessionById(sessionId)(useSessionStore.getState());
-	return session?.aiTabs.find((t) => t.id === tabId);
-}
-
 function setGeneratingName(sessionId: string, tabId: string, isGeneratingName: boolean): void {
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, isGeneratingName }));
 }
@@ -149,7 +157,7 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 	if (!canApply(tab)) return;
 
 	const applyName = (generatedName: string, how: string) => {
-		const liveTab = findTab(sessionId, tabId);
+		const liveTab = getSessionAiTab(sessionId, tabId);
 		if (!liveTab) return;
 		if (!canApply(liveTab)) {
 			window.maestro.logger.log('info', 'Tab naming skipped (tab already named)', 'TabNaming', {
@@ -164,8 +172,24 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 		}
 		const name = `${prefix}${generatedName}`;
 		updateAiTab(sessionId, tabId, (t) => ({ ...t, name, isGeneratingName: false }));
+		// For Studio single-conversation threads (which hide the tab bar and show
+		// `session.name` in the header & sidebar), upgrade `session.name` when it
+		// still carries the default placeholder or auto-derived prompt prefix.
+		const liveSession = getSessionById(sessionId);
+		if (liveSession && isConversationSession(liveSession)) {
+			const allSessions = useSessionStore.getState().sessions;
+			const firstUserText = liveTab.logs.find((l) => l.source === 'user')?.text ?? prompt;
+			const autoDerived = deriveConversationTitle(firstUserText, allSessions, sessionId);
+			if (
+				isDefaultConversationName(liveSession.name) ||
+				(autoDerived && liveSession.name === autoDerived)
+			) {
+				const uniqueName = makeUniqueConversationName(allSessions, name, sessionId);
+				updateSessionWith(sessionId, (s) => ({ ...s, name: uniqueName }));
+			}
+		}
 		// A hosted tab's name lives on its host (a wizard that runs here names it here).
-		renameHostedTab(selectSessionById(sessionId)(useSessionStore.getState()), tabId, name);
+		renameHostedTab(getSessionById(sessionId), tabId, name);
 		window.maestro.logger.log('info', `Tab named (${how}): "${name}"`, 'TabNaming', {
 			tabId,
 			sessionId,
@@ -200,6 +224,11 @@ export function requestTabAutoName(options: RequestTabAutoNameOptions): void {
 			sessionCustomEnvVars: session.customEnvVars,
 			// And the agent's own binary, so naming runs the program the chat runs.
 			sessionCustomPath: session.customPath,
+			// And the model the chat runs on (tab, then agent), which the main
+			// process uses when the provider has no cheap model of its own.
+			sessionCustomModel: codifyTurnSettings(tab, session).turnModel,
+			// And its own arguments, which go with that model.
+			sessionCustomArgs: session.customArgs,
 			// Honor the agent's Claude token source for the naming spawn. Shared
 			// extractor guarantees the SAME complete triple the chat spawn forwards -
 			// no partial/drifting forward possible.
@@ -273,7 +302,7 @@ export function requestTabAutoNameForMessage(
 	try {
 		const text = message.trim();
 		if (!text) return;
-		const liveSession = selectSessionById(session.id)(useSessionStore.getState()) ?? session;
+		const liveSession = getSessionById(session.id) ?? session;
 		const tab = liveSession.aiTabs.find((t) => t.id === tabId);
 		if (!tab || tab.consultOrigin) return;
 		wasGenerating = !!tab.isGeneratingName;
@@ -288,7 +317,7 @@ export function requestTabAutoNameForMessage(
 			label,
 		});
 	} catch (error) {
-		if (!wasGenerating && findTab(session.id, tabId)?.isGeneratingName) {
+		if (!wasGenerating && getSessionAiTab(session.id, tabId)?.isGeneratingName) {
 			setGeneratingName(session.id, tabId, false);
 		}
 		captureException(error, { extra: { operation: 'tab-auto-name', label, tabId } });

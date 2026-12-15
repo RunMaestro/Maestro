@@ -18,12 +18,17 @@ import {
 } from '../../../cli/services/runtime-host';
 import {
 	createWsMaestroClient,
+	getCrewMirrorSnapshot,
 	readCliServerInfoFrom,
 	requestHostStatus,
 	requestHostStop,
 	writeCliServerInfoTo,
 } from '../../../shared/maestro-lib';
 import { BridgeConnection } from '../../../shared/maestro-lib/client/bridge-connection';
+import {
+	archiveClosedTab,
+	MAX_CLOSED_TAB_ARCHIVE,
+} from '../../../shared/maestro-lib/agents/closed-tabs';
 import { createHostTokenUsageAnswer } from '../../../cli/services/host-token-usage';
 import {
 	PROJECT_TOKEN_USAGE_REPLY,
@@ -151,6 +156,83 @@ describe('startRuntimeHost', () => {
 			version: '1.2.3',
 			cue: { state: 'disabled' },
 		});
+	});
+
+	it('refuses an evicted scoped tab and reopens a matching retained tab', async () => {
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'local', identity: 'fixture-host' },
+			cwd: dir,
+		} as const;
+		const sessionsFile = path.join(dir, 'maestro-sessions.json');
+		fs.writeFileSync(
+			sessionsFile,
+			JSON.stringify({
+				sessions: [
+					{ id: 'a1', name: 'Alpha', toolType: 'grok', cwd: dir, aiTabs: [{ id: 'open' }] },
+				],
+			})
+		);
+		const archived = {
+			tab: { id: 'evicted', agentSessionId: 'native', nativeSessionBinding: binding },
+			index: 1,
+			closedAt: 0,
+		};
+		await archiveClosedTab(dir, 'a1', {
+			...archived,
+			tab: {
+				...archived.tab,
+				agentSessionId: 'past-native',
+				nativeSessionBinding: { ...binding, nativeSessionId: 'past-native' },
+			},
+		});
+		for (let i = 0; i < MAX_CLOSED_TAB_ARCHIVE - 1; i++) {
+			await archiveClosedTab(dir, 'a1', { tab: { id: `new-${i}` }, index: 1, closedAt: i + 1 });
+		}
+		await archiveClosedTab(dir, 'a1', {
+			...archived,
+			tab: { ...archived.tab, id: 'retained' },
+			closedAt: MAX_CLOSED_TAB_ARCHIVE,
+		});
+		await start();
+		const client = createWsMaestroClient({ userDataDir: dir, reconcileIntervalMs: 0 });
+		try {
+			expect((await client.connection.connect()).ok).toBe(true);
+			const before = await client.tabs.closed?.('a1');
+			expect(before?.ok && before.value).toHaveLength(MAX_CLOSED_TAB_ARCHIVE);
+			expect(before?.ok && before.value.map((tab) => tab.tabId)).not.toContain('evicted');
+			for (const target of [
+				{
+					tabId: 'evicted',
+					expectedNativeSessionBinding: { ...binding, nativeSessionId: 'past-native' },
+				},
+				{
+					tabId: 'retained',
+					expectedNativeSessionBinding: { ...binding, accountRef: 'wrong-account' },
+				},
+			]) {
+				expect(await client.tabs.reopen?.('a1', target)).toMatchObject({ ok: false });
+			}
+			const persisted = () => JSON.parse(fs.readFileSync(sessionsFile, 'utf8')).sessions[0];
+			expect(persisted().aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['open']);
+			expect(await client.tabs.closed?.('a1')).toEqual(before);
+			expect(
+				await client.tabs.reopen?.('a1', {
+					tabId: 'retained',
+					expectedNativeSessionBinding: binding,
+				})
+			).toEqual({ ok: true, value: { tabId: 'retained' } });
+			expect(persisted().aiTabs[1]).toMatchObject({
+				id: 'retained',
+				nativeSessionBinding: binding,
+			});
+		} finally {
+			await client.connection.close();
+		}
 	});
 
 	it('serves an agent History with the project shared History, skipping its own <hostname>.host file', async () => {
@@ -552,6 +634,71 @@ describe('startRuntimeHost', () => {
 			await host.stop();
 			expect(lines).toContain('Stopping Cue failed: db closed');
 			expect(fs.existsSync(path.join(dir, 'maestro-runtime.lock'))).toBe(false);
+		});
+
+		it('isolates Crew mirror provider lifecycle across concurrent hosts and restores the remaining active host on stop', async () => {
+			const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'maestro-host-2-'));
+			fs.writeFileSync(
+				path.join(dir2, 'maestro-sessions.json'),
+				JSON.stringify({ sessions: [], activeSessionId: null })
+			);
+			const makeMirror = (label: string) => {
+				const stop = vi.fn();
+				return {
+					stop,
+					provider: async () => ({ supported: true, snapshot: { host: label } }),
+				};
+			};
+			const mirrorA = makeMirror('host-a');
+			const mirrorB = makeMirror('host-b');
+			try {
+				const hostA = await startRuntimeHost(options(), {
+					...noCue,
+					createCrewMirror: () => mirrorA,
+				});
+				running.push(hostA);
+				expect(await getCrewMirrorSnapshot()).toEqual({
+					supported: true,
+					snapshot: { host: 'host-a' },
+				});
+
+				const hostB = await startRuntimeHost(
+					{
+						...options(),
+						paths: {
+							userDataDir: dir2,
+							productionDataDir: dir2,
+							settingsFile: path.join(dir2, 'maestro-settings.json'),
+							cliServerFile: path.join(dir2, 'cli-server.json'),
+						},
+					},
+					{
+						...noCue,
+						createCrewMirror: () => mirrorB,
+					}
+				);
+				running.push(hostB);
+				expect(await getCrewMirrorSnapshot()).toEqual({
+					supported: true,
+					snapshot: { host: 'host-b' },
+				});
+
+				// Stopping host B restores host A's provider instead of wiping it to unsupported
+				await hostB.stop();
+				expect(mirrorB.stop).toHaveBeenCalledTimes(1);
+				expect(mirrorA.stop).not.toHaveBeenCalled();
+				expect(await getCrewMirrorSnapshot()).toEqual({
+					supported: true,
+					snapshot: { host: 'host-a' },
+				});
+
+				// Stopping the last host resets the provider to unsupported
+				await hostA.stop();
+				expect(mirrorA.stop).toHaveBeenCalledTimes(1);
+				expect(await getCrewMirrorSnapshot()).toEqual({ supported: false });
+			} finally {
+				fs.rmSync(dir2, { recursive: true, force: true });
+			}
 		});
 	});
 });

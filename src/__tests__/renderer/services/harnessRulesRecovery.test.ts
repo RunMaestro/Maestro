@@ -14,9 +14,6 @@ const { scheduleHarnessRulesRetry, captureException } = vi.hoisted(() => ({
 
 vi.mock('../../../renderer/stores/retryStore', () => ({ scheduleHarnessRulesRetry }));
 vi.mock('../../../renderer/utils/sentry', () => ({ captureException }));
-vi.mock('../../../renderer/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
 
 import {
 	recoverFromHarnessRulesFailure,

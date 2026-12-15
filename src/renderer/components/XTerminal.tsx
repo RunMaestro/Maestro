@@ -37,6 +37,9 @@ import {
 	sessionJumpSlotDigit,
 } from '../utils/sessionJumpSlots';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { parseTerminalSessionId } from '../utils/terminalTabHelpers';
+import type { Session } from '../types';
 import type { Shortcut } from '../../shared/shortcut-types';
 import {
 	createCanvasMeasureAdvance,
@@ -316,6 +319,10 @@ export interface XTerminalProps {
 	onCopySelection?: (text: string) => void;
 	/** Called when the user chooses "Send to Agent" on the selection right-click menu. */
 	onSendSelectionToAgent?: (text: string) => void;
+	/** Called once the terminal's `process:data` listener is registered for `sessionId`,
+	 *  so callers using a lazy-loaded XTerminal can safely spawn the PTY without dropping
+	 *  early prompt or command output bytes. */
+	onReady?: (sessionId: string) => void;
 	/** Save the scrollback to disk (keyed by `sessionId`) as output arrives, and
 	 *  write the saved copy back in on mount, so history survives an app restart.
 	 *  Read once at mount. Defaults to false. */
@@ -337,8 +344,110 @@ const RESTORED_SCROLLBACK_MARKER =
 /**
  * Output held back by a terminal that unmounted (snooze or close) before its saved
  * scrollback loaded. The next mount of the same tab writes it after the snapshot it loads.
+ * Kept lossless for any open, snoozed, or reopenable closed terminal tab; entries are
+ * pruned automatically once their tab or owning session is permanently removed from
+ * `useSessionStore`.
  */
 const orphanedRestoreWrites = new Map<string, string[]>();
+let orphanedRestoreUnsubscribe: (() => void) | null = null;
+
+function isTerminalTabReopenable(terminalSessionId: string, sessions: Session[]): boolean {
+	if (sessions.length === 0) return true;
+	const parsed = parseTerminalSessionId(terminalSessionId);
+	if (!parsed) return true;
+	const session = sessions.find((s) => s.id === parsed.sessionId);
+	if (!session) return false;
+	if (session.terminalTabs?.some((tab) => tab.id === parsed.tabId)) return true;
+	if (
+		session.snoozedTabs?.some((entry) =>
+			entry.type === 'terminal'
+				? entry.tab.id === parsed.tabId
+				: entry.type === 'group'
+					? entry.members.some((m) => m.type === 'terminal' && m.tab.id === parsed.tabId)
+					: false
+		)
+	) {
+		return true;
+	}
+	if (
+		session.unifiedClosedTabHistory?.some(
+			(entry) => entry.type === 'terminal' && entry.tab.id === parsed.tabId
+		)
+	) {
+		return true;
+	}
+	return false;
+}
+
+function stopOrphanedRestoreSubscriptionIfEmpty(): void {
+	if (orphanedRestoreWrites.size === 0 && orphanedRestoreUnsubscribe) {
+		orphanedRestoreUnsubscribe();
+		orphanedRestoreUnsubscribe = null;
+	}
+}
+
+function ensureOrphanedRestoreSubscription(): void {
+	if (orphanedRestoreUnsubscribe || orphanedRestoreWrites.size === 0) return;
+	orphanedRestoreUnsubscribe = useSessionStore.subscribe((state, prevState) => {
+		if (state.sessions === prevState.sessions) return;
+		for (const key of Array.from(orphanedRestoreWrites.keys())) {
+			// When the last session is removed from a previously non-empty store,
+			// state.sessions becomes empty - treat every previously-tracked key as removed.
+			const reopenable =
+				state.sessions.length === 0 && prevState.sessions.length > 0
+					? false
+					: isTerminalTabReopenable(key, state.sessions);
+			if (!reopenable) {
+				orphanedRestoreWrites.delete(key);
+			}
+		}
+		stopOrphanedRestoreSubscriptionIfEmpty();
+	});
+}
+
+function deleteOrphanedRestoreWrites(sessionId: string): void {
+	orphanedRestoreWrites.delete(sessionId);
+	stopOrphanedRestoreSubscriptionIfEmpty();
+}
+
+function takeOrphanedRestoreWrites(sessionId: string): string[] {
+	const existing = orphanedRestoreWrites.get(sessionId);
+	if (!existing) return [];
+	orphanedRestoreWrites.delete(sessionId);
+	stopOrphanedRestoreSubscriptionIfEmpty();
+	return existing;
+}
+
+function setOrphanedRestoreWrites(sessionId: string, writes: string[]): void {
+	if (writes.length === 0) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
+	}
+	const sessions = useSessionStore.getState().sessions;
+	if (sessions.length > 0 && !isTerminalTabReopenable(sessionId, sessions)) {
+		deleteOrphanedRestoreWrites(sessionId);
+		return;
+	}
+	const existing = orphanedRestoreWrites.get(sessionId);
+	orphanedRestoreWrites.set(sessionId, existing ? [...existing, ...writes] : [...writes]);
+	ensureOrphanedRestoreSubscription();
+}
+
+/** Test-only helpers to inspect and reset the orphanedRestoreWrites buffer. */
+export function __getOrphanedRestoreStatsForTests(): { entries: number; bytes: number } {
+	let bytes = 0;
+	for (const writes of orphanedRestoreWrites.values()) {
+		for (const chunk of writes) {
+			bytes += chunk.length * 2;
+		}
+	}
+	return { entries: orphanedRestoreWrites.size, bytes };
+}
+
+export function __resetOrphanedRestoreWritesForTests(): void {
+	orphanedRestoreWrites.clear();
+	stopOrphanedRestoreSubscriptionIfEmpty();
+}
 
 // ============================================================================
 // Component
@@ -356,6 +465,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		isActive = true,
 		onCopySelection,
 		onSendSelectionToAgent,
+		onReady,
 		persistScrollback = false,
 		stickyCtrl,
 	},
@@ -385,6 +495,9 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	const selectionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const lastAutoCopiedSelectionRef = useRef<string>('');
 	const lastSearchQueryRef = useRef<string>('');
+	// Latest active-visibility state for async WebGL load and context-loss recovery callbacks.
+	const isActiveRef = useRef(isActive);
+	isActiveRef.current = isActive;
 	// Deferred WebGL load: resolved when the async import completes but the container was hidden.
 	// Applied on the next visible resize or explicit refresh() call.
 	const pendingWebglLoadRef = useRef<(() => void) | null>(null);
@@ -497,7 +610,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				if (pendingWritesRef.current) {
 					pendingWritesRef.current = [];
 					restoreClearedRef.current = true;
-					orphanedRestoreWrites.delete(sessionId);
+					deleteOrphanedRestoreWrites(sessionId);
 				}
 				// Without a save here, the pre-clear snapshot on disk would come back on restart.
 				scheduleScrollbackSave();
@@ -655,6 +768,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	// renderer instead of looping dispose→re-init→loss.
 	const attachWebglRenderer = useCallback(
 		(WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon, term: Terminal) => {
+			webglCtorRef.current = WebglAddon;
 			const addon = new WebglAddon();
 			// Capture the disposable so the cleanup path (and the inactive branch of the
 			// isActive effect) can drop the subscription before discarding the addon.
@@ -667,7 +781,17 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				webglAddonRef.current = null;
 				requestAnimationFrame(() => {
 					const c = containerRef.current;
-					if (!c || c.offsetWidth === 0 || c.offsetHeight === 0) return;
+					// Gate recovery on the current terminal instance, active visibility, and
+					// non-zero layout dimensions (a `visibility: hidden` tab keeps dimensions).
+					if (
+						terminalRef.current !== term ||
+						!isActiveRef.current ||
+						!c ||
+						c.offsetWidth === 0 ||
+						c.offsetHeight === 0
+					) {
+						return;
+					}
 					if (webglCtorRef.current && webglContextLossCountRef.current < 2) {
 						webglContextLossCountRef.current += 1;
 						attachWebglRenderer(webglCtorRef.current, term);
@@ -679,7 +803,6 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			term.loadAddon(addon);
 			webglAddonRef.current = addon;
 			webglCtxLossDisposableRef.current = ctxLossDisposable;
-			webglCtorRef.current = WebglAddon;
 		},
 		[]
 	);
@@ -789,6 +912,13 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		// fail, so we defer until the container is visible; pendingWebglLoadRef is applied on
 		// the next visible resize or explicit refresh() call.
 		const tryLoadWebgl = (WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon) => {
+			// Always cache the constructor so the isActive effect can attach WebGL when
+			// this tab becomes active, without creating a GPU context while hidden.
+			webglCtorRef.current = WebglAddon;
+			if (terminalRef.current !== term || !isActiveRef.current) {
+				pendingWebglLoadRef.current = null;
+				return;
+			}
 			const container = containerRef.current;
 			if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) {
 				// Container is hidden - defer until it becomes visible
@@ -1035,12 +1165,11 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				// live terminal and finishes the restore itself, so only a real unmount hands off.
 				const held = pendingWritesRef.current ?? [];
 				if (!terminalRef.current && held.length > 0) {
-					orphanedRestoreWrites.set(sessionId, held);
+					setOrphanedRestoreWrites(sessionId, held);
 				}
 				return;
 			}
-			const carried = orphanedRestoreWrites.get(sessionId) ?? [];
-			orphanedRestoreWrites.delete(sessionId);
+			const carried = takeOrphanedRestoreWrites(sessionId);
 			const pending = [...carried, ...(pendingWritesRef.current ?? [])];
 			pendingWritesRef.current = null;
 			const term = terminalRef.current;
@@ -1072,7 +1201,10 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		// Mount-only: the snapshot belongs to the tab this instance was created for.
 	}, []);
 
-	// IPC: receive data from PTY → write to terminal
+	const onReadyRef = useRef(onReady);
+	onReadyRef.current = onReady;
+
+	// IPC: receive data from PTY -> write to terminal
 	useEffect(() => {
 		const cleanup = window.maestro.process.onData((sid: string, data: string) => {
 			if (sid === sessionId) {
@@ -1080,6 +1212,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				scheduleScrollbackSave();
 			}
 		});
+		onReadyRef.current?.(sessionId);
 		return cleanup;
 	}, [sessionId, writeToTerminal, scheduleScrollbackSave]);
 

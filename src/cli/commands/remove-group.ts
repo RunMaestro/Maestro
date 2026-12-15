@@ -5,23 +5,14 @@
 // against accidentally scattering a populated group from the command line,
 // this refuses a non-empty group unless `--force` is passed.
 
-import { withMaestroClient } from '../services/maestro-client';
 import { resolveGroupId, getSessionsByGroup, readGroups } from '../services/storage';
-import { formatError, formatSuccess } from '../output/formatter';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { formatSuccess } from '../output/formatter';
+import { failCommand, runDesktopCommand } from '../services/session-command';
+import { errorText } from '../../shared/serializeError';
 
 interface RemoveGroupOptions {
 	force?: boolean;
 	json?: boolean;
-}
-
-function emitError(message: string, options: RemoveGroupOptions): never {
-	if (options.json) {
-		console.log(JSON.stringify({ success: false, error: message }));
-	} else {
-		console.error(formatError(message));
-	}
-	return process.exit(1);
 }
 
 export async function removeGroup(groupId: string, options: RemoveGroupOptions): Promise<void> {
@@ -30,7 +21,7 @@ export async function removeGroup(groupId: string, options: RemoveGroupOptions):
 	try {
 		resolvedGroupId = resolveGroupId(groupId);
 	} catch (error) {
-		emitError(error instanceof Error ? error.message : String(error), options);
+		return failCommand(errorText(error), options.json);
 	}
 
 	// Capture the name before deletion so we can report it afterward.
@@ -39,29 +30,24 @@ export async function removeGroup(groupId: string, options: RemoveGroupOptions):
 	// Guard: refuse to scatter a populated group unless --force
 	const members = getSessionsByGroup(resolvedGroupId);
 	if (members.length > 0 && !options.force) {
-		emitError(
+		return failCommand(
 			`Group "${resolvedGroupId}" has ${members.length} agent(s). Move them out first, or pass --force to ungroup and delete.`,
-			options
+			options.json
 		);
 	}
 
-	try {
-		const result = await withMaestroClient(async (client) => {
-			return client.sendCommand<{
-				type: string;
-				success: boolean;
-				groupId?: string;
-				error?: string;
-			}>(
-				{
-					type: 'delete_group',
-					groupId: resolvedGroupId,
-				},
-				'delete_group_result'
-			);
-		});
-
-		if (result.success) {
+	await runDesktopCommand<{
+		type: string;
+		success: boolean;
+		groupId?: string;
+		error?: string;
+	}>({
+		payload: { type: 'delete_group', groupId: resolvedGroupId },
+		responseType: 'delete_group_result',
+		json: options.json,
+		errorStyle: 'formatted',
+		fallbackError: 'Failed to remove group',
+		onSuccess: () => {
 			if (options.json) {
 				console.log(
 					JSON.stringify({ success: true, groupId: resolvedGroupId, ungrouped: members.length })
@@ -74,11 +60,6 @@ export async function removeGroup(groupId: string, options: RemoveGroupOptions):
 					console.log(`  Ungrouped ${members.length} agent(s)`);
 				}
 			}
-		} else {
-			emitError(result.error || 'Failed to remove group', options);
-		}
-	} catch (error) {
-		exitIfMaestroNotRunning(error, { json: options.json });
-		emitError(error instanceof Error ? error.message : String(error), options);
-	}
+		},
+	});
 }

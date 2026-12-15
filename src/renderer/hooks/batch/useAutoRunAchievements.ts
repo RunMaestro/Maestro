@@ -16,7 +16,7 @@
 import { useEffect, useRef } from 'react';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
-import { getModalActions } from '../../stores/modalStore';
+import { useModalStore } from '../../stores/modalStore';
 import { CONDUCTOR_BADGES } from '../../constants/conductorBadges';
 import type { AchievementTimeSource } from '../../types';
 import { cueService } from '../../services/cue';
@@ -69,7 +69,6 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 
 	// --- Store actions (stable via getState) ---
 	const { updateAutoRunProgress, updateUsageStats } = useSettingsStore.getState();
-	const { setStandingOvationData } = getModalActions();
 
 	// --- Refs ---
 	// `lastUpdateSpan` is sleep-aware: the interval below is frozen while the
@@ -97,7 +96,7 @@ export function useAutoRunAchievements(deps: UseAutoRunAchievementsDeps): void {
 		if (newBadgeLevel !== null) {
 			const badge = CONDUCTOR_BADGES.find((b) => b.level === newBadgeLevel);
 			if (badge) {
-				setStandingOvationData({
+				useModalStore.getState().openModal('standingOvation', {
 					badge,
 					isNewRecord: false, // Record is determined at completion
 					recordTimeMs: autoRunStats.longestRunMs,

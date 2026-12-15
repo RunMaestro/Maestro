@@ -3,16 +3,16 @@
  * @description Tests for `maestro-cli live status|on|off|tunnel`, the CLI half of the Left Bar LIVE pill.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../cli/services/maestro-client')>()),
 	withMaestroClient: vi.fn(),
 }));
-vi.mock('../../../cli/output/formatter', () => ({
-	formatError: vi.fn((msg) => `Error: ${msg}`),
-	formatSuccess: vi.fn((msg) => `Success: ${msg}`),
-}));
+vi.mock('../../../cli/output/formatter', async () =>
+	(await import('../helpers/cliCommandHarness')).createMockCliFormatter()
+);
 
 import {
 	liveOff,
@@ -80,12 +80,8 @@ function mockDesktop(answers: Answer[]) {
 }
 
 describe('live command', () => {
-	let logSpy: MockInstance;
-	let errorSpy: MockInstance;
-	let exitSpy: MockInstance;
-
-	const lastJson = () => JSON.parse(logSpy.mock.calls.at(-1)![0] as string);
-	const printed = () => logSpy.mock.calls.map((call) => String(call[0])).join('\n');
+	const lastJson = () => JSON.parse(spies.consoleSpy.mock.calls.at(-1)![0] as string);
+	const printed = () => spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
 
 	/** Run a verb while the fake clock walks through its polling. */
 	async function run(verb: Promise<void>, ms = LIVE_POLL_INTERVAL_MS * 10): Promise<unknown> {
@@ -97,15 +93,16 @@ describe('live command', () => {
 		return settled;
 	}
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		vi.useFakeTimers();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
-			throw new Error(`__exit__${code}`);
-		});
-	});
+	const spies = useCliProcessSpies(
+		{
+			exitBehavior: (code) => {
+				throw new Error(`__exit__${code}`);
+			},
+		},
+		() => {
+			vi.useFakeTimers();
+		}
+	);
 
 	afterEach(() => {
 		vi.useRealTimers();
@@ -148,7 +145,7 @@ describe('live command', () => {
 			mockDesktop([{ success: false, error: 'Live mode is not available yet.' }]);
 
 			await expect(liveStatus({})).rejects.toThrow('__exit__1');
-			expect(errorSpy).toHaveBeenCalledWith('Error: Live mode is not available yet.');
+			expect(spies.consoleErrorSpy).toHaveBeenCalledWith('Error: Live mode is not available yet.');
 		});
 	});
 
@@ -176,7 +173,7 @@ describe('live command', () => {
 			expect(sent.map((s) => s.payload.action)).toEqual(['on', 'status', 'status', 'status']);
 			expect(printed()).toContain('Success: Live mode is on');
 			expect(printed()).toContain(`URL: ${URL}`);
-			expect(exitSpy).not.toHaveBeenCalled();
+			expect(spies.processExitSpy).not.toHaveBeenCalled();
 		});
 
 		it('answers --json with the resulting status and changed', async () => {
@@ -211,7 +208,7 @@ describe('live command', () => {
 			const error = await run(liveOn({}), LIVE_SWITCH_TIMEOUT_MS + LIVE_POLL_INTERVAL_MS * 2);
 
 			expect(String(error)).toContain('__exit__');
-			expect(errorSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
+			expect(spies.consoleErrorSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain(
 				'did not finish switching'
 			);
 		});

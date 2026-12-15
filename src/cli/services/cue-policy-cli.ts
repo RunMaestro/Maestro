@@ -260,6 +260,16 @@ export function emitPolicyBlockedAndExit(
 	process.exit(ExitCode.PolicyBlocked);
 }
 
+/** Report an invalid CLI usage error (JSON or stderr) and exit with `ExitCode.InvalidUsage` (2). */
+export function failUsage(message: string, options: { json?: boolean }): never {
+	if (options.json) {
+		console.log(JSON.stringify({ ok: false, code: 'INVALID_USAGE', error: message }, null, 2));
+	} else {
+		console.error(`Error: ${message}`);
+	}
+	process.exit(ExitCode.InvalidUsage);
+}
+
 /** Report a policy or general error and exit with the appropriate standardized ExitCode. */
 export function reportPolicyErrorAndExit(
 	error: unknown,
@@ -479,6 +489,96 @@ function resolveSubscriptionPipelineMap(input: CueEvaluateConfigInput): {
 }
 
 /**
+ * Send a typed `cue_*` bridge command and unwrap its `{ ok, data, code, error }`
+ * envelope. Throws `CuePolicyError` for recognized policy error codes.
+ */
+export async function callCueBridge<T>(
+	action: string,
+	wsPayload: Record<string, unknown>,
+	options: { timeoutMs?: number; fallbackError?: string } = {}
+): Promise<T> {
+	const response = await withMaestroClient((client) =>
+		client.sendCommand<{
+			type: string;
+			ok: boolean;
+			data?: T;
+			code?: string;
+			details?: Record<string, unknown>;
+			error?: string;
+		}>(
+			{ type: action, ...wsPayload },
+			`${action}_result`,
+			options.timeoutMs ?? POLICY_WS_TIMEOUT_MS
+		)
+	);
+	if (!response.ok) {
+		const message = response.error || options.fallbackError || `Cue action "${action}" failed`;
+		if (response.code && VALID_POLICY_ERROR_CODES.has(response.code)) {
+			throw new CuePolicyError(response.code as CuePolicyErrorCode, message, response.details);
+		}
+		throw new Error(message);
+	}
+	return response.data as T;
+}
+
+/**
+ * Call a `cue_*` desktop bridge command when the desktop is reachable (and no
+ * `--data-dir` / `--policy-key-file` / `forceOffline` override is active),
+ * falling back to `offlineFn` when the desktop is not running.
+ */
+export async function callCueBridgeOrOffline<T>(
+	action: string,
+	wsPayload: Record<string, unknown>,
+	offlineFn: () => Promise<T> | T,
+	options: PolicyTransportOptions & { timeoutMs?: number; fallbackError?: string } = {}
+): Promise<{ data: T; via: 'app' | 'offline' }> {
+	if (shouldUseDesktopPolicyBridge(options)) {
+		try {
+			const data = await callCueBridge<T>(action, wsPayload, {
+				timeoutMs: options.timeoutMs,
+				fallbackError: options.fallbackError,
+			});
+			return { data, via: 'app' };
+		} catch (error) {
+			if (!(error instanceof MaestroNotRunningError)) {
+				throw error;
+			}
+		}
+	}
+	const data = await offlineFn();
+	return { data, via: 'offline' };
+}
+
+/**
+ * Execute a Cue CLI command action, rendering JSON or text output, optionally
+ * exiting with a non-zero code, and routing thrown errors through
+ * `reportPolicyErrorAndExit`.
+ */
+export async function runCueAction<T>(
+	options: { json?: boolean },
+	run: () => Promise<{ data: T; via: 'app' | 'offline' }>,
+	format: {
+		json: (data: T, via: 'app' | 'offline') => unknown;
+		text: (data: T, via: 'app' | 'offline') => void;
+		exitCode?: (data: T) => ExitCode | undefined;
+	}
+): Promise<void> {
+	let result: { data: T; via: 'app' | 'offline' };
+	try {
+		result = await run();
+	} catch (error) {
+		reportPolicyErrorAndExit(error, options);
+	}
+	if (options.json) {
+		console.log(JSON.stringify(format.json(result.data, result.via), null, 2));
+	} else {
+		format.text(result.data, result.via);
+	}
+	const code = format.exitCode?.(result.data);
+	if (code !== undefined) process.exit(code);
+}
+
+/**
  * Call a `cue_policy_*` or `cue_susfactor_*` action through the live Desktop
  * WebSocket bridge when running, transparently falling back to the Electron-free
  * in-process `CuePolicyService` when the desktop app is closed, older than the
@@ -495,24 +595,10 @@ export async function callCuePolicyBackend<T>(
 ): Promise<{ data: T; via: 'app' | 'offline' }> {
 	if (shouldUseDesktopPolicyBridge(options)) {
 		try {
-			const response = await withMaestroClient((client) =>
-				client.sendCommand<{
-					type: string;
-					ok: boolean;
-					data?: T;
-					code?: string;
-					details?: Record<string, unknown>;
-					error?: string;
-				}>({ type: action, ...wsPayload }, `${action}_result`, POLICY_WS_TIMEOUT_MS)
-			);
-			if (!response.ok) {
-				const message = response.error || `Cue policy action "${action}" failed`;
-				if (response.code && VALID_POLICY_ERROR_CODES.has(response.code)) {
-					throw new CuePolicyError(response.code as CuePolicyErrorCode, message, response.details);
-				}
-				throw new Error(message);
-			}
-			return { data: response.data as T, via: 'app' };
+			const data = await callCueBridge<T>(action, wsPayload, {
+				fallbackError: `Cue policy action "${action}" failed`,
+			});
+			return { data, via: 'app' };
 		} catch (error) {
 			const canFallback = MUTATING_POLICY_BRIDGE_ACTIONS.has(action)
 				? isBridgeUnavailableBeforeExecutionError(error)
@@ -527,18 +613,6 @@ export async function callCuePolicyBackend<T>(
 
 	const data = await withOfflineCuePolicyService(options, offlineFn);
 	return { data, via: 'offline' };
-}
-
-/** Check whether any inline policy waiver flags were explicitly supplied on the command line. */
-export function hasInlinePolicyFlags(options: InlineCuePolicyOptions): boolean {
-	return (
-		(options.override?.length ?? 0) > 0 ||
-		(options.acknowledgeRisk?.length ?? 0) > 0 ||
-		options.scope !== undefined ||
-		options.ttl !== undefined ||
-		options.reason !== undefined ||
-		options.confirmPhrase !== undefined
-	);
 }
 
 const READONLY_EMPTY_RECEIPT_BACKEND: CuePolicyReceiptBackend = {
@@ -805,29 +879,8 @@ export async function enforceConfigPolicyWithInlineFlags(
 		return { blocked: false, evaluation: recheck, grantedWaivers };
 	};
 
-	const callBridgeActionStrict = async <T>(
-		action: string,
-		wsPayload: Record<string, unknown>
-	): Promise<T> => {
-		const response = await withMaestroClient((client) =>
-			client.sendCommand<{
-				type: string;
-				ok: boolean;
-				data?: T;
-				code?: string;
-				details?: Record<string, unknown>;
-				error?: string;
-			}>({ type: action, ...wsPayload }, `${action}_result`, POLICY_WS_TIMEOUT_MS)
-		);
-		if (!response.ok) {
-			const message = response.error || `Cue policy action "${action}" failed`;
-			if (response.code && VALID_POLICY_ERROR_CODES.has(response.code)) {
-				throw new CuePolicyError(response.code as CuePolicyErrorCode, message, response.details);
-			}
-			throw new Error(message);
-		}
-		return response.data as T;
-	};
+	const callBridgeActionStrict = <T>(action: string, wsPayload: Record<string, unknown>) =>
+		callCueBridge<T>(action, wsPayload, { fallbackError: `Cue policy action "${action}" failed` });
 
 	let result: RunResult;
 	try {

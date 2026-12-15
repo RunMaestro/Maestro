@@ -1,28 +1,20 @@
 import type { CSSProperties } from 'react';
 import { Check, ChevronDown, Terminal } from 'lucide-react';
-import type { Theme } from '../../../../../types';
-import type { ShellSettingsState } from '../types';
+import { useSettingsValues } from '../../../../../hooks/settings/useSettings';
 import { SettingsSectionHeading } from '../../../SettingsSectionHeading';
+import type { SettingsSectionProps } from '../../../settingsSections';
+import { useShellSettingsState } from '../hooks';
 
-interface ShellSettingsSectionProps {
-	theme: Theme;
-	defaultShell: string;
-	setCustomShellPath: (path: string) => void;
-	customShellPath: string;
-	setShellArgs: (args: string) => void;
-	shellArgs: string;
-	shellState: ShellSettingsState;
-}
-
-export function ShellSettingsSection({
-	theme,
-	defaultShell,
-	setCustomShellPath,
-	customShellPath,
-	setShellArgs,
-	shellArgs,
-	shellState,
-}: ShellSettingsSectionProps) {
+export function ShellSettingsSection({ theme }: SettingsSectionProps) {
+	const {
+		defaultShell,
+		setDefaultShell,
+		customShellPath,
+		setCustomShellPath,
+		shellArgs,
+		setShellArgs,
+	} = useSettingsValues();
+	const shellState = useShellSettingsState({ setDefaultShell });
 	const {
 		shells,
 		shellsLoading,

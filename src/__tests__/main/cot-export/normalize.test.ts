@@ -18,15 +18,15 @@ import { sha256Hex } from '../../../main/cot-export/hash-chain';
 import { createTurnNormalizeState, normalizeParsedEvent } from '../../../main/cot-export/normalize';
 import type { CotBlock, TurnNormalizeState } from '../../../main/cot-export/normalize';
 import type { AgentOutputParser, ParsedEvent } from '../../../main/parsers/agent-output-parser';
-import { AntigravityOutputParser } from '../../../main/parsers/antigravity-output-parser';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
+import { AntigravityOutputParser } from '../../../shared/maestro-lib/parsers/antigravity-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../main/parsers/codex-output-parser';
-import { CopilotOutputParser } from '../../../main/parsers/copilot-output-parser';
-import { FactoryDroidOutputParser } from '../../../main/parsers/factory-droid-output-parser';
-import { GrokOutputParser } from '../../../main/parsers/grok-output-parser';
-import { OpenCodeOutputParser } from '../../../main/parsers/opencode-output-parser';
-import { PiOutputParser } from '../../../main/parsers/pi-output-parser';
-import { QwenOutputParser } from '../../../main/parsers/qwen-output-parser';
+import { CopilotOutputParser } from '../../../shared/maestro-lib/parsers/copilot-output-parser';
+import { FactoryDroidOutputParser } from '../../../shared/maestro-lib/parsers/factory-droid-output-parser';
+import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-output-parser';
+import { OpenCodeOutputParser } from '../../../shared/maestro-lib/parsers/opencode-output-parser';
+import { PiOutputParser } from '../../../shared/maestro-lib/parsers/pi-output-parser';
+import { QwenOutputParser } from '../../../shared/maestro-lib/parsers/qwen-output-parser';
 import { COT_TOOL_OUTPUT_CAP_BYTES } from '../../../shared/cotExport/types';
 
 // ============================================================================

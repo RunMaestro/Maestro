@@ -66,6 +66,8 @@ export class AutoRunStateTracker {
 	 */
 	private reclaimedStarts = new Map<string, AutoRunTrackedState | undefined>();
 	private listeners = new Set<FinalListener>();
+	/** agentId -> the run id its current run's task spawns carry, with that run's start. */
+	private taskRunIds = new Map<string, { autoRunId: string; since: number }>();
 
 	/**
 	 * Record the latest Auto Run state for an agent. `null` means "no Auto Run"
@@ -217,6 +219,30 @@ export class AutoRunStateTracker {
 		return this.runningSince.get(agentId);
 	}
 
+	/**
+	 * Record the run id a task spawn of the agent's CURRENT run carried. Main
+	 * needs it for a dispatch from a CLI that predates sending it beside
+	 * `--notify-on-complete` (see `dispatchReportsToAutoRun`). Ignored when no run
+	 * is marked running.
+	 */
+	noteTaskRunId(agentId: string, autoRunId: string): void {
+		const since = this.runningSince.get(agentId);
+		if (since === undefined) return;
+		this.taskRunIds.set(agentId, { autoRunId, since });
+	}
+
+	/**
+	 * The run id {@link noteTaskRunId} recorded, while that same run is still the
+	 * one running. A later run, or none, reads undefined, so no clean-up is needed.
+	 */
+	getTaskRunId(agentId: string): string | undefined {
+		const noted = this.taskRunIds.get(agentId);
+		if (!noted) return undefined;
+		if (this.runningSince.get(agentId) === noted.since) return noted.autoRunId;
+		this.taskRunIds.delete(agentId);
+		return undefined;
+	}
+
 	getState(agentId: string): AutoRunTrackedState | undefined {
 		return this.states.get(agentId);
 	}
@@ -231,6 +257,7 @@ export class AutoRunStateTracker {
 	clear(agentId: string): void {
 		this.states.delete(agentId);
 		this.runningSince.delete(agentId);
+		this.taskRunIds.delete(agentId);
 		this.provisionalStarts.delete(agentId);
 		this.reclaimedStarts.delete(agentId);
 		this.forgetOwnership(agentId);

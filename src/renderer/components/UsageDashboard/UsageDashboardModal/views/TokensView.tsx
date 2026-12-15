@@ -2,12 +2,10 @@ import type { StatsTimeRange } from '../../../../../shared/stats-types';
 import type { Theme } from '../../../../types';
 import { TokenStats } from '../../TokenStats';
 import { ResilienceStats } from '../../ResilienceStats';
-import { ChartErrorBoundary } from '../../ChartErrorBoundary';
 import { DashboardSection } from '../components';
 import { DashboardTabPanel } from './DashboardTabPanel';
-import type { SectionNavigationProps } from './types';
 
-interface TokensViewProps extends SectionNavigationProps {
+interface TokensViewProps {
 	timeRange: StatsTimeRange;
 	theme: Theme;
 	colorBlindMode?: boolean;
@@ -18,24 +16,10 @@ interface TokensViewProps extends SectionNavigationProps {
  * the stats DB, so (like Shortcuts) it renders even when there are no recorded
  * query events.
  */
-export function TokensView({
-	timeRange,
-	theme,
-	colorBlindMode,
-	focusedSection,
-	setSectionRef,
-	handleSectionKeyDown,
-}: TokensViewProps) {
+export function TokensView({ timeRange, theme, colorBlindMode }: TokensViewProps) {
 	return (
 		<DashboardTabPanel viewMode="tokens">
-			<DashboardSection
-				sectionId="token-stats"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
-				style={{ animationDelay: '0ms' }}
-			>
+			<DashboardSection sectionId="token-stats" style={{ animationDelay: '0ms' }}>
 				<TokenStats timeRange={timeRange} theme={theme} colorBlindMode={colorBlindMode} />
 			</DashboardSection>
 
@@ -44,15 +28,10 @@ export function TokensView({
 			    looks like from the agent's side, and both are read per time range. */}
 			<DashboardSection
 				sectionId="resilience"
-				focusedSection={focusedSection}
-				setSectionRef={setSectionRef}
-				handleSectionKeyDown={handleSectionKeyDown}
-				theme={theme}
+				chartName="Resilience"
 				style={{ animationDelay: '150ms' }}
 			>
-				<ChartErrorBoundary theme={theme} chartName="Resilience">
-					<ResilienceStats timeRange={timeRange} theme={theme} />
-				</ChartErrorBoundary>
+				<ResilienceStats timeRange={timeRange} theme={theme} />
 			</DashboardSection>
 		</DashboardTabPanel>
 	);

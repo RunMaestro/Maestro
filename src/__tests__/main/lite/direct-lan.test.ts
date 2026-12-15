@@ -193,6 +193,22 @@ describe('direct LAN host consent and admission', () => {
 			expect(h.state.ready).toBe(true);
 		}
 	);
+	it('performs live OS interface lookups on admission checks so network changes take effect before refresh', async () => {
+		const os = await import('node:os');
+		const netSpy = vi.spyOn(os, 'networkInterfaces');
+		const { h } = await host();
+		await h.enable(true, fixture.address);
+		const admittedHost = h.host!;
+		netSpy.mockClear();
+		expect(
+			admittedHost.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', fixture.address)
+		).toBe(true);
+		expect(netSpy).toHaveBeenCalled();
+		fixture.available = false;
+		expect(
+			admittedHost.isPublishedRequest('192.168.20.10:56036', '192.168.20.20', fixture.address)
+		).toBe(false);
+	});
 	it('cannot activate while another mode is enabled', async () => {
 		const { h, listen } = await host(undefined, () => false);
 		await expect(h.enable(true, fixture.address)).rejects.toThrow(
@@ -303,6 +319,40 @@ describe('direct LAN host consent and admission', () => {
 			expect(h.host!.devices.list('aster')).toEqual([]);
 		} finally {
 			await app.close();
+		}
+	});
+	it('preserves the LAN listener and marks temporarily unavailable during wake grace when the NIC returns shortly after resume', async () => {
+		const { h, listen } = await host();
+		await h.enable(true, fixture.address);
+		expect(h.host).toBeDefined();
+		fixture.available = false;
+		h.onSystemResume();
+		await h.refresh();
+		const stop = await listen.mock.results[0].value;
+		expect(stop).not.toHaveBeenCalled();
+		expect(h.isTemporarilyUnavailable()).toBe(true);
+		fixture.available = true;
+		await h.refresh();
+		expect(h.host).toBeDefined();
+		expect(h.isTemporarilyUnavailable()).toBe(false);
+	});
+	it('tears down the LAN listener and clears temporary unavailability after wake grace expires if the NIC does not return', async () => {
+		vi.useFakeTimers();
+		try {
+			const { h, listen } = await host();
+			await h.enable(true, fixture.address);
+			const stop = await listen.mock.results[0].value;
+			fixture.available = false;
+			h.onSystemResume();
+			await h.refresh();
+			expect(stop).not.toHaveBeenCalled();
+			expect(h.isTemporarilyUnavailable()).toBe(true);
+			await vi.advanceTimersByTimeAsync(10_200);
+			expect(stop).toHaveBeenCalledOnce();
+			expect(h.state.ready).toBe(false);
+			expect(h.isTemporarilyUnavailable()).toBe(false);
+		} finally {
+			vi.useRealTimers();
 		}
 	});
 });

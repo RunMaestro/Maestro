@@ -8,11 +8,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { EventEmitter } from 'events';
 import type { ChildProcess } from 'child_process';
 import type { CueEvent, CueSubscription } from '../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../shared/types';
 import type { TemplateContext } from '../../../shared/templateVariables';
+import { MockChildProcess } from '../../helpers/mockChildProcess';
 
 const mockCaptureException = vi.fn();
 const mockCaptureMessage = vi.fn();
@@ -57,26 +57,6 @@ vi.mock('../../../shared/platformDetection', async (importOriginal) => {
 		isWindows: () => mockIsWindows(),
 	};
 });
-
-class MockChildProcess extends EventEmitter {
-	pid = 54321;
-	exitCode: number | null = null;
-	signalCode: string | null = null;
-	stdout = new EventEmitter();
-	stderr = new EventEmitter();
-	killed = false;
-
-	kill(_signal?: string) {
-		this.killed = true;
-		return true;
-	}
-
-	constructor() {
-		super();
-		(this.stdout as any).setEncoding = vi.fn();
-		(this.stderr as any).setEncoding = vi.fn();
-	}
-}
 
 let mockChild: MockChildProcess;
 const mockSpawn = vi.fn((..._args: unknown[]) => {
@@ -1469,5 +1449,29 @@ describe('cue-shell-executor with a Grok owner', () => {
 		expect(mockChild.killed).toBe(true);
 		mockChild.emit('close', null, 'SIGTERM');
 		expect((await running).status).not.toBe('completed');
+	});
+
+	it('strips inherited caller identity env vars before spawning a shell action', async () => {
+		vi.stubEnv('MAESTRO_CALLER_AGENT_ID', 'agent-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_TAB_ID', 'tab-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_AUTORUN_ID', 'autorun-from-parent');
+		vi.stubEnv('MAESTRO_CALLER_RUN_PROOF_FILE', '/private/proof-from-parent');
+
+		const promise = executeCueShell(grokConfig() as any);
+		await vi.advanceTimersByTimeAsync(0);
+
+		expect(mockSpawn).toHaveBeenCalledTimes(1);
+		const [, , opts] = mockSpawn.mock.calls[0] as [
+			string,
+			string[],
+			{ env: Record<string, string> },
+		];
+		expect(opts.env.MAESTRO_CALLER_AGENT_ID).toBeUndefined();
+		expect(opts.env.MAESTRO_CALLER_TAB_ID).toBeUndefined();
+		expect(opts.env.MAESTRO_CALLER_AUTORUN_ID).toBeUndefined();
+		expect(opts.env.MAESTRO_CALLER_RUN_PROOF_FILE).toBeUndefined();
+
+		mockChild.emit('close', 0);
+		await promise;
 	});
 });

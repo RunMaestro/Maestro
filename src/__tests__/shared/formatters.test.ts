@@ -35,6 +35,13 @@ describe('shared/formatters', () => {
 	// formatSize tests
 	// ==========================================================================
 	describe('formatSize', () => {
+		it('should return 0 B for zero and negative sizes', () => {
+			expect(formatSize(0)).toBe('0 B');
+			expect(formatSize(-1)).toBe('0 B');
+			expect(formatSize(-100)).toBe('0 B');
+			expect(formatSize(-1024 * 1024)).toBe('0 B');
+		});
+
 		it('should format bytes', () => {
 			expect(formatSize(0)).toBe('0 B');
 			expect(formatSize(1)).toBe('1 B');

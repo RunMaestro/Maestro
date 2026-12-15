@@ -19,7 +19,13 @@ import {
 	DEFAULT_CAPABILITIES,
 	type AgentCapabilities,
 } from '../agent/useAgentCapabilities';
-import { useSessionStore, updateAiTab, updateSessionWith } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+	takePendingProviderHandoff,
+	restorePendingProviderHandoff,
+} from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
 import {
 	getActiveTab,
@@ -38,7 +44,7 @@ import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
-import { DEFAULT_IMAGE_ONLY_PROMPT } from '../input/useInputProcessing';
+import { DEFAULT_IMAGE_ONLY_PROMPT, loadInputProcessingPrompts } from '../input/useInputProcessing';
 import {
 	planCrossAgentMentions,
 	dispatchCrossAgentMentions,
@@ -152,7 +158,6 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			.map((sess) => `${sess.name}|${sess.sessionSshRemoteConfig!.remoteId}`)
 			.join('\n')
 	);
-	const setSessions = useMemo(() => useSessionStore.getState().setSessions, []);
 	const addLogToTab = useMemo(() => useSessionStore.getState().addLogToTab, []);
 	const setSuccessFlashNotification = useMemo(
 		() => useUIStore.getState().setSuccessFlashNotification,
@@ -288,28 +293,23 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				logger.info('[Remote] Terminal mode - using runCommand for clean output');
 
 				// Add user message to shell logs and set state to busy
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
-						return {
-							...s,
-							state: 'busy' as SessionState,
-							busySource: 'terminal',
-							// TODO: Remove shellLogs once terminal tabs migration is complete
-							...(!s.terminalTabs?.length && {
-								shellLogs: [
-									...s.shellLogs,
-									{
-										id: generateId(),
-										timestamp: Date.now(),
-										source: 'user',
-										text: command,
-									},
-								],
-							}),
-						};
-					})
-				);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					state: 'busy' as SessionState,
+					busySource: 'terminal',
+					// TODO: Remove shellLogs once terminal tabs migration is complete
+					...(!s.terminalTabs?.length && {
+						shellLogs: [
+							...s.shellLogs,
+							{
+								id: generateId(),
+								timestamp: Date.now(),
+								source: 'user',
+								text: command,
+							},
+						],
+					}),
+				}));
 
 				// The command is committed to the shell path from here on, so ack
 				// delivery before awaiting the run - the receipt reports handover,
@@ -340,26 +340,21 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						},
 					});
 					const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-					setSessions((prev) =>
-						prev.map((s) => {
-							if (s.id !== sessionId) return s;
-							return {
-								...settleAgentStateFromTabs(s),
-								// TODO: Remove shellLogs once terminal tabs migration is complete
-								...(!s.terminalTabs?.length && {
-									shellLogs: [
-										...s.shellLogs,
-										{
-											id: generateId(),
-											timestamp: Date.now(),
-											source: 'system',
-											text: `Error: Failed to run command - ${errorMessage}`,
-										},
-									],
-								}),
-							};
-						})
-					);
+					updateSessionWith(sessionId, (s) => ({
+						...settleAgentStateFromTabs(s),
+						// TODO: Remove shellLogs once terminal tabs migration is complete
+						...(!s.terminalTabs?.length && {
+							shellLogs: [
+								...s.shellLogs,
+								{
+									id: generateId(),
+									timestamp: Date.now(),
+									source: 'system',
+									text: `Error: Failed to run command - ${errorMessage}`,
+								},
+							],
+						}),
+					}));
 				}
 				return;
 			}
@@ -594,18 +589,12 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 						reportDelivery(false, 'command-target-unavailable');
 						return;
 					}
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId
-								? {
-										...s,
-										aiCommandHistory: Array.from(
-											new Set([...(s.aiCommandHistory || []), commandText])
-										).slice(-50),
-									}
-								: s
-						)
-					);
+					updateSessionWith(sessionId, (s) => ({
+						...s,
+						aiCommandHistory: Array.from(
+							new Set([...(s.aiCommandHistory || []), commandText])
+						).slice(-50),
+					}));
 					// Delivery is accepted by the queue, not proof of provider execution.
 					reportDelivery(true);
 					if (force) sendQueuedItemNow(sessionId, queued.id);
@@ -752,16 +741,27 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			let pendingStartId: string | undefined;
 			let handoverTimer: ReturnType<typeof setTimeout> | undefined;
 			let targetSessionId: string | undefined;
+			let claimedProviderHandoff:
+				| NonNullable<Session['aiTabs'][number]['pendingProviderHandoff']>
+				| undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
-				const imagePrompt = resolveImageOnlyPrompt(command, !!images?.length, () => {
-					if (!pianolaDispatchId) return DEFAULT_IMAGE_ONLY_PROMPT;
-					return window.maestro.prompts.get('image-only-default').then((result) => {
-						if (!result.success || result.content === undefined)
-							throw new Error('Image-only prompt unavailable');
-						return result.content;
-					});
+				const imagePrompt = resolveImageOnlyPrompt(command, !!images?.length, async () => {
+					if (!pianolaDispatchId) {
+						if (!DEFAULT_IMAGE_ONLY_PROMPT) {
+							try {
+								await loadInputProcessingPrompts();
+							} catch {
+								// Non-fatal: fall back to current value if prompt bridge is unavailable
+							}
+						}
+						return DEFAULT_IMAGE_ONLY_PROMPT;
+					}
+					const result = await window.maestro.prompts.get('image-only-default');
+					if (!result.success || result.content === undefined)
+						throw new Error('Image-only prompt unavailable');
+					return result.content;
 				});
 
 				const promptToSend = typeof imagePrompt === 'string' ? imagePrompt : await imagePrompt;
@@ -790,7 +790,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// A dispatch that opens the tab's first turn starts a new provider
 				// session, so it carries the New Session Message like a typed message
 				// does. Agent-only: the user bubble below keeps the plain `promptToSend`.
-				const agentPrompt = prependNewSessionMessageOnFirstTurn(
+				let agentPrompt = prependNewSessionMessageOnFirstTurn(
 					promptToSend,
 					session.newSessionMessage,
 					tabAgentSessionId
@@ -881,6 +881,15 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					return;
 				}
 
+				const handoffResult = takePendingProviderHandoff(
+					sessionId,
+					dispatchTabId,
+					session.toolType,
+					agentPrompt
+				);
+				agentPrompt = handoffResult.prompt;
+				claimedProviderHandoff = handoffResult.claimed;
+
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
 					targetSessionId,
@@ -968,6 +977,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images);
 				}
 			} catch (error: unknown) {
+				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
 				// A remote command that lands while the agent is mid-turn is refused
 				// by ProcessManager, on purpose - the session already owns a live
 				// process. That is an ordinary race, not a fault: the caller gets an

@@ -22,6 +22,7 @@
  */
 
 import { formatCount } from '../formatters';
+import { isRecord } from '../typeGuards';
 import { sqliteQueryParameters } from './query';
 import type {
 	SqliteParameterValues,
@@ -128,10 +129,6 @@ export function pruneSqliteQueryHistoryStore(
 		.sort((a, b) => store.files[b].usedAt - store.files[a].usedAt)
 		.slice(0, SQLITE_QUERY_HISTORY_MAX_FILES);
 	return { version: 1, files: Object.fromEntries(kept.map((path) => [path, store.files[path]])) };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

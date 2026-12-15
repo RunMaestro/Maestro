@@ -27,9 +27,10 @@ import type {
 	Session,
 } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
+import { useSettingsStore } from '../../stores/settingsStore';
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../stores/agentStore';
 import {
-	isAwaitingComeHome,
+	isQueueHeldByHosting,
 	isQueuedItemTargetBusy,
 	markTabRunningQueuedItem,
 	resolveQueuedItemTarget,
@@ -47,7 +48,9 @@ import {
 import { queueItemHeld, type QueueHoldContext } from '../../utils/queueHolds';
 import { logger } from '../../utils/logger';
 import { onHostedTabLineChanged } from '../../utils/hostedTabLine';
+import { handWaitingItemsToHost } from '../../services/hostedQueuedTurn';
 import { useOwnedSideEffectGate } from './internal/useOwnedSessionGate';
+import { isArchivedConversation } from '../../utils/studioThreads';
 
 // ============================================================================
 // Dependencies interface
@@ -104,18 +107,23 @@ const QUEUE_DRAIN_RECHECK_MS = 4000;
  * runnable queue item changes (session id + next runnable item id).
  */
 export function selectIdleQueuedSignature(state: { sessions: Session[] }): string {
-	return state.sessions
-		.filter(
-			(sess) =>
-				sess.state === 'idle' &&
-				!isAwaitingComeHome(sess) &&
-				nextQueueDrainItem(sess.executionQueue ?? [])
-		)
-		.map((sess) => {
-			const item = nextQueueDrainItem(sess.executionQueue ?? []);
-			return `${sess.id}:${item?.id ?? ''}`;
-		})
-		.join('|');
+	let result = '';
+	for (let i = 0; i < state.sessions.length; i++) {
+		const sess = state.sessions[i];
+		if (
+			sess.state !== 'idle' ||
+			!sess.executionQueue?.length ||
+			isQueueHeldByHosting(sess) ||
+			isArchivedConversation(sess)
+		) {
+			continue;
+		}
+		const item = nextQueueDrainItem(sess.executionQueue);
+		if (!item) continue;
+		if (result) result += '|';
+		result += `${sess.id}:${item.id}`;
+	}
+	return result;
 }
 
 /**
@@ -152,9 +160,10 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	depsRef.current = deps;
 	const sideEffectGate = useOwnedSideEffectGate();
 
-	// --- Narrow reactive subscriptions (not the full sessions array) ---
+	// --- Narrow primitive reactive subscriptions (never retain full Session[] slices) ---
 	const sessionsLoaded = useSessionStore((s) => s.sessionsLoaded);
 	const idleQueuedSignature = useSessionStore(selectIdleQueuedSignature);
+	const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	// Runtime recovery holds the queue while a retry counts down (see
 	// dispatchQueuedItem). Subscribing to the retry entries re-runs that effect
 	// the moment one clears - cancelled, recovered, or superseded - so a held
@@ -204,6 +213,7 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// back. `drainIdleQueues` does exactly that.
 	const dispatchQueuedItem = useCallback(
 		(session: Session): boolean => {
+			if (isArchivedConversation(session)) return false;
 			if (!sideEffectGate.current?.(session.id)) return false;
 			const { setSessions } = useSessionStore.getState();
 
@@ -349,11 +359,19 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	const drainIdleQueues = useCallback(() => {
 		let stillStuck = false;
 
+		// A hosted agent's waiting messages go to its host's queue as soon as their order allows,
+		// busy host tab or not, so they run there while this machine sleeps. The idle pass below
+		// reads the store again: a hand-over changed the queues it walks.
+		for (const session of useSessionStore.getState().sessions) {
+			if (!session.executionQueue?.length || isArchivedConversation(session)) continue;
+			if (!sideEffectGate.current?.(session.id)) continue;
+			handWaitingItemsToHost(session.id);
+		}
+
 		for (const session of useSessionStore.getState().sessions) {
 			if (session.state !== 'idle' || !nextQueueDrainItem(session.executionQueue ?? [])) continue;
-			// Still moved onto a host: held, not stuck. The restore that brings it home changes
-			// `idleQueuedSignature`, which drains it then, so no poll is kept alive for it.
-			if (isAwaitingComeHome(session)) continue;
+			// The come-home restore or enabling hosting wakes the drain without a poll.
+			if (isQueueHeldByHosting(session)) continue;
 			const head = nextQueueDrainItem(session.executionQueue);
 			if (loggedStuckHeadRef.current.get(session.id) !== head?.id) {
 				loggedStuckHeadRef.current.set(session.id, head?.id ?? '');
@@ -442,16 +460,16 @@ export function useQueueProcessing(deps: UseQueueProcessingDeps): UseQueueProces
 	// to re-fire.
 	//
 	// Triggered by idleQueuedSignature (not full sessions) so streaming updates
-	// do not re-enter this effect or re-render MaestroConsoleInner.
+	// do not re-enter this effect, re-render MaestroConsoleInner, or retain old Session[].
 	useEffect(() => {
 		if (!sessionsLoaded || !startupRecoveryComplete.current) return;
 		drainIdleQueues();
 		// Neither `idleQueuedSignature` nor `retries` is read in the body: both are
-		// re-run triggers. The signature fires when a session goes idle holding a
+		// re-run triggers. The signature changes when a session goes idle holding a
 		// runnable item, and `retries` fires when a queue held by
 		// `dispatchQueuedItem`'s resilience check gets a fresh look because the
 		// retry that held it went away - cancelled, recovered, or superseded.
-	}, [sessionsLoaded, idleQueuedSignature, retries, drainIdleQueues]);
+	}, [sessionsLoaded, idleQueuedSignature, retries, hostingOn, drainIdleQueues]);
 
 	return {
 		processQueuedItem,

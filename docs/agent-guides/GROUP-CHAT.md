@@ -729,7 +729,7 @@ Group chat uses four prompt templates from `src/prompts/`:
 | `src/main/group-chat/output-buffer.ts`                        | Streaming output buffering                                                     |
 | `src/main/group-chat/output-parser.ts`                        | Agent JSON/JSONL text extraction                                               |
 | `src/main/group-chat/session-parser.ts`                       | Session ID parsing                                                             |
-| `src/main/group-chat/session-recovery.ts`                     | Session-not-found recovery                                                     |
+| `src/shared/maestro-lib/groupchat/session-recovery.ts`        | Session-not-found recovery                                                     |
 | `src/shared/maestro-lib/groupchat/workflow/controller.ts`     | The run inside a round: plans, approval, stages, nudges, handoffs, persistence |
 | `src/shared/maestro-lib/groupchat/workflow/actions.ts`        | Show, approve, and cancel, shared by every host and surface                    |
 | `src/shared/maestro-lib/groupchat/workflow/plan.ts`           | Workflow plan and control-directive parsing and validation                     |
@@ -742,3 +742,17 @@ Group chat uses four prompt templates from `src/prompts/`:
 | `src/shared/symphony-types.ts`                                | Symphony type definitions                                                      |
 | `src/shared/symphony-constants.ts`                            | Symphony constants                                                             |
 | `src/prompts/group-chat-*.md`                                 | Prompt templates                                                               |
+
+## Commonly-reimplemented functions: group chat
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Auto Run, Cue, Group Chat, Director's Notes
+
+- **Starting a group chat `!autorun` participant's run:** `startGroupChatAutoRun()`, `groupChatAutoRunFailure()` in `src/renderer/services/groupChatAutoRun.ts`; `useGroupChatAutoRunTrigger()` in `src/renderer/hooks/groupChat/useGroupChatAutoRunTrigger.ts`
+- **What a group chat does with a message it cannot send yet:** pure rules in `src/shared/groupChatQueueModel.ts`, driven by `src/main/group-chat/group-chat-queue.ts` (the queue is owned by MAIN; the renderer holds a mirror)
+- **Refusing an image-bearing group chat send:** `moderatorImagesRefusal()`, `MODERATOR_CANNOT_READ_IMAGES_REASON` in `src/shared/maestro-lib/groupchat/image-gate.ts`
+- **A group chat's staged workflow (plan, approval, stages, handoffs):** `createGroupChatWorkflows()` in `src/shared/maestro-lib/groupchat/workflow/controller.ts`; `runGroupChatWorkflowAction()` in `src/shared/maestro-lib/groupchat/workflow/actions.ts`; `saveWorkflowRun()` in `groupchat/storage.ts`
+- **How much work happened in a group chat:** `computeGroupChatActivity(entries)` in `src/shared/groupChatActivity.ts` (never the first-to-last message span)
+- **Which agent a persisted group chat participant came from:** `findSessionForParticipantName(participantName, sessions)` in `src/shared/group-chat-types.ts`
+- **Running a group chat or a consult with no desktop (rounds, `@participant`, `ask`):** `createRuntimeGroupChats()` in `src/shared/maestro-lib/runtime/group-chats.ts`, `createRuntimeConsults()` in `src/shared/maestro-lib/runtime/consults.ts`

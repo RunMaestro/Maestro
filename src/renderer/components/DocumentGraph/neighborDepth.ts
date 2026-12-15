@@ -28,3 +28,13 @@ export function nextNeighborDepth(current: number): number {
 export function formatNeighborDepth(depth: number): string {
 	return depth === NEIGHBOR_DEPTH_ALL ? 'All' : String(depth);
 }
+
+/**
+ * The depth the canvas BFS runs to. "All" has to become a real number because
+ * the layouts walk depth rings with `for (depth = 1; depth <= maxDepth; ...)`,
+ * so Infinity never ends. No document can sit deeper than the node count, which
+ * makes that a bound that still draws everything.
+ */
+export function canvasMaxDepth(depth: number, nodeCount: number): number {
+	return depth === NEIGHBOR_DEPTH_ALL ? Math.max(1, nodeCount) : depth;
+}

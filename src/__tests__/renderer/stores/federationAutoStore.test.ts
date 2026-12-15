@@ -34,6 +34,34 @@ const agent = (state: 'moved' | 'blocked' | 'waiting', reason = 'r') => ({
 });
 
 describe('autoFederationAnnouncements', () => {
+	it('promises the agent keeps working only when its host needs nothing from a person', () => {
+		const move = (needsYou: boolean) =>
+			autoFederationAnnouncements(
+				snap({}),
+				snap({
+					agents: [agent('moved')],
+					remotes: [
+						{
+							remoteId: 'r1',
+							name: 'build-box',
+							state: 'ready',
+							at: 1,
+							...(needsYou ? { needsYou, fix: 'Turn lingering on.' } : {}),
+						},
+					],
+				})
+			);
+		expect(move(false)).toEqual([
+			expect.objectContaining({
+				message: expect.stringMatching(/build-box.*keeps working/),
+				flashWhenToastsOff: true,
+			}),
+		]);
+		const [moved, fix] = move(true);
+		expect(moved.message).not.toContain('keeps working');
+		expect(fix.message).toBe('Turn lingering on.');
+	});
+
 	it('announces a move once, and a blocker when it is new or its reason changed', () => {
 		const empty = snap({});
 		expect(autoFederationAnnouncements(empty, snap({ agents: [agent('moved')] }))).toEqual([

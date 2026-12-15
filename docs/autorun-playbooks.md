@@ -337,6 +337,7 @@ A few rules keep this predictable:
 - **A goal is not complete while its delegates still work.** If an iteration reports 100% while work it handed off is still running, the run waits for that work and runs one more iteration to judge the result.
 - **Nothing is lost at the end.** Results that arrive after the last task or iteration are written to the run's History.
 - **Each delegation has a time limit.** The default is one hour; the agent can pass `--callback-timeout <seconds>` (up to 24 hours). A delegation that runs out reports `timed out` to the next turn.
+- **A callback to the run's own agent goes to the run.** A task that adds `--notify-on-complete` with its own agent (and no `--callback-tab`) is tracked like a plain dispatch; no new tab opens for the result.
 - **`maestro-cli ask` is the blocking alternative.** It returns another agent's answer inside the same turn, and a long consult does not trip the run's inactivity timeout.
 
 `maestro-cli auto-run-status -a <agent>` lists what a run is waiting on. Delegation tracking needs the Maestro desktop app: a run started headless from the CLI does not wait for delegated work.
@@ -423,6 +424,35 @@ Each completed task is logged to the History panel with:
 - `Up/Down Arrow` - Navigate entries
 - `Enter` - View full response
 - `Esc` - Close detail view and return to list
+
+## The Programme
+
+A finished Auto Run can be shown as a printed theatre programme. The title is the playbook or folder name, each document is one act with its running time and how many of its tasks were done, and one line names any task left undone. The footer gives the provider (the Conductor), the run's total time, and its cost when it is known.
+
+The programme never opens by itself. Open it in one of these ways:
+
+- **View programme** on the Auto Run finished notification (also in the Notification Center).
+- **View programme** on the run's final entry in the History panel.
+- **Show last Auto Run programme** in the command palette (`Cmd+K`), or **Auto Run Programme** in the Left Bar hamburger menu. Both open the newest run of the active agent, or of any agent when it has none. The command has no hotkey by default; bind one in Settings > Shortcuts.
+
+In the programme:
+
+- **Save as image** writes the programme as a PNG.
+- **Finish the last task** starts a new Auto Run over the documents that still have unchecked tasks, with the agent's saved Auto Run prompt. It shows only when tasks remain.
+
+A Goal-Driven run prints one act per pass. Its tally is the progress the pass reached, and the undone line says where the goal stopped. Goal runs do not offer Finish the last task: run the goal again instead.
+
+Runs from before this feature did not record a programme, so they have no View programme button.
+
+From the CLI:
+
+```bash
+maestro-cli autorun programme --json            # the newest run, every agent
+maestro-cli autorun programme <run-id> -a <agent>
+maestro-cli autorun programme --output ~/Desktop/programme.png
+```
+
+`--json` reads History directly and works with Maestro closed. `--output` asks the running app to draw the image and writes it without a dialog.
 
 ## Expanded Editor View
 

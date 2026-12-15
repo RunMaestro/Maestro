@@ -1,0 +1,142 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { screen, fireEvent, waitFor, within } from '@testing-library/react';
+import type { QueuedItem } from '../../../renderer/types';
+import { QueuedItemEditModal } from '../../../renderer/components/QueuedItemEditModal';
+import { mockTheme } from '../../helpers/mockTheme';
+import { renderWithLayerStack } from '../../helpers/renderWithLayerStack';
+
+const lightboxControl = vi.hoisted(() => ({
+	mode: 'ok' as 'ok' | 'reject' | 'pending',
+	pendingPromise: new Promise<void>(() => {}),
+}));
+
+vi.mock('../../../renderer/components/LightboxModal', () => ({
+	get LightboxModal() {
+		if (lightboxControl.mode === 'reject') {
+			throw new Error('Failed to fetch dynamically imported module: LightboxModal');
+		}
+		return function MockLightboxModal({ image, onClose }: { image: string; onClose: () => void }) {
+			if (lightboxControl.mode === 'pending') {
+				throw lightboxControl.pendingPromise;
+			}
+			return (
+				<div data-testid="mock-lightbox">
+					<span>Viewing {image}</span>
+					<button type="button" onClick={onClose}>
+						Close lightbox
+					</button>
+				</div>
+			);
+		};
+	},
+}));
+
+vi.mock('../../../renderer/hooks/agent/useAgentModelEffortOptions', () => ({
+	useAgentModelEffortOptions: () => ({
+		models: [],
+		efforts: [],
+		defaultModel: undefined,
+		defaultEffort: undefined,
+		modelStatus: 'discovered',
+		effortStatus: 'discovered',
+		refreshModels: vi.fn(),
+		refreshingModels: false,
+	}),
+}));
+
+const sampleItem: QueuedItem = {
+	id: 'queued-1',
+	tabId: 'tab-1',
+	type: 'message',
+	text: 'Original queued prompt',
+	images: ['data:image/png;base64,iVBORw0KGgo='],
+	timestamp: 1_700_000_000_000,
+};
+
+describe('QueuedItemEditModal lazy lightbox isolation', () => {
+	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+
+	beforeEach(() => {
+		lightboxControl.mode = 'ok';
+		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		consoleErrorSpy.mockRestore();
+		vi.clearAllMocks();
+	});
+
+	it('keeps unsaved edits alive when the lazy LightboxModal chunk fails to download and recovers on dismiss/reopen', async () => {
+		lightboxControl.mode = 'reject';
+		const onClose = vi.fn();
+		const onSave = vi.fn().mockResolvedValue({ status: 'saved' });
+
+		renderWithLayerStack(
+			<QueuedItemEditModal item={sampleItem} theme={mockTheme} onClose={onClose} onSave={onSave} />
+		);
+
+		const textarea = screen.getByPlaceholderText(/Message to send/i) as HTMLTextAreaElement;
+		fireEvent.change(textarea, { target: { value: 'Unsaved important edit' } });
+		expect(textarea.value).toBe('Unsaved important edit');
+
+		// Trigger lazy LightboxModal load which rejects.
+		fireEvent.click(screen.getByTitle('Click to view full size'));
+
+		// Local error fallback appears while QueuedItemEditModal and unsaved edits remain mounted.
+		await waitFor(() => {
+			expect(
+				screen.getByText(/Could not load the image viewer\. Your message edits are safe\./i)
+			).toBeInTheDocument();
+		});
+		expect((screen.getByPlaceholderText(/Message to send/i) as HTMLTextAreaElement).value).toBe(
+			'Unsaved important edit'
+		);
+		expect(onClose).not.toHaveBeenCalled();
+
+		// Dismissing closes the error overlay cleanly without losing edits.
+		fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+		expect(screen.queryByRole('dialog', { name: 'Image viewer failed to load' })).toBeNull();
+		expect((screen.getByPlaceholderText(/Message to send/i) as HTMLTextAreaElement).value).toBe(
+			'Unsaved important edit'
+		);
+
+		// Once chunk download recovers, reopening the lightbox succeeds via a fresh retry generation.
+		lightboxControl.mode = 'ok';
+		fireEvent.click(screen.getByTitle('Click to view full size'));
+		await waitFor(() => {
+			expect(screen.getByTestId('mock-lightbox')).toBeInTheDocument();
+		});
+		expect((screen.getByPlaceholderText(/Message to send/i) as HTMLTextAreaElement).value).toBe(
+			'Unsaved important edit'
+		);
+	});
+
+	it('offers a dismissible loading fallback instead of trapping clicks during a slow LightboxModal download', async () => {
+		lightboxControl.mode = 'pending';
+
+		renderWithLayerStack(
+			<QueuedItemEditModal
+				item={sampleItem}
+				theme={mockTheme}
+				onClose={vi.fn()}
+				onSave={vi.fn().mockResolvedValue({ status: 'saved' })}
+			/>
+		);
+
+		const textarea = screen.getByPlaceholderText(/Message to send/i) as HTMLTextAreaElement;
+		fireEvent.change(textarea, { target: { value: 'Draft while loading' } });
+
+		fireEvent.click(screen.getByTitle('Click to view full size'));
+
+		const loadingDialog = await screen.findByRole('dialog', { name: 'Loading image viewer' });
+		expect(loadingDialog).toBeInTheDocument();
+
+		// User can cancel out of the slow download cleanly and continue editing.
+		fireEvent.click(within(loadingDialog).getByRole('button', { name: 'Cancel' }));
+		expect(screen.queryByRole('dialog', { name: 'Loading image viewer' })).toBeNull();
+		expect((screen.getByPlaceholderText(/Message to send/i) as HTMLTextAreaElement).value).toBe(
+			'Draft while loading'
+		);
+	});
+});

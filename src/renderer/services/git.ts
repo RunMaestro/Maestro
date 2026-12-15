@@ -15,6 +15,7 @@ import type {
 	GitStreamingOperation,
 } from '../../shared/gitUtils';
 import { createIpcMethod } from './ipcWrapper';
+import { withBridgeReadRecovery } from '../../shared/bridgeError';
 
 export interface GitStatus {
 	files: Array<{
@@ -29,6 +30,24 @@ export interface GitStatus {
 	 * iCloud Drive can block it for minutes). `files` and `branch` may be
 	 * empty placeholders rather than answers - keep the last good value.
 	 */
+	timedOut?: boolean;
+}
+
+export interface GitInfo {
+	branch: string;
+	remote: string;
+	behind: number;
+	ahead: number;
+	uncommittedChanges: number;
+	/** Raw porcelain lines from `git status --porcelain=v1 -b`, avoiding a second `git status`. */
+	statusStdout?: string;
+	/** Raw `git diff --numstat` output when requested via `includeNumstat`. */
+	numstatStdout?: string;
+	/** Parsed file list when `statusStdout` was supplied by `git:info`. */
+	files?: Array<{ path: string; status: string }>;
+	/** Parsed numstat entries when `numstatStdout` was supplied by `git:info`. */
+	numstatFiles?: GitNumstat['files'];
+	notARepo?: boolean;
 	timedOut?: boolean;
 }
 
@@ -54,6 +73,19 @@ export interface GitGraphNode {
 	date: string;
 	refs: string[];
 	subject: string;
+}
+
+export interface GitStatusSummaryRequest {
+	cwd: string;
+	sshRemoteId?: string;
+	remoteCwd?: string;
+}
+
+export interface GitStatusSummaryItem {
+	branch?: string;
+	fileCount: number;
+	notARepo?: boolean;
+	timedOut?: boolean;
 }
 
 export interface GitSwitchResult {
@@ -112,6 +144,43 @@ export const gitService = {
 		});
 	},
 
+	async stage(cwd: string, paths: string[], sshRemoteId?: string) {
+		return createIpcMethod({
+			call: () => window.maestro.git.stage(cwd, paths, sshRemoteId),
+			errorContext: 'Git stage',
+			rethrow: true,
+		});
+	},
+
+	async unstage(cwd: string, paths: string[], sshRemoteId?: string) {
+		return createIpcMethod({
+			call: () => window.maestro.git.unstage(cwd, paths, sshRemoteId),
+			errorContext: 'Git unstage',
+			rethrow: true,
+		});
+	},
+
+	async revert(cwd: string, paths: string[], sshRemoteId?: string) {
+		return createIpcMethod({
+			call: () => window.maestro.git.revert(cwd, paths, sshRemoteId),
+			errorContext: 'Git revert',
+			rethrow: true,
+		});
+	},
+
+	async getReviewDiff(cwd: string, sshRemoteId?: string): Promise<GitDiff> {
+		return createIpcMethod({
+			call: async () =>
+				withBridgeReadRecovery(async () => {
+					const result = await window.maestro.git.reviewDiff(cwd, sshRemoteId);
+					if (result.error) throw new Error(result.error);
+					return { diff: result.stdout };
+				}),
+			errorContext: 'Git review diff',
+			rethrow: true,
+		});
+	},
+
 	/**
 	 * Get git status (porcelain format) and current branch
 	 * @param cwd Working directory path
@@ -139,6 +208,89 @@ export const gitService = {
 	},
 
 	/**
+	 * Batch lightweight `(branch, fileCount)` status summaries for background
+	 * sessions into ONE IPC round trip, computing counts in main without shipping
+	 * `statusStdout`. Falls back to `getStatus` when running against an older
+	 * preload/test mock that does not expose `statusSummaryBatch`.
+	 */
+	async getStatusSummaryBatch(
+		requests: GitStatusSummaryRequest[]
+	): Promise<GitStatusSummaryItem[]> {
+		if (requests.length === 0) return [];
+		const batchFn = window.maestro?.git?.statusSummaryBatch;
+		if (typeof batchFn === 'function') {
+			return createIpcMethod({
+				call: async () => {
+					const result = await batchFn(requests);
+					if (!Array.isArray(result) || result.length !== requests.length) {
+						return requests.map(() => ({ fileCount: 0, timedOut: true }));
+					}
+					return result;
+				},
+				errorContext: 'Git statusSummaryBatch',
+				defaultValue: requests.map(() => ({ fileCount: 0, timedOut: true })),
+			});
+		}
+		const byKey = new Map<string, Promise<GitStatusSummaryItem>>();
+		return Promise.all(
+			requests.map((req) => {
+				const key = `${req.sshRemoteId ?? ''}\0${req.cwd}`;
+				let pending = byKey.get(key);
+				if (!pending) {
+					pending = gitService.getStatus(req.cwd, req.sshRemoteId).then((status) => ({
+						branch: status.branch,
+						fileCount: status.files.length,
+						...(status.notARepo ? { notARepo: true } : {}),
+						...(status.timedOut ? { timedOut: true } : {}),
+					}));
+					byKey.set(key, pending);
+				}
+				return pending;
+			})
+		);
+	},
+
+	/**
+	 * Fetch comprehensive git info (branch, remote, ahead/behind, porcelain
+	 * file list, and optionally `diff --numstat` in a single batched SSH call)
+	 * in one IPC round trip.
+	 */
+	async getInfo(
+		cwd: string,
+		sshRemoteId?: string,
+		options?: { includeNumstat?: boolean }
+	): Promise<GitInfo> {
+		return createIpcMethod({
+			call: async () => {
+				const raw = (
+					options
+						? await window.maestro.git.info(cwd, sshRemoteId, undefined, options)
+						: await window.maestro.git.info(cwd, sshRemoteId)
+				) as GitInfo;
+				const files =
+					typeof raw.statusStdout === 'string'
+						? parseGitStatusPorcelain(raw.statusStdout)
+						: undefined;
+				const numstatFiles =
+					typeof raw.numstatStdout === 'string' ? parseGitNumstat(raw.numstatStdout) : undefined;
+				return {
+					...raw,
+					...(files !== undefined ? { files } : {}),
+					...(numstatFiles !== undefined ? { numstatFiles } : {}),
+				};
+			},
+			errorContext: 'Git info',
+			defaultValue: {
+				branch: '',
+				remote: '',
+				behind: 0,
+				ahead: 0,
+				uncommittedChanges: 0,
+			},
+		});
+	},
+
+	/**
 	 * Get git diff for specific files or all changes
 	 * @param cwd Working directory path
 	 * @param files Optional list of files to get diff for
@@ -146,18 +298,19 @@ export const gitService = {
 	 */
 	async getDiff(cwd: string, files?: string[], sshRemoteId?: string): Promise<GitDiff> {
 		return createIpcMethod({
-			call: async () => {
-				// If no files specified, get full diff
-				if (!files || files.length === 0) {
-					const result = await window.maestro.git.diff(cwd, undefined, sshRemoteId);
-					return { diff: result.stdout };
-				}
-				// Otherwise get diff for specific files
-				const results = await Promise.all(
-					files.map((file) => window.maestro.git.diff(cwd, file, sshRemoteId))
-				);
-				return { diff: results.map((result) => result.stdout).join('\n') };
-			},
+			call: async () =>
+				withBridgeReadRecovery(async () => {
+					// If no files specified, get full diff
+					if (!files || files.length === 0) {
+						const result = await window.maestro.git.diff(cwd, undefined, sshRemoteId);
+						return { diff: result.stdout };
+					}
+					// Otherwise get diff for specific files
+					const results = await Promise.all(
+						files.map((file) => window.maestro.git.diff(cwd, file, sshRemoteId))
+					);
+					return { diff: results.map((result) => result.stdout).join('\n') };
+				}),
 			errorContext: 'Git diff',
 			defaultValue: { diff: '' },
 		});

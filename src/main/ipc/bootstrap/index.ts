@@ -45,7 +45,9 @@ import {
 	registerFederationHandlers,
 	registerMaestroRunHandlers,
 	registerHarnessRulesHandlers,
+	registerCurtainsHandlers,
 	registerDataviewHandlers,
+	registerCrewHandlers,
 	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
 	registerNotificationsHandlers,
@@ -81,6 +83,7 @@ import {
 	wireEmptySecondaryWindowAutoClose,
 	setupLoggerEventForwarding,
 } from '../handlers';
+import { registerOmpWorkbenchHandlers } from '../handlers/ompWorkbench';
 import { wireMultiWindowTelemetry } from '../../stats';
 import { saveWindowState } from '../../window-state-persistence';
 import { startCoworkingService } from '../../coworking/coworking-lifecycle';
@@ -88,14 +91,6 @@ import { isEncoreFeatureEnabled } from '../../../shared/encoreFeatureDefaults';
 import { registerAutoRunRestartResumeHandlers } from '../../autorun-restart-resume';
 import { initializeOutputParsers } from '../../parsers';
 import { initializeSessionStorages } from '../../storage';
-import { getCueProcessList } from '../../cue/cue-executor';
-import {
-	getCueHistoryBuckets,
-	getCueHistoryEntries,
-	getCueHistoryFingerprint,
-	getCueHistoryGroupRuns,
-	getCueHistoryGroups,
-} from '../../cue/stats/cue-stats-query';
 import { createCotStateKeyringAnchor } from '../../cot-export/config-store';
 import { getSshRemoteById, flushPendingSessionWrites } from '../../stores';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
@@ -111,13 +106,74 @@ import {
 	setGetCustomShellPathCallback,
 } from '../../group-chat/group-chat-router';
 import { mapSessionsForMentions } from './session-mention-mapper';
-import { getPeerMirrorService, noteHostedAgentsChanged } from '../../federation';
 import { withHostedAgentsNote } from './sessions-persisted';
 import { resolveSessionWindow } from './session-window';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
 import type { IpcBootstrapDependencies } from './types';
 
 export type { IpcBootstrapDependencies } from './types';
+
+type CueExecutorModule = typeof import('../../cue/cue-executor');
+type CueStatsQueryModule = typeof import('../../cue/stats/cue-stats-query');
+type FederationModule = typeof import('../../federation');
+
+let federationModule: FederationModule | null = null;
+function getLoadedFederationModule(): FederationModule | null {
+	if (!federationModule) {
+		// If the Federation module has not been loaded yet in this process, no
+		// peer mirror or hosted-agent watcher exists; skip loading it on hot
+		// session saves and group-chat mention lookups while Federation is off.
+		try {
+			const resolved = require.resolve('../../federation');
+			const cached = require.cache?.[resolved];
+			if (!cached) return null;
+			federationModule = cached.exports as FederationModule;
+		} catch {
+			return null;
+		}
+	}
+	return federationModule;
+}
+const getPeerMirrorService: FederationModule['getPeerMirrorService'] = () =>
+	getLoadedFederationModule()?.getPeerMirrorService() ?? null;
+const noteHostedAgentsChanged: FederationModule['noteHostedAgentsChanged'] = () => {
+	getLoadedFederationModule()?.noteHostedAgentsChanged();
+};
+
+let cueExecutorModule: CueExecutorModule | null = null;
+function getLoadedCueProcessList(): ReturnType<CueExecutorModule['getCueProcessList']> {
+	if (!cueExecutorModule) {
+		// If the Cue executor module has not been loaded yet in this process, no
+		// Cue child processes can exist; avoid loading the executor on feature-off polls.
+		try {
+			const resolved = require.resolve('../../cue/cue-executor');
+			const cached = require.cache?.[resolved];
+			if (!cached) return [];
+			cueExecutorModule = cached.exports as CueExecutorModule;
+		} catch {
+			cueExecutorModule = require('../../cue/cue-executor') as CueExecutorModule;
+		}
+	}
+	return cueExecutorModule.getCueProcessList();
+}
+
+let cueStatsQueryModule: CueStatsQueryModule | null = null;
+function loadCueStatsQuery(): CueStatsQueryModule {
+	if (!cueStatsQueryModule) {
+		cueStatsQueryModule = require('../../cue/stats/cue-stats-query') as CueStatsQueryModule;
+	}
+	return cueStatsQueryModule;
+}
+const getCueHistoryBuckets: CueStatsQueryModule['getCueHistoryBuckets'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryBuckets(...args);
+const getCueHistoryEntries: CueStatsQueryModule['getCueHistoryEntries'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryEntries(...args);
+const getCueHistoryFingerprint: CueStatsQueryModule['getCueHistoryFingerprint'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryFingerprint(...args);
+const getCueHistoryGroupRuns: CueStatsQueryModule['getCueHistoryGroupRuns'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryGroupRuns(...args);
+const getCueHistoryGroups: CueStatsQueryModule['getCueHistoryGroups'] = (...args) =>
+	loadCueStatsQuery().getCueHistoryGroups(...args);
 
 export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	/** The name the person gave an agent, read from the stored agent list. */
@@ -179,10 +235,19 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Harness rules - signed Claude TUI dialog fixes from runmaestro.ai. See
 	// src/main/harness-rules/harness-rules-service.ts.
 	registerHarnessRulesHandlers();
+	// Curtains - the one closed/open flag every window draws. See src/main/curtains.ts.
+	registerCurtainsHandlers();
 
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	registerDataviewHandlers({ safeSend: deps.safeSend });
+
+	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
+	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.
+	registerCrewHandlers({
+		settingsStore: deps.settingsStore,
+		safeSend: deps.safeSend,
+	});
 
 	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses
 	// every `promptLinks:*` channel. See src/main/ipc/handlers/promptLinks.ts.
@@ -273,6 +338,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Cue Policy & SusFactor quarantine - split remote-safe vs Desktop/CLI-only channels
 	registerCuePolicyHandlers({
 		settingsStore: deps.settingsStore,
+		onPresetChanged: () => {
+			deps.getCueEngine()?.drainAllQueues();
+		},
 	});
 
 	// Cue Backup - snapshot / restore .maestro/cue.yaml + prompts (Cue modal Backup tab)
@@ -310,8 +378,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getCueProcesses: () => {
 			// Always query the executor's active process map - processes may still be
 			// running even if the engine has been disabled (in-flight runs complete
-			// independently of engine state).
-			const processList = getCueProcessList();
+			// independently of engine state). Skips loading the executor module while
+			// Cue has never been initialized in this process.
+			const processList = getLoadedCueProcessList();
 			if (processList.length === 0) return [];
 			const activeRuns = deps.getCueEngine()?.getActiveRuns() ?? [];
 			// Merge PID/command data from executor with metadata from run manager
@@ -358,6 +427,7 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
 		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
 		bootstrapStore: deps.bootstrapStore, // For iCloud/sync settings
 	});
 
@@ -486,10 +556,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	if (isEncoreFeatureEnabled(deps.settingsStore, 'coworking')) {
 		void startCoworkingService(deps.getProcessManager);
 	}
-	// Register multi-window handlers (windows:* channel surface). Registered here
-	// because the running app wires handlers through setupIpcHandlers(), not
-	// registerAllHandlers(). The registry and window manager are module-scope
-	// instances; lazy getters resolve the live instance at call time.
+	// Register multi-window handlers (windows:* channel surface). The registry
+	// and window manager are module-scope instances; lazy getters resolve the
+	// live instance at call time.
 	registerWindowsHandlers({
 		getWindowRegistry: () => deps.windowRegistry,
 		getWindowManager: () => deps.windowManager,
@@ -601,12 +670,8 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register filesystem handlers (extracted to handlers/filesystem.ts)
 	registerFilesystemHandlers({ safeSend: deps.safeSend });
 
-	// Parquet preview handlers. Registered HERE, not only in registerAllHandlers()
-	// - that function is dead code, so a registration that lives solely there
-	// never runs and every Parquet preview fails with no handler.
+	// Parquet and SQLite preview handlers
 	registerParquetHandlers();
-
-	// SQLite preview handlers, registered here for the same reason as parquet.
 	registerSqliteHandlers();
 
 	// Codex `visualize` content references rendered inline in the transcript.
@@ -682,5 +747,12 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		debugPackageDeps: deps.debugPackageDeps,
 		// Lets the feedback conversation prompt say whether maestro-cli is installed.
 		getMaestroCliManager: () => deps.maestroCliManager,
+	});
+
+	// Register OMP Workbench handlers (first-party experimental Encore plugin)
+	registerOmpWorkbenchHandlers({
+		settingsStore: deps.settingsStore,
+		sessionsStore: deps.sessionsStore,
+		getAgentDetector: deps.getAgentDetector,
 	});
 }

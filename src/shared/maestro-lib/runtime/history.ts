@@ -19,13 +19,15 @@ import * as fs from 'fs';
 
 import { MAX_ENTRIES_PER_SESSION, mergeEntriesById } from '../../history';
 import { sharesHistoryInProject } from '../../historySharing';
+import { errorText } from '../../serializeError';
 import type { AgentSshRemoteConfig, HistoryEntry } from '../../types';
 import { sshRecordOf } from '../agents/rules';
 import type { AgentRepository } from '../agents/repository';
-import type { ClientError, ClientMethod, ClientResult, HistoryApi } from '../client/types';
+import type { ClientMethod, ClientResult, HistoryApi } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import type { DataDirVerdict } from './data-dir-lock';
+import { fail } from './result';
 import { createHistoryWriter, type HistoryEditResult, type HistoryWriter } from '../turns/history';
 import { readHistory } from '../store/read-history';
 import {
@@ -73,14 +75,6 @@ export interface RuntimeHistory {
 	 * through `share`), and the panel's Delete and Validate (`api.remove` / `api.update`).
 	 */
 	readonly writer: HistoryWriter;
-}
-
-function fail<T = never>(method: ClientMethod, code: ClientError['code'], message: string) {
-	return { ok: false, error: { code, message, method } } as ClientResult<T>;
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /** An edit's result as the client API answers it. */

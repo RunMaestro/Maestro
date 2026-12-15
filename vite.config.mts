@@ -99,7 +99,7 @@ export default defineConfig(({ mode }) => ({
 			/\.(woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined,
 		// Disable modulepreload polyfill - Electron loads from local filesystem
 		modulePreload: false,
-		rollupOptions: {
+		rolldownOptions: {
 			// Prevent esbuild from re-minifying xterm's pre-minified code.
 			// Double-minification corrupts variable scoping in requestMode(),
 			// causing a "ReferenceError: <letter> is not defined" throw inside
@@ -129,15 +129,26 @@ export default defineConfig(({ mode }) => ({
 				return [
 					{
 						name: 'skip-xterm-minify',
-						renderChunk(code, chunk) {
+						renderChunk(code: string, chunk: { name: string }) {
 							if (chunk.name === 'vendor-xterm') {
 								xtermPreMinifyCache.set(chunk.name, code);
 							}
 							return null;
 						},
-						generateBundle(_options, bundle) {
+						generateBundle(
+							_options: unknown,
+							bundle: Record<
+								string,
+								{ type: string; name?: string; fileName: string; code?: string; map?: unknown }
+							>
+						) {
 							for (const asset of Object.values(bundle)) {
-								if (asset.type !== 'chunk' || !xtermPreMinifyCache.has(asset.name)) {
+								if (
+									asset.type !== 'chunk' ||
+									!asset.name ||
+									!xtermPreMinifyCache.has(asset.name) ||
+									typeof asset.code !== 'string'
+								) {
 									continue;
 								}
 								const preMinified = xtermPreMinifyCache.get(asset.name)!;
@@ -178,68 +189,86 @@ export default defineConfig(({ mode }) => ({
 				];
 			})(),
 			output: {
-				// Manual chunking for better caching and code splitting
-				manualChunks: (id) => {
-					// React core in its own chunk for optimal caching
-					if (id.includes('node_modules/react-dom')) {
-						return 'vendor-react';
-					}
-					if (id.includes('node_modules/react/') || id.includes('node_modules/react-is')) {
-						return 'vendor-react';
-					}
-					if (id.includes('node_modules/scheduler')) {
-						return 'vendor-react';
-					}
-
-					// Terminal (xterm) in its own chunk - large and not immediately needed
-					if (id.includes('node_modules/@xterm') || id.includes('node_modules/xterm')) {
-						return 'vendor-xterm';
-					}
-
-					// Markdown processing libraries
-					if (
-						id.includes('node_modules/react-markdown') ||
-						id.includes('node_modules/remark-') ||
-						id.includes('node_modules/rehype-') ||
-						id.includes('node_modules/unified') ||
-						id.includes('node_modules/unist-') ||
-						id.includes('node_modules/mdast-') ||
-						id.includes('node_modules/hast-') ||
-						id.includes('node_modules/micromark')
-					) {
-						return 'vendor-markdown';
-					}
-
-					// Syntax highlighting (large)
-					if (
-						id.includes('node_modules/react-syntax-highlighter') ||
-						id.includes('node_modules/prismjs') ||
-						id.includes('node_modules/refractor')
-					) {
-						return 'vendor-syntax';
-					}
-
-					// Heavy visualization libraries (lazy-loaded components)
-					if (id.includes('node_modules/mermaid')) {
-						return 'vendor-mermaid';
-					}
-					if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) {
-						return 'vendor-charts';
-					}
-					// NOTE: reactflow / @reactflow intentionally omitted from manualChunks.
-					// They are only used by lazy-loaded components (CueModal, DocumentGraphView).
-					// Forcing them into a dedicated chunk causes Rollup to place shared CJS
-					// interop helpers there, which then forces the main entry to eagerly import
-					// the chunk - crashing at startup with "Cannot read properties of undefined
-					// (reading 'useState')" because React hooks run before React is initialised.
-
-					// Diff viewer
-					if (id.includes('node_modules/react-diff-view') || id.includes('node_modules/diff')) {
-						return 'vendor-diff';
-					}
-
-					// Return undefined to let Rollup handle other modules automatically
-					return undefined;
+				// Coalesce Rolldown's icon & helper micro-chunks into coarse, cross-platform
+				// vendor/app chunks while keeping heavy lazy modals and terminal/markdown/vendor
+				// chunks cleanly split. Uses `[\\/]` regexes so Windows paths match identically
+				// to POSIX and React never leaks into `vendor-markdown`.
+				//
+				// NOTE: mermaid, react-syntax-highlighter/prismjs/refractor, d3-*,
+				// reactflow / @reactflow, and react-diff-view / diff are intentionally
+				// omitted from codeSplitting.groups. They are only used by lazy-loaded
+				// components, and forcing them into dedicated groups causes Rolldown to
+				// place shared CJS interop or preload helpers there, forcing App and
+				// sessionStore to eagerly import multi-megabyte chunks at startup.
+				codeSplitting: {
+					groups: [
+						{
+							name: 'vendor-katex',
+							test: /node_modules[\\/](rehype-katex|katex)([\\/]|$)/,
+							priority: 45,
+							includeDependenciesRecursively: false,
+						},
+						{
+							name: 'vendor-react',
+							test: /node_modules[\\/](react-dom|react[\\/]|react-is|scheduler)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-xterm',
+							test: /node_modules[\\/](@xterm|xterm)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-markdown',
+							test: /node_modules[\\/](react-markdown|remark-|rehype-(?!katex)|unified|unist-|mdast-|hast-|micromark)/,
+							priority: 40,
+						},
+						{
+							name: 'vendor-icons',
+							test: /node_modules[\\/]lucide-react/,
+							priority: 35,
+						},
+						// Keep CJS-heavy libraries isolated so their interop helpers never land
+						// in unrelated lazy chunks.
+						{
+							name: 'vendor-dayjs',
+							test: /node_modules[\\/]dayjs/,
+							priority: 30,
+						},
+						{
+							name: 'vendor-khroma',
+							test: /node_modules[\\/]khroma/,
+							priority: 30,
+						},
+						// Collapse tiny shared helper/store/hook micro-chunks into 4 coarse
+						// chunks while excluding lazy-only subtrees (Dataview vendor, markdown
+						// pipeline, Shiki, Sentry, exports, viewers, lazy modal hooks) so they
+						// are never hoisted into eager boot chunks.
+						{
+							name: 'app-shared',
+							test: /[\\/]src[\\/]shared[\\/](?!(dataview[\\/]|sqlite[\\/]|parquet[\\/]|computer-history[\\/]|markdownPlugins|remark|mermaid|convertBracketMath|normalizeChatDisplayMath))/,
+							minShareCount: 2,
+							priority: 20,
+						},
+						{
+							name: 'app-utils',
+							test: /[\\/]src[\\/]renderer[\\/](utils|constants)[\\/](?!(shiki[\\/]|tabExport|htmlConversationExport|groupChatExport|remark|markdownConfig|markdownPlugins|sentry|jqFilter|gitDiffParser|diffReviewComments|gitGraphLayout|gitLogSearch|recallSearch|imageExport|svgViewBox|diagramLabelContrast|xyChartAxisLabels|dataviewSyntax))/,
+							minShareCount: 2,
+							priority: 20,
+						},
+						{
+							name: 'app-stores',
+							test: /[\\/]src[\\/]renderer[\\/]stores[\\/]/,
+							minShareCount: 2,
+							priority: 18,
+						},
+						{
+							name: 'app-hooks',
+							test: /[\\/]src[\\/]renderer[\\/]hooks[\\/](?!(symphony[\\/]|batch[\\/](useAutoRunMarkdown|inlineWizard[\\/]|useGoalDrivenConfig|useSpecDrivenConfig|usePlaybookManagement|usePromptComposerState|useTaskSelectionRecommendation|useWorktreeRunTarget|useWorktreeValidation|useMarketplace|useInlineWizard)|file[\\/](useLiveDataviewResult|useDataviewJsRunPolicy)|cue[\\/](usePipeline|useCueAiChat|useCueGraphData)|agent[\\/](useSessionViewer|useSessionPagination|useAgentSessionManagement)))/,
+							minShareCount: 2,
+							priority: 15,
+						},
+					],
 				},
 			},
 		},

@@ -7,8 +7,11 @@
  * background navigation keeps that agent's tab metadata fresh.
  */
 
-import { useCallback, useEffect } from 'react';
-import { BrowserTabView } from '../MainPanel/BrowserTabView';
+import { lazy, Suspense, useCallback, useEffect } from 'react';
+const BrowserTabView = lazy(() =>
+	import('../MainPanel/BrowserTabView').then((m) => ({ default: m.BrowserTabView }))
+);
+const EMPTY_SESSIONS: never[] = [];
 import type { Theme } from '../../types';
 import type { BrowserTab } from '../../../shared/browserPage';
 import { useCoworkingBackgroundBrowserStore } from '../../stores/coworkingBackgroundBrowserStore';
@@ -26,7 +29,7 @@ export function CoworkingBackgroundBrowsers({ theme }: { theme: Theme }) {
 	const backgroundEnabled = useSettingsStore((s) => s.coworkingBackgroundBrowsers);
 	const coworkingEnabled = useSettingsStore((s) => s.encoreFeatures?.coworking ?? false);
 	const enabled = backgroundEnabled && coworkingEnabled;
-	const sessions = useSessionStore((s) => s.sessions);
+	const sessions = useSessionStore((s) => (enabled ? s.sessions : EMPTY_SESSIONS));
 	// The active agent's browser tabs are mounted by MainPanelContent, so exclude
 	// them here: two hidden webviews for the same tab would race on nav events.
 	const activeSessionId = useSessionStore((s) => selectActiveSession(s)?.id ?? null);
@@ -84,13 +87,15 @@ export function CoworkingBackgroundBrowsers({ theme }: { theme: Theme }) {
 				if (!tab) return null;
 				return (
 					<div key={m.key} style={{ width: 1024, height: 768 }}>
-						<BrowserTabView
-							ref={(h) => setHandle(m.key, h)}
-							tab={tab}
-							theme={theme}
-							isActive={false}
-							onUpdateTab={(tid, updates) => handleBackgroundTabUpdate(m.sessionId, tid, updates)}
-						/>
+						<Suspense fallback={null}>
+							<BrowserTabView
+								ref={(h) => setHandle(m.key, h)}
+								tab={tab}
+								theme={theme}
+								isActive={false}
+								onUpdateTab={(tid, updates) => handleBackgroundTabUpdate(m.sessionId, tid, updates)}
+							/>
+						</Suspense>
 					</div>
 				);
 			})}

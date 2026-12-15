@@ -11,10 +11,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import type { RegisteredRepository, SymphonyIssue } from '../../../shared/symphony-types';
-import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { useResizableModal } from '../../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { readEffortFromConfig } from '../../utils/agentEffort';
 import { useSymphony } from '../../hooks/symphony';
@@ -30,7 +27,7 @@ import {
 } from './hooks';
 import { RepositoryDetailView, BuildToolsWarningDialog, SymphonyHeader } from './components';
 import { ProjectsTab, ActiveTab, HistoryTab, StatsTab } from './tabs';
-import { ResizeHandles } from '../ui/ResizeHandles';
+import { CatalogBrowserModal } from '../ui/CatalogBrowserModal';
 
 // ============================================================================
 // Main SymphonyModal
@@ -43,9 +40,6 @@ export function SymphonyModal({
 	onStartContribution,
 	onSelectSession,
 }: SymphonyModalProps) {
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
 	const {
 		categories,
 		isLoading,
@@ -105,10 +99,6 @@ export function SymphonyModal({
 	const searchInputRef = useRef<HTMLInputElement>(null);
 	const tileGridRef = useRef<HTMLDivElement>(null);
 	const helpButtonRef = useRef<HTMLButtonElement>(null);
-	const showDetailViewRef = useRef(showDetailView);
-	const showHelpRef = useRef(showHelp);
-	showHelpRef.current = showHelp;
-	showDetailViewRef.current = showDetailView;
 
 	const handleCategoryChange = useCallback(
 		(category: string) => {
@@ -133,25 +123,6 @@ export function SymphonyModal({
 		setSelectedIssue(null);
 		docPreview.resetPreview();
 	}, [selectRepository, docPreview]);
-
-	const handleBackRef = useRef(handleBack);
-	handleBackRef.current = handleBack;
-
-	// Layer stack
-	useModalLayer(
-		MODAL_PRIORITIES.SYMPHONY ?? 710,
-		'Maestro Symphony',
-		() => {
-			if (showHelpRef.current) {
-				setShowHelp(false);
-			} else if (showDetailViewRef.current) {
-				handleBackRef.current();
-			} else {
-				onCloseRef.current();
-			}
-		},
-		{ enabled: isOpen }
-	);
 
 	// Focus tile grid for keyboard navigation (keyboard-first design)
 	useEffect(() => {
@@ -261,43 +232,24 @@ export function SymphonyModal({
 		searchInputRef,
 		tileGridRef,
 	});
-	const resizableModal = useResizableModal({
-		resizeKey: 'symphony',
-		defaultSize: { width: 1200, height: 760 },
-		minSize: { width: 760, height: 500 },
-		enabled: isOpen,
-	});
 
-	if (!isOpen) return null;
+	const isDetailActive = activeTab === 'projects' && showDetailView && !!selectedRepo;
 
-	const modalContent = (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center p-8 z-[9999] animate-in fade-in duration-100"
-			style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }}
-		>
-			<div
-				ref={resizableModal.modalRef}
-				role="dialog"
-				aria-modal="true"
-				aria-labelledby="symphony-modal-title"
-				tabIndex={-1}
-				className="relative rounded-xl shadow-2xl border overflow-hidden flex flex-col outline-none select-none"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgActivity,
-					borderColor: theme.colors.border,
-				}}
-				data-modal-resize-key="symphony"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Detail view for projects */}
-				{activeTab === 'projects' && showDetailView && selectedRepo ? (
+	return (
+		<CatalogBrowserModal
+			theme={theme}
+			isOpen={isOpen}
+			title="Maestro Symphony"
+			ariaLabelledBy="symphony-modal-title"
+			priority={MODAL_PRIORITIES.SYMPHONY ?? 710}
+			resizeKey="symphony"
+			onClose={onClose}
+			showHelp={showHelp}
+			onCloseHelp={() => setShowHelp(false)}
+			showDetailView={isDetailActive}
+			onBackFromDetail={handleBack}
+			detailView={
+				selectedRepo ? (
 					<RepositoryDetailView
 						theme={theme}
 						repo={selectedRepo}
@@ -312,142 +264,139 @@ export function SymphonyModal({
 						onStartContribution={handleStartContribution}
 						onPreviewDocument={docPreview.previewDocument}
 					/>
-				) : (
-					<>
-						<SymphonyHeader
-							ref={helpButtonRef}
-							theme={theme}
-							showCacheStatus={activeTab === 'projects'}
-							fromCache={fromCache}
-							cacheAge={cacheAge}
-							isRefreshing={isRefreshing}
-							onRefresh={() => refresh(true)}
-							onClose={onClose}
-							showHelp={showHelp}
-							onToggleHelp={() => setShowHelp((v) => !v)}
-							onCloseHelp={() => setShowHelp(false)}
-						/>
-
-						{/* Tab navigation */}
-						<div
-							className="flex items-center gap-1 px-4 py-2 border-b"
-							style={{ borderColor: theme.colors.border }}
+				) : null
+			}
+			header={
+				<SymphonyHeader
+					ref={helpButtonRef}
+					theme={theme}
+					showCacheStatus={activeTab === 'projects'}
+					fromCache={fromCache}
+					cacheAge={cacheAge}
+					isRefreshing={isRefreshing}
+					onRefresh={() => refresh(true)}
+					onClose={onClose}
+					showHelp={showHelp}
+					onToggleHelp={() => setShowHelp((v) => !v)}
+					onCloseHelp={() => setShowHelp(false)}
+				/>
+			}
+			tabs={
+				<div
+					className="flex items-center gap-1 px-4 py-2 border-b"
+					style={{ borderColor: theme.colors.border }}
+				>
+					{(['projects', 'active', 'history', 'stats'] as ModalTab[]).map((tab) => (
+						<button
+							key={tab}
+							onClick={() => setActiveTab(tab)}
+							className={`px-3 py-1.5 rounded text-sm transition-colors ${activeTab === tab ? 'font-semibold' : ''}`}
+							style={{
+								backgroundColor: activeTab === tab ? theme.colors.accent + '20' : 'transparent',
+								color: activeTab === tab ? theme.colors.accent : theme.colors.textDim,
+							}}
 						>
-							{(['projects', 'active', 'history', 'stats'] as ModalTab[]).map((tab) => (
-								<button
-									key={tab}
-									onClick={() => setActiveTab(tab)}
-									className={`px-3 py-1.5 rounded text-sm transition-colors ${activeTab === tab ? 'font-semibold' : ''}`}
-									style={{
-										backgroundColor: activeTab === tab ? theme.colors.accent + '20' : 'transparent',
-										color: activeTab === tab ? theme.colors.accent : theme.colors.textDim,
-									}}
-								>
-									{tab === 'projects' && 'Projects'}
-									{tab === 'active' &&
-										`Active${activeContributions.length > 0 ? ` (${activeContributions.length})` : ''}`}
-									{tab === 'history' && 'History'}
-									{tab === 'stats' && 'Stats'}
-								</button>
-							))}
-						</div>
+							{tab === 'projects' && 'Projects'}
+							{tab === 'active' &&
+								`Active${activeContributions.length > 0 ? ` (${activeContributions.length})` : ''}`}
+							{tab === 'history' && 'History'}
+							{tab === 'stats' && 'Stats'}
+						</button>
+					))}
+				</div>
+			}
+			overlays={
+				<>
+					{/* Pre-flight check dialog */}
+					<BuildToolsWarningDialog
+						theme={theme}
+						isOpen={ghPreflight.isOpen}
+						isChecking={ghPreflight.isChecking}
+						ghCliStatus={ghPreflight.status}
+						onConfirm={handleBuildWarningConfirm}
+						onClose={ghPreflight.cancel}
+					/>
+					{/* Agent Creation Dialog */}
+					{selectedRepo && selectedIssue && (
+						<AgentCreationDialog
+							theme={theme}
+							isOpen={showAgentDialog}
+							onClose={() => setShowAgentDialog(false)}
+							repo={selectedRepo}
+							issue={selectedIssue}
+							onCreateAgent={handleCreateAgent}
+						/>
+					)}
+				</>
+			}
+		>
+			{/* Tab content */}
+			<div className="flex-1 overflow-hidden flex flex-col">
+				{/* Projects Tab */}
+				{activeTab === 'projects' && (
+					<ProjectsTab
+						theme={theme}
+						isLoading={isLoading}
+						error={error}
+						filteredRepositories={filteredRepositories}
+						categories={categories}
+						selectedCategory={selectedCategory}
+						onCategoryChange={handleCategoryChange}
+						searchQuery={searchQuery}
+						onSearchChange={handleSearchChange}
+						selectedTileIndex={selectedTileIndex}
+						onSelectRepo={handleSelectRepo}
+						issueCounts={issueCounts}
+						isLoadingIssueCounts={isLoadingIssueCounts}
+						onRetry={() => refresh(true)}
+						searchInputRef={searchInputRef}
+						tileGridRef={tileGridRef}
+					/>
+				)}
 
-						{/* Tab content */}
-						<div className="flex-1 overflow-hidden flex flex-col">
-							{/* Projects Tab */}
-							{activeTab === 'projects' && (
-								<ProjectsTab
-									theme={theme}
-									isLoading={isLoading}
-									error={error}
-									filteredRepositories={filteredRepositories}
-									categories={categories}
-									selectedCategory={selectedCategory}
-									onCategoryChange={handleCategoryChange}
-									searchQuery={searchQuery}
-									onSearchChange={handleSearchChange}
-									selectedTileIndex={selectedTileIndex}
-									onSelectRepo={handleSelectRepo}
-									issueCounts={issueCounts}
-									isLoadingIssueCounts={isLoadingIssueCounts}
-									onRetry={() => refresh(true)}
-									searchInputRef={searchInputRef}
-									tileGridRef={tileGridRef}
-								/>
-							)}
+				{/* Active Tab */}
+				{activeTab === 'active' && (
+					<ActiveTab
+						theme={theme}
+						activeContributions={activeContributions}
+						prStatusMessage={prStatusSync.prStatusMessage}
+						isCheckingPRStatuses={prStatusSync.isCheckingPRStatuses}
+						syncingContributionId={prStatusSync.syncingContributionId}
+						onCheckPRStatuses={prStatusSync.checkPRStatuses}
+						onSyncContribution={prStatusSync.syncContribution}
+						onFinalize={handleFinalize}
+						onSwitchToProjects={() => setActiveTab('projects')}
+						onSelectSession={onSelectSession}
+						onCloseModal={onClose}
+					/>
+				)}
 
-							{/* Active Tab */}
-							{activeTab === 'active' && (
-								<ActiveTab
-									theme={theme}
-									activeContributions={activeContributions}
-									prStatusMessage={prStatusSync.prStatusMessage}
-									isCheckingPRStatuses={prStatusSync.isCheckingPRStatuses}
-									syncingContributionId={prStatusSync.syncingContributionId}
-									onCheckPRStatuses={prStatusSync.checkPRStatuses}
-									onSyncContribution={prStatusSync.syncContribution}
-									onFinalize={handleFinalize}
-									onSwitchToProjects={() => setActiveTab('projects')}
-									onSelectSession={onSelectSession}
-									onCloseModal={onClose}
-								/>
-							)}
+				{/* History Tab */}
+				{activeTab === 'history' && (
+					<HistoryTab
+						theme={theme}
+						stats={stats}
+						formattedTotalTokens={formattedTotalTokens}
+						formattedTotalCost={formattedTotalCost}
+						completedContributions={completedContributions}
+					/>
+				)}
 
-							{/* History Tab */}
-							{activeTab === 'history' && (
-								<HistoryTab
-									theme={theme}
-									stats={stats}
-									formattedTotalTokens={formattedTotalTokens}
-									formattedTotalCost={formattedTotalCost}
-									completedContributions={completedContributions}
-								/>
-							)}
-
-							{/* Stats Tab */}
-							{activeTab === 'stats' && (
-								<StatsTab
-									theme={theme}
-									formattedTotalTokens={formattedTotalTokens}
-									formattedTotalCost={formattedTotalCost}
-									formattedTotalTime={formattedTotalTime}
-									uniqueRepos={uniqueRepos}
-									currentStreakWeeks={currentStreakWeeks}
-									longestStreakWeeks={longestStreakWeeks}
-									achievements={achievements}
-								/>
-							)}
-						</div>
-					</>
+				{/* Stats Tab */}
+				{activeTab === 'stats' && (
+					<StatsTab
+						theme={theme}
+						formattedTotalTokens={formattedTotalTokens}
+						formattedTotalCost={formattedTotalCost}
+						formattedTotalTime={formattedTotalTime}
+						uniqueRepos={uniqueRepos}
+						currentStreakWeeks={currentStreakWeeks}
+						longestStreakWeeks={longestStreakWeeks}
+						achievements={achievements}
+					/>
 				)}
 			</div>
-		</div>
-	);
-
-	return (
-		<>
-			{createPortal(modalContent, document.body)}
-			{/* Pre-flight check dialog */}
-			<BuildToolsWarningDialog
-				theme={theme}
-				isOpen={ghPreflight.isOpen}
-				isChecking={ghPreflight.isChecking}
-				ghCliStatus={ghPreflight.status}
-				onConfirm={handleBuildWarningConfirm}
-				onClose={ghPreflight.cancel}
-			/>
-			{/* Agent Creation Dialog */}
-			{selectedRepo && selectedIssue && (
-				<AgentCreationDialog
-					theme={theme}
-					isOpen={showAgentDialog}
-					onClose={() => setShowAgentDialog(false)}
-					repo={selectedRepo}
-					issue={selectedIssue}
-					onCreateAgent={handleCreateAgent}
-				/>
-			)}
-		</>
+		</CatalogBrowserModal>
 	);
 }
 

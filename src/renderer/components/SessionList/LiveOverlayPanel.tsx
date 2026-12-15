@@ -173,10 +173,19 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 									.openLitePairing()
 									.catch((error: Error) => setPairingError(error.message));
 							}}
+							className="w-full px-3 py-1.5 rounded text-xs font-medium transition-colors hover:opacity-90"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.accentForeground,
+							}}
 						>
 							Connect another device...
 						</button>
-						{pairingError && <p role="alert">{pairingError}</p>}
+						{pairingError && (
+							<p role="alert" className="text-2xs mt-1.5" style={{ color: theme.colors.error }}>
+								{pairingError}
+							</p>
+						)}
 					</div>
 				)}
 
@@ -194,15 +203,21 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								Uses Cloudflare tunnel for access outside your network
 							</div>
 							{cloudflaredInstalled === false && (
-								<div className="text-3xs text-yellow-500 mt-1">Install cloudflared to enable</div>
+								<div className="text-3xs mt-1" style={{ color: theme.colors.warning }}>
+									Install cloudflared to enable
+								</div>
 							)}
 							{tunnelStatus === 'starting' && (
 								<div
-									className="flex items-center gap-1.5 text-3xs text-green-400 mt-1"
+									className="flex items-center gap-1.5 text-3xs mt-1"
+									style={{ color: theme.colors.success }}
 									role="status"
 									aria-live="polite"
 								>
-									<div className="w-2 h-2 border border-green-400 border-t-transparent rounded-full animate-spin" />
+									<div
+										className="w-2 h-2 border border-t-transparent rounded-full animate-spin"
+										style={{ borderColor: theme.colors.success, borderTopColor: 'transparent' }}
+									/>
 									<span>Starting tunnel… (can take up to 30s)</span>
 								</div>
 							)}
@@ -231,7 +246,9 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 
 					{/* Error Message */}
 					{tunnelStatus === 'error' && tunnelError && (
-						<div className="mt-2 text-2xs text-red-400">{tunnelError}</div>
+						<div className="mt-2 text-2xs" style={{ color: theme.colors.error }}>
+							{tunnelError}
+						</div>
 					)}
 
 					{/* Install Instructions (when cloudflared not found) */}
@@ -268,7 +285,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								className="text-3xs mt-0.5"
 								style={{ color: theme.colors.textDim, opacity: 0.7 }}
 							>
-								Keep the same access token across restarts
+								Same local URL after restarts and updates. The remote URL still changes.
 							</div>
 						</div>
 
@@ -534,7 +551,12 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 							void toggleGlobalLive();
 							setLiveOverlayOpen(false);
 						}}
-						className="w-full py-1.5 rounded text-2xs font-medium transition-colors hover:bg-red-500/20 text-red-400 border border-red-500/30"
+						className="w-full py-1.5 rounded text-2xs font-medium transition-colors border hover:opacity-80"
+						style={{
+							color: theme.colors.error,
+							borderColor: `color-mix(in srgb, ${theme.colors.error} 30%, transparent)`,
+							backgroundColor: `color-mix(in srgb, ${theme.colors.error} 10%, transparent)`,
+						}}
 					>
 						Turn Off Web Interface
 					</button>

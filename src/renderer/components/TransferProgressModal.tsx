@@ -1,69 +1,25 @@
 /**
  * TransferProgressModal - Modal showing progress during cross-agent context transfer
  *
- * Displays real-time progress through the transfer stages:
- * 1. Extracting context
- * 2. Grooming for target agent
- * 3. Creating target agent session
- * 4. Complete
- *
- * Features:
- * - Animated spinner with pulsing center
- * - Stage progression with checkmarks for completed stages
- * - Progress bar with percentage
- * - Elapsed time tracking
- * - Cancel functionality with confirmation
- * - Agent-specific messaging (source → target)
+ * Built on `<Modal>` and the shared progress sub-primitives from
+ * `ContextProgressOverlay.tsx`.
  */
 
-import { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react';
-import { X, Check, AlertTriangle, ArrowRight, Wand2 } from 'lucide-react';
-import { GhostIconButton } from './ui/GhostIconButton';
-import { Spinner } from './ui/Spinner';
+import { useState, useMemo, useCallback } from 'react';
+import { ArrowRight, Wand2 } from 'lucide-react';
+import { ElapsedTimeDisplay } from './ui/ElapsedTimeDisplay';
+import { Modal } from './ui/Modal';
+import {
+	ProgressCancelConfirmOverlay,
+	ProgressStatusBadge,
+	ProgressBarTrack,
+	ProgressStageList,
+	type ContextProgressStage,
+} from './ContextProgressOverlay';
 import type { Theme, ToolType } from '../types';
 import type { GroomingProgress } from '../types/contextMerge';
-import { useModalLayer } from '../hooks/ui/useModalLayer';
-import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getAgentDisplayName } from '../services/contextGroomer';
-import { formatElapsedTime } from '../../shared/formatters';
-import { ResizeHandles } from './ui/ResizeHandles';
-
-/**
- * Progress stage definition for transfer display
- */
-interface TransferStage {
-	id: GroomingProgress['stage'];
-	label: string;
-	getActiveLabel: (targetAgent: string) => string;
-}
-
-/**
- * Stage definitions with their display labels for transfer operations.
- * Labels can be customized based on the target agent name.
- */
-const TRANSFER_STAGES: TransferStage[] = [
-	{
-		id: 'collecting',
-		label: 'Extract context',
-		getActiveLabel: () => 'Extracting context...',
-	},
-	{
-		id: 'grooming',
-		label: 'Groom for target',
-		getActiveLabel: (targetAgent) => `Grooming for ${targetAgent}...`,
-	},
-	{
-		id: 'creating',
-		label: 'Create session',
-		getActiveLabel: (targetAgent) => `Creating ${targetAgent} session...`,
-	},
-	{
-		id: 'complete',
-		label: 'Complete',
-		getActiveLabel: () => 'Complete',
-	},
-];
 
 export interface TransferProgressModalProps {
 	theme: Theme;
@@ -76,163 +32,6 @@ export interface TransferProgressModalProps {
 	onComplete?: () => void;
 }
 
-/**
- * Elapsed time display component with auto-updating timer
- */
-const ElapsedTimeDisplay = memo(
-	({ startTime, textColor }: { startTime: number; textColor: string }) => {
-		const [elapsedMs, setElapsedMs] = useState(Date.now() - startTime);
-
-		useEffect(() => {
-			const interval = setInterval(() => {
-				setElapsedMs(Date.now() - startTime);
-			}, 1000);
-			return () => clearInterval(interval);
-		}, [startTime]);
-
-		return (
-			<span className="font-mono text-xs" style={{ color: textColor }}>
-				{formatElapsedTime(elapsedMs)}
-			</span>
-		);
-	}
-);
-
-ElapsedTimeDisplay.displayName = 'ElapsedTimeDisplay';
-
-/**
- * Animated spinner component
- */
-function CircularSpinner({ theme }: { theme: Theme }) {
-	return (
-		<div className="relative">
-			<div
-				className="w-12 h-12 rounded-full border-4 border-t-transparent animate-spin"
-				style={{
-					borderColor: theme.colors.border,
-					borderTopColor: theme.colors.accent,
-				}}
-			/>
-			{/* Wand icon in center */}
-			<div className="absolute inset-0 flex items-center justify-center">
-				<Wand2 className="w-5 h-5" style={{ color: theme.colors.accent }} />
-			</div>
-		</div>
-	);
-}
-
-/**
- * Cancel confirmation dialog
- */
-function CancelConfirmDialog({
-	theme,
-	onConfirm,
-	onCancel,
-}: {
-	theme: Theme;
-	onConfirm: () => void;
-	onCancel: () => void;
-}) {
-	return (
-		<div
-			className="absolute inset-0 flex items-center justify-center z-10"
-			style={{ backgroundColor: `${theme.colors.bgMain}ee` }}
-		>
-			<div
-				className="p-6 rounded-xl border shadow-xl max-w-sm"
-				style={{
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-			>
-				<div className="flex items-center gap-3 mb-4">
-					<AlertTriangle className="w-5 h-5" style={{ color: theme.colors.warning }} />
-					<h3 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-						Cancel Transfer?
-					</h3>
-				</div>
-				<p className="text-xs mb-4" style={{ color: theme.colors.textDim }}>
-					This will abort the transfer operation and clean up any temporary resources. The original
-					session will remain unchanged.
-				</p>
-				<div className="flex justify-end gap-2">
-					<button
-						type="button"
-						onClick={onCancel}
-						className="px-3 py-1.5 rounded text-xs border hover:bg-white/5 transition-colors"
-						style={{
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
-					>
-						Continue Transfer
-					</button>
-					<button
-						type="button"
-						onClick={onConfirm}
-						className="px-3 py-1.5 rounded text-xs font-medium transition-colors"
-						style={{
-							backgroundColor: theme.colors.error,
-							color: '#fff',
-						}}
-					>
-						Cancel Transfer
-					</button>
-				</div>
-			</div>
-		</div>
-	);
-}
-
-/**
- * Agent transfer indicator showing source → target
- */
-function AgentTransferIndicator({
-	theme,
-	sourceAgent,
-	targetAgent,
-}: {
-	theme: Theme;
-	sourceAgent: ToolType;
-	targetAgent: ToolType;
-}) {
-	const sourceName = getAgentDisplayName(sourceAgent);
-	const targetName = getAgentDisplayName(targetAgent);
-
-	return (
-		<div className="flex items-center justify-center gap-2 mb-4">
-			<span
-				className="text-xs font-medium px-2 py-1 rounded"
-				style={{
-					backgroundColor: theme.colors.bgMain,
-					color: theme.colors.textDim,
-				}}
-			>
-				{sourceName}
-			</span>
-			<ArrowRight className="w-4 h-4" style={{ color: theme.colors.accent }} />
-			<span
-				className="text-xs font-medium px-2 py-1 rounded"
-				style={{
-					backgroundColor: `${theme.colors.accent}20`,
-					color: theme.colors.accent,
-				}}
-			>
-				{targetName}
-			</span>
-		</div>
-	);
-}
-
-/**
- * TransferProgressModal Component
- *
- * Displays progress during cross-agent context transfer with:
- * - Source → Target agent indicator
- * - Stage-by-stage progress visualization
- * - Elapsed time tracking
- * - Cancellation with confirmation
- */
 export function TransferProgressModal({
 	theme,
 	isOpen,
@@ -242,49 +41,48 @@ export function TransferProgressModal({
 	onCancel,
 	onComplete,
 }: TransferProgressModalProps) {
-	// Track start time for elapsed time display
 	const [startTime] = useState(() => Date.now());
-
-	// Cancel confirmation state
 	const [showCancelConfirm, setShowCancelConfirm] = useState(false);
 
-	// Layer stack registration
-	const onCancelRef = useRef(onCancel);
-	const onCompleteRef = useRef(onComplete);
-
-	// Get target agent display name for stage labels
+	const sourceAgentName = useMemo(() => getAgentDisplayName(sourceAgent), [sourceAgent]);
 	const targetAgentName = useMemo(() => getAgentDisplayName(targetAgent), [targetAgent]);
 
-	// Keep refs up to date
-	useEffect(() => {
-		onCancelRef.current = onCancel;
-		onCompleteRef.current = onComplete;
-	});
+	const stages: ContextProgressStage[] = useMemo(
+		() => [
+			{ id: 'collecting', label: 'Extract context', activeLabel: 'Extracting context...' },
+			{
+				id: 'grooming',
+				label: 'Groom for target',
+				activeLabel: `Grooming for ${targetAgentName}...`,
+			},
+			{
+				id: 'creating',
+				label: 'Create session',
+				activeLabel: `Creating ${targetAgentName} session...`,
+			},
+			{ id: 'complete', label: 'Complete', activeLabel: 'Complete' },
+		],
+		[targetAgentName]
+	);
 
-	// Handle escape key - show confirmation or close if complete
-	const handleEscape = useCallback(() => {
-		if (progress.stage === 'complete') {
-			if (onCompleteRef.current) {
-				onCompleteRef.current();
+	const isComplete = progress.stage === 'complete';
+	const currentStageIndex = useMemo(
+		() => stages.findIndex((s) => s.id === progress.stage),
+		[stages, progress.stage]
+	);
+
+	const handleDoneOrCancel = useCallback(() => {
+		if (isComplete) {
+			if (onComplete) {
+				onComplete();
 			} else {
-				onCancelRef.current();
+				onCancel();
 			}
 		} else {
 			setShowCancelConfirm(true);
 		}
-	}, [progress.stage]);
+	}, [isComplete, onCancel, onComplete]);
 
-	// Register layer on mount
-	useModalLayer(MODAL_PRIORITIES.TRANSFER_PROGRESS, 'Transfer Progress', handleEscape, {
-		enabled: isOpen,
-	});
-
-	// Get the current stage index
-	const currentStageIndex = useMemo(() => {
-		return TRANSFER_STAGES.findIndex((s) => s.id === progress.stage);
-	}, [progress.stage]);
-
-	// Handle cancel confirmation
 	const handleConfirmCancel = useCallback(() => {
 		setShowCancelConfirm(false);
 		onCancel();
@@ -294,230 +92,113 @@ export function TransferProgressModal({
 		setShowCancelConfirm(false);
 	}, []);
 
-	// Handle primary button click
-	const handlePrimaryClick = useCallback(() => {
-		if (progress.stage === 'complete') {
-			if (onComplete) {
-				onComplete();
-			} else {
-				onCancel();
-			}
-		} else {
-			setShowCancelConfirm(true);
-		}
-	}, [progress.stage, onCancel, onComplete]);
-	const resizableModal = useResizableModal({
-		resizeKey: 'transfer-progress',
-		defaultSize: { width: 440, height: 520 },
-		minSize: { width: 340, height: 320 },
-		enabled: isOpen,
-	});
-
 	if (!isOpen) return null;
 
-	const isComplete = progress.stage === 'complete';
-
 	return (
-		<div
-			className="fixed inset-0 modal-overlay flex items-center justify-center z-[9999]"
-			role="dialog"
-			aria-modal="true"
-			aria-label="Transfer Progress"
-			tabIndex={-1}
-		>
-			<div
-				ref={resizableModal.modalRef}
-				className="rounded-xl shadow-2xl border outline-none relative overflow-hidden flex flex-col"
-				style={{
-					...resizableModal.style,
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				onClick={(e) => e.stopPropagation()}
-				data-modal-resize-key="transfer-progress"
-			>
-				<ResizeHandles
-					onResizeStart={resizableModal.onResizeStart}
-					accentColor={theme.colors.accent}
-					onResetSize={resizableModal.onResetSize}
-					canReset={resizableModal.canReset}
-				/>
-
-				{/* Cancel Confirmation Overlay */}
-				{showCancelConfirm && (
-					<CancelConfirmDialog
-						theme={theme}
-						onConfirm={handleConfirmCancel}
-						onCancel={handleDismissCancel}
-					/>
-				)}
-
-				{/* Header */}
-				<div
-					className="p-4 border-b flex items-center justify-between"
-					style={{ borderColor: theme.colors.border }}
+		<Modal
+			theme={theme}
+			title={isComplete ? 'Transfer Complete' : 'Transferring Context...'}
+			priority={MODAL_PRIORITIES.TRANSFER_PROGRESS}
+			onClose={handleDoneOrCancel}
+			showCloseButton={isComplete}
+			resizeKey="transfer-progress"
+			defaultSize={{ width: 440, height: 520 }}
+			minSize={{ width: 340, height: 320 }}
+			cardClassName="rounded-xl outline-none"
+			contentClassName="p-6 overflow-y-auto flex-1 min-h-0"
+			footer={
+				<button
+					type="button"
+					onClick={handleDoneOrCancel}
+					className="px-4 py-2 rounded text-sm border transition-colors"
+					style={{
+						borderColor: isComplete ? theme.colors.accent : theme.colors.border,
+						color: isComplete ? theme.colors.accentForeground : theme.colors.textMain,
+						backgroundColor: isComplete ? theme.colors.accent : 'transparent',
+					}}
 				>
-					<h2 className="text-sm font-bold" style={{ color: theme.colors.textMain }}>
-						{isComplete ? 'Transfer Complete' : 'Transferring Context...'}
-					</h2>
-					{isComplete && (
-						<GhostIconButton
-							onClick={() => {
-								if (onComplete) {
-									onComplete();
-								} else {
-									onCancel();
-								}
-							}}
-							ariaLabel="Close modal"
-							color={theme.colors.textDim}
-						>
-							<X className="w-4 h-4" />
-						</GhostIconButton>
-					)}
-				</div>
+					{isComplete ? 'Done' : 'Cancel'}
+				</button>
+			}
+		>
+			{/* Cancel Confirmation Overlay */}
+			{showCancelConfirm && (
+				<ProgressCancelConfirmOverlay
+					theme={theme}
+					title="Cancel Transfer?"
+					description="This will abort the transfer operation and clean up any temporary resources. The original session will remain unchanged."
+					dismissLabel="Continue Transfer"
+					confirmLabel="Cancel Transfer"
+					onDismiss={handleDismissCancel}
+					onConfirm={handleConfirmCancel}
+					size="modal"
+				/>
+			)}
 
-				{/* Content */}
-				<div className="p-6">
-					{/* Agent Transfer Indicator */}
-					<AgentTransferIndicator
-						theme={theme}
-						sourceAgent={sourceAgent}
-						targetAgent={targetAgent}
-					/>
-
-					{/* Spinner or Success Icon */}
-					<div className="flex justify-center mb-6">
-						{isComplete ? (
-							<div
-								className="w-12 h-12 rounded-full flex items-center justify-center"
-								style={{ backgroundColor: `${theme.colors.success}20` }}
-							>
-								<Check className="w-6 h-6" style={{ color: theme.colors.success }} />
-							</div>
-						) : (
-							<CircularSpinner theme={theme} />
-						)}
-					</div>
-
-					{/* Current Status Message */}
-					<div className="text-center mb-6">
-						<p className="text-sm font-medium mb-1" style={{ color: theme.colors.textMain }}>
-							{progress.message ||
-								TRANSFER_STAGES[currentStageIndex]?.getActiveLabel(targetAgentName) ||
-								'Processing...'}
-						</p>
-						{!isComplete && (
-							<div
-								className="flex items-center justify-center gap-2 text-xs"
-								style={{ color: theme.colors.textDim }}
-							>
-								<span>Elapsed:</span>
-								<ElapsedTimeDisplay startTime={startTime} textColor={theme.colors.textMain} />
-							</div>
-						)}
-					</div>
-
-					{/* Progress Bar */}
-					<div className="mb-6">
-						<div className="flex justify-between text-xs mb-1">
-							<span style={{ color: theme.colors.textDim }}>Progress</span>
-							<span style={{ color: theme.colors.textMain }}>{progress.progress}%</span>
-						</div>
-						<div
-							className="h-2 rounded-full overflow-hidden"
-							style={{ backgroundColor: theme.colors.bgMain }}
-						>
-							<div
-								className="h-full rounded-full transition-all duration-300 ease-out"
-								style={{
-									width: `${progress.progress}%`,
-									backgroundColor: isComplete ? theme.colors.success : theme.colors.accent,
-								}}
-							/>
-						</div>
-					</div>
-
-					{/* Stage Progress */}
-					<div className="space-y-2">
-						{TRANSFER_STAGES.map((stage, index) => {
-							const isActive = index === currentStageIndex;
-							const isCompleted = index < currentStageIndex;
-
-							return (
-								<div key={stage.id} className="flex items-center gap-3">
-									{/* Stage Indicator */}
-									<div className="w-6 h-6 flex items-center justify-center shrink-0">
-										{isCompleted ? (
-											<div
-												className="w-5 h-5 rounded-full flex items-center justify-center"
-												style={{ backgroundColor: theme.colors.success }}
-											>
-												<Check className="w-3 h-3" style={{ color: '#fff' }} />
-											</div>
-										) : isActive ? (
-											<Spinner size={20} color={theme.colors.accent} />
-										) : (
-											<div
-												className="w-5 h-5 rounded-full border-2"
-												style={{ borderColor: theme.colors.border }}
-											/>
-										)}
-									</div>
-
-									{/* Stage Label */}
-									<span
-										className="text-xs"
-										style={{
-											color: isActive
-												? theme.colors.textMain
-												: isCompleted
-													? theme.colors.success
-													: theme.colors.textDim,
-											fontWeight: isActive ? 500 : 400,
-										}}
-									>
-										{isActive ? stage.getActiveLabel(targetAgentName) : stage.label}
-									</span>
-								</div>
-							);
-						})}
-					</div>
-				</div>
-
-				{/* Footer */}
-				<div className="p-4 border-t flex justify-end" style={{ borderColor: theme.colors.border }}>
-					<button
-						type="button"
-						onClick={handlePrimaryClick}
-						className="px-4 py-2 rounded text-sm border transition-colors"
-						style={{
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-							backgroundColor: isComplete ? theme.colors.accent : 'transparent',
-							...(isComplete && {
-								borderColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}),
-						}}
-					>
-						{isComplete ? 'Done' : 'Cancel'}
-					</button>
-				</div>
+			{/* Agent Transfer Indicator */}
+			<div className="flex items-center justify-center gap-2 mb-4">
+				<span
+					className="text-xs font-medium px-2 py-1 rounded"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						color: theme.colors.textDim,
+					}}
+				>
+					{sourceAgentName}
+				</span>
+				<ArrowRight className="w-4 h-4" style={{ color: theme.colors.accent }} />
+				<span
+					className="text-xs font-medium px-2 py-1 rounded"
+					style={{
+						backgroundColor: `${theme.colors.accent}20`,
+						color: theme.colors.accent,
+					}}
+				>
+					{targetAgentName}
+				</span>
 			</div>
 
-			{/* Animation styles */}
-			<style>{`
-        @keyframes bounce-dot {
-          0%, 100% {
-            transform: translateY(0);
-          }
-          50% {
-            transform: translateY(-6px);
-          }
-        }
-      `}</style>
-		</div>
+			{/* Spinner or Success Icon */}
+			<div className="flex justify-center mb-6">
+				<ProgressStatusBadge theme={theme} icon={Wand2} isComplete={isComplete} size="lg" />
+			</div>
+
+			{/* Current Status Message */}
+			<div className="text-center mb-6">
+				<p className="text-sm font-medium mb-1" style={{ color: theme.colors.textMain }}>
+					{progress.message || stages[currentStageIndex]?.activeLabel || 'Processing...'}
+				</p>
+				{!isComplete && (
+					<div
+						className="flex items-center justify-center gap-2 text-xs"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>Elapsed:</span>
+						<ElapsedTimeDisplay startTime={startTime} textColor={theme.colors.textMain} />
+					</div>
+				)}
+			</div>
+
+			{/* Progress Bar */}
+			<div className="mb-6">
+				<ProgressBarTrack
+					theme={theme}
+					progressValue={progress.progress}
+					isComplete={isComplete}
+					trackColor={theme.colors.bgMain}
+					heightClass="h-2"
+					showHeader
+				/>
+			</div>
+
+			{/* Stage Progress */}
+			<ProgressStageList
+				theme={theme}
+				stages={stages}
+				currentStageIndex={currentStageIndex}
+				layout="vertical"
+			/>
+		</Modal>
 	);
 }
 

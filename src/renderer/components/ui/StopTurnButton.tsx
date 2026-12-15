@@ -13,6 +13,7 @@
  */
 
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 
 interface StopTurnButtonProps {
 	theme: Theme;
@@ -20,19 +21,24 @@ interface StopTurnButtonProps {
 	onClick: () => void;
 	/** Tooltip text. Name what stops, not which provider is running. */
 	title?: string;
+	label?: string;
 }
 
 export function StopTurnButton({
 	theme,
 	onClick,
 	title = 'Stop this turn (Ctrl+C)',
+	label = 'Stop',
 }: StopTurnButtonProps): JSX.Element {
 	return (
 		<button
 			type="button"
 			onClick={onClick}
 			className="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium transition-colors hover:opacity-80"
-			style={{ backgroundColor: theme.colors.error, color: 'white' }}
+			style={{
+				backgroundColor: theme.colors.error,
+				color: getStatusForeground(theme.colors, 'error'),
+			}}
 			title={title}
 		>
 			{/* Filled square: the universal transport "stop", and the one glyph that
@@ -40,7 +46,7 @@ export function StopTurnButton({
 			<svg className="w-3 h-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
 				<rect x="6" y="6" width="12" height="12" rx="1" />
 			</svg>
-			Stop
+			{label}
 		</button>
 	);
 }

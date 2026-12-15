@@ -11,22 +11,18 @@ import {
 	getOpenSpecCommand,
 } from '../../../renderer/services/openspec';
 
-// Mock the window.maestro.openspec object
 const mockOpenspec = {
-	getPrompts: vi.fn(),
-	getMetadata: vi.fn(),
-	getCommand: vi.fn(),
+	getPrompts: vi.mocked(window.maestro.openspec.getPrompts),
+	getMetadata: vi.mocked(window.maestro.openspec.getMetadata),
+	getCommand: vi.mocked(window.maestro.openspec.getCommand),
 };
 
 // Setup mock before each test
 beforeEach(() => {
 	vi.clearAllMocks();
-
-	// Ensure window.maestro.openspec is mocked
-	(window as any).maestro = {
-		...(window as any).maestro,
-		openspec: mockOpenspec,
-	};
+	mockOpenspec.getPrompts.mockReset();
+	mockOpenspec.getMetadata.mockReset();
+	mockOpenspec.getCommand.mockReset();
 
 	// Mock console.error to prevent noise in test output
 	vi.spyOn(logger, 'error').mockImplementation(() => {});

@@ -17,13 +17,14 @@
 import type { ToastClickAction } from '../../shared/toastClickAction';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useFileExplorerStore } from '../stores/fileExplorerStore';
-import { getModalActions } from '../stores/modalStore';
+import { useModalStore } from '../stores/modalStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { notifyToast, type Toast } from '../stores/notificationStore';
 import { resolveTerminalTab } from '../utils/terminalTabHelpers';
 import { browserTabFocusFields, terminalTabFocusFields } from '../utils/tabFocusFields';
 import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
+import { openAutoRunProgramme } from './autoRunProgramme';
 
 export interface ToastClickActionHandlers {
 	/**
@@ -168,16 +169,23 @@ export function dispatchToastClickAction(
 				if (useSettingsStore.getState().encoreFeatures?.maestroCue !== true) {
 					return false;
 				}
-				const actions = getModalActions();
+				const { openModal } = useModalStore.getState();
 				if (action.tab || action.escalationId) {
-					actions.openCueModalWithTab(action.tab ?? 'safety', undefined, action.escalationId);
+					openModal('cueModal', {
+						initialTab: action.tab ?? 'safety',
+						escalationId: action.escalationId,
+					});
 				} else {
-					actions.setCueModalOpen(true);
+					openModal('cueModal');
 				}
 				return true;
 			}
 			return false;
 		}
+
+		case 'open-autorun-programme':
+			void openAutoRunProgramme({ sessionId: action.sessionId, entryId: action.entryId });
+			return true;
 
 		default: {
 			// Exhaustiveness guard: a new kind added to the shared type without a

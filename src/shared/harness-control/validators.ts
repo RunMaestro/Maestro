@@ -1,3 +1,4 @@
+import { isNonEmptyString, isRecord as isObject } from '../typeGuards';
 import type {
 	HarnessControlCapabilities,
 	HarnessInteractionOption,
@@ -42,14 +43,6 @@ const CANCEL_REASONS: Record<string, true> = {
 	withdrawn: true,
 	'transport-closed': true,
 };
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-	return typeof value === 'string' && value.length > 0;
-}
 
 function hasValidOptionalStrings(raw: Record<string, unknown>, keys: string[]): boolean {
 	return keys.every((key) => raw[key] === undefined || typeof raw[key] === 'string');

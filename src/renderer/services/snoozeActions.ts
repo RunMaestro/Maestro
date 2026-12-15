@@ -76,7 +76,7 @@ export function snoozeTabWithMirror(
 
 	const entry = useTabStore
 		.getState()
-		.snoozeTab(tabId, wakeAt, content, options?.showUnreadOnly ?? false, options?.sessionId);
+		.snoozeTab(tabId, wakeAt, content, options?.showUnreadOnly, options?.sessionId);
 	if (!entry) return null;
 
 	// A no-op for the kinds that have no transcript (file, terminal, browser).

@@ -20,6 +20,7 @@ import { useUIStore } from '../../../renderer/stores/uiStore';
 import { useFileExplorerStore } from '../../../renderer/stores/fileExplorerStore';
 import { useGroupChatStore } from '../../../renderer/stores/groupChatStore';
 import { useModalStore } from '../../../renderer/stores/modalStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession, createMockAITab } from '../../helpers';
 import { getSidebarRevealToken } from '../../../renderer/utils/sidebarReveal';
 import type { Session } from '../../../renderer/types';
@@ -254,6 +255,22 @@ describe('revealAgentInSidebar', () => {
 		revealAgentInSidebar(session);
 
 		expect(useUIStore.getState().bookmarksCollapsed).toBe(true);
+	});
+
+	it('leaves the Classic bookmarks flag alone in Studio, where the Pinned row always shows', () => {
+		const encoreFeatures = { ...useSettingsStore.getState().encoreFeatures };
+		useSettingsStore.setState({ encoreFeatures: { ...encoreFeatures, studio: true } });
+		const session = seed({ groupId: 'group-1', bookmarked: true }, [
+			{ id: 'group-1', collapsed: true },
+		]);
+		useUIStore.setState({ bookmarksCollapsed: true });
+
+		try {
+			revealAgentInSidebar(session);
+			expect(useUIStore.getState().bookmarksCollapsed).toBe(true);
+		} finally {
+			useSettingsStore.setState({ encoreFeatures });
+		}
 	});
 });
 

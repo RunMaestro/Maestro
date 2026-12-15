@@ -2,6 +2,8 @@
 // Provides beautiful, colored terminal output
 
 import { formatDurationDecimal } from '../../shared/formatters';
+import type { DetectedProviderRow, ProviderRefreshDebugInfo } from '../../shared/detectedProviders';
+import { agentInstallPlatform } from '../../shared/agentInstall';
 
 // ANSI color codes
 const colors = {
@@ -551,6 +553,8 @@ export interface AgentDetailDisplay {
 	customContextWindow?: number | null;
 	tokenSource?: string | null;
 	codexTransport?: string | null;
+	/** Control Mode (current | native); null for a provider without native control. */
+	harnessControlMode?: string | null;
 	/** Federation: the peer whose host owns the agent. Absent for a local agent. */
 	peer?: string;
 	/** Federation: the host's tabs, so a turn started from here can be found again. */
@@ -657,6 +661,10 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	}
 	if (agent.toolType === 'codex' && agent.codexTransport) {
 		addConfig('Codex transport', agent.codexTransport);
+	}
+	// Only the opt-in is shown, like the other settings: current is the default.
+	if (agent.harnessControlMode === 'native') {
+		addConfig('Control mode', 'native');
 	}
 	if (configRows.length > 0) {
 		lines.push('');
@@ -931,6 +939,59 @@ export function formatSshRemotes(remotes: SshRemoteDisplay[]): string {
 		lines.push(`  ${name} ${status}${defaultTag}${sshConfig}`);
 		lines.push(`      ${dim(hostInfo + portInfo)}`);
 		lines.push(`      ${id}`);
+	}
+
+	return lines.join('\n');
+}
+
+// Detected provider CLIs (`list providers`)
+export function formatDetectedProviders(
+	providers: DetectedProviderRow[],
+	debugInfo?: ProviderRefreshDebugInfo | null,
+	options: { onSshRemote?: boolean } = {}
+): string {
+	if (providers.length === 0) {
+		return dim('No providers.');
+	}
+
+	const found = providers.filter((provider) => provider.available).length;
+	const lines: string[] = [];
+	lines.push(bold(c('cyan', 'PROVIDERS')) + dim(` (${found} of ${providers.length} found)`));
+	lines.push('');
+
+	for (const provider of providers) {
+		const state = provider.available ? c('green', 'found') : c('red', 'not found');
+		const version = provider.version ? dim(` ${provider.version}`) : '';
+		// `ok` and `not_installed` repeat what found / not found already say.
+		const status =
+			provider.status && provider.status !== 'ok' && provider.status !== 'not_installed'
+				? c('yellow', ` [${provider.status.replace(/_/g, ' ')}]`)
+				: '';
+		lines.push(
+			`  ${c('white', provider.name)} ${dim(`(${provider.id})`)} ${state}${version}${status}`
+		);
+		const where = provider.available
+			? (provider.path ?? '')
+			: `looks for ${provider.binaryName ?? provider.id}`;
+		if (where) lines.push(`      ${dim(where)}`);
+		if (provider.error) lines.push(`      ${c('red', provider.error)}`);
+	}
+
+	if (debugInfo && !debugInfo.available) {
+		lines.push('');
+		lines.push(bold(`Why ${debugInfo.agentId} was not found`));
+		lines.push(
+			`  ${dim('Looked for:')} ${debugInfo.binaryName} with ${debugInfo.whichCommand} (${debugInfo.platform})`
+		);
+		// The lookup's own error text ends in a newline; drop it so no blank line follows.
+		const result = debugInfo.error?.trim();
+		if (result) lines.push(`  ${dim('Result:')} ${result}`);
+		if (debugInfo.envPath) lines.push(`  ${dim('PATH:')} ${debugInfo.envPath}`);
+		// On an SSH remote the install runs in the remote's shell, not for this machine.
+		const platform = options.onSshRemote ? agentInstallPlatform(true, process.platform) : null;
+		lines.push(
+			`  ${dim('Install command:')} maestro-cli install-command ${debugInfo.agentId}${platform ? ` --platform ${platform}` : ''}`
+		);
 	}
 
 	return lines.join('\n');

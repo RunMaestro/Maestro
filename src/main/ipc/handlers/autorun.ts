@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import chokidar, { FSWatcher } from 'chokidar';
 import { logger } from '../../utils/logger';
-import { createIpcHandler, createHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createIpcHandler, createHandler, createHandlerOpts } from '../../utils/ipcHandler';
 import { resolveDirentType } from '../../utils/dirent-utils';
 import { WINDOWS_LOCKED_SYSTEM_FILES, ignoreUnderRoot } from '../../utils/watcher-ignore';
 import { LOCAL_IGNORE_DEFAULTS } from '../../../shared/globUtils';
@@ -37,11 +37,7 @@ const LOG_CONTEXT = '[AutoRun]';
 const REMOTE_SCAN_MAX_DEPTH = 20;
 
 // Helper to create handler options with consistent context
-const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions => ({
-	context: LOG_CONTEXT,
-	operation,
-	logSuccess,
-});
+const handlerOpts = createHandlerOpts(LOG_CONTEXT);
 
 /**
  * Dependencies required for Auto Run handler registration.

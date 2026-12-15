@@ -24,9 +24,10 @@
  */
 
 import type { ToolType, AgentError } from '../../types';
-import type { AgentOutputParser, ParsedEvent } from './agent-output-parser';
+import type { ParsedEvent } from './agent-output-parser';
 import type { CallTimingSignal } from '../../tokenSpeed';
-import { getErrorPatterns, matchErrorPattern, stripJsonEventLines } from './error-patterns';
+import { BaseOutputParser, extractNestedErrorMessage } from './base-output-parser';
+import { getErrorPatterns, matchErrorPattern } from './error-patterns';
 import { stripAllAnsiCodes } from './terminal-filter';
 
 /**
@@ -114,38 +115,10 @@ interface OpenCodePart {
  * Transforms OpenCode's JSON format into normalized ParsedEvents.
  * Verified against actual OpenCode CLI output (2025-12-16).
  */
-export class OpenCodeOutputParser implements AgentOutputParser {
+export class OpenCodeOutputParser extends BaseOutputParser {
 	readonly agentId: ToolType = 'opencode';
 
-	/**
-	 * Parse a single JSON line from OpenCode output
-	 *
-	 * OpenCode message types (verified 2025-12-16):
-	 * - { type: 'step_start', sessionID, part: { type: 'step-start' } }
-	 * - { type: 'text', sessionID, part: { text, type: 'text' } }
-	 * - { type: 'tool_use', sessionID, part: { tool, state: { status, input, output }, type: 'tool' } }
-	 * - { type: 'step_finish', sessionID, part: { reason, tokens, type: 'step-finish' } }
-	 */
-	/**
-	 * Parse a single JSON line from OpenCode output.
-	 * Delegates to parseJsonObject after JSON.parse.
-	 */
-	parseJsonLine(line: string): ParsedEvent | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			return this.parseJsonObject(JSON.parse(line));
-		} catch {
-			// Not valid JSON - return as raw text event
-			return {
-				type: 'text',
-				text: line,
-				raw: line,
-			};
-		}
-	}
+	protected override readonly includeExitStderrPreview = true;
 
 	/**
 	 * Parse a pre-parsed JSON object into a normalized event.
@@ -241,21 +214,9 @@ export class OpenCodeOutputParser implements AgentOutputParser {
 		// Handle error messages (e.g., { type: "error", error: { name: "APIError", data: { message: "..." } } })
 		// These should NOT emit text data - they're handled by detectErrorFromLine
 		if (msg.type === 'error' || msg.error) {
-			// Extract human-readable message for display if available
-			let errorMessage = '';
-			const errorObj = msg.error;
-			if (typeof errorObj === 'string') {
-				errorMessage = errorObj;
-			} else if (errorObj && typeof errorObj === 'object') {
-				if (errorObj.data?.message) {
-					errorMessage = errorObj.data.message;
-				} else if (errorObj.message) {
-					errorMessage = errorObj.message;
-				}
-			}
 			return {
 				type: 'error',
-				text: errorMessage,
+				text: extractNestedErrorMessage(msg.error) ?? '',
 				sessionId: msg.sessionID,
 				raw: msg,
 			};
@@ -319,56 +280,6 @@ export class OpenCodeOutputParser implements AgentOutputParser {
 	}
 
 	/**
-	 * Check if an event is a final result message
-	 */
-	isResultMessage(event: ParsedEvent): boolean {
-		return event.type === 'result';
-	}
-
-	/**
-	 * Extract session ID from an event
-	 */
-	extractSessionId(event: ParsedEvent): string | null {
-		return event.sessionId || null;
-	}
-
-	/**
-	 * Extract usage statistics from an event
-	 */
-	extractUsage(event: ParsedEvent): ParsedEvent['usage'] | null {
-		return event.usage || null;
-	}
-
-	/**
-	 * Extract slash commands from an event
-	 * NOTE: OpenCode slash command support is unverified
-	 */
-	extractSlashCommands(event: ParsedEvent): string[] | null {
-		return event.slashCommands || null;
-	}
-
-	/**
-	 * Detect an error from a line of agent output.
-	 * Delegates to detectErrorFromParsed after JSON.parse.
-	 */
-	detectErrorFromLine(line: string): AgentError | null {
-		if (!line.trim()) {
-			return null;
-		}
-
-		try {
-			const error = this.detectErrorFromParsed(JSON.parse(line));
-			if (error) {
-				error.raw = { ...(error.raw as Record<string, unknown>), errorLine: line };
-			}
-			return error;
-		} catch {
-			// Not JSON - skip pattern matching entirely
-			return null;
-		}
-	}
-
-	/**
 	 * Detect an error from a pre-parsed JSON object.
 	 * Core logic extracted from detectErrorFromLine to avoid redundant JSON.parse calls.
 	 */
@@ -379,74 +290,35 @@ export class OpenCodeOutputParser implements AgentOutputParser {
 
 		const obj = parsed as Record<string, unknown>;
 		let errorText: string | null = null;
-		let parsedJson: unknown = null;
 
 		// OpenCode error format: { type: "error", error: { name: "APIError", data: { message: "..." }, ... } }
 		if (obj.type === 'error' && obj.error) {
-			parsedJson = parsed;
-			const errorObj = obj.error as Record<string, unknown>;
-			if ((errorObj.data as Record<string, unknown>)?.message) {
-				errorText = (errorObj.data as Record<string, unknown>).message as string;
-			} else if (errorObj.message) {
-				errorText = errorObj.message as string;
-			} else if (
-				((errorObj.responseBody as Record<string, unknown>)?.error as Record<string, unknown>)
-					?.message
-			) {
-				errorText = (
-					(errorObj.responseBody as Record<string, unknown>).error as Record<string, unknown>
-				).message as string;
-			} else if (typeof obj.error === 'string') {
-				errorText = obj.error;
-			}
+			errorText = extractNestedErrorMessage(obj.error);
 		}
 		// Simple error format: { error: "message" }
-		else if (typeof obj.error === 'string') {
+		else if (typeof obj.error === 'string' && obj.error.trim()) {
 			errorText = obj.error;
-			parsedJson = parsed;
 		}
 		// Alternative format: { type: "error", message: "..." }
-		else if (obj.type === 'error' && obj.message) {
-			errorText = obj.message as string;
-			parsedJson = parsed;
+		else if (obj.type === 'error' && typeof obj.message === 'string' && obj.message.trim()) {
+			errorText = obj.message;
 		}
 
 		if (!errorText) {
 			return null;
 		}
 
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, errorText);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
-		}
-
-		if (parsedJson) {
-			return {
-				type: 'unknown',
-				message: errorText,
-				recoverable: true,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				parsedJson,
-			};
-		}
-
-		return null;
+		return this.classifyErrorText(errorText, { parsedJson: parsed });
 	}
 
 	/**
 	 * Detect an error from process exit information
 	 */
-	detectErrorFromExit(exitCode: number, stderr: string, stdout: string): AgentError | null {
+	override detectErrorFromExit(
+		exitCode: number,
+		stderr: string,
+		stdout: string
+	): AgentError | null {
 		// OpenCode quirk: sometimes exits with code 0 even on errors (e.g., invalid provider)
 		// If exit code is 0 but there's stderr content and no stdout, treat as error
 		const hasStderr = stderr?.trim().length > 0;
@@ -454,28 +326,16 @@ export class OpenCodeOutputParser implements AgentOutputParser {
 
 		if (exitCode === 0 && hasStderr && !hasStdout) {
 			// Check stderr for known error patterns (strip ANSI codes first)
-			const cleanedStderrForPatterns = stripAllAnsiCodes(stderr);
-			const patterns = getErrorPatterns(this.agentId);
-			const match = matchErrorPattern(patterns, cleanedStderrForPatterns);
+			const cleanedStderr = stripAllAnsiCodes(stderr);
+			const match = matchErrorPattern(getErrorPatterns(this.agentId), cleanedStderr);
+			const raw = { exitCode, stderr, stdout };
 
 			if (match) {
-				return {
-					type: match.type,
-					message: match.message,
-					recoverable: match.recoverable,
-					agentId: this.agentId,
-					timestamp: Date.now(),
-					raw: {
-						exitCode,
-						stderr,
-						stdout,
-					},
-				};
+				return this.buildAgentError(match.type, match.message, match.recoverable, { raw });
 			}
 
 			// No pattern matched but stderr with no stdout is suspicious
 			// Strip ANSI codes and extract the actual error message from stderr
-			const cleanedStderr = stripAllAnsiCodes(stderr);
 			const stderrLines = cleanedStderr.trim().split('\n');
 
 			// Look for actual error messages, skipping:
@@ -505,62 +365,14 @@ export class OpenCodeOutputParser implements AgentOutputParser {
 				) ||
 				'Unknown error (check stderr)';
 
-			return {
-				type: 'agent_crashed',
-				message: `OpenCode failed: ${meaningfulLine.trim().substring(0, 200)}`,
-				recoverable: true,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: {
-					exitCode,
-					stderr,
-					stdout,
-				},
-			};
+			return this.buildAgentError(
+				'agent_crashed',
+				`OpenCode failed: ${meaningfulLine.trim().substring(0, 200)}`,
+				true,
+				{ raw }
+			);
 		}
 
-		// Exit code 0 with stdout is success
-		if (exitCode === 0) {
-			return null;
-		}
-
-		// Check stderr and stdout for error patterns
-		// JSON event lines were classified as they streamed; see stripJsonEventLines.
-		const combined = `${stderr}\n${stripJsonEventLines(stdout)}`;
-		const patterns = getErrorPatterns(this.agentId);
-		const match = matchErrorPattern(patterns, combined);
-
-		if (match) {
-			return {
-				type: match.type,
-				message: match.message,
-				recoverable: match.recoverable,
-				agentId: this.agentId,
-				timestamp: Date.now(),
-				raw: {
-					exitCode,
-					stderr,
-					stdout,
-				},
-			};
-		}
-
-		// Non-zero exit with no recognized pattern - treat as crash
-		// Include stderr in the message if available for better debugging
-		const stderrPreview = stderr?.trim()
-			? `: ${stderr.trim().split('\n')[0].substring(0, 200)}`
-			: '';
-		return {
-			type: 'agent_crashed',
-			message: `Agent exited with code ${exitCode}${stderrPreview}`,
-			recoverable: true,
-			agentId: this.agentId,
-			timestamp: Date.now(),
-			raw: {
-				exitCode,
-				stderr,
-				stdout,
-			},
-		};
+		return super.detectErrorFromExit(exitCode, stderr, stdout);
 	}
 }

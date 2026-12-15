@@ -121,7 +121,8 @@ export async function startLiteControlServer(
 						}
 					}
 				}
-				socket.end(JSON.stringify(reply) + '\n', () => afterResponse?.());
+				if (!socket.destroyed) socket.end(JSON.stringify(reply) + '\n', () => afterResponse?.());
+				else afterResponse?.();
 			})();
 		});
 	});
@@ -143,7 +144,8 @@ export async function startLiteControlServer(
 				const current = JSON.parse(await readFile(file, 'utf8')) as LiteControlDiscovery;
 				if (current.secret === secret) await unlink(file);
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+				if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== 'ENOENT')
+					throw error;
 			}
 		})());
 	try {

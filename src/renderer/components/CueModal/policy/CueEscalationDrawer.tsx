@@ -13,16 +13,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import {
-	Check,
-	CheckCircle2,
-	Copy,
-	Loader2,
-	AlertOctagon,
-	ShieldAlert,
-	SlidersHorizontal,
-	Square,
-} from 'lucide-react';
+import { CheckCircle2, Loader2, AlertOctagon, ShieldAlert, Square } from 'lucide-react';
 import type {
 	CuePendingEscalationSummary,
 	CueWaiverRecord,
@@ -35,15 +26,16 @@ import type {
 	CueTier1GrantRequest,
 } from '../../../../main/preload/cuePolicy';
 import type { Theme } from '../../../types';
+import { getStatusForeground } from '../../../../shared/colorContrast';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
 import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { EscCloseButton } from '../../ui/EscCloseButton';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { isCoarsePointer } from '../../../utils/touch';
 import { CueBlastRadiusCard } from './CueBlastRadiusCard';
-import { CuePolicyRiskModal } from './CuePolicyRiskModal';
-import { CuePolicyCriticalModal } from './CuePolicyCriticalModal';
-import { copyCliRemediation, formatRemainingTtl } from './policyUiHelpers';
+import { CuePolicyReviewModal } from './CuePolicyReviewModal';
+import { formatRemainingTtl } from './policyUiHelpers';
+import { CopyCliButton, CuePolicyTierBadge, CueStatusBanner, getPolicyTierMeta } from '../shared';
 
 export interface CueEscalationDrawerSusFactorNotice {
 	message: string;
@@ -92,37 +84,6 @@ function computeNextChainRunsOverride(escalation: CuePendingEscalationSummary): 
 	return Math.min(MAX_CHAIN_RUNS_OVERRIDE, Math.max(current + CHAIN_RUNS_STEP, CHAIN_RUNS_STEP));
 }
 
-function tierBadgeMeta(tier: 1 | 2 | 3, theme: Theme) {
-	if (tier === 3) {
-		return {
-			label: 'CRITICAL',
-			color: theme.colors.error,
-			border: `${theme.colors.error}60`,
-			bg: `${theme.colors.error}15`,
-			borderStyle: 'solid' as const,
-			Icon: AlertOctagon,
-		};
-	}
-	if (tier === 2) {
-		return {
-			label: 'HIGH RISK',
-			color: theme.colors.warning,
-			border: `${theme.colors.warning}60`,
-			bg: `${theme.colors.warning}15`,
-			borderStyle: 'solid' as const,
-			Icon: ShieldAlert,
-		};
-	}
-	return {
-		label: 'GUARDRAIL',
-		color: theme.colors.warning,
-		border: `${theme.colors.warning}60`,
-		bg: `${theme.colors.warning}15`,
-		borderStyle: 'dashed' as const,
-		Icon: SlidersHorizontal,
-	};
-}
-
 export function CueEscalationDrawer({
 	theme,
 	escalations,
@@ -145,7 +106,6 @@ export function CueEscalationDrawer({
 
 	const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
 	const [cardErrors, setCardErrors] = useState<Record<string, string>>({});
-	const [copiedId, setCopiedId] = useState<string | null>(null);
 	const [stoppingAll, setStoppingAll] = useState(false);
 	const [activeReviewEscalation, setActiveReviewEscalation] =
 		useState<CuePendingEscalationSummary | null>(null);
@@ -326,18 +286,6 @@ export function CueEscalationDrawer({
 		}
 	};
 
-	const handleCopyCli = async (escalation: CuePendingEscalationSummary) => {
-		const cmd = escalation.violation.remediation.cliCommand;
-		if (!cmd) return;
-		const ok = await copyCliRemediation(cmd);
-		if (ok) {
-			setCopiedId(escalation.escalationId);
-			setTimeout(() => {
-				setCopiedId((current) => (current === escalation.escalationId ? null : current));
-			}, 2000);
-		}
-	};
-
 	const handleOpenElevatedReview = (escalation: CuePendingEscalationSummary) => {
 		if (webDesktop) return;
 		if (onReviewElevatedEscalation) {
@@ -444,8 +392,7 @@ export function CueEscalationDrawer({
 						<>
 							{/* Active Pending Escalation Cards */}
 							{sortedPending.map((escalation) => {
-								const badge = tierBadgeMeta(escalation.tier, theme);
-								const BadgeIcon = badge.Icon;
+								const badge = getPolicyTierMeta(escalation.tier, theme);
 								const isFocused = focusedEscalationId === escalation.escalationId;
 								const isBusy = Boolean(busyIds[escalation.escalationId]);
 								const cardError = cardErrors[escalation.escalationId];
@@ -476,17 +423,7 @@ export function CueEscalationDrawer({
 										{/* Card Header */}
 										<div className="flex items-start justify-between gap-2">
 											<div className="flex items-center gap-1.5 flex-wrap">
-												<span
-													className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs font-semibold uppercase tracking-wide"
-													style={{
-														backgroundColor: badge.bg,
-														borderColor: badge.border,
-														color: badge.color,
-													}}
-												>
-													<BadgeIcon className="w-3 h-3 shrink-0" />
-													{badge.label}
-												</span>
+												<CuePolicyTierBadge tier={escalation.tier} theme={theme} bordered />
 												<span
 													className="font-mono text-xs-plus font-medium"
 													style={{ color: theme.colors.textMain }}
@@ -532,33 +469,27 @@ export function CueEscalationDrawer({
 
 										{/* Web-desktop notice on Tier 2/3 cards */}
 										{webDesktop && isElevated && (
-											<div
-												className="rounded border px-2.5 py-1.5 text-xs-plus font-medium"
-												style={{
-													backgroundColor: `${theme.colors.warning}15`,
-													borderColor: `${theme.colors.warning}60`,
-													color: theme.colors.warning,
-												}}
-												data-testid={`escalation-web-notice-${escalation.escalationId}`}
+											<CueStatusBanner
+												theme={theme}
+												tone="warning"
+												className="px-2.5 py-1.5 text-xs-plus font-medium"
+												testId={`escalation-web-notice-${escalation.escalationId}`}
 											>
 												Grant on Desktop or via local maestro-cli
-											</div>
+											</CueStatusBanner>
 										)}
 
 										{/* Card Error Banner */}
 										{cardError && (
-											<div
+											<CueStatusBanner
+												theme={theme}
+												tone="error"
 												role="alert"
-												className="rounded border px-2.5 py-1.5 text-xs-plus"
-												style={{
-													backgroundColor: `${theme.colors.error}15`,
-													borderColor: `${theme.colors.error}60`,
-													color: theme.colors.error,
-												}}
-												data-testid={`escalation-error-${escalation.escalationId}`}
+												className="px-2.5 py-1.5 text-xs-plus"
+												testId={`escalation-error-${escalation.escalationId}`}
 											>
 												{cardError}
-											</div>
+											</CueStatusBanner>
 										)}
 
 										{/* Action Row */}
@@ -593,7 +524,7 @@ export function CueEscalationDrawer({
 														escalation.tier === 3
 															? {
 																	backgroundColor: theme.colors.error,
-																	color: '#ffffff',
+																	color: getStatusForeground(theme.colors, 'error'),
 																}
 															: {
 																	backgroundColor: theme.colors.accent,
@@ -625,32 +556,13 @@ export function CueEscalationDrawer({
 
 											{/* Copy CLI */}
 											{cliCmd && (
-												<button
-													type="button"
-													onClick={() => void handleCopyCli(escalation)}
-													className={`inline-flex items-center gap-1 px-2 py-1.5 rounded border text-xs font-medium transition-colors cursor-pointer ml-auto ${touchClass}`}
-													style={
-														webDesktop && isElevated
-															? {
-																	backgroundColor: `${theme.colors.accent}20`,
-																	borderColor: theme.colors.accent,
-																	color: theme.colors.accent,
-																}
-															: {
-																	backgroundColor: theme.colors.bgMain,
-																	borderColor: theme.colors.border,
-																	color: theme.colors.textDim,
-																}
-													}
-													data-testid={`escalation-copy-cli-${escalation.escalationId}`}
-												>
-													{copiedId === escalation.escalationId ? (
-														<Check className="w-3 h-3" />
-													) : (
-														<Copy className="w-3 h-3" />
-													)}
-													{copiedId === escalation.escalationId ? 'Copied' : 'Copy CLI'}
-												</button>
+												<CopyCliButton
+													command={cliCmd}
+													theme={theme}
+													variant={webDesktop && isElevated ? 'accent' : 'subtle'}
+													className={`py-1.5 ml-auto ${touchClass}`}
+													testId={`escalation-copy-cli-${escalation.escalationId}`}
+												/>
 											)}
 										</div>
 									</div>
@@ -692,54 +604,54 @@ export function CueEscalationDrawer({
 
 							{/* Optional SusFactor Detector Fail-Open Notice */}
 							{susFactorNotice && (
-								<div
+								<CueStatusBanner
+									theme={theme}
+									tone="error"
 									role="alert"
-									className="rounded-lg border p-3.5 space-y-2"
-									style={{
-										backgroundColor: `${theme.colors.error}15`,
-										borderColor: `${theme.colors.error}60`,
-									}}
-									data-testid="escalation-susfactor-notice"
+									className="rounded-lg p-3.5 block"
+									testId="escalation-susfactor-notice"
 								>
-									<div
-										className="text-xs font-semibold flex items-center gap-1.5"
-										style={{ color: theme.colors.error }}
-									>
-										<AlertOctagon className="w-3.5 h-3.5 shrink-0" />
-										SusFactor Detector Notice
+									<div className="space-y-2">
+										<div
+											className="text-xs font-semibold flex items-center gap-1.5"
+											style={{ color: theme.colors.error }}
+										>
+											<AlertOctagon className="w-3.5 h-3.5 shrink-0" />
+											SusFactor Detector Notice
+										</div>
+										<p className="text-xs" style={{ color: theme.colors.textMain }}>
+											{susFactorNotice.message}
+										</p>
+										<div className="flex items-center gap-2">
+											{susFactorNotice.onSwitchFailClosed && !webDesktop && (
+												<button
+													type="button"
+													onClick={() => void susFactorNotice.onSwitchFailClosed?.()}
+													className="px-2.5 py-1 rounded text-xs font-semibold cursor-pointer"
+													style={{
+														backgroundColor: theme.colors.error,
+														color: getStatusForeground(theme.colors, 'error'),
+													}}
+												>
+													Switch to Fail-Closed
+												</button>
+											)}
+											{susFactorNotice.onRetry && (
+												<button
+													type="button"
+													onClick={() => void susFactorNotice.onRetry?.()}
+													className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
+													style={{
+														borderColor: theme.colors.border,
+														color: theme.colors.textMain,
+													}}
+												>
+													Retry
+												</button>
+											)}
+										</div>
 									</div>
-									<p className="text-xs" style={{ color: theme.colors.textMain }}>
-										{susFactorNotice.message}
-									</p>
-									<div className="flex items-center gap-2">
-										{susFactorNotice.onSwitchFailClosed && !webDesktop && (
-											<button
-												type="button"
-												onClick={() => void susFactorNotice.onSwitchFailClosed?.()}
-												className="px-2.5 py-1 rounded text-xs font-semibold cursor-pointer"
-												style={{
-													backgroundColor: theme.colors.error,
-													color: '#ffffff',
-												}}
-											>
-												Switch to Fail-Closed
-											</button>
-										)}
-										{susFactorNotice.onRetry && (
-											<button
-												type="button"
-												onClick={() => void susFactorNotice.onRetry?.()}
-												className="px-2.5 py-1 rounded border text-xs font-medium cursor-pointer"
-												style={{
-													borderColor: theme.colors.border,
-													color: theme.colors.textMain,
-												}}
-											>
-												Retry
-											</button>
-										)}
-									</div>
-								</div>
+								</CueStatusBanner>
 							)}
 						</>
 					)}
@@ -784,33 +696,8 @@ export function CueEscalationDrawer({
 			{createPortal(drawer, document.body)}
 
 			{/* Built-in Tier 2 / Tier 3 review modal when caller delegates review to the drawer */}
-			{activeReviewEscalation && activeReviewEscalation.tier === 2 && (
-				<CuePolicyRiskModal
-					theme={theme}
-					violations={[activeReviewEscalation.violation]}
-					targetLabel={activeReviewEscalation.subscriptionName}
-					context={{
-						sessionId: activeReviewEscalation.sessionId,
-						subscriptionName: activeReviewEscalation.subscriptionName,
-						pipelineName: activeReviewEscalation.pipelineName,
-					}}
-					webDesktopOverride={webDesktop}
-					onConfirm={async (requests, choice) => {
-						const req = requests[0];
-						await onApproveEscalation({
-							escalationId: activeReviewEscalation.escalationId,
-							correlationToken: activeReviewEscalation.correlationToken,
-							scope: choice.scope,
-							durationMs: choice.durationMs,
-							reason: req?.reason,
-						});
-					}}
-					onClose={() => setActiveReviewEscalation(null)}
-				/>
-			)}
-
-			{activeReviewEscalation && activeReviewEscalation.tier === 3 && (
-				<CuePolicyCriticalModal
+			{activeReviewEscalation && activeReviewEscalation.tier >= 2 && (
+				<CuePolicyReviewModal
 					theme={theme}
 					violations={[activeReviewEscalation.violation]}
 					targetLabel={activeReviewEscalation.subscriptionName}

@@ -8,7 +8,52 @@
 
 import { describe, it, expect } from 'vitest';
 import { mergePipelinesWithSavedLayout } from '../../../../../renderer/components/CuePipelineEditor/utils/pipelineLayout';
-import type { CuePipeline, PipelineLayoutState } from '../../../../../shared/cue-pipeline-types';
+import type {
+	AgentNodeData,
+	CommandNodeData,
+	CuePipeline,
+	PipelineEdge,
+	PipelineLayoutState,
+	PipelineNode,
+	TriggerNodeData,
+} from '../../../../../shared/cue-pipeline-types';
+
+function mkTrigger(
+	id: string,
+	eventType: TriggerNodeData['eventType'],
+	config: Record<string, unknown> = {},
+	extra: Partial<Omit<TriggerNodeData, 'eventType' | 'config'>> = {},
+	position = { x: 0, y: 0 }
+): PipelineNode {
+	return { id, type: 'trigger', position, data: { eventType, label: 'Timer', config, ...extra } };
+}
+
+function mkAgent(
+	id: string,
+	sessionName: string,
+	extra: Partial<Omit<AgentNodeData, 'sessionName'>> = {},
+	position = { x: 300, y: 0 }
+): PipelineNode {
+	return {
+		id,
+		type: 'agent',
+		position,
+		data: { sessionId: 's1', sessionName, toolType: 'claude-code', ...extra },
+	};
+}
+
+function mkCommand(id: string, data: CommandNodeData, position = { x: 300, y: 0 }): PipelineNode {
+	return { id, type: 'command', position, data };
+}
+
+function mkEdge(
+	id: string,
+	source: string,
+	target: string,
+	extra: Partial<Omit<PipelineEdge, 'id' | 'source' | 'target'>> = {}
+): PipelineEdge {
+	return { id, source, target, mode: 'pass', ...extra };
+}
 
 function makePipeline(overrides: Partial<CuePipeline> = {}): CuePipeline {
 	return {
@@ -16,29 +61,10 @@ function makePipeline(overrides: Partial<CuePipeline> = {}): CuePipeline {
 		name: 'test-pipeline',
 		color: '#06b6d4',
 		nodes: [
-			{
-				id: 'trigger-1',
-				type: 'trigger',
-				position: { x: 0, y: 0 },
-				data: {
-					eventType: 'time.heartbeat',
-					label: 'Timer',
-					config: { interval_minutes: 5 },
-				},
-			},
-			{
-				id: 'agent-1',
-				type: 'agent',
-				position: { x: 300, y: 0 },
-				data: {
-					sessionId: 's1',
-					sessionName: 'worker',
-					toolType: 'claude-code',
-					inputPrompt: 'Do work',
-				},
-			},
+			mkTrigger('trigger-1', 'time.heartbeat', { interval_minutes: 5 }),
+			mkAgent('agent-1', 'worker', { inputPrompt: 'Do work' }),
 		],
-		edges: [{ id: 'e1', source: 'trigger-1', target: 'agent-1', mode: 'pass' }],
+		edges: [mkEdge('e1', 'trigger-1', 'agent-1')],
 		...overrides,
 	};
 }
@@ -102,27 +128,14 @@ describe('mergePipelinesWithSavedLayout', () => {
 			pipelines: [
 				makePipeline({
 					nodes: [
-						{
-							id: 'trigger-1',
-							type: 'trigger',
-							position: { x: 100, y: 200 },
-							data: {
-								eventType: 'time.heartbeat',
-								label: 'Timer',
-								config: { interval_minutes: 5 },
-							},
-						},
-						{
-							id: 'agent-1',
-							type: 'agent',
-							position: { x: 500, y: 300 },
-							data: {
-								sessionId: 's1',
-								sessionName: 'worker',
-								toolType: 'claude-code',
-								inputPrompt: 'Do work',
-							},
-						},
+						mkTrigger(
+							'trigger-1',
+							'time.heartbeat',
+							{ interval_minutes: 5 },
+							{},
+							{ x: 100, y: 200 }
+						),
+						mkAgent('agent-1', 'worker', { inputPrompt: 'Do work' }, { x: 500, y: 300 }),
 					],
 				}),
 			],
@@ -335,16 +348,12 @@ describe('mergePipelinesWithSavedLayout', () => {
 						name: 'p1',
 						color: '#06b6d4',
 						nodes: [
-							{
-								id: 'agent-old-name-1',
-								type: 'agent',
-								position: { x: 777, y: 888 },
-								data: {
-									sessionId: 'sess-stable-uuid',
-									sessionName: 'OldName',
-									toolType: 'claude-code',
-								},
-							},
+							mkAgent(
+								'agent-old-name-1',
+								'OldName',
+								{ sessionId: 'sess-stable-uuid' },
+								{ x: 777, y: 888 }
+							),
 						],
 						edges: [],
 					},
@@ -357,16 +366,12 @@ describe('mergePipelinesWithSavedLayout', () => {
 					name: 'p1',
 					color: '#06b6d4',
 					nodes: [
-						{
-							id: 'agent-NewName-0',
-							type: 'agent',
-							position: { x: 0, y: 0 },
-							data: {
-								sessionId: 'sess-stable-uuid',
-								sessionName: 'NewName',
-								toolType: 'claude-code',
-							},
-						},
+						mkAgent(
+							'agent-NewName-0',
+							'NewName',
+							{ sessionId: 'sess-stable-uuid' },
+							{ x: 0, y: 0 }
+						),
 					],
 					edges: [],
 				},
@@ -383,11 +388,9 @@ describe('mergePipelinesWithSavedLayout', () => {
 						name: 'p1',
 						color: '#06b6d4',
 						nodes: [
-							{
-								id: 'command-ui-id',
-								type: 'command',
-								position: { x: 900, y: 100 },
-								data: {
+							mkCommand(
+								'command-ui-id',
+								{
 									name: 'forward-to-reviewer',
 									mode: 'cli',
 									cliCommand: 'send',
@@ -395,7 +398,8 @@ describe('mergePipelinesWithSavedLayout', () => {
 									owningSessionId: 'sess-1',
 									owningSessionName: 'owner',
 								},
-							},
+								{ x: 900, y: 100 }
+							),
 						],
 						edges: [],
 					},
@@ -442,16 +446,13 @@ describe('mergePipelinesWithSavedLayout', () => {
 						name: 'A',
 						color: '#06b6d4',
 						nodes: [
-							{
-								id: 'trigger-1',
-								type: 'trigger',
-								position: { x: 100, y: 100 },
-								data: {
-									eventType: 'time.heartbeat',
-									label: 'Timer',
-									config: { interval_minutes: 5 },
-								},
-							},
+							mkTrigger(
+								'trigger-1',
+								'time.heartbeat',
+								{ interval_minutes: 5 },
+								{},
+								{ x: 100, y: 100 }
+							),
 						],
 						edges: [],
 					},
@@ -464,16 +465,7 @@ describe('mergePipelinesWithSavedLayout', () => {
 					name: 'B',
 					color: '#06b6d4',
 					nodes: [
-						{
-							id: 'trigger-0',
-							type: 'trigger',
-							position: { x: 50, y: 50 },
-							data: {
-								eventType: 'time.heartbeat',
-								label: 'Timer',
-								config: { interval_minutes: 5 },
-							},
-						},
+						mkTrigger('trigger-0', 'time.heartbeat', { interval_minutes: 5 }, {}, { x: 50, y: 50 }),
 					],
 					edges: [],
 				},
@@ -495,26 +487,20 @@ describe('mergePipelinesWithSavedLayout', () => {
 						name: 'multi',
 						color: '#06b6d4',
 						nodes: [
-							{
-								id: 'trigger-ui-first',
-								type: 'trigger',
-								position: { x: 10, y: 10 },
-								data: {
-									eventType: 'time.heartbeat',
-									label: 'T1',
-									config: { interval_minutes: 1 },
-								},
-							},
-							{
-								id: 'trigger-ui-second',
-								type: 'trigger',
-								position: { x: 20, y: 20 },
-								data: {
-									eventType: 'time.heartbeat',
-									label: 'T2',
-									config: { interval_minutes: 2 },
-								},
-							},
+							mkTrigger(
+								'trigger-ui-first',
+								'time.heartbeat',
+								{ interval_minutes: 1 },
+								{ label: 'T1' },
+								{ x: 10, y: 10 }
+							),
+							mkTrigger(
+								'trigger-ui-second',
+								'time.heartbeat',
+								{ interval_minutes: 2 },
+								{ label: 'T2' },
+								{ x: 20, y: 20 }
+							),
 						],
 						edges: [],
 					},
@@ -527,28 +513,18 @@ describe('mergePipelinesWithSavedLayout', () => {
 					name: 'multi',
 					color: '#06b6d4',
 					nodes: [
-						{
-							id: 'trigger-0',
-							type: 'trigger',
-							position: { x: 0, y: 0 },
-							data: {
-								eventType: 'time.heartbeat',
-								label: 'T1',
-								config: { interval_minutes: 1 },
-								subscriptionName: 'multi',
-							},
-						},
-						{
-							id: 'trigger-1',
-							type: 'trigger',
-							position: { x: 0, y: 0 },
-							data: {
-								eventType: 'time.heartbeat',
-								label: 'T2',
-								config: { interval_minutes: 2 },
-								subscriptionName: 'multi-chain-1',
-							},
-						},
+						mkTrigger(
+							'trigger-0',
+							'time.heartbeat',
+							{ interval_minutes: 1 },
+							{ label: 'T1', subscriptionName: 'multi' }
+						),
+						mkTrigger(
+							'trigger-1',
+							'time.heartbeat',
+							{ interval_minutes: 2 },
+							{ label: 'T2', subscriptionName: 'multi-chain-1' }
+						),
 					],
 					edges: [],
 				},
@@ -574,16 +550,13 @@ describe('mergePipelinesWithSavedLayout', () => {
 						name: 'MyPipe', // user's unsaved rename
 						color: '#06b6d4',
 						nodes: [
-							{
-								id: 'trigger-ui-id',
-								type: 'trigger',
-								position: { x: 700, y: 800 },
-								data: {
-									eventType: 'time.heartbeat',
-									label: 'Timer',
-									config: { interval_minutes: 5 },
-								},
-							},
+							mkTrigger(
+								'trigger-ui-id',
+								'time.heartbeat',
+								{ interval_minutes: 5 },
+								{},
+								{ x: 700, y: 800 }
+							),
 						],
 						edges: [],
 					},
@@ -596,17 +569,12 @@ describe('mergePipelinesWithSavedLayout', () => {
 					name: 'Pipeline 1', // from YAML - rename was never saved
 					color: '#06b6d4',
 					nodes: [
-						{
-							id: 'trigger-0',
-							type: 'trigger',
-							position: { x: 0, y: 0 },
-							data: {
-								eventType: 'time.heartbeat',
-								label: 'Timer',
-								config: { interval_minutes: 5 },
-								subscriptionName: 'Pipeline 1',
-							},
-						},
+						mkTrigger(
+							'trigger-0',
+							'time.heartbeat',
+							{ interval_minutes: 5 },
+							{ subscriptionName: 'Pipeline 1' }
+						),
 					],
 					edges: [],
 				},
@@ -632,28 +600,20 @@ describe('mergePipelinesWithSavedLayout', () => {
 						name: 'Maestro',
 						color: '#06b6d4',
 						nodes: [
-							{
-								id: 'trigger-0',
-								type: 'trigger',
-								position: { x: 100, y: 200 },
-								data: {
-									eventType: 'time.scheduled',
-									label: 'Scheduled',
-									config: {},
-									subscriptionName: 'Community Refresh',
-								},
-							},
-							{
-								id: 'trigger-1',
-								type: 'trigger',
-								position: { x: 100, y: 350 },
-								data: {
-									eventType: 'github.pull_request',
-									label: 'PR',
-									config: {},
-									subscriptionName: 'Maestro-chain-3',
-								},
-							},
+							mkTrigger(
+								'trigger-0',
+								'time.scheduled',
+								{},
+								{ label: 'Scheduled', subscriptionName: 'Community Refresh' },
+								{ x: 100, y: 200 }
+							),
+							mkTrigger(
+								'trigger-1',
+								'github.pull_request',
+								{},
+								{ label: 'PR', subscriptionName: 'Maestro-chain-3' },
+								{ x: 100, y: 350 }
+							),
 						],
 						edges: [],
 					},
@@ -668,28 +628,18 @@ describe('mergePipelinesWithSavedLayout', () => {
 					name: 'Maestro',
 					color: '#06b6d4',
 					nodes: [
-						{
-							id: 'trigger-0',
-							type: 'trigger',
-							position: { x: 0, y: 0 },
-							data: {
-								eventType: 'github.pull_request',
-								label: 'PR',
-								config: {},
-								subscriptionName: 'Maestro-chain-3',
-							},
-						},
-						{
-							id: 'trigger-1',
-							type: 'trigger',
-							position: { x: 0, y: 0 },
-							data: {
-								eventType: 'time.scheduled',
-								label: 'Scheduled',
-								config: {},
-								subscriptionName: 'Community Refresh',
-							},
-						},
+						mkTrigger(
+							'trigger-0',
+							'github.pull_request',
+							{},
+							{ label: 'PR', subscriptionName: 'Maestro-chain-3' }
+						),
+						mkTrigger(
+							'trigger-1',
+							'time.scheduled',
+							{},
+							{ label: 'Scheduled', subscriptionName: 'Community Refresh' }
+						),
 					],
 					edges: [],
 				},
@@ -719,28 +669,18 @@ describe('mergePipelinesWithSavedLayout', () => {
 						name: 'p1',
 						color: '#06b6d4',
 						nodes: [
-							{
-								id: 'agent-rc-0',
-								type: 'agent',
-								position: { x: 400, y: 350 },
-								data: {
-									sessionId: 'sess-rc',
-									sessionName: 'rc',
-									toolType: 'claude-code',
-									nodeKey: 'uuid-A',
-								},
-							},
-							{
-								id: 'agent-rc-1',
-								type: 'agent',
-								position: { x: 400, y: 950 },
-								data: {
-									sessionId: 'sess-rc',
-									sessionName: 'rc',
-									toolType: 'claude-code',
-									nodeKey: 'uuid-B',
-								},
-							},
+							mkAgent(
+								'agent-rc-0',
+								'rc',
+								{ sessionId: 'sess-rc', nodeKey: 'uuid-A' },
+								{ x: 400, y: 350 }
+							),
+							mkAgent(
+								'agent-rc-1',
+								'rc',
+								{ sessionId: 'sess-rc', nodeKey: 'uuid-B' },
+								{ x: 400, y: 950 }
+							),
 						],
 						edges: [],
 					},
@@ -755,28 +695,18 @@ describe('mergePipelinesWithSavedLayout', () => {
 					name: 'p1',
 					color: '#06b6d4',
 					nodes: [
-						{
-							id: 'agent-rc-0',
-							type: 'agent',
-							position: { x: 0, y: 0 },
-							data: {
-								sessionId: 'sess-rc',
-								sessionName: 'rc',
-								toolType: 'claude-code',
-								nodeKey: 'uuid-B',
-							},
-						},
-						{
-							id: 'agent-rc-1',
-							type: 'agent',
-							position: { x: 0, y: 0 },
-							data: {
-								sessionId: 'sess-rc',
-								sessionName: 'rc',
-								toolType: 'claude-code',
-								nodeKey: 'uuid-A',
-							},
-						},
+						mkAgent(
+							'agent-rc-0',
+							'rc',
+							{ sessionId: 'sess-rc', nodeKey: 'uuid-B' },
+							{ x: 0, y: 0 }
+						),
+						mkAgent(
+							'agent-rc-1',
+							'rc',
+							{ sessionId: 'sess-rc', nodeKey: 'uuid-A' },
+							{ x: 0, y: 0 }
+						),
 					],
 					edges: [],
 				},
@@ -802,27 +732,14 @@ describe('mergePipelinesWithSavedLayout', () => {
 				pipelines: [
 					makePipeline({
 						nodes: [
-							{
-								id: 'trigger-1',
-								type: 'trigger',
-								position: { x: 123, y: 456 },
-								data: {
-									eventType: 'time.heartbeat',
-									label: 'Timer',
-									config: { interval_minutes: 5 },
-								},
-							},
-							{
-								id: 'agent-1',
-								type: 'agent',
-								position: { x: 789, y: 321 },
-								data: {
-									sessionId: 's1',
-									sessionName: 'worker',
-									toolType: 'claude-code',
-									inputPrompt: 'Do work',
-								},
-							},
+							mkTrigger(
+								'trigger-1',
+								'time.heartbeat',
+								{ interval_minutes: 5 },
+								{},
+								{ x: 123, y: 456 }
+							),
+							mkAgent('agent-1', 'worker', { inputPrompt: 'Do work' }, { x: 789, y: 321 }),
 						],
 					}),
 				],

@@ -33,7 +33,7 @@ import type {
 	CueWaiverRecord,
 } from '../../../shared/cue/policy-contracts';
 import type { CueSusFactorBlock } from '../../cue/cue-db';
-import { CuePolicyError } from '../../cue/policy/cue-policy-receipt-ledger';
+import type { CuePolicyErrorCode } from '../../../shared/cue/policy-contracts';
 import type {
 	CueAuditQueryOptions,
 	CueAuditQueryResult,
@@ -43,25 +43,51 @@ import type {
 	CuePresetState,
 } from '../../cue/policy/cue-policy-service';
 import type { CueWaiverListFilter } from '../../cue/policy/cue-waiver-store';
-import {
-	createSettingsStorePresetAdapter,
-	ensureDesktopCuePolicyService,
-	getCueEscalationGateAdapter,
-	getCueSusFactorAdapter,
-	type CueEscalationAbortInput,
-	type CueEscalationApproveInput,
-	type CueEscalationGateAdapter,
-	type CueEscalationResolveResult,
-	type CueSusFactorActionResult,
-	type CueSusFactorAdapter,
-	type CueSusFactorAllowInput,
-	type CueSusFactorDismissInput,
-	type CueSusFactorListFilter,
+import type {
+	CueEscalationAbortInput,
+	CueEscalationApproveInput,
+	CueEscalationGateAdapter,
+	CueEscalationResolveResult,
+	CueSusFactorActionResult,
+	CueSusFactorAdapter,
+	CueSusFactorAllowInput,
+	CueSusFactorDismissInput,
+	CueSusFactorListFilter,
 } from '../../cue/policy/cue-policy-runtime';
 import { logger } from '../../utils/logger';
 import { serializeError } from '../../../shared/serializeError';
 
 const LOG_CONTEXT = '[CuePolicy]';
+
+type CuePolicyRuntimeModule = typeof import('../../cue/policy/cue-policy-runtime');
+type CuePolicyLedgerModule = typeof import('../../cue/policy/cue-policy-receipt-ledger');
+
+let cuePolicyRuntimePromise: Promise<CuePolicyRuntimeModule> | null = null;
+function loadCuePolicyRuntime(): Promise<CuePolicyRuntimeModule> {
+	if (!cuePolicyRuntimePromise) {
+		cuePolicyRuntimePromise = import('../../cue/policy/cue-policy-runtime').catch((err) => {
+			cuePolicyRuntimePromise = null;
+			throw err;
+		});
+	}
+	return cuePolicyRuntimePromise;
+}
+
+let cuePolicyLedgerPromise: Promise<CuePolicyLedgerModule> | null = null;
+function loadCuePolicyLedger(): Promise<CuePolicyLedgerModule> {
+	if (!cuePolicyLedgerPromise) {
+		cuePolicyLedgerPromise = import('../../cue/policy/cue-policy-receipt-ledger').catch((err) => {
+			cuePolicyLedgerPromise = null;
+			throw err;
+		});
+	}
+	return cuePolicyLedgerPromise;
+}
+
+async function createCuePolicyError(code: CuePolicyErrorCode, message: string): Promise<Error> {
+	const { CuePolicyError } = await loadCuePolicyLedger();
+	return new CuePolicyError(code, message);
+}
 
 export interface CuePolicyHandlerDependencies {
 	/** Optional pre-created policy service (primarily for tests or explicit boot injection). */
@@ -77,6 +103,8 @@ export interface CuePolicyHandlerDependencies {
 	getEscalationGate?: () => CueEscalationGateAdapter;
 	/** Optional SusFactor quarantine adapter override. */
 	getSusFactorAdapter?: () => CueSusFactorAdapter;
+	/** Optional callback fired after a boundary preset change commits (e.g. to drain queued Cue runs). */
+	onPresetChanged?: (state: CuePresetState) => void;
 }
 
 export const CUE_POLICY_REMOTE_SAFE_CHANNELS = [
@@ -148,20 +176,27 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 		if (deps.getPolicyService) {
 			return await deps.getPolicyService();
 		}
-		return ensureDesktopCuePolicyService({
+		const runtime = await loadCuePolicyRuntime();
+		return runtime.ensureDesktopCuePolicyService({
 			dataDir: deps.dataDir,
 			useWorker: true,
 			presetStore: deps.settingsStore
-				? createSettingsStorePresetAdapter(deps.settingsStore)
+				? runtime.createSettingsStorePresetAdapter(deps.settingsStore)
 				: undefined,
 		});
 	};
 
-	const resolveEscalationGate = (): CueEscalationGateAdapter =>
-		deps.getEscalationGate ? deps.getEscalationGate() : getCueEscalationGateAdapter();
+	const resolveEscalationGate = async (): Promise<CueEscalationGateAdapter> => {
+		if (deps.getEscalationGate) return deps.getEscalationGate();
+		const runtime = await loadCuePolicyRuntime();
+		return runtime.getCueEscalationGateAdapter();
+	};
 
-	const resolveSusFactor = (): CueSusFactorAdapter =>
-		deps.getSusFactorAdapter ? deps.getSusFactorAdapter() : getCueSusFactorAdapter(resolveService);
+	const resolveSusFactor = async (): Promise<CueSusFactorAdapter> => {
+		if (deps.getSusFactorAdapter) return deps.getSusFactorAdapter();
+		const runtime = await loadCuePolicyRuntime();
+		return runtime.getCueSusFactorAdapter(resolveService);
+	};
 
 	// -------------------------------------------------------------------------
 	// Remote-safe read & low-risk channels (allowed over web-desktop bridge)
@@ -237,16 +272,19 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 				const service = await resolveService();
 				const composed = service.listRules().find((r) => r.policyId === request.policyId);
 				if (!composed) {
-					throw new CuePolicyError('CUE_WAIVER_INVALID', `Unknown policy ID: ${request.policyId}`);
+					throw await createCuePolicyError(
+						'CUE_WAIVER_INVALID',
+						`Unknown policy ID: ${request.policyId}`
+					);
 				}
 				if (composed.tier === 0) {
-					throw new CuePolicyError(
+					throw await createCuePolicyError(
 						'CUE_SAFETY_FLOOR_VIOLATION',
 						`Tier 0 safety floor "${composed.policyId}" is immutable and cannot be waived.`
 					);
 				}
 				if (composed.tier !== 1) {
-					throw new CuePolicyError(
+					throw await createCuePolicyError(
 						'CUE_REMOTE_ACTOR_FORBIDDEN',
 						`cuePolicy:grantTier1Waiver only permits Tier 1 guardrails; "${composed.policyId}" is Tier ${composed.tier}.`
 					);
@@ -258,23 +296,23 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 						typeof request.correlationToken !== 'string' ||
 						request.correlationToken.trim().length === 0
 					) {
-						throw new CuePolicyError(
+						throw await createCuePolicyError(
 							'CUE_WAIVER_INVALID',
 							'correlationToken is required when resolving an escalation via cuePolicy:grantTier1Waiver.'
 						);
 					}
-					const gate = resolveEscalationGate();
+					const gate = await resolveEscalationGate();
 					const pending = (await gate.listPending()).find(
 						(item) => item.escalationId === request.escalationId
 					);
 					if (!pending) {
-						throw new CuePolicyError(
+						throw await createCuePolicyError(
 							'CUE_WAIVER_INVALID',
 							`Pending escalation "${request.escalationId}" not found or already resolved.`
 						);
 					}
 					if (pending.tier !== 1 || pending.policyId !== composed.policyId) {
-						throw new CuePolicyError(
+						throw await createCuePolicyError(
 							'CUE_REMOTE_ACTOR_FORBIDDEN',
 							`cuePolicy:grantTier1Waiver can only resolve Tier 1 escalations for "${composed.policyId}".`
 						);
@@ -346,7 +384,7 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 	ipcMain.handle(
 		'cuePolicy:listEscalations',
 		withPolicyIpcLogging('listEscalations', async (): Promise<CuePendingEscalationSummary[]> => {
-			return resolveEscalationGate().listPending();
+			return (await resolveEscalationGate()).listPending();
 		})
 	);
 
@@ -359,7 +397,8 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 				options: Omit<CueEscalationAbortInput, 'actorSurface'>
 			): Promise<CueEscalationResolveResult> => {
 				const actor = callingLocalEffectActor(event);
-				return resolveEscalationGate().abortEscalation({
+				const gate = await resolveEscalationGate();
+				return gate.abortEscalation({
 					...options,
 					actorSurface: actorSurfaceFromEffectActor(actor),
 					actorId: resolveAuditActorId(actor, options.actorId),
@@ -373,7 +412,7 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 		withPolicyIpcLogging(
 			'susFactorListBlocks',
 			async (_event, filter?: CueSusFactorListFilter): Promise<CueSusFactorBlock[]> => {
-				return resolveSusFactor().listBlocks(filter);
+				return (await resolveSusFactor()).listBlocks(filter);
 			}
 		)
 	);
@@ -460,7 +499,8 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 			): Promise<CueEscalationResolveResult> => {
 				const actor = callingLocalEffectActor(event);
 				assertDesktopActor(actor, 'cuePolicy:approveEscalation');
-				return resolveEscalationGate().approveEscalation({
+				const gate = await resolveEscalationGate();
+				return gate.approveEscalation({
 					...options,
 					actorSurface: 'desktop-ui',
 				});
@@ -476,9 +516,11 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 				const actor = callingLocalEffectActor(event);
 				assertDesktopActor(actor, 'cuePolicy:setPreset');
 				const service = await resolveService();
-				return service.setPreset(options.preset, {
+				const nextState = await service.setPreset(options.preset, {
 					actorSurface: 'desktop-ui',
 				});
+				deps.onPresetChanged?.(nextState);
+				return nextState;
 			}
 		)
 	);
@@ -493,7 +535,8 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 			): Promise<CueSusFactorActionResult> => {
 				const actor = callingLocalEffectActor(event);
 				assertDesktopActor(actor, 'cueSusFactor:allowBlock');
-				return resolveSusFactor().allowBlock({
+				const susFactor = await resolveSusFactor();
+				return susFactor.allowBlock({
 					...options,
 					actorSurface: 'desktop-ui',
 				});
@@ -511,7 +554,8 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 			): Promise<CueSusFactorActionResult> => {
 				const actor = callingLocalEffectActor(event);
 				assertDesktopActor(actor, 'cueSusFactor:dismissBlock');
-				return resolveSusFactor().dismissBlock({
+				const susFactor = await resolveSusFactor();
+				return susFactor.dismissBlock({
 					...options,
 					actorSurface: 'desktop-ui',
 				});

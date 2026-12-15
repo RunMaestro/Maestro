@@ -68,7 +68,16 @@ export interface BatchCompleteInfo {
 	completedTasks: number;
 	totalTasks: number;
 	wasStopped: boolean;
+	/** Active time of the whole run, including any time carried across an app quit. */
 	elapsedTimeMs: number;
+	/**
+	 * Part of `elapsedTimeMs` spent before an app quit, for a run resumed after
+	 * one (`BatchRunConfig.carryOver`). The 60s achievement timer already
+	 * accrued that time to the leaderboard before the quit, and the next launch
+	 * shipped it, so the completion delta must leave it out. 0 or absent for a
+	 * run that never crossed a quit.
+	 */
+	carriedElapsedMs?: number;
 	/** Total input tokens consumed across all tasks */
 	inputTokens: number;
 	/** Total output tokens consumed across all tasks */
@@ -81,7 +90,16 @@ export interface BatchCompleteInfo {
 	kind?: AutoRunKind;
 	/** Full final batch result suitable for downstream handoffs. */
 	result?: string;
+	/** Id of the final History entry when it carries the run's programme ("View programme"). */
+	programmeEntryId?: string;
 }
+
+/**
+ * A History entry a runner hands to `onAddHistoryEntry`. The id is minted by
+ * the handler unless the runner set one: the final summary does, so the
+ * finished notice can open that entry's programme.
+ */
+export type NewAutoRunHistoryEntry = Omit<HistoryEntry, 'id'> & { id?: string };
 
 export interface PRResultInfo {
 	sessionId: string;
@@ -101,7 +119,7 @@ export interface UseBatchProcessorProps {
 	 * document runner uses for its exit synopsis.
 	 */
 	spawnBackgroundSynopsis: UseGoalRunnerDeps['spawnBackgroundSynopsis'];
-	onAddHistoryEntry: (entry: Omit<HistoryEntry, 'id'>) => void | Promise<void>;
+	onAddHistoryEntry: (entry: NewAutoRunHistoryEntry) => void | Promise<void>;
 	onComplete?: (info: BatchCompleteInfo) => void;
 	// Callback for PR creation results (success or failure)
 	onPRResult?: (info: PRResultInfo) => void;

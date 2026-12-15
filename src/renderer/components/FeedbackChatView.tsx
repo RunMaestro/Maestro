@@ -40,6 +40,7 @@ import { safeClipboardWrite } from '../utils/clipboard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
 import type { Theme, Session } from '../types';
+import { getStatusForeground } from '../../shared/colorContrast';
 import {
 	FeedbackConversationManager,
 	getConfidenceColor,
@@ -1486,7 +1487,7 @@ export function FeedbackChatView({
 										? {
 												backgroundColor: theme.colors.success,
 												borderColor: theme.colors.success,
-												color: '#000',
+												color: getStatusForeground(theme.colors, 'success'),
 											}
 										: {
 												backgroundColor: 'transparent',
@@ -1930,7 +1931,10 @@ export function FeedbackChatView({
 									onClick={searchAndSubmit}
 									disabled={step === 'submitting'}
 									className="flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-bold transition-colors hover:opacity-90 disabled:opacity-40 shrink-0"
-									style={{ backgroundColor: theme.colors.success, color: '#000' }}
+									style={{
+										backgroundColor: theme.colors.success,
+										color: getStatusForeground(theme.colors, 'success'),
+									}}
 									title="Submit feedback as GitHub issue"
 								>
 									{step === 'submitting' ? (

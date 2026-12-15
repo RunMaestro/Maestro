@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { mergeSessionPersistenceChanges } from '../../shared/sessionPersistenceMerge';
+import {
+	buildSparseSessionDeltaPair,
+	hasRemotePersistedDiff,
+	mergeSessionPersistenceChanges,
+	samePersistedValue,
+} from '../../shared/sessionPersistenceMerge';
 
 describe('observed session changes', () => {
 	it('does not mint host release evidence from renderer additions or saves without a baseline', () => {
@@ -405,5 +410,207 @@ describe('queue recovery generations', () => {
 				true
 			).executionQueue
 		).toEqual([]);
+	});
+});
+
+describe('sparse delta pairs and remote diff detection', () => {
+	it('builds minimal sparse delta pairs that merge identically to full records (including deletions)', () => {
+		const prev = {
+			id: 's1',
+			name: 'Before',
+			groupId: 'g1',
+			aiTabs: [{ id: 't1', name: 'Tab 1', logs: [] }],
+			workLog: [{ id: 'w1', summary: 'heavy' }],
+			deferredContent: { tabIds: ['t1'], commands: true },
+		};
+		const next = {
+			id: 's1',
+			name: 'After',
+			aiTabs: [{ id: 't1', name: 'Tab 1', logs: [] }],
+			workLog: [{ id: 'w1', summary: 'heavy' }],
+			deferredContent: { tabIds: ['t1'], commands: true },
+		};
+		const sparse = buildSparseSessionDeltaPair(next, prev);
+		expect(sparse).toEqual({
+			update: { id: 's1', name: 'After' },
+			baseline: { id: 's1', name: 'Before', groupId: 'g1' },
+		});
+		const stored = { ...prev, activeTabId: 'client-local-tab' };
+		const mergedSparse = mergeSessionPersistenceChanges(
+			sparse!.update,
+			stored,
+			sparse!.baseline,
+			true,
+			true
+		);
+		const mergedFull = mergeSessionPersistenceChanges(next, stored, prev, true, true);
+		expect(mergedSparse).toEqual(mergedFull);
+		expect(mergedSparse.name).toBe('After');
+		expect('groupId' in mergedSparse).toBe(false);
+		expect(mergedSparse.aiTabs).toBe(stored.aiTabs);
+		expect(buildSparseSessionDeltaPair(prev, { ...prev })).toBeNull();
+	});
+
+	it('ignores client-local fields, live fields, and tab scroll/draft changes in hasRemotePersistedDiff', () => {
+		const base = {
+			id: 's1',
+			name: 'Agent',
+			activeTabId: 't1',
+			inputMode: 'ai',
+			terminalDraftInput: '',
+			agentErrorPaused: false,
+			aiTabs: [
+				{
+					id: 't1',
+					name: 'Tab 1',
+					scrollTop: 1200,
+					isAtBottom: true,
+					hasUnread: false,
+					inputValue: '',
+				},
+			],
+			terminalTabs: [{ id: 'term1', ptyInitialized: false }],
+			deferredContent: { tabIds: ['t1'], commands: true },
+		};
+		expect(
+			hasRemotePersistedDiff(
+				{
+					...base,
+					activeTabId: 't2',
+					inputMode: 'terminal',
+					terminalDraftInput: 'ls',
+					agentErrorPaused: undefined,
+					aiTabs: [
+						{
+							id: 't1',
+							name: 'Tab 1',
+							scrollTop: 20845,
+							isAtBottom: false,
+							hasUnread: true,
+							inputValue: 'typing draft',
+						},
+					],
+					terminalTabs: [{ id: 'term1', ptyInitialized: undefined }],
+					deferredContent: undefined,
+				},
+				base
+			)
+		).toBe(false);
+		expect(hasRemotePersistedDiff({ ...base, name: 'Renamed' }, base)).toBe(true);
+		expect(
+			hasRemotePersistedDiff(
+				{
+					...base,
+					aiTabs: [{ ...base.aiTabs[0], name: 'Renamed Tab' }],
+				},
+				base
+			)
+		).toBe(true);
+	});
+
+	it('preserves stored executionQueue reference untouched when sparse deltas omit executionQueue', () => {
+		const heldQueue = [
+			{
+				id: 'q1',
+				tabId: 't1',
+				pendingAdmissionId: 'hold-1',
+				admissionRelease: { generation: 'gen-1' },
+			},
+		];
+		const stored = { id: 's1', name: 'Before', executionQueue: heldQueue };
+		const delta = buildSparseSessionDeltaPair(
+			{ id: 's1', name: 'After', executionQueue: heldQueue },
+			stored
+		)!;
+		expect(delta.update).toEqual({ id: 's1', name: 'After' });
+		expect(delta.baseline).toEqual({ id: 's1', name: 'Before' });
+
+		const merged = mergeSessionPersistenceChanges(delta.update, stored, delta.baseline);
+		expect(merged.name).toBe('After');
+		expect(merged.executionQueue).toBe(heldQueue);
+		expect(samePersistedValue(merged, { ...stored, name: 'After' })).toBe(true);
+		expect(samePersistedValue(merged, stored)).toBe(false);
+	});
+
+	it('emits deep row-level sparse deltas for tab collections and omits unchanged rows and tab.logs', () => {
+		const bigLogs = [{ id: 'l1', text: 'x'.repeat(5000) }];
+		const prev = {
+			id: 's1',
+			name: 'Agent',
+			aiTabs: [
+				{ id: 't1', name: 'Tab 1', starred: false, logs: bigLogs },
+				{ id: 't2', name: 'Tab 2', starred: false, logs: bigLogs },
+			],
+			snoozedTabs: [
+				{ id: 'sn1', type: 'ai', tab: { id: 't3', name: 'Snoozed', logs: bigLogs } },
+				{ id: 'sn2', type: 'file', path: '/a.ts' },
+			],
+		};
+		const next = {
+			...prev,
+			aiTabs: [prev.aiTabs[0], { ...prev.aiTabs[1], name: 'Tab 2 Renamed', starred: true }],
+			snoozedTabs: [
+				{ id: 'sn1', type: 'ai', tab: { id: 't3', name: 'Snoozed Renamed', logs: bigLogs } },
+				prev.snoozedTabs[1],
+			],
+		};
+		const sparse = buildSparseSessionDeltaPair(next, prev)!;
+		expect(sparse.update.aiTabs).toEqual([
+			{ id: 't2', __sparseRow: true, name: 'Tab 2 Renamed', starred: true },
+		]);
+		expect(sparse.baseline.aiTabs).toEqual([
+			{ id: 't2', __sparseRow: true, name: 'Tab 2', starred: false },
+		]);
+		expect(sparse.update.snoozedTabs).toEqual([
+			{ id: 'sn1', type: 'ai', __sparseRow: true, tab: { id: 't3', name: 'Snoozed Renamed' } },
+		]);
+		expect('logs' in sparse.update.aiTabs[0]).toBe(false);
+		expect('logs' in sparse.update.snoozedTabs[0].tab).toBe(false);
+
+		// Concurrent peer edit to t1 and peer addition of t4 survive untouched; __sparseRow never leaks.
+		const stored = {
+			...prev,
+			aiTabs: [
+				{ ...prev.aiTabs[0], name: 'Peer Edited Tab 1' },
+				prev.aiTabs[1],
+				{ id: 't4', name: 'Peer New Tab', starred: false, logs: [] },
+			],
+		};
+		const merged = mergeSessionPersistenceChanges(sparse.update, stored, sparse.baseline);
+		expect(merged.aiTabs.map((t: any) => t.id)).toEqual(['t1', 't2', 't4']);
+		expect(merged.aiTabs[0].name).toBe('Peer Edited Tab 1');
+		expect(merged.aiTabs[1].name).toBe('Tab 2 Renamed');
+		expect(merged.aiTabs[1].starred).toBe(true);
+		expect(merged.aiTabs[1].logs).toBe(bigLogs);
+		expect('__sparseRow' in merged.aiTabs[1]).toBe(false);
+		expect(merged.snoozedTabs[0].tab.name).toBe('Snoozed Renamed');
+		expect(merged.snoozedTabs[0].tab.logs).toBe(bigLogs);
+		expect('__sparseRow' in merged.snoozedTabs[0]).toBe(false);
+	});
+
+	it('falls back to full row arrays when tab membership or order changes and never resurrects peer-closed tabs', () => {
+		const prev = {
+			id: 's1',
+			aiTabs: [
+				{ id: 't1', name: 'Tab 1', logs: [] },
+				{ id: 't2', name: 'Tab 2', logs: [] },
+			],
+		};
+		// Reorder -> full array fallback (no __sparseRow)
+		const reordered = { id: 's1', aiTabs: [prev.aiTabs[1], prev.aiTabs[0]] };
+		const reorderDelta = buildSparseSessionDeltaPair(reordered, prev)!;
+		expect(reorderDelta.update.aiTabs).toHaveLength(2);
+		expect('__sparseRow' in reorderDelta.update.aiTabs[0]).toBe(false);
+
+		// Sparse row edit on a tab a peer already closed must not resurrect it.
+		const renamed = { id: 's1', aiTabs: [prev.aiTabs[0], { ...prev.aiTabs[1], name: 'Edited' }] };
+		const renameDelta = buildSparseSessionDeltaPair(renamed, prev)!;
+		const storedWithoutT2 = { id: 's1', aiTabs: [prev.aiTabs[0]] };
+		const merged = mergeSessionPersistenceChanges(
+			renameDelta.update,
+			storedWithoutT2,
+			renameDelta.baseline
+		);
+		expect(merged.aiTabs.map((t: any) => t.id)).toEqual(['t1']);
 	});
 });

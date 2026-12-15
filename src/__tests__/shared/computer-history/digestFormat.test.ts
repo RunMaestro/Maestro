@@ -4,6 +4,7 @@ import {
 	DIGEST_SECTIONS,
 	MAX_DIGEST_BULLETS,
 	MAX_ROLLUP_BULLETS,
+	PREVIOUS_DIGEST_RULE,
 	digestFormatInstructions,
 	formatDigestSources,
 } from '../../../shared/computer-history/digestFormat';
@@ -40,6 +41,20 @@ describe('digestFormatInstructions', () => {
 		expect(DIGEST_ACCURACY_RULES).toMatch(/one-time code/);
 		expect(DIGEST_ACCURACY_RULES).toMatch(/drafts of one message/);
 		expect(DIGEST_ACCURACY_RULES).not.toMatch(DASHES);
+	});
+
+	it('keeps sign-in accounts out and copies facts as recorded', () => {
+		expect(DIGEST_ACCURACY_RULES).toMatch(/Do not name the account, email address, or username/);
+		expect(DIGEST_ACCURACY_RULES).toMatch(/two-factor/);
+		expect(DIGEST_ACCURACY_RULES).toMatch(/exactly as the record shows them/);
+		// "Context to keep" must not invite the account back in.
+		expect(digestFormatInstructions('15m')).not.toMatch(/an account/);
+	});
+
+	it('forbids copying the previous digest into a quiet window', () => {
+		expect(PREVIOUS_DIGEST_RULE).toMatch(/never copy its sentence or its bullets/);
+		expect(PREVIOUS_DIGEST_RULE).toMatch(/one event is one bullet/);
+		expect(PREVIOUS_DIGEST_RULE).not.toMatch(DASHES);
 	});
 });
 

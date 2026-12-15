@@ -29,6 +29,7 @@ import { selectSessionById, updateSessionWith, useSessionStore } from '../stores
 import { resolveCommandCwd } from './shellCommand';
 import { useSettingsStore } from '../stores/settingsStore';
 import { captureException } from '../utils/sentry';
+import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { buildTerminalOwnerEnv } from '../../shared/agentDelegation';
 import type { Session, TerminalTab } from '../types';
 
@@ -55,7 +56,10 @@ const spawnInFlight = new Set<string>();
 const pendingCommands = new Map<string, { command: string; clear: () => void }>();
 
 export function openTerminalForCommand(session: Session, command: string): void {
-	const tab = createTerminalTab(undefined, resolveCommandCwd(session), 'Interactive command');
+	const tab = {
+		...createTerminalTab(undefined, resolveCommandCwd(session), 'Interactive command'),
+		keepOpenOnExit: true,
+	};
 	const processId = getTerminalSessionId(session.id, tab.id);
 	const selectSession = selectSessionById(session.id);
 	const unsubscribe = useSessionStore.subscribe((state) => {
@@ -192,12 +196,18 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		} else {
 			onSpawnFailure(
 				tabId,
-				effectiveSshConfig?.enabled
-					? 'SSH terminal could not be started. Check that the SSH remote is enabled and reachable.'
-					: 'The shell process could not be started. Check system PTY availability.'
+				result.error ??
+					(effectiveSshConfig?.enabled
+						? 'SSH terminal could not be started. Check that the SSH remote is enabled and reachable.'
+						: 'The shell process could not be started. Check system PTY availability.')
 			);
 		}
 	} catch (err) {
+		if (isExpectedBridgeError(err)) {
+			// Transient web-desktop reconnect or host-state recovery: keep the tab idle
+			// and avoid spamming "Failed to start terminal" error toasts while syncing.
+			return;
+		}
 		captureException(err, {
 			extra: { tabId, terminalSessionId, operation: 'spawnTerminalTab' },
 		});

@@ -2,7 +2,7 @@
 
 import { resolveTargetSessionId } from '../services/maestro-client';
 import { refreshFileTreeFor } from '../services/file-tree-refresh';
-import { exitIfMaestroNotRunning } from '../services/session-command';
+import { exitIfMaestroNotRunning, failPlain } from '../services/session-command';
 
 interface RefreshFilesOptions {
 	agent?: string;
@@ -22,23 +22,17 @@ interface RefreshFilesOptions {
 export async function refreshFiles(options: RefreshFilesOptions): Promise<void> {
 	const sessionId = resolveTargetSessionId(options.agent);
 
+	let result: { success: boolean; error?: string };
 	try {
-		const result = await refreshFileTreeFor(sessionId);
-
-		if (result.success) {
-			if (options.json) console.log(JSON.stringify({ success: true, sessionId }));
-			else console.log('File tree refreshed');
-		} else {
-			const error = result.error || 'Failed to refresh file tree';
-			if (options.json) console.log(JSON.stringify({ success: false, error }));
-			else console.error(`Error: ${error}`);
-			process.exit(1);
-		}
+		result = await refreshFileTreeFor(sessionId);
 	} catch (error) {
 		exitIfMaestroNotRunning(error, { json: options.json });
-		const msg = error instanceof Error ? error.message : String(error);
-		if (options.json) console.log(JSON.stringify({ success: false, error: msg }));
-		else console.error(`Error: ${msg}`);
-		process.exit(1);
+		return failPlain(error instanceof Error ? error.message : String(error), options.json);
 	}
+
+	if (!result.success) {
+		return failPlain(result.error || 'Failed to refresh file tree', options.json);
+	}
+	if (options.json) console.log(JSON.stringify({ success: true, sessionId }));
+	else console.log('File tree refreshed');
 }

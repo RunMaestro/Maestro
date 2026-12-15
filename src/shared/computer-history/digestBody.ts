@@ -18,6 +18,8 @@
  * Search matches the SUMMARY only, or every digest would match the model's name.
  */
 
+import { collapseWhitespace } from '../stringUtils';
+
 /** A digest body split into its header and the writer's answer. */
 export interface DigestBodyParts {
 	/** The `Segment: ...` / `From ...` provenance line, without markdown, or null. */
@@ -108,4 +110,39 @@ export function splitDigestSummary(summary: string): DigestSummaryParts {
 			.join('\n\n')
 			.trim(),
 	};
+}
+
+/** Share of a digest's bullets found word for word in the previous digest that marks a copy. */
+const REPEAT_BULLET_SHARE = 0.6;
+
+function normalizedBullets(details: string): string[] {
+	return details
+		.split('\n')
+		.map((line) => collapseWhitespace(line).toLowerCase())
+		.filter((line) => /^[-*+] /.test(line) && line.slice(2) !== 'none seen.');
+}
+
+/**
+ * Whether a new digest restates the previous one instead of describing its
+ * own window. A small model handed the previous digest "for continuity" on a
+ * window with little activity copies it: the same lead sentence, the same
+ * bullets. Thread names and titles may repeat when the work continues, so
+ * those alone are not a copy. Both arguments are summaries
+ * (`splitDigestBody().summary`), not whole files.
+ */
+export function digestRepeatsPrevious(previousSummary: string, nextSummary: string): boolean {
+	const prev = splitDigestSummary(previousSummary);
+	const next = splitDigestSummary(nextSummary);
+	if (prev.lead && next.lead) {
+		if (
+			collapseWhitespace(prev.lead).toLowerCase() === collapseWhitespace(next.lead).toLowerCase()
+		) {
+			return true;
+		}
+	}
+	const nextBullets = normalizedBullets(next.details);
+	if (nextBullets.length < 2) return false;
+	const previous = new Set(normalizedBullets(prev.details));
+	const copied = nextBullets.filter((bullet) => previous.has(bullet)).length;
+	return copied / nextBullets.length >= REPEAT_BULLET_SHARE;
 }

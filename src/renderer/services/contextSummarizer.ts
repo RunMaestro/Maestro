@@ -37,25 +37,10 @@ import {
 } from '../utils/contextExtractor';
 import { logger } from '../utils/logger';
 
-let cachedContextSummarizePrompt: string | null = null;
-let contextSummarizerPromptsLoaded = false;
-
-export async function loadContextSummarizerPrompts(force = false): Promise<void> {
-	if (contextSummarizerPromptsLoaded && !force) return;
-
-	const result = await window.maestro.prompts.get('context-summarize');
-	if (!result.success) {
-		throw new Error(`Failed to load context-summarize prompt: ${result.error}`);
-	}
-	cachedContextSummarizePrompt = result.content!;
-	contextSummarizerPromptsLoaded = true;
-}
+import { getPrompt } from './promptCache';
 
 function getContextSummarizePrompt(): string {
-	if (!contextSummarizerPromptsLoaded || cachedContextSummarizePrompt === null) {
-		return '';
-	}
-	return cachedContextSummarizePrompt;
+	return getPrompt('context-summarize');
 }
 
 /**
@@ -208,6 +193,7 @@ export class ContextSummarizationService {
 					customPath: request.customPath,
 					customArgs: request.customArgs,
 					customEnvVars: request.customEnvVars,
+					customModel: request.customModel,
 					// Summaries are read once by a human and never fed back into
 					// context, so this turn runs at the bottom of both ladders.
 					claudeTokenSource: request.claudeTokenSource,
@@ -291,6 +277,7 @@ export class ContextSummarizationService {
 					customPath: request.customPath,
 					customArgs: request.customArgs,
 					customEnvVars: request.customEnvVars,
+					customModel: request.customModel,
 					// Summaries are read once by a human and never fed back into
 					// context, so this turn runs at the bottom of both ladders.
 					claudeTokenSource: request.claudeTokenSource,
@@ -335,6 +322,7 @@ export class ContextSummarizationService {
 					customPath: request.customPath,
 					customArgs: request.customArgs,
 					customEnvVars: request.customEnvVars,
+					customModel: request.customModel,
 					// Summaries are read once by a human and never fed back into
 					// context, so this turn runs at the bottom of both ladders.
 					claudeTokenSource: request.claudeTokenSource,

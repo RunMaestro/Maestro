@@ -4,6 +4,51 @@ import { tailnetDestination } from '../tailnet';
 import { lanDestination } from '../lan';
 import { connectionOrigin } from '../discovery/types';
 import { PAIR_PATH, type PairingTransport, type Route } from './protocol';
+export interface PrivateRouteOptions {
+	signal?: AbortSignal;
+	nonPrivateError?: string;
+	peerMismatchError?: string;
+	onLanError?: (error: unknown) => never;
+}
+
+/**
+ * Resolve and bind a direct private LAN or Tailscale route, verifying Tailscale peerId identity.
+ * Returns undefined for non-direct (HTTPS) endpoints.
+ */
+export async function resolvePrivateRoute(
+	route: Pick<Route, 'endpoint' | 'source' | 'peerId'>,
+	options: PrivateRouteOptions = {}
+): Promise<
+	| Awaited<ReturnType<typeof lanDestination>>
+	| Awaited<ReturnType<typeof tailnetDestination>>
+	| undefined
+> {
+	if (!route.endpoint.startsWith('http:')) return undefined;
+	if (route.source !== 'tailscale' && route.source !== 'lan') {
+		throw new Error(
+			options.nonPrivateError ?? 'Direct transport requires a private LAN or Tailscale host.'
+		);
+	}
+	if (route.source === 'lan') {
+		try {
+			return await lanDestination(route.endpoint, options.signal);
+		} catch (error) {
+			if (options.onLanError) options.onLanError(error);
+			throw error;
+		}
+	}
+	const bound = await tailnetDestination(
+		route.endpoint,
+		options.signal ?? AbortSignal.timeout(5000)
+	);
+	if (bound.peerId !== route.peerId) {
+		throw new Error(
+			options.peerMismatchError ?? 'Tailscale node identity changed. Refresh and verify the host.'
+		);
+	}
+	return bound;
+}
+
 /** Fixed routes, no redirects or ambient proxy. Direct mode binds its verified private interface. */
 export function pairingTransport(route: Route, send?: typeof request): PairingTransport {
 	const origin = connectionOrigin(route.endpoint);
@@ -16,19 +61,15 @@ export function pairingTransport(route: Route, send?: typeof request): PairingTr
 			if (!/^[a-z]+$/.test(operation)) return Promise.reject(new Error('invalid-operation'));
 			const data = JSON.stringify({ route, payload });
 			if (Buffer.byteLength(data) > 16384) return Promise.reject(new Error('request-too-large'));
-			const bound = direct
-				? route.source === 'lan'
-					? await lanDestination(origin, signal).catch(() => {
-							throw new Error(signal?.aborted ? 'cancelled' : 'lan-connection-failed');
-						})
-					: await tailnetDestination(origin, signal ?? AbortSignal.timeout(5000))
-				: undefined;
-			if (
-				bound &&
-				route.source === 'tailscale' &&
-				(!('peerId' in bound) || bound.peerId !== route.peerId)
-			)
-				throw new Error('Tailscale node identity changed. Refresh and verify the host.');
+			const bound = await resolvePrivateRoute(
+				{ endpoint: origin, source: route.source, peerId: route.peerId },
+				{
+					signal,
+					onLanError: () => {
+						throw new Error(signal?.aborted ? 'cancelled' : 'lan-connection-failed');
+					},
+				}
+			);
 			return new Promise((resolve, reject) => {
 				const req = (send ?? (direct ? httpRequest : request))(
 					origin + PAIR_PATH + '/' + operation,
@@ -54,6 +95,19 @@ export function pairingTransport(route: Route, send?: typeof request): PairingTr
 						});
 						res.on('error', () => reject(new Error('connection-lost')));
 						res.on('end', () => {
+							if (res.statusCode === 403) {
+								try {
+									const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+										error?: unknown;
+									};
+									if (typeof body?.error === 'string' && body.error) {
+										reject(new Error(body.error));
+										return;
+									}
+								} catch {
+									/* Non-JSON 403 falls through to authentication-required-use-manual. */
+								}
+							}
 							if (
 								res.statusCode === 401 ||
 								res.statusCode === 403 ||

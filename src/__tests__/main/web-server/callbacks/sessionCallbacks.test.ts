@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+const transcript = vi.hoisted(() => vi.fn());
+const mirror = vi.hoisted(() => ({ service: null as null | { transcript: typeof transcript } }));
+vi.mock('../../../../main/federation', () => ({ getPeerMirrorService: () => mirror.service }));
 
 import { registerSessionCallbacks } from '../../../../main/web-server/callbacks/sessionCallbacks';
+import type { GetSessionsCallback } from '../../../../main/web-server/types';
 import {
 	noteAiTabRetryPending,
 	resetAiTabRetryStateForTests,
@@ -17,17 +18,11 @@ type HistoryCallback = (
 
 function setup(sessions: unknown[]) {
 	let historyCallback: HistoryCallback | undefined;
-	const server = new Proxy(
-		{},
-		{
-			get: (_target, prop: string) =>
-				prop === 'setGetSessionHistoryCallback'
-					? (callback: HistoryCallback) => {
-							historyCallback = callback;
-						}
-					: () => {},
-		}
-	);
+	const server = {
+		registerCallbacks: (partial: { getSessionHistory?: HistoryCallback }) => {
+			if (partial.getSessionHistory) historyCallback = partial.getSessionHistory;
+		},
+	};
 	const store = (value: unknown) => ({ get: vi.fn(() => value) });
 
 	registerSessionCallbacks(
@@ -43,6 +38,33 @@ function setup(sessions: unknown[]) {
 }
 
 const log = (text: string) => ({ id: text, source: 'user', text, timestamp: 1_000 });
+
+it('lists station pointers for the browser desktop and only owned rows for the Federation client', () => {
+	const stored = [
+		{ id: 'local', name: 'Local' },
+		{
+			id: 'station',
+			name: 'Station',
+			liftedTo: { peer: 'host', agentId: 'remote', at: 1, stationRemoteId: 'ssh-1' },
+		},
+	];
+	let list!: GetSessionsCallback;
+	const server = {
+		registerCallbacks: (partial: { getSessions?: GetSessionsCallback }) => {
+			if (partial.getSessions) list = partial.getSessions;
+		},
+	};
+	registerSessionCallbacks(
+		server as never,
+		{
+			sessionsStore: { get: () => stored },
+			groupsStore: { get: () => [] },
+			getProcessManager: () => null,
+		} as never
+	);
+	expect(list().map((row) => row.id)).toEqual(['local', 'station']);
+	expect(list(true).map((row) => row.id)).toEqual(['local']);
+});
 
 describe('session history callback', () => {
 	it('returns the history of an open tab', () => {
@@ -94,14 +116,11 @@ describe('session history callback', () => {
 describe('Grok agents through the session callbacks', () => {
 	function setupAll(sessions: unknown[]) {
 		const registered: Record<string, (...args: never[]) => unknown> = {};
-		const server = new Proxy(
-			{},
-			{
-				get: (_target, prop: string) => (callback: (...args: never[]) => unknown) => {
-					registered[prop] = callback;
-				},
-			}
-		);
+		const server = {
+			registerCallbacks: (partial: Record<string, (...args: never[]) => unknown>) => {
+				Object.assign(registered, partial);
+			},
+		};
 		const store = (value: unknown) => ({ get: vi.fn(() => value) });
 		registerSessionCallbacks(
 			server as never,
@@ -149,7 +168,7 @@ describe('Grok agents through the session callbacks', () => {
 	});
 
 	it("lists the Grok agent under its stable id with each tab's own native id, null before end", () => {
-		const [entry] = setupAll([grokAgent()]).setGetSessionsCallback();
+		const [entry] = setupAll([grokAgent()]).getSessions();
 		expect(entry.toolType).toBe('grok');
 		expect(entry.aiTabs.map((t: any) => [t.id, t.agentSessionId])).toEqual([
 			['tab-a', 'grok-native-a'],
@@ -160,7 +179,7 @@ describe('Grok agents through the session callbacks', () => {
 	});
 
 	it('flattens Grok tabs for the CLI with provider, native id, model and effort from the tab', () => {
-		const entries = setupAll([grokAgent()]).setListDesktopSessionsCallback().sessions;
+		const entries = setupAll([grokAgent()]).listDesktopSessions().sessions;
 		expect(
 			entries.map((e: any) => [e.tabId, e.toolType, e.agentSessionId, e.model, e.effort, e.state])
 		).toEqual([
@@ -171,7 +190,7 @@ describe('Grok agents through the session callbacks', () => {
 	});
 
 	it("answers a Grok tab history with that tab's id, never the agent-level sibling id", () => {
-		const getHistory = setupAll([grokAgent()]).setGetSessionHistoryCallback;
+		const getHistory = setupAll([grokAgent()]).getSessionHistory;
 		expect(getHistory('tab-a')).toMatchObject({
 			agentId: 'grok-agent',
 			agentSessionId: 'grok-native-a',
@@ -181,7 +200,7 @@ describe('Grok agents through the session callbacks', () => {
 	});
 
 	it('details each Grok tab with its own native id and its images, and a missing tab with none', () => {
-		const detail = setupAll([grokAgent()]).setGetSessionDetailCallback;
+		const detail = setupAll([grokAgent()]).getSessionDetail;
 		const a = detail('grok-agent', 'tab-a');
 		expect(a).toMatchObject({
 			toolType: 'grok',
@@ -199,6 +218,23 @@ describe('Grok agents through the session callbacks', () => {
 		expect(missing.aiLogs).toEqual([]);
 		expect(detail('not-an-agent')).toBeNull();
 	});
+
+	it('skips tab log traversal and screenshot resolution when includeLogs is false', () => {
+		const detail = setupAll([grokAgent()]).getSessionDetail as (
+			sessionId: string,
+			tabId?: string,
+			options?: { includeLogs?: boolean }
+		) => any;
+		const meta = detail('grok-agent', undefined, { includeLogs: false });
+		expect(meta).toMatchObject({
+			id: 'grok-agent',
+			toolType: 'grok',
+			activeTabId: 'tab-a',
+			agentSessionId: 'grok-native-a',
+			aiLogs: [],
+			shellLogs: [],
+		});
+	});
 });
 
 // Parity R56: a Federation client reads whether this desktop's own retry holds a tab's failed turn
@@ -208,17 +244,11 @@ describe('sessions list callback', () => {
 		let getSessions:
 			| (() => Array<{ aiTabs: Array<{ id: string; retryPending?: boolean }> }>)
 			| undefined;
-		const server = new Proxy(
-			{},
-			{
-				get: (_target, prop: string) =>
-					prop === 'setGetSessionsCallback'
-						? (callback: typeof getSessions) => {
-								getSessions = callback;
-							}
-						: () => {},
-			}
-		);
+		const server = {
+			registerCallbacks: (partial: { getSessions?: typeof getSessions }) => {
+				if (partial.getSessions) getSessions = partial.getSessions;
+			},
+		};
 		const store = (value: unknown) => ({ get: vi.fn(() => value) });
 		registerSessionCallbacks(
 			server as never,
@@ -248,5 +278,84 @@ describe('sessions list callback', () => {
 			['tab-2', false],
 		]);
 		resetAiTabRetryStateForTests();
+	});
+});
+
+// `session show` on a hosted agent's tab: the host keeps the transcript, this machine's record
+// holds only what the Left Bar last drew (often nothing).
+describe('hosted session history callback', () => {
+	type Hosted = (
+		tabId: string,
+		options?: { sinceMs?: number; tail?: number }
+	) => Promise<{ tabId: string; agentId: string; messages: { content: string }[] } | null>;
+
+	function setupHosted(sessions: unknown[], hostingOn = true) {
+		let hosted!: Hosted;
+		const server = {
+			registerCallbacks: (partial: { getHostedSessionHistory?: Hosted }) => {
+				if (partial.getHostedSessionHistory) hosted = partial.getHostedSessionHistory;
+			},
+		};
+		const store = (value: unknown) => ({ get: vi.fn(() => value) });
+		registerSessionCallbacks(
+			server as never,
+			{
+				sessionsStore: store(sessions),
+				groupsStore: store([]),
+				getProcessManager: () => null,
+				// The hosted agents switch, and the default-off migration marker it needs.
+				settingsStore: { get: vi.fn(() => hostingOn) },
+			} as never
+		);
+		return hosted;
+	}
+
+	const hostedAgent = (liftedTo: Record<string, unknown>) => ({
+		id: 'pointer',
+		cwd: '/remote/project',
+		liftedTo: { agentId: 'host-agent', at: 1, ...liftedTo },
+		aiTabs: [{ id: 'tab-1', agentSessionId: 'sess-1', logs: [] }],
+	});
+
+	beforeEach(() => {
+		transcript.mockReset();
+		mirror.service = { transcript };
+	});
+
+	it("reads a hosted tab's transcript from its host, with --since and --tail applied", async () => {
+		transcript.mockResolvedValue([
+			{ id: 'u1', source: 'user', text: 'old', timestamp: 1_000 },
+			{ id: 'u2', source: 'user', text: 'ask', timestamp: 2_000 },
+			{ id: 'a2', source: 'stdout', text: 'answer', timestamp: 3_000 },
+		]);
+		const read = await setupHosted([hostedAgent({ peer: 'pedtome' })])('tab-1', {
+			sinceMs: 1_500,
+			tail: 5,
+		});
+
+		expect(transcript).toHaveBeenCalledWith('pedtome', 'host-agent', 'tab-1', { tail: 5 });
+		expect(read?.agentId).toBe('pointer');
+		expect(read?.messages.map((m) => m.content)).toEqual(['ask', 'answer']);
+	});
+
+	it('addresses a station pointer by its SSH remote', async () => {
+		transcript.mockResolvedValue([]);
+		await setupHosted([hostedAgent({ peer: 'pedtome', stationRemoteId: 'ssh-1' })])('tab-1');
+
+		expect(transcript).toHaveBeenCalledWith({ remoteId: 'ssh-1' }, 'host-agent', 'tab-1', {
+			tail: undefined,
+		});
+	});
+
+	it('answers null for a local tab, and for a hosted agent while hosting is off', async () => {
+		const local = { id: 'local', aiTabs: [{ id: 'tab-1', logs: [] }] };
+		expect(await setupHosted([local])('tab-1')).toBeNull();
+		expect(await setupHosted([hostedAgent({ peer: 'pedtome' })], false)('tab-1')).toBeNull();
+		expect(transcript).not.toHaveBeenCalled();
+	});
+
+	it('rejects when Federation is not running, so the caller is told why', async () => {
+		mirror.service = null;
+		await expect(setupHosted([hostedAgent({ peer: 'pedtome' })])('tab-1')).rejects.toThrow();
 	});
 });

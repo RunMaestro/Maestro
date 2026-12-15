@@ -8,7 +8,6 @@
  *   for offline CLI utilities and isolated tests.
  */
 
-import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import type {
 	CuePolicyAuditEvent,
@@ -25,6 +24,7 @@ import {
 	type CuePolicyReceiptLedger,
 	type CuePolicyReceiptLedgerLimits,
 } from './cue-policy-receipt-ledger';
+import { WorkerRpcClient } from '../../utils/worker-rpc';
 
 export interface CuePolicyReceiptBackend {
 	anchorInfo(): Promise<CuePolicyAnchorInfo>;
@@ -58,110 +58,53 @@ export interface CuePolicyReceiptStoreOptions {
 const MAX_PENDING_CALLS = 128;
 const WORKER_IDLE_MS = 30_000;
 
-interface WorkerResponse {
-	id: number;
-	value: unknown;
-	error?: string;
-	errorCode?: CuePolicyErrorCode;
-}
-
 /**
  * Main-process/CLI worker-thread client backed by `cue-policy-receipt-worker.js`.
  * Strictly Electron-free and decoupled from plugin stores.
  */
 export class CuePolicyReceiptStore implements CuePolicyReceiptBackend {
-	private worker?: Worker;
-	private seq = 0;
-	private readonly pending = new Map<
-		number,
-		{ resolve: (value: unknown) => void; reject: (error: Error) => void }
-	>();
-	private idleTimer?: ReturnType<typeof setTimeout>;
-	private readonly scriptPath: string;
-	private readonly workerData: Record<string, unknown>;
+	private readonly rpc: WorkerRpcClient;
 
 	constructor(options: CuePolicyReceiptStoreOptions) {
-		this.scriptPath = options.scriptPath ?? path.join(__dirname, 'cue-policy-receipt-worker.js');
-		this.workerData = {
-			baseDir: options.baseDir,
-			...(options.cueDbPath !== undefined ? { cueDbPath: options.cueDbPath } : {}),
-			...(options.policyKeyFilePath !== undefined
-				? { policyKeyFilePath: options.policyKeyFilePath }
-				: {}),
-			...(options.allowLocalFileFallback !== undefined
-				? { allowLocalFileFallback: options.allowLocalFileFallback }
-				: {}),
-			...(options.limits !== undefined ? { limits: options.limits } : {}),
-		};
-	}
-
-	private call<T>(method: string, ...args: unknown[]): Promise<T> {
-		if (this.pending.size >= MAX_PENDING_CALLS) {
-			return Promise.reject(
+		this.rpc = new WorkerRpcClient({
+			scriptPath: options.scriptPath ?? path.join(__dirname, 'cue-policy-receipt-worker.js'),
+			workerData: {
+				baseDir: options.baseDir,
+				...(options.cueDbPath !== undefined ? { cueDbPath: options.cueDbPath } : {}),
+				...(options.policyKeyFilePath !== undefined
+					? { policyKeyFilePath: options.policyKeyFilePath }
+					: {}),
+				...(options.allowLocalFileFallback !== undefined
+					? { allowLocalFileFallback: options.allowLocalFileFallback }
+					: {}),
+				...(options.limits !== undefined ? { limits: options.limits } : {}),
+			},
+			maxPending: MAX_PENDING_CALLS,
+			idleTimeoutMs: WORKER_IDLE_MS,
+			unrefWorker: true,
+			createCapacityError: () =>
 				new CuePolicyError(
 					'CUE_SAFETY_FLOOR_VIOLATION',
 					'Cue policy receipt queue capacity reached'
-				)
-			);
-		}
-		if (this.idleTimer) {
-			clearTimeout(this.idleTimer);
-			this.idleTimer = undefined;
-		}
-		if (!this.worker) {
-			const worker = new Worker(this.scriptPath, {
-				workerData: this.workerData,
-			});
-			this.worker = worker;
-			const failAll = (reason?: unknown) => {
-				if (this.worker !== worker) return;
-				this.worker = undefined;
-				const message =
+				),
+			createUnavailableError: (reason) =>
+				new CuePolicyError(
+					'CUE_ANCHOR_UNAVAILABLE',
 					reason instanceof Error
 						? `Cue policy receipt worker unavailable: ${reason.message}`
-						: 'Cue policy receipt worker unavailable';
-				for (const item of this.pending.values()) {
-					item.reject(new CuePolicyError('CUE_ANCHOR_UNAVAILABLE', message));
-				}
-				this.pending.clear();
-			};
-			worker.on('error', failAll);
-			worker.on('exit', () => failAll());
-			worker.on('message', (response: WorkerResponse) => {
-				const item = this.pending.get(response.id);
-				if (!item) return;
-				this.pending.delete(response.id);
-				if (response.error) {
-					if (response.errorCode) {
-						item.reject(new CuePolicyError(response.errorCode, response.error));
-					} else {
-						item.reject(new Error(response.error));
-					}
-				} else {
-					item.resolve(response.value);
-				}
-				if (this.pending.size === 0) {
-					this.idleTimer = setTimeout(() => {
-						if (this.worker === worker) {
-							this.worker = undefined;
-							void worker.terminate();
-						}
-					}, WORKER_IDLE_MS).unref();
-				}
-			});
-			worker.unref();
-		}
-
-		const id = ++this.seq;
-		return new Promise<T>((resolve, reject) => {
-			this.pending.set(id, { resolve: (value) => resolve(value as T), reject });
-			try {
-				this.worker!.postMessage({ id, method, args });
-			} catch (error) {
-				this.pending.delete(id);
-				reject(error instanceof Error ? error : new Error(String(error)));
-			}
+						: 'Cue policy receipt worker unavailable'
+				),
+			createClosedError: () =>
+				new CuePolicyError('CUE_ANCHOR_UNAVAILABLE', 'Cue policy receipt worker closed'),
+			deserializeError: (message, errorCode) =>
+				errorCode
+					? new CuePolicyError(errorCode as CuePolicyErrorCode, message)
+					: new Error(message),
 		});
+	}
+
+	private call<T>(method: string, ...args: unknown[]): Promise<T> {
+		return this.rpc.call<T>(method, ...args);
 	}
 
 	anchorInfo(): Promise<CuePolicyAnchorInfo> {
@@ -204,17 +147,7 @@ export class CuePolicyReceiptStore implements CuePolicyReceiptBackend {
 	}
 
 	async dispose(): Promise<void> {
-		if (this.idleTimer) {
-			clearTimeout(this.idleTimer);
-			this.idleTimer = undefined;
-		}
-		const worker = this.worker;
-		this.worker = undefined;
-		for (const item of this.pending.values()) {
-			item.reject(new CuePolicyError('CUE_ANCHOR_UNAVAILABLE', 'Cue policy receipt worker closed'));
-		}
-		this.pending.clear();
-		await worker?.terminate();
+		await this.rpc.dispose();
 	}
 }
 

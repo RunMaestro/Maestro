@@ -6,17 +6,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
-vi.mock('electron', () => ({
-	ipcMain: { handle: vi.fn(), removeHandler: vi.fn() },
-	BrowserWindow: class {},
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 const groomContext = vi.fn();
 vi.mock('../../../../main/utils/context-groomer', () => ({
@@ -32,6 +26,8 @@ import { getSessionStorage } from '../../../../main/agents';
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>;
 
+const ipc = createIpcMainHarness(ipcMain);
+
 function register(
 	settings: Record<string, unknown> = {},
 	channel = 'context:groomContext'
@@ -43,14 +39,12 @@ function register(
 		agentConfigsStore: { get: () => ({}) } as never,
 		settingsStore: { get: (key: string, fallback: unknown) => settings[key] ?? fallback } as never,
 	});
-	const call = vi
-		.mocked(ipcMain.handle)
-		.mock.calls.find(([registeredChannel]) => registeredChannel === channel);
-	return call![1] as Handler;
+	return ipc.get(channel) as Handler;
 }
 
 beforeEach(() => {
 	vi.mocked(ipcMain.handle).mockClear();
+	ipc.clear();
 	vi.mocked(getSessionStorage).mockReset();
 	groomContext
 		.mockReset()
@@ -120,5 +114,55 @@ describe('context:groomContext', () => {
 		expect(options.disableTools).toBeUndefined();
 		expect(options.timeoutMs).toBeUndefined();
 		expect(options.sessionCustomModel).toBeUndefined();
+	});
+
+	describe('the model the agent chats on', () => {
+		const modelOf = () => groomContext.mock.calls[0][0].sessionCustomModel;
+
+		it('summarizes on it when the provider has no cheap model', async () => {
+			await register()({}, '/project', 'codex', 'summarize', {
+				cheapTurn: true,
+				customModel: 'gpt-6-luna',
+			});
+			expect(modelOf()).toBe('gpt-6-luna');
+		});
+
+		it("keeps a provider's cheap model for a summary", async () => {
+			await register()({}, '/project', 'claude-code', 'summarize', {
+				cheapTurn: true,
+				customModel: 'opus',
+			});
+			expect(modelOf()).toBe('haiku');
+		});
+
+		it('grooms on it', async () => {
+			await register()({}, '/project', 'codex', 'groom', { customModel: 'gpt-6-luna' });
+			expect(modelOf()).toBe('gpt-6-luna');
+		});
+
+		it.each([undefined, '', '   '])('falls back to the default for %j', async (customModel) => {
+			await register()({}, '/project', 'codex', 'groom', { customModel });
+			expect(modelOf()).toBeUndefined();
+		});
+
+		it('is not given to a utility agent of another provider', async () => {
+			await register({ utilityAgentId: 'claude-code' })({}, '/project', 'codex', 'groom', {
+				customModel: 'gpt-6-luna',
+			});
+			expect(groomContext.mock.calls[0][0]).toMatchObject({ agentType: 'claude-code' });
+			expect(modelOf()).toBeUndefined();
+		});
+
+		it('leaves a chosen utility model in charge', async () => {
+			await register({ utilityAgentId: 'codex', utilityModelId: 'gpt-5.5-mini' })(
+				{},
+				'/project',
+				'codex',
+				'groom',
+				{ customModel: 'gpt-6-luna' }
+			);
+			expect(groomContext.mock.calls[0][0]).toMatchObject({ modelId: 'gpt-5.5-mini' });
+			expect(modelOf()).toBeUndefined();
+		});
 	});
 });

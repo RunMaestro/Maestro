@@ -9,12 +9,12 @@
 import fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import archiver from 'archiver';
 import {
 	assertNoSymlinkOnPath,
 	readZipArchive,
 	readZipArchiveBuffer,
 	readZipFileBytes,
+	writeZipArchive,
 	type ZipArchive,
 } from '../../utils/zip-archive';
 import {
@@ -349,33 +349,17 @@ export async function createCueBackup(
 
 	let published: { fileName: string; filePath: string };
 	try {
-		await new Promise<void>((resolve, reject) => {
-			let settled = false;
-			const output = fs.createWriteStream(tmpPath, { flags: 'wx' });
-			const archive = archiver('zip', { zlib: { level: 6 } });
-			const fail = (err: unknown) => {
-				if (settled) return;
-				settled = true;
-				output.destroy();
-				reject(err);
-			};
-			output.on('close', () => {
-				if (!settled) {
-					settled = true;
-					resolve();
+		await writeZipArchive(
+			tmpPath,
+			(archive) => {
+				archive.append(manifestJson, { name: MANIFEST_NAME });
+				for (const f of filesToZip) {
+					const entryName = `workspaces/${f.workspaceId}/${f.relativePath}`.replace(/\\/g, '/');
+					archive.file(f.absolutePath, { name: entryName });
 				}
-			});
-			output.on('error', fail);
-			archive.on('error', fail);
-			archive.pipe(output);
-
-			archive.append(manifestJson, { name: MANIFEST_NAME });
-			for (const f of filesToZip) {
-				const entryName = `workspaces/${f.workspaceId}/${f.relativePath}`.replace(/\\/g, '/');
-				archive.file(f.absolutePath, { name: entryName });
-			}
-			archive.finalize().catch(fail);
-		});
+			},
+			{ level: 6, flags: 'wx' }
+		);
 
 		// Verify the staged archive satisfies the exact same zip-bomb and size
 		// limits enforced by restore before publishing to a final filename.

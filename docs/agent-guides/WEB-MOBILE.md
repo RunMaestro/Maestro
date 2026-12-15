@@ -508,7 +508,7 @@ It is viewport-driven on purpose, not pointer-driven: space is the constraint, a
 - A metric tile that TRUNCATES its value needs a column rung one step earlier than one that wraps. Two Auto Run tiles in a phone's content column rendered `4h 3...` and `10m ...`, which is the whole point of the tile gone; a wrapping card merely gets taller.
 - A modal that should fill a phone needs nothing: passing a `resizeKey` (or stamping `data-modal-resize-key`) is what the phone stylesheet keys on, for the full-screen size AND for the status-bar / home-indicator padding on the overlay (`:has(> [data-modal-resize-key])`). A bespoke `fixed inset-0` shell no longer has to carry `.modal-overlay` to get the padding - nine of them did not, and each floated with a dead band above and below and its top edge under the iOS status-bar layer that swallows taps. A small dialog that should stay a dialog passes no key.
 - A control whose only pointer path is a double-click gets a single-tap path under `isCoarsePointer()`. A finger cannot double-tap (iOS reserves the gesture and the home-screen web app never dispatches `dblclick`), and a phone has no Enter key, so the surface opens and then answers every tap with nothing. Where a click was inert, the coarse branch accepts on the first click (`SlashCommandPopover`, `DataGrid`, `CsvTableRenderer`); where the first click has a job, it accepts on the second tap of the row already picked (`ModelEffortModal`). The mouse path is unchanged. Test it with `setCoarsePointer()` / `restorePointer()` from `src/__tests__/helpers/mockPointer.ts`.
-- There is no 44px tap-target floor. `src/web/index.css` declares one on every button under 767px, but nothing imports that file - the web-desktop bundle loads only `src/renderer/index.css` - so header icons measure 26px and a tab's close x 18px. Grow a small control's hit area with a `::before` that hangs past its edges (`[data-tab-close]`, `.resize-handle`), never with a blanket `min-height`, which would stretch every dense row the codebase sizes by hand.
+- There is no 44px tap-target floor. The web-desktop bundle loads only `src/renderer/index.css`, so header icons measure 26px and a tab's close x 18px. Grow a small control's hit area with a `::before` that hangs past its edges (`[data-tab-close]`, `.resize-handle`), never with a blanket `min-height`, which would stretch every dense row the codebase sizes by hand.
 - A tab chip is capped at `60vw` and only its label (`data-tab-label`) ellipsizes. Uncapped `whitespace-nowrap` labels made a chip wider than the strip between the two sticky clusters, and the keep-active-visible scroll then left the close x painted under the "+". A new chip type marks its label and its close button (`data-tab-close`) with the attributes; the rules key on those.
 - A surface that pans on drag (a canvas, a graph) opts out of the swipe-to-dismiss safety net with `data-no-swipe-dismiss` on its root.
 - Never host a gesture in an invisible `position: fixed` strip. The drawer-opening edge swipes used to live in two such strips, and the left one sat above the tab bar and swallowed every tap on the magnifier and the first chip. Gate the gesture on WHERE the touch starts instead (`useEdgeSwipeHandlers`, spread on the app shell).
@@ -723,3 +723,24 @@ Compiled 2026-07-03 (step 1). Acted on in step 2.
 ### Cross-`src/web` keep dependency
 
 `src/web-desktop/bootstrap.ts` imports `registerServiceWorker` from `src/web/utils/serviceWorker.ts`. This is the reason step 2 kept `serviceWorker.ts` (and its transitive dep `logger.ts`). The legacy importers of the same module went away with the mobile app.
+
+## Commonly-reimplemented functions: phone and touch
+
+These lines are part of the "Commonly-reimplemented functions" index in `CLAUDE.md`. They live here because `CLAUDE.md` is loaded into every session and has a size budget. The same rules apply: one line per entry, symbols and paths only, and the full entry under the same title in [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md). `npm run docs:verify` checks these lines together with the `CLAUDE.md` index.
+
+#### Phone and touch (web-desktop)
+
+- **Whether a surface is on a phone:** `usePhoneLayout()` / `isPhoneLayout()` in `src/renderer/hooks/ui/useViewportBreakpoint.ts` (never `window.innerWidth < 640`)
+- **Touch primitives:** `isCoarsePointer()`, `triggerHaptic()`, `supportsHaptics()`, `HAPTIC_PATTERNS`, `GESTURE_THRESHOLDS`, `MIN_TOUCH_TARGET` in `src/renderer/utils/touch.ts`
+- **Long-press gesture:** `useLongPress()` in `src/renderer/hooks/utils/useLongPress.ts` (never `setTimeout` + `touchmove`)
+- **A bottom sheet on a phone:** `<PhoneBottomSheet>` in `src/renderer/components/ui/PhoneBottomSheet.tsx`
+- **Rows inside a `PhoneBottomSheet`:** `PhoneSheetSection`, `PhoneSheetOptionRow`, `PhoneSheetActionRow`, `PhoneSheetSwitchRow` in `src/renderer/components/ui/PhoneSheetRows.tsx`
+- **A tab chip's action menu shell:** `<TabOverlayPortal>` in `src/renderer/components/TabBar/TabOverlayPortal.tsx`
+- **The file preview toolbar on a phone:** `<FilePreviewActionsSheet>` in `src/renderer/components/FilePreview/FilePreviewActionsSheet.tsx`
+- **Every composer setting on a phone:** `<ComposerOptionsSheet>` in `src/renderer/components/InputArea/components/ComposerOptionsSheet.tsx`
+- **A keyboard-only hint (chord badge, keycap, arrow-key legend):** put `data-shortcut-hint` on it; one rule in `src/renderer/index.css` hides it on a phone (never gate it on `usePhoneLayout()` in JSX)
+- **A control whose only pointer path is a double-click:** give it a single-tap path under `isCoarsePointer()`; iOS never dispatches `dblclick`
+- **A tab chip on a phone:** mark the label `data-tab-label` and the close button `data-tab-close`; the phone rules key on those attributes
+- **A modal that fills a phone:** nothing to write: pass a `resizeKey` and the phone stylesheet makes the modal full-screen
+- **Swipe down to close a modal on a phone:** `useLayerSwipeDismiss()` in `src/renderer/hooks/ui/useLayerSwipeDismiss.ts`; a panning surface opts out with `data-no-swipe-dismiss`
+- **Clearing the iOS status bar in a home-screen web app:** `--maestro-top-inset` and `--maestro-viewport-height` in `src/renderer/index.css`, fed by `installStandaloneStatusBarInset()` in `src/renderer/utils/standaloneStatusBar.ts`

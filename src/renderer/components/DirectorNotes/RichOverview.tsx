@@ -12,7 +12,7 @@
  * the tab.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
 	History,
 	Bot,
@@ -58,12 +58,15 @@ import {
 	type BarDatum,
 	type DonutSlice,
 } from '../widgets';
+import type { RichOverviewStats, SynopsisStats } from '../../../shared/directorNotesTypes';
 
-/** Derived from the IPC contract so this stays in sync with the bridge. */
-type SynopsisStats = NonNullable<
-	Awaited<ReturnType<typeof window.maestro.directorNotes.generateSynopsis>>['stats']
->;
-type RichStats = Awaited<ReturnType<typeof window.maestro.directorNotes.getRichOverviewStats>>;
+type RichStats = RichOverviewStats;
+
+const LazyCrewDirectorNotesStandupSection = lazy(() =>
+	import('../Crew/CrewStandupCard').then((m) => ({
+		default: m.CrewDirectorNotesStandupSection,
+	}))
+);
 
 interface RichOverviewProps {
 	theme: Theme;
@@ -98,6 +101,7 @@ export function RichOverview({
 }: RichOverviewProps) {
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	const retentionLimit = useSettingsStore((s) => resolveHistoryEntryLimit(s.maxLogBuffer));
 	// Agent -> group mapping for narrative bucketing. Derived from live session
 	// state, never from the model.
@@ -303,6 +307,17 @@ export function RichOverview({
 						</ChartErrorBoundary>
 					</SectionCard>
 				</>
+			)}
+
+			{/* Crew Shift Handoff / Standup SectionCard ($0 deterministic default, Encore-gated & lazy) */}
+			{crewEnabled && (
+				<Suspense fallback={null}>
+					<LazyCrewDirectorNotesStandupSection
+						theme={theme}
+						lookbackDays={lookbackDays}
+						sectionId={richSectionId('Crew Shift Handoff (Standup)')}
+					/>
+				</Suspense>
 			)}
 
 			{/* AI narrative slot. Priority: structured narrative -> overt parse

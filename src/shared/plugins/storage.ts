@@ -13,6 +13,8 @@
  * the main process (src/main/plugins/plugin-store-main.ts).
  */
 
+import { isRecord as isPlainObject } from '../typeGuards';
+
 /** Filename of the persisted plugin enable-state, in the Maestro user data dir. */
 export const PLUGIN_STATE_FILENAME = 'pianola-plugins.json';
 
@@ -107,10 +109,6 @@ export const PLUGIN_STATE_MIGRATIONS: readonly MigrationStep[] = [
 		},
 	},
 ];
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 /** Current schema version of the plugin grants file. */
 export const PLUGIN_GRANTS_SCHEMA_VERSION = 1;

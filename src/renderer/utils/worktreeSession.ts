@@ -8,6 +8,8 @@
 import type { Session, AITab, ThinkingMode } from '../types';
 import { generateId } from './ids';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
+import { buildNewAgentRecord } from '../../shared/newAgentRecord';
+import { recordAgentCreated } from './sessionHelpers';
 import { permissionModeFields } from './tabHelpers/focusFields';
 
 /**
@@ -37,7 +39,6 @@ export interface BuildWorktreeSessionParams {
 
 export function buildWorktreeSession(params: BuildWorktreeSessionParams): Session {
 	const newId = generateId();
-	const initialTabId = generateId();
 	const isLegacy = !!params.worktreeParentPath;
 	const parentTab = params.parentSession.aiTabs?.find(
 		(tab) => tab.id === params.parentSession.activeTabId
@@ -54,34 +55,33 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		sessionSshRemoteConfig.workingDirOverride = params.path;
 	}
 
+	const baseRecord = buildNewAgentRecord(
+		{
+			id: newId,
+			name: params.name,
+			toolType: params.parentSession.toolType,
+			cwd: params.path,
+			groupId: params.parentSession.groupId,
+			saveToHistory: params.defaultSaveToHistory,
+			showThinking: params.defaultShowThinking,
+		},
+		{ generateId }
+	);
+
 	const initialTab: AITab = {
-		id: initialTabId,
-		agentSessionId: null,
-		name: null,
-		starred: false,
-		logs: [],
-		inputValue: '',
-		stagedImages: [],
-		createdAt: Date.now(),
-		state: 'idle',
-		saveToHistory: params.defaultSaveToHistory,
-		showThinking: params.defaultShowThinking,
+		...baseRecord.aiTabs[0],
 		// Carry selections, never conversation IDs, bindings, logs or usage.
 		customModel: parentTab?.customModel,
 		customEffort: parentTab?.customEffort,
 		...permissionModeFields(resolveTabPermissionMode(parentTab)),
 	};
 
+	const shellLogs = isLegacy
+		? baseRecord.shellLogs
+		: [{ ...baseRecord.shellLogs[0], text: 'Worktree Session Ready.' }];
+
 	return {
-		id: newId,
-		name: params.name,
-		groupId: params.parentSession.groupId,
-		toolType: params.parentSession.toolType,
-		state: 'idle',
-		cwd: params.path,
-		fullPath: params.path,
-		projectRoot: params.path,
-		createdAt: Date.now(),
+		...baseRecord,
 		isGitRepo: true,
 		gitBranches: params.gitBranches,
 		gitTags: params.gitTags,
@@ -93,51 +93,11 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		worktreeParentPath: params.worktreeParentPath,
 		// Inherit SSH configuration from parent session
 		sessionSshRemoteConfig,
-		aiLogs: [],
-		shellLogs: [
-			{
-				id: generateId(),
-				timestamp: Date.now(),
-				source: 'system',
-				text: isLegacy ? 'Shell Session Ready.' : 'Worktree Session Ready.',
-			},
-		],
-		workLog: [],
-		contextUsage: 0,
+		shellLogs,
 		// Legacy: inherits inputMode directly from parent
-		// New model: derives from toolType
-		inputMode: isLegacy
-			? params.parentSession.inputMode
-			: params.parentSession.toolType === 'terminal'
-				? 'terminal'
-				: 'ai',
-		aiPid: 0,
-		terminalPid: 0,
-		port: 3000 + Math.floor(Math.random() * 100),
-		isLive: false,
-		changedFiles: [],
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
-		fileTreeAutoRefreshInterval: 180,
-		shellCwd: params.path,
-		aiCommandHistory: [],
-		shellCommandHistory: [],
-		executionQueue: [],
-		activeTimeMs: 0,
+		// New model: derives from toolType (already computed by buildNewAgentRecord)
+		inputMode: isLegacy ? params.parentSession.inputMode : baseRecord.inputMode,
 		aiTabs: [initialTab],
-		activeTabId: initialTabId,
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
-		browserTabs: [],
-		activeBrowserTabId: null,
-		terminalTabs: [],
-		activeTerminalTabId: null,
-		unifiedTabOrder: [{ type: 'ai' as const, id: initialTabId }],
-		unifiedClosedTabHistory: [],
-		tabGroups: [],
-		activeGroupId: null,
 		customPath: params.parentSession.customPath,
 		customArgs: params.parentSession.customArgs,
 		customEnvVars: params.parentSession.customEnvVars
@@ -177,13 +137,6 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
  */
 export function recordWorktreeAgentsCreated(sessions: readonly Session[]): void {
 	for (const session of sessions) {
-		void window.maestro.stats.recordSessionCreated({
-			sessionId: session.id,
-			agentType: session.toolType,
-			projectPath: session.cwd,
-			createdAt: session.createdAt || Date.now(),
-			isRemote: Boolean(session.sessionSshRemoteConfig?.enabled),
-			isWorktree: true,
-		});
+		recordAgentCreated(session, { isWorktree: true, projectPath: session.cwd });
 	}
 }

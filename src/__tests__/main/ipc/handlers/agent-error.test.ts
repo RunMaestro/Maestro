@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
+import { createIpcMainHarness } from '../../../helpers/mockElectron';
 
 // Create hoisted mocks for more reliable mocking
 const mocks = vi.hoisted(() => ({
@@ -19,11 +20,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 // Mock electron
-vi.mock('electron', () => ({
-	ipcMain: {
-		handle: vi.fn(),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 // Mock logger
 vi.mock('../../../../main/utils/logger', () => ({
@@ -36,16 +35,12 @@ const mockLogger = mocks.mockLogger;
 import { registerAgentErrorHandlers } from '../../../../main/ipc/handlers/agent-error';
 
 describe('Agent Error IPC Handlers', () => {
-	let handlers: Map<string, Function>;
+	const ipc = createIpcMainHarness(ipcMain);
+	const handlers = ipc.handlers;
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		handlers = new Map();
-
-		// Capture registered handlers
-		vi.mocked(ipcMain.handle).mockImplementation((channel: string, handler: Function) => {
-			handlers.set(channel, handler);
-		});
+		ipc.clear();
 
 		registerAgentErrorHandlers();
 	});

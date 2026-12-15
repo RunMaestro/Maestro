@@ -181,10 +181,10 @@ function fileAgeMs(filePath: string, now: number): number | null {
 	}
 }
 
-/** Inode of `filePath`, or `null` when it cannot be stat-ed. */
-function statIno(filePath: string): number | null {
+/** Inode of `filePath` as a 64-bit bigint (exact on NTFS > 2^53), or `null` when it cannot be stat-ed. */
+function statIno(filePath: string): bigint | null {
 	try {
-		return fs.statSync(filePath).ino;
+		return fs.statSync(filePath, { bigint: true }).ino;
 	} catch {
 		return null;
 	}
@@ -210,7 +210,7 @@ function statIno(filePath: string): number | null {
 export function reclaimStaleLock(
 	lockPath: string,
 	judged: LockHolder | null,
-	judgedIno?: number
+	judgedIno?: bigint | number
 ): boolean {
 	const asidePath = uniqueTempPath(`${lockPath}.stale`);
 	try {
@@ -219,9 +219,10 @@ export function reclaimStaleLock(
 		return false; // Already gone (someone else reclaimed or released it).
 	}
 	const moved = readLockHolder(asidePath);
+	const expectedIno = judgedIno === undefined ? undefined : BigInt(judgedIno);
 	const sameLock =
 		judged === null
-			? moved === null && (judgedIno === undefined || statIno(asidePath) === judgedIno)
+			? moved === null && (expectedIno === undefined || statIno(asidePath) === expectedIno)
 			: moved?.instanceId === judged.instanceId;
 	if (!sameLock) {
 		try {

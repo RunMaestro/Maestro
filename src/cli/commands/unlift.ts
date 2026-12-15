@@ -22,8 +22,9 @@ import {
 	type ReturnResult,
 	type ReturnRunDeps,
 } from '../../shared/maestro-lib/agents/lift-return';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { isStationPointer, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
+import type { SshRemoteConfig } from '../../shared/types';
 import {
 	readSessionsStoreFile,
 	writeSessionsStoreFile,
@@ -43,7 +44,7 @@ import {
 	sendSimpleCommand,
 	type SimpleResult,
 } from '../services/session-command';
-import { getSyncDir, readSessions, resolveAgentId } from '../services/storage';
+import { getSyncDir, readSessions, readSshRemotes, resolveAgentId } from '../services/storage';
 import { localStoreOwner, type LocalStoreOwner } from './lift';
 
 export interface UnliftOptions {
@@ -57,6 +58,7 @@ export interface UnliftOptions {
 /** What `unlift` needs from the world, so a test can stand in for it. */
 export interface UnliftDeps {
 	readAgents(): AgentRecord[];
+	readRemotes(): SshRemoteConfig[];
 	resolveAgentId(ref: string): string;
 	localStoreOwner(): LocalStoreOwner;
 	connect(remoteId: string): Promise<PeerConnection>;
@@ -68,9 +70,10 @@ export interface UnliftDeps {
 
 const defaultDeps: UnliftDeps = {
 	readAgents: () => readSessions() as unknown as AgentRecord[],
+	readRemotes: () => readSshRemotes(),
 	resolveAgentId: (ref) => resolveAgentId(ref),
 	localStoreOwner,
-	connect: (remoteId) => connectPeer(remoteId),
+	connect: (remoteId) => connectPeer({ remoteId }),
 	restoreInDesktop: (agentId, returned) =>
 		sendSimpleCommand(
 			{
@@ -157,6 +160,7 @@ async function restore(
 function sharedDeps(deps: UnliftDeps): ReturnRunDeps {
 	return {
 		readAgents: deps.readAgents,
+		readRemotes: deps.readRemotes,
 		resolveAgentId: deps.resolveAgentId,
 		connect: (remoteId) => deps.connect(remoteId),
 		hostCallError,
@@ -221,7 +225,9 @@ export async function unliftAll(
 	overrides: Partial<UnliftDeps> = {}
 ): Promise<void> {
 	const deps = { ...defaultDeps, ...overrides };
-	const moved = deps.readAgents().filter((agent) => readLiftedTo(agent.liftedTo));
+	const moved = deps
+		.readAgents()
+		.filter((agent) => readLiftedTo(agent.liftedTo) && !isStationPointer(agent.liftedTo));
 	const outcomes: UnliftAllOutcome[] = [];
 	for (const agent of moved) {
 		try {

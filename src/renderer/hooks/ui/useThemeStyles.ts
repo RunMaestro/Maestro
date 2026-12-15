@@ -1,5 +1,10 @@
 import { useEffect } from 'react';
-import { adjustBrightness, blendColors, hexToRgb } from '../../../shared/colorContrast';
+import {
+	adjustBrightness,
+	blendColors,
+	getStatusForeground,
+	hexToRgb,
+} from '../../../shared/colorContrast';
 import type { ThemeMode } from '../../../shared/theme-types';
 import type { GlossLevel } from '../../../shared/themeGloss';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
@@ -171,6 +176,12 @@ export interface ThemeColors {
 	warning: string;
 	/** Error state color, published as `--error`. */
 	error: string;
+	/** Optional text color on success backgrounds, published as `--success-fg`. Derived when unset. */
+	successForeground?: string;
+	/** Optional text color on warning backgrounds, published as `--warning-fg`. Derived when unset. */
+	warningForeground?: string;
+	/** Optional text color on error backgrounds, published as `--error-fg`. Derived when unset. */
+	errorForeground?: string;
 	/** Optional hover surface, published as `--bg-hover`. Derived when unset. */
 	bgHover?: string;
 	/** Optional hover accent, published as `--accent-hover`. Derived when unset. */
@@ -189,6 +200,8 @@ export interface UseThemeStylesDeps {
 	themeMode: ThemeMode;
 	/** Surface gloss level, published as `<html data-gloss>`. */
 	glossLevel: GlossLevel;
+	/** Whether the Studio Encore Feature is on, published as `<html data-studio>`. Absent means off. */
+	studio?: boolean;
 }
 
 /**
@@ -228,6 +241,9 @@ export interface UseThemeStylesReturn {
  *   --success                = themeColors.success
  *   --warning                = themeColors.warning
  *   --error                  = themeColors.error
+ *   --success-fg             = themeColors.successForeground, or WCAG AA foreground on success
+ *   --warning-fg             = themeColors.warningForeground, or WCAG AA foreground on warning
+ *   --error-fg               = themeColors.errorForeground, or WCAG AA foreground on error
  *   --bg-hover               = themeColors.bgHover, or textMain blended into bgMain
  *   --bg-hover-wash          = the same decision as a translucent overlay
  *   --accent-hover           = themeColors.accentHover, or the accent brightened
@@ -252,11 +268,13 @@ export interface UseThemeStylesReturn {
  *
  *   data-theme-mode = 'light' | 'dark' | 'vibe'
  *   data-gloss      = the `themeGloss` setting
+ *   data-studio     = present while the Studio Encore Feature is on
  *
- * Both are written together on purpose. The gloss rules in index.css opt out
- * entirely on light themes, so a build that sets one attribute from here and
- * the other from a stray effect elsewhere can render a light theme with a dark
- * theme's highlights for a frame, and nothing in a diff shows it. If you need a
+ * They are written together on purpose. The gloss rules in index.css opt out
+ * entirely on light themes, and the Studio rules in studio.css key off the
+ * theme mode too, so a build that sets one attribute from here and another
+ * from a stray effect elsewhere can render a light theme with a dark theme's
+ * highlights for a frame, and nothing in a diff shows it. If you need a
  * new theme-driven attribute, add it here rather than starting a second writer.
  *
  * This hook also handles the scrollbar fade-on-idle animation by toggling
@@ -267,7 +285,7 @@ export interface UseThemeStylesReturn {
  * @returns Empty object (all functionality via side effects)
  */
 export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
-	const { themeColors, themeMode, glossLevel } = deps;
+	const { themeColors, themeMode, glossLevel, studio } = deps;
 
 	// Set CSS variables for theme colors. App-wide scrollbar styling in
 	// index.css references these via var(--scrollbar-*) so every scrollable
@@ -302,6 +320,9 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 		root.setProperty('--success', themeColors.success);
 		root.setProperty('--warning', themeColors.warning);
 		root.setProperty('--error', themeColors.error);
+		root.setProperty('--success-fg', getStatusForeground(themeColors, 'success'));
+		root.setProperty('--warning-fg', getStatusForeground(themeColors, 'warning'));
+		root.setProperty('--error-fg', getStatusForeground(themeColors, 'error'));
 
 		// The three derived slots. Optional on the theme so no theme literal has
 		// to change, which means the derivation is the shipping value everywhere
@@ -345,21 +366,30 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 		themeColors.success,
 		themeColors.warning,
 		themeColors.error,
+		themeColors.successForeground,
+		themeColors.warningForeground,
+		themeColors.errorForeground,
 		themeColors.bgHover,
 		themeColors.accentHover,
 		themeColors.surfaceElevated,
 		themeMode,
 	]);
 
-	// Publish the theme mode and the gloss level as attributes. Kept in one
-	// effect so the pair is always written in the same commit: the gloss rules
-	// key off both, and updating them out of step paints a light theme with dark
-	// highlights until the second effect catches up.
+	// Publish the theme mode, the gloss level, and the Studio switch as
+	// attributes. Kept in one effect so they are always written in the same
+	// commit: the gloss and Studio rules key off the theme mode, and updating
+	// them out of step paints a light theme with dark highlights until the
+	// second effect catches up.
 	useEffect(() => {
 		const root = document.documentElement;
 		root.dataset.themeMode = themeMode;
 		root.dataset.gloss = glossLevel;
-	}, [themeMode, glossLevel]);
+		if (studio) {
+			root.dataset.studio = '';
+		} else {
+			delete root.dataset.studio;
+		}
+	}, [themeMode, glossLevel, studio]);
 
 	// Add scroll listeners to highlight scrollbars during active scrolling
 	// Uses passive listener and batched RAF updates to avoid blocking scroll

@@ -1,13 +1,7 @@
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
-import { logger } from '../../utils/logger';
-import { isWebContentsAvailable } from '../../utils/safe-send';
-import { requestFromRenderer } from './remoteRequest';
-import {
-	normalizeThroughputGaugeCommandResult,
-	type ThroughputGaugeCommandRequest,
-	type ThroughputGaugeCommandResult,
-} from '../../../shared/throughputGaugeCommands';
+import { createBridgeCallbacks, createRendererBridge } from './remoteRequest';
+import { normalizeThroughputGaugeCommandResult } from '../../../shared/throughputGaugeCommands';
 
 /**
  * `maestro-cli throughput-gauge` is a ROUND TRIP to the PRIMARY window: it owns
@@ -19,25 +13,18 @@ export function registerThroughputGaugeCallbacks(
 	server: WebServer,
 	deps: Pick<WebServerFactoryDependencies, 'getMainWindow'>
 ): void {
-	const { getMainWindow } = deps;
+	const bridge = createRendererBridge(deps.getMainWindow);
 
-	server.setThroughputGaugeCommandCallback(async (request: ThroughputGaugeCommandRequest) => {
-		const mainWindow = getMainWindow();
-		if (!mainWindow || !isWebContentsAvailable(mainWindow)) {
-			logger.warn('No main window is available for throughputGaugeCommand', 'WebServer');
-			return { success: false, error: 'Maestro window is not available' };
-		}
-		return requestFromRenderer<ThroughputGaugeCommandResult>(
-			mainWindow,
-			'remote:throughputGaugeCommand',
-			{
+	server.registerCallbacks(
+		createBridgeCallbacks(bridge, {
+			throughputGaugeCommand: {
 				// `set` waits for the settings write to land on disk before it
 				// answers, so allow more than the 3s default for a slow disk.
 				timeoutMs: 10_000,
+				unavailableFallback: { success: false, error: 'Maestro window is not available' },
 				fallback: { success: false, error: 'Maestro did not answer the Throughput Gauge request' },
 				parse: normalizeThroughputGaugeCommandResult,
-				args: [request],
-			}
-		);
-	});
+			},
+		})
+	);
 }

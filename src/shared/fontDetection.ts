@@ -57,15 +57,3 @@ export function fallbackFontResult(reason: string): FontDetectionResult {
 		reason,
 	};
 }
-
-/** Human sentence for the Settings hint under a font picker. */
-export function describeFontDetection(result: FontDetectionResult): string {
-	switch (result.source) {
-		case 'local-font-access':
-			return `${result.fonts.length} installed fonts detected.`;
-		case 'fc-list':
-			return `${result.fonts.length} installed fonts detected via fontconfig.`;
-		case 'fallback':
-			return "Couldn't read the installed font list, so fonts aren't marked available or missing. Bundled fonts always work.";
-	}
-}

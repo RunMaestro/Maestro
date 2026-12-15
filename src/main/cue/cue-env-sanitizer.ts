@@ -30,7 +30,12 @@
  * operators see what was actually rejected.
  */
 
+import { CALLER_IDENTITY_ENV_VARS } from '../../shared/agentDelegation';
+
 const BLOCKED_LOADER_PREFIXES: readonly string[] = ['LD_', 'DYLD_'];
+const CALLER_IDENTITY_ENV_VAR_UPPER: ReadonlySet<string> = new Set(
+	CALLER_IDENTITY_ENV_VARS.map((name) => name.toUpperCase())
+);
 
 /**
  * Loader, shell-hook, and runtime injection variables stripped from inherited
@@ -199,6 +204,10 @@ export function sanitizeInheritedEnv(
 			if (onLog) {
 				onLog('warn', `[CUE] Stripped inherited loader env var "${name}" - blocklisted for safety`);
 			}
+			continue;
+		}
+		if (CALLER_IDENTITY_ENV_VAR_UPPER.has(name.toUpperCase())) {
+			droppedNames.push(name);
 			continue;
 		}
 		sanitized[name] = value;

@@ -154,7 +154,10 @@ describe('first-party plugin registry', () => {
 			['throughputGauge', 'com.maestro.throughput-gauge'],
 			['dataview', 'com.maestro.dataview'],
 			['promptLinks', 'com.maestro.prompt-links'],
+			['crew', 'com.maestro.crew'],
 			['recall', 'com.maestro.recall'],
+			['studio', 'com.maestro.studio'],
+			['ompWorkbench', 'com.maestro.omp-workbench'],
 		]);
 	});
 

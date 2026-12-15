@@ -4,6 +4,8 @@
 import type { AITab, Session, ToolType } from './types';
 import type { GrokCommandDiscoveryResult } from '../main/agents/grok-skills';
 import type { GrokAcpNativeCommandIntent } from '../shared/maestro-lib/grok/acp-turn';
+import { getHarnessWorkbenchCapabilities, type OmpSlashCommand } from '../shared/ompWorkbench';
+import { hostedTargetOf } from './services/hostedTurns';
 import { isSessionRemote } from './utils/sessionHelpers';
 import { logger } from './utils/logger';
 
@@ -181,6 +183,68 @@ export function grokCommandCompletions(result: GrokCommandDiscoveryResult | null
 	}));
 }
 
+const OMP_WORKBENCH_BUILTIN_COMMANDS: SlashCommand[] = [
+	{
+		command: '/bgjobs',
+		description: 'Open background jobs & live subagents drawer',
+		aiOnly: true,
+	},
+	{
+		command: '/tree',
+		description: 'Inspect, navigate, or fork the session tree',
+		aiOnly: true,
+	},
+	{
+		command: '/stack',
+		description: 'Switch model roles, modes, thinking level, or custom specialist agents',
+		aiOnly: true,
+	},
+	{
+		command: '/compact',
+		description: 'Compact conversation context on the warm session',
+		aiOnly: true,
+	},
+	{
+		command: '/import-sessions',
+		description: 'Import recent CLI sessions from installed harnesses as Studio threads',
+		aiOnly: true,
+	},
+	{
+		command: '/sync',
+		description:
+			'Refresh this thread from disk and reset any warm session after external CLI edits',
+		aiOnly: true,
+	},
+];
+
+/** Completion asks about a harness; dispatch asks which commands this client owns. */
+export function resolveWorkbenchCommand(text: string, target: ToolType | Session) {
+	if (typeof target !== 'string' && hostedTargetOf(target)) return null;
+	const toolType = typeof target === 'string' ? target : target.toolType;
+	switch (text.toLowerCase()) {
+		case '/jobs':
+		case '/bgjobs':
+			return '/bgjobs';
+		case '/import':
+		case '/import-sessions':
+			return '/import-sessions';
+		case '/refresh-session':
+		case '/sync':
+			return '/sync';
+		case '/tree':
+			return getHarnessWorkbenchCapabilities(toolType).sessionTree ? '/tree' : null;
+		case '/roles':
+		case '/stack': {
+			const caps = getHarnessWorkbenchCapabilities(toolType);
+			return caps.stackConfig || caps.liveModes || caps.liveConfigOptions ? '/stack' : null;
+		}
+		case '/compact':
+			return toolType === 'omp' || toolType === 'pi' ? '/compact' : null;
+		default:
+			return null;
+	}
+}
+
 /** Existing completion order: Maestro, custom/bundled macros, then provider entries. */
 export function assembleSlashCommandCompletions({
 	toolType,
@@ -188,12 +252,14 @@ export function assembleSlashCommandCompletions({
 	customCommands,
 	agentCommands,
 	grokDiscovery,
+	ompWorkbenchCommands,
 }: {
 	toolType?: ToolType;
 	supportsProviderCommands: boolean;
 	customCommands: NonNullable<Session['agentCommands']>;
 	agentCommands: Session['agentCommands'];
 	grokDiscovery: GrokCommandDiscoveryResult | null;
+	ompWorkbenchCommands?: OmpSlashCommand[];
 }): SlashCommand[] {
 	const candidates: SlashCommand[] = [
 		...slashCommands.filter(
@@ -214,6 +280,31 @@ export function assembleSlashCommandCompletions({
 			: []),
 		...(toolType === 'grok' ? grokCommandCompletions(grokDiscovery) : []),
 	];
+
+	if (toolType && ompWorkbenchCommands) {
+		const seen = new Set(candidates.map((c) => c.command.toLowerCase()));
+		for (const builtin of OMP_WORKBENCH_BUILTIN_COMMANDS) {
+			if (!resolveWorkbenchCommand(builtin.command, toolType)) continue;
+			if (!seen.has(builtin.command.toLowerCase())) {
+				seen.add(builtin.command.toLowerCase());
+				candidates.push(builtin);
+			}
+		}
+		for (const cmd of ompWorkbenchCommands) {
+			const normalized = cmd.name.startsWith('/') ? cmd.name : `/${cmd.name}`;
+			const key = normalized.toLowerCase();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			candidates.push({
+				command: normalized,
+				description: cmd.hint
+					? `${cmd.description ?? 'Command'} (${cmd.hint})`
+					: (cmd.description ?? 'Harness native command'),
+				aiOnly: true,
+			});
+		}
+	}
+
 	// A typed native command is admitted through `admitGrokNativeCommand()`; completion
 	// acceptance is handled separately, so native candidates stay out of keyboard/mouse picks.
 	return candidates.filter((command) => command.selectable !== false);

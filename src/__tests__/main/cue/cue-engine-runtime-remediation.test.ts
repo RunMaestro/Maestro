@@ -81,6 +81,252 @@ function makeTempDir(prefix: string): string {
 	return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+type RunManagerOptions = Parameters<typeof createCueRunManager>[0];
+type ExecuteParams = Parameters<ReturnType<typeof createCueRunManager>['execute']>;
+
+function completedRunResult(
+	req: { runId: string; sessionId: string; subscriptionName: string; event: CueEvent },
+	overrides: Partial<CueRunResult> = {}
+): CueRunResult {
+	const now = new Date().toISOString();
+	return {
+		runId: req.runId,
+		sessionId: req.sessionId,
+		sessionName: 'Agent',
+		subscriptionName: req.subscriptionName,
+		event: req.event,
+		status: 'completed',
+		stdout: '',
+		stderr: '',
+		exitCode: 0,
+		durationMs: 1,
+		startedAt: now,
+		endedAt: now,
+		...overrides,
+	};
+}
+
+function makeStubQueuePersistence(
+	hooks: Partial<NonNullable<RunManagerOptions['queuePersistence']>> = {}
+): NonNullable<RunManagerOptions['queuePersistence']> {
+	return {
+		persist: () => true,
+		remove: () => {},
+		clearSession: () => {},
+		clearAll: () => {},
+		beginRestoreEpoch: () => {},
+		persistedIds: () => new Set(),
+		restoreAll: () => new Map(),
+		...hooks,
+	};
+}
+
+function makeTestRunManager(
+	overrides: Omit<RunManagerOptions, 'onLog' | 'onRunCompleted' | 'onRunStopped'> &
+		Partial<Pick<RunManagerOptions, 'onLog' | 'onRunCompleted' | 'onRunStopped'>>
+) {
+	return createCueRunManager({
+		onLog: vi.fn(),
+		onRunCompleted: vi.fn(),
+		onRunStopped: vi.fn(),
+		...overrides,
+	});
+}
+
+function wireExecuteRun(
+	rm: ReturnType<typeof createCueRunManager>
+): Parameters<typeof createCueDispatchService>[0]['executeRun'] {
+	return (
+		sessionId,
+		prompt,
+		event,
+		subscriptionName,
+		pipelineName,
+		outputPrompt,
+		chainDepth,
+		cliOutput,
+		action,
+		command,
+		chainRootId,
+		parentEventId,
+		notify,
+		autoRun,
+		turnSettings,
+		dispatchPolicy
+	) =>
+		rm.execute(
+			sessionId,
+			prompt,
+			event,
+			subscriptionName,
+			outputPrompt,
+			chainDepth,
+			cliOutput,
+			action,
+			command,
+			undefined,
+			pipelineName,
+			chainRootId,
+			parentEventId,
+			notify,
+			autoRun,
+			turnSettings,
+			undefined,
+			dispatchPolicy
+		);
+}
+
+interface ExecuteRunOpts {
+	outputPrompt?: ExecuteParams[4];
+	chainDepth?: ExecuteParams[5];
+	cliOutput?: ExecuteParams[6];
+	action?: ExecuteParams[7];
+	command?: ExecuteParams[8];
+	queuedAt?: ExecuteParams[9];
+	pipelineName?: ExecuteParams[10];
+	chainRootId?: ExecuteParams[11];
+	parentEventId?: ExecuteParams[12];
+	notify?: ExecuteParams[13];
+	autoRun?: ExecuteParams[14];
+	turnSettings?: ExecuteParams[15];
+	exemptFromQueueCap?: ExecuteParams[16];
+	dispatchPolicy?: ExecuteParams[17];
+}
+
+function executeWithOpts(
+	rm: ReturnType<typeof createCueRunManager>,
+	sessionId: string,
+	prompt: string,
+	event: CueEvent,
+	subscriptionName: string,
+	opts: ExecuteRunOpts = {}
+) {
+	return rm.execute(
+		sessionId,
+		prompt,
+		event,
+		subscriptionName,
+		opts.outputPrompt,
+		opts.chainDepth,
+		opts.cliOutput,
+		opts.action,
+		opts.command,
+		opts.queuedAt,
+		opts.pipelineName,
+		opts.chainRootId,
+		opts.parentEventId,
+		opts.notify,
+		opts.autoRun,
+		opts.turnSettings,
+		opts.exemptFromQueueCap,
+		opts.dispatchPolicy
+	);
+}
+
+function hydrateGuardsFromHistory(
+	history: ReturnType<typeof getCueRuntimeGuardHistory>,
+	now: number,
+	includeUsage = false
+): CueRuntimeGuards {
+	const guards = new CueRuntimeGuards();
+	guards.hydrateFromHistory(
+		{
+			usageSamples: includeUsage
+				? history.usageSamples.map((s) => {
+						const parsed = JSON.parse(s.streamUsageJson) as {
+							totalCostUsd: number;
+							inputTokens: number;
+							outputTokens: number;
+						};
+						return {
+							costUsd: parsed.totalCostUsd,
+							totalTokens: parsed.inputTokens + parsed.outputTokens,
+							timestamp: s.timestamp,
+						};
+					})
+				: [],
+			firingTimestamps: history.firingEvents.map((e) => ({
+				subKey: `${e.sourceSessionId ?? e.sessionId}\u0000${e.subscriptionName}`,
+				timestamp: e.timestamp,
+			})),
+		},
+		now
+	);
+	return guards;
+}
+
+async function createTempPolicyRuntime(baseDir: string, subdir: string, setEnv = true) {
+	const dataDir = path.join(baseDir, subdir);
+	fs.mkdirSync(dataDir, { recursive: true });
+	if (setEnv) process.env.MAESTRO_USER_DATA = dataDir;
+	const dbPath = path.join(dataDir, 'cue.db');
+	initCueDb(undefined, dbPath);
+	const runtime = await createCuePolicyServiceForDataDir({
+		dataDir,
+		policyKeyFilePath: path.join(dataDir, 'policy.key'),
+		useWorker: false,
+	});
+	return { dataDir, dbPath, runtime };
+}
+
+function makeSusFactorBlock(
+	overrides: Partial<Parameters<typeof recordSusFactorBlock>[0]> & {
+		contentHash: string;
+		subscriptionId: string;
+		sessionId: string;
+	}
+): Parameters<typeof recordSusFactorBlock>[0] {
+	return {
+		subscriptionName: 'sub',
+		eventType: 'webhook.received',
+		itemRef: 'hook#1',
+		url: null,
+		score: 0.99,
+		threshold: 0.95,
+		eventJson: '{}',
+		blockedAt: Date.now(),
+		...overrides,
+	};
+}
+
+function makeNotifyPayload() {
+	return {
+		type: 'cue.notify' as const,
+		agent: { id: 's1', name: 'A', toolType: 'claude-code' as const },
+		subscription: 'sub',
+		pipeline: null,
+		runId: 'r1',
+		title: 'T',
+		message: 'M',
+		sticky: false,
+	};
+}
+
+function makeWebhookReq(url: string, headers: Record<string, string>, rawBody = '{}') {
+	const req = new EventEmitter() as unknown as http.IncomingMessage & { destroy: () => void };
+	req.method = 'POST';
+	req.url = url;
+	req.headers = headers;
+	req.destroy = () => {};
+	queueMicrotask(() => {
+		req.emit('data', Buffer.from(rawBody, 'utf8'));
+		req.emit('end');
+	});
+	return req;
+}
+
+async function sendWebhook(url: string, headers: Record<string, string>, rawBody = '{}') {
+	let status = 0;
+	const res = {
+		writeHead: (code: number) => {
+			status = code;
+		},
+		end: () => {},
+	} as unknown as http.ServerResponse;
+	await handleCueWebhookRequest(makeWebhookReq(url, headers, rawBody), res);
+	return status;
+}
+
 describe('PR #2252 engine-runtime remediation regressions', () => {
 	let tmpDir: string;
 	let prevUserData: string | undefined;
@@ -108,10 +354,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 	describe('Fix 1: cue-spawn-builder hashes saved YAML subscription and enclosing configHash', () => {
 		it('admits approved external permission_mode: full run even when router passes shortened subscription or :output suffix', async () => {
 			const projectDir = path.join(tmpDir, 'proj');
-			const dataDir = path.join(tmpDir, 'data');
 			fs.mkdirSync(path.join(projectDir, '.maestro'), { recursive: true });
-			fs.mkdirSync(dataDir, { recursive: true });
-			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+			const { runtime } = await createTempPolicyRuntime(tmpDir, 'data', false);
 
 			const yamlText = [
 				'settings:',
@@ -127,13 +371,6 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				'    pipeline_name: auto-pr',
 			].join('\n');
 			fs.writeFileSync(path.join(projectDir, '.maestro', 'cue.yaml'), yamlText, 'utf-8');
-
-			const keyFilePath = path.join(dataDir, 'policy.key');
-			const runtime = await createCuePolicyServiceForDataDir({
-				dataDir,
-				policyKeyFilePath: keyFilePath,
-				useWorker: false,
-			});
 
 			try {
 				const evaluation = await runtime.service.evaluateConfig({
@@ -307,28 +544,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			expect(history.usageSamples).toHaveLength(2);
 			expect(history.firingEvents).toHaveLength(1);
 
-			const freshGuards = new CueRuntimeGuards();
-			freshGuards.hydrateFromHistory(
-				{
-					usageSamples: history.usageSamples.map((s) => {
-						const parsed = JSON.parse(s.streamUsageJson) as {
-							totalCostUsd: number;
-							inputTokens: number;
-							outputTokens: number;
-						};
-						return {
-							costUsd: parsed.totalCostUsd,
-							totalTokens: parsed.inputTokens + parsed.outputTokens,
-							timestamp: s.timestamp,
-						};
-					}),
-					firingTimestamps: history.firingEvents.map((e) => ({
-						subKey: `${e.sessionId}\u0000${e.subscriptionName}`,
-						timestamp: e.timestamp,
-					})),
-				},
-				now + 1000
-			);
+			const freshGuards = hydrateGuardsFromHistory(history, now + 1000, true);
 
 			expect(freshGuards.checkDailyBudget({ maxCostUsdPerDay: 3.0, now: now + 1000 }).allowed).toBe(
 				false
@@ -385,7 +601,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		it('charges output_prompt model usage (including failed output phase) to daily budget', async () => {
 			const guards = new CueRuntimeGuards();
 			let callIdx = 0;
-			const manager = createCueRunManager({
+			const manager = makeTestRunManager({
 				getSessions: () => [
 					{ id: 's1', name: 'Agent', toolType: 'claude-code', cwd: tmpDir, projectRoot: tmpDir },
 				],
@@ -393,20 +609,13 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				onCueRun: async (req): Promise<CueRunResult> => {
 					callIdx++;
 					const isOutput = req.subscriptionName.endsWith(':output');
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
-						sessionName: 'Agent',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						// Simulate output phase failing AFTER burning 40 tokens
+					// Simulate output phase failing AFTER burning 40 tokens
+					return completedRunResult(req, {
 						status: isOutput ? 'failed' : 'completed',
 						stdout: isOutput ? '' : 'main output',
 						stderr: isOutput ? 'output failed' : '',
 						exitCode: isOutput ? 1 : 0,
 						durationMs: 10,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
 						usage: {
 							inputTokens: isOutput ? 30 : 50,
 							outputTokens: isOutput ? 10 : 30,
@@ -415,11 +624,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 							totalCostUsd: isOutput ? 0.4 : 0.8,
 							contextWindow: 200_000,
 						},
-					};
+					});
 				},
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 				runtimeGuards: guards,
 			});
 
@@ -453,54 +659,36 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			const guards = new CueRuntimeGuards();
 			const resolvers: Array<() => void> = [];
 			const started: string[] = [];
+			const makeHourlyManager = (maxRunsPerHour: number) =>
+				makeTestRunManager({
+					getSessions: () => [
+						{ id: 's1', name: 'Agent', toolType: 'claude-code', cwd: tmpDir, projectRoot: tmpDir },
+					],
+					getSessionSettings: () => ({
+						max_concurrent: 1,
+						queue_size: 4,
+						max_runs_per_hour: maxRunsPerHour,
+						timeout_minutes: 120,
+					}),
+					onCueRun: (req) => {
+						started.push(req.prompt);
+						return new Promise<CueRunResult>((resolve) => {
+							resolvers.push(() =>
+								resolve(completedRunResult(req, { stdout: 'ok', durationMs: 10 }))
+							);
+						});
+					},
+					runtimeGuards: guards,
+				});
 
-			const manager = createCueRunManager({
-				getSessions: () => [
-					{ id: 's1', name: 'Agent', toolType: 'claude-code', cwd: tmpDir, projectRoot: tmpDir },
-				],
-				getSessionSettings: () => ({
-					max_concurrent: 1,
-					queue_size: 4,
-					max_runs_per_hour: 1,
-					timeout_minutes: 120,
-				}),
-				onCueRun: (req) => {
-					started.push(req.prompt);
-					return new Promise<CueRunResult>((resolve) => {
-						resolvers.push(() =>
-							resolve({
-								runId: req.runId,
-								sessionId: req.sessionId,
-								sessionName: 'Agent',
-								subscriptionName: req.subscriptionName,
-								event: req.event,
-								status: 'completed',
-								stdout: 'ok',
-								stderr: '',
-								exitCode: 0,
-								durationMs: 10,
-								startedAt: new Date().toISOString(),
-								endedAt: new Date().toISOString(),
-							})
-						);
-					});
-				},
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
-				runtimeGuards: guards,
-			});
+			const manager = makeHourlyManager(1);
 
-			// Run 1 starts immediately (consumes 1/1 hourly slot); Run 2 queues behind busy slot (sub-a vs sub-b not same root, or chained)
 			// Pre-populate hourly limit for sub-b by running a chain run so run 2 queues while run 1 holds slot
 			guards.recordSubscriptionRunStart('s1\u0000sub-b', Date.now() - 59 * 60 * 1000);
 			// Start sub-a to occupy concurrency slot
 			expect(
 				manager.execute('s1', 'run-1', createCueEvent('file.changed', 'sub-a', {}), 'sub-a')
 			).toBe(true);
-			// Queue sub-b while slot is full; bypass initial rate check by making sub-b hit rate limit at drain time
-			// Actually test exact scenario: sub-a runs (1/1 hourly), second chained sub-a queues while slot full,
-			// then run 1 finishes -> drainQueue hits rate limit -> schedules wakeup!
 			expect(
 				manager.execute(
 					's1',
@@ -519,42 +707,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			started.length = 0;
 			resolvers.length = 0;
 
-			const manager2 = createCueRunManager({
-				getSessions: () => [
-					{ id: 's1', name: 'Agent', toolType: 'claude-code', cwd: tmpDir, projectRoot: tmpDir },
-				],
-				getSessionSettings: () => ({
-					max_concurrent: 1,
-					queue_size: 4,
-					max_runs_per_hour: 2,
-					timeout_minutes: 120,
-				}),
-				onCueRun: (req) => {
-					started.push(req.prompt);
-					return new Promise<CueRunResult>((resolve) => {
-						resolvers.push(() =>
-							resolve({
-								runId: req.runId,
-								sessionId: req.sessionId,
-								sessionName: 'Agent',
-								subscriptionName: req.subscriptionName,
-								event: req.event,
-								status: 'completed',
-								stdout: 'ok',
-								stderr: '',
-								exitCode: 0,
-								durationMs: 10,
-								startedAt: new Date().toISOString(),
-								endedAt: new Date().toISOString(),
-							})
-						);
-					});
-				},
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
-				runtimeGuards: guards,
-			});
+			const manager2 = makeHourlyManager(2);
 
 			// Run 1 starts (1/2 hourly starts)
 			expect(
@@ -580,7 +733,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		it('releases reserved chain-run slot when execute rejects or evicts queued work', () => {
 			const guards = new CueRuntimeGuards();
 			const resolvers: Array<() => void> = [];
-			const manager = createCueRunManager({
+			const manager = makeTestRunManager({
 				getSessions: () => [
 					{ id: 's1', name: 'Agent', toolType: 'claude-code', cwd: tmpDir, projectRoot: tmpDir },
 				],
@@ -588,25 +741,9 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				onCueRun: (req) =>
 					new Promise<CueRunResult>((resolve) => {
 						resolvers.push(() =>
-							resolve({
-								runId: req.runId,
-								sessionId: req.sessionId,
-								sessionName: 'Agent',
-								subscriptionName: req.subscriptionName,
-								event: req.event,
-								status: 'completed',
-								stdout: 'ok',
-								stderr: '',
-								exitCode: 0,
-								durationMs: 10,
-								startedAt: new Date().toISOString(),
-								endedAt: new Date().toISOString(),
-							})
+							resolve(completedRunResult(req, { stdout: 'ok', durationMs: 10 }))
 						);
 					}),
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 				runtimeGuards: guards,
 			});
 
@@ -616,19 +753,13 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				manager.execute('s1', 'busy', createCueEvent('file.changed', 'root', {}), 'root')
 			).toBe(true);
 			// Descendant arrives while slot full & queue_size: 0 -> rejected; MUST NOT spend chain slot 2!
-			const rejected = manager.execute(
+			const rejected = executeWithOpts(
+				manager,
 				's1',
 				'desc-rejected',
 				createCueEvent('agent.completed', 'child', {}),
 				'child',
-				undefined,
-				1,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				'root-1'
+				{ chainDepth: 1, chainRootId: 'root-1' }
 			);
 			expect(rejected).toBe(false);
 			expect(guards.getChainRunCount('root-1')).toBe(1);
@@ -641,19 +772,14 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			const dbPath = path.join(tmpDir, 'cue.db');
 			initCueDb(undefined, dbPath);
 
-			recordSusFactorBlock({
-				contentHash: 'h-a',
-				subscriptionId: 'sess-A:sub',
-				sessionId: 'sess-A',
-				subscriptionName: 'sub',
-				eventType: 'webhook.received',
-				itemRef: 'hook#1',
-				url: null,
-				score: 0.99,
-				threshold: 0.95,
-				eventJson: '{}',
-				blockedAt: 1000,
-			});
+			recordSusFactorBlock(
+				makeSusFactorBlock({
+					contentHash: 'h-a',
+					subscriptionId: 'sess-A:sub',
+					sessionId: 'sess-A',
+					blockedAt: 1000,
+				})
+			);
 			allowSusFactorBlock('sess-A:sub', 'h-a', {
 				policyReceiptId: 'rec-1',
 				allowedBy: 'alice',
@@ -671,19 +797,15 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 			// Add 5 newer blocks for sess-B; filtered query with limit: 1 must still find sess-A
 			for (let i = 0; i < 5; i++) {
-				recordSusFactorBlock({
-					contentHash: `h-b-${i}`,
-					subscriptionId: 'sess-B:sub',
-					sessionId: 'sess-B',
-					subscriptionName: 'sub',
-					eventType: 'webhook.received',
-					itemRef: `hook#${i}`,
-					url: null,
-					score: 0.99,
-					threshold: 0.95,
-					eventJson: '{}',
-					blockedAt: 2000 + i,
-				});
+				recordSusFactorBlock(
+					makeSusFactorBlock({
+						contentHash: `h-b-${i}`,
+						subscriptionId: 'sess-B:sub',
+						sessionId: 'sess-B',
+						itemRef: `hook#${i}`,
+						blockedAt: 2000 + i,
+					})
+				);
 			}
 			const onlyA = listSusFactorBlocksFiltered({ sessionId: 'sess-A', limit: 1 });
 			expect(onlyA).toHaveLength(1);
@@ -764,28 +886,15 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				const sigA = crypto.createHmac('sha256', 'secret-a').update(rawBody).digest('hex');
 				const sigB = crypto.createHmac('sha256', 'secret-b').update(rawBody).digest('hex');
 
-				const req = new EventEmitter() as unknown as http.IncomingMessage & { destroy: () => void };
-				req.method = 'POST';
-				req.url = '/cue/shared-route';
-				req.headers = {
-					'x-alpha-proof': `sha256=${sigA}`,
-					'x-beta-proof': `sha256=${sigB}`,
-					'x-safe-header': 'keep-me',
-				};
-				req.destroy = () => {};
-				queueMicrotask(() => {
-					req.emit('data', Buffer.from(rawBody, 'utf8'));
-					req.emit('end');
-				});
-				let status = 0;
-				const res = {
-					writeHead: (code: number) => {
-						status = code;
+				const status = await sendWebhook(
+					'/cue/shared-route',
+					{
+						'x-alpha-proof': `sha256=${sigA}`,
+						'x-beta-proof': `sha256=${sigB}`,
+						'x-safe-header': 'keep-me',
 					},
-					end: () => {},
-				} as unknown as http.ServerResponse;
-
-				await handleCueWebhookRequest(req, res);
+					rawBody
+				);
 				expect(status).toBe(202);
 				expect(receivedA).toHaveLength(1);
 				expect(receivedB).toHaveLength(1);
@@ -886,44 +995,20 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				onLog: vi.fn(),
 			});
 
-			const makeReq = () => {
-				const req = new EventEmitter() as unknown as http.IncomingMessage & {
-					destroy: () => void;
-				};
-				req.method = 'POST';
-				req.url = '/cue/slow-hook';
-				req.headers = {
+			const sendSlowHook = () =>
+				sendWebhook('/cue/slow-hook', {
 					'x-maestro-cue-secret': 's3cret',
 					'x-github-delivery': 'deliv-dup-guard-1',
-				};
-				req.destroy = () => {};
-				queueMicrotask(() => {
-					req.emit('data', Buffer.from('{}', 'utf8'));
-					req.emit('end');
 				});
-				return req;
-			};
 
 			try {
-				let status1 = 0;
-				await handleCueWebhookRequest(makeReq(), {
-					writeHead: (c: number) => {
-						status1 = c;
-					},
-					end: () => {},
-				} as unknown as http.ServerResponse);
+				const status1 = await sendSlowHook();
 				// Persist failed after syncScoreBudgetMs -> 500 returned to sender, but scorer 1 is still running!
 				expect(status1).toBe(500);
 				expect(deliveryCalls).toBe(1);
 
 				// Sender immediately retries with the same delivery ID while scorer 1 is still in flight
-				let status2 = 0;
-				const retryPromise = handleCueWebhookRequest(makeReq(), {
-					writeHead: (c: number) => {
-						status2 = c;
-					},
-					end: () => {},
-				} as unknown as http.ServerResponse);
+				const retryPromise = sendSlowHook();
 
 				// Give retry a tick: it MUST wait on the held in-flight gate instead of starting a 2nd scorer
 				await new Promise((r) => setTimeout(r, 30));
@@ -931,7 +1016,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 				// Now scorer 1 finishes and records the delivery claim; retry wakes up, sees duplicate, and never spawns a 2nd scorer!
 				finishFirstScorer();
-				await retryPromise;
+				const status2 = await retryPromise;
 				expect(deliveryCalls).toBe(1);
 				expect(status2).toBe(200);
 			} finally {
@@ -952,16 +1037,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				fetchImpl: fetchSpy,
 			});
 
-			webhook.send({
-				type: 'cue.notify',
-				agent: { id: 's1', name: 'A', toolType: 'claude-code' },
-				subscription: 'sub',
-				pipeline: null,
-				runId: 'r1',
-				title: 'T',
-				message: 'M',
-				sticky: false,
-			});
+			webhook.send(makeNotifyPayload());
 			await webhook.flush(500);
 			expect(fetchSpy).not.toHaveBeenCalled();
 			expect(logs.some((m) => m.includes('timed out after 50ms'))).toBe(true);
@@ -988,16 +1064,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					timeoutMs: 80,
 					onLog: (_lvl, msg) => logs.push(msg),
 				});
-				webhook.send({
-					type: 'cue.notify',
-					agent: { id: 's1', name: 'A', toolType: 'claude-code' },
-					subscription: 'sub',
-					pipeline: null,
-					runId: 'r1',
-					title: 'T',
-					message: 'M',
-					sticky: false,
-				});
+				webhook.send(makeNotifyPayload());
 				await webhook.flush(500);
 				expect(logs.some((m) => m.includes('timed out after 80ms'))).toBe(true);
 			} finally {
@@ -1218,12 +1285,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 	describe('Fix 4: CueEngine wires setCueSusFactorDispatchHandler on start and clears on stop', () => {
 		it('dispatches an approved quarantined SusFactor block through the live engine and clears handler on stop', async () => {
 			const projectDir = path.join(tmpDir, 'eng-proj');
-			const dataDir = path.join(tmpDir, 'eng-data');
 			fs.mkdirSync(path.join(projectDir, '.maestro'), { recursive: true });
-			fs.mkdirSync(dataDir, { recursive: true });
-			process.env.MAESTRO_USER_DATA = dataDir;
-			const dbPath = path.join(dataDir, 'cue.db');
-			initCueDb(undefined, dbPath);
+			const { dbPath, runtime } = await createTempPolicyRuntime(tmpDir, 'eng-data');
 
 			fs.writeFileSync(
 				path.join(projectDir, '.maestro', 'cue.yaml'),
@@ -1251,48 +1314,32 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				],
 				onCueRun: async (req) => {
 					ran.push(req.subscriptionName);
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
+					return completedRunResult(req, {
 						sessionName: 'Live Agent',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed',
 						stdout: 'done',
-						stderr: '',
-						exitCode: 0,
 						durationMs: 5,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					});
 				},
 				onLog: vi.fn(),
-			});
-
-			const runtime = await createCuePolicyServiceForDataDir({
-				dataDir,
-				policyKeyFilePath: path.join(dataDir, 'policy.key'),
-				useWorker: false,
 			});
 
 			try {
 				await engine.start('user-toggle');
 				const blockHash = 'b'.repeat(64);
-				recordSusFactorBlock({
-					contentHash: blockHash,
-					subscriptionId: 'sess-live:pr-watch',
-					sessionId: 'sess-live',
-					subscriptionName: 'pr-watch',
-					eventType: 'github.pull_request',
-					itemRef: 'owner/repo#7',
-					url: 'https://github.com/owner/repo/pull/7',
-					score: 0.99,
-					threshold: 0.95,
-					eventJson: JSON.stringify(
-						createCueEvent('github.pull_request', 'pr-watch', { number: 7, title: 'Benign PR' })
-					),
-					blockedAt: Date.now(),
-				});
+				recordSusFactorBlock(
+					makeSusFactorBlock({
+						contentHash: blockHash,
+						subscriptionId: 'sess-live:pr-watch',
+						sessionId: 'sess-live',
+						subscriptionName: 'pr-watch',
+						eventType: 'github.pull_request',
+						itemRef: 'owner/repo#7',
+						url: 'https://github.com/owner/repo/pull/7',
+						eventJson: JSON.stringify(
+							createCueEvent('github.pull_request', 'pr-watch', { number: 7, title: 'Benign PR' })
+						),
+					})
+				);
 
 				const adapter = createDefaultSusFactorAdapter(async () => runtime.service);
 				const res = await adapter.allowBlock({
@@ -1310,21 +1357,19 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				engine.stop();
 				const blockHash2 = 'c'.repeat(64);
 				initCueDb(undefined, dbPath);
-				recordSusFactorBlock({
-					contentHash: blockHash2,
-					subscriptionId: 'sess-live:pr-watch',
-					sessionId: 'sess-live',
-					subscriptionName: 'pr-watch',
-					eventType: 'github.pull_request',
-					itemRef: 'owner/repo#8',
-					url: null,
-					score: 0.99,
-					threshold: 0.95,
-					eventJson: JSON.stringify(
-						createCueEvent('github.pull_request', 'pr-watch', { number: 8 })
-					),
-					blockedAt: Date.now(),
-				});
+				recordSusFactorBlock(
+					makeSusFactorBlock({
+						contentHash: blockHash2,
+						subscriptionId: 'sess-live:pr-watch',
+						sessionId: 'sess-live',
+						subscriptionName: 'pr-watch',
+						eventType: 'github.pull_request',
+						itemRef: 'owner/repo#8',
+						eventJson: JSON.stringify(
+							createCueEvent('github.pull_request', 'pr-watch', { number: 8 })
+						),
+					})
+				);
 				const resAfterStop = await adapter.allowBlock({
 					subscriptionId: 'sess-live:pr-watch',
 					contentHash: blockHash2,
@@ -1392,7 +1437,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				);
 				let finishFirstRun!: () => void;
 				const startedPrompts: string[] = [];
-				const rm = createCueRunManager({
+				const rm = makeTestRunManager({
 					getSessions: () => [{ id: 's-budget', name: 'Budget Agent', projectRoot: '/tmp/b' }],
 					getSessionSettings: () => ({
 						max_concurrent: 1,
@@ -1406,25 +1451,12 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 								finishFirstRun = resolve;
 							});
 						}
-						return {
-							runId: req.runId,
-							sessionId: req.sessionId,
+						return completedRunResult(req, {
 							sessionName: 'Budget Agent',
-							subscriptionName: req.subscriptionName,
-							event: req.event,
-							status: 'completed' as const,
 							stdout: 'ok',
-							stderr: '',
-							exitCode: 0,
-							durationMs: 1,
-							startedAt: new Date().toISOString(),
-							endedAt: new Date().toISOString(),
 							usage: req.prompt === 'first' ? { totalCostUsd: 5 } : undefined,
-						};
+						});
 					}),
-					onLog: vi.fn(),
-					onRunCompleted: vi.fn(),
-					onRunStopped: vi.fn(),
 					runtimeGuards: rmGuards,
 				});
 
@@ -1453,21 +1485,15 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			const guards = new CueRuntimeGuards();
 
 			const makeManager = (withParkCallback: boolean) =>
-				createCueRunManager({
+				makeTestRunManager({
 					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
 					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_cost_usd_per_day: 1 }),
 					runtimeGuards: guards,
-					queuePersistence: {
-						persist: () => true,
+					queuePersistence: makeStubQueuePersistence({
 						remove: (id) => {
 							removedPersistIds.push(id);
 						},
-						clearSession: () => {},
-						clearAll: () => {},
-						beginRestoreEpoch: () => {},
-						persistedIds: () => new Set(),
-						restoreAll: () => new Map(),
-					},
+					}),
 					...(withParkCallback
 						? {
 								parkQueuedGuardHit: (hit) => {
@@ -1484,24 +1510,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 								resolveFirst = resolve;
 							});
 						}
-						return {
-							runId: req.runId,
-							sessionId: req.sessionId,
-							sessionName: 'Agent 1',
-							subscriptionName: req.subscriptionName,
-							event: req.event,
-							status: 'completed',
-							stdout: '',
-							stderr: '',
-							exitCode: 0,
-							durationMs: 1,
-							startedAt: new Date().toISOString(),
-							endedAt: new Date().toISOString(),
-						};
+						return completedRunResult(req, { sessionName: 'Agent 1' });
 					},
-					onLog: vi.fn(),
-					onRunCompleted: vi.fn(),
-					onRunStopped: vi.fn(),
 				});
 
 			// Case 1: With parkQueuedGuardHit installed, untimed guard splices out & parks
@@ -1517,20 +1527,17 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				reason: 'Zero budget with no expiring samples',
 			});
 
-			resolveFirst({
-				runId: 'r1',
-				sessionId: 's1',
-				sessionName: 'Agent 1',
-				subscriptionName: 'sub-1',
-				event: createCueEvent('time.heartbeat', 'sub-1'),
-				status: 'completed',
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-				durationMs: 1,
-				startedAt: new Date().toISOString(),
-				endedAt: new Date().toISOString(),
-			});
+			resolveFirst(
+				completedRunResult(
+					{
+						runId: 'r1',
+						sessionId: 's1',
+						subscriptionName: 'sub-1',
+						event: createCueEvent('time.heartbeat', 'sub-1'),
+					},
+					{ sessionName: 'Agent 1' }
+				)
+			);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 
 			expect(rmWithGate.getQueueStatus().size).toBe(0);
@@ -1551,20 +1558,17 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				reason: 'Zero budget with no expiring samples',
 			});
 
-			resolveFirst({
-				runId: 'r2',
-				sessionId: 's1',
-				sessionName: 'Agent 1',
-				subscriptionName: 'sub-1',
-				event: createCueEvent('time.heartbeat', 'sub-1'),
-				status: 'completed',
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-				durationMs: 1,
-				startedAt: new Date().toISOString(),
-				endedAt: new Date().toISOString(),
-			});
+			resolveFirst(
+				completedRunResult(
+					{
+						runId: 'r2',
+						sessionId: 's1',
+						subscriptionName: 'sub-1',
+						event: createCueEvent('time.heartbeat', 'sub-1'),
+					},
+					{ sessionName: 'Agent 1' }
+				)
+			);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 
 			expect(rmNoGate.getQueueStatus().size).toBe(0);
@@ -1634,7 +1638,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				knownSessionIds: () => new Set(['agent-a', 'agent-b']),
 			});
 
-			const runManager = createCueRunManager({
+			const runManager = makeTestRunManager({
 				getSessions: () => sessions,
 				getSessionSettings: (id) => settingsBySession[id],
 				getSubscription: (id, name) => subsBySession[id]?.[name],
@@ -1649,67 +1653,14 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 						susfactorEnabled: req.susfactorEnabled,
 						susfactorMaxChars: req.susfactorMaxChars,
 					});
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
-						sessionName: 'Agent B',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed',
-						stdout: 'ok',
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					return completedRunResult(req, { sessionName: 'Agent B', stdout: 'ok' });
 				},
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 			});
 
 			const dispatch = createCueDispatchService({
 				getSessions: () => sessions,
 				getSessionSettings: (id) => settingsBySession[id],
-				executeRun: (
-					sessionId,
-					prompt,
-					event,
-					subscriptionName,
-					pipelineName,
-					outputPrompt,
-					chainDepth,
-					cliOutput,
-					action,
-					command,
-					chainRootId,
-					parentEventId,
-					notify,
-					autoRun,
-					turnSettings,
-					dispatchPolicy
-				) =>
-					runManager.execute(
-						sessionId,
-						prompt,
-						event,
-						subscriptionName,
-						outputPrompt,
-						chainDepth,
-						cliOutput,
-						action,
-						command,
-						undefined,
-						pipelineName,
-						chainRootId,
-						parentEventId,
-						notify,
-						autoRun,
-						turnSettings,
-						undefined,
-						dispatchPolicy
-					),
+				executeRun: wireExecuteRun(runManager),
 				onLog: vi.fn(),
 			});
 
@@ -1764,25 +1715,27 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 			// Re-executing the restored entry preserves A's policy even if A's config is now gone!
 			delete subsBySession['agent-a'];
-			runManager.execute(
+			executeWithOpts(
+				runManager,
 				'agent-b',
 				bEntries[0].prompt,
 				bEntries[0].event,
 				bEntries[0].subscriptionName,
-				bEntries[0].outputPrompt,
-				bEntries[0].chainDepth,
-				bEntries[0].cliOutput,
-				bEntries[0].action,
-				bEntries[0].command,
-				bEntries[0].queuedAt,
-				undefined,
-				bEntries[0].chainRootId,
-				bEntries[0].parentEventId,
-				bEntries[0].notify,
-				bEntries[0].autoRun,
-				bEntries[0].turnSettings,
-				true,
-				bEntries[0].dispatchPolicy
+				{
+					outputPrompt: bEntries[0].outputPrompt,
+					chainDepth: bEntries[0].chainDepth,
+					cliOutput: bEntries[0].cliOutput,
+					action: bEntries[0].action,
+					command: bEntries[0].command,
+					queuedAt: bEntries[0].queuedAt,
+					chainRootId: bEntries[0].chainRootId,
+					parentEventId: bEntries[0].parentEventId,
+					notify: bEntries[0].notify,
+					autoRun: bEntries[0].autoRun,
+					turnSettings: bEntries[0].turnSettings,
+					exemptFromQueueCap: true,
+					dispatchPolicy: bEntries[0].dispatchPolicy,
+				}
 			);
 			await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -1850,20 +1803,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 						projectRoot: projectDir,
 					},
 				],
-				onCueRun: vi.fn(async (req) => ({
-					runId: req.runId,
-					sessionId: req.sessionId,
-					sessionName: 'Race Agent',
-					subscriptionName: req.subscriptionName,
-					event: req.event,
-					status: 'completed' as const,
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-					durationMs: 1,
-					startedAt: new Date().toISOString(),
-					endedAt: new Date().toISOString(),
-				})),
+				onCueRun: vi.fn(async (req) => completedRunResult(req, { sessionName: 'Race Agent' })),
 				onLog: (_lvl, msg) => logs.push(msg),
 				escalationGate: fakeGate as unknown as ConstructorParameters<
 					typeof CueEngine
@@ -1953,20 +1893,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				getSessions: () => liveSessions,
 				onCueRun: async (req) => {
 					ranDeliveries.push(String(req.event.payload?.delivery_id ?? 'unknown'));
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
-						sessionName: 'Late Agent',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed',
-						stdout: 'done',
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					return completedRunResult(req, { sessionName: 'Late Agent', stdout: 'done' });
 				},
 				onLog: vi.fn(),
 			});
@@ -2105,7 +2032,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			let livePermissionMode: 'full' | 'readonly' = 'full';
 			const observedModes: Array<string | undefined> = [];
 
-			const rm = createCueRunManager({
+			const rm = makeTestRunManager({
 				getSessions: () => [{ id: 'sess-a', name: 'Agent A', projectRoot: '/tmp/proj-a' }],
 				getSessionSettings: () => ({ max_concurrent: 1, queue_size: 10 }),
 				getSubscription: (_sid, name) =>
@@ -2125,66 +2052,22 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 							finishBlocker = resolve;
 						});
 					}
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
-						sessionName: 'Agent A',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed' as const,
-						stdout: 'ok',
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					return completedRunResult(req, { sessionName: 'Agent A', stdout: 'ok' });
 				}),
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 			});
 
-			rm.execute(
-				'sess-a',
-				'blocker',
-				createCueEvent('file.changed', 'watch-pr', {}),
-				'watch-pr',
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				{ sourceSessionId: 'sess-a', permissionMode: 'full' }
-			);
-			rm.execute(
-				'sess-a',
-				'queued-work',
-				createCueEvent('file.changed', 'watch-pr', {}),
-				'watch-pr',
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				{ sourceSessionId: 'sess-a', permissionMode: 'full' }
-			);
+			for (const prompt of ['blocker', 'queued-work']) {
+				executeWithOpts(
+					rm,
+					'sess-a',
+					prompt,
+					createCueEvent('file.changed', 'watch-pr', {}),
+					'watch-pr',
+					{
+						dispatchPolicy: { sourceSessionId: 'sess-a', permissionMode: 'full' },
+					}
+				);
+			}
 
 			// Tighten subscription to readonly BEFORE the queued run starts
 			livePermissionMode = 'readonly';
@@ -2248,7 +2131,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			let liveCapA = 10;
 			const started: string[] = [];
 			let finishRun1!: () => void;
-			const rm = createCueRunManager({
+			const rm = makeTestRunManager({
 				getSessions: () => [
 					{ id: 'sess-a', name: 'Agent A', projectRoot: '/tmp/a' },
 					{ id: 'sess-b', name: 'Agent B', projectRoot: '/tmp/b' },
@@ -2284,68 +2167,24 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 							finishRun1 = resolve;
 						});
 					}
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
-						sessionName: 'Agent C',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed' as const,
-						stdout: 'ok',
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					return completedRunResult(req, { sessionName: 'Agent C', stdout: 'ok' });
 				}),
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 				runtimeGuards: guards,
 			});
 
 			// A starts #1 targeting C (cap 10), queues #2 targeting C with snapshot cap 10
-			rm.execute(
-				'sess-c',
-				'A-1',
-				createCueEvent('file.changed', 'review', {}),
-				'review',
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				{ sourceSessionId: 'sess-a', maxRunsPerHour: 10 }
-			);
-			rm.execute(
-				'sess-c',
-				'A-2',
-				createCueEvent('file.changed', 'review', {}),
-				'review',
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				{ sourceSessionId: 'sess-a', maxRunsPerHour: 10 }
-			);
+			for (const prompt of ['A-1', 'A-2']) {
+				executeWithOpts(
+					rm,
+					'sess-c',
+					prompt,
+					createCueEvent('file.changed', 'review', {}),
+					'review',
+					{
+						dispatchPolicy: { sourceSessionId: 'sess-a', maxRunsPerHour: 10 },
+					}
+				);
+			}
 			// Lower A's live cap to 1 before A-1 completes -> A-2 must wait instead of running!
 			liveCapA = 1;
 			finishRun1();
@@ -2353,26 +2192,9 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			expect(started).toEqual(['A-1']);
 
 			// B also owns 'review' with cap 1 targeting C -> A-1 must NOT have exhausted B's allowance!
-			rm.execute(
-				'sess-c',
-				'B-1',
-				createCueEvent('file.changed', 'review', {}),
-				'review',
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				{ sourceSessionId: 'sess-b', maxRunsPerHour: 1 }
-			);
+			executeWithOpts(rm, 'sess-c', 'B-1', createCueEvent('file.changed', 'review', {}), 'review', {
+				dispatchPolicy: { sourceSessionId: 'sess-b', maxRunsPerHour: 1 },
+			});
 			await new Promise<void>((resolve) => setTimeout(resolve, 20));
 			expect(started).toEqual(['A-1', 'B-1']);
 		});
@@ -2380,12 +2202,9 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		it('evaluates unattended full-access waiver against the dispatching agent identity during cross-project fan-out', async () => {
 			const dirA = path.join(tmpDir, 'fanout-waiver-a');
 			const dirB = path.join(tmpDir, 'fanout-waiver-b');
-			const dataDir = path.join(tmpDir, 'fanout-waiver-data');
 			fs.mkdirSync(path.join(dirA, '.maestro'), { recursive: true });
 			fs.mkdirSync(path.join(dirB, '.maestro'), { recursive: true });
-			fs.mkdirSync(dataDir, { recursive: true });
-			process.env.MAESTRO_USER_DATA = dataDir;
-			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+			const { runtime } = await createTempPolicyRuntime(tmpDir, 'fanout-waiver-data');
 
 			const subDef: CueSubscription = {
 				name: 'gh-fanout',
@@ -2407,11 +2226,6 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				'utf-8'
 			);
 
-			const runtime = await createCuePolicyServiceForDataDir({
-				dataDir,
-				policyKeyFilePath: path.join(dataDir, 'policy.key'),
-				useWorker: false,
-			});
 			try {
 				const subHash = runtime.service.computeSubscriptionHash(subDef, { projectRoot: dirA });
 				await runtime.service.grantWaiver({
@@ -2437,20 +2251,15 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 								policyService: runtime.service,
 							});
 							expect(perm).toMatchObject({ ok: true, mode: 'full' });
-							return {
-								runId: cfg.runId,
-								sessionId: cfg.session.id,
-								sessionName: cfg.session.name,
-								subscriptionName: cfg.subscription.name,
-								event: cfg.event,
-								status: 'completed' as const,
-								stdout: 'ok',
-								stderr: '',
-								exitCode: 0,
-								durationMs: 1,
-								startedAt: new Date().toISOString(),
-								endedAt: new Date().toISOString(),
-							};
+							return completedRunResult(
+								{
+									runId: cfg.runId,
+									sessionId: cfg.session.id,
+									subscriptionName: cfg.subscription.name,
+									event: cfg.event,
+								},
+								{ sessionName: cfg.session.name, stdout: 'ok' }
+							);
 						}),
 						executeCueShell: vi.fn(),
 						executeCueCli: vi.fn(),
@@ -2502,7 +2311,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 		it('applies captured sourceOutputMaxChars before falling back to liveSub when liveSub loses its cap', async () => {
 			const promptsSeen: string[] = [];
-			const rm = createCueRunManager({
+			const rm = makeTestRunManager({
 				getSessions: () => [{ id: 'sess-o', name: 'Output Agent', projectRoot: '/tmp/o' }],
 				getSessionSettings: () => ({ max_concurrent: 2 }),
 				getSubscription: () => ({
@@ -2514,45 +2323,23 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				}),
 				onCueRun: vi.fn(async (req) => {
 					promptsSeen.push(req.prompt);
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
+					return completedRunResult(req, {
 						sessionName: 'Output Agent',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed' as const,
 						stdout: 'X'.repeat(500),
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					});
 				}),
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 			});
 
-			rm.execute(
+			executeWithOpts(
+				rm,
 				'sess-o',
 				'main',
 				createCueEvent('file.changed', 'out-sub', {}),
 				'out-sub',
-				'summarize output',
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				undefined,
-				{ sourceSessionId: 'sess-o', sourceOutputMaxChars: 40 }
+				{
+					outputPrompt: 'summarize output',
+					dispatchPolicy: { sourceSessionId: 'sess-o', sourceOutputMaxChars: 40 },
+				}
 			);
 
 			await new Promise<void>((resolve) => setTimeout(resolve, 30));
@@ -2562,15 +2349,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		});
 
 		it('carries hit.dispatchPolicy through escalation park, approval, and queue restore', async () => {
-			const dataDir = path.join(tmpDir, 'esc-policy-data');
-			fs.mkdirSync(dataDir, { recursive: true });
-			process.env.MAESTRO_USER_DATA = dataDir;
-			initCueDb(undefined, path.join(dataDir, 'cue.db'));
-			const runtime = await createCuePolicyServiceForDataDir({
-				dataDir,
-				policyKeyFilePath: path.join(dataDir, 'policy.key'),
-				useWorker: false,
-			});
+			const { runtime } = await createTempPolicyRuntime(tmpDir, 'esc-policy-data');
 			try {
 				const gate = new CueEscalationGate({ policyService: runtime.service });
 				const parked = await gate.parkEscalation({
@@ -2648,73 +2427,20 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				{ id: 'sess-b', name: 'Agent B', projectRoot: '/tmp/b' },
 			];
 			const seenFromAgents: string[] = [];
-			const rm = createCueRunManager({
+			const rm = makeTestRunManager({
 				getSessions: () => sessions,
 				getSessionSettings: () => ({ max_concurrent: 2 }),
 				getSubscription: (sid, name) => (sid === 'sess-b' && name === 'review' ? subB : undefined),
 				onCueRun: vi.fn(async (req) => {
 					const ctx = buildCueTemplateContext(req.event, subB, req.runId);
 					seenFromAgents.push(ctx.fromAgent);
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
-						sessionName: 'Agent B',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed' as const,
-						stdout: 'done',
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					return completedRunResult(req, { sessionName: 'Agent B', stdout: 'done' });
 				}),
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 			});
 			const dispatch = createCueDispatchService({
 				getSessions: () => sessions,
 				getSessionSettings: () => ({ max_concurrent: 2 }),
-				executeRun: (
-					sessionId,
-					prompt,
-					event,
-					subscriptionName,
-					pipelineName,
-					outputPrompt,
-					chainDepth,
-					cliOutput,
-					action,
-					command,
-					chainRootId,
-					parentEventId,
-					notify,
-					autoRun,
-					turnSettings,
-					dispatchPolicy
-				) =>
-					rm.execute(
-						sessionId,
-						prompt,
-						event,
-						subscriptionName,
-						outputPrompt,
-						chainDepth,
-						cliOutput,
-						action,
-						command,
-						undefined,
-						pipelineName,
-						chainRootId,
-						parentEventId,
-						notify,
-						autoRun,
-						turnSettings,
-						undefined,
-						dispatchPolicy
-					),
+				executeRun: wireExecuteRun(rm),
 				onLog: vi.fn(),
 			});
 
@@ -2739,17 +2465,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				subscriptionName: 'review',
 			});
 
-			const freshGuards = new CueRuntimeGuards();
-			freshGuards.hydrateFromHistory(
-				{
-					usageSamples: [],
-					firingTimestamps: history.firingEvents.map((row) => ({
-						subKey: `${row.sourceSessionId ?? row.sessionId}\u0000${row.subscriptionName}`,
-						timestamp: row.timestamp,
-					})),
-				},
-				now
-			);
+			const freshGuards = hydrateGuardsFromHistory(history, now);
 			expect(freshGuards.checkRateLimit('sess-b\u0000review', 1, now).allowed).toBe(false);
 			expect(freshGuards.checkRateLimit('sess-a\u0000review', 1, now).allowed).toBe(true);
 		});
@@ -2774,73 +2490,20 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				{ id: 'sess-b', name: 'Agent B', projectRoot: '/tmp/b' },
 			];
 			const seenFromAgents: string[] = [];
-			const rm = createCueRunManager({
+			const rm = makeTestRunManager({
 				getSessions: () => sessions,
 				getSessionSettings: () => ({ max_concurrent: 2 }),
 				getSubscription: (sid, name) => (sid === 'sess-a' && name === 'review' ? subA : undefined),
 				onCueRun: vi.fn(async (req) => {
 					const ctx = buildCueTemplateContext(req.event, subA, req.runId);
 					seenFromAgents.push(ctx.fromAgent);
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
-						sessionName: 'Agent B',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed' as const,
-						stdout: 'done',
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					return completedRunResult(req, { sessionName: 'Agent B', stdout: 'done' });
 				}),
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 			});
 			const dispatch = createCueDispatchService({
 				getSessions: () => sessions,
 				getSessionSettings: () => ({ max_concurrent: 2 }),
-				executeRun: (
-					sessionId,
-					prompt,
-					event,
-					subscriptionName,
-					pipelineName,
-					outputPrompt,
-					chainDepth,
-					cliOutput,
-					action,
-					command,
-					chainRootId,
-					parentEventId,
-					notify,
-					autoRun,
-					turnSettings,
-					dispatchPolicy
-				) =>
-					rm.execute(
-						sessionId,
-						prompt,
-						event,
-						subscriptionName,
-						outputPrompt,
-						chainDepth,
-						cliOutput,
-						action,
-						command,
-						undefined,
-						pipelineName,
-						chainRootId,
-						parentEventId,
-						notify,
-						autoRun,
-						turnSettings,
-						undefined,
-						dispatchPolicy
-					),
+				executeRun: wireExecuteRun(rm),
 				onLog: vi.fn(),
 			});
 
@@ -2865,17 +2528,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				subscriptionName: 'review',
 			});
 
-			const freshGuards = new CueRuntimeGuards();
-			freshGuards.hydrateFromHistory(
-				{
-					usageSamples: [],
-					firingTimestamps: history.firingEvents.map((row) => ({
-						subKey: `${row.sourceSessionId ?? row.sessionId}\u0000${row.subscriptionName}`,
-						timestamp: row.timestamp,
-					})),
-				},
-				now
-			);
+			const freshGuards = hydrateGuardsFromHistory(history, now);
 			expect(freshGuards.checkRateLimit('sess-a\u0000review', 1, now).allowed).toBe(false);
 			expect(freshGuards.checkRateLimit('sess-b\u0000review', 1, now).allowed).toBe(true);
 			expect(freshGuards.checkRateLimit('sess-x\u0000review', 1, now).allowed).toBe(true);
@@ -2917,72 +2570,22 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			};
 			const sessions = [{ id: 'sess-o', name: 'Output Agent', projectRoot: '/tmp/o' }];
 			const promptsSeen: string[] = [];
-			const rm = createCueRunManager({
+			const rm = makeTestRunManager({
 				getSessions: () => sessions,
 				getSessionSettings: () => ({ max_concurrent: 2 }),
 				getSubscription: () => sub,
 				onCueRun: vi.fn(async (req) => {
 					promptsSeen.push(req.prompt);
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
+					return completedRunResult(req, {
 						sessionName: 'Output Agent',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed' as const,
 						stdout: 'X'.repeat(500),
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					});
 				}),
-				onLog: vi.fn(),
-				onRunCompleted: vi.fn(),
-				onRunStopped: vi.fn(),
 			});
 			const dispatch = createCueDispatchService({
 				getSessions: () => sessions,
 				getSessionSettings: () => ({ max_concurrent: 2 }),
-				executeRun: (
-					sessionId,
-					prompt,
-					event,
-					subscriptionName,
-					pipelineName,
-					outputPrompt,
-					chainDepth,
-					cliOutput,
-					action,
-					command,
-					chainRootId,
-					parentEventId,
-					notify,
-					autoRun,
-					turnSettings,
-					dispatchPolicy
-				) =>
-					rm.execute(
-						sessionId,
-						prompt,
-						event,
-						subscriptionName,
-						outputPrompt,
-						chainDepth,
-						cliOutput,
-						action,
-						command,
-						undefined,
-						pipelineName,
-						chainRootId,
-						parentEventId,
-						notify,
-						autoRun,
-						turnSettings,
-						undefined,
-						dispatchPolicy
-					),
+				executeRun: wireExecuteRun(rm),
 				onLog: vi.fn(),
 			});
 
@@ -3024,17 +2627,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			const beforeRunHistory = getCueRuntimeGuardHistory(now + 1000);
 			expect(beforeRunHistory.firingEvents).toHaveLength(0);
 
-			const guardsBeforeRun = new CueRuntimeGuards();
-			guardsBeforeRun.hydrateFromHistory(
-				{
-					usageSamples: [],
-					firingTimestamps: beforeRunHistory.firingEvents.map((e) => ({
-						subKey: `${e.sourceSessionId ?? e.sessionId}\u0000${e.subscriptionName}`,
-						timestamp: e.timestamp,
-					})),
-				},
-				now + 1000
-			);
+			const guardsBeforeRun = hydrateGuardsFromHistory(beforeRunHistory, now + 1000);
 			expect(guardsBeforeRun.checkRateLimit('sess-1\u0000sub-policy', 1, now + 1000).allowed).toBe(
 				true
 			);
@@ -3064,17 +2657,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			const afterRunHistory = getCueRuntimeGuardHistory(now + 2000);
 			expect(afterRunHistory.firingEvents).toHaveLength(5);
 
-			const guardsAfterRun = new CueRuntimeGuards();
-			guardsAfterRun.hydrateFromHistory(
-				{
-					usageSamples: [],
-					firingTimestamps: afterRunHistory.firingEvents.map((e) => ({
-						subKey: `${e.sourceSessionId ?? e.sessionId}\u0000${e.subscriptionName}`,
-						timestamp: e.timestamp,
-					})),
-				},
-				now + 2000
-			);
+			const guardsAfterRun = hydrateGuardsFromHistory(afterRunHistory, now + 2000);
 			expect(guardsAfterRun.checkRateLimit('sess-1\u0000sub-policy', 5, now + 2000).allowed).toBe(
 				false
 			);
@@ -3098,7 +2681,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				// Exhaust chain-root-1 (1/1)
 				expect(guards.tryConsumeChainRun('chain-root-1', 1, baseTime).allowed).toBe(true);
 
-				const rm = createCueRunManager({
+				const rm = makeTestRunManager({
 					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
 					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_chain_runs: 1 }),
 					runtimeGuards: guards,
@@ -3110,17 +2693,11 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 							chainRootId: hit.chainRootId,
 						});
 					},
-					queuePersistence: {
-						persist: () => true,
+					queuePersistence: makeStubQueuePersistence({
 						remove: (id) => {
 							removedPersistIds.push(id);
 						},
-						clearSession: () => {},
-						clearAll: () => {},
-						beginRestoreEpoch: () => {},
-						persistedIds: () => new Set(),
-						restoreAll: () => new Map(),
-					},
+					}),
 					onCueRun: async (req) => {
 						startedPrompts.push(req.prompt);
 						if (req.prompt === 'blocking-root') {
@@ -3128,24 +2705,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 								resolveBlocking = resolve;
 							});
 						}
-						return {
-							runId: req.runId,
-							sessionId: req.sessionId,
-							sessionName: 'Agent 1',
-							subscriptionName: req.subscriptionName,
-							event: req.event,
-							status: 'completed',
-							stdout: '',
-							stderr: '',
-							exitCode: 0,
-							durationMs: 1,
-							startedAt: new Date().toISOString(),
-							endedAt: new Date().toISOString(),
-						};
+						return completedRunResult(req, { sessionName: 'Agent 1' });
 					},
-					onLog: vi.fn(),
-					onRunCompleted: vi.fn(),
-					onRunStopped: vi.fn(),
 				});
 
 				// Occupy the single concurrency slot
@@ -3160,20 +2721,10 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					approvedWaiverExpiresAt: baseTime + 60_000,
 				});
 				expect(
-					rm.execute(
-						's1',
-						'descendant-revoked',
-						revokedEvent,
-						'sub-chain',
-						undefined,
-						1,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						'chain-root-1'
-					)
+					executeWithOpts(rm, 's1', 'descendant-revoked', revokedEvent, 'sub-chain', {
+						chainDepth: 1,
+						chainRootId: 'chain-root-1',
+					})
 				).toBe(true);
 
 				// Queue descendant #2 with a short-lived max_chain_runs waiver (unreserved)
@@ -3184,20 +2735,10 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					approvedWaiverExpiresAt: baseTime + 5_000,
 				});
 				expect(
-					rm.execute(
-						's1',
-						'descendant-expired',
-						expiringEvent,
-						'sub-chain',
-						undefined,
-						1,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						'chain-root-1'
-					)
+					executeWithOpts(rm, 's1', 'descendant-expired', expiringEvent, 'sub-chain', {
+						chainDepth: 1,
+						chainRootId: 'chain-root-1',
+					})
 				).toBe(true);
 
 				expect(rm.getQueueStatus().get('s1')).toBe(2);
@@ -3206,20 +2747,17 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				revokedWaivers.add('waiver-revoked');
 				vi.advanceTimersByTime(6_000);
 
-				resolveBlocking({
-					runId: 'blocking-1',
-					sessionId: 's1',
-					sessionName: 'Agent 1',
-					subscriptionName: 'sub-root',
-					event: createCueEvent('time.heartbeat', 'sub-root'),
-					status: 'completed',
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-					durationMs: 1,
-					startedAt: new Date().toISOString(),
-					endedAt: new Date().toISOString(),
-				});
+				resolveBlocking(
+					completedRunResult(
+						{
+							runId: 'blocking-1',
+							sessionId: 's1',
+							subscriptionName: 'sub-root',
+							event: createCueEvent('time.heartbeat', 'sub-root'),
+						},
+						{ sessionName: 'Agent 1' }
+					)
+				);
 				await vi.advanceTimersByTimeAsync(0);
 
 				// Neither unreserved descendant may start; both must be removed & handed off
@@ -3258,7 +2796,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				expect(guards.tryConsumeChainRun('chain-a', 2, baseTime).allowed).toBe(true);
 				expect(guards.tryConsumeChainRun('chain-b', 2, baseTime).allowed).toBe(true);
 
-				const rm = createCueRunManager({
+				const rm = makeTestRunManager({
 					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
 					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_chain_runs: 2 }),
 					runtimeGuards: guards,
@@ -3271,24 +2809,8 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 								resolveBlocking = resolve;
 							});
 						}
-						return {
-							runId: req.runId,
-							sessionId: req.sessionId,
-							sessionName: 'Agent 1',
-							subscriptionName: req.subscriptionName,
-							event: req.event,
-							status: 'completed',
-							stdout: '',
-							stderr: '',
-							exitCode: 0,
-							durationMs: 1,
-							startedAt: new Date().toISOString(),
-							endedAt: new Date().toISOString(),
-						};
+						return completedRunResult(req, { sessionName: 'Agent 1' });
 					},
-					onLog: vi.fn(),
-					onRunCompleted: vi.fn(),
-					onRunStopped: vi.fn(),
 				});
 
 				rm.execute('s1', 'blocking-root', createCueEvent('time.heartbeat', 'sub-root'), 'sub-root');
@@ -3301,55 +2823,36 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					approvedWaiverExpiresAt: baseTime + 60_000,
 				});
 				expect(
-					rm.execute(
-						's1',
-						'waived-descendant',
-						validWaiverEvent,
-						'sub-chain-a',
-						undefined,
-						1,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						'chain-a'
-					)
+					executeWithOpts(rm, 's1', 'waived-descendant', validWaiverEvent, 'sub-chain-a', {
+						chainDepth: 1,
+						chainRootId: 'chain-a',
+					})
 				).toBe(true);
 
 				// 2) Already-reserved descendant on chain-b (consumes slot 2/2 at enqueue)
 				expect(
-					rm.execute(
+					executeWithOpts(
+						rm,
 						's1',
 						'reserved-descendant',
 						createCueEvent('agent.completed', 'sub-chain-b'),
 						'sub-chain-b',
-						undefined,
-						1,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						undefined,
-						'chain-b'
+						{ chainDepth: 1, chainRootId: 'chain-b' }
 					)
 				).toBe(true);
 				expect(guards.getChainRunCount('chain-b')).toBe(2);
 
-				resolveBlocking({
-					runId: 'blocking-1',
-					sessionId: 's1',
-					sessionName: 'Agent 1',
-					subscriptionName: 'sub-root',
-					event: createCueEvent('time.heartbeat', 'sub-root'),
-					status: 'completed',
-					stdout: '',
-					stderr: '',
-					exitCode: 0,
-					durationMs: 1,
-					startedAt: new Date().toISOString(),
-					endedAt: new Date().toISOString(),
-				});
+				resolveBlocking(
+					completedRunResult(
+						{
+							runId: 'blocking-1',
+							sessionId: 's1',
+							subscriptionName: 'sub-root',
+							event: createCueEvent('time.heartbeat', 'sub-root'),
+						},
+						{ sessionName: 'Agent 1' }
+					)
+				);
 				await vi.advanceTimersByTimeAsync(10);
 
 				expect(startedPrompts).toEqual([
@@ -3389,7 +2892,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 				const persistedRows = new Map<string, unknown>();
 				const startedPrompts: string[] = [];
-				const rm = createCueRunManager({
+				const rm = makeTestRunManager({
 					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
 					// Free concurrency slot (max_concurrent: 2), zero queue cap (queue_size: 0)
 					getSessionSettings: () => ({
@@ -3398,7 +2901,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 						max_runs_per_hour: 1,
 					}),
 					runtimeGuards: guards,
-					queuePersistence: {
+					queuePersistence: makeStubQueuePersistence({
 						persist: (_sid, id, entry) => {
 							persistedRows.set(id, entry);
 							return true;
@@ -3406,53 +2909,22 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 						remove: (id) => {
 							persistedRows.delete(id);
 						},
-						clearSession: () => {},
-						clearAll: () => {},
-						beginRestoreEpoch: () => {},
 						persistedIds: () => new Set(persistedRows.keys()),
-						restoreAll: () => new Map(),
-					},
+					}),
 					onCueRun: async (req) => {
 						startedPrompts.push(req.prompt);
-						return {
-							runId: req.runId,
-							sessionId: req.sessionId,
-							sessionName: 'Agent 1',
-							subscriptionName: req.subscriptionName,
-							event: req.event,
-							status: 'completed',
-							stdout: '',
-							stderr: '',
-							exitCode: 0,
-							durationMs: 1,
-							startedAt: new Date().toISOString(),
-							endedAt: new Date().toISOString(),
-						};
+						return completedRunResult(req, { sessionName: 'Agent 1' });
 					},
-					onLog: vi.fn(),
-					onRunCompleted: vi.fn(),
-					onRunStopped: vi.fn(),
 				});
 
 				// Restore drained entry with exemptFromQueueCap: true while concurrency slot is free
-				const accepted = rm.execute(
+				const accepted = executeWithOpts(
+					rm,
 					's1',
 					'drained-rate-limited',
 					createCueEvent('webhook.received', 'sub-rate'),
 					'sub-rate',
-					undefined,
-					0,
-					undefined,
-					undefined,
-					undefined,
-					baseTime,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					true
+					{ chainDepth: 0, queuedAt: baseTime, exemptFromQueueCap: true }
 				);
 
 				expect(accepted).toBe(true);
@@ -3473,15 +2945,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		});
 
 		it('execute enforces untimed runtime guards on restored drained entries (exemptFromQueueCap) and hands off to escalation gate', async () => {
-			const dataDir = path.join(tmpDir, 'drained-esc-data');
-			fs.mkdirSync(dataDir, { recursive: true });
-			process.env.MAESTRO_USER_DATA = dataDir;
-			initCueDb(undefined, path.join(dataDir, 'cue.db'));
-			const runtime = await createCuePolicyServiceForDataDir({
-				dataDir,
-				policyKeyFilePath: path.join(dataDir, 'policy.key'),
-				useWorker: false,
-			});
+			const { runtime } = await createTempPolicyRuntime(tmpDir, 'drained-esc-data');
 			try {
 				const gate = new CueEscalationGate({
 					policyService: runtime.service,
@@ -3494,7 +2958,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 
 				const startedPrompts: string[] = [];
 				const parkPromises: Array<Promise<unknown>> = [];
-				const rm = createCueRunManager({
+				const rm = makeTestRunManager({
 					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
 					getSessionSettings: () => ({
 						max_concurrent: 2,
@@ -3544,44 +3008,22 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					},
 					onCueRun: async (req) => {
 						startedPrompts.push(req.prompt);
-						return {
-							runId: req.runId,
-							sessionId: req.sessionId,
-							sessionName: 'Agent 1',
-							subscriptionName: req.subscriptionName,
-							event: req.event,
-							status: 'completed',
-							stdout: '',
-							stderr: '',
-							exitCode: 0,
-							durationMs: 1,
-							startedAt: new Date().toISOString(),
-							endedAt: new Date().toISOString(),
-						};
+						return completedRunResult(req, { sessionName: 'Agent 1' });
 					},
-					onLog: vi.fn(),
-					onRunCompleted: vi.fn(),
-					onRunStopped: vi.fn(),
 				});
 
-				const accepted = rm.execute(
+				const accepted = executeWithOpts(
+					rm,
 					's1',
 					'drained-chain-descendant',
 					createCueEvent('agent.completed', 'sub-chain'),
 					'sub-chain',
-					undefined,
-					1,
-					undefined,
-					undefined,
-					undefined,
-					Date.now(),
-					undefined,
-					'chain-root-drained',
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					true
+					{
+						chainDepth: 1,
+						queuedAt: Date.now(),
+						chainRootId: 'chain-root-drained',
+						exemptFromQueueCap: true,
+					}
 				);
 
 				expect(accepted).toBe(false);
@@ -3605,13 +3047,11 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 		});
 
 		it('preserves outputPrompt, cliOutput, turnSettings, chain lineage, pipelineName, and full dispatchPolicy across full-access escalation park and approval', async () => {
-			const dataDir = path.join(tmpDir, 'full-access-park-data');
 			const dirOwner = path.join(tmpDir, 'owner-proj');
 			const dirTarget = path.join(tmpDir, 'target-proj');
 			fs.mkdirSync(path.join(dirOwner, '.maestro'), { recursive: true });
 			fs.mkdirSync(dirTarget, { recursive: true });
-			fs.mkdirSync(dataDir, { recursive: true });
-			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+			const { runtime } = await createTempPolicyRuntime(tmpDir, 'full-access-park-data', false);
 
 			fs.writeFileSync(
 				path.join(dirOwner, '.maestro', 'cue.yaml'),
@@ -3629,11 +3069,6 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				'utf-8'
 			);
 
-			const runtime = await createCuePolicyServiceForDataDir({
-				dataDir,
-				policyKeyFilePath: path.join(dataDir, 'policy.key'),
-				useWorker: false,
-			});
 			try {
 				const gate = new CueEscalationGate({
 					policyService: runtime.service,
@@ -3661,7 +3096,7 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 					runDone = resolve;
 				});
 
-				const rm = createCueRunManager({
+				const rm = makeTestRunManager({
 					getSessions: () => [
 						{ id: 'sess-owner', name: 'Owner Agent', projectRoot: dirOwner },
 						{ id: 'sess-target', name: 'Target Agent', projectRoot: dirTarget },
@@ -3676,22 +3111,22 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 										policyService: runtime.service,
 									});
 									expect(perm.ok).toBe(false);
-									return {
-										runId: cfg.runId,
-										sessionId: cfg.session.id,
-										sessionName: cfg.session.name,
-										subscriptionName: cfg.subscription.name,
-										pipelineName: cfg.subscription.pipeline_name,
-										event: cfg.event,
-										status: 'failed' as const,
-										executionStarted: false,
-										stdout: '',
-										stderr: perm.ok ? '' : perm.message,
-										exitCode: null,
-										durationMs: 1,
-										startedAt: new Date().toISOString(),
-										endedAt: new Date().toISOString(),
-									};
+									return completedRunResult(
+										{
+											runId: cfg.runId,
+											sessionId: cfg.session.id,
+											subscriptionName: cfg.subscription.name,
+											event: cfg.event,
+										},
+										{
+											sessionName: cfg.session.name,
+											pipelineName: cfg.subscription.pipeline_name,
+											status: 'failed',
+											executionStarted: false,
+											stderr: perm.ok ? '' : perm.message,
+											exitCode: null,
+										}
+									);
 								}),
 								executeCueShell: vi.fn(),
 								executeCueCli: vi.fn(),
@@ -3721,30 +3156,27 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 							},
 							req
 						),
-					onLog: vi.fn(),
 					onRunCompleted: () => runDone(),
 					onRunStopped: () => runDone(),
 				});
 
-				rm.execute(
+				executeWithOpts(
+					rm,
 					'sess-target',
 					'Review PR {{CUE_GH_TITLE}}',
 					createCueEvent('github.pull_request', 'gh-full-chain', { number: 42 }),
 					'gh-full-chain',
-					outputPrompt,
-					2,
-					cliOutput,
-					'prompt',
-					undefined,
-					undefined,
-					'PR Triage Pipeline',
-					'root-chain-1',
-					'parent-ev-1',
-					undefined,
-					undefined,
-					turnSettings,
-					undefined,
-					fullDispatchPolicy
+					{
+						outputPrompt,
+						chainDepth: 2,
+						cliOutput,
+						action: 'prompt',
+						pipelineName: 'PR Triage Pipeline',
+						chainRootId: 'root-chain-1',
+						parentEventId: 'parent-ev-1',
+						turnSettings,
+						dispatchPolicy: fullDispatchPolicy,
+					}
 				);
 
 				await runFinished;
@@ -3816,50 +3248,37 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			};
 			const turnSettings = { tier: 'low' as const, model: 'sonnet', effort: 'high' as const };
 
-			const rm = createCueRunManager({
+			const rm = makeTestRunManager({
 				getSessions: () => [{ id: 'sess-out', name: 'Output Agent', projectRoot: '/tmp/out-proj' }],
 				getSessionSettings: () => ({ max_concurrent: 2 }),
 				onCueRun: async (req) => {
 					seenRequests.push(req as unknown as Record<string, unknown>);
-					return {
-						runId: req.runId,
-						sessionId: req.sessionId,
+					return completedRunResult(req, {
 						sessionName: 'Output Agent',
-						subscriptionName: req.subscriptionName,
-						event: req.event,
-						status: 'completed' as const,
 						stdout: 'main phase output',
-						stderr: '',
-						exitCode: 0,
-						durationMs: 1,
-						startedAt: new Date().toISOString(),
-						endedAt: new Date().toISOString(),
-					};
+					});
 				},
-				onLog: vi.fn(),
 				onRunCompleted: () => done(),
 				onRunStopped: () => done(),
 			});
 
-			rm.execute(
+			executeWithOpts(
+				rm,
 				'sess-out',
 				'main prompt',
 				createCueEvent('file.changed', 'two-phase-sub', {}),
 				'two-phase-sub',
-				'summarize output',
-				2,
-				{ target: 'agent-next' },
-				'prompt',
-				undefined,
-				undefined,
-				'Two Phase Pipeline',
-				'root-chain-2',
-				'parent-ev-2',
-				undefined,
-				undefined,
-				turnSettings,
-				undefined,
-				fullDispatchPolicy
+				{
+					outputPrompt: 'summarize output',
+					chainDepth: 2,
+					cliOutput: { target: 'agent-next' },
+					action: 'prompt',
+					pipelineName: 'Two Phase Pipeline',
+					chainRootId: 'root-chain-2',
+					parentEventId: 'parent-ev-2',
+					turnSettings,
+					dispatchPolicy: fullDispatchPolicy,
+				}
 			);
 
 			await finished;

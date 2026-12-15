@@ -24,6 +24,7 @@
  * same parser and decision.
  */
 
+import { isRecord } from '../../shared/typeGuards';
 import type { ExecResult } from '../utils/execFile';
 import {
 	ProviderProbeRefusedError,
@@ -85,10 +86,6 @@ export type GrokInspectProbeResult =
 	  };
 
 const SETTINGS_SOURCE_SUFFIX = ' (settings)';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function stringList(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];

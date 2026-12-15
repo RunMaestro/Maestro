@@ -12,6 +12,7 @@
 
 import * as os from 'os';
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import type * as PeerResolverModule from '../../../cli/services/peer-resolver';
 
 vi.mock('../../../cli/services/peer-resolver', async (importOriginal) => {
@@ -205,11 +206,11 @@ describe('peer:agent targets', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exitSpy = vi.spyOn(process, 'exit').mockImplementation((code) => {
-			throw new Error(`process.exit(${code})`);
-		});
+		({
+			consoleSpy: logSpy,
+			consoleErrorSpy: errorSpy,
+			processExitSpy: exitSpy,
+		} = installCliProcessSpies());
 	});
 
 	afterEach(() => {
@@ -468,19 +469,18 @@ describe('peer:agent targets', () => {
 			expect(release).toHaveBeenCalledTimes(1);
 		});
 
-		it('refuses --from and --with-context before dialing the peer', async () => {
+		// `--from` names the asker on the host (ask.test.ts); a local transcript cannot go there.
+		it('refuses --with-context before dialing the peer', async () => {
 			vi.mocked(routeAgentTarget).mockReturnValue({
 				kind: 'peer',
 				target: { peer: PEER, agent: 'docs' },
 			});
 
-			await ask(`${PEER}:docs`, 'q', { json: true, from: 'me' });
 			await ask(`${PEER}:docs`, 'q', { json: true, withContext: true });
 
 			expect(withPeerAgent).not.toHaveBeenCalled();
-			expect(exitSpy.mock.calls).toEqual([[ExitCode.InvalidUsage], [ExitCode.InvalidUsage]]);
-			expect(String(printedJson(logSpy)[0].error)).toContain('--from');
-			expect(String(printedJson(logSpy)[1].error)).toContain('--with-context');
+			expect(exitSpy.mock.calls).toEqual([[ExitCode.InvalidUsage]]);
+			expect(String(printedJson(logSpy)[0].error)).toContain('--with-context');
 		});
 
 		it('reports a resolver failure with its code and exit code', async () => {
@@ -822,6 +822,54 @@ describe('peer:agent targets', () => {
 				code: 'PEER_HOST_FAILED',
 				peer: PEER,
 				error: expect.stringContaining('only applies to Claude Code agents'),
+			});
+			expect(peer.client.agents.update).not.toHaveBeenCalled();
+		});
+
+		it("sends --control-mode as the host's harnessControlMode", async () => {
+			const peer = fakePeer(agentWith(tabs, { toolType: 'hermes' }));
+			await updateAgent(`${PEER}:docs`, { controlMode: 'native', json: true });
+			expect(peer.client.agents.update).toHaveBeenCalledWith(AGENT_ID, {
+				harnessControlMode: 'native',
+			});
+		});
+
+		it.each([
+			['runs over SSH', { enabled: true, remoteId: 'box' }, ['Native control is local-only']],
+			['runs locally', { enabled: false, remoteId: 'box' }, []],
+		])(
+			'says native control is local-only when the host agent %s',
+			async (_label, sessionSshRemoteConfig, expected) => {
+				fakePeer(agentWith(tabs, { toolType: 'hermes', sessionSshRemoteConfig }));
+				await updateAgent(`${PEER}:docs`, { controlMode: 'native', json: true });
+				expect(printedJson(logSpy)[0]).toMatchObject({
+					success: true,
+					notices: expected.map((text) => expect.stringContaining(text)),
+				});
+			}
+		);
+
+		it('says nothing about SSH when the host agent is set to current', async () => {
+			fakePeer(
+				agentWith(tabs, {
+					toolType: 'hermes',
+					sessionSshRemoteConfig: { enabled: true, remoteId: 'box' },
+				})
+			);
+			await updateAgent(`${PEER}:docs`, { controlMode: 'current', json: true });
+			expect(printedJson(logSpy)[0]).toMatchObject({ success: true, notices: [] });
+		});
+
+		it('refuses --control-mode for a host agent without native control, and sends nothing', async () => {
+			const peer = fakePeer(agentWith(tabs, { toolType: 'codex' }));
+			await expect(
+				updateAgent(`${PEER}:docs`, { controlMode: 'native', json: true })
+			).rejects.toThrow('process.exit(1)');
+			expect(printedJson(logSpy)[0]).toMatchObject({
+				success: false,
+				code: 'PEER_HOST_FAILED',
+				peer: PEER,
+				error: expect.stringContaining('--control-mode only applies to agents with native control'),
 			});
 			expect(peer.client.agents.update).not.toHaveBeenCalled();
 		});

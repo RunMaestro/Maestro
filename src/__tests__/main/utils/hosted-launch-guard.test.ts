@@ -1,10 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-vi.mock('../../../main/utils/sentry', () => ({ captureMessage: vi.fn() }));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { captureMessage } from '../../../main/utils/sentry';
 import {
 	checkHostedAgentLaunch,
@@ -92,6 +87,24 @@ describe('checkHostedAgentLaunch', () => {
 		expect(checkHostedAgentLaunch('agent-1', 'cue-run')).toBe('not-hosted');
 		expect(captureMessage).not.toHaveBeenCalled();
 	});
+
+	it.each([true, false])(
+		'blocks the auxiliary provider launch for a station row with hosting=%s',
+		(enabled) => {
+			installHostedLaunchGuard({
+				sessions: () => [
+					{
+						id: 'agent-1',
+						liftedTo: { peer: 'box', agentId: 'host-1', at: 1, stationRemoteId: 'r1' },
+					},
+				],
+				hostedEnabled: () => enabled,
+			});
+			expect(() => checkHostedAgentLaunch('agent-1', 'managed-consult')).toThrow(
+				'linked Federation station'
+			);
+		}
+	);
 
 	it('never blocks a launch: a store that cannot be read is not hosted, and is not reported', () => {
 		installHostedLaunchGuard({

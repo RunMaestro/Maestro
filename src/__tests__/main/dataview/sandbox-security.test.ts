@@ -53,17 +53,11 @@ const { fromPartition, guestSessions } = vi.hoisted(() => {
 	return { fromPartition, guestSessions };
 });
 
-vi.mock('electron', () => ({
-	app: { getPath: () => os.tmpdir() },
-	session: { fromPartition },
-	Menu: { buildFromTemplate: vi.fn() },
-	shell: { openExternal: vi.fn() },
-	clipboard: { writeText: vi.fn() },
-}));
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		session: { fromPartition },
+	})
+);
 vi.mock('../../../main/stores/getters', () => ({
 	getSshRemoteById: vi.fn(() => undefined),
 	getSettingsStore: () => ({ get: () => undefined, set: vi.fn() }),
@@ -147,7 +141,7 @@ describe('only the guest hosts render a DataviewJS <webview>', () => {
 		};
 		visit(path.join(SRC, 'renderer'));
 		expect(found.sort()).toEqual(GUEST_HOSTS.map(([, file]) => file).sort());
-	});
+	}, 30_000);
 });
 
 describe.each(GUEST_HOSTS)('the guest <webview> tag (%s)', (_name, hostPath) => {

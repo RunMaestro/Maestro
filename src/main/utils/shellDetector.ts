@@ -27,14 +27,7 @@ export async function detectShells(): Promise<ShellInfo[]> {
 				{ id: 'tcsh', name: 'Tcsh' },
 			];
 
-	const shellInfos: ShellInfo[] = [];
-
-	for (const shell of shells) {
-		const info = await detectShell(shell.id, shell.name);
-		shellInfos.push(info);
-	}
-
-	return shellInfos;
+	return Promise.all(shells.map((shell) => detectShell(shell.id, shell.name)));
 }
 
 /**
@@ -89,34 +82,4 @@ async function detectShell(shellId: string, shellName: string): Promise<ShellInf
 			available: false,
 		};
 	}
-}
-
-/**
- * Get the command for a shell by its ID
- * Returns the shell executable name
- */
-export function getShellCommand(shellId: string): string {
-	// For Windows, map to appropriate commands
-	if (isWindows()) {
-		switch (shellId) {
-			case 'powershell':
-				return 'powershell.exe';
-			case 'pwsh':
-				return 'pwsh.exe';
-			case 'cmd':
-				return 'cmd.exe';
-			case 'wsl':
-				return 'wsl.exe';
-			case 'bash':
-			case 'sh':
-				// On Windows, bash is typically from Git Bash or WSL
-				return 'bash.exe';
-			default:
-				// Default to PowerShell on Windows for unknown shells
-				return 'powershell.exe';
-		}
-	}
-
-	// On Unix-like systems, use the shell ID directly
-	return shellId;
 }

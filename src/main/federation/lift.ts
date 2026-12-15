@@ -120,6 +120,7 @@ async function returnAgentNow(
 	try {
 		const result = await runReturnFromHost(agentId, options, {
 			readAgents: deps.readAgents,
+			readRemotes: deps.readRemotes,
 			connect: async (remoteId, pointerPeer) => {
 				try {
 					if (!service) {

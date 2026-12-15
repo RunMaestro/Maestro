@@ -3,6 +3,12 @@
  * Shared by AI TerminalOutput and group chat so count/nav/highlight stay in sync.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+	clearNamedHighlight,
+	collectTextMatchRanges,
+	setNamedHighlight,
+	supportsNamedHighlights,
+} from '../../utils/textHighlight';
 
 const HIGHLIGHT_ALL = 'terminal-search-all';
 const HIGHLIGHT_CURRENT = 'terminal-search-current';
@@ -67,12 +73,8 @@ export function useOutputSearchMatching({
 	useEffect(() => {
 		const query = debouncedSearchQuery.trim();
 		const clearHighlights = () => {
-			if ('highlights' in CSS) {
-				(CSS as unknown as { highlights: Map<string, unknown> }).highlights.delete(HIGHLIGHT_ALL);
-				(CSS as unknown as { highlights: Map<string, unknown> }).highlights.delete(
-					HIGHLIGHT_CURRENT
-				);
-			}
+			clearNamedHighlight(HIGHLIGHT_ALL);
+			clearNamedHighlight(HIGHLIGHT_CURRENT);
 		};
 		if (!outputSearchOpen || !query) {
 			clearHighlights();
@@ -104,28 +106,7 @@ export function useOutputSearchMatching({
 			return;
 		}
 
-		const ranges: Range[] = [];
-		const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-		let textNode: Node | null = walker.nextNode();
-		while (textNode !== null) {
-			const text = textNode.textContent || '';
-			if (text) {
-				regex.lastIndex = 0;
-				let m: RegExpExecArray | null = regex.exec(text);
-				while (m !== null) {
-					if (m[0].length === 0) {
-						regex.lastIndex++;
-					} else {
-						const range = document.createRange();
-						range.setStart(textNode, m.index);
-						range.setEnd(textNode, m.index + m[0].length);
-						ranges.push(range);
-					}
-					m = regex.exec(text);
-				}
-			}
-			textNode = walker.nextNode();
-		}
+		const ranges = collectTextMatchRanges(container, regex);
 
 		// Expand every collapsed section that holds a hit, so all of them paint
 		// and highlight at once. Opening a <details> leaves its text nodes in
@@ -152,14 +133,11 @@ export function useOutputSearchMatching({
 			}
 		}
 
-		if (!('highlights' in CSS) || ranges.length === 0) {
+		if (!supportsNamedHighlights() || ranges.length === 0) {
 			clearHighlights();
 			return;
 		}
-		const Highlight = (window as unknown as { Highlight: new (...r: Range[]) => unknown })
-			.Highlight;
-		const highlights = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
-		highlights.set(HIGHLIGHT_ALL, new Highlight(...ranges));
+		setNamedHighlight(HIGHLIGHT_ALL, ranges);
 
 		return clearHighlights;
 	}, [
@@ -180,16 +158,13 @@ export function useOutputSearchMatching({
 		if (currentMatchIndex >= 0 && currentMatchIndex < ranges.length) {
 			revealCollapsedAncestors(ranges[currentMatchIndex]);
 		}
-		if (!('highlights' in CSS)) return;
-		const highlights = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
+		if (!supportsNamedHighlights()) return;
 		if (ranges.length === 0 || currentMatchIndex < 0 || currentMatchIndex >= ranges.length) {
-			highlights.delete(HIGHLIGHT_CURRENT);
+			clearNamedHighlight(HIGHLIGHT_CURRENT);
 			return;
 		}
 		const current = ranges[currentMatchIndex];
-		const Highlight = (window as unknown as { Highlight: new (...r: Range[]) => unknown })
-			.Highlight;
-		highlights.set(HIGHLIGHT_CURRENT, new Highlight(current));
+		setNamedHighlight(HIGHLIGHT_CURRENT, [current]);
 
 		const scrollParent = containerRef.current;
 		const rect = current.getBoundingClientRect();

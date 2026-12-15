@@ -77,13 +77,11 @@ vi.mock('../../../main/stores/getters', async (importOriginal) => ({
 	getLiveSessions: () => mocks.sessionsStore?.get('sessions', []) ?? [],
 }));
 vi.mock('node-pty', () => ({ spawn: vi.fn() }));
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	const overrides = { spawn: mocks.osSpawn };
-	// Some modules in the process manager's import graph reach `child_process`
-	// through its default export, and vitest throws if the mock leaves it out.
-	return { ...actual, ...overrides, default: { ...actual, ...overrides } };
-});
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
+		spawn: mocks.osSpawn,
+	})
+);
 vi.mock('../../../main/utils/logger', () => ({ logger: mocks.logger }));
 vi.mock('../../../main/utils/sentry', () => ({ ...mocks.sentry }));
 

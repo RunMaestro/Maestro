@@ -4,7 +4,7 @@
  * state, including the `null` clear path the web broadcaster misses.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 import {
 	AutoRunStateTracker,
@@ -276,5 +276,40 @@ describe('AutoRunStateTracker - reclaiming a run after its owner reloads (#1470)
 		startOwnedRun();
 		expect(tracker.abandonReclaim('a', 'tab-1')).toBe(false);
 		expect(tracker.isRunning('a')).toBe(true);
+	});
+});
+
+describe('AutoRunStateTracker - the run id a task spawn carried', () => {
+	let tracker: AutoRunStateTracker;
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		tracker = new AutoRunStateTracker();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('answers the noted id while that run is running', () => {
+		tracker.update('a', { isRunning: true });
+		tracker.noteTaskRunId('a', 'run-1');
+		expect(tracker.getTaskRunId('a')).toBe('run-1');
+	});
+
+	it('ignores a note when no run is running', () => {
+		tracker.noteTaskRunId('a', 'run-1');
+		tracker.update('a', { isRunning: true });
+		expect(tracker.getTaskRunId('a')).toBeUndefined();
+	});
+
+	it('forgets the id once that run ends, even when another starts', () => {
+		tracker.update('a', { isRunning: true });
+		tracker.noteTaskRunId('a', 'run-1');
+		tracker.update('a', null);
+		expect(tracker.getTaskRunId('a')).toBeUndefined();
+		vi.advanceTimersByTime(1000);
+		tracker.update('a', { isRunning: true });
+		expect(tracker.getTaskRunId('a')).toBeUndefined();
 	});
 });

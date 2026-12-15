@@ -69,7 +69,7 @@ The design canvas offered three layouts. O3 won because Recall has many filter d
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Left rail | Facets: Groups, Agents, Provider, Host, Who said it, When. Each row shows its match count and cycles **include**, **exclude**, **clear** on click. |
 | Center    | The search box (with regex and case toggles), then results grouped by agent and tab, newest first.                                                 |
-| Right     | Preview of the selected message, with the match highlighted.                                                                                       |
+| Right     | Preview of the selected message, rendered as markdown the way the chat renders it, with every match highlighted.                                   |
 
 - Facets combine as AND across dimensions. Inside one dimension, include rows OR together, and an exclude row removes its matches.
 - A facet count is the number of matching messages with that value, after the other dimensions are applied. The count shows what a click would leave.
@@ -89,15 +89,15 @@ Cmd+Enter, or a right-click on a result, opens a menu with exactly four items:
 
 ## Ways in and out
 
-| Way in              | Detail                                                                                                                 |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Hotkey              | Cmd+Shift+/ (`['Meta', 'Shift', '/']`, id `recall`). The matcher treats Shift strictly, so Cmd+/ (help) is unaffected. |
-| Command palette     | "Recall: Search All Agents"                                                                                            |
-| Hamburger menu      | "Recall", in alphabetical order among the Encore rows (after Quick Chat)                                               |
-| Tab-bar search menu | "Search Messages (all agents)", below the existing "(this agent's tabs)" row                                           |
-| `UI_SURFACES`       | `recall`, so `maestro-cli open recall` opens it                                                                        |
+| Way in              | Detail                                                                                                                                                                                               |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hotkey              | Opt+Cmd+A (`['Alt', 'Meta', 'a']`, id `recall`): "A" for all agents, beside Opt+Cmd+F (this agent's tabs). Not Cmd+Shift+/, which macOS reserves for "Show Help menu" and never delivers to the app. |
+| Command palette     | "Recall: Search All Agents"                                                                                                                                                                          |
+| Hamburger menu      | "Recall", in alphabetical order among the Encore rows (after Quick Chat)                                                                                                                             |
+| Tab-bar search menu | "Search Messages (all agents)", below the existing "(this agent's tabs)" row                                                                                                                         |
+| `UI_SURFACES`       | `recall`, so `maestro-cli open recall` opens it                                                                                                                                                      |
 
-Out: Escape, the `EscCloseButton` pill, and the modal's close control. The modal remembers its size (`resizeKey`). It is click-driven, so its root is `select-none` and the preview pane is `select-text`.
+Out: Escape and the `EscCloseButton` pill in the header (`headerVariant="surface"`, the same header as Maestro Cue). The modal remembers its size (`resizeKey`). The left and right columns are resized by their inner edge (`PanelResizeHandle`) and remember their widths (`usePersistedPanelWidth`); `layoutRecallColumns()` fits them to the modal so the results list keeps at least 280 px. It is click-driven, so its root is `select-none` and the preview pane is `select-text`.
 
 Every entry point exists only while the flag is on. With the flag off Recall renders nothing, registers no shortcut, adds no palette or menu row, and its CLI verbs refuse with the standard Encore message.
 

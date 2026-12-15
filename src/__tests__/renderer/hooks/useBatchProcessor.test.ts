@@ -26,6 +26,7 @@ import { useBatchStore } from '../../../renderer/stores/batchStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
+import { createMockGroup as baseCreateMockGroup } from '../../helpers/mockTab';
 
 // Mock notifyToast so we can verify toast notifications
 const { mockNotifyToast } = vi.hoisted(() => ({
@@ -40,239 +41,91 @@ vi.mock('../../../renderer/stores/notificationStore', () => ({
 // ============================================================================
 
 describe('countUnfinishedTasks', () => {
-	describe('empty and no-checkbox content', () => {
-		it('should return 0 for empty string', () => {
-			expect(countUnfinishedTasks('')).toBe(0);
-		});
-
-		it('should return 0 for whitespace only', () => {
-			expect(countUnfinishedTasks('   \n\t\n   ')).toBe(0);
-		});
-
-		it('should return 0 for content with no checkboxes', () => {
-			const content = `# My Document
-
-This is some text without any checkboxes.
-- Regular list item
-- Another item`;
-			expect(countUnfinishedTasks(content)).toBe(0);
-		});
-
-		it('should return 0 for content with only regular markdown', () => {
-			const content = `# Heading
-## Subheading
-Some **bold** and *italic* text.
-- Item 1
-- Item 2
-1. Numbered item
-2. Another numbered item`;
-			expect(countUnfinishedTasks(content)).toBe(0);
-		});
-	});
-
-	describe('counting unchecked tasks', () => {
-		it('should count single unchecked task', () => {
-			const content = '- [ ] Task one';
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-
-		it('should count multiple unchecked tasks', () => {
-			const content = `# Tasks
-- [ ] Task one
-- [ ] Task two
-- [ ] Task three`;
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-
-		it('should count unchecked tasks at various document positions', () => {
-			const content = `- [ ] First task at start
-
-Some content in between
-
-- [ ] Middle task
-
-More content
-
-- [ ] Last task at end`;
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-	});
-
-	describe('ignoring checked tasks', () => {
-		it('should not count checked tasks (lowercase x)', () => {
-			const content = `- [x] Completed task
-- [ ] Pending task`;
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-
-		it('should not count checked tasks (uppercase X)', () => {
-			const content = `- [X] Completed task
-- [ ] Pending task`;
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-
-		it('should not count any checked task variants', () => {
-			const content = `- [x] Done lowercase
-- [X] Done uppercase
-- [✓] Done checkmark
-- [✔] Done heavy checkmark`;
-			expect(countUnfinishedTasks(content)).toBe(0);
-		});
-	});
-
-	describe('mixed checked and unchecked tasks', () => {
-		it('should handle mixed checked and unchecked tasks', () => {
-			const content = `# Project Tasks
-- [x] Setup project
-- [ ] Write tests
-- [X] Configure CI
-- [ ] Deploy
-- [ ] Document`;
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-
-		it('should handle alternating checked/unchecked pattern', () => {
-			const content = `- [x] Done 1
-- [ ] Todo 1
-- [x] Done 2
-- [ ] Todo 2
-- [x] Done 3
-- [ ] Todo 3`;
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-	});
-
-	describe('indentation handling', () => {
-		it('should handle indented checkboxes', () => {
-			const content = `# Nested Tasks
-- [ ] Parent task
-  - [ ] Child task 1
-    - [ ] Grandchild task
-  - [ ] Child task 2`;
-			expect(countUnfinishedTasks(content)).toBe(4);
-		});
-
-		it('should handle deeply nested checkboxes', () => {
-			const content = `- [ ] Level 0
-    - [ ] Level 1
-        - [ ] Level 2
-            - [ ] Level 3
-                - [ ] Level 4`;
-			expect(countUnfinishedTasks(content)).toBe(5);
-		});
-
-		it('should handle tabs as indentation', () => {
-			const content = `\t- [ ] Tabbed task
-\t\t- [ ] Double tabbed task`;
-			expect(countUnfinishedTasks(content)).toBe(2);
-		});
-
-		it('should handle mixed tabs and spaces', () => {
-			const content = `  - [ ] Space indented
-\t- [ ] Tab indented
-  \t- [ ] Mixed indented`;
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-	});
-
-	describe('checkbox format variations', () => {
-		it('should handle extra spaces in checkbox (still matches with \\s*)', () => {
-			const content = `- [  ] Task with extra space
-- [ ] Normal task`;
-			// The regex uses \s* which allows any whitespace, so both match
-			expect(countUnfinishedTasks(content)).toBe(2);
-		});
-
-		it('should handle no space in checkbox', () => {
-			const content = '- [] Task with no space';
-			// The regex allows \s* so [] should match
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-	});
-
-	describe('task content variations', () => {
-		it('should handle checkboxes with various content after', () => {
-			const content = `- [ ] Simple task
-- [ ] Task with **bold** text
-- [ ] Task with \`code\`
-- [ ] Task with [link](url)
-- [ ] Task with emoji 🎉`;
-			expect(countUnfinishedTasks(content)).toBe(5);
-		});
-
-		it('should match checkbox followed by trailing space (.+ matches space)', () => {
-			// The regex uses .+ which matches any character including space
-			// But .+$ requires non-empty content at end of line - trailing space counts!
-			const content = '- [ ] ';
-			// Actually .+ in multiline mode requires at least one character
-			// A trailing space IS a character, so this should match
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-
-		it('should match checkbox with single character content', () => {
-			const content = '- [ ] x';
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-
-		it('should handle very long task descriptions', () => {
-			const longDescription = 'a'.repeat(1000);
-			const content = `- [ ] ${longDescription}`;
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-	});
-
-	describe('line position requirements', () => {
-		it('should handle checkboxes at start of lines only', () => {
-			const content = `Some text - [ ] not a task
-- [ ] Real task
-Text - [ ] also not a task`;
-			// The regex uses ^ with multiline flag, so only line-start checkboxes match
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-
-		it('should not match checkbox in middle of text', () => {
-			const content = 'This is some text with - [ ] embedded checkbox';
-			expect(countUnfinishedTasks(content)).toBe(0);
-		});
-	});
-
-	describe('line ending handling', () => {
-		it('should handle Windows line endings (CRLF)', () => {
-			const content = '- [ ] Task one\r\n- [ ] Task two\r\n- [ ] Task three';
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-
-		it('should handle Unix line endings (LF)', () => {
-			const content = '- [ ] Task one\n- [ ] Task two\n- [ ] Task three';
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-
-		it('should handle mixed line endings', () => {
-			const content = '- [ ] Task one\r\n- [ ] Task two\n- [ ] Task three';
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
-
-		it('should handle task at end of file without newline', () => {
-			const content = '- [ ] Only task';
-			expect(countUnfinishedTasks(content)).toBe(1);
-		});
-	});
-
-	describe('special characters', () => {
-		it('should handle tasks with special regex characters', () => {
-			const content = `- [ ] Task with (parentheses)
-- [ ] Task with [brackets]
-- [ ] Task with {braces}
-- [ ] Task with $dollar and ^caret`;
-			expect(countUnfinishedTasks(content)).toBe(4);
-		});
-
-		it('should handle unicode content', () => {
-			const content = `- [ ] タスク (Japanese)
-- [ ] 任务 (Chinese)
-- [ ] задача (Russian)`;
-			expect(countUnfinishedTasks(content)).toBe(3);
-		});
+	it.each<[string, string, number]>([
+		['empty string', '', 0],
+		['whitespace only', '   \n\t\n   ', 0],
+		[
+			'no checkboxes',
+			'# My Document\n\nThis is some text without any checkboxes.\n- Regular list item\n- Another item',
+			0,
+		],
+		[
+			'only regular markdown',
+			'# Heading\n## Subheading\nSome **bold** and *italic* text.\n- Item 1\n- Item 2\n1. Numbered item\n2. Another numbered item',
+			0,
+		],
+		['single unchecked task', '- [ ] Task one', 1],
+		['multiple unchecked tasks', '# Tasks\n- [ ] Task one\n- [ ] Task two\n- [ ] Task three', 3],
+		[
+			'unchecked tasks at various positions',
+			'- [ ] First task at start\n\nSome content in between\n\n- [ ] Middle task\n\nMore content\n\n- [ ] Last task at end',
+			3,
+		],
+		['ignores lowercase x checked tasks', '- [x] Completed task\n- [ ] Pending task', 1],
+		['ignores uppercase X checked tasks', '- [X] Completed task\n- [ ] Pending task', 1],
+		[
+			'ignores all checked task variants',
+			'- [x] Done lowercase\n- [X] Done uppercase\n- [✓] Done checkmark\n- [✔] Done heavy checkmark',
+			0,
+		],
+		[
+			'mixed checked and unchecked tasks',
+			'# Project Tasks\n- [x] Setup project\n- [ ] Write tests\n- [X] Configure CI\n- [ ] Deploy\n- [ ] Document',
+			3,
+		],
+		[
+			'alternating checked/unchecked pattern',
+			'- [x] Done 1\n- [ ] Todo 1\n- [x] Done 2\n- [ ] Todo 2\n- [x] Done 3\n- [ ] Todo 3',
+			3,
+		],
+		[
+			'indented checkboxes',
+			'# Nested Tasks\n- [ ] Parent task\n  - [ ] Child task 1\n    - [ ] Grandchild task\n  - [ ] Child task 2',
+			4,
+		],
+		[
+			'deeply nested checkboxes',
+			'- [ ] Level 0\n    - [ ] Level 1\n        - [ ] Level 2\n            - [ ] Level 3\n                - [ ] Level 4',
+			5,
+		],
+		['tabs as indentation', '\t- [ ] Tabbed task\n\t\t- [ ] Double tabbed task', 2],
+		[
+			'mixed tabs and spaces',
+			'  - [ ] Space indented\n\t- [ ] Tab indented\n  \t- [ ] Mixed indented',
+			3,
+		],
+		[
+			'extra spaces in checkbox (matches \\s*)',
+			'- [  ] Task with extra space\n- [ ] Normal task',
+			2,
+		],
+		['no space in checkbox (matches \\s*)', '- [] Task with no space', 1],
+		[
+			'various markdown content after checkbox',
+			'- [ ] Simple task\n- [ ] Task with **bold** text\n- [ ] Task with `code`\n- [ ] Task with [link](url)\n- [ ] Task with emoji 🎉',
+			5,
+		],
+		['checkbox followed by trailing space', '- [ ] ', 1],
+		['checkbox with single character content', '- [ ] x', 1],
+		['very long task descriptions', `- [ ] ${'a'.repeat(1000)}`, 1],
+		[
+			'checkboxes at start of lines only',
+			'Some text - [ ] not a task\n- [ ] Real task\nText - [ ] also not a task',
+			1,
+		],
+		['does not match embedded checkbox', 'This is some text with - [ ] embedded checkbox', 0],
+		['Windows line endings (CRLF)', '- [ ] Task one\r\n- [ ] Task two\r\n- [ ] Task three', 3],
+		['Unix line endings (LF)', '- [ ] Task one\n- [ ] Task two\n- [ ] Task three', 3],
+		['mixed line endings', '- [ ] Task one\r\n- [ ] Task two\n- [ ] Task three', 3],
+		['task at end of file without newline', '- [ ] Only task', 1],
+		[
+			'special regex characters',
+			'- [ ] Task with (parentheses)\n- [ ] Task with [brackets]\n- [ ] Task with {braces}\n- [ ] Task with $dollar and ^caret',
+			4,
+		],
+		['unicode content', '- [ ] タスク (Japanese)\n- [ ] 任务 (Chinese)\n- [ ] задача (Russian)', 3],
+	])('counts %s', (_label, content, expected) => {
+		expect(countUnfinishedTasks(content)).toBe(expected);
 	});
 });
 
@@ -281,236 +134,105 @@ Text - [ ] also not a task`;
 // ============================================================================
 
 describe('uncheckAllTasks', () => {
-	describe('empty and no-checkbox content', () => {
-		it('should return empty string for empty input', () => {
-			expect(uncheckAllTasks('')).toBe('');
-		});
-
-		it('should not modify content without checkboxes', () => {
-			const content = `# My Document
-Just some text here.`;
-			expect(uncheckAllTasks(content)).toBe(content);
-		});
-
-		it('should not modify unchecked checkboxes', () => {
-			const content = '- [ ] Unchecked task';
-			expect(uncheckAllTasks(content)).toBe(content);
-		});
-
-		it('should preserve regular markdown formatting', () => {
-			const content = `# Heading
-Some **bold** and *italic* text.
-- Regular item
-1. Numbered item`;
-			expect(uncheckAllTasks(content)).toBe(content);
-		});
+	it.each<[string, string, string]>([
+		['empty string', '', ''],
+		[
+			'content without checkboxes',
+			'# My Document\nJust some text here.',
+			'# My Document\nJust some text here.',
+		],
+		['unchecked checkboxes unchanged', '- [ ] Unchecked task', '- [ ] Unchecked task'],
+		[
+			'regular markdown preserved',
+			'# Heading\nSome **bold** and *italic* text.\n- Regular item\n1. Numbered item',
+			'# Heading\nSome **bold** and *italic* text.\n- Regular item\n1. Numbered item',
+		],
+		['lowercase x to unchecked', '- [x] Completed task', '- [ ] Completed task'],
+		['uppercase X to unchecked', '- [X] Completed task', '- [ ] Completed task'],
+		['checkmark to unchecked', '- [✓] Completed task', '- [ ] Completed task'],
+		['heavy checkmark to unchecked', '- [✔] Completed task', '- [ ] Completed task'],
+		[
+			'multiple checked tasks',
+			'- [x] Task one\n- [X] Task two\n- [✓] Task three\n- [✔] Task four',
+			'- [ ] Task one\n- [ ] Task two\n- [ ] Task three\n- [ ] Task four',
+		],
+		[
+			'preserves unchecked while converting checked',
+			'- [x] Completed\n- [ ] Pending\n- [X] Also completed\n- [ ] Also pending',
+			'- [ ] Completed\n- [ ] Pending\n- [ ] Also completed\n- [ ] Also pending',
+		],
+		[
+			'alternating checked/unchecked',
+			'- [x] Done\n- [ ] Not done\n- [x] Done\n- [ ] Not done',
+			'- [ ] Done\n- [ ] Not done\n- [ ] Done\n- [ ] Not done',
+		],
+		[
+			'preserves indentation',
+			'- [x] Parent task\n  - [x] Child task\n    - [x] Grandchild task',
+			'- [ ] Parent task\n  - [ ] Child task\n    - [ ] Grandchild task',
+		],
+		[
+			'preserves deep indentation',
+			'- [x] Level 0\n    - [x] Level 1\n        - [x] Level 2\n            - [x] Level 3',
+			'- [ ] Level 0\n    - [ ] Level 1\n        - [ ] Level 2\n            - [ ] Level 3',
+		],
+		[
+			'preserves tabbed indentation',
+			'\t- [x] Tabbed task\n\t\t- [X] Double tabbed task',
+			'\t- [ ] Tabbed task\n\t\t- [ ] Double tabbed task',
+		],
+		[
+			'preserves mixed indentation styles',
+			'  - [x] Space indented\n\t- [x] Tab indented',
+			'  - [ ] Space indented\n\t- [ ] Tab indented',
+		],
+		[
+			'preserves surrounding content',
+			'# Tasks\n\n## Phase 1\n- [x] Setup project\n\n## Phase 2\n- [x] Write code\n\nSome other text here.',
+			'# Tasks\n\n## Phase 1\n- [ ] Setup project\n\n## Phase 2\n- [ ] Write code\n\nSome other text here.',
+		],
+		[
+			'preserves markdown in descriptions',
+			'- [x] This is a **very** important task with `code` and [links](url)',
+			'- [ ] This is a **very** important task with `code` and [links](url)',
+		],
+		['preserves emoji in descriptions', '- [x] Task with emoji 🎉', '- [ ] Task with emoji 🎉'],
+		[
+			'Windows line endings',
+			'- [x] Task one\r\n- [x] Task two',
+			'- [ ] Task one\r\n- [ ] Task two',
+		],
+		['Unix line endings', '- [x] Task one\n- [x] Task two', '- [ ] Task one\n- [ ] Task two'],
+		[
+			'mixed line endings',
+			'- [x] Task one\r\n- [x] Task two\n- [x] Task three',
+			'- [ ] Task one\r\n- [ ] Task two\n- [ ] Task three',
+		],
+		['single checked task', '- [x] Only task', '- [ ] Only task'],
+		['task at end of file without newline', '- [x] Last task', '- [ ] Last task'],
+		[
+			'inline patterns at non-line-start unchanged',
+			'This text has [x] in the middle but - [x] also in middle',
+			'This text has [x] in the middle but - [x] also in middle',
+		],
+		[
+			'unicode task descriptions',
+			'- [x] タスク完了 (Japanese)\n- [x] 任务完成 (Chinese)',
+			'- [ ] タスク完了 (Japanese)\n- [ ] 任务完成 (Chinese)',
+		],
+		[
+			'already unchecked content unchanged',
+			'- [ ] Task 1\n- [ ] Task 2\n- [ ] Task 3',
+			'- [ ] Task 1\n- [ ] Task 2\n- [ ] Task 3',
+		],
+	])('handles %s', (_label, content, expected) => {
+		expect(uncheckAllTasks(content)).toBe(expected);
 	});
 
-	describe('checked task conversion', () => {
-		it('should convert lowercase x checkbox to unchecked', () => {
-			const content = '- [x] Completed task';
-			expect(uncheckAllTasks(content)).toBe('- [ ] Completed task');
-		});
-
-		it('should convert uppercase X checkbox to unchecked', () => {
-			const content = '- [X] Completed task';
-			expect(uncheckAllTasks(content)).toBe('- [ ] Completed task');
-		});
-
-		it('should convert checkmark checkbox to unchecked', () => {
-			const content = '- [✓] Completed task';
-			expect(uncheckAllTasks(content)).toBe('- [ ] Completed task');
-		});
-
-		it('should convert heavy checkmark checkbox to unchecked', () => {
-			const content = '- [✔] Completed task';
-			expect(uncheckAllTasks(content)).toBe('- [ ] Completed task');
-		});
-	});
-
-	describe('multiple task handling', () => {
-		it('should handle multiple checked tasks', () => {
-			const content = `- [x] Task one
-- [X] Task two
-- [✓] Task three
-- [✔] Task four`;
-			const expected = `- [ ] Task one
-- [ ] Task two
-- [ ] Task three
-- [ ] Task four`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should preserve unchecked tasks while converting checked ones', () => {
-			const content = `- [x] Completed
-- [ ] Pending
-- [X] Also completed
-- [ ] Also pending`;
-			const expected = `- [ ] Completed
-- [ ] Pending
-- [ ] Also completed
-- [ ] Also pending`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should handle alternating checked/unchecked pattern', () => {
-			const content = `- [x] Done
-- [ ] Not done
-- [x] Done
-- [ ] Not done`;
-			const expected = `- [ ] Done
-- [ ] Not done
-- [ ] Done
-- [ ] Not done`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-	});
-
-	describe('indentation preservation', () => {
-		it('should preserve indentation', () => {
-			const content = `- [x] Parent task
-  - [x] Child task
-    - [x] Grandchild task`;
-			const expected = `- [ ] Parent task
-  - [ ] Child task
-    - [ ] Grandchild task`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should preserve deep indentation', () => {
-			const content = `- [x] Level 0
-    - [x] Level 1
-        - [x] Level 2
-            - [x] Level 3`;
-			const expected = `- [ ] Level 0
-    - [ ] Level 1
-        - [ ] Level 2
-            - [ ] Level 3`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should handle tabbed indentation', () => {
-			const content = `\t- [x] Tabbed task
-\t\t- [X] Double tabbed task`;
-			const expected = `\t- [ ] Tabbed task
-\t\t- [ ] Double tabbed task`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should preserve mixed indentation styles', () => {
-			const content = `  - [x] Space indented
-\t- [x] Tab indented`;
-			const expected = `  - [ ] Space indented
-\t- [ ] Tab indented`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-	});
-
-	describe('content preservation', () => {
-		it('should preserve other content around checkboxes', () => {
-			const content = `# Tasks
-
-## Phase 1
-- [x] Setup project
-
-## Phase 2
-- [x] Write code
-
-Some other text here.`;
-			const expected = `# Tasks
-
-## Phase 1
-- [ ] Setup project
-
-## Phase 2
-- [ ] Write code
-
-Some other text here.`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should preserve task descriptions', () => {
-			const content = '- [x] This is a **very** important task with `code` and [links](url)';
-			const expected = '- [ ] This is a **very** important task with `code` and [links](url)';
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should preserve emoji in task descriptions', () => {
-			const content = '- [x] Task with emoji 🎉';
-			const expected = '- [ ] Task with emoji 🎉';
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-	});
-
-	describe('line ending handling', () => {
-		it('should handle Windows line endings', () => {
-			const content = '- [x] Task one\r\n- [x] Task two';
-			const expected = '- [ ] Task one\r\n- [ ] Task two';
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should handle Unix line endings', () => {
-			const content = '- [x] Task one\n- [x] Task two';
-			const expected = '- [ ] Task one\n- [ ] Task two';
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should handle mixed line endings', () => {
-			const content = '- [x] Task one\r\n- [x] Task two\n- [x] Task three';
-			const expected = '- [ ] Task one\r\n- [ ] Task two\n- [ ] Task three';
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-	});
-
-	describe('edge cases', () => {
-		it('should handle single checked task', () => {
-			const content = '- [x] Only task';
-			const expected = '- [ ] Only task';
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should handle task at end of file without newline', () => {
-			const content = '- [x] Last task';
-			const expected = '- [ ] Last task';
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-
-		it('should handle inline patterns (regex matches at line start only)', () => {
-			// The CHECKED_TASK_REGEX uses ^ anchor, so only line-start checkboxes are modified
-			// But "- [x]" in middle of line starts with "- " so it CAN match
-			// Actually: /^(\s*-\s*)\[[xX✓✔]\]/gm - the ^ in multiline mode matches start of line
-			// "This text has [x]" - the "[x]" is not preceded by "- " so it won't match
-			// "but - [x]" - this ALSO won't match because the line doesn't START with "-"
-			const content = 'This text has [x] in the middle but - [x] also in middle';
-			// Neither should be converted - neither is at line start
-			expect(uncheckAllTasks(content)).toBe(content);
-		});
-
-		it('should handle unicode task descriptions', () => {
-			const content = `- [x] タスク完了 (Japanese)
-- [x] 任务完成 (Chinese)`;
-			const expected = `- [ ] タスク完了 (Japanese)
-- [ ] 任务完成 (Chinese)`;
-			expect(uncheckAllTasks(content)).toBe(expected);
-		});
-	});
-
-	describe('idempotency', () => {
-		it('should be idempotent - running twice produces same result', () => {
-			const content = `- [x] Task 1
-- [X] Task 2
-- [ ] Task 3`;
-			const firstPass = uncheckAllTasks(content);
-			const secondPass = uncheckAllTasks(firstPass);
-			expect(firstPass).toBe(secondPass);
-		});
-
-		it('should not change already unchecked content', () => {
-			const content = `- [ ] Task 1
-- [ ] Task 2
-- [ ] Task 3`;
-			expect(uncheckAllTasks(content)).toBe(content);
-		});
+	it('should be idempotent - running twice produces same result', () => {
+		const content = '- [x] Task 1\n- [X] Task 2\n- [ ] Task 3';
+		const firstPass = uncheckAllTasks(content);
+		expect(uncheckAllTasks(firstPass)).toBe(firstPass);
 	});
 });
 
@@ -591,12 +313,8 @@ describe('useBatchProcessor hook', () => {
 			...overrides,
 		});
 
-	const createMockGroup = (overrides?: Partial<Group>): Group => ({
-		id: 'test-group-id',
-		name: 'Test Group',
-		collapsed: false,
-		...overrides,
-	});
+	const createMockGroup = (overrides?: Partial<Group>): Group =>
+		baseCreateMockGroup({ id: 'test-group-id', ...overrides });
 
 	// Mock callbacks
 	let mockOnUpdateSession: ReturnType<typeof vi.fn>;
@@ -639,83 +357,167 @@ describe('useBatchProcessor hook', () => {
 		mockOnComplete = vi.fn();
 		mockOnPRResult = vi.fn();
 
-		// Set up window.maestro mocks
-		mockReadDoc = vi
-			.fn()
-			.mockResolvedValue({ success: true, content: '# Tasks\n- [ ] Task 1\n- [ ] Task 2' });
-		mockWriteDoc = vi.fn().mockResolvedValue({ success: true });
-		mockCreateWorkingCopy = vi.fn().mockResolvedValue({ workingCopyPath: 'runs/tasks-run-1.md' });
-		mockStatus = vi.fn().mockResolvedValue({ stdout: '' });
-		mockBranch = vi.fn().mockResolvedValue({ stdout: 'main' });
-		mockBroadcastAutoRunState = vi.fn();
-		mockRegisterSessionOrigin = vi.fn().mockResolvedValue(undefined);
-		mockWorktreeSetup = vi.fn().mockResolvedValue({ success: true });
-		mockWorktreeCheckout = vi.fn().mockResolvedValue({ success: true });
-		mockGetDefaultBranch = vi.fn().mockResolvedValue({ success: true, branch: 'main' });
-		mockCreatePR = vi
-			.fn()
-			.mockResolvedValue({ success: true, prUrl: 'https://github.com/test/test/pull/1' });
+		// Configure targeted mocks on global window.maestro
+		mockReadDoc = vi.mocked(window.maestro.autorun.readDoc);
+		mockWriteDoc = vi.mocked(window.maestro.autorun.writeDoc);
+		mockCreateWorkingCopy = vi.mocked(window.maestro.autorun.createWorkingCopy);
+		mockStatus = vi.mocked(window.maestro.git.status);
+		mockBranch = vi.mocked(window.maestro.git.branch);
+		mockBroadcastAutoRunState = vi.mocked(window.maestro.web.broadcastAutoRunState);
+		mockRegisterSessionOrigin = vi.mocked(window.maestro.agentSessions.registerSessionOrigin);
+		mockWorktreeSetup = vi.mocked(window.maestro.git.worktreeSetup);
+		mockWorktreeCheckout = vi.mocked(window.maestro.git.worktreeCheckout);
+		mockGetDefaultBranch = vi.mocked(window.maestro.git.getDefaultBranch);
+		mockCreatePR = vi.mocked(window.maestro.git.createPR);
 
-		// Configure window.maestro
-		window.maestro = {
-			...window.maestro,
-			autorun: {
-				readDoc: mockReadDoc,
-				writeDoc: mockWriteDoc,
-				createWorkingCopy: mockCreateWorkingCopy,
-				watchFolder: vi.fn(),
-				unwatchFolder: vi.fn(),
-				readFolder: vi.fn(),
-			},
-			git: {
-				...window.maestro.git,
-				status: mockStatus,
-				branch: mockBranch,
-				worktreeSetup: mockWorktreeSetup,
-				worktreeCheckout: mockWorktreeCheckout,
-				getDefaultBranch: mockGetDefaultBranch,
-				createPR: mockCreatePR,
-			},
-			web: {
-				...window.maestro.web,
-				broadcastAutoRunState: mockBroadcastAutoRunState,
-			},
-			agentSessions: {
-				...window.maestro.agentSessions,
-				registerSessionOrigin: mockRegisterSessionOrigin,
-			},
-			power: {
-				addReason: vi.fn(),
-				removeReason: vi.fn(),
-				setEnabled: vi.fn(),
-				isEnabled: vi.fn().mockResolvedValue(true),
-				getStatus: vi
-					.fn()
-					.mockResolvedValue({ enabled: true, blocking: false, reasons: [], platform: 'darwin' }),
-			},
-		};
+		mockReadDoc
+			.mockReset()
+			.mockResolvedValue({ success: true, content: '# Tasks\n- [ ] Task 1\n- [ ] Task 2' });
+		mockWriteDoc.mockReset().mockResolvedValue({ success: true });
+		mockCreateWorkingCopy.mockReset().mockResolvedValue({ workingCopyPath: 'runs/tasks-run-1.md' });
+		mockStatus.mockReset().mockResolvedValue({ stdout: '' });
+		mockBranch.mockReset().mockResolvedValue({ stdout: 'main' });
+		mockBroadcastAutoRunState.mockReset();
+		mockRegisterSessionOrigin.mockReset().mockResolvedValue(undefined);
+		mockWorktreeSetup.mockReset().mockResolvedValue({ success: true });
+		mockWorktreeCheckout.mockReset().mockResolvedValue({ success: true });
+		mockGetDefaultBranch.mockReset().mockResolvedValue({ success: true, branch: 'main' });
+		mockCreatePR
+			.mockReset()
+			.mockResolvedValue({ success: true, prUrl: 'https://github.com/test/test/pull/1' });
+		vi.mocked(window.maestro.autorun.watchFolder).mockReset();
+		vi.mocked(window.maestro.autorun.unwatchFolder).mockReset();
+		vi.mocked(window.maestro.autorun.readFolder).mockReset();
+		vi.mocked(window.maestro.power.addReason).mockReset();
+		vi.mocked(window.maestro.power.removeReason).mockReset();
+		vi.mocked(window.maestro.power.setEnabled).mockReset();
+		vi.mocked(window.maestro.power.isEnabled)
+			.mockReset()
+			.mockResolvedValue(true as never);
+		vi.mocked(window.maestro.power.getStatus)
+			.mockReset()
+			.mockResolvedValue({
+				enabled: true,
+				blocking: false,
+				reasons: [],
+				platform: 'darwin',
+			} as never);
 	});
 
 	afterEach(() => {
 		vi.clearAllMocks();
 	});
 
+	const DEFAULT_USAGE_STATS: UsageStats = {
+		inputTokens: 100,
+		outputTokens: 200,
+		totalCostUsd: 0.01,
+		cacheReadInputTokens: 0,
+		cacheCreationInputTokens: 0,
+		contextWindow: 0,
+	};
+
+	const makeSpawnResult = (overrides: Record<string, unknown> = {}) => ({
+		success: true,
+		agentSessionId: 'mock-claude-session',
+		usageStats: DEFAULT_USAGE_STATS,
+		response: '**Summary:** Test task completed\n\n**Details:** Some details here.',
+		...overrides,
+	});
+
+	type DocStep = string | { success: boolean; content?: string; error?: string };
+
+	const toDocResult = (step: DocStep) =>
+		typeof step === 'string' ? { success: true, content: step } : step;
+
+	const mockDocSequence = (steps: DocStep[], fallback?: DocStep) => {
+		const queue = [...steps];
+		const last = fallback ?? steps[steps.length - 1] ?? '';
+		mockReadDoc.mockImplementation(async () =>
+			toDocResult(queue.length > 0 ? queue.shift()! : last)
+		);
+	};
+
+	const mockSingleTaskDoc = (
+		uncheckedCalls = 3,
+		unchecked = '- [ ] Task',
+		checked = '- [x] Task'
+	) => {
+		let callCount = 0;
+		mockReadDoc.mockImplementation(async () => {
+			callCount++;
+			return { success: true, content: callCount <= uncheckedCalls ? unchecked : checked };
+		});
+	};
+
+	interface SetupProcessorOptions {
+		sessions?: Session[];
+		session?: Partial<Session>;
+		groups?: Group[];
+		skipStoreSync?: boolean;
+		hookProps?: Partial<Parameters<typeof useBatchProcessor>[0]>;
+	}
+
+	const setupProcessor = (opts: SetupProcessorOptions = {}) => {
+		const sessions = opts.sessions ?? [createMockSession(opts.session)];
+		const groups = opts.groups ?? [createMockGroup()];
+		if (!opts.skipStoreSync) {
+			useSessionStore.setState({ sessions, activeSessionId: sessions[0]?.id ?? '' });
+		}
+		const hook = renderHook(() =>
+			useBatchProcessor({
+				groups,
+				onUpdateSession: mockOnUpdateSession,
+				onSpawnAgent: mockOnSpawnAgent,
+				onAddHistoryEntry: mockOnAddHistoryEntry,
+				onComplete: mockOnComplete,
+				onPRResult: mockOnPRResult,
+				...opts.hookProps,
+			})
+		);
+		return { ...hook, sessions, groups };
+	};
+
+	const defaultBatchConfig = (overrides: Partial<BatchRunConfig> = {}): BatchRunConfig => ({
+		documents: [{ filename: 'tasks', resetOnCompletion: false }],
+		prompt: 'Test',
+		loopEnabled: false,
+		...overrides,
+	});
+
+	interface RunBatchOptions extends SetupProcessorOptions {
+		sessionId?: string;
+		config?: Partial<BatchRunConfig>;
+		folder?: string;
+		docs?: DocStep[];
+		singleTask?: boolean | number;
+		response?: string;
+	}
+
+	const runBatch = async (opts: RunBatchOptions = {}) => {
+		if (opts.docs) {
+			mockDocSequence(opts.docs);
+		} else if (opts.singleTask !== undefined && opts.singleTask !== false) {
+			mockSingleTaskDoc(typeof opts.singleTask === 'number' ? opts.singleTask : 3);
+		}
+		if (opts.response !== undefined) {
+			mockOnSpawnAgent.mockResolvedValue(makeSpawnResult({ response: opts.response }));
+		}
+		const setup = setupProcessor(opts);
+		const sessionId = opts.sessionId ?? setup.sessions[0]?.id ?? 'test-session-id';
+		await act(async () => {
+			await setup.result.current.startBatchRun(
+				sessionId,
+				defaultBatchConfig(opts.config),
+				opts.folder ?? '/test/folder'
+			);
+		});
+		return setup;
+	};
+
 	describe('hook initialization', () => {
 		it('should initialize with empty batch states', () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
+			const { result } = setupProcessor();
 
 			expect(result.current.batchRunStates).toEqual({});
 			expect(result.current.hasAnyActiveBatch).toBe(false);
@@ -725,17 +527,8 @@ describe('useBatchProcessor hook', () => {
 
 		it('should provide getBatchState that returns default state for unknown sessions', () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor({ sessions });
 
 			const state = result.current.getBatchState('unknown-session');
 			expect(state.isRunning).toBe(false);
@@ -762,19 +555,7 @@ describe('useBatchProcessor hook', () => {
 		 * returns correct values immediately after state-changing operations.
 		 */
 		it('should provide correct initial state via getBatchState', () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Initial state should have 0 completed tasks
 			const state = result.current.getBatchState('test-session-id');
@@ -784,19 +565,7 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should track hasAnyActiveBatch correctly', () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Initially no active batches
 			expect(result.current.hasAnyActiveBatch).toBe(false);
@@ -808,18 +577,8 @@ describe('useBatchProcessor hook', () => {
 				createMockSession({ id: 'session-1' }),
 				createMockSession({ id: 'session-2' }),
 			];
-			const groups = [createMockGroup()];
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor({ sessions });
 
 			// Both sessions should return default state with 0 progress
 			const state1 = result.current.getBatchState('session-1');
@@ -834,18 +593,7 @@ describe('useBatchProcessor hook', () => {
 
 	describe('setCustomPrompt', () => {
 		it('should set custom prompt for a session', () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor();
 
 			act(() => {
 				result.current.setCustomPrompt('test-session-id', 'Custom prompt here');
@@ -855,18 +603,7 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should update custom prompt for a session', () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor();
 
 			act(() => {
 				result.current.setCustomPrompt('test-session-id', 'First prompt');
@@ -886,17 +623,8 @@ describe('useBatchProcessor hook', () => {
 				createMockSession({ id: 'session-1' }),
 				createMockSession({ id: 'session-2' }),
 			];
-			const groups = [createMockGroup()];
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor({ sessions });
 
 			act(() => {
 				result.current.setCustomPrompt('session-1', 'Prompt for session 1');
@@ -911,29 +639,12 @@ describe('useBatchProcessor hook', () => {
 	describe('startBatchRun', () => {
 		it('should not start when autoRunDisabled is true', async () => {
 			useSettingsStore.setState({ autoRunDisabled: true });
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'test', resetOnCompletion: false }],
-						prompt: 'Test prompt',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					documents: [{ filename: 'test', resetOnCompletion: false }],
+					prompt: 'Test prompt',
+				},
 			});
 
 			expect(mockOnSpawnAgent).not.toHaveBeenCalled();
@@ -950,17 +661,8 @@ describe('useBatchProcessor hook', () => {
 			maestro.federation = { act: actOnHost };
 			try {
 				const sessions = [createMockSession({ liftedTo: { peer: 'box', agentId: 'h1', at: 1 } })];
-				const groups = [createMockGroup()];
 
-				useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-				const { result } = renderHook(() =>
-					useBatchProcessor({
-						groups,
-						onUpdateSession: mockOnUpdateSession,
-						onSpawnAgent: mockOnSpawnAgent,
-						onAddHistoryEntry: mockOnAddHistoryEntry,
-					})
-				);
+				const { result } = setupProcessor({ sessions });
 
 				await act(async () => {
 					await result.current.startBatchRun(
@@ -991,87 +693,34 @@ describe('useBatchProcessor hook', () => {
 			const sessions: Session[] = [];
 			const groups: Group[] = [];
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'non-existent-session',
-					{
-						documents: [{ filename: 'test', resetOnCompletion: false }],
-						prompt: 'Test prompt',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				groups,
+				sessionId: 'non-existent-session',
+				config: {
+					documents: [{ filename: 'test', resetOnCompletion: false }],
+					prompt: 'Test prompt',
+				},
 			});
 
 			expect(mockOnSpawnAgent).not.toHaveBeenCalled();
 		});
 
 		it('should not start if no documents provided', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [],
-						prompt: 'Test prompt',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [], prompt: 'Test prompt' } });
 
 			expect(mockOnSpawnAgent).not.toHaveBeenCalled();
 		});
 
 		it('should not start if no tasks found in documents', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock empty document with no tasks
 			mockReadDoc.mockResolvedValue({ success: true, content: '# Empty document\nNo tasks here.' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'empty', resetOnCompletion: false }],
-						prompt: 'Test prompt',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					documents: [{ filename: 'empty', resetOnCompletion: false }],
+					prompt: 'Test prompt',
+				},
 			});
 
 			expect(mockOnSpawnAgent).not.toHaveBeenCalled();
@@ -1079,7 +728,6 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should not start over a halt marker an earlier run left in a document', async () => {
-			const sessions = [createMockSession()];
 			// Checkboxes were reset for a fresh launch, but the previous run's halt
 			// marker is still in the document (#1588).
 			mockReadDoc.mockResolvedValue({
@@ -1087,27 +735,13 @@ describe('useBatchProcessor hook', () => {
 				content: '# Review\n- [ ] Review the queue\n\n<!-- maestro:halt: queue already empty -->',
 			});
 
-			useSessionStore.setState({ sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups: [createMockGroup()],
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'review', resetOnCompletion: false }],
-						prompt: 'Test prompt',
-						loopEnabled: true,
-						maxLoops: 12,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					documents: [{ filename: 'review', resetOnCompletion: false }],
+					prompt: 'Test prompt',
+					loopEnabled: true,
+					maxLoops: 12,
+				},
 			});
 
 			expect(mockOnSpawnAgent).not.toHaveBeenCalled();
@@ -1128,30 +762,16 @@ describe('useBatchProcessor hook', () => {
 			const sessions = [createMockSession()];
 			useSessionStore.setState({ sessions, activeSessionId: sessions[0]?.id ?? '' });
 			vi.mocked(window.maestro.web.claimAutoRunStart).mockResolvedValueOnce(false);
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups: [createMockGroup()],
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test prompt',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature/test',
-						},
+			await runBatch({
+				skipStoreSync: true,
+				config: {
+					prompt: 'Test prompt',
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature/test',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			expect(mockOnSpawnAgent).not.toHaveBeenCalled();
@@ -1163,9 +783,6 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should start batch run and process tasks', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock document with 2 tasks initially, then 1 task, then 0 tasks
 			let callCount = 0;
 			mockReadDoc.mockImplementation(async () => {
@@ -1179,28 +796,7 @@ describe('useBatchProcessor hook', () => {
 				}
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Complete the next task',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { prompt: 'Complete the next task' } });
 
 			// Should have spawned agent
 			expect(mockOnSpawnAgent).toHaveBeenCalled();
@@ -1211,14 +807,36 @@ describe('useBatchProcessor hook', () => {
 					sessionId: 'test-session-id',
 					sessionName: 'Test Session',
 					kind: 'spec-driven',
+					// A run that never crossed a quit carries nothing.
+					carriedElapsedMs: 0,
 				})
 			);
 		});
 
-		it('should handle agent failure gracefully', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
+		it('reports the time a resumed run carried across a quit on completion', async () => {
+			// The pre-quit time already reached the leaderboard through the
+			// uncommitted-credit recovery; the completion must name it so the
+			// handler ships only the time added after the relaunch.
 
+			let callCount = 0;
+			mockReadDoc.mockImplementation(async () => {
+				callCount++;
+				return callCount <= 2
+					? { success: true, content: '# Tasks\n- [ ] Task 1' }
+					: { success: true, content: '# Tasks\n- [x] Task 1' };
+			});
+
+			await runBatch({
+				config: { prompt: 'Complete the next task', carryOver: { elapsedMs: 36_000_000 } },
+			});
+
+			const info = mockOnComplete.mock.calls[0][0];
+			expect(info.carriedElapsedMs).toBe(36_000_000);
+			// The clock itself still continues from the carried time.
+			expect(info.elapsedTimeMs).toBeGreaterThanOrEqual(36_000_000);
+		});
+
+		it('should handle agent failure gracefully', async () => {
 			// Mock single task - readDoc is called multiple times:
 			// 1. Initial count (line 425)
 			// 2. Document processing start (line 531)
@@ -1238,28 +856,7 @@ describe('useBatchProcessor hook', () => {
 			// Mock agent failure
 			mockOnSpawnAgent.mockResolvedValue({ success: false });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Complete the task',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { prompt: 'Complete the task' } });
 
 			// Should have tried to spawn agent
 			expect(mockOnSpawnAgent).toHaveBeenCalled();
@@ -1270,37 +867,13 @@ describe('useBatchProcessor hook', () => {
 
 		it('prefixes the agent New Session Message onto the task spawn prompt', async () => {
 			const sessions = [createMockSession({ newSessionMessage: 'Always check linting first.' })];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) {
-					return { success: true, content: '# Tasks\n- [ ] Task 1' };
-				}
-				return { success: true, content: '# Tasks\n- [x] Task 1' };
-			});
+			mockSingleTaskDoc(3, '# Tasks\n- [ ] Task 1', '# Tasks\n- [x] Task 1');
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Complete the task',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: { prompt: 'Complete the task' },
 			});
 
 			const prompt = mockOnSpawnAgent.mock.calls[0][1] as string;
@@ -1310,9 +883,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('stopBatchRun', () => {
 		it('should set isStopping flag', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Create a deferred promise we can control
 			let resolveAgent: (value: { success: boolean; agentSessionId?: string }) => void;
 			const agentPromise = new Promise<{ success: boolean; agentSessionId?: string }>((resolve) => {
@@ -1320,15 +890,7 @@ describe('useBatchProcessor hook', () => {
 			});
 			mockOnSpawnAgent.mockReturnValue(agentPromise);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Start batch (don't await - we want it to be running)
 			let batchFinished = false;
@@ -1375,9 +937,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('killBatchRun', () => {
 		it('should flush stats and history with non-zero elapsed time when force-killed', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Hold the agent response so the batch stays "running" until we kill it
 			let resolveAgent: (value: { success: boolean; agentSessionId?: string }) => void;
 			const agentPromise = new Promise<{ success: boolean; agentSessionId?: string }>((resolve) => {
@@ -1385,15 +944,7 @@ describe('useBatchProcessor hook', () => {
 			});
 			mockOnSpawnAgent.mockReturnValue(agentPromise);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Start batch (don't await)
 			act(() => {
@@ -1454,8 +1005,6 @@ describe('useBatchProcessor hook', () => {
 			// while iteration, see the stop flag as undefined (falsy), and dispatch a
 			// fresh spawnAgent for the next task - keeping notifications and the agent
 			// process alive after the user clicked Kill.
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			// Doc with two unchecked tasks so the inner while loop has more work queued
 			// after the first task completes.
@@ -1471,15 +1020,7 @@ describe('useBatchProcessor hook', () => {
 			});
 			mockOnSpawnAgent.mockReturnValue(agentPromise);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor();
 
 			act(() => {
 				void result.current.startBatchRun(
@@ -1523,18 +1064,9 @@ describe('useBatchProcessor hook', () => {
 		it('ends a stopping document run whose turn never settles on a second stop', async () => {
 			// The same sequence a goal run hung on: stop (waits for the turn), the turn never
 			// settles, then stop again. The second stop is the CLI's way to Force Kill.
-			const sessions = [createMockSession()];
 			mockReadDoc.mockResolvedValue({ success: true, content: '# Tasks\n- [ ] Task 1' });
 			mockOnSpawnAgent.mockReturnValue(new Promise(() => {}));
-			useSessionStore.setState({ sessions, activeSessionId: sessions[0].id });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups: [createMockGroup()],
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-				})
-			);
+			const { result } = setupProcessor();
 			let finished = false;
 			act(() => {
 				void result.current
@@ -1576,8 +1108,6 @@ describe('useBatchProcessor hook', () => {
 			// gates leaderboard submission on `elapsedTimeMs > 0`, so kill events were silently
 			// dropped from the leaderboard tally. The fix moves the onComplete call into
 			// killBatchRun itself (where the elapsed time is still readable).
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			let resolveAgent: (value: { success: boolean; agentSessionId?: string }) => void;
 			const agentPromise = new Promise<{ success: boolean; agentSessionId?: string }>((resolve) => {
@@ -1585,16 +1115,7 @@ describe('useBatchProcessor hook', () => {
 			});
 			mockOnSpawnAgent.mockReturnValue(agentPromise);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			act(() => {
 				void result.current.startBatchRun(
@@ -1632,6 +1153,7 @@ describe('useBatchProcessor hook', () => {
 			expect(completeArg.sessionId).toBe('test-session-id');
 			// The kill path reads the kind from the runner's flush-state registration.
 			expect(completeArg.kind).toBe('spec-driven');
+			expect(completeArg.carriedElapsedMs).toBe(0);
 
 			// Let the held processTask resolve so the loop's natural cleanup can run.
 			resolveAgent!({ success: true, agentSessionId: 'test-session' });
@@ -1647,44 +1169,21 @@ describe('useBatchProcessor hook', () => {
 	describe('worktree handling', () => {
 		it('should set up worktree when enabled', async () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			// Single task - need unchecked for first 3 calls (initial count, doc start, template expansion)
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) {
-					return { success: true, content: '- [ ] Task' };
-				}
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature/test',
-						},
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature/test',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			expect(mockWorktreeSetup).toHaveBeenCalledWith(
@@ -1697,38 +1196,18 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle worktree setup failure', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock worktree setup failure
 			mockWorktreeSetup.mockResolvedValue({ success: false, error: 'Worktree setup failed' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature/test',
-						},
+			await runBatch({
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature/test',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should not have spawned agent due to worktree failure
@@ -1746,45 +1225,24 @@ describe('useBatchProcessor hook', () => {
 
 		it('should checkout different branch when worktree exists with branch mismatch', async () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			// Mock worktree exists with different branch
 			mockWorktreeSetup.mockResolvedValue({ success: true, branchMismatch: true });
 
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature/test',
-						},
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature/test',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			expect(mockWorktreeCheckout).toHaveBeenCalledWith(
@@ -1798,45 +1256,19 @@ describe('useBatchProcessor hook', () => {
 
 	describe('PR creation', () => {
 		it('should create PR when worktree is used and PR creation enabled', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature/test',
-							createPROnCompletion: true,
-						},
+			await runBatch({
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature/test',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			expect(mockCreatePR).toHaveBeenCalled();
@@ -1849,48 +1281,22 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle PR creation failure', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock PR creation failure
 			mockCreatePR.mockResolvedValue({ success: false, error: 'PR creation failed' });
 
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature/test',
-							createPROnCompletion: true,
-						},
+			await runBatch({
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature/test',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			expect(mockOnPRResult).toHaveBeenCalledWith(
@@ -1906,42 +1312,22 @@ describe('useBatchProcessor hook', () => {
 			const groups = [createMockGroup()];
 
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature/test',
-							createPROnCompletion: true,
-							prTargetBranch: 'develop',
-						},
+			const { result } = await runBatch({
+				sessions,
+				groups,
+				sessionId: 'test-session-id',
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature/test',
+						createPROnCompletion: true,
+						prTargetBranch: 'develop',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			expect(mockCreatePR).toHaveBeenCalledWith(
@@ -1986,16 +1372,7 @@ describe('useBatchProcessor hook', () => {
 					return { success: true, agentSessionId: `session-${spawnCount}` };
 				});
 
-				useSessionStore.setState({ sessions, activeSessionId: sessions[0]?.id ?? '' });
-				const { result } = renderHook(() =>
-					useBatchProcessor({
-						groups,
-						onUpdateSession: mockOnUpdateSession,
-						onSpawnAgent: mockOnSpawnAgent,
-						onAddHistoryEntry: mockOnAddHistoryEntry,
-						onComplete: mockOnComplete,
-					})
-				);
+				const { result } = setupProcessor({ sessions, groups });
 
 				await act(async () => {
 					await result.current.startBatchRun(
@@ -2033,37 +1410,13 @@ describe('useBatchProcessor hook', () => {
 
 			// First 3 reads return unchecked task (initial count, doc start, template expansion)
 			// After that, return checked task (agent completed it)
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) {
-					return { success: true, content: '- [ ] Task 1' };
-				}
-				// After task completion
-				return { success: true, content: '- [x] Task 1' };
-			});
+			mockSingleTaskDoc(3, '- [ ] Task 1', '- [x] Task 1');
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: true }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				groups,
+				sessionId: 'test-session-id',
+				config: { documents: [{ filename: 'tasks', resetOnCompletion: true }] },
 			});
 
 			// Should have created a working copy for the reset-on-completion document
@@ -2193,9 +1546,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('audio feedback', () => {
 		it('should speak synopsis when audio feedback is enabled', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			const mockSpeak = vi.fn().mockResolvedValue(undefined);
 			window.maestro.notification = {
 				...window.maestro.notification,
@@ -2203,36 +1553,11 @@ describe('useBatchProcessor hook', () => {
 			};
 
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					audioFeedbackEnabled: true,
-					audioFeedbackCommand: 'say',
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				hookProps: { audioFeedbackEnabled: true, audioFeedbackCommand: 'say' },
+				config: { documents: [{ filename: 'task', resetOnCompletion: false }] },
 			});
 
 			expect(mockSpeak).toHaveBeenCalled();
@@ -2241,39 +1566,10 @@ describe('useBatchProcessor hook', () => {
 
 	describe('state broadcasting', () => {
 		it('should broadcast state to web interface', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should have broadcast state updates
 			expect(mockBroadcastAutoRunState).toHaveBeenCalled();
@@ -2282,39 +1578,10 @@ describe('useBatchProcessor hook', () => {
 
 	describe('history entries', () => {
 		it('should add history entry for each completed task', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -2327,27 +1594,10 @@ describe('useBatchProcessor hook', () => {
 
 	describe('hasAnyActiveBatch and activeBatchSessionIds', () => {
 		it('should update when batch starts and ends', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Single task - need unchecked for first 3 calls
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Initially no active batches
 			expect(result.current.hasAnyActiveBatch).toBe(false);
@@ -2372,55 +1622,18 @@ describe('useBatchProcessor hook', () => {
 
 	describe('synopsis parsing', () => {
 		it('should parse synopsis with proper Summary and Details format', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock agent response with synopsis format (synopsis is now extracted from agent response)
-			mockOnSpawnAgent.mockResolvedValue({
-				success: true,
-				agentSessionId: 'mock-claude-session',
-				usageStats: {
-					inputTokens: 100,
-					outputTokens: 200,
-					totalCostUsd: 0.01,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					contextWindow: 0,
-				},
-				response:
-					'**Summary:** Created new component\n\n**Details:** Added a React component with hooks and tests.',
-			});
-
-			// Single task that completes
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
+			mockOnSpawnAgent.mockResolvedValue(
+				makeSpawnResult({
+					response:
+						'**Summary:** Created new component\n\n**Details:** Added a React component with hooks and tests.',
 				})
 			);
 
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			// Single task that completes
+			mockSingleTaskDoc(2);
+
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should have added history entry with parsed synopsis
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
@@ -2432,106 +1645,30 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle synopsis with ANSI codes and box characters', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock agent response with ANSI codes and box drawing chars (synopsis is now extracted from agent response)
-			mockOnSpawnAgent.mockResolvedValue({
-				success: true,
-				agentSessionId: 'mock-claude-session',
-				usageStats: {
-					inputTokens: 100,
-					outputTokens: 200,
-					totalCostUsd: 0.01,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					contextWindow: 0,
-				},
-				response: '\x1b[32m**Summary:**\x1b[0m ─── Task done │\n\n**Details:** Info here.',
-			});
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
+			mockOnSpawnAgent.mockResolvedValue(
+				makeSpawnResult({
+					response: '\x1b[32m**Summary:**\x1b[0m ─── Task done │\n\n**Details:** Info here.',
 				})
 			);
 
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			mockSingleTaskDoc(2);
+
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should have cleaned up the synopsis
 			expect(mockOnAddHistoryEntry).toHaveBeenCalled();
 		});
 
 		it('should handle synopsis without Details section', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock agent response with only Summary (synopsis is now extracted from agent response)
-			mockOnSpawnAgent.mockResolvedValue({
-				success: true,
-				agentSessionId: 'mock-claude-session',
-				usageStats: {
-					inputTokens: 100,
-					outputTokens: 200,
-					totalCostUsd: 0.01,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					contextWindow: 0,
-				},
-				response: '**Summary:** No changes made.',
-			});
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
+			mockOnSpawnAgent.mockResolvedValue(
+				makeSpawnResult({ response: '**Summary:** No changes made.' })
 			);
 
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			mockSingleTaskDoc(2);
+
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -2541,53 +1678,14 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle synopsis without proper format (fallback to first line)', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock agent response without proper markdown format (synopsis is now extracted from agent response)
-			mockOnSpawnAgent.mockResolvedValue({
-				success: true,
-				agentSessionId: 'mock-claude-session',
-				usageStats: {
-					inputTokens: 100,
-					outputTokens: 200,
-					totalCostUsd: 0.01,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					contextWindow: 0,
-				},
-				response: 'Just a plain text response\nWith multiple lines.',
-			});
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
+			mockOnSpawnAgent.mockResolvedValue(
+				makeSpawnResult({ response: 'Just a plain text response\nWith multiple lines.' })
 			);
 
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			mockSingleTaskDoc(2);
+
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should use first sentence as summary (full paragraph if no sentence break found within 150 chars)
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
@@ -2598,53 +1696,12 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle empty synopsis response', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock agent response with empty text (synopsis is now extracted from agent response)
-			mockOnSpawnAgent.mockResolvedValue({
-				success: true,
-				agentSessionId: 'mock-claude-session',
-				usageStats: {
-					inputTokens: 100,
-					outputTokens: 200,
-					totalCostUsd: 0.01,
-					cacheReadInputTokens: 0,
-					cacheCreationInputTokens: 0,
-					contextWindow: 0,
-				},
-				response: '',
-			});
+			mockOnSpawnAgent.mockResolvedValue(makeSpawnResult({ response: '' }));
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should use default summary (includes document name prefix)
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
@@ -2655,9 +1712,6 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle synopsis failure gracefully', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock agent failure (synopsis is now extracted from agent response)
 			mockOnSpawnAgent.mockResolvedValue({
 				success: false,
@@ -2673,76 +1727,21 @@ describe('useBatchProcessor hook', () => {
 				response: '',
 			});
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should use default summary
 			expect(mockOnAddHistoryEntry).toHaveBeenCalled();
 		});
 
 		it('should handle synopsis generation error', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock agent throwing error (synopsis is now extracted from agent response)
 			mockOnSpawnAgent.mockRejectedValue(new Error('Agent execution failed'));
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should still complete and add history entry
 			expect(mockOnAddHistoryEntry).toHaveBeenCalled();
@@ -2756,43 +1755,22 @@ describe('useBatchProcessor hook', () => {
 			const groups = [createMockGroup({ name: 'MyGroup' })];
 
 			// Document with template variables - uses callCount to progress task completion
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task for ${session_name}' };
-				return { success: true, content: '- [x] Task for MySession' };
-			});
+			mockSingleTaskDoc(2, '- [ ] Task for ${session_name}', '- [x] Task for MySession');
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Process: ${session_name}',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				groups,
+				sessionId: 'test-session-id',
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					prompt: 'Process: ${session_name}',
+				},
 			});
 
 			expect(mockOnSpawnAgent).toHaveBeenCalled();
 		});
 
 		it('should handle document read failure gracefully (no expansion if read fails)', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// First read for counting, then task progresses to completion
 			let callCount = 0;
 			mockReadDoc.mockImplementation(async () => {
@@ -2806,28 +1784,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, content: '- [x] Task' };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [{ filename: 'task', resetOnCompletion: false }] } });
 
 			// Should have attempted to spawn agent and completed
 			expect(mockOnSpawnAgent).toHaveBeenCalled();
@@ -2838,38 +1795,18 @@ describe('useBatchProcessor hook', () => {
 	describe('git branch detection', () => {
 		it('should get git branch for git repos', async () => {
 			const sessions = [createMockSession({ isGitRepo: true })];
-			const groups = [createMockGroup()];
 
 			mockBranch.mockResolvedValue({ stdout: 'feature/test' });
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test ${git_branch}',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					prompt: 'Test ${git_branch}',
+				},
 			});
 
 			expect(mockStatus).toHaveBeenCalled();
@@ -2878,38 +1815,15 @@ describe('useBatchProcessor hook', () => {
 
 		it('should handle git status failure gracefully', async () => {
 			const sessions = [createMockSession({ isGitRepo: true })];
-			const groups = [createMockGroup()];
 
 			mockStatus.mockRejectedValue(new Error('Git error'));
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: { documents: [{ filename: 'task', resetOnCompletion: false }] },
 			});
 
 			// Should still proceed
@@ -2918,36 +1832,13 @@ describe('useBatchProcessor hook', () => {
 
 		it('should not fetch git status for non-git repos', async () => {
 			const sessions = [createMockSession({ isGitRepo: false })];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: { documents: [{ filename: 'task', resetOnCompletion: false }] },
 			});
 
 			expect(mockStatus).not.toHaveBeenCalled();
@@ -2960,34 +1851,16 @@ describe('useBatchProcessor hook', () => {
 			const sessions = [createMockSession({ groupId: 'group-1' })];
 			const groups = [createMockGroup({ id: 'group-1', name: 'My Group' })];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Group: ${group_name}',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				groups,
+				sessionId: 'test-session-id',
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					prompt: 'Group: ${group_name}',
+				},
 			});
 
 			expect(mockOnSpawnAgent).toHaveBeenCalled();
@@ -2996,9 +1869,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('multiple documents', () => {
 		it('should process multiple documents in order', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Track which document is being read
 			const readOrder: string[] = [];
 			let doc1Calls = 0;
@@ -3032,30 +1902,14 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, content: '' };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [
-							{ filename: 'doc1', resetOnCompletion: false },
-							{ filename: 'doc2', resetOnCompletion: false },
-						],
-						prompt: 'Process document',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					documents: [
+						{ filename: 'doc1', resetOnCompletion: false },
+						{ filename: 'doc2', resetOnCompletion: false },
+					],
+					prompt: 'Process document',
+				},
 			});
 
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
@@ -3063,9 +1917,6 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should skip documents with no tasks', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockReadDoc.mockImplementation(async (_folder: string, filename: string) => {
 				if (filename === 'empty.md') {
 					return { success: true, content: '# No tasks here' };
@@ -3076,30 +1927,14 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, content: '' };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [
-							{ filename: 'empty', resetOnCompletion: false },
-							{ filename: 'tasks', resetOnCompletion: false },
-						],
-						prompt: 'Process',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					documents: [
+						{ filename: 'empty', resetOnCompletion: false },
+						{ filename: 'tasks', resetOnCompletion: false },
+					],
+					prompt: 'Process',
+				},
 			});
 
 			// Should not spawn agent for empty documents
@@ -3109,9 +1944,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('task error handling', () => {
 		it('should continue to next task on agent spawn error', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Multiple tasks
 			let callCount = 0;
 			mockReadDoc.mockImplementation(async () => {
@@ -3129,28 +1961,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-2' };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			// Should have attempted both tasks
 			expect(mockOnSpawnAgent).toHaveBeenCalledTimes(2);
@@ -3161,7 +1972,6 @@ describe('useBatchProcessor hook', () => {
 	describe('error pause handling', () => {
 		it('should pause processing until resumeAfterError is called', async () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			const contentInitial = '- [ ] Task 1\n- [ ] Task 2';
 			const contentAfterFirst = '- [x] Task 1\n- [ ] Task 2';
@@ -3207,15 +2017,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-1' };
 			});
 
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor({ skipStoreSync: true });
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -3249,9 +2051,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('error pause handling when processTask throws', () => {
 		it('should await error resolution when processTask throws on last task and abort stops batch', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Single task document - processTask will throw on this task
 			mockReadDoc.mockImplementation(async () => ({
 				success: true,
@@ -3286,16 +2085,7 @@ describe('useBatchProcessor hook', () => {
 				throw new Error('Agent exited with error');
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -3332,16 +2122,8 @@ describe('useBatchProcessor hook', () => {
 
 		it('should await error resolution when processTask throws on last task and resume re-reads document', async () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
-			let readCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				readCount++;
-				// First reads: single unchecked task
-				if (readCount <= 2) return { success: true, content: '- [ ] Task 1' };
-				// After resume, task is already checked (e.g., was partially completed)
-				return { success: true, content: '- [x] Task 1' };
-			});
+			mockSingleTaskDoc(2, '- [ ] Task 1', '- [x] Task 1');
 
 			let pauseHandler:
 				| ((
@@ -3373,15 +2155,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-1' };
 			});
 
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor({ skipStoreSync: true });
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -3420,7 +2194,6 @@ describe('useBatchProcessor hook', () => {
 	describe('skip-document across multi-doc boundary', () => {
 		it('should skip errored document and continue processing next document', async () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			// Two documents: doc1 has 1 task, doc2 has 1 task
 			// Use filename-based logic: doc1 always has unchecked task (it errors before completing),
@@ -3469,15 +2242,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-2' };
 			});
 
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor({ skipStoreSync: true });
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -3518,9 +2283,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('error state fully cleared after abort', () => {
 		it('should have no lingering error fields after abort completes batch', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockReadDoc.mockImplementation(async () => ({
 				success: true,
 				content: '- [ ] Task 1\n- [ ] Task 2',
@@ -3554,16 +2316,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-1' };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -3604,7 +2357,6 @@ describe('useBatchProcessor hook', () => {
 	describe('rapid error→resume→error cycle', () => {
 		it('should handle sequential error-resume-error without corrupting refs', async () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			// Document has 3 tasks
 			let readCount = 0;
@@ -3669,15 +2421,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'session-3' };
 			});
 
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor({ skipStoreSync: true });
 
 			pauseHandler = result.current.pauseBatchOnError;
 
@@ -3732,9 +2476,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('session claude ID tracking', () => {
 		it('should collect claude session IDs from successful spawns', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Multiple tasks
 			let callCount = 0;
 			mockReadDoc.mockImplementation(async () => {
@@ -3750,28 +2491,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: `claude-session-${spawnCount}` };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			// Should have registered session origins
 			expect(mockRegisterSessionOrigin).toHaveBeenCalledWith(
@@ -3787,41 +2507,12 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle missing claude session ID', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			// Spawn succeeds but no claude session ID
 			mockOnSpawnAgent.mockResolvedValue({ success: true });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			// Should not call synopsis since no claude session ID
 			// But should still complete
@@ -3831,15 +2522,7 @@ describe('useBatchProcessor hook', () => {
 
 	describe('usage stats tracking', () => {
 		it('should track usage stats from agent spawns', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
@@ -3854,28 +2537,7 @@ describe('useBatchProcessor hook', () => {
 				},
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			// History entry should include usage stats
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
@@ -3892,15 +2554,7 @@ describe('useBatchProcessor hook', () => {
 
 	describe('elapsed time tracking', () => {
 		it('should track elapsed time for each task', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			// Delay agent spawn to create elapsed time
 			mockOnSpawnAgent.mockImplementation(async () => {
@@ -3908,28 +2562,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, agentSessionId: 'test' };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			// History entry should have elapsed time
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
@@ -3940,38 +2573,9 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should track total elapsed time for batch completion', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
+			mockSingleTaskDoc(2);
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			expect(mockOnComplete).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -3983,9 +2587,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('task count handling', () => {
 		it('should handle Claude adding tasks (negative completion count)', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Claude adds a task instead of completing one
 			let callCount = 0;
 			mockReadDoc.mockImplementation(async () => {
@@ -3998,28 +2599,7 @@ describe('useBatchProcessor hook', () => {
 				return { success: true, content: '- [x] Task 1\n- [x] Task 2' };
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			expect(mockOnComplete).toHaveBeenCalled();
 		});
@@ -4027,42 +2607,17 @@ describe('useBatchProcessor hook', () => {
 
 	describe('worktree with cwd override', () => {
 		it('should pass worktree path as cwd override to agent', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
+			mockSingleTaskDoc(2);
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/custom/worktree',
-							branchName: 'feature/test',
-						},
+			await runBatch({
+				config: {
+					documents: [{ filename: 'task', resetOnCompletion: false }],
+					worktree: {
+						enabled: true,
+						path: '/custom/worktree',
+						branchName: 'feature/test',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have called spawn with cwd override
@@ -4078,36 +2633,13 @@ describe('useBatchProcessor hook', () => {
 	describe('session name in completion', () => {
 		it('should use session name in completion callback', async () => {
 			const sessions = [createMockSession({ name: 'My Custom Session' })];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: { documents: [{ filename: 'task', resetOnCompletion: false }] },
 			});
 
 			expect(mockOnComplete).toHaveBeenCalledWith(
@@ -4119,36 +2651,13 @@ describe('useBatchProcessor hook', () => {
 
 		it('should use cwd folder name as fallback for session name', async () => {
 			const sessions = [createMockSession({ name: '', cwd: '/path/to/myproject' })];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'task', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: { documents: [{ filename: 'task', resetOnCompletion: false }] },
 			});
 
 			expect(mockOnComplete).toHaveBeenCalledWith(
@@ -4161,29 +2670,12 @@ describe('useBatchProcessor hook', () => {
 
 	describe('stopBatchRun', () => {
 		it('should set isStopping flag when called', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Simple test: start batch, call stop immediately, verify isStopping is set
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({ success: true, agentSessionId: 'test' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Start batch and immediately stop
 			act(() => {
@@ -4206,44 +2698,12 @@ describe('useBatchProcessor hook', () => {
 
 	describe('loop mode with max loops limit', () => {
 		it('should stop after reaching maxLoops', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Simulate task completion: first 3 calls show unchecked, then checked
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				// Calls 1-3: initial count, doc start, template - show unchecked
-				// Call 4+: after agent runs - show checked (task completed)
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
 			mockOnSpawnAgent.mockResolvedValue({ success: true, agentSessionId: 'test' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: true,
-						maxLoops: 2,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { loopEnabled: true, maxLoops: 2 } });
 
 			expect(mockOnComplete).toHaveBeenCalled();
 		});
@@ -4251,45 +2711,23 @@ describe('useBatchProcessor hook', () => {
 
 	describe('worktree setup', () => {
 		it('should handle worktree setup failure', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Task' });
 
 			// Mock worktree setup to fail
-			const mockWorktreeSetup = vi.fn().mockResolvedValue({
+			mockWorktreeSetup.mockResolvedValue({
 				success: false,
 				error: 'Failed to create worktree',
 			});
-			window.maestro.git.worktreeSetup = mockWorktreeSetup;
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: false,
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: false,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should not have spawned agent due to worktree failure
@@ -4298,54 +2736,30 @@ describe('useBatchProcessor hook', () => {
 
 		it('should handle worktree branch mismatch and checkout', async () => {
 			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			// Mock worktree setup with branch mismatch
-			const mockWorktreeSetup = vi.fn().mockResolvedValue({
+			mockWorktreeSetup.mockResolvedValue({
 				success: true,
 				branchMismatch: true,
 			});
-			window.maestro.git.worktreeSetup = mockWorktreeSetup;
 
-			const mockWorktreeCheckout = vi.fn().mockResolvedValue({
+			mockWorktreeCheckout.mockResolvedValue({
 				success: true,
 			});
-			window.maestro.git.worktreeCheckout = mockWorktreeCheckout;
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: false,
-						},
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: false,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have called worktree checkout
@@ -4366,52 +2780,29 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle worktree checkout failure with uncommitted changes', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Task' });
 
 			// Mock worktree setup with branch mismatch
-			const mockWorktreeSetup = vi.fn().mockResolvedValue({
+			mockWorktreeSetup.mockResolvedValue({
 				success: true,
 				branchMismatch: true,
 			});
-			window.maestro.git.worktreeSetup = mockWorktreeSetup;
 
 			// Mock checkout failure due to uncommitted changes
-			const mockWorktreeCheckout = vi.fn().mockResolvedValue({
+			mockWorktreeCheckout.mockResolvedValue({
 				success: false,
 				hasUncommittedChanges: true,
 			});
-			window.maestro.git.worktreeCheckout = mockWorktreeCheckout;
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: false,
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: false,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should not have spawned agent due to checkout failure
@@ -4421,64 +2812,32 @@ describe('useBatchProcessor hook', () => {
 
 	describe('PR creation on completion', () => {
 		it('should create PR when worktree completes with createPROnCompletion enabled', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			// Mock worktree setup
-			const mockWorktreeSetup = vi.fn().mockResolvedValue({ success: true });
-			window.maestro.git.worktreeSetup = mockWorktreeSetup;
+			mockWorktreeSetup.mockResolvedValue({ success: true });
 
 			// Mock PR creation
-			const mockCreatePR = vi.fn().mockResolvedValue({
+			mockCreatePR.mockResolvedValue({
 				success: true,
 				prUrl: 'https://github.com/test/repo/pull/123',
 			});
-			window.maestro.git.createPR = mockCreatePR;
 
 			// Mock default branch detection
-			const mockGetDefaultBranch = vi.fn().mockResolvedValue({
+			mockGetDefaultBranch.mockResolvedValue({
 				success: true,
 				branch: 'main',
 			});
-			window.maestro.git.getDefaultBranch = mockGetDefaultBranch;
 
-			const mockOnPRResult = vi.fn();
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have created PR
@@ -4492,63 +2851,31 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle PR creation failure gracefully', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			// Mock worktree setup
-			const mockWorktreeSetup = vi.fn().mockResolvedValue({ success: true });
-			window.maestro.git.worktreeSetup = mockWorktreeSetup;
+			mockWorktreeSetup.mockResolvedValue({ success: true });
 
 			// Mock PR creation failure
-			const mockCreatePR = vi.fn().mockResolvedValue({
+			mockCreatePR.mockResolvedValue({
 				success: false,
 				error: 'No upstream configured',
 			});
-			window.maestro.git.createPR = mockCreatePR;
 
-			const mockGetDefaultBranch = vi.fn().mockResolvedValue({
+			mockGetDefaultBranch.mockResolvedValue({
 				success: true,
 				branch: 'main',
 			});
-			window.maestro.git.getDefaultBranch = mockGetDefaultBranch;
 
-			const mockOnPRResult = vi.fn();
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should report PR failure but still complete the batch
@@ -4562,55 +2889,27 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should use custom PR target branch when specified', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			// Mock worktree setup
-			const mockWorktreeSetup = vi.fn().mockResolvedValue({ success: true });
-			window.maestro.git.worktreeSetup = mockWorktreeSetup;
+			mockWorktreeSetup.mockResolvedValue({ success: true });
 
 			// Mock PR creation
-			const mockCreatePR = vi.fn().mockResolvedValue({
+			mockCreatePR.mockResolvedValue({
 				success: true,
 				prUrl: 'https://github.com/test/repo/pull/456',
 			});
-			window.maestro.git.createPR = mockCreatePR;
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-							prTargetBranch: 'develop',
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
+						prTargetBranch: 'develop',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have used custom target branch
@@ -4627,15 +2926,7 @@ describe('useBatchProcessor hook', () => {
 
 	describe('audio feedback', () => {
 		it('should speak synopsis when audio feedback is enabled', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
@@ -4654,30 +2945,7 @@ describe('useBatchProcessor hook', () => {
 			const mockSpeak = vi.fn().mockResolvedValue(undefined);
 			window.maestro.notification.speak = mockSpeak;
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					audioFeedbackEnabled: true,
-					audioFeedbackCommand: 'say',
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ hookProps: { audioFeedbackEnabled: true, audioFeedbackCommand: 'say' } });
 
 			// Should have called speak with the synopsis
 			expect(mockSpeak).toHaveBeenCalledWith('Fixed the bug', 'say');
@@ -4689,41 +2957,18 @@ describe('useBatchProcessor hook', () => {
 			// Note: Reset-on-completion now uses working copies in /runs/ directory
 			// instead of modifying the original document. This preserves the original
 			// and allows the agent to work on a copy each loop iteration.
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
 
 			// First 3 calls show unchecked, then checked after agent runs
-			let readCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				readCount++;
-				if (readCount <= 3) return { success: true, content: '- [ ] Repeating task' };
-				return { success: true, content: '- [x] Repeating task' };
-			});
+			mockSingleTaskDoc(3, '- [ ] Repeating task', '- [x] Repeating task');
 
 			mockOnSpawnAgent.mockResolvedValue({ success: true, agentSessionId: 'test' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: true }],
-						prompt: 'Test',
-						loopEnabled: true,
-						maxLoops: 1,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					documents: [{ filename: 'tasks', resetOnCompletion: true }],
+					loopEnabled: true,
+					maxLoops: 1,
+				},
 			});
 
 			// Should have created a working copy for the reset-on-completion document
@@ -4733,55 +2978,28 @@ describe('useBatchProcessor hook', () => {
 
 	describe('PR creation exception handling', () => {
 		it('should handle PR creation throwing an Error', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Mock worktree setup success
 			mockWorktreeSetup.mockResolvedValue({ success: true });
 
 			// Mock PR creation throws an Error
 			mockCreatePR.mockRejectedValue(new Error('Network timeout'));
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have notified of PR failure
@@ -4794,52 +3012,25 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle PR creation throwing a non-Error object', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockWorktreeSetup.mockResolvedValue({ success: true });
 			mockCreatePR.mockRejectedValue('String error'); // Non-Error rejection
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have notified with 'Unknown error' for non-Error objects
@@ -4852,35 +3043,17 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle PR creation exception without onPRResult callback', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockWorktreeSetup.mockResolvedValue({ success: true });
 			mockCreatePR.mockRejectedValue(new Error('Git error'));
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					// No onPRResult callback - tests the if (onPRResult) branch
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Should not throw even without onPRResult callback
 			await act(async () => {
@@ -4908,18 +3081,8 @@ describe('useBatchProcessor hook', () => {
 
 	describe('loop mode with multiple iterations', () => {
 		it('should complete loop and add loop summary history entry', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Track document states: first 3 calls show unchecked, then checked
-			let readCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				readCount++;
-				// Calls 1-3: initial count, doc start, template - show unchecked
-				if (readCount <= 3) return { success: true, content: '- [ ] Task 1' };
-				// Call 4+: after agent - show checked
-				return { success: true, content: '- [x] Task 1' };
-			});
+			mockSingleTaskDoc(3, '- [ ] Task 1', '- [x] Task 1');
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
@@ -4935,28 +3098,11 @@ describe('useBatchProcessor hook', () => {
 				response: '**Summary:** Fixed it\n\n**Details:** Done.',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: true,
-						maxLoops: 2, // Allow 2 loops
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					loopEnabled: true,
+					maxLoops: 2, // Allow 2 loops
+				},
 			});
 
 			// Verify completion was called
@@ -4964,44 +3110,19 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should exit loop when reaching max loops limit', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// First 3 calls show unchecked, then checked
-			let readCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				readCount++;
-				if (readCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: true,
-						maxLoops: 1, // Limit to 1 loop
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					loopEnabled: true,
+					maxLoops: 1, // Limit to 1 loop
+				},
 			});
 
 			// Should exit after max loops
@@ -5009,89 +3130,39 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle loop with reset-on-completion documents', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// First 3 calls show unchecked, then checked
-			let readCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				readCount++;
-				if (readCount <= 3) return { success: true, content: '- [ ] Repeating task' };
-				return { success: true, content: '- [x] Repeating task' };
-			});
+			mockSingleTaskDoc(3, '- [ ] Repeating task', '- [x] Repeating task');
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: true }],
-						prompt: 'Test',
-						loopEnabled: true,
-						maxLoops: 1, // Limit iterations
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					documents: [{ filename: 'tasks', resetOnCompletion: true }],
+					loopEnabled: true,
+					maxLoops: 1, // Limit iterations
+				},
 			});
 
 			expect(mockOnComplete).toHaveBeenCalled();
 		});
 
 		it('should exit loop when no tasks were processed in an iteration', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// First 3 calls show unchecked, then no tasks
-			let readCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				readCount++;
-				if (readCount <= 3) return { success: true, content: '- [ ] Task' };
-				// After processing - no tasks left
-				return { success: true, content: '# Empty\nNo tasks here.' };
-			});
+			mockSingleTaskDoc(3, '- [ ] Task', '# Empty\nNo tasks here.');
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: true,
-						maxLoops: 5, // High limit - should exit early due to no tasks processed
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: {
+					loopEnabled: true,
+					maxLoops: 5, // High limit - should exit early due to no tasks processed
+				},
 			});
 
 			expect(mockOnComplete).toHaveBeenCalled();
@@ -5100,9 +3171,6 @@ describe('useBatchProcessor hook', () => {
 
 	describe('worktree checkout handling', () => {
 		it('should handle worktree checkout failure due to uncommitted changes', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Worktree exists but on different branch
 			mockWorktreeSetup.mockResolvedValue({ success: true, branchMismatch: true });
 
@@ -5114,32 +3182,14 @@ describe('useBatchProcessor hook', () => {
 
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Task' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should not have spawned agent due to checkout failure
@@ -5147,9 +3197,6 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle worktree checkout failure without uncommitted changes', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockWorktreeSetup.mockResolvedValue({ success: true, branchMismatch: true });
 
 			// Checkout fails for other reasons
@@ -5160,32 +3207,14 @@ describe('useBatchProcessor hook', () => {
 
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Task' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should not have spawned agent due to checkout failure
@@ -5193,40 +3222,19 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle worktree setup exception', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Worktree setup throws exception
 			mockWorktreeSetup.mockRejectedValue(new Error('Git not found'));
 
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [ ] Task' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should not have spawned agent due to exception
@@ -5236,54 +3244,27 @@ describe('useBatchProcessor hook', () => {
 
 	describe('PR creation with fallback to default branch', () => {
 		it('should use default branch when prTargetBranch is not specified', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockWorktreeSetup.mockResolvedValue({ success: true });
 			mockGetDefaultBranch.mockResolvedValue({ success: true, branch: 'develop' });
 			mockCreatePR.mockResolvedValue({ success: true, prUrl: 'https://github.com/test/pr/1' });
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-							// No prTargetBranch - should use default
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
+						// No prTargetBranch - should use default
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have called getDefaultBranch
@@ -5301,53 +3282,26 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should fall back to main when getDefaultBranch fails', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockWorktreeSetup.mockResolvedValue({ success: true });
 			mockGetDefaultBranch.mockResolvedValue({ success: false });
 			mockCreatePR.mockResolvedValue({ success: true, prUrl: 'https://github.com/test/pr/1' });
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have created PR with fallback to 'main'
@@ -5366,42 +3320,15 @@ describe('useBatchProcessor hook', () => {
 		it('should extract session name from cwd when name is not set', async () => {
 			// Session without a name, only cwd
 			const sessions = [createMockSession({ name: '', cwd: '/path/to/MyProject' })];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ sessions, sessionId: 'test-session-id' });
 
 			// Should extract 'MyProject' from cwd
 			expect(mockOnComplete).toHaveBeenCalledWith(
@@ -5413,42 +3340,15 @@ describe('useBatchProcessor hook', () => {
 
 		it('should use Unknown when cwd has no path segments', async () => {
 			const sessions = [createMockSession({ name: '', cwd: '' })];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ sessions, sessionId: 'test-session-id' });
 
 			expect(mockOnComplete).toHaveBeenCalledWith(
 				expect.objectContaining({
@@ -5460,43 +3360,14 @@ describe('useBatchProcessor hook', () => {
 
 	describe('Claude session registration', () => {
 		it('should register session origin as auto-initiated', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'new-claude-session-123',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch();
 
 			// Should have registered the Claude session as auto-initiated
 			expect(mockRegisterSessionOrigin).toHaveBeenCalledWith(
@@ -5507,33 +3378,16 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should handle session registration error gracefully', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockRegisterSessionOrigin.mockRejectedValue(new Error('Registration failed'));
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
+			const { result } = setupProcessor();
 
 			// Should not throw even if registration fails
 			await act(async () => {
@@ -5554,66 +3408,20 @@ describe('useBatchProcessor hook', () => {
 
 	describe('document with failed read', () => {
 		it('should handle document read returning empty content', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			// Document read fails (no content)
 			mockReadDoc.mockResolvedValue({ success: true, content: '' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'empty', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ config: { documents: [{ filename: 'empty', resetOnCompletion: false }] } });
 
 			// Should not spawn agent for empty document
 			expect(mockOnSpawnAgent).not.toHaveBeenCalled();
 		});
 
 		it('should handle document read failure', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockReadDoc.mockResolvedValue({ success: false });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'missing', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
+			await runBatch({
+				config: { documents: [{ filename: 'missing', resetOnCompletion: false }] },
 			});
 
 			// Should not spawn agent for failed read
@@ -5623,64 +3431,26 @@ describe('useBatchProcessor hook', () => {
 
 	describe('audio feedback edge cases', () => {
 		it('should not speak if audio feedback is disabled', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			const mockSpeak = vi.fn().mockResolvedValue(undefined);
 			window.maestro.notification.speak = mockSpeak;
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					audioFeedbackEnabled: false, // Disabled
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ hookProps: { audioFeedbackEnabled: false } });
 
 			expect(mockSpeak).not.toHaveBeenCalled();
 		});
 
 		it('should handle speak error gracefully', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			const mockSpeak = vi.fn().mockRejectedValue(new Error('TTS not available'));
 			window.maestro.notification.speak = mockSpeak;
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
@@ -5696,18 +3466,9 @@ describe('useBatchProcessor hook', () => {
 				response: '**Summary:** Done',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					audioFeedbackEnabled: true,
-					audioFeedbackCommand: 'say',
-				})
-			);
+			const { result } = setupProcessor({
+				hookProps: { audioFeedbackEnabled: true, audioFeedbackCommand: 'say' },
+			});
 
 			// Should not throw even if speak fails
 			await act(async () => {
@@ -5728,54 +3489,27 @@ describe('useBatchProcessor hook', () => {
 
 	describe('ghPath for PR creation', () => {
 		it('should pass ghPath to createPR when specified', async () => {
-			const sessions = [createMockSession()];
-			const groups = [createMockGroup()];
-
 			mockWorktreeSetup.mockResolvedValue({ success: true });
 			mockCreatePR.mockResolvedValue({ success: true, prUrl: 'https://github.com/test/pr/1' });
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
 			mockOnSpawnAgent.mockResolvedValue({
 				success: true,
 				agentSessionId: 'test-session',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/test/worktree',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-							prTargetBranch: 'main',
-							ghPath: '/usr/local/bin/gh', // Custom gh path
-						},
+			await runBatch({
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/test/worktree',
+						branchName: 'feature-branch',
+						createPROnCompletion: true,
+						prTargetBranch: 'main',
+						ghPath: '/usr/local/bin/gh', // Custom gh path
 					},
-					'/test/folder'
-				);
+				},
 			});
 
 			// Should have passed ghPath to createPR
@@ -5800,32 +3534,10 @@ describe('useBatchProcessor hook', () => {
 				},
 			});
 			const sessions = [sshSession];
-			const groups = [createMockGroup()];
 
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [x] Completed' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/remote/path'
-				);
-			});
+			await runBatch({ sessions, sessionId: 'test-session-id', folder: '/remote/path' });
 
 			// Verify readDoc was called with sshRemoteId
 			expect(mockReadDoc).toHaveBeenCalledWith(
@@ -5844,38 +3556,11 @@ describe('useBatchProcessor hook', () => {
 				},
 			});
 			const sessions = [sshSession];
-			const groups = [createMockGroup()];
 
 			// Start with one unchecked task, then return checked after agent run
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 2) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc(2);
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/remote/path'
-				);
-			});
+			await runBatch({ sessions, sessionId: 'test-session-id', folder: '/remote/path' });
 
 			// Verify all readDoc calls included sshRemoteId
 			const readDocCalls = mockReadDoc.mock.calls;
@@ -5897,32 +3582,10 @@ describe('useBatchProcessor hook', () => {
 				},
 			});
 			const sessions = [sshSession];
-			const groups = [createMockGroup()];
 
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [x] Completed' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/remote/path'
-				);
-			});
+			await runBatch({ sessions, sessionId: 'test-session-id', folder: '/remote/path' });
 
 			// Verify readDoc was called with the fallback sshRemoteId
 			expect(mockReadDoc).toHaveBeenCalledWith(
@@ -5941,41 +3604,20 @@ describe('useBatchProcessor hook', () => {
 				},
 			});
 			const sessions = [sshSession];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+			mockSingleTaskDoc();
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/remote/worktree',
-							branchName: 'feature/ssh-test',
-						},
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/remote/worktree',
+						branchName: 'feature/ssh-test',
 					},
-					'/remote/folder'
-				);
+				},
+				folder: '/remote/folder',
 			});
 
 			// Verify worktreeSetup was called with sshRemoteId
@@ -5995,32 +3637,10 @@ describe('useBatchProcessor hook', () => {
 				sessionSshRemoteConfig: undefined,
 			});
 			const sessions = [localSession];
-			const groups = [createMockGroup()];
 
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [x] Completed' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-					},
-					'/local/path'
-				);
-			});
+			await runBatch({ sessions, sessionId: 'test-session-id', folder: '/local/path' });
 
 			// Verify readDoc was called without sshRemoteId (undefined)
 			expect(mockReadDoc).toHaveBeenCalledWith(
@@ -6042,37 +3662,21 @@ describe('useBatchProcessor hook', () => {
 				sessionSshRemoteConfig: undefined,
 			});
 			const sessions = [session];
-			const groups = [createMockGroup()];
 
 			mockReadDoc.mockResolvedValue({ success: true, content: '- [x] Done' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktree: {
-							enabled: true,
-							path: '/projects/worktrees/auto-run-rc-0514',
-							branchName: 'auto-run-rc-0514',
-							baseBranch: 'rc',
-						},
+			await runBatch({
+				sessions,
+				sessionId: 'test-session-id',
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/projects/worktrees/auto-run-rc-0514',
+						branchName: 'auto-run-rc-0514',
+						baseBranch: 'rc',
 					},
-					'/local/path'
-				);
+				},
+				folder: '/local/path',
 			});
 
 			expect(mockWorktreeSetup).toHaveBeenCalledWith(
@@ -6086,85 +3690,84 @@ describe('useBatchProcessor hook', () => {
 	});
 
 	describe('worktree-dispatched PR creation', () => {
+		const runWorktreeDispatched = async (
+			opts: {
+				parent?: Partial<Session>;
+				worktree?: Partial<Session>;
+				branch?: string;
+				wtPath?: string;
+				createPROnCompletion?: boolean;
+				includeWorktreeConfig?: boolean;
+				config?: Partial<BatchRunConfig>;
+				unchecked?: string;
+				checked?: string;
+			} = {}
+		) => {
+			const parentId = opts.parent?.id ?? 'parent-session-id';
+			const wtId = opts.worktree?.id ?? 'wt-session-id';
+			const branch = opts.branch ?? 'feature-branch';
+			const wtPath = opts.wtPath ?? `/main/repo/worktrees/${branch}`;
+			const createPR = opts.createPROnCompletion ?? true;
+			const sessions = [
+				createMockSession({
+					id: parentId,
+					name: 'Parent Agent',
+					cwd: '/main/repo',
+					...opts.parent,
+				}),
+				createMockSession({
+					id: wtId,
+					name: 'WT Agent',
+					cwd: wtPath,
+					parentSessionId: parentId,
+					worktreeBranch: branch,
+					...opts.worktree,
+				}),
+			];
+			mockSingleTaskDoc(3, opts.unchecked ?? '- [ ] Task', opts.checked ?? '- [x] Task');
+			await runBatch({
+				sessions,
+				sessionId: wtId,
+				config: {
+					worktreeTarget: {
+						mode: 'create-new',
+						newBranchName: branch,
+						baseBranch: 'main',
+						createPROnCompletion: createPR,
+					},
+					...(opts.includeWorktreeConfig === false
+						? {}
+						: {
+								worktree: {
+									enabled: true,
+									path: wtPath,
+									branchName: branch,
+									createPROnCompletion: createPR,
+									prTargetBranch: 'main',
+								},
+							}),
+					...opts.config,
+				},
+			});
+		};
+
 		it('should create PR when worktreeTarget is set with createPROnCompletion', async () => {
-			// Create a worktree agent session with a parent
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				name: 'Parent Agent',
-				cwd: '/main/repo',
-			});
-			const worktreeSession = createMockSession({
-				id: 'worktree-session-id',
-				name: 'Worktree Agent',
-				cwd: '/main/repo/worktrees/feature-branch',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'feature-branch',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			// Mock task processing: first call returns unchecked, subsequent calls return checked
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			// Mock PR creation success
 			mockCreatePR.mockResolvedValue({
 				success: true,
 				prUrl: 'https://github.com/test/repo/pull/42',
 			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'worktree-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'feature-branch',
-							baseBranch: 'main',
-							createPROnCompletion: true,
-						},
-						worktree: {
-							enabled: true,
-							path: '/main/repo/worktrees/feature-branch',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-							prTargetBranch: 'main',
-						},
-					},
-					'/test/folder'
-				);
+			await runWorktreeDispatched({
+				worktree: { id: 'worktree-session-id', name: 'Worktree Agent' },
 			});
 
-			// Should have called createPR with parent session's cwd as mainRepoCwd
 			expect(mockCreatePR).toHaveBeenCalledWith(
-				'/main/repo/worktrees/feature-branch', // worktreePath (session.cwd for worktree agent)
-				'main', // prTargetBranch
-				expect.any(String), // PR title
-				expect.any(String), // PR body
-				undefined, // ghPath
-				undefined // sshRemoteId
+				'/main/repo/worktrees/feature-branch',
+				'main',
+				expect.any(String),
+				expect.any(String),
+				undefined,
+				undefined
 			);
-
-			// Verify onPRResult callback was called
 			expect(mockOnPRResult).toHaveBeenCalledWith(
 				expect.objectContaining({
 					sessionId: 'worktree-session-id',
@@ -6173,70 +3776,17 @@ describe('useBatchProcessor hook', () => {
 				})
 			);
 		});
-		it('should create the PR on the SSH remote for a worktree agent on that remote', async () => {
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				name: 'Parent Agent',
-				cwd: '/home/dev/repo',
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-remote-123' },
-			});
-			const worktreeSession = createMockSession({
-				id: 'worktree-session-id',
-				name: 'Worktree Agent',
-				cwd: '/home/dev/worktrees/feature-branch',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'feature-branch',
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-remote-123' },
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
 
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
+		it('should create the PR on the SSH remote for a worktree agent on that remote', async () => {
+			const sshCfg = { sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-remote-123' } };
 			mockCreatePR.mockResolvedValue({
 				success: true,
 				prUrl: 'https://github.com/test/repo/pull/43',
 			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'worktree-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'feature-branch',
-							baseBranch: 'main',
-							createPROnCompletion: true,
-						},
-						worktree: {
-							enabled: true,
-							path: '/home/dev/worktrees/feature-branch',
-							branchName: 'feature-branch',
-							createPROnCompletion: true,
-							prTargetBranch: 'main',
-						},
-					},
-					'/test/folder'
-				);
+			await runWorktreeDispatched({
+				parent: { cwd: '/home/dev/repo', ...sshCfg },
+				worktree: { id: 'worktree-session-id', name: 'Worktree Agent', ...sshCfg },
+				wtPath: '/home/dev/worktrees/feature-branch',
 			});
 
 			expect(mockCreatePR).toHaveBeenCalledWith(
@@ -6244,315 +3794,79 @@ describe('useBatchProcessor hook', () => {
 				'main',
 				expect.any(String),
 				expect.any(String),
-				undefined, // ghPath
-				'ssh-remote-123' // sshRemoteId
+				undefined,
+				'ssh-remote-123'
 			);
 		});
 
 		it('should resolve mainRepoCwd from parent session for worktree-dispatched runs', async () => {
-			// Parent session has a different cwd from the worktree agent
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				name: 'Parent Agent',
-				cwd: '/projects/main-repo',
-			});
-			const worktreeSession = createMockSession({
-				id: 'wt-session-id',
-				name: 'WT Agent',
-				cwd: '/projects/main-repo/worktrees/my-feature',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'my-feature',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
 			mockGetDefaultBranch.mockResolvedValue({ success: true, branch: 'main' });
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'wt-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'existing-closed',
-							worktreePath: '/projects/main-repo/worktrees/my-feature',
-							createPROnCompletion: true,
-						},
-						worktree: {
-							enabled: true,
-							path: '/projects/main-repo/worktrees/my-feature',
-							branchName: 'my-feature',
-							createPROnCompletion: true,
-						},
+			await runWorktreeDispatched({
+				parent: { cwd: '/projects/main-repo' },
+				branch: 'my-feature',
+				wtPath: '/projects/main-repo/worktrees/my-feature',
+				config: {
+					worktreeTarget: {
+						mode: 'existing-closed',
+						worktreePath: '/projects/main-repo/worktrees/my-feature',
+						createPROnCompletion: true,
 					},
-					'/test/folder'
-				);
+					worktree: {
+						enabled: true,
+						path: '/projects/main-repo/worktrees/my-feature',
+						branchName: 'my-feature',
+						createPROnCompletion: true,
+					},
+				},
 			});
 
-			// The createPR call's first arg is worktreePath, second is the base branch
-			// mainRepoCwd should be the parent's cwd, not the worktree agent's cwd
 			expect(mockCreatePR).toHaveBeenCalled();
-			const createPRCallArgs = mockCreatePR.mock.calls[0];
-			// The worktreeManager.createPR gets an options object, but it's the
-			// internal createPR mock on window.maestro.git. The worktreeManager wrapper
-			// passes worktreePath as the first arg to git.createPR
-			expect(createPRCallArgs[0]).toBe('/projects/main-repo/worktrees/my-feature');
+			expect(mockCreatePR.mock.calls[0][0]).toBe('/projects/main-repo/worktrees/my-feature');
 		});
 
 		it('should not create PR when worktreeTarget is set but createPROnCompletion is false', async () => {
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				cwd: '/main/repo',
+			await runWorktreeDispatched({
+				branch: 'feat',
+				createPROnCompletion: false,
+				includeWorktreeConfig: false,
 			});
-			const worktreeSession = createMockSession({
-				id: 'wt-session-id',
-				cwd: '/main/repo/worktrees/feat',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'feat',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'wt-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'feat',
-							baseBranch: 'main',
-							createPROnCompletion: false,
-						},
-						// No worktree.createPROnCompletion, so PR creation should not fire
-					},
-					'/test/folder'
-				);
-			});
-
-			// createPR should NOT have been called
 			expect(mockCreatePR).not.toHaveBeenCalled();
 		});
 
 		it('should use worktreeBranch from session when available', async () => {
-			const parentSession = createMockSession({
-				id: 'parent-id',
-				cwd: '/main/repo',
+			await runWorktreeDispatched({
+				parent: { id: 'parent-id' },
+				worktree: { id: 'wt-id', worktreeBranch: 'my-branch-from-session' },
+				branch: 'config-branch-name',
+				wtPath: '/main/repo/worktrees/my-branch',
 			});
-			const worktreeSession = createMockSession({
-				id: 'wt-id',
-				cwd: '/main/repo/worktrees/my-branch',
-				parentSessionId: 'parent-id',
-				worktreeBranch: 'my-branch-from-session',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'wt-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'config-branch-name',
-							baseBranch: 'main',
-							createPROnCompletion: true,
-						},
-						worktree: {
-							enabled: true,
-							path: '/main/repo/worktrees/my-branch',
-							branchName: 'config-branch-name',
-							createPROnCompletion: true,
-							prTargetBranch: 'main',
-						},
-					},
-					'/test/folder'
-				);
-			});
-
-			// PR should have been created (worktreeActive was overridden to true)
 			expect(mockCreatePR).toHaveBeenCalled();
 		});
 
 		it('should skip setupWorktree when worktreeTarget is set (worktree already created)', async () => {
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				cwd: '/main/repo',
-			});
-			const worktreeSession = createMockSession({
-				id: 'wt-session-id',
-				cwd: '/main/repo/worktrees/auto-run-branch',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'auto-run-branch',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'wt-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'auto-run-branch',
-							baseBranch: 'main',
-							createPROnCompletion: false,
-						},
-						worktree: {
-							enabled: true,
-							path: '/main/repo/worktrees/auto-run-branch',
-							branchName: 'auto-run-branch',
-						},
+			await runWorktreeDispatched({
+				branch: 'auto-run-branch',
+				createPROnCompletion: false,
+				config: {
+					worktree: {
+						enabled: true,
+						path: '/main/repo/worktrees/auto-run-branch',
+						branchName: 'auto-run-branch',
 					},
-					'/test/folder'
-				);
+				},
 			});
-
-			// setupWorktree (git.worktreeSetup) should NOT be called when worktreeTarget is set,
-			// because useAutoRunHandlers already created the worktree. Calling it again would fail
-			// since the session's CWD is already a worktree (git-common-dir != git-dir).
 			expect(mockWorktreeSetup).not.toHaveBeenCalled();
 		});
 
 		it('should fire "Auto Run Started" toast notification when batch starts with worktreeTarget', async () => {
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				name: 'Parent Agent',
-				cwd: '/main/repo',
-			});
-			const worktreeSession = createMockSession({
-				id: 'wt-session-id',
-				name: 'WT Agent',
-				cwd: '/main/repo/worktrees/feature',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'feature',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task 1\n- [ ] Task 2' };
-				return { success: true, content: '- [x] Task 1\n- [x] Task 2' };
+			await runWorktreeDispatched({
+				branch: 'feature',
+				createPROnCompletion: false,
+				includeWorktreeConfig: false,
+				unchecked: '- [ ] Task 1\n- [ ] Task 2',
+				checked: '- [x] Task 1\n- [x] Task 2',
 			});
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'wt-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'feature',
-							baseBranch: 'main',
-							createPROnCompletion: false,
-						},
-					},
-					'/test/folder'
-				);
-			});
-
-			// Verify "Auto Run Started" toast was fired
 			expect(mockNotifyToast).toHaveBeenCalledWith(
 				expect.objectContaining({
 					type: 'info',
@@ -6560,8 +3874,6 @@ describe('useBatchProcessor hook', () => {
 					sessionId: 'wt-session-id',
 				})
 			);
-
-			// Verify the message includes task and document counts
 			const toastCall = mockNotifyToast.mock.calls.find(
 				(call: unknown[]) => (call[0] as { title?: string })?.title === 'Auto Run Started'
 			);
@@ -6572,70 +3884,12 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should add history entry with PR URL on successful PR creation', async () => {
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				cwd: '/main/repo',
-			});
-			const worktreeSession = createMockSession({
-				id: 'wt-session-id',
-				name: 'WT Agent',
-				cwd: '/main/repo/worktrees/pr-branch',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'pr-branch',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
 			mockCreatePR.mockResolvedValue({
 				success: true,
 				prUrl: 'https://github.com/test/repo/pull/99',
 			});
+			await runWorktreeDispatched({ branch: 'pr-branch' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'wt-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'pr-branch',
-							baseBranch: 'main',
-							createPROnCompletion: true,
-						},
-						worktree: {
-							enabled: true,
-							path: '/main/repo/worktrees/pr-branch',
-							branchName: 'pr-branch',
-							createPROnCompletion: true,
-							prTargetBranch: 'main',
-						},
-					},
-					'/test/folder'
-				);
-			});
-
-			// Verify onAddHistoryEntry was called with PR URL in summary
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
 				expect.objectContaining({
 					type: 'AUTO',
@@ -6644,12 +3898,9 @@ describe('useBatchProcessor hook', () => {
 					success: true,
 				})
 			);
-
-			// Verify the full response contains PR details
-			const prHistoryCall = mockOnAddHistoryEntry.mock.calls.find((call: unknown[]) => {
-				const entry = call[0] as { summary?: string };
-				return entry.summary?.includes('PR created');
-			});
+			const prHistoryCall = mockOnAddHistoryEntry.mock.calls.find((call: unknown[]) =>
+				(call[0] as { summary?: string }).summary?.includes('PR created')
+			);
 			expect(prHistoryCall).toBeDefined();
 			const prEntry = prHistoryCall![0] as { fullResponse: string };
 			expect(prEntry.fullResponse).toContain('Pull Request Created');
@@ -6658,72 +3909,14 @@ describe('useBatchProcessor hook', () => {
 		});
 
 		it('should add history entry with error on failed PR creation', async () => {
-			const parentSession = createMockSession({
-				id: 'parent-session-id',
-				cwd: '/main/repo',
-			});
-			const worktreeSession = createMockSession({
-				id: 'wt-session-id',
-				name: 'WT Agent',
-				cwd: '/main/repo/worktrees/fail-branch',
-				parentSessionId: 'parent-session-id',
-				worktreeBranch: 'fail-branch',
-			});
-			const sessions = [parentSession, worktreeSession];
-			const groups = [createMockGroup()];
-
-			let callCount = 0;
-			mockReadDoc.mockImplementation(async () => {
-				callCount++;
-				if (callCount <= 3) return { success: true, content: '- [ ] Task' };
-				return { success: true, content: '- [x] Task' };
-			});
-
 			// A failed push reports its whole pre-push log as the error. Only the
 			// first line belongs in the summary; the rest stays in fullResponse.
 			mockCreatePR.mockResolvedValue({
 				success: false,
 				error: 'gh: not authenticated\n$ prettier --check .\nChecking formatting...',
 			});
+			await runWorktreeDispatched({ branch: 'fail-branch' });
 
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-					onPRResult: mockOnPRResult,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'wt-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						worktreeTarget: {
-							mode: 'create-new',
-							newBranchName: 'fail-branch',
-							baseBranch: 'main',
-							createPROnCompletion: true,
-						},
-						worktree: {
-							enabled: true,
-							path: '/main/repo/worktrees/fail-branch',
-							branchName: 'fail-branch',
-							createPROnCompletion: true,
-							prTargetBranch: 'main',
-						},
-					},
-					'/test/folder'
-				);
-			});
-
-			// Verify onAddHistoryEntry was called with error info
 			expect(mockOnAddHistoryEntry).toHaveBeenCalledWith(
 				expect.objectContaining({
 					type: 'AUTO',
@@ -6732,20 +3925,15 @@ describe('useBatchProcessor hook', () => {
 					success: false,
 				})
 			);
-
-			// Verify error details in full response
-			const prHistoryCall = mockOnAddHistoryEntry.mock.calls.find((call: unknown[]) => {
-				const entry = call[0] as { summary?: string };
-				return entry.summary?.includes('PR creation failed');
-			});
+			const prHistoryCall = mockOnAddHistoryEntry.mock.calls.find((call: unknown[]) =>
+				(call[0] as { summary?: string }).summary?.includes('PR creation failed')
+			);
 			expect(prHistoryCall).toBeDefined();
-			const prEntry = prHistoryCall![0] as { fullResponse: string };
+			const prEntry = prHistoryCall![0] as { fullResponse: string; summary: string };
 			expect(prEntry.fullResponse).toContain('Pull Request Creation Failed');
 			expect(prEntry.fullResponse).toContain('gh: not authenticated');
 			expect(prEntry.fullResponse).toContain('Checking formatting...');
-			expect((prHistoryCall![0] as { summary: string }).summary).toBe(
-				'PR creation failed: gh: not authenticated'
-			);
+			expect(prEntry.summary).toBe('PR creation failed: gh: not authenticated');
 		});
 	});
 
@@ -6757,35 +3945,8 @@ describe('useBatchProcessor hook', () => {
 			extraConfig: Partial<{ model: string; effort: string; ignoreModelHints: boolean }>,
 			content = '- [ ] Task'
 		): Promise<void> => {
-			// Claude Code, so a tier marker resolves to a real model name.
-			const sessions = [createMockSession({ toolType: 'claude-code' })];
-			const groups = [createMockGroup()];
-
 			mockReadDoc.mockResolvedValue({ success: true, content });
-
-			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
-			const { result } = renderHook(() =>
-				useBatchProcessor({
-					groups,
-					onUpdateSession: mockOnUpdateSession,
-					onSpawnAgent: mockOnSpawnAgent,
-					onAddHistoryEntry: mockOnAddHistoryEntry,
-					onComplete: mockOnComplete,
-				})
-			);
-
-			await act(async () => {
-				await result.current.startBatchRun(
-					'test-session-id',
-					{
-						documents: [{ filename: 'tasks', resetOnCompletion: false }],
-						prompt: 'Test',
-						loopEnabled: false,
-						...extraConfig,
-					},
-					'/test/folder'
-				);
-			});
+			await runBatch({ session: { toolType: 'claude-code' }, config: extraConfig });
 		};
 
 		// Every task spawn carries its run's id so a dispatch it makes reports back.

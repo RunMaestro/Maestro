@@ -88,6 +88,7 @@ import * as path from 'path';
 import { app, safeStorage } from 'electron';
 import Store from 'electron-store';
 import { COT_GENESIS_CHAIN_SEQ, COT_GENESIS_HASH } from '../../shared/cotExport/types';
+import { isRecord } from '../../shared/typeGuards';
 import type {
 	CotAgentConfig,
 	CotAgentStatus,
@@ -325,10 +326,6 @@ export interface CotConfigStore {
 // ============================================================================
 
 const DEFAULT_CONFIG: CotAgentConfig = { enabled: false, folder: null, updatedAt: 0 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function readChain(raw: unknown): CotChainState | null {
 	if (!isRecord(raw)) return null;

@@ -10,7 +10,17 @@
  * rather than adding project-wide drift to the defaults below.
  */
 
-import type { AITab, FilePreviewTab, StagedDesignPick } from '../../renderer/types';
+import type {
+	AITab,
+	FilePreviewTab,
+	Group,
+	Session,
+	StagedDesignPick,
+	TerminalTab,
+} from '../../renderer/types';
+import type { BrowserTab } from '../../shared/browserPage';
+import { useSessionStore } from '../../renderer/stores/sessionStore';
+import { createMockSession } from './mockSession';
 
 /**
  * Create a mock `AITab` with sensible defaults for all required fields.
@@ -74,4 +84,96 @@ export function createMockFileTab(overrides: Partial<FilePreviewTab> = {}): File
 		lastModified: Date.now(),
 		...overrides,
 	} as FilePreviewTab;
+}
+
+/**
+ * Create a mock `BrowserTab` with sensible defaults for all required fields.
+ */
+export function createMockBrowserTab(overrides: Partial<BrowserTab> = {}): BrowserTab {
+	return {
+		id: 'browser-tab-1',
+		url: 'https://example.com/',
+		title: 'Example',
+		createdAt: Date.now(),
+		canGoBack: false,
+		canGoForward: false,
+		isLoading: false,
+		favicon: null,
+		...overrides,
+	};
+}
+
+/**
+ * Create a mock `TerminalTab` with sensible defaults for all required fields.
+ */
+export function createMockTerminalTab(overrides: Partial<TerminalTab> = {}): TerminalTab {
+	return {
+		id: 'terminal-tab-1',
+		name: null,
+		shellType: 'zsh',
+		pid: 0,
+		cwd: '/test/project',
+		createdAt: Date.now(),
+		state: 'idle',
+		...overrides,
+	};
+}
+
+/**
+ * Create a mock `Group` with sensible defaults for all required fields.
+ */
+export function createMockGroup(overrides: Partial<Group> = {}): Group {
+	return {
+		id: 'group-1',
+		name: 'Test Group',
+		emoji: '📁',
+		collapsed: false,
+		...overrides,
+	};
+}
+
+/**
+ * Seed `useSessionStore` with a single active session populated with the given
+ * AI tabs and optional file tabs (plus any extra `Session` overrides).
+ * Returns the seeded session ID.
+ */
+export function setupSessionWithTabs(
+	tabs: AITab[],
+	fileTabs: FilePreviewTab[] = [],
+	activeTabId?: string,
+	activeFileTabId?: string | null,
+	overrides: Partial<Session> = {}
+): string {
+	const sessionId = overrides.id ?? 'test-session';
+	const browserTabs = overrides.browserTabs ?? [];
+	const terminalTabs = overrides.terminalTabs ?? [];
+	const unifiedTabOrder = overrides.unifiedTabOrder ?? [
+		...tabs.map((t) => ({ type: 'ai' as const, id: t.id })),
+		...fileTabs.map((t) => ({ type: 'file' as const, id: t.id })),
+		...browserTabs.map((t) => ({ type: 'browser' as const, id: t.id })),
+		...terminalTabs.map((t) => ({ type: 'terminal' as const, id: t.id })),
+	];
+
+	const session = createMockSession({
+		id: sessionId,
+		aiTabs: tabs,
+		activeTabId: activeTabId ?? tabs[0]?.id ?? '',
+		filePreviewTabs: fileTabs,
+		activeFileTabId: activeFileTabId ?? null,
+		browserTabs,
+		activeBrowserTabId: overrides.activeBrowserTabId ?? null,
+		terminalTabs,
+		activeTerminalTabId: overrides.activeTerminalTabId ?? null,
+		unifiedTabOrder,
+		closedTabHistory: [],
+		unifiedClosedTabHistory: [],
+		...overrides,
+	});
+
+	useSessionStore.setState({
+		sessions: [session],
+		activeSessionId: sessionId,
+	});
+
+	return sessionId;
 }

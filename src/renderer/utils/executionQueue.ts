@@ -102,18 +102,31 @@ export function applyQueuedItemEdit(
 				commandDescription: undefined,
 			};
 		}
-		return {
-			...edited,
-			type: 'command',
-			text: undefined,
-			command: slashCommand.command,
-			commandArgs: slashCommand.commandArgs,
-			commandDescription: slashCommand.description,
-			crossAgentMention: undefined,
-			crossAgentOnly: undefined,
-			mentionRouting: undefined,
-		};
+		return toQueuedCommandItem(edited, slashCommand);
 	});
+}
+
+/**
+ * Turn a queued MESSAGE into the slash COMMAND its text names, as the composer
+ * would have queued it: the text becomes `command` + `commandArgs`, and the
+ * `@mention` flags and their routing go (a command consults nobody). Everything
+ * else on the item (id, tab, images, turn settings) is kept.
+ */
+export function toQueuedCommandItem(
+	item: QueuedItem,
+	slashCommand: QueuedSlashCommand
+): QueuedItem {
+	return {
+		...item,
+		type: 'command',
+		text: undefined,
+		command: slashCommand.command,
+		commandArgs: slashCommand.commandArgs,
+		commandDescription: slashCommand.description,
+		crossAgentMention: undefined,
+		crossAgentOnly: undefined,
+		mentionRouting: undefined,
+	};
 }
 
 /** A slash command a queued message's text resolves to (see `matchQueuedSlashCommand`). */
@@ -373,11 +386,16 @@ export function recoverQueuedItem(item: QueuedItem, existing?: QueuedItem): Queu
  * again the same way on the next tick, so the item comes back `paused`: still
  * there, still editable, still one click from Force Send, but not spinning the
  * queue against a wall.
+ *
+ * `waitForConnection` is a dispatch the web-desktop bridge refused locally while
+ * it reconnects (`isBridgeNotSentError`): the host never received it. The tab is
+ * released (nothing runs) and the item comes back `waitingForConnection`, not
+ * paused: the reconnect reconcile releases it and the queue drains it then.
  */
 export function applyQueuedItemDispatchFailure(
 	session: Session,
 	item: QueuedItem,
-	opts: { collision: boolean }
+	opts: { collision: boolean; waitForConnection?: boolean }
 ): Session {
 	const released = stripQueuedItemCard(
 		opts.collision ? session : applyQueuedItemRelease(session, item.tabId),
@@ -391,7 +409,14 @@ export function applyQueuedItemDispatchFailure(
 		? dropConsultHold(released.executionQueue ?? [], item.tabId)
 		: (released.executionQueue ?? []);
 	const existing = queue.find((queued) => queued.id === item.id);
-	const restored = recoverQueuedItem(opts.collision ? item : { ...item, paused: true }, existing);
+	const restored = recoverQueuedItem(
+		opts.collision
+			? item
+			: opts.waitForConnection
+				? { ...item, waitingForConnection: true }
+				: { ...item, paused: true },
+		existing
+	);
 	const executionQueue = existing
 		? queue.map((i) => (i.id === item.id ? restored : i))
 		: [restored, ...queue];

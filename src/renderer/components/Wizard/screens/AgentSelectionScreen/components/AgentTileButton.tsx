@@ -1,5 +1,6 @@
 import { Check, Settings, X } from 'lucide-react';
 import { isBetaAgent } from '../../../../../../shared/agentMetadata';
+import { contrastForegroundOn } from '../../../../../../shared/colorContrast';
 import type { Theme } from '../../../../../types';
 import type { AgentTile } from '../types';
 import { AgentLogo } from './AgentLogo';
@@ -70,20 +71,31 @@ export function AgentTileButton({
 						className="absolute top-2 right-2 w-5 h-5 rounded-full flex items-center justify-center"
 						style={{ backgroundColor: tile.brandColor || theme.colors.accent }}
 					>
-						<Check className="w-3 h-3" style={{ color: '#fff' }} />
+						<Check
+							className="w-3 h-3"
+							style={{
+								color: tile.brandColor
+									? contrastForegroundOn(tile.brandColor, theme.colors)
+									: theme.colors.accentForeground,
+							}}
+						/>
 					</div>
 				)}
 
 				{tile.supported && !isSelected && (
 					<div
 						className="absolute top-2 right-2 w-5 h-5 rounded-full flex items-center justify-center"
-						style={{ backgroundColor: isDetected ? '#22c55e20' : '#ef444420' }}
+						style={{
+							backgroundColor: isDetected
+								? `color-mix(in srgb, ${theme.colors.success} 15%, transparent)`
+								: `color-mix(in srgb, ${theme.colors.error} 15%, transparent)`,
+						}}
 						title={isDetected ? 'Installed' : 'Not found'}
 					>
 						{isDetected ? (
-							<Check className="w-3 h-3" style={{ color: '#22c55e' }} />
+							<Check className="w-3 h-3" style={{ color: theme.colors.success }} />
 						) : (
-							<X className="w-3 h-3" style={{ color: '#ef4444' }} />
+							<X className="w-3 h-3" style={{ color: theme.colors.error }} />
 						)}
 					</div>
 				)}

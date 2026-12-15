@@ -4,7 +4,8 @@
  * sends exactly one `account_command` for the resolved agent.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -33,7 +34,7 @@ let sent: Array<Record<string, unknown>>;
 let timeouts: Array<number | undefined>;
 let reply: Record<string, unknown>;
 
-beforeEach(() => {
+const spies = useCliProcessSpies({ exitBehavior: 'exit', spyError: false }, () => {
 	sent = [];
 	timeouts = [];
 	reply = { success: true, accounts: [], missingConversations: 0 };
@@ -49,10 +50,6 @@ beforeEach(() => {
 		} as never)
 	);
 	vi.spyOn(console, 'log').mockClear();
-	vi.spyOn(console, 'log').mockImplementation(() => {});
-	vi.spyOn(process, 'exit').mockImplementation((() => {
-		throw new Error('exit');
-	}) as never);
 });
 
 describe('account switch', () => {

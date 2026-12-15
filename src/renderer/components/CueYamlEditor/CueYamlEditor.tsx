@@ -23,7 +23,7 @@ import { Modal, ModalFooter } from '../ui/Modal';
 import { ConfirmModal } from '../ConfirmModal';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
-import { useModalStore, selectModalOpen, getModalActions } from '../../stores/modalStore';
+import { useModalStore, selectModalOpen } from '../../stores/modalStore';
 import type { Theme } from '../../types';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import { CUE_YAML_TEMPLATE } from '../../constants/cueYamlDefaults';
@@ -543,7 +543,7 @@ export function CueYamlEditor({
 		(tab: 'dashboard' | 'pipeline') => {
 			const proceed = () => {
 				onClose();
-				getModalActions().openCueModalWithTab(tab);
+				useModalStore.getState().openModal('cueModal', { initialTab: tab });
 			};
 			if (chatBusy) {
 				setConfirmDialog({

@@ -201,7 +201,7 @@ describe('standalone Cue engine policy runtime wiring', () => {
 		expect(auditSpy).toHaveBeenCalledTimes(1);
 	});
 
-	it('fails closed on missing ODIN_API_TOKEN under default balanced headless preset (unmanaged host)', async () => {
+	it('runs unscreened with no ODIN_API_TOKEN under default balanced headless preset (unmanaged host)', async () => {
 		await createStandaloneCueEngine({ dataDir, onLog: vi.fn() });
 
 		const session = makeSession(projectRoot);
@@ -227,8 +227,8 @@ describe('standalone Cue engine policy runtime wiring', () => {
 			scorableText: extractWebhookScorableText(eventNoToken.payload),
 			guard: guardWebhookEvent,
 		});
-		expect(outcome).toBe('blocked');
-		expect(emit).not.toHaveBeenCalled();
+		expect(outcome).toBe('emitted');
+		expect(emit.mock.calls[0][0].payload.susfactorUnscreened).toBe('missing-token');
 	});
 
 	it('fails closed on missing ODIN_API_TOKEN and scoring errors when managed policy requires fail-closed scanning', async () => {

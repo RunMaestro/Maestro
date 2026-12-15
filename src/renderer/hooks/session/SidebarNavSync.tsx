@@ -18,10 +18,13 @@ import { useStarredItems } from './useStarredItems';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
+import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { useShallow } from 'zustand/react/shallow';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
 import { useActiveOutageSessionSignature } from '../../stores/retryStore';
+import { useStationSidebar } from '../federation/useStationSidebar';
 
 function SidebarNavSyncInner() {
 	const windowCtx = useWindowContextOptional();
@@ -34,7 +37,17 @@ function SidebarNavSyncInner() {
 	);
 	const groups = useSessionStore((s) => s.groups);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
-	const bookmarksCollapsed = useUIStore((s) => s.bookmarksCollapsed);
+	// Studio's Pinned group never collapses, so there its bookmark rows stay jump
+	// targets whatever Classic saved.
+	const studio = useSettingsStore(selectStudioEnabled);
+	// Secondary windows, plugin groups and the compact rail have no project
+	// expanders. A collapse saved in the main list must not hide their targets.
+	const drawsProjects = useSidebarNavStore(
+		(s) => s.navigationSections?.some((section) => section.id === 'studioThreads') ?? true
+	);
+	const groupThreads = studio && drawsProjects && (!windowCtx || windowCtx.isMainWindow);
+	const savedBookmarksCollapsed = useUIStore((s) => s.bookmarksCollapsed);
+	const bookmarksCollapsed = isPinnedSectionCollapsed(savedBookmarksCollapsed, studio);
 	const showUnreadAgentsOnly = useUIStore((s) => s.showUnreadAgentsOnly);
 	// Batch (AUTO badge) and stuck-outage ids feed the shared "needs attention"
 	// predicate so auto-running / stuck agents survive the unread filter in the
@@ -47,6 +60,8 @@ function SidebarNavSyncInner() {
 	// Bar does not render.
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 	const showHiddenGroups = useSettingsStore((s) => s.showHiddenGroups);
+	const studioProjectFolders = useStudioThreadsStore((s) => s.projectFolders);
+	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
 
 	const setSortedProjection = useSidebarNavStore((s) => s.setSortedProjection);
 	const setStarredItems = useSidebarNavStore((s) => s.setStarredItems);
@@ -60,6 +75,11 @@ function SidebarNavSyncInner() {
 			}),
 		[sessions, ownsSession, pianolaEnabled]
 	);
+	const sidebar = useStationSidebar(
+		sessionsForWindow,
+		groups,
+		!!windowCtx && !windowCtx.isMainWindow
+	);
 
 	// useLayoutEffect (not useEffect): publish before paint and before parent
 	// passive effects so the first committed frame and same-tick nav commands
@@ -67,8 +87,9 @@ function SidebarNavSyncInner() {
 	useLayoutEffect(() => {
 		setSortedProjection(
 			computeSortedSessions({
-				sessions: sessionsForWindow,
-				groups,
+				sessions: sidebar.sessions,
+				groups: sidebar.groups,
+				stationGroups: sidebar.stationsByGroupId,
 				bookmarksCollapsed,
 				showUnreadAgentsOnly,
 				activeSessionId,
@@ -76,11 +97,15 @@ function SidebarNavSyncInner() {
 				stuckOutageSessionIds: stuckOutageSignature ? stuckOutageSignature.split(',') : [],
 				headlessCounts,
 				showHiddenGroups,
+				studio: groupThreads,
+				studioProjectFolders,
+				studioCollapsedProjects,
 			})
 		);
 	}, [
-		sessionsForWindow,
-		groups,
+		sidebar.sessions,
+		sidebar.groups,
+		sidebar.stationsByGroupId,
 		bookmarksCollapsed,
 		showUnreadAgentsOnly,
 		activeSessionId,
@@ -88,6 +113,9 @@ function SidebarNavSyncInner() {
 		stuckOutageSignature,
 		headlessCounts,
 		showHiddenGroups,
+		groupThreads,
+		studioProjectFolders,
+		studioCollapsedProjects,
 		setSortedProjection,
 	]);
 

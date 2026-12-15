@@ -3,7 +3,6 @@ import {
 	getLanguageFromFilename,
 	isBinaryContent,
 	isBinaryExtension,
-	formatFileSize,
 	formatDateTime,
 	countMarkdownTasks,
 	extractHeadings,
@@ -23,12 +22,31 @@ import {
 	isGistPublishableFile,
 	resolvePreviewScroller,
 	PREVIEW_SCROLLER_ATTR,
+	imageCache,
 	type FontScaleTargetView,
 } from '../../../../renderer/components/FilePreview/filePreviewUtils';
 import { buildParquetPreviewMarker } from '../../../../shared/parquet/preview';
 import { buildSqlitePreviewMarker } from '../../../../shared/sqlite/preview';
 
 describe('filePreviewUtils', () => {
+	describe('imageCache', () => {
+		it('skips storing maestro-media:// URLs while still caching base64 data URLs', () => {
+			imageCache.clear();
+			imageCache.set('/tmp/a.png', {
+				dataUrl: 'maestro-media://stream/tok3n/2f746d702f612e706e67',
+				loadedAt: Date.now(),
+			});
+			expect(imageCache.has('/tmp/a.png')).toBe(false);
+
+			imageCache.set('/tmp/b.svg', {
+				dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+				loadedAt: Date.now(),
+			});
+			expect(imageCache.has('/tmp/b.svg')).toBe(true);
+			imageCache.clear();
+		});
+	});
+
 	describe('getLanguageFromFilename', () => {
 		it('returns typescript for .ts files', () => {
 			expect(getLanguageFromFilename('index.ts')).toBe('typescript');
@@ -177,29 +195,6 @@ describe('filePreviewUtils', () => {
 
 		it('is case-insensitive', () => {
 			expect(isBinaryExtension('file.ZIP')).toBe(true);
-		});
-	});
-
-	describe('formatFileSize', () => {
-		it('formats 0 bytes', () => {
-			expect(formatFileSize(0)).toBe('0 B');
-		});
-
-		it('formats bytes', () => {
-			expect(formatFileSize(512)).toBe('512 B');
-		});
-
-		it('formats kilobytes', () => {
-			expect(formatFileSize(1024)).toBe('1.0 KB');
-			expect(formatFileSize(1536)).toBe('1.5 KB');
-		});
-
-		it('formats megabytes', () => {
-			expect(formatFileSize(1048576)).toBe('1.0 MB');
-		});
-
-		it('formats gigabytes', () => {
-			expect(formatFileSize(1073741824)).toBe('1.0 GB');
 		});
 	});
 

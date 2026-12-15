@@ -1,3 +1,8 @@
-export { DashboardSection } from './DashboardSection';
+export {
+	DashboardSection,
+	DashboardSectionNavContext,
+	DashboardSectionNavProvider,
+	type DashboardSectionNavContextValue,
+} from './DashboardSection';
 export { UsageDashboardHeader } from './UsageDashboardHeader';
 export { UsageDashboardTabs } from './UsageDashboardTabs';

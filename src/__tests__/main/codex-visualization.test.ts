@@ -24,9 +24,6 @@ vi.mock('../../main/stores/instances', () => ({ isInitialized: () => true }));
 vi.mock('../../main/stores/getters', () => ({
 	getSessionsStore: () => ({ get: () => state.sessions }),
 }));
-vi.mock('../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
-}));
 
 import {
 	buildCodexVisualizationDocument,

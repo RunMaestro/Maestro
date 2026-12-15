@@ -32,6 +32,7 @@ import { getStatusColor } from '../utils/theme';
 import { isGroupChatBusy, type GroupChatBusySnapshot } from '../utils/groupChatStatus';
 import { selectVisibleGroupChats } from '../utils/groupChatOrdering';
 import { CornerDot } from './ui/CornerDot';
+import { EmptyStatePlaceholder } from './ui/EmptyStatePlaceholder';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 
 // ============================================================================
@@ -481,6 +482,7 @@ function GroupChatListInner({
 							border: `1px solid ${theme.colors.accent}40`,
 						}}
 						title="New Group Chat"
+						data-section-action
 					>
 						<span aria-hidden="true">+</span>
 						<span className="gc-newchat-label">New Chat</span>
@@ -491,13 +493,21 @@ function GroupChatListInner({
 			{/* List of Group Chats */}
 			{isExpanded && (
 				<div className="px-2 pb-2">
-					{sortedGroupChats.length === 0 ? (
+					{groupChats.length === 0 ? (
+						<EmptyStatePlaceholder
+							theme={theme}
+							title="No group chats yet"
+							verticalPadding="py-3"
+							horizontalPadding="px-3"
+						/>
+					) : sortedGroupChats.length === 0 ? (
 						<div className="text-xs px-3 py-2 italic" style={{ color: theme.colors.textDim }}>
-							{groupChats.length === 0 ? 'No group chats yet' : 'All group chats are archived'}
+							All group chats are archived
 						</div>
 					) : (
 						<div
 							className="flex flex-col border-l ml-4"
+							data-group-body
 							style={{ borderColor: theme.colors.border }}
 						>
 							{sortedGroupChats.map((chat) => {

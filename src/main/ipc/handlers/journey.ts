@@ -12,7 +12,7 @@
  */
 
 import { ipcMain } from 'electron';
-import { withIpcErrorLogging } from '../../utils/ipcHandler';
+import { createHandlerOpts, withIpcErrorLogging } from '../../utils/ipcHandler';
 import {
 	appendJourneyEntry,
 	getJourneyFilePath,
@@ -25,9 +25,7 @@ import { getSettingsStore } from '../../stores/getters';
 
 const LOG_CONTEXT = '[UserJourney]';
 
-function opts(operation: string) {
-	return { context: LOG_CONTEXT, operation };
-}
+const opts = createHandlerOpts(LOG_CONTEXT);
 
 /** Whether the user lets Maestro record the journey. Anything but an explicit `false` is on. */
 function isRecordingEnabled(): boolean {

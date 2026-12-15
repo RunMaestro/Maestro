@@ -23,10 +23,15 @@ import type {
 	DesktopSetupHostAnswer,
 	DesktopSetupHostOptions,
 } from '../../main/federation/setup-host';
+import type { LiftResult } from '../../shared/maestro-lib/agents/lift-run';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
-import { getModalActions, useModalStore } from '../stores/modalStore';
+import { federationFieldFor, isFederationRemote } from '../../shared/federationRemote';
+import { openConfirmModal, useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import { ipcCache } from './ipcWrapper';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
+import { movedToHostToastText } from '../utils/movedToHost';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
 /**
@@ -78,6 +83,37 @@ export async function setupRemoteHostFromWindow(
 		notifyToast({ color: 'red', title: 'Could not set up the host', message: answer.error });
 	}
 	return answer;
+}
+
+/**
+ * Move to Host's Set Up Host on a remote whose hosting is off. Asking to set a host up is the
+ * opt-in, so this turns on exactly what the setup needs: hosted agents app-wide (Settings > SSH
+ * Hosts > Run hosted agents on their host, `maestro-cli settings set federationHostedAgents true`)
+ * and the remote itself (`maestro-cli update-ssh-remote <id> --enabled true --federation on`).
+ * Both writes are awaited, so main runs the peer mirror and reads the remote as on before the setup
+ * that follows reaches it. Automatic moves stay as they are.
+ */
+export async function turnOnHostingForRemote(
+	remoteId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+	try {
+		const settings = useSettingsStore.getState();
+		if (!settings.federationHostedAgents) await settings.setFederationHostedAgents(true);
+		const listed = await window.maestro.sshRemote.getConfigs();
+		const remote = listed.success ? listed.configs?.find((r) => r.id === remoteId) : undefined;
+		if (!remote) return { ok: false, error: listed.error ?? 'SSH remote not found' };
+		if (remote.enabled && isFederationRemote(remote)) return { ok: true };
+		const saved = await window.maestro.sshRemote.saveConfig({
+			...remote,
+			enabled: true,
+			federation: federationFieldFor(true),
+		});
+		if (!saved.success) return { ok: false, error: saved.error ?? 'Could not save the SSH remote' };
+		ipcCache.invalidate('ssh-configs');
+		return { ok: true };
+	} catch (error) {
+		return { ok: false, error: ipcErrorMessage(error) };
+	}
 }
 
 /**
@@ -140,23 +176,31 @@ export function planMoveToHost(sessionId: string, withEnv: boolean): Promise<Des
 	return callLift(sessionId, { dryRun: true, withEnv });
 }
 
-/** Lift the agent. A success is a green toast naming where to send from now on. */
-export async function moveAgentToHost(
-	sessionId: string,
-	withEnv: boolean
-): Promise<DesktopLiftAnswer> {
-	const answer = await callLift(sessionId, { dryRun: false, withEnv });
-	if (answer.ok) {
-		for (const notice of answer.result.notices ?? []) {
-			notifyToast({ color: 'yellow', title: 'Moved to host', message: notice });
-		}
+/** Lift the agent. The caller shows the outcome, and records a success with {@link notifyMovedToHost}. */
+export function moveAgentToHost(sessionId: string, withEnv: boolean): Promise<DesktopLiftAnswer> {
+	return callLift(sessionId, { dryRun: false, withEnv });
+}
+
+/**
+ * Record a finished move in the notification history. With `popup`, also show it as toasts: the
+ * Move to Host window was closed while the agent moved, so its success page never showed.
+ */
+export function notifyMovedToHost(result: LiftResult, { popup }: { popup: boolean }): void {
+	for (const notice of result.notices ?? []) {
 		notifyToast({
-			color: 'green',
-			title: `Moved "${answer.result.plan.agent.name}" to its host`,
-			message: `It runs on peer "${answer.result.plan.peer}" now. Send to ${answer.result.target} from here on.`,
+			color: 'yellow',
+			title: 'Moved to host',
+			message: notice,
+			historyOnly: !popup,
 		});
 	}
-	return answer;
+	notifyToast({
+		color: 'green',
+		title: `Moved "${result.plan.agent.name}" to its host`,
+		message: movedToHostToastText(result.plan.remote.name),
+		historyOnly: !popup,
+		flashWhenToastsOff: true,
+	});
 }
 
 async function callUnlift(
@@ -204,14 +248,13 @@ export function requestMoveBackFromHost(
 	agentName: string,
 	peerName: string
 ): void {
-	const { showConfirmation } = getModalActions();
-	showConfirmation(
+	openConfirmModal(
 		`Move "${agentName}" back from ${peerName}? It becomes an SSH agent again: its conversations on ${peerName} come back as tabs here, its copy on ${peerName} is removed, and automatic moves leave it here.`,
 		() => {
 			void (async () => {
 				const answer = await callUnlift(sessionId, { offline: false });
 				if (!answer.ok && answer.code === 'PEER_NOT_CONNECTED') {
-					showConfirmation(
+					openConfirmModal(
 						`${peerName} cannot be reached. Move "${agentName}" back anyway, with only this machine's copy? Conversations started on ${peerName} after the move stay there, and its copy there is not removed.`,
 						() => {
 							void callUnlift(sessionId, { offline: true }).then(reportUnlift);

@@ -1,4 +1,5 @@
 import { CUE_EVENT_TYPES } from '../../shared/cue/contracts';
+import { errorText } from '../../shared/serializeError';
 import { isDurableCueEvent } from './triggers/cue-plugin-trigger-source';
 /**
  * Cue Engine Core - thin façade for Maestro Cue event-driven automation.
@@ -42,7 +43,7 @@ import {
 	type CueSubscription,
 } from './cue-types';
 import { getCueRunLiveOutput } from './cue-executor';
-import { withCueYamlLock } from './config/cue-yaml-lock';
+import { normalizeCueYamlRootKey, withCueYamlLocks } from './config/cue-yaml-lock';
 import {
 	scanTaskFilesNow,
 	scanTaskFilesNowDetailed,
@@ -58,7 +59,12 @@ import {
 	resolveFailureAlertThreshold,
 	type CueFailureStreak,
 } from '../../shared/cue/failure-streak';
-import { withoutPerRootCueSettings, type CueSaveSettingsResult } from '../../shared/cue/contracts';
+import {
+	CLEARABLE_CUE_SETTING_KEYS,
+	withoutPerRootCueSettings,
+	type ClearableCueSettingKey,
+	type CueSaveSettingsResult,
+} from '../../shared/cue/contracts';
 import type { CueActivityLog } from './cue-activity-log';
 import { createCueHeartbeat } from './cue-heartbeat';
 import type { CueHeartbeat } from './cue-heartbeat';
@@ -71,9 +77,13 @@ import {
 	type CueBudgetUsageLike,
 } from './policy/cue-runtime-guards';
 import {
+	createSettingsFilePresetStore,
 	getDesktopCuePolicyService,
 	setCueSusFactorDispatchHandler,
 } from './policy/cue-policy-runtime';
+import { clampPresetToCeiling, readInstalledCueEnterpriseCeiling } from '../enterprise/cue-policy';
+import { resolveUserDataDir } from '../../shared/userDataDir';
+import { resolveSyncDir } from '../../shared/syncPath';
 import {
 	buildRuntimeEscalationViolation,
 	type CueEscalationApprovedQueueInfo,
@@ -105,7 +115,12 @@ import {
 	type CueRecoveryService,
 } from './cue-recovery-service';
 import { createCueCleanupService, type CueCleanupService } from './cue-cleanup-service';
-import { createCueMetrics, type CueMetrics, type CueMetricsCollector } from './cue-metrics';
+import {
+	createCueMetrics,
+	type CueMetricKey,
+	type CueMetrics,
+	type CueMetricsCollector,
+} from './cue-metrics';
 import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 import {
 	createCueQueuePersistence,
@@ -131,6 +146,9 @@ import {
 	settleWebhookAsyncScores,
 } from './cue-webhook-server';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
+import { normalizeSettings } from './config/cue-config-normalizer';
+import { validateSettings } from './config/cue-config-validator';
+import { foldPathCase } from '../utils/real-path-containment';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
 import { CueYamlConflictError, guardedCueYamlWriteSync, updateCueYaml } from './cue-yaml-write';
 import { partitionForeignSubscriptions } from '../../shared/cue/foreign-subscriptions';
@@ -153,7 +171,12 @@ import {
 	type CueEngineRunnerMode,
 } from './cue-engine-lock';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
-import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import type {
+	CueBoundaryPreset,
+	CueConcreteBoundaryPreset,
+	CuePermissionMode,
+} from '../../shared/cue/policy-contracts';
+import { getCueBoundaryPresetConfig } from '../../shared/cue/policy-registry';
 
 const MAX_CHAIN_DEPTH = 10;
 /**
@@ -162,6 +185,13 @@ const MAX_CHAIN_DEPTH = 10;
  * quits is soon enough, and the probe is one small file read.
  */
 const CUE_LEASE_RETRY_INTERVAL_MS = 30_000;
+
+class CueSettingsValidationError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'CueSettingsValidationError';
+	}
+}
 
 /** Dependencies injected into the CueEngine */
 export interface CueEngineDeps {
@@ -328,6 +358,25 @@ function deriveCueTaskKind(
 	return 'trigger_action';
 }
 
+const PAYLOAD_METRIC_MAP: Readonly<Record<string, CueMetricKey>> = {
+	runStarted: 'runsStarted',
+	runStopped: 'runsStopped',
+	fanInTimeout: 'fanInTimeouts',
+	fanInComplete: 'fanInCompletions',
+	rateLimitBackoff: 'rateLimitBackoffs',
+	githubPollError: 'githubPollErrors',
+	heartbeatFailure: 'heartbeatFailures',
+	configReloaded: 'configReloads',
+	pathTraversalBlocked: 'pathTraversalsBlocked',
+};
+
+const RUN_STATUS_METRIC_MAP: Readonly<Record<string, CueMetricKey>> = {
+	completed: 'runsCompleted',
+	failed: 'runsFailed',
+	timeout: 'runsTimedOut',
+	stopped: 'runsStopped',
+};
+
 export class CueEngine {
 	private enabled = false;
 	/** The drain in progress, if any (see `drain`). */
@@ -480,10 +529,7 @@ export class CueEngine {
 		// settings for staleness / session-membership checks.
 		this.queuePersistence = createCueQueuePersistence({
 			onLog: meteredOnLog,
-			getSessionTimeoutMs: (sessionId) => {
-				const state = this.registry.get(sessionId);
-				return (state?.config.settings?.timeout_minutes ?? 30) * 60 * 1000;
-			},
+			getSessionTimeoutMs: (sessionId) => this.getSessionTimeoutMs(sessionId),
 			knownSessionIds: () => new Set(deps.getSessions().map((s) => s.id)),
 			durableSourceState: (id, name) => this.durableRestoreState(id, name),
 			knownSubscriptionNames: () => {
@@ -548,11 +594,49 @@ export class CueEngine {
 						.catch((err) => {
 							meteredOnLog(
 								'error',
-								`[CUE] Failed to record policy escalation for "${hit.subscriptionName}": ${err instanceof Error ? err.message : String(err)}`
+								`[CUE] Failed to record policy escalation for "${hit.subscriptionName}": ${errorText(err)}`
 							);
 						});
 				}
 			: undefined;
+
+		let lastValidPresetConfig = getCueBoundaryPresetConfig('balanced');
+		const getBoundaryPresetConfig = () => {
+			try {
+				const policyService = getDesktopCuePolicyService();
+				if (policyService) {
+					const resolved = policyService.getPreset().config;
+					lastValidPresetConfig = resolved;
+					return resolved;
+				}
+				const enterprise = readInstalledCueEnterpriseCeiling();
+				let requested: CueBoundaryPreset;
+				try {
+					const settingsDir = resolveSyncDir(resolveUserDataDir());
+					requested = createSettingsFilePresetStore(settingsDir).getPreset();
+				} catch (storeErr) {
+					meteredOnLog(
+						'warn',
+						`[CUE] Failed to read saved boundary preset; falling back to "${lastValidPresetConfig.preset}": ${errorText(storeErr)}`
+					);
+					requested = lastValidPresetConfig.preset;
+				}
+				const clamped = clampPresetToCeiling(requested, enterprise.ceiling);
+				const concreteKey: CueConcreteBoundaryPreset =
+					clamped.effectivePreset === 'custom'
+						? clamped.maxConcretePreset
+						: clamped.effectivePreset;
+				const resolved = getCueBoundaryPresetConfig(concreteKey);
+				lastValidPresetConfig = resolved;
+				return resolved;
+			} catch (err) {
+				meteredOnLog(
+					'warn',
+					`[CUE] Failed to resolve boundary preset; falling back to "${lastValidPresetConfig.preset}": ${errorText(err)}`
+				);
+				return lastValidPresetConfig;
+			}
+		};
 
 		this.runManager = createCueRunManager({
 			getSessions: deps.getSessions,
@@ -586,26 +670,18 @@ export class CueEngine {
 							? deps.escalationGate.isGuardBypassActive(info)
 							: true
 				: undefined,
-			getGlobalMaxConcurrent: () => {
-				let strictest: number | undefined;
-				for (const state of this.registry.snapshot().values()) {
-					const val = state.config.settings?.max_global_concurrent;
-					if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-						strictest = strictest === undefined ? val : Math.min(strictest, val);
-					}
-				}
-				return strictest;
-			},
+			getGlobalMaxConcurrent: () => this.strictestPositiveSetting((s) => s?.max_global_concurrent),
 			getDailyBudgetLimits: () => {
 				let maxCostUsdPerDay: number | undefined;
 				let maxTokensPerDay: number | undefined;
 				for (const state of this.registry.snapshot().values()) {
-					const usd = state.config.settings?.max_cost_usd_per_day;
-					if (typeof usd === 'number' && Number.isFinite(usd) && usd > 0) {
+					const settings = state.config.settings;
+					const cost = settings?.max_cost_usd_per_day;
+					if (typeof cost === 'number' && Number.isFinite(cost) && cost > 0) {
 						maxCostUsdPerDay =
-							maxCostUsdPerDay === undefined ? usd : Math.min(maxCostUsdPerDay, usd);
+							maxCostUsdPerDay === undefined ? cost : Math.min(maxCostUsdPerDay, cost);
 					}
-					const tokens = state.config.settings?.max_tokens_per_day;
+					const tokens = settings?.max_tokens_per_day;
 					if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens > 0) {
 						maxTokensPerDay =
 							maxTokensPerDay === undefined ? tokens : Math.min(maxTokensPerDay, tokens);
@@ -614,6 +690,8 @@ export class CueEngine {
 				if (maxCostUsdPerDay === undefined && maxTokensPerDay === undefined) return undefined;
 				return { maxCostUsdPerDay, maxTokensPerDay };
 			},
+			getBoundaryPresetConfig,
+			maxChainDepth: MAX_CHAIN_DEPTH,
 			onRunStarted: (info) => {
 				const session = deps.getSessions().find((s) => s.id === info.sessionId);
 				if (session?.projectRoot) {
@@ -627,50 +705,17 @@ export class CueEngine {
 				});
 			},
 			onRunCompleted: (sessionId, result, subscriptionName, chainDepth, chainRootId) => {
-				const startedRoot = this.activeRunRoots.get(result.runId);
-				if (startedRoot) {
-					this.activeRunRoots.delete(result.runId);
-					this.runtimeGuards.markRunEndedInRoot(startedRoot);
-				}
-				this.pushActivityLog(result);
-				this.recordFailureStreak(result);
-				this.safeEmitPluginEvent({
-					topic: 'cue.runFinished',
-					at: new Date().toISOString(),
-					payload: {
-						runId: result.runId,
-						sessionId: result.sessionId,
-						subscriptionName: result.subscriptionName,
-						status: result.status,
-						pipelineName: result.pipelineName,
-						durationMs: result.durationMs,
-					},
-				});
-				// `time.once` subscriptions are one-shot: rewrite cue.yaml to drop
-				// the sub on terminal status. `stopped` (manual abort) routes
-				// through `onRunStopped` instead and never self-destructs - the
-				// user explicitly cancelled and may want to reschedule. The YAML
-				// watcher reloads the config naturally after the rewrite.
+				this.finalizeRunLifecycle(result, { recordFailureStreak: true });
 				this.maybeSelfDestructOnce(sessionId, result, subscriptionName);
-				// Telemetry: emit `run_completed` once per natural completion.
-				// task_kind is derived here rather than inside the run manager
-				// so the engine remains the sole authority on telemetry shape.
-				const taskKind = deriveCueTaskKind(result);
 				recordTelemetryRunCompleted({
 					subscriptionName,
 					pipelineName: result.pipelineName,
-					taskKind,
+					taskKind: deriveCueTaskKind(result),
 					chainRootId: chainRootId ?? null,
 					parentRunId: (result.event.payload?.parentRunId as string | undefined) ?? null,
 					durationMs: result.durationMs,
 					status: result.status,
 				});
-				// Conductor level credit for unattended AI time. Every terminal
-				// status credits - see creditConductorTime().
-				this.creditConductorTime(result);
-				// Carry forwarded outputs from the triggering event through to the
-				// completion notification so downstream agents can access them via
-				// per-source template variables ({{CUE_FORWARDED_<NAME>}}).
 				const forwarded = result.event.payload.forwardedOutputs as
 					| Record<string, string>
 					| undefined;
@@ -683,35 +728,12 @@ export class CueEngine {
 					triggeredBy: subscriptionName,
 					chainDepth: (chainDepth ?? 0) + 1,
 					forwardedOutputs: forwarded,
-					// Phase 01 - propagate chain lineage so the completion
-					// service can stamp it onto the next dispatched run's
-					// `cue_events` row.
 					parentRunId: result.runId,
 					chainRootId,
 				});
 			},
 			onRunStopped: (result) => {
-				const startedRoot = this.activeRunRoots.get(result.runId);
-				if (startedRoot) {
-					this.activeRunRoots.delete(result.runId);
-					this.runtimeGuards.markRunEndedInRoot(startedRoot);
-				}
-				this.pushActivityLog(result);
-				this.safeEmitPluginEvent({
-					topic: 'cue.runFinished',
-					at: new Date().toISOString(),
-					payload: {
-						runId: result.runId,
-						sessionId: result.sessionId,
-						subscriptionName: result.subscriptionName,
-						status: result.status,
-						pipelineName: result.pipelineName,
-						durationMs: result.durationMs,
-					},
-				});
-				// A manually stopped run still burned unattended time up to the
-				// abort, so it credits the same as any other terminal status.
-				this.creditConductorTime(result);
+				this.finalizeRunLifecycle(result, { recordFailureStreak: false });
 			},
 			onPreventSleep: deps.onPreventSleep,
 			onAllowSleep: deps.onAllowSleep,
@@ -747,27 +769,7 @@ export class CueEngine {
 			persistence: this.fanInPersistence,
 			onLog: meteredOnLog,
 			getSessions: deps.getSessions,
-			dispatchSubscription: (
-				ownerSessionId,
-				sub,
-				event,
-				sourceSessionName,
-				chainDepth,
-				promptOverride,
-				chainRootId,
-				parentEventId
-			) => {
-				return this.dispatchService.dispatchSubscription(
-					ownerSessionId,
-					sub,
-					event,
-					sourceSessionName,
-					chainDepth,
-					promptOverride,
-					chainRootId,
-					parentEventId
-				);
-			},
+			dispatchSubscription: (...args) => this.dispatchService.dispatchSubscription(...args),
 		});
 		this.dispatchService = createCueDispatchService({
 			getSessions: deps.getSessions,
@@ -827,25 +829,11 @@ export class CueEngine {
 			onPreventSleep: deps.onPreventSleep,
 			onAllowSleep: deps.onAllowSleep,
 			registry: this.registry,
-			dispatchSubscription: (ownerSessionId, sub, event, sourceSessionName, chainDepth) => {
-				return this.dispatchService.dispatchSubscription(
-					ownerSessionId,
-					sub,
-					event,
-					sourceSessionName,
-					chainDepth
-				);
-			},
-			clearQueue: (sessionId, preserveStartup) => {
-				this.runManager.clearQueue(sessionId, preserveStartup);
-			},
+			dispatchSubscription: (...args) => this.dispatchService.dispatchSubscription(...args),
+			clearQueue: (sessionId, preserveStartup) =>
+				this.runManager.clearQueue(sessionId, preserveStartup),
 			retainQueue: (sessionId, classify) => this.runManager.retainQueue(sessionId, classify),
-			clearFanInState: (sessionId) => {
-				this.fanInTracker.clearForSession(sessionId);
-			},
-			// Route trigger-source self-destructs (missed-grace / filtered) through
-			// the engine's per-root write chain so they serialise against toggles
-			// and run-completion self-destructs on the same cue.yaml.
+			clearFanInState: (sessionId) => this.fanInTracker.clearForSession(sessionId),
 			selfDestruct: (projectRoot, subscriptionName) =>
 				this.selfDestructSubscription(projectRoot, subscriptionName),
 			isSelfEditSuppressed: (projectRoot, cooldownMs) =>
@@ -888,6 +876,7 @@ export class CueEngine {
 			},
 			onLog: meteredOnLog,
 			maxChainDepth: MAX_CHAIN_DEPTH,
+			getBoundaryPresetConfig,
 		});
 		this.queryService = createCueQueryService({
 			getAllSessions: () =>
@@ -916,10 +905,7 @@ export class CueEngine {
 			fanInTracker: this.fanInTracker,
 			registry: this.registry,
 			getSessions: () => deps.getSessions().map((s) => ({ id: s.id })),
-			getSessionTimeoutMs: (sessionId) => {
-				const state = this.registry.get(sessionId);
-				return (state?.config.settings?.timeout_minutes ?? 30) * 60 * 1000;
-			},
+			getSessionTimeoutMs: (sessionId) => this.getSessionTimeoutMs(sessionId),
 			getFanInTimeoutMs: (ownerSessionId, subscriptionName) => {
 				const state = this.registry.get(ownerSessionId);
 				const sub = state?.config.subscriptions?.find((s) => s.name === subscriptionName);
@@ -1081,7 +1067,7 @@ export class CueEngine {
 			} catch (err) {
 				this.meteredOnLog(
 					'warn',
-					`[CUE] Pending escalation startup reconciliation failed: ${err instanceof Error ? err.message : String(err)}`
+					`[CUE] Pending escalation startup reconciliation failed: ${errorText(err)}`
 				);
 			}
 		}
@@ -1301,7 +1287,7 @@ export class CueEngine {
 				} catch (err) {
 					// Partial unit-test mocks of cue-db may omit listWebhookPendingScores;
 					// only log real runtime DB errors.
-					const message = err instanceof Error ? err.message : String(err);
+					const message = errorText(err);
 					if (!message.includes('export is defined on the')) {
 						this.meteredOnLog('warn', `[CUE] Failed to list pending webhook scores: ${message}`);
 					}
@@ -1324,7 +1310,7 @@ export class CueEngine {
 				} catch (err) {
 					this.meteredOnLog(
 						'warn',
-						`[CUE] Failed to replay pending webhook scores: ${err instanceof Error ? err.message : String(err)}`
+						`[CUE] Failed to replay pending webhook scores: ${errorText(err)}`
 					);
 				} finally {
 					for (const key of readyKeys) this.inFlightPendingWebhookReplayKeys.delete(key);
@@ -1368,8 +1354,10 @@ export class CueEngine {
 			// the heartbeat knows to TAKE the lease rather than renew one we never
 			// took: `renew()` answers false for that, which reads as a takeover.
 			this.leaseAcquired = false;
-			const message = err instanceof Error ? err.message : String(err);
-			this.meteredOnLog('warn', `[CUE] Engine lease unavailable, starting without it: ${message}`);
+			this.meteredOnLog(
+				'warn',
+				`[CUE] Engine lease unavailable, starting without it: ${errorText(err)}`
+			);
 			void captureException(err, { operation: 'cue.engineLease.acquire' });
 			return true;
 		}
@@ -1411,6 +1399,16 @@ export class CueEngine {
 	 * Retries the acquire so a directory that becomes readable again is claimed,
 	 * and stops only for the same reason `start()` would: a live peer holds it.
 	 */
+	private handleLeaseTakeover(logMessage: string, blockedReason: string): false {
+		this.meteredOnLog('warn', logMessage);
+		this.stopInternal({ preserveSharedQueue: true });
+		// `stopInternal()` clears both; Cue is still switched on, so report why it is
+		// idle and keep polling so this process takes over once the peer quits.
+		this.leaseBlockedReason = blockedReason;
+		this.scheduleLeaseRetry();
+		return false;
+	}
+
 	private retryEngineLease(): boolean {
 		const lease = this.deps.engineLease;
 		if (!lease) return true;
@@ -1421,24 +1419,15 @@ export class CueEngine {
 				return true;
 			}
 			if (result.unreadable) {
-				// Still unreadable. Keep running, exactly as the start did.
 				this.meteredOnLog('warn', `[CUE] Engine lease still unavailable: ${result.reason}`);
 				return true;
 			}
-			this.meteredOnLog(
-				'warn',
-				`[CUE] Stopping: ${result.reason}. This engine had been running without the lease.`
+			return this.handleLeaseTakeover(
+				`[CUE] Stopping: ${result.reason}. This engine had been running without the lease.`,
+				result.reason
 			);
-			this.stopInternal({ preserveSharedQueue: true });
-			// `stopInternal()` clears both; Cue is still switched on, so report why it is
-			// idle and keep polling, the same as a lost renewal does.
-			this.leaseBlockedReason = result.reason;
-			this.scheduleLeaseRetry();
-			return false;
 		} catch (err) {
-			// Still unreadable. Keep running, exactly as the start did.
-			const message = err instanceof Error ? err.message : String(err);
-			this.meteredOnLog('warn', `[CUE] Engine lease still unavailable: ${message}`);
+			this.meteredOnLog('warn', `[CUE] Engine lease still unavailable: ${errorText(err)}`);
 			return true;
 		}
 	}
@@ -1455,23 +1444,14 @@ export class CueEngine {
 		try {
 			stillHeld = lease.renew();
 		} catch (err) {
-			// A failed write does not mean the lease was lost; keep running and
-			// let the next tick try again.
-			const message = err instanceof Error ? err.message : String(err);
-			this.meteredOnLog('warn', `[CUE] Engine lease renewal failed: ${message}`);
+			this.meteredOnLog('warn', `[CUE] Engine lease renewal failed: ${errorText(err)}`);
 			return true;
 		}
 		if (stillHeld) return true;
-		this.meteredOnLog(
-			'warn',
-			'[CUE] Another Maestro process took over the Cue engine lease; stopping this engine so subscriptions do not fire twice.'
+		return this.handleLeaseTakeover(
+			'[CUE] Another Maestro process took over the Cue engine lease; stopping this engine so subscriptions do not fire twice.',
+			'Another Maestro process took over the Cue engine lease'
 		);
-		this.stopInternal({ preserveSharedQueue: true });
-		// Cue is still switched on, so keep watching: when that process quits this
-		// one takes the engine back rather than staying idle until a restart.
-		this.leaseBlockedReason = 'Another Maestro process took over the Cue engine lease';
-		this.scheduleLeaseRetry();
-		return false;
 	}
 
 	/** Disable the engine, clearing all timers and watchers */
@@ -1479,23 +1459,10 @@ export class CueEngine {
 		this.stopInternal();
 	}
 
-	private stopInternal(options?: { preserveSharedQueue?: boolean }): void {
-		// Before the `enabled` guard: an engine locked out of the lease never
-		// became enabled, but it IS sitting in the retry loop, and a stop must not
-		// leave something that starts it again after the user switched Cue off.
-		this.clearLeaseRetry();
-		this.leaseBlockedReason = null;
-
-		if (!this.enabled) return;
-
-		this.startGeneration++;
+	private teardownEngine(mode: 'stop' | 'drain', preserveSharedQueue?: boolean): void {
+		this.overflowCoalescer.flush();
 		this.enabled = false;
 		setCueSusFactorDispatchHandler(null);
-		// Report drops still inside a coalescing window before going quiet.
-		this.overflowCoalescer.flush();
-		this.pendingPluginRestoreIds = new Set();
-		this.deferredPluginRestoreOwners.clear();
-		this.confirmedRemovedCueOwners.clear();
 		this.inFlightPendingWebhookReplayKeys.clear();
 		this.webhookScoreReplayQueued = false;
 		this.startReason = null;
@@ -1503,39 +1470,45 @@ export class CueEngine {
 			clearInterval(this.lockHeartbeat);
 			this.lockHeartbeat = null;
 		}
-		// Release the cross-process lock acquired in start() so a standalone
-		// runner (or this same process restarting the engine) can acquire it.
-		// No-op if this process doesn't hold it - see cue-engine-lock.ts.
-		releaseCueEngineLock();
-		this.sessionRuntimeService.clearAll();
-		// Clear startup dedup keys so that re-enabling Cue fires app.startup
-		// subscriptions again for the new engine cycle.
-		this.sessionRuntimeService.clearAllStartupKeys();
-
-		// When stopping because a peer took over the lease, leave the shared
-		// cue_event_queue table intact so we do not delete the new owner's queued work.
-		this.runManager.reset({ preservePersisted: options?.preserveSharedQueue });
-		this.fanInTracker.reset();
-		this.runtimeGuards.reset();
-		this.activeRunRoots.clear();
-		// The next start() re-seeds from cue_events, so nothing is lost.
-		this.failureStreaks.clear();
-
-		// Stop heartbeat and close database via the recovery service.
+		if (mode === 'drain') {
+			this.runManager.discardInMemory();
+			this.runManager.setDraining(false);
+			this.fanInTracker.forgetInMemory();
+			this.sessionRuntimeService.clearAll();
+			this.sessionRuntimeService.clearAllStartupKeys();
+			releaseCueEngineLock();
+		} else {
+			releaseCueEngineLock();
+			this.sessionRuntimeService.clearAll();
+			this.sessionRuntimeService.clearAllStartupKeys();
+			this.runManager.reset({ preservePersisted: preserveSharedQueue });
+			this.fanInTracker.reset();
+			this.runtimeGuards.reset();
+			this.activeRunRoots.clear();
+			this.failureStreaks.clear();
+		}
 		this.heartbeat.stop();
 		this.recoveryService.shutdown();
-		if (!options?.preserveSharedQueue) {
-			this.deps.engineLease?.release();
+		if (mode === 'stop') {
+			if (!preserveSharedQueue) this.deps.engineLease?.release();
+			this.leaseAcquired = false;
 		}
-		this.leaseAcquired = false;
 		this.metrics.reset();
-
-		// Data payload triggers a renderer refresh via cue:activityUpdate so
-		// the queue counters, active runs list, and indicators reflect the
-		// cleared engine state instead of waiting for the next 10s poll.
 		this.meteredOnLog('cue', '[CUE] Engine stopped', {
 			type: 'engineStopped',
 		} satisfies CueLogPayload);
+	}
+
+	private stopInternal(options?: { preserveSharedQueue?: boolean }): void {
+		this.clearLeaseRetry();
+		this.leaseBlockedReason = null;
+		if (!this.enabled) return;
+
+		this.startGeneration++;
+		this.pendingPluginRestoreIds = new Set();
+		this.deferredPluginRestoreOwners.clear();
+		this.confirmedRemovedCueOwners.clear();
+		this.teardownEngine('stop', options?.preserveSharedQueue);
 	}
 
 	/**
@@ -1882,31 +1855,7 @@ export class CueEngine {
 	 * `clearQueue` / `clearFanInState` find nothing to delete.
 	 */
 	private finishDrain(): void {
-		// Report drops still inside a coalescing window before metrics reset and
-		// the process exits, as stop() does.
-		this.overflowCoalescer.flush();
-		this.enabled = false;
-		setCueSusFactorDispatchHandler(null);
-		this.inFlightPendingWebhookReplayKeys.clear();
-		this.webhookScoreReplayQueued = false;
-		this.startReason = null;
-		if (this.lockHeartbeat) {
-			clearInterval(this.lockHeartbeat);
-			this.lockHeartbeat = null;
-		}
-		this.runManager.discardInMemory();
-		this.runManager.setDraining(false);
-		// Persisted fan-in progress stays on disk for the next start.
-		this.fanInTracker.forgetInMemory();
-		this.sessionRuntimeService.clearAll();
-		this.sessionRuntimeService.clearAllStartupKeys();
-		releaseCueEngineLock();
-		this.heartbeat.stop();
-		this.recoveryService.shutdown();
-		this.metrics.reset();
-		this.meteredOnLog('cue', '[CUE] Engine stopped', {
-			type: 'engineStopped',
-		} satisfies CueLogPayload);
+		this.teardownEngine('drain');
 	}
 
 	/**
@@ -2085,17 +2034,6 @@ export class CueEngine {
 	}
 
 	/**
-	 * Serialise a cue.yaml mutation for `projectRoot` against the shared
-	 * per-root write lock (`cue-yaml-lock.ts`). `saveSettings` routes through
-	 * the same lock as `setSubscriptionEnabled` (via `updateCueYaml`),
-	 * `cue:writeYaml`, `cue-scheduled-tasks`, `time.once` self-destruct and
-	 * `cue-pipeline-rename` so concurrent writers never clobber each other.
-	 */
-	private enqueueYamlWrite<T>(projectRoot: string, work: () => T | Promise<T>): Promise<T> {
-		return withCueYamlLock(projectRoot, work);
-	}
-
-	/**
 	 * Remove a subscription from cue.yaml. `removeSubscriptionFromYaml` takes the
 	 * shared per-root cue.yaml lock itself, so it is NOT wrapped in another one
 	 * here (the lock is not re-entrant). The single entry point for both the
@@ -2218,55 +2156,42 @@ export class CueEngine {
 	 *
 	 * No-op when the engine is disabled or draining.
 	 */
+	private forEachTriggerSource(
+		operation: string,
+		warnLabel: string,
+		invoke: (source: SessionState['triggerSources'][number]) => void
+	): void {
+		for (const state of this.registry.snapshot().values()) {
+			for (const source of state.triggerSources) {
+				try {
+					invoke(source);
+				} catch (err) {
+					this.meteredOnLog('warn', `[CUE] ${warnLabel}: ${errorText(err)}`);
+					void captureException(err, { operation });
+				}
+			}
+		}
+	}
+
 	reconcileAfterWake(): void {
 		if (!this.enabled || this.drainInProgress) return;
-		// A peer may have taken the lease while we slept; if so it is the engine
-		// now, and reconciling here would double its catch-up dispatches.
 		if (!this.renewEngineLease()) return;
 
 		this.heartbeat.stop();
 		try {
 			this.recoveryService.detectSleepAndReconcile();
-
-			for (const state of this.registry.snapshot().values()) {
-				for (const source of state.triggerSources) {
-					if (typeof source.pollNow !== 'function') continue;
-					try {
-						source.pollNow();
-					} catch (err) {
-						const message = err instanceof Error ? err.message : String(err);
-						this.meteredOnLog('warn', `[CUE] pollNow() threw on resume: ${message}`);
-						void captureException(err, { operation: 'cue.reconcileAfterWake.pollNow' });
-					}
+			this.forEachTriggerSource(
+				'cue.reconcileAfterWake.pollNow',
+				'pollNow() threw on resume',
+				(source) => {
+					if (typeof source.pollNow === 'function') source.pollNow();
 				}
-			}
+			);
 		} finally {
 			this.heartbeat.start();
 		}
 	}
 
-	/**
-	 * The process just switched to a new system timezone (laptop crossed zones,
-	 * or the OS clock was reconfigured). Called by the main process's timezone
-	 * watcher AFTER `process.env.TZ` has been reassigned, so `new Date()` already
-	 * reports the new zone by the time this runs.
-	 *
-	 * `time.scheduled` matching needs no repair - it compares a freshly-read
-	 * wall clock against `schedule_times` on every 60s tick, so the first tick in
-	 * the new zone is already correct. What IS stale is each source's cached
-	 * next-fire projection (computed once at start), which drives the dashboard's
-	 * "next trigger" column. Recompute those.
-	 *
-	 * Deliberately does NOT synthesize catch-up events. Moving the wall clock
-	 * backward (flying west) lets a slot come around a second time, and moving it
-	 * forward (flying east) can skip one. That is what "run at 08:00 local" means,
-	 * and inventing a fire for a slot that never occurred in either zone would be
-	 * worse than skipping it. Sleep-gap catch-ups are unaffected: the resume
-	 * handler applies the zone change before `reconcileAfterWake()` runs, so the
-	 * reconciler measures the gap in the new zone.
-	 *
-	 * No-op when the engine is disabled.
-	 */
 	handleTimeZoneChange(previousZone: string, zone: string): void {
 		if (!this.enabled || this.drainInProgress) return;
 
@@ -2275,18 +2200,9 @@ export class CueEngine {
 			`[CUE] System timezone changed (${previousZone} -> ${zone}) - local-time schedules now follow the new zone`
 		);
 
-		for (const state of this.registry.snapshot().values()) {
-			for (const source of state.triggerSources) {
-				if (typeof source.onTimeZoneChange !== 'function') continue;
-				try {
-					source.onTimeZoneChange();
-				} catch (err) {
-					const message = err instanceof Error ? err.message : String(err);
-					this.meteredOnLog('warn', `[CUE] onTimeZoneChange() threw: ${message}`);
-					void captureException(err, { operation: 'cue.handleTimeZoneChange' });
-				}
-			}
-		}
+		this.forEachTriggerSource('cue.handleTimeZoneChange', 'onTimeZoneChange() threw', (source) => {
+			if (typeof source.onTimeZoneChange === 'function') source.onTimeZoneChange();
+		});
 	}
 
 	/** Returns queue depth per session (for the Cue Modal) */
@@ -2320,33 +2236,58 @@ export class CueEngine {
 	 * are left alone too, and it is listed in `failedRoots` so the UI reports
 	 * the failure instead of "Saved".
 	 */
-	async saveSettings(settings: import('./cue-types').CueSettings): Promise<CueSaveSettingsResult> {
+	async saveSettings(
+		settings: import('./cue-types').CueSettings,
+		clearKeys?: readonly ClearableCueSettingKey[]
+	): Promise<CueSaveSettingsResult> {
+		if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+			throw new CueSettingsValidationError('Invalid Cue settings: "settings" must be an object');
+		}
 		// Strip the PER-ROOT fields (`owner_agent_id`, `failure_alert_threshold`):
 		// they must never propagate across roots. Merging `owner_agent_id` into
 		// every cue.yaml here is exactly how every single-agent project ended up
 		// with a bogus "settings.owner_agent_id ... does not match any agent"
 		// warning. Each file keeps its OWN existing values via the merge below.
 		const globalSettings = withoutPerRootCueSettings(settings);
+		const clearableSet = new Set<string>(CLEARABLE_CUE_SETTING_KEYS);
+		const keysToClear = new Set<string>();
+		if (Array.isArray(clearKeys)) {
+			for (const key of clearKeys) {
+				if (clearableSet.has(key)) keysToClear.add(key);
+			}
+		}
 		// `max_concurrent_commands` is off when the key is ABSENT, so "the panel
 		// object lacks it" must not mean "turn it off": the panel reads the first
 		// root's settings, and treating absence as a clear would wipe every other
 		// root's lane whenever any unrelated field was edited. Only an explicit
-		// `0` (the panel's empty field) clears it; absence leaves each file's own
-		// value alone. The key is never written as `undefined` (yaml.dump throws).
-		const clearCommandLane = globalSettings.max_concurrent_commands === 0;
-		if (globalSettings.max_concurrent_commands === undefined || clearCommandLane) {
-			delete globalSettings.max_concurrent_commands;
+		// `0` (the panel's empty field) or explicit `clearKeys` entry clears it;
+		// absence leaves each file's own value alone. Keys are never written as
+		// `undefined` (yaml.dump throws).
+		if (globalSettings.max_concurrent_commands === 0) {
+			keysToClear.add('max_concurrent_commands');
 		}
-		// Dedupe by config root so two sessions sharing the same cue.yaml don't
-		// cause a double-write race. Prefer `configRoot` (config-from-ancestor
-		// case) over the session's own projectRoot.
+		const globalRecord = globalSettings as unknown as Record<string, unknown>;
+		for (const key of Object.keys(globalRecord)) {
+			if (globalRecord[key] === undefined || keysToClear.has(key)) {
+				delete globalRecord[key];
+			}
+		}
+		// Dedupe by canonical physical config root (matching `withCueYamlLocks`) so
+		// two sessions reaching the same cue.yaml via real path and symlink do not
+		// plan two conflicting writes against the same file. Prefer `configRoot`
+		// (config-from-ancestor case) over the session's own projectRoot.
+		const canonicalRootKey = (root: string): string => foldPathCase(normalizeCueYamlRootKey(root));
 		const initialStates = this.registry.snapshot();
 		const initialSessions = this.deps.getSessions();
 		const initialProjectRootById = new Map(initialSessions.map((s) => [s.id, s.projectRoot]));
-		const roots = new Set<string>();
+		const rootsByCanonicalKey = new Map<string, string>();
 		for (const [sessionId, state] of initialStates) {
 			const root = state.configRoot ?? initialProjectRootById.get(sessionId);
-			if (root) roots.add(root);
+			if (!root) continue;
+			const key = canonicalRootKey(root);
+			if (!rootsByCanonicalKey.has(key)) {
+				rootsByCanonicalKey.set(key, root);
+			}
 		}
 
 		// A file holding only another install's subscriptions is not this
@@ -2354,53 +2295,116 @@ export class CueEngine {
 		// those subscriptions, and the file must stay byte-for-byte.
 		const writtenRoots: string[] = [];
 		const failedRoots: string[] = [];
-		for (const root of roots) {
+		const targetEntries = [...rootsByCanonicalKey.entries()].map(([canonicalKey, root]) => ({
+			canonicalKey,
+			root,
+		}));
+		const targetRoots = targetEntries.map((entry) => entry.root);
+		if (targetRoots.length > 0) {
 			try {
-				await this.enqueueYamlWrite(root, () => {
-					const file = readCueConfigFile(root);
-					if (!file) return;
-					const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
-					const subs = Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [];
-					const liveSessions = this.deps.getSessions();
-					const knownAgentIds = new Set(liveSessions.map((s) => s.id));
-					const { local, foreign } = partitionForeignSubscriptions(subs, knownAgentIds);
-					if (foreign.length > 0 && local.length === 0) return;
-					const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
-					const mergedSettings: Record<string, unknown> = {
-						...existingSettings,
-						...globalSettings,
-					};
-					if (clearCommandLane) delete mergedSettings.max_concurrent_commands;
-					parsed.settings = mergedSettings;
-					const dumped = yaml.dump(parsed, {
-						indent: 2,
-						lineWidth: 120,
-						noRefs: true,
-						quotingType: "'",
-						forceQuotes: false,
-					});
-					guardedCueYamlWriteSync(root, file.raw, () => writeCueConfigFile(root, dumped));
-					writtenRoots.push(root);
+				await withCueYamlLocks(targetRoots, () => {
+					// Phase 1: read, partition, merge, apply clearKeys, and validate every
+					// root before writing any file or mutating live state.
+					const plannedWrites: Array<{
+						canonicalKey: string;
+						root: string;
+						raw: string;
+						dumped: string;
+						normalizedSettings: CueConfig['settings'];
+					}> = [];
+					for (const { canonicalKey, root } of targetEntries) {
+						try {
+							const file = readCueConfigFile(root);
+							if (!file) continue;
+							const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
+							const subs = Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [];
+							const liveSessions = this.deps.getSessions();
+							const knownAgentIds = new Set(liveSessions.map((s) => s.id));
+							const { local, foreign } = partitionForeignSubscriptions(subs, knownAgentIds);
+							if (foreign.length > 0 && local.length === 0) continue;
+							const existingSettings =
+								parsed.settings &&
+								typeof parsed.settings === 'object' &&
+								!Array.isArray(parsed.settings)
+									? (parsed.settings as Record<string, unknown>)
+									: {};
+							const mergedSettings: Record<string, unknown> = {
+								...existingSettings,
+								...globalSettings,
+							};
+							for (const key of keysToClear) delete mergedSettings[key];
+							const validationErrors = validateSettings(mergedSettings);
+							if (validationErrors.length > 0) {
+								throw new CueSettingsValidationError(
+									`Invalid Cue settings for "${root}": ${validationErrors.join('; ')}`
+								);
+							}
+							const normalizedSettings = normalizeSettings(mergedSettings);
+							parsed.settings = mergedSettings;
+							const dumped = yaml.dump(parsed, {
+								indent: 2,
+								lineWidth: 120,
+								noRefs: true,
+								quotingType: "'",
+								forceQuotes: false,
+							});
+							plannedWrites.push({
+								canonicalKey,
+								root,
+								raw: file.raw,
+								dumped,
+								normalizedSettings,
+							});
+						} catch (err) {
+							if (err instanceof CueSettingsValidationError) {
+								throw err;
+							}
+							failedRoots.push(root);
+							void captureException(err, {
+								operation: 'cue.saveSettings',
+								extra: { root },
+							});
+						}
+					}
 
-					// Mirror the new settings into live in-memory state for this root
-					// INSIDE its YAML lock before releasing, so an older save waiting on
-					// another root cannot later overwrite a newer save's live settings,
-					// while sessions that re-registered before this write still receive
-					// the saved settings.
-					const liveStates = this.registry.snapshot();
-					const liveProjectRootById = new Map(liveSessions.map((s) => [s.id, s.projectRoot]));
-					for (const [sessionId, state] of liveStates) {
-						const stateRoot = state.configRoot ?? liveProjectRootById.get(sessionId);
-						if (stateRoot !== root) continue;
-						state.config.settings = { ...state.config.settings, ...globalSettings };
-						if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
+					// Phase 2: write all validated YAML files under the cross-process guard
+					// and mirror validated live settings only for roots whose write succeeded.
+					for (const { canonicalKey, root, raw, dumped, normalizedSettings } of plannedWrites) {
+						try {
+							guardedCueYamlWriteSync(root, raw, () => writeCueConfigFile(root, dumped));
+							writtenRoots.push(root);
+
+							const liveSessions = this.deps.getSessions();
+							const liveStates = this.registry.snapshot();
+							const liveProjectRootById = new Map(liveSessions.map((s) => [s.id, s.projectRoot]));
+							for (const [sessionId, state] of liveStates) {
+								const stateRoot = state.configRoot ?? liveProjectRootById.get(sessionId);
+								if (!stateRoot || canonicalRootKey(stateRoot) !== canonicalKey) continue;
+								state.config.settings = { ...normalizedSettings };
+							}
+						} catch (err) {
+							failedRoots.push(root);
+							void captureException(err, {
+								operation: 'cue.saveSettings',
+								extra: { root },
+							});
+						}
 					}
 				});
 			} catch (err) {
-				failedRoots.push(root);
+				if (err instanceof CueSettingsValidationError) {
+					throw err;
+				}
+				const writtenSet = new Set(writtenRoots);
+				const failedSet = new Set(failedRoots);
+				for (const root of targetRoots) {
+					if (!writtenSet.has(root) && !failedSet.has(root)) {
+						failedRoots.push(root);
+					}
+				}
 				void captureException(err, {
 					operation: 'cue.saveSettings',
-					extra: { root },
+					extra: { roots: targetRoots },
 				});
 			}
 		}
@@ -2411,6 +2415,14 @@ export class CueEngine {
 		this.runManager.drainAllQueues();
 
 		return { writtenRoots, failedRoots };
+	}
+
+	/**
+	 * Re-evaluate queued runs across all sessions after an external policy or
+	 * host boundary preset change frees capacity (e.g. Strict -> Balanced).
+	 */
+	drainAllQueues(): void {
+		this.runManager.drainAllQueues();
 	}
 
 	/** Returns all sessions with their parsed subscriptions (for graph visualization) */
@@ -2478,58 +2490,28 @@ export class CueEngine {
 	 */
 	private recordMetricFromPayload(data: unknown): void {
 		if (!data || typeof data !== 'object') return;
-		const payload = data as { type?: unknown };
-		if (typeof payload.type !== 'string') return;
-		const typed = payload as {
-			type: string;
+		const typed = data as {
+			type?: unknown;
 			status?: string;
 			count?: number;
 			droppedCount?: number;
 		};
+		if (typeof typed.type !== 'string') return;
 
-		switch (typed.type) {
-			case 'runStarted':
-				this.metrics.increment('runsStarted');
-				break;
-			case 'runFinished':
-				if (typed.status === 'completed') this.metrics.increment('runsCompleted');
-				else if (typed.status === 'failed') this.metrics.increment('runsFailed');
-				else if (typed.status === 'timeout') this.metrics.increment('runsTimedOut');
-				else if (typed.status === 'stopped') this.metrics.increment('runsStopped');
-				break;
-			case 'runStopped':
-				this.metrics.increment('runsStopped');
-				break;
-			case 'queueOverflow':
-				this.metrics.increment('eventsDropped', typed.droppedCount ?? 1);
-				break;
-			case 'queueRestored':
-				this.metrics.increment('queueRestored', typed.count ?? 0);
-				break;
-			case 'queueDropped':
-				this.metrics.increment('eventsDropped', typed.count ?? 0);
-				break;
-			case 'fanInTimeout':
-				this.metrics.increment('fanInTimeouts');
-				break;
-			case 'fanInComplete':
-				this.metrics.increment('fanInCompletions');
-				break;
-			case 'rateLimitBackoff':
-				this.metrics.increment('rateLimitBackoffs');
-				break;
-			case 'githubPollError':
-				this.metrics.increment('githubPollErrors');
-				break;
-			case 'heartbeatFailure':
-				this.metrics.increment('heartbeatFailures');
-				break;
-			case 'configReloaded':
-				this.metrics.increment('configReloads');
-				break;
-			case 'pathTraversalBlocked':
-				this.metrics.increment('pathTraversalsBlocked');
-				break;
+		const simpleMetric = PAYLOAD_METRIC_MAP[typed.type];
+		if (simpleMetric) {
+			this.metrics.increment(simpleMetric);
+			return;
+		}
+		if (typed.type === 'runFinished' && typed.status) {
+			const statusMetric = RUN_STATUS_METRIC_MAP[typed.status];
+			if (statusMetric) this.metrics.increment(statusMetric);
+		} else if (typed.type === 'queueOverflow') {
+			this.metrics.increment('eventsDropped', typed.droppedCount ?? 1);
+		} else if (typed.type === 'queueRestored') {
+			this.metrics.increment('queueRestored', typed.count ?? 0);
+		} else if (typed.type === 'queueDropped') {
+			this.metrics.increment('eventsDropped', typed.count ?? 0);
 		}
 	}
 
@@ -2694,8 +2676,10 @@ export class CueEngine {
 				...(scanResult.truncated ? { scanTruncated: true } : {}),
 			};
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			this.deps.onLog('error', `[CUE] Manual task scan failed for "${watchGlob}": ${message}`);
+			this.deps.onLog(
+				'error',
+				`[CUE] Manual task scan failed for "${watchGlob}": ${errorText(err)}`
+			);
 			return {};
 		}
 	}
@@ -2721,6 +2705,50 @@ export class CueEngine {
 	/** Clear all fan-in state for a session (when Cue is disabled or session removed) */
 	clearFanInState(sessionId: string): void {
 		this.fanInTracker.clearForSession(sessionId);
+	}
+
+	private getSessionTimeoutMs(sessionId: string): number {
+		const state = this.registry.get(sessionId);
+		return (state?.config.settings?.timeout_minutes ?? 30) * 60 * 1000;
+	}
+
+	private strictestPositiveSetting(
+		pick: (settings: import('./cue-types').CueSettings | undefined) => number | undefined
+	): number | undefined {
+		let strictest: number | undefined;
+		for (const state of this.registry.snapshot().values()) {
+			const val = pick(state.config.settings);
+			if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+				strictest = strictest === undefined ? val : Math.min(strictest, val);
+			}
+		}
+		return strictest;
+	}
+
+	private finalizeRunLifecycle(
+		result: CueRunResult,
+		options: { recordFailureStreak: boolean }
+	): void {
+		const startedRoot = this.activeRunRoots.get(result.runId);
+		if (startedRoot) {
+			this.activeRunRoots.delete(result.runId);
+			this.runtimeGuards.markRunEndedInRoot(startedRoot);
+		}
+		this.pushActivityLog(result);
+		if (options.recordFailureStreak) this.recordFailureStreak(result);
+		this.safeEmitPluginEvent({
+			topic: 'cue.runFinished',
+			at: new Date().toISOString(),
+			payload: {
+				runId: result.runId,
+				sessionId: result.sessionId,
+				subscriptionName: result.subscriptionName,
+				status: result.status,
+				pipelineName: result.pipelineName,
+				durationMs: result.durationMs,
+			},
+		});
+		this.creditConductorTime(result);
 	}
 
 	private pushActivityLog(result: CueRunResult): void {
@@ -2796,10 +2824,9 @@ export class CueEngine {
 				}
 			})
 			.catch((err) => {
-				const message = err instanceof Error ? err.message : String(err);
 				this.meteredOnLog(
 					'warn',
-					`[CUE] self-destruct threw for "${subscriptionName}" (${reason}): ${message}`
+					`[CUE] self-destruct threw for "${subscriptionName}" (${reason}): ${errorText(err)}`
 				);
 				// removeSubscriptionFromYaml resolves expected file errors via its
 				// structured { removed: false } result, so reaching this catch means
@@ -2905,10 +2932,7 @@ export class CueEngine {
 			}));
 			this.runtimeGuards.hydrateFromHistory({ usageSamples, firingTimestamps }, now);
 		} catch (err) {
-			this.meteredOnLog(
-				'warn',
-				`[CUE] Runtime guard history hydrate failed: ${err instanceof Error ? err.message : String(err)}`
-			);
+			this.meteredOnLog('warn', `[CUE] Runtime guard history hydrate failed: ${errorText(err)}`);
 			captureException(err, { operation: 'cue:hydrateRuntimeGuardsFromDb' });
 		}
 	}
@@ -2931,10 +2955,7 @@ export class CueEngine {
 			this.activityLog.seed(results);
 			this.meteredOnLog('cue', `[CUE] Activity log rehydrated (${results.length} entries)`);
 		} catch (err) {
-			this.meteredOnLog(
-				'warn',
-				`[CUE] Activity log rehydrate failed: ${err instanceof Error ? err.message : String(err)}`
-			);
+			this.meteredOnLog('warn', `[CUE] Activity log rehydrate failed: ${errorText(err)}`);
 			captureException(err, { operation: 'cue:hydrateActivityLogFromDb' });
 		}
 	}

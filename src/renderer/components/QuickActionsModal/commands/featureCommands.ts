@@ -4,7 +4,7 @@ import { editClipboardImage } from '../../ImageAnnotator/editClipboardImage';
 import { requestEditLastQueuedMessage } from '../../../services/editQueuedMessage';
 import { requestSteerSend } from '../../../services/chatSteering';
 import { useGroupChatStore } from '../../../stores/groupChatStore';
-import { getModalActions, useModalStore } from '../../../stores/modalStore';
+import { openConfirmModal, useModalStore } from '../../../stores/modalStore';
 import { notifyToast } from '../../../stores/notificationStore';
 import { isWebDesktop } from '../../../utils/runtimeContext';
 import { getProviderProfileConfig } from '../../../../shared/providerProfiles';
@@ -65,12 +65,12 @@ interface BuildFeatureCommandsArgs {
 		openMemoryViewer?: QuickAction['shortcut'];
 		switchAccount?: QuickAction['shortcut'];
 		executionQueue?: QuickAction['shortcut'];
+		sendAllDrafts?: QuickAction['shortcut'];
 		editLastQueuedMessage?: QuickAction['shortcut'];
 		steerSend?: QuickAction['shortcut'];
 		openSymphony?: QuickAction['shortcut'];
 		directorNotes?: QuickAction['shortcut'];
 		openCue?: QuickAction['shortcut'];
-		openCueSafety?: QuickAction['shortcut'];
 		computerHistory?: QuickAction['shortcut'];
 		fuzzyFileSearch?: QuickAction['shortcut'];
 		editClipboardImage?: QuickAction['shortcut'];
@@ -210,6 +210,19 @@ export function buildFeatureCommands({
 			},
 		});
 	}
+
+	// Listed even with no drafts, for the reason the queue editor below gives: a
+	// command hunted for by name has to be findable. The review says when it is empty.
+	commands.push({
+		id: 'sendAllDrafts',
+		label: 'Send All Draft Messages',
+		shortcut: shortcuts.sendAllDrafts,
+		subtext: 'Review, edit, send or delete unsent drafts across agents',
+		action: () => {
+			setQuickActionOpen(false);
+			useModalStore.getState().openModal('draftMessages');
+		},
+	});
 
 	if (activeGroupChatId) {
 		// The room's own queue, drawn above its composer. Same two entries and the same
@@ -434,10 +447,9 @@ export function buildFeatureCommands({
 		commands.push({
 			id: 'maestro-cue-safety',
 			label: 'Maestro Cue: Safety & Active Overrides',
-			shortcut: shortcuts.openCueSafety,
-			subtext: 'Inspect boundary presets, active waivers, and pending escalations',
+			subtext: 'Inspect boundary presets, active overrides, and pending escalations',
 			action: () => {
-				getModalActions().openCueModalWithTab('safety');
+				useModalStore.getState().openModal('cueModal', { initialTab: 'safety' });
 				setQuickActionOpen(false);
 			},
 		});
@@ -448,7 +460,7 @@ export function buildFeatureCommands({
 				subtext: 'Revoke all active policy waivers and return Cue to safe defaults',
 				action: () => {
 					setQuickActionOpen(false);
-					getModalActions().showConfirmation(
+					openConfirmModal(
 						'Revoke all active Maestro Cue policy waivers and revert to safe defaults?',
 						async () => {
 							try {

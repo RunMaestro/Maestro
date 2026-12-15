@@ -21,9 +21,30 @@
 
 import fs from 'fs';
 import * as path from 'path';
-import { unzipSync, type UnzipFileInfo } from 'fflate';
+import type archiver from 'archiver';
+import type { UnzipFileInfo } from 'fflate';
 
 export type { UnzipFileInfo };
+
+type FflateModule = typeof import('fflate');
+type ArchiverFn = typeof import('archiver');
+
+let fflateModule: FflateModule | null = null;
+function getFflate(): FflateModule {
+	if (!fflateModule) {
+		fflateModule = require('fflate') as FflateModule;
+	}
+	return fflateModule;
+}
+
+let archiverFn: ArchiverFn | null = null;
+function getArchiver(): ArchiverFn {
+	if (!archiverFn) {
+		const loaded = require('archiver') as ArchiverFn & { default?: ArchiverFn };
+		archiverFn = (loaded.default ?? loaded) as ArchiverFn;
+	}
+	return archiverFn;
+}
 
 /** Default cap on how many entries a read will inflate. */
 export const DEFAULT_ZIP_MAX_ENTRIES = 10_000;
@@ -132,7 +153,7 @@ export function readZipArchiveBuffer(
 	let refuse: Error | undefined;
 
 	const view = raw instanceof Uint8Array && !Buffer.isBuffer(raw) ? raw : new Uint8Array(raw);
-	const unzipped = unzipSync(view, {
+	const unzipped = getFflate().unzipSync(view, {
 		filter(file) {
 			if (refuse) return false;
 			if (!selectedForRead(file, allowedNames, options?.filter)) return false;
@@ -320,4 +341,55 @@ export function extractZipTo(zipPath: string, destDir: string): void {
 		}
 		fs.writeFileSync(dest, entry.getData());
 	}
+}
+
+export interface WriteZipArchiveOptions {
+	/** Compression level 0-9. Defaults to 9. */
+	level?: number;
+	/** Flags passed to `fs.createWriteStream` (e.g. `'wx'`). */
+	flags?: string;
+	/** Treat archiver warnings as fatal errors. */
+	failOnWarning?: boolean;
+}
+
+/**
+ * Write a zip archive to `outputPath`, letting `populate` add entries to the
+ * `archiver.Archiver` instance. Handles CJS/ESM `archiver` loading, stream and
+ * archive error wiring, and settles with `{ sizeBytes }` once the output stream
+ * closes.
+ */
+export function writeZipArchive(
+	outputPath: string,
+	populate: (archive: archiver.Archiver) => void | Promise<void>,
+	options?: WriteZipArchiveOptions
+): Promise<{ sizeBytes: number }> {
+	return new Promise((resolve, reject) => {
+		let settled = false;
+		const output = fs.createWriteStream(
+			outputPath,
+			options?.flags ? { flags: options.flags } : undefined
+		);
+		const archive = getArchiver()('zip', { zlib: { level: options?.level ?? 9 } });
+		const fail = (err: unknown) => {
+			if (settled) return;
+			settled = true;
+			archive.abort?.();
+			output.destroy?.();
+			reject(err);
+		};
+		output.on('close', () => {
+			if (!settled) {
+				settled = true;
+				resolve({ sizeBytes: archive.pointer?.() ?? 0 });
+			}
+		});
+		output.on('error', fail);
+		archive.on('error', fail);
+		if (options?.failOnWarning) archive.on('warning', fail);
+		archive.pipe(output);
+
+		Promise.resolve(populate(archive))
+			.then(() => archive.finalize())
+			.catch(fail);
+	});
 }

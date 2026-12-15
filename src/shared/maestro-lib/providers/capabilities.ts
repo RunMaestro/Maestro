@@ -117,6 +117,42 @@ export const GROK_CAPABILITY_EVIDENCE = Object.freeze({
  * capabilities are conservative defaults that should be updated when
  * the agent CLI becomes available and can be tested.
  */
+/**
+ * OpenCode - Open source coding assistant (https://github.com/opencode-ai/opencode)
+ * Shared by Kilo (KiloCode), a fork of OpenCode with identical CLI flags, JSONL
+ * event shape, and session storage layout.
+ */
+const OPENCODE_CAPABILITIES: AgentCapabilities = {
+	supportsResume: true, // --session flag (sessionID in output) - Verified
+	supportsReadOnlyMode: true, // --agent plan (plan mode) - Verified
+	supportsJsonOutput: true, // --format json - Verified
+	supportsSessionId: true, // sessionID in JSON output (camelCase) - Verified
+	supportsImageInput: true, // -f, --file flag documented - Documented
+	supportsImageInputOnResume: true, // -f flag works with --session flag - Documented
+	supportsSlashCommands: true, // Built-in + custom commands via .{opencode,kilo}/commands/ and {opencode,kilo}.json
+	supportsSessionStorage: true, // ~/.local/share/{opencode,kilo}/storage/ (JSON files) or db - Verified
+	supportsCostTracking: true, // part.cost in step_finish events - Verified
+	supportsUsageStats: true, // part.tokens in step_finish events - Verified
+	supportsBatchMode: true, // run subcommand (auto-approves all permissions) - Verified
+	requiresPromptToStart: true, // Requires 'run' subcommand with prompt, no interactive mode via PTY
+	supportsStreaming: true, // Streams JSONL events - Verified
+	supportsResultMessages: true, // step_finish with part.reason:"stop" - Verified
+	supportsModelSelection: true, // --model provider/model (e.g., 'ollama/qwen3:8b') - Verified
+	supportsStreamJsonInput: false, // Uses positional arguments for prompt
+	supportsPromptViaStdin: true, // `run` reads the prompt from stdin
+	supportsThinkingDisplay: true, // Emits streaming text chunks
+	supportsContextMerge: true, // Can receive merged context via prompts
+	supportsContextExport: true, // Session storage supports context export
+	supportsWizard: true, // Supports inline wizard structured output
+	supportsGroupChatModeration: true, // Can serve as group chat moderator
+	usesJsonLineOutput: true, // Uses JSONL output format
+	usesCombinedContextWindow: false, // Depends on model provider
+	supportsAppendSystemPrompt: false,
+	supportsProjectMemory: false,
+	supportsAdditionalDirectories: false, // No directory-grant flag (--dir only relocates the cwd)
+	tokenSpeedMeasurement: 'stream', // step_start -> step_finish.part.tokens; steps that ran a tool are skipped
+};
+
 export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 	/**
 	 * Claude Code - Full-featured AI coding assistant from Anthropic
@@ -287,7 +323,11 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsSessionId: true, // conversation_id on init/step_update/result
 		supportsImageInput: true, // Verified (agy 1.2.16): image path in the prompt, opened with view_file
 		supportsImageInputOnResume: true, // Verified: same prompt path works with --conversation <id>
-		supportsSlashCommands: false, // Slash commands are TUI-only, not exposed to headless runs
+		// Skills, listed by `agy -p /skills --output-format json` (answered by the CLI,
+		// no model turn) and expanded by agy when a message starts with `/<skill>`
+		// (verified agy 1.5.24). The TUI's own commands (`/clear`, `/compact`) are not
+		// offered: print mode refuses them or sends them to the model as text.
+		supportsSlashCommands: true,
 		supportsSessionStorage: true, // AntigravitySessionStorage reads conversation_summaries.db + conversations/<id>.db (local only)
 		supportsCostTracking: false, // usage reports tokens only, no cost
 		supportsUsageStats: true, // usage: input/output/thinking/cache_read/total tokens
@@ -477,82 +517,9 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		tokenSpeedMeasurement: 'stream', // same protocol as pi
 	},
 
-	/**
-	 * OpenCode - Open source coding assistant
-	 * https://github.com/opencode-ai/opencode
-	 *
-	 * Verified capabilities based on CLI testing and documentation review.
-	 * See .maestro/playbooks/OpenCode-Support.md for investigation details.
-	 */
-	opencode: {
-		supportsResume: true, // --session flag (sessionID in output) - Verified
-		supportsReadOnlyMode: true, // --agent plan (plan mode) - Verified
-		supportsJsonOutput: true, // --format json - Verified
-		supportsSessionId: true, // sessionID in JSON output (camelCase) - Verified
-		supportsImageInput: true, // -f, --file flag documented - Documented
-		supportsImageInputOnResume: true, // -f flag works with --session flag - Documented
-		supportsSlashCommands: true, // Built-in + custom commands via .opencode/commands/ and opencode.json
-		supportsSessionStorage: true, // ~/.local/share/opencode/storage/ (JSON files) - Verified
-		supportsCostTracking: true, // part.cost in step_finish events - Verified
-		supportsUsageStats: true, // part.tokens in step_finish events - Verified
-		supportsBatchMode: true, // run subcommand (auto-approves all permissions) - Verified
-		requiresPromptToStart: true, // OpenCode requires 'run' subcommand with prompt, no interactive mode via PTY
-		supportsStreaming: true, // Streams JSONL events - Verified
-		supportsResultMessages: true, // step_finish with part.reason:"stop" - Verified
-		supportsModelSelection: true, // --model provider/model (e.g., 'ollama/qwen3:8b') - Verified
-		supportsStreamJsonInput: false, // Uses positional arguments for prompt
-		supportsPromptViaStdin: true, // `opencode run` reads the prompt from stdin
-		supportsThinkingDisplay: true, // Emits streaming text chunks
-		supportsContextMerge: true, // Can receive merged context via prompts
-		supportsContextExport: true, // Session storage supports context export
-		supportsWizard: true, // Supports inline wizard structured output
-		supportsGroupChatModeration: true, // Can serve as group chat moderator
-		usesJsonLineOutput: true, // Uses JSONL output format
-		usesCombinedContextWindow: false, // Depends on model provider
-		supportsAppendSystemPrompt: false,
-		supportsProjectMemory: false,
-		supportsAdditionalDirectories: false, // No directory-grant flag (--dir only relocates the cwd)
-		tokenSpeedMeasurement: 'stream', // step_start -> step_finish.part.tokens; steps that ran a tool are skipped
-	},
-
-	/**
-	 * Kilo (KiloCode) - https://github.com/Kilo-Org/kilocode
-	 *
-	 * Kilo is a fork of OpenCode with the same CLI flags, the same JSONL event
-	 * shape, and the same session storage layout, so its capabilities mirror
-	 * OpenCode's entry above verbatim. Changing one of them almost always means
-	 * changing the other.
-	 */
-	kilo: {
-		supportsResume: true, // --session flag (sessionID in output) - Verified
-		supportsReadOnlyMode: true, // --agent plan (plan mode) - Verified
-		supportsJsonOutput: true, // --format json - Verified
-		supportsSessionId: true, // sessionID in JSON output (camelCase) - Verified
-		supportsImageInput: true, // -f, --file flag documented - Documented
-		supportsImageInputOnResume: true, // -f flag works with --session flag - Documented
-		supportsSlashCommands: true, // Built-in + custom commands via .kilo/commands/ and kilo.json
-		supportsSessionStorage: true, // ~/.local/share/kilo/storage/ (JSON files) or kilo.db
-		supportsCostTracking: true, // part.cost in step_finish events - Verified
-		supportsUsageStats: true, // part.tokens in step_finish events - Verified
-		supportsBatchMode: true, // run subcommand (auto-approves all permissions) - Verified
-		requiresPromptToStart: true, // Kilo requires 'run' subcommand with prompt, no interactive mode via PTY
-		supportsStreaming: true, // Streams JSONL events - Verified
-		supportsResultMessages: true, // step_finish with part.reason:"stop" - Verified
-		supportsModelSelection: true, // --model provider/model (e.g., 'ollama/qwen3:8b') - Verified
-		supportsStreamJsonInput: false, // Uses positional arguments for prompt
-		supportsPromptViaStdin: true, // `kilo run` reads the prompt from stdin
-		supportsThinkingDisplay: true, // Emits streaming text chunks
-		supportsContextMerge: true, // Can receive merged context via prompts
-		supportsContextExport: true, // Session storage supports context export
-		supportsWizard: true, // Supports inline wizard structured output
-		supportsGroupChatModeration: true, // Can serve as group chat moderator
-		usesJsonLineOutput: true, // Uses JSONL output format
-		usesCombinedContextWindow: false, // Depends on model provider
-		supportsAppendSystemPrompt: false,
-		supportsProjectMemory: false,
-		supportsAdditionalDirectories: false, // No directory-grant flag (--dir only relocates the cwd)
-		tokenSpeedMeasurement: 'stream', // step_start -> step_finish.part.tokens; steps that ran a tool are skipped
-	},
+	opencode: OPENCODE_CAPABILITIES,
+	// Kilo (KiloCode) is a fork of OpenCode and mirrors its capabilities verbatim.
+	kilo: { ...OPENCODE_CAPABILITIES },
 
 	/**
 	 * Factory Droid - Enterprise AI coding assistant from Factory

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import * as pty from 'node-pty';
+import type * as PtyModule from 'node-pty';
 import { stripControlSequences } from '../../utils/terminalFilter';
 import { logger } from '../../utils/logger';
 import { needsWindowsShell } from '../../utils/execFile';
@@ -15,6 +15,31 @@ import { resolveShellPath } from '../utils/pathResolver';
 import { escapeArgsForShell, isPowerShellShell } from '../utils/shellEscape';
 import { isWindows } from '../../../shared/platformDetection';
 import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
+
+let cachedPtyModule: typeof PtyModule | null = null;
+
+// Under Vitest ESM, `vi.mock('node-pty', ...)` only intercepts ES `import()`,
+// not raw CJS `require()`. Pre-bind the test module in Vitest while keeping
+// production startup completely lazy (zero `node-pty` load until first PTY spawn).
+if (process.env.VITEST) {
+	void import('node-pty')
+		.then((mod) => {
+			cachedPtyModule = mod;
+		})
+		.catch(() => {});
+}
+
+/**
+ * Lazily load the native `node-pty` addon on first PTY spawn instead of at
+ * module import time during main-process startup. Shared with
+ * `LocalCommandRunner` so neither module loads `node-pty` eagerly.
+ */
+export function getNodePty(): typeof PtyModule {
+	if (!cachedPtyModule) {
+		cachedPtyModule = require('node-pty') as typeof PtyModule;
+	}
+	return cachedPtyModule;
+}
 
 /**
  * Handles spawning of PTY (pseudo-terminal) processes.
@@ -89,6 +114,14 @@ export class PtySpawner {
 								Buffer.from(oneShotCommand, 'utf16le').toString('base64')
 							);
 						} else if (isWindows() && /(?:^|[/\\])cmd(?:\.exe)?$/i.test(ptyCommand)) {
+							if (/[\r\n]/.test(oneShotCommand)) {
+								return {
+									success: false,
+									pid: 0,
+									error:
+										'Command Prompt cannot run a multiline code block. Select PowerShell or another shell and try again.',
+								};
+							}
 							ptyArgs.push('/c', oneShotCommand);
 						} else if (isWindows() && /(?:^|[/\\])wsl(?:\.exe)?$/i.test(ptyCommand)) {
 							ptyArgs.push('--exec', 'bash', '-l', '-i', '-c', oneShotCommand);
@@ -144,7 +177,7 @@ export class PtySpawner {
 				);
 			}
 
-			const ptyProcess = pty.spawn(ptyCommand, ptyArgs, {
+			const ptyProcess = getNodePty().spawn(ptyCommand, ptyArgs, {
 				name: 'xterm-256color',
 				cols: config.cols || 100,
 				rows: config.rows || 30,
@@ -193,7 +226,9 @@ export class PtySpawner {
 			// All other sessions go through stripControlSequences.
 			const isTerminalTab = sessionId.includes('-terminal-') || sessionId.endsWith('-terminal');
 
-			// Handle output
+			// Handle output: emit directly to ProcessManager so data-listener.ts's
+			// single 16ms / 64 KB coalescing window owns batching without adding a
+			// redundant 50ms DataBufferManager delay on interactive PTY echo.
 			ptyProcess.onData((data) => {
 				if (isSuperseded()) return;
 				if (isTerminalTab) {
@@ -204,7 +239,7 @@ export class PtySpawner {
 							pid: ptyProcess.pid,
 							dataLength: data.length,
 						});
-						this.bufferManager.emitDataBuffered(sessionId, data, managedProcess);
+						this.emitter.emit('data', sessionId, data);
 					}
 				} else {
 					const managedProc = this.processes.get(sessionId);
@@ -216,7 +251,7 @@ export class PtySpawner {
 					});
 					// Only emit if there's actual content after filtering
 					if (cleanedData.trim()) {
-						this.bufferManager.emitDataBuffered(sessionId, cleanedData, managedProcess);
+						this.emitter.emit('data', sessionId, cleanedData);
 					}
 				}
 			});

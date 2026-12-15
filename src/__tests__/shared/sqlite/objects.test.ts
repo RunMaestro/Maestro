@@ -6,6 +6,7 @@ import {
 	groupSqliteObjects,
 	sqliteConvergingRowTotal,
 	sqliteObjectTags,
+	sqliteSharedObjectTags,
 } from '../../../shared/sqlite/objects';
 import {
 	isSqliteKeyword,
@@ -126,6 +127,32 @@ describe('sqliteObjectTags', () => {
 			'strict',
 		]);
 		expect(sqliteObjectTags(object({ tableType: 'table' }))).toEqual([]);
+	});
+});
+
+describe('sqliteSharedObjectTags', () => {
+	it('names the tags every object carries, in tag order', () => {
+		expect(
+			sqliteSharedObjectTags([
+				object({ name: 'a', strict: true, withoutRowid: true }),
+				object({ name: 'b', strict: true }),
+				object({ name: 'c', strict: true, withoutRowid: true }),
+			])
+		).toEqual(['strict']);
+		expect(
+			sqliteSharedObjectTags([
+				object({ name: 'a', strict: true, withoutRowid: true }),
+				object({ name: 'b', strict: true, withoutRowid: true }),
+			])
+		).toEqual(['without rowid', 'strict']);
+	});
+
+	it('is empty when one object lacks the tag, or when there is nothing to share', () => {
+		expect(
+			sqliteSharedObjectTags([object({ name: 'a', strict: true }), object({ name: 'b' })])
+		).toEqual([]);
+		expect(sqliteSharedObjectTags([object({ name: 'a', strict: true })])).toEqual([]);
+		expect(sqliteSharedObjectTags([])).toEqual([]);
 	});
 });
 

@@ -138,6 +138,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 				<button
 					ref={btnRef}
 					onClick={handleClick}
+					aria-expanded={hasMenu ? popoverOpen : undefined}
 					{...popover.triggerHandlers}
 					className="flex items-center justify-center w-6 h-6 rounded hover:bg-white/10 transition-colors"
 					style={{ color: theme.colors.textDim }}
@@ -152,6 +153,7 @@ export const NewTabPopover = memo(function NewTabPopover({
 				createPortal(
 					<div
 						ref={popoverRef}
+						data-new-tab-menu
 						tabIndex={0}
 						className="fixed z-50 rounded-lg overflow-hidden outline-none"
 						style={{

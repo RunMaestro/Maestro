@@ -1,6 +1,7 @@
 import { vi } from 'vitest';
 
 type FsPromises = typeof import('fs/promises');
+type JsonlStream = typeof import('../../main/utils/jsonl-stream');
 
 /**
  * The suite's `fs/promises` mock, imported once. Two reads that start in the
@@ -10,14 +11,18 @@ type FsPromises = typeof import('fs/promises');
  */
 let fsPromisesModule: Promise<FsPromises & { default?: FsPromises }> | null = null;
 
-/** The non-blank lines of a stubbed `readFile`, as the real stream yields them. */
-async function nonBlankLines(filePath: string): Promise<string[]> {
+/** A stubbed `readFile`'s whole content. */
+async function stubbedContent(filePath: string): Promise<string> {
 	// Suites mock fs/promises with a default export, named exports, or both.
 	fsPromisesModule ??= import('fs/promises') as Promise<FsPromises & { default?: FsPromises }>;
 	const fsModule = await fsPromisesModule;
 	const fs = fsModule.default ?? fsModule;
-	const content = String(await fs.readFile(filePath, 'utf-8'));
-	return content.split('\n').filter((line) => line.trim());
+	return String(await fs.readFile(filePath, 'utf-8'));
+}
+
+/** The non-blank lines of a stubbed `readFile`, as the real stream yields them. */
+async function nonBlankLines(filePath: string): Promise<string[]> {
+	return (await stubbedContent(filePath)).split('\n').filter((line) => line.trim());
 }
 
 /**
@@ -33,10 +38,15 @@ async function nonBlankLines(filePath: string): Promise<string[]> {
  * The stub's content is handed over line by line with blank lines skipped, as
  * the real stream does. The streaming itself is covered against real files in
  * `main/utils/jsonl-stream.test.ts`. `readFirstJsonlLine` is a `vi.fn` so a
- * suite can assert on the header lookups or answer them itself.
+ * suite can assert on the header lookups or answer them itself. The pure
+ * file-name helpers (`transcriptFileStem`, `uniqueTranscriptFiles`) are the real
+ * ones, and `readTranscriptText` reads the stub too.
  */
-export function jsonlStreamFromReadFileMock() {
+export async function jsonlStreamFromReadFileMock() {
+	const actual = await vi.importActual<JsonlStream>('../../main/utils/jsonl-stream');
 	return {
+		...actual,
+		readTranscriptText: (filePath: string): Promise<string> => stubbedContent(filePath),
 		forEachJsonlLine: async (filePath: string, onLine: (line: string) => void): Promise<void> => {
 			for (const line of await nonBlankLines(filePath)) onLine(line);
 		},

@@ -1044,7 +1044,7 @@ describe('YourAgentOutputParser', () => {
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/claude-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/claude-output-parser.ts`
 - ✅ Session Storage: `src/main/storage/claude-session-storage.ts`
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts`
 - ✅ All capabilities enabled
@@ -1381,7 +1381,7 @@ codex exec --json resume <thread_id> "continue"
 - **Agent ID:** `copilot-cli`
 - **Binary:** `copilot`
 - **CLI Flags:** `-p/--prompt`, `--output-format json`, `--continue`, `--resume[=session-id]`, `--allow-tool`, `--deny-tool`, `--no-ask-user`, `--model`
-- **Output Parser:** `src/main/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
+- **Output Parser:** `src/shared/maestro-lib/parsers/copilot-output-parser.ts` - handles concatenated JSONL (no newline separators), `assistant.message_delta` / `assistant.message` / `assistant.reasoning*` / `tool.execution_start|complete` / `session.shutdown` / `result` events, and per-process tool-name tracking.
 - **Session Storage:** `src/main/storage/copilot-session-storage.ts` - reads `~/.copilot/session-state/<session-id>/workspace.yaml` + `events.jsonl`, supports local and SSH-remote.
 - **Error Patterns:** auth failures, rate limiting, token exhaustion (7 variants), network errors, model-availability errors, session-not-found.
 - **Model Discovery:** Fetches the `github-copilot` model list from [models.dev](https://models.dev) (3s timeout) and merges it with the user's configured model from `~/.copilot/config.json`. See `readCopilotConfiguredModel` / `fetchCopilotModelsFromApi` in `src/main/agents/detector.ts`.
@@ -1411,7 +1411,7 @@ codex exec --json resume <thread_id> "continue"
 **Where the implementation lives (canonical shared library first):**
 
 - Definition and capabilities: `src/shared/maestro-lib/providers/definitions.ts`, `src/shared/maestro-lib/providers/capabilities.ts` (`AGENT_CAPABILITIES.grok`, `GROK_CAPABILITY_EVIDENCE`, `GROK_DIRECTORY_GRANT_SUPPORT`). `src/main/agents/definitions.ts` and `capabilities.ts` are re-exports.
-- Headless output parser: `src/shared/maestro-lib/parsers/grok-output-parser.ts` (`src/main/parsers/grok-output-parser.ts` is a re-export); error patterns in `src/shared/maestro-lib/parsers/error-patterns.ts`.
+- Headless output parser: `src/shared/maestro-lib/parsers/grok-output-parser.ts`; error patterns in `src/shared/maestro-lib/parsers/error-patterns.ts`.
 - Route selector: `src/shared/maestro-lib/grok/route.ts` (`selectGrokRoute`, `beginGrokAcpNegotiation`, `completeGrokAcpNegotiation`, contract `grok-route-contract/v1`).
 - ACP transport: `src/shared/maestro-lib/grok/acp-protocol.ts`, `acp-client.ts`, `acp-session.ts`, `acp-requests.ts`, `acp-events.ts`, `acp-turn.ts` (`startGrokAcpTurn`).
 - Consumers: desktop `src/main/process-manager/spawners/GrokAcpSpawner.ts` (routed by `ProcessManager`), headless runtime/CLI/Cue through `src/shared/maestro-lib/turns/run-agent-turn.ts`. Spawn-selection staleness: `src/shared/grokSpawnSelection.ts`.
@@ -1487,15 +1487,16 @@ Google's terminal coding agent, and the successor to the Gemini CLI effort above
 | Structured output  | `--json-schema <schema>` (`result.structured_output`)                                 |
 | Terminal sandbox   | `--sandbox` (terminal commands only; not a write fence)                               |
 | Headless timeout   | `--print-timeout` (CLI default none; Maestro defaults to 30m)                         |
+| Slash commands     | Skills only: `-p /skills --output-format json` lists them (`command.data.skills`)     |
 | Session Storage    | ✅ `conversation_summaries.db` + `conversations/<id>.db`                              |
 
 **Implementation Status:**
 
-- ✅ Output Parser: `src/main/parsers/antigravity-output-parser.ts`
+- ✅ Output Parser: `src/shared/maestro-lib/parsers/antigravity-output-parser.ts`
 - ✅ Step store reader: `src/main/parsers/antigravity-step-store.ts` (thinking and tool results, see below)
 - ✅ Error Patterns: `src/main/parsers/error-patterns.ts` (`ANTIGRAVITY_ERROR_PATTERNS`)
 - ✅ Session Storage: `src/main/storage/antigravity-session-storage.ts` (local only; SSH remotes show no history)
-- ✅ Capabilities: tool events, thinking and images checked on agy 1.2.16; read-only, no-tools, `--add-dir`, stdin input, `--json-schema`, the wizard discovery reply and per-turn usage checked on agy 1.5.16 (2026-11-24)
+- ✅ Capabilities: tool events, thinking and images checked on agy 1.2.16; read-only, no-tools, `--add-dir`, stdin input, `--json-schema`, the wizard discovery reply and per-turn usage checked on agy 1.5.16 (2026-11-24); skill discovery and expansion checked on agy 1.5.24 (2026-12-04)
 
 **Stream-JSON Event Types:**
 
@@ -1593,7 +1594,21 @@ mirror: the mirror copies one file, and a WAL store's newest steps can still sit
   rejects any block that is not text. `imagePromptBuilder` names each temp image path in the
   prompt and agy opens it with `view_file` (verified on 1.2.16, fresh and with
   `--conversation`). Each image costs one tool call.
-- **No slash commands in headless mode.** They are a TUI-only affordance.
+- **Slash commands are skills only.** `agy -p /skills --output-format json` is answered by
+  the CLI itself (no model turn, no conversation left behind) and lists every skill agy would
+  load in the folder: built-in, `~/.gemini/config/skills`, plugins and `.agents/skills`
+  (`disable-slash-command` skills are already left out). It runs only on agy 1.1.11 or newer
+  (read from `agy --version`): an older agy sends `/skills` to the model as a prompt. `src/main/agents/antigravity-skills.ts`
+  runs it, locally or over SSH, cached per folder for 5 minutes; the list is asked for
+  again (and replaced whole) whenever the agent is selected, so an added skill shows up. agy expands `/<skill> args` itself only when
+  the message starts with it, and a tab's first turn starts with Maestro's embedded system
+  prompt, so each skill expands to its slash text plus `Use the skill at "<SKILL.md path>".`
+  (the Codex shape): resumed turns keep native loading, and a first turn still names the file
+  (a `disable-model-invocation` skill came back empty once without it, never with it). A
+  skill whose path contains `$ARGUMENTS` expands to the slash text alone, since argument
+  expansion would rewrite the path; it loads natively on resumed turns only. The
+  TUI's own commands are not offered: print mode refuses `/clear` and `/skills` over
+  `--input-format stream-json`, and sends `/compact` to the model as text.
 - **Batch runs pass `--dangerously-skip-permissions`.** Without it, headless mode soft-denies
   shell commands and file edits (reported as `denied_actions`), and the turn ends without the
   work. Read-only spawns drop it and rely on the deny list instead.

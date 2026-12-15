@@ -1,6 +1,7 @@
 import { memo } from 'react';
 import { Play, XCircle } from 'lucide-react';
 import type { Theme } from '../../types';
+import { getStatusForeground } from '../../../shared/colorContrast';
 import { AutoRunNoticeBanner } from './AutoRunNoticeBanner';
 
 export interface AutoRunErrorBannerProps {
@@ -74,7 +75,7 @@ export const AutoRunErrorBanner = memo(function AutoRunErrorBanner({
 								className={`flex items-center gap-1.5 px-2 py-1 rounded text-2xs font-medium transition-colors ${disabled ? 'cursor-not-allowed' : 'hover:opacity-80'}`}
 								style={{
 									backgroundColor: theme.colors.error,
-									color: 'white',
+									color: getStatusForeground(theme.colors, 'error'),
 									opacity: disabled ? 0.6 : 1,
 								}}
 								title={disabledReason ?? 'Stop Auto Run completely'}

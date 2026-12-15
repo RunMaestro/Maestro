@@ -19,41 +19,23 @@ import {
 	getConfidenceColor,
 } from '../components/Wizard/services/wizardPrompts';
 
-let cachedWizardInlineIteratePrompt: string | null = null;
-let cachedWizardInlineNewPrompt: string | null = null;
-let inlineWizardConversationPromptsLoaded = false;
+import { getPrompt, loadPromptIds } from './promptCache';
+
+const INLINE_WIZARD_CONVERSATION_PROMPT_IDS = [
+	'wizard-inline-iterate',
+	'wizard-inline-new',
+] as const;
 
 export async function loadInlineWizardConversationPrompts(force = false): Promise<void> {
-	if (inlineWizardConversationPromptsLoaded && !force) return;
-
-	const [iterateResult, newResult] = await Promise.all([
-		window.maestro.prompts.get('wizard-inline-iterate'),
-		window.maestro.prompts.get('wizard-inline-new'),
-	]);
-
-	if (!iterateResult.success) {
-		throw new Error(`Failed to load wizard-inline-iterate prompt: ${iterateResult.error}`);
-	}
-	if (!newResult.success) {
-		throw new Error(`Failed to load wizard-inline-new prompt: ${newResult.error}`);
-	}
-	cachedWizardInlineIteratePrompt = iterateResult.content!;
-	cachedWizardInlineNewPrompt = newResult.content!;
-	inlineWizardConversationPromptsLoaded = true;
+	await loadPromptIds(INLINE_WIZARD_CONVERSATION_PROMPT_IDS, force);
 }
 
 function getWizardInlineIteratePrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineIteratePrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineIteratePrompt;
+	return getPrompt('wizard-inline-iterate');
 }
 
 function getWizardInlineNewPrompt(): string {
-	if (!inlineWizardConversationPromptsLoaded || cachedWizardInlineNewPrompt === null) {
-		return '';
-	}
-	return cachedWizardInlineNewPrompt;
+	return getPrompt('wizard-inline-new');
 }
 
 /**
@@ -83,6 +65,7 @@ import {
 	getClaudeTokenSourceFields,
 	type ClaudeTokenSourceFields,
 } from '../../shared/claudeTokenMode';
+import { buildCrewPlaybookDiscoveryAddendum } from '../../shared/crew/crewPlaybookPrompt';
 
 /**
  * Structured response format expected from the agent.
@@ -158,6 +141,8 @@ export interface InlineWizardConversationConfig {
 	sessionCustomEffort?: string;
 	/** The agent's Claude token source, so a TUI agent's wizard runs through maestro-p */
 	sessionClaudeTokenSource?: ClaudeTokenSourceFields;
+	/** Whether to tailor discovery for a Crew-compatible Auto Run Playbook */
+	crewCompatible?: boolean;
 }
 
 /**
@@ -174,6 +159,10 @@ export interface InlineWizardConversationSession {
 	projectName: string;
 	/** The generated system prompt */
 	systemPrompt: string;
+	/** Base system prompt without optional Crew discovery addendum */
+	baseSystemPrompt?: string;
+	/** Whether Crew-compatible Auto Run Playbook mode is active on this session */
+	crewCompatible?: boolean;
 	/** Whether the session is active */
 	isActive: boolean;
 	/** SSH remote configuration (for remote execution) */
@@ -249,7 +238,7 @@ function generateWizardSessionId(): string {
  * @param config Configuration including mode, project info, and existing docs
  * @returns The complete system prompt for the agent
  */
-export function generateInlineWizardPrompt(config: InlineWizardConversationConfig): string {
+function generateBaseInlineWizardPrompt(config: InlineWizardConversationConfig): string {
 	const { mode, projectName, directoryPath, goal, existingDocs, autoRunFolderPath } = config;
 
 	// Select the base prompt based on mode
@@ -309,6 +298,30 @@ export function generateInlineWizardPrompt(config: InlineWizardConversationConfi
 	return prompt;
 }
 
+export function generateInlineWizardPrompt(config: InlineWizardConversationConfig): string {
+	const basePrompt = generateBaseInlineWizardPrompt(config);
+	if (config.crewCompatible) {
+		return `${basePrompt}\n\n${buildCrewPlaybookDiscoveryAddendum()}`;
+	}
+	return basePrompt;
+}
+
+/**
+ * Syncs an existing conversation session's system prompt when the user toggles
+ * Crew-compatible Auto Run Playbook mode mid-discovery.
+ */
+export function applyCrewCompatibleToSession(
+	session: InlineWizardConversationSession,
+	crewCompatible: boolean
+): void {
+	const base = session.baseSystemPrompt ?? session.systemPrompt;
+	session.baseSystemPrompt = base;
+	session.crewCompatible = crewCompatible;
+	session.systemPrompt = crewCompatible
+		? `${base}\n\n${buildCrewPlaybookDiscoveryAddendum()}`
+		: base;
+}
+
 /**
  * Start an inline wizard conversation session.
  *
@@ -323,7 +336,11 @@ export function startInlineWizardConversation(
 	config: InlineWizardConversationConfig
 ): InlineWizardConversationSession {
 	const sessionId = generateWizardSessionId();
-	const systemPrompt = generateInlineWizardPrompt(config);
+	const baseSystemPrompt = generateBaseInlineWizardPrompt(config);
+	const crewCompatible = Boolean(config.crewCompatible);
+	const systemPrompt = crewCompatible
+		? `${baseSystemPrompt}\n\n${buildCrewPlaybookDiscoveryAddendum()}`
+		: baseSystemPrompt;
 
 	logger.info(`Created wizard conversation session`, '[InlineWizardConversation]', {
 		sessionId,
@@ -339,6 +356,8 @@ export function startInlineWizardConversation(
 		directoryPath: config.directoryPath,
 		projectName: config.projectName,
 		systemPrompt,
+		baseSystemPrompt,
+		crewCompatible,
 		isActive: true,
 		// Only pass SSH config if it is explicitly enabled to prevent false positives in process manager
 		sessionSshRemoteConfig: config.sessionSshRemoteConfig?.enabled

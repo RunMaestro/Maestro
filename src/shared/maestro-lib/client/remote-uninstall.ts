@@ -28,7 +28,12 @@ import { describeSshConnectionError } from '../../sshConnection';
 import type { SshRemoteConfig } from '../../types';
 import { execFileNoThrow } from '../launch/exec-file';
 import { resolveSshPath } from '../launch/ssh-path';
-import { MAC_APP_CLI_PATH, buildRemoteScriptArgs, type RemoteExec } from './remote-discovery';
+import {
+	MAC_APP_CLI_PATH,
+	buildRemoteScriptArgs,
+	remoteLabel,
+	type RemoteExec,
+} from './remote-discovery';
 import { REMOTE_INSTALL_ROOT } from './remote-install';
 import { REMOTE_SERVICE_LABEL, REMOTE_SERVICE_UNIT } from './remote-service';
 import { BOOTSTRAP_STORE_FILE } from '../../syncPath';
@@ -582,10 +587,6 @@ export type RemoteHostStopResult =
 	  };
 
 const DEFAULT_TIMEOUT_MS = 60_000;
-
-function remoteLabel(remote: SshRemoteConfig): string {
-	return remote.name || remote.host;
-}
 
 async function runScript(
 	remote: SshRemoteConfig,

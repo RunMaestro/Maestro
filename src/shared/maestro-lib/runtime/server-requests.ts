@@ -24,8 +24,13 @@ import {
 } from '../../crossAgentTypes';
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
+import {
+	MESSAGE_DELETE_COMMAND,
+	MESSAGE_DELETE_RESULT,
+	parseMessageDeleteRequest,
+} from '../../messageDeletion';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
-import type { ThinkingMode, UsageStats } from '../../types';
+import type { TaskSelectionMode, ThinkingMode, UsageStats } from '../../types';
 import type {
 	AgentCreateInput,
 	AgentImportInput,
@@ -55,6 +60,7 @@ import {
 	type Frame,
 	type LiveTabsLookup,
 } from './server-frames';
+import { isHarnessControlMode } from '../providers/native-control';
 
 /** An agent record as a reply carries it: with its live tab state, when the host knows it. */
 type LiveAgent = (agent: AgentRecord) => AgentRecord;
@@ -125,6 +131,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	// Passed as sent: `applyAgentConfigPatch` is what refuses a transport it does not know.
 	take('codexTransport', 'codexTransport');
 	take('harnessControlMode', 'harnessControlMode');
+	take('sessionKind', 'sessionKind');
 	return patch as AgentPatch;
 }
 
@@ -381,6 +388,12 @@ function agentInputFromMessage(message: Request): Omit<AgentCreateInput, 'ssh'> 
 		...(str(message.nudgeMessage) ? { nudgeMessage: str(message.nudgeMessage) } : {}),
 		...(str(message.newSessionMessage)
 			? { newSessionMessage: str(message.newSessionMessage) }
+			: {}),
+		...(message.sessionKind === 'agent' || message.sessionKind === 'conversation'
+			? { sessionKind: message.sessionKind }
+			: {}),
+		...(isHarnessControlMode(message.harnessControlMode)
+			? { harnessControlMode: message.harnessControlMode }
 			: {}),
 	};
 }
@@ -722,6 +735,20 @@ export function createRequestHandler(
 						bool(message.starred) ?? false
 					)
 				);
+			// A message's Delete, from a Federation client or `maestro-cli tab delete-message`.
+			case MESSAGE_DELETE_COMMAND: {
+				const parsed = parseMessageDeleteRequest(message);
+				if (!parsed.ok) return refusal(MESSAGE_DELETE_RESULT, parsed.error);
+				if (!client.tabs.deleteMessage) {
+					return refusal(MESSAGE_DELETE_RESULT, 'This host cannot delete a message.');
+				}
+				const { sessionId: agentId, tabId, messageId } = parsed.request;
+				return outcome(
+					MESSAGE_DELETE_RESULT,
+					await client.tabs.deleteMessage(agentId, tabId, messageId),
+					(value) => ({ sessionId: agentId, tabId, removedIds: value.removedIds })
+				);
+			}
 
 			// -- turns ------------------------------------------------------
 			// The three ways `maestro-cli dispatch` hands over a prompt. Each replies with the type
@@ -854,6 +881,18 @@ export function createRequestHandler(
 				};
 			case 'list_queue': {
 				const agentId = sessionId(message);
+				if (!agentId) {
+					const listed = await client.agents.list();
+					if (!listed.ok) return refusal('list_queue_result', errorText(listed), { queues: [] });
+					const queues: Frame[] = [];
+					for (const agent of listed.value) {
+						const result = await client.turns.queue.list(agent.id);
+						if (result.ok && result.value.length > 0) {
+							queues.push({ sessionId: agent.id, items: queuedTurnsToWire(result.value) });
+						}
+					}
+					return { type: 'list_queue_result', success: true, queues };
+				}
 				const result = await client.turns.queue.list(agentId);
 				return outcome('list_queue_result', result, (items) => ({
 					queues: [{ sessionId: agentId, items: queuedTurnsToWire(items) }],
@@ -975,6 +1014,17 @@ export function createRequestHandler(
 						...(str(message.model) ? { model: str(message.model) } : {}),
 						...(str(message.effort) ? { effort: str(message.effort) } : {}),
 						...(message.ignoreModelHints === true ? { ignoreModelHints: true } : {}),
+						// Passed as sent: the launch check refuses a mode or a count it does not know.
+						...(message.taskSelectionMode !== undefined
+							? { taskSelectionMode: message.taskSelectionMode as TaskSelectionMode }
+							: {}),
+						...(message.autoResumeOnError === false ? { autoResumeOnError: false } : {}),
+						...(message.autoResumeAfterMin !== undefined
+							? { autoResumeAfterMin: message.autoResumeAfterMin as number }
+							: {}),
+						...(message.maxAutoResumes !== undefined
+							? { maxAutoResumes: message.maxAutoResumes as number }
+							: {}),
 					})
 				);
 			}
@@ -1160,6 +1210,9 @@ export function createRequestHandler(
 					'closed_tab_command_result',
 					await client.tabs.reopen(request.sessionId, {
 						...(request.tabId ? { tabId: request.tabId } : { index: request.index ?? 0 }),
+						...(request.expectedNativeSessionBinding
+							? { expectedNativeSessionBinding: request.expectedNativeSessionBinding }
+							: {}),
 					}),
 					(reopened) => ({
 						tabId: reopened.tabId,

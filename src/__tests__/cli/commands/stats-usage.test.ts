@@ -7,7 +7,8 @@
  */
 
 import path from 'path';
-import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { useCliProcessSpies } from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -36,26 +37,9 @@ function replyWith(reply: Record<string, unknown>) {
 const slice = (count: number, durationMs: number) => ({ count, durationMs });
 
 describe('stats usage verbs', () => {
-	let log: MockInstance;
-	let error: MockInstance;
-	let exit: MockInstance;
+	const spies = useCliProcessSpies({ exitBehavior: 'exit' });
 
-	beforeEach(() => {
-		vi.clearAllMocks();
-		log = vi.spyOn(console, 'log').mockImplementation(() => {});
-		error = vi.spyOn(console, 'error').mockImplementation(() => {});
-		exit = vi.spyOn(process, 'exit').mockImplementation((() => {
-			throw new Error('exit');
-		}) as never);
-	});
-
-	afterEach(() => {
-		log.mockRestore();
-		error.mockRestore();
-		exit.mockRestore();
-	});
-
-	const output = () => log.mock.calls.map((call) => String(call[0])).join('\n');
+	const output = () => spies.consoleSpy.mock.calls.map((call) => String(call[0])).join('\n');
 
 	describe('stats', () => {
 		it('labels distinct agents as active agents and prints the window and streak', async () => {
@@ -127,13 +111,13 @@ describe('stats usage verbs', () => {
 			const send = replyWith({});
 			await expect(statsDelegation({ range: 'fortnight', json: true })).rejects.toThrow('exit');
 			expect(send).not.toHaveBeenCalled();
-			expect(String(error.mock.calls[0][0])).toContain('Invalid range');
+			expect(String(spies.consoleErrorSpy.mock.calls[0][0])).toContain('Invalid range');
 		});
 
 		it('fails on an error frame instead of printing an empty result', async () => {
 			replyWith({ type: 'error', message: 'Database not initialized' });
 			await expect(statsDelegation({ json: true })).rejects.toThrow('exit');
-			expect(JSON.parse(String(error.mock.calls[0][0]))).toEqual({
+			expect(JSON.parse(String(spies.consoleErrorSpy.mock.calls[0][0]))).toEqual({
 				error: 'Database not initialized',
 			});
 		});
