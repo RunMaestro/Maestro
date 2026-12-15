@@ -333,16 +333,13 @@ export function broadcastSessionLifecycle(
 		const changedSparseUpdated: StoredSession[] = [];
 		const changedSparseBaselines: StoredSession[] = [];
 		for (const session of payload.updated) {
-			const next = projectWebSessionForBroadcast(session);
+			const rawPrev = rawBaselineById.get(session.id);
+			const next = projectWebSessionForBroadcast(session, rawPrev);
 			const prev = baselineById.get(session.id);
 			if (prev) {
 				// Avoid a spurious `createdAt` diff if `Date.now()` ticked 1ms between
 				// projecting `baseline` and `session` for a legacy record lacking `createdAt`.
-				if (
-					!session.createdAt &&
-					!rawBaselineById.get(session.id)?.createdAt &&
-					next.createdAt !== prev.createdAt
-				) {
+				if (!session.createdAt && !rawPrev?.createdAt && next.createdAt !== prev.createdAt) {
 					next.createdAt = prev.createdAt;
 				}
 				// Skip broadcasts when only host-stripped transcript logs changed.

@@ -5715,6 +5715,100 @@ describe('persistence IPC handlers', () => {
 			expect(store.get()[0].filePreviewTabs[0].content).toBe('body-C-explicit');
 			expect(store.get()[0].filePreviewTabs[0].projectedContentHash).toBeUndefined();
 		});
+
+		it('broadcasts projectedContentHash for newly added file tabs while withholding it from already-existing tabs', async () => {
+			const existingTab = {
+				id: 'f-existing',
+				path: '/repo/existing.md',
+				name: 'existing',
+				extension: '.md',
+				content: 'existing-A',
+				scrollTop: 0,
+				searchQuery: '',
+				editMode: false,
+				lastModified: 1000,
+				createdAt: 1000,
+			};
+			const initialSession = {
+				...BASE_SESSION,
+				id: 'proj-bcast-1',
+				name: 'Broadcast Agent',
+				filePreviewTabs: [existingTab],
+			};
+			const store = backSessionsStore([initialSession], 'proj-bcast-1');
+
+			// Host adds a brand-new file tab f-new (body-A) and updates f-existing to existing-B.
+			const newTab = {
+				id: 'f-new',
+				path: '/repo/new.md',
+				name: 'new',
+				extension: '.md',
+				content: 'body-A',
+				scrollTop: 0,
+				searchQuery: '',
+				editMode: false,
+				lastModified: 2000,
+				createdAt: 2000,
+			};
+			const updatedSession = {
+				...initialSession,
+				filePreviewTabs: [
+					{ ...existingTab, content: 'existing-B', scrollTop: 12, lastModified: 2000 },
+					newTab,
+				],
+			};
+			vi.mocked(broadcastBridgeEvent).mockClear();
+			await invoke('sessions:setMany', [updatedSession], [], [initialSession]);
+
+			const lifecycleCall = vi
+				.mocked(broadcastBridgeEvent)
+				.mock.calls.find(([channel]) => channel === SESSION_LIFECYCLE_SYNC_CHANNEL);
+			expect(lifecycleCall).toBeDefined();
+			const fullUpdated = (lifecycleCall![1][0] as any).updated[0];
+			const sparseUpdated = (lifecycleCall![2]![0] as any).updated[0];
+
+			// Existing tab omits projectedContentHash; newly added tab carries it in both full and sparse payloads.
+			const fullExisting = fullUpdated.filePreviewTabs.find((t: any) => t.id === 'f-existing');
+			const fullNew = fullUpdated.filePreviewTabs.find((t: any) => t.id === 'f-new');
+			expect(fullExisting.projectedContentHash).toBeUndefined();
+			expect(fullNew).toMatchObject({
+				id: 'f-new',
+				content: '',
+				contentEvicted: true,
+				projectedContentHash: expect.any(String),
+			});
+			const sparseExisting = sparseUpdated.filePreviewTabs.find((t: any) => t.id === 'f-existing');
+			const sparseNew = sparseUpdated.filePreviewTabs.find((t: any) => t.id === 'f-new');
+			expect(sparseExisting.projectedContentHash).toBeUndefined();
+			expect(sparseNew.projectedContentHash).toBe(fullNew.projectedContentHash);
+
+			// Browser opens f-new after disk changes from body-A to body-B and saves against the broadcast baseline.
+			// Host still holds body-A for f-new, so body-B persists cleanly; meanwhile a stale hydration of
+			// existing-A on f-existing (which has no broadcast hash) must NOT overwrite existing-B.
+			const browserSaveUpdate = {
+				...fullUpdated,
+				filePreviewTabs: [
+					{ ...fullExisting, content: 'existing-A', contentEvicted: false },
+					{ ...fullNew, content: 'body-B', contentEvicted: false },
+				],
+			};
+			await invokeWith(
+				'sessions:setMany',
+				{ type: 'bridge' },
+				[browserSaveUpdate],
+				[],
+				[fullUpdated]
+			);
+
+			const persisted = store.get()[0];
+			expect(persisted.filePreviewTabs.find((t: any) => t.id === 'f-new').content).toBe('body-B');
+			expect(
+				persisted.filePreviewTabs.find((t: any) => t.id === 'f-new').projectedContentHash
+			).toBeUndefined();
+			expect(persisted.filePreviewTabs.find((t: any) => t.id === 'f-existing').content).toBe(
+				'existing-B'
+			);
+		});
 	});
 
 	describe('browser session bootstrap', () => {

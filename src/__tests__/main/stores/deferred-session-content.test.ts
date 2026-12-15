@@ -463,6 +463,106 @@ describe('keepHostFileTabBaseline', () => {
 		expect(broadcast.filePreviewTabs[0].contentEvicted).toBe(true);
 		expect(broadcast.filePreviewTabs[0].projectedContentHash).toBeUndefined();
 	});
+
+	it('includes projectedContentHash for newly broadcast file tabs while omitting it on already-existing tabs', () => {
+		const prevHost = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-existing',
+					path: '/p/existing.md',
+					content: 'existing-v1',
+					lastModified: 1000,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'file',
+					tab: {
+						id: 'f-was-snoozed',
+						path: '/p/snoozed.md',
+						content: 'snoozed-v1',
+						lastModified: 1000,
+					},
+				},
+			],
+		});
+		const nextHost = storedAgent({
+			filePreviewTabs: [
+				{
+					id: 'f-existing',
+					path: '/p/existing.md',
+					content: 'existing-v2',
+					lastModified: 2000,
+				},
+				{
+					id: 'f-was-snoozed',
+					path: '/p/snoozed.md',
+					content: 'snoozed-v2',
+					lastModified: 2000,
+				},
+				{
+					id: 'f-new',
+					path: '/p/new.md',
+					content: 'body-A',
+					lastModified: 2000,
+				},
+			],
+			snoozedTabs: [
+				{
+					type: 'file',
+					tab: {
+						id: 'f-new-snoozed',
+						path: '/p/new-snoozed.md',
+						content: 'snoozed-A',
+						lastModified: 2000,
+					},
+				},
+			],
+		});
+
+		const broadcast = projectWebSessionForBroadcast(nextHost, prevHost);
+		expect(broadcast.filePreviewTabs[0]).toMatchObject({
+			id: 'f-existing',
+			content: '',
+			contentEvicted: true,
+		});
+		expect(broadcast.filePreviewTabs[0].projectedContentHash).toBeUndefined();
+		expect(broadcast.filePreviewTabs[1].projectedContentHash).toBeUndefined();
+		expect(broadcast.filePreviewTabs[2]).toMatchObject({
+			id: 'f-new',
+			content: '',
+			contentEvicted: true,
+			projectedContentHash: expect.any(String),
+		});
+		expect(broadcast.snoozedTabs[0].tab).toMatchObject({
+			id: 'f-new-snoozed',
+			content: '',
+			contentEvicted: true,
+			projectedContentHash: expect.any(String),
+		});
+
+		// Browser opens newly broadcast f-new after disk changed from A to B and saves B against unchanged host A.
+		const browserHydratedB: StoredSession = {
+			...broadcast,
+			filePreviewTabs: [
+				broadcast.filePreviewTabs[0],
+				broadcast.filePreviewTabs[1],
+				{
+					...broadcast.filePreviewTabs[2],
+					content: 'body-B',
+					contentEvicted: false,
+				},
+			],
+		};
+		const merged = mergeSessionPersistenceChanges(
+			keepHostFileTabContent(browserHydratedB, nextHost),
+			nextHost,
+			keepHostFileTabBaseline(broadcast, nextHost, browserHydratedB)
+		);
+		expect(merged.filePreviewTabs[2].content).toBe('body-B');
+		expect(merged.filePreviewTabs[2].projectedContentHash).toBeUndefined();
+		expect(merged.filePreviewTabs[0].content).toBe('existing-v2');
+	});
 });
 
 describe('readDeferredContent', () => {

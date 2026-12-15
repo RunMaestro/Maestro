@@ -209,6 +209,32 @@ export function findStoredFileTab(
 	return findStoredFileTabWithSparse(session, tabId)?.tab;
 }
 
+function collectStoredFileTabIds(session: StoredSession): Set<string> {
+	const ids = new Set<string>();
+	if (Array.isArray(session.filePreviewTabs)) {
+		for (const tab of session.filePreviewTabs as StoredFileTab[]) {
+			if (tab && typeof tab === 'object' && typeof tab.id === 'string') {
+				ids.add(tab.id);
+			}
+		}
+	}
+	if (Array.isArray(session.snoozedTabs)) {
+		for (const entry of session.snoozedTabs) {
+			if (!entry || typeof entry !== 'object') continue;
+			if (entry.type === 'file' && typeof entry.tab?.id === 'string') {
+				ids.add(entry.tab.id);
+			} else if (entry.type === 'group' && Array.isArray(entry.members)) {
+				for (const member of entry.members) {
+					if (member?.type === 'file' && typeof member.tab?.id === 'string') {
+						ids.add(member.tab.id);
+					}
+				}
+			}
+		}
+	}
+	return ids;
+}
+
 /**
  * Strip clean persisted file-tab bodies to `{ content: '', contentEvicted: true }`
  * so launch IPC (`sessions:getAll` and `sessions:getBootstrap`) does not clone
@@ -227,12 +253,17 @@ function projectFileTabForTransport(tab: StoredFileTab, includeContentHash = tru
 	) {
 		return tab;
 	}
-	return {
+	const projected: StoredFileTab = {
 		...tab,
 		content: '',
 		contentEvicted: true,
-		...(includeContentHash ? { projectedContentHash: hashProjectedFileContent(tab.content) } : {}),
 	};
+	if (includeContentHash) {
+		projected.projectedContentHash = hashProjectedFileContent(tab.content);
+	} else {
+		delete projected.projectedContentHash;
+	}
+	return projected;
 }
 
 /**
@@ -301,7 +332,7 @@ export function findStoredAiTab(session: StoredSession, tabId: string): StoredAi
 
 function projectWebSessionCore(
 	session: StoredSession,
-	includeFileContentHash: boolean
+	shouldIncludeFileContentHash: (tab: StoredFileTab) => boolean
 ): StoredSession {
 	const tabIds: string[] = [];
 	const projected = mapStoredFileTabs(
@@ -309,7 +340,7 @@ function projectWebSessionCore(
 			tabIds.push(tab.id);
 			return { ...tab, logs: [] };
 		}),
-		(tab) => projectFileTabForTransport(tab, includeFileContentHash)
+		(tab) => projectFileTabForTransport(tab, shouldIncludeFileContentHash(tab))
 	);
 	// A legacy agent without createdAt must retain its historical age even though
 	// the browser never receives the log timestamps used by renderer restoration.
@@ -363,17 +394,27 @@ function projectWebSessionCore(
 
 /** The thin record a browser client boots from. */
 export function projectWebSession(session: StoredSession): StoredSession {
-	return projectWebSessionCore(session, true);
+	return projectWebSessionCore(session, () => true);
 }
 
 /**
  * The thin record broadcast to connected browser clients on lifecycle updates.
- * Omits `projectedContentHash` so a browser that already hydrated an older copy
- * does not adopt the host's newer hash into its observed baseline without
- * actually loading the newer body.
+ * Omits `projectedContentHash` on file tabs already present in `previousSession`
+ * (or on all file tabs when `previousSession` is omitted) so a browser that
+ * already hydrated an older copy does not adopt the host's newer hash into its
+ * observed baseline without actually loading the newer body. Brand-new file
+ * tabs absent from `previousSession` include `projectedContentHash` so the
+ * browser has a usable save baseline before opening and hydrating the tab.
  */
-export function projectWebSessionForBroadcast(session: StoredSession): StoredSession {
-	return projectWebSessionCore(session, false);
+export function projectWebSessionForBroadcast(
+	session: StoredSession,
+	previousSession?: StoredSession
+): StoredSession {
+	if (!previousSession) {
+		return projectWebSessionCore(session, () => false);
+	}
+	const existingFileTabIds = collectStoredFileTabIds(previousSession);
+	return projectWebSessionCore(session, (tab) => !existingFileTabIds.has(tab.id));
 }
 
 /**

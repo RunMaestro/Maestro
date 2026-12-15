@@ -3,6 +3,7 @@ import { adjustBrightness, blendColors, hexToRgb } from '../../../shared/colorCo
 import type { ThemeMode } from '../../../shared/theme-types';
 import type { GlossLevel } from '../../../shared/themeGloss';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
+import { captureException } from '../../utils/sentry';
 
 let studioCssPromise: Promise<unknown> | null = null;
 
@@ -387,6 +388,9 @@ export function useThemeStyles(deps: UseThemeStylesDeps): UseThemeStylesReturn {
 				if (!cancelled) {
 					root.dataset.studio = '';
 					console.error('[studio] failed to load studio.css', error);
+					captureException(error, {
+						tags: { component: 'useThemeStyles', action: 'loadStudioCss' },
+					});
 				}
 			}
 		);

@@ -219,11 +219,20 @@ function isHostBrowserPageWindow(window: BrowserWindow): boolean {
 /**
  * Files above 256 KB stream through custom protocols (`app://`, `maestro-image://`)
  * with 64 KB chunks so large renderer bundles and images do not double-buffer
- * in external memory. Smaller files read once and wrap a zero-copy Uint8Array
- * view over the Buffer's backing slice.
+ * in external memory. Smaller files and entries inside a packed `.asar` archive
+ * read once and wrap a zero-copy Uint8Array view over the Buffer's backing slice
+ * (calling `fsp.open` on a packed `.asar` entry triggers Electron's ASAR temp-file
+ * extraction path, which can 404 if macOS cleans up the extracted temp file).
  */
 const PROTOCOL_STREAM_THRESHOLD_BYTES = 256 * 1024;
 const PROTOCOL_STREAM_HIGH_WATER_MARK = 64 * 1024;
+// Matches paths inside an `.asar` archive on POSIX or Windows while excluding
+// `.asar.unpacked` (ordinary files on disk, safe to stream with `fsp.open`).
+const ASAR_ARCHIVE_PATH_RE = /(?:^|[\\/])[^\\/]+\.asar(?:[\\/]|$)/i;
+
+function isAsarPath(filePath: string): boolean {
+	return ASAR_ARCHIVE_PATH_RE.test(filePath);
+}
 
 async function createFileProtocolResponse(
 	filePath: string,
@@ -241,7 +250,7 @@ async function createFileProtocolResponse(
 		);
 		throw err;
 	}
-	if (fileStat.size > PROTOCOL_STREAM_THRESHOLD_BYTES) {
+	if (!isAsarPath(filePath) && fileStat.size > PROTOCOL_STREAM_THRESHOLD_BYTES) {
 		// Open the file descriptor first so ENOENT / EACCES / EISDIR errors propagate
 		// synchronously into the caller's catch block (404/error mapping) before we
 		// construct the 200 Response, and stat the live fd for an exact content-length.

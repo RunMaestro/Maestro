@@ -306,8 +306,9 @@ export function registerSessionCallbacks(
 			const processManager = getProcessManager();
 			let complete = !!processManager;
 			// Resolved once: this used to be a per-agent call that re-read and
-			// re-parsed the CLI activity file on every iteration.
-			const cliBusySessionIds = getSessionIdsBusyWithCli();
+			// re-parsed the CLI activity file on every iteration. Bypass the short
+			// HTTP-polling TTL cache so Pianola admission always probes live liveness.
+			const cliBusySessionIds = getSessionIdsBusyWithCli({ bypassCache: true });
 			const entries: DesktopTabEntry[] = [];
 			const owners = sessions.map((s) => ({
 				id: s.id,

@@ -832,4 +832,108 @@ describe('WebServer Perf Round 4: compression, fast ETag 304, and cache cleanup 
 			setWebUserStoreForTests(null);
 		}
 	});
+
+	it('hashes the returned /api/sessions body when only a revision provider (no snapshot provider) is registered', async () => {
+		let sessionState: 'idle' | 'busy' = 'idle';
+		const server = new WebServer(0);
+		server.registerCallbacks({
+			getSessions: () => [
+				{
+					id: 's-rev-only',
+					name: 'Revision Only',
+					toolType: 'claude-code',
+					state: sessionState,
+					inputMode: 'ai',
+					cwd: '/workspace/rev-only',
+					aiTabs: [],
+				},
+			],
+		});
+		// Register a revision provider WITHOUT a paired snapshot provider.
+		server.setSessionsRevisionProvider(() => 'rev-1');
+
+		const users = new WebUserStore(path.join(isolated.directory, 'web-users.json'));
+		setWebUserStoreForTests(users);
+		try {
+			const started = await server.start();
+			const fastify = server.getServer();
+			const token = started.token;
+
+			const res1 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+			});
+			expect(res1.statusCode).toBe(200);
+			const etag1 = String(res1.headers.etag);
+			// Must hash the actual body rather than emitting the unpaired pre-read revision.
+			expect(etag1).toMatch(/^W\/"[A-Za-z0-9_-]+"$/);
+			expect(etag1).not.toBe('W/"rev-1-l0"');
+
+			// Mutate returned session state while the unpaired revision provider stays at 'rev-1'.
+			sessionState = 'busy';
+			const res2 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'if-none-match': etag1 },
+			});
+			expect(res2.statusCode).toBe(200);
+			const body2 = JSON.parse(res2.body);
+			expect(body2.sessions[0].state).toBe('busy');
+			const etag2 = String(res2.headers.etag);
+			expect(etag2).not.toBe(etag1);
+			expect(etag2).not.toBe('W/"rev-1-l0"');
+
+			// Unchanged body matches its content-hash ETag with 304.
+			const res304 = await fastify.inject({
+				method: 'GET',
+				url: `/${token}/api/sessions`,
+				headers: { 'if-none-match': etag2 },
+			});
+			expect(res304.statusCode).toBe(304);
+		} finally {
+			await server.stop();
+			await users.flush();
+			setWebUserStoreForTests(null);
+		}
+	});
+
+	it('bypasses the CLI busy cache in listDesktopSessions while keeping HTTP polling cached', async () => {
+		const storedSessions = [
+			{
+				id: 's-admission',
+				name: 'Admission Agent',
+				toolType: 'claude-code',
+				state: 'idle',
+				inputMode: 'ai',
+				cwd: '/workspace/admission',
+				aiTabs: [{ id: 't-1', state: 'idle', logs: [] }],
+				activeTabId: 't-1',
+			},
+		];
+		const sessionsStore = {
+			get: vi.fn(() => storedSessions),
+			onDidChange: vi.fn(() => () => {}),
+		};
+		const groupsStore = {
+			get: vi.fn(() => []),
+			onDidChange: vi.fn(() => () => {}),
+		};
+		const busySpy = vi
+			.spyOn(cliActivity, 'getSessionIdsBusyWithCli')
+			.mockReturnValue(new Set<string>());
+
+		const server = new WebServer(0);
+		registerSessionCallbacks(server, {
+			sessionsStore: sessionsStore as never,
+			groupsStore: groupsStore as never,
+			getProcessManager: () => null,
+		});
+
+		const callbacks = (server as any).callbackRegistry;
+		callbacks.call('getSessions');
+		expect(busySpy).toHaveBeenLastCalledWith();
+
+		callbacks.call('listDesktopSessions');
+		expect(busySpy).toHaveBeenLastCalledWith({ bypassCache: true });
+	});
 });

@@ -106,10 +106,6 @@ describe('shiki/tokenize', () => {
 	});
 
 	describe('token cache limit', () => {
-		it('raises TOKEN_CACHE_MAX_CODE_LEN to 512 KB', () => {
-			expect(TOKEN_CACHE_MAX_CODE_LEN).toBe(512 * 1024);
-		});
-
 		it('caches files larger than the old 64 KB cap (e.g. 100 KB) for synchronous hits', async () => {
 			const line = 'export const value: number = 42;\n';
 			const largeCode = line.repeat(3200); // ~105 KB

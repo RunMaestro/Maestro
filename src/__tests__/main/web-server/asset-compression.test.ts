@@ -171,8 +171,9 @@ describe('registerAssetCompression', () => {
 		expect(MAX_CACHEABLE_ASSET_BYTES).toBe(1 * 1024 * 1024);
 
 		const app = Fastify({ logger: false });
-		// Build high-entropy JS payloads so each compressed buffer is ~750 KiB (cacheable individually,
-		// but 3 distinct entries exceed 2 MiB and force LRU eviction).
+		// Build ~900 KiB high-entropy JS payloads so each compressed buffer is ~730 KiB
+		// (under the 1 MiB per-asset cap, while 3 combined exceed the 2 MiB total cap
+		// and force LRU eviction).
 		const makeIncompressibleJs = (seed: number, bytes: number) => {
 			const buf = Buffer.alloc(bytes);
 			let x = (seed + 1) >>> 0;
@@ -185,32 +186,100 @@ describe('registerAssetCompression', () => {
 			return buf.toString('ascii');
 		};
 		const payloads = [
-			makeIncompressibleJs(1, 750 * 1024),
-			makeIncompressibleJs(2, 750 * 1024),
-			makeIncompressibleJs(3, 750 * 1024),
+			makeIncompressibleJs(1, 900 * 1024),
+			makeIncompressibleJs(2, 900 * 1024),
+			makeIncompressibleJs(3, 900 * 1024),
 		];
+		const streamReads = [0, 0, 0];
 		await app.register(async (scope) => {
 			registerAssetCompression(scope);
 			for (let i = 0; i < payloads.length; i++) {
 				scope.get(`/assets/chunk${i}-AbCd1234.js`, async (_req, reply) => {
 					reply.header('Content-Type', 'application/javascript; charset=utf-8');
 					reply.header('ETag', `"etag-${i}"`);
-					return payloads[i];
+					let pushed = false;
+					return new Readable({
+						read() {
+							if (!pushed) {
+								pushed = true;
+								streamReads[i]++;
+								this.push(payloads[i]);
+								this.push(null);
+							}
+						},
+					});
 				});
 			}
 		});
 		try {
-			for (let i = 0; i < payloads.length; i++) {
+			const compressedSizes: number[] = [];
+			// Populate chunk 0 and chunk 1 (both fit under 2 MiB).
+			for (let i = 0; i < 2; i++) {
 				const res = await app.inject({
 					url: `/assets/chunk${i}-AbCd1234.js`,
 					headers: { 'accept-encoding': 'br' },
 				});
 				expect(res.statusCode).toBe(200);
 				expect(res.headers['content-encoding']).toBe('br');
+				compressedSizes[i] = res.rawPayload.length;
+				expect(compressedSizes[i]).toBeLessThanOrEqual(MAX_CACHEABLE_ASSET_BYTES);
 			}
+			expect(streamReads).toEqual([1, 1, 0]);
+			expect(getSharedCompressedCacheStats()).toMatchObject({
+				entries: 2,
+				bytes: compressedSizes[0] + compressedSizes[1],
+			});
+
+			// Touch chunk 0 (cache hit) so chunk 1 becomes the least recently used entry.
+			const touch0 = await app.inject({
+				url: '/assets/chunk0-AbCd1234.js',
+				headers: { 'accept-encoding': 'br' },
+			});
+			expect(touch0.statusCode).toBe(200);
+			expect(touch0.headers['content-encoding']).toBe('br');
+			expect(streamReads[0]).toBe(1);
+
+			// Request chunk 2: combined compressed size exceeds 2 MiB, so chunk 2 is admitted
+			// and chunk 1 (LRU) is evicted while chunk 0 remains cached.
+			const res2 = await app.inject({
+				url: '/assets/chunk2-AbCd1234.js',
+				headers: { 'accept-encoding': 'br' },
+			});
+			expect(res2.statusCode).toBe(200);
+			expect(res2.headers['content-encoding']).toBe('br');
+			compressedSizes[2] = res2.rawPayload.length;
+			expect(compressedSizes[2]).toBeLessThanOrEqual(MAX_CACHEABLE_ASSET_BYTES);
+			expect(compressedSizes[0] + compressedSizes[1] + compressedSizes[2]).toBeGreaterThan(
+				MAX_CACHE_BYTES
+			);
+
 			const stats = getSharedCompressedCacheStats();
 			expect(stats.bytes).toBeLessThanOrEqual(MAX_CACHE_BYTES);
-			expect(stats.entries).toBeGreaterThan(0);
+			expect(stats.entries).toBe(2);
+			expect(stats.bytes).toBe(compressedSizes[0] + compressedSizes[2]);
+
+			// Confirm chunk 2 (newest) and chunk 0 (recently used) hit cache without re-reading.
+			const hit2 = await app.inject({
+				url: '/assets/chunk2-AbCd1234.js',
+				headers: { 'accept-encoding': 'br' },
+			});
+			expect(hit2.statusCode).toBe(200);
+			expect(streamReads[2]).toBe(1);
+
+			const hit0 = await app.inject({
+				url: '/assets/chunk0-AbCd1234.js',
+				headers: { 'accept-encoding': 'br' },
+			});
+			expect(hit0.statusCode).toBe(200);
+			expect(streamReads[0]).toBe(1);
+
+			// Confirm chunk 1 (LRU) was evicted and must be re-read on request.
+			const miss1 = await app.inject({
+				url: '/assets/chunk1-AbCd1234.js',
+				headers: { 'accept-encoding': 'br' },
+			});
+			expect(miss1.statusCode).toBe(200);
+			expect(streamReads[1]).toBe(2);
 
 			clearSharedCompressedCache();
 			expect(getSharedCompressedCacheStats()).toMatchObject({ entries: 0, bytes: 0 });

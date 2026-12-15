@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ipcMain } from 'electron';
 import { createIpcMainHarness } from '../../../helpers/mockElectron';
+import { withPlatform } from '../../../helpers/pathExpect';
 import { registerGitHandlers } from '../../../../main/ipc/handlers/git';
 import {
 	invalidateGitRemoteCache,
@@ -568,6 +569,28 @@ describe('Git IPC handlers', () => {
 				.mock.calls.filter((c) => c[1][0] === 'status');
 			expect(statusCalls).toHaveLength(1);
 		});
+
+		it('does not coalesce concurrent local git:status calls for differently cased paths on darwin', async () => {
+			await withPlatform('darwin', async () => {
+				const resolvers = new Map<string, (res: ExecResult) => void>();
+				vi.mocked(execFile.execFileNoThrow).mockImplementation((_cmd, _args, cwd) => {
+					return new Promise<ExecResult>((resolve) => {
+						resolvers.set(String(cwd), resolve);
+					});
+				});
+
+				const upperPromise = invoke('git:status', '/case-sensitive/Repo');
+				const lowerPromise = invoke('git:status', '/case-sensitive/repo');
+
+				expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+				resolvers.get('/case-sensitive/Repo')!(ok('M  upper.ts\n'));
+				resolvers.get('/case-sensitive/repo')!(ok('M  lower.ts\n'));
+
+				const [upperResult, lowerResult] = await Promise.all([upperPromise, lowerPromise]);
+				expect(upperResult).toEqual({ stdout: 'M  upper.ts\n', stderr: '' });
+				expect(lowerResult).toEqual({ stdout: 'M  lower.ts\n', stderr: '' });
+			});
+		});
 	});
 
 	describe('git:diff', () => {
@@ -974,6 +997,33 @@ describe('Git IPC handlers', () => {
 			});
 			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(4);
 		});
+
+		it('bypasses local branch cache for reftable repositories', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/HEAD')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 26 } as any;
+				}
+				if (p.endsWith('/.git/reftable/tables.list')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 16 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+			vi.mocked(fsPromises.readFile).mockResolvedValue('ref: refs/heads/.invalid\n' as any);
+
+			mockGitOnce(ok('main\n'), ok('main\nfeature/new\n'));
+
+			expect(await invoke('git:branches', '/reftable/repo')).toEqual({
+				branches: ['main'],
+			});
+			expect(await invoke('git:branches', '/reftable/repo')).toEqual({
+				branches: ['main', 'feature/new'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+		});
 	});
 
 	describe('git:tags', () => {
@@ -1039,6 +1089,27 @@ describe('Git IPC handlers', () => {
 			// refs/tags mtime changes -> refreshes from git!
 			refsTagsMtime += 5000;
 			expect(await invoke('git:tags', '/tags-cached/repo')).toEqual({
+				tags: ['v1.0.0', 'v1.1.0'],
+			});
+			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);
+		});
+
+		it('bypasses local tag cache for reftable repositories', async () => {
+			vi.mocked(fsPromises.stat).mockImplementation(async (target) => {
+				const p = String(target).replace(/\\/g, '/');
+				if (p.endsWith('/.git')) {
+					return { isDirectory: () => true, isFile: () => false } as any;
+				}
+				if (p.endsWith('/.git/reftable/tables.list')) {
+					return { isFile: () => true, isDirectory: () => false, mtimeMs: 1000, size: 16 } as any;
+				}
+				throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+			});
+
+			mockGitOnce(ok('v1.0.0\n'), ok('v1.0.0\nv1.1.0\n'));
+
+			expect(await invoke('git:tags', '/reftable-tags/repo')).toEqual({ tags: ['v1.0.0'] });
+			expect(await invoke('git:tags', '/reftable-tags/repo')).toEqual({
 				tags: ['v1.0.0', 'v1.1.0'],
 			});
 			expect(execFile.execFileNoThrow).toHaveBeenCalledTimes(2);

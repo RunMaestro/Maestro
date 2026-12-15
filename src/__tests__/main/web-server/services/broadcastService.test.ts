@@ -746,9 +746,14 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		service.broadcastToAll({ type: 'tiny' });
 
 		// seq 1 was evicted to make room, so a client that last saw 0 must reload,
-		// while one that saw 1 gets exactly the two frames still held.
+		// while a CLI client (not subject to the 256 KiB legacy cap) that saw 1
+		// gets both frames still held, and an unsubscribed legacy client skips the
+		// oversized `all`-scoped frame and receives only `tiny`.
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 0)).toBeNull();
-		expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toHaveLength(2);
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 1, undefined, true)).toHaveLength(2);
+		expect(
+			service.resumeBridgeClient(service.bridgeEpoch, 1)?.map((frame) => JSON.parse(frame).type)
+		).toEqual(['tiny']);
 	});
 
 	it('refuses to resume across server runs, ahead of the counter, or past the buffer', () => {
@@ -829,12 +834,19 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 				args: ['during-grace'],
 			});
 			expect(stringifySpy).toHaveBeenCalledTimes(1);
-			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)?.length).toBe(1);
+			// Bridge clients resume bridge.event frames during grace; legacy clients filter them out.
+			expect(
+				service.resumeBridgeClient(service.bridgeEpoch, 1, undefined, false, false, true)?.length
+			).toBe(1);
+			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toEqual([]);
 
 			// Advance past the 10-minute grace window: replay rings are cleared and serialization stops.
 			vi.advanceTimersByTime(RESUME_GRACE_WINDOW_MS + 1);
 			expect(service.hasActiveOrResumableClients()).toBe(false);
 			expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toBeNull();
+			expect(
+				service.resumeBridgeClient(service.bridgeEpoch, 1, undefined, false, false, true)
+			).toBeNull();
 			stringifySpy.mockClear();
 			service.broadcastToAll({
 				type: 'bridge.event',
@@ -1125,6 +1137,75 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(dashboardLegacy.socket.send).not.toHaveBeenCalled();
 		expect(subscribedLegacy.socket.send).toHaveBeenCalledTimes(1);
 		expect(bridge.socket.send).toHaveBeenCalledTimes(1);
+	});
+
+	it('applies legacy bridge.event and 256 KiB cap filters identically during resumeBridgeClient replay while preserving bridge, CLI, and subscribed-session clients', () => {
+		const legacy = createMockClient('legacy');
+		const subscribedLegacy = createMockClient('sub-legacy', { subscribedSessionId: 's1' });
+		const bridge: WebClientInfo = { ...createMockClient('bridge'), bridgeClient: true };
+		const cli: WebClientInfo = { ...createMockClient('cli'), cli: true, cliAuthenticated: true };
+		clients.set('legacy', legacy);
+		clients.set('sub-legacy', subscribedLegacy);
+		clients.set('bridge', bridge);
+		clients.set('cli', cli);
+
+		const oversized = 'x'.repeat(LEGACY_BROADCAST_MAX_FRAME_BYTES + 1024);
+
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'process:data',
+			args: ['small-bridge-event'],
+		});
+		service.broadcastToAll({
+			type: 'sessions_list',
+			sessions: [],
+			payload: oversized,
+		});
+		service.broadcastToSession('s1', {
+			type: 'session_output',
+			sessionId: 's1',
+			data: oversized,
+		});
+		service.broadcastSessionStateChange('s1', 'busy', { name: 'Agent' });
+		service.broadcastToAll({
+			type: 'bridge.event',
+			channel: 'sessions:transcriptSync',
+			args: [oversized],
+		});
+
+		const parseTypes = (frames: string[] | null) =>
+			frames?.map((raw) => JSON.parse(raw).type as string);
+
+		// Reconnecting unsubscribed legacy client must NOT receive bridge.event frames
+		// or >256 KiB non-subscribed frames (all-scoped or session-scoped).
+		const legacyReplay = service.resumeBridgeClient(service.bridgeEpoch, 0);
+		expect(parseTypes(legacyReplay)).toEqual(['session_state_change']);
+
+		// Reconnecting subscribed legacy client STILL receives its own >256 KiB
+		// session-scoped frame, while still filtering out bridge.event and >256 KiB all-scoped frames.
+		const subscribedReplay = service.resumeBridgeClient(service.bridgeEpoch, 0, 's1');
+		expect(parseTypes(subscribedReplay)).toEqual(['session_output', 'session_state_change']);
+
+		// Reconnecting bridge client STILL receives both bridge.event frames (including >256 KiB).
+		const bridgeReplay = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			0,
+			undefined,
+			false,
+			false,
+			true
+		);
+		expect(parseTypes(bridgeReplay)).toEqual(['bridge.event', 'bridge.event']);
+
+		// Reconnecting CLI client STILL receives bridge.event and >256 KiB frames.
+		const cliReplay = service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true);
+		expect(parseTypes(cliReplay)).toEqual([
+			'bridge.event',
+			'sessions_list',
+			'session_output',
+			'session_state_change',
+			'bridge.event',
+		]);
 	});
 
 	it('bounds bridgeReplay at 2 MiB and coalesces consecutive same-session sessions:lifecycleSync frames (UF-15)', () => {

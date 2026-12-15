@@ -791,11 +791,12 @@ export class WebServer {
 						revision: snapshot.revision ? `${snapshot.revision}-l${this.liveStateRevision}` : null,
 					};
 				}
-				const preBase = this.sessionsRevisionProvider?.() ?? null;
-				const preRev = preBase ? `${preBase}-l${this.liveStateRevision}` : null;
+				// Without a paired snapshot provider, return revision: null so apiRoutes
+				// hashes the actual returned body instead of tagging a potentially-changed
+				// body with a pre-read revision.
 				return {
 					sessions: this.callbackRegistry.call('getSessions'),
-					revision: preRev,
+					revision: null,
 				};
 			},
 		});

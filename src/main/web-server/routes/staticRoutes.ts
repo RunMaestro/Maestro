@@ -329,6 +329,7 @@ function getCachedStaticFile(filePath: string): CachedFile | null {
 function sendCachedPwaAsset(
 	request: FastifyRequest,
 	reply: FastifyReply,
+	filePath: string,
 	entry: CachedFile,
 	contentType: string
 ) {
@@ -351,7 +352,10 @@ function sendCachedPwaAsset(
 					[zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
 				},
 			});
-			if (fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES) {
+			if (
+				fileCache.get(filePath) === entry &&
+				fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES
+			) {
 				entry.br = compressed;
 				fileCacheBytes += compressed.length;
 			} else {
@@ -369,7 +373,10 @@ function sendCachedPwaAsset(
 	if (encoding === 'gzip') {
 		if (!entry.gzip) {
 			const compressed = gzipSync(entry.buf, { level: 6 });
-			if (fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES) {
+			if (
+				fileCache.get(filePath) === entry &&
+				fileCacheBytes + compressed.length <= MAX_STATIC_CACHE_BYTES
+			) {
 				entry.gzip = compressed;
 				fileCacheBytes += compressed.length;
 			} else {
@@ -593,7 +600,7 @@ export class StaticRoutes {
 			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return sendCachedPwaAsset(request, reply, entry, 'application/json');
+			return sendCachedPwaAsset(request, reply, manifestPath, entry, 'application/json');
 		});
 
 		// PWA service worker (cached, token-free: safe for ETag + br/gzip)
@@ -606,7 +613,7 @@ export class StaticRoutes {
 			if (entry === null) {
 				return reply.code(404).send({ error: 'Not Found' });
 			}
-			return sendCachedPwaAsset(request, reply, entry, 'application/javascript');
+			return sendCachedPwaAsset(request, reply, swPath, entry, 'application/javascript');
 		});
 
 		// Web-desktop interface - the default UI at the token root.

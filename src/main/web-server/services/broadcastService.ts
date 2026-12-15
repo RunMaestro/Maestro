@@ -77,10 +77,11 @@ export const RESUME_GRACE_WINDOW_MS = 10 * 60 * 1000;
 
 /**
  * Who a broadcast frame is for. Recorded beside each buffered frame so a
- * resume delivers exactly what the client would have received live: the one
- * predicate, {@link frameReaches}, decides both the live send and the replay,
- * so the two cannot drift. Without it a client subscribed to session A was
- * handed session B's frames on reconnect, tool events included.
+ * resume delivers exactly what the client would have received live: the shared
+ * delivery policy ({@link evaluateFrameDelivery} / {@link frameReaches})
+ * decides both the live send and the replay, so the two cannot drift. Without
+ * it a client subscribed to session A was handed session B's frames on
+ * reconnect, tool events included.
  */
 type BridgeScope =
 	| { kind: 'all' }
@@ -197,6 +198,68 @@ function frameReaches(
 
 function cliAudienceOf(queueChanges: boolean): CliAudience {
 	return queueChanges ? 'queue-changes' : 'whole-queue';
+}
+
+interface FrameDeliveryTarget {
+	subscribedSessionId?: string;
+	cli?: boolean;
+	cliAuthenticated?: boolean;
+	readsQueueChanges?: boolean;
+	bridgeClient?: boolean;
+}
+
+type FrameDeliveryMeta = Pick<ReplayFrame, 'scope' | 'bridgeConsumed' | 'isBridgeEvent' | 'bytes'>;
+
+type FrameDeliveryDecision = 'deliver' | 'skip' | 'skip-oversized-legacy';
+
+/**
+ * Shared frame eligibility policy applied identically during live delivery and
+ * {@link BroadcastService.resumeBridgeClient} replay so reconnects cannot drift
+ * from live filtering (bridge-only routing, scope rules, legacy `bridge.event`
+ * exclusion, and the 256 KiB cap for non-subscribed legacy broadcasts).
+ */
+function evaluateFrameDelivery(
+	target: FrameDeliveryTarget,
+	frame: FrameDeliveryMeta
+): FrameDeliveryDecision {
+	if (target.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
+		return 'skip';
+	}
+	if (
+		!frameReaches(
+			frame.scope,
+			target.subscribedSessionId,
+			target.cliAuthenticated === true,
+			target.readsQueueChanges === true
+		)
+	) {
+		return 'skip';
+	}
+	const isLegacyClient =
+		target.bridgeClient !== true && target.cli !== true && target.cliAuthenticated !== true;
+	if (isLegacyClient) {
+		// Legacy pre-bridge clients do not consume Electron IPC `bridge.event` frames.
+		if (frame.isBridgeEvent) {
+			return 'skip';
+		}
+		// Hard per-frame safety cap for non-subscribed legacy broadcast frames.
+		// Never drop frames scoped to the client's explicitly subscribed session.
+		const isSubscribedSessionFrame =
+			target.subscribedSessionId !== undefined &&
+			(frame.scope.kind === 'session' || frame.scope.kind === 'subscribers') &&
+			frame.scope.sessionId === target.subscribedSessionId;
+		if (!isSubscribedSessionFrame && frame.bytes > LEGACY_BROADCAST_MAX_FRAME_BYTES) {
+			return 'skip-oversized-legacy';
+		}
+	}
+	return 'deliver';
+}
+
+function shouldDeliverFrameToClient(
+	target: FrameDeliveryTarget,
+	frame: FrameDeliveryMeta
+): boolean {
+	return evaluateFrameDelivery(target, frame) === 'deliver';
 }
 
 /**
@@ -596,50 +659,29 @@ export class BroadcastService {
 		let delivered = false;
 		let loggedOversizedLegacyDrop = false;
 		for (const client of clients.values()) {
-			if (client.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
+			if (client.socket.readyState !== WebSocket.OPEN || client.isAuthorized?.(policy) === false) {
 				continue;
 			}
-			if (
-				client.socket.readyState === WebSocket.OPEN &&
-				client.isAuthorized?.(policy) !== false &&
-				frameReaches(
-					frame.scope,
-					client.subscribedSessionId,
-					client.cliAuthenticated === true,
-					client.readsQueueChanges === true
-				)
-			) {
-				const isLegacyClient =
-					client.bridgeClient !== true && client.cli !== true && client.cliAuthenticated !== true;
-				if (isLegacyClient) {
-					// Legacy pre-bridge clients do not consume Electron IPC `bridge.event` frames.
-					if (frame.isBridgeEvent) {
-						continue;
-					}
-					// Hard per-frame safety cap for non-subscribed legacy broadcast frames.
-					// Never drop frames scoped to the client's explicitly subscribed session.
-					const isSubscribedSessionFrame =
-						client.subscribedSessionId !== undefined &&
-						(frame.scope.kind === 'session' || frame.scope.kind === 'subscribers') &&
-						frame.scope.sessionId === client.subscribedSessionId;
-					if (!isSubscribedSessionFrame && frame.bytes > LEGACY_BROADCAST_MAX_FRAME_BYTES) {
-						if (!loggedOversizedLegacyDrop) {
-							loggedOversizedLegacyDrop = true;
-							logger.warn(
-								`Skipped oversized legacy broadcast frame (${frame.bytes} bytes > ${LEGACY_BROADCAST_MAX_FRAME_BYTES} byte cap) for non-subscribed client ${client.id}`,
-								LOG_CONTEXT
-							);
-						}
-						continue;
-					}
+			const decision = evaluateFrameDelivery(client, frame);
+			if (decision === 'skip-oversized-legacy') {
+				if (!loggedOversizedLegacyDrop) {
+					loggedOversizedLegacyDrop = true;
+					logger.warn(
+						`Skipped oversized legacy broadcast frame (${frame.bytes} bytes > ${LEGACY_BROADCAST_MAX_FRAME_BYTES} byte cap) for non-subscribed client ${client.id}`,
+						LOG_CONTEXT
+					);
 				}
-				const useSparse = client.sparseLifecycle === true && frame.sparseData !== undefined;
-				const payload = useSparse ? frame.sparseData! : frame.data;
-				if (!payload) continue;
-				delivered =
-					sendBounded(client.socket, payload, useSparse ? frame.sparseBytes : frame.bytes) ||
-					delivered;
+				continue;
 			}
+			if (decision !== 'deliver') {
+				continue;
+			}
+			const useSparse = client.sparseLifecycle === true && frame.sparseData !== undefined;
+			const payload = useSparse ? frame.sparseData! : frame.data;
+			if (!payload) continue;
+			delivered =
+				sendBounded(client.socket, payload, useSparse ? frame.sparseBytes : frame.bytes) ||
+				delivered;
 		}
 		return delivered;
 	}
@@ -679,14 +721,17 @@ export class BroadcastService {
 		const primaryReplay = bridgeClient ? this.bridgeReplay : this.replay;
 		if (lastSeq < primaryReplay.evictedThrough) return null;
 		if (cli && lastSeq < this.cliReplay.evictedThrough) return null;
+		const target: FrameDeliveryTarget = {
+			subscribedSessionId,
+			cli,
+			cliAuthenticated: cli,
+			readsQueueChanges: queueChanges,
+			bridgeClient,
+		};
 		const out: string[] = [];
 		let missingFullData = false;
 		const collect = (frame: ReplayFrame) => {
-			if (
-				frame.seq > lastSeq &&
-				(!bridgeClient || frame.bridgeConsumed || frame.scope.kind === 'cli') &&
-				frameReaches(frame.scope, subscribedSessionId, cli, queueChanges)
-			) {
+			if (frame.seq > lastSeq && shouldDeliverFrameToClient(target, frame)) {
 				if (sparseLifecycle && frame.sparseData !== undefined) {
 					out.push(frame.sparseData);
 				} else if (frame.data) {

@@ -538,7 +538,11 @@ describe('broadcastBridgeEvent', () => {
 			expect(cli.socket.send).toHaveBeenCalledOnce();
 			const epoch = service.bridgeEpoch;
 			for (const { client, args, replay } of [
-				{ client: legacyBrowser, args: browserArgs, replay: service.resumeBridgeClient(epoch, 0) },
+				{
+					client: legacyBrowser,
+					args: browserArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, false, false, true, false),
+				},
 				{
 					client: sparseBrowser,
 					args: sparseArgs,
@@ -1255,6 +1259,12 @@ describe('Pianola memory over the bridge', () => {
 });
 
 describe('bridge async path guard dispatch ordering', () => {
+	async function flushMicrotasks(turns = 10): Promise<void> {
+		for (let i = 0; i < turns; i++) {
+			await Promise.resolve();
+		}
+	}
+
 	it('delivers consecutive process:write calls in FIFO order when the first guard resolves slower', async () => {
 		const received: Array<[string, string]> = [];
 		invokeHandlers.set('process:write', (_event, sessionId: string, data: string) => {
@@ -1265,11 +1275,16 @@ describe('bridge async path guard dispatch ordering', () => {
 		const origLstat = fsp.lstat.bind(fsp);
 		let releaseFirstGuard!: () => void;
 		let firstGuardReached!: () => void;
+		let secondGuardCompleted!: () => void;
+		let session1LstatSettled = 0;
 		const firstGuardEntered = new Promise<void>((resolve) => {
 			firstGuardReached = resolve;
 		});
 		const firstGuardGate = new Promise<void>((resolve) => {
 			releaseFirstGuard = resolve;
+		});
+		const secondGuardSettled = new Promise<void>((resolve) => {
+			secondGuardCompleted = resolve;
 		});
 
 		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
@@ -1277,7 +1292,16 @@ describe('bridge async path guard dispatch ordering', () => {
 				firstGuardReached();
 				await firstGuardGate;
 			}
-			return origLstat(targetPath, options);
+			try {
+				return await origLstat(targetPath, options);
+			} finally {
+				if (String(targetPath).endsWith('session-1')) {
+					session1LstatSettled += 1;
+					if (session1LstatSettled === 2) {
+						secondGuardCompleted();
+					}
+				}
+			}
 		});
 
 		try {
@@ -1305,9 +1329,9 @@ describe('bridge async path guard dispatch ordering', () => {
 				send
 			);
 
-			await firstGuardEntered;
-			// Give the faster second guard plenty of time to finish; it must wait behind the first call.
-			await new Promise((resolve) => setTimeout(resolve, 25));
+			// Wait until the first guard is parked on its gate AND the second guard's lstat has settled.
+			await Promise.all([firstGuardEntered, secondGuardSettled]);
+			await flushMicrotasks();
 			expect(received).toEqual([]);
 
 			releaseFirstGuard();
@@ -1425,11 +1449,20 @@ describe('bridge async path guard dispatch ordering', () => {
 		const origLstat = fsp.lstat.bind(fsp);
 		let releaseFirst!: () => void;
 		let firstEnteredResolve!: () => void;
+		let secondInfoCompleted!: () => void;
+		let secondMsgCompleted!: () => void;
+		let infoLstatSettled = 0;
 		const firstEntered = new Promise<void>((resolve) => {
 			firstEnteredResolve = resolve;
 		});
 		const firstGate = new Promise<void>((resolve) => {
 			releaseFirst = resolve;
+		});
+		const secondInfoSettled = new Promise<void>((resolve) => {
+			secondInfoCompleted = resolve;
+		});
+		const secondMsgSettled = new Promise<void>((resolve) => {
+			secondMsgCompleted = resolve;
 		});
 
 		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
@@ -1437,7 +1470,18 @@ describe('bridge async path guard dispatch ordering', () => {
 				firstEnteredResolve();
 				await firstGate;
 			}
-			return origLstat(targetPath, options);
+			try {
+				return await origLstat(targetPath, options);
+			} finally {
+				if (String(targetPath).endsWith('info')) {
+					infoLstatSettled += 1;
+					if (infoLstatSettled === 2) {
+						secondInfoCompleted();
+					}
+				} else if (String(targetPath).endsWith('second-msg')) {
+					secondMsgCompleted();
+				}
+			}
 		});
 
 		try {
@@ -1453,8 +1497,9 @@ describe('bridge async path guard dispatch ordering', () => {
 				args: ['info', 'second-msg'],
 			});
 
-			await firstEntered;
-			await new Promise((resolve) => setTimeout(resolve, 25));
+			// Wait until the first guard is parked on its gate AND both of s2's lstat calls have settled.
+			await Promise.all([firstEntered, secondInfoSettled, secondMsgSettled]);
+			await flushMicrotasks();
 			expect(received).toEqual([]);
 
 			releaseFirst();

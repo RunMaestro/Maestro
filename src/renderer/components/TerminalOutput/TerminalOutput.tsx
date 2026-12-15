@@ -79,6 +79,10 @@ const RECOLLAPSE_IDLE_MS = 2000;
  * AI tab switches instant across remounts of `TerminalOutput`.
  */
 export const TRANSCRIPT_DERIVATION_LRU_MAX = 20;
+export const MAX_SINGLE_CACHE_ENTRY_BYTES = 512 * 1024;
+export const MAX_TOTAL_CACHE_BYTES = 4 * 1024 * 1024;
+
+const LOG_ENTRY_BASE_OVERHEAD_BYTES = 128;
 
 export interface TranscriptDerivationResult {
 	collapsedAll: LogEntry[];
@@ -101,6 +105,7 @@ interface TranscriptDerivationLruEntry {
 	logsRef: LogEntry[];
 	entrySnapshots: TranscriptEntrySnapshot[];
 	toolsVisible: boolean;
+	estimatedBytes: number;
 	result: TranscriptDerivationResult;
 	collapseCache: CollapseAiLogsCache;
 	durationsCache: TurnDurationsCache;
@@ -116,8 +121,79 @@ const EMPTY_TRANSCRIPT_DERIVATION: TranscriptDerivationResult = {
 };
 
 const transcriptDerivationLru = new Map<string, TranscriptDerivationLruEntry>();
+let totalCacheBytes = 0;
 let transcriptDerivationHits = 0;
 let transcriptDerivationMisses = 0;
+
+function estimateUnknownBytes(value: unknown, depth = 0): number {
+	if (value == null) return 0;
+	if (typeof value === 'string') return value.length * 2;
+	if (typeof value === 'number' || typeof value === 'boolean') return 8;
+	if (depth >= 2) return 64;
+	if (Array.isArray(value)) {
+		let total = 32;
+		const limit = Math.min(value.length, 32);
+		for (let i = 0; i < limit; i++) {
+			total += estimateUnknownBytes(value[i], depth + 1);
+		}
+		if (value.length > limit) {
+			total += (value.length - limit) * 64;
+		}
+		return total;
+	}
+	if (typeof value === 'object') {
+		let total = 64;
+		let count = 0;
+		for (const key in value as Record<string, unknown>) {
+			if (Object.prototype.hasOwnProperty.call(value, key)) {
+				total +=
+					key.length * 2 + estimateUnknownBytes((value as Record<string, unknown>)[key], depth + 1);
+				if (++count >= 32) break;
+			}
+		}
+		return total;
+	}
+	return 32;
+}
+
+function estimateTranscriptBytes(logs: LogEntry[]): number {
+	let bytes = 0;
+	for (let i = 0; i < logs.length; i++) {
+		const entry = logs[i];
+		bytes += LOG_ENTRY_BASE_OVERHEAD_BYTES + entry.text.length * 2;
+		if (entry.images) {
+			for (let j = 0; j < entry.images.length; j++) {
+				const img = entry.images[j];
+				bytes += (typeof img === 'string' ? img.length * 2 : 0) + 16;
+			}
+		}
+		if (entry.metadata) {
+			bytes += 64;
+			const toolState = entry.metadata.toolState;
+			if (toolState) {
+				bytes += 64;
+				if (toolState.input !== undefined) {
+					bytes += estimateUnknownBytes(toolState.input);
+				}
+				if (toolState.output !== undefined) {
+					bytes += estimateUnknownBytes(toolState.output);
+				}
+			}
+		}
+		if (bytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
+			return bytes;
+		}
+	}
+	return bytes;
+}
+
+function deleteLruEntry(key: string): void {
+	const existing = transcriptDerivationLru.get(key);
+	if (existing !== undefined) {
+		totalCacheBytes = Math.max(0, totalCacheBytes - existing.estimatedBytes);
+		transcriptDerivationLru.delete(key);
+	}
+}
 
 function snapshotTranscriptEntries(logs: LogEntry[]): TranscriptEntrySnapshot[] {
 	const snapshots = new Array<TranscriptEntrySnapshot>(logs.length);
@@ -155,12 +231,19 @@ function entriesMatchSnapshots(logs: LogEntry[], snapshots: TranscriptEntrySnaps
 }
 
 function touchLruEntry(key: string, entry: TranscriptDerivationLruEntry): void {
-	transcriptDerivationLru.delete(key);
+	deleteLruEntry(key);
+	if (entry.estimatedBytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
+		return;
+	}
 	transcriptDerivationLru.set(key, entry);
-	while (transcriptDerivationLru.size > TRANSCRIPT_DERIVATION_LRU_MAX) {
+	totalCacheBytes += entry.estimatedBytes;
+	while (
+		transcriptDerivationLru.size > TRANSCRIPT_DERIVATION_LRU_MAX ||
+		totalCacheBytes > MAX_TOTAL_CACHE_BYTES
+	) {
 		const oldestKey = transcriptDerivationLru.keys().next().value;
 		if (oldestKey === undefined) break;
-		transcriptDerivationLru.delete(oldestKey);
+		deleteLruEntry(oldestKey);
 	}
 }
 
@@ -181,7 +264,7 @@ export function resolveTranscriptDerivation(
 ): TranscriptDerivationResult {
 	const len = effectiveLogs.length;
 	if (len === 0) {
-		transcriptDerivationLru.delete(lruKey);
+		deleteLruEntry(lruKey);
 		return EMPTY_TRANSCRIPT_DERIVATION;
 	}
 
@@ -240,12 +323,21 @@ export function resolveTranscriptDerivation(
 		childrenByParentId,
 	};
 
+	const estimatedBytes = logsUnchanged
+		? existing.estimatedBytes
+		: estimateTranscriptBytes(effectiveLogs);
+	if (estimatedBytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
+		deleteLruEntry(lruKey);
+		return result;
+	}
+
 	const entry: TranscriptDerivationLruEntry = {
 		logsRef: effectiveLogs,
 		entrySnapshots: logsUnchanged
 			? existing.entrySnapshots
 			: snapshotTranscriptEntries(effectiveLogs),
 		toolsVisible,
+		estimatedBytes,
 		result,
 		collapseCache,
 		durationsCache,
@@ -258,6 +350,7 @@ export function resolveTranscriptDerivation(
 /** Test-only helper to clear the module-level transcript derivation LRU cache. */
 export function __resetTranscriptDerivationCacheForTests(): void {
 	transcriptDerivationLru.clear();
+	totalCacheBytes = 0;
 	transcriptDerivationHits = 0;
 	transcriptDerivationMisses = 0;
 }

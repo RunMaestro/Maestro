@@ -52,17 +52,20 @@ export function onLocalGitCacheInvalidate(listener: (cwd?: string) => void): () 
 	};
 }
 
-function isCaseInsensitivePlatform(): boolean {
-	return process.platform === 'win32' || process.platform === 'darwin';
-}
-
 function isDotGitBasename(name: string): boolean {
-	return isCaseInsensitivePlatform() ? name.toLowerCase() === '.git' : name === '.git';
+	return process.platform === 'win32' || process.platform === 'darwin'
+		? name.toLowerCase() === '.git'
+		: name === '.git';
 }
 
-export function normalizeLocalGitCachePath(p: string): string {
+export function normalizeLocalGitCachePath(
+	p: string,
+	platform: NodeJS.Platform = process.platform
+): string {
 	const resolved = path.resolve(p);
-	return isCaseInsensitivePlatform() ? resolved.toLowerCase() : resolved;
+	// Only fold case on Windows: macOS supports case-sensitive APFS volumes where
+	// `/work/Repo` and `/work/repo` are distinct repositories.
+	return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 export function localGitPathsOverlap(a: string, b: string): boolean {
@@ -318,10 +321,11 @@ export async function readLocalGitBranch(cwd: string): Promise<string | null> {
 		const content = raw.trim();
 		if (!content) return null;
 
+		if (isReftableHeadContent(content)) return null;
+
 		const refMatch = /^ref:\s+refs\/heads\/([^\r\n]+)$/.exec(content);
 		if (refMatch) {
 			const branch = refMatch[1].trim();
-			// Reject reftable dummy ref (`refs/heads/.invalid`) so git resolves it.
 			if (!branch || branch === '.invalid') return null;
 			return branch;
 		}
@@ -387,15 +391,40 @@ async function statRefTreeSignature(rootDir: string, depth = 0): Promise<string>
 	return `${rootSig}(${childSigs.join(',')})`;
 }
 
-async function statLocalGitRefsSignatureForInfo(info: LocalGitDirInfo): Promise<string | null> {
+const REFTABLE_HEAD_RE = /^ref:\s+refs\/heads\/\.invalid$/;
+
+function isReftableHeadContent(headContent: string | null): boolean {
+	return headContent !== null && REFTABLE_HEAD_RE.test(headContent);
+}
+
+async function isReftableRepo(
+	info: LocalGitDirInfo,
+	headContentPromise: Promise<string | null>
+): Promise<boolean> {
+	if (!info.gitDir || !info.commonDir) return false;
+	const tablesTargets = [path.join(info.commonDir, 'reftable', 'tables.list')];
+	if (info.gitDir !== info.commonDir) {
+		tablesTargets.push(path.join(info.gitDir, 'reftable', 'tables.list'));
+	}
+	const [headContent, ...tablesStats] = await Promise.all([
+		headContentPromise,
+		...tablesTargets.map(safeStat),
+	]);
+	return isReftableHeadContent(headContent) || tablesStats.some((st) => isStatFile(st));
+}
+
+async function statLocalGitRefsSignatureForInfo(
+	info: LocalGitDirInfo,
+	prefetchedHeadContent?: Promise<string | null>
+): Promise<string | null> {
 	if (!info.isWorkTree || !info.gitDir || !info.commonDir) {
 		return null;
 	}
 
-	const fileTargets: string[] = [
-		path.join(info.gitDir, 'HEAD'),
-		path.join(info.gitDir, 'FETCH_HEAD'),
-	];
+	const headPath = path.join(info.gitDir, 'HEAD');
+	const headContentPromise = prefetchedHeadContent ?? safeReadTrimmedFile(headPath);
+
+	const fileTargets: string[] = [headPath, path.join(info.gitDir, 'FETCH_HEAD')];
 	if (info.commonDir !== info.gitDir) {
 		fileTargets.push(path.join(info.commonDir, 'HEAD'));
 	}
@@ -407,10 +436,17 @@ async function statLocalGitRefsSignatureForInfo(info: LocalGitDirInfo): Promise<
 		path.join(info.commonDir, 'refs', 'remotes'),
 	];
 
-	const [fileResults, refResults] = await Promise.all([
+	const [reftable, fileResults, refResults] = await Promise.all([
+		isReftableRepo(info, headContentPromise),
 		Promise.all(fileTargets.map(statEntrySignature)),
 		Promise.all(refRoots.map((root) => statRefTreeSignature(root))),
 	]);
+
+	// Reftable repos store refs under `reftable/` rather than loose `refs/*` and
+	// `packed-refs`; return `null` so callers bypass ref caching and query git fresh.
+	if (reftable) {
+		return null;
+	}
 
 	let foundAny = false;
 	const parts: string[] = [];
@@ -435,6 +471,10 @@ async function statLocalGitRefsSignatureForInfo(info: LocalGitDirInfo): Promise<
  * Fast parallel `stat` signature across `HEAD`, `FETCH_HEAD`, `packed-refs`,
  * and the `refs/heads`, `refs/tags`, and `refs/remotes` directory trees,
  * returning both the signature and canonical `workTreeRoot`.
+ *
+ * Returns `null` for non-worktrees, un-stat'able repos, or reftable repos
+ * (`ref: refs/heads/.invalid` or `reftable/tables.list`), signaling callers
+ * to bypass cross-call ref caching.
  */
 export async function statLocalGitRefsSignatureWithRoot(
 	cwd: string
@@ -451,8 +491,9 @@ export async function statLocalGitRefsSignatureWithRoot(
  * (including nested namespaces like `refs/heads/feature/*`, covering both
  * `gitDir` and `commonDir` for linked worktrees).
  *
- * Returns `null` when `cwd` is not a local git worktree or no metadata can be
- * stat'd, signaling callers to bypass cross-call ref caching.
+ * Returns `null` when `cwd` is not a local git worktree, no metadata can be
+ * stat'd, or the repo uses the reftable backend, signaling callers to bypass
+ * cross-call ref caching.
  */
 export async function statLocalGitRefsSignature(cwd: string): Promise<string | null> {
 	const info = await resolveLocalGitDir(cwd);
@@ -487,7 +528,8 @@ function isSafeRelativeRefPath(refPath: string): boolean {
  * immediately even within the same filesystem timestamp tick.
  *
  * Returns `null` for non-worktrees, un-stat'able repos, or reftable repos
- * (`ref: refs/heads/.invalid`), signaling callers to bypass cross-call caching.
+ * (`ref: refs/heads/.invalid` or `reftable/tables.list`), signaling callers
+ * to bypass cross-call caching.
  */
 export async function statLocalGitLogSignature(
 	cwd: string
@@ -499,19 +541,15 @@ export async function statLocalGitLogSignature(
 
 	const headPath = path.join(info.gitDir, 'HEAD');
 	const headLogPath = path.join(info.gitDir, 'logs', 'HEAD');
+	const headContentPromise = safeReadTrimmedFile(headPath);
 
 	const [refsSig, headContent, headLogSig] = await Promise.all([
-		statLocalGitRefsSignatureForInfo(info),
-		safeReadTrimmedFile(headPath),
+		statLocalGitRefsSignatureForInfo(info, headContentPromise),
+		headContentPromise,
 		statEntrySignature(headLogPath),
 	]);
 
 	if (refsSig === null) {
-		return null;
-	}
-
-	// Bypass cross-call log caching on reftable repositories.
-	if (headContent === 'ref: refs/heads/.invalid') {
 		return null;
 	}
 

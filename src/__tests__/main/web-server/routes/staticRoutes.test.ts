@@ -737,5 +737,54 @@ describe('StaticRoutes', () => {
 				rmSync(tempRoot, { recursive: true, force: true });
 			}
 		});
+
+		it('does not inflate fileCacheBytes when compressing an oversized (> 2 MiB) uncached PWA asset', async () => {
+			const { brotliDecompressSync, gunzipSync } = await import('node:zlib');
+			clearStaticRouteCaches();
+			const tempRoot = mkdtempSync(path.join(tmpdir(), 'maestro-pwa-oversized-'));
+			// Highly compressible > 2 MiB file: rejected by putFileCache, while its compressed
+			// variant is small enough to pass MAX_STATIC_CACHE_BYTES on its own.
+			const oversizedSw = `// oversized\n${'a'.repeat(2 * 1024 * 1024 + 1024)}`;
+			let server: FastifyInstance | null = null;
+			try {
+				writeFileSync(path.join(tempRoot, 'sw.js'), oversizedSw, 'utf8');
+				server = Fastify();
+				new StaticRoutes(securityToken, tempRoot, tempRoot, concertoToken).registerRoutes(server);
+				await server.ready();
+
+				const br1 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br' },
+				});
+				expect(br1.statusCode).toBe(200);
+				expect(br1.headers['content-encoding']).toBe('br');
+				expect(brotliDecompressSync(br1.rawPayload).toString('utf8')).toBe(oversizedSw);
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+
+				const gz1 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'gzip' },
+				});
+				expect(gz1.statusCode).toBe(200);
+				expect(gz1.headers['content-encoding']).toBe('gzip');
+				expect(gunzipSync(gz1.rawPayload).toString('utf8')).toBe(oversizedSw);
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+
+				const br2 = await server.inject({
+					method: 'GET',
+					url: `/${securityToken}/sw.js`,
+					headers: { 'accept-encoding': 'br' },
+				});
+				expect(br2.statusCode).toBe(200);
+				expect(br2.headers['content-encoding']).toBe('br');
+				expect(getStaticRouteCacheStats()).toMatchObject({ fileEntries: 0, fileBytes: 0 });
+			} finally {
+				await server?.close();
+				clearStaticRouteCaches();
+				rmSync(tempRoot, { recursive: true, force: true });
+			}
+		});
 	});
 });

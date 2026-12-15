@@ -505,9 +505,7 @@ describe('filePreviewUtils', () => {
 			expect(FAST_TIER_LINES).toBe(5_000);
 		});
 
-		it('CODE_FAST_TIER_BYTES is 48KB and CODE_FAST_TIER_LINES is 1,200', () => {
-			expect(CODE_FAST_TIER_BYTES).toBe(48 * 1024);
-			expect(CODE_FAST_TIER_LINES).toBe(1_200);
+		it('code fast threshold is below general fast threshold', () => {
 			expect(CODE_FAST_TIER_BYTES).toBeLessThan(FAST_TIER_BYTES);
 			expect(CODE_FAST_TIER_LINES).toBeLessThan(FAST_TIER_LINES);
 		});

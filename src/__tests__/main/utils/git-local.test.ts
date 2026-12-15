@@ -5,12 +5,16 @@ import * as path from 'path';
 import {
 	invalidateLocalGitCache,
 	isLocalGitWorkTree,
+	localGitPathsOverlap,
+	normalizeLocalGitCachePath,
 	readLocalGitBranch,
 	resolveLocalGitDir,
 	statLocalGitConfig,
 	statLocalGitLogSignature,
 	statLocalGitRefsSignature,
+	statLocalGitRefsSignatureWithRoot,
 } from '../../../main/utils/git-local';
+import { withPlatform } from '../../helpers/pathExpect';
 
 function createGitDir(gitDir: string, headContent = 'ref: refs/heads/main\n'): void {
 	fs.mkdirSync(path.join(gitDir, 'objects'), { recursive: true });
@@ -36,6 +40,35 @@ describe('git-local', () => {
 		invalidateLocalGitCache();
 		vi.useRealTimers();
 		fs.rmSync(tempRoot, { recursive: true, force: true });
+	});
+
+	describe('normalizeLocalGitCachePath & localGitPathsOverlap', () => {
+		it('preserves path case on darwin and linux so case-sensitive volumes do not share cache keys', () => {
+			for (const platform of ['darwin', 'linux'] as const) {
+				withPlatform(platform, () => {
+					const upper = normalizeLocalGitCachePath('/work/Repo');
+					const lower = normalizeLocalGitCachePath('/work/repo');
+					const nestedUpper = normalizeLocalGitCachePath('/work/Repo/packages/app');
+
+					expect(upper).not.toBe(lower);
+					expect(localGitPathsOverlap(upper, lower)).toBe(false);
+					expect(localGitPathsOverlap(upper, nestedUpper)).toBe(true);
+					expect(localGitPathsOverlap(lower, nestedUpper)).toBe(false);
+				});
+			}
+		});
+
+		it('folds path case on win32 so differently cased paths share cache keys', () => {
+			withPlatform('win32', () => {
+				const upper = normalizeLocalGitCachePath('/work/Repo');
+				const lower = normalizeLocalGitCachePath('/work/repo');
+				const nestedUpper = normalizeLocalGitCachePath('/work/Repo/packages/app');
+
+				expect(upper).toBe(lower);
+				expect(localGitPathsOverlap(upper, lower)).toBe(true);
+				expect(localGitPathsOverlap(lower, nestedUpper)).toBe(true);
+			});
+		});
 	});
 
 	describe('resolveLocalGitDir & isLocalGitWorkTree', () => {
@@ -402,6 +435,43 @@ describe('git-local', () => {
 			// Reftable sentinel bypasses cross-call log caching
 			fs.writeFileSync(path.join(gitDir, 'HEAD'), 'ref: refs/heads/.invalid\n', 'utf-8');
 			expect(await statLocalGitLogSignature(repoDir)).toBeNull();
+		});
+
+		it('returns null from statLocalGitRefsSignature and statLocalGitRefsSignatureWithRoot for reftable repos', async () => {
+			// Case 1: reftable HEAD sentinel (`ref: refs/heads/.invalid`)
+			const sentinelRepo = path.join(tempRoot, 'reftable-sentinel');
+			const sentinelGitDir = path.join(sentinelRepo, '.git');
+			createGitDir(sentinelGitDir, 'ref: refs/heads/.invalid\n');
+
+			expect(await statLocalGitRefsSignature(sentinelRepo)).toBeNull();
+			expect(await statLocalGitRefsSignatureWithRoot(sentinelRepo)).toBeNull();
+			expect(await statLocalGitLogSignature(sentinelRepo)).toBeNull();
+
+			// Case 2: reftable backend detected via `<commonDir>/reftable/tables.list`
+			const tablesRepo = path.join(tempRoot, 'reftable-tables');
+			const tablesGitDir = path.join(tablesRepo, '.git');
+			createGitDir(tablesGitDir, 'ref: refs/heads/main\n');
+			expect(await statLocalGitRefsSignature(tablesRepo)).toBeTruthy();
+
+			fs.mkdirSync(path.join(tablesGitDir, 'reftable'), { recursive: true });
+			fs.writeFileSync(path.join(tablesGitDir, 'reftable', 'tables.list'), '0x01.ref\n', 'utf-8');
+
+			expect(await statLocalGitRefsSignature(tablesRepo)).toBeNull();
+			expect(await statLocalGitRefsSignatureWithRoot(tablesRepo)).toBeNull();
+			expect(await statLocalGitLogSignature(tablesRepo)).toBeNull();
+
+			// Case 3: linked worktree pointing to a commonDir with reftable storage
+			const wtGitDir = path.join(tablesGitDir, 'worktrees', 'wt-reftable');
+			const wtDir = path.join(tempRoot, 'wt-reftable');
+			fs.mkdirSync(wtGitDir, { recursive: true });
+			fs.mkdirSync(wtDir, { recursive: true });
+			fs.writeFileSync(path.join(wtGitDir, 'HEAD'), 'ref: refs/heads/wt-branch\n', 'utf-8');
+			fs.writeFileSync(path.join(wtGitDir, 'commondir'), '../..\n', 'utf-8');
+			fs.writeFileSync(path.join(wtDir, '.git'), `gitdir: ${wtGitDir}\n`, 'utf-8');
+
+			expect(await statLocalGitRefsSignature(wtDir)).toBeNull();
+			expect(await statLocalGitRefsSignatureWithRoot(wtDir)).toBeNull();
+			expect(await statLocalGitLogSignature(wtDir)).toBeNull();
 		});
 	});
 });

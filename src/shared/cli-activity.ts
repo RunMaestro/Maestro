@@ -280,6 +280,8 @@ function resolveCliBusyCache(options?: { bypassCache?: boolean }): CliBusyCacheE
  * Session ids with a live CLI process, resolved in ONE read of the activity
  * file and cached for a short (300 ms) stat-validated TTL so frequent HTTP
  * polling does not repeatedly parse disk or probe processes.
+ * Pass `{ bypassCache: true }` for admission or dispatch checks that must
+ * probe live process liveness immediately rather than reusing the polling cache.
  */
 export function getSessionIdsBusyWithCli(options?: { bypassCache?: boolean }): Set<string> {
 	return new Set(resolveCliBusyCache(options).busyIds);
