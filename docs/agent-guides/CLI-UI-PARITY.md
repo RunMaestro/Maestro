@@ -909,7 +909,7 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   Existing serialized identity keys and principal values remain supported;
   these UI actions do not migrate or reinterpret prior evidence.
 - **Host LAN and Tailscale access controls** (enable, disable, select a LAN
-  interface, and inspect access state in Connect another device / Manage access).
+  interface, and inspect access state in Remote Desktop Access / Manage access).
   These remain in the protected native host window as a deliberate human-consent
   design choice. Enabling a private listener requires the host owner's review;
   no CLI verbs expose these controls. This is not Live mode: the LIVE pill

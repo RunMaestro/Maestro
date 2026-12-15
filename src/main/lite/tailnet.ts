@@ -21,13 +21,18 @@ export function parseTailnetState(text: string): TailnetState {
 	const raw = parseTailscaleJson(
 		text,
 		() => new Error('Tailscale status is too large.'),
-		(error) => (error instanceof Error ? error : new Error('Invalid Tailscale status JSON.'))
+		() =>
+			Object.assign(
+				new Error('Tailscale returned an unexpected response. Open Tailscale and try again.'),
+				{ status: 'unavailable' as const }
+			)
 	);
 	const status = isTailscaleRecord(raw) ? raw : undefined;
 	const self = isTailscaleRecord(status?.Self) ? status.Self : undefined;
 	const suffix = isTailscaleRecord(status?.CurrentTailnet)
 		? status.CurrentTailnet.MagicDNSSuffix
 		: undefined;
+	const suffixLower = typeof suffix === 'string' ? suffix.toLowerCase() : undefined;
 	const address = Array.isArray(self?.TailscaleIPs)
 		? self.TailscaleIPs.find((ip): ip is string => typeof ip === 'string' && tailnetIPv4(ip))
 		: undefined;
@@ -38,13 +43,13 @@ export function parseTailnetState(text: string): TailnetState {
 		typeof self?.ID !== 'string' ||
 		!self.ID ||
 		typeof suffix !== 'string' ||
-		!suffix.endsWith('.ts.net') ||
+		!suffixLower ||
+		!suffixLower.endsWith('.ts.net') ||
 		!address
 	)
 		throw new Error('Open Tailscale and connect this device before enabling Maestro access.');
 	const peers = new Set<string>([address]);
 	const peerIds = new Map<string, string>([[address, self.ID]]);
-	const suffixLower = suffix.toLowerCase();
 	if (isTailscaleRecord(status.Peer)) {
 		for (const rawPeer of Object.values(status.Peer)) {
 			const peer = parseEligibleTailscalePeer(rawPeer, suffixLower);

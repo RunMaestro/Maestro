@@ -44,6 +44,8 @@ import path from 'path';
 import { existsSync } from 'fs';
 import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
+import { clearCloudflaredCache, isCloudflaredInstalled } from '../utils/cliDetection';
+import { getLiveModeController } from './live-mode';
 import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
 import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
@@ -138,6 +140,7 @@ export class WebServer {
 	private server: FastifyInstance;
 	private port: number;
 	private litePairing = new HostPairingWindow();
+	private startedCloudflareTunnel = false;
 	private getPairingParent: () => BrowserWindow | null = () => null;
 	private buildLitePairingOptions(status: { hostName: string; appVersion: string }) {
 		const isDev = !app.isPackaged;
@@ -152,6 +155,39 @@ export class WebServer {
 			endpoints: () => {
 				const tunnel = tunnelManager.getStatus();
 				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
+			},
+			tunnelStatus: async (refresh = false) => {
+				if (refresh) clearCloudflaredCache();
+				const installed = await isCloudflaredInstalled();
+				const tunnel = tunnelManager.getStatus();
+				return {
+					installed,
+					running: tunnel.isRunning && !!tunnel.url,
+					...(tunnel.url ? { url: tunnel.url } : {}),
+					...(tunnel.error ? { error: tunnel.error } : {}),
+				};
+			},
+			startTunnel: async () => {
+				const existing = tunnelManager.getStatus();
+				if (existing.isRunning && existing.url) return existing.url;
+				const liveMode = getLiveModeController();
+				if (liveMode?.getStatus().live) {
+					const result = await liveMode.startRemoteControl();
+					if (!result.success) {
+						throw new Error(result.error || 'Could not start Cloudflare tunnel.');
+					}
+					const current = tunnelManager.getStatus();
+					if (!current.isRunning || !current.url) {
+						throw new Error('Cloudflare tunnel started without a public URL.');
+					}
+					return current.url;
+				}
+				const result = await tunnelManager.start(this.port);
+				if (!result.success || !result.url) {
+					throw new Error(result.error || 'Could not start Cloudflare tunnel.');
+				}
+				this.startedCloudflareTunnel = true;
+				return result.url;
 			},
 		};
 	}
@@ -1431,6 +1467,15 @@ export class WebServer {
 
 	async stop(): Promise<void> {
 		await this.litePairing.close();
+		if (this.startedCloudflareTunnel) {
+			this.startedCloudflareTunnel = false;
+			await tunnelManager.stop().catch((err: unknown) => {
+				logger.warn(
+					`Failed to stop Cloudflare tunnel on server shutdown: ${err instanceof Error ? err.message : String(err)}`,
+					LOG_CONTEXT
+				);
+			});
+		}
 		this.addressWatcher?.stop();
 		this.addressWatcher = null;
 		this.unsubscribeWebUsers?.();

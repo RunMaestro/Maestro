@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 /** Re-resolve after installation: the running app's PATH may predate the installer. */
@@ -12,21 +13,40 @@ export function tailscaleExecutable(): string {
 		if (existsSync(installed)) return installed;
 	}
 	if (process.platform === 'darwin') {
-		const installed = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
-		if (existsSync(installed)) return installed;
+		const candidates = [
+			'/Applications/Tailscale.app/Contents/MacOS/Tailscale',
+			path.posix.join(homedir(), 'Applications', 'Tailscale.app', 'Contents', 'MacOS', 'Tailscale'),
+			'/opt/homebrew/bin/tailscale',
+			'/usr/local/bin/tailscale',
+			'/opt/local/bin/tailscale',
+		];
+		for (const candidate of candidates) {
+			if (existsSync(candidate)) return candidate;
+		}
 	}
 	return 'tailscale';
 }
 
 /** Open only the installed vendor application, never an arbitrary path supplied by a peer. */
 export function tailscaleApplication(): string | undefined {
-	const application =
-		process.platform === 'win32'
-			? path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale-ipn.exe')
-			: process.platform === 'darwin'
-				? '/Applications/Tailscale.app'
-				: undefined;
-	return application && existsSync(application) ? application : undefined;
+	if (process.platform === 'win32') {
+		const installed = path.join(
+			process.env.ProgramFiles || 'C:\\Program Files',
+			'Tailscale',
+			'tailscale-ipn.exe'
+		);
+		return existsSync(installed) ? installed : undefined;
+	}
+	if (process.platform === 'darwin') {
+		const candidates = [
+			'/Applications/Tailscale.app',
+			path.posix.join(homedir(), 'Applications', 'Tailscale.app'),
+		];
+		for (const candidate of candidates) {
+			if (existsSync(candidate)) return candidate;
+		}
+	}
+	return undefined;
 }
 
 export const tailscaleInstallUrl = () =>

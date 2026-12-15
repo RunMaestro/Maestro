@@ -561,6 +561,10 @@ describe('Host connection transport controls', () => {
 	});
 
 	it('offers LAN without Tailscale and shows the selected local interface and encryption guidance', async () => {
+		expect(field('page-title').textContent).toBe('Remote Desktop Access');
+		expect(field('access-heading').textContent).toBe(
+			'Allow another Maestro to control this computer'
+		);
 		expect(field('access-transport').value).toBe('tailscale');
 		hostState.direct.origin = '';
 		hostState.direct.message = 'Tailscale is not installed.';
@@ -724,5 +728,125 @@ describe('Host connection transport controls', () => {
 		field('direct-consent').checked = true;
 		field('enable-direct').click();
 		expect(ipc.invoke).not.toHaveBeenCalled();
+	});
+
+	it('guides Cloudflare Tunnel setup from install and start to 1-click invitation and disable', async () => {
+		const cfState = hostState as typeof hostState & {
+			cloudflare?: {
+				enabled: boolean;
+				ready: boolean;
+				checking: boolean;
+				starting: boolean;
+				installed: boolean;
+				running: boolean;
+				origin?: string;
+				error?: string;
+				message: string;
+			};
+			invitation?: { text: string; qr: string; expiresAt: number };
+		};
+		cfState.cloudflare = {
+			enabled: false,
+			ready: false,
+			checking: false,
+			starting: false,
+			installed: false,
+			running: false,
+			message: 'Install cloudflared to create an HTTPS Cloudflare tunnel for Maestro Lite.',
+		};
+		field('access-transport').value = 'cloudflare';
+		field('access-transport').dispatchEvent(new Event('change'));
+		expect(field('cloudflare-access-help').hidden).toBe(false);
+		expect(field('open-tailscale').hidden).toBe(true);
+		expect(field('install-cloudflared').hidden).toBe(false);
+		expect(field('start-tunnel').hidden).toBe(true);
+		ipc.invoke.mockClear();
+		field('install-cloudflared').click();
+		expect(ipc.invoke).toHaveBeenCalledWith(
+			'litePairing:local',
+			'open-cloudflared-install',
+			undefined
+		);
+		await vi.waitFor(() => expect(field('install-cloudflared').disabled).toBe(false));
+
+		// Installed, tunnel off -> Start Cloudflare tunnel button.
+		cfState.cloudflare = {
+			...cfState.cloudflare,
+			installed: true,
+			running: false,
+			message: 'Start the Cloudflare tunnel to connect Maestro Lite over HTTPS from anywhere.',
+		};
+		field('refresh').click();
+		await vi.waitFor(() => expect(field('start-tunnel').hidden).toBe(false));
+		expect(field('install-cloudflared').hidden).toBe(true);
+		ipc.invoke.mockClear();
+		field('start-tunnel').click();
+		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'start-tunnel', undefined);
+		await vi.waitFor(() => expect(field('start-tunnel').disabled).toBe(false));
+
+		// Tunnel running -> requires consent, then 1-click enable-cloudflare.
+		cfState.cloudflare = {
+			...cfState.cloudflare,
+			installed: true,
+			running: true,
+			origin: 'https://pine-tree.trycloudflare.com',
+			message: 'Cloudflare tunnel is running.',
+		};
+		cfState.endpoints = ['https://pine-tree.trycloudflare.com'];
+		field('refresh').click();
+		await vi.waitFor(() => expect(field('enable-direct').hidden).toBe(false));
+		expect(field('enable-direct').textContent).toBe('Turn on access and show invitation');
+		expect(field('status').textContent).toContain('pine-tree.trycloudflare.com');
+		ipc.invoke.mockClear();
+		field('enable-direct').click();
+		expect(ipc.invoke).not.toHaveBeenCalled();
+		expect(field('direct-consent-error').hidden).toBe(false);
+		field('direct-consent').checked = true;
+		field('enable-direct').click();
+		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'enable-cloudflare', {
+			consent: true,
+		});
+		await vi.waitFor(() => expect(field('enable-direct').disabled).toBe(false));
+
+		// Enabled with auto-generated invitation -> waiting step shows invitation + QR + Copy + New invitation.
+		cfState.enabled = true;
+		cfState.cloudflare = {
+			...cfState.cloudflare,
+			enabled: true,
+			ready: true,
+		};
+		cfState.invitation = {
+			text: 'https://pine-tree.trycloudflare.com/#maestro-invite=abc',
+			qr: 'data:image/png;base64,AAAA',
+			expiresAt: Date.now() + 300000,
+		};
+		field('refresh').click();
+		await vi.waitFor(() => expect(field('waiting-step').hidden).toBe(false));
+		expect(field('waiting-cloudflare-panel').hidden).toBe(false);
+		expect(field('waiting-direct-copy').hidden).toBe(true);
+		expect(field('cf-invitation').value).toBe(cfState.invitation.text);
+		ipc.invoke.mockClear();
+		field('cf-copy-invitation').click();
+		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'copy-invitation', undefined);
+		await vi.waitFor(() => expect(field('cf-copy-invitation').disabled).toBe(false));
+		ipc.invoke.mockClear();
+		field('cf-refresh-invitation').click();
+		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'invite', { name: 'Office' });
+		await vi.waitFor(() => expect(field('cf-refresh-invitation').disabled).toBe(false));
+
+		// Manage access shows Access over Cloudflare Tunnel, blocks legacy HTTPS, and turns off Cloudflare access.
+		field('manage-access').click();
+		expect(field('access-mode').textContent).toBe('Access over Cloudflare Tunnel');
+		expect(field('disable-cloudflare').hidden).toBe(false);
+		expect(field('disable-direct').hidden).toBe(true);
+		expect(field('disable-lan').hidden).toBe(true);
+		field('open-https').click();
+		expect(field('enable-https').disabled).toBe(true);
+		expect(field('https-blocked').hidden).toBe(false);
+		field('back').click();
+		ipc.invoke.mockClear();
+		field('disable-cloudflare').click();
+		expect(ipc.invoke).toHaveBeenCalledWith('litePairing:local', 'disable-cloudflare', undefined);
+		await vi.waitFor(() => expect(field('disable-cloudflare').disabled).toBe(false));
 	});
 });
