@@ -393,6 +393,34 @@ export function registerPersistenceHandlers(
 		return value;
 	});
 
+	// Hands-on time is a counter every client adds to: the desktop window and
+	// each web-desktop client run their own tracker. Writing the total through
+	// `settings:set` let each client overwrite the others with its own stale
+	// copy, so time went backwards, and every web client's write made each
+	// desktop window reload all settings (#2346). The sum happens here, against
+	// the value on disk, and no other window needs telling: nothing reacts to
+	// this counter, and each client takes the new total from the return value.
+	ipcMain.handle('settings:addTotalActiveTimeMs', async (_event, deltaMs: unknown) => {
+		const current = settingsStore.get('totalActiveTimeMs');
+		const total = typeof current === 'number' && Number.isFinite(current) ? current : 0;
+		if (typeof deltaMs !== 'number' || !Number.isFinite(deltaMs) || deltaMs <= 0) {
+			return total;
+		}
+		const next = total + deltaMs;
+		try {
+			settingsStore.set('totalActiveTimeMs', next);
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			logger.warn(
+				`Failed to persist setting 'totalActiveTimeMs': ${code || (err as Error).message}`,
+				'Settings'
+			);
+			return total;
+		}
+		logger.debug('Settings updated: totalActiveTimeMs', 'Settings', { value: next });
+		return next;
+	});
+
 	ipcMain.handle('settings:set', async (event, key: string, rawValue: any) => {
 		// A web client can send any JSON here, and electron-store reads an object
 		// key as a batch of writes, which would slip past every per-key rule below.
