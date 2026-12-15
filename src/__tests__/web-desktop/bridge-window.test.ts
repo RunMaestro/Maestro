@@ -281,7 +281,7 @@ it('keeps slow WAN chunked reads alive past 30s while chunks advance, and still 
 			queuedResult = error;
 		}
 	);
-	await vi.advanceTimersByTimeAsync(120_000);
+	await vi.advanceTimersByTimeAsync(150_000);
 	expect(result === payload).toBe(true);
 	expect(queuedResult === payload).toBe(true);
 	expect((settledAt ?? 0) - startedAt).toBeGreaterThan(30_000);

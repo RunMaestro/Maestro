@@ -183,4 +183,27 @@ describe('CodeSyntaxPreview (Shiki core)', () => {
 			expect(handle!.getCurrentMatchIndex()).toBe(0);
 		});
 	});
+
+	it('wraps larger rich code files (>50 lines) in content-visibility containment chunks while preserving line numbers', async () => {
+		const content = Array.from({ length: 120 }, (_, i) => `const line${i + 1} = ${i + 1};`).join(
+			'\n'
+		);
+		const { container } = render(
+			<CodeSyntaxPreview content={content} language="typescript" themeMode="dark" fontSizePx={13} />
+		);
+
+		await waitFor(() => {
+			expect(container.querySelectorAll('code span[style*="color"]').length).toBeGreaterThan(0);
+		});
+
+		const gutters = container.querySelectorAll('.react-syntax-highlighter-line-number');
+		expect(gutters).toHaveLength(120);
+		expect(container.querySelector('[data-source-line="1"]')).not.toBeNull();
+		expect(container.querySelector('[data-source-line="120"]')).not.toBeNull();
+
+		const containedChunks = Array.from(container.querySelectorAll('code > span')).filter(
+			(el) => (el as HTMLElement).style.contentVisibility === 'auto'
+		);
+		expect(containedChunks).toHaveLength(3); // 50 + 50 + 20
+	});
 });

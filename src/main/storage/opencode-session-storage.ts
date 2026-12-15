@@ -295,6 +295,9 @@ interface SqlitePartData {
 
 // ─── SQLite helpers ──────────────────────────────────────────────────────────
 
+/** Keep short-lived readonly SQLite page caches small (1 MiB instead of default 8 MiB). */
+const READONLY_SQLITE_CACHE_SIZE_PRAGMA = 'cache_size = -1024';
+
 /**
  * Open the OpenCode SQLite database in read-only mode.
  * Returns null if the database file doesn't exist.
@@ -303,10 +306,17 @@ function openOpenCodeDb(dbPath: string): Database.Database | null {
 	if (!fsSync.existsSync(dbPath)) {
 		return null;
 	}
+	let db: Database.Database | null = null;
 	try {
-		const db = new Database(dbPath, { readonly: true, fileMustExist: true });
+		db = new Database(dbPath, { readonly: true, fileMustExist: true });
+		db.pragma(READONLY_SQLITE_CACHE_SIZE_PRAGMA);
 		return db;
 	} catch (error) {
+		try {
+			db?.close();
+		} catch {
+			// Ignore close failure while unwinding open error
+		}
 		logger.warn(`${LOG_CONTEXT} Failed to open OpenCode SQLite database at ${dbPath}: ${error}`);
 		captureException(error instanceof Error ? error : new Error(String(error)), {
 			extra: { dbPath },

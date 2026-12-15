@@ -14,6 +14,7 @@
  * `electron` module so the test doesn't need a real Electron runtime.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fsp from 'node:fs/promises';
 import { ipcRenderer } from 'electron';
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
@@ -414,12 +415,16 @@ describe('browser conversation operations through the bridge', () => {
 
 	it.each([true, false])('waits for the owner close acknowledgement %s', async (closed) => {
 		let acknowledge!: (result: boolean) => void;
-		const handler = vi.fn(
-			() =>
-				new Promise<boolean>((resolve) => {
-					acknowledge = resolve;
-				})
-		);
+		let handlerEntered!: () => void;
+		const entered = new Promise<void>((resolve) => {
+			handlerEntered = resolve;
+		});
+		const handler = vi.fn(() => {
+			handlerEntered();
+			return new Promise<boolean>((resolve) => {
+				acknowledge = resolve;
+			});
+		});
 		invokeHandlers.set('web:requestCloseTab', handler);
 
 		let settled = false;
@@ -432,7 +437,7 @@ describe('browser conversation operations through the bridge', () => {
 			.finally(() => {
 				settled = true;
 			});
-		await Promise.resolve();
+		await entered;
 		expect(handler).toHaveBeenCalledTimes(1);
 		expect(handler.mock.calls[0].slice(1)).toEqual(['agent-1', 'inactive-tab']);
 		expect(settled).toBe(false);
@@ -497,7 +502,7 @@ describe('broadcastBridgeEvent', () => {
 
 	it('delivers and replays the right lifecycle projection for each client', () => {
 		const service = new BroadcastService();
-		const legacyBrowser = makeClient();
+		const legacyBrowser = { ...makeClient(), bridgeClient: true };
 		const sparseBrowser = { ...makeClient(), bridgeClient: true, sparseLifecycle: true };
 		const cli = { ...makeClient(), cliAuthenticated: true };
 		service.setGetWebClientsCallback(
@@ -533,7 +538,11 @@ describe('broadcastBridgeEvent', () => {
 			expect(cli.socket.send).toHaveBeenCalledOnce();
 			const epoch = service.bridgeEpoch;
 			for (const { client, args, replay } of [
-				{ client: legacyBrowser, args: browserArgs, replay: service.resumeBridgeClient(epoch, 0) },
+				{
+					client: legacyBrowser,
+					args: browserArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, false, false, true, false),
+				},
 				{
 					client: sparseBrowser,
 					args: sparseArgs,
@@ -1246,5 +1255,340 @@ describe('Pianola memory over the bridge', () => {
 			args: [],
 		});
 		expect(denied).not.toHaveBeenCalled();
+	});
+});
+
+describe('bridge async path guard dispatch ordering', () => {
+	async function flushMicrotasks(turns = 10): Promise<void> {
+		for (let i = 0; i < turns; i++) {
+			await Promise.resolve();
+		}
+	}
+
+	it('delivers consecutive process:write calls in FIFO order when the first guard resolves slower', async () => {
+		const received: Array<[string, string]> = [];
+		invokeHandlers.set('process:write', (_event, sessionId: string, data: string) => {
+			received.push([sessionId, data]);
+			return true;
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseFirstGuard!: () => void;
+		let firstGuardReached!: () => void;
+		let secondGuardCompleted!: () => void;
+		let session1LstatSettled = 0;
+		const firstGuardEntered = new Promise<void>((resolve) => {
+			firstGuardReached = resolve;
+		});
+		const firstGuardGate = new Promise<void>((resolve) => {
+			releaseFirstGuard = resolve;
+		});
+		const secondGuardSettled = new Promise<void>((resolve) => {
+			secondGuardCompleted = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			if (String(targetPath).endsWith('ls')) {
+				firstGuardReached();
+				await firstGuardGate;
+			}
+			try {
+				return await origLstat(targetPath, options);
+			} finally {
+				if (String(targetPath).endsWith('session-1')) {
+					session1LstatSettled += 1;
+					if (session1LstatSettled === 2) {
+						secondGuardCompleted();
+					}
+				}
+			}
+		});
+
+		try {
+			const client = makeClient();
+			const send = vi.fn();
+
+			const first = handleBridgeInvoke(
+				client,
+				{
+					type: 'bridge.invoke',
+					requestId: 'w1',
+					channel: 'process:write',
+					args: ['session-1', 'ls'],
+				},
+				send
+			);
+			const second = handleBridgeInvoke(
+				client,
+				{
+					type: 'bridge.invoke',
+					requestId: 'w2',
+					channel: 'process:write',
+					args: ['session-1', '\r'],
+				},
+				send
+			);
+
+			// Wait until the first guard is parked on its gate AND the second guard's lstat has settled.
+			await Promise.all([firstGuardEntered, secondGuardSettled]);
+			await flushMicrotasks();
+			expect(received).toEqual([]);
+
+			releaseFirstGuard();
+			await Promise.all([first, second]);
+
+			expect(received).toEqual([
+				['session-1', 'ls'],
+				['session-1', '\r'],
+			]);
+			expect(send).toHaveBeenCalledTimes(2);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+
+	it('orders write -> resize -> write -> interrupt on one session without blocking other sessions or fs reads', async () => {
+		const events: string[] = [];
+		invokeHandlers.set('process:write', (_event, sid: string, data: string) => {
+			events.push(`write:${sid}:${data}`);
+			return true;
+		});
+		invokeHandlers.set('process:resize', (_event, sid: string, cols: number, rows: number) => {
+			events.push(`resize:${sid}:${cols}x${rows}`);
+			return true;
+		});
+		invokeHandlers.set('process:interrupt', (_event, sid: string) => {
+			events.push(`interrupt:${sid}`);
+			return true;
+		});
+		invokeHandlers.set('fs:readFile', (_event, filePath: string) => {
+			events.push(`read:${filePath}`);
+			return 'ok';
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseSlow!: () => void;
+		let slowEnteredResolve!: () => void;
+		const slowEntered = new Promise<void>((resolve) => {
+			slowEnteredResolve = resolve;
+		});
+		const slowGate = new Promise<void>((resolve) => {
+			releaseSlow = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			if (String(targetPath).endsWith('ls')) {
+				slowEnteredResolve();
+				await slowGate;
+			}
+			return origLstat(targetPath, options);
+		});
+
+		try {
+			const client = makeClient();
+			const send = vi.fn();
+
+			const p1 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 1, channel: 'process:write', args: ['s1', 'ls'] },
+				send
+			);
+			const p2 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 2, channel: 'process:resize', args: ['s1', 120, 40] },
+				send
+			);
+			const p3 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 3, channel: 'process:write', args: ['s1', '\r'] },
+				send
+			);
+			const p4 = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 4, channel: 'process:interrupt', args: ['s1'] },
+				send
+			);
+			const pOtherSession = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 5, channel: 'process:write', args: ['s2', 'pwd'] },
+				send
+			);
+			const pRead = handleBridgeInvoke(
+				client,
+				{ type: 'bridge.invoke', requestId: 6, channel: 'fs:readFile', args: ['/tmp/readme.md'] },
+				send
+			);
+
+			await slowEntered;
+			// Unrelated session and fs:readFile must complete without waiting on s1's slow guard.
+			await Promise.all([pOtherSession, pRead]);
+			expect(events).toContain('write:s2:pwd');
+			expect(events).toContain('read:/tmp/readme.md');
+			expect(events.filter((e) => e.includes(':s1'))).toEqual([]);
+
+			releaseSlow();
+			await Promise.all([p1, p2, p3, p4]);
+
+			expect(events.filter((e) => e.includes(':s1'))).toEqual([
+				'write:s1:ls',
+				'resize:s1:120x40',
+				'write:s1:\r',
+				'interrupt:s1',
+			]);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+
+	it('preserves FIFO ordering for consecutive bridge.send calls under out-of-order async guards', async () => {
+		const received: string[] = [];
+		sendListeners.set('logger:log', (_event, _level: string, msg: string) => {
+			received.push(msg);
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseFirst!: () => void;
+		let firstEnteredResolve!: () => void;
+		let secondInfoCompleted!: () => void;
+		let secondMsgCompleted!: () => void;
+		let infoLstatSettled = 0;
+		const firstEntered = new Promise<void>((resolve) => {
+			firstEnteredResolve = resolve;
+		});
+		const firstGate = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+		const secondInfoSettled = new Promise<void>((resolve) => {
+			secondInfoCompleted = resolve;
+		});
+		const secondMsgSettled = new Promise<void>((resolve) => {
+			secondMsgCompleted = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			if (String(targetPath).endsWith('first-msg')) {
+				firstEnteredResolve();
+				await firstGate;
+			}
+			try {
+				return await origLstat(targetPath, options);
+			} finally {
+				if (String(targetPath).endsWith('info')) {
+					infoLstatSettled += 1;
+					if (infoLstatSettled === 2) {
+						secondInfoCompleted();
+					}
+				} else if (String(targetPath).endsWith('second-msg')) {
+					secondMsgCompleted();
+				}
+			}
+		});
+
+		try {
+			const client = makeClient();
+			const s1 = handleBridgeSend(client, {
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'first-msg'],
+			});
+			const s2 = handleBridgeSend(client, {
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'second-msg'],
+			});
+
+			// Wait until the first guard is parked on its gate AND both of s2's lstat calls have settled.
+			await Promise.all([firstEntered, secondInfoSettled, secondMsgSettled]);
+			await flushMicrotasks();
+			expect(received).toEqual([]);
+
+			releaseFirst();
+			await Promise.all([s1, s2]);
+
+			expect(received).toEqual(['first-msg', 'second-msg']);
+		} finally {
+			lstatSpy.mockRestore();
+		}
+	});
+
+	it('drops queued bridge.invoke and bridge.send calls if client authorization is revoked or socket closes during async guard', async () => {
+		const writes: string[] = [];
+		const sentLogs: string[] = [];
+		invokeHandlers.set('process:write', (_event, _sid: string, data: string) => {
+			writes.push(data);
+			return true;
+		});
+		sendListeners.set('logger:log', (_event, _level: string, msg: string) => {
+			sentLogs.push(msg);
+		});
+
+		const origLstat = fsp.lstat.bind(fsp);
+		let releaseInvokeGuard!: () => void;
+		let invokeGuardEnteredResolve!: () => void;
+		const invokeGuardEntered = new Promise<void>((resolve) => {
+			invokeGuardEnteredResolve = resolve;
+		});
+		const invokeGate = new Promise<void>((resolve) => {
+			releaseInvokeGuard = resolve;
+		});
+
+		let releaseSendGuard!: () => void;
+		let sendGuardEnteredResolve!: () => void;
+		const sendGuardEntered = new Promise<void>((resolve) => {
+			sendGuardEnteredResolve = resolve;
+		});
+		const sendGate = new Promise<void>((resolve) => {
+			releaseSendGuard = resolve;
+		});
+
+		const lstatSpy = vi.spyOn(fsp, 'lstat').mockImplementation(async (targetPath, options) => {
+			const s = String(targetPath);
+			if (s.endsWith('revoked-cmd')) {
+				invokeGuardEnteredResolve();
+				await invokeGate;
+			} else if (s.endsWith('closed-msg')) {
+				sendGuardEnteredResolve();
+				await sendGate;
+			}
+			return origLstat(targetPath, options);
+		});
+
+		try {
+			// Case 1: authorization revoked while bridge.invoke waits on async guard
+			let authorized = true;
+			const revokedClient = { ...makeClient(), isAuthorized: () => authorized };
+			const send = vi.fn();
+			const invokePromise = handleBridgeInvoke(
+				revokedClient,
+				{
+					type: 'bridge.invoke',
+					requestId: 99,
+					channel: 'process:write',
+					args: ['s1', 'revoked-cmd'],
+				},
+				send
+			);
+			await invokeGuardEntered;
+			authorized = false;
+			releaseInvokeGuard();
+			await invokePromise;
+			expect(writes).toEqual([]);
+			expect(send).not.toHaveBeenCalled();
+
+			// Case 2: socket closed while bridge.send waits on async guard
+			const closingClient = { ...makeClient(), isAuthorized: () => true };
+			const sendPromise = handleBridgeSend(closingClient, {
+				type: 'bridge.send',
+				channel: 'logger:log',
+				args: ['info', 'closed-msg'],
+			});
+			await sendGuardEntered;
+			(closingClient.socket as unknown as { readyState: number }).readyState = 3;
+			releaseSendGuard();
+			await sendPromise;
+			expect(sentLogs).toEqual([]);
+		} finally {
+			lstatSpy.mockRestore();
+		}
 	});
 });

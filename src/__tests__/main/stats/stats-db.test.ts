@@ -1205,6 +1205,77 @@ describe('Daily backup system', () => {
 			}
 		});
 	});
+
+	describe('deferred initialization (armDeferredInitialize + ensureStatsInitialized)', () => {
+		it('does not open SQLite when armed and initializes once via ensureStatsInitialized', async () => {
+			const { StatsDB, ensureStatsInitialized } = await import('../../../main/stats/stats-db');
+			const db = new StatsDB();
+			db.armDeferredInitialize();
+
+			expect(mockDb.pragma).not.toHaveBeenCalled();
+
+			const readyFirst = await ensureStatsInitialized(db);
+			const readySecond = await db.ensureStatsInitialized();
+
+			expect(readyFirst).toBe(true);
+			expect(readySecond).toBe(true);
+			expect(db.isReady()).toBe(true);
+			expect(mockDb.pragma).toHaveBeenCalledWith('journal_mode = WAL');
+			db.close();
+		});
+
+		it('transparently initializes on demand when an early caller hits isReady, database, or getInitializationResult', async () => {
+			const { StatsDB } = await import('../../../main/stats/stats-db');
+
+			const db1 = new StatsDB();
+			db1.armDeferredInitialize();
+			expect(db1.isReady()).toBe(true);
+			expect(db1.database).toBeDefined();
+			db1.close();
+
+			const db2 = new StatsDB();
+			db2.armDeferredInitialize();
+			expect(db2.database).toBeDefined();
+			expect(db2.isReady()).toBe(true);
+			db2.close();
+
+			const db3 = new StatsDB();
+			db3.armDeferredInitialize();
+			expect(db3.getInitializationResult()).toBeNull();
+			expect(db3.isReady()).toBe(true);
+			db3.close();
+		});
+
+		it('invokes onError once and stays unready without retrying when deferred init fails', async () => {
+			const { StatsDB } = await import('../../../main/stats/stats-db');
+			const db = new StatsDB();
+			const onError = vi.fn();
+			mockDb.pragma.mockImplementationOnce(() => {
+				throw new Error('SQLITE_CANTOPEN');
+			});
+
+			db.armDeferredInitialize(onError);
+			expect(db.isReady()).toBe(false);
+			expect(onError).toHaveBeenCalledTimes(1);
+			// Subsequent checks do not retry or re-invoke onError.
+			expect(await db.ensureStatsInitialized()).toBe(false);
+			expect(db.isReady()).toBe(false);
+			expect(onError).toHaveBeenCalledTimes(1);
+			expect(() => db.database).toThrow('Database not initialized');
+		});
+
+		it('disarms deferred initialization cleanly when close() runs before first access', async () => {
+			const { StatsDB } = await import('../../../main/stats/stats-db');
+			const db = new StatsDB();
+			db.armDeferredInitialize();
+
+			db.close();
+
+			expect(mockDb.pragma).not.toHaveBeenCalled();
+			expect(db.isReady()).toBe(false);
+			expect(() => db.database).toThrow('Database not initialized');
+		});
+	});
 });
 
 /**

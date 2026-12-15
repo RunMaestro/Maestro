@@ -73,6 +73,24 @@ export interface AppInitializationReturn {
 // ============================================================================
 
 /**
+ * Schedule non-critical startup UI (onboarding series, launch tips) after the
+ * shell has painted and the main thread has an idle window, falling back to a
+ * short timer in environments without requestIdleCallback.
+ */
+function schedulePostPaintIdle(run: () => void): () => void {
+	if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+		const id = window.requestIdleCallback(() => run(), { timeout: 800 });
+		return () => {
+			if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+				window.cancelIdleCallback(id);
+			}
+		};
+	}
+	const id = setTimeout(run, 250);
+	return () => clearTimeout(id);
+}
+
+/**
  * Load a bundled methodology command set once settings have hydrated and the
  * bundle is enabled. On web-desktop, defer these 670KB+ prompt bundles off the
  * critical boot path so the active thread renders first without competing on
@@ -173,8 +191,12 @@ export function useAppInitialization(): AppInitializationReturn {
 	// Race requestAnimationFrame against a short timer so occluded/hidden windows
 	// (where Chromium pauses rAF) still dismiss the splash promptly.
 	const splashDismissedRef = useRef(false);
+	const [splashDismissed, setSplashDismissed] = useState(false);
 	useEffect(() => {
-		if (splashDismissedRef.current) return;
+		if (splashDismissedRef.current) {
+			setSplashDismissed(true);
+			return;
+		}
 		if (settingsLoaded && !sessionsLoaded) {
 			window.__updateSplash?.(60, 'Warming up the ensemble...');
 		}
@@ -183,21 +205,26 @@ export function useAppInitialization(): AppInitializationReturn {
 		}
 		if (settingsLoaded && sessionsLoaded) {
 			window.__updateSplash?.(95, 'Maestro takes the podium...');
+			let cancelled = false;
 			const dismiss = () => {
-				if (splashDismissedRef.current) return;
+				if (cancelled || splashDismissedRef.current) return;
 				splashDismissedRef.current = true;
 				window.__hideSplash?.();
+				setSplashDismissed(true);
 			};
 			// When the window starts occluded/hidden on Windows, Chromium pauses rAF
 			// and clamps setTimeout to 1000ms. React has already committed the shell
 			// DOM by the time useEffect runs, so dismiss via microtask immediately.
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
 				queueMicrotask(dismiss);
-				return;
+				return () => {
+					cancelled = true;
+				};
 			}
 			const rafId = requestAnimationFrame(dismiss);
 			const fallbackTimer = setTimeout(dismiss, 32);
 			return () => {
+				cancelled = true;
 				cancelAnimationFrame(rafId);
 				clearTimeout(fallbackTimer);
 			};
@@ -249,6 +276,8 @@ export function useAppInitialization(): AppInitializationReturn {
 
 	// --- Did You Know launch tip ---
 	const onboardingSeriesActive = useOnboardingSeriesStore((s) => s.queue.length > 0);
+	const [onboardingEvaluated, setOnboardingEvaluated] = useState(false);
+	const onboardingReady = isWebDesktop() || !isMainWindow || onboardingEvaluated;
 	const didYouKnowEnabled = useSettingsStore((s) => s.didYouKnowEnabled);
 	// The wizard owns its visibility in context; the other surfaces use modalStore.
 	const { state: wizardState } = useWizard();
@@ -273,23 +302,31 @@ export function useAppInitialization(): AppInitializationReturn {
 		});
 	}, []);
 	useEffect(() => {
-		if (!settingsLoaded || !sessionsLoaded || !initialFileTreeReady) return;
+		if (!settingsLoaded || !sessionsLoaded || !initialFileTreeReady || !splashDismissed) return;
+		if (!onboardingReady) return;
 		if (!isLifecycleOwner || !didYouKnowEnabled || didYouKnowShownRef.current) return;
 		if (wizardState.isOpen || onboardingSeriesActive || didYouKnowBlocked) return;
 
+		let cancelIdle: (() => void) | null = null;
 		const timeout = setTimeout(() => {
-			if (didYouKnowShownRef.current) return;
-			didYouKnowShownRef.current = true;
-			useModalStore.getState().openModal('didYouKnow');
+			cancelIdle = schedulePostPaintIdle(() => {
+				if (didYouKnowShownRef.current) return;
+				if (useOnboardingSeriesStore.getState().queue.length > 0) return;
+				didYouKnowShownRef.current = true;
+				useModalStore.getState().openModal('didYouKnow');
+			});
 		}, 1200);
 
 		return () => {
 			clearTimeout(timeout);
+			cancelIdle?.();
 		};
 	}, [
 		settingsLoaded,
 		sessionsLoaded,
 		initialFileTreeReady,
+		splashDismissed,
+		onboardingReady,
 		isLifecycleOwner,
 		didYouKnowEnabled,
 		wizardState.isOpen,
@@ -305,32 +342,40 @@ export function useAppInitialization(): AppInitializationReturn {
 	// modals change their own copy.
 	//
 	// Gated on sessionsLoaded because "does this user already have agents" is
-	// what tells a new user from a returning one, and on isMainWindow so a
-	// second window does not ask the same questions again.
+	// what tells a new user from a returning one, on isMainWindow so a second
+	// window does not ask the same questions again, and on splashDismissed +
+	// post-paint idle so the empty app shell becomes interactive before
+	// onboarding chunks load and mount.
 	const onboardingSeriesStartedRef = useRef(false);
 	useEffect(() => {
 		// Attaching to a host is not a new native installation. Host setup stays on the host.
 		if (isWebDesktop()) return;
 		exposeOnboardingSeriesDebug();
 
-		if (!settingsLoaded || !sessionsLoaded) return;
+		if (!settingsLoaded || !sessionsLoaded || !splashDismissed) return;
 		if (!isMainWindow) return;
 		if (onboardingSeriesStartedRef.current) return;
-		onboardingSeriesStartedRef.current = true;
 
-		startOnboardingSeries({
-			audience: hasAnySession ? 'returning' : 'new',
-			seen: {
-				typography: typographyPromptSeen,
-				theme: themePromptSeen,
-				updates: updatesPromptSeen,
-				agentPowers: agentPowersPromptSeen,
-			},
-			activeThemeId,
+		return schedulePostPaintIdle(() => {
+			if (onboardingSeriesStartedRef.current) return;
+			onboardingSeriesStartedRef.current = true;
+
+			startOnboardingSeries({
+				audience: hasAnySession ? 'returning' : 'new',
+				seen: {
+					typography: typographyPromptSeen,
+					theme: themePromptSeen,
+					updates: updatesPromptSeen,
+					agentPowers: agentPowersPromptSeen,
+				},
+				activeThemeId,
+			});
+			setOnboardingEvaluated(true);
 		});
 	}, [
 		settingsLoaded,
 		sessionsLoaded,
+		splashDismissed,
 		isMainWindow,
 		hasAnySession,
 		typographyPromptSeen,

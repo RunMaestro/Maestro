@@ -50,6 +50,8 @@ export function createSessionsApi() {
 		getBootstrap: () => ipcRenderer.invoke('sessions:getBootstrap'),
 		getDeferredContent: (sessionId: string, tabId: string | null, includeCommands: boolean) =>
 			ipcRenderer.invoke('sessions:getDeferredContent', sessionId, tabId, includeCommands),
+		getFileTabContent: (sessionId: string, tabId: string) =>
+			ipcRenderer.invoke('sessions:getFileTabContent', sessionId, tabId),
 		setAll: (sessions: StoredSession[], baselines?: StoredSession[]) =>
 			ipcRenderer.invoke('sessions:setAll', sessions, baselines),
 		/**

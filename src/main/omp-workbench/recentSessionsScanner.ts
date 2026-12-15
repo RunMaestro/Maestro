@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as fsPromises from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
+import { StringDecoder } from 'string_decoder';
 import Database from 'better-sqlite3';
 import {
 	firstCommandCwd,
@@ -32,6 +33,8 @@ const MAX_SINCE_HOURS = 24 * 30; // 30 days
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 const HEADER_READ_BYTES = 32 * 1024;
+const TAIL_READ_CHUNK_BYTES = 64 * 1024;
+const READONLY_SQLITE_CACHE_SIZE_PRAGMA = 'cache_size = -1024';
 const PREVIEW_MAX_CHARS = 180;
 const MAX_ANTIGRAVITY_CWD_PROBES = 20;
 
@@ -102,13 +105,36 @@ function deriveDisplayTitle(
 
 const extractTextFromContent = (content: unknown): string => extractTranscriptText(content, '\n');
 
-async function readHeadText(filePath: string, maxBytes = HEADER_READ_BYTES): Promise<string> {
+function openReadonlySqlite(dbPath: string, timeout?: number): Database.Database {
+	const db = new Database(dbPath, {
+		readonly: true,
+		fileMustExist: true,
+		...(timeout !== undefined ? { timeout } : {}),
+	});
+	try {
+		db.pragma(READONLY_SQLITE_CACHE_SIZE_PRAGMA);
+		return db;
+	} catch (error) {
+		try {
+			db.close();
+		} catch {
+			// Ignore close error while unwinding open failure
+		}
+		throw error;
+	}
+}
+
+async function readHeadText(
+	filePath: string,
+	maxBytes = HEADER_READ_BYTES,
+	reusableBuf?: Buffer
+): Promise<string> {
 	const handle = await fsPromises.open(filePath, 'r');
 	try {
 		const stat = await handle.stat();
 		const len = Math.min(stat.size, maxBytes);
 		if (len <= 0) return '';
-		const buf = Buffer.allocUnsafe(len);
+		const buf = reusableBuf && reusableBuf.length >= len ? reusableBuf : Buffer.allocUnsafe(len);
 		const { bytesRead } = await handle.read(buf, 0, len, 0);
 		return buf.toString('utf8', 0, bytesRead);
 	} finally {
@@ -186,9 +212,10 @@ async function scanOmpLikeSessions(
 		}
 	}
 
+	const readBuf = candidateFiles.length > 0 ? Buffer.allocUnsafe(HEADER_READ_BYTES) : undefined;
 	for (const file of candidateFiles) {
 		try {
-			const head = await readHeadText(file.filePath);
+			const head = await readHeadText(file.filePath, HEADER_READ_BYTES, readBuf);
 			const lines = head.split(/\r?\n/);
 			let sessionId = extractOmpFilenameSessionId(file.fileName) ?? '';
 			let cwd = '';
@@ -383,9 +410,10 @@ async function scanClaudeCodeSessions(
 		}
 	}
 
+	const readBuf = candidateFiles.length > 0 ? Buffer.allocUnsafe(HEADER_READ_BYTES) : undefined;
 	for (const file of candidateFiles) {
 		try {
-			const head = await readHeadText(file.filePath);
+			const head = await readHeadText(file.filePath, HEADER_READ_BYTES, readBuf);
 			const lines = head.split(/\r?\n/);
 			let sessionId = file.fileName.slice(0, -6);
 			let cwd = '';
@@ -518,9 +546,10 @@ async function scanCodexSessions(
 		}
 	}
 
+	const readBuf = candidateFiles.length > 0 ? Buffer.allocUnsafe(HEADER_READ_BYTES) : undefined;
 	for (const file of candidateFiles) {
 		try {
-			const head = await readHeadText(file.filePath);
+			const head = await readHeadText(file.filePath, HEADER_READ_BYTES, readBuf);
 			const lines = head.split(/\r?\n/);
 			let sessionId = '';
 			let cwd = '';
@@ -634,7 +663,7 @@ function scanOpenCodeBrandSessions(
 
 	let db: Database.Database | null = null;
 	try {
-		db = new Database(dbPath, { readonly: true, fileMustExist: true });
+		db = openReadonlySqlite(dbPath);
 		const tableRow = db
 			.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session'")
 			.get();
@@ -768,6 +797,7 @@ async function scanFactoryDroidSessions(
 		return results;
 	}
 
+	let readBuf: Buffer | undefined;
 	for (const dirEntry of dirs) {
 		if (!dirEntry.isDirectory()) continue;
 		const dirPath = path.join(root, dirEntry.name);
@@ -783,7 +813,8 @@ async function scanFactoryDroidSessions(
 			try {
 				const stat = await fsPromises.stat(filePath);
 				if (stat.mtimeMs < cutoffMs || stat.size === 0) continue;
-				const head = await readHeadText(filePath);
+				readBuf ??= Buffer.allocUnsafe(HEADER_READ_BYTES);
+				const head = await readHeadText(filePath, HEADER_READ_BYTES, readBuf);
 				const lines = head.split(/\r?\n/);
 				let sessionId = fileEntry.name.slice(0, -6);
 				let cwd = '';
@@ -1029,9 +1060,22 @@ export async function readOmpLikeSessionTranscript(
 		} else {
 			const handle = await fsPromises.open(resolved, 'r');
 			try {
-				const buf = Buffer.allocUnsafe(maxRead);
-				const { bytesRead } = await handle.read(buf, 0, maxRead, stat.size - maxRead);
-				raw = buf.toString('utf8', 0, bytesRead);
+				const decoder = new StringDecoder('utf8');
+				const chunkBuf = Buffer.allocUnsafe(TAIL_READ_CHUNK_BYTES);
+				const parts: string[] = [];
+				let position = stat.size - maxRead;
+				let remaining = maxRead;
+				while (remaining > 0) {
+					const toRead = Math.min(TAIL_READ_CHUNK_BYTES, remaining);
+					const { bytesRead } = await handle.read(chunkBuf, 0, toRead, position);
+					if (bytesRead <= 0) break;
+					parts.push(decoder.write(chunkBuf.subarray(0, bytesRead)));
+					position += bytesRead;
+					remaining -= bytesRead;
+				}
+				const trailing = decoder.end();
+				if (trailing) parts.push(trailing);
+				raw = parts.join('');
 				const firstNewline = raw.indexOf('\n');
 				if (firstNewline >= 0) raw = raw.slice(firstNewline + 1);
 			} finally {
@@ -1344,11 +1388,7 @@ export async function getSessionDiskSyncState(
 				summaryStepCount = cachedSummary.state.sizeBytes;
 				summaryModifiedMs = cachedSummary.state.modifiedAt;
 			} else {
-				const db = new Database(summaryDbPath, {
-					readonly: true,
-					fileMustExist: true,
-					timeout: 50,
-				});
+				const db = openReadonlySqlite(summaryDbPath, 50);
 				try {
 					const row = db
 						.prepare(
@@ -1478,7 +1518,7 @@ export async function getSessionDiskSyncState(
 
 		let db: Database.Database | null = null;
 		try {
-			db = new Database(dbPath, { readonly: true, fileMustExist: true, timeout: 50 });
+			db = openReadonlySqlite(dbPath, 50);
 			const row = db
 				.prepare('SELECT time_updated FROM session WHERE id = ? LIMIT 1')
 				.get(sessionId) as { time_updated?: number } | undefined;

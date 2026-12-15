@@ -23,6 +23,8 @@
    the skin. Add a hook to the component before reaching for a class chain.
    ============================================================================ */
 
+@import './generated-fonts-studio.css';
+
 html[data-studio] {
 	--studio-ui: 'Figtree', system-ui, sans-serif;
 	--studio-reading: 'Source Sans 3', system-ui, sans-serif;

@@ -35,6 +35,7 @@ export const CHUNK_NAMES = [
 	'peer',
 	'extra',
 	'cue',
+	'crew',
 	'host',
 	'dataview',
 	'pianola',
@@ -124,8 +125,8 @@ const rawMdPlugin = {
 const lazyChunksExternalPlugin = {
 	name: 'lazy-chunks-external',
 	setup(build) {
-		build.onResolve({ filter: /^\.\/commands\/chunks\/([a-z-]+)$/ }, (args) => {
-			const match = /^\.\/commands\/chunks\/([a-z-]+)$/.exec(args.path);
+		build.onResolve({ filter: /^(?:\.\/commands|\.\.)\/chunks\/([a-z-]+)$/ }, (args) => {
+			const match = /^(?:\.\/commands|\.\.)\/chunks\/([a-z-]+)$/.exec(args.path);
 			if (!match || !CHUNK_NAMES.includes(match[1])) return null;
 			return {
 				path: `./maestro-cli-${match[1]}.cjs`,

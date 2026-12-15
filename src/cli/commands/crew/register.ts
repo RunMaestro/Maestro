@@ -8,6 +8,7 @@
  */
 
 import type { Command } from 'commander';
+import type * as CrewChunk from '../chunks/crew';
 import {
 	CREW_MODEL_BOARD_CEREMONIES,
 	CREW_MODEL_EFFORTS,
@@ -26,23 +27,20 @@ import {
 	type SubcommandGroupDefaults,
 } from '../../utils/register';
 
-const loaders = {
-	stage: () => import('./stage'),
-	roster: () => import('./roster'),
-	control: () => import('./control'),
-	exports: () => import('./exports'),
-	models: () => import('./models'),
-	admin: () => import('./admin'),
-};
+type CrewChunkModule = typeof CrewChunk;
+type CrewChunkGroup = keyof CrewChunkModule;
 
-function lazy<G extends keyof typeof loaders>(
-	group: G,
-	fn: keyof Awaited<ReturnType<(typeof loaders)[G]>>,
-	...bound: unknown[]
-) {
-	return async (...args: unknown[]) => {
-		const mod = (await loaders[group]()) as Record<PropertyKey, (...a: unknown[]) => Promise<void>>;
-		return mod[fn](...bound, ...args);
+function createCrewLazy(loadCrewChunk: () => Promise<CrewChunkModule>) {
+	return function lazy<G extends CrewChunkGroup>(
+		group: G,
+		fn: keyof CrewChunkModule[G],
+		...bound: unknown[]
+	) {
+		return async (...args: unknown[]) => {
+			const chunk = await loadCrewChunk();
+			const mod = chunk[group] as Record<PropertyKey, (...a: unknown[]) => Promise<void>>;
+			return mod[fn](...bound, ...args);
+		};
 	};
 }
 
@@ -79,8 +77,10 @@ const EXPORT_COMMON_OPTS: OptionMap = {
  */
 export function registerCrewCommands(
 	program: Command,
-	encoreFlags: EncoreFeatureDefaults
+	encoreFlags: EncoreFeatureDefaults,
+	loadCrewChunk: () => Promise<CrewChunkModule> = () => import('../chunks/crew')
 ): Command {
+	const lazy = createCrewLazy(loadCrewChunk);
 	const crewCmd = encoreCommand(program, 'crew', 'crew', encoreFlags).description(
 		'Maestro Crew: live FlashMob UML diagrams, audited persona dossiers, spotlights, banter, and One-Click Setup'
 	);
@@ -280,7 +280,7 @@ export function registerCrewCommands(
 					'--include-banter': 'Append non-audited banter/kudos section (INV-CREW-FUN-01)',
 				},
 				async (p, o) =>
-					(await loaders.roster()).crewDossierExport(p, { ...dossierCmd.opts(), ...o }),
+					(await loadCrewChunk()).roster.crewDossierExport(p, { ...dossierCmd.opts(), ...o }),
 			],
 		},
 		SCOPED

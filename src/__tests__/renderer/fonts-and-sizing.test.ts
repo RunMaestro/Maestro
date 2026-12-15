@@ -26,8 +26,12 @@ describe('Bundled webfont CSP and asset invariants', () => {
 	});
 
 	it('should block, never swap, on every bundled @font-face', () => {
-		const css = readRepoFile('src/renderer/generated-fonts.css');
-		const faces = css.match(/@font-face\s*\{[^}]*\}/g) ?? [];
+		const baseCss = readRepoFile('src/renderer/generated-fonts.css');
+		const studioCss = readRepoFile('src/renderer/generated-fonts-studio.css');
+		const faces = [
+			...(baseCss.match(/@font-face\s*\{[^}]*\}/g) ?? []),
+			...(studioCss.match(/@font-face\s*\{[^}]*\}/g) ?? []),
+		];
 		expect(faces.length).toBeGreaterThan(0);
 
 		for (const face of faces) {
@@ -40,6 +44,18 @@ describe('Bundled webfont CSP and asset invariants', () => {
 		expect(script).not.toMatch(/'\\tfont-display: (?!block;)/);
 	});
 
+	it('should isolate Studio-only fonts out of render-blocking index.css', () => {
+		const baseCss = readRepoFile('src/renderer/generated-fonts.css');
+		const studioFontsCss = readRepoFile('src/renderer/generated-fonts-studio.css');
+		const studioCss = readRepoFile('src/renderer/studio.css');
+
+		expect(studioCss).toContain("@import './generated-fonts-studio.css';");
+		for (const studioFont of ['Figtree', 'Source Sans 3']) {
+			expect(baseCss).not.toContain(`font-family: '${studioFont}'`);
+			expect(studioFontsCss).toContain(`font-family: '${studioFont}'`);
+		}
+	});
+
 	it('should preload a woff2 the bundled stylesheet actually declares', () => {
 		const markup = readRepoFile('src/renderer/index.html').replace(/<!--[\s\S]*?-->/g, '');
 		const preload = /href="\.\/fonts\/([^"]+\.woff2)"/.exec(markup);
@@ -49,8 +65,11 @@ describe('Bundled webfont CSP and asset invariants', () => {
 		expect(css).toContain(`url('/fonts/${preload![1]}')`);
 	});
 
-	it('should not ship font files the bundled stylesheet does not declare', () => {
-		const css = readRepoFile('src/renderer/generated-fonts.css');
+	it('should not ship font files the bundled stylesheets do not declare', () => {
+		const css =
+			readRepoFile('src/renderer/generated-fonts.css') +
+			'\n' +
+			readRepoFile('src/renderer/generated-fonts-studio.css');
 		const fontDir = path.join(__dirname, '../../..', 'src/renderer/public/fonts');
 
 		const orphans = readdirSync(fontDir).filter(
