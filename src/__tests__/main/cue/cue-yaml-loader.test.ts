@@ -1137,10 +1137,10 @@ subscriptions:
 			);
 		});
 
-		it('rejects queue_size above 10000', () => {
+		it('rejects queue_size above the 5000 policy ceiling', () => {
 			const result = validateCueConfig({
 				subscriptions: [],
-				settings: { queue_size: 10001 },
+				settings: { queue_size: 5001 },
 			});
 			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
@@ -1206,10 +1206,10 @@ subscriptions:
 			expect(result.valid).toBe(false);
 		});
 
-		it('rejects timeout_minutes above 1440 (24 hours)', () => {
+		it('rejects timeout_minutes above the 480 (8 hours) policy ceiling', () => {
 			const result = validateCueConfig({
 				subscriptions: [],
-				settings: { timeout_minutes: 1441 },
+				settings: { timeout_minutes: 481 },
 			});
 			expect(result.valid).toBe(false);
 		});

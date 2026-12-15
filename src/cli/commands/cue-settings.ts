@@ -176,7 +176,7 @@ const SETTINGS_DESCRIPTORS: readonly SettingDescriptor[] = [
 		opt: 'circuitBreakerCooldownMinutes',
 		flag: '--circuit-breaker-cooldown-minutes',
 		key: 'circuit_breaker_cooldown_minutes',
-		kind: 'number',
+		kind: 'integer',
 	},
 	{
 		opt: 'maxCostUsdPerDay',
