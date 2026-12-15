@@ -1595,7 +1595,8 @@ src/cli/
 ### Output Formats
 
 - **Human-readable**: Formatted tables and text (default)
-- **JSONL**: Streaming JSON lines for programmatic use (`--json`)
+- **JSON**: `--json` on list and show commands prints one JSON document
+- **JSONL**: `--json` on run commands (`playbook <id>`, `goal-run`) streams one JSON event per line
 
 ---
 
