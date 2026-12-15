@@ -469,19 +469,18 @@ describe('peer:agent targets', () => {
 			expect(release).toHaveBeenCalledTimes(1);
 		});
 
-		it('refuses --from and --with-context before dialing the peer', async () => {
+		// `--from` names the asker on the host (ask.test.ts); a local transcript cannot go there.
+		it('refuses --with-context before dialing the peer', async () => {
 			vi.mocked(routeAgentTarget).mockReturnValue({
 				kind: 'peer',
 				target: { peer: PEER, agent: 'docs' },
 			});
 
-			await ask(`${PEER}:docs`, 'q', { json: true, from: 'me' });
 			await ask(`${PEER}:docs`, 'q', { json: true, withContext: true });
 
 			expect(withPeerAgent).not.toHaveBeenCalled();
-			expect(exitSpy.mock.calls).toEqual([[ExitCode.InvalidUsage], [ExitCode.InvalidUsage]]);
-			expect(String(printedJson(logSpy)[0].error)).toContain('--from');
-			expect(String(printedJson(logSpy)[1].error)).toContain('--with-context');
+			expect(exitSpy.mock.calls).toEqual([[ExitCode.InvalidUsage]]);
+			expect(String(printedJson(logSpy)[0].error)).toContain('--with-context');
 		});
 
 		it('reports a resolver failure with its code and exit code', async () => {

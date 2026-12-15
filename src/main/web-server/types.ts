@@ -1322,6 +1322,16 @@ export type GetSessionHistoryCallback = (
 ) => SessionHistoryResult | null;
 
 /**
+ * Callback to fetch a hosted agent's tab history from its host (`session show` on a hosted tab).
+ * Returns null, at once, when the tab is not a hosted agent's (the local read answers); the
+ * promise rejects when the host cannot be read.
+ */
+export type GetHostedSessionHistoryCallback = (
+	tabId: string,
+	options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+) => Promise<SessionHistoryResult> | null;
+
+/**
  * Callback type for fetching history entries.
  * Uses HistoryEntry from shared/types.ts as the canonical type.
  */

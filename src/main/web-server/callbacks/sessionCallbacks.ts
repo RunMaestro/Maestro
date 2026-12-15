@@ -12,14 +12,105 @@ import { isAiTabRetryPending } from '../../utils/ai-tab-retry-state';
 import { isImageRef, resolveToDataUrlSync } from '../../storage/session-image-store';
 import { findStoredAiTab } from '../../stores/deferred-session-content';
 import { filterLiveAgents } from '../../../shared/agentVisibility';
-import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
+import {
+	HOSTED_AGENTS_SETTING,
+	hostedPointer,
+	isStationPointer,
+	type LiftedToPointer,
+} from '../../../shared/maestro-lib/agents/lift-pointer';
+import { getPeerMirrorService } from '../../federation';
+import { readHostingSwitches } from '../../federation/hosting-gate';
+import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../../shared/federationCommands';
 import { getAutoRunStateTracker } from '../../autorun/autorun-state-tracker';
 import type {
 	DesktopTabEntry,
 	DesktopSessionsSnapshot,
 	DesktopStripTabEntry,
 } from '../../../shared/desktopTabs';
+import type {
+	GetSessionHistoryOptions,
+	SessionHistoryMessage,
+	SessionHistoryResult,
+} from '../types';
 import { tabStripSlotKeys, tabStripVisibility } from '../../../shared/tabStripMembership';
+
+type HistoryRole = SessionHistoryMessage['role'];
+
+const HISTORY_ROLE_OF_SOURCE: Readonly<Record<string, HistoryRole>> = {
+	user: 'user',
+	ai: 'assistant',
+	stdout: 'assistant',
+	thinking: 'thinking',
+	tool: 'tool',
+	system: 'system',
+	error: 'error',
+	stderr: 'error',
+};
+
+/**
+ * A tab's log entries as `session show` prints them, after its `--since` and `--tail` filters.
+ * The same for a local tab's stored logs and a hosted tab's transcript read from its host.
+ */
+export function sessionHistoryMessages(
+	rawLogs: ReadonlyArray<Record<string, any>>,
+	tabId: string,
+	options?: Pick<GetSessionHistoryOptions, 'sinceMs' | 'tail'>
+): SessionHistoryMessage[] {
+	let logs = rawLogs;
+	if (options?.sinceMs !== undefined) {
+		const cutoff = options.sinceMs;
+		logs = logs.filter((l) => typeof l.timestamp === 'number' && l.timestamp > cutoff);
+	}
+	if (options?.tail !== undefined && options.tail >= 0) {
+		// `slice(-0)` is identical to `slice(0)` (because `-0 === 0`), which would silently
+		// return the full transcript when the caller asked for zero messages. Compute the
+		// start index explicitly so `tail: 0` yields `[]`.
+		logs = logs.slice(Math.max(logs.length - options.tail, 0));
+	}
+	return logs.map((l) => {
+		const source = typeof l.source === 'string' ? l.source : 'unknown';
+		const tsMs = typeof l.timestamp === 'number' ? l.timestamp : 0;
+		return {
+			id: typeof l.id === 'string' ? l.id : `${tabId}-${tsMs}`,
+			role: HISTORY_ROLE_OF_SOURCE[source] ?? 'unknown',
+			source,
+			content: typeof l.text === 'string' ? l.text : '',
+			timestamp: new Date(tsMs).toISOString(),
+		};
+	});
+}
+
+/** `session show`'s answer for one tab of an agent. */
+function historyResult(
+	agent: StoredSession,
+	tab: Record<string, any>,
+	messages: SessionHistoryMessage[]
+): SessionHistoryResult {
+	return {
+		tabId: tab.id,
+		sessionId: tab.id,
+		agentId: agent.id,
+		agentSessionId: typeof tab.agentSessionId === 'string' ? tab.agentSessionId : null,
+		projectPath: typeof agent.cwd === 'string' ? agent.cwd : undefined,
+		messages,
+	};
+}
+
+/**
+ * A hosted tab's transcript, read from its host through the peer mirror (the newest `tail`
+ * entries; without one, the mirror's default window). Throws when the host is not connected.
+ */
+async function readHostedTabLogs(
+	pointer: LiftedToPointer,
+	tabId: string,
+	tail: number | undefined
+): Promise<Array<Record<string, any>>> {
+	const service = getPeerMirrorService();
+	if (!service) throw new Error(FEDERATION_NOT_RUNNING_MESSAGE);
+	const peer = pointer.stationRemoteId ? { remoteId: pointer.stationRemoteId } : pointer.peer;
+	const logs = await service.transcript(peer, pointer.agentId, tabId, { tail });
+	return logs as unknown as Array<Record<string, any>>;
+}
 
 export function registerSessionCallbacks(
 	server: WebServer,
@@ -410,63 +501,26 @@ export function registerSessionCallbacks(
 						currentTurn,
 					};
 				}
-				const rawLogs = (tab.logs as Array<Record<string, any>> | undefined) ?? [];
-				let logs = rawLogs;
-				if (options?.sinceMs !== undefined) {
-					const cutoff = options.sinceMs;
-					logs = logs.filter((l) => typeof l.timestamp === 'number' && l.timestamp > cutoff);
-				}
-				if (options?.tail !== undefined && options.tail >= 0) {
-					// `slice(-0)` is identical to `slice(0)` (because `-0 === 0`),
-					// which would silently return the full transcript when the
-					// caller asked for zero messages. Compute the start index
-					// explicitly so `tail: 0` yields `[]`.
-					logs = logs.slice(Math.max(logs.length - options.tail, 0));
-				}
-				const messages = logs.map((l) => {
-					const source = typeof l.source === 'string' ? l.source : 'unknown';
-					const tsMs = typeof l.timestamp === 'number' ? l.timestamp : 0;
-					let role: 'user' | 'assistant' | 'system' | 'tool' | 'thinking' | 'error' | 'unknown';
-					switch (source) {
-						case 'user':
-							role = 'user';
-							break;
-						case 'ai':
-						case 'stdout':
-							role = 'assistant';
-							break;
-						case 'thinking':
-							role = 'thinking';
-							break;
-						case 'tool':
-							role = 'tool';
-							break;
-						case 'system':
-							role = 'system';
-							break;
-						case 'error':
-						case 'stderr':
-							role = 'error';
-							break;
-						default:
-							role = 'unknown';
-					}
-					return {
-						id: typeof l.id === 'string' ? l.id : `${tab.id}-${tsMs}`,
-						role,
-						source,
-						content: typeof l.text === 'string' ? l.text : '',
-						timestamp: new Date(tsMs).toISOString(),
-					};
-				});
-				return {
-					tabId,
-					sessionId: tabId,
-					agentId: s.id,
-					agentSessionId: typeof tab.agentSessionId === 'string' ? tab.agentSessionId : null,
-					projectPath: typeof s.cwd === 'string' ? s.cwd : undefined,
-					messages,
-				};
+				const logs = (tab.logs as Array<Record<string, any>> | undefined) ?? [];
+				return historyResult(s, tab, sessionHistoryMessages(logs, tabId, options));
+			}
+			return null;
+		},
+
+		// `session show` on a hosted agent's tab. Its tabs run on its host, which keeps their
+		// transcripts; this machine's record holds only what the Left Bar last drew (often
+		// nothing), so read the host's, as the tab itself does (`federation:transcript`).
+		getHostedSessionHistory: (tabId, options) => {
+			const hostingOn = () =>
+				!!settingsStore && readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING];
+			for (const s of readLiveSessions()) {
+				const tab = findStoredAiTab(s, tabId) as Record<string, any> | undefined;
+				if (!tab) continue;
+				const pointer = hostedPointer({ liftedTo: s.liftedTo }, hostingOn);
+				if (!pointer) return null;
+				return readHostedTabLogs(pointer, tabId, options?.tail).then((logs) =>
+					historyResult(s, tab, sessionHistoryMessages(logs, tabId, options))
+				);
 			}
 			return null;
 		},

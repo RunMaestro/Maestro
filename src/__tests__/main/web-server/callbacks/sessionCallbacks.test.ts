@@ -1,4 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const transcript = vi.hoisted(() => vi.fn());
+const mirror = vi.hoisted(() => ({ service: null as null | { transcript: typeof transcript } }));
+vi.mock('../../../../main/federation', () => ({ getPeerMirrorService: () => mirror.service }));
 
 import { registerSessionCallbacks } from '../../../../main/web-server/callbacks/sessionCallbacks';
 import type { GetSessionsCallback } from '../../../../main/web-server/types';
@@ -274,5 +278,84 @@ describe('sessions list callback', () => {
 			['tab-2', false],
 		]);
 		resetAiTabRetryStateForTests();
+	});
+});
+
+// `session show` on a hosted agent's tab: the host keeps the transcript, this machine's record
+// holds only what the Left Bar last drew (often nothing).
+describe('hosted session history callback', () => {
+	type Hosted = (
+		tabId: string,
+		options?: { sinceMs?: number; tail?: number }
+	) => Promise<{ tabId: string; agentId: string; messages: { content: string }[] } | null>;
+
+	function setupHosted(sessions: unknown[], hostingOn = true) {
+		let hosted!: Hosted;
+		const server = {
+			registerCallbacks: (partial: { getHostedSessionHistory?: Hosted }) => {
+				if (partial.getHostedSessionHistory) hosted = partial.getHostedSessionHistory;
+			},
+		};
+		const store = (value: unknown) => ({ get: vi.fn(() => value) });
+		registerSessionCallbacks(
+			server as never,
+			{
+				sessionsStore: store(sessions),
+				groupsStore: store([]),
+				getProcessManager: () => null,
+				// The hosted agents switch, and the default-off migration marker it needs.
+				settingsStore: { get: vi.fn(() => hostingOn) },
+			} as never
+		);
+		return hosted;
+	}
+
+	const hostedAgent = (liftedTo: Record<string, unknown>) => ({
+		id: 'pointer',
+		cwd: '/remote/project',
+		liftedTo: { agentId: 'host-agent', at: 1, ...liftedTo },
+		aiTabs: [{ id: 'tab-1', agentSessionId: 'sess-1', logs: [] }],
+	});
+
+	beforeEach(() => {
+		transcript.mockReset();
+		mirror.service = { transcript };
+	});
+
+	it("reads a hosted tab's transcript from its host, with --since and --tail applied", async () => {
+		transcript.mockResolvedValue([
+			{ id: 'u1', source: 'user', text: 'old', timestamp: 1_000 },
+			{ id: 'u2', source: 'user', text: 'ask', timestamp: 2_000 },
+			{ id: 'a2', source: 'stdout', text: 'answer', timestamp: 3_000 },
+		]);
+		const read = await setupHosted([hostedAgent({ peer: 'pedtome' })])('tab-1', {
+			sinceMs: 1_500,
+			tail: 5,
+		});
+
+		expect(transcript).toHaveBeenCalledWith('pedtome', 'host-agent', 'tab-1', { tail: 5 });
+		expect(read?.agentId).toBe('pointer');
+		expect(read?.messages.map((m) => m.content)).toEqual(['ask', 'answer']);
+	});
+
+	it('addresses a station pointer by its SSH remote', async () => {
+		transcript.mockResolvedValue([]);
+		await setupHosted([hostedAgent({ peer: 'pedtome', stationRemoteId: 'ssh-1' })])('tab-1');
+
+		expect(transcript).toHaveBeenCalledWith({ remoteId: 'ssh-1' }, 'host-agent', 'tab-1', {
+			tail: undefined,
+		});
+	});
+
+	it('answers null for a local tab, and for a hosted agent while hosting is off', async () => {
+		const local = { id: 'local', aiTabs: [{ id: 'tab-1', logs: [] }] };
+		expect(await setupHosted([local])('tab-1')).toBeNull();
+		expect(await setupHosted([hostedAgent({ peer: 'pedtome' })], false)('tab-1')).toBeNull();
+		expect(transcript).not.toHaveBeenCalled();
+	});
+
+	it('rejects when Federation is not running, so the caller is told why', async () => {
+		mirror.service = null;
+		await expect(setupHosted([hostedAgent({ peer: 'pedtome' })])('tab-1')).rejects.toThrow();
 	});
 });
