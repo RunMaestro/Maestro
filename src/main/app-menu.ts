@@ -51,6 +51,14 @@ export type MenuShortcutKeys = Record<string, string[]>;
 /** IPC channel the renderer listens on for menu clicks. */
 export const MENU_COMMAND_CHANNEL = 'menu:command';
 
+/**
+ * IPC channel for menu items that open a registered UI surface (see
+ * `shared/uiSurfaces.ts`) rather than replay a keystroke. Used by surfaces with
+ * no shortcut to replay, such as About; the renderer opens them through
+ * `openUiSurface`, the same path `maestro-cli open` takes.
+ */
+export const MENU_OPEN_SURFACE_CHANNEL = 'menu:openSurface';
+
 interface MenuCommand {
 	label: string;
 	/** Id from DEFAULT_SHORTCUTS / TAB_SHORTCUTS / FIXED_SHORTCUTS. */
@@ -155,11 +163,19 @@ function labelWithShortcut(label: string, shortcutId: string): string {
  * focused window, which is what the app menu reports since it has no owning
  * window, and what a non-BrowserWindow BaseWindow would leave us with).
  */
-function sendMenuCommand(clickedWindow: Electron.BaseWindow | undefined, shortcutId: string): void {
+function sendToMenuTarget(
+	clickedWindow: Electron.BaseWindow | undefined,
+	channel: string,
+	payload: string
+): void {
 	const target =
 		clickedWindow instanceof BrowserWindow ? clickedWindow : BrowserWindow.getFocusedWindow();
 	if (!target || target.isDestroyed() || target.webContents.isDestroyed()) return;
-	target.webContents.send(MENU_COMMAND_CHANNEL, shortcutId);
+	target.webContents.send(channel, payload);
+}
+
+function sendMenuCommand(clickedWindow: Electron.BaseWindow | undefined, shortcutId: string): void {
+	sendToMenuTarget(clickedWindow, MENU_COMMAND_CHANNEL, shortcutId);
 }
 
 function buildSubmenu(entries: MenuEntry[]): Electron.MenuItemConstructorOptions[] {
@@ -188,7 +204,13 @@ function buildTemplate(): Electron.MenuItemConstructorOptions[] {
 			// we can detect Option held and ignore the keystroke entirely.
 			role: 'appMenu',
 			submenu: [
-				{ role: 'about' },
+				{
+					// Not `role: 'about'`: that opens Electron's stock About panel.
+					// Maestro has its own About window (version, build, lifetime
+					// stats), opened as the 'about' UI surface.
+					label: 'About Maestro',
+					click: (_item, window) => sendToMenuTarget(window, MENU_OPEN_SURFACE_CHANNEL, 'about'),
+				},
 				{ type: 'separator' },
 				...buildSubmenu(APP_MENU_COMMANDS),
 				{ type: 'separator' },

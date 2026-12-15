@@ -275,6 +275,15 @@ export function createAppApi() {
 			ipcRenderer.on('menu:command', handler);
 			return () => ipcRenderer.removeListener('menu:command', handler);
 		},
+		/**
+		 * Listen for native application menu items that open a UI surface by id
+		 * (see shared/uiSurfaces.ts), such as Maestro > About Maestro.
+		 */
+		onMenuOpenSurface: (callback: (surfaceId: string) => void): (() => void) => {
+			const handler = (_: unknown, surfaceId: string) => callback(surfaceId);
+			ipcRenderer.on('menu:openSurface', handler);
+			return () => ipcRenderer.removeListener('menu:openSurface', handler);
+		},
 	};
 }
 

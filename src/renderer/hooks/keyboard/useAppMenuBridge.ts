@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { FIXED_SHORTCUTS } from '../../constants/shortcuts';
 import { buildEventFromKeys } from '../../utils/shortcutRecorder';
+import { openUiSurface } from '../../utils/openUiSurface';
 import type { Shortcut } from '../../types';
 
 /**
@@ -19,6 +20,10 @@ import type { Shortcut } from '../../types';
  * its keystroke does. Guards in that handler (an open modal swallowing app
  * shortcuts, a command that needs an active tab) apply equally to both, so
  * items that don't apply right now simply no-op.
+ *
+ * A menu item with no keystroke to replay (About Maestro) arrives instead as a
+ * UI surface id and opens through `openUiSurface`, the same path
+ * `maestro-cli open` takes.
  *
  * Same synthetic-event technique the codebase already uses to route keystrokes
  * out of a focused webview (onBrowserTabShortcutKey) and out of xterm (Cmd+F).
@@ -61,4 +66,12 @@ export function useAppMenuBridge(): void {
 			if (event) window.dispatchEvent(event);
 		});
 	}, [shortcuts, tabShortcuts]);
+
+	useEffect(() => {
+		const app = window.maestro?.app;
+		if (!app?.onMenuOpenSurface) return;
+		return app.onMenuOpenSurface((surfaceId) => {
+			openUiSurface(surfaceId);
+		});
+	}, []);
 }

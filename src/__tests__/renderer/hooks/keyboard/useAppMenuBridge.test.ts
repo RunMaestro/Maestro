@@ -23,6 +23,11 @@ import {
 	TAB_SHORTCUTS,
 } from '../../../../renderer/constants/shortcuts';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import { openUiSurface } from '../../../../renderer/utils/openUiSurface';
+
+vi.mock('../../../../renderer/utils/openUiSurface', () => ({
+	openUiSurface: vi.fn(() => ({ ok: true })),
+}));
 
 /**
  * Shortcut ids referenced by the File / View / app menus in
@@ -105,11 +110,12 @@ describe('menu shortcut ids', () => {
 describe('useAppMenuBridge', () => {
 	const setMenuShortcutKeys = vi.fn();
 	const onMenuCommand = vi.fn(() => () => {});
+	const onMenuOpenSurface = vi.fn(() => () => {});
 
 	beforeEach(() => {
 		vi.clearAllMocks();
 		(window as unknown as { maestro: unknown }).maestro = {
-			app: { setMenuShortcutKeys, onMenuCommand },
+			app: { setMenuShortcutKeys, onMenuCommand, onMenuOpenSurface },
 		};
 		useSettingsStore.setState({
 			shortcuts: DEFAULT_SHORTCUTS,
@@ -165,6 +171,14 @@ describe('useAppMenuBridge', () => {
 
 		window.removeEventListener('keydown', listener);
 		expect(dispatched).toHaveLength(0);
+	});
+
+	it('opens a UI surface for a menu item with no keystroke (About Maestro)', () => {
+		renderHook(() => useAppMenuBridge());
+		const emit = onMenuOpenSurface.mock.calls.at(-1)?.[0] as unknown as (id: string) => void;
+		emit('about');
+
+		expect(openUiSurface).toHaveBeenCalledWith('about');
 	});
 
 	it('no-ops when the app menu bridge is unavailable (web-desktop build)', () => {

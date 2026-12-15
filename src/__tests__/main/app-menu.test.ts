@@ -206,6 +206,22 @@ describe('app menu', () => {
 		expect(send).toHaveBeenCalledWith('menu:command', 'settings');
 	});
 
+	// The stock `role: 'about'` panel shows only Electron's name/version box.
+	// The menu promises Maestro's own About window (uiSurfaces 'about', docs),
+	// so the item must route to that surface instead.
+	it('opens the About Maestro surface instead of the stock About panel', () => {
+		installApplicationMenu();
+		const focused = new FakeBrowserWindow();
+		getFocusedWindow.mockReturnValue(focused);
+
+		const appMenu = lastTemplate().find((item) => item.role === 'appMenu')!;
+		expect(appMenu.submenu?.map((item) => item.role)).not.toContain('about');
+
+		itemNamed(appMenu, 'About Maestro').click?.({}, undefined);
+
+		expect(send).toHaveBeenCalledWith('menu:openSurface', 'about');
+	});
+
 	it('does not send to a destroyed window', () => {
 		installApplicationMenu();
 		getFocusedWindow.mockReturnValue(null);

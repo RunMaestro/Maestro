@@ -2434,6 +2434,7 @@ interface MaestroAPI {
 		setMenuShortcutKeys: (keys: Record<string, string[]>) => void;
 		/** Native application menu click, carrying the clicked item's shortcut id. */
 		onMenuCommand: (callback: (shortcutId: string) => void) => () => void;
+		onMenuOpenSurface: (callback: (surfaceId: string) => void) => () => void;
 	};
 	platform: string;
 	/** Resolved on-disk maestro-cli.js path (dev vs packaged), or null. */
