@@ -42,6 +42,20 @@ const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions
 });
 
 /**
+ * A watched document's path relative to its Auto Run folder, with forward
+ * slashes on every platform. The renderer compares it against the
+ * `autorun:listDocs` entries, which always use forward slashes; a Windows
+ * separator made every nested document look unlisted (#2346).
+ */
+export function autoRunWatchName(
+	folderPath: string,
+	filePath: string,
+	pathApi: Pick<typeof path, 'relative' | 'sep'> = path
+): string {
+	return pathApi.relative(folderPath, filePath).split(pathApi.sep).join('/');
+}
+
+/**
  * Dependencies required for Auto Run handler registration.
  */
 export interface AutorunHandlerDependencies {}
@@ -1044,9 +1058,7 @@ export function registerAutorunHandlers(
 						return;
 					}
 
-					// Forward slashes on every platform, so the name matches the
-					// `autorun:listDocs` entries the renderer compares it against.
-					const filename = path.relative(folderPath, filePath).split(path.sep).join('/');
+					const filename = autoRunWatchName(folderPath, filePath);
 					const existing = autoRunWatchPending.get(folderPath);
 					if (existing) {
 						clearTimeout(existing.timer);
