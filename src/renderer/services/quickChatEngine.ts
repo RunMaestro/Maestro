@@ -600,9 +600,14 @@ function turnView(
 	}
 	turn.started = true;
 	const next = tab.logs.findIndex((log, index) => index > card && log.source === 'user');
+	// A host turn's message is drawn here at send (`sentToHost`), before the host
+	// reports its tab busy. Until the host's own copy replaces it, the turn runs.
+	const awaitingHost =
+		!!turn.host && !!tab.logs[card].sentToHost && Date.now() - turn.host.since < HOST_CARD_GRACE_MS;
 	// Still its turn only while nothing was sent to the tab after it. An Agent
 	// Resilience retry counting down reads idle, but the turn will run again.
-	const running = next === -1 && (tab.state === 'busy' || hasPendingRetry(session.id, tab.id));
+	const running =
+		next === -1 && (tab.state === 'busy' || awaitingHost || hasPendingRetry(session.id, tab.id));
 	turn.reply = logsToQuickChatMessages(tab.logs.slice(card + 1, next === -1 ? undefined : next), {
 		thinking: thinkingMode(),
 		running,

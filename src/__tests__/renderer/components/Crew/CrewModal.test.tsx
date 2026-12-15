@@ -113,7 +113,6 @@ function makeMissingReadiness(overrides: Partial<CrewSetupReadiness> = {}): Crew
 			{ harnessId: 'antigravity', detected: true, synced: false, mode: 'agents' },
 		],
 		antigravityDriftDetected: true,
-		ledgerDbPresent: false,
 		missingComponents: [
 			{
 				id: 'cli',
@@ -152,7 +151,6 @@ function makeReadyReadiness(): CrewSetupReadiness {
 			{ harnessId: 'antigravity', detected: true, synced: true, mode: 'skills' },
 		],
 		antigravityDriftDetected: false,
-		ledgerDbPresent: true,
 		missingComponents: [],
 	};
 }

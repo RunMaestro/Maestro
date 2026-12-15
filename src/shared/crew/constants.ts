@@ -1138,6 +1138,24 @@ export const CREW_FLASHMOB_TURN_CAP_BOUNDS = {
 	defaultMaxCapTurns: 500,
 } as const;
 
+/** One plain line describing a turn-cap alert from a FlashMob board, for Crew HQ and the CLI. */
+export function describeCrewTurnCapAlert(alert: {
+	handle: string;
+	postNumber: number;
+	turns?: number;
+	limit?: number;
+}): string {
+	const count =
+		alert.turns !== undefined && alert.limit !== undefined
+			? `${alert.turns}/${alert.limit} turns, `
+			: alert.limit !== undefined
+				? `cap ${alert.limit} turns, `
+				: alert.turns !== undefined
+					? `${alert.turns} turns, `
+					: '';
+	return `@${alert.handle} ran out of turns (${count}board post #${alert.postNumber})`;
+}
+
 export const CREW_FLASHMOB_AUTO_UPDATE_BOUNDS = {
 	minIntervalHours: 1,
 	maxIntervalHours: 168,

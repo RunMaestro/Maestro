@@ -162,6 +162,20 @@ export interface CrewBoardAuditGates {
 	idempotentBoard: CrewGateAuditState;
 }
 
+/**
+ * A worker that ran out of turns, read from a closed FlashMob board post (a
+ * `TURN_CAP_HIT | handle=... | turns=... | limit=...` line or a plain-language notice).
+ */
+export interface CrewTurnCapAlert {
+	/** Board handle of the worker that hit its cap (sanitized, no leading `@`). */
+	handle: string;
+	postNumber: number;
+	turns?: number;
+	limit?: number;
+	/** The sanitized board line the alert was read from. */
+	message: string;
+}
+
 export interface CrewTaskSession {
 	taskId: string;
 	workspaceHash: string;
@@ -189,6 +203,8 @@ export interface CrewTaskSession {
 	endedAtMs: number | null;
 	boardAuditGates: CrewBoardAuditGates;
 	gateLedgerBadge: CrewGateLedgerBadge;
+	/** Workers that ran out of turns on this task's FlashMob board (absent when none). */
+	turnCapAlerts?: CrewTurnCapAlert[];
 }
 
 export type CrewNodeStatus =
@@ -666,6 +682,11 @@ export interface CrewSettings {
 	autonomyLevel: CrewAutonomyLevel;
 	showLiveStatusBarChip: boolean;
 	notifyOnGateRejection: boolean;
+	/**
+	 * Sanitized Share Mode: Crew HQ exports, diagrams, and analytics hide project names and
+	 * secrets (the same scrub as `--sanitized`). Off by default.
+	 */
+	sanitizedShareMode: boolean;
 }
 
 export interface CrewChaosDrillCheck {
@@ -765,7 +786,6 @@ export interface CrewSetupReadiness {
 	expectedPersonaIds?: string[];
 	harnesses: CrewHarnessSyncStatus[];
 	antigravityDriftDetected: boolean;
-	ledgerDbPresent: boolean;
 	missingComponents: CrewMissingComponent[];
 }
 
@@ -1277,7 +1297,11 @@ export interface CrewTrophyCase {
 	scope: CrewAnalyticsScopeMeta;
 	trophies: CrewTrophyRecord[];
 	unlockedCount: number;
-	totalCount: 5;
+	/**
+	 * Trophies evaluated: 2 from FlashMob runs (Clean Sweep Streak, Personal Best Yield), or all 5
+	 * when a connected ledger snapshot also supplies cache, vector, and scope-cut evidence.
+	 */
+	totalCount: number;
 	sanitized: boolean;
 	generatedAtMs: number;
 }

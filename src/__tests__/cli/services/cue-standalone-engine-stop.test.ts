@@ -36,9 +36,11 @@ import {
 	waitForStandaloneCueProcesses,
 } from '../../../cli/services/cue-standalone-engine';
 
+// A trusted trigger: a shell command on an external one (webhook, GitHub) is
+// refused at run time without a policy waiver, which this test is not about.
 const event: CueEvent = {
 	id: 'evt-1',
-	type: 'webhook.received',
+	type: 'time.heartbeat',
 	timestamp: new Date().toISOString(),
 	triggerName: 'sleeper',
 	payload: {},

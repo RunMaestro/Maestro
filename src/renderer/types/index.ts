@@ -271,6 +271,12 @@ export interface LogEntry {
 	 * above the retry card, as an SSH agent's kept message is, not at the host's later time.
 	 */
 	keptPlace?: number;
+	/**
+	 * A hosted agent's message drawn here the moment it was sent, before the host recorded it
+	 * (`sendHostedTurn()`). The host writes it under the same id, and that copy replaces it. It is
+	 * the message itself, never the history before it (`handoffSendBoundary()`).
+	 */
+	sentToHost?: boolean;
 	// One union shared with the on-disk record (`LogEntryRecord`) every client reads.
 	source: LogEntrySource;
 	text: string;

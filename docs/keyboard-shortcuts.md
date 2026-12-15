@@ -74,6 +74,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Maestro Symphony              | `Opt+Cmd+Y`             | `Alt+Ctrl+Y`              |
 | Director's Notes              | `Cmd+Shift+O`           | `Ctrl+Shift+O`            |
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
+| Maestro Cue Safety            | `Opt+Cmd+Shift+S`       | `Alt+Ctrl+Shift+S`        |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
 | Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
@@ -101,6 +102,16 @@ When [Maestro Crew](./crew) is enabled in **Settings > Plugins**, `Ctrl+Cmd+C`
 (`Cmd+C` / `Ctrl+C`); **Crew: Open Team Dossiers** and **Crew: Dock / Float Live
 Stage** ship unbound and can be bound in **Settings > Shortcuts** or invoked
 from Quick Actions (`Cmd+K` / `Ctrl+K`).
+
+When [Native Workbench](./native-workbench) is enabled, these shortcuts open its
+surfaces:
+
+| Action                    | macOS             | Windows/Linux      |
+| ------------------------- | ----------------- | ------------------ |
+| Background Jobs & Workers | `Opt+Cmd+Shift+J` | `Alt+Ctrl+Shift+J` |
+| Roles, Modes & Agents     | `Opt+Cmd+Shift+M` | `Alt+Ctrl+Shift+M` |
+| Session Tree              | `Opt+Cmd+Shift+B` | `Alt+Ctrl+Shift+B` |
+| New Scratchpad Thread     | `Opt+Cmd+N`       | `Alt+Ctrl+N`       |
 
 ## Panel Shortcuts
 
@@ -131,7 +142,10 @@ filter, in place of their usual meanings.
 
 `Cmd+E` does not touch the chat. To switch the chat between formatted markdown
 and plain text, click the eye / page icon on any message, or bind **Toggle Chat
-Plain Text / Formatted** in Settings > Shortcuts.
+Plain Text / Formatted** in Settings > Shortcuts. In the command palette,
+**Toggle Edit/Preview** switches the chat when no file tab is active. The
+setting covers every chat at once, and each switch shows a short notice that
+names the new state and how to switch back.
 
 **Git: Pull**, **Git: Push**, **Git: Change Branch**, and **Git: Create Pull Request** ship
 unbound. They run against the active agent's repository, exactly as the branch
@@ -556,6 +570,15 @@ The field list is focused on open, so these work without clicking first.
 | Focus the filter     | `/`                   | `/`                   |
 | Leave the filter     | `Enter`               | `Enter`               |
 | Close row detail     | `Esc`                 | `Esc`                 |
+
+### SQLite Query
+
+Available in the SQL editor of a SQLite database preview. See
+[SQLite Viewer](./sqlite-viewer).
+
+| Action        | macOS       | Windows/Linux |
+| ------------- | ----------- | ------------- |
+| Run the query | `Cmd+Enter` | `Ctrl+Enter`  |
 
 ### SQLite Cell Editor
 

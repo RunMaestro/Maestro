@@ -446,6 +446,94 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 		});
 	});
 
+	it('runs chaos-drill inside the running desktop app over WS crew_command', async () => {
+		const sendCommand = vi.fn(async () => ({
+			type: 'crew_result',
+			success: true,
+			data: {
+				passed: true,
+				ranAtMs: 1,
+				durationMs: 12,
+				checks: [{ id: 'svg_xss', label: 'SVG', passed: true, detail: 'escaped', durationMs: 1 }],
+				summary: 'BULLETPROOF: 1/1 chaos drill checks passed in 12ms.',
+			},
+		}));
+		withMaestroClientMock.mockImplementation(async (fn: (c: unknown) => Promise<unknown>) =>
+			fn({ sendCommand })
+		);
+
+		expect(await runCli(['crew', 'chaos-drill'])).toContain('Chaos Drill: BULLETPROOF (12ms)');
+		expect(sendCommand).toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'crew_command', action: 'chaosDrill' }),
+			'crew_result',
+			expect.any(Number)
+		);
+	});
+
+	it('turns Sanitized Share Mode on and off with crew settings set and reads it back', async () => {
+		expect(await runJson(['crew', 'settings', 'get', '--json'])).toMatchObject({
+			sanitizedShareMode: false,
+		});
+		expect(
+			await runJson(['crew', 'settings', 'set', 'sanitizedShareMode', 'true', '--json'])
+		).toMatchObject({ sanitizedShareMode: true });
+		expect(await runCli(['crew', 'settings', 'get'])).toContain('sanitizedShareMode: true');
+		await expect(
+			runCli(['crew', 'settings', 'set', 'sanitizedShareMode', 'maybe', '--json'])
+		).rejects.toThrow('process.exit(2)');
+	});
+
+	it('reads and writes CrewFlashMob runtime controls with flashmob-config get/set', async () => {
+		const initial = await runJson<{ turnCap: { maxCapTurns: number } }>([
+			'crew',
+			'flashmob-config',
+			'get',
+			'--json',
+		]);
+		expect(initial.turnCap.maxCapTurns).toBe(500);
+
+		expect(
+			await runJson(['crew', 'flashmob-config', 'set', 'turnCap.maxCapTurns', '300', '--json'])
+		).toMatchObject({ turnCap: { maxCapTurns: 300 } });
+		expect(
+			await runJson(['crew', 'flashmob-config', 'set', 'turnCap.default_quit', 'true', '--json'])
+		).toMatchObject({ turnCap: { default_quit: true, maxCapTurns: 300 } });
+		expect(
+			await runJson([
+				'crew',
+				'flashmob-config',
+				'set',
+				'userStyle.scope.voice',
+				'rainmaker, hipster',
+				'--json',
+			])
+		).toMatchObject({ userStyle: { scope: { voice: ['rainmaker', 'hipster'] } } });
+		expect(
+			await runJson(['crew', 'flashmob-config', 'set', 'autoUpdate.intervalHours', '24', '--json'])
+		).toMatchObject({ autoUpdate: { intervalHours: 24 } });
+
+		// The write landed on disk, so a fresh read reports it.
+		expect(await runCli(['crew', 'flashmob-config', 'get'])).toContain('turnCap.maxCapTurns: 300');
+
+		// Out-of-range values and unknown keys are usage errors that never reach the writer.
+		await expect(
+			runCli(['crew', 'flashmob-config', 'set', 'turnCap.maxCapTurns', '5000', '--json'])
+		).rejects.toThrow('process.exit(2)');
+		await expect(
+			runCli(['crew', 'flashmob-config', 'set', 'turnCap.bogus', '1', '--json'])
+		).rejects.toThrow('process.exit(2)');
+		expect(
+			(
+				await runJson<{ turnCap: { maxCapTurns: number } }>([
+					'crew',
+					'flashmob-config',
+					'get',
+					'--json',
+				])
+			).turnCap.maxCapTurns
+		).toBe(300);
+	});
+
 	it('supports Phase 6 control loop parity verbs (draft, pushback, posture, meter) with --json', async () => {
 		const draftJson = await runJson<{
 			presetId: string;
@@ -580,8 +668,9 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			trophies: unknown[];
 			sanitized: boolean;
 		}>(['crew', 'trophies', 'edgelord', '--sanitized', '--json']);
-		expect(trophiesJson).toMatchObject({ personaId: 'edgelord', totalCount: 5, sanitized: true });
-		expect(trophiesJson.trophies).toHaveLength(5);
+		// No ledger snapshot: only the trophies FlashMob runs can unlock are listed.
+		expect(trophiesJson).toMatchObject({ personaId: 'edgelord', totalCount: 2, sanitized: true });
+		expect(trophiesJson.trophies).toHaveLength(2);
 	});
 
 	it('supports Phase 8 standup, export-playbook, export review, and export yearbook CLI parity verbs with resolveCliPath output writes', async () => {

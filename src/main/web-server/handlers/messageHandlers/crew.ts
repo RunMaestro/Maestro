@@ -8,8 +8,9 @@
  * Security & Lifecycle Enforcements:
  * - Strict action allowlist (`isCrewWsCommandAction` from `src/shared/crew/ipc.ts`).
  * - Agent-spawned CLI caller blocklist (`CREW_AGENT_BLOCKED_WS_ACTIONS`, 403 `POLICY_DENIED`).
- * - Desktop-only refusal on `chaosDrill` (`DesktopOnlyAction`).
- * - CLI-only guard on host-mutating setup/config actions (`CliOnlyAction`).
+ * - CLI-only guard on host-mutating setup/config actions and the `chaosDrill` self-test
+ *   (`CliOnlyAction`), so `maestro-cli crew chaos-drill` runs in the desktop while the browser
+ *   client cannot start it.
  * - Remote web refusal on `settingsSet` mutations to `localInference.endpoint`.
  * - Registered Maestro workspace containment on `validateRepoFilePath`.
  * - Trusted audit actor derivation (`human-cli` vs `human-web`) on every mutation.
@@ -76,13 +77,9 @@ import { ensureCrewServiceAsync, isRegisteredMaestroWorkspaceRoot } from '../../
 import { LOG_CONTEXT } from './shared';
 import type { MessageHandlerContext, WebClient, WebClientMessage } from './types';
 
-/** Actions strictly desktop-only (never executable over WS `crew_command` or remote web bridge). */
-const DESKTOP_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommandAction>([
-	'chaosDrill',
-]);
-
-/** Host setup, Federation mirror, & harness profile write actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
+/** Host setup, Federation mirror, harness profile write, & Chaos Drill actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
 const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommandAction>([
+	'chaosDrill',
 	'setupPreview',
 	'setupInstall',
 	'setupUpdate',
@@ -198,7 +195,7 @@ async function dispatchCrewAction(
 				actor
 			);
 		case 'chaosDrill':
-			throw new Error('Crew chaosDrill is desktop-only and unavailable over WebSocket');
+			return service.runChaosDrill();
 		case 'refresh':
 			return service.refresh();
 		case 'resolveWorkspaceHash':
@@ -365,17 +362,7 @@ export async function handleCrewCommand(
 		return;
 	}
 
-	// 5. Refuse strictly desktop-only actions over WebSocket
-	if (DESKTOP_ONLY_ACTIONS.has(action)) {
-		reply({
-			success: false,
-			error: `Crew ${action} is desktop-only and unavailable over WebSocket`,
-			code: 'DesktopOnlyAction',
-		});
-		return;
-	}
-
-	// 6. Restrict host-mutating setup/config actions to authenticated CLI clients
+	// 5. Restrict host-mutating setup/config actions to authenticated CLI clients
 	if (CLI_ONLY_ACTIONS.has(action) && client.cli !== true) {
 		reply({
 			success: false,
@@ -385,7 +372,7 @@ export async function handleCrewCommand(
 		return;
 	}
 
-	// 7. Lazily resolve shared CrewService singleton
+	// 6. Lazily resolve shared CrewService singleton
 	const service = await ensureCrewServiceAsync();
 	if (!service) {
 		reply({

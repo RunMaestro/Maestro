@@ -266,6 +266,31 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 		expect(svgExport.content).not.toContain('/Users/alice');
 	});
 
+	it('carries turn-cap alerts from the FlashMob board onto the listed task', () => {
+		writeFlashmobBoard(workspaceDir, 'sprint-1', [
+			{ from: 'coordinator', to: 'all', body: 'Roster: @worker-a code @verifier-a verify' },
+			{ from: 'coordinator', to: 'worker-a', body: 'You own: src/a.ts' },
+			{
+				from: 'worker-a',
+				to: 'coordinator',
+				body: 'TURN_CAP_HIT | handle=worker-a | turns=30 | limit=30 | remaining=2 files',
+			},
+			{ from: 'verifier-a', to: 'worker-a', body: '[EDGELORD-REPORT] APPROVED' },
+		]);
+		const { service } = makeService();
+		const [task] = service.listTasks();
+		expect(task.turnCapAlerts).toEqual([
+			expect.objectContaining({ handle: 'worker-a', postNumber: 3, turns: 30, limit: 30 }),
+		]);
+	});
+
+	it('persists Sanitized Share Mode as a Crew setting (off by default)', () => {
+		const { service } = makeService();
+		expect(service.getSettings().sanitizedShareMode).toBe(false);
+		expect(service.updateSettings({ sanitizedShareMode: true }).sanitizedShareMode).toBe(true);
+		expect(service.getSettings().sanitizedShareMode).toBe(true);
+	});
+
 	it('preserves local installation paths in setup progress events and Crew settings while keeping workspace/export path redaction intact', async () => {
 		const fakeCloneTarget = '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob';
 		const setupRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {

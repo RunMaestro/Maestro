@@ -29,6 +29,7 @@ import type {
 	CrewAcceptanceAuthority,
 	CrewBoardAuditGates,
 	CrewGateAuditState,
+	CrewTurnCapAlert,
 } from '../../../shared/crew/types';
 import { isRecord } from '../../../shared/typeGuards';
 import { parseTimestampMs } from '../crew-math-utils';
@@ -171,13 +172,8 @@ export interface ParsedFlashMobPlan {
 	}>;
 }
 
-export interface ParsedBoardTurnCapAlert {
-	handle: string;
-	postNumber: number;
-	turns?: number;
-	limit?: number;
-	message: string;
-}
+/** Same shape Crew HQ and the CLI show on a task (`CrewTaskSession.turnCapAlerts`). */
+export type ParsedBoardTurnCapAlert = CrewTurnCapAlert;
 
 export interface ParsedBoardSliceVerdictSummary {
 	/** Latest decisive verifier verdict for this slice across all audited closed posts. */

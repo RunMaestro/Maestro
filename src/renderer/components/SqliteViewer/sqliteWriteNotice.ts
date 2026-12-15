@@ -10,7 +10,9 @@ import { notifyToast } from '../../stores/notificationStore';
 
 /**
  * Say where the session's backup went, once: only the write that took it
- * carries `backup`. A toast, since the backup outlives the surface that wrote.
+ * carries `backup`. A toast, since the backup outlives the surface that wrote;
+ * with toasts off it shows as a Center Flash, so the user who just wrote still
+ * learns where the copy is.
  */
 export function announceSqliteBackup(backup: SqliteBackup | undefined): void {
 	if (!backup) return;
@@ -18,6 +20,7 @@ export function announceSqliteBackup(backup: SqliteBackup | undefined): void {
 		color: 'green',
 		title: 'Database backed up before the first change',
 		message: `${formatSize(backup.bytes)} copy saved to ${backup.path}`,
+		flashWhenToastsOff: true,
 	});
 }
 

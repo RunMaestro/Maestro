@@ -38,8 +38,8 @@
 }
 
 /* ---- The body: the hall over the stack ---------------------------------- */
-/* The card's scrolling body. The hall takes the height the stack leaves, so
-   the footer sits on the bottom rail; useAboutLayout measures both. */
+/* The card's scrolling body. The card fits it, so the footer sits on the
+   bottom rail; past the card's cap it scrolls. useAboutLayout measures it. */
 .about-body {
 	flex: 1;
 	min-height: 0;

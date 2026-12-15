@@ -1,4 +1,11 @@
 import {
+	CUE_CHAIN_DEPTH_BOUNDS,
+	CUE_CHAIN_RUNS_BOUNDS,
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
+	CUE_GLOBAL_CONCURRENCY_BOUNDS,
+	CUE_MAX_CONCURRENT_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
 	DEFAULT_CUE_SETTINGS,
 	MAX_CUE_CONCURRENT_COMMANDS,
 	type CueSettings,
@@ -39,11 +46,13 @@ export function mergeCueSettings(settings: Partial<CueSettings> | null | undefin
 }
 
 export function parseTimeoutMinutesInput(value: string): number {
-	return Math.min(1440, Math.max(1, parseInt(value, 10) || 30));
+	const { minAllowed, maxAllowed, defaultValue } = CUE_TIMEOUT_MINUTES_BOUNDS;
+	return Math.min(maxAllowed, Math.max(minAllowed, parseInt(value, 10) || defaultValue));
 }
 
 export function parseMaxConcurrentInput(value: string): number {
-	return Math.min(10, Math.max(1, parseInt(value, 10) || 1));
+	const { minAllowed, maxAllowed } = CUE_MAX_CONCURRENT_BOUNDS;
+	return Math.min(maxAllowed, Math.max(minAllowed, parseInt(value, 10) || 1));
 }
 
 /**
@@ -70,22 +79,38 @@ export function commandLaneInputText(
 export function parseQueueSizeInput(value: string): number | null {
 	const parsed = value === '' ? 0 : parseInt(value, 10);
 	if (Number.isNaN(parsed)) return null;
-	return Math.min(10000, Math.max(0, parsed));
+	return Math.min(
+		CUE_QUEUE_SIZE_BOUNDS.maxAllowed,
+		Math.max(CUE_QUEUE_SIZE_BOUNDS.minAllowed, parsed)
+	);
 }
 
-interface BoundaryNumericSpec {
+export interface BoundaryNumericSpec {
 	min: number;
 	max: number;
 	integer: boolean;
 }
 
-const BOUNDARY_NUMERIC_SPECS: Record<CueBoundaryNumberKey, BoundaryNumericSpec> = {
-	max_global_concurrent: { min: 1, max: 32, integer: true },
+/** Bounds of an integer setting the policy registry owns. */
+function registryIntegerSpec(bounds: {
+	minAllowed: number;
+	maxAllowed: number;
+}): BoundaryNumericSpec {
+	return { min: bounds.minAllowed, max: bounds.maxAllowed, integer: true };
+}
+
+/**
+ * The input bounds of each boundary setting. Knobs the policy registry guards
+ * take its numbers, so the Settings inputs, the cue.yaml validator, and the
+ * policy agree.
+ */
+export const BOUNDARY_NUMERIC_SPECS: Record<CueBoundaryNumberKey, BoundaryNumericSpec> = {
+	max_global_concurrent: registryIntegerSpec(CUE_GLOBAL_CONCURRENCY_BOUNDS),
 	max_runs_per_hour: { min: 1, max: 10_000, integer: true },
-	max_chain_depth: { min: 1, max: 15, integer: true },
-	max_chain_runs: { min: 1, max: 250, integer: true },
+	max_chain_depth: registryIntegerSpec(CUE_CHAIN_DEPTH_BOUNDS),
+	max_chain_runs: registryIntegerSpec(CUE_CHAIN_RUNS_BOUNDS),
 	circuit_breaker_failures: { min: 1, max: 100, integer: true },
-	circuit_breaker_cooldown_minutes: { min: 1, max: 1440, integer: true },
+	circuit_breaker_cooldown_minutes: registryIntegerSpec(CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS),
 	max_cost_usd_per_day: { min: 0.01, max: 100_000, integer: false },
 	max_tokens_per_day: { min: 1_000, max: 1_000_000_000, integer: true },
 	susfactor_threshold: { min: 0.01, max: 1, integer: false },

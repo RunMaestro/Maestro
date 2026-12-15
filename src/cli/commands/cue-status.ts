@@ -1,6 +1,7 @@
 // Cue status command - report whether the Cue engine is running or blocked by a lease
 
 import { withMaestroClient } from '../services/maestro-client';
+import { exitIfMaestroNotRunning } from '../services/session-command';
 
 interface CueStatusOptions {
 	json?: boolean;
@@ -36,6 +37,8 @@ export async function cueStatus(options: CueStatusOptions): Promise<void> {
 			console.log('Cue engine: stopped');
 		}
 	} catch (error) {
+		// An absent desktop app exits ExitCode.NotRunning (3), like every other verb.
+		exitIfMaestroNotRunning(error, { json: options.json, jsonExtra: { type: 'error' } });
 		if (options.json) {
 			console.log(
 				JSON.stringify({

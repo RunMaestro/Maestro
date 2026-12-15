@@ -162,7 +162,7 @@ export function registerCrewCommands(
 				lazy('roster', 'crewKudos'),
 			],
 			'banter <persona>': [
-				'Trigger an in-character playful banter interaction (INV-CREW-FUN-01)',
+				'Trigger an in-character playful banter interaction (never counted in scores)',
 				{
 					'--kind <kind>':
 						'Banter kind: poke | roast | hype | pip | watercooler (default: poke, or watercooler with --message)',
@@ -226,7 +226,7 @@ export function registerCrewCommands(
 				lazy('stage', 'crewDiffAttribution'),
 			],
 			'trophies <persona>': [
-				'Show the 5 canonical receipt-backed personal milestones for a persona',
+				'Show the receipt-backed personal milestones a persona has earned from FlashMob runs',
 				{ '--enclave <id>': 'Restrict query to a specific regulated enclave compartment' },
 				lazy('stage', 'crewTrophies'),
 			],
@@ -277,7 +277,8 @@ export function registerCrewCommands(
 					'--format <format>': 'Output format: md | json',
 					'--horizon <horizon>': 'Focus horizon: day|week|month|quarter|year|1d|1w|1m|1q|1y',
 					'--mode <mode>': 'Window mode: rolling | calendar',
-					'--include-banter': 'Append non-audited banter/kudos section (INV-CREW-FUN-01)',
+					'--include-banter':
+						'Append a banter and kudos section (for fun only, never counted in scores)',
 				},
 				async (p, o) =>
 					(await loadCrewChunk()).roster.crewDossierExport(p, { ...dossierCmd.opts(), ...o }),
@@ -295,6 +296,23 @@ export function registerCrewCommands(
 			'set <key> <value>': [
 				'Update one mutable Crew plugin setting (for rigor/autonomy posture, use `crew posture set`)',
 				lazy('admin', 'crewSettingsSet'),
+			],
+		},
+		BASE
+	);
+
+	registerGroup(
+		crewCmd,
+		'flashmob-config',
+		'Read or update CrewFlashMob runtime controls (turn cap, auto-update, writing style)',
+		{
+			get: [
+				'Read turn-cap.json, auto-update.json, and user-style.json from the Crew config folder',
+				lazy('admin', 'crewFlashMobConfigGet'),
+			],
+			'set <key> <value>': [
+				'Update one CrewFlashMob runtime control (e.g. turnCap.maxCapTurns 300); unknown keys list every allowed key',
+				lazy('admin', 'crewFlashMobConfigSet'),
 			],
 		},
 		BASE
@@ -497,18 +515,18 @@ export function registerCrewCommands(
 	registerGroup(
 		crewCmd,
 		'packs',
-		'List and manage explicit opt-in for Tier-0 Crew persona flavor packs',
+		'List and manage explicit opt-in for plugin-supplied Crew persona flavor packs',
 		{
 			list: [
-				'List installed Tier-0 Crew persona flavor packs with provenance and opt-in status',
+				'List installed Crew persona flavor packs with provenance and opt-in status',
 				lazy('admin', 'crewPacksList'),
 			],
 			'opt-in <pack-id>': [
-				'Explicitly opt in a Tier-0 community Crew persona flavor pack',
+				'Explicitly opt in a community Crew persona flavor pack',
 				lazy('admin', 'crewPackOptIn'),
 			],
 			'opt-out <pack-id>': [
-				'Opt out a Tier-0 community Crew persona flavor pack',
+				'Opt out a community Crew persona flavor pack',
 				lazy('admin', 'crewPackOptOut'),
 			],
 		},
