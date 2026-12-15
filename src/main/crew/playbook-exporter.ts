@@ -1477,7 +1477,7 @@ function prepareAndWritePlaybookExport(input: ExportCrewDagPlaybookInput): Prepa
 			return {
 				receipt: makeFailure(
 					'INVALID_FILENAME',
-					`Generated playbook filename failed Floor #9 validation: "${wave.filename}".`
+					`Generated playbook filename is not a safe file name: "${wave.filename}".`
 				),
 				pendingRegistration: null,
 				makeFailure,

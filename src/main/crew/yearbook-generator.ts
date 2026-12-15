@@ -1578,7 +1578,7 @@ function renderExecutiveReviewMarkdown(
 	lines.push('## Reconciliation & Audit Checksum');
 	lines.push('');
 	lines.push(
-		`- Tier A Tokens: ${review.reconciliation.tierATokens} | Tier B Unmatched: ${review.reconciliation.tierBUnmatchedTokens} | Tier C Unmatched: ${review.reconciliation.tierCUnmatchedTokens} | Suppressed Dups: ${review.reconciliation.suppressedDupTokens}`
+		`- Ledger tokens: ${review.reconciliation.tierATokens} | FlashMob tokens not in the ledger: ${review.reconciliation.tierBUnmatchedTokens} | Maestro tokens not in the ledger: ${review.reconciliation.tierCUnmatchedTokens} | Duplicate tokens dropped: ${review.reconciliation.suppressedDupTokens}`
 	);
 	lines.push(`- Enclave Compartment: ${review.reconciliation.enclaveCompartment}`);
 	lines.push('');

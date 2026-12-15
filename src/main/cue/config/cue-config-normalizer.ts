@@ -3,6 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import {
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
 	type CueAction,
 	type CueAutoRunConfig,
 	type CueBoundaryPreset,
@@ -691,7 +694,9 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 			Number.isFinite(rawSettings.timeout_minutes) &&
 			Number.isInteger(rawSettings.timeout_minutes) &&
 			rawSettings.timeout_minutes >= 1
-				? rawSettings.timeout_minutes
+				? // A file saved before the policy ceiling dropped loads with a
+					// warning (see `validateSettings`); run it at the ceiling.
+					Math.min(CUE_TIMEOUT_MINUTES_BOUNDS.maxAllowed, rawSettings.timeout_minutes)
 				: DEFAULT_CUE_SETTINGS.timeout_minutes,
 		timeout_on_fail:
 			rawSettings?.timeout_on_fail === 'break' || rawSettings?.timeout_on_fail === 'continue'
@@ -706,7 +711,7 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 		...(commandLaneCap === undefined ? {} : { max_concurrent_commands: commandLaneCap }),
 		queue_size:
 			typeof rawSettings?.queue_size === 'number'
-				? rawSettings.queue_size
+				? Math.min(CUE_QUEUE_SIZE_BOUNDS.maxAllowed, rawSettings.queue_size)
 				: DEFAULT_CUE_SETTINGS.queue_size,
 		// Pin which agent owns this cue.yaml when multiple agents share the
 		// same projectRoot. Without this passthrough, the validator and
@@ -757,7 +762,7 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 			);
 			if (circuitBreakerCooldownMinutes !== undefined) {
 				policySettings.circuit_breaker_cooldown_minutes = Math.min(
-					1440,
+					CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS.maxAllowed,
 					circuitBreakerCooldownMinutes
 				);
 			}

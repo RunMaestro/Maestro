@@ -590,7 +590,7 @@ export function ExtensionDetails({
 							</div>
 
 							<p className="text-2xs" style={{ color: theme.colors.textDim }}>
-								Built-in Crew personas always take precedence (all 15 slugs reserved). Tier-0 packs
+								Built-in Crew personas always take precedence (all 15 slugs reserved). Flavor packs
 								customize icons and optional plain-text banter only; they cannot alter gates, VV
 								math, rigor, or prompts.
 							</p>

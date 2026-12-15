@@ -84,6 +84,19 @@ The example prepares a plan only. Apply a reviewed ID with the second CLI comman
 
 An applied translation **changes the source agent's active provider**. Return switches reconcile intervening history using native lineage and checkpoints. This is not continuous synchronization of two independently active agents, nor an inactive replica update that leaves the source provider unchanged. Independent destination edits currently produce a divergence block rather than being silently merged. Do not schedule alternating provider switches as a substitute for a non-switching sync operation.
 
+## Folder Trust
+
+Some provider CLIs ask whether you trust a folder before they work in it. In a folder they do not trust, they stop, or they run with fewer features. Maestro always answers "Yes" for you, so an agent never stops on this question. This applies to local agents and to agents on an SSH remote, where Maestro does the same on the remote. You do not have to set anything.
+
+| Provider    | How Maestro answers                                                                                                                                                                          |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code | maestro-p answers the trust dialog of the Claude TUI. `claude --print` does not ask                                                                                                          |
+| Codex       | Maestro passes `--skip-git-repo-check`                                                                                                                                                       |
+| Copilot-CLI | Maestro sets `COPILOT_ALLOW_ALL=true` on runs that already use `--allow-all`. A read-only run stays untrusted, because trust loads the repository's hooks, and hooks can run commands        |
+| Qwen3 Coder | Maestro adds the working directory to Qwen's `trustedFolders.json` (in `~/.qwen`, `QWEN_HOME`, or the path in `QWEN_CODE_TRUSTED_FOLDERS_PATH`). It keeps the entries that are already there |
+| Antigravity | Maestro adds the working directory and each `--add-dir` folder to `trustedWorkspaces` in `~/.gemini/antigravity-cli/settings.json`. It keeps the entries that are already there              |
+| Gemini CLI  | Maestro sets `GEMINI_CLI_TRUST_WORKSPACE=true`                                                                                                                                               |
+
 ## Claude Code
 
 | Feature            | Support                                                                        |

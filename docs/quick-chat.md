@@ -176,7 +176,7 @@ maestro-cli quick-chat keep                # keep the current chat as a tab ("ke
 maestro-cli quick-chat pin                 # float the window above other windows ("pin off" lets it fall behind)
 maestro-cli quick-chat font in             # bigger conversation text: in, out, reset, or a size such as 120%
 maestro-cli quick-chat thinking sticky     # show the agent's reasoning and keep it: off, on, sticky, or cycle
-maestro-cli quick-chat tab new             # send the next message to a new tab (or a tab id, or auto); the chat stays there
+maestro-cli quick-chat tab new             # send the next message to a new tab (or a tab id, auto, or daily); the chat stays there
 maestro-cli quick-chat agent <agent-id>    # switch agents and start a new chat
 maestro-cli quick-chat reveal              # open the latest message's tab in Maestro
 maestro-cli quick-chat reveal <message-id> # open the tab that message went to

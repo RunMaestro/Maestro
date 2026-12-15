@@ -66,6 +66,7 @@
 					"file-editor",
 					"browser-design-mode",
 					"parquet-preview",
+					"sqlite-viewer",
 					"remote-control",
 					"ssh-remote-execution",
 					"agent-resilience",
@@ -107,6 +108,7 @@
 					"federation",
 					"crew",
 					"studio",
+					"native-workbench",
 					{
 						"group": "Maestro Cue",
 						"icon": "bolt",
@@ -116,6 +118,7 @@
 							"maestro-cue-configuration",
 							"maestro-cue-events",
 							"maestro-cue-advanced",
+							"maestro-cue-safety",
 							"maestro-cue-server",
 							"maestro-cue-examples",
 							"maestro-cue-bundles",

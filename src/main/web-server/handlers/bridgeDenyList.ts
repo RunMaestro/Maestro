@@ -108,7 +108,7 @@ const METHODS: Record<string, string> = {
 	shells: 'detect',
 	speckit: 'getCommand getMetadata getPrompts refresh resetPrompt savePrompt',
 	sqlite:
-		'cancelQuery checkIntegrity close countRows deleteRow disableEditing enableEditing insertRow listObjects open readColumns readObjectStats readRows readSchema readSummary runQuery saveBlob undoEdit updateCell',
+		'beginTransaction cancelQuery checkIntegrity clearStatementLog close countRows deleteRow disableEditing enableEditing endTransaction exportQuery forgetQueryHistory insertRow listObjects open readColumns readObjectStats readQueryHistory readRows readSchema readStatementLog readSummary readTransaction runQuery saveBlob undoEdit updateCell',
 	'ssh-remote':
 		'deleteConfig getConfigs getDefaultId getSshConfigHosts saveConfig setDefaultId test',
 	stats:
@@ -163,6 +163,8 @@ const EVENTS: Record<string, string> = {
 		'movement cadenza cadenzaFlash cadenzaHidden notifyToast notifyCenterFlash autoRunStateMirror',
 	sessions: 'lifecycleSync transcriptSync transcriptCommitted',
 	settings: 'externalChange',
+	// The SQLite viewer's Log refreshes when any client or the CLI writes.
+	sqlite: 'statementLogged',
 	stats: 'indexingUpdate updated',
 	symphony: 'contributionStarted prCreated updated',
 	worktree: 'discovered removed',

@@ -5466,7 +5466,7 @@ registerCrewCommands(program, encoreFlags, () => loadChunk('crew'));
 registerGroup(
 	program,
 	'sqlite',
-	'SQLite: inspect a database the way the file preview shows it (read-only)',
+	'SQLite: inspect, query, and (with --enable-editing) change a database the way the file preview does',
 	{
 		'info <path>': [
 			"Show a SQLite database's page size and count, free pages, encoding, journal mode, user_version, and application_id, and optionally check its integrity",

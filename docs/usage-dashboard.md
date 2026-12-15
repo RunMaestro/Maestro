@@ -60,8 +60,8 @@ The Overview tab summarizes the selected range. It shows these sections, from to
 
 | Card                          | What it shows                                                                                                                                                                 |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Agents** (now)              | Agents that exist now, with a breakdown by status. Terminal-only agents are not counted.                                                                                      |
-| **Open Tabs** (now)           | Every tab open now (AI, file, browser, and terminal), with a breakdown by type.                                                                                               |
+| **Agents** (now)              | Agents that exist now, with a breakdown by status, and how many are shown in the Left Bar versus parked in a hidden group. Terminal-only agents are not counted.              |
+| **Open Tabs** (now)           | Every tab open now (AI, file, browser, and terminal), with a breakdown by type. A note at the right of the header counts the AI tabs with replies you have not read.          |
 | **Total Queries**             | Agent turns in the range, with a sparkline.                                                                                                                                   |
 | **Queries/Agent**             | Queries per active agent. An active agent is one that ran at least one query in the range.                                                                                    |
 | **Tokens**                    | Input, output, and cache tokens from the per-turn records. When some queries have no token data, the card says how many of the queries are priced.                            |
@@ -207,14 +207,14 @@ This tab has a different data source from the rest of the dashboard. The other t
 
 **Cards:**
 
-- **API-equivalent Cost** - What these tokens would cost at API rates. Most plan accounts (for example, Claude Max or ChatGPT) are billed by subscription, so this is an estimate of value, not what you paid. Only some providers report a real cost. Maestro prices all other tokens from a built-in rate table, and marks those costs with `~`.
+- **API-equivalent Cost** - What these tokens would cost at API rates. Most plan accounts (for example, Claude Max or ChatGPT) are billed by subscription, so this is an estimate of value, not what you paid. Only some providers report a real cost. Maestro prices all other tokens from a built-in rate table, and marks those costs with `~`. Maestro prices tokens at the current table each time it reads them, so an update to the table changes past costs too.
 - **Input Tokens** - Fresh input only. Cache reads are not included, for every provider (Codex too), so no cached token counts twice.
 - **Output Tokens**
 - **Cache Reads** - With the share of input that came from the cache.
 
 **Timeline:** Stacked bars of **Input**, **Output**, **Cache read**, and **Cache write** for each period. Cache reads are often much larger than the other values, so you can click a legend entry to hide that series and rescale the chart. Maestro remembers which series you hid. At least one series stays visible.
 
-**By Agent**, **By Account**, **By Model**, and **By Project:** Ranked bars sized by cost, with the token count beside each bar.
+**By Agent**, **By Account**, **By Model**, and **By Project:** Ranked bars sized by cost, with the token count beside each bar. Each breakdown shows its first 15 rows. Click **Show N more** under a list to see 15 more rows, and **Show fewer** to collapse it again. Bar lengths do not change when you expand a list.
 
 **Footer:** The footer says how many conversations were read and what the totals leave out:
 

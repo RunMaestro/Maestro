@@ -39,6 +39,8 @@ Click a row to show only that value. Click it again to exclude it, and a third t
 
 Results list newest first, with the agent, the tab, who said it and when. The pane on the right shows the whole message, rendered as markdown the way the chat shows it, with every match marked.
 
+A very broad query is capped. Recall then shows the 500 newest results, and the count reads like `500 of 5000+ messages`. Narrow the query or the filters to reach older messages.
+
 | Key                            | Action                     |
 | ------------------------------ | -------------------------- |
 | `Up` / `Down`, `PgUp` / `PgDn` | Move through results       |
@@ -62,4 +64,4 @@ maestro-cli recall search "migration" --filter group=Work --filter when=week --e
 maestro-cli recall open <agentId> <tabId> <messageId> --query "deploy failed"
 ```
 
-`recall search` prints one line per hit with the ids `recall open` takes. `--filter` and `--exclude` set the rail from the command line: each takes `dimension=value`, where the dimension is `group`, `provider`, `host`, `speaker` or `when`, and the value is a name the rail shows or its id (case does not matter). `--agent` covers the Agents group. `recall open` moves the desktop view to that message, the same as pressing `Enter` in the window.
+`recall search` prints one line per hit with the ids `recall open` takes. `--filter` and `--exclude` set the rail from the command line: each takes `dimension=value`, where the dimension is `group`, `provider`, `host`, `speaker` or `when`, and the value is a name the rail shows or its id (case does not matter). `--agent` covers the Agents group. `--regex` and `--case-sensitive` match the window's toggles, and `--limit` sets the most hits to print (default 50, at most 500). `recall open` moves the desktop view to that message, the same as pressing `Enter` in the window.

@@ -194,6 +194,8 @@ The wizard names its own tab as soon as it knows what you are planning: the tab 
 
 The Inline Wizard creates documents in a unique subfolder under your Auto Run folder, keeping generated playbooks organized. When complete, your tab is renamed to reflect the project and you can immediately start running the generated tasks.
 
+When [Maestro Crew](./crew) is on, the wizard also offers **Crew-compatible Auto Run Playbook** (on the mode prompt, and as the **Crew Playbook** pill in the wizard's input area). With it on, the wizard writes phases that use Crew personas for planning, implementation waves, and verification. See [Crew-Compatible Auto Run Playbooks](./crew#crew-compatible-auto-run-playbooks).
+
 ### Playbook Exchange
 
 Looking for pre-built playbooks? The [Playbook Exchange](./playbook-exchange) offers community-contributed playbooks for common workflows like security audits, code reviews, and documentation generation. Open it via Quick Actions (`Cmd+K`) or click the Exchange button in the Auto Run panel.
@@ -633,6 +635,12 @@ Click the **Stop** button at any time. The runner will:
 - Complete the current task before stopping
 - Preserve all completed work
 - Allow you to resume later by clicking Run again
+
+## Quitting or Updating During a Run
+
+You can quit Maestro or restart it into an update while an Auto Run is going. Maestro saves the place of each run, and the run continues at the same document and loop pass when Maestro opens again. The task that was in progress starts again from the top. The run keeps its clock: the time Maestro was closed is not counted. It also keeps one row in the Usage Dashboard and counts as one run for your longest-run record.
+
+To stop every run instead, clear **Resume Auto Runs on next launch** in the quit dialog. With [Install updates automatically](./configuration#installing-updates-automatically) on, Maestro waits for a run that will finish soon, and saves and resumes a longer one. For the full rules, see [Updating During an Auto Run](./configuration#updating-during-an-auto-run).
 
 ## Auto-Resume on Limit
 

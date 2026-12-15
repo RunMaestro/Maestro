@@ -1,10 +1,20 @@
 import { parseCuePluginSource } from '../triggers/cue-plugin-trigger-source';
 import picomatch from 'picomatch';
 import {
+	CUE_CHAIN_DEPTH_BOUNDS,
+	CUE_CHAIN_RUNS_BOUNDS,
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
 	CUE_EVENT_TYPES,
 	CUE_GATE_MAX_CONDITION_LENGTH,
 	CUE_GATE_ON_UNAVAILABLE,
 	CUE_GITHUB_LABEL_TARGETS,
+	CUE_GLOBAL_CONCURRENCY_BOUNDS,
+	CUE_HEARTBEAT_INTERVAL_BOUNDS,
+	CUE_MAX_CONCURRENT_BOUNDS,
+	CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS,
+	CUE_POLL_INTERVAL_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
 	DEFAULT_CUE_INJECTION_THRESHOLD,
@@ -21,6 +31,29 @@ import {
 import { parseCueAutoRunWorktree } from '../../../shared/cue/autorun-worktree';
 import { TIER_LEVELS, asTierLevel } from '../../../shared/modelTiers';
 import { parseRunOnTarget } from '../../../shared/local-models/run-on';
+
+/**
+ * A numeric limit's bounds, from the policy registry. Every range this
+ * validator enforces for a policy-guarded knob comes from there, so cue.yaml
+ * validation and the policy rules agree on one set of numbers.
+ */
+interface NumericBounds {
+	readonly minAllowed: number;
+	readonly maxAllowed: number;
+}
+
+function isIntegerWithin(raw: unknown, bounds: NumericBounds): raw is number {
+	return (
+		typeof raw === 'number' &&
+		Number.isInteger(raw) &&
+		raw >= bounds.minAllowed &&
+		raw <= bounds.maxAllowed
+	);
+}
+
+function boundsRange(bounds: NumericBounds): string {
+	return `${bounds.minAllowed} and ${bounds.maxAllowed}`;
+}
 
 function validateGlobPattern(pattern: string, prefix: string, errors: string[]): void {
 	// Path-traversal guard: the watcher resolves `watchGlob` against `projectRoot`
@@ -418,32 +451,18 @@ export function validateSubscription(
 		);
 	}
 
-	for (const key of ['max_output_chars', 'source_output_max_chars'] as const) {
+	const payloadLimitKeys = [
+		['max_output_chars', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.source_output_max_chars],
+		['source_output_max_chars', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.source_output_max_chars],
+		['webhook_body_max_chars', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.webhook_body_max_chars],
+		['cli_send_timeout_ms', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.cli_send_timeout_ms],
+		['debounce_ms', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.file_debounce_ms],
+		['file_debounce_ms', CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.file_debounce_ms],
+	] as const;
+	for (const [key, bounds] of payloadLimitKeys) {
 		const raw = subRecord[key];
-		if (raw !== undefined) {
-			if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 100_000) {
-				errors.push(`${prefix}: "${key}" must be an integer between 1 and 100000`);
-			}
-		}
-	}
-	if (subRecord.webhook_body_max_chars !== undefined) {
-		const raw = subRecord.webhook_body_max_chars;
-		if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 100_000) {
-			errors.push(`${prefix}: "webhook_body_max_chars" must be an integer between 1 and 100000`);
-		}
-	}
-	if (subRecord.cli_send_timeout_ms !== undefined) {
-		const raw = subRecord.cli_send_timeout_ms;
-		if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 5_000 || raw > 120_000) {
-			errors.push(`${prefix}: "cli_send_timeout_ms" must be an integer between 5000 and 120000`);
-		}
-	}
-	for (const key of ['debounce_ms', 'file_debounce_ms'] as const) {
-		const raw = subRecord[key];
-		if (raw !== undefined) {
-			if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 250 || raw > 60_000) {
-				errors.push(`${prefix}: "${key}" must be an integer between 250 and 60000`);
-			}
+		if (raw !== undefined && !isIntegerWithin(raw, bounds)) {
+			errors.push(`${prefix}: "${key}" must be an integer between ${boundsRange(bounds)}`);
 		}
 	}
 	if (subRecord.watch_ignore !== undefined) {
@@ -471,18 +490,13 @@ export function validateSubscription(
 	validateTurnSettings(subRecord, prefix, errors);
 
 	if (subRecord.fan_in_timeout_minutes !== undefined) {
-		// Same bounds as `settings.timeout_minutes`. A value of `0` makes
+		// The policy's `fan_in_timeout_minutes` bounds. A value of `0` makes
 		// `cue-fan-in-tracker` expire every fan-in immediately on arrival of
 		// the first source, so the pipeline appears to do nothing.
-		if (
-			typeof subRecord.fan_in_timeout_minutes !== 'number' ||
-			!Number.isFinite(subRecord.fan_in_timeout_minutes) ||
-			!Number.isInteger(subRecord.fan_in_timeout_minutes) ||
-			subRecord.fan_in_timeout_minutes < 1 ||
-			subRecord.fan_in_timeout_minutes > 1440
-		) {
+		const fanInBounds = CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS.fan_in_timeout_minutes;
+		if (!isIntegerWithin(subRecord.fan_in_timeout_minutes, fanInBounds)) {
 			errors.push(
-				`${prefix}: "fan_in_timeout_minutes" must be a positive integer between 1 and 1440`
+				`${prefix}: "fan_in_timeout_minutes" must be a positive integer between ${boundsRange(fanInBounds)}`
 			);
 		}
 	}
@@ -601,19 +615,22 @@ function validateEventSpecificFields(
 		if (Array.isArray(sub.fan_out) && sub.fan_out.length > 0)
 			errors.push(`${prefix}: "fan_out" is not supported for plugin.event subscriptions`);
 	} else if (event === 'time.heartbeat') {
-		const minInterval = options.allowSubMinuteHeartbeat ? 0.25 : 1;
+		const minInterval = options.allowSubMinuteHeartbeat
+			? CUE_HEARTBEAT_INTERVAL_BOUNDS.minAllowed
+			: 1;
+		const maxInterval = CUE_HEARTBEAT_INTERVAL_BOUNDS.maxAllowed;
 		const validNumber =
 			typeof sub.interval_minutes === 'number' &&
 			Number.isFinite(sub.interval_minutes) &&
 			sub.interval_minutes >= minInterval &&
-			sub.interval_minutes <= 10080;
+			sub.interval_minutes <= maxInterval;
 		const validGranularity =
 			options.allowSubMinuteHeartbeat || Number.isInteger(sub.interval_minutes);
 		if (!validNumber || !validGranularity) {
 			errors.push(
 				options.allowSubMinuteHeartbeat
-					? `${prefix}: "interval_minutes" must be a finite number between 0.25 and 10080 for time.heartbeat events`
-					: `${prefix}: "interval_minutes" is required and must be an integer between 1 and 10080 (7 days) for time.heartbeat events`
+					? `${prefix}: "interval_minutes" must be a finite number between ${minInterval} and ${maxInterval} for time.heartbeat events`
+					: `${prefix}: "interval_minutes" is required and must be an integer between ${minInterval} and ${maxInterval} (7 days) for time.heartbeat events`
 			);
 		}
 	} else if (event === 'time.scheduled') {
@@ -823,9 +840,12 @@ function validateEventSpecificFields(
 			if (
 				typeof sub.poll_minutes !== 'number' ||
 				!Number.isFinite(sub.poll_minutes) ||
-				sub.poll_minutes < 1
+				sub.poll_minutes < CUE_POLL_INTERVAL_BOUNDS.minAllowed ||
+				sub.poll_minutes > CUE_POLL_INTERVAL_BOUNDS.maxAllowed
 			) {
-				errors.push(`${prefix}: "poll_minutes" must be a number >= 1 for ${event} events`);
+				errors.push(
+					`${prefix}: "poll_minutes" must be a number between ${boundsRange(CUE_POLL_INTERVAL_BOUNDS)} for ${event} events`
+				);
 			}
 		}
 		if (sub.gh_label_target !== undefined) {
@@ -902,9 +922,12 @@ function validateEventSpecificFields(
 			if (
 				typeof sub.poll_minutes !== 'number' ||
 				!Number.isFinite(sub.poll_minutes) ||
-				sub.poll_minutes < 1
+				sub.poll_minutes < CUE_POLL_INTERVAL_BOUNDS.minAllowed ||
+				sub.poll_minutes > CUE_POLL_INTERVAL_BOUNDS.maxAllowed
 			) {
-				errors.push(`${prefix}: "poll_minutes" must be a number >= 1 for ${event} events`);
+				errors.push(
+					`${prefix}: "poll_minutes" must be a number between ${boundsRange(CUE_POLL_INTERVAL_BOUNDS)} for ${event} events`
+				);
 			}
 		}
 		if (sub.gh_state !== undefined) {
@@ -1059,16 +1082,21 @@ export function validateSettings(
 	if (settings.timeout_minutes !== undefined) {
 		// `0`, negative, NaN, or Infinity all reach `cue-run-manager` as a ms
 		// timeout - `0` aborts every run on dispatch, `Infinity` hangs forever.
-		// 1440 (24 h) is a generous upper bound; anything higher is almost
-		// certainly a typo.
-		if (
-			typeof settings.timeout_minutes !== 'number' ||
-			!Number.isFinite(settings.timeout_minutes) ||
-			!Number.isInteger(settings.timeout_minutes) ||
-			settings.timeout_minutes < 1 ||
-			settings.timeout_minutes > 1440
-		) {
-			errors.push('"settings.timeout_minutes" must be a positive integer between 1 and 1440');
+		// The ceiling is the policy's (`cue.guard.timeout-minutes`). A file
+		// saved before the ceiling dropped loads with a warning and runs at the
+		// ceiling (the normalizer clamps) instead of losing every subscription.
+		const raw = settings.timeout_minutes;
+		const bounds = CUE_TIMEOUT_MINUTES_BOUNDS;
+		if (!isIntegerWithin(raw, bounds)) {
+			if (legacyLoadWarnings && typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+				legacyLoadWarnings.push(
+					`"settings.timeout_minutes" (${raw}) exceeds the ${bounds.minAllowed}-${bounds.maxAllowed} range; clamping to ${bounds.maxAllowed} at runtime`
+				);
+			} else {
+				errors.push(
+					`"settings.timeout_minutes" must be a positive integer between ${boundsRange(bounds)}`
+				);
+			}
 		}
 	}
 	if (settings.timeout_on_fail !== undefined) {
@@ -1077,33 +1105,24 @@ export function validateSettings(
 		}
 	}
 	if (settings.max_concurrent !== undefined) {
-		if (
-			typeof settings.max_concurrent !== 'number' ||
-			!Number.isInteger(settings.max_concurrent) ||
-			settings.max_concurrent < 1 ||
-			settings.max_concurrent > 16
-		) {
-			errors.push('"settings.max_concurrent" must be a positive integer between 1 and 16');
+		if (!isIntegerWithin(settings.max_concurrent, CUE_MAX_CONCURRENT_BOUNDS)) {
+			errors.push(
+				`"settings.max_concurrent" must be a positive integer between ${boundsRange(CUE_MAX_CONCURRENT_BOUNDS)}`
+			);
 		}
 	}
 	if (settings.max_global_concurrent !== undefined) {
-		if (
-			typeof settings.max_global_concurrent !== 'number' ||
-			!Number.isInteger(settings.max_global_concurrent) ||
-			settings.max_global_concurrent < 1 ||
-			settings.max_global_concurrent > 32
-		) {
-			errors.push('"settings.max_global_concurrent" must be a positive integer between 1 and 32');
+		if (!isIntegerWithin(settings.max_global_concurrent, CUE_GLOBAL_CONCURRENCY_BOUNDS)) {
+			errors.push(
+				`"settings.max_global_concurrent" must be a positive integer between ${boundsRange(CUE_GLOBAL_CONCURRENCY_BOUNDS)}`
+			);
 		}
 	}
 	if (settings.max_chain_depth !== undefined) {
-		if (
-			typeof settings.max_chain_depth !== 'number' ||
-			!Number.isInteger(settings.max_chain_depth) ||
-			settings.max_chain_depth < 1 ||
-			settings.max_chain_depth > 15
-		) {
-			errors.push('"settings.max_chain_depth" must be a positive integer between 1 and 15');
+		if (!isIntegerWithin(settings.max_chain_depth, CUE_CHAIN_DEPTH_BOUNDS)) {
+			errors.push(
+				`"settings.max_chain_depth" must be a positive integer between ${boundsRange(CUE_CHAIN_DEPTH_BOUNDS)}`
+			);
 		} else if (settings.max_chain_depth > 10 && settings.max_chain_runs === undefined) {
 			errors.push(
 				'"settings.max_chain_runs" is required when "settings.max_chain_depth" exceeds 10'
@@ -1111,13 +1130,10 @@ export function validateSettings(
 		}
 	}
 	if (settings.max_chain_runs !== undefined) {
-		if (
-			typeof settings.max_chain_runs !== 'number' ||
-			!Number.isInteger(settings.max_chain_runs) ||
-			settings.max_chain_runs < 1 ||
-			settings.max_chain_runs > 250
-		) {
-			errors.push('"settings.max_chain_runs" must be a positive integer between 1 and 250');
+		if (!isIntegerWithin(settings.max_chain_runs, CUE_CHAIN_RUNS_BOUNDS)) {
+			errors.push(
+				`"settings.max_chain_runs" must be a positive integer between ${boundsRange(CUE_CHAIN_RUNS_BOUNDS)}`
+			);
 		}
 	}
 	if (settings.max_runs_per_hour !== undefined) {
@@ -1144,16 +1160,17 @@ export function validateSettings(
 	}
 	if (settings.circuit_breaker_cooldown_minutes !== undefined) {
 		const rawCooldown = settings.circuit_breaker_cooldown_minutes;
+		const cooldownBounds = CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS;
 		const isPositiveInt =
 			typeof rawCooldown === 'number' &&
 			Number.isFinite(rawCooldown) &&
 			Number.isInteger(rawCooldown) &&
-			rawCooldown >= 1;
-		if (!isPositiveInt || rawCooldown > 1440) {
+			rawCooldown >= cooldownBounds.minAllowed;
+		if (!isPositiveInt || rawCooldown > cooldownBounds.maxAllowed) {
 			if (legacyLoadWarnings) {
-				if (isPositiveInt && rawCooldown > 1440) {
+				if (isPositiveInt && rawCooldown > cooldownBounds.maxAllowed) {
 					legacyLoadWarnings.push(
-						`"settings.circuit_breaker_cooldown_minutes" (${rawCooldown}) exceeds the 1-1440 range; clamping to 1440 at runtime`
+						`"settings.circuit_breaker_cooldown_minutes" (${rawCooldown}) exceeds the ${cooldownBounds.minAllowed}-${cooldownBounds.maxAllowed} range; clamping to ${cooldownBounds.maxAllowed} at runtime`
 					);
 				} else {
 					legacyLoadWarnings.push(
@@ -1162,7 +1179,7 @@ export function validateSettings(
 				}
 			} else {
 				errors.push(
-					'"settings.circuit_breaker_cooldown_minutes" must be a positive integer between 1 and 1440'
+					`"settings.circuit_breaker_cooldown_minutes" must be a positive integer between ${boundsRange(cooldownBounds)}`
 				);
 			}
 		}
@@ -1198,13 +1215,20 @@ export function validateSettings(
 		}
 	}
 	if (settings.queue_size !== undefined) {
-		if (
-			typeof settings.queue_size !== 'number' ||
-			!Number.isInteger(settings.queue_size) ||
-			settings.queue_size < 0 ||
-			settings.queue_size > 10000
-		) {
-			errors.push('"settings.queue_size" must be a non-negative integer between 0 and 10000');
+		// The ceiling is the policy's (`cue.guard.queue-size`); an older file
+		// above it loads with a warning and the normalizer clamps it.
+		const raw = settings.queue_size;
+		const bounds = CUE_QUEUE_SIZE_BOUNDS;
+		if (!isIntegerWithin(raw, bounds)) {
+			if (legacyLoadWarnings && typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+				legacyLoadWarnings.push(
+					`"settings.queue_size" (${raw}) exceeds the ${bounds.minAllowed}-${bounds.maxAllowed} range; clamping to ${bounds.maxAllowed} at runtime`
+				);
+			} else {
+				errors.push(
+					`"settings.queue_size" must be a non-negative integer between ${boundsRange(bounds)}`
+				);
+			}
 		}
 	}
 	if (settings.susfactor_enabled !== undefined) {

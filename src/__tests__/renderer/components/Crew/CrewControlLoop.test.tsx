@@ -90,7 +90,7 @@ function makeAlert(overrides: Partial<CrewBurnAnomalyAlert> = {}): CrewBurnAnoma
 		workspaceId: meter.workspaceId,
 		severity: 'critical',
 		triggeredRules: ['inv_llm_07_retry_loop'],
-		invLlm07Reason: 'INV-LLM-07 retry loop: attempt 4 exceeded max 3 attempts with 0.0 VV',
+		invLlm07Reason: 'Retry loop: attempt 4 passed the limit of 3 attempts with no verified value',
 		baselineN: 24,
 		baselineP50Billable: 10_000,
 		baselineEffectiveIqr: 5_000,

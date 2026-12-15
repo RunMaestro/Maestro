@@ -100,6 +100,7 @@ import {
 	cuePipelineRemove,
 } from '../../cli/commands/cue-pipeline';
 import { cueRunList, cueRunStop, cueRunStopAll } from '../../cli/commands/cue-run';
+import { cueStatus } from '../../cli/commands/cue-status';
 import { cueTrigger } from '../../cli/commands/cue-trigger';
 import { directorNotesSynopsis } from '../../cli/commands/director-notes-synopsis';
 import { dispatch } from '../../cli/commands/dispatch';
@@ -318,6 +319,7 @@ const rows: Row[] = [
 	},
 	{ name: 'duplicate-agent', run: (json) => duplicateAgent('agent-1', j(json)) },
 	{ name: 'cue list', run: (json) => cueList(j(json)), envelope: { type: 'error' } },
+	{ name: 'cue status', run: (json) => cueStatus(j(json)), envelope: { type: 'error' } },
 	{ name: 'cue trigger', run: (json) => cueTrigger('sub', j(json)), envelope: { type: 'error' } },
 	{
 		name: 'director-notes synopsis',

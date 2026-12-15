@@ -1508,9 +1508,6 @@ export class CrewSetupService {
 			});
 		}
 
-		// 7. Crew Desktop ledger.db is intentionally never probed by CrewFlashMob; keep DTO field false.
-		const ledgerDbPresent = false;
-
 		const ready = missingComponents.every((m) => !m.required);
 
 		return {
@@ -1528,7 +1525,6 @@ export class CrewSetupService {
 			expectedPersonaIds: [...expectedPersonaIds],
 			harnesses,
 			antigravityDriftDetected,
-			ledgerDbPresent,
 			missingComponents,
 		};
 	}

@@ -82,6 +82,8 @@ This is useful when an agent becomes unresponsive or you need to diagnose proces
 
 Two of the errors below rarely reach you at all. **Rate Limit Exceeded** and a spent plan quota are handled by [Agent Resilience](/agent-resilience), which resends your prompt on its own and shows a live countdown card in the transcript instead of a modal. The table applies when resilience is turned off for that agent, or when the failure is one it deliberately does not retry. **Context Limit Reached** is rare on Claude Code for the same reason: Maestro [compacts the conversation and sends your message again](/context-management#automatic-compaction), and you see the error only if that compaction fails.
 
+A **Connection Error** that says _The connection to the provider was lost while the computer slept_ is Maestro ending a turn that stayed silent for 3 minutes after the computer woke up. With Agent Resilience on, Maestro sends the turn again and tells the agent to continue. You see this error only when resilience is off for that agent. See [After the computer sleeps](/agent-resilience#after-the-computer-sleeps).
+
 When an AI agent encounters an error, Maestro displays a modal with clear recovery options. Common error types include:
 
 | Error Type                     | Description                             | Recovery Options                               |
@@ -97,8 +99,10 @@ When an AI agent encounters an error, Maestro displays a modal with clear recove
 Each error modal shows:
 
 - Error type and description
-- Agent and session context
+- Agent and session context, with **Jump to failing tab** to open the tab where the error occurred
 - Timestamp of when the error occurred
+- A copy button beside the message. It copies the full error report: title, agent and tab, time, message, error classification, the complete JSON details and the raw process output. Paste it into a bug report or a support request.
+- **Last screen**, when Maestro captured the provider's terminal screen at the failure
 - Collapsible JSON details for debugging
 - Recovery action buttons specific to the error type
 

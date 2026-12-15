@@ -387,7 +387,7 @@ describe('CueSafetyTab', () => {
 		expect(onOpenSafetySettings).toHaveBeenCalledTimes(1);
 	});
 
-	it('names the active preset template instead of hardcoding Balanced defaults for custom preset', () => {
+	it('says Custom starts from the highest allowed preset, not from per-rule limits', () => {
 		renderTab({
 			presetState: {
 				preset: 'custom',
@@ -399,11 +399,28 @@ describe('CueSafetyTab', () => {
 			},
 		});
 
-		expect(
-			screen.getByText(
-				'Custom limits configured in Settings or cue.yaml override the Power User defaults below.'
-			)
-		).toBeInTheDocument();
-		expect(screen.queryByText(/Balanced defaults/i)).not.toBeInTheDocument();
+		expect(screen.getByTestId('cue-safety-preset-hint')).toHaveTextContent(
+			'Starts from the Power User limits, the highest you may use. Set your own in Settings or cue.yaml.'
+		);
+		expect(screen.queryByText(/set per rule/i)).not.toBeInTheDocument();
+	});
+
+	it('shows only limits that apply at run time, and says cue.yaml values replace them', () => {
+		const balanced = getCueBoundaryPresetConfig('balanced');
+		renderTab();
+
+		const cards = screen.getByTestId('cue-safety-limit-cards');
+		// Global concurrency applies; the preset per-agent number is the approval
+		// threshold, not the per-agent default.
+		expect(cards).toHaveTextContent(`${balanced.max_global_concurrent} total`);
+		expect(cards).toHaveTextContent(`up to ${balanced.max_concurrent} without asking`);
+		expect(cards).not.toHaveTextContent(`${balanced.max_concurrent} per agent /`);
+		// No Cue code enforces a global runs-per-hour cap, so the card does not claim one.
+		expect(cards).not.toHaveTextContent(
+			`${balanced.max_global_runs_per_hour}/hr across all agents`
+		);
+		expect(screen.getByTestId('cue-safety-limits-footnote')).toHaveTextContent(
+			'wherever cue.yaml does not set its own value'
+		);
 	});
 });

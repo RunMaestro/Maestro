@@ -213,6 +213,18 @@ and `--item <id>` steers a queued message (the ids are in `group-chat status`).
 `maestro-cli group-chat edit <chat> --item <id> "<text>"` replaces a queued
 message's text.
 
+A group chat on a headless host (`maestro-cli host`, with no desktop app) can be
+steered too, with `maestro-cli group-chat steer <chat> "<message>"`. The same
+rules apply, with these differences:
+
+- Only new text can be steered. A headless room has no queue (a send is refused
+  while a round runs), so `--item` and `group-chat edit` are refused with that
+  reason.
+- A Claude Code turn that runs through maestro-p on the host takes a steer. The
+  host refuses any other turn and the CLI prints its reason.
+- When no turn takes the steer, the room says so, and the message is not
+  queued.
+
 ## Staged Workflows
 
 Some requests are a sequence: first review, then fix, then publish. Describe the

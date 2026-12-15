@@ -25,10 +25,17 @@ import { SectionCard, ToggleSettingRow } from '../../../primitives';
 import type { SettingsSectionProps } from '../../../settingsSections';
 import { useCueSettingsState } from '../hooks';
 import {
+	BOUNDARY_NUMERIC_SPECS,
 	boundaryNumberStringsFromSettings,
 	countCustomBoundaryLimits,
 	type CueBoundaryNumberKey,
 } from '../utils';
+import {
+	CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS,
+	CUE_MAX_CONCURRENT_BOUNDS,
+	CUE_QUEUE_SIZE_BOUNDS,
+	CUE_TIMEOUT_MINUTES_BOUNDS,
+} from '../../../../../../shared/cue';
 
 const BOUNDARY_CHAIN_LIMIT_ERROR_ID = 'cue-boundary-chain-limit-error';
 
@@ -94,8 +101,6 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 		id: string;
 		label: string;
 		placeholder: string;
-		min: number;
-		max: number;
 		step?: number;
 		hint: string;
 	}> = [
@@ -104,17 +109,13 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			id: 'cue-max-global-concurrent',
 			label: 'Global concurrent runs',
 			placeholder: String(presetConfig.max_global_concurrent),
-			min: 1,
-			max: 32,
-			hint: 'Across all agents at once (1-32).',
+			hint: `Across all agents at once (${BOUNDARY_NUMERIC_SPECS.max_global_concurrent.min}-${BOUNDARY_NUMERIC_SPECS.max_global_concurrent.max}).`,
 		},
 		{
 			key: 'max_runs_per_hour',
 			id: 'cue-max-runs-per-hour',
 			label: 'Max runs per hour',
 			placeholder: String(presetConfig.max_runs_per_hour),
-			min: 1,
-			max: 10000,
 			hint: 'Per subscription sliding window.',
 		},
 		{
@@ -122,17 +123,13 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			id: 'cue-max-chain-depth',
 			label: 'Max chain depth',
 			placeholder: String(presetConfig.max_chain_depth),
-			min: 1,
-			max: 15,
-			hint: 'Max hops in an agent completion chain (1-15).',
+			hint: `Max hops in an agent completion chain (${BOUNDARY_NUMERIC_SPECS.max_chain_depth.min}-${BOUNDARY_NUMERIC_SPECS.max_chain_depth.max}).`,
 		},
 		{
 			key: 'max_chain_runs',
 			id: 'cue-max-chain-runs',
 			label: 'Max runs per chain',
 			placeholder: String(presetConfig.max_chain_runs),
-			min: 1,
-			max: 250,
 			hint: 'Total runs spawned from one trigger event.',
 		},
 		{
@@ -140,17 +137,13 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			id: 'cue-circuit-breaker-failures',
 			label: 'Circuit breaker failures',
 			placeholder: String(presetConfig.circuit_breaker_failures),
-			min: 1,
-			max: 100,
 			hint: 'Consecutive errors before pausing a subscription.',
 		},
 		{
 			key: 'circuit_breaker_cooldown_minutes',
 			id: 'cue-circuit-breaker-cooldown',
 			label: 'Breaker cooldown (min)',
-			placeholder: '15',
-			min: 1,
-			max: 1440,
+			placeholder: String(CUE_CIRCUIT_BREAKER_COOLDOWN_BOUNDS.defaultValue),
 			hint: 'Wait time before retrying a paused subscription.',
 		},
 		{
@@ -158,8 +151,6 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			id: 'cue-max-cost-usd-per-day',
 			label: 'Daily spend cap (USD)',
 			placeholder: String(presetConfig.max_cost_usd_per_day),
-			min: 0.01,
-			max: 100000,
 			step: 1,
 			hint: 'Rolling 24-hour cost cap across Cue runs.',
 		},
@@ -168,8 +159,6 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			id: 'cue-max-tokens-per-day',
 			label: 'Daily token cap',
 			placeholder: String(presetConfig.max_tokens_per_day),
-			min: 1000,
-			max: 1000000000,
 			step: 10000,
 			hint: 'Fallback 24-hour cap when providers omit cost.',
 		},
@@ -178,8 +167,6 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			id: 'cue-susfactor-threshold',
 			label: 'SusFactor score threshold',
 			placeholder: '0.95',
-			min: 0.01,
-			max: 1,
 			step: 0.01,
 			hint: '0.01 to 1.0 score at which content is blocked.',
 		},
@@ -188,8 +175,6 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 			id: 'cue-susfactor-max-chars',
 			label: 'External payload cap (chars)',
 			placeholder: '20000',
-			min: 1000,
-			max: 100000,
 			step: 1000,
 			hint: 'Max characters scored and passed from external triggers.',
 		},
@@ -427,8 +412,8 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 													<input
 														id={field.id}
 														type="number"
-														min={field.min}
-														max={field.max}
+														min={BOUNDARY_NUMERIC_SPECS[field.key].min}
+														max={BOUNDARY_NUMERIC_SPECS[field.key].max}
 														step={field.step}
 														placeholder={`Default: ${field.placeholder}`}
 														value={boundaryStrings[field.key]}
@@ -508,8 +493,8 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 								<input
 									id="cue-timeout-minutes"
 									type="number"
-									min={1}
-									max={1440}
+									min={CUE_TIMEOUT_MINUTES_BOUNDS.minAllowed}
+									max={CUE_TIMEOUT_MINUTES_BOUNDS.maxAllowed}
 									value={cueState.cueSettings.timeout_minutes}
 									onChange={(event) => cueState.handleTimeoutMinutesChange(event.target.value)}
 									className="w-full px-3 py-2 rounded-lg border outline-none text-sm"
@@ -572,8 +557,8 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 								<input
 									id="cue-max-concurrent"
 									type="number"
-									min={1}
-									max={10}
+									min={CUE_MAX_CONCURRENT_BOUNDS.minAllowed}
+									max={CUE_MAX_CONCURRENT_BOUNDS.maxAllowed}
 									value={cueState.cueSettings.max_concurrent}
 									onChange={(event) => cueState.handleMaxConcurrentChange(event.target.value)}
 									className="w-full px-3 py-2 rounded-lg border outline-none text-sm"
@@ -632,8 +617,8 @@ export function CueSettingsSection({ theme, isOpen }: SettingsSectionProps) {
 								<input
 									id="cue-queue-size"
 									type="number"
-									min={0}
-									max={10000}
+									min={CUE_QUEUE_SIZE_BOUNDS.minAllowed}
+									max={CUE_QUEUE_SIZE_BOUNDS.maxAllowed}
 									value={cueState.cueQueueSizeStr}
 									onChange={(event) => cueState.handleQueueSizeChange(event.target.value)}
 									onBlur={cueState.handleQueueSizeBlur}

@@ -202,6 +202,8 @@ maestro-cli computer-history digests --since 1d --kind 6h
 maestro-cli computer-history enable-accessibility
 ```
 
+`apps` lists the apps used in the range, by foreground time and event count. With `--by-window`, it lists one entry per 15-minute window instead, newest first, each with its apps.
+
 Reads work with the Maestro app closed. Changes need the app running and Computer History enabled. Every command takes `--json`. See the [CLI reference](./cli-reference#maestro-cli-computer-history) for every flag.
 
 ## Privacy notes

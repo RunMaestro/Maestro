@@ -12,6 +12,17 @@
  * 5. `personal_best_yield`: highest single-run `VV / 1M billable tokens` with `effective_vv >= 5.0`
  *    and `billableTokens >= 1_000`, linked to the winning `canonicalId`.
  *
+ * Evidence sources:
+ * - Maestro's own FlashMob run cache (`crew-cache.sqlite`, Tier B rows synced from
+ *   `wave-telemetry.sqlite` and verified `board.md` posts). Those rows carry gate outcomes,
+ *   retries, acceptance, tokens, and verified value, so `clean_sweep_streak` and
+ *   `personal_best_yield` are computed from them.
+ * - An injected in-memory `CrewLedgerSnapshot`. Maestro never reads Crew Desktop's `ledger.db`,
+ *   so in the app this snapshot is empty. `cache_whisperer`, `shield_wall`, and `bloat_slayer`
+ *   need measures only that ledger records (cache savings in USD, blocked attack vectors, scope
+ *   cut in USD), so they are reported only when a connected snapshot is supplied; otherwise the
+ *   case lists just the trophies that can actually unlock.
+ *
  * Hard Invariants:
  * - Zero XP, zero participation trophies, zero banter/kudos inputs (`INV-CREW-FUN-01`).
  * - Strictly Tier A audited VV (`INV-14`): Go Fast, Tier C, unaccepted, failed gates,
@@ -45,6 +56,7 @@ import {
 	isPoisonedTimestamp,
 	type AnalyticsWorkspaceInput,
 } from './analytics-engine';
+import type { CrewLocalPersonaRunRow } from './crew-cache-db';
 import { normalizePersonaToken } from './diff-attribution';
 import { redactCrewPayload } from './dlp-redactor';
 import type {
@@ -63,6 +75,11 @@ import { computeEffectiveVerifiedValue } from './unifier';
 export interface EvaluateTrophyCaseInput {
 	personaId: string;
 	ledger?: CrewLedgerSnapshot | null;
+	/**
+	 * Maestro's cached persona runs (`crew-cache.sqlite`). Only FlashMob (`sourceTier: 'B'`) rows
+	 * are read: Tier A rows mirror the ledger snapshot and Tier C rows never pass a gate.
+	 */
+	localRuns?: readonly CrewLocalPersonaRunRow[];
 	/** Optional workspace wave telemetry used to detect self-certification (`checker === persona`). */
 	workspaces?: readonly AnalyticsWorkspaceInput[];
 	workspaceHash?: string | null;
@@ -173,7 +190,8 @@ function buildSelfCheckedSliceKeys(
 // ---------------------------------------------------------------------------
 
 /**
- * Evaluate the 5 canonical evidence-grounded personal records/milestones for a persona.
+ * Evaluate the evidence-grounded personal records/milestones for a persona: all 5 with a
+ * connected ledger snapshot, otherwise the 2 that FlashMob run data can unlock.
  */
 export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewTrophyCase {
 	const nowMs = input.nowMs ?? Date.now();
@@ -265,6 +283,80 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 		}
 	}
 
+	// FlashMob runs from Maestro's own cache become stat-shaped rows for this persona. They keep
+	// their own workspace and canonical ID, and never feed the ledger-only self-verification
+	// check below (their `slicesVerified` counts the writer's passed slice, not a verifier).
+	const localRunWorkspaces = new Map<
+		CrewLedgerPersonaStatRow,
+		{ workspaceHash: string; workspaceLabel: string }
+	>();
+	const canonicalIds = new Map<CrewLedgerPersonaStatRow, string>();
+	const seenLocalRunIds = new Set<string>();
+	const ledgerIdemKeys = new Set(
+		personaStats.map((stat) => stat.idempotencyKey).filter((key): key is string => !!key)
+	);
+	let localStatId = 0;
+	for (const run of input.localRuns ?? []) {
+		if (run.sourceTier !== 'B' || run.workflowMode === 'fast') continue;
+		if (run.idempotencyKey && ledgerIdemKeys.has(run.idempotencyKey)) continue;
+		if ((run.enclaveId?.trim() || null) !== enclaveId) continue;
+		if (workspaceScope === 'current' && (!workspaceHash || run.workspaceHash !== workspaceHash)) {
+			continue;
+		}
+		if (normalizePersonaToken(run.personaId) !== targetPersona) continue;
+		if (seenLocalRunIds.has(run.localRunId)) continue;
+		seenLocalRunIds.add(run.localRunId);
+		localStatId -= 1;
+		const stat: CrewLedgerPersonaStatRow = {
+			statId: localStatId,
+			idempotencyKey: run.idempotencyKey,
+			effortId: run.effortId ?? `flashmob:${run.flashmobSlug ?? run.taskId ?? run.localRunId}`,
+			runId: null,
+			personaId: run.personaId,
+			harnessType: 'flashmob',
+			milestoneId: null,
+			currentFocus: run.summary,
+			sliceId: run.sliceId,
+			workflowMode: run.workflowMode,
+			tokensInput: run.tokensInput,
+			tokensOutput: run.tokensOutput,
+			tokensCacheRead: run.tokensCacheRead,
+			tokensCacheWrite: run.tokensCacheWrite,
+			costUsd: run.costUsd,
+			cacheSavingsUsd: null,
+			durationMs: run.durationMs,
+			latencyP95Ms: null,
+			rawVerifiedValueVv: run.verifiedValueVv,
+			effectiveVerifiedValueVv: run.verifiedValueVv,
+			acceptedBy: run.acceptedBy,
+			gatePassed: run.gatePassed,
+			isRetryChurn: run.isRetryChurn,
+			bloatCutUsd: run.bloatCutUsd,
+			slicesVerified: run.slicesVerified,
+			frictionRemoved: run.frictionRemoved,
+			vectorsBlocked: run.vectorsBlocked,
+			openCriticalRisks: run.openCriticalRisks,
+			createdAtMs: run.createdAtMs,
+		};
+		if (isStatPoisonedForTrophy(stat, nowMs)) {
+			poisonedRowsRejectedCount += 1;
+			continue;
+		}
+		localRunWorkspaces.set(stat, {
+			workspaceHash: run.workspaceHash,
+			workspaceLabel: run.workspaceLabel,
+		});
+		canonicalIds.set(stat, `local:${run.localRunId}`);
+		personaStats.push(stat);
+	}
+
+	const workspaceOfStat = (
+		stat: CrewLedgerPersonaStatRow
+	): { workspaceHash: string; workspaceLabel: string } | undefined =>
+		localRunWorkspaces.get(stat) ?? effortsById.get(stat.effortId);
+	const canonicalIdOf = (stat: CrewLedgerPersonaStatRow): string =>
+		canonicalIds.get(stat) ?? `ledger:stat:${stat.statId}`;
+
 	const selfCheckedSlices = buildSelfCheckedSliceKeys(
 		targetPersona,
 		input.workspaces ?? [],
@@ -275,15 +367,15 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 
 	// Helper to check if a stat row is self-certified (`checker === persona`)
 	const isSelfCertifiedStat = (stat: CrewLedgerPersonaStatRow): boolean => {
-		const effort = effortsById.get(stat.effortId);
+		const workspace = workspaceOfStat(stat);
 		const linkedRun = stat.runId ? runsById.get(stat.runId) : undefined;
 		const sliceId = stat.sliceId ?? linkedRun?.sliceId ?? null;
-		if (!effort || !sliceId) return false;
-		return selfCheckedSlices.has(`${effort.workspaceHash}::${sliceId}`);
+		if (!workspace || !sliceId) return false;
+		return selfCheckedSlices.has(`${workspace.workspaceHash}::${sliceId}`);
 	};
 
 	const projectNameForStat = (stat: CrewLedgerPersonaStatRow): string =>
-		effortsById.get(stat.effortId)?.workspaceLabel ?? 'workspace';
+		workspaceOfStat(stat)?.workspaceLabel ?? 'workspace';
 
 	// -----------------------------------------------------------------------
 	// Trophy 1: `clean_sweep_streak`
@@ -303,11 +395,10 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 
 	const streakSliceMap = new Map<string, CollapsedSliceForStreak>();
 	for (const stat of personaStats) {
-		const effort = effortsById.get(stat.effortId);
 		const linkedRun = stat.runId ? runsById.get(stat.runId) : undefined;
 		const logicalSlice = stat.sliceId ?? linkedRun?.sliceId ?? `stat:${stat.statId}`;
-		const sliceKey = `${effort?.workspaceHash ?? 'ws'}::${logicalSlice}`;
-		const canonicalId = `ledger:stat:${stat.statId}`;
+		const sliceKey = `${workspaceOfStat(stat)?.workspaceHash ?? 'ws'}::${logicalSlice}`;
+		const canonicalId = canonicalIdOf(stat);
 		const isSelf = isSelfCertifiedStat(stat);
 		const isClean = stat.gatePassed && !stat.isRetryChurn && stat.acceptedBy !== null && !isSelf;
 		const isBreaker = !stat.gatePassed || stat.isRetryChurn;
@@ -434,7 +525,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 	const topCacheReceipts = [...cacheQualifying]
 		.sort((a, b) => (b.cacheSavingsUsd ?? 0) - (a.cacheSavingsUsd ?? 0) || b.statId - a.statId)
 		.slice(0, TROPHY_MAX_PROOF_IDS);
-	const cacheProofIds = topCacheReceipts.map((s) => `ledger:stat:${s.statId}`);
+	const cacheProofIds = topCacheReceipts.map(canonicalIdOf);
 	const cacheProjects = Array.from(new Set(topCacheReceipts.map(projectNameForStat))).slice(0, 10);
 
 	const cacheRunProgress = Math.min(1, cacheQualifying.length / TROPHY_CACHE_WHISPERER_MIN_RUNS);
@@ -459,7 +550,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 		progressPct: cacheUnlocked ? 100 : cacheOverallProgress,
 		proofIds: cacheProofIds,
 		totalQualifyingReceipts: cacheQualifying.length,
-		proofHash: computeProofHash(cacheQualifying.map((s) => `ledger:stat:${s.statId}`)),
+		proofHash: computeProofHash(cacheQualifying.map(canonicalIdOf)),
 		projectNames: cacheProjects,
 		summaryLine: `${cacheHitPct}% cache hit over ${cacheQualifying.length} runs ($${cacheSavingsRounded.toFixed(2)} saved)`,
 		winningCanonicalId: cacheUnlocked && cacheProofIds.length > 0 ? cacheProofIds[0] : null,
@@ -493,7 +584,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 	const shieldRecent = [...shieldQualifying]
 		.sort((a, b) => b.createdAtMs - a.createdAtMs || b.statId - a.statId)
 		.slice(0, TROPHY_MAX_PROOF_IDS);
-	const shieldProofIds = shieldRecent.map((s) => `ledger:stat:${s.statId}`);
+	const shieldProofIds = shieldRecent.map(canonicalIdOf);
 
 	const shieldWallTrophy: CrewTrophyRecord = {
 		trophyId: 'shield_wall',
@@ -507,7 +598,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 		progressPct: clampPct((totalVectorsBlocked / TROPHY_SHIELD_WALL_TARGET) * 100),
 		proofIds: shieldProofIds,
 		totalQualifyingReceipts: shieldQualifying.length,
-		proofHash: computeProofHash(shieldQualifying.map((s) => `ledger:stat:${s.statId}`)),
+		proofHash: computeProofHash(shieldQualifying.map(canonicalIdOf)),
 		projectNames: Array.from(new Set(shieldRecent.map(projectNameForStat))).slice(0, 10),
 		summaryLine: `${totalVectorsBlocked} verified critical attack vectors blocked`,
 		winningCanonicalId: shieldUnlocked && shieldProofIds.length > 0 ? shieldProofIds[0] : null,
@@ -542,7 +633,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 	const bloatRecent = [...bloatQualifying]
 		.sort((a, b) => b.createdAtMs - a.createdAtMs || b.statId - a.statId)
 		.slice(0, TROPHY_MAX_PROOF_IDS);
-	const bloatProofIds = bloatRecent.map((s) => `ledger:stat:${s.statId}`);
+	const bloatProofIds = bloatRecent.map(canonicalIdOf);
 
 	const bloatSlayerTrophy: CrewTrophyRecord = {
 		trophyId: 'bloat_slayer',
@@ -556,7 +647,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 		progressPct: clampPct((totalBloatCutUsd / TROPHY_BLOAT_SLAYER_TARGET_USD) * 100),
 		proofIds: bloatProofIds,
 		totalQualifyingReceipts: bloatQualifying.length,
-		proofHash: computeProofHash(bloatQualifying.map((s) => `ledger:stat:${s.statId}`)),
+		proofHash: computeProofHash(bloatQualifying.map(canonicalIdOf)),
 		projectNames: Array.from(new Set(bloatRecent.map(projectNameForStat))).slice(0, 10),
 		summaryLine: `$${round2(totalBloatCutUsd).toLocaleString('en-US')} verified scope bloat cut`,
 		winningCanonicalId: bloatUnlocked && bloatProofIds.length > 0 ? bloatProofIds[0] : null,
@@ -597,7 +688,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 		}
 
 		yieldCandidates.push({
-			canonicalId: `ledger:stat:${stat.statId}`,
+			canonicalId: canonicalIdOf(stat),
 			effectiveVv,
 			billableTokens,
 			yieldPer1m: round4(effectiveVv / (billableTokens / 1_000_000)),
@@ -639,13 +730,18 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 		winningCanonicalId: bestYield?.canonicalId ?? null,
 	};
 
-	const trophies: CrewTrophyRecord[] = [
-		cleanSweepTrophy,
-		cacheWhispererTrophy,
-		shieldWallTrophy,
-		bloatSlayerTrophy,
-		personalBestTrophy,
-	];
+	// Cache savings, blocked vectors, and scope cut exist only in a connected ledger snapshot; a
+	// trophy that has no data source is left out rather than shown locked forever.
+	const ledgerConnected = input.ledger?.ledgerStatus === 'connected';
+	const trophies: CrewTrophyRecord[] = ledgerConnected
+		? [
+				cleanSweepTrophy,
+				cacheWhispererTrophy,
+				shieldWallTrophy,
+				bloatSlayerTrophy,
+				personalBestTrophy,
+			]
+		: [cleanSweepTrophy, personalBestTrophy];
 
 	const scopeMeta: CrewAnalyticsScopeMeta = {
 		workspaceScope,
@@ -670,7 +766,7 @@ export function evaluatePersonaTrophyCase(input: EvaluateTrophyCaseInput): CrewT
 		scope: scopeMeta,
 		trophies,
 		unlockedCount: trophies.filter((t) => t.unlocked).length,
-		totalCount: 5,
+		totalCount: trophies.length,
 		sanitized,
 		generatedAtMs: nowMs,
 	};

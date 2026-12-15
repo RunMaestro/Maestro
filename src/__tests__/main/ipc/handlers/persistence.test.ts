@@ -1270,7 +1270,11 @@ describe('persistence IPC handlers', () => {
 					);
 					Object.assign(window, {
 						maestro: {
-							process: { spawn: (payload: unknown) => call('process:spawn', payload) },
+							process: {
+								spawn: (payload: unknown) => call('process:spawn', payload),
+								// A started turn announces its message to the host's other clients.
+								broadcastUserInput: async () => undefined,
+							},
 							agents: { get: async () => ({ ...getAgentDefinition('codex'), available: true }) },
 							settings: { set: vi.fn() },
 							prompts: { get: async () => ({ success: true, content: '' }) },
@@ -2182,7 +2186,11 @@ describe('persistence IPC handlers', () => {
 							prepareQueue: (payload: unknown) => call('cross-agent:prepare-queue', payload),
 							send: (payload: unknown) => call('cross-agent:send', payload),
 						},
-						process: { spawn: (payload: unknown) => call('process:spawn', payload) },
+						process: {
+							spawn: (payload: unknown) => call('process:spawn', payload),
+							// A started turn announces its message to the host's other clients.
+							broadcastUserInput: async () => undefined,
+						},
 						agents: { get: async () => ({ ...getAgentDefinition('codex'), available: true }) },
 						settings: { set: vi.fn() },
 						prompts: { get: async () => ({ success: true, content: '' }) },

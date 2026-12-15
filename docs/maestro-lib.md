@@ -455,6 +455,18 @@ WebSocket clients require the host to advertise `scoped-tab-reopen` before sendi
 a reopen with an expected binding. An older host returns `unsupported` from the client
 for a scoped request. Unscoped reopen by tab ID or archive index still works.
 
+`client.tabs.deleteMessage(agentId, tabId, messageId)` deletes a message the person
+sent, with the reply after it, from the tab and from the agent's provider session.
+The host writes the removed IDs on the tab record (`deletedEntryIds`), so every
+client drops them. A headless host edits Claude Code sessions only; for any other
+provider it refuses and leaves the message in place. A host that has no delete
+answers `unsupported`.
+
+`client.groupChats.steer(chatId, { message })` types new text into the round that
+runs now. `{ itemId }` steers a message already in the chat's queue instead. Every
+refusal is an outcome in the result, not an error. A headless host has no room
+queue, so it answers an `itemId` with `unavailable`.
+
 ## See also
 
 - [Maestro CLI](./cli) for running agents and playbooks from a shell.

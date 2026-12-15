@@ -622,6 +622,34 @@ describe('cue-shell-executor', () => {
 			expect(result.stderr).toContain('cue.risk.shell-untrusted-payload');
 		});
 
+		it('re-checks an env-only shell command on an external trigger at run time', async () => {
+			// A cue.yaml edited on disk never passes the save-time check, so the
+			// executor must refuse an unwaived shell action on github.* itself.
+			const result = await executeCueShell(
+				createConfig({
+					event: prEvent('hello'),
+					subscription: createSubscription({ event: 'github.pull_request' }),
+					shellCommand: 'echo "$CUE_GH_TITLE"',
+				}) as any
+			);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			expect(result.executionStarted).toBe(false);
+			expect(result.stderr).toContain('cue.risk.shell-untrusted-payload');
+			expect(result.stderr).toContain('external trigger "github.pull_request"');
+		});
+
+		it('does not gate an env-only shell command on a local trigger', async () => {
+			const promise = executeCueShell(
+				createConfig({ subscription: createSubscription({ event: 'time.heartbeat' }) }) as any
+			);
+			await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(1));
+			mockChild.emit('spawn');
+			mockChild.emit('close', 0);
+			expect((await promise).status).toBe('completed');
+		});
+
 		describe('shell_arg_mode "raw-legacy" policy waiver enforcement', () => {
 			async function setupPolicyFixture(yamlSubscriptions: string) {
 				const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
@@ -775,6 +803,67 @@ describe('cue-shell-executor', () => {
 					mockChild.emit('close', 0);
 					const result = await promise;
 					expect(result.status).toBe('completed');
+				} finally {
+					await fixture.cleanup();
+				}
+			});
+
+			it('runs an env-only shell command on an external trigger only with a matching waiver', async () => {
+				vi.useRealTimers();
+				const fixture = await setupPolicyFixture(
+					[
+						'  - name: shell-test',
+						'    event: github.pull_request',
+						'    action: command',
+						'    command:',
+						'      mode: shell',
+						'      shell: "echo \\"$CUE_GH_TITLE\\""',
+					].join('\n')
+				);
+				const config = () =>
+					createConfig({
+						projectRoot: fixture.projectDir,
+						event: prEvent('hello'),
+						subscription: createSubscription({
+							event: 'github.pull_request',
+							command: { mode: 'shell', shell: 'echo "$CUE_GH_TITLE"' },
+						}),
+						shellCommand: 'echo "$CUE_GH_TITLE"',
+						policyService: fixture.service,
+					}) as any;
+				try {
+					const refused = await executeCueShell(config());
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(refused.status).toBe('failed');
+					expect(refused.stderr).toContain('cue.risk.shell-untrusted-payload');
+
+					// The save-time check flags the same subscription; waiving it there
+					// is what lets the run through.
+					const evalResult = await fixture.service.evaluateConfig({
+						yamlText: fixture.yamlText,
+						projectRoot: fixture.projectDir,
+						chokePoint: 'config-save',
+					});
+					const violation = evalResult.violations.find(
+						(v) => v.policyId === 'cue.risk.shell-untrusted-payload'
+					);
+					expect(violation).toBeDefined();
+					await fixture.service.grantWaiver({
+						policyId: 'cue.risk.shell-untrusted-payload',
+						scope: 'subscription',
+						actorSurface: 'desktop-ui',
+						projectRoot: fixture.projectDir,
+						sessionId: 'session-1',
+						subscriptionName: 'shell-test',
+						subscriptionHash: violation!.subscriptionHash,
+						configHash: violation!.configHash,
+					});
+
+					const promise = executeCueShell(config());
+					await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(1));
+					mockChild.emit('spawn');
+					mockChild.emit('close', 0);
+					expect((await promise).status).toBe('completed');
 				} finally {
 					await fixture.cleanup();
 				}

@@ -15,6 +15,7 @@ import {
 } from '../../../main/cue/policy/cue-policy-receipt-ledger';
 import { InProcessCuePolicyReceiptStore } from '../../../main/cue/policy/cue-policy-receipt-store';
 import { CueWaiverStore } from '../../../main/cue/policy/cue-waiver-store';
+import { DEFAULT_SELF_EDIT_COOLDOWN_MS } from '../../../main/cue/policy/cue-runtime-guards';
 import {
 	CuePolicyService,
 	computeSubscriptionHash,
@@ -1411,5 +1412,43 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		expect(afterOwnerWaiver.ok).toBe(true);
 		expect(afterOwnerWaiver.violations).toHaveLength(0);
 		expect(afterOwnerWaiver.appliedWaivers.map((w) => w.waiverId)).toEqual([ownerWaiver.waiverId]);
+	});
+});
+
+describe('self-edit cooldown rule', () => {
+	const watcher = (cooldownMs: number) => ({
+		name: 'watch-src',
+		event: 'file.changed' as const,
+		watch: 'src/**',
+		prompt: 'p',
+		self_edit_cooldown_ms: cooldownMs,
+	});
+
+	it('flags a cooldown below the runtime default, and its message and fix name that same number', async () => {
+		const { service } = await initService();
+
+		const below = await service.evaluateConfig({
+			config: { subscriptions: [watcher(DEFAULT_SELF_EDIT_COOLDOWN_MS - 1)] },
+			projectRoot,
+		});
+		const violation = below.violations.find(
+			(v) => v.policyId === 'cue.risk.file-watcher-broad-glob'
+		);
+		expect(violation?.message).toContain(`below ${DEFAULT_SELF_EDIT_COOLDOWN_MS}ms`);
+		expect(violation?.safeFix?.patch).toMatchObject({
+			self_edit_cooldown_ms: DEFAULT_SELF_EDIT_COOLDOWN_MS,
+		});
+
+		// The runtime default itself, and anything between it and the old 3000ms
+		// message, needs no approval.
+		for (const ms of [DEFAULT_SELF_EDIT_COOLDOWN_MS, DEFAULT_SELF_EDIT_COOLDOWN_MS + 500]) {
+			const evaluation = await service.evaluateConfig({
+				config: { subscriptions: [watcher(ms)] },
+				projectRoot,
+			});
+			expect(
+				evaluation.violations.some((v) => v.policyId === 'cue.risk.file-watcher-broad-glob')
+			).toBe(false);
+		}
 	});
 });

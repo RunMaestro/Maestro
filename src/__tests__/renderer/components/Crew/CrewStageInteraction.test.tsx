@@ -671,6 +671,37 @@ describe('CrewStageInteraction (Live Sessions, Roster, Fault Diagnostics & Guard
 		expect(onCopyFixPrompt).toHaveBeenCalledWith(expect.stringContaining('Disjoint Ownership'));
 	});
 
+	it('shows turn-cap alerts read from the FlashMob board, and nothing when there are none', () => {
+		const { rerender } = render(
+			<CrewProgressBar
+				theme={mockTheme}
+				colorBlindMode={false}
+				task={makeTask({
+					turnCapAlerts: [
+						{
+							handle: 'worker-a',
+							postNumber: 3,
+							turns: 30,
+							limit: 30,
+							message: 'TURN_CAP_HIT | handle=worker-a | turns=30 | limit=30',
+						},
+						{ handle: 'worker-b', postNumber: 4, message: 'Worker reached max turns' },
+					],
+				})}
+				graph={null}
+			/>
+		);
+		const strip = screen.getByTestId('crew-turn-cap-alerts');
+		expect(strip.textContent).toContain('Turn cap reached (2)');
+		expect(strip.textContent).toContain('@worker-a ran out of turns (30/30 turns, board post #3)');
+		expect(strip.textContent).toContain('@worker-b ran out of turns (board post #4)');
+
+		rerender(
+			<CrewProgressBar theme={mockTheme} colorBlindMode={false} task={makeTask()} graph={null} />
+		);
+		expect(screen.queryByTestId('crew-turn-cap-alerts')).toBeNull();
+	});
+
 	it('confirms before overwriting an unsent agent draft in Ask Agent to Fix (CodeRabbit I12)', () => {
 		const existingDraft = 'Keep my carefully typed migration notes';
 		const draftTab = makeTab({
