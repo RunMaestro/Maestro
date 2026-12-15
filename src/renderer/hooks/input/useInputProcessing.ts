@@ -18,7 +18,8 @@ import {
 	settleTabThinkingState,
 } from '../../utils/tabHelpers';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
-import { generateId, getInputBroadcastOriginId } from '../../utils/ids';
+import { generateId } from '../../utils/ids';
+import { broadcastUserInput } from '../../services/userInputBroadcast';
 import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
@@ -284,25 +285,6 @@ function createSystemErrorLog(prefix: string, error: unknown): LogEntry {
 		source: 'system',
 		text: `Error: ${prefix} - ${(error as Error).message}`,
 	};
-}
-
-function broadcastUserInputToProcess(
-	payload: {
-		sessionId: string;
-		tabId: string | undefined;
-		inputMode: 'ai' | 'terminal';
-		entry: LogEntry & { source: 'user' };
-	},
-	errorLabel: string
-): void {
-	window.maestro.process
-		.broadcastUserInput({
-			originId: getInputBroadcastOriginId(),
-			...payload,
-		})
-		.catch((error) => {
-			logger.error(errorLabel, undefined, error);
-		});
 }
 
 /** Handle OMP Workbench interactive slash commands when `encoreFeatures.ompWorkbench` is on. */
@@ -1443,7 +1425,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					};
 				});
 
-				broadcastUserInputToProcess(
+				broadcastUserInput(
 					{
 						sessionId: activeSession.id,
 						tabId: sourceTab?.id,
@@ -1728,7 +1710,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					: promptWithCrew;
 			const capturedImages = [...effectiveImages];
 
-			broadcastUserInputToProcess(
+			broadcastUserInput(
 				{
 					sessionId: activeSession.id,
 					tabId: activeTabForEntry?.id,

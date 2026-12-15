@@ -58,7 +58,7 @@ import {
 	updateSessionWith,
 	useSessionStore,
 } from '../stores/sessionStore';
-import type { AITab, ModalSaveOutcome, Session, UnifiedTabRef } from '../types';
+import type { AITab, LogEntry, ModalSaveOutcome, Session, UnifiedTabRef } from '../types';
 import { mirrorTab } from '../utils/peerMirrorView';
 import type { HostTabEdit } from '../utils/hostedSession';
 import { appendBlockToDraft } from '../utils/quoteSelection';
@@ -810,6 +810,38 @@ export async function startHostedConversation(
 }
 
 /**
+ * Draw a sent message in its tab at once, as a local send draws it, and return its id. The host
+ * writes the message under this id (`TurnInput.entryId`), so its copy takes the bubble's place
+ * (`mergeHostedLogs()`) instead of the message showing only when the answer comes back.
+ */
+function drawSentBubble(
+	sessionId: string,
+	tabId: string,
+	text: string,
+	images: readonly string[]
+): string {
+	const bubble: LogEntry = {
+		id: generateId(),
+		timestamp: Date.now(),
+		source: 'user',
+		text,
+		...(images.length > 0 ? { images: [...images] } : {}),
+		sentToHost: true,
+	};
+	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, logs: [...tab.logs, bubble] }));
+	return bubble.id;
+}
+
+/** Take back a bubble `drawSentBubble()` drew, for a message no turn started for. */
+function eraseSentBubble(sessionId: string, tabId: string, bubbleId: string): void {
+	updateAiTab(sessionId, tabId, (tab) =>
+		tab.logs.some((entry) => entry.id === bubbleId)
+			? { ...tab, logs: tab.logs.filter((entry) => entry.id !== bubbleId) }
+			: tab
+	);
+}
+
+/**
  * Send what the person typed to the host. A tab the host does not have (a conversation kept from
  * before the move) cannot resume there, so the message opens a new host tab. The host's receipt
  * when it took the message (ran, queued, or held), null when it did not; the caller clears the
@@ -927,6 +959,14 @@ export async function sendHostedTurn(
 			message: `That conversation is the copy kept from before the move, so it continues in a new tab on ${target.peerId}.`,
 		});
 	}
+	// The message drawn now, as a local send draws it before the agent answers (`drawSentBubble()`).
+	// Not a slash command: the host may run or expand it under an entry of its own, and a bubble no
+	// host entry replaces would stay drawn twice.
+	const builtin = parseMaestroBuiltinCommand(text, session.toolType);
+	const sentBubbleId =
+		opts.entryId || opts.held || text.trimStart().startsWith('/')
+			? undefined
+			: drawSentBubble(session.id, hostTabId as string, text, images);
 	// Merge context, Send to Agent, and session recovery leave context for the tab's next turn. A
 	// local send prepends it to the prompt (`takePendingMergedContext()`); the host does the same
 	// from its own tab, so it goes there first and the transcript shows only the typed message.
@@ -942,11 +982,13 @@ export async function sendHostedTurn(
 			tabId: hostTabId as string,
 			patch: { mergedContext },
 		});
-		if (!handed) return null;
+		if (!handed) {
+			if (sentBubbleId) eraseSentBubble(session.id, hostTabId as string, sentBubbleId);
+			return null;
+		}
 	}
 	// `/history`: the host saves the entry; the toast a local `/history` raises is raised here.
-	const historyCommand =
-		!opts.held && parseMaestroBuiltinCommand(text, session.toolType)?.name === '/history';
+	const historyCommand = !opts.held && builtin?.name === '/history';
 	const historyBaseline = historyCommand
 		? await hostedTranscriptBaseline(target, hostTabId as string)
 		: undefined;
@@ -961,10 +1003,16 @@ export async function sendHostedTurn(
 		{
 			...(opts.agentContext ? { agentContext: opts.agentContext } : {}),
 			...(opts.agentNotes ? { agentNotes: opts.agentNotes } : {}),
-			...(opts.entryId ? { entryId: opts.entryId } : {}),
+			...(opts.entryId || sentBubbleId ? { entryId: opts.entryId ?? sentBubbleId } : {}),
 		},
 		opts.onHostUnavailable
 	);
+	// Only a turn that started keeps the bubble: the host writes the message under its id, and that
+	// copy takes its place. Queued, the host's queue card shows it, as a local queued message is a
+	// card until it runs. Refused, the caller keeps the draft or a kept bubble of its own.
+	if (sentBubbleId && receipt?.status !== 'started') {
+		eraseSentBubble(session.id, hostTabId as string, sentBubbleId);
+	}
 	// Spent here once the host took the turn, as a local send spends it at spawn. A refused send
 	// keeps it, so the retry hands it over again (the host's copy is overwritten, not doubled).
 	// A message the host had already answered ran nothing now: nothing was spent, nothing to name.
