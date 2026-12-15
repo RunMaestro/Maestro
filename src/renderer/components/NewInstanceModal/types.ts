@@ -1,5 +1,6 @@
 import type React from 'react';
 import type { AdditionalDirectory, AgentConfig, Session, ToolType, Theme } from '../../types';
+import type { CodexCyberAccessProgram, CodexModelAccess } from '../../../shared/codexCyberAccess';
 import { PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 
 // Maximum character length for nudge message and new session message
@@ -60,7 +61,9 @@ export interface NewInstanceModalProps {
 		retryOnTokenExhaustion?: boolean,
 		additionalDirectories?: AdditionalDirectory[],
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void;
 	theme: Theme;
 	existingSessions: Session[];
@@ -98,7 +101,9 @@ export interface EditAgentModalProps {
 		/** New working directory; `undefined` when the user left it unchanged. */
 		workingDirectory?: string,
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void;
 	theme: Theme;
 	session: Session | null;
@@ -185,4 +190,9 @@ export interface AgentPickerGridProps {
 	/** Codex automatic usage resets, per agent id. Defaults off when absent. */
 	codexAutoResetByAgent?: Record<string, boolean>;
 	onCodexAutoResetChange?: (agentId: string, value: boolean) => void;
+	/** Codex Daybreak program, per agent id. `''` / absent is Off. */
+	cyberAccessProgramByAgent?: Record<string, CodexCyberAccessProgram | ''>;
+	onCyberAccessProgramChange?: (agentId: string, value: CodexCyberAccessProgram | '') => void;
+	/** The Codex account's model access list (Daybreak compatibility), for the codex row. */
+	codexModelAccess?: CodexModelAccess[] | null;
 }

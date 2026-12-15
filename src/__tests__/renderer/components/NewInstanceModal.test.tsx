@@ -879,7 +879,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 
@@ -935,7 +936,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 
@@ -991,7 +993,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 	});
@@ -1048,7 +1051,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 			expect(onClose).toHaveBeenCalled();
 		});
@@ -1603,7 +1607,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 
@@ -1759,7 +1764,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 	});
@@ -2928,7 +2934,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 
@@ -3161,7 +3168,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 
@@ -3473,7 +3481,8 @@ describe('NewInstanceModal', () => {
 				true, // retryOnAvailabilityErrors
 				true, // retryOnTokenExhaustion
 				undefined, // additionalDirectories
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 

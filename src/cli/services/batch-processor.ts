@@ -666,6 +666,7 @@ export async function* runPlaybook(
 							spawnAgent(session.toolType, session.cwd, finalPrompt, undefined, {
 								customModel: turnSettings.model,
 								customEffort: turnSettings.effort,
+								cyberAccessProgram: session.cyberAccessProgram,
 								customArgs: session.customArgs,
 								// The agent's own binary, as a desktop tab spawn uses it.
 								sessionCustomPath: session.customPath,

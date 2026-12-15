@@ -170,7 +170,7 @@ export function ModelEffortModal({ theme, tabId, onClose }: ModelEffortModalProp
 	const agentId = activeSession?.toolType;
 
 	const { models, efforts, defaultModel, defaultEffort, loaded, refreshModels, refreshingModels } =
-		useAgentModelEffortOptions(agentId);
+		useAgentModelEffortOptions(agentId, activeSession);
 	const { model: currentModel, effort: currentEffort } = resolveModelEffort(tab, activeSession, {
 		defaultModel,
 		defaultEffort,

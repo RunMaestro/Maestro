@@ -215,6 +215,7 @@ You are continuing this conversation from the fork point above. Briefly acknowle
 					sessionCustomEnvVars: session.customEnvVars,
 					sessionCustomModel: session.customModel,
 					sessionCustomEffort: session.customEffort,
+					sessionCyberAccessProgram: session.cyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 				});

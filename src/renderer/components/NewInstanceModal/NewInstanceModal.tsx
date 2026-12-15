@@ -29,6 +29,8 @@ import { logger } from '../../utils/logger';
 import { getEffortConfigKey, readEffortFromConfig } from '../../utils/agentEffort';
 import { gitService } from '../../services/git';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
+import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
 
 export function NewInstanceModal({
 	isOpen,
@@ -73,6 +75,10 @@ export function NewInstanceModal({
 	// Codex automatic usage resets, per provider. Defaults OFF - unlike the
 	// resilience toggles above, spending a reset credit is irreversible.
 	const [codexAutoResetByAgent, setCodexAutoResetByAgent] = useState<Record<string, boolean>>({});
+	// Codex Daybreak program per agent id ('' is Off).
+	const [cyberAccessProgramByAgent, setCyberAccessProgramByAgent] = useState<
+		Record<string, CodexCyberAccessProgram | ''>
+	>({});
 	const [agentConfigs, setAgentConfigs] = useState<Record<string, Record<string, any>>>({});
 	const [availableModels, setAvailableModels] = useState<Record<string, string[]>>({});
 	const [loadingModels, setLoadingModels] = useState<Record<string, boolean>>({});
@@ -93,6 +99,12 @@ export function NewInstanceModal({
 	>({});
 	// SSH connection error state - shown when we can't connect to the selected remote
 	const [sshConnectionError, setSshConnectionError] = useState<string | null>(null);
+	// The Codex row's account model access list (Daybreak compatibility).
+	const codexModelAccess = useCodexModelAccess(
+		'codex',
+		customAgentEnvVars.codex,
+		!!(agentSshRemoteConfigs.codex?.enabled && agentSshRemoteConfigs.codex?.remoteId)
+	);
 
 	// Group placement: '' means "No Group (Ungrouped)". Initialized when the modal
 	// opens from the source session (when duplicating) or the caller's preset.
@@ -357,6 +369,10 @@ export function NewInstanceModal({
 				setCodexAutoResetByAgent((prev) => ({
 					...prev,
 					[source.toolType]: source.codexAutoResetOnExhaustion === true,
+				}));
+				setCyberAccessProgramByAgent((prev) => ({
+					...prev,
+					[source.toolType]: source.cyberAccessProgram ?? '',
 				}));
 
 				// Pre-fill SSH remote configuration if source session has it
@@ -633,7 +649,8 @@ export function NewInstanceModal({
 			retryAvailabilityByAgent[selectedAgent] ?? true,
 			retryTokenByAgent[selectedAgent] ?? true,
 			normalizeAdditionalDirectories(additionalDirectories, homeDir),
-			codexAutoResetByAgent[selectedAgent] ?? false
+			codexAutoResetByAgent[selectedAgent] ?? false,
+			cyberAccessProgramByAgent[selectedAgent] || undefined
 		);
 		onClose();
 
@@ -672,6 +689,11 @@ export function NewInstanceModal({
 			delete next[selectedAgent];
 			return next;
 		});
+		setCyberAccessProgramByAgent((prev) => {
+			const next = { ...prev };
+			delete next[selectedAgent];
+			return next;
+		});
 		setAgentSshRemoteConfigs((prev) => {
 			const newConfigs = { ...prev };
 			delete newConfigs[selectedAgent];
@@ -693,6 +715,7 @@ export function NewInstanceModal({
 		maestroPPathByAgent,
 		agentConfigs,
 		agentSshRemoteConfigs,
+		cyberAccessProgramByAgent,
 		onCreate,
 		onClose,
 		expandTilde,
@@ -1091,6 +1114,11 @@ export function NewInstanceModal({
 					onCodexAutoResetChange={(agentId, value) =>
 						setCodexAutoResetByAgent((prev) => ({ ...prev, [agentId]: value }))
 					}
+					cyberAccessProgramByAgent={cyberAccessProgramByAgent}
+					onCyberAccessProgramChange={(agentId, value) =>
+						setCyberAccessProgramByAgent((prev) => ({ ...prev, [agentId]: value }))
+					}
+					codexModelAccess={codexModelAccess}
 				/>
 
 				{/* Agent Resilience: auto-retry toggles (default ON). Sits directly

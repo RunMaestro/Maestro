@@ -1022,6 +1022,77 @@ describe('applyAgentConfigOverrides', () => {
 		});
 	});
 
+	describe('Codex Cyber access program (Daybreak)', () => {
+		const baseArgs = ['exec', '--json'];
+		const codex = () => getAgentDefinition('codex');
+
+		it('emits --cyber-access-program for the agent program', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_blue',
+			});
+			expect(args).toEqual([...baseArgs, '--cyber-access-program', 'daybreak_blue']);
+		});
+
+		it('emits nothing when the program is Off', () => {
+			expect(applyAgentConfigOverrides(codex(), baseArgs, {}).args).toEqual(baseArgs);
+			expect(
+				applyAgentConfigOverrides(codex(), baseArgs, { sessionCyberAccessProgram: '' }).args
+			).toEqual(baseArgs);
+		});
+
+		it('drops an unknown stored program instead of failing every turn', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_green',
+			});
+			expect(args).toEqual(baseArgs);
+		});
+
+		it('keeps the flag on a resumed turn (codex exec resume accepts it)', () => {
+			const agent = codex();
+			const built = buildAgentArgs(agent, {
+				baseArgs: [],
+				prompt: 'hi',
+				agentSessionId: 'thread-1',
+			});
+			const { args } = applyAgentConfigOverrides(agent, built, {
+				sessionCyberAccessProgram: 'daybreak_red',
+			});
+			const resumeAt = args.indexOf('resume');
+			expect(resumeAt).toBeGreaterThan(-1);
+			expect(args.slice(-2)).toEqual(['--cyber-access-program', 'daybreak_red']);
+		});
+
+		it('replaces a legacy --cyber-access-program left in custom args, never sending it twice', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_blue',
+				sessionCustomArgs: '--cyber-access-program daybreak_red --foo bar',
+			});
+			expect(args.filter((a) => a === '--cyber-access-program')).toHaveLength(1);
+			expect(args).not.toContain('daybreak_red');
+			expect(args).toEqual([
+				...baseArgs,
+				'--foo',
+				'bar',
+				'--cyber-access-program',
+				'daybreak_blue',
+			]);
+		});
+
+		it('leaves a legacy custom-args flag alone when the typed field is Off', () => {
+			const { args } = applyAgentConfigOverrides(codex(), baseArgs, {
+				sessionCustomArgs: '--cyber-access-program daybreak_blue',
+			});
+			expect(args).toEqual([...baseArgs, '--cyber-access-program', 'daybreak_blue']);
+		});
+
+		it('ignores the program on a provider without the flag', () => {
+			const { args } = applyAgentConfigOverrides(getAgentDefinition('claude-code'), baseArgs, {
+				sessionCyberAccessProgram: 'daybreak_blue',
+			});
+			expect(args).not.toContain('--cyber-access-program');
+		});
+	});
+
 	it('processes configOptions with argBuilder', () => {
 		const agent = makeAgent({
 			configOptions: [

@@ -227,9 +227,9 @@ describe('EditAgentModal', () => {
 
 		expect(onSave).toHaveBeenCalledTimes(1);
 		const args = onSave.mock.calls[0];
-		// `workingDirectory` is second-from-last now that `codexAutoResetOnExhaustion`
-		// trails it - anchor on the slot rather than on "last".
-		expect(args[args.length - 2]).toBe('/home/user/moved-project');
+		// `workingDirectory` is third-from-last now that `codexAutoResetOnExhaustion`
+		// and `cyberAccessProgram` trail it - anchor on the slot rather than on "last".
+		expect(args[args.length - 3]).toBe('/home/user/moved-project');
 	});
 
 	it('should refuse a local working directory that does not exist', async () => {
@@ -314,9 +314,9 @@ describe('EditAgentModal', () => {
 
 		expect(onSave).toHaveBeenCalled();
 		const args = onSave.mock.calls[0];
-		// `workingDirectory` is second-from-last now that `codexAutoResetOnExhaustion`
-		// trails it - anchor on the slot rather than on "last".
-		expect(args[args.length - 2]).toBeUndefined(); // workingDirectory unchanged
+		// `workingDirectory` is third-from-last now that `codexAutoResetOnExhaustion`
+		// and `cyberAccessProgram` trail it - anchor on the slot rather than on "last".
+		expect(args[args.length - 3]).toBeUndefined(); // workingDirectory unchanged
 	});
 
 	it('should refuse a new SSH working directory the remote reports is not a directory', async () => {
@@ -524,7 +524,8 @@ describe('EditAgentModal', () => {
 				// provenance is recorded and P1 precedence stands (finding AD1)
 				undefined, // customEnvVarsDisabled (nothing switched off)
 				undefined, // workingDirectory unchanged
-				false // codexAutoResetOnExhaustion: off by default
+				false, // codexAutoResetOnExhaustion: off by default
+				undefined // cyberAccessProgram: Off
 			);
 		});
 
@@ -624,7 +625,8 @@ describe('EditAgentModal', () => {
 			// provenance is recorded and P1 precedence stands (finding AD1)
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
-			false // codexAutoResetOnExhaustion: off by default
+			false, // codexAutoResetOnExhaustion: off by default
+			undefined // cyberAccessProgram: Off
 		);
 		expect(onClose).toHaveBeenCalled();
 	});
@@ -896,7 +898,8 @@ describe('EditAgentModal', () => {
 			// provenance is recorded and P1 precedence stands (finding AD1)
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
-			false // codexAutoResetOnExhaustion: off by default
+			false, // codexAutoResetOnExhaustion: off by default
+			undefined // cyberAccessProgram: Off
 		);
 	});
 
@@ -973,7 +976,8 @@ describe('EditAgentModal', () => {
 			// provenance is recorded and P1 precedence stands (finding AD1)
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
-			false // codexAutoResetOnExhaustion: off by default
+			false, // codexAutoResetOnExhaustion: off by default
+			undefined // cyberAccessProgram: Off
 		);
 	});
 
@@ -1056,7 +1060,8 @@ describe('EditAgentModal', () => {
 			// provenance is recorded and P1 precedence stands (finding AD1)
 			undefined, // customEnvVarsDisabled (nothing switched off)
 			undefined, // workingDirectory unchanged
-			false // codexAutoResetOnExhaustion: off by default
+			false, // codexAutoResetOnExhaustion: off by default
+			undefined // cyberAccessProgram: Off
 		);
 	});
 
@@ -1482,7 +1487,8 @@ describe('EditAgentModal', () => {
 			fireEvent.click(screen.getByText('Save Changes'));
 
 			const args = onSave.mock.calls[0];
-			expect(args[args.length - 1]).toBe(true);
+			// Second-from-last: `cyberAccessProgram` trails it.
+			expect(args[args.length - 2]).toBe(true);
 		});
 
 		it('carries an opt-OUT out through Save', async () => {
@@ -1495,7 +1501,73 @@ describe('EditAgentModal', () => {
 			fireEvent.click(screen.getByText('Save Changes'));
 
 			const args = onSave.mock.calls[0];
-			expect(args[args.length - 1]).toBe(false);
+			// Second-from-last: `cyberAccessProgram` trails it.
+			expect(args[args.length - 2]).toBe(false);
+		});
+
+		describe('Cyber Access Program (Daybreak)', () => {
+			const cyberSelect = () =>
+				document.querySelector('#codex-cyber-access-program') as HTMLSelectElement;
+
+			it('saves the picked program as the trailing onSave argument', async () => {
+				renderCodex(codexSession());
+
+				await waitFor(() => expect(cyberSelect()).toBeInTheDocument());
+				expect(cyberSelect().value).toBe('');
+				fireEvent.change(cyberSelect(), { target: { value: 'daybreak_blue' } });
+				fireEvent.click(screen.getByText('Save Changes'));
+
+				const args = onSave.mock.calls[0];
+				expect(args[args.length - 1]).toBe('daybreak_blue');
+			});
+
+			it('migrates a legacy --cyber-access-program out of custom args on save', async () => {
+				renderCodex(codexSession({ customArgs: '--search --cyber-access-program daybreak_red' }));
+
+				await waitFor(() => expect(cyberSelect().value).toBe('daybreak_red'));
+				fireEvent.click(screen.getByText('Save Changes'));
+
+				const args = onSave.mock.calls[0];
+				expect(args[6]).toBe('--search'); // customArgs, flag removed
+				expect(args[args.length - 1]).toBe('daybreak_red');
+			});
+
+			it("warns when the saved model is not in the agent's Codex cache", async () => {
+				(window.maestro.agents as Record<string, unknown>).getCodexModelAccess = vi
+					.fn()
+					.mockResolvedValue([
+						{ slug: 'gpt-6-sol', hidden: false, cyberPrograms: ['standard', 'daybreak_blue'] },
+					]);
+				try {
+					vi.mocked(window.maestro.agents.detect).mockResolvedValue([
+						{
+							...codexAgent,
+							configOptions: [
+								{ key: 'model', type: 'text', label: 'Model', description: '', default: '' },
+							],
+						} as AgentConfig,
+					]);
+					render(
+						<EditAgentModal
+							isOpen={true}
+							onClose={onClose}
+							onSave={onSave}
+							theme={theme}
+							session={codexSession({
+								customModel: 'gpt-daybreak-blue-latest',
+								cyberAccessProgram: 'daybreak_blue',
+							})}
+							existingSessions={[]}
+						/>
+					);
+
+					expect(await screen.findByTestId('codex-model-warning')).toHaveTextContent(
+						'gpt-daybreak-blue-latest is not in this account'
+					);
+				} finally {
+					delete (window.maestro.agents as Record<string, unknown>).getCodexModelAccess;
+				}
+			});
 		});
 
 		it('is absent for a provider with no reset credits', async () => {

@@ -65,6 +65,7 @@ import type { AgentError, SessionCliActivity } from '../../shared/types';
 import type { AgentDelegationKind } from '../../shared/agentDelegation';
 import type { DesignPickKind } from '../../shared/designPickCommands';
 import type { BrowserViewportPreset } from '../../shared/browserViewport';
+import type { CodexCyberAccessProgram } from '../../shared/codexCyberAccess';
 import type { ComposerCommandMode } from '../utils/shellCommandInput';
 import type { MindMapLayoutType } from '../components/DocumentGraph/layoutTypes';
 
@@ -1694,6 +1695,12 @@ export interface Session {
 	// narrow) conditions under which the automation actually fires.
 	codexAutoResetOnExhaustion?: boolean;
 
+	// Codex only. The Cyber access program (Daybreak) every turn of this agent
+	// requests, sent as `--cyber-access-program`. Unset is Off: the flag is
+	// omitted and the server default applies. Only some models accept a
+	// program, per account; see shared/codexCyberAccess.
+	cyberAccessProgram?: CodexCyberAccessProgram;
+
 	// Last resolved Claude headless-mode state (only meaningful for Claude Code
 	// sessions with `enableMaestroP === true`). The spawner writes this after
 	// each `selectMode()` call so the context-window popover, sticky-limit
@@ -1729,6 +1736,7 @@ export interface ProcessConfig {
 	sessionCustomEnvVars?: Record<string, string>;
 	sessionCustomModel?: string;
 	sessionCustomEffort?: string;
+	sessionCyberAccessProgram?: CodexCyberAccessProgram; // Codex Cyber access program (Daybreak)
 	sessionCustomContextWindow?: number;
 	// Session's Additional Directories. Providers that declare
 	// `supportsAdditionalDirectories` turn these into native grant flags

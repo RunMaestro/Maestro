@@ -1797,6 +1797,10 @@ program
 	)
 	.option('--model <model>', 'Model override (e.g., sonnet, opus)')
 	.option('--effort <level>', 'Effort/reasoning level override')
+	.option(
+		'--cyber-access-program <program>',
+		'Codex Daybreak program every turn requests: off | daybreak_blue | daybreak_red (Codex agents only)'
+	)
 	.option('--context-window <size>', 'Context window size in tokens')
 	.option('--provider-path <path>', 'Custom provider path')
 	.option('--ssh-remote <id>', 'SSH remote ID for remote execution')
@@ -1945,6 +1949,10 @@ program
 	.option('--clear-env', 'Clear all per-agent environment variables')
 	.option('--model <model>', 'Model override (e.g. sonnet, opus; empty string clears)')
 	.option('--effort <level>', 'Effort/reasoning level override (empty string clears)')
+	.option(
+		'--cyber-access-program <program>',
+		'Codex Daybreak program every turn requests: off | daybreak_blue | daybreak_red (Codex agents only; off clears)'
+	)
 	.option('--context-window <size>', 'Context window size in tokens (0 or "none" clears)')
 	.option(
 		'--token-source <mode>',

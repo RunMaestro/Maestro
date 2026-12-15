@@ -320,6 +320,16 @@ describe('agent-definitions', () => {
 		});
 	});
 
+	describe('Codex cyber access program', () => {
+		it('builds the --cyber-access-program flag for codex only', () => {
+			expect(getAgentDefinition('codex')?.cyberAccessProgramArgs?.('daybreak_blue')).toEqual([
+				'--cyber-access-program',
+				'daybreak_blue',
+			]);
+			expect(getAgentDefinition('claude-code')?.cyberAccessProgramArgs).toBeUndefined();
+		});
+	});
+
 	describe('Agent config options', () => {
 		it('should have configOptions for codex', () => {
 			const codex = getAgentDefinition('codex');

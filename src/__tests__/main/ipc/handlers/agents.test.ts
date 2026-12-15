@@ -213,6 +213,8 @@ describe('agents IPC handlers', () => {
 				'claude:usage:refresh-all',
 				'agents:getCodexUsageSnapshots',
 				'agents:getCodexUsageAccountKeys',
+				// Codex models_cache.json access programs (Daybreak compatibility).
+				'agents:getCodexModelAccess',
 				// Codex rate-limit reset credits: READ the list, WRITE one back.
 				'agents:getCodexResetCredits',
 				'agents:consumeCodexResetCredit',

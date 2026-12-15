@@ -18,6 +18,8 @@ import {
 } from '../../agents';
 import { capabilitySnapshots } from '../../agents/capability-snapshot';
 import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
+import { readCodexModelAccess } from '../../agents/codex-model-access';
+import type { CodexModelAccess } from '../../../shared/codexCyberAccess';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { probeClaudeSlashCommands } from '../../agents/claude-slash-command-probe';
@@ -1546,6 +1548,27 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					},
 					{ agentId, forceRefresh: forceRefresh ?? false, sshRemoteId }
 				);
+			}
+		)
+	);
+
+	// One Codex account's per-model access data (Daybreak availability), read
+	// from the agent's OWN CODEX_HOME. `null` = unknown: no cache yet, or an SSH
+	// agent (its cache lives on the remote host).
+	ipcMain.handle(
+		'agents:getCodexModelAccess',
+		withIpcErrorLogging(
+			handlerOpts('getCodexModelAccess'),
+			async (options?: {
+				customEnvVars?: Record<string, string>;
+				sshRemote?: boolean;
+			}): Promise<CodexModelAccess[] | null> => {
+				if (options?.sshRemote) return null;
+				const codexHome = resolveLiveAgentAccountDir({
+					toolType: 'codex',
+					customEnvVars: options?.customEnvVars,
+				});
+				return codexHome ? readCodexModelAccess(codexHome) : null;
 			}
 		)
 	);

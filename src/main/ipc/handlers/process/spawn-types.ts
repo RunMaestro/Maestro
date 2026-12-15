@@ -29,6 +29,7 @@ export interface SpawnProcessConfig {
 	sessionCustomEnvVars?: Record<string, string>; // Session-specific env vars
 	sessionCustomModel?: string; // Session-specific model selection
 	sessionCustomEffort?: string; // Session-specific effort/reasoning level
+	sessionCyberAccessProgram?: string; // Codex Cyber access program (Daybreak); unset is Off
 	sessionCustomContextWindow?: number; // Session-specific context window size
 	// Session's Additional Directories. Providers that declare
 	// `supportsAdditionalDirectories` turn these into native grant flags

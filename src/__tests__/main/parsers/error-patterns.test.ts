@@ -1220,6 +1220,41 @@ describe('Codex upstream HTTP status classification', () => {
 });
 
 /**
+ * Model choices that fail every turn must never read as a credential problem:
+ * the fix offered for auth_expired is to sign in again, and each Codex login
+ * revokes the other Codex clients' tokens (the 2026-12-14 alias retirement).
+ */
+describe('Codex model and Daybreak refusals', () => {
+	const codex = getErrorPatterns('codex');
+
+	it.each([
+		// Codex's own refusal before sending the turn.
+		'Error: Daybreak is unavailable for model gpt-6.3-astra',
+		// The server's answer when the CLI let it through.
+		"unexpected status 403 Forbidden: Daybreak isn't available for this model",
+		'{"error":{"code":403,"message":"Daybreak is not available for this model"}}',
+	])('files a Daybreak refusal as a model problem, not auth: %s', (line) => {
+		const m = matchErrorPattern(codex, line, { minLength: 0 });
+		expect(m?.type).toBe('agent_crashed');
+		expect(m?.message).toMatch(/does not support Daybreak/);
+		expect(m?.message).toMatch(/Signing in again will not fix this/);
+	});
+
+	it.each([
+		"The 'gpt-daybreak-blue-latest' model is not supported when using Codex with a ChatGPT account.",
+		'unexpected status 400 Bad Request: {"detail":"The \'gpt-daybreak-red-latest\' model is not supported when using Codex with a ChatGPT account."}',
+	])('files a retired or account-gated model as a model problem: %s', (line) => {
+		const m = matchErrorPattern(codex, line, { minLength: 0 });
+		expect(m?.type).toBe('agent_crashed');
+		expect(m?.message).toMatch(/not available to this ChatGPT account/);
+	});
+
+	it('still files a plain 403 as auth', () => {
+		expect(matchErrorPattern(codex, '403 Forbidden', { minLength: 0 })?.type).toBe('auth_expired');
+	});
+});
+
+/**
  * `isClaudeLimitNotice` gates the one place a SUCCESSFUL result event is treated
  * as a failure, so its false-positive behavior matters more than its recall: a
  * wrong `true` turns a normal answer into a phantom outage and hands the turn to

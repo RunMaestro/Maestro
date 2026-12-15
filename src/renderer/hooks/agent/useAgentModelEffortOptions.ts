@@ -16,8 +16,13 @@
  * wins. That keeps this correct as agents are added without touching callers.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { readEffortFromConfig } from '../../utils/agentEffort';
+import {
+	filterModelsForCyberProgram,
+	isCodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from './useCodexModelAccess';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { describeModelsRefresh, summarizeModelsRefresh } from '../../../shared/agentModelsRefresh';
 
@@ -55,8 +60,19 @@ export interface AgentModelEffortOptions {
  * agent's list.
  *
  * @param agentId - The agent's tool type, or undefined when no agent is active.
+ * @param agent - The agent's own fields that narrow the model list. A Codex
+ *   agent with a Daybreak program is offered only the models its account's
+ *   `models_cache.json` says accept that program: any other model fails every
+ *   turn ("Daybreak is unavailable for model ...").
  */
-export function useAgentModelEffortOptions(agentId?: string): AgentModelEffortOptions {
+export function useAgentModelEffortOptions(
+	agentId?: string,
+	agent?: {
+		cyberAccessProgram?: string;
+		customEnvVars?: Record<string, string>;
+		sessionSshRemoteConfig?: { enabled?: boolean } | null;
+	} | null
+): AgentModelEffortOptions {
 	const [models, setModels] = useState<string[]>([]);
 	const [efforts, setEfforts] = useState<string[]>([]);
 	const [defaultModel, setDefaultModel] = useState('');
@@ -159,8 +175,22 @@ export function useAgentModelEffortOptions(agentId?: string): AgentModelEffortOp
 		}
 	}, [agentId]);
 
+	const program = isCodexCyberAccessProgram(agent?.cyberAccessProgram)
+		? agent.cyberAccessProgram
+		: null;
+	// Read only when there is a program to check against.
+	const codexCatalog = useCodexModelAccess(
+		agentId === 'codex' && program ? agentId : null,
+		agent?.customEnvVars,
+		!!agent?.sessionSshRemoteConfig?.enabled
+	);
+	const offeredModels = useMemo(
+		() => filterModelsForCyberProgram(models, codexCatalog, program),
+		[models, codexCatalog, program]
+	);
+
 	return {
-		models,
+		models: offeredModels,
 		efforts,
 		defaultModel,
 		defaultEffort,

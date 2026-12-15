@@ -71,6 +71,8 @@ interface ProcessConfig {
 	sessionCustomEnvVars?: Record<string, string>;
 	sessionCustomModel?: string;
 	sessionCustomEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	sessionCyberAccessProgram?: import('../shared/codexCyberAccess').CodexCyberAccessProgram;
 	sessionCustomContextWindow?: number;
 	// Session's Additional Directories. Providers that support it get native grant
 	// flags (--add-dir); all agents get the {{ADDITIONAL_DIRECTORIES}} prompt block.
@@ -1933,6 +1935,10 @@ interface MaestroAPI {
 			global: string[];
 		}>;
 		getModels: (agentId: string, forceRefresh?: boolean, sshRemoteId?: string) => Promise<string[]>;
+		getCodexModelAccess: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}) => Promise<import('../shared/codexCyberAccess').CodexModelAccess[] | null>;
 		onModelsRefreshed: (
 			callback: (payload: import('../shared/agentModelsRefresh').ModelsRefreshedPayload) => void
 		) => () => void;
@@ -4535,6 +4541,7 @@ interface MaestroAPI {
 			customEnvVars?: Record<string, string>;
 			customModel?: string;
 			customEffort?: string;
+			cyberAccessProgram?: string;
 			claudeTokenSource?: import('../shared/claudeTokenMode').ClaudeTokenSourceFields;
 			recentCommands?: {
 				command: string;
@@ -4561,6 +4568,7 @@ interface MaestroAPI {
 			customEnvVars?: Record<string, string>;
 			customModel?: string;
 			customEffort?: string;
+			cyberAccessProgram?: string;
 		}) => Promise<{ success: boolean; answer?: string; error?: string }>;
 	};
 

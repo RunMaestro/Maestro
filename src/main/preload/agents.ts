@@ -28,6 +28,7 @@ import type {
 } from '../../shared/claudeResetGrants';
 import type { KnownAuthDirs } from '../../shared/authPaths';
 import type { KnownEnvVarKeys } from '../../shared/envVarCatalog';
+import type { CodexModelAccess } from '../../shared/codexCyberAccess';
 import type {
 	CarryProviderSessionRequest,
 	CarryProviderSessionResult,
@@ -211,6 +212,17 @@ export function createAgentsApi() {
 			ipcRenderer.on(MODELS_REFRESHED_CHANNEL, handler);
 			return () => ipcRenderer.removeListener(MODELS_REFRESHED_CHANNEL, handler);
 		},
+
+		/**
+		 * One Codex account's per-model access data (which models accept Daybreak),
+		 * read from the agent's own CODEX_HOME. `null` when unknown (no cache yet,
+		 * or an SSH agent).
+		 */
+		getCodexModelAccess: (options?: {
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}): Promise<CodexModelAccess[] | null> =>
+			ipcRenderer.invoke('agents:getCodexModelAccess', options),
 
 		/**
 		 * Discover available values for a dynamic select config option

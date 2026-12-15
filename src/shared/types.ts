@@ -4,6 +4,7 @@
 // Re-export agent ID constants and types from the single source of truth
 export { AGENT_IDS, isValidAgentId } from './agentIds';
 export type { AgentId } from './agentIds';
+import type { CodexCyberAccessProgram } from './codexCyberAccess';
 
 /**
  * Union type of all valid agent IDs.
@@ -341,6 +342,12 @@ export interface SessionInfo {
 	 * is opt-in. See `shouldAutoSpendCredit` in shared/codexResetCredits.
 	 */
 	codexAutoResetOnExhaustion?: boolean;
+	/**
+	 * Codex only: the Cyber access program (Daybreak) every turn requests, sent
+	 * as `--cyber-access-program`. Unset is Off (server default). Only some
+	 * models accept a program; see shared/codexCyberAccess.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram;
 	/** Per-session SSH remote config - when enabled, CLI spawns via SSH. */
 	sessionSshRemoteConfig?: AgentSshRemoteConfig;
 }

@@ -159,6 +159,59 @@ describe('maestro:remoteUpdateSessionConfig', () => {
 	});
 });
 
+describe('maestro:remoteUpdateSessionConfig cyberAccessProgram (Codex Daybreak)', () => {
+	it('writes a valid program on a Codex agent', async () => {
+		const sessions = [createMockSession({ id: 'session-1', toolType: 'codex' })];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { cyberAccessProgram: 'daybreak_blue' });
+		await flush();
+
+		expect(applyUpdate(setSessions, sessions)[0].cyberAccessProgram).toBe('daybreak_blue');
+		expect(ack).toHaveBeenCalledWith('ch', { success: true });
+	});
+
+	it('clears the program on null', async () => {
+		const sessions = [
+			createMockSession({ id: 'session-1', toolType: 'codex', cyberAccessProgram: 'daybreak_red' }),
+		];
+		const { setSessions } = setup(sessions);
+
+		dispatchPatch('session-1', { cyberAccessProgram: null });
+		await flush();
+
+		expect(applyUpdate(setSessions, sessions)[0].cyberAccessProgram).toBeUndefined();
+	});
+
+	it('rejects an unknown program instead of persisting it', async () => {
+		const { setSessions } = setup([createMockSession({ id: 'session-1', toolType: 'codex' })]);
+
+		dispatchPatch('session-1', { cyberAccessProgram: 'daybreak_green' });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: "Invalid cyber access program 'daybreak_green'",
+		});
+	});
+
+	it('rejects a program on a non-Codex agent', async () => {
+		const { setSessions } = setup([
+			createMockSession({ id: 'session-1', toolType: 'claude-code' }),
+		]);
+
+		dispatchPatch('session-1', { cyberAccessProgram: 'daybreak_blue' });
+		await flush();
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: 'Cyber access program only applies to Codex agents',
+		});
+	});
+});
+
 describe('maestro:remoteUpdateSessionConfig with a tabId', () => {
 	/** An agent whose second tab is the one under test. */
 	function twoTabSession() {

@@ -29,6 +29,10 @@ import { gitService } from '../../services/git';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { logger } from '../../utils/logger';
 import { removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
+import {
+	isCodexCyberAccessProgram,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
 
 // ============================================================================
 // Dependencies interface
@@ -81,7 +85,9 @@ export interface UseSessionCrudReturn {
 		retryOnTokenExhaustion?: boolean,
 		additionalDirectories?: AdditionalDirectory[],
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => Promise<void>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
@@ -176,7 +182,9 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 			retryOnTokenExhaustion?: boolean,
 			additionalDirectories?: AdditionalDirectory[],
 			/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-			codexAutoResetOnExhaustion?: boolean
+			codexAutoResetOnExhaustion?: boolean,
+			/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
+			cyberAccessProgram?: CodexCyberAccessProgram
 		) => {
 			try {
 				// Get agent definition to get correct command
@@ -317,6 +325,11 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// value already means off and storing `false` on every non-Codex
 					// agent would be noise in every session record.
 					codexAutoResetOnExhaustion: codexAutoResetOnExhaustion === true ? true : undefined,
+					// Codex only, and only a real program: anything else is Off.
+					cyberAccessProgram:
+						agentId === 'codex' && isCodexCyberAccessProgram(cyberAccessProgram)
+							? cyberAccessProgram
+							: undefined,
 					claudeInteractive:
 						agentId === 'claude-code' ? { mode: 'api', modeReason: 'auto' } : undefined,
 				};

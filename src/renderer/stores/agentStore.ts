@@ -584,6 +584,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					sessionCustomEnvVars: session.customEnvVars,
 					sessionCustomModel: turnModel,
 					sessionCustomEffort: turnEffort,
+					sessionCyberAccessProgram: session.cyberAccessProgram,
 					sessionCustomContextWindow: session.customContextWindow,
 					sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 				});
@@ -693,6 +694,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						sessionCustomEnvVars: session.customEnvVars,
 						sessionCustomModel: turnModel,
 						sessionCustomEffort: turnEffort,
+						sessionCyberAccessProgram: session.cyberAccessProgram,
 						sessionCustomContextWindow: session.customContextWindow,
 						sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 					});

@@ -195,6 +195,7 @@ export async function buildSpawnSpec(
 		customEnvVars,
 		customModel,
 		customEffort,
+		cyberAccessProgram,
 		sshStore,
 		agentConfigValues,
 	} = config;
@@ -238,6 +239,7 @@ export async function buildSpawnSpec(
 		sessionCustomEffort: customEffort,
 		sessionCustomArgs: customArgs,
 		sessionCustomEnvVars: customEnvVars,
+		sessionCyberAccessProgram: cyberAccessProgram,
 	});
 	finalArgs = configResolution.args;
 

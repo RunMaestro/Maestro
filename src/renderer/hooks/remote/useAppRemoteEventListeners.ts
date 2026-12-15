@@ -63,6 +63,7 @@ import {
 	validateGroupUpdate,
 	type GroupUpdateRequest,
 } from '../../../shared/groupAppearance';
+import { isCodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 
 /**
  * True when `autorun:listDocs` failed because the folder itself is missing,
@@ -1607,6 +1608,12 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				}),
 				...(config?.customModel && { customModel: config.customModel as string }),
 				...(config?.customEffort && { customEffort: config.customEffort as string }),
+				// Codex only, and only a real program (the CLI validates, but this is
+				// the write; anything else stays Off).
+				...(toolType === 'codex' &&
+					isCodexCyberAccessProgram(config?.cyberAccessProgram) && {
+						cyberAccessProgram: config.cyberAccessProgram,
+					}),
 				...(config?.customContextWindow && {
 					customContextWindow: config.customContextWindow as number,
 				}),
@@ -2040,9 +2047,29 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			'enableMaestroP',
 			'maestroPMode',
 			'maestroPPath',
+			// Codex Daybreak program; value checked below.
+			'cyberAccessProgram',
 			// UI state
 			'bookmarked',
 		]);
+
+		// Daybreak is a Codex flag, and an unknown program would make Codex refuse
+		// every turn, so reject rather than persist either.
+		if ('cyberAccessProgram' in patchObj && patchObj.cyberAccessProgram !== null) {
+			const error =
+				session.toolType !== 'codex'
+					? 'Cyber access program only applies to Codex agents'
+					: !isCodexCyberAccessProgram(patchObj.cyberAccessProgram)
+						? `Invalid cyber access program '${String(patchObj.cyberAccessProgram)}'`
+						: null;
+			if (error) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error,
+				});
+				return;
+			}
+		}
 
 		// Build the field patch. A `null` value clears the field (sets undefined);
 		// any other provided value is written through as-is.

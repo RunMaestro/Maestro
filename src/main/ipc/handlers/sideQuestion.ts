@@ -68,6 +68,8 @@ export interface SideQuestionRequest {
 	/** The tab's current model and effort, resolved by the caller. */
 	customModel?: string;
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 }
 
 export interface SideQuestionResult {
@@ -138,6 +140,7 @@ export function registerSideQuestionHandlers(deps: SideQuestionHandlerDependenci
 							globalShellEnvVars: settingsStore.get('shellEnvVars', {}) as Record<string, string>,
 							sessionCustomModel: config.customModel,
 							sessionCustomEffort: config.customEffort,
+							sessionCyberAccessProgram: config.cyberAccessProgram,
 							// No `claudeTokenSource` on purpose: maestro-p tails the transcript
 							// it resumed, and a fork never writes to it, so the TUI path would
 							// wait out the timeout. Side questions always run `claude --print`.

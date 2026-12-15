@@ -152,6 +152,8 @@ export interface CrossAgentTargetSession {
 	customModel?: string;
 	/** Per-session reasoning/effort override (threaded through like model/args). */
 	customEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Per-session context-window override (folded into agentConfigValues.contextWindow). */
 	customContextWindow?: number;
 	/** Claude token-source opt-in (Claude Code targets only). */
@@ -487,6 +489,7 @@ export async function startCrossAgentRequest(
 		sessionCustomEffort: target.customEffort,
 		sessionCustomArgs: target.customArgs,
 		sessionCustomEnvVars: target.customEnvVars,
+		sessionCyberAccessProgram: target.cyberAccessProgram,
 	});
 
 	const sessionId = `${CROSS_AGENT_SESSION_PREFIX}${request.requestId}`;

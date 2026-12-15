@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import type { AdditionalDirectory, Theme, Session, ToolType } from '../../types';
+import type { CodexCyberAccessProgram } from '../../../shared/codexCyberAccess';
 
 // Session Management Modal Components
 import { NewInstanceModal, EditAgentModal } from '../NewInstanceModal';
@@ -51,7 +52,9 @@ export interface AppSessionModalsProps {
 		retryOnTokenExhaustion?: boolean,
 		additionalDirectories?: AdditionalDirectory[],
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void;
 	existingSessions: Session[];
 	sourceSession?: Session; // For agent duplication
@@ -90,7 +93,9 @@ export interface AppSessionModalsProps {
 		customEnvVarsDisabled?: Record<string, string>,
 		workingDirectory?: string,
 		/** Codex only: spend a reset credit automatically on quota exhaustion. Defaults off. */
-		codexAutoResetOnExhaustion?: boolean
+		codexAutoResetOnExhaustion?: boolean,
+		/** Codex only: the Daybreak program every turn requests. `undefined` is Off. */
+		cyberAccessProgram?: CodexCyberAccessProgram
 	) => void;
 	editAgentSession: Session | null;
 

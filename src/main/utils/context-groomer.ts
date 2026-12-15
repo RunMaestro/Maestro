@@ -206,6 +206,8 @@ export interface GroomContextOptions {
 	sessionCustomModel?: string;
 	/** Effort / reasoning level for this turn. Same resolution as the model. */
 	sessionCustomEffort?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	sessionCyberAccessProgram?: string;
 	/**
 	 * Strip the agent's tool access for this turn (claude: `--tools ""`).
 	 *
@@ -313,6 +315,7 @@ async function groomContextOnce(
 		globalShellEnvVars,
 		sessionCustomModel,
 		sessionCustomEffort,
+		sessionCyberAccessProgram,
 		disableTools = false,
 		agentConfigValues,
 		claudeTokenSource,
@@ -371,6 +374,7 @@ async function groomContextOnce(
 		sessionCustomEnvVars,
 		sessionCustomModel,
 		sessionCustomEffort,
+		sessionCyberAccessProgram,
 		readOnlyMode,
 	});
 	const resolvedArgs =

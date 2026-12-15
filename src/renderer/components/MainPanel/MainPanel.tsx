@@ -415,7 +415,7 @@ export const MainPanel = React.memo(
 			defaultEffort: agentDefaultEffort,
 			refreshModels: refreshPillModels,
 			refreshingModels: refreshingPillModels,
-		} = useAgentModelEffortOptions(activeSession?.toolType);
+		} = useAgentModelEffortOptions(activeSession?.toolType, activeSession);
 		const setSessions = useSessionStore((s) => s.setSessions);
 
 		// Navigate to agent/tab when clicking an agent pill in the log viewer

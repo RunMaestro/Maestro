@@ -9,6 +9,7 @@ import { formatError, formatSuccess } from '../output/formatter';
 import { AGENT_IDS } from '../../shared/agentIds';
 import { parseCliBool, resolveAgentCwdArg } from '../utils/parse';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
+import { parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 
 const VALID_TYPES: Set<string> = new Set(AGENT_IDS.filter((id) => id !== 'terminal'));
 
@@ -23,6 +24,7 @@ interface CreateAgentOptions {
 	env?: string[];
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	providerPath?: string;
 	sshRemote?: string;
@@ -70,6 +72,28 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 			}
 			customEnvVars[entry.slice(0, eqIndex)] = entry.slice(eqIndex + 1);
 		}
+	}
+
+	// Parse --cyber-access-program (Codex Daybreak). Off is the default, so it
+	// only needs to reach the payload when a program was asked for.
+	let cyberAccessProgram: string | undefined;
+	if (options.cyberAccessProgram !== undefined) {
+		const parsed = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		const msg =
+			parsed === undefined
+				? `--cyber-access-program expects off, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+				: parsed !== null && options.type !== 'codex'
+					? '--cyber-access-program only applies to Codex agents (--type codex)'
+					: null;
+		if (msg) {
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+		}
+		cyberAccessProgram = parsed ?? undefined;
 	}
 
 	// Parse context window
@@ -151,6 +175,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	if (customEnvVars) payload.customEnvVars = customEnvVars;
 	if (options.model) payload.customModel = options.model;
 	if (options.effort) payload.customEffort = options.effort;
+	if (cyberAccessProgram) payload.cyberAccessProgram = cyberAccessProgram;
 	if (customContextWindow !== undefined) {
 		payload.customContextWindow = customContextWindow;
 		// Typing `--context-window` is unambiguously a deliberate choice, exactly as

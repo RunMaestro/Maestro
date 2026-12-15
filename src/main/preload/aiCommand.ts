@@ -31,6 +31,8 @@ export interface AiCommandSuggestRequest {
 	/** The tab's current model and effort. */
 	customModel?: string;
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** The agent's Claude token source, so a TUI agent suggests through maestro-p. */
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/** Commands already run in this tab, oldest first, so follow-ups can refine. */

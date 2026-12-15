@@ -162,6 +162,8 @@ export interface GroupChatSessionInfo {
 	customArgs?: string;
 	customEnvVars?: Record<string, string>;
 	customModel?: string;
+	/** Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** Claude token-source opt-in (Claude Code participants only). See getClaudeTokenMode. */
 	enableMaestroP?: boolean;
 	/** Refines enableMaestroP: 'interactive' (always TUI) vs 'dynamic' (auto-switch). */
@@ -2225,6 +2227,7 @@ export async function routeModeratorResponse(
 				sessionCustomModel: matchingSession?.customModel,
 				sessionCustomArgs: matchingSession?.customArgs,
 				sessionCustomEnvVars: matchingSession?.customEnvVars,
+				sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
 				readOnlyMode: readOnly ?? false,
 			});
 
@@ -2871,6 +2874,7 @@ export async function respawnParticipantWithRecovery(
 		sessionCustomModel: matchingSession?.customModel,
 		sessionCustomArgs: matchingSession?.customArgs,
 		sessionCustomEnvVars: matchingSession?.customEnvVars,
+		sessionCyberAccessProgram: matchingSession?.cyberAccessProgram,
 		readOnlyMode: readOnly ?? false,
 	});
 

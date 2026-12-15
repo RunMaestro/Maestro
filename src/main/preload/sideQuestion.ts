@@ -27,6 +27,8 @@ export interface SideQuestionRequest {
 	/** The tab's current model and effort. */
 	customModel?: string;
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 }
 
 export interface SideQuestionResult {

@@ -34,6 +34,11 @@ import { isAbsolutePath } from '../../../shared/formatters';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
+import {
+	extractCodexCyberAccessFromArgs,
+	type CodexCyberAccessProgram,
+} from '../../../shared/codexCyberAccess';
+import { useCodexModelAccess } from '../../hooks/agent/useCodexModelAccess';
 
 /**
  * EditAgentModal - Modal for editing an existing agent's settings
@@ -102,6 +107,8 @@ export function EditAgentModal({
 	// on Session for why this one does NOT follow the resilience flags' default-on
 	// rule: reset credits are finite and irreversible.
 	const [codexAutoReset, setCodexAutoReset] = useState(false);
+	// Codex Daybreak program. '' is Off.
+	const [cyberAccessProgram, setCyberAccessProgram] = useState<CodexCyberAccessProgram | ''>('');
 	const [editDynamicOptions, setEditDynamicOptions] = useState<Record<string, string[]>>({});
 	const [editLoadingDynamicOptions, setEditLoadingDynamicOptions] = useState(false);
 	const [refreshingAgent, setRefreshingAgent] = useState(false);
@@ -322,9 +329,18 @@ export function EditAgentModal({
 			setMaestroPPath('');
 			setRetryOnAvailabilityErrors(true);
 			setRetryOnTokenExhaustion(true);
+			setCyberAccessProgram('');
 		} else {
 			setCustomPath(session.customPath ?? '');
-			setCustomArgs(session.customArgs ?? '');
+			// An agent set up before the typed field enabled Daybreak with
+			// `--cyber-access-program` in Custom Arguments, where it is invisible
+			// and unvalidated. Move it into the field; Save makes it stick.
+			const legacy =
+				session.toolType === 'codex' && !session.cyberAccessProgram
+					? extractCodexCyberAccessFromArgs(session.customArgs ?? '')
+					: null;
+			setCustomArgs(legacy?.found ? legacy.rest : (session.customArgs ?? ''));
+			setCyberAccessProgram(session.cyberAccessProgram ?? legacy?.program ?? '');
 			setCustomEnvVars(session.customEnvVars ?? {});
 			setCustomEnvVarsDisabled(session.customEnvVarsDisabled ?? {});
 			// Preserve the tri-state (undefined stays undefined) so an unconfigured
@@ -434,6 +450,9 @@ export function EditAgentModal({
 		const folder = await window.maestro.dialog.selectFolder();
 		if (folder) setWorkingDir(folder);
 	}, []);
+
+	// The agent's own account's model access list (Daybreak compatibility).
+	const codexModelAccess = useCodexModelAccess(selectedToolType, customEnvVars, !!isSshEnabled);
 
 	/** Live store entry for this agent; see the snapshot note in the memo below. */
 	const liveSession = useSessionStore(selectSessionById(session?.id ?? ''));
@@ -566,7 +585,8 @@ export function EditAgentModal({
 			contextWindowSource,
 			Object.keys(customEnvVarsDisabled).length > 0 ? customEnvVarsDisabled : undefined,
 			workingDirChanged ? trimmedWorkingDir : undefined,
-			codexAutoReset
+			codexAutoReset,
+			cyberAccessProgram || undefined
 		);
 		onClose();
 	}, [
@@ -590,6 +610,7 @@ export function EditAgentModal({
 		retryOnAvailabilityErrors,
 		retryOnTokenExhaustion,
 		codexAutoReset,
+		cyberAccessProgram,
 		agent,
 		agentConfig,
 		sshRemoteConfig,
@@ -968,6 +989,9 @@ export function EditAgentModal({
 							detectedMaestroPPath={detectedMaestroPPath}
 							codexAutoResetOnExhaustion={codexAutoReset}
 							onCodexAutoResetChange={setCodexAutoReset}
+							cyberAccessProgram={cyberAccessProgram}
+							onCyberAccessProgramChange={setCyberAccessProgram}
+							codexModelAccess={codexModelAccess}
 						/>
 					</div>
 				)}

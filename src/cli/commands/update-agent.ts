@@ -17,6 +17,7 @@ import { formatError, formatSuccess } from '../output/formatter';
 import { toClaudeTokenModeSource, type ClaudeTokenMode } from '../../shared/claudeTokenMode';
 import { AGENT_IDS } from '../../shared/agentIds';
 import { parseCliBool, resolveAgentCwdArg } from '../utils/parse';
+import { codexCyberAccessLabel, parseCodexCyberAccessInput } from '../../shared/codexCyberAccess';
 
 // Provider types a user can switch an agent to. Mirrors create-agent's set
 // (the internal `terminal` type is not user-selectable).
@@ -40,6 +41,7 @@ interface UpdateAgentOptions {
 	clearEnv?: boolean;
 	model?: string;
 	effort?: string;
+	cyberAccessProgram?: string;
 	contextWindow?: string;
 	tokenSource?: string;
 	maestroPPath?: string;
@@ -123,6 +125,17 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 		}
 	}
 
+	if (options.cyberAccessProgram !== undefined) {
+		const program = parseCodexCyberAccessInput(options.cyberAccessProgram);
+		if (program === undefined) {
+			throw new Error(
+				`--cyber-access-program expects off, daybreak_blue, or daybreak_red, got "${options.cyberAccessProgram}"`
+			);
+		}
+		// `null` clears the field: Off.
+		patch.cyberAccessProgram = program;
+	}
+
 	if (options.tokenSource !== undefined) {
 		const mode = options.tokenSource.trim().toLowerCase();
 		if (mode !== 'api' && mode !== 'tui' && mode !== 'dynamic') {
@@ -162,7 +175,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 		options.provider === undefined
 	) {
 		emitError(
-			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --token-source, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
+			'Specify at least one field to update (e.g. --group, --cwd, --ssh-remote, --nudge, --model, --cyber-access-program, --token-source, --bookmark, --provider, --env). Run "maestro-cli update-agent --help" for the full list.',
 			options
 		);
 	}
@@ -189,6 +202,19 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	) {
 		emitError(
 			`--token-source only applies to Claude Code agents; "${sessionId}" is a ${currentToolType} agent.`,
+			options
+		);
+	}
+
+	// Guard: Daybreak is a Codex flag. Turning it OFF is harmless anywhere.
+	if (
+		options.cyberAccessProgram !== undefined &&
+		configPatch?.cyberAccessProgram !== null &&
+		currentToolType !== undefined &&
+		currentToolType !== 'codex'
+	) {
+		emitError(
+			`--cyber-access-program only applies to Codex agents; "${sessionId}" is a ${currentToolType} agent.`,
 			options
 		);
 	}
@@ -429,6 +455,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 			customEnvVars: 'Env vars',
 			customModel: 'Model',
 			customEffort: 'Effort',
+			cyberAccessProgram: 'Cyber access program',
 			customContextWindow: 'Context window',
 			enableMaestroP: 'Claude token source',
 			maestroPMode: 'Token mode',
@@ -439,7 +466,9 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 			// `--context-window` and printing it just adds noise (finding AD1).
 			if (key === 'contextWindowSource') continue;
 			const label = labels[key] ?? key;
-			if (value === null) {
+			if (key === 'cyberAccessProgram') {
+				console.log(`  ${label}: ${codexCyberAccessLabel(value as string | null)}`);
+			} else if (value === null) {
 				console.log(`  ${label}: (cleared)`);
 			} else if (key === 'customEnvVars' && value && typeof value === 'object') {
 				const pairs = Object.keys(value as Record<string, string>);

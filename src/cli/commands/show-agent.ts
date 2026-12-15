@@ -1,9 +1,48 @@
 // Show agent command
 // Displays detailed information about a specific agent including history and usage stats
 
-import { getSessionById, readHistory, readGroups } from '../services/storage';
+import os from 'os';
+import {
+	getSessionById,
+	readHistory,
+	readGroups,
+	readAgentConfig,
+	readSettings,
+} from '../services/storage';
 import { formatAgentDetail, formatError } from '../output/formatter';
 import { getClaudeTokenMode } from '../../shared/claudeTokenMode';
+import { resolveAgentAccountDir } from '../../shared/agentAccountDir';
+import { describeCodexModelIssue } from '../../shared/codexCyberAccess';
+import { readCodexModelAccess } from '../../main/agents/codex-model-access';
+import type { SessionInfo } from '../../shared/types';
+
+/**
+ * The model warning the Edit Agent modal would show for a Codex agent, read
+ * from the agent's own account cache (`$CODEX_HOME/models_cache.json`): the
+ * model is missing (retired) or does not accept the agent's Daybreak program.
+ * `null` when there is nothing to warn about or nothing can be known (SSH).
+ */
+function codexModelWarning(agent: SessionInfo): string | null {
+	if (agent.toolType !== 'codex' || agent.sessionSshRemoteConfig?.enabled) return null;
+	const agentConfig = readAgentConfig('codex');
+	const codexHome = resolveAgentAccountDir(
+		{ toolType: 'codex', customEnvVars: agent.customEnvVars },
+		{
+			agentLevelEnvVars: agentConfig.customEnvVars as Record<string, string> | undefined,
+			globalShellEnvVars: readSettings().shellEnvVars as Record<string, string> | undefined,
+			env: process.env,
+			homeDir: os.homedir(),
+		}
+	);
+	if (!codexHome) return null;
+	const model =
+		agent.customModel || (typeof agentConfig.model === 'string' ? agentConfig.model : '');
+	return describeCodexModelIssue(
+		readCodexModelAccess(codexHome),
+		model,
+		agent.cyberAccessProgram ?? null
+	);
+}
 
 interface ShowAgentOptions {
 	json?: boolean;
@@ -87,6 +126,10 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void {
 			customEnvVars: agent.customEnvVars ?? null,
 			customModel: agent.customModel ?? null,
 			customEffort: agent.customEffort ?? null,
+			// Codex Daybreak program (`null` = Off), and the warning for a model that
+			// is retired or does not accept that program on this account.
+			cyberAccessProgram: agent.cyberAccessProgram ?? null,
+			codexModelWarning: codexModelWarning(agent),
 			customContextWindow: agent.customContextWindow ?? null,
 			// Claude token source: friendly tri-state plus the raw stored pair.
 			tokenSource: agent.toolType === 'claude-code' ? tokenSource : null,

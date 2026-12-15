@@ -964,6 +964,24 @@ describe('formatter', () => {
 			expect(result).toContain('/home/user/project');
 		});
 
+		it('shows the Codex cyber access program and a model warning', () => {
+			const result = formatAgentDetail({
+				...baseAgent,
+				toolType: 'codex',
+				cyberAccessProgram: 'daybreak_blue',
+				codexModelWarning: 'gpt-6-astra does not support Daybreak Blue on this account',
+			});
+
+			expect(result).toContain('Cyber access');
+			expect(result).toContain('Daybreak Blue');
+			expect(result).toContain('Model warning');
+			expect(result).toContain('gpt-6-astra does not support Daybreak Blue');
+		});
+
+		it('omits the cyber access row for a non-Codex agent', () => {
+			expect(formatAgentDetail(baseAgent)).not.toContain('Cyber access');
+		});
+
 		it('should show group name when provided', () => {
 			const agent: AgentDetailDisplay = {
 				...baseAgent,

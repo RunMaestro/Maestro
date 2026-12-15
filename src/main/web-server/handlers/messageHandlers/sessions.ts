@@ -81,6 +81,9 @@ export function handleCreateSession(
 	if (message.customEnvVars) config.customEnvVars = message.customEnvVars as Record<string, string>;
 	if (message.customModel) config.customModel = message.customModel as string;
 	if (message.customEffort) config.customEffort = message.customEffort as string;
+	if (typeof message.cyberAccessProgram === 'string') {
+		config.cyberAccessProgram = message.cyberAccessProgram;
+	}
 	if (message.customContextWindow)
 		config.customContextWindow = message.customContextWindow as number;
 	// Provenance for the key above. This allowlist is explicit, so omitting it

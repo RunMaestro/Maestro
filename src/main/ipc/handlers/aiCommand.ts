@@ -81,6 +81,8 @@ export interface AiCommandSuggestRequest {
 	/** The tab's current model and effort, resolved by the caller. */
 	customModel?: string;
 	customEffort?: string;
+	/** The agent's Codex Cyber access program (Daybreak); unset is Off. */
+	cyberAccessProgram?: string;
 	/** The agent's Claude token source, so a TUI agent suggests through maestro-p. */
 	claudeTokenSource?: ClaudeTokenSourceFields;
 	/**
@@ -184,6 +186,7 @@ export function registerAiCommandHandlers(deps: AiCommandHandlerDependencies): v
 							sessionCustomEnvVars: config.customEnvVars,
 							sessionCustomModel: config.customModel,
 							sessionCustomEffort: config.customEffort,
+							sessionCyberAccessProgram: config.cyberAccessProgram,
 							claudeTokenSource: config.claudeTokenSource,
 							// `cwd` is always the requesting agent's own directory
 							// (resolveCommandCwd), so the folder-trust opt-in applies.

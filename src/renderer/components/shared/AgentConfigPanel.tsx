@@ -39,6 +39,14 @@ import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { BLANK_ENV_VAR_KEY } from '../../../shared/envVarCatalog';
 import { useKnownEnvVarKeys } from '../../hooks/agent/useKnownEnvVarKeys';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import {
+	CODEX_CYBER_ACCESS_OPTIONS,
+	describeCodexModelIssue,
+	filterModelsForCyberProgram,
+	isCodexCyberAccessProgram,
+	type CodexCyberAccessProgram,
+	type CodexModelAccess,
+} from '../../../shared/codexCyberAccess';
 
 const MAESTRO_P_INSTALL_URL = 'https://runmaestro.ai/maestro-p/';
 
@@ -414,6 +422,21 @@ export interface AgentConfigPanelProps {
 	 */
 	codexAutoResetOnExhaustion?: boolean;
 	onCodexAutoResetChange?: (value: boolean) => void;
+	// === Codex Cyber access program (codex agent only) ===
+	/**
+	 * Daybreak program every turn of this agent requests. `''` / undefined is
+	 * Off. The select renders only when `onCyberAccessProgramChange` is passed,
+	 * for the same reason as the usage-reset checkbox above.
+	 */
+	cyberAccessProgram?: CodexCyberAccessProgram | '';
+	onCyberAccessProgramChange?: (value: CodexCyberAccessProgram | '') => void;
+	/**
+	 * The agent's account model access data (`models_cache.json` under its own
+	 * CODEX_HOME), from `useCodexModelAccess`. With it the Model picker offers
+	 * only models that accept the selected program, and the panel warns when
+	 * the model is incompatible or missing from the account's list (retired).
+	 */
+	codexModelAccess?: CodexModelAccess[] | null;
 }
 
 export function AgentConfigPanel({
@@ -462,6 +485,9 @@ export function AgentConfigPanel({
 	detectedMaestroPPath,
 	codexAutoResetOnExhaustion = false,
 	onCodexAutoResetChange,
+	cyberAccessProgram = '',
+	onCyberAccessProgramChange,
+	codexModelAccess = null,
 }: AgentConfigPanelProps): JSX.Element {
 	const callOnConfigBlurSafely = (key: string, committedValue: any) => {
 		const maybePromise = onConfigBlur(key, committedValue);
@@ -472,6 +498,24 @@ export function AgentConfigPanel({
 		}
 	};
 	const padding = compact ? 'p-2' : 'p-3';
+	// Codex: offer only models the selected Daybreak program accepts, and warn
+	// about a saved model that is incompatible or gone from the account's list.
+	const isCodex = agent.id === 'codex';
+	const program =
+		isCodex && isCodexCyberAccessProgram(cyberAccessProgram) ? cyberAccessProgram : null;
+	const currentModel = typeof agentConfig.model === 'string' ? agentConfig.model : '';
+	const modelOptions = useMemo(() => {
+		if (!isCodex) return availableModels;
+		// The agent's own account list when we have it: `availableModels` is read
+		// from Maestro's default CODEX_HOME, which may be a different account.
+		const base = codexModelAccess
+			? codexModelAccess.filter((m) => !m.hidden).map((m) => m.slug)
+			: availableModels;
+		return filterModelsForCyberProgram(base, codexModelAccess, program, currentModel);
+	}, [isCodex, availableModels, codexModelAccess, program, currentModel]);
+	const codexModelIssue = isCodex
+		? describeCodexModelIssue(codexModelAccess, currentModel, program)
+		: null;
 	const spacing = compact ? 'space-y-2' : 'space-y-3';
 	// Probe the SSH remote for maestro-p. When it's known-absent the remote can't
 	// run the TUI, so the TUI option is disabled and the agent defaults to API
@@ -1108,7 +1152,7 @@ export function AgentConfigPanel({
 								value={agentConfig[option.key] ?? option.default}
 								onChange={(value) => onConfigChange(option.key, value)}
 								onBlur={(committedValue) => callOnConfigBlurSafely(option.key, committedValue)}
-								availableModels={option.key === 'model' ? availableModels : []}
+								availableModels={option.key === 'model' ? modelOptions : []}
 								loadingModels={option.key === 'model' ? loadingModels : false}
 								onRefreshModels={
 									option.key === 'model' && agent.capabilities?.supportsModelSelection
@@ -1191,9 +1235,67 @@ export function AgentConfigPanel({
 								{configOptionNotes[option.key]}
 							</p>
 						)}
+						{option.key === 'model' && codexModelIssue && (
+							<p
+								className="text-xs mt-2"
+								style={{ color: theme.colors.warning }}
+								data-testid="codex-model-warning"
+							>
+								{codexModelIssue}
+							</p>
+						)}
 						<p className="text-xs opacity-50 mt-2">{option.description}</p>
 					</div>
 				))}
+
+			{/* Cyber access program (Daybreak) - Codex only. A select, not a
+			    checkbox: the CLI flag takes a program, and Blue and Red are
+			    granted separately. Gated on the handler like the reset below. */}
+			{agent.id === 'codex' && onCyberAccessProgramChange && (
+				<div
+					className={`${padding} rounded border`}
+					style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
+					data-testid="codex-cyber-access-option"
+				>
+					<label
+						htmlFor="codex-cyber-access-program"
+						className="block text-xs font-medium mb-2"
+						style={{ color: theme.colors.textDim }}
+					>
+						Cyber Access Program
+					</label>
+					<select
+						id="codex-cyber-access-program"
+						value={cyberAccessProgram}
+						onChange={(e) => {
+							const value = e.target.value;
+							onCyberAccessProgramChange(isCodexCyberAccessProgram(value) ? value : '');
+						}}
+						onClick={(e) => e.stopPropagation()}
+						className="w-full p-2 rounded border bg-transparent outline-none text-xs cursor-pointer"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+							backgroundColor: theme.colors.bgMain,
+						}}
+					>
+						{CODEX_CYBER_ACCESS_OPTIONS.map((opt) => (
+							<option
+								key={opt.value || 'off'}
+								value={opt.value}
+								style={{ backgroundColor: theme.colors.bgMain }}
+							>
+								{opt.label}
+							</option>
+						))}
+					</select>
+					<p className="text-xs opacity-50 mt-2">
+						Requests OpenAI's Daybreak program on every turn (<code>--cyber-access-program</code>).
+						Your account must be enrolled, and only some models accept it, so the Model list above
+						shows only models that do.
+					</p>
+				</div>
+			)}
 
 			{/* Automatic usage resets - Codex only, and last, so it sits directly
 			    under Reasoning Effort where the Codex settings end.

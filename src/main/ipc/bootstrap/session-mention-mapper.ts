@@ -33,6 +33,8 @@ export function mapSessionsForMentions(
 			customArgs: s.customArgs,
 			customEnvVars: s.customEnvVars,
 			customModel: s.customModel,
+			// Codex Daybreak, so a participant turn requests what its tab requests.
+			cyberAccessProgram: s.cyberAccessProgram,
 			// Claude token-source selection, so group chat participants honor
 			// the same maestro-p TUI / API / dynamic choice as their agent.
 			enableMaestroP: s.enableMaestroP,

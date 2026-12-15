@@ -217,6 +217,7 @@ export async function send(
 				readOnlyMode: options.readOnly,
 				customModel: agent.customModel,
 				customEffort: agent.customEffort,
+				cyberAccessProgram: agent.cyberAccessProgram,
 				customArgs: agent.customArgs,
 				// The agent's own binary, as a desktop tab spawn uses it.
 				sessionCustomPath: agent.customPath,

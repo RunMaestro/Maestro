@@ -66,6 +66,7 @@ export async function askSideQuestion(options: {
 			customEnvVars: session.customEnvVars,
 			customModel: turnModel,
 			customEffort: turnEffort,
+			cyberAccessProgram: session.cyberAccessProgram,
 		});
 		if (!result.success || !result.answer) {
 			return fail(result.error || 'No answer came back.');

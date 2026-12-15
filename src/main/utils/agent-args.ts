@@ -6,7 +6,7 @@ import { logger } from './logger';
  * shape lets CLI callers pass AgentDefinition (no capabilities/available). */
 type AgentConfigOverridable = Pick<
 	AgentConfig,
-	'configOptions' | 'defaultEnvVars' | 'readOnlyArgs'
+	'configOptions' | 'defaultEnvVars' | 'readOnlyArgs' | 'cyberAccessProgramArgs'
 >;
 
 const LOG_CONTEXT = '[AgentArgs]';
@@ -56,6 +56,14 @@ type AgentConfigOverrides = {
 	sessionCustomEffort?: string;
 	sessionCustomArgs?: string;
 	sessionCustomEnvVars?: Record<string, string>;
+	/**
+	 * The agent's Cyber access program (Codex Daybreak), from its typed
+	 * `cyberAccessProgram` field. Emitted through the agent's
+	 * `cyberAccessProgramArgs`; ignored by providers without one. When set, a
+	 * stale `--cyber-access-program` left in custom args is dropped so the CLI
+	 * never sees the flag twice (Codex refuses a repeated flag).
+	 */
+	sessionCyberAccessProgram?: string;
 	/**
 	 * Whether this spawn is read-only (plan mode). Config options are appended
 	 * AFTER `buildAgentArgs()` has already emitted `readOnlyArgs`, so a config
@@ -401,16 +409,22 @@ export function applyAgentConfigOverrides(
 			? 'agent'
 			: 'none';
 
+	const cyberArgs =
+		overrides.sessionCyberAccessProgram && agent?.cyberAccessProgramArgs
+			? agent.cyberAccessProgramArgs(overrides.sessionCyberAccessProgram)
+			: [];
+	const cyberFlag = new Set(cyberArgs.length > 0 ? [cyberArgs[0]] : []);
 	const parsedCustomArgs = stripFlags(
-		parseCustomArgs(effectiveCustomArgs),
-		readOnlyPinnedFlags,
-		readOnlyValueTakingFlags
+		stripFlags(parseCustomArgs(effectiveCustomArgs), readOnlyPinnedFlags, readOnlyValueTakingFlags),
+		cyberFlag,
+		cyberFlag
 	);
 	if (parsedCustomArgs.length > 0) {
 		finalArgs = [...finalArgs, ...parsedCustomArgs];
 	} else {
 		customArgsSource = 'none';
 	}
+	finalArgs = [...finalArgs, ...cyberArgs];
 
 	// Env vars: agent defaults (lowest), then ONE user-configured set on top. The
 	// session's own vars REPLACE the provider-level set rather than layering over

@@ -1604,6 +1604,7 @@ app
 					customEnvVars: storedSession.customEnvVars,
 					customModel: turn.model,
 					customEffort: turn.effort,
+					cyberAccessProgram: storedSession.cyberAccessProgram,
 					// Claude token-source selection (TUI / API / dynamic), read from
 					// the same persisted session record the model fallback above
 					// reads, so Cue runs honor the triggering agent's choice.

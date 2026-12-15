@@ -523,7 +523,12 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			// 403 from OpenAI means the key is valid but not permitted here (model
 			// not enabled for the org, unsupported region). Retrying cannot fix it,
 			// so it must not fall into the network_error bank's "please retry".
-			pattern: /\b403\b|forbidden/i,
+			//
+			// A Daybreak refusal is also a 403 ("Daybreak isn't available for this
+			// model"), but it is a MODEL choice, not a credential problem: filing it
+			// here sends the user to sign in again, and every Codex login revokes
+			// the other Codex clients' tokens. It falls through to agent_crashed.
+			pattern: /^(?![\s\S]*daybreak)[\s\S]*?(?:\b403\b|forbidden)/i,
 			message:
 				'Access denied (HTTP 403). The key is valid but not permitted for this model, organization, or region.',
 			recoverable: true,
@@ -661,7 +666,10 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			// carve-out a bad API key would be reported as a transient provider blip
 			// with "please retry" - advice that can never work - instead of falling
 			// through to the auth bank's "check your credentials".
-			pattern: /unexpected status (?!401\b|403\b)(\d{3})\b/i,
+			// A model the account cannot use is not transient either, so those
+			// lines skip this pattern and reach agent_crashed's model messages.
+			pattern:
+				/^(?![\s\S]*(?:daybreak|model is not supported when using codex))[\s\S]*?unexpected status (?!401\b|403\b)(\d{3})\b/i,
 			message: (match) =>
 				`Codex request failed upstream (HTTP ${match[1]}). This is a provider-side failure - please retry.`,
 			recoverable: true,
@@ -682,6 +690,26 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 	],
 
 	agent_crashed: [
+		{
+			// Daybreak (`--cyber-access-program`) on a model that does not accept
+			// it. Codex refuses locally ("Daybreak is unavailable for model X") or
+			// the server answers 403 ("Daybreak isn't available for this model").
+			// Ahead of the generic crash text so the user is told what to change.
+			pattern: /daybreak\s+(?:is\s+unavailable|isn.t\s+available|is\s+not\s+available)\s+for/i,
+			message:
+				'This model does not support Daybreak on this account. In Edit Agent, pick a model the Cyber Access Program accepts or set it to Off. Signing in again will not fix this.',
+			recoverable: true,
+		},
+		{
+			// A retired or account-gated model, e.g. after OpenAI dropped the
+			// `gpt-daybreak-*-latest` aliases: "The 'X' model is not supported when
+			// using Codex with a ChatGPT account". Reads like an auth failure, but
+			// re-login cannot fix it (and revokes the other Codex clients' tokens).
+			pattern: /model is not supported when using codex with a chatgpt account/i,
+			message:
+				'This model is not available to this ChatGPT account (it may be retired). Pick another model in Edit Agent. Signing in again will not fix this.',
+			recoverable: true,
+		},
 		{
 			pattern: /\b(fatal|unexpected|internal|unhandled)\s+error\b/i,
 			message: 'An unexpected error occurred in the agent.',

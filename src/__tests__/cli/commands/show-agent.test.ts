@@ -18,6 +18,13 @@ vi.mock('../../../cli/services/storage', () => ({
 	getSessionById: vi.fn(),
 	readHistory: vi.fn(),
 	readGroups: vi.fn(),
+	readAgentConfig: vi.fn(() => ({})),
+	readSettings: vi.fn(() => ({})),
+}));
+
+// The Codex model cache read (`$CODEX_HOME/models_cache.json`).
+vi.mock('../../../main/agents/codex-model-access', () => ({
+	readCodexModelAccess: vi.fn(() => null),
 }));
 
 // Mock the formatter
@@ -29,6 +36,8 @@ vi.mock('../../../cli/output/formatter', () => ({
 import { showAgent } from '../../../cli/commands/show-agent';
 import { getSessionById, readHistory, readGroups } from '../../../cli/services/storage';
 import { formatAgentDetail, formatError } from '../../../cli/output/formatter';
+import { readCodexModelAccess } from '../../../main/agents/codex-model-access';
+import { parseCodexModelAccess } from '../../../shared/codexCyberAccess';
 
 describe('show-agent command', () => {
 	let consoleSpy: ReturnType<typeof vi.spyOn>;
@@ -486,6 +495,69 @@ describe('show-agent command', () => {
 			showAgent('specific-agent', {});
 
 			expect(readHistory).toHaveBeenCalledWith(undefined, 'specific-agent');
+		});
+	});
+
+	describe('Codex cyber access program', () => {
+		const catalog = parseCodexModelAccess({
+			models: [
+				{
+					slug: 'gpt-6-sol',
+					visibility: 'list',
+					available_access_programs: { cyber: ['standard', 'daybreak_blue'] },
+				},
+				{
+					slug: 'gpt-6-astra',
+					visibility: 'list',
+					available_access_programs: { cyber: ['standard'] },
+				},
+			],
+		});
+
+		const showJson = (overrides: Partial<SessionInfo>) => {
+			vi.mocked(getSessionById).mockReturnValue(mockSession({ toolType: 'codex', ...overrides }));
+			vi.mocked(readGroups).mockReturnValue([]);
+			vi.mocked(readHistory).mockReturnValue([]);
+			showAgent('agent-123', { json: true });
+			return JSON.parse(consoleSpy.mock.calls[0][0]);
+		};
+
+		it('reports Off as null with no warning when the model is fine', () => {
+			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+			const parsed = showJson({ customModel: 'gpt-6-astra' });
+
+			expect(parsed.cyberAccessProgram).toBeNull();
+			expect(parsed.codexModelWarning).toBeNull();
+		});
+
+		it('warns when the saved model does not accept the program', () => {
+			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+			const parsed = showJson({
+				customModel: 'gpt-6-astra',
+				cyberAccessProgram: 'daybreak_blue',
+			});
+
+			expect(parsed.cyberAccessProgram).toBe('daybreak_blue');
+			expect(parsed.codexModelWarning).toContain('gpt-6-astra');
+		});
+
+		it('warns when the saved model is missing from the cache (retired)', () => {
+			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+			const parsed = showJson({ customModel: 'gpt-daybreak-blue-latest' });
+
+			expect(parsed.codexModelWarning).toContain('gpt-daybreak-blue-latest');
+		});
+
+		it('skips the cache for an SSH agent', () => {
+			vi.mocked(readCodexModelAccess).mockReturnValue(catalog);
+			const parsed = showJson({
+				customModel: 'gpt-6-astra',
+				cyberAccessProgram: 'daybreak_blue',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			});
+
+			expect(parsed.codexModelWarning).toBeNull();
+			expect(readCodexModelAccess).not.toHaveBeenCalled();
 		});
 	});
 });

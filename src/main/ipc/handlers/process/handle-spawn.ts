@@ -226,6 +226,7 @@ export async function handleProcessSpawn(
 		sessionCustomEffort: config.sessionCustomEffort,
 		sessionCustomArgs: config.sessionCustomArgs,
 		sessionCustomEnvVars: config.sessionCustomEnvVars,
+		sessionCyberAccessProgram: config.sessionCyberAccessProgram,
 	});
 	finalArgs = configResolution.args;
 

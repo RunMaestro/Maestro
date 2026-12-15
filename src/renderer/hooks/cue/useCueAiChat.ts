@@ -124,6 +124,7 @@ export function useCueAiChat({
 				sessionAdditionalDirectories: session.additionalDirectories,
 				sessionCustomEnvVars: session.customEnvVars,
 				sessionCustomModel: session.customModel,
+				sessionCyberAccessProgram: session.cyberAccessProgram,
 				sessionCustomContextWindow: session.customContextWindow,
 				sessionSshRemoteConfig: session.sessionSshRemoteConfig,
 			});

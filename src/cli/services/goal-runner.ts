@@ -251,6 +251,7 @@ export async function* runGoal(
 					spawnAgent(session.toolType, session.cwd, prompt, undefined, {
 						customModel: runModel ?? session.customModel,
 						customEffort: runEffort ?? session.customEffort,
+						cyberAccessProgram: session.cyberAccessProgram,
 						customArgs: session.customArgs,
 						// The agent's own binary, as a desktop tab spawn uses it.
 						sessionCustomPath: session.customPath,

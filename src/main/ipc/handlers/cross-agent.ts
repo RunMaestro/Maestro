@@ -111,6 +111,7 @@ export function registerCrossAgentHandlers(deps: CrossAgentHandlerDependencies):
 			customEnvVars: s.customEnvVars,
 			customModel: s.customModel,
 			customEffort: s.customEffort,
+			cyberAccessProgram: s.cyberAccessProgram,
 			customContextWindow: s.customContextWindow,
 			enableMaestroP: s.enableMaestroP,
 			maestroPMode: s.maestroPMode,

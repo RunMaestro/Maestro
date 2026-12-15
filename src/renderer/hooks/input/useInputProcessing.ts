@@ -1686,6 +1686,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							sessionCustomEnvVars: freshSession.customEnvVars,
 							sessionCustomModel: freshActiveTab?.customModel ?? freshSession.customModel,
 							sessionCustomEffort: freshActiveTab?.customEffort ?? freshSession.customEffort,
+							sessionCyberAccessProgram: freshSession.cyberAccessProgram,
 							sessionCustomContextWindow: freshSession.customContextWindow,
 							// Per-session SSH remote config (takes precedence over agent-level SSH config)
 							sessionSshRemoteConfig: freshSession.sessionSshRemoteConfig,
