@@ -80,7 +80,10 @@ function getCodexSessionsDir(accountDir?: string): string {
 // cached entries lack and the fingerprint cannot ask for.
 //
 // Bumped to 7: model pricing updated (`modelPricing.generated.json`), which
-// changes `byModel[].costUsd` stored on cached sessions.
+// changes `byModel[].costUsd` stored on cached sessions. The same bump also
+// retires totals that added `reasoning_output_tokens` on top of
+// `output_tokens` (a subset of it) and counted repeated `token_count` events
+// (#2329), which landed alongside it.
 export const CODEX_SESSION_CACHE_VERSION = 7;
 const CODEX_SESSION_CACHE_FILENAME = 'codex-sessions-cache.json';
 

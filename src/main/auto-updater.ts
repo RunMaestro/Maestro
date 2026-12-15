@@ -374,7 +374,7 @@ function setupIpcHandlers(): void {
 		const elevates = systemPackage && process.getuid?.() !== 0;
 		// The fields go in the message, not the data argument: the debug package's
 		// log sanitizer drops `data`, and a support trace is often the only place
-		// these values reach us (file logging is off by default).
+		// these values reach us.
 		const linuxPackage = isLinux() ? ` (${packageType})` : '';
 		const version = currentStatus.info?.version ?? 'unknown';
 		// Under no_new_privs no elevation helper can gain root, so the install

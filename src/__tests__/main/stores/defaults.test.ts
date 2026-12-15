@@ -146,6 +146,10 @@ describe('stores/defaults', () => {
 			expect(SETTINGS_DEFAULTS.customFonts).toEqual([]);
 		});
 
+		it('should confirm quitting while agents are working by default', () => {
+			expect(SETTINGS_DEFAULTS.confirmQuitWhileBusy).toBe(true);
+		});
+
 		it('should have info as default logLevel', () => {
 			expect(SETTINGS_DEFAULTS.logLevel).toBe('info');
 		});

@@ -9,6 +9,7 @@
  * - Cleanup handles all resources properly
  */
 
+import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // Track event handlers
@@ -94,7 +95,10 @@ vi.mock('../../../shared/platformDetection', () => ({
 describe('app-lifecycle/quit-handler', () => {
 	let mockMainWindow: {
 		isDestroyed: ReturnType<typeof vi.fn>;
-		webContents: { send: ReturnType<typeof vi.fn>; isDestroyed: ReturnType<typeof vi.fn> };
+		webContents: EventEmitter & {
+			send: ReturnType<typeof vi.fn>;
+			isDestroyed: ReturnType<typeof vi.fn>;
+		};
 	};
 	let mockProcessManager: {
 		killAll: ReturnType<typeof vi.fn>;
@@ -138,7 +142,10 @@ describe('app-lifecycle/quit-handler', () => {
 
 		mockMainWindow = {
 			isDestroyed: vi.fn().mockReturnValue(false),
-			webContents: { send: vi.fn(), isDestroyed: vi.fn().mockReturnValue(false) },
+			webContents: Object.assign(new EventEmitter(), {
+				send: vi.fn(),
+				isDestroyed: vi.fn().mockReturnValue(false),
+			}),
 		};
 		mockProcessManager = {
 			killAll: vi.fn(),
@@ -331,6 +338,38 @@ describe('app-lifecycle/quit-handler', () => {
 			ipcHandlers.get('app:quitConfirmed')!();
 			expect(mockQuit).toHaveBeenCalled();
 			expect(close).not.toHaveBeenCalled();
+		});
+
+		it.each(['render-process-gone', 'did-start-loading'])(
+			'asks again after the renderer is lost to %s while its modal is open',
+			async (rendererEvent) => {
+				const { quitHandler } = await setupWithClosableWindow();
+
+				beforeQuitHandler!({ preventDefault: vi.fn() });
+				// The modal is up: the dead-renderer timeout is disarmed.
+				ipcHandlers.get('app:quitConfirmationPending')!();
+				mockMainWindow.webContents.emit(rendererEvent);
+
+				// Without the reset this quit would be swallowed as a duplicate.
+				const retry = { preventDefault: vi.fn() };
+				beforeQuitHandler!(retry);
+				expect(retry.preventDefault).toHaveBeenCalled();
+				expect(mockMainWindow.webContents.send).toHaveBeenCalledTimes(2);
+				expect(mockQuit).not.toHaveBeenCalled();
+				expect(quitHandler.isQuitConfirmed()).toBe(false);
+			}
+		);
+
+		it('stops watching the renderer once the user answers', async () => {
+			await setupWithClosableWindow();
+
+			beforeQuitHandler!({ preventDefault: vi.fn() });
+			expect(mockMainWindow.webContents.listenerCount('render-process-gone')).toBe(1);
+			expect(mockMainWindow.webContents.listenerCount('did-start-loading')).toBe(1);
+
+			ipcHandlers.get('app:quitCancelled')!();
+			expect(mockMainWindow.webContents.listenerCount('render-process-gone')).toBe(0);
+			expect(mockMainWindow.webContents.listenerCount('did-start-loading')).toBe(0);
 		});
 
 		it('lets the window close during a confirmed quit', async () => {

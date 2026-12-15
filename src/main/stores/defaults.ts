@@ -132,6 +132,7 @@ export const SETTINGS_DEFAULTS: MaestroSettings = {
 	concertoStageFloating: false,
 	concertoStagePosition: null,
 	spellCheck: false,
+	confirmQuitWhileBusy: true,
 	usageRefreshIntervals: {},
 	annotatorPenColor: '#9146FF',
 	annotatorPenSize: 10,

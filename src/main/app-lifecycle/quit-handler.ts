@@ -151,6 +151,13 @@ interface QuitHandlerState {
 	pendingIntent: ConfirmationIntent;
 	/** One-shot pass for the main window's next 'close', set once that close is confirmed. */
 	windowCloseConfirmed: boolean;
+	/**
+	 * Detaches the listeners that end a pending confirmation when the renderer
+	 * asked reloads or crashes. Without them, a modal lost that way leaves
+	 * `isRequestingConfirmation` set after `app:quitConfirmationPending` disarmed
+	 * the timeout, and every later quit or close is ignored.
+	 */
+	detachRendererWatch: (() => void) | null;
 }
 
 /** What a confirmed request does. */
@@ -215,6 +222,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		cleanupStarted: false,
 		pendingIntent: 'quit',
 		windowCloseConfirmed: false,
+		detachRendererWatch: null,
 	};
 
 	return {
@@ -222,16 +230,14 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// Handle quit confirmation from renderer
 			ipcMain.on('app:quitConfirmed', () => {
 				logger.info('Quit confirmed by renderer', 'Window');
-				clearConfirmationTimeout();
-				state.isRequestingConfirmation = false;
+				endPendingConfirmation();
 				proceed(state.pendingIntent);
 			});
 
 			// Handle quit cancellation (user declined)
 			ipcMain.on('app:quitCancelled', () => {
 				logger.info('Quit cancelled by renderer', 'Window');
-				clearConfirmationTimeout();
-				state.isRequestingConfirmation = false;
+				endPendingConfirmation();
 				state.pendingIntent = 'quit';
 				// Nothing to do - app stays running
 			});
@@ -365,10 +371,29 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		state.confirmationTimeout = setTimeout(() => {
 			if (state.isRequestingConfirmation) {
 				logger.warn('Quit confirmation timed out - renderer did not respond, proceeding', 'Window');
-				state.isRequestingConfirmation = false;
+				endPendingConfirmation();
 				proceed(state.pendingIntent);
 			}
 		}, QUIT_CONFIRMATION_TIMEOUT_MS);
+
+		// A renderer that reloads or crashes takes its modal with it, and never
+		// answers. Treat that as a cancel so the next quit or close asks again.
+		const contents = mainWindow.webContents;
+		const abandon = (reason: string) => () => {
+			if (!state.isRequestingConfirmation) return;
+			logger.warn(`Quit confirmation abandoned: renderer ${reason}`, 'Window');
+			endPendingConfirmation();
+			state.pendingIntent = 'quit';
+		};
+		const onGone = abandon('process gone');
+		const onReload = abandon('reloaded');
+		contents.once('render-process-gone', onGone);
+		contents.once('did-start-loading', onReload);
+		state.detachRendererWatch = () => {
+			if (contents.isDestroyed()) return;
+			contents.removeListener('render-process-gone', onGone);
+			contents.removeListener('did-start-loading', onReload);
+		};
 
 		logger.info(`Requesting ${intent} confirmation from renderer`, 'Window');
 		mainWindow.webContents.send('app:requestQuitConfirmation');
@@ -387,6 +412,14 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		}
 		state.quitConfirmed = true;
 		app.quit();
+	}
+
+	/** Ends the pending confirmation: no timeout, no renderer watch, not requesting. */
+	function endPendingConfirmation(): void {
+		clearConfirmationTimeout();
+		state.detachRendererWatch?.();
+		state.detachRendererWatch = null;
+		state.isRequestingConfirmation = false;
 	}
 
 	/** Clears the quit confirmation safety timeout if active. */
