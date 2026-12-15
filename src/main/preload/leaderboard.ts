@@ -22,7 +22,9 @@ import type {
 	LongestRunsGetResponse,
 	ResendConfirmationResponse,
 } from '../../shared/ipcContractTypes';
+import type { LeaderboardStandingResponse } from '../../shared/leaderboardStanding';
 
+export type { LeaderboardStandingResponse };
 export type {
 	AuthStatusResponse,
 	LeaderboardEntry,
@@ -90,6 +92,13 @@ export function createLeaderboardApi() {
 		 */
 		sync: (data: { email: string; authToken: string }): Promise<LeaderboardSyncResponse> =>
 			ipcRenderer.invoke('leaderboard:sync', data),
+
+		/**
+		 * The registered conductor's rank, and the conductors directly ahead and
+		 * behind. Makes no request for an install that has not finished registering.
+		 */
+		getStanding: (): Promise<LeaderboardStandingResponse> =>
+			ipcRenderer.invoke('leaderboard:getStanding'),
 	};
 }
 

@@ -49,6 +49,7 @@ export * as movementCmd from '../movement';
 export { supportPackage } from '../support-package';
 export * as feedbackCmd from '../feedback';
 export * as statsCmd from '../stats';
+export * as leaderboardCmd from '../leaderboard';
 export * as autoRunCtrlCmd from '../auto-run-control';
 export * as steerAutoRunCmd from '../steer-auto-run';
 export * as reviewCmd from '../diff-review';

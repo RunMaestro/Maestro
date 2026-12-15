@@ -77,6 +77,7 @@ vi.mock('../../cli/services/pianola-store', async (importOriginal) => {
 import { MAESTRO_NOT_RUNNING_MESSAGE } from '../../cli/services/maestro-not-running';
 import { focusAgent, switchMode } from '../../cli/commands/agent-control';
 import { interrupt } from '../../cli/commands/interrupt';
+import { leaderboardStanding } from '../../cli/commands/leaderboard';
 import {
 	autoRunFolder,
 	autoRunStatus,
@@ -303,6 +304,11 @@ const rows: Row[] = [
 	},
 	{ name: 'stats', run: (json) => stats(j(json)), jsonOnStderr: true },
 	{ name: 'stats query', run: (json) => statsQuery('select 1', j(json)), jsonOnStderr: true },
+	{
+		name: 'leaderboard-standing',
+		run: (json) => leaderboardStanding(j(json)),
+		jsonOnStderr: true,
+	},
 	{ name: 'cadenza close', run: (json) => cadenzaClose('view-1', j(json)) },
 	// inline output
 	{ name: 'auto-run', run: () => autoRun([docPath], { agent: 'agent-1' }), humanOnly: true },

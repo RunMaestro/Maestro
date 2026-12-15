@@ -14,6 +14,8 @@ interface BadgeStatsGridProps {
 	/** Whether any Cue time has been recorded at all. */
 	hasCueTime: boolean;
 	longestRunFormatted: string;
+	/** Appended to the Longest Run label (the rank on that leaderboard). */
+	longestRunNote?: { suffix: string; title?: string };
 	totalRuns: number;
 	variant?: AchievementCardVariant;
 }
@@ -74,6 +76,7 @@ export function BadgeStatsGrid({
 	cueSharePercent,
 	hasCueTime,
 	longestRunFormatted,
+	longestRunNote,
 	totalRuns,
 	variant = 'standard',
 }: BadgeStatsGridProps) {
@@ -118,7 +121,8 @@ export function BadgeStatsGrid({
 				theme={theme}
 				icon={<Trophy className="w-3 h-3" style={{ color: '#FFD700' }} />}
 				value={longestRunFormatted}
-				label="Longest Run"
+				label={`Longest Run${longestRunNote?.suffix ?? ''}`}
+				title={longestRunNote?.title}
 			/>
 
 			<StatTile

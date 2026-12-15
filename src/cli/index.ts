@@ -258,6 +258,7 @@ const movementCmd = lazyNs('extra', 'movementCmd');
 const supportPackage = lazyFn('extra', 'supportPackage');
 const feedbackCmd = lazyNs('extra', 'feedbackCmd');
 const statsCmd = lazyNs('extra', 'statsCmd');
+const leaderboardCmd = lazyNs('extra', 'leaderboardCmd');
 const renameAgent = lazyFn('extra', 'renameAgent');
 const renameGroup = lazyFn('extra', 'renameGroup');
 const updateGroup = lazyFn('extra', 'updateGroup');
@@ -4434,6 +4435,13 @@ registerSubcommands(program, {
 		undefined,
 		statsCmd.statsLifetime,
 		{ json: 'Output the full lifetime usage object as JSON' },
+	],
+	// Not gated: About Maestro's standing strip, which this reads, is not.
+	'leaderboard-standing': [
+		"Show your leaderboard standing (About's standing strip): your rank, and the conductors directly ahead and behind with the time between you",
+		undefined,
+		leaderboardCmd.leaderboardStanding,
+		{ json: 'Output the standing object as JSON' },
 	],
 	'stats-project-tokens': [
 		"Show the token usage this machine's host answers a peer for projects kept here (SSH and hosted agents)",
