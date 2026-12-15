@@ -528,5 +528,21 @@ describe('git-local', () => {
 				else process.env.GIT_CONFIG_SYSTEM = prevSystem;
 			}
 		});
+
+		it('does not treat an ordinary .GIT working directory as Git metadata on darwin', async () => {
+			// A directory named `.GIT` without Git metadata (`HEAD` + `objects`/`refs`)
+			// inside a repo on a case-sensitive macOS volume must still resolve as a worktree.
+			const repoDir = path.join(tempRoot, 'mac-upper-dotgit-repo');
+			const gitDir = path.join(repoDir, '.git');
+			const subdir = path.join(repoDir, 'sub', '.GIT');
+			createGitDir(gitDir);
+			fs.mkdirSync(subdir, { recursive: true });
+
+			await withPlatform('darwin', async () => {
+				expect(await isLocalGitWorkTree(subdir)).toBe(true);
+				// A real `.git` metadata directory is still rejected on darwin.
+				expect(await isLocalGitWorkTree(gitDir)).toBe(false);
+			});
+		});
 	});
 });

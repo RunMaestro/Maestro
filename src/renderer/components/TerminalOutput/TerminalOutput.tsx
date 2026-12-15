@@ -102,6 +102,7 @@ interface TranscriptEntrySnapshot {
 }
 
 interface TranscriptDerivationLruEntry {
+	lruKey: string;
 	logsRef: LogEntry[];
 	entrySnapshots: TranscriptEntrySnapshot[];
 	toolsVisible: boolean;
@@ -110,6 +111,10 @@ interface TranscriptDerivationLruEntry {
 	collapseCache: CollapseAiLogsCache;
 	durationsCache: TurnDurationsCache;
 	subagentCache: SubagentToolLogsCache;
+}
+
+export interface ActiveTranscriptDerivationCacheRef {
+	current: TranscriptDerivationLruEntry | null;
 }
 
 const EMPTY_TRANSCRIPT_DERIVATION: TranscriptDerivationResult = {
@@ -125,35 +130,58 @@ let totalCacheBytes = 0;
 let transcriptDerivationHits = 0;
 let transcriptDerivationMisses = 0;
 
-function estimateUnknownBytes(value: unknown, depth = 0): number {
-	if (value == null) return 0;
-	if (typeof value === 'string') return value.length * 2;
-	if (typeof value === 'number' || typeof value === 'boolean') return 8;
-	if (depth >= 2) return 64;
-	if (Array.isArray(value)) {
-		let total = 32;
-		const limit = Math.min(value.length, 32);
-		for (let i = 0; i < limit; i++) {
-			total += estimateUnknownBytes(value[i], depth + 1);
-		}
-		if (value.length > limit) {
-			total += (value.length - limit) * 64;
-		}
-		return total;
-	}
-	if (typeof value === 'object') {
-		let total = 64;
-		let count = 0;
-		for (const key in value as Record<string, unknown>) {
-			if (Object.prototype.hasOwnProperty.call(value, key)) {
-				total +=
-					key.length * 2 + estimateUnknownBytes((value as Record<string, unknown>)[key], depth + 1);
-				if (++count >= 32) break;
+const MAX_ESTIMATE_VISITED_NODES = 4096;
+
+function estimateUnknownBytes(root: unknown, budgetRemaining: number): number {
+	if (root == null) return 0;
+	if (typeof root === 'string') return root.length * 2;
+	if (typeof root === 'number' || typeof root === 'boolean') return 8;
+	if (typeof root !== 'object') return 32;
+
+	let total = 0;
+	let visitedNodes = 0;
+	const seen = new Set<object>();
+	const stack: unknown[] = [root];
+
+	while (stack.length > 0) {
+		const current = stack.pop();
+		if (current == null) continue;
+		if (typeof current === 'string') {
+			total += current.length * 2;
+		} else if (typeof current === 'number' || typeof current === 'boolean') {
+			total += 8;
+		} else if (typeof current === 'object') {
+			if (seen.has(current)) continue;
+			seen.add(current);
+			visitedNodes++;
+			if (visitedNodes > MAX_ESTIMATE_VISITED_NODES) {
+				// Fail closed when a deeply nested/wide payload exceeds the walk budget
+				// so oversized metadata never slips into the cross-tab module LRU.
+				return MAX_SINGLE_CACHE_ENTRY_BYTES + 1;
 			}
+			if (Array.isArray(current)) {
+				total += 32;
+				for (let i = 0; i < current.length; i++) {
+					stack.push(current[i]);
+				}
+			} else {
+				total += 64;
+				for (const key in current as Record<string, unknown>) {
+					if (Object.prototype.hasOwnProperty.call(current, key)) {
+						total += key.length * 2;
+						stack.push((current as Record<string, unknown>)[key]);
+					}
+				}
+			}
+		} else {
+			total += 32;
 		}
-		return total;
+		if (total > budgetRemaining) {
+			return total;
+		}
 	}
-	return 32;
+
+	return total;
 }
 
 function estimateTranscriptBytes(logs: LogEntry[]): number {
@@ -173,10 +201,10 @@ function estimateTranscriptBytes(logs: LogEntry[]): number {
 			if (toolState) {
 				bytes += 64;
 				if (toolState.input !== undefined) {
-					bytes += estimateUnknownBytes(toolState.input);
+					bytes += estimateUnknownBytes(toolState.input, MAX_SINGLE_CACHE_ENTRY_BYTES - bytes);
 				}
-				if (toolState.output !== undefined) {
-					bytes += estimateUnknownBytes(toolState.output);
+				if (bytes <= MAX_SINGLE_CACHE_ENTRY_BYTES && toolState.output !== undefined) {
+					bytes += estimateUnknownBytes(toolState.output, MAX_SINGLE_CACHE_ENTRY_BYTES - bytes);
 				}
 			}
 		}
@@ -260,22 +288,34 @@ function touchLruEntry(key: string, entry: TranscriptDerivationLruEntry): void {
 export function resolveTranscriptDerivation(
 	lruKey: string,
 	effectiveLogs: LogEntry[],
-	toolsVisible: boolean
+	toolsVisible: boolean,
+	activeCacheRef?: ActiveTranscriptDerivationCacheRef
 ): TranscriptDerivationResult {
 	const len = effectiveLogs.length;
 	if (len === 0) {
 		deleteLruEntry(lruKey);
+		if (activeCacheRef) {
+			activeCacheRef.current = null;
+		}
 		return EMPTY_TRANSCRIPT_DERIVATION;
 	}
 
-	const existing = transcriptDerivationLru.get(lruKey);
+	const lruExisting = transcriptDerivationLru.get(lruKey);
+	const activeExisting =
+		activeCacheRef?.current?.lruKey === lruKey ? activeCacheRef.current : undefined;
+	const existing = lruExisting ?? activeExisting;
 	const logsUnchanged =
 		existing !== undefined && entriesMatchSnapshots(effectiveLogs, existing.entrySnapshots);
 
 	if (logsUnchanged && existing.toolsVisible === toolsVisible) {
 		transcriptDerivationHits++;
 		existing.logsRef = effectiveLogs;
-		touchLruEntry(lruKey, existing);
+		if (activeCacheRef) {
+			activeCacheRef.current = existing;
+		}
+		if (existing.estimatedBytes <= MAX_SINGLE_CACHE_ENTRY_BYTES) {
+			touchLruEntry(lruKey, existing);
+		}
 		return existing.result;
 	}
 
@@ -326,12 +366,8 @@ export function resolveTranscriptDerivation(
 	const estimatedBytes = logsUnchanged
 		? existing.estimatedBytes
 		: estimateTranscriptBytes(effectiveLogs);
-	if (estimatedBytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
-		deleteLruEntry(lruKey);
-		return result;
-	}
-
 	const entry: TranscriptDerivationLruEntry = {
+		lruKey,
 		logsRef: effectiveLogs,
 		entrySnapshots: logsUnchanged
 			? existing.entrySnapshots
@@ -343,6 +379,17 @@ export function resolveTranscriptDerivation(
 		durationsCache,
 		subagentCache,
 	};
+	if (activeCacheRef) {
+		// Keep the mounted conversation's incremental streaming caches alive
+		// regardless of byte size; only cross-tab retention in the module LRU is
+		// subject to the byte budget.
+		activeCacheRef.current = entry;
+	}
+	if (estimatedBytes > MAX_SINGLE_CACHE_ENTRY_BYTES) {
+		deleteLruEntry(lruKey);
+		return result;
+	}
+
 	touchLruEntry(lruKey, entry);
 	return result;
 }
@@ -751,9 +798,16 @@ export const TerminalOutput = memo(
 		// grouping through the bounded module-level LRU cache keyed by
 		// `${session.id}:${activeTabIdForCache}` so remounts on agent/tab switches
 		// hit cache instantly without recomputing over the full transcript.
+		const activeDerivationCacheRef = useRef<TranscriptDerivationLruEntry | null>(null);
 		const derivationLruKey = `${session.id}:${activeTabIdForCache}`;
 		const { collapsedAll, responseDurationByLogId, filteredLogs, childrenByParentId } = useMemo(
-			() => resolveTranscriptDerivation(derivationLruKey, effectiveLogs, toolsVisible),
+			() =>
+				resolveTranscriptDerivation(
+					derivationLruKey,
+					effectiveLogs,
+					toolsVisible,
+					activeDerivationCacheRef
+				),
 			[derivationLruKey, effectiveLogs, toolsVisible]
 		);
 		const debouncedSearchQuery = useDebouncedValue(outputSearchQuery, 150);

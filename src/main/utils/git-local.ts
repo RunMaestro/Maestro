@@ -61,10 +61,23 @@ export function onLocalGitCacheInvalidate(listener: (cwd?: string) => void): () 
 	};
 }
 
-function isDotGitBasename(name: string): boolean {
-	return process.platform === 'win32' || process.platform === 'darwin'
-		? name.toLowerCase() === '.git'
-		: name === '.git';
+async function isGitMetadataDir(dir: string): Promise<boolean> {
+	const name = path.basename(dir);
+	if (name === '.git') return true;
+	if (name.toLowerCase() !== '.git') return false;
+	if (process.platform === 'win32') return true;
+	if (process.platform !== 'darwin') return false;
+	// On macOS, APFS volumes may be case-sensitive (a real working directory
+	// named `.GIT`) or case-insensitive (`.GIT` aliasing the repo's `.git` dir).
+	// Verify the directory actually holds Git metadata before rejecting it.
+	const headStat = await safeStat(path.join(dir, 'HEAD'));
+	if (!isStatFile(headStat)) return false;
+	const [objectsStat, refsStat, commondirStat] = await Promise.all([
+		safeStat(path.join(dir, 'objects')),
+		safeStat(path.join(dir, 'refs')),
+		safeStat(path.join(dir, 'commondir')),
+	]);
+	return (isStatDirectory(objectsStat) && isStatDirectory(refsStat)) || isStatFile(commondirStat);
 }
 
 export function normalizeLocalGitCachePath(
@@ -155,7 +168,7 @@ export async function resolveLocalGitDir(cwd: string): Promise<LocalGitDirInfo> 
 	for (let depth = 0; depth < MAX_PARENT_WALK_DEPTH; depth++) {
 		// Inside a `.git` directory (e.g. `<repo>/.git` or `<repo>/.git/objects`):
 		// git considers this NOT inside a working tree.
-		if (isDotGitBasename(path.basename(dir))) {
+		if (await isGitMetadataDir(dir)) {
 			return {
 				isWorkTree: false,
 				gitDir: dir,

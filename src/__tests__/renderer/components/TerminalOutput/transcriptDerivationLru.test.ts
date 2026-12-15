@@ -182,4 +182,42 @@ describe('TerminalOutput transcript derivation LRU cache', () => {
 		resolveTranscriptDerivation(datasets[1].key, datasets[1].logs, true);
 		expect(__getTranscriptDerivationCacheStatsForTests().misses).toBe(missesBeforeKey1 + 1);
 	});
+
+	it('skips cross-tab module LRU for oversized or deeply nested large tool payloads while preserving active mounted cache', () => {
+		const activeRef: { current: null } = { current: null };
+		const bigNestedLogs: LogEntry[] = [
+			makeLog('u1', 'user', 'Apply patch', 1000),
+			makeLog('t1', 'tool', 'Edit', 1100, {
+				toolState: {
+					status: 'completed',
+					input: {
+						changes: [{ newText: 'x'.repeat(400 * 1024) }],
+					},
+				},
+			}),
+		];
+
+		const first = resolveTranscriptDerivation('sess-big:tab-1', bigNestedLogs, true, activeRef);
+		// Deeply nested ~800 KB UTF-16 payload is excluded from the cross-tab module LRU
+		expect(__getTranscriptDerivationCacheStatsForTests().entries).toBe(0);
+		// Active mounted view retains its cache ref until unmount
+		expect(activeRef.current).not.toBeNull();
+
+		// Re-evaluating the active mounted view hits activeRef cleanly without recomputing
+		const second = resolveTranscriptDerivation('sess-big:tab-1', bigNestedLogs, true, activeRef);
+		expect(second).toBe(first);
+		expect(__getTranscriptDerivationCacheStatsForTests().entries).toBe(0);
+		expect(__getTranscriptDerivationCacheStatsForTests().hits).toBe(1);
+
+		// Streaming append reuses the active mounted incremental caches (same cache objects)
+		const prevCollapseCache = (activeRef.current as unknown as { collapseCache: unknown })
+			.collapseCache;
+		const streamed = [...bigNestedLogs, makeLog('a2', 'stdout', 'Patched', 1200)];
+		const third = resolveTranscriptDerivation('sess-big:tab-1', streamed, true, activeRef);
+		expect(third.filteredLogs).toHaveLength(3);
+		expect((activeRef.current as unknown as { collapseCache: unknown }).collapseCache).toBe(
+			prevCollapseCache
+		);
+		expect(__getTranscriptDerivationCacheStatsForTests().entries).toBe(0);
+	});
 });
