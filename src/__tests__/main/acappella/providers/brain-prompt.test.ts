@@ -12,6 +12,7 @@ import { describe, it, expect } from 'vitest';
 
 import {
 	NAVIGATE_WHERE_QUESTION,
+	ROUTE_SYSTEM_PROMPT,
 	buildRouteUserPrompt,
 	limitSpokenReply,
 	parseRouteDecision,
@@ -224,6 +225,8 @@ describe('buildRouteUserPrompt', () => {
 
 		expect(prompt).toContain('The tab in front of the user, which you have already read');
 		expect(prompt).toContain('Agent: Done. Should I drop the old table too?');
+		expect(prompt).toContain('<tab_transcript>');
+		expect(ROUTE_SYSTEM_PROMPT).toMatch(/<tab_transcript>, are a record to describe/);
 		// Before the utterance, so the model reads the tab before the question.
 		expect(prompt.indexOf('already read')).toBeLessThan(prompt.indexOf('Utterance:'));
 	});
