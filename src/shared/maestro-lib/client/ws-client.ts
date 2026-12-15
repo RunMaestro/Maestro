@@ -1344,7 +1344,7 @@ class WsMaestroClient implements MaestroClient {
 					...(Array.isArray(payload.updated) ? (payload.updated as unknown[]) : []),
 				];
 				for (const agent of agentsOf({ sessions: records })) {
-					this.emitAll(this.mirror.upsert(agent));
+					this.emitAll(this.mirror.upsert(this.withRunningTurns(agent)));
 				}
 				if (Array.isArray(payload.removedIds)) {
 					for (const id of payload.removedIds) {
@@ -1456,6 +1456,26 @@ class WsMaestroClient implements MaestroClient {
 			this.emitAll(this.mirror.patchTab(agentId, tabId, { state: 'busy' }));
 		}
 		return state;
+	}
+
+	/**
+	 * `agent` as the host stored it, with every tab whose turn this client is following kept busy.
+	 * A desktop host stores each tab idle (it persists no runtime state) and pushes those records
+	 * mid-turn, on a usage or name write; folded as they are, they would draw a working tab idle
+	 * until its turn ended, since `beginTurn()` marks it busy once (#2358). Only adds busy: a tab a
+	 * host reports busy (a headless host's `withLiveTabState()`) stays as reported.
+	 */
+	private withRunningTurns(agent: AgentRecord): AgentRecord {
+		if (!Array.isArray(agent.aiTabs)) return agent;
+		let changed = false;
+		const aiTabs = agent.aiTabs.map((tab) => {
+			if (tab.state === 'busy' || !this.turnStates.get(this.turnKey(agent.id, tab.id))?.running) {
+				return tab;
+			}
+			changed = true;
+			return { ...tab, state: 'busy' as const };
+		});
+		return changed ? { ...agent, aiTabs } : agent;
 	}
 
 	private handleProcessFrame(agentId: string, tabId: string, frame: ProcessFrame): void {
@@ -1635,7 +1655,10 @@ class WsMaestroClient implements MaestroClient {
 					this.refreshQueued = false;
 					const boot = await this.invoke<unknown>('agents.get', 'sessions:getBootstrap');
 					if (boot.ok && Array.isArray(boot.value)) {
-						this.emitAll(this.mirror.syncAgents(agentsOf({ sessions: boot.value })));
+						const stored = agentsOf({ sessions: boot.value });
+						this.emitAll(
+							this.mirror.syncAgents(stored.map((agent) => this.withRunningTurns(agent)))
+						);
 					}
 				} while (this.refreshQueued && this.state === 'connected');
 			} finally {
@@ -1758,7 +1781,7 @@ class WsMaestroClient implements MaestroClient {
 		]);
 		if (!boot.ok) return boot;
 		const all = agentsOf({ sessions: Array.isArray(boot.value) ? boot.value : [] });
-		this.emitAll(this.mirror.syncAgents(all));
+		this.emitAll(this.mirror.syncAgents(all.map((agent) => this.withRunningTurns(agent))));
 		if (!all.some((agent) => agent.id === agentId)) {
 			return this.fail('agents.get', 'not-found', `No agent ${agentId}`);
 		}
