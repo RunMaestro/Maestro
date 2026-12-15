@@ -397,10 +397,12 @@ function rememberRemoteControl(store: MachineLocalStore | undefined, on: boolean
 
 // A supervised reconnect can succeed after the first attempt failed, so it never
 // returns through startTunnel. Remember it here; stopTunnel and forgetLiveMode
-// still clear the memory.
-defaultTunnelManager.onEstablished(() =>
-	rememberRemoteControl(registeredDeps?.machineLocalStore, true)
-);
+// still clear the memory. Push the new state too: after a failed first attempt
+// the LIVE panel shows off and does not poll, so it would never see the tunnel.
+defaultTunnelManager.onEstablished(() => {
+	rememberRemoteControl(registeredDeps?.machineLocalStore, true);
+	notifyLiveModeChanged(registeredDeps?.getWebServer() ?? null);
+});
 
 /**
  * Settle the one restore decision of this process. Every Live start calls this,

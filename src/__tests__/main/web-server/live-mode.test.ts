@@ -54,6 +54,12 @@ import {
 	type TunnelManagerLike,
 } from '../../../main/web-server/live-mode';
 import { tunnelManager } from '../../../main/tunnel-manager';
+import { BrowserWindow } from 'electron';
+
+// Registered once, when live-mode loads. Read it before beforeEach clears mock calls.
+const onTunnelEstablished = vi.mocked(tunnelManager.onEstablished).mock.calls[0][0] as (
+	url: string
+) => void;
 
 function makeServer(overrides: Record<string, unknown> = {}) {
 	return {
@@ -175,6 +181,43 @@ describe('Live Mode service', () => {
 		vi.useRealTimers();
 
 		expect(order).toEqual(['tunnel', 'server']);
+	});
+
+	describe('supervised reconnect', () => {
+		it('saves Remote Control as on and pushes the state to every window', () => {
+			const local = { get: vi.fn(), set: vi.fn() };
+			configureLiveMode({
+				getWebServer: () => makeServer(),
+				setWebServer: vi.fn(),
+				createWebServer: vi.fn(),
+				settingsStore: { get: vi.fn(), set: vi.fn() },
+				machineLocalStore: local,
+			} as unknown as LiveModeDependencies);
+			const win = {
+				isDestroyed: () => false,
+				webContents: { isDestroyed: () => false, send: vi.fn() },
+			};
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([win] as never);
+			vi.mocked(tunnelManager.getStatus).mockReturnValueOnce({
+				isRunning: true,
+				url: 'https://retry.trycloudflare.com',
+				error: null,
+			});
+
+			// The first attempt timed out; the supervisor's retry connects.
+			onTunnelEstablished('https://retry.trycloudflare.com');
+
+			expect(local.set).toHaveBeenCalledWith(REMOTE_CONTROL_WAS_ON_KEY, true);
+			expect(win.webContents.send).toHaveBeenCalledWith('live:stateChanged', {
+				live: true,
+				url: 'http://192.168.1.5:8080/tok',
+				tunnel: {
+					isRunning: true,
+					url: 'https://retry.trycloudflare.com/tok',
+					error: null,
+				},
+			});
+		});
 	});
 
 	describe('startTunnel', () => {
