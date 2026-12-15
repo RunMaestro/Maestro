@@ -78,7 +78,10 @@ function getCodexSessionsDir(accountDir?: string): string {
 //
 // Bumped to 6: sessions carry per-call token speed buckets (`speed`), which
 // cached entries lack and the fingerprint cannot ask for.
-const CODEX_SESSION_CACHE_VERSION = 6;
+//
+// Bumped to 7: model pricing updated (`modelPricing.generated.json`), which
+// changes `byModel[].costUsd` stored on cached sessions.
+export const CODEX_SESSION_CACHE_VERSION = 7;
 const CODEX_SESSION_CACHE_FILENAME = 'codex-sessions-cache.json';
 
 /**

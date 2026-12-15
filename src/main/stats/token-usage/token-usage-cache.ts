@@ -42,8 +42,10 @@ const LOG_CONTEXT = '[TokenUsageCache]';
  * v7 carries per-call token speed buckets (`speed`).
  * v8 stores Codex input as fresh tokens only (cached reads were counted inside
  * it AND in `cacheReadTokens`, so every Codex total counted them twice).
+ * v9 bills Claude 1-hour cache writes (`ephemeral_1h_input_tokens`) at 2x
+ * input and picks up the updated model pricing table.
  */
-export const TOKEN_USAGE_CACHE_VERSION = 8;
+export const TOKEN_USAGE_CACHE_VERSION = 9;
 
 /** One cached session: the fingerprint it was derived at plus the derived breakdown. */
 interface CachedSession {

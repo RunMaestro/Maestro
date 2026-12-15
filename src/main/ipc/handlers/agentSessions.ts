@@ -31,10 +31,12 @@ import {
 	GlobalStatsCache,
 	CachedSessionStats,
 	GLOBAL_STATS_CACHE_VERSION,
-	accumulateUpgradeBaseline,
+	beginDerivationUpgrade,
 	finishDerivationUpgrade,
 	isDerivationStale,
-	type DerivationUpgrade,
+	isUnchangedPricingSample,
+	recordUpgradeBaseline,
+	shouldFinalizeDerivationUpgrade,
 } from '../../utils/statsCache';
 import { createCacheCheckpointer } from '../../utils/cache-checkpointer';
 import { runTranscriptParse } from '../../transcript-parse/transcript-parse-pool';
@@ -1010,12 +1012,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 		const loadedVersion = cache.version;
 		const isClaudeStale = (entry: CachedSessionStats) =>
 			isDerivationStale(entry, loadedVersion, GLOBAL_STATS_CACHE_VERSION);
-		const upgrade: DerivationUpgrade | undefined =
-			loadedVersion < GLOBAL_STATS_CACHE_VERSION
-				? cache.upgrade?.toVersion === GLOBAL_STATS_CACHE_VERSION
-					? cache.upgrade
-					: { toVersion: GLOBAL_STATS_CACHE_VERSION, baseline: {} }
-				: undefined;
+		const upgrade = beginDerivationUpgrade(cache, GLOBAL_STATS_CACHE_VERSION);
 		cache.upgrade = upgrade;
 
 		// Find sessions that need processing (new, modified, or derived by an older parser)
@@ -1082,24 +1079,28 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 		await checkpoint.settle();
 
 		if (upgrade) {
-			// Live entries that failed to parse keep their old stamp, so the next
-			// scan retries them rather than treating them as upgraded.
-			for (const entry of Object.values(claudeSessions)) {
-				if (!entry.archived && isClaudeStale(entry)) entry.derivedVersion = loadedVersion;
+			if (
+				shouldFinalizeDerivationUpgrade(
+					claudeSessions,
+					loadedVersion,
+					GLOBAL_STATS_CACHE_VERSION,
+					upgrade
+				)
+			) {
+				finishDerivationUpgrade(
+					claudeSessions,
+					loadedVersion,
+					GLOBAL_STATS_CACHE_VERSION,
+					upgrade,
+					GLOBAL_STATS_UPGRADE_FIELDS,
+					['costUsd']
+				);
+				delete cache.upgrade;
+				cache.version = GLOBAL_STATS_CACHE_VERSION;
 			}
-			finishDerivationUpgrade(
-				claudeSessions,
-				loadedVersion,
-				GLOBAL_STATS_CACHE_VERSION,
-				upgrade.baseline,
-				GLOBAL_STATS_UPGRADE_FIELDS,
-				['costUsd']
-			);
-			delete cache.upgrade;
+		} else {
+			cache.version = GLOBAL_STATS_CACHE_VERSION;
 		}
-
-		// Update cache timestamp and save
-		cache.version = GLOBAL_STATS_CACHE_VERSION;
 		cache.lastUpdated = Date.now();
 		await saveGlobalStatsCache(cache);
 
@@ -1136,11 +1137,25 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				};
 				if (provider === 'claude-code') {
 					next.derivedVersion = GLOBAL_STATS_CACHE_VERSION;
-					if (upgrade && previous && isClaudeStale(previous)) {
-						accumulateUpgradeBaseline(
-							upgrade.baseline,
+					// Only an unchanged transcript is a pricing sample: one whose mtime
+					// differs from the cache or whose mtime/size moved during the parse
+					// mixes new spend into the ratio.
+					if (
+						upgrade &&
+						previous &&
+						isClaudeStale(previous) &&
+						(await isUnchangedPricingSample({
+							filePath: file.filePath,
+							cachedMtimeMs: previous.fileMtimeMs,
+							mtimeMs: file.mtimeMs,
+							sizeBytes: file.sizeBytes,
+						}))
+					) {
+						recordUpgradeBaseline(
+							upgrade,
 							previous,
 							next,
+							loadedVersion,
 							GLOBAL_STATS_UPGRADE_FIELDS
 						);
 					}
